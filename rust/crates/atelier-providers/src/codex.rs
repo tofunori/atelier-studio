@@ -1,7 +1,8 @@
 //! Codex provider via `codex app-server` JSON-RPC (plan 033 Porte 7).
 
-use crate::codex_parse::{answer_from_interaction, map_turn_notification, TurnMapState};
-use crate::codex_rpc::{CodexAppServer, ThreadConnection};
+use crate::codex_parse::answer_from_interaction;
+use crate::codex_rpc::{CodexAppServer, NotifHandler, ThreadConnection};
+use crate::codex_turn::{pause_goal, ActiveTurn, ActiveTurns, Goals, Turn, SUITE};
 use crate::traits::{
     prompts_reformulation_with_options, Provider, ProviderCaps, ReviewError, ReviewRequest,
     ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_SERVER,
@@ -10,68 +11,117 @@ use crate::traits::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::oneshot;
 use std::time::Duration;
 
-#[derive(Clone)]
-struct ActiveTurn {
-    codex_id: String,
-    turn_id: Option<String>,
-}
+type NativeSink = Arc<dyn Fn(String, Value) + Send + Sync>;
 
 pub struct CodexProvider {
     server: Arc<CodexAppServer>,
     /// Sync mutex: updated from notification callback + async interrupt.
-    active: Arc<StdMutex<HashMap<String, ActiveTurn>>>,
+    active: ActiveTurns,
     /// codex_id → dernier modèle posé via `thread/settings/update`. Évite de
     /// répéter l'update quand la sélection n'a pas changé.
     settled_models: Arc<StdMutex<HashMap<String, String>>>,
+    goals: Goals,
     goal_owners: Arc<StdMutex<HashMap<String, String>>>,
+    sink: Arc<StdMutex<Option<NativeSink>>>,
     idle: Duration,
     stop_wait: Duration,
+    suite: Duration,
 }
 
 /// Owns cleanup even when the caller drops `send` before its normal return.
 struct TurnScope {
     connection: ThreadConnection,
-    active: Arc<StdMutex<HashMap<String, ActiveTurn>>>,
-    thread_id: String,
-    finished: Arc<AtomicBool>,
+    turn: Arc<Turn>,
     released: bool,
 }
 impl Drop for TurnScope {
     fn drop(&mut self) {
-        self.finished.store(true, Ordering::SeqCst);
-        let turn = self.active.lock().ok().and_then(|mut a| a.remove(&self.thread_id));
+        let native = self.turn.close();
         if !self.released {
-            self.connection.interrupt_on_drop(turn.and_then(|t| t.turn_id));
+            self.connection.interrupt_on_drop(native);
         }
-    }
-}
-
-async fn cancellation_requested(probe: &Arc<dyn Fn() -> bool + Send + Sync>) {
-    loop {
-        if probe() { return; }
-        tokio::time::sleep(Duration::from_millis(80)).await;
     }
 }
 
 impl CodexProvider {
     pub fn new() -> Option<Self> {
         let present = crate::codex_rpc::CodexAppServer::find_bin().is_some();
-        if !present {
-            return None;
-        }
-        Some(Self {
-            server: Arc::new(CodexAppServer::new()),
-            active: Arc::new(StdMutex::new(HashMap::new())),
-            settled_models: Arc::new(StdMutex::new(HashMap::new())),
+        present.then(Self::default)
+    }
+
+    fn with_server(server: CodexAppServer, idle: Duration, stop_wait: Duration, suite: Duration) -> Self {
+        let provider = Self {
+            server: Arc::new(server),
+            active: Arc::default(),
+            settled_models: Arc::default(),
+            goals: Goals::default(),
             goal_owners: Arc::default(),
-            idle: crate::turn_idle::idle_from_env_or(900),
-            stop_wait: Duration::from_secs(5),
-        })
+            sink: Arc::default(),
+            idle, stop_wait, suite,
+        };
+        provider.watch_sessions();
+        provider
+    }
+
+    /// Un objectif vit avec sa session, pas avec un tour : Codex le dit quand
+    /// aucun ne travaille, et commence des tours sans qu'on les demande.
+    fn watch_sessions(&self) {
+        let (goals, owners, sink) = (self.goals.clone(), self.goal_owners.clone(), self.sink.clone());
+        self.server.set_observer(Arc::new(move |method, params| {
+            let Some(id) = params.get("threadId").or_else(|| params.pointer("/thread/id")).and_then(Value::as_str) else { return false };
+            let event = if method == "turn/started" {
+                json!({"kind":"native_turn", "__nativeSessionId":id, "objective":goals.objective(id)})
+            } else {
+                let goal = params.get("goal").filter(|_| method != "thread/goal/cleared").cloned().unwrap_or(Value::Null);
+                goals.note(id, &goal);
+                json!({"kind":"goal", "__nativeSessionId":id, "cleared":goal.is_null(), "goal":goal})
+            };
+            let owner = owners.lock().unwrap().get(id).cloned();
+            let sink = sink.lock().unwrap().clone();
+            let (Some(owner), Some(sink)) = (owner, sink) else { return false };
+            sink(owner, event);
+            true
+        }));
+    }
+
+    /// À quelle conversation d'Atelier la session appartient. Codex peut y
+    /// travailler seul dès qu'elle s'ouvre : on le note avant.
+    fn attribuer(&self, session: &str, thread_id: &str) {
+        let mut owners = self.goal_owners.lock().unwrap();
+        owners.retain(|_, owner| owner != thread_id);
+        owners.insert(session.to_string(), thread_id.to_string());
+    }
+
+    /// Suit une session ouverte jusqu'à la fin de la réponse. `depart` ouvre un
+    /// tour ; sans lui, Codex en a déjà commencé un.
+    async fn mener(&self, req: SendRequest, session: String, connection: ThreadConnection, depart: Option<Value>) -> SendResult {
+        let mode = req.permission_mode.as_deref();
+        connection.set_sandbox(codex_safety(mode).0);
+        let plan = mode == Some("plan") && depart.is_some();
+        let turn = Arc::new(Turn::new(&req, &session, plan, self.active.clone(), self.goals.clone(), self.suite));
+        if let Some(relay) = req.on_interaction.clone() {
+            let human_activity = turn.activity.clone();
+            let request_handler = Arc::new(move |method: String, params: Value| {
+                let relay = Arc::clone(&relay);
+                let wait = human_activity.wait_for_human();
+                Box::pin(async move {
+                    let _wait = wait;
+                    let response = relay(method.clone(), params.clone()).await;
+                    answer_from_interaction(&method, &params, response.as_ref())
+                })
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>>
+            });
+            connection.set_request_handler(request_handler);
+        }
+        let mut scope = TurnScope { connection, turn, released: false };
+        let silence = std::cmp::min(self.idle, Duration::from_secs(15));
+        let (ok, error) = scope.turn.run(&scope.connection, depart, silence, self.stop_wait).await;
+        scope.released = true;
+        SendResult { session_id: Some(session), ok, error }
     }
 
     /// Relecture isolée (plan 080 A2), distincte de `review/start` qui ne
@@ -149,14 +199,7 @@ impl CodexProvider {
 
 impl Default for CodexProvider {
     fn default() -> Self {
-        Self {
-            server: Arc::new(CodexAppServer::new()),
-            active: Arc::new(StdMutex::new(HashMap::new())),
-            settled_models: Arc::new(StdMutex::new(HashMap::new())),
-            goal_owners: Arc::default(),
-            idle: crate::turn_idle::idle_from_env_or(900),
-            stop_wait: Duration::from_secs(5),
-        }
+        Self::with_server(CodexAppServer::new(), crate::turn_idle::idle_from_env_or(900), Duration::from_secs(5), SUITE)
     }
 }
 
@@ -868,18 +911,8 @@ fn parse_codex_catalog(path: &std::path::Path) -> Vec<CodexCatalogModel> {
 #[async_trait]
 
 impl Provider for CodexProvider {
-    fn set_native_event_sink(&self, sink: Arc<dyn Fn(String, Value) + Send + Sync>) {
-        let owners = self.goal_owners.clone();
-        self.server.set_goal_observer(Arc::new(move |method, params| {
-            if let Some(id) = params.get("threadId").or_else(|| params.pointer("/thread/id")).and_then(Value::as_str) {
-                let goal = params.get("goal").cloned().unwrap_or(Value::Null);
-                let cleared = method == "thread/goal/cleared" || goal.is_null();
-                let owner = owners.lock().unwrap().get(id).cloned();
-                let Some(owner) = owner else { return; };
-                sink(owner, json!({"kind":"goal", "__nativeSessionId":id, "cleared":cleared,
-                    "goal":if cleared { Value::Null } else { goal }}));
-            }
-        }));
+    fn set_native_event_sink(&self, sink: NativeSink) {
+        *self.sink.lock().unwrap() = Some(sink);
     }
 
     fn id(&self) -> &str {
@@ -1021,6 +1054,9 @@ impl Provider for CodexProvider {
             };
         }
 
+        if let Some(session) = req.session_id.as_deref() {
+            self.attribuer(session, &req.thread_id);
+        }
         let opts = thread_opts(&req);
         let (codex_id, actual_sandbox, connection) = match open_bound_thread(&self.server, req.session_id.as_deref(), opts).await {
             Ok(result) => result,
@@ -1044,11 +1080,7 @@ impl Provider for CodexProvider {
                 error: Some(message),
             };
         }
-        {
-            let mut owners = self.goal_owners.lock().unwrap();
-            owners.retain(|_, owner| owner != &req.thread_id);
-            owners.insert(codex_id.clone(), req.thread_id.clone());
-        }
+        self.attribuer(&codex_id, &req.thread_id);
         // Switch de modèle « à la codex » : poser le modèle sur le thread
         // AVANT le tour (thread/settings/update, capability experimentalApi).
         // C'est ce qui déclenche l'auto-compaction quand l'historique dépasse
@@ -1082,128 +1114,6 @@ impl Provider for CodexProvider {
             }
         }
 
-        let (sandbox, _) = codex_safety(req.permission_mode.as_deref());
-        connection.set_sandbox(sandbox);
-        let activity = crate::turn_idle::TurnActivity::new();
-        if let Some(relay) = req.on_interaction.clone() {
-            let human_activity = activity.clone();
-            let request_handler = Arc::new(move |method: String, params: Value| {
-                let relay = Arc::clone(&relay);
-                let wait = human_activity.wait_for_human();
-                Box::pin(async move {
-                    let _wait = wait;
-                    let response = relay(method.clone(), params.clone()).await;
-                    answer_from_interaction(&method, &params, response.as_ref())
-                })
-                    as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>>
-            });
-            connection.set_request_handler(request_handler);
-        }
-
-        if let Ok(mut a) = self.active.lock() {
-            a.insert(
-                req.thread_id.clone(),
-                ActiveTurn {
-                    codex_id: codex_id.clone(),
-                    turn_id: None,
-                },
-            );
-        }
-
-        let (done_tx, mut done_rx) = oneshot::channel::<(bool, Option<String>)>();
-        let done_slot = Arc::new(StdMutex::new(Some(done_tx)));
-        let finished = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stopped_handler = Arc::clone(&stopped);
-        let mut scope = TurnScope {
-            connection, active: Arc::clone(&self.active), thread_id: req.thread_id.clone(),
-            finished: Arc::clone(&finished), released: false,
-        };
-        let map_state = Arc::new(StdMutex::new(TurnMapState::default()));
-        let on_event = Arc::clone(&req.on_event);
-        let active = Arc::clone(&self.active);
-        let thread_id = req.thread_id.clone();
-        let codex_for_h = codex_id.clone();
-        let finished2 = Arc::clone(&finished);
-        let done_slot2 = Arc::clone(&done_slot);
-        // Signe de vie du CLI : toute notification, y compris les deltas de
-        // sortie et de raisonnement, repousse le filet anti-figé (turn_idle).
-        let activity_handler = activity.clone();
-        let map_for_recovery = map_state.clone();
-        let (completion_hint, completion_hints) = tokio::sync::watch::channel(None);
-
-        let handler: Arc<dyn Fn(&str, &Value) + Send + Sync> = Arc::new(move |method, params| {
-            if params["__transportFailure"] != true {
-                let expected = map_state.lock().ok().and_then(|state| state.native_turn_id.clone());
-                if method == "codex/event/task_complete" {
-                    if let Some(id) = crate::codex_supervision::legacy_completion_turn(params, &codex_for_h, expected.as_deref()) {
-                        // Duplicate hints must not postpone the original deadline.
-                        if completion_hint.borrow().is_none() {
-                            completion_hint.send_replace(Some((id.to_string(), tokio::time::Instant::now() + Duration::from_millis(750), params.pointer("/msg/last_agent_message").and_then(Value::as_str).map(str::to_string))));
-                        }
-                    }
-                    return;
-                }
-                if let (Some(expected), Some(actual)) = (expected.as_deref(), crate::codex_supervision::notification_turn_id(params)) {
-                    if expected != actual { return; }
-                }
-            }
-            if method == "turn/completed" && params["__transportFailure"] != true { stopped_handler.store(true, Ordering::SeqCst); }
-            if finished2.load(Ordering::SeqCst) { return; }
-            activity_handler.bump();
-            if method == "turn/started" {
-                if let Some(tid) = params.pointer("/turn/id").and_then(|v| v.as_str()) {
-                    if let Ok(mut a) = active.lock() {
-                        a.insert(
-                            thread_id.clone(),
-                            ActiveTurn {
-                                codex_id: codex_for_h.clone(),
-                                turn_id: Some(tid.to_string()),
-                            },
-                        );
-                    }
-                }
-            }
-            let events = {
-                let Ok(mut st) = map_state.lock() else {
-                    return;
-                };
-                map_turn_notification(method, params, &mut st)
-            };
-            for ev in events {
-                let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                if kind == "done" || kind == "error" {
-                    if finished2.swap(true, Ordering::SeqCst) {
-                        continue;
-                    }
-                    let ok =
-                        kind == "done" && ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let err = if ok {
-                        None
-                    } else {
-                        Some(
-                            ev.get("result")
-                                .or_else(|| ev.get("message"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("échec")
-                                .to_string(),
-                        )
-                    };
-                    on_event(ev);
-                    // complete oneshot from sync context
-                    if let Ok(mut slot) = done_slot2.lock() {
-                        if let Some(tx) = slot.take() {
-                            let _ = tx.send((ok, err));
-                        }
-                    }
-                } else {
-                    on_event(ev);
-                }
-            }
-        });
-
-        scope.connection.set_handler(handler.clone());
-
         let mut turn_params = json!({
             "threadId": codex_id,
             "input": build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref()),
@@ -1222,89 +1132,18 @@ impl Provider for CodexProvider {
                     .insert("collaborationMode".into(), plan_mode);
             }
         }
-        // Cancellation is a branch of this future, so no watcher survives it.
-        // It also covers a turn accepted without a turn/start RPC reply.
-        let started = tokio::select! {
-            biased;
-            response = scope.connection.request("turn/start", turn_params) => response,
-            _ = cancellation_requested(&req.is_cancelled) => Err("annulation demandée".into()),
-        };
-        if let Ok(response) = &started {
-            if let Some(turn_id) = response.pointer("/turn/id").and_then(Value::as_str) {
-                if let Ok(mut active) = self.active.lock() {
-                    if let Some(turn) = active.get_mut(&req.thread_id) { turn.turn_id = Some(turn_id.into()); }
-                }
-                if let Ok(mut map) = map_for_recovery.lock() {
-                    map.native_turn_id = Some(turn_id.into());
-                }
-            }
-        }
-        let result = match started {
-            Err(error) => (false, Some(error)),
-            Ok(_) => tokio::select! {
-                biased;
-                _ = crate::codex_supervision::recover_legacy_completion(completion_hints, &scope.connection, &codex_id, &map_for_recovery, handler.clone()) => {
-                    done_rx.await.unwrap_or((false, Some("connexion Codex fermée".into())))
-                },
-                _ = crate::codex_supervision::reconcile_native_turn(
-                    &scope.connection,
-                    &codex_id,
-                    &map_for_recovery,
-                    &activity,
-                    std::cmp::min(self.idle, Duration::from_secs(15)),
-                    handler.clone(),
-                    req.on_event.clone(),
-                ) => {
-                    done_rx.await.unwrap_or((false, Some("connexion Codex fermée".into())))
-                },
-                result = &mut done_rx => match result {
-                    Ok(result) => result,
-                    Err(_) => (false, Some("connexion Codex fermée".into())),
-                },
-                _ = cancellation_requested(&req.is_cancelled) => (false, Some("annulation demandée".into())),
-            },
-        };
-        let local_stop = !result.0 && !stopped.load(Ordering::SeqCst);
-        let report_local_stop = local_stop && !finished.swap(true, Ordering::SeqCst);
-        let result = if local_stop {
-            let turn_id = self.active.lock().ok()
-                .and_then(|a| a.get(&req.thread_id).and_then(|t| t.turn_id.clone()));
-            {
-                let wait_stopped = async {
-                    while !stopped.load(Ordering::SeqCst) {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                };
-                tokio::pin!(wait_stopped);
-                let _ = tokio::time::timeout(self.stop_wait, async {
-                    tokio::select! {
-                        biased;
-                        _ = scope.connection.interrupt_turn(turn_id) => {
-                            (&mut wait_stopped).await;
-                        },
-                        _ = &mut wait_stopped => {},
-                    }
-                }).await;
-            }
-            let confirmation = if stopped.load(Ordering::SeqCst) { "arrêt confirmé" } else { "arrêt non confirmé" };
-            (false, Some(format!("{} — {confirmation}", result.1.unwrap_or_else(|| "échec Codex".into()))))
-        } else { result };
-        scope.released = true;
-        if report_local_stop || !finished.swap(true, Ordering::SeqCst) {
-            if (req.is_cancelled)() && !stopped.load(Ordering::SeqCst) {
-                (req.on_event)(crate::acp_session::arret_non_confirme("Codex"));
-            }
-            (req.on_event)(if result.0 {
-                json!({"kind":"done","ok":true,"result":""})
-            } else {
-                json!({"kind":"error","message":result.1.clone().unwrap_or_else(|| "session terminée".into())})
-            });
-        }
+        self.mener(req, codex_id, connection, Some(turn_params)).await
+    }
 
-        SendResult {
-            session_id: Some(codex_id),
-            ok: result.0,
-            error: result.1,
+    fn native_turn(&self, session: &str) -> bool {
+        self.server.attend(session)
+    }
+
+    async fn follow(&self, req: SendRequest) -> SendResult {
+        let session = req.session_id.clone().unwrap_or_default();
+        match self.server.rejoindre(&session) {
+            Some(connection) => self.mener(req, session, connection, None).await,
+            None => SendResult { session_id: req.session_id, ok: false, error: Some("Codex s'est arrêté avant la fin.".into()) },
         }
     }
 
@@ -1313,24 +1152,23 @@ impl Provider for CodexProvider {
     }
 
     async fn interrupt(&self, thread_id: &str) -> bool {
-        let snap = self
-            .active
-            .lock()
-            .ok()
-            .and_then(|g| g.get(thread_id).cloned());
-        let Some(t) = snap else {
+        let tour = self.active.lock().ok().and_then(|tours| tours.get(thread_id).cloned());
+        let Some(ActiveTurn { codex_id, turn_id }) = tour else {
             return false;
         };
-        let Some(turn_id) = t.turn_id else {
-            return false;
+        // Un objectif resté actif ferait repartir Codex au tour suivant.
+        let pause = async {
+            self.goals.is_active(&codex_id)
+                && self.server.request("thread/goal/set", pause_goal(&codex_id)).await.is_ok()
         };
-        self.server
-            .request(
-                "turn/interrupt",
-                json!({"threadId": t.codex_id, "turnId": turn_id}),
-            )
-            .await
-            .is_ok()
+        let arret = async {
+            match &turn_id {
+                Some(turn_id) => self.server.request("turn/interrupt", json!({"threadId": codex_id, "turnId": turn_id})).await.is_ok(),
+                None => false,
+            }
+        };
+        let (pause, arret) = tokio::join!(pause, arret);
+        pause || arret
     }
 
     async fn rewind_session(
@@ -1512,44 +1350,40 @@ impl Provider for CodexProvider {
             .unwrap_or("");
         if name == "goalGet" {
             if let Some(owner) = params.get("threadId").and_then(Value::as_str) {
-                self.goal_owners.lock().unwrap().insert(session_id.to_string(), owner.to_string());
+                self.attribuer(session_id, owner);
             }
             return read_native_goal(&self.server, session_id).await;
         }
-        let codex_id = open_thread(
-            &self.server,
-            Some(session_id),
-            native_open_opts(cwd, &params),
-        )
-        .await?;
+        let mut args = json!({"threadId": session_id});
+        let method = match name {
+            "compact" => "thread/compact/start",
+            "goalClear" => "thread/goal/clear",
+            "goalSet" => {
+                args["status"] = params.get("status").cloned().unwrap_or(json!("active"));
+                // Absents, Codex les garde ; nuls, il les efface.
+                for key in ["objective", "tokenBudget"] {
+                    if let Some(value) = params.get(key).filter(|value| !value.is_null()) {
+                        args[key] = value.clone();
+                    }
+                }
+                "thread/goal/set"
+            }
+            _ => return Err(format!("commande Codex inconnue: {name}")),
+        };
         if let Some(owner) = params.get("threadId").and_then(Value::as_str) {
-            self.goal_owners.lock().unwrap().insert(codex_id.clone(), owner.to_string());
+            self.attribuer(session_id, owner);
         }
-        match name {
-            "compact" => {
-                self.server
-                    .request("thread/compact/start", json!({"threadId": codex_id}))
-                    .await
-            }
-            "goalSet" => self
-                .server
-                .request(
-                    "thread/goal/set",
-                    json!({
-                        "threadId": codex_id,
-                        "objective": params.get("objective").cloned().unwrap_or(Value::Null),
-                        "status": params.get("status").cloned().unwrap_or(json!("active")),
-                        "tokenBudget": params.get("tokenBudget").cloned().unwrap_or(Value::Null),
-                    }),
-                )
-                .await,
-            "goalClear" => {
-                self.server
-                    .request("thread/goal/clear", json!({"threadId": codex_id}))
-                    .await
-            }
-            _ => Err(format!("commande Codex inconnue: {name}")),
+        // Une session dont l'objectif est actif se remet au travail dès qu'elle
+        // s'ouvre : l'objectif se dit donc d'abord, et une pause ne l'ouvre pas.
+        let ouverte = self.server.has_open_thread(session_id);
+        let result = self.server.request(method, args.clone()).await;
+        let absente = result.as_ref().is_err_and(|refus| !ouverte || refus.contains("thread not found"));
+        let poursuit = !ouverte && name == "goalSet" && args["status"] == "active";
+        if !absente && !poursuit {
+            return result;
         }
+        open_thread(&self.server, Some(session_id), native_open_opts(cwd, &params)).await?;
+        if absente { self.server.request(method, args).await } else { result }
     }
 }
 
@@ -1565,13 +1399,13 @@ impl Provider for CodexProvider {
 /// connexion, donc `send` et `upsertThread` restaient bloqués tout ce temps.
 fn handler_reformulation(
     tx: Arc<StdMutex<Option<oneshot::Sender<Option<String>>>>>,
-) -> Arc<dyn Fn(&str, &Value) + Send + Sync> {
+) -> NotifHandler {
     Arc::new(move |method: &str, params: &Value| {
         let reponse = match method {
             "item/completed" => {
                 let item = params.get("item").unwrap_or(&Value::Null);
                 if item.get("type").and_then(Value::as_str) != Some("agentMessage") {
-                    return;
+                    return true;
                 }
                 Some(
                     item.get("text")
@@ -1584,13 +1418,14 @@ fn handler_reformulation(
             // premier des deux à parler gagne — un `turn/completed` normal
             // qui suit un `item/completed` trouve le canal déjà consommé.
             "turn/completed" => None,
-            _ => return,
+            _ => return true,
         };
         if let Ok(mut slot) = tx.lock() {
             if let Some(sender) = slot.take() {
                 let _ = sender.send(reponse);
             }
         }
+        true
     })
 }
 
@@ -1598,7 +1433,7 @@ fn handler_reformulation(
 /// un modèle qui raisonne peut publier un préambule avant son JSON final.
 fn handler_review(
     tx: Arc<StdMutex<Option<oneshot::Sender<Result<String, String>>>>>,
-) -> Arc<dyn Fn(&str, &Value) + Send + Sync> {
+) -> NotifHandler {
     let last = Arc::new(StdMutex::new(String::new()));
     Arc::new(move |method: &str, params: &Value| {
         let resultat = match method {
@@ -1611,7 +1446,7 @@ fn handler_review(
                         *slot = text.to_string();
                     }
                 }
-                return;
+                return true;
             }
             "turn/completed" => {
                 let status = params
@@ -1631,13 +1466,14 @@ fn handler_review(
                     Ok(text)
                 }
             }
-            _ => return,
+            _ => return true,
         };
         if let Ok(mut slot) = tx.lock() {
             if let Some(sender) = slot.take() {
                 let _ = sender.send(resultat);
             }
         }
+        true
     })
 }
 
@@ -1694,10 +1530,7 @@ mod command_tests {
         assert!(systeme.contains("Rédige"), "{systeme}");
     }
 
-    fn canal_reformulation() -> (
-        Arc<dyn Fn(&str, &Value) + Send + Sync>,
-        oneshot::Receiver<Option<String>>,
-    ) {
+    fn canal_reformulation() -> (NotifHandler, oneshot::Receiver<Option<String>>) {
         let (tx, rx) = oneshot::channel::<Option<String>>();
         (handler_reformulation(Arc::new(StdMutex::new(Some(tx)))), rx)
     }

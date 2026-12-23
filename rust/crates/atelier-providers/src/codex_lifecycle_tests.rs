@@ -1,16 +1,9 @@
 use super::*;
 use crate::codex_rpc::tests::FakeCodex;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn provider(fake: &FakeCodex) -> CodexProvider {
-    CodexProvider {
-        server: Arc::new(fake.server()),
-        active: Arc::default(),
-        settled_models: Arc::default(),
-        goal_owners: Arc::default(),
-        idle: Duration::from_millis(100),
-        stop_wait: Duration::from_millis(150),
-    }
+    CodexProvider::with_server(fake.server(), Duration::from_millis(100), Duration::from_millis(150), Duration::from_millis(200))
 }
 fn request(
     events: Arc<StdMutex<Vec<Value>>>,
@@ -167,12 +160,8 @@ async fn completed_turn_leaves_no_cancellation_watcher() {
     let provider = provider(&fake);
     let events = Arc::default();
     let probes = Arc::new(AtomicUsize::new(0));
-    assert!(
-        provider
-            .send(request(events, probes.clone(), Arc::default()))
-            .await
-            .ok
-    );
+    let result = provider.send(request(events, probes.clone(), Arc::default())).await;
+    assert!(result.ok, "{:?}", result.error);
     let count = probes.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(probes.load(Ordering::SeqCst), count);
@@ -685,6 +674,305 @@ async fn goal_created_on_first_turn_has_an_atelier_owner_before_send_returns() {
     assert_eq!(goals.len(), 1);
     assert_eq!(goals[0].0, "ui");
     assert_eq!(goals[0].1["goal"]["objective"], "first turn");
+}
+
+fn textes(events: &StdMutex<Vec<Value>>) -> Vec<String> {
+    events.lock().unwrap().iter().filter(|event| event["kind"] == "text")
+        .map(|event| event["text"].as_str().unwrap().to_string()).collect()
+}
+fn fins(events: &StdMutex<Vec<Value>>) -> Vec<Value> {
+    events.lock().unwrap().iter().filter(|event| matches!(event["kind"].as_str(), Some("done" | "error"))).cloned().collect()
+}
+async fn attends(quoi: &str, pret: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !pret() { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }).await.unwrap_or_else(|_| panic!("jamais arrivé : {quoi}"));
+}
+fn pauses(fake: &FakeCodex) -> usize {
+    fake.requests().iter().filter(|r| r["method"] == "thread/goal/set" && r["params"]["status"] == "paused").count()
+}
+
+/// Un objectif actif fait repartir Codex tout seul : ses tours natifs qui
+/// s'enchaînent ne font qu'une réponse, qui finit avec le dernier.
+#[tokio::test]
+async fn un_objectif_se_poursuit_dans_une_seule_reponse() {
+    let fake = FakeCodex::new("objectif");
+    let provider = provider(&fake);
+    let events = Arc::new(StdMutex::new(vec![]));
+    let result = provider.send(request(events.clone(), Arc::default(), Arc::default())).await;
+    assert!(result.ok, "{:?}", result.error);
+    assert_eq!(textes(&events), ["Un", "Deux"]);
+    assert_eq!(fins(&events).len(), 1);
+    assert_eq!(events.lock().unwrap().last().unwrap()["kind"], "done");
+    assert_eq!(interrupts(&fake) + pauses(&fake), 0);
+}
+
+/// Entre deux tours natifs, aucun ne peut prendre un message : il attend la
+/// suite, puis la vise.
+#[tokio::test]
+async fn un_message_pendant_un_objectif_vise_le_tour_natif_qui_suit() {
+    let fake = FakeCodex::new("objectif-long");
+    let provider = Arc::new(provider(&fake));
+    let events = Arc::new(StdMutex::new(vec![]));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let req = request(events.clone(), Arc::default(), cancelled.clone());
+    let p = provider.clone();
+    let send = tokio::spawn(async move { p.send(req).await });
+    attends("la suite", || textes(&events).len() == 2).await;
+    let message = SteerRequest { thread_id: "ui".into(), prompt: "précision".into(), inputs: None, consigne: None };
+    assert_eq!(provider.steer(&message).await, SteerOutcome::Taken);
+    let steer = fake.requests().into_iter().find(|r| r["method"] == "turn/steer").unwrap();
+    assert_eq!(steer["params"]["expectedTurnId"], "suite");
+    cancelled.store(true, Ordering::SeqCst);
+    send.await.unwrap();
+}
+
+/// Stop vaut pour tout le travail : l'objectif se met en pause, et la suite
+/// que Codex avait déjà lancée s'arrête aussi.
+#[tokio::test]
+async fn stop_arrete_la_poursuite_et_met_l_objectif_en_pause() {
+    for (mode, avant) in [("objectif-long", 2), ("objectif-creux", 1)] {
+        let fake = FakeCodex::new(mode);
+        let mut provider = provider(&fake);
+        provider.stop_wait = Duration::from_secs(2);
+        let provider = Arc::new(provider);
+        let events = Arc::new(StdMutex::new(vec![]));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let req = request(events.clone(), Arc::default(), cancelled.clone());
+        let p = provider.clone();
+        let send = tokio::spawn(async move { p.send(req).await });
+        attends(mode, || textes(&events).len() == avant).await;
+        cancelled.store(true, Ordering::SeqCst);
+        let result = send.await.unwrap();
+        assert!(result.error.as_deref().is_some_and(|e| e.contains("arrêt confirmé")), "{mode}: {result:?}");
+        assert_eq!((pauses(&fake), interrupts(&fake)), (1, 1), "{mode}");
+        let arret = fake.requests().into_iter().find(|r| r["method"] == "turn/interrupt").unwrap();
+        assert_eq!(arret["params"]["turnId"], "suite", "{mode}");
+        assert_eq!(fins(&events).len(), 1, "{mode}");
+    }
+}
+
+/// Le Stop du runtime n'attend pas la réponse : il met lui aussi l'objectif en
+/// pause, sinon Codex repartirait.
+#[tokio::test]
+async fn l_interruption_directe_met_aussi_l_objectif_en_pause() {
+    let fake = FakeCodex::new("objectif-long");
+    let provider = Arc::new(provider(&fake));
+    let events = Arc::new(StdMutex::new(vec![]));
+    let req = request(events.clone(), Arc::default(), Arc::default());
+    let p = provider.clone();
+    let send = tokio::spawn(async move { p.send(req).await });
+    attends("la suite", || textes(&events).len() == 2).await;
+    assert!(provider.interrupt("ui").await);
+    let result = tokio::time::timeout(Duration::from_secs(2), send).await.unwrap().unwrap();
+    assert!(!result.ok);
+    assert_eq!((pauses(&fake), interrupts(&fake)), (1, 1));
+    assert_eq!(fins(&events)[0]["result"], "tour interrompu");
+}
+
+/// Un tour qu'un Stop n'a pas pu confirmer finit parfois après coup, quand le
+/// suivant s'ouvre : sa fin n'est pas celle de la nouvelle réponse.
+#[tokio::test]
+async fn la_fin_tardive_d_un_ancien_tour_ne_ferme_pas_le_nouveau() {
+    let fake = FakeCodex::new("fin-tardive");
+    let events = Arc::new(StdMutex::new(vec![]));
+    let result = provider(&fake).send(request(events.clone(), Arc::default(), Arc::default())).await;
+    assert!(result.ok, "{:?}", result.error);
+    assert_eq!(textes(&events), ["Réponse"]);
+    assert_eq!(events.lock().unwrap().last().unwrap()["kind"], "done");
+}
+
+/// Codex refuse le tour, ou meurt : rien ne reste à arrêter, l'échec se dit
+/// tout de suite et dans ses mots.
+#[tokio::test]
+async fn un_depart_refuse_ou_un_codex_mort_se_disent_sans_attendre() {
+    for (mode, attendu) in [("depart-refuse", "modèle inconnu"), ("meurt", "codex app-server terminé")] {
+        let fake = FakeCodex::new(mode);
+        let mut provider = provider(&fake);
+        provider.stop_wait = Duration::from_secs(3);
+        let events = Arc::new(StdMutex::new(vec![]));
+        let debut = tokio::time::Instant::now();
+        let result = provider.send(request(events.clone(), Arc::default(), Arc::default())).await;
+        assert_eq!(result.error.as_deref(), Some(attendu), "{mode}");
+        assert!(debut.elapsed() < Duration::from_millis(1500), "{mode}: {:?}", debut.elapsed());
+        assert_eq!(fins(&events).len(), 1, "{mode}");
+    }
+}
+
+/// Ce que Codex annonce à Atelier hors de toute réponse.
+fn annonces(provider: &CodexProvider) -> Arc<StdMutex<Vec<(String, Value)>>> {
+    let annonces: Arc<StdMutex<Vec<(String, Value)>>> = Arc::default();
+    let sink = annonces.clone();
+    provider.set_native_event_sink(Arc::new(move |id, event| sink.lock().unwrap().push((id, event))));
+    annonces
+}
+fn tours_seuls(annonces: &StdMutex<Vec<(String, Value)>>) -> Vec<Value> {
+    annonces.lock().unwrap().iter().filter(|(id, event)| id == "ui" && event["kind"] == "native_turn").map(|(_, e)| e.clone()).collect()
+}
+fn demandes(fake: &FakeCodex) -> Vec<String> {
+    fake.requests().iter().filter_map(|r| r["method"].as_str()).filter(|m| !m.starts_with("initialize")).map(str::to_string).collect()
+}
+fn commande(suite: Value) -> Value {
+    let mut params = json!({"threadId":"ui","sessionId":"native","projectRoot":"/tmp","permissionMode":"default"});
+    params.as_object_mut().unwrap().extend(suite.as_object().unwrap().clone());
+    params
+}
+/// Suit ce que Codex fait seul, comme le ferait le runtime.
+async fn suit(provider: &CodexProvider, cancel: bool) -> (SendResult, Arc<StdMutex<Vec<Value>>>) {
+    let events = Arc::new(StdMutex::new(vec![]));
+    let mut req = request(events.clone(), Arc::default(), Arc::new(AtomicBool::new(cancel)));
+    req.session_id = Some("native".into());
+    // Le mode plan vaut pour un message, pas pour ce que Codex fait de lui-même.
+    req.permission_mode = Some("plan".into());
+    let result = tokio::time::timeout(Duration::from_secs(3), provider.follow(req)).await.expect("suivi sans fin");
+    (result, events)
+}
+
+/// Un objectif fixé au repos met Codex au travail sans qu'aucun message parte :
+/// il l'annonce, et la réponse qui le suit n'en manque rien.
+#[tokio::test]
+async fn un_objectif_fixe_au_repos_s_annonce_et_se_suit() {
+    let fake = FakeCodex::new("fidele");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    provider.native_command("goalSet", commande(json!({"objective":"o","tokenBudget":null}))).await.unwrap();
+    attends("le tour seul", || !tours_seuls(&annonces).is_empty()).await;
+    assert_eq!(tours_seuls(&annonces)[0]["objective"], "o");
+    assert!(provider.native_turn("native"));
+    // La réponse n'arrive qu'après : le premier tour a déjà fini.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (result, events) = suit(&provider, false).await;
+    assert!(result.ok, "{result:?}");
+    assert_eq!(textes(&events), ["Travail 1", "Travail 2"]);
+    assert_eq!(fins(&events).len(), 1);
+    assert_eq!(tours_seuls(&annonces).len(), 1);
+    assert!(!provider.native_turn("native"));
+}
+
+/// Une compaction est un tour de Codex, qui se montre et finit comme un autre.
+#[tokio::test]
+async fn une_compaction_se_suit_jusqu_a_sa_fin() {
+    let fake = FakeCodex::new("fidele");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    provider.native_command("compact", commande(json!({}))).await.unwrap();
+    attends("la compaction", || !tours_seuls(&annonces).is_empty()).await;
+    assert_eq!(tours_seuls(&annonces)[0]["objective"], Value::Null);
+    let (result, events) = suit(&provider, false).await;
+    assert!(result.ok, "{result:?}");
+    assert!(events.lock().unwrap().iter().any(|e| e["name"] == "__compacted"), "{events:?}");
+    assert_eq!(events.lock().unwrap().last().unwrap()["kind"], "done");
+}
+
+/// Une session pas encore rouverte s'ouvre seulement s'il le faut : la rouvrir
+/// remettrait au travail un objectif qu'on veut justement arrêter.
+#[tokio::test]
+async fn une_pause_n_ouvre_pas_la_session_et_garde_le_budget() {
+    for (nom, params, attendu) in [
+        ("goalSet", json!({"status":"paused","objective":null,"tokenBudget":null}), vec!["thread/goal/set"]),
+        ("goalClear", json!({}), vec!["thread/goal/clear"]),
+        ("goalSet", json!({"status":"active","objective":null,"tokenBudget":null}), vec!["thread/goal/set", "thread/resume"]),
+        ("compact", json!({}), vec!["thread/compact/start", "thread/resume", "thread/compact/start"]),
+    ] {
+        let fake = FakeCodex::new("fidele-actif");
+        let provider = provider(&fake);
+        let result = provider.native_command(nom, commande(params)).await.unwrap();
+        assert_eq!(demandes(&fake), attendu);
+        if nom == "goalSet" {
+            assert_eq!((&result["goal"]["objective"], &result["goal"]["tokenBudget"]), (&json!("finir"), &json!(500000)));
+        }
+    }
+}
+
+/// Rouvrir la session relance l'objectif avant que le message parte : Codex le
+/// joint au travail en cours, et tout tient dans une seule réponse.
+#[tokio::test]
+async fn un_message_rejoint_le_travail_que_codex_a_repris_seul() {
+    let fake = FakeCodex::new("fidele-actif");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    let events = Arc::new(StdMutex::new(vec![]));
+    let mut req = request(events.clone(), Arc::default(), Arc::default());
+    req.session_id = Some("native".into());
+    let result = provider.send(req).await;
+    assert!(result.ok, "{:?}", result.error);
+    let mut textes = textes(&events);
+    textes.sort();
+    assert_eq!(textes, ["Réponse", "Travail 1", "Travail 2"]);
+    assert_eq!(fins(&events).len(), 1);
+    assert!(tours_seuls(&annonces).len() <= 1);
+    assert!(!provider.native_turn("native"));
+}
+
+/// Codex tarde à enchaîner : la réponse est finie, la suite en ouvre une autre.
+#[tokio::test]
+async fn une_suite_trop_tardive_ouvre_une_autre_reponse() {
+    let fake = FakeCodex::new("fidele-lent");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    provider.native_command("goalSet", commande(json!({"objective":"o"}))).await.unwrap();
+    for travail in ["Travail 1", "Travail 2"] {
+        attends(travail, || provider.native_turn("native")).await;
+        let (result, events) = suit(&provider, false).await;
+        assert!(result.ok, "{result:?}");
+        assert_eq!(textes(&events), [travail]);
+    }
+    assert_eq!(tours_seuls(&annonces).len(), 2);
+}
+
+/// Une demande d'accord attend la réponse qui la montrera, au lieu d'être
+/// tranchée sans personne.
+#[tokio::test]
+async fn un_accord_demande_avant_le_suivi_attend_la_reponse() {
+    let fake = FakeCodex::new("fidele-accord");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    provider.native_command("goalSet", commande(json!({"objective":"o"}))).await.unwrap();
+    attends("le tour seul", || !tours_seuls(&annonces).is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let reponses = |fake: &FakeCodex| fake.requests().into_iter().filter(|r| r["id"] == 77).collect::<Vec<_>>();
+    assert!(reponses(&fake).is_empty(), "{:?}", reponses(&fake));
+    let events = Arc::new(StdMutex::new(vec![]));
+    let demandes = Arc::new(AtomicUsize::new(0));
+    let vues = demandes.clone();
+    let mut req = request(events.clone(), Arc::default(), Arc::default());
+    req.session_id = Some("native".into());
+    req.on_interaction = Some(Arc::new(move |_, _| {
+        vues.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Some(json!({"allow":true})) })
+    }));
+    let result = tokio::time::timeout(Duration::from_secs(3), provider.follow(req)).await.unwrap();
+    assert!(result.ok, "{result:?}");
+    assert_eq!(demandes.load(Ordering::SeqCst), 2);
+    assert!(reponses(&fake).iter().all(|r| r["result"]["decision"] == "accept"), "{:?}", reponses(&fake));
+}
+
+/// Stop sur un travail que Codex a commencé seul : l'objectif se met en pause.
+/// Abandonner ce qu'aucune conversation ne peut montrer passe par là aussi.
+#[tokio::test]
+async fn un_travail_commence_seul_s_arrete_pour_de_bon() {
+    let fake = FakeCodex::new("fidele-long");
+    let provider = provider(&fake);
+    let annonces = annonces(&provider);
+    provider.native_command("goalSet", commande(json!({"objective":"o"}))).await.unwrap();
+    attends("le tour seul", || !tours_seuls(&annonces).is_empty()).await;
+    let (result, events) = suit(&provider, true).await;
+    assert!(!result.ok);
+    assert_eq!((pauses(&fake), interrupts(&fake)), (1, 1));
+    assert_eq!(fins(&events).len(), 1);
+    assert!(!provider.native_turn("native"));
+}
+
+/// Codex mort avant le suivi : la réponse le dit et finit.
+#[tokio::test]
+async fn suivre_un_codex_mort_finit_aussitot() {
+    let fake = FakeCodex::new("fidele-long");
+    let provider = provider(&fake);
+    provider.native_command("goalSet", commande(json!({"objective":"o"}))).await.unwrap();
+    let _ = annonces(&provider);
+    let _ = provider.server.request("exit", json!({})).await;
+    let (result, _) = suit(&provider, false).await;
+    assert!(!result.ok && result.error.is_some(), "{result:?}");
 }
 
 fn review_request(model: &str, effort: &str) -> ReviewRequest {

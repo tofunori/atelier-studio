@@ -142,7 +142,6 @@ pub fn map_turn_notification(method: &str, params: &Value, state: &mut TurnMapSt
             state.said.clear();
             state.thought = OpenThought::default();
             state.message = OpenMessage::default();
-            state.output_before = None;
             state.open_items.clear();
             state.command_outputs.clear();
             state.native_turn_id = params
@@ -515,14 +514,19 @@ fn resume_message(state: &mut TurnMapState) -> Option<Value> {
     (!message.written.is_empty()).then(|| json!({"kind": "delta", "text": message.written}))
 }
 
-/// Place prise par le dernier appel dans la fenêtre du modèle, et sortie du
-/// tour. Les anciens Codex écrivaient les mêmes comptes en `snake_case`.
+/// Place prise par le dernier appel dans la fenêtre du modèle, et sortie de la
+/// réponse, dont un objectif fait parfois plusieurs tours. Les anciens Codex
+/// écrivaient les mêmes comptes en `snake_case`.
 fn usage(state: &mut TurnMapState, info: &Value) -> Option<Value> {
     let read = |paths: &[&str]| paths.iter().find_map(|path| info.pointer(path)?.as_u64());
     let context = read(&["/last/totalTokens", "/last_token_usage/total_tokens", "/totalTokens"])?;
     let last = read(&["/last/outputTokens", "/last_token_usage/output_tokens"]);
     let output = match read(&["/total/outputTokens", "/total_token_usage/output_tokens"]) {
         Some(total) => {
+            // Avant le premier tour, Codex redit le compte des réponses passées.
+            if state.native_turn_id.is_none() {
+                state.output_before = Some(total);
+            }
             let before = *state.output_before.get_or_insert(total.saturating_sub(last.unwrap_or(total)));
             Some(total.saturating_sub(before))
         }
@@ -1844,6 +1848,9 @@ mod tests {
         assert_eq!(usage_apres(&mut st, compte(912_000, 9_000, 61_000, 400)),
             json!({"context": 61_000, "output": 400, "cost": null, "turns": null, "window": 272_000}));
         assert_eq!(usage_apres(&mut st, compte(975_000, 9_700, 63_000, 700))["output"], 1_100);
+        // Un objectif enchaîne les tours : c'est toujours la même réponse.
+        map_turn_notification("turn/started", &json!({"turn": {"id": "v"}}), &mut st);
+        assert_eq!(usage_apres(&mut st, compte(975_500, 9_750, 63_000, 50))["output"], 1_150);
         // Une fenêtre inconnue ne s'invente pas ; un compte absent ne vide pas la jauge.
         let mut sans = compte(976_000, 9_800, 64_000, 100);
         sans["tokenUsage"]["modelContextWindow"] = Value::Null;
@@ -1851,9 +1858,24 @@ mod tests {
         assert_eq!(usage_apres(&mut st, json!({"tokenUsage": {"total": {}, "last": {}}})), Value::Null);
     }
 
+    /// À la reprise d'une session, Codex redit le compte de sa dernière réponse :
+    /// la jauge s'en sert, la sortie de la réponse qui commence n'en compte rien.
+    #[test]
+    fn le_compte_redit_a_la_reprise_ne_gonfle_pas_la_sortie() {
+        let mut st = TurnMapState::default();
+        let compte = |sorti: u64, dernier: u64| json!({"tokenUsage": {
+            "total": {"totalTokens": 900_000, "outputTokens": sorti},
+            "last": {"totalTokens": 61_000, "outputTokens": dernier}}});
+        let redit = usage_apres(&mut st, compte(9_000, 400));
+        assert_eq!((redit["context"].as_u64(), redit["output"].as_u64()), (Some(61_000), Some(0)));
+        map_turn_notification("turn/started", &json!({"turn": {"id": "u"}}), &mut st);
+        assert_eq!(usage_apres(&mut st, compte(9_250, 250))["output"], 250);
+    }
+
     #[test]
     fn la_jauge_d_un_ancien_codex() {
         let mut st = TurnMapState::default();
+        map_turn_notification("turn/started", &json!({"turn": {"id": "u"}}), &mut st);
         assert_eq!(
             usage_apres(&mut st, json!({"info": {
                 "last_token_usage": {"total_tokens": 12345, "output_tokens": 78},

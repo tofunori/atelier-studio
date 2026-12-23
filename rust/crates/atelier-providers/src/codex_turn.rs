@@ -1,0 +1,485 @@
+//! Une réponse d'Atelier, côté Codex. Un objectif actif fait repartir Codex de
+//! lui-même dès qu'il finit : ces tours natifs qui s'enchaînent ne font qu'une
+//! réponse, avec un seul Stop.
+
+use crate::codex_parse::{map_turn_notification, TurnMapState};
+use crate::codex_rpc::ThreadConnection;
+use crate::codex_supervision::{
+    legacy_completion_turn, notification_turn_id, reconcile_native_turn, recover_legacy_completion, CompletionHint,
+};
+use crate::traits::SendRequest;
+use crate::turn_idle::TurnActivity;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+/// Codex enchaîne en vingt millisecondes. Passé ce délai, l'objectif a beau
+/// être actif, rien ne repart.
+pub const SUITE: Duration = Duration::from_millis(1500);
+/// Le temps qu'une suite déjà décidée se montre, quand l'objectif vient d'être
+/// mis en pause.
+const DEJA_DECIDEE: Duration = Duration::from_millis(150);
+/// Attente de `turn/completed` quand seule l'ancienne annonce de fin est venue.
+const ANCIENNE_FIN: Duration = Duration::from_millis(750);
+const ANNULE: &str = "annulation demandée";
+
+fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Où viser un message en route ou un Stop, par conversation d'Atelier.
+#[derive(Clone)]
+pub struct ActiveTurn {
+    pub codex_id: String,
+    pub turn_id: Option<String>,
+}
+pub type ActiveTurns = Arc<Mutex<HashMap<String, ActiveTurn>>>;
+
+/// L'objectif de chaque session, tel que Codex l'a dit en dernier.
+#[derive(Clone, Default)]
+pub struct Goals(Arc<Mutex<HashMap<String, Value>>>);
+
+impl Goals {
+    pub fn note(&self, session: &str, goal: &Value) {
+        let mut goals = verrou(&self.0);
+        if goal.is_null() {
+            goals.remove(session);
+        } else {
+            goals.insert(session.to_string(), goal.clone());
+        }
+    }
+
+    fn status(&self, session: &str) -> String {
+        verrou(&self.0).get(session).and_then(|goal| goal["status"].as_str()).unwrap_or("").to_string()
+    }
+
+    /// Ce que Codex poursuit de lui-même.
+    pub fn objective(&self, session: &str) -> Value {
+        let objectif = verrou(&self.0).get(session).filter(|goal| goal["status"] == "active").map(|goal| goal["objective"].clone());
+        objectif.unwrap_or_default()
+    }
+
+    /// Codex repartira de lui-même à la fin de son tour.
+    pub fn is_active(&self, session: &str) -> bool {
+        self.status(session) == "active"
+    }
+
+    /// Actif, ou mis en pause : une suite a pu être décidée juste avant.
+    fn is_alive(&self, session: &str) -> bool {
+        matches!(self.status(session).as_str(), "active" | "paused")
+    }
+}
+
+/// Demande à Codex de ne plus poursuivre l'objectif, sans le perdre.
+pub fn pause_goal(session: &str) -> Value {
+    json!({"threadId": session, "status": "paused"})
+}
+
+type Fin = (bool, Option<String>);
+
+#[derive(Default)]
+struct Etat {
+    map: TurnMapState,
+    /// Codex a pris le message. Avant, une fin est celle d'un tour plus ancien,
+    /// qu'un Stop n'avait pas pu confirmer.
+    pris: bool,
+    /// Un tour natif travaille, ou vient d'être demandé.
+    tourne: bool,
+    /// Fin d'un tour natif, gardée le temps de savoir si Codex enchaîne.
+    retenue: Option<Value>,
+    echeance: Option<Instant>,
+    /// Plus rien ne s'écrit : la fin est là, ou un Stop a repris la réponse.
+    clos: bool,
+    /// Un Stop suit encore Codex, sans rien montrer.
+    arret: bool,
+    /// La connexion est morte.
+    perdu: bool,
+    /// Fin dite à l'interface.
+    fin: Option<Fin>,
+}
+
+impl Etat {
+    /// Le tour natif à arrêter. Une fin gardée est celle d'un autre.
+    fn en_cours(&self) -> Option<String> {
+        self.map.native_turn_id.clone().filter(|_| self.retenue.is_none())
+    }
+}
+
+pub struct Turn {
+    pub codex_id: String,
+    pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
+    pub activity: TurnActivity,
+    thread_id: String,
+    /// Un tour de plan ne fait pas avancer l'objectif.
+    plan: bool,
+    is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    active: ActiveTurns,
+    goals: Goals,
+    suite: Duration,
+    etat: Mutex<Etat>,
+    /// Un seul écrit à la fois : rien ne suit la fin.
+    parole: Mutex<()>,
+    /// Le tour natif, ou la réponse, a commencé ou fini.
+    signal: watch::Sender<()>,
+    indice: watch::Sender<CompletionHint>,
+}
+
+impl Turn {
+    pub fn new(req: &SendRequest, codex_id: &str, plan: bool, active: ActiveTurns, goals: Goals, suite: Duration) -> Self {
+        verrou(&active).insert(req.thread_id.clone(), ActiveTurn { codex_id: codex_id.to_string(), turn_id: None });
+        Self {
+            codex_id: codex_id.to_string(),
+            on_event: Arc::clone(&req.on_event),
+            activity: TurnActivity::new(),
+            thread_id: req.thread_id.clone(),
+            plan,
+            is_cancelled: Arc::clone(&req.is_cancelled),
+            active, goals, suite,
+            etat: Mutex::default(),
+            parole: Mutex::default(),
+            signal: watch::channel(()).0,
+            indice: watch::channel(None).0,
+        }
+    }
+
+    fn etat(&self) -> MutexGuard<'_, Etat> {
+        verrou(&self.etat)
+    }
+
+    /// Le tour natif suivi.
+    pub fn native_id(&self) -> Option<String> {
+        self.etat().map.native_turn_id.clone()
+    }
+
+    pub fn already_said(&self, item: &Value) -> bool {
+        self.etat().map.already_said(item)
+    }
+
+    pub fn hints(&self) -> watch::Receiver<CompletionHint> {
+        self.indice.subscribe()
+    }
+
+    /// Le tour natif qu'un message en route peut viser. Entre deux, aucun.
+    fn viser(&self, natif: Option<&str>) {
+        if let Some(tour) = verrou(&self.active).get_mut(&self.thread_id) {
+            tour.turn_id = natif.map(str::to_string);
+        }
+    }
+
+    /// Une notification de Codex. Faux si elle n'est pas à cette réponse : un
+    /// tour natif né après sa fin en est une autre.
+    pub fn receive(&self, method: &str, params: &Value) -> bool {
+        let perdu = params["__transportFailure"] == true;
+        if method == "codex/event/task_complete" && !perdu {
+            self.noter_ancienne_fin(params);
+            return true;
+        }
+        let natif = notification_turn_id(params);
+        let _parole = verrou(&self.parole);
+        let mut etat = self.etat();
+        let suivi = etat.map.native_turn_id.clone();
+        let debut = method == "turn/started";
+        let autre = natif.is_some() && suivi.is_some() && natif != suivi.as_deref();
+        if etat.clos && !etat.arret && !perdu && (debut || autre) {
+            return false;
+        }
+        if autre && !debut {
+            return true;
+        }
+        let mut events = map_turn_notification(method, params, &mut etat.map);
+        let mut fin = None;
+        if debut {
+            etat.tourne = true;
+            etat.retenue = None;
+            etat.echeance = None;
+            self.viser(natif);
+        } else if method == "turn/completed" {
+            let dite = events.pop();
+            if perdu {
+                etat.perdu = true;
+                etat.pris = true;
+            }
+            if etat.arret {
+                // Un tour qu'on n'a pas vu commencer n'est pas celui qu'on arrête.
+                etat.tourne &= !perdu && suivi.is_none();
+            } else if !etat.clos {
+                if suivi.is_none() {
+                    etat.map.native_turn_id = natif.map(str::to_string);
+                }
+                fin = dite.and_then(|dite| self.juger(&mut etat, dite));
+            }
+        }
+        let muet = etat.clos && fin.is_none();
+        drop(etat);
+        if !muet {
+            self.activity.bump();
+            for event in events {
+                (self.on_event)(event);
+            }
+        }
+        if let Some(fin) = fin {
+            self.finir(fin);
+        }
+        if debut || method == "turn/completed" {
+            self.indice.send_replace(None);
+            self.signal.send_replace(());
+        }
+        true
+    }
+
+    /// La fin d'un tour natif est celle de la réponse, sauf si Codex enchaîne.
+    fn juger(&self, etat: &mut Etat, fin: Value) -> Option<Value> {
+        if !etat.pris {
+            etat.retenue = Some(fin);
+            return None;
+        }
+        etat.tourne = false;
+        // Un Stop met l'objectif en pause pendant que Codex enchaîne peut-être.
+        let enchaine = self.goals.is_active(&self.codex_id)
+            || (self.goals.is_alive(&self.codex_id) && (self.is_cancelled)());
+        if fin["ok"] == true && !self.plan && enchaine {
+            etat.retenue = Some(fin);
+            etat.echeance = Some(Instant::now() + self.suite);
+            self.viser(None);
+            return None;
+        }
+        etat.clos = true;
+        Some(fin)
+    }
+
+    /// Dit la fin, puis laisse partir `send` : jamais l'inverse.
+    fn finir(&self, event: Value) {
+        let ok = event["ok"] == true;
+        let raison = (!ok).then(|| event["result"].as_str().unwrap_or("échec").to_string());
+        (self.on_event)(event);
+        self.etat().fin = Some((ok, raison));
+        self.signal.send_replace(());
+    }
+
+    /// L'ancienne annonce de fin ne porte pas toujours ses derniers messages :
+    /// elle ne vaut que si `turn/completed` ne vient pas. Une redite ne
+    /// repousse pas l'échéance.
+    fn noter_ancienne_fin(&self, params: &Value) {
+        let natif = self.native_id();
+        let Some(id) = legacy_completion_turn(params, &self.codex_id, natif.as_deref()) else { return };
+        if self.indice.borrow().is_none() && self.etat().tourne {
+            let texte = params.pointer("/msg/last_agent_message").and_then(Value::as_str).map(str::to_string);
+            self.indice.send_replace(Some((id.to_string(), Instant::now() + ANCIENNE_FIN, texte)));
+        }
+    }
+
+    /// Codex a répondu à `turn/start`. S'il travaillait déjà, il a joint le
+    /// message à son tour en cours : c'est celui-là qu'on suit.
+    fn prendre(&self, natif: Option<&str>) {
+        let _parole = verrou(&self.parole);
+        let fin = {
+            let mut etat = self.etat();
+            etat.pris = true;
+            if let Some(natif) = natif.filter(|natif| etat.map.native_turn_id.as_deref() != Some(natif)) {
+                etat.map.native_turn_id = Some(natif.to_string());
+                etat.retenue = None;
+                self.viser(Some(natif));
+            }
+            etat.retenue.take().and_then(|fin| self.juger(&mut etat, fin))
+        };
+        if let Some(fin) = fin {
+            self.finir(fin);
+        }
+    }
+
+    /// Codex n'a pas enchaîné : la fin gardée était la bonne.
+    fn conclure(&self) {
+        let _parole = verrou(&self.parole);
+        let fin = {
+            let mut etat = self.etat();
+            etat.echeance = None;
+            let fin = etat.retenue.take();
+            etat.clos |= fin.is_some();
+            fin
+        };
+        if let Some(fin) = fin {
+            self.finir(fin);
+        }
+    }
+
+    async fn attendre(&self, pret: impl Fn(&Etat) -> bool) {
+        let mut signal = self.signal.subscribe();
+        while !pret(&self.etat()) {
+            if signal.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn annulation(&self) {
+        while !(self.is_cancelled)() {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }
+
+    /// Mène la réponse jusqu'à sa fin. `depart` ouvre le tour natif ; sans lui,
+    /// Codex travaille déjà.
+    pub async fn run(
+        self: &Arc<Self>,
+        connection: &ThreadConnection,
+        depart: Option<Value>,
+        silence: Duration,
+        delai: Duration,
+    ) -> Fin {
+        {
+            let mut etat = self.etat();
+            etat.pris = depart.is_none();
+            etat.tourne = true;
+        }
+        let tour = Arc::clone(self);
+        connection.set_handler(Arc::new(move |method, params| tour.receive(method, params)));
+        let suivi = match depart {
+            Some(depart) => self.ouvrir(connection, depart).await,
+            // Morte avant qu'on la suive, elle n'a plus rien à dire.
+            None if connection.is_closed() => Err("codex app-server terminé".into()),
+            None => Ok(()),
+        };
+        let raison = match suivi {
+            Ok(()) => match self.suivre(connection, silence).await {
+                Ok(fin) => return fin,
+                Err(raison) => raison,
+            },
+            Err(raison) => raison,
+        };
+        if !self.reprendre() {
+            self.attendre(|etat| etat.fin.is_some()).await;
+            return self.etat().fin.clone().unwrap_or((false, Some(raison)));
+        }
+        let annule = (self.is_cancelled)();
+        let message = if annule || (self.etat().tourne && !connection.is_closed()) {
+            let arrete = self.arreter(connection, delai).await;
+            if annule && !arrete {
+                (self.on_event)(crate::acp_session::arret_non_confirme("Codex"));
+            }
+            format!("{raison} — {}", if arrete { "arrêt confirmé" } else { "arrêt non confirmé" })
+        } else {
+            raison
+        };
+        (self.on_event)(json!({"kind":"error","message":message}));
+        (false, Some(message))
+    }
+
+    async fn ouvrir(&self, connection: &ThreadConnection, depart: Value) -> Result<(), String> {
+        let reponse = tokio::select! {
+            biased;
+            reponse = connection.ask("turn/start", depart) => reponse,
+            _ = self.annulation() => return Err(ANNULE.into()),
+        };
+        match reponse {
+            Some(Ok(reponse)) => {
+                self.prendre(reponse.pointer("/turn/id").and_then(Value::as_str));
+                Ok(())
+            }
+            // Refusé, rien n'a commencé : il n'y a rien à arrêter.
+            Some(Err(refus)) => {
+                let mut etat = self.etat();
+                etat.tourne = etat.map.native_turn_id.is_some() && etat.retenue.is_none();
+                Err(refus)
+            }
+            None => Err("Codex turn/start: délai dépassé".into()),
+        }
+    }
+
+    /// Suit Codex d'un tour natif au suivant, jusqu'à la fin de la réponse.
+    async fn suivre(&self, connection: &ThreadConnection, silence: Duration) -> Result<Fin, String> {
+        loop {
+            let echeance = {
+                let etat = self.etat();
+                if let Some(fin) = &etat.fin {
+                    return Ok(fin.clone());
+                }
+                etat.echeance
+            };
+            let sans_suite = async {
+                match echeance {
+                    Some(echeance) => tokio::time::sleep_until(echeance).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = self.attendre(|etat| etat.fin.is_some() || etat.echeance != echeance) => {}
+                _ = self.annulation() => return Err(ANNULE.into()),
+                _ = recover_legacy_completion(self, connection) => {}
+                _ = reconcile_native_turn(self, connection, silence), if echeance.is_none() => {}
+                _ = sans_suite => self.conclure(),
+            }
+        }
+    }
+
+    /// Un Stop ou un départ manqué reprend la réponse : Codex n'y écrit plus.
+    /// Faux si elle finissait déjà.
+    fn reprendre(&self) -> bool {
+        let _parole = verrou(&self.parole);
+        let mut etat = self.etat();
+        let a_temps = !etat.clos;
+        etat.arret |= a_temps;
+        etat.clos = true;
+        a_temps
+    }
+
+    /// Arrête Codex pour de bon : un objectif en cours se met en pause, sinon il
+    /// repartirait au tour suivant. Vrai si plus rien ne travaille.
+    async fn arreter(&self, connection: &ThreadConnection, delai: Duration) -> bool {
+        if connection.is_closed() {
+            return false;
+        }
+        let arret = async {
+            let objectif = self.goals.is_alive(&self.codex_id);
+            let pause = async {
+                if self.goals.is_active(&self.codex_id) {
+                    let _ = connection.request("thread/goal/set", pause_goal(&self.codex_id)).await;
+                }
+            };
+            tokio::join!(pause, self.interrompre(connection));
+            while objectif && tokio::time::timeout(DEJA_DECIDEE, self.attendre(|etat| etat.tourne)).await.is_ok() {
+                self.interrompre(connection).await;
+            }
+        };
+        let _ = tokio::time::timeout(delai, arret).await;
+        let etat = self.etat();
+        !etat.tourne && !etat.perdu
+    }
+
+    /// Interrompt ce que Codex fait. L'accusé de réception ne prouve rien : seule
+    /// la fin du tour natif le fait.
+    async fn interrompre(&self, connection: &ThreadConnection) {
+        loop {
+            let (tourne, natif) = {
+                let etat = self.etat();
+                (etat.tourne, etat.en_cours())
+            };
+            if !tourne {
+                return;
+            }
+            let demande = async {
+                let _ = connection.interrupt_turn(natif.clone()).await;
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                biased;
+                _ = self.attendre(|etat| !etat.tourne || etat.en_cours() != natif) => {}
+                _ = demande => {}
+            }
+        }
+    }
+
+    /// Plus rien ne s'écrit dans cette réponse. Rend le tour natif qu'elle suivait.
+    pub fn close(&self) -> Option<String> {
+        {
+            let _parole = verrou(&self.parole);
+            let mut etat = self.etat();
+            etat.clos = true;
+            etat.arret = false;
+        }
+        verrou(&self.active).remove(&self.thread_id).and_then(|tour| tour.turn_id)
+    }
+}

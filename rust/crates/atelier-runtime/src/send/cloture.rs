@@ -17,7 +17,8 @@ pub(super) struct Cloture<'a> {
     /// L'agent a compacté sa conversation pendant le tour : ce qui avait été
     /// semé n'y est peut-être plus.
     pub compacte: bool,
-    pub semis: &'a compose::PromptDuTour,
+    /// `None` : l'agent travaillait de lui-même, rien ne lui a été remis.
+    pub semis: Option<&'a compose::PromptDuTour>,
 }
 
 /// Rend `false` quand le fil n'existe plus : rien d'autre ne doit partir en
@@ -67,11 +68,11 @@ pub(super) async fn reaffirmer(state: &AppState, thread_id: &str) {
 fn fiche(c: &Cloture<'_>, thread: &atelier_store::Thread) -> Value {
     let actuelle = thread.session_id.as_deref();
     let mut patch = json!({"id": c.thread_id, "status": "idle"});
-    if c.succeeded {
-        reprise::oublier_non_lus(&mut patch, thread, &c.semis.non_lus);
+    if let Some(semis) = c.semis.filter(|_| c.succeeded) {
+        reprise::oublier_non_lus(&mut patch, thread, &semis.non_lus);
         patch["forkContext"] = Value::Null;
         patch["forkPending"] = Value::Bool(false);
-        if c.semis.needs_agent_seed {
+        if semis.needs_agent_seed {
             patch["agentContextSeededAt"] = json!(atelier_store::iso_now());
         }
     }
@@ -82,31 +83,32 @@ fn fiche(c: &Cloture<'_>, thread: &atelier_store::Thread) -> Value {
         // Une autre session a pris la place pendant le tour.
         return patch;
     }
-    let semis = c.semis;
     patch["sessionId"] = json!(sid);
-    patch["blocksSeededFor"] = json!(sid);
-    patch["kbBlockHash"] = json!(semis.kb_hash);
-    patch["specialistesHash"] = json!(semis.specialists_hash);
-    if semis.tools_stamp.is_some() {
-        patch["mcpToolsStamp"] = json!(semis.tools_stamp);
-    }
-    let avant = if semis.prev_session.as_deref() == Some(sid) {
-        semis.memoires_avant.clone()
-    } else {
-        std::collections::HashSet::new()
-    };
-    if !avant.is_empty() || !semis.memory_ids.is_empty() {
-        patch["memoiresDonnees"] = crate::memory::donnes_apres(sid, &avant, &semis.memory_ids);
-    }
-    if c.succeeded {
-        if let Some(on) = semis.kernel_announced.as_ref() {
-            patch[crate::kernel::ANNOUNCED_KEY] = json!({"session": sid, "on": on});
+    if let Some(semis) = c.semis {
+        patch["blocksSeededFor"] = json!(sid);
+        patch["kbBlockHash"] = json!(semis.kb_hash);
+        patch["specialistesHash"] = json!(semis.specialists_hash);
+        if semis.tools_stamp.is_some() {
+            patch["mcpToolsStamp"] = json!(semis.tools_stamp);
         }
-        if let Some(last) = semis.kernel_user_cells {
-            patch[crate::kernel::USER_CELLS_KEY] = json!(last);
+        let avant = if semis.prev_session.as_deref() == Some(sid) {
+            semis.memoires_avant.clone()
+        } else {
+            std::collections::HashSet::new()
+        };
+        if !avant.is_empty() || !semis.memory_ids.is_empty() {
+            patch["memoiresDonnees"] = crate::memory::donnes_apres(sid, &avant, &semis.memory_ids);
         }
-        if c.provider == "claude" {
-            patch["consigneClaude"] = json!({"session": sid, "texte": semis.consigne});
+        if c.succeeded {
+            if let Some(on) = semis.kernel_announced.as_ref() {
+                patch[crate::kernel::ANNOUNCED_KEY] = json!({"session": sid, "on": on});
+            }
+            if let Some(last) = semis.kernel_user_cells {
+                patch[crate::kernel::USER_CELLS_KEY] = json!(last);
+            }
+            if c.provider == "claude" {
+                patch["consigneClaude"] = json!({"session": sid, "texte": semis.consigne});
+            }
         }
     }
     if c.compacte {

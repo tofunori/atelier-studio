@@ -17,7 +17,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, watch, Mutex};
 
-type NotifHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+/// Suit une session. Faux si la notification n'est pas à lui.
+pub type NotifHandler = Arc<dyn Fn(&str, &Value) -> bool + Send + Sync>;
+/// Notifications gardées pour un tour que personne ne suit encore. Au-delà, le
+/// texte au fil de l'eau se perd : Codex le redit entier à la fin.
+const GARDEES: usize = 4096;
 pub type ServerRequestHandler =
     Arc<dyn Fn(String, Value) -> Pin<Box<dyn Future<Output = Value> + Send>> + Send + Sync>;
 
@@ -29,6 +33,25 @@ struct ConnectionState {
     handlers: HashMap<String, NotifHandler>,
     request_handlers: HashMap<String, ServerRequestHandler>,
     sandboxes: HashMap<String, String>,
+    /// Sessions où Codex a commencé un tour de lui-même (un objectif, une
+    /// compaction), et ce qu'il y a dit depuis, jusqu'à ce qu'on le suive.
+    seuls: HashMap<String, Vec<(String, Value)>>,
+}
+
+impl ConnectionState {
+    /// Garde ce que personne ne suit. Vrai si un tour vient de commencer.
+    fn garder(&mut self, session: &str, method: &str, params: &Value) -> bool {
+        let commence = method == "turn/started" && !self.seuls.contains_key(session);
+        if commence {
+            self.seuls.insert(session.to_string(), Vec::new());
+        }
+        if let Some(recu) = self.seuls.get_mut(session) {
+            if recu.len() < GARDEES || !method.to_ascii_lowercase().ends_with("delta") {
+                recu.push((method.to_string(), params.clone()));
+            }
+        }
+        commence
+    }
 }
 
 struct Connection {
@@ -36,7 +59,7 @@ struct Connection {
     /// Fermée, elle dit à l'app-server de finir.
     stdin: Mutex<Option<ChildStdin>>,
     state: StdMutex<ConnectionState>,
-    goal_observer: Arc<StdMutex<Option<NotifHandler>>>,
+    observer: Arc<StdMutex<Option<NotifHandler>>>,
     ready: AtomicBool,
     closed: watch::Sender<bool>,
     next_id: AtomicU64,
@@ -156,20 +179,12 @@ impl Connection {
                 .or_else(|| params.get("conversationId"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let (full, relay) = {
-                let state = self.state.lock().unwrap();
-                (
-                    state
-                        .sandboxes
-                        .get(tid)
-                        .is_some_and(|s| s == "danger-full-access"),
-                    state.request_handlers.get(tid).cloned(),
-                )
-            };
+            let session = tid.to_string();
             let connection = Arc::clone(self);
             tokio::spawn(async move {
                 let mut closed = connection.closed.subscribe();
                 let response = async {
+                    let (full, relay) = connection.repondant(&session).await;
                     if let Some(result) = automatic_approval_response(&method, full, &params) {
                         result
                     } else if let Some(handler) = relay {
@@ -205,13 +220,10 @@ impl Connection {
                     Ok(msg.get("result").cloned().unwrap_or(Value::Null))
                 };
                 if let (Ok(value), Some((method, tid))) = (&result, goal_request) {
-                    let observer = self.goal_observer.lock().unwrap().clone();
-                    if let Some(observer) = observer {
-                        let goal = if method == "thread/goal/clear" { Value::Null }
-                            else { value.get("goal").cloned().unwrap_or_else(|| value.clone()) };
-                        observer(if goal.is_null() { "thread/goal/cleared" } else { "thread/goal/updated" },
-                            &json!({"threadId":tid,"goal":goal}));
-                    }
+                    let goal = if method == "thread/goal/clear" { Value::Null }
+                        else { value.get("goal").cloned().unwrap_or_else(|| value.clone()) };
+                    self.observe(if goal.is_null() { "thread/goal/cleared" } else { "thread/goal/updated" },
+                        &json!({"threadId":tid,"goal":goal}));
                 }
                 let _ = pending.send(result);
             }
@@ -226,22 +238,71 @@ impl Connection {
                 .unwrap_or("");
             // Thread-level goals outlive the per-turn handler and its cleanup.
             if matches!(method, "thread/goal/updated" | "thread/goal/cleared") {
-                let observer = self.goal_observer.lock().unwrap().clone();
-                if let Some(observer) = observer { observer(method, &params); }
+                self.observe(method, &params);
             }
-            // Legacy task_complete may carry only a native turn id. Each
-            // scoped handler checks that identity before accepting the hint.
-            let handlers: Vec<_> = {
-                let state = self.state.lock().unwrap();
-                if tid.is_empty() && method == "codex/event/task_complete" {
-                    state.handlers.values().cloned().collect()
-                } else {
-                    state.handlers.get(tid).cloned().into_iter().collect()
+            if tid.is_empty() && method == "codex/event/task_complete" {
+                // Legacy task_complete may carry only a native turn id. Each
+                // scoped handler checks that identity before accepting the hint.
+                let handlers: Vec<_> = self.state.lock().unwrap().handlers.values().cloned().collect();
+                for handler in handlers {
+                    handler(method, &params);
                 }
-            };
-            for handler in handlers {
-                handler(method, &params);
+            } else {
+                self.livrer(tid, method, &params);
             }
+        }
+    }
+
+    fn observe(&self, method: &str, params: &Value) -> bool {
+        let observer = self.observer.lock().unwrap().clone();
+        observer.is_some_and(|observer| observer(method, params))
+    }
+
+    /// Donne une notification à qui suit la session, ou la garde. Regarder et
+    /// garder sous le même verrou : une suite qui s'installe n'en manque aucune.
+    fn livrer(&self, session: &str, method: &str, params: &Value) {
+        let mut refus: Option<NotifHandler> = None;
+        loop {
+            let suivi = {
+                let mut state = self.state.lock().unwrap();
+                let suivi = state.handlers.get(session).cloned().filter(|handler| {
+                    !refus.as_ref().is_some_and(|refus| std::ptr::addr_eq(Arc::as_ptr(refus), Arc::as_ptr(handler)))
+                });
+                if suivi.is_none() && !state.garder(session, method, params) {
+                    return;
+                }
+                suivi
+            };
+            match suivi {
+                Some(handler) if handler(method, params) => return,
+                Some(handler) => refus = Some(handler),
+                None => return self.annoncer(session, params),
+            }
+        }
+    }
+
+    /// Codex travaille seul. Oublié si personne ne le suivra : les sous-agents
+    /// ont leurs propres sessions.
+    fn annoncer(&self, session: &str, params: &Value) {
+        if !self.observe("turn/started", params) {
+            self.state.lock().unwrap().seuls.remove(session);
+        }
+    }
+
+    /// Les droits de la session, et qui répond à ses demandes. Celles d'un tour
+    /// que Codex a commencé seul attendent qu'une réponse le suive.
+    async fn repondant(&self, session: &str) -> (bool, Option<ServerRequestHandler>) {
+        let limite = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            {
+                let state = self.state.lock().unwrap();
+                let relay = state.request_handlers.get(session).cloned();
+                if relay.is_some() || !state.seuls.contains_key(session) || tokio::time::Instant::now() >= limite {
+                    let full = state.sandboxes.get(session).is_some_and(|s| s == "danger-full-access");
+                    return (full, relay);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 }
@@ -286,7 +347,7 @@ impl Drop for Startup {
 pub struct CodexAppServer {
     inner: StdMutex<Option<Arc<Connection>>>,
     initialization: Mutex<()>,
-    goal_observer: Arc<StdMutex<Option<NotifHandler>>>,
+    observer: Arc<StdMutex<Option<NotifHandler>>>,
     binary: Option<PathBuf>,
     timeout_override: Option<Duration>,
 }
@@ -299,13 +360,28 @@ pub(crate) struct ThreadConnection {
     timeout_override: Option<Duration>,
 }
 impl ThreadConnection {
+    /// Suit la session, en commençant par ce que Codex y a déjà fait seul.
     pub fn set_handler(&self, handler: NotifHandler) {
-        self.connection
-            .state
-            .lock()
-            .unwrap()
-            .handlers
-            .insert(self.thread_id.clone(), handler);
+        loop {
+            let mut recu = {
+                let mut state = self.connection.state.lock().unwrap();
+                let recu = state.seuls.get_mut(&self.thread_id).map(std::mem::take).unwrap_or_default();
+                if recu.is_empty() {
+                    state.seuls.remove(&self.thread_id);
+                    state.handlers.insert(self.thread_id.clone(), handler);
+                    return;
+                }
+                recu
+            };
+            let pris = recu.iter().take_while(|(method, params)| handler(method, params)).count();
+            let suite = recu.split_off(pris);
+            if let Some((_, params)) = suite.first().cloned() {
+                // La réponse a fini avant ce tour-là, qui en ouvrira une autre.
+                self.connection.state.lock().unwrap().seuls
+                    .entry(self.thread_id.clone()).or_default().splice(..0, suite);
+                return self.connection.annoncer(&self.thread_id, &params);
+            }
+        }
     }
     pub fn set_request_handler(&self, handler: ServerRequestHandler) {
         self.connection
@@ -323,7 +399,8 @@ impl ThreadConnection {
             .sandboxes
             .insert(self.thread_id.clone(), sandbox.into());
     }
-    pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+    /// `None` : pas de réponse à temps.
+    pub async fn ask(&self, method: &str, params: Value) -> Option<Result<Value, String>> {
         let deadline =
             self.timeout_override
                 .unwrap_or(Duration::from_secs(if method == "turn/interrupt" {
@@ -331,9 +408,13 @@ impl ThreadConnection {
                 } else {
                     60
                 }));
-        tokio::time::timeout(deadline, self.connection.request(method, params))
-            .await
-            .map_err(|_| format!("Codex {method}: délai dépassé"))?
+        tokio::time::timeout(deadline, self.connection.request(method, params)).await.ok()
+    }
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.ask(method, params).await.unwrap_or_else(|| Err(format!("Codex {method}: délai dépassé")))
+    }
+    pub fn is_closed(&self) -> bool {
+        self.connection.is_closed()
     }
     pub async fn interrupt_turn(&self, turn_id: Option<String>) -> Result<Value, String> {
         interrupt_on_connection(&self.connection, &self.thread_id, turn_id).await
@@ -404,23 +485,35 @@ impl Drop for ThreadConnection {
 impl CodexAppServer {
     /// Session readiness belongs to this process, not to a running turn. The
     /// set is cleared with the connection, so a replacement must resume again.
-    #[cfg(test)]
     pub(crate) fn has_open_thread(&self, id: &str) -> bool {
         self.current().is_some_and(|connection| !connection.is_closed()
             && connection.state.lock().unwrap().opened_threads.contains(id))
+    }
+
+    /// Codex a commencé seul un tour de cette session, que personne ne suit.
+    pub(crate) fn attend(&self, id: &str) -> bool {
+        self.current().is_some_and(|connection| connection.state.lock().unwrap().seuls.contains_key(id))
+    }
+
+    /// Rejoint une session ouverte, pour suivre un tour qu'on n'a pas demandé.
+    pub(crate) fn rejoindre(&self, id: &str) -> Option<ThreadConnection> {
+        let connection = self.current().filter(|_| self.attend(id))?;
+        Some(ThreadConnection { connection, thread_id: id.to_string(), timeout_override: self.timeout_override })
     }
     pub fn new() -> Self {
         Self {
             inner: StdMutex::new(None),
             initialization: Mutex::new(()),
-            goal_observer: Arc::new(StdMutex::new(None)),
+            observer: Arc::default(),
             binary: None,
             timeout_override: None,
         }
     }
 
-    pub fn set_goal_observer(&self, observer: NotifHandler) {
-        *self.goal_observer.lock().unwrap() = Some(observer);
+    /// Suit les sessions hors de tout tour : leur objectif, et les tours que
+    /// Codex commence seul. Pour ceux-là, faux si personne ne les suivra.
+    pub fn set_observer(&self, observer: NotifHandler) {
+        *self.observer.lock().unwrap() = Some(observer);
     }
 
     #[cfg(test)]
@@ -547,7 +640,7 @@ impl CodexAppServer {
             child: Mutex::new(child),
             stdin: Mutex::new(Some(stdin)),
             state: StdMutex::default(),
-            goal_observer: self.goal_observer.clone(),
+            observer: self.observer.clone(),
             ready: AtomicBool::new(false),
             closed: watch::channel(false).0,
             next_id: AtomicU64::new(1),

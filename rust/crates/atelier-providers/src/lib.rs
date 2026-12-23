@@ -20,6 +20,7 @@ mod codex_parse;
 mod codex_rpc;
 mod codex_apps;
 mod codex_supervision;
+mod codex_turn;
 mod fake;
 mod grok;
 mod grok_parse;

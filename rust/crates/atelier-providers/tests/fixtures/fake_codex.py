@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+import sys, os, json, time, threading, subprocess
+root = os.path.dirname(__file__)
+mode = open(root + '/mode').read()
+with open(root + '/boots', 'a') as f: f.write(str(os.getpid()) + '\n')
+boots = len(open(root + '/boots').readlines())
+active_turn = False
+goal_reads = 0
+resumes = 0
+rewind_started_empty = False
+commande = None
+if mode == 'commande':
+    commande = subprocess.Popen(['sleep', '300'], start_new_session=True)
+    open(root + '/commande', 'w').write(str(commande.pid))
+lock = threading.Lock()
+log = open(root + '/requests', 'a', buffering=1)
+def emit(value):
+    with lock: print(json.dumps(value), flush=True)
+def reply(req, result): emit({'id': req['id'], 'result': result})
+def note(method, tid='native', **params): emit({'method': method, 'params': {'threadId': tid, **params}})
+# Un objectif : Codex enchaîne ses tours natifs de lui-même, tant qu'il est actif.
+objectif = {'objective': 'finir', 'status': 'active'}
+natif = None
+def commence(turn):
+    global natif
+    natif = turn
+    note('turn/started', turn={'id': turn, 'status': 'inProgress'})
+def dit(text): note('item/completed', turnId=natif, item={'id': 'm-' + natif + text, 'type': 'agentMessage', 'text': text})
+def finit(status='completed'):
+    global natif
+    turn, natif = natif, None
+    note('thread/goal/updated', goal=objectif)
+    note('turn/completed', turn={'id': turn, 'status': status})
+def enchaine():
+    commence('suite')
+    dit('Deux')
+    if mode == 'objectif':
+        objectif['status'] = 'complete'
+        finit()
+# Codex 0.180.0 tel qu'observé. Un objectif actif travaille seul dès que sa
+# session est ouverte ; un message rejoint le tour en cours ; une session pas
+# encore rouverte garde un objectif, mais ne sait ni compacter ni s'arrêter.
+class Fidele:
+    ouverte = False
+    tours = 0
+    objectif = {'objective': 'finir', 'status': 'active', 'tokenBudget': 500000} if mode == 'fidele-actif' else None
+    def actif(self): return self.objectif and self.objectif['status'] == 'active'
+    def travaille(self):
+        if natif or not self.ouverte or not self.actif(): return
+        self.tours += 1
+        note('turn/started', 'enfant', turn={'id': 'enfant', 'status': 'inProgress'})
+        commence('seul-%d' % self.tours)
+        dit('Travail %d' % self.tours)
+        if mode == 'fidele-accord':
+            emit({'id': 77, 'method': 'item/commandExecution/requestApproval', 'params': {
+                'threadId': 'native', 'turnId': natif, 'itemId': 'c', 'command': 'ls', 'availableDecisions': ['accept', 'decline']}})
+        elif mode != 'fidele-long': threading.Timer(.06, self.finit).start()
+    def finit(self, status='completed'):
+        if not natif: return
+        if self.tours == 2 and status == 'completed': self.objectif['status'] = 'complete'
+        turn, globals()['natif'] = natif, None
+        if self.objectif: note('thread/goal/updated', goal=self.objectif)
+        note('turn/completed', turn={'id': turn, 'status': status})
+        if status == 'completed': threading.Timer(.4 if mode == 'fidele-lent' else .01, self.travaille).start()
+    def recoit(self, req, method, p):
+        absente = {'id': req.get('id'), 'error': {'message': 'thread not found: native'}}
+        if method is None: self.finit()
+        elif method == 'thread/resume':
+            self.ouverte = True
+            reply(req, {'thread': {'id': 'native'}, 'sandbox': {'type': 'readOnly'}})
+            self.travaille()
+        elif method == 'thread/goal/set':
+            self.objectif = {**(self.objectif or {}), **{k: v for k, v in p.items() if k != 'threadId' and (v or k == 'tokenBudget')}}
+            reply(req, {'goal': self.objectif})
+            note('thread/goal/updated', goal=self.objectif)
+            self.travaille()
+        elif method == 'thread/goal/clear':
+            self.objectif = None
+            reply(req, {'cleared': True})
+            note('thread/goal/cleared')
+        elif method in ['thread/compact/start', 'turn/start', 'turn/interrupt'] and not self.ouverte: emit(absente)
+        elif method == 'thread/compact/start':
+            reply(req, {})
+            commence('compaction')
+            note('item/started', turnId=natif, item={'id': 'k', 'type': 'contextCompaction'})
+            note('item/completed', turnId=natif, item={'id': 'k', 'type': 'contextCompaction'})
+            self.finit()
+        elif method == 'turn/start':
+            seul = natif is None
+            if seul: commence('message')
+            reply(req, {'turn': {'id': natif}})
+            dit('Réponse')
+            if seul: self.finit()
+        elif method == 'turn/interrupt':
+            reply(req, {})
+            self.finit('interrupted')
+        elif 'id' in req: reply(req, {})
+fidele = Fidele() if mode.startswith('fidele') else None
+for line in sys.stdin:
+    req = json.loads(line)
+    log.write(json.dumps({'pid': os.getpid(), **req}) + '\n')
+    method = req.get('method')
+    p = req.get('params', {})
+    if fidele and method != 'exit':
+        fidele.recoit(req, method, p)
+        continue
+    if method is None:
+        if mode == 'human-wait' and req.get('id') == 77:
+            note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+        continue
+    if method == 'initialize':
+        if mode == 'init-hang': continue
+        if mode == 'slow-init': time.sleep(.12)
+        if mode == 'init-fail-first' and boots == 1:
+            emit({'id': req['id'], 'error': {'message': 'initialization failed'}})
+        else: reply(req, {})
+    elif method == 'initialized': pass
+    elif method == 'turn/start' and mode.startswith('objectif'):
+        commence('turn')
+        reply(req, {'turn': {'id': 'turn'}})
+        dit('Un')
+        finit()
+        if mode != 'objectif-creux': threading.Timer(.02, enchaine).start()
+    elif method == 'thread/goal/set' and mode.startswith('objectif'):
+        objectif['status'] = p.get('status') or 'active'
+        reply(req, {'goal': objectif})
+        note('thread/goal/updated', goal=objectif)
+        # La suite était déjà décidée quand la pause est arrivée.
+        if mode == 'objectif-creux': threading.Timer(.05, enchaine).start()
+    elif method == 'turn/steer' and mode.startswith('objectif'):
+        if natif is None: emit({'id': req['id'], 'error': {'message': 'no active turn to steer'}})
+        elif p['expectedTurnId'] != natif: emit({'id': req['id'], 'error': {'message': 'expected active turn id `x` but found `' + natif + '`'}})
+        else: reply(req, {'turnId': natif})
+    elif method == 'turn/interrupt' and mode.startswith('objectif'):
+        reply(req, {})
+        if p['turnId'] == natif: finit('interrupted')
+    elif method == 'turn/start' and mode == 'fin-tardive':
+        note('turn/completed', turn={'id': 'ancien', 'status': 'completed'})
+        time.sleep(.05)
+        commence('turn')
+        reply(req, {'turn': {'id': 'turn'}})
+        dit('Réponse')
+        note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+    elif method == 'turn/start' and mode == 'depart-refuse':
+        emit({'id': req['id'], 'error': {'message': 'modèle inconnu'}})
+    elif method == 'turn/start' and mode == 'meurt':
+        commence('turn')
+        reply(req, {'turn': {'id': 'turn'}})
+        time.sleep(.05)
+        sys.exit(1)
+    elif method == 'thread/goal/get':
+        goal_reads += 1
+        if mode == 'goal-store-error' or mode == 'goal-empty-always' or (mode == 'goal-empty-once' and goal_reads == 1):
+            message = 'failed to read thread: rollout /tmp/session.jsonl is empty' if mode != 'goal-store-error' else 'failed to read thread: permission denied'
+            emit({'id': req['id'], 'error': {'message': message}})
+            continue
+        reply(req, {'goal': {'objective':'snapshot','status':'active','timeUsedSeconds':10}})
+        note('thread/goal/updated', goal={'objective':'newer','status':'paused','timeUsedSeconds':11})
+    elif method == 'thread/goal/clear':
+        note('thread/goal/cleared')
+        reply(req, {})
+    elif method == 'never': pass
+    elif method == 'late':
+        threading.Timer(2.2, lambda req=req: reply(req, 'late')).start()
+    elif method == 'exit': sys.exit(1)
+    elif method == 'finish-then-exit':
+        reply(req, {})
+        note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
+        sys.exit(0)
+    elif method == 'thread/start' and mode.startswith('rewind'):
+        rewind_started_empty = True
+        reply(req, {'thread': {'id': 'new', 'turns': []}})
+    elif method == 'thread/fork' and mode == 'rewind-fail':
+        emit({'id': req['id'], 'error': {'message': 'fork refused'}})
+    elif method == 'thread/fork' and mode.startswith('rewind'):
+        before = req['params'].get('beforeTurnId')
+        turns = [] if before == 'first' else [{'id': 'first'}]
+        if mode == 'rewind-wrong-prefix': turns = []
+        reply(req, {'thread': {'id': 'new', 'turns': turns}})
+    elif method in ['thread/start', 'thread/resume']:
+        if method == 'thread/resume':
+            resumes += 1
+            if mode == 'thread-gone':
+                emit({'id': req['id'], 'error': {'code': -32600, 'message': 'no rollout found for thread id ' + p.get('threadId', '')}})
+                continue
+            if mode == 'rewind-race' and rewind_started_empty:
+                emit({'id': req['id'], 'error': {'message': 'no rollout found for thread id new'}})
+                continue
+            if mode == 'resume-empty-once' and resumes == 1:
+                emit({'id': req['id'], 'error': {'message': 'failed to read session metadata: rollout /tmp/session.jsonl is empty'}})
+                continue
+        thread_id = p.get('threadId', 'native') if mode == 'rewind-race' else 'native'
+        reply(req, {'thread': {'id': thread_id}, 'sandbox': {'type': 'readOnly'}})
+    elif method == 'thread/read' and mode.startswith('rewind'):
+        reply(req, {'thread': {'id': 'native', 'turns': [
+            {'id': 'first', 'status': 'completed', 'items': [{'type': 'userMessage'}, {'type': 'userMessage'}]},
+            {'id': 'second', 'status': 'inProgress' if mode == 'rewind-active' else 'completed', 'items': [{'type': 'userMessage'}]}]}})
+    elif method == 'thread/read' and mode == 'silent-completed':
+        reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'completed', 'items': [{'id':'item-1','type':'agentMessage','text':'OK'},{'id':'item-2','type':'agentMessage','text':'Recovered final'},{'id':'item-3','type':'agentMessage','text':'OK'}]}]}})
+    elif method == 'thread/read' and mode == 'turn-hang-read-unavailable':
+        continue
+    elif method == 'thread/read':
+        reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'inProgress'}] if active_turn else []}})
+    elif method == 'turn/start':
+        turn_thread_id = 'new' if mode == 'rewind-race' else 'native'
+        if mode == 'start-delayed':
+            def start_later():
+                global active_turn
+                active_turn = True
+                note('turn/started', turn_thread_id, turn={'id': 'turn', 'status': 'inProgress'})
+            threading.Timer(.25, start_later).start()
+            continue
+        active_turn = True
+        note('turn/started', turn_thread_id, turn={'id': 'turn', 'status': 'inProgress'})
+        if mode == 'start-rpc-hang': continue
+        reply(req, {'turn': {'id': 'turn', 'status': 'inProgress'}})
+        if mode == 'goal-first-turn': note('thread/goal/updated', goal={'objective':'first turn','status':'active'})
+        if mode.startswith('turn-hang'): continue
+        if mode == 'turn-failed':
+            note('turn/completed', turn_thread_id, turn={'id': 'turn', 'status': 'failed', 'error': {'message': 'quota atteint'}})
+            continue
+        if mode == 'human-wait':
+            emit({'id':77,'method':'item/tool/requestUserInput','params':{'threadId':'native','turnId':'turn','questions':[]}})
+            continue
+        if mode == 'child-complete':
+            emit({'method':'codex/event/task_complete','params':{'msg':{'turn_id':'child'}}})
+            continue
+        note('item/agentMessage/delta', turn_thread_id, delta='OK')
+        note('item/completed', turn_thread_id, item={'id': 'm', 'type': 'agentMessage', 'text': 'OK'})
+        if mode == 'silent-completed': continue
+        if mode == 'legacy-final-missing':
+            emit({'method':'codex/event/task_complete','params':{'msg':{'turn_id':'turn','last_agent_message':'Recovered legacy final'}}})
+            continue
+        if mode in ['legacy-complete', 'legacy-and-native']:
+            emit({'method':'codex/event/task_complete','params':{'msg':{'turn_id':'turn','last_agent_message':'OK'}}})
+            if mode == 'legacy-complete': continue
+        note('turn/completed', turn_thread_id, turn={'id': 'turn', 'status': 'completed'})
+    elif method == 'turn/steer':
+        refus = None
+        if mode == 'turn-hang-review': refus = 'cannot steer a review turn'
+        elif p.get('expectedTurnId') != 'turn':
+            refus = 'expected active turn id `' + p.get('expectedTurnId', '') + '` but found `turn`'
+        elif not active_turn: refus = 'no active turn to steer'
+        if refus: emit({'id': req['id'], 'error': {'code': -32600, 'message': refus}})
+        else: reply(req, {'turnId': 'turn'})
+    elif method == 'turn/interrupt':
+        if mode == 'turn-hang-no-ack': continue
+        reply(req, {})
+        if mode == 'turn-hang-ack-only': continue
+        note('turn/completed', turn={'id': 'turn', 'status': 'interrupted'})
+    elif 'id' in req: reply(req, {'pid': os.getpid(), 'method': method})
+if commande: commande.kill()

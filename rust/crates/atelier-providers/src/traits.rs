@@ -64,6 +64,32 @@ pub struct SendRequest {
     pub consigne: Option<String>,
 }
 
+/// Une requête muette, que rien n'arrête.
+impl Default for SendRequest {
+    fn default() -> Self {
+        Self {
+            thread_id: String::new(),
+            turn_id: String::new(),
+            prompt: String::new(),
+            inputs: None,
+            project_root: String::new(),
+            additional_directories: Vec::new(),
+            session_id: None,
+            model: None,
+            effort: None,
+            fast_mode: false,
+            permission_mode: None,
+            fork_pending: false,
+            on_event: Arc::new(|_| {}),
+            on_session_opened: None,
+            on_interaction: None,
+            is_cancelled: Arc::new(|| false),
+            atelier_mcp: None,
+            consigne: None,
+        }
+    }
+}
+
 impl SendRequest {
     /// Inscrit la session native sur le fil dès qu'elle existe, avant tout
     /// travail : un tour coupé net (app quittée, CLI tué) se reprend.
@@ -448,6 +474,17 @@ pub trait Provider: Send + Sync {
     ) -> Option<String> {
         self.reformuler_consigne(nom, description, texte, model, project_root)
             .await
+    }
+
+    /// L'agent a commencé seul un tour de cette session (un objectif qu'il
+    /// poursuit, une compaction), et personne ne le suit encore.
+    fn native_turn(&self, _session: &str) -> bool {
+        false
+    }
+
+    /// Suit ce tour jusqu'à sa fin, comme `send` suit celui qu'il ouvre.
+    async fn follow(&self, req: SendRequest) -> SendResult {
+        SendResult { session_id: req.session_id, ok: false, error: Some("rien à suivre".into()) }
     }
 
     async fn interrupt(&self, _thread_id: &str) -> bool {

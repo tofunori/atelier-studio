@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 type Tour = Pin<Box<dyn Future<Output = SendResult> + Send>>;
+type Annonce = Arc<dyn Fn(String, Value) + Send + Sync>;
 
 /// Fournisseur piloté par le test : `scenario(n, requête)` joue le n-ième
 /// tour, à partir de zéro, et `prise(n, message)` répond à la n-ième
@@ -22,6 +23,9 @@ struct Scripte {
     appels: AtomicUsize,
     propositions: AtomicUsize,
     interruptions: AtomicUsize,
+    /// L'agent travaille de lui-même, et personne ne le suit encore.
+    seul: AtomicBool,
+    annonce: std::sync::Mutex<Option<Annonce>>,
     /// Tours ouverts en ce moment, et le plus grand nombre jamais vu.
     ouverts: Arc<(AtomicUsize, AtomicUsize)>,
     scenario: Box<dyn Fn(usize, SendRequest) -> Tour + Send + Sync>,
@@ -46,6 +50,8 @@ impl Scripte {
             appels: AtomicUsize::new(0),
             propositions: AtomicUsize::new(0),
             interruptions: AtomicUsize::new(0),
+            seul: AtomicBool::new(false),
+            annonce: Default::default(),
             ouverts: Arc::default(),
             scenario: Box::new(scenario),
             prise: Box::new(prise),
@@ -62,6 +68,13 @@ impl Scripte {
 
     fn tours_en_parallele(&self) -> usize {
         self.ouverts.1.load(Ordering::SeqCst)
+    }
+
+    /// L'agent se met au travail sans qu'on lui ait rien demandé.
+    fn commence_seul(&self, session: &str, objectif: Value) {
+        self.seul.store(true, Ordering::SeqCst);
+        let annonce = self.annonce.lock().unwrap().clone().expect("personne n'écoute l'agent");
+        annonce("fil".into(), json!({"kind":"native_turn", "__nativeSessionId":session, "objective":objectif}));
     }
 }
 
@@ -89,6 +102,21 @@ impl Provider for Scripte {
     }
     fn efforts(&self) -> Vec<String> {
         Vec::new()
+    }
+    fn set_native_event_sink(&self, annonce: Annonce) {
+        *self.annonce.lock().unwrap() = Some(annonce);
+    }
+    fn native_turn(&self, _session: &str) -> bool {
+        self.seul.load(Ordering::SeqCst)
+    }
+    /// Joue le tour suivant du scénario, comme `send`.
+    fn follow<'a, 'b>(&'a self, req: SendRequest) -> Pin<Box<dyn Future<Output = SendResult> + Send + 'b>>
+    where
+        'a: 'b,
+        Self: 'b,
+    {
+        assert!(self.seul.swap(false, Ordering::SeqCst), "rien à suivre");
+        self.send(req)
     }
     // Signatures telles qu'`async_trait` les déplie : le runtime n'a pas
     // cette dépendance, et n'en a pas besoin pour un faux fournisseur.
@@ -239,6 +267,21 @@ impl Banc {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("le Stop n'arrête rien");
+    }
+
+    async fn fiche(&self) -> atelier_store::Thread {
+        self.state.threads().lock().await.get("fil").cloned().unwrap()
+    }
+
+    /// La fiche du fil est refermée, pas seulement sa réponse.
+    async fn au_repos(&self) {
+        for _ in 0..400 {
+            if self.statut().await.as_deref() == Some("idle") && !self.state.harness().is_running("fil").await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("le fil reste au travail");
     }
 
     /// Attend qu'une condition devienne vraie, sans jamais bloquer la suite.
@@ -1182,4 +1225,155 @@ async fn une_commande_bavarde_ne_noie_ni_l_ecran_ni_l_historique() {
     let poids: u64 = std::fs::read_dir(banc._dir.path().join("harness-history")).unwrap()
         .map(|fichier| fichier.unwrap().metadata().unwrap().len()).sum();
     assert!(poids < 1024 * 1024, "{poids} octets d'historique");
+}
+
+/// Banc dont l'agent peut se mettre au travail seul, après un premier échange.
+async fn banc_autonome(
+    scenario: impl Fn(usize, SendRequest) -> Tour + Send + Sync + 'static,
+) -> Banc {
+    let banc = Banc::nouveau(Scripte::nouveau("codex", scenario));
+    banc.state.start_goal_events();
+    let mut message = banc.message("bonjour", "m1");
+    message["permissionMode"] = json!("default");
+    handle_send(&banc.state, &message).await;
+    banc.attends("la première réponse", |b| b.recu("m1") == "completed").await;
+    banc.au_repos().await;
+    banc
+}
+
+/// Codex poursuit un objectif, ou compacte, sans qu'aucun message parte. Ce
+/// travail est une réponse comme une autre : elle se montre, se garde et finit.
+#[tokio::test]
+async fn un_travail_commence_seul_devient_une_reponse() {
+    let banc = banc_autonome(|rang, req| {
+        Box::pin(async move {
+            if rang == 1 {
+                // Rien à lui remettre : il travaille déjà.
+                assert_eq!((req.prompt.as_str(), req.session_id.as_deref()), ("", Some("s1")));
+                assert_eq!(req.permission_mode.as_deref(), Some("default"));
+            }
+            (req.on_event)(json!({"kind":"text","text":format!("réponse {rang}")}));
+            (req.on_event)(json!({"kind":"done","ok":true,"result":""}));
+            reussi("s1")
+        })
+    })
+    .await;
+    let titre = banc.fiche().await.title;
+    banc.fournisseur.commence_seul("s1", json!("finir"));
+    banc.attends("la suite", |b| b.evenements("done").len() == 2).await;
+    banc.au_repos().await;
+    assert_eq!(banc.recit(), ["> bonjour", "réponse 0", "[done]", "réponse 1", "[done]"]);
+    let tours: std::collections::HashSet<_> =
+        banc.evenements("text").iter().map(|e| e["meta"]["turnId"].to_string()).collect();
+    assert_eq!(tours.len(), 2);
+    let fiche = banc.fiche().await;
+    assert_eq!((fiche.title, fiche.session_id.as_deref(), fiche.status.as_str()), (titre, Some("s1"), "idle"));
+    assert!(!fiche.extra["blocksSeededFor"].is_null(), "les instructions d'Atelier repartiraient pour rien");
+}
+
+/// Une réponse qui tourne passe d'abord. Si elle a repris ce travail à son
+/// compte, il n'en ouvre pas une autre.
+#[tokio::test]
+async fn un_travail_commence_seul_attend_la_reponse_en_cours() {
+    for repris in [false, true] {
+        let fin = Arc::new(Notify::new());
+        let attente = fin.clone();
+        let banc = banc_autonome(move |rang, req| {
+            let attente = attente.clone();
+            Box::pin(async move {
+                if rang == 1 {
+                    attente.notified().await;
+                }
+                (req.on_event)(json!({"kind":"text","text":format!("réponse {rang}")}));
+                (req.on_event)(json!({"kind":"done","ok":true,"result":""}));
+                reussi("s1")
+            })
+        })
+        .await;
+        banc.envoie("encore", "m2").await;
+        banc.attends("le deuxième tour", |b| b.fournisseur.appels() == 2).await;
+        banc.fournisseur.commence_seul("s1", json!("finir"));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(banc.fournisseur.appels(), 2, "deux tours en parallèle");
+        if repris {
+            banc.fournisseur.seul.store(false, Ordering::SeqCst);
+        }
+        fin.notify_one();
+        banc.attends("la fin", |b| b.evenements("done").len() == if repris { 2 } else { 3 }).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(banc.fournisseur.appels(), if repris { 2 } else { 3 });
+        assert_eq!(banc.fournisseur.tours_en_parallele(), 1);
+    }
+}
+
+/// Stop vaut aussi pour un travail que personne n'a demandé.
+#[tokio::test]
+async fn stop_arrete_un_travail_commence_seul() {
+    let banc = banc_autonome(|rang, req| {
+        Box::pin(async move {
+            (req.on_event)(json!({"kind":"text","text":format!("réponse {rang}")}));
+            if rang == 1 {
+                jusqu_au_stop(&req).await;
+                return rate("s1", "interrupted");
+            }
+            reussi("s1")
+        })
+    })
+    .await;
+    banc.fournisseur.commence_seul("s1", json!("finir"));
+    banc.attends("la suite", |b| b.recit().contains(&"réponse 1".to_string())).await;
+    assert!(banc.state.harness().is_running("fil").await);
+    banc.arrete().await;
+    banc.au_repos().await;
+    let fins = banc.state.journal().materialize("fil");
+    assert_eq!(fins.last().unwrap()["stopped"], true, "{fins:?}");
+}
+
+/// Une compaction résume la conversation : les instructions d'Atelier n'y sont
+/// peut-être plus, elles repartent avec le message suivant.
+#[tokio::test]
+async fn une_compaction_fait_repartir_les_instructions() {
+    let banc = banc_autonome(|rang, req| {
+        Box::pin(async move {
+            if rang == 1 {
+                (req.on_event)(json!({"kind":"tool","name":"__compacted"}));
+                (req.on_event)(json!({"kind":"done","ok":true,"result":""}));
+            }
+            reussi("s1")
+        })
+    })
+    .await;
+    assert!(!banc.fiche().await.extra["blocksSeededFor"].is_null());
+    banc.fournisseur.commence_seul("s1", Value::Null);
+    banc.attends("la compaction", |b| b.recit().contains(&"__compacted".to_string())).await;
+    banc.attends("sa fin", |b| b.evenements("done").len() == 2).await;
+    banc.au_repos().await;
+    let fiche = banc.fiche().await;
+    assert!(fiche.extra["blocksSeededFor"].is_null(), "{:?}", fiche.extra);
+    assert_eq!(fiche.session_id.as_deref(), Some("s1"));
+}
+
+/// La conversation a changé de session, ou n'existe plus : personne ne verrait
+/// ce travail, il s'arrête.
+#[tokio::test]
+async fn un_travail_que_personne_ne_peut_montrer_s_arrete() {
+    let arretes = Arc::new(AtomicUsize::new(0));
+    let vus = arretes.clone();
+    let banc = banc_autonome(move |rang, req| {
+        let vus = vus.clone();
+        Box::pin(async move {
+            if rang == 1 {
+                jusqu_au_stop(&req).await;
+                (req.on_event)(json!({"kind":"text","text":"perdu"}));
+                vus.fetch_add(1, Ordering::SeqCst);
+            }
+            reussi("s1")
+        })
+    })
+    .await;
+    let avant = banc.recit();
+    banc.fournisseur.commence_seul("une-autre", json!("finir"));
+    banc.attends("l'arrêt", |_| arretes.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(banc.recit(), avant);
+    assert!(!banc.state.harness().is_running("fil").await);
 }

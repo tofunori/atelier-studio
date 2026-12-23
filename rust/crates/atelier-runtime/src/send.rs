@@ -19,6 +19,7 @@ mod compose;
 mod coupure;
 pub(crate) mod fin;
 mod flux;
+pub(crate) mod natif;
 mod pendant;
 mod reprise;
 
@@ -1296,6 +1297,9 @@ struct Envoi {
     first_message: String,
     /// Levé par Stop : l'envoi s'arrête où qu'il en soit.
     arrete: Arc<AtomicBool>,
+    /// L'agent travaille déjà de lui-même : aucun message à lui remettre ni à
+    /// montrer, seulement une réponse à suivre.
+    natif: bool,
 }
 
 impl Envoi {
@@ -1527,6 +1531,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             title,
             first_message,
             arrete,
+            natif: false,
         },
     )
     .await
@@ -1540,8 +1545,15 @@ async fn ouvrir_un_tour(
     _entree: tokio::sync::OwnedMutexGuard<()>,
 ) -> Vec<String> {
     let previous = state.threads().lock().await.get(&envoi.thread_id).cloned();
-    let semis = compose::composer(state, &envoi.demande(None), previous.as_ref(), false).await;
-    let user_event = envoi.evenement(state, &semis).await;
+    let semis = if envoi.natif {
+        None
+    } else {
+        Some(compose::composer(state, &envoi.demande(None), previous.as_ref(), false).await)
+    };
+    let user_event = match &semis {
+        Some(semis) => Some(envoi.evenement(state, semis).await),
+        None => None,
+    };
     let origin_agent = envoi.vient_d_un_agent();
     let Envoi {
         msg,
@@ -1557,9 +1569,10 @@ async fn ouvrir_un_tour(
         title,
         first_message,
         arrete: preparation_cancelled,
+        natif,
     } = envoi;
     let provisional_title = first_message.chars().take(40).collect::<String>();
-    let auto_title = should_auto_title(previous.as_ref(), title.as_deref(), &provisional_title);
+    let auto_title = !natif && should_auto_title(previous.as_ref(), title.as_deref(), &provisional_title);
     let last_turn = previous
         .as_ref()
         .and_then(|thread| thread.extra.get("lastTurn"))
@@ -1572,7 +1585,7 @@ async fn ouvrir_un_tour(
         .and_then(|v| v.as_str())
         .or_else(|| last_turn.get("permissionMode").and_then(Value::as_str))
         .map(str::to_string);
-    let provider_prompt = semis.texte.clone();
+    let provider_prompt = semis.as_ref().map(|semis| semis.texte.clone()).unwrap_or_default();
     let inputs = enrich_structured_inputs(
         msg.get("inputs").and_then(Value::as_array).cloned(),
         &prompt,
@@ -1674,7 +1687,7 @@ async fn ouvrir_un_tour(
     }
     let turn_id = match {
         let mut guard = h.lock().await;
-        guard.start_turn(None, message_id.as_deref(), Some(user_event))
+        guard.start_turn(None, message_id.as_deref(), user_event)
     } {
         Ok(turn_id) => turn_id,
         Err(error) => {
@@ -1967,7 +1980,7 @@ async fn ouvrir_un_tour(
     let compacte = Arc::new(AtomicBool::new(false));
     let compacte_vu = Arc::clone(&compacte);
     // Le message d'origine resservira si la session à reprendre a disparu.
-    let msg_du_tour = session_id.is_some().then_some(msg);
+    let msg_du_tour = (session_id.is_some() && !natif).then_some(msg);
     tokio::spawn(async move {
         let fallback_root = project_root.clone();
         let fallback_snapshot = snapshot_sha.clone();
@@ -2031,8 +2044,8 @@ async fn ouvrir_un_tour(
             .unwrap_or(false);
         let mut semis = semis;
         let mut session_au_depart = session_id.clone();
-        let mut result =
-            sans_planter(pimpl.send(requete(provider_prompt, inputs, session_id, fork_pending, atelier_mcp))).await;
+        let demande = requete(provider_prompt, inputs, session_id, fork_pending, atelier_mcp);
+        let mut result = sans_planter(if natif { pimpl.follow(demande) } else { pimpl.send(demande) }).await;
         if result.is_session_gone() && cancelled_finish.load(Ordering::SeqCst) {
             result.error = Some("interrupted".into());
         } else if let (true, Some(msg)) = (result.is_session_gone(), msg_du_tour.as_ref()) {
@@ -2048,18 +2061,20 @@ async fn ouvrir_un_tour(
                     project_root: &project_root,
                     folder_settings: &folder_settings,
                 };
-                semis = compose::composer(&state2, &demande, Some(&fil), false).await;
+                let renvoi = compose::composer(&state2, &demande, Some(&fil), false).await;
+                let texte = renvoi.texte.clone();
+                semis = Some(renvoi);
                 let inputs = enrich_structured_inputs(
                     msg.get("inputs").and_then(Value::as_array).cloned(),
                     &memoire_prompt,
-                    &semis.texte,
+                    &texte,
                 );
                 let mcp = atelier_mcp_for_turn(
                     &state2, &tid, &project_root, &provider, None, &turn_id, Some(&fil),
                 )
                 .await;
                 session_au_depart = None;
-                result = sans_planter(pimpl.send(requete(semis.texte.clone(), inputs, None, false, mcp))).await;
+                result = sans_planter(pimpl.send(requete(texte, inputs, None, false, mcp))).await;
             }
         }
         events_done.close();
@@ -2141,7 +2156,7 @@ async fn ouvrir_un_tour(
                 session_connue,
                 succeeded,
                 compacte: compacte.load(Ordering::SeqCst),
-                semis: &semis,
+                semis: semis.as_ref(),
             },
         )
         .await;
@@ -2153,8 +2168,8 @@ async fn ouvrir_un_tour(
         });
         state2.publish(state2.threads_snapshot().await);
         // Extraction de souvenirs (chantier 3d) : coupée par défaut, et ne
-        // pose que des cartes à garder ou écarter.
-        if succeeded {
+        // pose que des cartes à garder ou écarter. Une compaction n'a rien dit.
+        if succeeded && !(natif && memoire_prompt.is_empty()) {
             tokio::spawn(crate::memory::extraire_apres_le_tour(
                 state2.clone(),
                 tid.clone(),

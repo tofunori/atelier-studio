@@ -245,6 +245,12 @@ impl AppState {
                 while let Some((id, event)) = rx.recv().await {
                     let Some(inner) = weak.upgrade() else { break; };
                     let state = AppState { inner };
+                    if event["kind"] == "native_turn" {
+                        let texte = |cle: &str| event[cle].as_str().unwrap_or_default().to_string();
+                        let (session, objectif) = (texte("__nativeSessionId"), texte("objective"));
+                        tokio::spawn(crate::send::natif::suivre(state, id, session, objectif));
+                        continue;
+                    }
                     let exists = state.threads().lock().await.get(&id).map(|t| t.provider == "codex").unwrap_or(false);
                     if exists { crate::goals::emit_native(&state, &id, event).await; }
                 }
