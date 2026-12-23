@@ -17,7 +17,7 @@
 .appr-code { margin-top: 8px; padding: 8px 12px; border-radius: var(--r-s); background: var(--bg-side);
   font-family: var(--code-font); font-size: var(--fs-m); line-height: 20px; color: var(--text-muted);
   max-height: 240px; overflow-y: auto; }
-.appr-code-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.appr-code-line { min-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .appr-prog { color: var(--text-secondary); font-weight: 500; }
 .appr-l2 { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
 .appr-reason { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-s);
@@ -67,4 +67,4 @@
 .appr.is-done.is-quiet .appr-done { padding-left: 23px; }
 .appr.is-done.is-quiet .appr-verdict { color: var(--text-muted); }
 .appr.is-done .appr-code { margin-left: 22px; font-size: var(--fs-s); }
-.appr.is-done .int-plan { margin-left: 22px; }
+.appr.is-done .int-plan, .appr.is-done .int-preview { margin-left: 22px; }

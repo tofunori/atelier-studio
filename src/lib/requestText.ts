@@ -7,11 +7,18 @@ import type { AgentEvent } from "./ws";
 type Request = Extract<AgentEvent, { kind: "interaction" }>;
 
 /** Titres que l'app reconnaît (claude_permissions.rs, codex_approvals.rs,
- *  antigravity.rs, send.rs). */
+ *  antigravity.rs, outil_mcp.rs, send.rs). */
 export const RUN = "Exécution de commande";
 export const EDIT = "Modification de fichiers";
 export const PLAN = "Plan prêt à exécuter";
 export const MORE = "Permissions additionnelles";
+export const PYTHON = "Exécution de Python";
+export const PACKAGES = "Installation de paquets Python";
+export const DROP = "Retrait de paquets Python";
+export const MESSAGE = "Message à un autre chat";
+export const WORD = "Modification d'un document Word";
+export const NOTES = "Annotation d'un document";
+export const ATELIER = "Outil d'Atelier";
 
 const TITLES: Record<string, I18nKey> = {
   [RUN]: "interaction.run",
@@ -22,6 +29,17 @@ const TITLES: Record<string, I18nKey> = {
   "Saisie dans un terminal": "interaction.title-stdin",
   "Outil MCP": "interaction.title-mcp-tool",
   "L'agent a besoin d'une réponse": "interaction.title-agent-answer",
+  [PYTHON]: "interaction.title-python",
+  "Arrêt du calcul Python": "interaction.title-python-stop",
+  "Redémarrage de Python": "interaction.title-python-restart",
+  [PACKAGES]: "interaction.title-packages",
+  [DROP]: "interaction.title-packages-drop",
+  [MESSAGE]: "interaction.title-message",
+  "Délégation à un spécialiste": "interaction.title-delegate",
+  "Ouverture d'un chat": "interaction.title-open-chat",
+  [WORD]: "interaction.title-word",
+  [NOTES]: "interaction.title-notes",
+  [ATELIER]: "interaction.title-atelier",
 };
 const NAMED: [RegExp, I18nKey][] = [
   [/^(.+) a des questions$/, "interaction.title-questions"],
@@ -43,8 +61,15 @@ export function requestTitle(title: string): string {
 export const homePaths = (text: string) =>
   text.replace(/(?<![\w.~/-])\/(?:Users|home)\/[^/\s'"]+(?=[/\s'"]|$)/g, "~");
 
-/** Ce que l'on autorise en un mot : la commande ou les fichiers, sinon le titre. */
-export function requestSubject(request: Request): string {
-  const lines = homePaths(request.detail ?? "").trim().split("\n");
-  return (request.title === EDIT ? lines.join(", ") : lines[0]) || requestTitle(request.title);
+const LISTS = [EDIT, PACKAGES, DROP];
+
+/** Ce que l'on autorise en un mot : la commande, les fichiers, le but d'un calcul,
+ *  sinon le titre. */
+export function requestSubject({ title, detail, reason }: Request): string {
+  const lines = homePaths(detail ?? "").trim().split("\n");
+  const subject = title === PYTHON ? reason
+    : title === ATELIER ? lines[0].split(" · ")[1]
+      : title.startsWith("Outil ") ? ""
+        : LISTS.includes(title) ? lines.join(", ") : lines[0];
+  return subject || requestTitle(title);
 }

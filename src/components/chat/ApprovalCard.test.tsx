@@ -112,6 +112,47 @@ describe("ApprovalCard — en attente", () => {
     expect(screen.getByText("Asked by a subagent")).toBeInTheDocument();
   });
 
+  it("du code Python : une ligne sans ses commentaires, puis tel qu'il sera exécuté", async () => {
+    const code = "# lire\nfor nom in noms:\n    print('/home/camille/' + nom)\n\nfini = True";
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Exécution de Python", detail: code, reason: "Lister les fichiers",
+    })} />);
+    expect(await screen.findByText("Exécuter en Python")).toBeInTheDocument();
+    expect(screen.getByText("for nom in noms:; print('/home/camille/' + nom); fini = True")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: t("interaction.show-all") }));
+    expect([...container.querySelectorAll(".appr-code-line")].map((line) => line.textContent)).toEqual(code.split("\n"));
+    expect(container.querySelector(".appr-prog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Autoriser" }));
+    expect(screen.getByText(t("interaction.req-allowed"))).toBeInTheDocument();
+  });
+
+  it("un passage de document Word montre l'avant et l'après, et se relit une fois répondu", async () => {
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Modification d'un document Word", detail: "a.docx", preview: { path: "a.docx", oldText: "un", newText: "deux" },
+    })} />);
+    await screen.findByLabelText("Diff a.docx");
+    fireEvent.click(await screen.findByRole("button", { name: "Autoriser" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("interaction.edit-allowed") }));
+    await screen.findByLabelText("Diff a.docx");
+    expect(container.querySelectorAll(".atelier-diff-view")).toHaveLength(1);
+  });
+
+  it("un outil d'Atelier parle la langue de l'app, jamais le texte à écrire", async () => {
+    setLanguage("en");
+    const { rerender } = render(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Modification d'un document Word", detail: "a.docx\nCommentaire ajouté : Lien : voir Passage\nParagraphe p12", reason: undefined,
+    })} />);
+    expect(await screen.findByText("Edit a Word document")).toBeInTheDocument();
+    expect(screen.getByText("a.docx · Comment added: Lien : voir Passage · Paragraph p12")).toBeInTheDocument();
+    rerender(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Outil d'Atelier", detail: "Documents Word · TP2/a.docx", reason: "Lit ou affiche, sans rien changer",
+    })} />);
+    expect(screen.getByText("Word documents · TP2/a.docx")).toBeInTheDocument();
+    expect(screen.getByText("Reads or displays, changes nothing")).toBeInTheDocument();
+    rerender(<HarnessInteraction threadId={THREAD} event={claudeEvent({ detail: "Lien\n… 12 caractères de plus" })} />);
+    expect(screen.getByText("Lien … 12 more characters")).toBeInTheDocument();
+  });
+
   it("Codex (sans choix) : Autoriser émet {allow:true, scope:'once'} et replie la carte", async () => {
     const cap = captureAnswers();
     try {
@@ -370,6 +411,9 @@ describe("approvalWords", () => {
     expect(approvalWords("Oui, et continuer en accès complet")).toBe("Yes, and keep full access");
     expect(approvalWords("Oui, et continuer en mode Auto")).toBe("Yes, and stay in Auto mode");
     expect(approvalWords("Oui, et passer en mode Auto")).toBe("Yes, and switch to Auto mode");
+    expect(approvalWords("Oui, et ne plus demander pour les documents Word")).toBe("Yes, and don’t ask again for Word documents");
+    expect(approvalWords("Oui, et ne plus demander pour github/create_issue")).toBe("Yes, and don’t ask again for github/create_issue");
+    expect(approvalWords("Oui, et laisser les outils d'Atelier lire et afficher")).toBe("Yes, and let Atelier’s tools read and display");
   });
 });
 

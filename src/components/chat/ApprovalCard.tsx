@@ -17,8 +17,8 @@ import type { InteractionEvent } from "./HarnessInteraction";
 import { sendInteractionAnswer } from "./interactionAnswer";
 import { commandLines } from "./commandLines";
 import { AgentProse } from "./md";
-import { EDIT, homePaths, MORE, requestTitle, RUN } from "../../lib/requestText";
-import { approvalReasons, approvalWords, quoted, withoutYes } from "./approvalWords";
+import { DROP, EDIT, homePaths, MESSAGE, MORE, NOTES, PACKAGES, PYTHON, requestTitle, RUN, WORD } from "../../lib/requestText";
+import { approvalDetail, approvalReasons, approvalWords, quoted, withoutYes } from "./approvalWords";
 import "./ApprovalCard.css";
 
 import { BanIcon, ChevronDownIcon, ChevronUpIcon, InfoIcon, PencilIcon, ShieldCheckIcon, SquareTerminalIcon } from "lucide-react";
@@ -27,9 +27,26 @@ const AtelierDiffView = lazy(() => import("../AtelierDiffView"));
 type Kind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
 type Opt = { key: string; label: string; kind: Kind; stop: boolean; respond: (message?: string) => InteractionResponse };
 
-const Icon = ({ title }: { title: string }) => (
-  title === RUN ? <SquareTerminalIcon className="appr-ico" size={14} /> : title === EDIT ? <PencilIcon className="appr-ico" size={14} /> : <ShieldCheckIcon className="appr-ico" size={14} />
-);
+/** Ce que montre la carte : son icône, son verdict, ce qui sépare ses lignes une
+ *  fois sur une seule, et celles qui n'y disent rien (un commentaire du code). */
+type Look = { icon: typeof PencilIcon; verdict: "cmd" | "edit" | "req"; join: string; skip?: RegExp };
+const OTHER: Look = { icon: ShieldCheckIcon, verdict: "req", join: " · " };
+const LIST: Look = { ...OTHER, join: ", " };
+const LOOKS = new Map<string, Look>([
+  [RUN, { icon: SquareTerminalIcon, verdict: "cmd", join: " " }],
+  [PYTHON, { icon: SquareTerminalIcon, verdict: "req", join: "; ", skip: /^#/ }],
+  [EDIT, { icon: PencilIcon, verdict: "edit", join: ", " }],
+  [WORD, { icon: PencilIcon, verdict: "edit", join: " · " }],
+  [NOTES, { icon: PencilIcon, verdict: "edit", join: " · " }],
+  [MORE, LIST],
+  [PACKAGES, LIST],
+  [DROP, LIST],
+  [MESSAGE, { ...OTHER, join: " " }],
+]);
+const lookOf = (e: InteractionEvent) => LOOKS.get(e.title) ?? OTHER;
+const oneLine = (detail: string, { join, skip }: Look) =>
+  detail.split("\n").map((line) => line.trim()).filter((line) => line && !skip?.test(line)).join(join);
+
 const Chevron = ({ open }: { open?: boolean }) => (
   open ? <ChevronUpIcon className="appr-chev" size={12} /> : <ChevronDownIcon className="appr-chev" size={12} />
 );
@@ -109,10 +126,27 @@ function verdictOf(e: InteractionEvent, opts: Opt[], done: Done | null) {
     : (picked ? summary.slice(kept(picked).length) : summary).split(" · ").map(said).filter(Boolean).join(" · ");
   const plain = !picked || picked === primary || picked === firstReject || picked.stop;
   const sub = [picked && !plain ? withoutYes(picked.label, false) : "", rest].filter(Boolean).join(" · ");
-  const what = e.title === RUN ? "cmd" : e.title === EDIT ? "edit" : "req";
   const label = e.state === "expired" ? t("interaction.expired-title")
-    : t(`interaction.${what}-${allowed ? "allowed" : "denied"}` as Parameters<typeof t>[0]);
+    : t(`interaction.${lookOf(e).verdict}-${allowed ? "allowed" : "denied"}`);
   return { allowed, label, sub };
+}
+
+/** L'avant et l'après de chaque fichier, à lire avant de répondre et à relire après. */
+function Preview({ e }: { e: InteractionEvent }) {
+  const files = [e.preview ?? []].flat();
+  if (!files.length) return null;
+  return (
+    <div className="int-preview">
+      <Suspense fallback={<span className="muted">{t("action.loading")}</span>}>
+        {files.map((file) => (
+          <Fragment key={file.path}>
+            {files.length > 1 ? <div className="int-preview-file">{homePaths(file.path)}</div> : null}
+            <AtelierDiffView before={file.oldText} after={file.newText} path={file.path} compact />
+          </Fragment>
+        ))}
+      </Suspense>
+    </div>
+  );
 }
 
 /** Carte répondue : une ligne dans l'historique, dépliable. */
@@ -128,6 +162,7 @@ function DoneLine({ e, lines, verdict }: { e: InteractionEvent; lines: string[];
         {body ? <Chevron open={open} /> : null}
       </RowButton>
       {open && lines.length ? <CommandBlock lines={lines} command={e.title === RUN} /> : null}
+      {open ? <Preview e={e} /> : null}
       {open && e.markdown ? (
         <div className="int-plan chat-md is-final">
           <AgentProse text={e.markdown} />
@@ -141,16 +176,17 @@ function DoneLine({ e, lines, verdict }: { e: InteractionEvent; lines: string[];
 function CommandHead({ e, detail, lines }: { e: InteractionEvent; detail: string; lines: string[] }) {
   const [open, setOpen] = useState(false);
   const long = lines.length > 1 || detail.length > 72;
+  const look = lookOf(e);
   const command = long ? (
     <RowButton className="appr-cmd" aria-expanded={open} aria-label={t("interaction.show-all")} onClick={() => setOpen(!open)}>
-      <code>{open ? "" : detail.replace(/\s*\n\s*/g, e.title === RUN ? " " : ", ")}</code>
+      <code>{open ? "" : oneLine(detail, look) || detail}</code>
       <Chevron open={open} />
     </RowButton>
   ) : <code className="appr-cmd">{detail}</code>;
   return (
     <>
       <div className="appr-l1">
-        <Icon title={e.title} />
+        <look.icon className="appr-ico" size={14} />
         <span className="appr-title">{requestTitle(e.title)}</span>
         {detail ? command : null}
       </div>
@@ -161,7 +197,6 @@ function CommandHead({ e, detail, lines }: { e: InteractionEvent; detail: string
 
 /** Contexte facultatif : fil lié, plan à valider, aperçu de chaque fichier. */
 function Context({ e }: { e: InteractionEvent }) {
-  const files = [e.preview ?? []].flat();
   return (
     <>
       {e.forTitle ? <div className="int-for">{t("interaction.for-linked", { title: e.forTitle })}</div> : null}
@@ -170,18 +205,7 @@ function Context({ e }: { e: InteractionEvent }) {
           <AgentProse text={e.markdown} />
         </div>
       ) : null}
-      {files.length ? (
-        <div className="int-preview">
-          <Suspense fallback={<span className="muted">{t("action.loading")}</span>}>
-            {files.map((file) => (
-              <Fragment key={file.path}>
-                {files.length > 1 ? <div className="int-preview-file">{homePaths(file.path)}</div> : null}
-                <AtelierDiffView before={file.oldText} after={file.newText} path={file.path} compact />
-              </Fragment>
-            ))}
-          </Suspense>
-        </div>
-      ) : null}
+      <Preview e={e} />
     </>
   );
 }
@@ -312,8 +336,9 @@ export default function ApprovalCard({ event: e, threadId }: { event: Interactio
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const said = homePaths(e.detail ?? "");
-  const detail = e.title === MORE ? approvalReasons(said) : said;
+  // du code se lit tel qu'il sera exécuté : « ~ » n'y veut pas dire la même chose
+  const said = e.title === PYTHON ? e.detail ?? "" : homePaths(e.detail ?? "");
+  const detail = approvalDetail(e.title, said);
   const lines = !detail ? [] : e.title === RUN ? commandLines(detail) : detail.split("\n");
   const reason = approvalReasons(homePaths(e.reason ?? ""));
   if (final) return <DoneLine e={e} lines={lines} verdict={verdictOf(e, opts, done)} />;
