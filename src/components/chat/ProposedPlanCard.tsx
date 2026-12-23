@@ -5,7 +5,7 @@ import type { AgentEvent } from "../../lib/ws";
 import { wsSend } from "../../lib/wsBus";
 import { AgentProse } from "./md";
 import { Tick } from "./toolPresentation";
-import { Button, IconButton } from "../ui";
+import { Button, CopyTextButton, IconButton } from "../ui";
 
 type PlanEvent = Extract<AgentEvent, { kind: "proposed_plan" }>;
 
@@ -55,14 +55,7 @@ export function ProposedPlanCard({ event, threadId }: { event: PlanEvent; thread
         <AgentProse text={markdown} />
       </div>
       <footer className="proposed-plan-actions">
-        <Button variant="ghost" onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(event.markdown);
-            setStatus(t("plan.copied"));
-          } catch {
-            setStatus(t("plan.unavailable"));
-          }
-        }}>{t("action.copy")}</Button>
+        <CopyTextButton variant="ghost" text={event.markdown} />
         <Button variant="secondary" onClick={() => sendSave({ type: "savePlan", fileName })}>
           {t("plan.save-project")}
         </Button>

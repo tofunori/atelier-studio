@@ -1,0 +1,4 @@
+/* Les fichiers qu'un retour en arrière remettrait dans leur état d'avant. */
+.revert-paths { margin: 0; padding: 0; list-style: none; max-height: 160px; overflow: auto;
+  font-size: var(--fs-m); line-height: 1.5; color: var(--text-secondary); }
+.revert-paths li { display: flex; min-width: 0; padding: 2px 0; }

@@ -1,0 +1,33 @@
+/* Une fenêtre. La marge, l'ombre et les textes viennent de shadcn/dialog.tsx ;
+   ici, les trois largeurs et le corps, seul à défiler. */
+.ui-window[data-size] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 480px;
+  --shade-bg: var(--surface-overlay);
+}
+
+.ui-window[data-size="s"] { max-width: 400px; }
+.ui-window[data-size="l"] { max-width: 640px; }
+.ui-window-form { display: contents; }
+
+.ui-window-bar { flex: none; display: flex; align-items: center; gap: var(--sp-2); }
+.ui-window-bar > .ui-search { flex: 1 1 auto; }
+.ui-window-bar .is-loading svg { animation: ui-spin var(--motion-spin) linear infinite; }
+
+/* La marge de la fenêtre passe dans le corps : la barre de défilement va au
+   bord, et un contour de champ n'est pas coupé. */
+.ui-window-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  margin: -2px calc(-1 * var(--sp-5));
+  padding: 2px var(--sp-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ui-window-body > * { flex: none; }
+.ui-window-error { flex: none; }

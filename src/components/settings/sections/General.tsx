@@ -1,83 +1,45 @@
-// Section Général (lot 1) : ex-« general » + ex-« avance » fusionnées. Les
-// rangées sont migrées VERBATIM depuis Settings.tsx — ce lot ne redessine
-// rien, il rend le redesign possible.
+// Réglages › Général : la langue et l'heure, les choix de départ des agents, les
+// conversations, les notifications, les mises à jour ; en replis, les
+// appareils distants, puis l'état du serveur Atelier et les images collées.
 //
-// Correction sur le gabarit du plan : la vraie section « avance »
-// (Settings.tsx:1251-1290) contient le statut Sidecar, les images collées et
-// le panneau Appareils distants — pas le format d'heure ni l'ordre des
-// conversations (ces rangées vivent ailleurs : format d'heure dans
-// « apparence » → tâche 6 ; ordre des fils est déjà dans le groupe
-// Conversations ci-dessous, dans la partie essentielle de « general »).
-//
-// Correction lot B1 (tâche 4, revue coordinateur) : le bloc Runtime de
-// l'ex-section setup (version Node, pid/version/dossier du sidecar) avait
-// disparu pendant la fusion de Models.tsx — ni fournisseur ni modèle, il n'y
-// avait nulle part où le caser dans les 4 blocs de cette section. Restauré
-// ICI, sous Avancé, fusionné avec la rangée Sidecar déjà présente (même
-// connexion WebSocket : un seul badge état, pas deux rangées qui répètent
-// « connecté »/« déconnecté »).
+// L'effort par défaut d'un fournisseur se règle ici (`defaultEffort`) ; le
+// modèle et le fournisseur de départ, là où on voit les modèles
+// (Models.tsx), et l'effort d'un modèle précis dans sa table.
 import { useEffect, useState } from "react";
 import { confirm as tauriConfirm } from "@tauri-apps/plugin-dialog";
 import { Advanced, Group, Row, Toggle } from "../primitives";
 import type { SectionProps, SetupStatus } from "../shared";
 import type { Settings } from "../../../lib/settings";
+import { formatFileSize } from "../../../lib/fileSize";
+import { effortName } from "../../../lib/effortOrder";
+import { clockText } from "../../../lib/dateText";
 import { setLanguage, t } from "../../../lib/i18n";
+import { onMac } from "../../../lib/shortcutLabel";
 import { BUILD_IDENTITY, versionWithBuild } from "../../../lib/buildIdentity";
 import { Button, InlineNotice, Select, StatusBadge } from "../../ui";
 import { Textarea } from "../../shadcn/textarea";
-import { RemoteDevicesPanel } from "../../RemoteDevicesPanel";
 import { NotificationsGroup } from "./NotificationsGroup";
+import { RemoteDevicesGroup } from "./RemoteDevicesGroup";
 import { UpdatesGroup } from "./UpdatesGroup";
 
-// Paliers d'effort — non dupliqués côté Models.tsx au sens du bug signalé
-// (seul le catalogue de modèles désalignait les deux sections), donc pas
-// déplacés ici.
 const CLAUDE_EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
 const CODEX_EFFORTS = ["", "low", "medium", "high", "xhigh"];
-/** Mêmes libellés que le sélecteur d'effort du composer (SET-28). */
-const EFFORT_LABELS: Record<string, string> = {
-  low: "Low", medium: "Medium", high: "High", xhigh: "Extra High", max: "Max",
-};
-const effortOption = (l: string) => ({ value: l, label: l === "" ? t("common.auto-default") : EFFORT_LABELS[l] ?? l });
+/** L'heure qui sert d'exemple aux deux formats : « 14 h 05 », « 2 h 05 p.m. ». */
+const SAMPLE_TIME = new Date(2026, 0, 1, 14, 5);
+const effortOption = (level: string) => ({ value: level, label: level ? effortName(level) : t("common.auto-default") });
 
 export default function General(p: SectionProps) {
-  // Un seul point de sortie : toute écriture confirme (pastille « Enregistré »).
+  // Un seul point de sortie : toute écriture confirme (« Enregistré »).
   const save = (patch: Partial<Settings>) => { p.set(patch); p.onSaved(); };
   const s = p.s;
 
-  // État local des rangées « avance » (Sidecar, images collées) et du
-  // re-titrage — déplacés depuis Settings.tsx avec les rangées qui les
-  // consomment.
   const [status, setStatus] = useState<{ port: number | null; pastedCount: number; pasteDir: string } | null>(null);
   const [pasted, setPasted] = useState<{ name: string; size: number; mtime: number; dataURL?: string }[] | null>(null);
   const [retitleStatus, setRetitleStatus] = useState("");
-  // Runtime/Sidecar (repli Avancé) — restauré ici après la fusion lot B1 de
-  // Models.tsx (voir commentaire d'en-tête). Models.tsx écoute aussi
-  // setupStatus pour ses propres lignes « Non disponibles » : deux
-  // abonnements en lecture seule au même message, sans effet de bord, même
-  // principe que providerStatus ci-dessous.
   const [setup, setSetup] = useState<SetupStatus | null>(null);
 
-  // Abonnement WebSocket : cette section n'écoute que les types de message
-  // dont dépendent ses propres rangées (status, pastedCleared, pastedList,
-  // retitleAllDone, setupStatus) et ignore les autres (providerStatus,
-  // apiProviders, apiModels), qui restent dans Models.tsx — providerStatus
-  // n'a plus de consommateur ici depuis le retrait des Select « modèle par
-  // défaut » (correction de revue C3 : doublon avec le marqueur radio du
-  // tableau de Models.tsx).
-  //
-  // Régression connue et assumée : dans l'ancien Settings.tsx, cet
-  // abonnement vivait au niveau de la page entière, donc changer de section
-  // pendant un « Générer les titres » gardait l'écouteur et affichait le
-  // résultat au retour. Ici il vit dans General et meurt avec elle : si
-  // l'utilisateur quitte General avant que le sidecar réponde
-  // (retitleAllDone), l'opération aboutit quand même côté sidecar mais
-  // `retitleStatus` ne s'affiche jamais — silencieux, sans erreur. Même
-  // sort, plus bénin, pour `pastedCleared` (la liste des images collées ne
-  // se rafraîchit pas si on a changé de section entre-temps). Remonter
-  // l'abonnement dans la coquille violerait « la coquille ne connaît aucun
-  // réglage » ; basculer le résultat vers un toast changerait le
-  // comportement dans un lot qui l'interdit. Assumé tel quel.
+  // Cette section n'écoute que les messages de ses propres rangées. Quitter
+  // Général avant la réponse à « Régénérer » perd l'avis, pas le travail.
   useEffect(() => {
     if (!p.ws || p.ws.readyState !== 1) return;
     const onMsg = (e: MessageEvent) => {
@@ -100,17 +62,12 @@ export default function General(p: SectionProps) {
     return () => p.ws?.removeEventListener("message", onMsg);
   }, [p.ws]);
 
-  // Rangée Sidecar fusionnée : port (message `status`) + pid/version/dossier
-  // (message `setupStatus`, ex-section setup) dans UNE seule description —
-  // le badge connecté/déconnecté (dérivé de p.ws.readyState) ne se répète
-  // qu'une fois, pas une par source de données. La version (2.0.0 sur toutes
-  // les builds) est suivie du commit et de la date de la build en cours.
-  const sidecarDesc = setup
+  // Le port vient du message `status`, le reste de `setupStatus`.
+  const serverDesc = setup
     ? t("settings.sidecar-desc-full", {
       appVersion: versionWithBuild(setup.sidecar.appVersion, BUILD_IDENTITY),
       pid: setup.sidecar.pid,
       port: status?.port ?? "?",
-      dir: setup.sidecar.dir,
     })
     : (status ? t("settings.sidecar-desc", { port: status.port }) : "…");
 
@@ -119,7 +76,6 @@ export default function General(p: SectionProps) {
       <h1>{t("settings.general")}</h1>
       <p className="set-sub">{t("settings.general-sub")}</p>
 
-      {/* Settings.tsx:482-499 */}
       <Group>
         <Row title={t("language.label")}>
           <Select
@@ -137,18 +93,20 @@ export default function General(p: SectionProps) {
             ]}
           />
         </Row>
+        <Row title={t("settings.time-format")}>
+          <Select
+            title={t("settings.time-format")}
+            value={s.timeFormat}
+            onChange={(value) => save({ timeFormat: value as Settings["timeFormat"] })}
+            options={[
+              { value: "system", label: t("settings.time-format-auto") },
+              { value: "24h", label: clockText(SAMPLE_TIME, "24h") },
+              { value: "12h", label: clockText(SAMPLE_TIME, "12h") },
+            ]}
+          />
+        </Row>
       </Group>
 
-      {/* Settings.tsx:500-544, réduit (correction de revue C3, lot B1) : le
-          fournisseur de départ ET le modèle par défaut par fournisseur se
-          réglaient ICI ET dans Models.tsx (segmenté + marqueur radio par
-          ligne, spec §6.1) — même champ `defaultProvider`/`defaultModel`,
-          deux contrôles. Retirés d'ici ; la spec place explicitement ces
-          défauts « là où on voit les modèles ». L'effort par défaut du
-          fournisseur (ci-dessous) reste ICI : c'est un réglage DIFFÉRENT du
-          marqueur radio de la table — celui-ci écrit `defaultModel`, ceci
-          écrit `defaultEffort`, jamais la même clé que la colonne Effort du
-          tableau (`modelEfforts`, par MODÈLE). */}
       <Group label={t("settings.group.agents")}>
         <Row title={t("settings.default-claude-effort")}>
           <Select
@@ -168,7 +126,6 @@ export default function General(p: SectionProps) {
         </Row>
       </Group>
 
-      {/* Settings.tsx:545-566 */}
       <Group label={t("settings.group.tools")}>
         <Row title={t("settings.permission-default")} desc={t("settings.permission-default-desc")}>
           <Select
@@ -189,7 +146,6 @@ export default function General(p: SectionProps) {
         </Row>
       </Group>
 
-      {/* Settings.tsx:567-592 */}
       <Group label={t("settings.group.conversations")}>
         <Row title={t("settings.thread-order")} desc={t("settings.thread-order-desc")}>
           <Select
@@ -220,28 +176,27 @@ export default function General(p: SectionProps) {
 
       <UpdatesGroup onSaved={p.onSaved} />
 
-      {/* Diagnostic sous le repli : la rangée « Serveur Atelier » (version,
-          pid, port) — l'ancienne rangée « Runtime › Node » d'avant le
-          serveur Rust a disparu (SET-23) —, images collées, appareils distants. */}
+      {/* L'app iPhone envoie ici : « Réglages, Général, Avancé, Appareils
+          distants ». La passerelle n'existe que sur Mac. */}
       <Advanced>
         <Group>
-        <Row title={t("settings.additional-dirs")} desc={t("settings.additional-dirs-desc")}>
-          <Textarea aria-label={t("settings.additional-dirs")} className="set-text" rows={3} value={s.additionalDirectories}
-            onChange={(e) => save({ additionalDirectories: e.target.value })} />
-        </Row>
+          <Row title={t("settings.additional-dirs")} desc={t("settings.additional-dirs-desc")}>
+            <Textarea aria-label={t("settings.additional-dirs")} className="set-text" rows={3} value={s.additionalDirectories}
+              onChange={(e) => save({ additionalDirectories: e.target.value })} />
+          </Row>
         </Group>
+        {onMac() && <RemoteDevicesGroup />}
       </Advanced>
       <Advanced label={t("settings.maintenance")}>
-        <Group label={t("settings.setup-runtime")}>
-           <Row title={t("settings.sidecar")} desc={sidecarDesc}>
+        <Group>
+          <Row title={t("settings.sidecar")} desc={serverDesc} detail={setup?.sidecar.dir}>
             <StatusBadge status={p.ws?.readyState === 1 ? "success" : "warning"}>
               {p.ws?.readyState === 1 ? t("settings.connected") : t("settings.disconnected")}
             </StatusBadge>
           </Row>
-        </Group>
-        <Group>
-          <Row title={t("settings.pasted-images")} desc={status ? t("settings.pasted-images-desc", { count: status.pastedCount, dir: status.pasteDir }) : "…"}>
-            <Button variant="ghost" className="set-btn quiet"
+          <Row title={t("settings.pasted-images")} detail={status?.pasteDir}
+            desc={status ? t("settings.pasted-images-desc", { count: status.pastedCount }) : "…"}>
+            <Button variant="ghost" className="set-btn quiet" disabled={!status?.pastedCount}
               onClick={async () => {
                 const ok = await tauriConfirm(t("settings.clear-pasted-confirm"), { kind: "warning" }).catch(() => false);
                 if (ok && p.ws?.readyState === 1) p.ws.send(JSON.stringify({ type: "clearPasted" }));
@@ -252,7 +207,7 @@ export default function General(p: SectionProps) {
           {pasted && pasted.length > 0 && (
             <div className="pasted-grid">
               {pasted.map((f) => (
-                <figure key={f.name} className="pasted-thumb" title={`${f.name} — ${(f.size / 1024).toFixed(0)} KB`}>
+                <figure key={f.name} className="pasted-thumb" title={`${f.name} · ${formatFileSize(f.size)}`}>
                   {f.dataURL ? (
                     <img src={f.dataURL} alt={f.name} loading="lazy" />
                   ) : (
@@ -263,9 +218,6 @@ export default function General(p: SectionProps) {
               ))}
             </div>
           )}
-        </Group>
-        <Group label={t("settings.remote-devices")}>
-          <RemoteDevicesPanel />
         </Group>
       </Advanced>
     </>

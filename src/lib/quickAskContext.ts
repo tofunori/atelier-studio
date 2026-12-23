@@ -5,6 +5,8 @@
 // quoi on parle (session grok du 2026-08-26, ~20 appels d'outils dans $HOME
 // pour un mot). On envoie donc le message ENTIER d'où vient la sélection —
 // c'est là que le sens du mot se trouve — plus le fil auquel il appartient.
+import { buildAnnotationBlock } from "./annotations";
+
 export type QaContext = {
   /** Le texte réellement surligné. */
   selection: string;
@@ -126,4 +128,10 @@ export function quoteContext(
   }
   if (threadTitle) ctx.threadTitle = threadTitle;
   return ctx;
+}
+
+/** La question avec le passage qu'elle cite, dans la forme que le fil sait
+ *  relire : la même bulle ici et dans le chat qu'on en ouvre. */
+export function quotedQuestion(question: string, ctx: QaContext | null | undefined): string {
+  return ctx ? buildAnnotationBlock([{ kind: "an", text: ctx.selection, note: question }]) : question;
 }

@@ -63,6 +63,8 @@ export type ApiProviderRow = {
   models: string[];
   defaultModel: string;
   keySet: boolean;
+  /** Il lui faut une clé et il n'en a pas (un serveur local s'en passe). */
+  keyMissing: boolean;
   apiKeyEnv?: string | null;
   modelReasoning?: Record<string, unknown>;
 };

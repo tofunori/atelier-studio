@@ -61,7 +61,7 @@ const SOCKET_OPEN = 1;
 /** Envoie une requête `memory*` et attend sa réponse (30 s au plus : la
  *  lecture de la base de Claude Science peut prendre un moment). */
 export function demanderMemoire(ws: WebSocket | null, type: string, payload: Record<string, unknown> = {}): Promise<ReponseMemoire> {
-  if (!ws || ws.readyState !== SOCKET_OPEN) return Promise.resolve({ ok: false, error: t("memoire.offline") });
+  if (!ws || ws.readyState !== SOCKET_OPEN) return Promise.resolve({ ok: false, error: t("common.offline") });
   return new Promise((resolve) => {
     const requestId = crypto.randomUUID();
     const finish = (r: ReponseMemoire) => {
@@ -76,7 +76,7 @@ export function demanderMemoire(ws: WebSocket | null, type: string, payload: Rec
     const timer = window.setTimeout(() => finish({ ok: false, error: t("memoire.timeout") }), 30_000);
     window.addEventListener(EVENT_MEMOIRE, onEvent);
     try { ws.send(JSON.stringify({ ...payload, type, requestId })); }
-    catch { finish({ ok: false, error: t("memoire.offline") }); }
+    catch { finish({ ok: false, error: t("common.offline") }); }
   });
 }
 

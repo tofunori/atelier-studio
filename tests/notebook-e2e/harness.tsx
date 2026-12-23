@@ -17,6 +17,7 @@ import { applyAppearance } from "../../src/lib/appTheme";
 import { DEFAULT_SETTINGS } from "../../src/lib/settings";
 import { AppOverlays } from "../../src/components/ui";
 import NotebookTab from "../../src/components/NotebookTab";
+import { PictureHost } from "../../src/components/PictureHost";
 
 const q = new URLSearchParams(location.search);
 const port = Number(q.get("port"));
@@ -66,8 +67,9 @@ ws.onopen = () => {
     <AppOverlays>
       <div className="workspace-tab-content surface-body" style={{ display: "flex", flex: 1, minWidth: 0 }}>
         <NotebookTab tabId="bench" url={`/.fig_thumbs/ipynb_studio.html?path=${encodeURIComponent(path)}`}
-          title={path.split("/").pop() ?? "cahier"} path={path} projectRoot={root} visible galleryDir="" />
+          title={path.split("/").pop() ?? "cahier"} path={path} projectRoot={root} visible />
       </div>
+      <PictureHost />
     </AppOverlays>,
   );
 };

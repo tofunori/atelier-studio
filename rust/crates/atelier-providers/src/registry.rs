@@ -198,17 +198,34 @@ pub fn build_registry_except(
             m.insert("opencode".into(), Arc::new(oc));
         }
     }
-    let builtin_ids: std::collections::HashSet<&str> = [
-        "claude", "codex", "grok", "kimi", "opencode", "fake", "gemini", "antigravity",
-    ]
-    .into_iter()
-    .collect();
     for cfg in load_api_configs(app_dir) {
-        if builtin_ids.contains(cfg.id.as_str()) || !wanted(&cfg.id) {
+        if is_builtin_id(&cfg.id) || !wanted(&cfg.id) {
             continue;
         }
         let id = cfg.id.clone();
         m.insert(id, Arc::new(ApiChatProvider::new(cfg, app_dir)));
     }
     m
+}
+
+/// Agents livrés avec Atelier : un fournisseur par API n'en prend jamais l'id.
+const BUILTIN_IDS: [&str; 8] = [
+    "claude", "codex", "grok", "kimi", "opencode", "fake", "gemini", "antigravity",
+];
+
+/// Le fournisseur par API enregistré sous cet id, prêt à répondre. Aucun : pas
+/// d'entrée utilisable dans le fichier, ou id d'un agent livré avec Atelier.
+pub fn api_provider(app_dir: &Path, id: &str) -> Option<Arc<dyn Provider>> {
+    if is_builtin_id(id) {
+        return None;
+    }
+    load_api_configs(app_dir)
+        .into_iter()
+        .find(|cfg| cfg.id == id)
+        .map(|cfg| Arc::new(ApiChatProvider::new(cfg, app_dir)) as Arc<dyn Provider>)
+}
+
+/// Id réservé à un agent livré avec Atelier.
+pub fn is_builtin_id(id: &str) -> bool {
+    BUILTIN_IDS.contains(&id)
 }

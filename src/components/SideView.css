@@ -1,0 +1,174 @@
+/* Vues de la colonne de gauche (Surlignés, Automatisations). Elles prennent la
+   place de la liste des chats, sous les rangées nommées, avec ses mesures : les
+   signes à 20 px, les textes à 44 px. Rien autour ne bouge quand on les ouvre. */
+.side-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-view > .ui-empty { flex: 1; padding: var(--sp-4); }
+
+/* La tête : ce que la vue contient, et son action. Même rang que « Projets »,
+   même place que « Aujourd'hui » : la première ligne ne saute pas non plus. */
+.side-view-head {
+  flex: none;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-1) 0 var(--sp-2);
+}
+
+.side-view-count,
+.sidebar .side-view-head .custom-select.compact .custom-select-trigger {
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-view-head .custom-select { min-width: 0; }
+
+.sidebar .side-view-head .custom-select.compact .custom-select-trigger {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 20px;
+  margin-left: calc(-1 * var(--sp-1));
+  padding: 0 var(--sp-1);
+}
+
+.sidebar .side-view-head .custom-select.compact .custom-select-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--row-hover);
+  color: var(--text-secondary);
+}
+
+.side-view-head .ui-iconbtn {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+  background: var(--ground-ctl);
+  box-shadow: var(--card-lift);
+}
+
+.side-view-list.side-scroll { margin: 0; gap: 0; }
+
+/* Une rangée : un signe, deux lignes, ses actions au survol. */
+.sidebar li.side-view-row {
+  position: relative;
+  display: block;
+  padding: 0;
+  cursor: default;
+}
+
+.side-view-row:is(:hover, .menu-open) { background: var(--row-hover); }
+
+.side-view-open.ui-rowbtn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  row-gap: 1px;
+  padding: var(--pad-y, 6px) var(--sp-2);
+  border-radius: var(--radius-control);
+  text-align: left;
+}
+
+.side-view-open > :not(.side-view-sign) { grid-column: 2; }
+
+.side-view-sign {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.side-view-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Une seule partie s'abrège, les autres jamais. */
+.side-view-meta {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.side-view-meta > * { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); }
+.side-view-meta > .side-view-cut { flex: 0 1 auto; display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.side-view-meta > * + *::before { content: "\00b7"; margin-left: var(--sp-1); }
+.side-view-meta > * + .side-view-cut::before { margin-right: var(--sp-1); }
+
+.side-view-acts {
+  position: absolute;
+  top: calc(var(--pad-y, 6px) - 2px);
+  right: var(--sp-1);
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.side-view-row:is(:hover, :focus-within, .menu-open) .side-view-acts { opacity: 1; pointer-events: auto; }
+.side-view-acts .ui-iconbtn { width: 22px; min-width: 22px; height: 22px; padding: 0; }
+
+/* Surlignés : le trait du surligneur, le passage, d'où il vient. */
+.hl-row .side-view-sign {
+  grid-row: 1 / span 2;
+  justify-self: center;
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--hl-line);
+}
+
+.hl-row[data-kind="ul"] .side-view-sign { background: var(--accent); }
+
+.hl-passage {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--fs-body-s);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.hl-row[data-open] .hl-passage { display: block; user-select: text; -webkit-user-select: text; }
+.hl-around { color: var(--text-muted); }
+.hl-row .side-view-meta { margin-top: 2px; }
+.hl-row:is(:hover, :focus-within) .side-view-meta { padding-right: var(--sp-6); }
+.hl-row .side-view-acts { top: auto; bottom: 2px; }
+
+.hl-row .hl-open-chat {
+  height: 22px;
+  margin: 0 0 2px calc(28px - 1px);
+  padding: 0 var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+}
+
+/* Automatisations : la place des deux boutons, prise sur le nom seulement. */
+.automation-row:is(:hover, :focus-within, .menu-open) .side-view-name { padding-right: 52px; }
+.automation-row .is-failed { color: var(--status-error); }
+
+@media (prefers-reduced-motion: reduce) {
+  .side-view-acts { transition: none; }
+}

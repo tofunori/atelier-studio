@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeThread } from "../test/fixtures";
 import type { AgentEvent, Thread } from "./ws";
 import type { ThreadEvents } from "./threadEventStore";
+import { takeSavedImage } from "./pastedImages";
 import { createThreadActions, type ThreadActionsContext } from "./threadActions";
 
 function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
@@ -21,7 +22,6 @@ function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
     pendingRevert: { current: null },
     pendingResend: { current: null },
     pendingGoal: { current: null },
-    pendingPaste: { current: null },
     setActiveId: vi.fn(),
     setEvents: (update) => { events = update(events); },
     setDraftThreads: (update) => { drafts = update(drafts); },
@@ -52,18 +52,20 @@ describe("fils créés côté serveur", () => {
 
   it("n'ouvre rien quand la connexion est fermée", () => {
     const { ctx, sent, actions } = setup({}, false);
-    actions.promoteQuickAsk("qa-1", "Question");
+    actions.importSession("claude", "sess-1", "Titre", undefined);
+    expect(actions.promoteQuickAsk("qa-1", "Question")).toBe(false);
     vi.advanceTimersByTime(500);
     expect(sent).toEqual([]);
     expect(ctx.setActiveId).not.toHaveBeenCalled();
   });
 
-  it("promeut un Quick Ask dans le projet courant au moment de l'appel", () => {
+  it("promeut une question rapide dans le projet courant, et attend le serveur pour l'ouvrir", () => {
     const { ctx, sent, actions } = setup();
     ctx.activeProjectRef.current = "/autre";
-    actions.promoteQuickAsk("qa-1", "Question");
-    expect(sent[0]).toMatchObject({ type: "qaPromote", qaId: "qa-1", title: "Question" });
-    expect(JSON.stringify(sent[0])).toContain("/autre");
+    expect(actions.promoteQuickAsk("qa-1", "Question")).toBe(true);
+    expect(sent[0]).toMatchObject({ type: "qaPromote", qaId: "qa-1", title: "Question", projectRoot: "/autre" });
+    vi.advanceTimersByTime(500);
+    expect(ctx.setActiveId).not.toHaveBeenCalled();
   });
 });
 
@@ -153,11 +155,11 @@ describe("révisions du fil actif", () => {
     expect(h.ctx.requestHistory).toHaveBeenCalledWith("t1", undefined, { force: true });
   });
 
-  it("image collée : garde l'aperçu en attente de la sauvegarde", () => {
+  it("image collée : la demande porte un numéro, qui rend l'image et le chat qui l'attend", () => {
     const h = setup();
     h.actions.pasteImage("data:image/png;base64,AA");
-    expect(h.ctx.pendingPaste.current).toBe("data:image/png;base64,AA");
-    expect(h.sent).toEqual([{ type: "saveImage", dataURL: "data:image/png;base64,AA" }]);
+    expect(h.sent).toEqual([{ type: "saveImage", requestId: expect.any(String), dataURL: "data:image/png;base64,AA" }]);
+    expect(takeSavedImage(h.sent[0].requestId)).toEqual({ dataURL: "data:image/png;base64,AA", draft: "thread:t1" });
   });
 });
 

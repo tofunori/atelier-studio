@@ -5,106 +5,85 @@
 <link rel="stylesheet" href="/.fig_thumbs/scrollbars.css">
 <script defer src="/.fig_thumbs/atelier_tooltip.js"></script>
 <meta charset="utf-8">
+<link rel="stylesheet" href="/.fig_thumbs/studio_bar.css">
 <title>Éditeur SVG</title>
 <style>
   button,input,select,textarea{font-family:var(--ui-font)}
   :root{--ui-font:-apple-system,'SF Pro Text','Inter Variable',sans-serif;--code-font:ui-monospace,'SF Mono',Menlo,monospace;--bg:#1e2124;--card:#24282d;--txt:#dadee3;--muted:#90969d;--accent:#e77f3e;--border:#2a2d31;--figure-paper:#fff;--figure-ink:#111;--media-bg:#000;--overlay-hover:var(--accent);--overlay-move:var(--accent)}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
             font-family:var(--ui-font);display:flex;flex-direction:column;overflow:hidden}
-  /* GAL-06 : même barre que le visionneur de figures — 48 px, boutons fantômes
-     de 32, icônes SVG, actif = teinte primaire 13 % sans changement de graisse. */
-  header{background:var(--bg);border-bottom:1px solid var(--border);min-height:48px;box-sizing:border-box;padding:8px 84px 8px 16px;
-         display:flex;gap:4px;align-items:center;font-size:var(--fs-body, 13px);flex-shrink:0;flex-wrap:wrap}
-  #fname{font-weight:500;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:42%;min-width:0;flex:1 1 0}
-  #msinfo{color:var(--text-muted,var(--muted));font-size:var(--fs-body-s, 12px);white-space:nowrap}
-  #zoominfo{color:var(--muted);font-size:var(--fs-body-s, 12px);white-space:nowrap;font-variant-numeric:tabular-nums}
+  /* Barre et pied : studio_bar.css. Ici, seulement ce qui est propre à la figure. */
+  #dpi{margin-right:-4px}
+  @media (max-width:460px){#dpi{margin-right:0}}
+  #sanitized{color:var(--doc-ink3);white-space:nowrap}
+  #savesvg{display:none}
+  body.is-dirty #savesvg{display:inline-flex}
   /* space-held pan: grab cursor, grabbing while dragging (wins over the move/crosshair rules) */
   body.panready #stagewrap, body.panready #stagewrap *{cursor:grab}
   body.panning #stagewrap, body.panning #stagewrap *{cursor:grabbing}
-  /* uniform "pro" toolbar: every control the same height + style */
-  header button,header select{height:32px;min-width:32px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;
-        background:transparent;color:var(--txt);border:0;border-radius:6px;padding:0 8px;
-        font-size:var(--fs-body, 13px);font-weight:400;font-family:inherit;cursor:pointer;white-space:nowrap;
-        transition:background-color var(--motion-fast,120ms) ease-out,color var(--motion-fast,120ms) ease-out}
-  header select{background:color-mix(in srgb,var(--txt) 4%,transparent)}
-  header button:hover,header select:hover{background:color-mix(in srgb,var(--txt) 6%,transparent)}
-  @media (prefers-reduced-motion:reduce){header button,header select{transition:none}}
-  header button:focus-visible,header select:focus-visible,#ctxbar button:focus-visible,#ctxbar input:focus-visible,#ctxbar select:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-  header select{padding:0 8px}
-  header button svg{display:block}
-  /* icon-only buttons: a homogeneous visual square */
-  #clearsel,#delsel,#lassotoggle,#undobtn,#redobtn,#savesvg,#exportpng,#annotbtn,#fsbtn{padding:0 8px}
-  /* toolbar group divider */
-  .tsep{width:1px;height:16px;background:var(--border);margin:0 4px;flex-shrink:0}
-  /* single active-state style for every toggle button */
-  #lassotoggle.on,#addtext.on,#annotbtn.on{background:color-mix(in srgb,var(--accent) 13%,transparent);color:var(--accent)}
-  #undobtn:disabled,#redobtn:disabled{opacity:.45;cursor:default;background:transparent}
   /* état d'action (GAL-20) : l'icône change, jamais la largeur */
-  header button[data-state=ok]{color:var(--status-success,#98c379)}
-  header button[data-state=err]{color:var(--status-error,#e06c75)}
+  .doc-bar button[data-state=ok]{color:var(--status-success,#98c379)}
+  .doc-bar button[data-state=err]{color:var(--status-error,#e06c75)}
   .state-spin{animation:state-spin var(--motion-spin,.9s) linear infinite}
   @keyframes state-spin{to{transform:rotate(360deg)}}
   @media (prefers-reduced-motion:reduce){.state-spin{animation:none;opacity:.6}}
-  #savesvg{position:relative}
-  #savesvg.dirty::after{content:"";position:absolute;top:-2px;right:-2px;width:6px;height:6px;border-radius:999px;background:var(--accent)}
-  #delsel:hover{background:color-mix(in srgb,var(--status-error,#e06c75) 12%,transparent);color:var(--status-error,#e06c75)}
+  .doc-bar #delsel:hover{background:color-mix(in srgb,var(--status-error,#e06c75) 12%,transparent);color:var(--status-error,#e06c75)}
   #annotcv{position:absolute;touch-action:none;pointer-events:none;z-index:60}
+  body.panready #annotcv{pointer-events:none!important}
   body.addmode #plot svg, body.addmode #plot svg *{cursor:text}
-  .txtedit{position:absolute;z-index:50;pointer-events:auto;font:13px -apple-system,BlinkMacSystemFont,sans-serif;padding:2px 6px;border:2px solid var(--accent);border-radius:6px;background:var(--figure-paper);color:var(--figure-ink);box-shadow:var(--elev,0 4px 16px rgba(0,0,0,.25))}
-  #stagewrap{flex:1;overflow:auto;padding:16px;box-sizing:border-box}
-  #stage{position:relative;width:100%}
+  /* un libellé s'écrit à sa place : le champ prend sa police et sa ligne, le
+     libellé et le cadre de sélection s'effacent dessous */
+  .txtedit{position:absolute;z-index:50;pointer-events:auto;box-sizing:border-box;margin:0;padding:2px 4px;border:0;border-radius:2px;outline:0;text-rendering:geometricPrecision;
+    background:var(--figure-paper);color:var(--figure-ink);box-shadow:0 0 0 1px color-mix(in srgb,var(--figure-ink) 40%,var(--figure-paper)),0 4px 16px rgba(0,0,0,.18)}
+  .txtedit::selection{background:color-mix(in srgb,var(--figure-ink) 16%,var(--figure-paper));color:var(--figure-ink)}
+  #plot svg [data-writing]{visibility:hidden!important}
+  body.writing :is(.movehi,.selbox,.selhandle){display:none!important}
+  /* la figure au centre de la table, comme une page */
+  #stagewrap{flex:1;min-height:0;display:flex;overflow:auto;padding:24px;box-sizing:border-box;background:var(--doc-table)}
+  #stage{position:relative;flex:1 0 100%;width:100%;margin:auto 0}
   #plot{width:100%;line-height:0}
   #plot svg{width:100%;height:auto;display:block;background:var(--figure-paper);border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.18);touch-action:none}
   #plot svg *{cursor:move}
   body.lasso #plot svg *{cursor:crosshair}
-  body.fs-mode header{display:none}
+  /* plein écran : la figure seule, et de quoi en sortir tant que la souris est là */
+  body.fs-mode header{position:fixed;top:12px;right:12px;z-index:71;width:auto;min-width:0;height:auto;min-height:0;padding:0;overflow:visible;border:0;background:none;transition:opacity var(--motion-fast,120ms) var(--ease-out,ease-out)}
+  body.fs-mode:not(:hover) header:not(:focus-within){opacity:0}
+  body.fs-mode header > :not(#fsbtn){display:none!important}
+  body.fs-mode header #fsbtn{background:var(--surface-overlay,var(--card));box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)))}
+  body.fs-mode .doc-foot{display:none}
   body.fs-mode #stagewrap{padding:0;background:var(--media-bg)}
   body.fs-mode #plot svg{border-radius:0;box-shadow:none}
   #ov{position:absolute;inset:0;pointer-events:none}
-  .hbox{position:absolute;border:1.5px solid var(--overlay-hover);border-radius:2px;background:color-mix(in srgb,var(--overlay-hover) 10%,transparent);pointer-events:none}
-  .movehi{position:absolute;outline:1.5px solid var(--overlay-move);background:color-mix(in srgb,var(--overlay-move) 14%,transparent);pointer-events:none;border-radius:2px}
-  .selbox{position:absolute;border:1px solid var(--accent);pointer-events:none;border-radius:2px}
-  .selhandle{position:absolute;width:11px;height:11px;margin:-6px 0 0 -6px;background:var(--figure-paper);border:1.5px solid var(--accent);border-radius:2px;pointer-events:auto;box-sizing:border-box;z-index:2}
+  /* sur la figure : survol et sélection, un filet ; la figure reste lisible dessous */
+  .hbox{position:absolute;border:1px solid var(--overlay-hover);border-radius:2px;background:color-mix(in srgb,var(--overlay-hover) 8%,transparent);pointer-events:none}
+  .movehi{position:absolute;outline:1px solid var(--overlay-move);pointer-events:none;border-radius:2px}
+  .selbox{position:absolute;box-sizing:border-box;border:1px solid var(--accent);pointer-events:none;border-radius:2px}
+  .selhandle{position:absolute;width:8px;height:8px;margin:-4px 0 0 -4px;background:var(--figure-paper);border:1px solid var(--accent);border-radius:2px;pointer-events:auto;box-sizing:border-box;z-index:2}
+  .selhandle::before{content:"";position:absolute;inset:-4px}
   .lassosvg polyline{fill:color-mix(in srgb,var(--overlay-hover) 14%,transparent);stroke:var(--overlay-hover);stroke-width:1.5;stroke-dasharray:5 3;stroke-linejoin:round}
   .lassosvg circle{fill:var(--overlay-hover);stroke:var(--figure-paper);stroke-width:1.5}
   /* contextual edit bar: docked under the toolbar, adapts to the selection (text / shape) */
   /* GAL-19 : barre contextuelle en surimpression sous l'en-tête — elle ne
      pousse plus la figure ; seuls opacité et transform s'animent. */
-  #ctxbar{position:absolute;left:50%;top:var(--ctx-top,56px);z-index:70;display:flex;gap:8px;align-items:center;
-         width:max-content;max-width:calc(100% - 16px);box-sizing:border-box;padding:4px 8px;overflow-x:auto;
-         background:var(--surface-overlay,var(--card));border-radius:10px;box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px rgba(0,0,0,.25)));
+  #ctxbar{position:absolute;left:50%;top:var(--ctx-top,52px);z-index:70;width:max-content;max-width:calc(100% - 16px);overflow-x:auto;
          opacity:0;visibility:hidden;transform:translate(-50%,-4px);
          transition:opacity var(--motion-fast,120ms) var(--ease-out,ease-out),transform var(--motion-fast,120ms) var(--ease-out,ease-out),visibility 0s linear var(--motion-fast,120ms)}
   #ctxbar.show{opacity:1;visibility:visible;transform:translate(-50%,0);transition-delay:0s}
   @media (prefers-reduced-motion: reduce){ #ctxbar{transition:opacity var(--motion-fast,120ms) linear,visibility 0s linear var(--motion-fast,120ms);transform:translate(-50%,0)} }
   body.fs-mode #ctxbar{display:none}
-  #ctxbar .cgroup{display:inline-flex;align-items:center;gap:8px;flex-shrink:0}
-  #ctxbar .lbl{font-size:var(--fs-label, 11px);color:var(--muted);white-space:nowrap}
-  #ctxbar input{font-size:var(--fs-body-s, 12px);height:24px;box-sizing:border-box;border-radius:6px;background:var(--bg);
-         border:1px solid var(--border);color:var(--txt);font-family:inherit}
-  #ctxbar input[type=number]{width:60px;padding:0 8px;font-variant-numeric:tabular-nums}
-  #ctxbar input[type=color]{width:32px;padding:2px;cursor:pointer}
-  #ctxbar input[type=range]{width:88px;padding:0}
-  #ctxbar .pnone{height:24px;width:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;
-         background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--muted);cursor:pointer;
-         font-size:var(--fs-body, 13px);line-height:1}
-  #ctxbar .pnone:hover{color:var(--txt)}
-  #ctxbar select{font-size:var(--fs-body-s, 12px);height:24px;box-sizing:border-box;border-radius:6px;background:var(--bg);
-         border:1px solid var(--border);color:var(--txt);font-family:inherit;max-width:130px;padding:0 4px}
-  #ctxbar .ptog{height:24px;width:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;
-         background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--muted);cursor:pointer;
-         font-size:var(--fs-body-s, 12px);line-height:1;font-family:inherit}
-  #ctxbar .ptog:hover{color:var(--txt)}
-  #ctxbar .ptog.on{background:color-mix(in srgb,var(--accent) 13%,transparent);border-color:transparent;color:var(--accent)}
-  #ctxbar .ptog[data-prop="font-style"]{font-style:italic}
-  #ctxbar .ptog[data-prop="font-weight"]{font-weight:600}
+  #ctxbar .doc-group{gap:4px}
+  #ctxbar .lbl{padding-left:4px;color:var(--doc-ink3)}
+  #p-fontfam{width:128px}
+  #p-fontsize,#p-strokew{width:44px;text-align:center}
+  #p-opacity{width:80px;margin:0 8px 0 4px}
+  #ctxbar [data-prop="font-style"]{font-style:italic}
+  #ctxbar [data-prop="font-weight"]{font-weight:600}
   /* GAL-18 : un état = titre 13/600 + ligne 12 en gris secondaire */
   .state{display:flex;flex-direction:column;align-items:center;gap:8px;padding:40px 24px;text-align:center;line-height:1.5}
   .state b{font-size:var(--fs-body, 13px);font-weight:600;color:var(--text-primary,var(--txt))}
   .state span{font-size:var(--fs-body-s, 12px);color:var(--text-muted,var(--muted))}
   #err b{color:var(--status-error,#e06c75)}
   /* contenu actif retiré du SVG (script, on*, javascript:) : dit, jamais bloquant */
-  #sanitized{color:var(--muted);font-size:var(--fs-body-s, 12px);white-space:nowrap;font-variant-numeric:tabular-nums}
 </style>
 <script data-atelier-source="gallery/src/browser/pages/svg_viewer_1.ts">(function(){var T={'Encre':{bg:'#1a1917',card:'#232220',card2:'#121110',txt:'#e8e5db',muted:'#948f85',accent:'#cc785c',border:'#332f2a'},'Profond':{bg:'#1e1d1b',card:'#292724',card2:'#161513',txt:'#ece9e1',muted:'#9a968c',accent:'#d97757',border:'#37342e'},'Charbon':{bg:'#211f1c',card:'#2b2926',card2:'#1a1815',txt:'#eae7de',muted:'#9d988d',accent:'#e08a63',border:'#38352f'},'Neutre chaud':{bg:'#1c1c1a',card:'#272623',card2:'#151513',txt:'#e9e7df',muted:'#98958c',accent:'#d97757',border:'#34322d'},'Très foncé':{bg:'#171614',card:'#201f1c',card2:'#100f0d',txt:'#e6e3d9',muted:'#8f8b81',accent:'#d97757',border:'#2e2b26'},'Default':{bg:'#1e2124',card:'#24282d',txt:'#dadee3',muted:'#90969d',accent:'#e77f3e',border:'#2a2d31'},'Codex':{bg:'#282c34',card:'#2f343f',txt:'#abb2bf',muted:'#7f848e',accent:'#4d78cc',border:'#3e4451'},'Dracula':{bg:'#282a36',card:'#343746',txt:'#f8f8f2',muted:'#9aa0b3',accent:'#bd93f9',border:'#44475a'},'Nord':{bg:'#2e3440',card:'#3b4252',txt:'#e5e9f0',muted:'#9aa3b2',accent:'#88c0d0',border:'#434c5e'}};/* Catalogue local réservé à la page ouverte seule : embarquée, ou thème de l'hôte déjà posé par atelier_theme.js (cache), il écraserait ce thème d'une palette sombre étrangère jusqu'au message de l'hôte. */if(window.self!==window.top||document.documentElement.dataset.atelierTheme)return;var t;try{t=T[localStorage.getItem('figTheme')];}catch(e){}t=t||T['Default'];var r=document.documentElement.style;for(var k in t)r.setProperty('--'+k,t[k]);})();
 </script>
@@ -115,51 +94,55 @@
 <script src="svg_layer.js"></script>
 </head>
 <body>
-<header>
-  <b id="fname"></b>
-  <span id="msinfo"></span>
-  <span id="zoominfo" title="Zoom — ⌘+ / ⌘- / ⌘0, ou ⌘+molette"></span>
-  <span id="sanitized" role="status" hidden></span>
-  <button id="clearsel" title="Désélectionner (Échap)" aria-label="Désélectionner" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-  <button id="delsel" aria-label="Supprimer la sélection" title="Supprimer la sélection (Suppr · ⌫) — ⌘Z pour annuler ; le .svg garde un .orig.bak jusqu'au Save" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.5h6.4L12 4M6.5 7v4M9.5 7v4"/></svg></button>
-  <span class="tsep" id="sep-sel" style="display:none"></span>
-  <button id="addtext" title="Ajouter un texte — clique ici puis clique sur la figure (double-clic sur un texte pour l'éditer)">T+</button>
+<header class="doc-bar" aria-label="Outils de la figure">
   <button id="lassotoggle" aria-label="Polygone de sélection" title="Polygone — clique des sommets autour des éléments ; double-clic / Entrée pour fermer · Échap annule"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2.5 2"><path d="M8 2.5L13.5 6.5L11.5 13H4.5L2.5 6.5Z"/></svg></button>
-  <span class="tsep"></span>
+  <button id="addtext" aria-label="Ajouter un texte" title="Ajouter un texte : clique ici puis sur la figure (double-clic sur un texte pour le modifier)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5V3h8v1.5M6.5 3v9.5M5 12.5h3M12.5 8.5v4M10.5 10.5h4"/></svg></button>
+  <span class="doc-sep"></span>
   <button id="undobtn" aria-label="Annuler" title="Annuler la dernière action — déplacement / suppression / édition / ajout (⌘Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5H9.5a3 3 0 0 1 0 6H7"/><path d="M6.5 4L4 6.5L6.5 9"/></svg></button>
-  <button id="redobtn" aria-label="Rétablir" title="Rétablir l'action annulée (⌘⇧Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5H6.5a3 3 0 0 0 0 6H9"/><path d="M9.5 4L12 6.5L9.5 9"/></svg></button>
-  <span class="tsep"></span>
-  <button id="savesvg" aria-label="Enregistrer le SVG" title="Enregistrer les modifications dans le .svg, l'original reste en .orig.bak (⌘S)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7M5 6.5l3 3l3-3M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg></button>
-  <select id="dpi" title="Résolution d'export"><option value="300">300 dpi</option><option value="450">450 dpi</option><option value="600">600 dpi</option></select>
+  <button id="redobtn" aria-label="Rétablir" title="Rétablir l'action annulée (⇧⌘Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5H6.5a3 3 0 0 0 0 6H9"/><path d="M9.5 4L12 6.5L9.5 9"/></svg></button>
+  <span class="doc-sep" id="sep-sel" style="display:none"></span>
+  <button id="clearsel" title="Désélectionner (Échap)" aria-label="Désélectionner" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  <button id="delsel" aria-label="Supprimer la sélection" title="Supprimer la sélection (Suppr ou ⌫) ; ⌘Z pour annuler" style="display:none"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.8 9.5h6.4L12 4M6.5 7v4M9.5 7v4"/></svg></button>
+  <span class="doc-gap"></span>
+  <select id="dpi" title="Résolution d'export" aria-label="Résolution d'export"><option value="300">300 dpi</option><option value="450">450 dpi</option><option value="600">600 dpi</option></select>
   <button id="exportpng" aria-label="Exporter en PNG" title="Exporter la vue en .png (rsvg-convert)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="1"/><circle cx="5.5" cy="6.5" r="1"/><path d="M3 12l3.5-3.5l2 2L11 7l2.5 2.5"/></svg></button>
-  <span class="tsep"></span>
-  <button id="annotbtn" aria-label="Annoter" title="Annoter — dessine sur la figure puis envoie à Claude"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5l3 3M11.5 3.5L4 11l-1.5 3.5L6 13l7.5-7.5z"/></svg></button>
+  <span class="doc-sep"></span>
+  <button id="annotbtn" aria-label="Annoter" aria-pressed="false" title="Annoter la figure"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5l3 3M11.5 3.5L4 11l-1.5 3.5L6 13l7.5-7.5z"/></svg></button>
   <button id="fsbtn" title="Plein écran (F)" aria-label="Plein écran"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5H2.5V6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
 </header>
-<div id="ctxbar">
-  <span class="cgroup" id="ctx-text">
-    <select id="p-fontfam" title="Police"></select>
-    <input type="number" id="p-fontsize" step="1" min="1" title="Taille (px)">
-    <button type="button" class="ptog" data-prop="font-weight" title="Gras (⌘B pendant l'édition)">B</button>
-    <button type="button" class="ptog" data-prop="font-style" title="Italique (⌘I pendant l'édition)">I</button>
-    <span class="tsep"></span>
+<div id="ctxbar" class="doc-tray" role="toolbar" aria-label="Style de la sélection">
+  <span class="doc-group" id="ctx-text">
+    <select id="p-fontfam" title="Police" aria-label="Police"></select>
+    <input type="number" id="p-fontsize" step="1" min="1" title="Taille du texte" aria-label="Taille du texte">
+    <button type="button" class="doc-btn" data-prop="font-weight" title="Gras (⌘B)" aria-label="Gras">G</button>
+    <button type="button" class="doc-btn" data-prop="font-style" title="Italique (⌘I)" aria-label="Italique">I</button>
+    <span class="doc-sep"></span>
   </span>
-  <span class="cgroup">
-    <span class="lbl" id="lbl-fill">Fond</span><input type="color" id="p-fill" title="Couleur de remplissage"><button type="button" class="pnone" data-prop="fill" title="Aucun (fill:none)">×</button>
+  <span class="doc-group">
+    <span class="lbl" id="lbl-fill">Fond</span><input type="color" id="p-fill" title="Couleur de remplissage" aria-label="Couleur de remplissage"><button type="button" class="doc-btn pnone" data-prop="fill" title="Sans remplissage" aria-label="Sans remplissage"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="m4.5 11.5 7-7"/></svg></button>
   </span>
-  <span class="cgroup" id="ctx-stroke">
-    <span class="lbl">Contour</span><input type="color" id="p-stroke" title="Couleur de contour"><button type="button" class="pnone" data-prop="stroke" title="Aucun (stroke:none)">×</button>
-    <span class="lbl">Épaisseur</span><input type="number" id="p-strokew" step="0.25" min="0" title="Épaisseur de contour">
+  <span class="doc-group" id="ctx-stroke">
+    <span class="doc-sep"></span>
+    <span class="lbl">Contour</span><input type="color" id="p-stroke" title="Couleur du contour" aria-label="Couleur du contour"><button type="button" class="doc-btn pnone" data-prop="stroke" title="Sans contour" aria-label="Sans contour"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="m4.5 11.5 7-7"/></svg></button><input type="number" id="p-strokew" step="0.25" min="0" title="Épaisseur du contour" aria-label="Épaisseur du contour">
   </span>
-  <span class="cgroup">
-    <span class="tsep"></span>
-    <span class="lbl">Opacité</span><input type="range" id="p-opacity" min="0" max="1" step="0.05" title="Opacité">
+  <span class="doc-group">
+    <span class="doc-sep"></span>
+    <span class="lbl">Opacité</span><input type="range" id="p-opacity" class="doc-range" min="0" max="1" step="0.05" title="Opacité" aria-label="Opacité">
   </span>
 </div>
 <div id="stagewrap"><div id="stage">
   <div id="plot"><div class="state" id="loading"><span>Chargement…</span></div></div>
   <div id="ov"></div>
 </div></div>
+<footer class="doc-foot">
+  <span id="fname" hidden></span>
+  <span id="msinfo" class="doc-where"></span>
+  <span id="sanitized" role="status" hidden></span>
+  <span class="doc-gap"></span>
+  <button id="savesvg" type="button" title="Enregistrer les modifications dans le .svg (⌘S) ; garde un .orig.bak">Enregistrer</button>
+  <span id="docSave" class="doc-save" role="status"></span>
+  <span class="doc-zoom" role="group" aria-label="Zoom"><button id="zoomout" type="button" aria-label="Réduire" title="Réduire (⌘-)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h9"/></svg></button><button id="zoominfo" class="doc-pct" type="button" title="Ajuster à la largeur (⌘0)">100 %</button><button id="zoomin" type="button" aria-label="Agrandir" title="Agrandir (⌘+)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h9M8 3.5v9"/></svg></button></span>
+</footer>
 <script data-atelier-source="gallery/src/browser/pages/svg_viewer_2.ts">
 const file = new URLSearchParams(location.search).get("file") || "";
 document.getElementById("fname").textContent = file.split("/").pop();
@@ -198,6 +181,7 @@ function setLasso(on         ){
   lassoMode = on;
   lassoBtn.classList.toggle("on", on);
   document.body.classList.toggle("lasso", on);
+  if(on) setAnnot(false);
   showHover(null); hiliteMoveSet();
   const n = (document.getElementById("msinfo")                   );
   if(n && on) n.textContent = "clique des sommets · double-clic / Entrée = fermer";
@@ -208,7 +192,7 @@ function setAdd(on         ){
   const b = (document.getElementById("addtext")                     );
   if(b) b.classList.toggle("on", on);
   document.body.classList.toggle("addmode", on);
-  if(on){ if(lassoMode) setLasso(false); clearMoveSet(); }
+  if(on){ if(lassoMode) setLasso(false); setAnnot(false); clearMoveSet(); }
   showHover(null);
 }
 function svgPoint(evt, ref){
@@ -239,14 +223,15 @@ function stagePt(e                                       ){ const s = stage.getB
 function hiliteMoveSet(){
   rangeCommit();                                            // a slider released on its start value fires no "change": its gesture ends here
   ov.querySelectorAll             (".movehi").forEach(b => b.remove());
-  for(const el of moveSet){
+  if(moveSet.length) showHover(null);                       // choisi, il a son cadre : celui du survol ferait double
+  if(moveSet.length > 1 || lassoMode || addMode) for(const el of moveSet){   // seul, un élément n'a que le cadre à poignées
     let b; try{ b = rectIn(el); }catch(err){ continue; }
     const d = document.createElement("div"); d.className = "movehi";
     d.style.cssText = `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`;
     ov.appendChild(d);
   }
   const n = (document.getElementById("msinfo")                   );
-  if(n) n.textContent = moveSet.length ? (moveSet.length + " sélectionnés") : "";
+  if(n) n.textContent = moveSet.length ? (moveSet.length + (moveSet.length > 1 ? " sélectionnés" : " sélectionné")) : "";
   const cs = (document.getElementById("clearsel")                     );
   if(cs) cs.style.display = moveSet.length ? "inline-flex" : "none";
   const ds = (document.getElementById("delsel")                     );
@@ -311,12 +296,16 @@ function famOption(f        ){                                       // make sur
   for(const o of propFontFam.options) if(o.value === f) return;
   const o = document.createElement("option"); o.value = f; o.textContent = f; propFontFam.insertBefore(o, propFontFam.firstChild);
 }
+function showPaint(input                  , paint        ){       // « none » : un anneau vide, et le bouton « sans » allumé
+  input.value = rgbToHex(paint);
+  input.toggleAttribute("data-none", paint === "none");
+  input.nextElementSibling.setAttribute("aria-pressed", String(paint === "none"));
+}
 function fillPropsPanel(){                                  // prefill from the first relevant element (mixed values are left as-is — kept simple)
   const el = firstStyleEl();
   if(el){
     const cs = getComputedStyle(el);
-    propFill.value = rgbToHex(cs.fill);
-    propStroke.value = rgbToHex(cs.stroke);
+    showPaint(propFill, cs.fill); showPaint(propStroke, cs.stroke);
     const sw = parseFloat(cs.strokeWidth); if(!isNaN(sw)) propStrokeW.value = String(sw);
     const op = parseFloat(cs.opacity); if(!isNaN(op)) propOpacity.value = String(op);
   }
@@ -372,8 +361,17 @@ function populateFamilies(){                                // figure's own font
   const seen = new Set();
   (svg           ).querySelectorAll             ("text,tspan").forEach((t) => { const f = firstFamily(getComputedStyle(t).fontFamily); if(f && !seen.has(f)){ seen.add(f); famOption(f); } });
 }
-// ---- dirty-state (accent dot on the save button) ----
-function setDirty(v         ){ dirty = v; const b = (document.getElementById("savesvg")                     ); if(b) b.classList.toggle("dirty", v); }
+// ---- état d'enregistrement (pied) + garde beforeunload ----
+function setDirty(v         ){ dirty = v; document.body.classList.toggle("is-dirty", v); showSaveState(v ? "dirty" : "saved"); }
+/** Pied : « Enregistré », « Modifié », ou ce qui se passe (enregistrement, échec). */
+function showSaveState(state                                    , text = ""){
+  const box = (document.getElementById("docSave")                   );
+  if(!box) return;
+  box.dataset.state = state;
+  box.textContent = text || (state === "dirty" ? "Modifié" : "Enregistré");
+  if(state === "dirty") box.insertAdjacentHTML("afterbegin", "<i></i>");
+  if(state === "saved") box.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8.5 3.4 3.4L13 4.8"/></svg>');
+}
 // ---- undo/redo history (two stacks; each entry holds enough to undo AND redo) ----
 // move       : { items:<before snapshot>, after:<after snapshot> } — restoreXf both ways
 // style      : { items:<before styleSnap>, after:<after styleSnap> } — styleRestore both ways
@@ -414,6 +412,7 @@ const drafts = studioCore ? studioCore.createDraftKeeper({
   getBase: () => ({ text: null, mtime: diskMtime }),
   isDirty: unsavedWork,
   postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
+  save: async () => { leaveField(); await saveSVG(); return !dirty; },
 }) : {
   setDirty(_dirty         ){},
   restore: async (_adopt         ) => ({ outcome: "none"         , savedAt: null                  }),
@@ -474,8 +473,9 @@ function applyEditFont(inp             , el         ){                          
     const cs = getComputedStyle(el), m = (el                      ).getScreenCTM();
     const sc = m ? Math.hypot(m.a, m.b) : 1;
     const px = parseFloat(cs.fontSize) * sc;
-    if(px) inp.style.font = cs.fontStyle + " " + cs.fontWeight + " " + Math.max(11, px) + "px " + cs.fontFamily;
+    if(px) inp.style.font = cs.fontStyle + " " + cs.fontWeight + " " + Math.max(10, px) + "px " + cs.fontFamily;
   }catch(e){}
+  inp.dispatchEvent(new Event("input"));                    // le champ reprend la mesure du texte
 }
 function editText(el                , o){                                   // inline-edit a <text> (an existing label/title, or a freshly added one)
   o = o || {}; editing = true; showHover(null);
@@ -485,10 +485,22 @@ function editText(el                , o){                                   // i
   inp.value = el.textContent || "";
   applyEditFont(inp, el);
   let b = null; try{ b = rectIn(el); }catch(e){}
-  if(!b || !b.w) b = { x: o.x || 20, y: o.y || 20, w: 140 };
-  inp.style.left = Math.max(2, b.x - 4) + "px";
-  inp.style.top  = Math.max(2, b.y - 18) + "px";
-  inp.style.minWidth = Math.max(90, b.w + 24) + "px";
+  if(!b || !b.w) b = { x: o.x || 20, y: o.y || 20, w: 0 };
+  // À la place du libellé, qui s'efface : même police, même ligne, même ancrage.
+  // Un libellé tourné (axe vertical) s'écrit à l'horizontale, centré sur le sien.
+  const m = el.getScreenCTM(), turned = !!m && Math.abs(m.b) > Math.abs(m.a) * 1e-3;
+  const anchor = turned ? "middle" : getComputedStyle(el).textAnchor, ruler = document.createElement("canvas").getContext("2d");
+  const place = () => {
+    ruler.font = inp.style.font;
+    const t = ruler.measureText(inp.value || " "), up = t.fontBoundingBoxAscent, line = Math.ceil(up + t.fontBoundingBoxDescent);
+    const w = Math.max(48, Math.ceil(t.width) + 10);
+    inp.style.width = w + "px"; inp.style.height = (line + 4) + "px";
+    inp.style.left = Math.max(2, anchor === "middle" ? b.x + b.w / 2 - w / 2 : anchor === "end" ? b.x + b.w + 4 - w : b.x - 4) + "px";
+    inp.style.top = Math.max(2, b.h ? b.y + b.h / 2 - line / 2 - 2 : b.y - up - 2) + "px";
+  };
+  inp.style.textAlign = anchor === "middle" ? "center" : anchor === "end" ? "right" : "left";
+  inp.addEventListener("input", place); place();
+  el.setAttribute("data-writing", ""); document.body.classList.add("writing");
   stage.appendChild(inp);
   // WKWebView: preventDefault() on the pointerdowns above also cancels their native
   // focus side-effect — a single synchronous focus() can silently fail and the keys
@@ -502,6 +514,7 @@ function editText(el                , o){                                   // i
   function finish(keep         ){
     if(done) return; done = true; editing = false;
     const after = inp.value; inp.remove();
+    el.removeAttribute("data-writing"); document.body.classList.remove("writing");
     if(keep){
       if(o.isNew){
         if(after === ""){ el.remove(); }                                                  // empty new label → discard it
@@ -627,11 +640,16 @@ function buildHandles(){
   });
 }
 function clearHandles(){ if(selBoxEl){ selBoxEl.remove(); selBoxEl = null; } selHandleEls.forEach(d => d.remove()); selHandleEls = []; }
+const PAD = 4;                                            // le cadre respire : sur un petit libellé, les poignées ne mordent pas sur le texte
 function positionHandles(){
   const b = selBBox();
   if(!b){ if(selBoxEl) selBoxEl.style.display = "none"; selHandleEls.forEach(d => d.style.display = "none"); return; }
-  if(selBoxEl){ selBoxEl.style.display = ""; selBoxEl.style.left = b.x + "px"; selBoxEl.style.top = b.y + "px"; selBoxEl.style.width = b.w + "px"; selBoxEl.style.height = b.h + "px"; }
-  selHandleEls.forEach(d => { const h = d._spec; d.style.display = ""; d.style.left = (b.x + h.px * b.w) + "px"; d.style.top = (b.y + h.py * b.h) + "px"; });
+  if(selBoxEl){ selBoxEl.style.display = ""; selBoxEl.style.left = (b.x - PAD) + "px"; selBoxEl.style.top = (b.y - PAD) + "px"; selBoxEl.style.width = (b.w + 2 * PAD) + "px"; selBoxEl.style.height = (b.h + 2 * PAD) + "px"; }
+  selHandleEls.forEach(d => {
+    const h = d._spec, side = h.sx && h.sy ? Infinity : h.sx ? b.h : b.w;       // au milieu d'un côté court, une poignée cacherait les deux autres
+    d.style.display = ""; d.style.visibility = side < 28 ? "hidden" : "";
+    d.style.left = (b.x + h.px * b.w + (2 * h.px - 1) * PAD) + "px"; d.style.top = (b.y + h.py * b.h + (2 * h.py - 1) * PAD) + "px";
+  });
 }
 let resizing = null;
 function startResize(e              , h){
@@ -640,7 +658,7 @@ function startResize(e              , h){
   const b = selBBox(); if(!b) return;
   const sr = stage.getBoundingClientRect();
   const ax = b.x + h.ax * b.w, ay = b.y + h.ay * b.h;          // fixed anchor (opposite side), stage coords
-  const hx = b.x + h.px * b.w, hy = b.y + h.py * b.h;          // grabbed handle, stage coords
+  const hx = b.x + h.px * b.w + (2 * h.px - 1) * PAD, hy = b.y + h.py * b.h + (2 * h.py - 1) * PAD;   // grabbed handle, stage coords
   resizing = { h: h, shift: e.shiftKey, ax: ax, ay: ay, hx: hx, hy: hy,
     anchorClientX: sr.left + ax, anchorClientY: sr.top + ay,
     before: snapshot(moveSet),
@@ -812,7 +830,7 @@ const FS_COMPRESS = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
 function setFsUi(on         ){
   document.body.classList.toggle("fs-mode", on);
   fsbtn.innerHTML = on ? FS_COMPRESS : FS_EXPAND;
-  fsbtn.title = on ? "Quitter le plein écran (F)" : "Plein écran (F)";
+  fsbtn.title = on ? "Quitter le plein écran (Échap)" : "Plein écran (F)";
   setTimeout(hiliteMoveSet, 60);
 }
 function fsReflow(){
@@ -842,7 +860,7 @@ async function toggleFS(){
 // ==== zoom + pan ====
 // Zoom scales #plot's CSS width; #stagewrap scrolls; overlays (rectIn) follow automatically.
 function clampZoom(z        ){ return Math.min(8, Math.max(0.25, z)); }
-function updateZoomInfo(){ const zi = (document.getElementById("zoominfo")                   ); if(zi) zi.textContent = (Math.abs(zoom - 1) < 0.001) ? "" : (Math.round(zoom * 100) + " %"); }
+function updateZoomInfo(){ const zi = (document.getElementById("zoominfo")                   ); if(zi) zi.textContent = Math.round(zoom * 100) + " %"; }
 function afterZoom(){ updateZoomInfo(); hiliteMoveSet(); if(annotOn){ sizeAnnot(); annotApi.redraw(); } }   // keep overlays + annot canvas in sync with the new scale
 function applyZoom(z        , ax        , ay        ){                            // ax/ay = client point to keep pinned under the cursor
   z = clampZoom(z);
@@ -886,13 +904,13 @@ stagewrap.addEventListener("pointercancel", endPan);
 document.addEventListener("keyup", e => { if(e.key === " "){ spaceDown = false; document.body.classList.remove("panready", "panning"); panning = null; } });
 window.addEventListener("blur", () => { spaceDown = false; panning = null; document.body.classList.remove("panready", "panning"); });   // a lost keyup (blur) must not leave pan stuck on
 
-// ⌘S / Ctrl+S enregistre d'où qu'on soit. En phase de capture : un champ garde ses touches pour lui,
-// et ce qu'on vient d'y taper ne s'applique à la figure qu'en le quittant.
+/** Ce qu'on vient de taper dans un champ ne s'applique à la figure qu'en le quittant. */
+function leaveField(){ (document.activeElement                      )?.closest             ("#ctxbar input, .txtedit")?.blur(); }
+// ⌘S / Ctrl+S enregistre d'où qu'on soit. En phase de capture : un champ garde ses touches pour lui.
 document.addEventListener("keydown", e => {
   if(!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
   e.preventDefault(); e.stopPropagation();
-  (document.activeElement                      )?.closest             ("#ctxbar input, .txtedit")?.blur();
-  saveSVG();
+  leaveField(); saveSVG();
 }, true);
 document.addEventListener("keydown", e => {
   if(editing) return;
@@ -917,6 +935,7 @@ document.addEventListener("keydown", e => {
   if(addMode) setAdd(false);
   else if(lassoMode) setLasso(false);
   else if(moveSet.length) clearMoveSet();
+  else if(document.body.classList.contains("fs-mode")) leaveFS();   // plus rien à fermer : Échap rend la page
 });
 function currentSVGText(edits = layer.collect()){          // serialize current view, minus bookkeeping attrs
   const clone = svg.cloneNode(true)                 ;
@@ -951,10 +970,8 @@ async function postJSON(url        , body        ){
   }catch(e){ return { error: "serveur injoignable" }; }
 }
 async function saveSVG(){
-  if(!svg || saving) return;
-  const b = (document.getElementById("savesvg")                     );
-  if(!dirty && !notes.sanitized){ flash(b, "ok", "Rien à enregistrer"); return; }   // une figure inchangée n'est pas réécrite, sauf pour en ôter le contenu actif
-  flash(b, "busy", "Enregistrement…");
+  if(!svg || saving || !(dirty || notes.sanitized)) return;   // une figure inchangée n'est pas réécrite, sauf pour en ôter le contenu actif
+  showSaveState("busy", "Enregistrement…");
   saving = true; nudgeState = null;
   const edits = layer.collect(), sent = lastEntry();
   const j = await postJSON("/save-svg", { rel: file, name: file.split("/").pop(), svg: currentSVGText(edits), edits, mtime: diskMtime });
@@ -963,10 +980,9 @@ async function saveSVG(){
     diskMtime = readMtime = j.mtime; savedEntry = sent;
     settleDirty(lastEntry() !== sent);                     // a gesture made meanwhile is not in the file
     for(const subject of ["retouches", "draft", "disk", "sanitized"]) showNote(subject);
-    flash(b, "ok", "Enregistré");
   } else if(j.error === "conflit" && await load(layer.collect())){
-    flash(b, "err", "Figure refaite par son script entre-temps : tes retouches y sont remises. Vérifie, puis enregistre.", 4000);
-  } else flash(b, "err", "Échec de l’enregistrement : " + (j.error || "erreur inconnue"));
+    showSaveState("err", "Figure refaite par son script entre-temps : tes retouches y sont remises. Vérifie, puis enregistre.");
+  } else showSaveState("err", "Échec de l’enregistrement : " + (j.error || "erreur inconnue"));
 }
 async function exportPNG(){
   if(!svg) return;
@@ -978,6 +994,10 @@ async function exportPNG(){
 }
 (document.getElementById("savesvg")                     ).onclick = saveSVG;
 (document.getElementById("exportpng")                     ).onclick = exportPNG;
+(document.getElementById("zoomout")                     ).onclick = () => zoomStep(1 / 1.25);
+(document.getElementById("zoomin")                     ).onclick = () => zoomStep(1.25);
+(document.getElementById("zoominfo")                     ).onclick = zoomReset;
+showSaveState("saved");
 (document.getElementById("undobtn")                     ).onclick = undo;
 (document.getElementById("redobtn")                     ).onclick = redo;
 (document.getElementById("clearsel")                     ).onclick = () => clearMoveSet();
@@ -1109,56 +1129,54 @@ async function pollDisk(){
 setInterval(pollDisk, 2500);
 window.addEventListener("resize", () => hiliteMoveSet());
 
-// --- drawn annotation (shared AnnotKit): a transparent overlay over the rendered
-//     SVG; while ON it sits on top of the editor's own pointer handlers ---
+// --- annoter : le plateau commun (annot_kit.js) sur un calque posé sur la figure.
+//     Ouvert, il passe devant les gestes de l'éditeur ---
 const annotBtn = (document.getElementById("annotbtn")                     );
-let annotCv                    = null, annotApi                                                                   = null, annotOn = false;
-function sizeAnnot(){
-  if(!annotCv || !svg) return;
+let annotCv                    = null, annotApi                                     = null, annotOn = false;
+function sizeAnnot(){                                        // le calque suit la figure : zoom, volet, plein écran
+  if(!annotApi || !svg) return;
   const sr = svg.getBoundingClientRect(), st = stage.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  annotCv.width = Math.max(1, Math.round(sr.width * dpr));    // device-pixel working space
-  annotCv.height = Math.max(1, Math.round(sr.height * dpr));
   annotCv.style.left = (sr.left - st.left) + "px";
   annotCv.style.top = (sr.top - st.top) + "px";
-  annotCv.style.width = sr.width + "px";
-  annotCv.style.height = sr.height + "px";
+  annotApi.fit(sr.width, sr.height);
+}
+/** La figure telle qu'on la voit, retouches comprises, sur son papier. Toujours
+ *  à la même taille : le zoom de l'écran ne change pas ce que lit l'agent. */
+async function figureBase(){
+  const r = svg.getBoundingClientRect(), k = 2200 / Math.max(r.width, r.height);
+  const c = document.createElement("canvas"), x = c.getContext("2d");
+  c.width = Math.round(r.width * k); c.height = Math.round(r.height * k);
+  x.fillStyle = getComputedStyle(svg).backgroundColor;
+  x.fillRect(0, 0, c.width, c.height);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], {type: "image/svg+xml"}));
+  try{
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+    x.drawImage(img, 0, 0, c.width, c.height);
+  } finally { URL.revokeObjectURL(url); }
+  return {src: c, w: c.width, h: c.height};
 }
 function ensureAnnot(){
-  if(annotApi) return annotApi;
+  if(annotApi) return;
   annotCv = document.createElement("canvas");
   annotCv.id = "annotcv";
-  stage.appendChild(annotCv);                                // above #ov, covers the svg area
-  sizeAnnot();
+  stage.appendChild(annotCv);                                // au-dessus de #ov, sur toute la figure
   annotApi = AnnotKit.create({
     overlay: annotCv,
-    exportBase: async function(){                            // rasterize the LIVE svg into a clean, same-origin canvas
-      const xml = new XMLSerializer().serializeToString(svg);
-      const url = URL.createObjectURL(new Blob([xml], {type: "image/svg+xml"}));
-      try{
-        const img = await new Promise                  ((res, rej) => {
-          const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url;
-        });
-        const c = document.createElement("canvas");
-        c.width = annotCv.width; c.height = annotCv.height;
-        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-        return {src: c, w: c.width, h: c.height};
-      } finally { URL.revokeObjectURL(url); }
-    },
-    name: function(){ return (file.split("/").pop() || "figure") + "-annot"; }
+    name: () => file.split("/").pop() || "figure",
+    rel: () => file,
+    exportBase: figureBase,
+    scale: () => svg.getBoundingClientRect().width / 1000,   // une marque se place en millièmes de la figure
+    top: () => document.body.classList.contains("fs-mode") ? 8 : (document.querySelector("header")               ).offsetHeight + 8,
+    onToggle(on){ annotOn = on; annotBtn.classList.toggle("on", on); annotBtn.setAttribute("aria-pressed", String(on)); }
   });
-  return annotApi;
+  new ResizeObserver(() => { if(annotOn) sizeAnnot(); }).observe(plot);
 }
 function setAnnot(on         ){
-  if(on){
-    if(!svg) return;
-    ensureAnnot(); sizeAnnot();
-    annotApi.enable(); annotApi.redraw();
-    annotOn = true; annotBtn.classList.add("on");
-  } else {
-    if(annotApi) annotApi.disable();
-    annotOn = false; annotBtn.classList.remove("on");
-  }
+  if(!on){ if(annotOn) annotApi.disable(); return; }
+  if(!svg) return;
+  if(lassoMode) setLasso(false); if(addMode) setAdd(false); clearMoveSet();   // un seul outil à la fois
+  ensureAnnot(); annotApi.enable(); sizeAnnot();
 }
 annotBtn.onclick = () => setAnnot(!annotOn);
 window.addEventListener("resize", () => { if(annotOn){ sizeAnnot(); annotApi.redraw(); } });

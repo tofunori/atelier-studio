@@ -28,6 +28,9 @@ export type ModelRow = {
   effort: string; // "" = défaut du CLI
   efforts: string[]; // paliers proposés par ce fournisseur
   status: "ready" | "absent";
+  /** Ce qui manque au fournisseur, en toutes lettres. Posé par Models.tsx :
+   *  la connexion ne figure pas dans le catalogue. */
+  reason?: string;
   version: string | null;
   custom: boolean; // slug ajouté à la main
 };

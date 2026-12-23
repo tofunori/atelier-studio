@@ -87,19 +87,23 @@ test('chat tabs can be pinned, closed and reopened without native title labels',
   await expect(second).toHaveAttribute('aria-current','page');
 });
 
-test('document tabs shrink together, then overflow into a counter instead of being cut', async ({ page }) => {
+test('document tabs take the width of their name, give way when room is short, then overflow into a counter', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 850 });
   await page.goto('/#wsbench-topbar-many');
   const tabs = page.locator('.topbar-tabs .topbar-tab');
   await expect(tabs.first()).toBeVisible();
   const check = async () => {
     const strip = (await page.locator('.topbar-tabs').boundingBox())!;
-    const boxes = await tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
-    // même largeur pour tous, entre 112 et 168 px
+    const boxes = await tabs.evaluateAll(nodes => nodes.map(node => {
+      const { width, right } = node.getBoundingClientRect();
+      return { width, right, wanted: parseFloat((node as HTMLElement).style.getPropertyValue('--tab-w')) };
+    }));
+    // chacun la largeur de son nom, 220 px au plus ; un nom long cède jusqu'à
+    // 128 px, un nom court ne cède rien
     for (const box of boxes) {
-      expect(Math.abs(box.width - boxes[0].width)).toBeLessThan(1);
-      expect(box.width).toBeGreaterThanOrEqual(111.5);
-      expect(box.width).toBeLessThanOrEqual(168);
+      expect(box.wanted).toBeGreaterThan(0);
+      expect(box.width).toBeLessThanOrEqual(Math.min(box.wanted, 220) + .5);
+      expect(box.width).toBeGreaterThanOrEqual(Math.min(box.wanted, 128) - .5);
       // aucun onglet coupé au bord de la barre
       expect(box.right).toBeLessThanOrEqual(strip.x + strip.width + 1);
     }

@@ -59,9 +59,12 @@ import {
   formatDraftTime,
   createStudioDiffController,
   createStudioFilePicker,
+  cursorLabel,
   installChatAttach,
   installStudioCommands,
+  keys,
   liveContextComments,
+  renderSaveState,
   revealLineRange,
   type StudioDiffController,
   type StudioDiffFactoryOptions,
@@ -215,6 +218,11 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let stateTimer: number | null = null;
   const state = doc.getElementById("state") as HTMLElement;
   const dirtyDot = doc.getElementById("ddot") as HTMLElement;
+  // Non enregistré : un point sur les vues, le mot dans la ligne d'état.
+  const markDirty = (dirty: boolean): void => {
+    dirtyDot.style.display = dirty ? "inline" : "none";
+    renderSaveState(doc.getElementById("docSave"), dirty ? "dirty" : "saved");
+  };
   // La barre du haut ne commente plus le travail. « compilé en 2 s », « saved »,
   // « loaded », « modified » sont des confirmations : la barre du bas porte
   // déjà l'état de compilation, et la pastille `#ddot` dit le non-sauvegardé.
@@ -229,8 +237,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (!speaks && stickyNotice) return;
     stickyNotice = false;
     state.className = speaks ? kind : "";
-    state.textContent = speaks ? message : "";
-    state.title = speaks ? message : "";
+    state.textContent = state.title = speaks ? keys(message) : "";
     if (stateTimer !== null) win.clearTimeout(stateTimer);
     // Un indice est passager ; une erreur reste jusqu'à ce qu'autre chose la
     // remplace.
@@ -595,7 +602,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     try {
       if (win.__rewrapAll()) {
         ensureSession().markClean(editor?.getValue() || "");
-        dirtyDot.style.display = "none";
+        markDirty(false);
         setState("ok", "rechargé + rewrap (baseline à jour)");
       }
     } catch { /* preserve the external disk version even if formatting fails */ }
@@ -613,6 +620,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     getText: () => editor?.getValue() || "",
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
+    save: () => save(),
     postToHost: dependencies.postToHost,
     window: win,
   });
@@ -648,17 +656,17 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       // tampon reste, jamais remplacé (audit 2026-10-18, problème 4).
       conflictPolicy: "merge",
       onDirtyChange: (dirty) => {
-        dirtyDot.style.display = dirty ? "inline" : "none";
+        markDirty(dirty);
         drafts.setDirty(dirty);
       },
       onEvent: (event) => {
         if (event.kind === "loaded") {
           addRecentStudioFile(path, win.localStorage);
-          dirtyDot.style.display = "none";
+          markDirty(false);
           csv.activate();
           setState("ok", "loaded");
         } else if (event.kind === "saved") {
-          dirtyDot.style.display = "none";
+          markDirty(false);
           stickyNotice = false;
           setState("ok", "saved");
           if (event.previousText !== null && event.previousText !== event.snapshot.text) {
@@ -669,7 +677,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           // d'agent — compiler presque tout de suite.
           scheduleAutoCompile(USER_SAVE_COMPILE_DELAY_MS);
         } else if (event.kind === "external-reload") {
-          dirtyDot.style.display = "none";
+          markDirty(false);
           setState("ok", "version de l'agent rechargée");
           if (event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "external-reload", status: "applied"});
@@ -679,7 +687,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           scheduleAutoCompile();
         } else if (event.kind === "external-merge") {
           const stillDirty = ensureSession().state.dirty;
-          dirtyDot.style.display = stillDirty ? "inline" : "none";
+          markDirty(stillDirty);
           setState("hint", "version de l'agent fusionnée avec tes retouches");
           if (event.previousText !== event.text) {
             diff.push(event.previousText, event.text, {source: "external-merge", status: "applied"});
@@ -692,7 +700,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           if (event.snapshot && event.previousText != null && event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "external-conflict", status: "applied"});
           }
-          dirtyDot.style.display = "inline";
+          markDirty(true);
           setState("err", event.message);
         } else if (event.kind === "error") setState("err", event.message);
       },
@@ -788,7 +796,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         ensureSession().markDirty();
         drafts.noteChange();
         ensurePdfSync().noteEdit();
-        dirtyDot.style.display = "inline";
+        markDirty(true);
         stickyNotice = false;
         setState("dirty", "modified");
       }
@@ -844,6 +852,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     ensureReader()?.bind();
     // Barre du bas : position, « à faire » et mots du manuscrit (.tex édité).
     if (isTex && !isPdfMode && path) {
+      doc.getElementById("docFoot")?.remove();
       manuscriptBar = createManuscriptBar({
         path,
         host: doc.getElementById("left") as HTMLElement,
@@ -859,7 +868,15 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         fetchImpl: win.fetch.bind(win),
       });
       manuscriptBar.bind();
+    } else if (!isTex && path) {
+      // Code et tableaux : la même ligne d'état, sans le manuscrit.
+      const where = doc.getElementById("docWhere");
+      const showPosition = (): void => { if (where && editor) where.textContent = cursorLabel(editor.getCursor()); };
+      editor?.on("cursorActivity", showPosition);
+      showPosition();
+      (doc.getElementById("docFoot") as HTMLElement | null)?.removeAttribute("hidden");
     }
+    markDirty(false);
     const ResizeObserverConstructor = (win as Window & {ResizeObserver?: typeof ResizeObserver}).ResizeObserver;
     const left = doc.getElementById("left");
     if (ResizeObserverConstructor && left) {
@@ -1036,7 +1053,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       const result = await response.json() as LatexCodeResponse;
       if (result.error || !Number.isFinite(Number(result.mtime))) return false;
       currentSession.acceptSaved({text, mtime: Number(result.mtime)}, true);
-      dirtyDot.style.display = "none";
+      markDirty(false);
       setState("ok", "version restaurée");
       return true;
     },
@@ -1159,8 +1176,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     window: win,
     storage: win.localStorage,
   });
-  // Barre épurée et personnalisable (2026-11-08) : .tex seulement.
-  if (isTex) createLatexToolbarLayout({document: doc, window: win, storage: win.localStorage});
+  // Barre épurée et personnalisable (2026-11-08), la même pour tous les textes :
+  // un .py ou un .csv n'en montre que ce qui le concerne.
+  createLatexToolbarLayout({document: doc, window: win, storage: win.localStorage, kind: isTex ? "tex" : isBib ? "bib" : "code"});
 
   if (!isTex) configureNonTexCompatibility();
   win.setInterval(() => {
@@ -1240,7 +1258,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   return {getEditor: () => editor, load, save, compile, diff};
 
   function configureNonTexCompatibility(): void {
-    ["build", "togglePdf", "popPdf", "reloadPdf"].forEach((id) => {
+    ["build", "documentModes", "popPdf", "reloadPdf"].forEach((id) => {
       const element = doc.getElementById(id) as HTMLElement | null;
       if (element) element.style.display = "none";
     });

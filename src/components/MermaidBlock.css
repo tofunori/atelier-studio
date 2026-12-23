@@ -1,0 +1,19 @@
+/* Diagramme d'un message : le châssis est celui des blocs de code (App.css).
+   Pele (le moteur) lit ses couleurs dans ces variables : la bascule clair/sombre
+   repeint le SVG sans le redessiner. Aucune valeur locale, tout vient des tokens
+   (palette sobre, accent avec parcimonie). */
+.mermaid-block, .picture-viewer-drawing {
+  --pele-bg: var(--bg-side); --pele-fg: var(--text-secondary); --pele-muted: var(--text-muted);
+  --pele-line: var(--text-muted); --pele-surface: var(--bg-card); --pele-surface-alt: var(--bg-ctl);
+  --pele-border: var(--border2); --pele-accent: var(--accent); --pele-critical: var(--u-hot);
+  --pele-error: var(--status-error); --pele-font: var(--ui-font); --pele-font-mono: var(--code-font);
+  --pele-title-weight: 600; --pele-heading-weight: 600; --pele-bold-weight: 600;
+  --pele-radius: var(--r-s);
+  --pele-series-1: var(--info); --pele-series-2: var(--accent); --pele-series-3: var(--u-ok);
+  --pele-series-4: var(--u-hot); --pele-series-5: var(--u-warn); --pele-series-6: var(--hl-line);
+  --pele-series-7: var(--text-secondary); --pele-series-8: var(--text-muted);
+}
+.mermaid-svg-wrap { width: 100%; padding: 16px; }
+.mermaid-svg { position: relative; display: block; max-width: 100%; overflow-x: hidden; }
+.mermaid-svg > svg.pele { display: block; margin: 0 auto; }
+.mermaid-invalid-note { padding: 0 12px 8px; font-size: var(--fs-s); color: var(--text-muted); }

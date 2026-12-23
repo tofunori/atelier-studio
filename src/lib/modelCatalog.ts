@@ -97,6 +97,14 @@ export function codexSupportsFastMode(model: string): boolean {
   return (CODEX_FAST_TIER_MODELS as readonly string[]).includes(model);
 }
 
+/** Scinde un libellé de modèle en route (« openrouter/ ») et nom court.
+ *  La route recule d'un cran typographique dans la barre : c'est le modèle
+ *  qui porte la lecture. Sans « / », tout le libellé est le nom. */
+export function splitModelLabel(label: string): { route: string; name: string } {
+  const cut = label.lastIndexOf("/") + 1;
+  return { route: label.slice(0, cut), name: label.slice(cut) };
+}
+
 export function modelDisplayLabel(
   provider: string,
   model: string,
@@ -151,6 +159,14 @@ export function modelDisplayLabel(
     return word.charAt(0).toUpperCase() + word.slice(1);
   });
   return `${words.join(" ")}${free ? " · Free" : ""}` || model;
+}
+
+/** Le nom d'un modèle dont on n'a que l'identifiant, sans son fournisseur
+ *  (relevés d'usage). Un modèle inconnu garde le sien. */
+export function modelName(model: string): string {
+  const base = model.replace(/\[1m\]$/, "");
+  const known = Object.values(BUILTIN_MODEL_LABELS).find((labels) => labels[base])?.[base];
+  return known ?? (base.includes("/") ? modelDisplayLabel("opencode", base) : base);
 }
 
 /** Antigravity compte Claude et GPT sur un quota séparé de celui de Gemini :

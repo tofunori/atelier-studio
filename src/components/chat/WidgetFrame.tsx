@@ -6,17 +6,17 @@
 // pas de navigation du parent. NE JAMAIS ajouter "allow-same-origin" —
 // combiné à allow-scripts, le contenu (écrit par un modèle) pourrait retirer
 // lui-même son propre bac à sable.
-import { useEffect, useRef, useState } from "react";
-import { Maximize2Icon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CodeIcon, Maximize2Icon, RotateCcwIcon, SlidersHorizontalIcon } from "lucide-react";
 import type { AgentEvent } from "../../lib/ws";
 import { t } from "../../lib/i18n";
 import { getSidecarInfo, sidecarHeaders } from "../../lib/sidecarInfo";
 import { forgetWidgetState, recallWidgetState, rememberWidgetState } from "./widgetState";
-import { Button, IconButton, InlineNotice } from "../ui";
+import { Button, CopyButton, IconButton, InlineNotice } from "../ui";
 import { Spinner } from "../shadcn/spinner";
-import { CopyIcon } from "../icons";
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "../shadcn/dialog";
+import { useViewer, Viewer } from "../Viewer";
 import { highlightCode } from "./md";
+import "./WidgetFrame.css";
 
 export type WidgetEvent = Extract<AgentEvent, { kind: "widget" }>;
 export const WIDGET_READY_TIMEOUT_MS = 3000;
@@ -51,9 +51,10 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("loading");
   const [showSource, setShowSource] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [height, setHeight] = useState(event.height);
+  // La hauteur que le contenu demande une fois en grand : plus large, il n'en
+  // prend pas autant, et la carte ne garde pas de vide sous lui.
+  const [largeHeight, setLargeHeight] = useState(event.height);
   const [reloadNonce, setReloadNonce] = useState(0);
   const failedRef = useRef(false);
   // Change de valeur pour REMONTER l'iframe (clé React). `setPhase("loading")`
@@ -62,10 +63,20 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
   const [mountNonce, setMountNonce] = useState(0);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const enlargeRef = useRef<HTMLButtonElement>(null);
+  // La vue en grand partie, l'iframe remonte dans le fil : elle se recharge,
+  // sauf si le widget est en panne (la panne reste dite).
+  const large = useViewer(() => {
+    setPhase((p) => (p === "live" ? "loading" : p));
+    enlargeRef.current?.focus({ preventScroll: true });
+  });
+  const expanded = large.state != null;
+  const closeLarge = large.close;
   // miroir de `expanded` lisible depuis l'écouteur `message`, dont la clôture
   // est figée au premier rendu (deps = [event.id], pour ne pas ré-abonner à
   // chaque frappe et perdre un `ready` en vol).
   const expandedRef = useRef(false);
+  useLayoutEffect(() => { expandedRef.current = expanded; }, [expanded]);
 
   // Chargement au montage : un widget jamais scrollé n'est jamais lu.
   // threadId absent (fil pas encore créé) : aucune requête possible, on va
@@ -113,12 +124,11 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
   useEffect(() => {
     if (shell == null || phase !== "loading" || (showSource && !expanded)) return;
     const timer = setTimeout(() => {
-      expandedRef.current = false;
-      setExpanded(false);
+      closeLarge();
       setPhase((p) => (p === "loading" ? "mute" : p));
     }, WIDGET_READY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [shell, phase, showSource, expanded]);
+  }, [shell, phase, showSource, expanded, closeLarge]);
 
   useEffect(() => {
     function post(msg: unknown) {
@@ -129,18 +139,18 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
       if (e.data?.source !== "atelier-widget") return;
       if (e.data.type === "error") {
         failedRef.current = true;
-        expandedRef.current = false;
-        setExpanded(false);
+        closeLarge();
         setPhase("error");
         cardRef.current?.focus();
         return;
       }
       if (failedRef.current) return;
-      if (e.data.type === "resize" && !expandedRef.current) {
+      if (e.data.type === "resize") {
         const measured = e.data.height;
         if (typeof measured === "number" && Number.isFinite(measured) && measured > 0) {
-          const next = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.ceil(measured)));
-          setHeight((old) => Math.abs(old - next) > 1 ? next : old);
+          const next = Math.max(MIN_HEIGHT, Math.ceil(measured));
+          if (expandedRef.current) setLargeHeight(next);
+          else setHeight((old) => Math.abs(old - Math.min(MAX_HEIGHT, next)) > 1 ? Math.min(MAX_HEIGHT, next) : old);
         }
       }
       if (e.data.type === "ready") {
@@ -156,15 +166,10 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
       // l'iframe — le piège à clavier exact que la spec §F interdit. Le bras
       // passe par la MÊME garde de provenance que les autres.
       if (e.data.type === "escape") {
-        // en plein écran, Échap ferme d'abord la modale : Radix ne voit pas
-        // non plus la touche frappée dans la frame. L'iframe redescend alors
-        // dans le fil, donc elle remonte — d'où le retour à "loading".
-        if (expandedRef.current) {
-          expandedRef.current = false;
-          setExpanded(false);
-          setPhase("loading");
-        }
-        cardRef.current?.focus();
+        // en grand, Échap ferme d'abord la vue, qui ne voit pas non plus la
+        // touche frappée dans la frame ; elle rend le focus en partant.
+        if (expandedRef.current) closeLarge();
+        else cardRef.current?.focus();
       }
       if (e.data.type === "prompt") {
         const text = typeof e.data.text === "string" ? e.data.text.trim() : "";
@@ -180,15 +185,15 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
       window.removeEventListener("message", onMessage);
       window.removeEventListener("app-theme-changed", onTheme);
     };
-  }, [event.id, threadId]);
+  }, [event.id, threadId, closeLarge]);
 
   // Une SEULE iframe est jamais montée à la fois — le protocole postMessage
-  // n'a qu'un interlocuteur (`frameRef`, filtré dans onMessage). Basculer
-  // entre le fil et le plein écran REMONTE l'iframe (au lieu d'en dupliquer
+  // n'a qu'un interlocuteur (`frameRef`, filtré dans onMessage). Passer du fil
+  // à la vue en grand REMONTE l'iframe (au lieu d'en dupliquer
   // une seconde, sans ref, dont le "ready" serait silencieusement rejeté) :
   // c'est voulu, c'est le rôle du gel d'état (tâche 8) de la faire
   // réapparaître à l'identique après avoir rejoué thème + restore.
-  function renderIframe(className: string) {
+  function renderIframe() {
     // shell garde son rôle de porte : tant que le fetch n'a pas prouvé que le
     // fichier existe (404 → « expiré »), on ne monte pas d'iframe.
     if (shell == null || frameUrl == null) return null;
@@ -196,11 +201,11 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
       <iframe
         key={mountNonce}
         ref={frameRef}
-        className={className}
+        className={phase === "live" ? "widget-frame live" : "widget-frame"}
         title={event.title}
         sandbox="allow-scripts"
         src={frameUrl}
-        onError={() => { failedRef.current = true; setExpanded(false); expandedRef.current = false; setPhase("unavailable"); }}
+        onError={() => { failedRef.current = true; closeLarge(); setPhase("unavailable"); }}
       />
     );
   }
@@ -217,17 +222,12 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
     });
   }
 
-  function setExpandedAndReload(next: boolean) {
-    expandedRef.current = next;
-    setExpanded(next);
-    // en fermant, l'iframe ne remonte dans le fil que si la vue source
-    // n'est pas affichée (sinon .widget-body ne rend aucune iframe).
-    if (next || !showSource) setPhase("loading");
+  function enlarge() {
+    setLargeHeight(height);
+    setPhase("loading");
+    large.open();
   }
 
-  // spec §F : la réinitialisation vit dans la barre du plein écran. Elle
-  // oublie l'état gelé de CE panneau (jamais celui des autres) et remonte
-  // l'iframe pour repartir des valeurs par défaut.
   function retryWidget() {
     failedRef.current = false;
     setPhase("loading");
@@ -237,6 +237,9 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
     setReloadNonce((n) => n + 1);
   }
 
+  // spec §F : la réinitialisation vit dans la barre de la vue en grand. Elle
+  // oublie l'état gelé de CE panneau (jamais celui des autres) et remonte
+  // l'iframe pour repartir des valeurs par défaut.
   function resetWidget() {
     failedRef.current = false;
     forgetWidgetState(event.id);
@@ -244,21 +247,21 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
     setMountNonce((n) => n + 1);
   }
 
-  const sourceToggle = (
-    <Button
-      variant="ghost"
-      className="mermaid-toggle"
-      disabled={shell == null}
-      onClick={toggleSource}
-    >
-      {showSource ? t("chat.widget-view-panel") : t("chat.widget-view-source")}
-    </Button>
+  const codeToggle = (
+    <IconButton size="s" label={t("chat.view-code")} title={t("chat.view-code")} aria-pressed={showSource}
+      disabled={shell == null} onClick={toggleSource}>
+      <CodeIcon size={14} />
+    </IconButton>
+  );
+
+  const loading = phase === "loading" && (
+    <div className="widget-loading" role="status"><Spinner aria-hidden="true" /><span>{t("chat.widget-loading")}</span></div>
   );
 
   const widgetLabel = (
-    <span className="widget-bar-left">
-      <SlidersHorizontalIcon size={12} />
-      <span className="widget-title">{event.title}</span>
+    <span className="codeblock-name">
+      <SlidersHorizontalIcon size={14} />
+      <span className="codeblock-name-text">{event.title}</span>
     </span>
   );
 
@@ -273,7 +276,7 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
         <div className="codeblock-bar">
           {widgetLabel}
           {shell != null && (
-            <div className="codeblock-bar-actions">{sourceToggle}</div>
+            <div className="codeblock-bar-actions">{codeToggle}</div>
           )}
         </div>
         {showSource && shell != null ? (
@@ -288,7 +291,7 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
             <InlineNotice tone={phase === "missing" ? "info" : "error"}>
               {t(phase === "missing" ? "chat.widget-missing" : phase === "error" ? "chat.widget-error" : phase === "unavailable" ? "chat.widget-unavailable" : "chat.widget-mute")}
             </InlineNotice>
-            <Button variant="secondary" onClick={retryWidget}>{t("chat.widget-retry")}</Button>
+            <Button variant="secondary" onClick={retryWidget}>{t("action.retry")}</Button>
           </div>
         )}
       </div>
@@ -311,32 +314,14 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
       <div className="codeblock-bar">
         {widgetLabel}
         <div className="codeblock-bar-actions">
-          {sourceToggle}
           {!showSource && (
-            <IconButton
-              className="codeblock-copy"
-              label={t("chat.widget-expand")}
-              title={t("chat.widget-expand")}
-              disabled={shell == null}
-              onClick={() => setExpandedAndReload(true)}
-            >
-              <Maximize2Icon size={12} />
+            <IconButton ref={enlargeRef} size="s" label={t("picture.enlarge")} title={t("picture.enlarge")}
+              disabled={shell == null} onClick={enlarge}>
+              <Maximize2Icon size={14} />
             </IconButton>
           )}
-          <IconButton
-            className={`codeblock-copy${copied ? " copied" : ""}`}
-            label={copied ? t("chat.output-copied") : t("chat.output-copy")}
-            title={copied ? t("chat.output-copied") : t("chat.output-copy")}
-            disabled={shell == null}
-            onClick={() => {
-              void navigator.clipboard.writeText(shell ?? "").then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
-              });
-            }}
-          >
-            <CopyIcon size={12} />
-          </IconButton>
+          {codeToggle}
+          <CopyButton text={shell ?? ""} label={t("kernel.copy")} disabled={shell == null} />
         </div>
       </div>
       {showSource ? (
@@ -350,52 +335,27 @@ export function WidgetFrame(props: { event: WidgetEvent; threadId: string | null
         // la hauteur est posée ICI, dès le premier rendu : LegendList mesure
         // la bonne taille avant même que le HTML ne soit chargé
         <div className="widget-body" style={{ height: `${height}px` }} aria-busy={phase === "loading"}>
-          {/* le plein écran porte SEUL l'iframe pendant qu'il est ouvert —
+          {/* la vue en grand porte SEULE l'iframe pendant qu'elle est ouverte —
               jamais deux à la fois (voir renderIframe). */}
-          {!expanded && phase === "loading" && (
-            <div className="widget-loading" role="status"><Spinner aria-hidden="true" /><span>{t("chat.widget-loading")}</span></div>
-          )}
-          {!expanded && renderIframe(phase === "live" ? "widget-frame live" : "widget-frame")}
+          {!expanded && loading}
+          {!expanded && renderIframe()}
         </div>
       )}
-      <Dialog open={expanded} onOpenChange={setExpandedAndReload}>
-        {shell != null ? (
-          <DialogContent
-            showCloseButton={false}
-            closeLabel={t("chat.mermaid-close-fullscreen")}
-            className="mermaid-fullscreen-dialog tw:fixed tw:flex tw:max-w-none tw:translate-x-0 tw:translate-y-0 tw:flex-col tw:gap-0 tw:p-0 tw:ring-0"
-            style={{
-              inset: 12,
-              top: 44,
-              left: 12,
-              width: "calc(100dvw - 24px)",
-              height: "calc(100dvh - 56px)",
-              maxWidth: "none",
-              transform: "none",
-              translate: "none",
-            }}
-          >
-            <DialogTitle className="tw:sr-only">{t("chat.widget-fullscreen-title")}</DialogTitle>
-            <div className="mermaid-fullscreen-toolbar">
-              <span className="widget-title">{event.title}</span>
-              <span className="widget-fullscreen-actions">
-                <Button variant="ghost" className="mermaid-toggle" onClick={resetWidget}>
-                  {t("chat.widget-reset")}
-                </Button>
-                <DialogClose
-                  className="mermaid-fullscreen-close"
-                  aria-label={t("chat.mermaid-close-fullscreen")}
-                >
-                  <XIcon aria-hidden="true" />
-                  <span className="tw:sr-only">{t("chat.mermaid-close-fullscreen")}</span>
-                </DialogClose>
-              </span>
+      {large.state != null && (
+        <Viewer name={event.title} state={large.state} onClose={large.close}
+          tools={
+            <IconButton label={t("chat.widget-reset")} title={t("chat.widget-reset")} onClick={resetWidget}>
+              <RotateCcwIcon size={16} />
+            </IconButton>
+          }>
+          <div className="viewer-stage">
+            <div className="viewer-card" style={{ height: `${largeHeight}px` }} aria-busy={phase === "loading"}>
+              {loading}
+              {renderIframe()}
             </div>
-            {phase === "loading" && <div className="widget-loading" role="status"><Spinner aria-hidden="true" /><span>{t("chat.widget-loading")}</span></div>}
-            {expanded && renderIframe(phase === "live" ? "widget-fullscreen-frame live" : "widget-fullscreen-frame")}
-          </DialogContent>
-        ) : null}
-      </Dialog>
+          </div>
+        </Viewer>
+      )}
     </div>
   );
 }

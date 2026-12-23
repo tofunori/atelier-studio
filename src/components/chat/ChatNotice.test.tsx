@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setLanguage } from '../../lib/i18n';
 import { ChatNotice } from './ChatNotice';
+beforeEach(()=>setLanguage('fr'));
 afterEach(()=>{cleanup();vi.useRealTimers();});
-const notice={text:'effet fournisseur incertain après redémarrage',requestType:'sendReceipt',clientMessageId:'a',actionLabel:'Vérifier l’état',onAction:vi.fn()};
+const notice={title:'Envoi à vérifier',text:'Atelier a redémarré et ne peut pas confirmer que l’agent l’a reçu.',uncertain:true,requestType:'sendReceipt',clientMessageId:'a',actionLabel:'Vérifier l’état',onAction:vi.fn()};
 it('shows the message in a line, verifies without resending, and reports the outcome',()=>{
  const {rerender}=render(<ChatNotice notice={notice}/>);
  expect(screen.getByRole('status').textContent).toContain('Envoi à vérifier');
@@ -20,7 +22,7 @@ it('ends a verification that receives no reply and lets the user retry',()=>{
  act(()=>vi.advanceTimersByTime(8000));
  expect(screen.getByText('Vérification indisponible')).toBeTruthy();
  expect(screen.getByRole('button',{name:'Vérifier l’état'}).hasAttribute('disabled')).toBe(false);
- rerender(<ChatNotice notice={{...notice,text:'Échec confirmé : accès refusé'}}/>);
+ rerender(<ChatNotice notice={{...notice,title:undefined,uncertain:false,text:'Échec confirmé : accès refusé'}}/>);
  expect(screen.getByText('Échec confirmé : accès refusé')).toBeTruthy();
  expect(screen.queryByText('Vérification indisponible')).toBeNull();
 });

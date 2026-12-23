@@ -10,7 +10,12 @@
 // Le réglage vit dans /state (clé texToolbar) avec un cache local, comme
 // l'éditeur visuel : le port du serveur change d'un lancement à l'autre.
 
+import {keys} from "../../core/keys";
+
 export type ToolbarZone = "left" | "right";
+/** Un texte n'offre que ce qui le concerne : la compilation est au .tex, les
+ * références au .tex et au .bib, le reste à tous. */
+export type ToolbarDocumentKind = "tex" | "bib" | "code";
 
 export interface ToolbarItemSpec {
   key: string;
@@ -23,6 +28,8 @@ export interface ToolbarItemSpec {
   kbd?: string;
   /** Entrée du menu « … » qui fait doublon quand l'outil est dans la barre. */
   menuAct?: string;
+  /** Réservé à ces documents ; absent : pour tous. */
+  only?: readonly ToolbarDocumentKind[];
 }
 
 export interface ToolbarLayoutEntry { key: string; on: boolean }
@@ -30,19 +37,22 @@ export interface ToolbarLayoutEntry { key: string; on: boolean }
 export const TOOLBAR_STATE_KEY = "texToolbar";
 
 export const LATEX_TOOLBAR_ITEMS: readonly ToolbarItemSpec[] = [
-  {key: "visual", id: "toolbarVisual", label: "Éditeur visuel", zone: "left", on: true, menuAct: "visual"},
+  {key: "visual", id: "toolbarVisual", label: "Éditeur visuel", zone: "left", on: true, menuAct: "visual", only: ["tex"]},
   {key: "diff", id: "diffGrp", label: "Diff et versions", zone: "left", on: true},
   {key: "wrap", id: "toolbarWrap", label: "Retour à la ligne", zone: "left", on: false},
-  {key: "references", id: "bibBtn", label: "Références (Crossref)", zone: "right", on: true, menuAct: "references"},
+  {key: "references", id: "bibBtn", label: "Références (Crossref)", zone: "right", on: true, menuAct: "references", only: ["tex", "bib"]},
   {key: "annotations", id: "texcBtn", label: "Annotations", zone: "right", on: true, menuAct: "comments"},
   {key: "chat", id: "chatAdd", label: "Ajouter au chat", zone: "right", on: true},
-  {key: "outline", id: "outlineBtn", label: "Plan du document", zone: "right", on: false, kbd: "⌘⇧O", menuAct: "outline"},
+  {key: "outline", id: "outlineBtn", label: "Plan du document", zone: "right", on: false, kbd: "⇧⌘O", menuAct: "outline", only: ["tex"]},
   {key: "find", id: "findBtn", label: "Rechercher", zone: "right", on: false, kbd: "⌘F", menuAct: "find"},
-  {key: "rewrapall", id: "rewrapAllBtn", label: "Reformater le document", zone: "right", on: false, kbd: "⇧⌥Q", menuAct: "rewrapall"},
-  {key: "compile", id: "build", label: "Compiler", zone: "right", on: true, kbd: "⌘B"},
-  {key: "poppdf", id: "popPdf", label: "Ouvrir le PDF dans un onglet", zone: "right", on: false, menuAct: "poppdf"},
-  {key: "console", id: "consoleBtn", label: "Console de compilation", zone: "right", on: false, menuAct: "console"},
+  {key: "rewrapall", id: "rewrapAllBtn", label: "Reformater le document", zone: "right", on: false, kbd: "⌥⇧Q", menuAct: "rewrapall", only: ["tex"]},
+  {key: "compile", id: "build", label: "Compiler", zone: "right", on: true, kbd: "⌘B", only: ["tex"]},
+  {key: "poppdf", id: "popPdf", label: "Ouvrir le PDF dans un onglet", zone: "right", on: false, menuAct: "poppdf", only: ["tex"]},
+  {key: "console", id: "consoleBtn", label: "Console de compilation", zone: "right", on: false, menuAct: "console", only: ["tex"]},
 ];
+
+/** Entrées de « … » qui n'ont pas de sens hors d'un .tex. */
+const TEX_ONLY_ACTS = ["poppdf", "reviewimport", "console", "autocompile", "rewrapall", "autorewrap", "outline", "read", "visual"];
 
 const specOf = (key: string): ToolbarItemSpec | undefined => LATEX_TOOLBAR_ITEMS.find(item => item.key === key);
 
@@ -139,6 +149,8 @@ export interface LatexToolbarLayoutOptions {
   window?: Window;
   storage?: Pick<Storage, "getItem" | "setItem">;
   fetch?: typeof fetch;
+  /** Nature du document ouvert (.tex par défaut). */
+  kind?: ToolbarDocumentKind;
 }
 
 export interface LatexToolbarLayoutController {
@@ -157,6 +169,11 @@ export function createLatexToolbarLayout(options: LatexToolbarLayoutOptions = {}
   const morePop = doc.getElementById("morePop");
   const moreBtn = doc.getElementById("moreBtn");
   if (!header || !morePop || !moreBtn) return null;
+  const kind = options.kind || "tex";
+  const offered = (key: string): boolean => {
+    const only = specOf(key)?.only;
+    return !only || only.includes(kind);
+  };
   doc.body.classList.add("tbx");
 
   // Console : seul outil sans bouton de barre jusqu'ici (la barre d'état est
@@ -198,6 +215,23 @@ export function createLatexToolbarLayout(options: LatexToolbarLayoutOptions = {}
   }
   const comments = morePop.querySelector<HTMLElement>('[data-act="comments"]');
   if (comments) comments.textContent = "Annotations";
+  if (kind !== "tex") {
+    // Un titre de section et son filet partent avec leur dernière entrée.
+    for (const act of kind === "bib" ? TEX_ONLY_ACTS : [...TEX_ONLY_ACTS, "references"]) {
+      morePop.querySelector(`[data-act="${act}"]`)?.classList.add("tb-na");
+    }
+    let section: Element[] = [];
+    const settle = (): void => {
+      const rows = section.filter(node => node.hasAttribute("data-act"));
+      if (section.length && rows.length && rows.every(node => node.classList.contains("tb-na"))) section.forEach(node => node.classList.add("tb-na"));
+      section = [];
+    };
+    for (const node of [...morePop.children]) {
+      if (node.classList.contains("mp-sep")) settle();
+      section.push(node);
+    }
+    settle();
+  }
 
   const readCache = (): unknown => {
     try { return JSON.parse(storage?.getItem(TOOLBAR_STATE_KEY) || "null"); } catch { return null; }
@@ -211,7 +245,7 @@ export function createLatexToolbarLayout(options: LatexToolbarLayoutOptions = {}
       const element = doc.getElementById(spec.id);
       if (!element) continue;
       element.style.order = String(orders[entry.key]);
-      element.classList.toggle("tb-off", !entry.on);
+      element.classList.toggle("tb-off", !entry.on || !offered(entry.key));
       if (spec.menuAct) morePop.querySelector(`[data-act="${spec.menuAct}"]`)?.classList.toggle("tb-dup", entry.on);
     }
   };
@@ -267,15 +301,15 @@ export function createLatexToolbarLayout(options: LatexToolbarLayoutOptions = {}
     const spec = specOf(entry.key)!;
     return `<button type="button" class="tbc-row" role="menuitemcheckbox" aria-checked="${entry.on}" draggable="true" data-key="${spec.key}" title="Glisser pour changer l’ordre ; ⌥↑ ⌥↓ au clavier">`
       + `<span class="tbc-grip">${SVG(ICONS.grip, 14)}</span><span class="tbc-ic">${iconFor(spec)}</span>`
-      + `<span class="tbc-label">${escapeText(spec.label)}</span>${spec.kbd ? `<em>${escapeText(spec.kbd)}</em>` : ""}`
+      + `<span class="tbc-label">${escapeText(spec.label)}</span>${spec.kbd ? `<em>${keys(spec.kbd)}</em>` : ""}`
       + `<span class="tbc-ck">${SVG(ICONS.check)}</span></button>`;
   };
   const render = (focusKey?: string): void => {
-    const left = layout.filter(entry => specOf(entry.key)!.zone === "left");
-    const right = layout.filter(entry => specOf(entry.key)!.zone === "right");
+    const left = layout.filter(entry => offered(entry.key) && specOf(entry.key)!.zone === "left");
+    const right = layout.filter(entry => offered(entry.key) && specOf(entry.key)!.zone === "right");
     panel.innerHTML = '<div class="tbc-head"><b>Personnaliser la barre</b><span>Coché : dans la barre. Sinon : dans «&nbsp;…&nbsp;».</span></div>'
       + '<div class="tbc-sec">À gauche</div>'
-      + `<div class="tbc-fixed"><span class="tbc-grip"></span><span class="tbc-ic">${SVG(ICONS.views)}</span><span class="tbc-label">Source · Scindé · Lecture</span><span class="tbc-ck tbc-lock" title="Toujours dans la barre">${SVG(ICONS.lock, 13)}</span></div>`
+      + (kind !== "tex" ? "" : `<div class="tbc-fixed"><span class="tbc-grip"></span><span class="tbc-ic">${SVG(ICONS.views)}</span><span class="tbc-label">Source · Scindé · Lecture</span><span class="tbc-ck tbc-lock" title="Toujours dans la barre">${SVG(ICONS.lock, 13)}</span></div>`)
       + `<div class="tbc-zone" data-zone="left">${left.map(row).join("")}</div>`
       + '<div class="tbc-sec">À droite</div>'
       + `<div class="tbc-zone" data-zone="right">${right.map(row).join("")}</div>`

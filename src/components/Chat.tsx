@@ -9,22 +9,25 @@ import { ToolVerdictsContext, useToolVerdicts } from './chat/toolVerdicts';
 import { open } from "@tauri-apps/plugin-dialog";
 import { AgentEvent } from "../lib/ws";
 import { wsSend } from "../lib/wsBus";
+import type { ClockFormat } from "../lib/dateText";
 import { eventLabel, t } from "../lib/i18n";
+import { shortcutLabel } from "../lib/shortcutLabel";
+import { fileSearch } from "../lib/fileSearch";
+import { slashCommandHint } from "../lib/slashCommands";
 import type { Pin } from "../lib/pins";
 import { buildHighlightContext } from "../lib/highlightContext";
 import { buildAnnotationBlock, migrateMarks, snapSelectionToWords, type Mark } from "../lib/annotations";
 import { findTextRanges } from "../lib/markRanges";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
-import { CheckIcon, CloseIcon, CopyIcon } from "./icons";
-import { classifyPaste, pasteMetaLabel } from "../lib/pasteView";
-import { IconButton, RowButton } from "./ui";
+import { RowButton } from "./ui";
 import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
-import { effortOptionsFor, sortEffortLevels } from "../lib/effortOrder";
-import { ImageViewPreview } from "./chat/ImageViewPreviewLazy";
+import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
+import { PictureThumbs } from "./Pictures";
+import { pictureAt } from "../lib/pictures";
 import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick, toolCategory } from "./chat/toolPresentation";
-import { fmtClock } from "./chat/clock";
+import { fmtClock } from "../lib/duration";
 import { ChatTimeline } from "./chat/ChatTimeline";
 import { useReviews } from "./chat/useReviews";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -38,7 +41,7 @@ import {
   type AgentDisplay,
 } from "./chat/AgentActivity";
 import { SubagentView } from "./chat/SubagentView";
-import { mentionLabel } from "./chat/mentions";
+import { mentionLabel, TYPED_MENTION } from "./chat/mentions";
 import { modelDisplayLabel, replaceRetiredModel } from "../lib/modelCatalog";
 import { pluginCanAttach, type PluginCatalogEntry } from "../lib/plugins";
 import { sendMotion } from "../lib/chat/sendMotion";
@@ -58,14 +61,6 @@ import {
 
 
 import { ArrowLeftIcon, InfoIcon, TriangleAlertIcon } from "lucide-react";
-// Cas particulier documenté (plan 025, step 9) : le harnais Grok n'a PAS
-// d'effort « Auto » ("") — il exige un effort explicite (défaut "high" dans
-// DEFAULT_SETTINGS) et son catalogue liste déjà minimal…max au complet. Le
-// registry sidecar n'expose pas (encore) de donnée « effort par défaut vide »,
-// donc la nuance reste keyed par id de provider — NO_AUTO_EFFORT vit dans
-// lib/effortOrder.ts (source unique, aussi consommée par buildModelRows.ts
-// pour la colonne Effort du tableau de réglages, lot B1 correction C1).
-const API_REASONING_LEVELS = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 // réf. fichier type "main.tex:31", "sections/method.tex:60-74", "script.py"
 type Suggestion = {
@@ -105,6 +100,7 @@ type ChatZoteroItem = {
 // `Chat` pour ne pas toucher les imports d'App, tout en clarifiant le rôle.
 // Barre de la revue un par un d'un relecteur : chargée seulement quand une revue est en cours.
 const ReviewStrip = lazy(() => import("./chat/ReviewStrip"));
+const PastedText = lazy(() => import("./chat/PastedText"));
 
 export default function Chat(p: {
   events: AgentEvent[];
@@ -180,7 +176,7 @@ export default function Chat(p: {
     defaultModel: Record<string, string>;
     defaultEffort: Record<string, string>;
     defaultPermissionMode: string;
-    timeFormat?: "system" | "24h" | "12h";
+    timeFormat?: ClockFormat;
     transcriptView?: "normal" | "reflexion" | "detaille" | "resume";
     displayTimestamps?: boolean;
     customModels?: { provider: string; id: string }[];
@@ -320,26 +316,7 @@ export default function Chat(p: {
   }
 
   function levelsFor(pv: string, modelId: string) {
-    const info = providerInfo(pv);
-    if (info?.kind !== "api") {
-      // Thinking annoncé PAR MODÈLE par le harnais (Kimi : off/on seulement,
-      // uniquement quand le modèle actif le supporte — plan 046). Absent =
-      // contrôle masqué (1 seul niveau), jamais de niveaux inventés.
-      const meta = info?.modelReasoning?.[modelId];
-      if (Array.isArray(meta?.supported_efforts)) {
-        return sortEffortLevels(["", ...meta.supported_efforts]);
-      }
-      // Catalogue sidecar = source des efforts. "" (Auto — le CLI décide)
-      // en tête, sauf providers sans Auto (NO_AUTO_EFFORT, lib/effortOrder.ts).
-      // Catalogue pas encore chargé : [""] dégradé (Auto seul), comme avant
-      // pour les providers hors liste.
-      return effortOptionsFor(pv, info?.efforts ?? []);
-    }
-    const meta = info.modelReasoning?.[modelId];
-    const supported = Array.isArray(meta?.supported_efforts) && meta.supported_efforts.length
-      ? meta.supported_efforts.filter((lvl) => API_REASONING_LEVELS.includes(lvl))
-      : API_REASONING_LEVELS.slice(2);
-    return sortEffortLevels(["", ...(meta?.mandatory ? [] : ["none"]), ...supported.filter((lvl) => lvl !== "none")]);
+    return effortLevelsFor(providerInfo(pv), pv, modelId);
   }
 
   function effortFor(pv: string, modelId: string): string {
@@ -461,22 +438,6 @@ export default function Chat(p: {
   const [quote, setQuote] = useState<{ x: number; y: number; text: string; messageIndex: number | null } | null>(null);
   const rev = useReviews(p.threadId);
   const [pasteView, setPasteView] = useState<{ name: string; text: string } | null>(null);
-  const [pasteCopied, setPasteCopied] = useState(false);
-  // lecture choisie par le contenu (Source / Texte) — cf. lib/pasteView
-  const pasteContent = useMemo(() => classifyPaste(pasteView?.text ?? ""), [pasteView]);
-  useEffect(() => {
-    if (!pasteView) return;
-    setPasteCopied(false);
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPasteView(null); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pasteView]);
-  // retour de copie : la coche revient à l'icône après 1,2 s
-  useEffect(() => {
-    if (!pasteCopied) return;
-    const timer = window.setTimeout(() => setPasteCopied(false), 1200);
-    return () => window.clearTimeout(timer);
-  }, [pasteCopied]);
   const [pinMenu, setPinMenu] = useState<{ index: number; x: number; y: number } | null>(null);
 
   // ---- annotations persistantes sur les réponses ----
@@ -710,33 +671,47 @@ export default function Chat(p: {
 
   // Un widget du fil propose un message : on PRÉ-REMPLIT le composeur et on
   // rend la main. Un widget ne déclenche jamais un tour tout seul, et il
-  // n'écrase pas ce qui est déjà tapé.
+  // n'écrase pas ce qui est déjà tapé. `inline` : à la suite, sur la même
+  // ligne (la mention d'un plugin).
   useEffect(() => {
     function onAppend(e: Event) {
-      const text = (e as CustomEvent).detail?.text;
+      const { text, inline } = (e as CustomEvent).detail ?? {};
       if (typeof text !== "string" || !text) return;
-      setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}\n${text}` : text));
+      setText((cur) => (cur.trim() ? `${cur.replace(/\s+$/, "")}${inline ? " " : "\n"}${text}` : text));
       taRef.current?.focus();
     }
     window.addEventListener("chat-compose-append", onAppend);
     return () => window.removeEventListener("chat-compose-append", onAppend);
   }, [setText]);
 
+  const fileIndex = useMemo(() => fileSearch(p.files), [p.files]);
   // autocomplétion : "/xxx" en début de message → skills ; "@xxx" (dernier mot) → fichiers/références
   let suggestions: Suggestion[] = [];
   // "/" accepté aussi en plein milieu du message (après un espace), comme "@"
   const slashMatch = /(^|\s)\/([\w:-]*)$/.exec(text);
-  const atMatch = /(^|\s)@([\w./:-]*)$/.exec(text);
+  const atMatch = TYPED_MENTION.exec(text);
   if (slashMatch) {
     const q = slashMatch[2].toLowerCase();
     const slashBase = text.slice(0, slashMatch.index) + slashMatch[1];
-    suggestions = p.commands
+    const found = p.commands
       .filter((command) => providerAllowsCommand(providerInfo(), command))
-      .filter((c) => c.name.toLowerCase().includes(q))
-      .slice(0, 12)
-      .map((c) => ({ insert: `${slashBase}/${c.name} `, label: `/${c.name}`, hint: c.source }));
+      .filter((c) => c.name.toLowerCase().includes(q));
+    // Les commandes d'Atelier d'abord, qui disent ce qu'elles font, puis les
+    // compétences : la portée est un titre de groupe, pas un mot par rangée.
+    const groups = ([["atelier", "slash.section-atelier"], ["project", "slash.section-project"], ["user", "slash.section-user"]] as const)
+      .map(([scope, title]) => ({
+        section: t(title),
+        commands: found.filter((c) => (c.source === "project" || c.source === "user" ? c.source : "atelier") === scope),
+      }))
+      .filter((group) => group.commands.length > 0);
+    suggestions = groups.flatMap(({ section, commands }) => commands.map((c) => ({
+      insert: `${slashBase}/${c.name} `,
+      label: `/${c.name}`,
+      hint: slashCommandHint(c.name),
+      section: groups.length > 1 ? section : undefined,
+    })));
   } else if (atMatch) {
-    const q = atMatch[2].toLowerCase();
+    const q = atMatch[2].slice(1).toLowerCase();
     const base = text.slice(0, atMatch.index) + atMatch[1];
     suggestions = [];
     suggestions.push(
@@ -745,9 +720,8 @@ export default function Chat(p: {
         .map((agent) => ({
           insert: `${base}@${agent.label} `,
           label: `@${agent.label}`,
-          hint: t("linkedAgent.mentionHint"),
           section: t("linkedAgent.agentsSection"),
-          icon: "bot",
+          icon: `provider:${agent.id}`,
         })),
     );
     suggestions.push(
@@ -775,13 +749,17 @@ export default function Chat(p: {
           icon: plugin.name === "visualize" ? "chart" : "plugin",
         })),
     );
+    // les trois sources à fouiller, d'un bloc ; leurs contenus suivent
     if ("local".startsWith(q) || q === "") {
-      suggestions.push({ insert: "__browse__", label: "@local", hint: t("at.browse"), section: t("at.local"), icon: "local" });
+      suggestions.push({ insert: "__browse__", label: "@local", hint: t("at.browse"), section: t("at.smart"), icon: "local" });
+    }
+    if (q === "" || q === "recent") {
+      suggestions.push({ insert: base + "@recent:", label: "@recent", hint: t("at.recent-hint"), section: t("at.smart"), icon: "file", keep: true });
+    }
+    if (q === "" || q === "zotero") {
+      suggestions.push({ insert: base + "@zotero:", label: "@zotero", hint: t("at.zotero-hint"), section: t("at.smart"), icon: "bib", keep: true });
     }
     if ("recent".startsWith(q) || q.startsWith("recent")) {
-      if (q === "" || q === "recent") {
-        suggestions.push({ insert: base + "@recent:", label: "@recent", hint: t("at.recent-hint"), section: t("at.smart"), icon: "file", keep: true });
-      }
       const recentQuery = q.startsWith("recent:") ? q.slice("recent:".length) : "";
       suggestions.push(
         ...p.recentFiles
@@ -790,7 +768,7 @@ export default function Chat(p: {
           .map((file) => ({
             insert: base + `${mentionLabel(file)} `,
             label: file.split("/").pop() ?? file,
-            hint: file,
+            hint: file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "",
             section: t("at.recent"),
             icon: file.split(".").pop()?.toLowerCase() ?? "",
             attachPath: file,
@@ -798,9 +776,6 @@ export default function Chat(p: {
       );
     }
     if ("zotero".startsWith(q) || q.startsWith("zotero")) {
-      if (q === "" || q === "zotero") {
-        suggestions.push({ insert: base + "@zotero:", label: "@zotero", hint: t("at.zotero-hint"), section: t("at.smart"), icon: "bib", keep: true });
-      }
       const zoteroQuery = q.startsWith("zotero:") ? q.slice("zotero:".length) : "";
       const terms = zoteroQuery.split(/\s+/).filter(Boolean);
       suggestions.push(
@@ -816,7 +791,7 @@ export default function Chat(p: {
             return {
               insert: base + `${label} `,
               label,
-              hint: [item.title, item.year].filter(Boolean).join(" · "),
+              hint: [item.title, item.year].filter(Boolean).join(", "),
               section: "Zotero",
               icon: "bib",
               attachZoteroKey: item.key,
@@ -824,17 +799,11 @@ export default function Chat(p: {
           }),
       );
     }
-    // dossiers correspondants (clic = joindre le dossier comme contexte)
-    const dirSet = new Set<string>();
-    for (const f of p.files) {
-      const parts = f.split("/");
-      for (let d = 1; d < parts.length; d++) {
-        const dir = parts.slice(0, d).join("/");
-        if (dir.toLowerCase().includes(q)) dirSet.add(dir);
-      }
-    }
+    // Les dossiers (clic = joindre le dossier comme contexte), puis les
+    // fichiers, classés comme dans la palette. Sans rien de tapé, les récents
+    // suffisent : dix fichiers pris au hasard du projet n'aidaient personne.
     suggestions.push(
-      ...[...dirSet].sort((a, b) => a.length - b.length).slice(0, 4).map((dir) => ({
+      ...fileIndex.folders(q, 4).map((dir) => ({
         insert: base + `@${dir}/`,
         label: dir.split("/").pop() ?? dir,
         hint: dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "",
@@ -843,22 +812,18 @@ export default function Chat(p: {
         attachFolder: dir,
       }))
     );
+    const listed = new Set(suggestions.map((suggestion) => suggestion.attachPath));
     suggestions.push(
-      ...p.files
-        .filter((f) => f.toLowerCase().includes(q))
-        .slice(0, 10)
-        .map((f) => {
-          const name = f.split("/").pop() ?? f;
-          const dir = f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "";
-          return {
-            insert: base + `${mentionLabel(f)} `,
-            label: name,
-            hint: dir,
-            section: t("at.files"),
-            icon: f.split(".").pop()?.toLowerCase() ?? "",
-            attachPath: f,
-          };
-        })
+      ...(q ? fileIndex.files(q, 10, p.recentFiles) : [])
+        .filter(({ item }) => !listed.has(item))
+        .map(({ item: f }) => ({
+          insert: base + `${mentionLabel(f)} `,
+          label: f.split("/").pop() ?? f,
+          hint: f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "",
+          section: t("at.files"),
+          icon: f.split(".").pop()?.toLowerCase() ?? "",
+          attachPath: f,
+        }))
     );
   }
 
@@ -868,7 +833,7 @@ export default function Chat(p: {
       if (picked) {
         const arr = Array.isArray(picked) ? picked : [picked];
         // retirer le @… en cours puis attacher les fichiers choisis
-        setText((cur) => cur.replace(/(^|\s)@[\w./:-]*$/, "$1"));
+        setText((cur) => cur.replace(TYPED_MENTION, "$1"));
         for (const path of arr) p.onAttachPath?.(path as string);
       }
       setSelIdx(0);
@@ -881,7 +846,7 @@ export default function Chat(p: {
       if (s.attachPath) p.onAttachPath?.(s.attachPath);
       if (s.attachFolder) p.onAttachFolder?.(s.attachFolder);
       if (s.attachZoteroKey) p.onAttachZotero?.(s.attachZoteroKey);
-      setText((cur) => cur.replace(/(^|\s)@[\w./:-]*$/, "$1"));
+      setText((cur) => cur.replace(TYPED_MENTION, "$1"));
       setSelIdx(0);
       return;
     }
@@ -1078,27 +1043,25 @@ export default function Chat(p: {
   const quoteCtx = quoteContext(quote, p.events, p.threadTitle ?? "");
 
   function renderToolLine(e: Extract<AgentEvent, { kind: "tool" | "tool_update" }>, key: React.Key) {
-    const imagePaths = imagePathsForActions([e]);
+    const pictures = imagePathsForActions([e]).map(pictureAt);
     const receipt = e.kind === "tool_update" ? fused.shields.get(e.id) : undefined;
     const authorized = receipt && t(receipt.title === "Exécution de commande" ? "interaction.cmd-allowed" : "interaction.req-allowed");
     const detailKey = `${p.threadId}:${actionId(e, Number(key) || 0)}`;
-    if (imagePaths.length > 0 && e.kind === "tool_update") {
+    if (pictures.length > 0 && e.kind === "tool_update") {
       if (isImageGenerationAction(e)) {
-        return <div key={key} className="tool-image-deliverable">
-          <ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />
-        </div>;
+        return <div key={key} className="tool-image-deliverable"><PictureThumbs pictures={pictures} whole /></div>;
       }
       return <ToolOutputLine key={detailKey} event={e} expanded={toolDetails[detailKey]}
         compact={p.defaults.transcriptView !== 'detaille'} authorized={authorized}
-        preview={<ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />}
+        preview={<PictureThumbs pictures={pictures} />}
         onExpandedChange={(expanded) => {
           setToolDetails(prev => ({ ...prev, [detailKey]: expanded }));
         }} />;
     }
-    if (imagePaths.length > 0) {
+    if (pictures.length > 0) {
       return <div key={key} className="tool tool-image-line">
         <Tick /> <span>{eventLabel(e.name)}</span>
-        <ImageViewPreview paths={imagePaths} projectRoot={p.imageProjectRoot ?? undefined} threadId={p.threadId ?? undefined} />
+        <PictureThumbs pictures={pictures} />
       </div>;
     }
     // Annotation de fin de tour « bloqué » (`__waiting`) : la question de
@@ -1255,6 +1218,7 @@ export default function Chat(p: {
           attachments: p.attachments, onRemoveAttachment: p.onRemoveAttachment,
           liveContext: p.liveContext,
           onOpenPaste: setPasteView,
+          projectRoot: p.imageProjectRoot,
           annotations: marks, onRemoveAnnotation: removeAnnotation, onClearAnnotations: clearAnnotations,
         }}
         kb={p.onKbChange ? {
@@ -1298,54 +1262,16 @@ export default function Chat(p: {
         // trois gestes qui existent vraiment (palette, accueil des projets,
         // collage d'une image dans le champ) : rien d'autre sur l'écran vide
         <div className="chat-vide-aide">
-          <span><kbd className="ui-kbd">⌘K</kbd>{t("home.hint.search")}</span>
-          <span><kbd className="ui-kbd">⇧⌘P</kbd>{t("home.hint.projects")}</span>
-          <span><kbd className="ui-kbd">⌘V</kbd>{t("home.hint.paste")}</span>
+          <span><kbd className="ui-kbd">{shortcutLabel("mod+K")}</kbd>{t("home.hint.search")}</span>
+          <span><kbd className="ui-kbd">{shortcutLabel("mod+shift+P")}</kbd>{t("home.hint.projects")}</span>
+          <span><kbd className="ui-kbd">{shortcutLabel("mod+V")}</kbd>{t("home.hint.paste")}</span>
         </div>
       )}
-      {/* DANS le panneau, délibérément : la webview NATIVE du navigateur peint
-          au-dessus de tout le DOM — un overlay pleine fenêtre (portail body,
-          essayé le 2026-08-27) passait SOUS elle et se faisait couper. Le
-          `container-type` de .chat-primary fait du panneau le bloc conteneur
-          du `position: fixed` : inset 0 = le panneau, seul espace garanti
-          visible. La largeur de la modale est en % pour la même raison. */}
-      {pasteView && (
-        <div className="paste-overlay" onClick={() => setPasteView(null)}>
-          <div className="paste-modal" role="dialog" aria-labelledby="paste-modal-title" onClick={(e) => e.stopPropagation()}>
-            <div className="paste-modal-head">
-              <span className="paste-modal-title" id="paste-modal-title">{pasteView.name}</span>
-              <span className="paste-modal-meta">{pasteMetaLabel(pasteContent)}</span>
-              <IconButton label={pasteCopied ? t("action.copied") : t("action.copy")}
-                title={pasteCopied ? t("action.copied") : t("action.copy")}
-                onClick={() => {
-                  void navigator.clipboard?.writeText(pasteView.text);
-                  setPasteCopied(true);
-                }}>
-                {pasteCopied ? <CheckIcon /> : <CopyIcon />}
-              </IconButton>
-              <IconButton label={t("action.close")} title={t("action.close")} onClick={() => setPasteView(null)}>
-                <CloseIcon />
-              </IconButton>
-            </div>
-            <div className="paste-modal-body">
-              {pasteContent.mode === "source" ? (
-                <ol className="paste-source">
-                  {pasteContent.lines.map((line, i) => (
-                    <li key={i}>
-                      <span className="paste-ln" aria-hidden="true">{i + 1}</span>
-                      <span className="paste-tx">{line}</span>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <div className="paste-prose">
-                  {pasteContent.paragraphs.map((paragraph, i) => <p key={i}>{paragraph}</p>)}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {pasteView ? (
+        <Suspense fallback={null}>
+          <PastedText name={pasteView.name} text={pasteView.text} onClose={() => setPasteView(null)} />
+        </Suspense>
+      ) : null}
       {viewedAgent ? <SubagentView agent={viewedAgent}
         events={p.eventsByThreadId?.get(viewedAgent.threadId) ?? []}
         threadTitle={p.threadTitle || t("app.new-chat-title")}

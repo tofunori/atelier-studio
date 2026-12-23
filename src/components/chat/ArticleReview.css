@@ -1,0 +1,31 @@
+/* La notice : le titre et les auteurs sur toute la largeur, puis ce qui situe
+   l'article sur une seule ligne. */
+.article-fields { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--sp-3); }
+.article-fields > .form-field { grid-column: 1 / -1; }
+.article-fields > .article-field-journal { grid-column: span 3; }
+.article-fields > .article-field-year { grid-column: span 1; }
+.article-fields > .article-field-doi { grid-column: span 2; }
+
+.article-target { min-width: 0; display: flex; align-items: baseline; gap: var(--sp-3); margin: 0; color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
+.article-target > span { flex: none; }
+
+.article-target > code {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: var(--fs-body-s) / 1.5 var(--font-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Le texte n'a ni cadre ni ascenseur à lui : c'est la fenêtre qui défile. */
+.article-excerpt { padding-top: var(--sp-4); border-top: 1px solid var(--border-subtle); }
+.article-excerpt > header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-2); color: var(--text-muted); font-size: var(--fs-label); line-height: 1.5; }
+.article-excerpt > header > h3 { margin: 0; color: var(--eyebrow-color); font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight); letter-spacing: var(--eyebrow-tracking); }
+.article-excerpt > header > span { font-variant-numeric: tabular-nums; }
+.article-excerpt .article-text { color: var(--text-secondary); line-height: 1.5; }
+.article-excerpt .article-text :is(h1, h2, h3, h4) { font-size: var(--fs-body); }
+.article-excerpt .article-text :is(h1, h2, h3, h4) + * { margin-block-start: var(--sp-1); }
+.article-excerpt > .ui-btn { margin: var(--sp-2) 0 0 -12px; }

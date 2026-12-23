@@ -1,7 +1,10 @@
 /* Réglages › Spécialistes : reprend la disposition de Consignes.css. */
-.specialistes-import { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
-.specialistes-studio .specialistes-import .ui-btn-label { display: inline-flex; align-items: center; gap: 8px; }
-.specialistes-import-hint { color: var(--text-muted); font-size: var(--fs-body-s); line-height: 1.5; }
+.specialistes-studio .ui-btn-label { display: inline-flex; align-items: center; gap: 8px; }
+.specialistes-ajouts { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.set-consignes-wrap.specialistes-studio .specialistes-ajouts .set-consignes-new { width: 100%; border: 0; border-radius: var(--r-s); }
+.set-consignes-wrap.specialistes-studio .specialistes-ajouts .set-consignes-new:hover:not(:disabled) { background: var(--surface-hover); }
+.specialistes-ajouts .set-consignes-new:disabled { opacity: var(--disabled-opacity); cursor: default; }
+.specialistes-ajouts svg { flex: none; }
 .specialistes-bilan { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; color: var(--text-secondary); font-size: var(--fs-body-s); }
 .specialistes-conflit { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .specialistes-noms { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: 16px; align-items: end; }
@@ -15,11 +18,8 @@
 .specialistes-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-body); color: var(--text-primary); }
 @container (max-width: 660px) {
   .specialistes-noms { grid-template-columns: minmax(0, 1fr); }
+  .specialistes-ajouts { flex-direction: row; flex-wrap: wrap; padding-top: 0; border-top: 0; }
+  .set-consignes-wrap.specialistes-studio .specialistes-ajouts .set-consignes-new { width: auto; }
 }
 
-.specialistes-skills-copie {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
+.specialistes-skills-copie { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -33,6 +33,8 @@ export type IntegrationsConfig = {
 export type ClusterTarget = { host: string; gateway: string | null };
 export type ClusterId = "narval" | "rorqual";
 export type ZoteroSource = "env" | "config" | "zotero-prefs" | "default";
+const SERVICES = ["ragdoc", "gbrain", "nas", "narval", "rorqual", "crossref", "zotero"] as const;
+export type ServiceId = (typeof SERVICES)[number];
 
 export type IntegrationsEffective = {
   ragdoc: boolean;
@@ -43,6 +45,8 @@ export type IntegrationsEffective = {
   zoteroDir: string;
   zoteroFound: boolean;
   zoteroSource: ZoteroSource;
+  /** Services décidés par une variable d'environnement, avant le fichier. */
+  fromEnv: ServiceId[];
 };
 
 export type IntegrationsState = {
@@ -66,6 +70,7 @@ export const DISABLED_INTEGRATIONS: IntegrationsEffective = {
   zoteroDir: DEFAULT_ZOTERO_DIR,
   zoteroFound: false,
   zoteroSource: "default",
+  fromEnv: [],
 };
 
 const INITIAL: IntegrationsState = {
@@ -107,6 +112,7 @@ export function normalizeEffective(value: unknown): IntegrationsEffective {
     zoteroDir: text(raw.zoteroDir) || DEFAULT_ZOTERO_DIR,
     zoteroFound: raw.zoteroFound === true,
     zoteroSource: source === "env" || source === "config" || source === "zotero-prefs" ? source : "default",
+    fromEnv: SERVICES.filter((id) => Array.isArray(raw.fromEnv) && raw.fromEnv.includes(id)),
   };
 }
 

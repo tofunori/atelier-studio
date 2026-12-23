@@ -12,6 +12,7 @@ import {
   installChatAttach,
   createStudioFilePicker,
   installStudioCommands,
+  keys,
   type StudioDiffController,
   type StudioDiffFactoryOptions,
   type JsDiffLike,
@@ -62,7 +63,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
   const setState = (kind: string, message: string, fade = false): void => {
     if (fadeTimer !== null) { win.clearTimeout(fadeTimer); fadeTimer = null; }
     state.className = kind === "saved" && FAILURE.test(message) ? "conflict" : kind;
-    state.textContent = message;
+    state.textContent = keys(message);
     if (fade) fadeTimer = win.setTimeout(() => { state.classList.add("fade"); fadeTimer = null; }, 1500);
   };
   const wrap = createEditorWrapController({
@@ -110,6 +111,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     getText: () => editor?.getValue() || "",
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
+    save: () => save(),
     postToHost,
     window: win,
   });

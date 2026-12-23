@@ -1,42 +1,32 @@
-// Barre au survol d'une figure locale (chat ou surface Noyau) : l'ouvrir dans
-// la galerie ou l'y enregistrer. L'image est copiée dans le projet (commande
-// Tauri local_image_save_to_gallery) ; une figure captée par le noyau garde sa
-// recette, la copie entre dans les fichiers écrits de sa cellule.
+// Gestes d'une image du disque (chat, noyau, visionneuse) : l'ouvrir dans la
+// galerie ou l'y enregistrer. L'image est copiée dans le projet du chat
+// (commande Tauri local_image_save_to_gallery), une seule fois.
 import { useState, type ReactNode } from "react";
-import { t } from "../lib/i18n";
-import { figureCell, kernelCommand } from "../lib/kernel";
-import { saveLocalImageToGallery } from "../lib/localImage";
-import { IconButton } from "./ui";
-
 import { CheckIcon, LayoutGridIcon, SaveIcon } from "lucide-react";
-const GALLERY = <LayoutGridIcon size={14} />;
-const SAVE = <SaveIcon size={14} />;
-const CHECK = <CheckIcon size={12} />;
+import { t } from "../lib/i18n";
+import { copyToGallery, useGalleryCopy } from "../lib/galleryCopies";
+import { IconButton, showError } from "./ui";
 
-export function FigureGalleryBar({ path, threadId, cell, saved: known = null, onSaved, children }: {
+export function FigureGalleryBar({ path, threadId, cell, size = "s", onOpened, children }: {
   path: string;
   threadId: string;
   cell?: number | null;
-  /** Copie déjà faite dans le projet : la barre ne recopie pas la figure. */
-  saved?: string | null;
-  onSaved?: (rel: string) => void;
-  /** Bouton placé avant « ouvrir » et « enregistrer » (agrandir, noyau). */
+  size?: "s" | "m";
+  /** La figure s'ouvre dans la galerie : la visionneuse s'efface. */
+  onOpened?: () => void;
+  /** Bouton placé avant « ouvrir » et « enregistrer » (agrandir). */
   children?: ReactNode;
 }) {
-  const [saved, setSaved] = useState(known);
+  const saved = useGalleryCopy(threadId, path);
   const [saving, setSaving] = useState(false);
+  const icon = size === "m" ? 16 : 14;
 
   async function save(): Promise<string | null> {
-    if (saved) return saved;
     setSaving(true);
     try {
-      const rel = await saveLocalImageToGallery(path, threadId);
-      setSaved(rel);
-      onSaved?.(rel);
-      const id = cell ?? figureCell(path);
-      if (id != null) void kernelCommand(threadId, "link", { cell: id, path: rel }).catch(() => {});
-      return rel;
-    } catch {
+      return await copyToGallery(threadId, path, cell);
+    } catch (error) {
+      void showError(error instanceof Error ? error.message : String(error));
       return null;
     } finally {
       setSaving(false);
@@ -45,17 +35,19 @@ export function FigureGalleryBar({ path, threadId, cell, saved: known = null, on
 
   async function open() {
     const rel = await save();
-    if (rel) window.dispatchEvent(new CustomEvent("chat-open-file", { detail: { rel, line: null } }));
+    if (!rel) return;
+    window.dispatchEvent(new CustomEvent("chat-open-file", { detail: { rel, line: null } }));
+    onOpened?.();
   }
 
   const saveLabel = saved ? t("kernel.figure-saved") : t("kernel.figure-save");
   return (
     <span className="figure-gallery-bar">
       {children}
-      <IconButton size="s" label={t("kernel.figure-open")} title={t("kernel.figure-open")}
-        disabled={saving} onClick={() => void open()}>{GALLERY}</IconButton>
-      <IconButton size="s" label={saveLabel} title={saveLabel}
-        disabled={saving || saved != null} onClick={() => void save()}>{saved ? CHECK : SAVE}</IconButton>
+      <IconButton size={size} label={t("kernel.figure-open")} title={t("kernel.figure-open")}
+        disabled={saving} onClick={() => void open()}><LayoutGridIcon size={icon} /></IconButton>
+      <IconButton size={size} label={saveLabel} title={saveLabel}
+        disabled={saving || saved != null} onClick={() => void save()}>{saved ? <CheckIcon size={icon} /> : <SaveIcon size={icon} />}</IconButton>
     </span>
   );
 }

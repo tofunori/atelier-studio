@@ -139,10 +139,10 @@ export function UiBench() {
               align="start"
               trigger={<Button>Ouvrir le menu</Button>}
               items={[
-                { key: "new", label: "Nouvelle conversation", onSelect: () => {} },
+                { key: "new", label: "Nouveau chat", onSelect: () => {} },
                 { key: "resume", label: "Reprendre une session…", onSelect: () => {} },
                 { key: "export", label: "Exporter (bientôt)", onSelect: () => {}, disabled: true },
-                { key: "delete", label: "Supprimer la conversation", onSelect: () => {}, destructive: true, separatorBefore: true },
+                { key: "delete", label: "Supprimer le chat", onSelect: () => {}, destructive: true, separatorBefore: true },
               ]}
             />
           </div>
@@ -269,7 +269,7 @@ export function UiBench() {
             description="Choisissez un dossier pour démarrer l'atelier."
             actions={
               <>
-                <Button>Nouvelle conversation</Button>
+                <Button>Nouveau chat</Button>
                 <Button>Ouvrir un projet…</Button>
               </>
             }

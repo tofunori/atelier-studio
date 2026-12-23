@@ -5,10 +5,10 @@ import { createRoot } from "react-dom/client"
 import {
   ArrowDownUp,
   Check,
-  CheckSquare2,
   ChevronDown,
   Ellipsis,
   Filter,
+  Folders,
   FolderTree,
   LayoutGrid,
   NotebookPen,
@@ -21,18 +21,8 @@ import {
   X,
 } from "lucide-react"
 
+import { ConfirmDialog } from "../../src/components/ui/ConfirmDialog"
 import { Button } from "@/components/shadcn/button"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogMedia,
-  AlertDialogTitle,
-} from "@/components/shadcn/alert-dialog"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -104,7 +94,10 @@ declare global {
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null
 
-function EmbeddedProjectFolderMenu() {
+/** Les dossiers rattachés au projet, tenus par l'app hôte. Un seul dossier : il
+ *  n'y a rien à choisir, la barre n'affiche pas de bouton et le menu « … » garde
+ *  l'accès à leur gestion. */
+function useProjectFolders() {
   const [state, setState] = React.useState<FolderMenuState | null>(null);
   const parentOrigin = React.useRef<string | null>(null);
   React.useEffect(() => {
@@ -121,9 +114,13 @@ function EmbeddedProjectFolderMenu() {
     window.parent.postMessage({ type: "atelier-folder-ready" }, "*");
     return () => window.removeEventListener("message", receive);
   }, []);
-  if (!state) return null;
   const send = (message: object) => { if (parentOrigin.current) window.parent.postMessage(message, parentOrigin.current === "null" ? "*" : parentOrigin.current); };
-  return <ProjectFolderMenu state={state} onSelect={path => send({ type: "atelier-folder-select", path })} onManage={() => send({ type: "atelier-folder-manage" })}/>;
+  return {
+    state,
+    several: (state?.folders.length ?? 0) > 1,
+    select: (path: string) => send({ type: "atelier-folder-select", path }),
+    manage: () => send({ type: "atelier-folder-manage" }),
+  };
 }
 
 function clickLegacy(id: string) {
@@ -175,15 +172,15 @@ function GalleryFolderMenu({ state }: { state: GalleryFileTypeState }) {
       <span className="gallery-folder-name">{node.label}</span><span className="gallery-folder-count">{node.count}</span>
     </DropdownMenuCheckboxItem>
   )
-  const label = selected ? selected.label : "Tous les dossiers"
   return (
     <DropdownMenu modal={false}>
       <Tooltip label={selected ? `Dossier : ${selected.path}` : "Dossiers"}>
         <DropdownMenuTrigger render={
           <Button variant="ghost" size="sm" data-gallery-command="folder" data-gallery-folder-active={selected ? "true" : undefined}
-            aria-label={selected ? `Dossier ${label}, ${selected.count} fichiers` : "Dossiers"}>
+            aria-label={selected ? `Dossier ${selected.label}, ${selected.count} fichiers` : "Dossiers"}>
             <FolderTree data-icon="inline-start"/>
-            {selected && <><span className="gallery-folder-label">{label}</span><span className="gallery-folder-count">{selected.count}</span></>}
+            <span className="gallery-folder-label">{selected ? selected.label : "Tout le projet"}</span>
+            {selected && <span className="gallery-folder-count">{selected.count}</span>}
             <ChevronDown data-icon="inline-end"/>
           </Button>
         }/>
@@ -269,8 +266,8 @@ function presentConfirmation(request: ConfirmRequest): ConfirmPresentation {
     return {
       title: `Déplacer « ${fileName} » dans la corbeille ?`,
       description: folder
-        ? `Il quitte ${folder}. Vous pourrez le récupérer dans la corbeille.`
-        : "Il quitte le projet. Vous pourrez le récupérer dans la corbeille.",
+        ? `Il quitte ${folder}. Tu pourras le récupérer dans la corbeille.`
+        : "Il quitte le projet. Tu pourras le récupérer dans la corbeille.",
       acceptLabel: "Déplacer dans la corbeille",
       destructive: true,
     }
@@ -281,7 +278,7 @@ function presentConfirmation(request: ConfirmRequest): ConfirmPresentation {
     const count = Number(bulkTrash[1])
     return {
       title: `Déplacer ${count} ${count === 1 ? "fichier" : "fichiers"} dans la corbeille ?`,
-      description: `${count === 1 ? "Ce fichier quitte" : "Ces fichiers quittent"} le projet. Vous pourrez ${count === 1 ? "le" : "les"} récupérer dans la corbeille.`,
+      description: `${count === 1 ? "Ce fichier quitte" : "Ces fichiers quittent"} le projet. Tu pourras ${count === 1 ? "le" : "les"} récupérer dans la corbeille.`,
       acceptLabel: "Déplacer dans la corbeille",
       destructive: true,
     }
@@ -302,6 +299,10 @@ function GalleryToolbar() {
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [filtersOpen, setFiltersOpen] = React.useState(false)
   // État de l'export, rendu dans la barre (le bouton hérité #exportSel est masqué)
+  const projectFolders = useProjectFolders()
+  const projectFolderMenu = projectFolders.several && projectFolders.state
+    ? <ProjectFolderMenu state={projectFolders.state} onSelect={projectFolders.select} onManage={projectFolders.manage}/>
+    : null
   const [exportState, setExportState] = React.useState<{ kind: "idle" | "running" } | { kind: "done"; count: number; path: string } | { kind: "error"; error: string }>({ kind: "idle" })
   const exportTimer = React.useRef(0)
   React.useEffect(() => () => window.clearTimeout(exportTimer.current), [])
@@ -427,24 +428,23 @@ function GalleryToolbar() {
   if (selection.rels.length) {
     const selectionAdapter = window.__gallerySelection
     return (
-      <div className="gallery-command-bar gallery-selection-command-bar" role="toolbar" aria-label="Actions des fichiers sélectionnés" data-gallery-toolbar-state="selection">
-        <EmbeddedProjectFolderMenu />
+      <div className="gallery-command-bar gallery-selection-command-bar doc-bar" role="toolbar" aria-label="Actions des fichiers sélectionnés" data-gallery-toolbar-state="selection">
+        <GalleryViewSwitch/>
+        <span className="doc-sep" aria-hidden="true"/>
         <div className="gallery-selection-count" aria-live="polite">
-          <CheckSquare2 aria-hidden="true" />
           <span>{selection.rels.length}<span className="gallery-selection-word"> sélectionné{selection.rels.length > 1 ? "s" : ""}</span></span>
         </div>
-        <div className="gallery-command-spacer" />
-        <GalleryViewSwitch/>
+        <div className="doc-gap" />
         {selection.rels.length === 1 && (
-          <Button className="gallery-selection-inline" variant="outline" size="sm" data-gallery-selection-action="open" onClick={() => selectionAdapter?.open()}>Ouvrir</Button>
+          <Button className="gallery-selection-inline doc-text" variant="ghost" size="sm" data-gallery-selection-action="open" onClick={() => selectionAdapter?.open()}>Ouvrir</Button>
         )}
         {selection.imageCount >= 2 && (
-          <Button className="gallery-selection-inline" variant="outline" size="sm" data-gallery-selection-action="compare" onClick={() => selectionAdapter?.compare()}>Comparer</Button>
+          <Button className="gallery-selection-inline doc-text" variant="ghost" size="sm" data-gallery-selection-action="compare" onClick={() => selectionAdapter?.compare()}>Comparer</Button>
         )}
-        <Button className="gallery-selection-inline" variant="outline" size="sm" data-gallery-selection-action="collect" title="Ajouter à une collection" onClick={(event) => { event.stopPropagation(); selectionAdapter?.collect(event.currentTarget) }}>Collecter</Button>
+        <Button className="gallery-selection-inline doc-text" variant="ghost" size="sm" data-gallery-selection-action="collect" title="Ajouter à une collection" onClick={(event) => { event.stopPropagation(); selectionAdapter?.collect(event.currentTarget) }}>Collecter</Button>
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger render={
-            <Button className="gallery-selection-inline" variant="outline" size="sm" data-gallery-selection-action="export" disabled={exportState.kind === "running"} onClick={(event) => event.stopPropagation()}>
+            <Button className="gallery-selection-inline doc-text" variant="ghost" size="sm" data-gallery-selection-action="export" disabled={exportState.kind === "running"} onClick={(event) => event.stopPropagation()}>
               {exportState.kind === "running" && <Spinner data-icon="inline-start" />}
               Exporter <ChevronDown data-icon="inline-end" />
             </Button>
@@ -515,135 +515,136 @@ function GalleryToolbar() {
   }
 
   return (
-    <div className="gallery-command-bar" role="toolbar" aria-label="Commandes de la galerie" data-gallery-toolbar-state="normal">
-      <EmbeddedProjectFolderMenu />
-      <div className="gallery-command-group" data-gallery-group="filter" role="group" aria-label="Rechercher et filtrer la galerie">
-      <Popover open={searchOpen} onOpenChange={(open) => {
-        setSearchOpen(open)
-        if (open) setFiltersOpen(false)
-      }}>
-        <Tooltip label={search ? "Modifier la recherche" : "Rechercher (/)"}>
+    <div className="gallery-command-bar doc-bar" role="toolbar" aria-label="Commandes de la galerie" data-gallery-toolbar-state="normal">
+      {/* à gauche : ce que je regarde, et comment */}
+      <GalleryViewSwitch/>
+      <span className="doc-sep" aria-hidden="true"/>
+      <div className="gallery-command-group" data-gallery-group="filter" role="group" aria-label="Filtrer la galerie">
+        {projectFolderMenu}
+        <GalleryFolderMenu state={fileTypeState}/>
+        <Popover open={filtersOpen} onOpenChange={(open, details) => {
+          if (!open && details.reason === "escape-key" && nestedEscapeRef.current) return
+          setFiltersOpen(open)
+          if (open) setSearchOpen(false)
+        }}>
           <PopoverTrigger
             render={
               <Button
+                ref={filterTriggerRef}
                 variant="ghost"
-                size="icon-sm"
-                data-gallery-command="search-trigger"
-                data-gallery-active={search ? "true" : undefined}
-                aria-label={search ? `Rechercher: ${search}` : "Rechercher"}
-                aria-pressed={searchOpen}
+                size="sm"
+                data-gallery-command="filters"
+                data-gallery-active={activeFilterCount ? "true" : undefined}
+                aria-label={activeFilterCount ? `Filtres, ${activeFilterCount} actifs` : "Filtres"}
               >
-                <Search />
+                <Filter data-icon="inline-start" />
+                {activeFilterCount > 0 && <span className="gallery-filter-count">{activeFilterCount}</span>}
               </Button>
             }
           />
-        </Tooltip>
-        <PopoverContent align="start" sideOffset={6} className="gallery-search-popover tw:gap-0 tw:p-2">
-          <PopoverTitle className="tw:sr-only">Rechercher des fichiers</PopoverTitle>
-          <PopoverDescription className="tw:sr-only">Rechercher par nom de fichier ou dossier</PopoverDescription>
-          <InputGroup data-gallery-command-group="search">
-            <InputGroupInput
-              aria-label="Rechercher des fichiers"
-              data-gallery-command="search"
-              placeholder="Nom ou dossier…"
-              value={search}
-              onChange={(event) => updateSearch(event.target.value)}
-              autoFocus
+          <PopoverContent
+            align="start"
+            sideOffset={6}
+            finalFocus={filterTriggerRef}
+            className="gallery-filter-popover tw:w-[min(320px,calc(100vw-24px))] tw:gap-0 tw:p-0"
+          >
+            <GalleryFileTypePanel
+              state={fileTypeState}
+              folder={folder}
+              collectionItems={collectionItems}
             />
-            <InputGroupAddon align="inline-start" aria-hidden="true"><Search /></InputGroupAddon>
-            {search && (
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton size="icon-xs" aria-label="Effacer la recherche" onClick={() => updateSearch("")}><X /></InputGroupButton>
-              </InputGroupAddon>
+          </PopoverContent>
+        </Popover>
+        <Tooltip label="Favoris"><Button variant="ghost" size="icon-sm" data-gallery-command="favorites" aria-label="Favoris" aria-pressed={favoriteActive} data-gallery-active={favoriteActive ? "true" : undefined} onClick={() => clickLegacy("favChip")}><Star fill={favoriteActive ? "currentColor" : "none"}/></Button></Tooltip>
+      </div>
+
+      <div className="doc-gap" />
+
+      {/* à droite : chercher, ranger, tenir à jour */}
+      <div className="gallery-command-group" data-gallery-group="display" role="group" aria-label="Rechercher et ranger">
+        <Popover open={searchOpen} onOpenChange={(open) => {
+          setSearchOpen(open)
+          if (open) setFiltersOpen(false)
+        }}>
+          <Tooltip label={search ? "Modifier la recherche" : "Rechercher (/)"}>
+            <PopoverTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  data-gallery-command="search-trigger"
+                  data-gallery-active={search ? "true" : undefined}
+                  aria-label={search ? `Rechercher: ${search}` : "Rechercher"}
+                  aria-pressed={searchOpen}
+                >
+                  <Search />
+                </Button>
+              }
+            />
+          </Tooltip>
+          <PopoverContent align="end" sideOffset={6} className="gallery-search-popover tw:gap-0 tw:p-2">
+            <PopoverTitle className="tw:sr-only">Rechercher des fichiers</PopoverTitle>
+            <PopoverDescription className="tw:sr-only">Rechercher par nom de fichier ou dossier</PopoverDescription>
+            <InputGroup data-gallery-command-group="search">
+              <InputGroupInput
+                aria-label="Rechercher des fichiers"
+                data-gallery-command="search"
+                placeholder="Nom ou dossier…"
+                value={search}
+                onChange={(event) => updateSearch(event.target.value)}
+                autoFocus
+              />
+              <InputGroupAddon align="inline-start" aria-hidden="true"><Search /></InputGroupAddon>
+              {search && (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton size="icon-xs" aria-label="Effacer la recherche" onClick={() => updateSearch("")}><X /></InputGroupButton>
+                </InputGroupAddon>
+              )}
+            </InputGroup>
+          </PopoverContent>
+        </Popover>
+        <DropdownMenu modal={false}>
+          <Tooltip label="Trier"><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" data-gallery-command="sort" aria-label="Trier"><ArrowDownUp/></Button>}/></Tooltip>
+          <DropdownMenuContent align="end" className="gallery-refined-menu tw:w-48"><DropdownMenuGroup><DropdownMenuLabel>Trier par</DropdownMenuLabel>{[{value:"name",label:"Nom"},{value:"type",label:"Type"},{value:"mtime",label:"Modification"},{value:"btime",label:"Création"},{value:"size",label:"Taille"},{value:"status",label:"Statut"},{value:"rating",label:"Note"}].map(option => <DropdownMenuCheckboxItem key={option.value} checked={sortKey === option.value} onClick={() => setSort(option.value, sortDescending)}>{option.label}</DropdownMenuCheckboxItem>)}</DropdownMenuGroup><DropdownMenuSeparator/><DropdownMenuGroup><DropdownMenuCheckboxItem checked={!sortDescending} onClick={() => setSort(sortKey,false)}>Ordre croissant</DropdownMenuCheckboxItem><DropdownMenuCheckboxItem checked={sortDescending} onClick={() => setSort(sortKey,true)}>Ordre décroissant</DropdownMenuCheckboxItem></DropdownMenuGroup></DropdownMenuContent>
+        </DropdownMenu>
+        <GalleryPresentation/>
+        <Tooltip label={rescanning ? "Actualisation…" : "Rescanner la galerie"}><Button variant="ghost" size="icon-sm" disabled={rescanning} onClick={() => clickLegacy("rescan")} data-gallery-command="rescan" aria-label="Rescanner la galerie">{rescanning ? <Spinner/> : <RefreshCw/>}</Button></Tooltip>
+        <DropdownMenu modal={false}>
+          <Tooltip label="Autres actions">
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" data-gallery-command="tools" aria-label="Autres actions"><Ellipsis /></Button>} />
+          </Tooltip>
+          <DropdownMenuContent align="end" className="gallery-refined-menu tw:w-48">
+            <DropdownMenuGroup>
+              <DropdownMenuItem onClick={() => clickLegacy("viewChip")}><Settings data-icon="inline-start" /> Réglages de la galerie…</DropdownMenuItem>
+              {projectFolders.state && !projectFolders.several && (
+                <DropdownMenuItem onClick={() => requestAnimationFrame(projectFolders.manage)}><Folders data-icon="inline-start" /> {projectFolders.state.manageLabel}…</DropdownMenuItem>
+              )}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem onClick={() => clickLegacy("boardChip")}><LayoutGrid data-icon="inline-start" /> Tableau blanc</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => clickLegacy("notesChip")}><NotebookPen data-icon="inline-start" /> Notes</DropdownMenuItem>
+            </DropdownMenuGroup>
+            {recentItems.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>Fichiers récents</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                      <DropdownMenuGroup>
+                        {recentItems.map((item) => (
+                          <DropdownMenuItem key={item.key} onClick={() => item.element.click()}>{item.label}</DropdownMenuItem>
+                        ))}
+                      </DropdownMenuGroup>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                </DropdownMenuGroup>
+              </>
             )}
-          </InputGroup>
-        </PopoverContent>
-      </Popover>
-
-      <Tooltip label="Favoris"><Button variant="ghost" size="icon-sm" data-gallery-command="favorites" aria-label="Favoris" aria-pressed={favoriteActive} data-gallery-active={favoriteActive ? "true" : undefined} onClick={() => clickLegacy("favChip")}><Star fill={favoriteActive ? "currentColor" : "none"}/></Button></Tooltip>
-      <Popover open={filtersOpen} onOpenChange={(open, details) => {
-        if (!open && details.reason === "escape-key" && nestedEscapeRef.current) return
-        setFiltersOpen(open)
-        if (open) setSearchOpen(false)
-      }}>
-        <PopoverTrigger
-          render={
-            <Button
-              ref={filterTriggerRef}
-              variant="ghost"
-              size="sm"
-              data-gallery-command="filters"
-              data-gallery-active={activeFilterCount ? "true" : undefined}
-              aria-label={activeFilterCount ? `Filtres, ${activeFilterCount} actifs` : "Filtres"}
-            >
-              <Filter data-icon="inline-start" />
-              {activeFilterCount > 0 && <span className="gallery-filter-count">{activeFilterCount}</span>}
-            </Button>
-          }
-        />
-        <PopoverContent
-          align="start"
-          sideOffset={6}
-          finalFocus={filterTriggerRef}
-          className="gallery-filter-popover tw:w-[min(320px,calc(100vw-24px))] tw:gap-0 tw:p-0"
-        >
-          <GalleryFileTypePanel
-            state={fileTypeState}
-            folder={folder}
-            collectionItems={collectionItems}
-          />
-        </PopoverContent>
-      </Popover>
-      <GalleryFolderMenu state={fileTypeState}/>
-
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-
-      <div className="gallery-command-spacer" />
-      <div className="gallery-command-group" data-gallery-group="display" role="group" aria-label="Affichage et outils">
-      <GalleryViewSwitch/>
-      <GalleryPresentation/>
-      <DropdownMenu modal={false}>
-        <Tooltip label="Trier"><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" data-gallery-command="sort" aria-label="Trier"><ArrowDownUp/></Button>}/></Tooltip>
-        <DropdownMenuContent align="end" className="gallery-refined-menu tw:w-48"><DropdownMenuGroup><DropdownMenuLabel>Trier par</DropdownMenuLabel>{[{value:"name",label:"Nom"},{value:"type",label:"Type"},{value:"mtime",label:"Modification"},{value:"btime",label:"Création"},{value:"size",label:"Taille"},{value:"status",label:"Statut"},{value:"rating",label:"Note"}].map(option => <DropdownMenuCheckboxItem key={option.value} checked={sortKey === option.value} onClick={() => setSort(option.value, sortDescending)}>{option.label}</DropdownMenuCheckboxItem>)}</DropdownMenuGroup><DropdownMenuSeparator/><DropdownMenuGroup><DropdownMenuCheckboxItem checked={!sortDescending} onClick={() => setSort(sortKey,false)}>Ordre croissant</DropdownMenuCheckboxItem><DropdownMenuCheckboxItem checked={sortDescending} onClick={() => setSort(sortKey,true)}>Ordre décroissant</DropdownMenuCheckboxItem></DropdownMenuGroup></DropdownMenuContent>
-      </DropdownMenu>
-      <Tooltip label={rescanning ? "Actualisation…" : "Rescanner la galerie"}><Button variant="ghost" size="icon-sm" disabled={rescanning} onClick={() => clickLegacy("rescan")} data-gallery-command="rescan" aria-label="Rescanner la galerie">{rescanning ? <Spinner/> : <RefreshCw/>}</Button></Tooltip>
-
-      <DropdownMenu modal={false}>
-        <Tooltip label="Autres actions">
-          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" data-gallery-command="tools" aria-label="Autres actions"><Ellipsis /></Button>} />
-        </Tooltip>
-        <DropdownMenuContent align="end" className="gallery-refined-menu tw:w-48">
-          <DropdownMenuGroup>
-
-            <DropdownMenuItem onClick={() => clickLegacy("viewChip")}><Settings data-icon="inline-start" /> Réglages de la galerie…</DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem onClick={() => clickLegacy("boardChip")}><LayoutGrid data-icon="inline-start" /> Board</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => clickLegacy("notesChip")}><NotebookPen data-icon="inline-start" /> Notes</DropdownMenuItem>
-          </DropdownMenuGroup>
-          {recentItems.length > 0 && (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>Fichiers récents</DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
-                    <DropdownMenuGroup>
-                      {recentItems.map((item) => (
-                        <DropdownMenuItem key={item.key} onClick={() => item.element.click()}>{item.label}</DropdownMenuItem>
-                      ))}
-                    </DropdownMenuGroup>
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              </DropdownMenuGroup>
-            </>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      </div>
-
-
     </div>
   )
 }
@@ -675,34 +676,11 @@ function GalleryConfirmDialog() {
     }
   }, [])
 
-  const presentation = request ? presentConfirmation(request) : null
-
+  if (!request) return null
+  const { acceptLabel, ...question } = presentConfirmation(request)
   return (
-    <AlertDialog open={Boolean(request)} onOpenChange={(nextOpen) => { if (!nextOpen) settle(false) }}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          {presentation?.destructive && (
-            <AlertDialogMedia variant="destructive">
-              <Trash2 />
-            </AlertDialogMedia>
-          )}
-          <AlertDialogTitle>{presentation?.title}</AlertDialogTitle>
-          {presentation?.description && (
-            <AlertDialogDescription>{presentation.description}</AlertDialogDescription>
-          )}
-        </AlertDialogHeader>
-        <AlertDialogFooter variant="plain">
-          <AlertDialogCancel variant="ghost" onClick={() => settle(false)}>Annuler</AlertDialogCancel>
-          <AlertDialogAction
-            variant={presentation?.destructive ? "destructive" : "default"}
-            data-gallery-confirm="accept"
-            onClick={() => settle(true)}
-          >
-            {presentation?.acceptLabel || "Supprimer"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog {...question} confirmLabel={acceptLabel || "Supprimer"} cancelLabel="Annuler"
+      onConfirm={() => settle(true)} onCancel={() => settle(false)} />
   )
 }
 

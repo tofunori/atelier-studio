@@ -63,7 +63,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto(`http://127.0.0.1:${port}/figures_index.html`);
 });
 
-test('barre PDF imbriquée : 36 px, palette, menu et contrôles fonctionnels', async ({ page }) => {
+test('barre PDF imbriquée : 44 px, palette, menu et contrôles fonctionnels', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   page.on('console', message => {
@@ -81,7 +81,7 @@ test('barre PDF imbriquée : 36 px, palette, menu et contrôles fonctionnels', a
 
   const header = reader.locator('header.pdf-compact-toolbar');
   await expect(header).toBeVisible();
-  expect(await header.evaluate(element => element.getBoundingClientRect().height)).toBe(36);
+  expect(await header.evaluate(element => element.getBoundingClientRect().height)).toBe(44);
   expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   // Barres de défilement « toujours affichées » (macOS) : la gouttière native
   // claire recouvrait le ⋯ et la page glissait dessous. Le document imbriqué
@@ -204,6 +204,8 @@ test('barre PDF imbriquée : 36 px, palette, menu et contrôles fonctionnels', a
 
   // En fenêtre étroite, Zone et Gomme repartent dans ⋯ au lieu de déborder.
   await page.setViewportSize({ width: 600, height: 760 });
+  await expect(reader.locator('#areaBtn')).toBeVisible();
+  await page.setViewportSize({ width: 480, height: 760 });
   await expect(reader.locator('#areaBtn')).toBeHidden();
   await more.locator('summary').click();
   await expect(reader.locator('#menuAreaBtn')).toBeVisible();
@@ -212,7 +214,7 @@ test('barre PDF imbriquée : 36 px, palette, menu et contrôles fonctionnels', a
 
   await page.setViewportSize({ width: 360, height: 760 });
   await expect.poll(() => header.evaluate(element => element.getBoundingClientRect().width)).toBe(360);
-  expect(await header.evaluate(element => element.getBoundingClientRect().height)).toBe(36);
+  expect(await header.evaluate(element => element.getBoundingClientRect().height)).toBe(44);
   expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.setViewportSize({ width: 1000, height: 760 });
   await expect.poll(() => header.evaluate(element => element.getBoundingClientRect().width)).toBe(1000);
@@ -289,7 +291,7 @@ test('zoom PDF : les deux bords restent accessibles et la barre reste visible', 
   expect(await pg.evaluate(el => el.getBoundingClientRect().left)).toBe(fitLeft);
   await reader.locator('#zIn').click();
   await reader.locator('#zIn').click();
-  await expect(reader.locator('#zPct')).toHaveText('144%');
+  await expect(reader.locator('#zPct')).toHaveText('144 %');
   await expect.poll(() => pg.evaluate(el => (el as HTMLElement).offsetWidth)).toBeGreaterThan(1000);
   await expect.poll(() => reader.locator('#pages').evaluate(el => el.style.transform)).toBe('');
   expect(await pg.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
@@ -306,7 +308,7 @@ test('zoom PDF : les deux bords restent accessibles et la barre reste visible', 
   await page.mouse.wheel(-1400, 0);
   await expect.poll(() => pg.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
   await reader.locator('#zPct').click();
-  await expect(reader.locator('#zPct')).toHaveText('100%');
+  await expect(reader.locator('#zPct')).toHaveText('100 %');
   await expect.poll(() => pg.evaluate(el => (el as HTMLElement).offsetWidth)).toBeLessThan(800);
 });
 
@@ -434,7 +436,7 @@ test('outils de la barre : note unique et personnelle, tampon, zone de texte, ra
   // Tampon (Maj+1 = À vérifier) : pastille dans la marge, tampon encreur dans le texte.
   await reader.locator('body').press('Shift+Digit1');
   await expect(reader.locator('.pdf-mark-tools [data-tool="stamp"]')).toHaveAttribute('aria-pressed', 'true');
-  await page.mouse.click(box.x + 6, box.y + 200);
+  await page.mouse.click(box.x + 6, box.y + 240);
   await expect(reader.locator('.pdfstamp-dot')).toHaveCount(1);
   await reader.locator('.pdf-mark-tools [data-tool="stamp"]').click();
   await reader.locator('.pdf-stamp-row[data-stamp="ok"]').click();

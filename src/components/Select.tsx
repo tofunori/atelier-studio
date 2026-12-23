@@ -43,6 +43,8 @@ export type SelectProps = {
   tooltip?: boolean;
   className?: string;
   triggerIcon?: ReactNode;
+  /** Dans une barre étroite, cette icône remplace le libellé (SurfaceBar.css). */
+  foldIcon?: ReactNode;
   menuLabel?: ReactNode;
   menuClassName?: string;
   portalContainer?: ComponentProps<typeof SelectContent>["portalContainer"] | null;
@@ -61,7 +63,12 @@ export function Select(p: SelectProps) {
   const options = groups.length ? groups.flatMap((group) => group.options) : (p.options ?? []);
   const selected = options.find((option) => option.value === p.value);
   const items = options.map(({ value, label }) => ({ value, label }));
-  const portalContainer = useRef<HTMLSpanElement>(null);
+  const portalContainer = useRef<HTMLElement>(null);
+  // Dans une fenêtre, le corps défile seul et couperait la liste : elle
+  // s'accroche au cadre de la fenêtre.
+  const attach = (element: HTMLSpanElement | null) => {
+    portalContainer.current = element?.closest(".ui-window")?.parentElement ?? element;
+  };
   const renderOption = (option: SelectOption) => (
     <SelectItem
       key={option.value}
@@ -78,8 +85,8 @@ export function Select(p: SelectProps) {
 
   return (
     <span
-      ref={portalContainer}
-      className={cn("custom-select", p.compact && "compact", p.triggerIcon && "icon-only", p.className)}
+      ref={attach}
+      className={cn("custom-select", p.compact && "compact", p.triggerIcon && "icon-only", p.foldIcon && "folds", p.className)}
       data-value={p.value}
     >
       <ShadcnSelect
@@ -99,6 +106,7 @@ export function Select(p: SelectProps) {
         aria-label={p.ariaLabel ?? p.title}
         className={cn("custom-select-trigger", p.compact && "compact", p.triggerIcon && "icon-only")}
       >
+        {p.foldIcon && <span className="custom-select-fold" aria-hidden="true">{p.foldIcon}</span>}
         {p.triggerIcon ? (
           <span className="custom-select-trigger-icon" aria-hidden="true">{p.triggerIcon}</span>
         ) : (

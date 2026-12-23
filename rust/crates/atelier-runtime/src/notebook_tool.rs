@@ -586,13 +586,7 @@ fn save_notebook_figure(
     let root = Path::new(root_str)
         .canonicalize()
         .map_err(|e| format!("projet : {e}"))?;
-    let gallery_rel = str_arg(msg, "galleryDir").unwrap_or("figures");
-    let clean_gallery = gallery_rel.trim_matches('/').replace("..", "");
-    let target_dir = if clean_gallery.is_empty() {
-        root.join("figures")
-    } else {
-        root.join(clean_gallery)
-    };
+    let target_dir = root.join("figures");
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("dossier figures : {e}"))?;
 
     let stem = notebook_path
@@ -622,7 +616,10 @@ fn save_notebook_figure(
         ("png", base64_decode(b64)?)
     };
 
-    let filename = format!("{stem}_cell{cell_index}.{ext}");
+    // Une cellule peut produire plusieurs figures : chacune garde son fichier.
+    let rank = usize_arg(msg, "figureRank").unwrap_or(1);
+    let suffix = if rank > 1 { format!("-{rank}") } else { String::new() };
+    let filename = format!("{stem}_cell{cell_index}{suffix}.{ext}");
     let out_path = target_dir.join(&filename);
     crate::atomic::write_file_atomic(&out_path, &bytes)
         .map_err(|e| format!("écriture figure : {e}"))?;
@@ -752,6 +749,24 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn each_figure_of_a_cell_keeps_its_own_file_in_the_project_gallery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str();
+        let notebook = tmp.path().join("analyse.ipynb");
+        let save = |rank: u64, payload: &str| {
+            let msg = json!({ "cellIndex": 4, "figureRank": rank, "format": "svg", "payload": payload });
+            save_notebook_figure(root, &notebook, &msg).unwrap()["savedRel"].clone()
+        };
+        assert_eq!(save(1, "<svg>un</svg>"), "figures/analyse_cell4.svg");
+        assert_eq!(save(2, "<svg>deux</svg>"), "figures/analyse_cell4-2.svg");
+        // La même figure relancée reprend son fichier : la galerie y voit une version.
+        assert_eq!(save(1, "<svg>un bis</svg>"), "figures/analyse_cell4.svg");
+        let kept = |name: &str| std::fs::read_to_string(tmp.path().join("figures").join(name)).unwrap();
+        assert_eq!(kept("analyse_cell4.svg"), "<svg>un bis</svg>");
+        assert_eq!(kept("analyse_cell4-2.svg"), "<svg>deux</svg>");
     }
 }
 

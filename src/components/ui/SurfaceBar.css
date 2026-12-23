@@ -1,0 +1,205 @@
+/* Raccord des primitives React à la barre des documents
+   (gallery/assets/studio_bar.css, .doc-bar et .doc-foot). Aucune mesure n'est
+   redéfinie ici : seulement ce que les composants y apportent de trop. */
+.doc-bar,
+.doc-foot {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Second rang : la tête d'un volet dans la surface. */
+.doc-bar.pane-bar {
+  height: 36px;
+  background: transparent;
+}
+
+.doc-bar .ui-btn { padding: 0 var(--sp-2); }
+
+.doc-bar .ui-btn-label,
+.doc-foot .ui-btn-label {
+  gap: inherit;
+}
+
+/* Ce que la barre attend de vous (approuver, ajouter à la file) : le seul
+   bouton plein, un par barre au plus, et seulement quand il peut servir. */
+.doc-bar .ui-btn.bar-act:not(:disabled) { background: var(--fill-secondary); color: var(--doc-ink); }
+.doc-bar .ui-btn.bar-act:is(:hover, :active):not(:disabled) { background: var(--fill-secondary-hover); }
+
+/* Choix d'une vue ou d'un filtre : sans piste, la vue ouverte se lit à son
+   fond, comme dans les documents. */
+.doc-bar .ui-seg {
+  flex: none;
+  padding: 0;
+  gap: var(--sp-1);
+  border-radius: 0;
+  background: transparent;
+}
+
+.doc-bar .ui-seg button { padding: 0 var(--sp-2); }
+
+.doc-bar .ui-seg button[aria-checked="true"] {
+  background: var(--doc-on);
+  color: var(--doc-ink);
+}
+
+/* Des onglets dans une barre se lisent de la même façon. */
+.doc-bar .ui-tabs-trigger { padding: 0 var(--sp-2); }
+.doc-bar .ui-tabs-trigger[data-active] { background: var(--doc-on); color: var(--doc-ink); }
+
+/* .doc-seg : l'icône partout, le nom sur la vue ouverte seulement. */
+.doc-bar .doc-seg.ui-seg button:not([aria-checked="true"]) { padding: 0; }
+.doc-bar .doc-seg.ui-seg button[aria-checked="true"] .mode-label { display: inline; }
+
+/* .seg-fold : les noms tant qu'ils tiennent ; dans un panneau étroit, comme
+   .doc-seg. */
+.doc-bar .seg-fold svg { display: none; }
+
+@container pane (max-width: 520px) {
+  .doc-bar .seg-fold svg { display: block; }
+  .doc-bar .seg-fold button:not([aria-checked="true"], [data-active]) .seg-name { display: none; }
+}
+
+/* Le nom d'une vue ouverte depuis la surface, après son bouton de retour. */
+.doc-bar .bar-title {
+  min-width: 0;
+  margin: 0 var(--sp-1);
+  overflow: hidden;
+  color: var(--doc-ink);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+  text-overflow: ellipsis;
+}
+
+/* Un compte accolé à un nom : même corps, plus éteint. */
+.doc-bar .bar-count { color: var(--doc-ink3); }
+
+/* L'environnement d'un noyau : son état en un point, son nom, un chevron. */
+.doc-bar .bar-env {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sp-2);
+}
+
+.doc-bar .bar-env > svg, .doc-bar .bar-env .ui-btn-label > svg { width: 12px; height: 12px; }
+.bar-env-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.bar-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--text-disabled);
+  transition: background-color var(--motion-standard) var(--ease-out);
+}
+
+.bar-dot:is([data-state="idle"], [data-state="on"]) { background: var(--status-success); }
+
+.bar-dot:is([data-state="starting"], [data-state="busy"]) {
+  background: var(--text-secondary);
+  animation: bar-pulse calc(var(--motion-spin) * 2) ease-in-out infinite;
+}
+
+.bar-dot:is([data-state="error"], [data-state="dead"]) { background: var(--status-error); }
+
+@keyframes bar-pulse { 50% { opacity: .35; } }
+
+/* Le tiroir sous la barre (variables d'un noyau) : replié par défaut, il prend
+   au plus la moitié de la hauteur et défile seul. */
+.bar-drawer {
+  flex: none;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  border-bottom: 1px solid var(--chrome-line);
+  background: var(--surface-header);
+  color: var(--text-secondary);
+  font-size: var(--fs-body-s);
+}
+
+.bar-drawer > p { margin: 0; padding: var(--sp-1) 0; color: var(--text-muted); }
+
+.bar-drawer table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.bar-drawer :is(th, td) {
+  height: 24px;
+  overflow: hidden;
+  padding: 0 var(--sp-3) 0 0;
+  border-bottom: 1px solid var(--chrome-line);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar-drawer tr:last-child td { border-bottom: 0; }
+.bar-drawer th { color: var(--text-muted); font-size: var(--fs-label); font-weight: 400; }
+.bar-drawer code { color: var(--text-primary); font-family: var(--font-code); font-size: inherit; }
+.bar-drawer .is-num { text-align: right; }
+.bar-drawer td.is-repr { color: var(--text-muted); font-family: var(--font-code); font-size: var(--fs-label); }
+
+/* Actualiser : l'icône tourne tant que la lecture dure. */
+.doc-bar .is-loading svg { animation: ui-spin var(--motion-spin) linear infinite; }
+
+/* Champ de recherche : plein, sans contour, à la hauteur des boutons. */
+.doc-bar .ui-search {
+  flex: 0 1 200px;
+  min-width: 88px;
+  margin-right: var(--sp-1);
+}
+
+.doc-bar .ui-search .ui-search-input {
+  height: var(--control-height-m);
+  border: 0;
+  background: var(--chrome-fill);
+}
+
+/* Liste déroulante : le même bouton fantôme que ses voisins. */
+.doc-bar .custom-select { min-width: 0; flex: 0 1 auto; }
+
+.doc-bar .custom-select .custom-select-trigger {
+  flex: 0 1 auto;
+  justify-content: flex-start;
+  gap: var(--sp-1);
+  min-width: 0;
+  min-height: 0;
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: var(--doc-ink2);
+}
+
+/* Un choix trop long pour la barre s'abrège ; son chevron reste. */
+.doc-bar .custom-select [data-slot="select-value"] { min-width: 0; overflow: hidden; }
+.custom-select-fold { display: none; }
+
+.doc-bar .custom-select .custom-select-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--doc-hover);
+  color: var(--doc-ink);
+}
+
+/* Panneau étroit : c'est sa largeur qui décide, pas celle de la fenêtre (la
+   feuille des documents parle, elle, de la page qu'elle habille). Un bouton
+   « icône et nom » ne garde que son icône ; le nom reste dans l'infobulle et
+   pour VoiceOver. */
+@container pane (max-width: 460px) {
+  .doc-bar { padding: 0 var(--sp-2); gap: 0; }
+  .doc-bar .ui-seg { gap: 0; }
+  .doc-bar .bar-name { display: none; }
+  .doc-bar .custom-select.folds { flex: none; }
+  .doc-bar .custom-select-fold { display: inline-flex; }
+  .doc-bar .custom-select-fold ~ [data-slot="select-value"] { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-dot { animation: none; transition: none; }
+  .doc-bar .is-loading svg { animation: none; }
+}

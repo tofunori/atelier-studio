@@ -10,26 +10,13 @@ import { describe, expect, it } from "vitest";
 import { chatButtonState } from "./browserSelectionAffordance";
 
 describe("chatButtonState", () => {
-  it("sans sélection : ghost, icône en contour, infobulle « page »", () => {
-    const s = chatButtonState(false);
-    expect(s.className).toBe("ghost");
-    expect(s.filled).toBe(false);
-    expect(s.titleKey).toBe("action.search-web-add");
+  it("sans sélection : le bouton de la barre, bulle en contour", () => {
+    expect(chatButtonState(false)).toEqual({ className: undefined, filled: false });
   });
 
-  it("avec sélection : accent, icône pleine, infobulle « sélection »", () => {
-    const s = chatButtonState(true);
-    expect(s.className).toBe("ghost has-selection");
-    expect(s.filled).toBe(true);
-    expect(s.titleKey).toBe("browser.add-selection");
-  });
-
-  it("les deux états gardent la MÊME largeur — aucun décalage de la barre", () => {
-    // invariant structurel : même élément, mêmes classes de taille, seul le
-    // remplissage et la couleur changent. Si un jour une classe ajoutait du
-    // padding, ce test doit être revu en connaissance de cause.
-    const a = chatButtonState(false).className.split(" ");
-    const b = chatButtonState(true).className.split(" ");
-    expect(b.filter((c) => !a.includes(c))).toEqual(["has-selection"]);
+  it("avec sélection : la classe de l'accent et la bulle pleine, rien d'autre", () => {
+    // Invariant : même élément, mêmes mesures. Si un jour l'état ajoutait une
+    // classe qui change la taille, la barre bougerait à chaque sélection.
+    expect(chatButtonState(true)).toEqual({ className: "has-selection", filled: true });
   });
 });

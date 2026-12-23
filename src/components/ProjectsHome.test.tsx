@@ -68,6 +68,8 @@ describe("lignes grises des cartes", () => {
 });
 
 describe("écran d'ouverture", () => {
+  // relus à chaque clic : le bouton est refait quand le menu finit de se charger
+  const more = () => screen.getAllByRole("button", { name: "Plus d’actions" });
   function setup(overrides: Partial<Parameters<typeof ProjectsHome>[0]> = {}) {
     const props = {
       projects: ["/p/Chapitre1-Albedo", "/p/Chapitre2-Feux", "/p/GEO1063", "/p/atelier-studio"],
@@ -133,22 +135,20 @@ describe("écran d'ouverture", () => {
 
   it("« ⋯ » ouvre au clic les réglages, le Finder et le retrait du projet", async () => {
     const props = setup({ onProjectSettings: vi.fn(), onRemoveProject: vi.fn() });
-    const more = screen.getAllByRole("button", { name: "Plus d’actions" });
-    expect(more).toHaveLength(4);
-    fireEvent.click(more[1]);
+    expect(more()).toHaveLength(4);
+    fireEvent.click(more()[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Réglages du projet" }));
     expect(props.onProjectSettings).toHaveBeenCalledWith("/p/Chapitre2-Feux");
     // le premier menu finit de se fermer avant d'ouvrir le suivant (instable sous charge)
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    fireEvent.click(more[2]);
+    fireEvent.click(more()[2]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Retirer le projet" }));
     expect(props.onRemoveProject).toHaveBeenCalledWith("/p/GEO1063");
   });
 
   it("« ⋯ › Renommer » change le nom sur la carte même : Entrée enregistre, Échap annule", async () => {
     const props = setup({ onRename: vi.fn(), meta: { "/p/GEO1063": { name: "GEO1063 · Automne" } } });
-    const more = screen.getAllByRole("button", { name: "Plus d’actions" });
-    fireEvent.click(more[2]);
+    fireEvent.click(more()[2]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Renommer" }));
     const field = await screen.findByRole("textbox", { name: "Renommer" });
     expect(field).toHaveValue("GEO1063 · Automne");
@@ -162,7 +162,7 @@ describe("écran d'ouverture", () => {
     expect(screen.queryByRole("textbox", { name: "Renommer" })).toBeNull();
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
-    fireEvent.click(more[0]);
+    fireEvent.click(more()[0]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Renommer" }));
     const again = await screen.findByRole("textbox", { name: "Renommer" });
     expect(again).toHaveValue("");
@@ -188,10 +188,26 @@ describe("écran d'ouverture", () => {
     expect(props.onOpen).toHaveBeenCalledWith("/p/Chapitre2-Feux");
     fireEvent.keyDown(window, { code: "Digit4", key: "4", metaKey: true });
     expect(props.onOpen).toHaveBeenCalledWith("/p/atelier-studio");
+    // ⌘0 est « côte à côte » dans l'app : sous l'écran, il ne fait rien
+    fireEvent.keyDown(window, { code: "Digit0", key: "0", metaKey: true });
+    expect(props.onOpen).toHaveBeenCalledTimes(2);
     expect(layout).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
     expect(props.onClose).toHaveBeenCalled();
     window.removeEventListener("keydown", bubble);
+  });
+
+  it("sous Linux, les cartes s'ouvrent avec Ctrl et le disent", () => {
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    try {
+      const props = setup();
+      expect([...document.querySelectorAll(".ph-kbd")].map((el) => el.textContent)).toEqual(["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"]);
+      expect(document.querySelector(".ph-card-open")?.getAttribute("aria-keyshortcuts")).toBe("Control+1");
+      fireEvent.keyDown(window, { code: "Digit2", key: "2", ctrlKey: true });
+      expect(props.onOpen).toHaveBeenCalledWith("/p/Chapitre2-Feux");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("le dossier choisi devient le projet, le nom tapé sert d'étiquette", async () => {

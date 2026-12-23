@@ -59,6 +59,36 @@ describe("DialogSurface", () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything()))
   })
 
+  it("l'échec d'une action s'annonce et reste en vue : au-dessus du pied, hors de ce qui défile", () => {
+    render(
+      <DialogSurface
+        open
+        onOpenChange={() => {}}
+        title="T"
+        error="Le disque est plein."
+        footer={<button type="button">Créer</button>}
+      >
+        <span>corps</span>
+      </DialogSurface>,
+    )
+    const failure = screen.getByRole("alert")
+    const action = screen.getByRole("button", { name: "Créer" })
+    expect(failure).toHaveTextContent("Le disque est plein.")
+    expect(screen.getByText("corps").closest(".ui-window-body")).not.toBeNull()
+    expect(failure.closest(".ui-window-body")).toBeNull()
+    expect(failure.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it("sans rien à y mettre, ni pied ni barre", () => {
+    render(
+      <DialogSurface open onOpenChange={() => {}} title="T" toolbar={false} footerStart={false}>
+        <span>corps</span>
+      </DialogSurface>,
+    )
+    const dialog = screen.getByRole("dialog")
+    expect(dialog.querySelector('[data-slot="dialog-footer"], .ui-window-bar')).toBeNull()
+  })
+
   it("à l'ouverture, le focus entre dans le dialogue (piège modal Base UI)", async () => {
     render(
       <DialogSurface open onOpenChange={() => {}} title="T" closeLabel="Fermer">

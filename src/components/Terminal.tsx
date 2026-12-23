@@ -5,9 +5,11 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
+import "./Terminal.css";
 import { wsSend, wsReady } from "../lib/wsBus";
 import { xtermThemeFor } from "../lib/themes";
 import { loadSettings } from "../lib/settings";
+import { getResolvedLanguage } from "../lib/i18n";
 import { terminalShortcutFor, type TerminalShortcut } from "../lib/terminalShortcuts";
 
 async function readNativeClipboard(): Promise<string> {
@@ -44,11 +46,18 @@ const TERM_FONT_SIZE = 13;
 const TERM_FONT_SIZE_MIN = 9;
 const TERM_FONT_SIZE_MAX = 28;
 
+/** Écrit dans le terminal quand son shell se termine. */
+const ended = () => (getResolvedLanguage() === "en"
+  ? "[shell ended · press Return for a new one]"
+  : "[shell terminé · Entrée pour en ouvrir un autre]");
+
 export default function Terminal(p: {
   termId: string;
   cwd: string;
   ws: WebSocket | null;
   visible: boolean;
+  /** Plusieurs terminaux à l'écran : celui-ci reçoit la frappe. */
+  active?: boolean;
   onShortcut?: (termId: string, shortcut: TerminalShortcut) => void;
   onReady?: (termId: string) => void;
 }) {
@@ -183,7 +192,7 @@ export default function Terminal(p: {
     const onExit = () => {
       opened.current = false;
       exited.current = true;
-      term.write("\r\n\x1b[90m[processus terminé — Entrée pour relancer]\x1b[0m\r\n");
+      term.write(`\r\n\x1b[90m${ended()}\x1b[0m\r\n`);
     };
     window.addEventListener(`term-data:${p.termId}`, onData);
     window.addEventListener(`term-exit:${p.termId}`, onExit);
@@ -277,18 +286,19 @@ export default function Terminal(p: {
     };
   }, []);
 
-  // re-mesurer quand l'onglet redevient visible + focus
+  // re-mesurer quand l'onglet redevient visible ; le focus va au terminal actif
+  const active = p.active ?? true;
   useEffect(() => {
     if (!p.visible) return;
     const focusTimer = setTimeout(() => {
       if (mounted.current && ref.current && ref.current.clientWidth >= 20 && ref.current.clientHeight >= 20) {
         try { fitRef.current?.fit(); } catch {}
-        xtermRef.current?.focus();
+        if (active) xtermRef.current?.focus();
       }
     }, 30);
     if (!exited.current) tryOpen();
     return () => clearTimeout(focusTimer);
-  }, [p.visible]);
+  }, [p.visible, active]);
 
   // un terminal masqué (pool de surfaces en display:none) ne tique pas :
   // couper le clignotement du curseur économise le repaint périodique.

@@ -37,7 +37,7 @@ export function SourcesCard({ markdown }: { markdown: string }) {
             target="_blank"
             rel="noreferrer"
             onClick={(e) => openInAtelier(e, s.url)}
-            title={t("chat.sources-open", { url: s.label ? `${s.label} — ${s.url}` : s.url })}
+            title={t("chat.sources-open", { url: s.label ? `${s.label} · ${s.url}` : s.url })}
           >
             <GlobeIcon />
             <span className="source-chip-domain">{s.domain}</span>

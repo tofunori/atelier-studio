@@ -10,6 +10,9 @@ export type AnnotationCard = {
   bubble?: string;
 };
 
+/** Ce qu'une page de document écrit à la place d'une question laissée vide. */
+export const NO_COMMENT = '(voir passage)';
+
 /** Decode the gallery's persisted text envelope only. Never rewrite provider input. */
 export function annotationCards(text: string): { prompt: string; cards: AnnotationCard[] } {
   const cards: AnnotationCard[] = [];
@@ -37,7 +40,7 @@ export function annotationCards(text: string): { prompt: string; cards: Annotati
       line: location.startsWith('L') ? location.slice(1).replace('–', '-') : null,
       page: location.startsWith('p.') ? Number(location.slice(2).trim()) : null,
       quote: body.slice(0, separator),
-      comment: comment === '(voir passage)' ? '' : comment,
+      comment: comment === NO_COMMENT ? '' : comment,
       ...(match[3] && /\.docx$/i.test(match[1]) ? { bubble: match[3] } : {}),
     });
   }
