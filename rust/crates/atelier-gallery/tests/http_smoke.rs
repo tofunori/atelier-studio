@@ -3091,6 +3091,11 @@ fn le_panneau_docx_lit_retouche_et_refuse_une_version_perimee() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["drafts"]["1"]["text"], "Le seuil est justifié en 2.3.");
     assert_eq!(v["drafts"]["1"]["author"], "Claude");
+    // Effacer un brouillon plus ancien laisse celui-ci.
+    let before = serde_json::json!({"path": "Chapitre 2 corrigé CK.docx", "comment": 1, "at": 1}).to_string();
+    let (st, body) = http(srv.port, "POST", "/docx/draft/clear", Some(&before));
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("\"cleared\":false"), "{body}");
     let clear = serde_json::json!({"path": "Chapitre 2 corrigé CK.docx", "comment": 1}).to_string();
     let (st, body) = http(srv.port, "POST", "/docx/draft/clear", Some(&clear));
     assert_eq!(st, 200, "{body}");

@@ -406,3 +406,17 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   plus de 150 films dans WebKitGTK. Après : 6 essais sur 6 dans Chromium, 6 films
   sur 6 dans WebKitGTK, et l'essai échoue toujours si la page cesse de reprendre
   sa place.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « docx: Proposer demande au chat un brouillon de réponse, que l'on relit et envoie sous son nom » (projet `chromium`)
+
+- **Vu** : run 51439265825 (PR #308, e2e 2/2), le 2026-12-23.
+- **Symptôme** : `expect(field).toHaveValue("Bonne remarque, …")`, « element(s)
+  not found » : la carte reste sur « Rédaction du brouillon ».
+- **Cause** : un défaut de l'app. Demander une autre version efface le brouillon
+  affiché, mais la demande ne disait pas lequel. Quand elle arrivait après le
+  brouillon suivant, elle l'emportait aussi, et il ne venait jamais.
+- **Statut** : corrigé le 2026-12-23. La page dit la date du brouillon qu'elle
+  montrait (`at`), et le serveur laisse un plus récent en place. L'essai retient
+  la demande jusqu'à ce que le nouveau brouillon soit écrit.
+- **Mesures** : avec 150 ms de retard sur cette demande, 2 échecs sur 6 avant.
+  Essai livré, 3 instances à la fois : 10 échecs sur 12 avant, 0 sur 30 après.
