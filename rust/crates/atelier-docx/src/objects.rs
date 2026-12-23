@@ -18,6 +18,10 @@ const REL_ENDNOTES: &str = "http://schemas.openxmlformats.org/officeDocument/200
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 /// Pixels → EMU (96 ppp).
 pub(crate) const EMU_PX: u64 = 9525;
+/// EMU → pixels, au plus proche : un PNG de 288 ppp dit 11339 points par mètre, soit un cheveu de moins que 240 px.
+pub(crate) fn px(emu: u64) -> u32 {
+    ((emu + EMU_PX / 2) / EMU_PX) as u32
+}
 
 #[derive(Debug, Serialize)]
 pub struct Inserted {

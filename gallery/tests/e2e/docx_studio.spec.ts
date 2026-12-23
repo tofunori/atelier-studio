@@ -1383,7 +1383,7 @@ test("docx: une figure prise à la main : taille par un coin, texte de remplacem
 
   // Menu de la figure : texte de remplacement.
   await page.locator('#figui .fg-cap [data-act="more"]').click();
-  await expect(page.locator('.menu.show .mi')).toHaveCount(6);
+  await expect(page.locator('.menu.show .mi')).toHaveCount(4);
   await page.locator('.menu.show .mi', {hasText: 'Texte de remplacement'}).click();
   await page.getByRole('textbox', {name: /Texte de remplacement/}).fill('Fraction de glace par zone, 2019');
   await page.keyboard.press('Enter');
@@ -1392,14 +1392,11 @@ test("docx: une figure prise à la main : taille par un coin, texte de remplacem
   // Entrée valide le champ, sans s'écrire dans la page qui reprend le clavier.
   expect((await disk(page, project)).paragraphs.length).toBe(m0.paragraphs.length);
 
-  // Alignement : la coche suit.
-  await page.locator('#figui .fg-cap [data-act="more"]').click();
-  await page.locator('.menu.show .mi', {hasText: 'Aligner à droite'}).click();
+  // Alignement : trois boutons dans la capsule, celui qui vaut est enfoncé.
+  const pressed = page.locator('#figui .fg-cap [data-align][aria-pressed="true"]');
+  await page.locator('#figui .fg-cap').getByRole('button', {name: 'Aligner à droite'}).click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[idx].align).toBe('right');
-  await page.locator('#figui .fg-cap [data-act="more"]').click();
-  await expect(page.locator('.menu.show .mi', {has: page.locator('svg')})).toHaveText('Aligner à droite');
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.menu.show')).toHaveCount(0);
+  await expect(pressed).toHaveAttribute('data-align', 'right');
   await expect(page.locator('body')).toHaveClass(/fig-on/);
 
   // Retour arrière : supprimée en suivi, plus rien de pris.

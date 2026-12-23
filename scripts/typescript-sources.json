@@ -101,6 +101,10 @@
       "output": "gallery/assets/docx_table_mouse.js"
     },
     {
+      "source": "gallery/src/browser/docx_pictures.ts",
+      "output": "gallery/assets/docx_pictures.js"
+    },
+    {
       "source": "gallery/src/browser/docx_ruler.ts",
       "output": "gallery/assets/docx_ruler.js"
     },

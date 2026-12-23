@@ -171,7 +171,7 @@ fn le_graphique_est_une_figure_du_modele() {
     let m = d.model().unwrap();
     let seg = m.paragraphs.iter().flat_map(|p| &p.segments).find(|s| s.media.as_deref() == Some("rId5")).expect("le graphique devient une figure");
     // 5 943 600 × 3 291 840 EMU = 624 × 345,6 px à 96 ppp.
-    assert_eq!((seg.width, seg.height), (Some(624), Some(345)));
+    assert_eq!((seg.width, seg.height), (Some(624), Some(346)));
     assert!(seg.chart, "marqué comme graphique Excel");
 }
 

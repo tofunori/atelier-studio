@@ -26,12 +26,15 @@ export type DocxPlace = {
   noop?: boolean;
 };
 export type DocxLoad = {
-  /** Ce qui suit le pointeur. */
-  ghost: Node;
+  /** Ce qui suit le pointeur ; rien quand le système le dessine déjà. */
+  ghost?: Node;
   /** Ce qui s'estompe là d'où il part. */
   from?: Element[];
-  /** Les places entre deux blocs, relevées à chaque mise en page. */
-  places?: () => DocxPlace[];
+  /** Un paragraphe du conteneur sous le pointeur, pour un objet qui en change :
+   *  le texte, ou une cellule. Le même tant qu'on y reste. */
+  home?: (x: number, y: number) => number;
+  /** Les places entre deux blocs, relevées à chaque mise en page et à chaque conteneur. */
+  places?: (home: number) => DocxPlace[];
   /** La place dans une ligne, sous le pointeur ; elle passe avant les autres. */
   spot?: (x: number, y: number) => DocxPlace | null;
   /** `copy` : lâché avec ⌘, Ctrl ou ⌥. */
@@ -175,14 +178,14 @@ function createDocxCarryApi() {
 
     // ---- porter
     let load: DocxLoad | null = null;
-    let places: DocxPlace[] = [], pass = -1, at: DocxPlace | null = null;
+    let places: DocxPlace[] = [], pass = -1, home = -1, at: DocxPlace | null = null;
     /** Prend l'objet ; le pointeur est en (`x`, `y`). */
     function lift(what: DocxLoad, x: number, y: number) {
       put();
       load = what;
       pass = -1;
-      ghost.replaceChildren(what.ghost);
-      ghost.classList.add("on");
+      ghost.replaceChildren(...(what.ghost ? [what.ghost] : []));
+      ghost.classList.toggle("on", !!what.ghost);
       what.from?.forEach((el) => el.classList.add("fg-from"));
       document.body.classList.add("fig-drag");
       over(x, y);
@@ -190,19 +193,20 @@ function createDocxCarryApi() {
     /** La vignette suit le pointeur ; le repère va à la place la plus proche. */
     function over(x: number, y: number) {
       if (!load) return;
-      if (load.places && pass !== host.pass()) { pass = host.pass(); places = load.places(); }
       ghost.style.transform = `translate(${x + 12}px, ${y + 12}px)`;
-      let best: DocxPlace | null = null;
-      if (load.spot) {
-        // Le voile laisse voir la ligne qu'il recouvre.
+      let best: DocxPlace | null = null, inside = 0;
+      if (load.spot || load.home) {
+        // Le voile laisse voir ce qu'il recouvre.
         veil.style.pointerEvents = "none";
-        best = load.spot(x, y);
+        best = load.spot?.(x, y) || null;
+        if (!best && load.home) inside = load.home(x, y);
         veil.style.pointerEvents = "";
       }
-      if (!best) {
+      if (!best && load.places) {
+        if (pass !== host.pass() || home !== inside) { pass = host.pass(); home = inside; places = load.places(home); }
         const o = scroller.getBoundingClientRect(), px = x - o.left + scroller.scrollLeft, py = y - o.top + scroller.scrollTop;
         let near = Infinity;
-        for (const s of load.places ? places : []) {
+        for (const s of places) {
           const d = Math.hypot(Math.max(0, s.x - px, px - s.x - (s.w || 0)), s.y - py);
           if (d < near) { near = d; best = s; }
         }
@@ -215,6 +219,13 @@ function createDocxCarryApi() {
       const el = line ? bar : cur;
       el.style.transform = `translate(${Math.round(at.x - (line ? 0 : 1))}px, ${Math.round(at.y - (line ? 1 : 0))}px)`;
       if (line) el.style.width = `${Math.round(at.w!)}px`; else el.style.height = `${Math.round(at.h || 16)}px`;
+    }
+    let roll = 0;
+    /** Porté par le système (un fichier) : le repère suit, et la page défile tant que le pointeur reste près d'un bord. */
+    function hover(x: number, y: number) {
+      over(x, y);
+      cancelAnimationFrame(roll);
+      roll = requestAnimationFrame(() => { if (load && edge(y)) hover(x, y); });
     }
     /** Lâche l'objet ; `ok` : là où dit le repère. */
     function put(ok = false, copy = false) {
@@ -238,7 +249,7 @@ function createDocxCarryApi() {
     }
 
     return {
-      follow, say, grab, lift, over, put, edge,
+      follow, say, grab, lift, over, hover, put,
       /** Annule le geste en cours : la page change sous lui. */
       stop: () => { going?.(false); put(); },
       busy: () => !!going || !!load,

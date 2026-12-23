@@ -99,6 +99,7 @@
 
 
 
+
   /** `group` : meneur d'un geste fait de plusieurs suivis (figure déplacée :
    *  ancienne place barrée, nouvelle ajoutée) ; ils se décident ensemble. */
 
@@ -271,6 +272,7 @@
     borders: '<path d="M12 3v18"/><path d="M3 12h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
     tableLook: '<path d="M15 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>',
     image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    images: '<path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16"/><path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"/><circle cx="13" cy="7" r="1" fill="currentColor"/><rect x="8" y="2" width="14" height="14" rx="2"/>',
     quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
     footnote: '<path d="M4 4h16"/><path d="M4 8h16"/><path d="M4 12h9"/><path d="M4 16h5"/><path d="M4 20h1"/><path d="M8 20h12"/>',
     books: '<path d="M10 2v7.751a.25.25 0 0 0 .407.195l2.28-1.834a.5.5 0 0 1 .627 0l2.28 1.834A.25.25 0 0 0 16 9.751V2"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
@@ -493,20 +495,22 @@
   // moteur nomme son meneur (`group`) et décide les autres avec lui.
   /** Rangées de tableau ajoutées ou barrées d'un geste, avec leur contenu. */
   const isRows = (c        ) => c.group !== undefined && !!changeById().get(c.group)?.kind.startsWith("row-");
+  /** Image ajoutée seule sur sa ligne, avec cette ligne. */
+  const isAdded = (c        ) => c.group !== undefined && changeById().get(c.group)?.text === "image";
   /** Figure ou tableau déplacé : l'ancienne place et la nouvelle. */
-  const isMove = (c        ) => c.group !== undefined && !isRows(c);
+  const isMove = (c        ) => c.group !== undefined && !isRows(c) && !isAdded(c);
   const isTableMove = (c        ) => c.group !== undefined && changeById().get(c.group)?.text === "tableau déplacé";
   /** Le suivi qui représente le geste de `id` : le sien, s'il est seul. */
   const headOf = (id        ) => changeById().get(id)?.group ?? id;
   /** Ce qu'un suivi apporte au dessin de ses paragraphes sans être dans leur
-   *  texte : qui l'a proposé, et s'il déplace une figure. */
+   *  texte : qui l'a proposé, s'il déplace une figure ou ouvre sa ligne. */
   let changesDrawn = new Map                ();
   /** Note ce qui se dessine maintenant ; rend les suivis qui ne se dessinent plus pareil. */
   function changesRedrawn()              {
     tintRows();
     const now = new Map                (), odd = new Set        ();
     for (const c of model?.changes || []) {
-      const face = `${c.kind} ${isMove(c)} ${shownAuthor(c)}`, had = changesDrawn.get(c.id);
+      const face = `${c.kind} ${isMove(c)} ${isAdded(c)} ${shownAuthor(c)}`, had = changesDrawn.get(c.id);
       if (had !== undefined && had !== face) odd.add(c.id);
       now.set(c.id, face);
     }
@@ -896,7 +900,8 @@
     const changes = changeById();
     const mark = p.mark_change !== undefined ? changes.get(p.mark_change) : undefined;
     let changed = mark;
-    if (mark) {
+    // Une image ajoutée se voit à son liseré : pas de ¶ pour sa ligne.
+    if (mark && !isAdded(mark)) {
       el.classList.add(mark.kind === "paragraph-del" ? "mark-del" : "mark-ins");
       el.dataset.ch = String(mark.id);
     }
@@ -3228,7 +3233,7 @@
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF                           = {
-    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], insert_table: ["at"], split: ["at"],
+    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], split: ["at"],
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
@@ -3280,6 +3285,11 @@
       return out.every(Boolean) ? { ...op, paragraphs: out } : null;
     }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
+    if (op.over) {
+      // Des images à la place d'un passage : il se retrouve comme celui qu'on efface.
+      const { to, end } = op.over                               , cut = moveOp({ op: "delete_range", paragraph: op.paragraph, start: op.at, to, end }, base, fresh);
+      return cut && { ...op, paragraph: cut.paragraph, at: cut.start, over: { to: cut.to, end: cut.end } };
+    }
     const keys = POS_OF[op.op          ];
     if (!keys && !WHOLE_PARA.has(op.op          ) && op.op !== "join" && op.op !== "delete_range") return null;
     const i = idxOfRef(base, String(op.paragraph || "")), j = foundAgain(base, fresh, i);
@@ -4046,14 +4056,20 @@
     try { next(); } finally { resume(); }
   }
 
+  /** La sélection, élargie aux objets « d'un bloc » qu'elle entame. */
+  function wholeSel({ a, b }     )      {
+    const one = a.idx === b.idx;
+    return {
+      a: { idx: a.idx, off: expandWhole(a.idx, a.off, one ? b.off : cp(virtualText(a.idx)))[0] },
+      b: { idx: b.idx, off: expandWhole(b.idx, one ? a.off : 0, b.off)[1] },
+    };
+  }
   /** Met `text` (une fin de ligne : un paragraphe de plus), ou le collage
    *  `paragraphs`, à la place de la sélection. D'un seul geste : la base sait,
    *  comme Word, ce que deviennent les paragraphes et les tableaux traversés. */
-  async function replaceSel({ a, b }     , text        , paragraphs            ) {
-    const one = a.idx === b.idx;
-    const start = expandWhole(a.idx, a.off, one ? b.off : cp(virtualText(a.idx)))[0];
-    const end = expandWhole(b.idx, one ? a.off : 0, b.off)[1];
-    await sendOp({ op: "delete_range", paragraph: ref(a.idx), start, to: ref(b.idx), end, with: text.replace(/\r\n?/g, "\n"), ...(paragraphs ? { paragraphs } : {}) }, landed);
+  async function replaceSel(sel     , text        , paragraphs            ) {
+    const { a, b } = wholeSel(sel);
+    await sendOp({ op: "delete_range", paragraph: ref(a.idx), start: a.off, to: ref(b.idx), end: b.off, with: text.replace(/\r\n?/g, "\n"), ...(paragraphs ? { paragraphs } : {}) }, landed);
   }
   /** Efface la sélection ; dans un seul paragraphe, à l'écran tout de suite. */
   function eraseSel(sel     ) {
@@ -4502,12 +4518,14 @@
   }
   const runsFromText = (text        )            => text.replace(/\r\n?/g, "\n").split("\n").map((l) => splitMath(l, PLAIN).filter((r) => r.latex !== undefined || r.text));
   const rich = (paras           ) => paras.some((p) => p.some((r) => r.latex !== undefined || r.b || r.i || r.u || r.sup || r.sub));
-  /** Colle le contenu de `dt` à la place de la sélection : avec sa mise en
-   *  forme et ses équations, sinon comme de la frappe. */
+  /** Colle le contenu de `dt` à la place de la sélection : ses images, ou son
+   *  texte avec sa mise en forme et ses équations, sinon comme de la frappe. */
   function pasteFrom(dt              ) {
     // Lu tout de suite : le presse-papiers se referme avec l'événement.
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
+    const images = Pictures.pasted(dt.files, text, html);
+    if (images.length) { pastePictures(images); return; }
     let paras = html ? runsFromHtml(html) : [];
     if (!rich(paras)) paras = text ? runsFromText(text) : paras;
     if (!paras.length) return;
@@ -5377,21 +5395,131 @@
   });
   /** Lignes, colonnes, cellules et bordures du tableau sous le curseur (vide hors tableau). */
   const tableItems = ()         => TableUi.items();
-  /** Les images du projet, sous le bouton d'où l'on vient. */
-  async function figureMenu() {
-    const at = lastTrigger || $("btnInsert"), sel = pageSel();
+  // ---- images qu'on ajoute
+  // Choisies dans un fichier ou dans le projet, collées, ou déposées dans la
+  // page ; docx_pictures.ts les prépare. Elles arrivent d'un seul geste, et la
+  // dernière reste prise, prête à régler.
+  const Pictures = AtelierDocxPictures;
+
+  /** Où la base a mis une image : son paragraphe, et son rang parmi les siennes. */
+
+  /** Pose des images là où dit `spot`, lu juste avant d'écrire. */
+  function addPictures(load        , spot          ) {
+    structural(async () => {
+      const images = await load();
+      if (typeof images === "string") { status(images, true); return; }
+      let last                  ;
+      await sendOp({ op: "insert_images", ...spot(), images }, (_m, r) => { last = r.images.at(-1); return null; });
+      figSeat(last);
+      if (last && fig) fig.fresh = true;
+    });
+  }
+  /** Au bout de la sélection, ou à sa place (`over`) ; elle suit son texte si le document change d'ici là. */
+  function atSel(sel     , over = false)           {
+    const was = model .paragraphs;
+    return () => {
+      const now = selFrom(was, model .paragraphs, sel);
+      if (!over || collapsed(now)) return { paragraph: ref(now.b.idx), at: now.b.off, place: "auto" };
+      const { a, b } = wholeSel(now);
+      return { paragraph: ref(a.idx), at: a.off, place: "auto", over: { to: ref(b.idx), end: b.off } };
+    };
+  }
+  /** Entre deux blocs, là où le trait le montrait. */
+  function atPlace(at           )           {
+    const to = track(at.to);
+    return () => ({ paragraph: ref(to()), at: at.after ? cp(virtualText(to())) : 0, place: "own" });
+  }
+  // WebKit ne garde son choix qu'à un champ qui est dans la page.
+  const picker = document.createElement("input");
+  Object.assign(picker, { type: "file", accept: "image/*", hidden: true });
+  document.body.append(picker);
+  /** Demande des fichiers d'images, `many` : plusieurs à la fois. */
+  function pickPictures(many         , then                         ) {
+    picker.multiple = many;
+    picker.value = "";
+    picker.onchange = () => { if (picker.files?.length) then(Array.from(picker.files)); };
+    picker.click();
+  }
+  function insertPictures() {
+    if (waits(insertPictures)) return;
+    const sel = writeSel();
     if (!sel) return;
+    const spot = atSel(sel);
+    pickPictures(true, (files) => addPictures(() => Pictures.read(files), spot));
+  }
+  /** Colle des images à la place de la sélection. Une figure qu'on vient de
+   *  cliquer cède la sienne ; celle qu'on vient d'ajouter reste. */
+  function pastePictures(files        ) {
+    if (waits(() => pastePictures(files))) return;
+    const load = () => Pictures.read(files), sel = writeSel();
+    if (fig && !fig.fresh && files.length === 1) figSwap(load);
+    else if (sel) addPictures(load, atSel(sel, true));
+  }
+  /** Les images du projet, à choisir dans un menu. */
+  async function projectPictures(at             , then                        ) {
     let list                     = [];
     try { list = (await api("/docx/figures")).figures || []; } catch (err     ) { status(err.message || String(err), true); return; }
-    const { idx, off } = collapsed(sel) ? sel.a : sel.b, after = { idx, off: off + 1 };
     showMenu(at, list.length
       ? list.map((f) => ({
         label: f.path,
         html: `<span class="mi-fig"><img src="/${f.path.split("/").map(enc).join("/")}" alt="" loading="lazy"><span>${esc(f.path)}</span></span>`,
-        run: () => structural(async () => { await sendOp({ op: "insert_image", paragraph: ref(idx), at: off, path: f.path }, () => ({ a: after, b: after })); }),
+        run: () => then(f.path),
       }))
       : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet", disabled: true }]);
   }
+  function insertFigure() {
+    if (waits(insertFigure)) return;
+    const sel = writeSel();
+    if (!sel) return;
+    const spot = atSel(sel);
+    void projectPictures(lastTrigger || $("btnInsert"), (path) => addPictures(async () => [{ path }], spot));
+  }
+  /** Un paragraphe de ce que survole le pointeur, une cellule ou une note ; sinon,
+   *  du texte de l'histoire `story`, dont on ne sort pas si `only`. */
+  function homeAt(x        , y        , story = "", only = false)         {
+    // Ce qui flotte au-dessus de la page (une fiche, une pastille) ne cache pas la cellule.
+    const el = document.elementsFromPoint(x, y).find((n) => paper.contains(n));
+    const k = Number(el?.closest("td,.d-note-b")?.querySelector             (":scope > .d-p[data-idx]")?.dataset.idx ?? -1);
+    return k >= 0 && (!only || storyAt(k) === story) ? k : model .paragraphs.findIndex((q) => (q.story || "") === story && !q.cell);
+  }
+  // Des fichiers glissés au-dessus de la page : le système les dessine, un
+  // trait dit où l'image se poserait. Lâché ailleurs, un fichier ne fait rien :
+  // la fenêtre l'ouvrirait sinon à la place du document.
+  let dropped         = [];
+  let parting = 0;
+  /** Suit les fichiers portés ; faux s'ils ne peuvent pas se poser là. */
+  function aimFiles(e           )          {
+    clearTimeout(parting);
+    if (!model || locked() || !Pictures.maybe(e.dataTransfer ) || !scroller.contains(e.target        )) { Carry.put(); return false; }
+    if (!Carry.busy()) {
+      hideBubble();
+      closeMenu();
+      Carry.lift({ home: (x, y) => homeAt(x, y), places: (home) => places(home, -1, -1), drop: (at) => addPictures(() => Pictures.read(dropped), atPlace(at)) }, e.clientX, e.clientY);
+    }
+    Carry.hover(e.clientX, e.clientY);
+    return true;
+  }
+  const filesIn = (e           ) => !!e.dataTransfer && Pictures.carries(e.dataTransfer);
+  document.addEventListener("dragover", (e) => {
+    if (!filesIn(e)) return;
+    e.preventDefault();
+    e.dataTransfer .dropEffect = aimFiles(e) ? "copy" : "none";
+  });
+  // Safari ne dit pas si l'on passe d'un élément à l'autre ou si l'on sort de
+  // la page : on en est sorti quand plus rien ne suit.
+  document.addEventListener("dragleave", (e) => {
+    if (!filesIn(e)) return;
+    clearTimeout(parting);
+    parting = window.setTimeout(() => Carry.put(), 150);
+  });
+  document.addEventListener("drop", (e) => {
+    if (!filesIn(e)) return;
+    e.preventDefault();
+    const files = Pictures.picturesOf(e.dataTransfer .files);
+    if (aimFiles(e) && files.length) { dropped = files; Carry.put(true); return; }
+    Carry.put();
+    if (!locked()) status("Seules les images se déposent dans la page : PNG, JPEG, GIF, WebP, SVG ou TIFF.", true);
+  });
   /** Pose un tableau de cette taille ; le curseur va dans sa première case. */
   function insertTable(size           ) {
     showGhost(size);
@@ -5418,9 +5546,11 @@
           if (size) showGhost(size); else dropGhost();
         }, insertTable) },
       { label: "", sep: true },
+      { label: "Image…", icon: ic("image", 14), disabled: off, run: insertPictures },
+      { label: "Figure du projet…", icon: ic("images", 14), disabled: off, run: insertFigure },
+      { label: "", sep: true },
       { label: "Lien…", icon: ic("link", 14), key: "⌘K", disabled: off, run: askLink },
       { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
-      { label: "Figure du projet…", icon: ic("image", 14), disabled: off, run: () => void figureMenu() },
       { label: "", sep: true },
       { label: "Citation Zotero…", icon: ic("quote", 14), key: "⇧⌘C", disabled: off, run: () => openCite(null) },
       { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: () => void insertBibliography() },
@@ -5904,14 +6034,18 @@
     if (all !== shownOf) { shownOf = all; shownIs = all.filter((c) => !follower(c)); }
     return shownIs;
   }
-  const kindLabel = (c        ) => (c.group !== undefined ? gestureOf(c).name : c.kind === "ins" ? "Insertion" : c.kind === "del" ? "Suppression" : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
+  /** Le texte d'un suivi ; le moteur dit « [image] » pour ce qui ne se lit pas. */
+  const changeText = (c        ) => oneLine(c.text).replace(/^\[(.)([^\]]*)\]$/, (_, a, b) => a.toUpperCase() + b);
+  const isImage = (c        ) => c.text === "[image]";
+  const kindLabel = (c        ) => (c.group !== undefined ? gestureOf(c).name : c.kind === "ins" ? (isImage(c) ? "Image ajoutée" : "Insertion") : c.kind === "del" ? (isImage(c) ? "Image supprimée" : "Suppression") : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
   /** Les mots d'un geste de plusieurs suivis : son nom, ce que font ✕ et ✓, et
    *  ce qui s'est passé ensuite. */
   function gestureOf(c        )                                                                               {
     if (isMove(c)) {
-      const table = isTableMove(c);
-      return { name: table ? "Tableau déplacé" : "Figure déplacée", no: "Remettre à sa place", yes: "Accepter le déplacement", refused: table ? "Tableau remis à sa place" : "Figure remise à sa place", accepted: "Déplacement accepté" };
+      const what = isTableMove(c) ? "Tableau" : model .changes.every((x) => x.group !== c.group || isImage(x) || x.kind.startsWith("paragraph-")) ? "Image" : "Figure", e = what === "Tableau" ? "" : "e";
+      return { name: `${what} déplacé${e}`, no: "Remettre à sa place", yes: "Accepter le déplacement", refused: `${what} remis${e} à sa place`, accepted: "Déplacement accepté" };
     }
+    if (isAdded(c)) return { name: "Image ajoutée", no: "Retirer l'image", yes: "Accepter l'ajout", refused: "Image retirée", accepted: "Ajout accepté" };
     // Le moteur dit « tableau », « ligne de tableau » ou « 3 lignes de tableau ».
     const lead = changeById().get(c.group ) , n = parseInt(lead.text, 10) || 1, gone = lead.kind === "row-del";
     const what = lead.text === "tableau" ? "tableau" : n > 1 ? "lignes" : "ligne", end = what === "lignes" ? "es" : what === "ligne" ? "e" : "";
@@ -6130,7 +6264,7 @@
       h += `<div class="lst">${list.map((c) => {
         const del = c.kind === "del" || c.kind === "moveFrom";
         const sign = c.kind === "ins" || c.kind === "moveTo" ? "+" : del ? "−" : "¶";
-        const label = sign === "¶" ? `${KIND[c.kind] || c.kind}${c.text ? ` · ${clip(oneLine(c.text), 80)}` : ""}` : (oneLine(c.text) || (c.kind.startsWith("move") ? "Déplacement" : "Espace"));
+        const label = sign === "¶" ? `${KIND[c.kind] || c.kind}${c.text ? ` · ${clip(oneLine(c.text), 80)}` : ""}` : (changeText(c) || (c.kind.startsWith("move") ? "Déplacement" : "Espace"));
         const tip = `${c.author}${proposer(c) ? ` · proposé par ${proposer(c)}` : ""} · ${kindLabel(c)}${c.date ? ` · ${dateFr(c.date)}, ${timeFr(c.date)}` : ""}`;
         return `<div class="cr${del ? " d" : ""}" data-ch="${c.id}" data-act="show" data-tooltip="${esc(tip)}"><span class="k" style="--who:${uiColor(shownAuthor(c))}">${sign}</span><span class="t">${esc(clip(label, 120))}</span><span class="gr"><button class="mini no" data-act="reject" aria-label="Refuser : ${esc(clip(label, 60))}">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter : ${esc(clip(label, 60))}">${ic("check", 14)}</button></span></div>`;
       }).join("")}</div>`;
@@ -6905,6 +7039,18 @@
     glide(dy);
   }
 
+  /** Défile juste assez pour montrer cet élément en entier et ce qui flotte
+   *  au-dessus ; plus haut que la vue, on en voit le début. */
+  function showWhole(el                ) {
+    if (!el) return;
+    aim = null;
+    flushLines();
+    attend(el);
+    const q = el.getBoundingClientRect(), top = q.top - scroller.getBoundingClientRect().top - EDGE, past = top + q.height + 2 * EDGE - scroller.clientHeight;
+    const dy = top < 0 ? top : Math.min(top, Math.max(0, past));
+    if (Math.abs(dy) >= 1) nudge(dy);
+  }
+
   function focusCard(key        , scroll         ) {
     if (key !== focusKey) focusedAt = Date.now();
     focusKey = key;
@@ -7465,10 +7611,12 @@
 
   // ------------------------------------------------- figure à la main
   // Un clic sur une figure la sélectionne : cadre fin autour d'elle et de sa
-  // légende, capsule (poignée, ⌥↑ ⌥↓, menu) et quatre poignées de taille. On
-  // la glisse entre deux paragraphes (barre d'atterrissage) ; en suivi, comme
-  // Word : ancienne place barrée, nouvelle ajoutée, un seul geste à décider.
-  // La taille et le texte de remplacement ne se suivent pas (Word non plus).
+  // légende, capsule (poignée, alignement, menu) et quatre poignées de taille.
+  // On la glisse entre deux paragraphes (barre d'atterrissage), ou, petite,
+  // entre deux mots (curseur épais) ; en suivi, comme Word : ancienne place
+  // barrée, nouvelle ajoutée, un seul geste à décider. La taille et le texte de
+  // remplacement ne se suivent pas (Word non plus).
+  /** `fresh` : ajoutée à l'instant, pas encore cliquée. */
 
 
   let fig                = null;
@@ -7477,7 +7625,9 @@
   figLayer.innerHTML = `<div class="fg-frame"></div><div class="fg-was"></div><div class="fg-box"><i class="fg-h tl" data-h="tl"></i><i class="fg-h tr" data-h="tr"></i><i class="fg-h bl" data-h="bl"></i><i class="fg-h br" data-h="br"></i></div><div class="fg-cap" role="toolbar" aria-label="Figure sélectionnée"></div>`;
   scroller.appendChild(figLayer);
   const [figFrame, figWas, figBox, figCap] = Array.from(figLayer.children)                 ;
-  const FIG_INLINE = "Cette figure est dans une ligne de texte : elle ne se déplace pas d'un bloc.";
+  const FIG_INLINE = "Cette image est dans une ligne de texte : glisse-la à la souris.";
+  /** Plus haute que cela, en points, une image ne va pas dans une ligne de texte. */
+  const FIG_TALL = 36;
 
   const paraNode = (idx        )                     => byRank[idx] || null;
   const figKey = (idx        ) => { const p = model .paragraphs[idx]; return `${p.story || ""}|${p.para_id || p.id}`; };
@@ -7542,16 +7692,19 @@
     return box;
   }
 
-  /** Capsule : poignée et raccourcis si la figure se déplace, puis le menu. */
+  /** La figure et sa légende ne font qu'un : elles se déplacent d'un bloc. */
+  const figPair = (blk                 )          => !!blk && (blk.last > blk.first || model .paragraphs[blk.fig].text.replace(/\uFFFC/g, "").trim() !== "");
+  /** Capsule : la poignée, l'alignement d'une image seule sur sa ligne, le menu. */
   function figDraw() {
     if (!fig || !model) return;
-    const blk = figBlock(fig.idx);
-    const p = model.paragraphs[fig.idx];
-    const withCaption = !!blk && (blk.last > blk.first || p.text.replace(/￼/g, "").trim() !== "");
-    const label = withCaption ? "Figure et légende" : "Figure";
-    const html = `${blk ? `<span class="fg-grip" data-tooltip="Glisser pour déplacer">${ic("grip", 14)}</span>` : ""}<span class="fg-lb">${label}</span>${blk ? `<small aria-label="Option flèche haut ou bas pour la déplacer d'un paragraphe">⌥↑ ⌥↓</small>` : ""}<i class="fg-vs"></i><button class="mini" data-act="more" aria-label="Actions sur la figure" aria-haspopup="menu" data-tooltip="Actions sur la figure">${ic("more", 14)}</button>`;
+    const blk = figBlock(fig.idx), p = model.paragraphs[fig.idx], now = p.align || p.look?.align || "left";
+    const how = blk ? `Glisser pour déplacer, ou ${keys("⌥↑")} et ${keys("⌥↓")}` : "Glisser pour déplacer";
+    const aligns = blk ? `<span class="fg-al" role="group" aria-label="Alignement">${ALIGN.slice(0, 3).map(([a, label]) => {
+      const on = now === a || (a === "left" && now === "both");
+      return `<button class="mini${on ? " on" : ""}" data-align="${a}" aria-pressed="${on}" aria-label="${label}" data-tooltip="${label}">${ic(a === "left" ? "alLeft" : a === "center" ? "alCenter" : "alRight", 14)}</button>`;
+    }).join("")}</span>` : "";
+    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i><button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
     if (figCap.dataset.html !== html) { figCap.innerHTML = html; figCap.dataset.html = html; }
-    figCap.classList.toggle("mv", !!blk);
   }
   let figRaf = 0;
   const figQueue = () => { if (fig && !figRaf) figRaf = requestAnimationFrame(figPlace); };
@@ -7589,13 +7742,13 @@
   const figWatch = new MutationObserver(figQueue);
   new ResizeObserver(figQueue).observe(paper);
 
-  /** Le curseur se range devant la figure : ⌘Z, l'alignement de la barre et
-   *  la frappe partent de là (il n'est pas dessiné tant qu'elle est prise). */
+  /** Le curseur se range après la figure : ⌘Z, l'alignement de la barre et la
+   *  frappe partent de là (il n'est pas dessiné tant qu'elle est prise). */
   function figCaret() {
     const chip = fig ? figChip(fig) : null;
     if (!fig || !chip) return;
     if (document.activeElement !== paper) paper.focus({ preventScroll: true });
-    setCaret({ idx: fig.idx, off: Number(chip.dataset.off) });
+    setCaret({ idx: fig.idx, off: Number(chip.dataset.off) + Number(chip.dataset.len) });
   }
   function figSelect(idx        , index        ) {
     if (!model || !model.paragraphs[idx] || locked()) return;
@@ -7605,6 +7758,13 @@
     figCaret();
     figDraw();
     figPlace();
+  }
+  /** Prend l'image que la base vient de poser, et la montre. */
+  function figSeat(at       ) {
+    const idx = at ? idxOfRef(model , at.paragraph) : -1;
+    if (idx < 0) return;
+    figSelect(idx, at .index);
+    showWhole(fig && figChip(fig));
   }
   function figClear() {
     if (!fig) return;
@@ -7659,26 +7819,82 @@
     if (at) figMoveTo(at.to, at.after); else status(dir < 0 ? "Rien au-dessus où poser la figure" : "Rien en dessous où poser la figure");
   }
 
-  // Gestes à la souris : glisser le bloc, ou tirer un coin pour la taille.
+  /** Le cadre du curseur à cette place, au bord d'un objet ou dans une ligne vide compris. */
+  function slotBox(pos     )                 {
+    const at = domOf(pos), r = document.createRange();
+    if (!at) return null;
+    r.setStart(at.node, at.offset);
+    const q = r.getClientRects()[0];
+    if (q?.height) return q;
+    const next = at.node.childNodes[at.offset], el = next || at.node.childNodes[at.offset - 1];
+    const box = el instanceof Element ? el.getBoundingClientRect() : null;
+    return box && new DOMRect(next ? box.left : box.right, box.top, 0, box.height);
+  }
+  /** La place entre deux caractères sous le pointeur ; aucune à côté des lignes, ou dans une autre histoire. */
+  function slotAt(x        , y        , story        )                   {
+    const r = document.caretRangeFromPoint?.(x, y), c = r ? null : document.caretPositionFromPoint?.(x, y);
+    const node = r?.startContainer ?? c?.offsetNode, pos = node && paper.contains(node) ? posOf(node, r ? r.startOffset : c .offset) : null;
+    if (!pos || storyAt(pos.idx) !== story) return null;
+    const o = scroller.getBoundingClientRect(), line = parseFloat(getComputedStyle(paraNode(pos.idx) ).lineHeight) || 0;
+    // Au bout d'une ligne, la place trouvée se dessine au début de la
+    // suivante : celle d'avant est sous le pointeur.
+    for (const off of [pos.off, pos.off - 1]) {
+      const q = off < 0 ? null : slotBox({ idx: pos.idx, off });
+      if (q && Math.abs(y - q.top - q.height / 2) <= Math.max(q.height, line) / 2) return { x: q.left - o.left + scroller.scrollLeft, y: q.top - o.top + scroller.scrollTop, h: q.height, to: pos.idx, off };
+    }
+    return null;
+  }
+  // Gestes à la souris : glisser l'image, ou tirer un coin pour la taille.
   function figGrab(e            ) {
+    if (fig) fig.fresh = false;
     Carry.grab(e, () => {
-      const blk = fig && figBlock(fig.idx), img = fig && figChip(fig)?.querySelector("img");
-      if (!blk || !img) { status(FIG_INLINE); return null; }
-      const ghost = img.cloneNode()                    , from            = [];
+      const chip = fig && figChip(fig), img = chip?.querySelector("img");
+      if (!fig || !chip || !img) return null;
+      const { idx } = fig, blk = figBlock(idx), ghost = img.cloneNode()                    , from            = [chip];
       ghost.removeAttribute("style");
       ghost.alt = "";
-      for (let k = blk.first; k <= blk.last; k++) { const p = paraNode(k); if (p) from.push(p); }
-      return { ghost, from, places: () => places(blk.fig, blk.first, blk.last), drop: (at) => figMoveTo(at.to, !!at.after) };
+      if (blk && figPair(blk)) {
+        from.pop();
+        for (let k = blk.first; k <= blk.last; k++) { const p = paraNode(k); if (p) from.push(p); }
+        return { ghost, from, places: () => places(blk.fig, blk.first, blk.last), drop: (at) => figMoveTo(at.to, !!at.after) };
+      }
+      // Seule, elle va aussi dans une autre cellule ; petite, dans une ligne.
+      const story = storyAt(idx), at = Number(chip.dataset.off), small = (figSeg(fig)?.height || Infinity) * 0.75 <= FIG_TALL;
+      if (small) ghost.style.width = `${Math.min(120, img.getBoundingClientRect().width)}px`;
+      return {
+        ghost, from,
+        home: (x, y) => homeAt(x, y, story, true),
+        places: (home) => places(home, blk ? idx : -1, blk ? idx : -1),
+        spot: !small ? undefined : (x, y) => {
+          const s = slotAt(x, y, story);
+          return s && { ...s, noop: s.to === idx && (s.off === at || s.off === at + 1) };
+        },
+        drop: (to, copy) => figPut(to, copy),
+      };
+    });
+  }
+  /** Pose l'image ailleurs, ou une copie : dans une ligne, ou seule entre deux blocs. */
+  function figPut(at           , copy         ) {
+    if (!fig || !model) return;
+    if (figBlock(fig.idx) && at.off === undefined && !copy && sameCell(at.to, fig.idx)) { figMoveTo(at.to, !!at.after); return; }
+    const from = track(fig.idx), to = track(at.to), { index } = fig;
+    structural(async () => {
+      let r                                         ;
+      const k = to(), off = at.off ?? (at.after ? cp(virtualText(k)) : 0);
+      await sendOp({ op: "move_image", paragraph: ref(from()), index, to: ref(k), at: off, place: at.off === undefined ? "own" : "line", copy }, (_m, got) => { r = got; return null; });
+      figSeat(r);
+      if (r?.moved) status(`Image ${copy ? "copiée" : "déplacée"}${tracked ? ", en suivi" : ""}`);
     });
   }
   /** Un coin tiré : proportions gardées, largeur annoncée en centimètres. */
   function figSize(e            , corner        ) {
     const img = fig && figChip(fig)?.querySelector("img"), box = img?.closest             (".d-p");
-    if (!img || !box) return;
+    if (!fig || !img || !box) return;
+    fig.fresh = false;
     const r = img.getBoundingClientRect(), cs = getComputedStyle(box), css = img.style.width;
     const unit = model .page ? ptPx * 0.75 : 1;
     const max = Math.max(r.width, box.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
-    const sx = corner.includes("r") ? 1 : -1, sy = corner.includes("b") ? 1 : -1;
+    const sx = corner.includes("r") ? 1 : -1, sy = corner.includes("b") ? 1 : -1, min = Math.min(24 * unit, r.width / 2);
     let w = r.width;
     Carry.follow(e, {
       cursor: sx === sy ? "nwse-resize" : "nesw-resize", slack: 2,
@@ -7691,7 +7907,7 @@
       },
       move: (m) => {
         const kx = 1 + sx * (m.clientX - e.clientX) / r.width, ky = 1 + sy * (m.clientY - e.clientY) / r.height;
-        w = Math.max(24 * unit, Math.min(max, r.width * (Math.abs(kx - 1) > Math.abs(ky - 1) ? kx : ky)));
+        w = Math.max(min, Math.min(max, r.width * (Math.abs(kx - 1) > Math.abs(ky - 1) ? kx : ky)));
         img.style.width = `${w}px`;
         Carry.say(`${figCm(w / unit)} cm`, m);
         figPlace();
@@ -7710,46 +7926,33 @@
       const ok = await sendOp({ op: "resize_image", paragraph: ref(fig.idx), index: fig.index, width }, () => null);
       // Refusée, ou ramenée à la même largeur : la page reprend la taille du document.
       if (fig) { repaint(fig.idx); figSync(); }
-      if (ok) status(tracked ? `Figure à ${figCm(width)} cm de large. Word ne suit pas les tailles : ⌘Z pour revenir.` : `Figure à ${figCm(width)} cm de large`);
+      if (ok) status(`Image à ${figCm(width)} cm de large${tracked ? kb(". Word ne suit pas les tailles : ⌘Z pour revenir.") : ""}`);
     });
   }
 
-  // Menu de la figure : remplacer, aligner, texte de remplacement, supprimer.
+  // Menu de la figure : remplacer, texte de remplacement, supprimer.
   function figMenu(trigger             ) {
-    if (!fig || !model) return;
-    const p = model.paragraphs[fig.idx];
-    const cur = p.align || p.look?.align || "left";
-    const align = (a        ) => () => structural(async () => {
-      if (fig) await sendOp({ op: "format_paragraph", paragraph: ref(fig.idx), props: { align: a } }, () => null);
-    });
     showMenu(trigger, [
-      { label: "Remplacer par une figure du projet…", run: () => void figReplace(trigger) },
-      { label: "", sep: true },
-      { label: "Aligner à gauche", on: cur === "left" || cur === "both", run: align("left") },
-      { label: "Centrer", on: cur === "center", run: align("center") },
-      { label: "Aligner à droite", on: cur === "right", run: align("right") },
+      { label: "Remplacer par un fichier…", run: () => pickPictures(false, (files) => figSwap(() => Pictures.read(files))) },
+      { label: "Remplacer par une figure du projet…", run: () => void projectPictures(trigger, (path) => figSwap(async () => [{ path }])) },
       { label: "", sep: true },
       { label: "Texte de remplacement…", run: figAlt },
       { label: "", sep: true },
-      { label: "Supprimer la figure", html: `<span>Supprimer la figure</span>${hint("⌫")}`, danger: true, run: figDelete },
+      { label: "Supprimer l'image", html: `<span>Supprimer l'image</span>${hint("⌫")}`, danger: true, run: figDelete },
     ]);
   }
-  async function figReplace(trigger             ) {
-    let list                     = [];
-    try { list = (await api("/docx/figures")).figures || []; } catch (err     ) { status(err.message || String(err), true); return; }
-    if (!fig) return;
-    const items         = list.length
-      ? list.map((f) => ({
-        label: f.path,
-        html: `<span class="mi-fig"><img src="/${f.path.split("/").map(enc).join("/")}" alt="" loading="lazy"><span>${esc(f.path)}</span></span>`,
-        run: () => structural(async () => {
-          if (!fig) return;
-          const ok = await sendOp({ op: "replace_image", paragraph: ref(fig.idx), index: fig.index, path: f.path }, () => null);
-          if (ok) status(tracked ? "Figure remplacée, en suivi" : "Figure remplacée");
-        }),
-      }))
-      : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet" }];
-    showMenu(trigger, items);
+  function figAlign(align        ) {
+    structural(async () => {
+      if (fig) await sendOp({ op: "format_paragraph", paragraph: ref(fig.idx), props: { align } }, () => null);
+    });
+  }
+  /** Une autre image à la même place, et à la même largeur. */
+  function figSwap(load        ) {
+    structural(async () => {
+      const images = await load();
+      if (typeof images === "string") { status(images, true); return; }
+      if (fig && await sendOp({ op: "replace_image", paragraph: ref(fig.idx), index: fig.index, ...images[0] }, () => null)) status(tracked ? "Image remplacée, en suivi" : "Image remplacée");
+    });
   }
   function figAlt() {
     if (!fig || !model) return;
@@ -7780,7 +7983,7 @@
     figClear();
     structural(async () => {
       const ok = await sendOp({ op: "delete_image", paragraph: ref(at.idx), index: at.index }, () => null);
-      if (ok) status(tracked ? "Figure supprimée, en suivi" : "Figure supprimée");
+      if (ok) status(tracked ? "Image supprimée, en suivi" : "Image supprimée");
     });
   }
 
@@ -7806,8 +8009,8 @@
     else if (t.closest(".fg-cap") && !t.closest("button")) figGrab(e);
   });
   figCap.addEventListener("click", (e) => {
-    const b = (e.target               ).closest             ('[data-act="more"]');
-    if (b) figMenu(b);
+    const b = (e.target               ).closest             ("button");
+    if (b?.dataset.align) figAlign(b.dataset.align); else if (b) figMenu(b);
   });
   // Un clic ailleurs dans la page ou la marge la lâche.
   document.addEventListener("mousedown", (e) => {

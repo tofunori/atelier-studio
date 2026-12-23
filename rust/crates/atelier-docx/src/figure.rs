@@ -11,9 +11,10 @@
 //! Word ne suit ni la taille d'une image ni son texte de remplacement :
 //! ces deux retouches s'écrivent toujours hors suivi.
 
+use crate::erase::neighbour;
 use crate::model::{Change, DocModel, Para, Segment};
 use crate::moving::{Move, Picked, Thing, attr_edit, move_blocks};
-use crate::objects::EMU_PX;
+use crate::objects::{EMU_PX, px};
 use crate::picture::{EMU_PT, room};
 use crate::walk::{self, ParaRef, mark_rev};
 use crate::xml::{self, escape_attr, is_w, w_attr, w_child};
@@ -270,17 +271,76 @@ pub(crate) fn pair_shifted(paragraphs: &[Para], changes: &mut [Change]) {
             same.entry((&c.author, rel)).or_default()[side].push(c.id);
         }
     }
-    let twins: Vec<[u32; 2]> = same.values().filter_map(|[new, old]| Some([*new.first()?, *old.first()?]).filter(|_| new.len() + old.len() == 2)).collect();
+    let twins: Vec<[u32; 2]> = same.values().filter_map(|[new, old]| if let ([new], [old]) = (&new[..], &old[..]) { Some([*new, *old]) } else { None }).collect();
     for ids in twins {
         changes.iter_mut().filter(|c| ids.contains(&c.id)).for_each(|c| c.group = Some(ids[0]));
     }
 }
 
-/// Les suivis du même geste que le suivi `id`, posé par `node`, s'il porte une
-/// image passée d'un endroit du texte à un autre.
-pub(crate) fn shifted(docx: &mut Docx, node: Node, id: u32) -> Result<Vec<u32>> {
+/// Nom du geste d'une image ajoutée avec sa ligne.
+pub(crate) const ADDED: &str = "image";
+
+/// Donne le même `group` à une image ajoutée seule sur sa ligne, aux marques
+/// des paragraphes ouverts pour elle et au centrage de sa ligne : refusée sans
+/// eux, elle laisserait une ligne vide. Des images posées d'un même geste se
+/// décident chacune à part, chacune avec sa ligne.
+pub(crate) fn pair_added(paragraphs: &[Para], changes: &mut [Change]) {
+    let at: HashMap<u32, usize> = changes.iter().enumerate().filter(|(_, c)| c.group.is_none()).map(|(i, c)| (c.id, i)).collect();
+    let mut uses: HashMap<u32, usize> = HashMap::new();
+    for id in paragraphs.iter().flat_map(|p| p.segments.iter().map(|s| s.change).chain([p.mark_change])).flatten() {
+        *uses.entry(id).or_default() += 1;
+    }
+    let one = |id: Option<u32>, kind: &str| at.get(&id.filter(|id| uses[id] == 1)?).copied().filter(|i| changes[*i].kind == kind);
+    let image = |p: &Para| match &p.segments[..] {
+        [s] if s.media.is_some() => one(s.change, "ins"),
+        _ => None,
+    };
+    let mark = |p: &Para| one(p.mark_change, "paragraph-ins");
+    let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut k = 0;
+    while k < paragraphs.len() {
+        let Some(first) = image(&paragraphs[k]) else {
+            k += 1;
+            continue;
+        };
+        let his = |i: &usize| changes[*i].author == changes[first].author;
+        let same = |i: &usize| his(i) && changes[*i].date == changes[first].date;
+        let images: Vec<usize> = paragraphs[k..].iter().map_while(|p| image(p).filter(same)).collect();
+        let lines = &paragraphs[k..k + images.len()];
+        // Ouverte par une Entrée à la fin d'un texte, sa ligne tient à la marque
+        // d'avant ; une ligne vide qu'il avait ouverte lui-même, à la sienne.
+        let before = k.checked_sub(1).map(|b| &paragraphs[b]).filter(|q| q.cell == lines[0].cell).and_then(mark).filter(same);
+        let own = lines.iter().filter_map(|p| mark(p).filter(|i| his(i) && changes[*i].date <= changes[first].date));
+        let marks: Vec<usize> = before.into_iter().chain(own).collect();
+        for (j, i) in images.iter().enumerate() {
+            // Seule entre deux moitiés de texte, elle a ouvert les deux ; à
+            // plusieurs, la dernière marque reste à la coupure du texte.
+            let own = if images.len() == 1 { &marks[..] } else { marks.get(j..=j).unwrap_or_default() };
+            let look = changes.iter().position(|c| c.kind == "format" && c.group.is_none() && c.paragraph.as_ref() == Some(&lines[j].id) && !uses.contains_key(&c.id)).filter(same);
+            found.push((*i, own.iter().copied().chain(look).collect()));
+        }
+        k += images.len();
+    }
+    for (i, rest) in found {
+        let lead = changes[i].id;
+        changes[i].text = ADDED.into();
+        for j in rest.into_iter().chain([i]) {
+            changes[j].group = Some(lead);
+        }
+    }
+}
+
+/// Les suivis du même geste que le suivi `id`, posé par `node`, s'il touche une
+/// image : passée d'un endroit du texte à un autre, ou ajoutée avec sa ligne.
+pub(crate) fn mates(docx: &mut Docx, node: Node, id: u32) -> Result<Vec<u32>> {
+    if !["ins", "del", "pPrChange"].iter().any(|t| is_w(node, t)) {
+        return Ok(Vec::new());
+    }
+    // La marque d'un paragraphe : l'image est dans sa ligne ou dans la suivante.
+    let line = node.parent().filter(|r| is_w(*r, "rPr") || is_w(*r, "pPr")).and_then(|r| r.ancestors().find(|a| is_w(*a, "p")));
+    let next = line.and_then(|p| neighbour(p, true, &|_| false));
     let image = |n: Node| is_w(n, "drawing") || is_w(n, "pict");
-    if !(is_w(node, "ins") || is_w(node, "del")) || !node.descendants().any(image) {
+    if ![Some(line.unwrap_or(node)), next].into_iter().flatten().any(|n| n.descendants().any(image)) {
         return Ok(Vec::new());
     }
     let changes = docx.model()?.changes;
@@ -367,7 +427,7 @@ pub fn resize(docx: &mut Docx, paragraph: &str, index: usize, width: u32) -> Res
     let out = xml::splice(&src, edits)?;
     drop(doc);
     docx.set_part(&story.part, out);
-    Ok(json!({"tracked": false, "width": new_cx / EMU_PX, "height": scale(cy) / EMU_PX}))
+    Ok(json!({"tracked": false, "width": px(new_cx), "height": px(scale(cy))}))
 }
 
 /// Écrit le texte de remplacement de la `index`-ième figure du paragraphe.

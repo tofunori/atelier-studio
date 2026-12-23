@@ -1,8 +1,10 @@
 //! Vue du document pour l'interface et pour l'agent.
 
 use crate::math::View;
+use crate::objects::px;
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
+use crate::figure::ADDED;
 use crate::format::StyleInfo;
 use crate::layout::{Look, Page, Partial, Styles};
 use crate::link::Links;
@@ -220,7 +222,8 @@ pub struct Change {
     /// l'identifiant de l'un d'eux. Une figure déplacée (ancienne place
     /// barrée, nouvelle ajoutée) : le premier de la nouvelle place. Des
     /// rangées de tableau ajoutées ou barrées, avec leur contenu : celui de
-    /// la première rangée, dont `text` dit combien il y en a.
+    /// la première rangée, dont `text` dit combien il y en a. Une image
+    /// ajoutée seule sur sa ligne : le sien, et `text` est « image ».
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
 }
@@ -376,8 +379,8 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         cite: p.cite.clone(),
         link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
         media: p.media.as_ref().map(|m| m.rel.clone()),
-        width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| (m.cx / 9525) as u32),
-        height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| (m.cy / 9525) as u32),
+        width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| px(m.cx)),
+        height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| px(m.cy)),
         alt: p.media.as_ref().map(|m| m.descr.clone()).filter(|d| !d.is_empty()),
         crop: p.media.as_ref().and_then(|m| m.crop),
         chart: p.media.as_ref().is_some_and(|m| m.chart),
@@ -402,11 +405,11 @@ pub(crate) struct Sheet {
 }
 
 impl Change {
-    /// Parle-t-il pour un geste sur un tableau : des rangées ajoutées ou
-    /// barrées ensemble, ou un tableau déplacé ? Tous ses suivis n'en font
-    /// alors qu'un pour qui les lit.
-    pub(crate) fn leads_table(&self) -> bool {
-        self.kind.starts_with("row-") || self.group == Some(self.id) && self.text == MOVED
+    /// Parle-t-il pour tout un geste : des rangées de tableau ajoutées ou
+    /// barrées ensemble, un tableau déplacé, une image ajoutée avec sa ligne ?
+    /// Tous ses suivis n'en font alors qu'un pour qui les lit.
+    pub(crate) fn leads_gesture(&self) -> bool {
+        self.kind.starts_with("row-") || self.group == Some(self.id) && matches!(self.text.as_str(), MOVED | ADDED)
     }
 }
 
@@ -580,7 +583,11 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
                 }
             } else if let Some((_, rid)) = piece.rev
                 && let Some(&i) = acc.by_id.get(&rid) {
-                    acc.changes[i].text.push_str(&piece.text);
+                    match &piece.kind {
+                        // Pas de lettres à lire : on dit ce que c'est.
+                        Kind::Object(what) if matches!(piece.text.as_str(), "\u{FFFC}" | "\u{FFFD}") => acc.changes[i].text.push_str(&format!("[{what}]")),
+                        _ => acc.changes[i].text.push_str(&piece.text),
+                    }
                     acc.changes[i].paragraph.get_or_insert_with(|| id.clone());
                 }
             let removed = piece.rev.is_some_and(|(k, _)| k.removes());
@@ -641,6 +648,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
         crate::figure::pair(&paragraphs, &mut acc.changes);
     }
     crate::figure::pair_shifted(&paragraphs, &mut acc.changes);
+    crate::figure::pair_added(&paragraphs, &mut acc.changes);
     if rows {
         // Un tableau déplacé : son ancienne place et la nouvelle, d'un geste.
         let moved = crate::table_move::moves(root, &sheet.captions);

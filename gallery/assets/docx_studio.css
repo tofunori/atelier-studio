@@ -290,6 +290,7 @@ body.blanche #paper{background:var(--doc-paper);color:var(--doc-ink);--text-prim
 body.stretching #paper,body.stretching #sheets,body.stretching #lnums,body.stretching #selpaint{will-change:transform}
 body.stretching :is(#caret,#leader,#figui,#carry,#tableui,#chatnums,#selbar){visibility:hidden}
 body.ghosting :is(#caret,#selpaint,#selbar,#figui,#tableui){visibility:hidden}
+body.fig-drag :is(#figui,#selbar){visibility:hidden}
 #paper .loading{font:400 13px/1.5 var(--ui-font);color:var(--text-muted)}
 .d-p{position:relative;margin:0 0 12px;white-space:pre-wrap;min-height:1.7em}
 .d-p.h0{font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-0.01em;margin:24px 0 16px}
@@ -922,13 +923,12 @@ body.blanche #figui{--fg-ink:var(--doc-ink)}
 .fg-h.tr{right:-4px;top:-4px;cursor:nesw-resize}
 .fg-h.bl{left:-4px;bottom:-4px;cursor:nesw-resize}
 .fg-h.br{right:-4px;bottom:-4px;cursor:nwse-resize}
-.fg-cap{display:flex;align-items:center;gap:8px;height:24px;padding:0 4px 0 8px;border-radius:6px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font:400 12px/1.5 var(--ui-font);color:var(--text-secondary);white-space:nowrap;pointer-events:auto;user-select:none;-webkit-user-select:none}
-.fg-cap.mv{cursor:grab}
-.fg-cap small{font-size:11px;color:var(--text-muted)}
+.fg-cap{cursor:grab;display:flex;align-items:center;gap:8px;height:24px;padding:0 4px 0 8px;border-radius:6px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font:400 12px/1.5 var(--ui-font);color:var(--text-secondary);white-space:nowrap;pointer-events:auto;user-select:none;-webkit-user-select:none}
+.fg-al{display:flex;gap:4px}
 .fg-grip{display:flex;margin-left:-4px;color:var(--text-muted)}
 .fg-vs{width:1px;height:12px;background:var(--border-subtle,var(--border))}
 .fg-cap .mini{width:20px;height:20px;color:var(--text-secondary)}
-.fg-cap .mini.open{background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary)}
+.fg-cap .mini:is(.on,.open){background:var(--press);color:var(--text-primary)}
 body:not(.v-original) #paper .chip.fig:not(.del) img{cursor:pointer}
 body.fig-on #caret{display:none}
 /* Ancienne place d'une figure déplacée en suivi : vignette réduite et barrée
@@ -962,7 +962,7 @@ body.blanche #carry{--fg-ink:var(--doc-ink)}
 .fg-ghost{padding:8px;border-radius:6px;background:var(--paper-bg);box-shadow:var(--elev)}
 .fg-ghost img{display:block;width:120px;height:auto;max-height:120px;object-fit:contain}
 .fg-tip{padding:0 8px;border-radius:6px;background:var(--bg-pop,var(--surface-overlay));color:var(--text-primary,var(--txt));box-shadow:var(--elev);font:400 11px/20px var(--ui-font);font-variant-numeric:tabular-nums;white-space:nowrap}
-#paper :is(.d-p,table.d-t).fg-from{opacity:.35;transition:opacity 120ms ease-out}
+#paper :is(.d-p,table.d-t,.chip).fg-from{opacity:.35;transition:opacity 120ms ease-out}
 /* Autour d'un tableau, à la souris (docx_table_mouse.ts) : sa poignée, le « + »
    d'un bord et le trait qui dit où, la place sous la souris et son curseur,
    le bord de colonne qu'on tire. */
@@ -981,4 +981,4 @@ body.blanche #carry{--fg-ink:var(--doc-ink)}
 .tu-fit>*{width:max-content!important;white-space:pre!important}
 .tu-mini{overflow:hidden}
 .tu-mini>table{transform:scale(var(--k));transform-origin:0 0}
-@media (prefers-reduced-motion:reduce){#figui,#figui.on,.fg-ghost,.fg-tip,#paper :is(.d-p,table.d-t).fg-from,.tu-b,.tu-line{transition:none}}
+@media (prefers-reduced-motion:reduce){#figui,#figui.on,.fg-ghost,.fg-tip,#paper :is(.d-p,table.d-t,.chip).fg-from,.tu-b,.tu-line{transition:none}}

@@ -17,6 +17,7 @@
 //! d'un geste sans être lu.
 
 use crate::model::{DocModel, Para, Segment};
+use crate::table_move::MOVED;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -145,9 +146,10 @@ fn runs_of(p: &Para) -> Vec<Run> {
 pub fn triage(model: &DocModel) -> Triage {
     let by_id: HashMap<u32, &crate::model::Change> = model.changes.iter().map(|c| (c.id, c)).collect();
     // Rangées de tableau ajoutées ou barrées d'un geste, tableau déplacé : une
-    // seule fiche, qui porte tous ses suivis et le texte de ses cellules.
-    let table_of = |id: u32| by_id.get(&id).and_then(|c| c.group).filter(|g| by_id.get(g).is_some_and(|c| c.leads_table()));
-    let is_move = |g: u32| by_id.get(&g).is_some_and(|c| !c.kind.starts_with("row-"));
+    // seule fiche, qui porte tous ses suivis et le texte de ses cellules. De
+    // même pour une image ajoutée avec sa ligne.
+    let table_of = |id: u32| by_id.get(&id).and_then(|c| c.group).filter(|g| by_id.get(g).is_some_and(|c| c.leads_gesture()));
+    let is_move = |g: u32| by_id.get(&g).is_some_and(|c| c.text == MOVED);
     let mut cells: HashMap<u32, String> = HashMap::new();
     let mut placed: Vec<(Class, Item)> = Vec::new();
     // id → rang dans `placed` : un suivi coupé en morceaux reste une fiche.

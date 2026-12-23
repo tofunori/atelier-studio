@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {longDocx} from './long_docx.ts';
+import {png} from './png.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 // Panneau .docx, fluidité : dans un manuscrit de plusieurs centaines de pages
@@ -308,4 +309,42 @@ test('docx: dans un long manuscrit, un tableau s\'essaie, se survole et se règl
   expect((await drawn(page)).paras).toBe(PARAS + 20);
   await expect(page.locator(`#paper td > .d-p[data-idx="${at + 1}"]`)).toHaveCount(1);
   expect(await sheets(page)).toBeGreaterThanOrEqual(pages);
+});
+
+test('docx: dans un long manuscrit, déposer une image ou en glisser une ne redessine que son passage', async ({page, project}) => {
+  await open(page, project);
+  const at = Math.floor(PARAS / 2) + 2;
+  await bring(page, at);
+  const data = png(300, 160, [70, 110, 160]).toString('base64');
+  const send = (kinds: string[], x: number, y: number) => page.evaluate(([kinds, data, x, y]) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], 'serie.png', {type: 'image/png'}));
+    for (const kind of kinds) document.elementFromPoint(x, y)!.dispatchEvent(new DragEvent(kind, {dataTransfer: dt, bubbles: true, cancelable: true, clientX: x, clientY: y}));
+  }, [kinds, data, x, y] as const);
+  const row = async (idx: number) => (await page.locator(`.d-p[data-idx="${idx}"]`).boundingBox())!;
+  const a = await row(at);
+  // Le fichier passe au-dessus de la page : un trait le suit, la page ne le sait pas.
+  expect(await touched(page, async () => { for (let k = 0; k < 12; k++) await send(['dragover'], a.x + 40 + k * 20, a.y - 60 + k * 10); })).toBe(0);
+  let reply = answer(page);
+  expect(await touched(page, async () => { await send(['dragover', 'drop'], a.x + 40, a.y + 2); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(30);
+  const added = page.locator(`.d-p[data-idx="${at}"] img`);
+  await expect(added).toBeVisible();
+  expect((await drawn(page)).paras).toBe(PARAS + 1);
+
+  // La porter un paragraphe plus bas, loin des bords où la page défile.
+  await page.locator('#scroll').evaluate((s, d) => { s.scrollTop += d; }, (await added.boundingBox())!.y - 220);
+  await calm(page);
+  const from = (await added.boundingBox())!, to = await row(at + 2);
+  expect(to.y).toBeLessThan(800);
+  expect(await touched(page, async () => {
+    await page.mouse.move(from.x + 60, from.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 80, from.y + 90, {steps: 6});
+    await page.mouse.move(to.x + 80, to.y + 2, {steps: 10});
+    await expect(page.locator('#carry .fg-bar.on')).toHaveCount(1);
+  })).toBeLessThan(3);
+  reply = answer(page);
+  expect(await touched(page, async () => { await page.mouse.up(); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(40);
+  expect((await drawn(page)).paras).toBe(PARAS + 1);
+  await expect(page.locator(`.d-p[data-idx="${at + 1}"] img`)).toBeVisible();
 });

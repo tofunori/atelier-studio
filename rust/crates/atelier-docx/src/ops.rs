@@ -4,6 +4,7 @@
 //! paragraphe) ; l'agent parle en passages cités (`find`), avec ou sans
 //! paragraphe : sans paragraphe, le passage doit être unique dans le document.
 
+use crate::erase::{Erased, delete_range};
 use crate::format::{self, ParaProps, RunProps};
 use crate::list_edit::{self, ListSet};
 use crate::lists::ListFormat;
@@ -122,8 +123,9 @@ pub enum Op {
     /// Image à la position `at` : dans la ligne, ou seule dans son paragraphe
     /// (`place`). L'appelant en charge les octets ([`picture::fill`]).
     InsertImage { paragraph: String, at: usize, #[serde(default)] place: Place, #[serde(flatten)] picture: Picture },
-    /// Plusieurs images d'un geste, l'une après l'autre.
-    InsertImages { paragraph: String, at: usize, #[serde(default)] place: Place, images: Vec<Picture> },
+    /// Plusieurs images d'un geste, l'une après l'autre ; `over` : à la place
+    /// du texte qui va de `at` jusque-là.
+    InsertImages { paragraph: String, at: usize, #[serde(default)] place: Place, images: Vec<Picture>, #[serde(default)] over: Option<Until> },
     /// Remplace la `index`-ième figure (depuis 0) du paragraphe : même place,
     /// même largeur, même paragraphe (et donc même style). En suivi, l'ancienne
     /// barrée et la nouvelle ajoutée. `alt` vide : celui de l'ancienne.
@@ -175,6 +177,13 @@ pub enum Op {
     Batch { ops: Vec<Op> },
 }
 
+/// La fin d'un passage : un paragraphe, et une position dans son texte.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Until {
+    pub to: String,
+    pub end: usize,
+}
+
 fn one() -> usize {
     1
 }
@@ -204,10 +213,11 @@ impl Op {
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
             Op::InsertTable { .. } | Op::MergeCells { .. } | Op::SplitCell { .. } | Op::TableBorders { .. } => "tableau",
             Op::TableHeader { .. } | Op::ColumnWidths { .. } | Op::TableStyle { .. } => "tableau",
-            Op::InsertImage { .. } | Op::InsertImages { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "figure",
-            Op::MoveFigure { .. } | Op::MoveImage { .. } => "déplacement de figure",
+            Op::InsertImage { .. } | Op::InsertImages { .. } | Op::ReplaceImage { .. } | Op::DeleteImage { .. } => "image",
+            Op::MoveFigure { .. } => "déplacement de figure",
+            Op::MoveImage { .. } => "déplacement d'image",
             Op::MoveTable { .. } => "déplacement de tableau",
-            Op::ResizeImage { .. } => "taille de figure",
+            Op::ResizeImage { .. } => "taille d'image",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
             Op::InsertRuns { .. } => "collage",
@@ -325,7 +335,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
             json!(edit::type_over(docx, paragraph, *start, *end, with, props.as_ref(), tracked, sig)?)
         }
         Op::DeleteRange { paragraph, start, to, end, with, paragraphs } => {
-            json!(crate::erase::delete_range(docx, paragraph, *start, to, *end, with, paragraphs, tracked, sig)?)
+            json!(delete_range(docx, paragraph, *start, to, *end, with, paragraphs, tracked, sig)?)
         }
         Op::Insert { paragraph, at, with, props } => json!(edit::type_over(docx, paragraph, *at, *at, with, props.as_ref(), tracked, sig)?),
         Op::Split { paragraph, at } => {
@@ -404,7 +414,13 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::TableStyle { paragraph, style } => json!(table_edit::table_style(docx, paragraph, style)?),
         Op::InsertNote { paragraph, at, text, endnote } => json!(crate::objects::insert_note(docx, paragraph, *at, text, *endnote, tracked, sig)?),
         Op::InsertImage { paragraph, at, place, picture } => json!(picture::insert(docx, paragraph, *at, *place, picture, tracked, sig)?),
-        Op::InsertImages { paragraph, at, place, images } => json!({"images": picture::insert_all(docx, paragraph, *at, *place, images, tracked, sig)?}),
+        Op::InsertImages { paragraph, at, place, images, over } => {
+            let from = match over {
+                Some(o) => delete_range(docx, paragraph, *at, &o.to, o.end, "", &[], tracked, sig)?,
+                None => Erased { paragraph: paragraph.clone(), at: *at, changes: Vec::new() },
+            };
+            json!({"images": picture::insert_all(docx, &from.paragraph, from.at, *place, images, tracked, sig)?, "changes": from.changes})
+        }
         Op::ReplaceImage { paragraph, index, picture } => json!(picture::replace(docx, paragraph, *index, picture, tracked, sig)?),
         Op::MoveImage { paragraph, index, to } => picture::shift(docx, paragraph, *index, to, tracked, sig)?,
         Op::DeleteImage { paragraph, index } => json!(crate::objects::delete_image(docx, paragraph, *index, tracked, sig)?),
@@ -649,12 +665,12 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
         out.push_str("\nSuivis :\n");
         for c in &model.changes {
             // Des rangées de tableau ajoutées ou barrées d'un geste, un tableau
-            // déplacé : une ligne pour tous ses suivis.
-            let table = c.group.filter(|g| model.changes.iter().any(|x| x.id == *g && x.leads_table()));
-            if table.is_some_and(|g| g != c.id) {
+            // déplacé, une image et sa ligne : une ligne pour tous ses suivis.
+            let lead = c.group.filter(|g| model.changes.iter().any(|x| x.id == *g && x.leads_gesture()));
+            if lead.is_some_and(|g| g != c.id) {
                 continue;
             }
-            let with: Vec<String> = model.changes.iter().filter(|x| table.is_some() && x.group == table && x.id != c.id).map(|x| format!("#{}", x.id)).collect();
+            let with: Vec<String> = model.changes.iter().filter(|x| lead.is_some() && x.group == lead && x.id != c.id).map(|x| format!("#{}", x.id)).collect();
             let with = if with.is_empty() { String::new() } else { format!(", d'un seul geste avec {}", with.join(" ")) };
             let _ = writeln!(out, "#{} {} {} {}{} « {} »{with}", c.id, c.kind, c.author, c.date.get(..10).unwrap_or(""), c.paragraph.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), c.text);
         }

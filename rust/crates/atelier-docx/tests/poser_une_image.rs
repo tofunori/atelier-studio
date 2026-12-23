@@ -74,15 +74,22 @@ fn page(d: &mut Docx) -> Vec<Value> {
 }
 
 /// Pose une image haute à `at` du paragraphe `to` et rend le texte de la page.
-/// En suivi, accepter donne la même page que sans lui, et refuser celle de
-/// départ, d'un coup ou un suivi à la fois ; rien que Word refuserait.
 fn pose(body: &[String], to: &str, at: usize, place: &str) -> Vec<String> {
+    posed(body, json!({"paragraph": to, "at": at, "place": place}))
+}
+
+/// Pose une image haute là où le dit `spot`, et rend le texte de la page. En
+/// suivi, accepter donne la même page que sans lui, et refuser celle de départ,
+/// d'un coup ou un suivi à la fois ; rien que Word refuserait.
+fn posed(body: &[String], mut spot: Value) -> Vec<String> {
+    spot["op"] = "insert_images".into();
+    spot["images"] = json!([{"path": "Carte.png", "data": data(300, 200)}]);
     let start = doc(body);
-    let op = json!({"op": "insert_image", "paragraph": to, "at": at, "place": place, "path": "Carte.png", "data": data(300, 200)});
     let mut plain = start.clone();
     let before = problems(&mut plain).unwrap();
-    let r = play(&mut plain, op.clone(), false, "Thierry");
+    let r = play(&mut plain, spot.clone(), false, "Thierry");
     assert_eq!(problems(&mut plain).unwrap(), before);
+    let r = &r["images"][0];
     assert_eq!(r["changes"], json!([]));
     let m = plain.model().unwrap();
     let home = m.paragraphs.iter().find(|p| r["paragraph"] == json!(p.id)).unwrap();
@@ -90,19 +97,34 @@ fn pose(body: &[String], to: &str, at: usize, place: &str) -> Vec<String> {
     assert_eq!(Some(json!(k)), Some(r["index"].clone()), "l'image est là où la réponse le dit");
 
     let mut d = start.clone();
-    let r = play(&mut d, op, true, "Thierry");
+    let r = play(&mut d, spot, true, "Thierry");
     assert_eq!(problems(&mut d).unwrap(), before);
     let mut mine: Vec<u32> = changes(&mut d).iter().map(|c| c.id).collect();
     mine.sort_unstable();
-    let mut told: Vec<u32> = r["changes"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+    let mut told: Vec<u32> = [&r["changes"], &r["images"][0]["changes"]].iter().flat_map(|l| l.as_array().unwrap()).map(|v| v.as_u64().unwrap() as u32).collect();
     told.sort_unstable();
     assert_eq!(told, mine, "la réponse dit tous les suivis posés");
+    // Seule sur sa ligne, elle ne fait qu'un geste avec sa ligne.
+    let m = d.model().unwrap();
+    let home = m.paragraphs.iter().find(|p| r["images"][0]["paragraph"] == json!(p.id)).unwrap();
+    if let [image] = &home.segments[..] {
+        let new: Vec<&Change> = m.changes.iter().filter(|c| mine.contains(&c.id) && !c.kind.ends_with("del")).collect();
+        assert!(new.iter().all(|c| c.group == image.change), "{new:?}");
+        assert_eq!(new.iter().find(|c| Some(c.id) == image.change).unwrap().text, "image");
+        for (c, decision) in new.iter().flat_map(|c| [(c, "accept"), (c, "reject")]) {
+            let mut d = d.clone();
+            play(&mut d, json!({"op": decision, "id": c.id}), true, "Thierry");
+            assert_eq!(changes(&mut d).len(), mine.len() - new.len(), "un seul clic la décide, par n'importe lequel de ses suivis");
+        }
+    }
     let mut accepted = d.clone();
     play(&mut accepted, json!({"op": "accept_all"}), true, "Thierry");
     assert_eq!(page(&mut accepted), page(&mut plain), "accepter donne la même page que sans suivi");
     let mut one_by_one = d.clone();
     for id in told {
-        play(&mut one_by_one, json!({"op": "reject", "id": id}), true, "Thierry");
+        if changes(&mut one_by_one).iter().any(|c| c.id == id) {
+            play(&mut one_by_one, json!({"op": "reject", "id": id}), true, "Thierry");
+        }
     }
     play(&mut d, json!({"op": "reject_all"}), true, "Thierry");
     for d in [&mut d, &mut one_by_one] {
@@ -110,6 +132,16 @@ fn pose(body: &[String], to: &str, at: usize, place: &str) -> Vec<String> {
         assert_eq!(problems(d).unwrap(), before);
     }
     texts(&mut plain)
+}
+
+#[test]
+fn a_la_place_de_la_selection() {
+    let body = [text("Un deux trois."), text("Quatre."), text("Cinq."), table(&["Zone", "Fonte"], 3000), text("Fin.")];
+    let over = |from: &str, at: usize, to: &str, end: usize, place: &str| posed(&body, json!({"paragraph": from, "at": at, "place": place, "over": {"to": to, "end": end}}));
+    assert_eq!(over("p0", 3, "p0", 7, "line"), ["Un ▣ trois.", "Quatre.", "Cinq.", "Zone", "Fonte", "Fin."], "un mot");
+    assert_eq!(over("p1", 0, "p1", 7, "auto"), ["Un deux trois.", "▣", "Cinq.", "Zone", "Fonte", "Fin."], "un paragraphe");
+    assert_eq!(over("p0", 3, "p2", 0, "line"), ["Un ▣Cinq.", "Zone", "Fonte", "Fin."], "d'un paragraphe à l'autre");
+    assert_eq!(over("p3", 0, "p3", 4, "line"), ["Un deux trois.", "Quatre.", "Cinq.", "▣", "Fonte", "Fin."], "le texte d'une cellule");
 }
 
 #[test]
@@ -205,7 +237,7 @@ fn elle_tient_dans_la_place_qu_elle_a() {
     assert_eq!(place(&body, "p0", 1248, 624), (624, 312), "la largeur du texte");
     assert_eq!(place(&body, "p0", 400, 1600), (200, 800), "la hauteur de la page, moins une légende");
     // 3 000 twips = 200 px, moins les marges de la cellule (5,4 pt de chaque côté).
-    assert_eq!(place(&body, "p2", 1000, 500), (185, 92), "sa cellule");
+    assert_eq!(place(&body, "p2", 1000, 500), (186, 93), "sa cellule");
     // Deux colonnes de texte, dans la première section seulement.
     let two = styled("Colonnes.", "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/><w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr>");
     let body = [text("Un."), two, text("Deux.")];
@@ -216,7 +248,7 @@ fn elle_tient_dans_la_place_qu_elle_a() {
     let mut d = doc(&[text("Un."), table(&["Zone", ""], 3000)]);
     play(&mut d, json!({"op": "insert_image", "paragraph": "p2", "at": 0, "data": data(100, 50)}), false, "Thierry");
     let r = play(&mut d, json!({"op": "resize_image", "paragraph": "p2", "index": 0, "width": 900}), false, "Thierry");
-    assert_eq!((r["width"].clone(), r["height"].clone()), (json!(185), json!(92)));
+    assert_eq!((r["width"].clone(), r["height"].clone()), (json!(186), json!(93)));
 }
 
 #[test]
@@ -244,6 +276,20 @@ fn plusieurs_images_d_un_geste_restent_dans_l_ordre() {
                 p.segments.iter().filter(|s| s.media.is_some()).nth(a["index"].as_u64().unwrap() as usize).unwrap().alt.clone().unwrap()
             }).collect();
             assert_eq!(alts, ["a.png", "b.png", "La carte"], "{to} {at} {place} {tracked}");
+            if tracked && place != "line" {
+                // Chacune se décide avec sa ligne, sans toucher aux autres.
+                let leads: Vec<u32> = m.changes.iter().filter(|c| c.group == Some(c.id)).map(|c| c.id).collect();
+                assert_eq!(leads.len(), 3);
+                for (k, id) in leads.into_iter().enumerate() {
+                    let mut d = d.clone();
+                    play(&mut d, json!({"op": "reject", "id": id}), true, "Thierry");
+                    let left = changes(&mut d);
+                    assert_eq!((texts(&mut d).len(), left.iter().filter(|c| c.group == Some(c.id)).count()), (want.len() - usize::from((to, k) != ("p1", 2)), 2), "{to} {at} {place}");
+                    // La ligne vide de départ reste à la dernière ; la coupure d'un
+                    // texte n'est à aucune des trois.
+                    assert_eq!(left.iter().filter(|c| c.group.is_none()).count(), usize::from(at == 3), "{left:?}");
+                }
+            }
             play(&mut d, json!({"op": "reject_all"}), true, "Thierry");
             if tracked {
                 assert_eq!(page(&mut d), start, "{to} {at} {place}");

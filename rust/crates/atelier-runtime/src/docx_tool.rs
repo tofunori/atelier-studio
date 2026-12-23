@@ -823,7 +823,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let index = figure_index(req)?;
         let fig = str_arg(req, "figure").ok_or("figure manquant : chemin de la nouvelle image dans le projet")?;
         let bytes = Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?);
-        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: "figure" };
+        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: "image" };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             let picture = Picture { path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: Some(bytes.clone()) };
             let mut r = ops::apply(d, &Op::ReplaceImage { paragraph: paragraph.clone(), index, picture }, true, &sig)?;
@@ -840,7 +840,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
             bytes = Some(Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?));
         }
         let (paragraph, occurrence) = (str_arg(req, "paragraph").map(str::to_string), usize_arg(req, "occurrence"));
-        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: if action == "insert_note" { "note" } else { "figure" } };
+        let origin = atelier_docx::history::Origin { source: "agent", author: &sig.author, label: if action == "insert_note" { "note" } else { "image" } };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             let (p, at) = ops::place_after(d, paragraph.as_deref(), &find, occurrence)?;
             let op = if action == "insert_note" {
@@ -1636,15 +1636,15 @@ mod tests {
         assert!(later.get(lim::BRIDGE_IMAGES_KEY).is_none(), "{later}");
 
         // Un graphique d'Excel : dessiné comme sur la surface, puis en PNG au
-        // double de son cadre (624 × 345), le côté long borné à 1200 px.
+        // double de son cadre (624 × 346), le côté long borné à 1200 px.
         with_chart(&path);
         let out = run(root, "claude", "images", &json!({"path": "article.docx", "paragraph": "p10"})).unwrap();
         assert_eq!(out["images"][0]["kind"], "graphique Excel", "{out}");
-        assert_eq!(out["images"][0]["frame"], "624×345 px");
+        assert_eq!(out["images"][0]["frame"], "624×346 px");
         let att = &out[lim::BRIDGE_IMAGES_KEY][0];
         assert_eq!(att["mimeType"], "image/png");
         let png = base64::engine::general_purpose::STANDARD.decode(att["data"].as_str().unwrap()).unwrap();
-        assert_eq!(png_size(&png), (1200, 663));
+        assert_eq!(png_size(&png), (1200, 665));
         // Du dessin, pas une page blanche : la courbe bleue est là.
         let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
         dec.set_transformations(png::Transformations::EXPAND);

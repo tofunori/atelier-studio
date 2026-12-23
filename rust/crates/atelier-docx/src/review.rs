@@ -56,11 +56,11 @@ pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<
             decide_set(docx, &rows.ids, decision)?;
             return Ok(rows.ids);
         }
-        // Une image passée d'une ligne à une autre : barrée ici, ajoutée là.
-        let both = crate::figure::shifted(docx, node, id)?;
-        if !both.is_empty() {
-            decide_set(docx, &both, decision)?;
-            return Ok(both);
+        // Une image passée d'une ligne à une autre, ou ajoutée avec sa ligne.
+        let mates = crate::figure::mates(docx, node, id)?;
+        if !mates.is_empty() {
+            decide_set(docx, &mates, decision)?;
+            return Ok(mates);
         }
         let mut group = math_group(node);
         let out = settle_marks(&src, &marks, decision)?;

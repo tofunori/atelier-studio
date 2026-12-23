@@ -13,7 +13,7 @@ use crate::model::{Sheet, flush_tables};
 use crate::moving::{attr_edit, own_runs};
 use crate::objects::{EMU_PX, max_docpr, nth_figure, picture_run, sniff};
 use crate::story::{Scope, local_index, parse_ref, ranked};
-use crate::structure::{has_section, marker, open_at, own_mark, reads};
+use crate::structure::{has_section, mark_struck, marker, open_at, own_mark, reads};
 use crate::tables::{Frame, cell_of};
 use crate::walk::{self, RevKind};
 use crate::xml::{self, is_w, w_attr, w_child, w_in};
@@ -281,7 +281,8 @@ fn lay(docx: &mut Docx, paragraph: &str, at: usize, place: Place, tall: bool, ru
         let changes = edit::insert_raw(docx, &here, at, run, tracked, sig)?.changes;
         return Ok(Seat { paragraph: here, index, at, changes, own });
     }
-    if t.inline.pieces.is_empty() {
+    // Une ligne vide la reçoit, ou une ligne dont tout le texte est barré.
+    if len == 0 && (t.inline.pieces.is_empty() || !mark_struck(p)) {
         drop(doc);
         return into_empty(docx, &here, run, false, tracked, sig);
     }
