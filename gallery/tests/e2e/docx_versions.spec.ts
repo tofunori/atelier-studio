@@ -256,6 +256,34 @@ test('docx: une version prend la place du document, puis le document revient là
   await expect(titles(page)).toHaveText(['Maintenant', 'Toi', 'Toi', 'Claude', 'Reçue de Marie Roy'], {timeout: 15_000});
 });
 
+test('docx: ce qu\'on vient de taper s\'écrit avant qu\'une version prenne la page', async ({page, project}) => {
+  const {doc, edited} = await story(page, project);
+  await open(page, doc);
+  await openList(page);
+  await bring(page, edited[0], 100);
+  const {idx} = await mark(page, edited);
+  // Le serveur tarde : effacer d'un paragraphe à l'autre l'attend, et la frappe attend son tour.
+  let answer = () => {};
+  const late = new Promise<void>((r) => { answer = r; });
+  await page.route('**/docx/op', async (route) => { await late; await route.continue(); });
+  await page.evaluate((k) => {
+    const [a, b] = [k, k + 1].map((i) => document.createTreeWalker(document.querySelector(`#paper .d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT).nextNode() as Text);
+    document.getElementById('paper')!.focus({preventScroll: true});
+    getSelection()!.setBaseAndExtent(a, a.length - 4, b, 4);
+  }, idx);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('Ici ');
+  await row(page, CLAUDE).click();
+  await calm(page);
+  await expect(page.locator('body')).not.toHaveClass(past);
+  answer();
+  await expect(page.locator('body')).toHaveClass(past);
+  await expect(page.locator('#paper')).not.toContainText('Ici ');
+  expect((await doc.text()).some((t) => t.includes('Ici '))).toBe(true);
+  await bar(page, 'back').click();
+  await expect(page.locator('#paper .ins', {hasText: 'Ici'})).toBeInViewport();
+});
+
 test('docx: devant une version, aucun geste n\'écrit dans le document', async ({page, project}) => {
   const {doc} = await story(page, project);
   await open(page, doc);
