@@ -1873,6 +1873,14 @@ test('docx: le bouton Commentaires ferme la marge, le choix tient au rechargemen
 });
 
 test('docx: dans l\'app, le bouton Commentaires élargit le panneau de la place de la marge et le rend en la fermant', async ({page, project}) => {
+  // L'image qui coupe les feuilles arrive toujours après la demande de place :
+  // l'ordre où la page, encore sans barre de défilement, demandait 6 px de
+  // moins et s'ouvrait à 84 %.
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => cb.name === 'runLines' ? -setTimeout(() => raf(cb), 60) : raf(cb);
+    window.cancelAnimationFrame = (id) => { if (id < 0) clearTimeout(-id); else caf(id); };
+  });
   // L'hôte joue le rôle de l'app : il élargit l'iframe de ce qu'elle demande.
   const src = `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`;
   await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
