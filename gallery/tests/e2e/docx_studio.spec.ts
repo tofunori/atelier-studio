@@ -1984,6 +1984,76 @@ test('docx: dans l\'app, le bouton Commentaires élargit le panneau de la place 
   await expect(page.locator('#f')).toHaveCSS('width', '800px');
 });
 
+test('docx: dans l\'app, fermer la marge rend toute la largeur, même accordée en partie, et la page ne glisse pas', async ({page, project}) => {
+  await page.request.post(`${project.url}/docx/prefs`, {data: {author: 'Thierry'}});
+  await page.setViewportSize({width: 1600, height: 900});
+  // L'hôte élargit comme l'app (useDocxPaneRequests) : en 200 ms, et pas au-delà de `max`.
+  await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:800px;height:880px"></iframe><script>{
+    window.max = 1600;
+    window.asks = [];
+    const f = document.getElementById('f');
+    let back = null;
+    const go = (to, done) => {
+      const from = f.offsetWidth, t0 = performance.now();
+      const step = (now) => { const k = Math.max(0, Math.min(1, (now - t0) / 200)); f.style.width = from + (to - from) * (1 - (1 - k) ** 3) + 'px'; if (k < 1) requestAnimationFrame(step); else done(); };
+      requestAnimationFrame(step);
+    };
+    addEventListener('message', (e) => {
+      if (e.data?.type !== 'atelier-docx-pane') return;
+      const {action, px, whole} = e.data, w = f.offsetWidth, to = Math.min(max, w + px);
+      asks.push(action);
+      const say = (ok, moved) => e.source.postMessage({type: 'atelier-docx-pane-done', action, ok, moved}, '*');
+      if (action === 'widen') { if (to <= w || (whole && to < w + px)) say(false, false); else { back ??= w; go(to, () => say(to >= w + px, true)); } }
+      else if (back === null) say(false, false);
+      else { const was = back; back = null; go(was, () => say(true, true)); }
+    });
+  }</script></body>`);
+  await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`);
+  const view = page.frameLocator('#f'), body = view.locator('body'), btn = view.locator('#btnLane');
+  const frame = (await (await page.locator('#f').elementHandle())!.contentFrame())!;
+  const wide = () => page.locator('#f').evaluate((f) => (f as HTMLElement).offsetWidth);
+  const asks = () => page.evaluate(() => (window as unknown as {asks: string[]}).asks.join());
+  const rest = async () => {
+    await expect(body).not.toHaveClass(/lane-in|lane-out|lane-gone|stretching/);
+    await frame.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+  await expect.poll(asks).toBe('widen');
+  await expect.poll(wide).toBeGreaterThan(1000);
+  await rest();
+  await btn.click();
+  await expect.poll(wide).toBe(800);
+  await rest();
+
+  // Toute la place : la page est la même avant, pendant et après.
+  await btn.click();
+  await expect.poll(wide).toBeGreaterThan(1000);
+  await rest();
+  await frame.evaluate(() => {
+    const w = window as unknown as {lefts: number[]; stop: boolean}, p = document.getElementById('paper')!;
+    w.lefts = []; w.stop = false;
+    const look = () => { w.lefts.push(p.getBoundingClientRect().left); if (!w.stop) requestAnimationFrame(look); };
+    look();
+  });
+  await btn.click();
+  await expect.poll(wide).toBe(800);
+  await rest();
+  const lefts = await frame.evaluate(() => { const w = window as unknown as {lefts: number[]; stop: boolean}; w.stop = true; return w.lefts; });
+  expect(lefts.length).toBeGreaterThan(5);
+  expect(Math.max(...lefts) - Math.min(...lefts), lefts.map(Math.round).join(' ')).toBeLessThan(2);
+
+  // Une part seulement : la marge passe par-dessus la page, et rend cette part aussi.
+  await page.evaluate(() => { (window as unknown as {max: number}).max = 890; });
+  await btn.click();
+  await expect.poll(wide).toBe(890);
+  await rest();
+  await expect(body).toHaveClass(/lane-over/);
+  await btn.click();
+  await expect.poll(wide).toBe(800);
+  await rest();
+  await expect(body).toHaveClass(/no-lane/);
+  expect(await asks()).toBe('widen,restore,widen,restore,widen,restore');
+});
+
 test('docx: dans l\'app, une marge fermée par Thierry ne se rouvre pas seule à l\'ouverture', async ({page, project}) => {
   // Hôte servi par la galerie elle-même : l'iframe garde son stockage (sous
   // about:blank, il lui est refusé).
