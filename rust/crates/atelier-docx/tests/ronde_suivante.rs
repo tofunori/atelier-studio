@@ -93,7 +93,7 @@ fn sent() -> Docx {
 fn back(ret: &mut Docx, copy: Option<&mut Docx>, me: &[&str]) -> Feedback {
     let copy = copy.map(|c| c.model().unwrap());
     let me: Vec<String> = me.iter().map(|m| m.to_string()).collect();
-    feedback::import_since(ret, &Sent { copy: copy.as_ref(), me: &me }, &tex()).unwrap()
+    feedback::import_since(ret, &Sent { copy: copy.as_ref(), me: &me, near: false }, &tex()).unwrap()
 }
 
 /// Le retour : une réponse, un mot suivi, un mot changé sans suivi, un mot de
@@ -101,7 +101,7 @@ fn back(ret: &mut Docx, copy: Option<&mut Docx>, me: &[&str]) -> Feedback {
 fn returned() -> Docx {
     let mut all = FIRST.to_vec();
     all.push((4, "Camille Roy", 18, "Then say so.", Some(1)));
-    all.push((5, "Camille Roy", 18, "Is that new?", None));
+    all.push((5, "Camille Roy", 19, "Is that new?", None));
     docx(
         &[
             format!("{}{}{}", text("Glaciers darken in "), under(&[1, 2, 4], "summer"), text(" when smoke arrives.")),
@@ -142,6 +142,23 @@ fn an_answer_in_an_old_thread_brings_the_thread_with_it() {
     assert!(!c.done);
     let past: Vec<(&str, bool)> = f.past.iter().map(|p| (p.text.as_str(), p.closed)).collect();
     assert_eq!(past, [("Which summers?", true), ("Source?", false)]);
+}
+
+#[test]
+fn an_old_answer_stays_open_until_i_reply() {
+    let thread = |last: Option<Said<'static>>| -> Docx {
+        let mut said = FIRST.to_vec();
+        said.push((4, "Camille Roy", 9, "Then say so.", Some(1)));
+        said.extend(last);
+        docx(&[format!("{}{}", under(&[1], "Glaciers darken"), text(" in summer when smoke arrives."))], &said, &[])
+    };
+    let open = |last: Option<Said<'static>>| -> Vec<(String, bool)> {
+        let f = back(&mut thread(last), Some(&mut thread(last)), &["Alex Martin"]);
+        f.past.into_iter().map(|p| (p.text, p.closed)).collect()
+    };
+    let said = |second: bool| [("Which summers?".to_string(), true), ("Then say so.".to_string(), second), ("Source?".to_string(), false)];
+    assert_eq!(open(None), said(false));
+    assert_eq!(open(Some((6, "Alex Martin", 10, "Done.", Some(1)))), said(true));
 }
 
 #[test]
@@ -242,4 +259,97 @@ fn a_comment_in_a_footnote_goes_to_its_call() {
     let f = back(&mut ret, None, &["Alex Martin"]);
     assert_eq!(f.comments.len(), 1);
     assert!(f.comments[0].place.text.starts_with("The model converges"), "{:?}", f.comments[0].place);
+}
+
+#[test]
+fn an_edit_keeps_its_key_whatever_it_is_compared_to() {
+    let me = ["Alex Martin".to_string()];
+    let keys = |copy: Option<&mut Docx>, tex: &str| -> Vec<(String, bool)> {
+        let copy = copy.map(|c| c.model().unwrap());
+        let tex = feedback::read_tex(Path::new("/m.tex"), &|_| Some(tex.to_string()));
+        let f = feedback::import_since(&mut returned(), &Sent { copy: copy.as_ref(), me: &me, near: false }, &tex).unwrap();
+        f.edits.iter().map(|e| (e.key.clone(), e.untracked)).collect()
+    };
+    let compared = keys(Some(&mut sent()), TEX);
+    // Un mot suivi, puis un mot changé sans suivi.
+    assert_eq!(compared.iter().map(|k| k.1).collect::<Vec<_>>(), [false, true]);
+    assert_ne!(compared[0].0, compared[1].0);
+    assert_eq!(keys(None, TEX), [compared[0].clone()]);
+    // L'auteur a repris la phrase entre-temps.
+    assert_eq!(keys(Some(&mut sent()), &TEX.replace("in early June", "well before the melt")), compared);
+}
+
+#[test]
+fn the_same_sentence_changed_twice_has_two_keys() {
+    let paras = |word: &str| -> Vec<String> { (0..2).map(|_| text(&format!("Snow {word} the ice in early June."))).collect() };
+    let f = back(&mut docx(&paras("hides"), &[], &[]), Some(&mut docx(&paras("covers"), &[], &[])), &["Alex Martin"]);
+    let keys: Vec<&str> = f.edits.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[1], format!("{}x2", keys[0]));
+    // La même phrase, changée autrement : seule la fin diffère.
+    let other = feedback::edit_key("Snow covers the ice in early June.", "Snow buries the ice in early June.");
+    let [before, after] = feedback::key_halves(&other);
+    for key in keys {
+        let halves = feedback::key_halves(key);
+        assert!(halves[0] == before && halves[1].is_some() && halves[1] != after);
+    }
+    // Une phrase ajoutée ne part de rien, une phrase retirée n'en laisse pas.
+    assert_eq!(feedback::key_halves(&feedback::edit_key("", "")), [None, None]);
+}
+
+#[test]
+fn a_copy_tells_when_he_began() {
+    let me = ["Alex Martin".to_string()];
+    let far = feedback::closeness(&returned().model().unwrap(), &sent().model().unwrap(), &me);
+    assert_eq!(far.since, "2026-12-18T09:03:00Z");
+    assert_eq!((far.shared, far.missing, far.apart, far.fresh, far.tracked), (3, 0, 1, 4, 2));
+    assert!(!far.is_stranger() && !far.has_it_all());
+    let same = feedback::closeness(&sent().model().unwrap(), &sent().model().unwrap(), &me);
+    assert!(same.has_it_all() && same.since.is_empty());
+}
+
+#[test]
+fn a_copy_pruned_from_the_return_gives_itself_away() {
+    let me = ["Alex Martin".to_string()];
+    // Le retour, dont l'auteur a retiré le premier commentaire neuf.
+    let mut kept = FIRST.to_vec();
+    kept.push((5, "Camille Roy", 19, "Is that new?", None));
+    let body = [text("Glaciers darken in summer when smoke arrives."), format!("{}{}", under(&[5], "The model"), text(" converges in every zone."))];
+    let mut pruned = docx(&body, &kept, &[]);
+    assert!(feedback::closeness(&returned().model().unwrap(), &pruned.model().unwrap(), &me).pruned);
+    assert!(!feedback::closeness(&returned().model().unwrap(), &sent().model().unwrap(), &me).pruned);
+}
+
+#[test]
+fn a_neighbouring_copy_only_dates_the_marks() {
+    let copy = sent().model().unwrap();
+    let me = ["Alex Martin".to_string()];
+    let f = feedback::import_since(&mut returned(), &Sent { copy: Some(&copy), me: &me, near: true }, &tex()).unwrap();
+    // Le mot changé sans suivi n'est peut-être pas de lui.
+    assert_eq!(f.edits.iter().map(|e| e.after.as_str()).collect::<Vec<_>>(), ["Snow hides the ice in early June."]);
+    assert_eq!(f.comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Then say so.", "Is that new?"]);
+    assert_eq!((f.compared, f.untracked, f.past.len()), (true, 0, 2));
+}
+
+#[test]
+fn another_document_is_not_his_return() {
+    let read = |tex: &str| feedback::read_tex(Path::new("/m.tex"), &|_| Some(tex.to_string()));
+    let mut ret = returned();
+    assert!(!feedback::import(&mut ret, &read(TEX)).unwrap().overlap.is_stranger());
+    let other = "\\begin{document}\nBirds migrate along the coast every autumn, and most of them follow rivers toward warmer wetlands where food remains plentiful until spring.\n\\end{document}\n";
+    assert!(feedback::import(&mut ret, &read(other)).unwrap().overlap.is_stranger());
+}
+
+#[test]
+fn a_copy_without_its_pictures_still_reads_the_same() {
+    let mut full = common::open("christophe");
+    let light = full.text_only().unwrap();
+    assert!(light.len() < full.original_bytes().len());
+    assert!(common::entries(&light).iter().all(|(name, _)| !name.contains("media/")));
+    let mut light = Docx::from_bytes(light).unwrap();
+    let (a, b) = (full.model().unwrap(), light.model().unwrap());
+    let read = |m: &atelier_docx::model::DocModel| -> Vec<(String, usize)> { m.paragraphs.iter().map(|p| (p.text.clone(), p.segments.len())).collect() };
+    assert_eq!(read(&a), read(&b));
+    assert_eq!((a.comments.len(), a.changes.len()), (b.comments.len(), b.changes.len()));
+    assert_eq!(full.identity().unwrap(), light.identity().unwrap());
 }

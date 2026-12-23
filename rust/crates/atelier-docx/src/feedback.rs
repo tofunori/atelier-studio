@@ -38,10 +38,10 @@ mod merge;
 mod round;
 mod tex;
 mod word;
-pub use edits::Edit;
+pub use edits::{Edit, edit_key, key_halves};
 pub use labels::{Label, read_labels};
 pub use latex::Reference;
-pub use round::{Closeness, Past, Sent, closeness, same_person};
+pub use round::{Closeness, Past, Sent, closeness, is_mine, same_person};
 pub use tex::{TexFile, TexText, TexToken, read_tex};
 
 // ---------------------------------------------------------------------------
@@ -300,6 +300,22 @@ pub struct Feedback {
     /// Ses suivis d'une ronde d'avant encore dans la copie envoyée :
     /// (auteur, date à la minute).
     pub pending: Vec<(String, String)>,
+    pub overlap: Overlap,
+}
+
+/// Ce que le .docx et le .tex ont en commun, en mots.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Overlap {
+    pub shared: usize,
+    pub word: usize,
+    pub tex: usize,
+}
+
+impl Overlap {
+    /// Un autre document : ni l'un ni l'autre ne se reconnaît dans l'autre.
+    pub fn is_stranger(&self) -> bool {
+        self.shared * 10 < self.word.min(self.tex) * 3
+    }
 }
 
 impl Place {
@@ -387,29 +403,6 @@ pub fn marks(document_xml: &str) -> Marks {
     out
 }
 
-/// Qui a enregistré le document en dernier, et quand (heure locale, comme
-/// les dates de Word).
-fn saved(docx: &mut Docx) -> Result<(String, String)> {
-    let Some(core) = docx.part("docProps/core.xml")? else {
-        return Ok(Default::default());
-    };
-    let Ok(doc) = xml::parse(&core) else {
-        return Ok(Default::default());
-    };
-    let text = |name: &str| -> String {
-        doc.descendants()
-            .find(|n| n.tag_name().name() == name)
-            .and_then(|n| n.text())
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    };
-    let at = chrono::DateTime::parse_from_rfc3339(&text("modified"))
-        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%dT%H:%M:%SZ").to_string())
-        .unwrap_or_default();
-    Ok((text("lastModifiedBy"), at))
-}
-
 /// Lit le retour du relecteur et place ses commentaires dans le .tex.
 pub fn import(docx: &mut Docx, tex: &TexText) -> Result<Feedback> {
     import_since(docx, &Sent::default(), tex)
@@ -419,8 +412,8 @@ pub fn import(docx: &mut Docx, tex: &TexText) -> Result<Feedback> {
 pub fn import_since(docx: &mut Docx, sent: &Sent, tex: &TexText) -> Result<Feedback> {
     let model = docx.model()?;
     let marks = marks(docx.document_xml());
-    let (by, at) = saved(docx)?;
-    let round = round::isolate(model, sent, (&by, &at));
+    let last = docx.identity()?;
+    let round = round::isolate(model, sent, (&last.saved_by, &last.saved_at));
     Ok(place(round, &marks, tex, sent))
 }
 
@@ -613,6 +606,12 @@ fn place(round: round::Isolated, marks: &Marks, tex: &TexText, sent: &Sent) -> F
     }
     // Réponse dont le parent manque : traitée comme un commentaire.
     counts.placed = comments.len() + counts.replies;
+    let words = || (0..doc.units.len()).filter(|&u| doc.units[u].is_word());
+    let overlap = Overlap {
+        shared: words().filter(|&u| page.atom[u].is_some()).count(),
+        word: words().count(),
+        tex: tex.tokens.len(),
+    };
     let edits = edits::edits(model, &page, &reviewer);
     Feedback {
         edits,
@@ -650,6 +649,7 @@ fn place(round: round::Isolated, marks: &Marks, tex: &TexText, sent: &Sent) -> F
             .count(),
         past,
         pending,
+        overlap,
     }
 }
 

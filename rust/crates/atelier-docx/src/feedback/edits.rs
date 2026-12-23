@@ -15,18 +15,22 @@
 
 use super::latex::render;
 use super::merge::{Merge, Page};
+use super::round::UNTRACKED_FROM;
 use super::word::{Shape, Unit, is_abbreviation, is_closer, is_panel, text_of, words_of};
 use super::{Fit, Place, Why, line_span};
 use crate::model::DocModel;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ops::Range;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Edit {
-    /// Rang dans le document (1, 2…), le même à chaque lecture du .docx quoi
-    /// que devienne le .tex.
+    /// Rang dans le document (1, 2…).
     pub n: usize,
+    /// [`edit_key`] : la même à chaque lecture du .docx, quoi que devienne le
+    /// .tex et quelle que soit la copie envoyée à laquelle on le compare.
+    pub key: String,
     /// apply, done, changed, note
     pub status: &'static str,
     /// La phrase telle qu'il l'a lue ; celle du .tex si l'auteur l'a reprise
@@ -44,7 +48,25 @@ pub struct Edit {
     pub why: Option<Why>,
     pub author: String,
     pub date: String,
+    /// Aucune marque dans Word : vue en comparant à la copie envoyée.
+    pub untracked: bool,
     pub place: Place,
+}
+
+/// Longueur de chaque moitié d'une clé.
+const HALF: usize = 10;
+
+/// Reconnaît une retouche d'un fichier à l'autre : l'empreinte de la phrase
+/// avant, puis après ([`key_halves`]).
+pub fn edit_key(before: &str, after: &str) -> String {
+    let half = |text: &str| if text.is_empty() { "0".repeat(HALF) } else { hex::encode(&Sha256::digest(text)[..HALF / 2]) };
+    half(before) + &half(after)
+}
+
+/// La phrase d'avant et celle d'après, telles que la clé les reconnaît ;
+/// `None` : il n'y en a pas (phrase ajoutée, phrase retirée).
+pub fn key_halves(key: &str) -> [Option<&str>; 2] {
+    [0..HALF, HALF..2 * HALF].map(|half| key.get(half).filter(|h| h.contains(|c| c != '0')))
 }
 
 /// Minuscules ASCII sans accents ni ponctuation : « Sierra-Hernández » →
@@ -150,6 +172,7 @@ pub(super) fn edits(model: &DocModel, page: &Page, reviewer: &str) -> Vec<Edit> 
     let sentences = &page.doc.sentences;
     let mut n = 0;
     let mut out = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for (k, s) in sentences.iter().enumerate() {
         // Une phrase déplacée compte une fois, à la première des deux places.
         if s.shape == Shape::Same || matches!(s.shape, Shape::Moved(Some(twin)) if twin < k) {
@@ -173,17 +196,23 @@ pub(super) fn edits(model: &DocModel, page: &Page, reviewer: &str) -> Vec<Edit> 
             *by.entry(author).or_default() += 1;
             date = date.max(at);
         }
-        let (before, after) = verdict.shown.unwrap_or_else(|| {
-            let text = (text_of(&page.doc.units[s.old.clone()]), text_of(&s.new));
-            match s.shape {
-                // Une phrase déplacée se montre telle quelle, sans rouge ni vert.
-                Shape::Moved(_) if text.0.is_empty() => (text.1.clone(), text.1),
-                Shape::Moved(_) => (text.0.clone(), text.0),
-                _ => text,
-            }
+        let text = (text_of(&page.doc.units[s.old.clone()]), text_of(&s.new));
+        let mut key = edit_key(&text.0, &text.1);
+        let twins = seen.entry(key.clone()).or_default();
+        *twins += 1;
+        if *twins > 1 {
+            key = format!("{key}x{twins}");
+        }
+        let (before, after) = verdict.shown.unwrap_or(match s.shape {
+            // Une phrase déplacée se montre telle quelle, sans rouge ni vert.
+            Shape::Moved(_) if text.0.is_empty() => (text.1.clone(), text.1),
+            Shape::Moved(_) => (text.0.clone(), text.0),
+            _ => text,
         });
         out.push(Edit {
             n,
+            key,
+            untracked: ids().next().is_some() && ids().all(|id| *id >= UNTRACKED_FROM),
             status: verdict.status,
             diff: word_diff(&before, &after),
             before,

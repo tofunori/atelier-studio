@@ -261,11 +261,12 @@ impl<'a> Page<'a> {
         said_of(atoms.into_iter().map(|k| &self.tex.atoms[k]), |a| self.tex.source(a))
     }
 
-    /// Un atome tel que l'auteur le lit, avec les mots de Word s'il en vient.
+    /// Un atome tel que l'auteur le lit : ses mots à lui, et la ponctuation,
+    /// les citations et les équations telles que Word les montre.
     fn shown(&self, k: usize) -> String {
         let a = &self.tex.atoms[k];
         match (self.units.get(&k), a.kind) {
-            (Some(r), _) if self.atom[r.start] == Some(k) => self.doc.units[r.clone()].iter().map(|u| u.text.as_str()).collect(),
+            (Some(r), kind) if kind != Kind::Word && self.atom[r.start] == Some(k) => self.doc.units[r.clone()].iter().map(|u| u.text.as_str()).collect(),
             (_, Kind::Space) => " ".into(),
             (_, Kind::Math) => pretty(&a.shown),
             (_, Kind::Cite) => format!("[{}]", a.shown.replace(',', ", ")),

@@ -31,13 +31,17 @@ use std::ops::Range;
 
 /// Premier numéro des suivis reconstitués (retouches faites sans suivi) :
 /// Word numérote les siens à partir de zéro.
-const UNTRACKED_FROM: u32 = 0xF000_0000;
+pub(super) const UNTRACKED_FROM: u32 = 0xF000_0000;
 
 /// Ce qu'on sait de l'envoi au moment de lire le retour.
 #[derive(Default, Clone, Copy)]
 pub struct Sent<'a> {
     /// La copie envoyée au relecteur ; `None` : introuvable.
     pub copy: Option<&'a DocModel>,
+    /// Ce n'est peut-être qu'une version voisine : elle dit quelles marques
+    /// datent d'une ronde d'avant, mais une différence de texte sans suivi ne
+    /// prouve pas que le relecteur a retouché le passage.
+    pub near: bool,
     /// Signatures de l'auteur du manuscrit. Vide : inconnues, tout ce que
     /// porte le retour est au relecteur.
     pub me: &'a [String],
@@ -50,14 +54,14 @@ impl Sent<'_> {
     }
 }
 
-/// Un commentaire du relecteur venu d'une ronde d'avant.
+/// Un commentaire ou une réponse du relecteur, venus d'une ronde d'avant.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Past {
     pub author: String,
     pub date: String,
     pub text: String,
-    /// L'auteur y a répondu, l'un des deux l'a résolu, ou sa suite est dans
-    /// cette ronde.
+    /// L'auteur y a répondu depuis, l'un des deux a résolu le fil, ou sa suite
+    /// est dans cette ronde.
     pub closed: bool,
 }
 
@@ -75,7 +79,8 @@ pub fn same_person(a: &str, b: &str) -> bool {
     !few.is_empty() && few.iter().all(|w| many.contains(w))
 }
 
-fn is_mine(me: &[String], name: &str) -> bool {
+/// Signé de l'auteur du manuscrit (`me`), ou d'un agent qui écrit pour lui.
+pub fn is_mine(me: &[String], name: &str) -> bool {
     !me.is_empty() && (is_agent(name) || me.iter().any(|m| same_person(m, name)))
 }
 
@@ -690,21 +695,18 @@ pub(super) fn isolate(ret: DocModel, sent: &Sent, saved: (&str, &str)) -> Isolat
     .or_else(|| reviewer_of(ret.comments.iter().map(|c| c.author.as_str()).filter(|n| !mine(n))))
     .unwrap_or_default();
 
-    let threads = |root: &Comment| -> Vec<&Comment> { ret.comments.iter().filter(|r| r.parent == Some(root.id)).collect() };
-    let past = ret
-        .comments
-        .iter()
-        .filter(|c| c.parent.is_none() && !mine(&c.author) && old.contains(&c.id))
-        .map(|c| {
-            let replies = threads(c);
-            Past {
+    let mut past = Vec::new();
+    for root in ret.comments.iter().filter(|c| c.parent.is_none()) {
+        let thread: Vec<&Comment> = std::iter::once(root).chain(ret.comments.iter().filter(|r| r.parent == Some(root.id))).collect();
+        for (i, c) in thread.iter().enumerate().filter(|(_, c)| !mine(&c.author) && old.contains(&c.id)) {
+            past.push(Past {
                 author: c.author.clone(),
                 date: c.date.clone(),
                 text: c.text.clone(),
-                closed: c.done || replies.iter().any(|r| mine(&r.author) || fresh.contains(&r.id)),
-            }
-        })
-        .collect();
+                closed: root.done || thread[i + 1..].iter().any(|r| mine(&r.author) || fresh.contains(&r.id)),
+            });
+        }
+    }
 
     let fate = |id: u32| if kept.contains(&id) { Fate::Kept } else { Fate::Accepted };
     let mut changes: Vec<Change> = ret.changes.iter().filter(|c| kept.contains(&c.id)).cloned().collect();
@@ -712,7 +714,12 @@ pub(super) fn isolate(ret: DocModel, sent: &Sent, saved: (&str, &str)) -> Isolat
         Some(copy) => {
             let copy = texts_of(copy);
             let settled = settle(&ret.paragraphs, &copy, &fate, &|id| loose.contains(&id));
-            untracked(&ret.paragraphs, &copy, settled, &reviewer, saved.1)
+            if sent.near {
+                let read = |(p, segments): (&Para, Vec<Segment>)| Para { segments, ..p.clone() };
+                (ret.paragraphs.iter().zip(settled).map(read).collect(), Vec::new())
+            } else {
+                untracked(&ret.paragraphs, &copy, settled, &reviewer, saved.1)
+            }
         }
         None => {
             let read = |p: &Para| Para { segments: p.segments.iter().filter_map(|s| read_as(s, &fate)).collect(), ..p.clone() };
@@ -733,7 +740,7 @@ pub(super) fn isolate(ret: DocModel, sent: &Sent, saved: (&str, &str)) -> Isolat
 }
 
 /// À quel point une copie est celle que le relecteur a reçue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Closeness {
     /// Mots qui diffèrent entre cette copie et le texte qu'il a lu.
     pub apart: usize,
@@ -742,8 +749,15 @@ pub struct Closeness {
     /// Commentaires de la copie retrouvés dans le retour, et disparus.
     pub shared: usize,
     pub missing: usize,
-    /// Commentaires et suivis du relecteur que la copie n'a pas.
+    /// Commentaires et suivis du relecteur que la copie n'a pas ; dont ses
+    /// suivis.
     pub fresh: usize,
+    pub tracked: usize,
+    /// Date du premier d'entre eux : la copie qu'il a reçue est d'avant.
+    pub since: String,
+    /// La copie porte une marque du relecteur plus récente qu'une autre qui
+    /// lui manque : on l'a tirée de ce retour, puis élaguée.
+    pub pruned: bool,
 }
 
 impl Closeness {
@@ -763,19 +777,28 @@ pub fn closeness(ret: &DocModel, copy: &DocModel, me: &[String]) -> Closeness {
     let mut known = comments_of(copy);
     let total: usize = known.values().sum();
     let mut shared = 0;
-    let mut fresh = 0;
+    // (auteur, date) des marques du relecteur que la copie a, et n'a pas.
+    let (mut old, mut fresh) = (Vec::new(), Vec::new());
     for c in &ret.comments {
-        if take(&mut known, &comment_key(c)) {
-            shared += 1;
-        } else if !is_mine(me, &c.author) {
-            fresh += 1;
+        let seen = take(&mut known, &comment_key(c));
+        shared += usize::from(seen);
+        if !is_mine(me, &c.author) {
+            if seen { &mut old } else { &mut fresh }.push((c.author.as_str(), c.date.as_str()));
         }
     }
     let before: HashSet<ChangeKey> = copy.changes.iter().map(change_key).collect();
     let (mut kept, mut loose) = (HashSet::new(), HashSet::new());
-    for c in ret.changes.iter().filter(|c| !before.contains(&change_key(c))) {
-        if is_mine(me, &c.author) { loose.insert(c.id) } else { kept.insert(c.id) };
+    for c in &ret.changes {
+        let (seen, mine) = (before.contains(&change_key(c)), is_mine(me, &c.author));
+        if !mine {
+            if seen { &mut old } else { &mut fresh }.push((c.author.as_str(), c.date.as_str()));
+        }
+        if !seen {
+            if mine { &mut loose } else { &mut kept }.insert(c.id);
+        }
     }
+    let later = |a: &str, b: &str| !b.is_empty() && minute(a) > minute(b);
+    let pruned = old.iter().any(|o| fresh.iter().any(|f| f.0 == o.0 && later(o.1, f.1)));
     let words = |texts: &[Text]| -> Vec<String> {
         texts.iter().flat_map(|t| &t.toks).filter(|t| t.key.chars().all(char::is_alphanumeric)).map(|t| t.key.clone()).collect()
     };
@@ -791,7 +814,10 @@ pub fn closeness(ret: &DocModel, copy: &DocModel, me: &[String]) -> Closeness {
         words: x.len(),
         shared,
         missing: total - shared,
-        fresh: fresh + kept.len(),
+        fresh: fresh.len(),
+        tracked: kept.len(),
+        since: fresh.into_iter().map(|f| f.1).filter(|d| !d.is_empty()).min().unwrap_or("").to_string(),
+        pruned,
     }
 }
 

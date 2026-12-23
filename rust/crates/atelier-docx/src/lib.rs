@@ -27,6 +27,8 @@
 //! - [`story`] : corps, notes, en-têtes et pieds de page, chacun dans sa partie.
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
 //! - [`history`] : versions reçues et annuler / rétablir, sur disque.
+//! - [`identity`] : famille, dernier enregistrement et signatures d'un
+//!   document, sans l'ouvrir en entier.
 //! - [`triage`] : tri des suivis par nature (fond, nombres, ponctuation, espaces).
 //! - `views` : ce que la Lecture et l'Original ne montrent pas.
 
@@ -57,6 +59,7 @@ pub mod shapes;
 pub mod structure;
 pub mod format;
 pub mod history;
+pub mod identity;
 pub mod versions;
 pub mod ops;
 pub mod paste;
@@ -444,9 +447,31 @@ impl Docx {
         Ok(out.finish()?.into_inner())
     }
 
+    /// Le paquet sans ses images ni ses autres parties binaires : de quoi en
+    /// relire le texte plus tard, cent fois plus léger. À ne pas ouvrir dans
+    /// Word.
+    pub fn text_only(&self) -> Result<Vec<u8>> {
+        let mut archive = ZipArchive::new(Cursor::new(self.bytes.as_slice()))?;
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..archive.len() {
+            let file = archive.by_index_raw(i)?;
+            if file.name().ends_with(".xml") || file.name().ends_with(".rels") {
+                out.raw_copy_file(file)?;
+            }
+        }
+        Ok(out.finish()?.into_inner())
+    }
+
     /// Écrit à côté puis renomme : jamais de .docx à moitié écrit.
     pub fn save(&self, path: &Path) -> Result<()> {
         write_atomic(path, &self.to_bytes()?)
+    }
+
+    /// Famille du document, et qui l'a enregistré en dernier.
+    pub fn identity(&mut self) -> Result<identity::Identity> {
+        let (settings, core) = (self.part("word/settings.xml")?, self.part("docProps/core.xml")?);
+        let packed_at = identity::packed(&mut ZipArchive::new(Cursor::new(self.bytes.as_slice()))?);
+        Ok(identity::Identity { packed_at, ..identity::describe(&settings.unwrap_or_default(), &core.unwrap_or_default()) })
     }
 
     pub fn model(&mut self) -> Result<DocModel> {
