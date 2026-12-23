@@ -233,6 +233,7 @@ test("le PDF suit le curseur, mais pas celui qu'un clic dans le PDF vient de pos
   const h = await open(t, {source: ["Un.", "", PARAGRAPH].join("\n"), printed: [PRINTED, ["Autre page"]],
     answer: ({dir}) => dir === "view" ? {page: 1, y: heightOf(0)} : {line: 3, sameFile: true, source: "/projet/main.tex"}});
   const asked = (): number => h.queries.filter(({dir}) => dir === "view").length;
+  h.queries.length = 0; // le PDF a paru au passage du curseur
   await h.click("suie");
   h.right.scrollTop = 1200; // la main continue de lire plus loin
   await new Promise((resolve) => setTimeout(resolve, 450));

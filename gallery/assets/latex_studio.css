@@ -87,14 +87,19 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
   .pdfmode #left{display:none}
   #split{flex:1;display:flex;min-height:0;position:relative}
   #left{position:relative;width:50%;display:flex;flex-direction:column;border-right:1px solid var(--border);min-width:0;background:var(--surface-app,var(--bg))}
-  #right{flex:1;overflow:auto;background:var(--surface-canvas,var(--card2));position:relative;scrollbar-gutter:stable}
+  /* `overflow-anchor:none` : la Lecture et le PDF tiennent eux-mêmes leur place
+     (reading_place.ts, pdf_sync.ts), de la même façon dans WebKit, qui ne le
+     fait pas, et dans Chromium. */
+  #right{flex:1;overflow:auto;overflow-anchor:none;background:var(--surface-canvas,var(--card2));position:relative;scrollbar-gutter:stable}
   /* défaut éditeur seul (pas de split) — appliqué avant le rendu, sans flash */
   html.tex-editor-only #right{display:none}
   html.tex-editor-only #left{width:100%;border-right:none}
   /* Lecture seule : la prose prend tout le cadre. Le segment de vues promet
      trois états — celui-ci doit être une vraie vue, pas une moitié d'écran. */
   html.tex-read-only #left{display:none}
-  html.tex-read-only #right{width:100%}
+  /* `!important` : le volet du PDF fermé porte `display:none` sur lui. La
+     Lecture s'y montre quand même, et le PDF le reste ensuite. */
+  html.tex-read-only #right{display:block!important;width:100%}
   /* La barre d'état est un instrument d'ÉDITION (Ln/Col, wrap, compile) : en
      Lecture elle ne décrit plus rien de visible — elle sort avec l'éditeur. */
   html.tex-read-only #statusbar{display:none}

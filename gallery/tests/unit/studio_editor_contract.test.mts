@@ -37,7 +37,7 @@ const {languageKindFor} = await import("../../src/browser/cm6/studio_compat.ts")
 test("CM6 facade exposes the complete engine-neutral diff contract", () => {
   for (const method of [
     "posFromIndex", "indexFromPos", "getRange", "setSelection", "setBookmark", "operation",
-    "setGutterMarker", "clearGutter", "getViewportAnchor",
+    "setGutterMarker", "clearGutter", "getViewportAnchor", "getPlace", "showPlace",
   ]) {
     assert.match(source, new RegExp(`\\b${method}\\s*:`), `missing ${method}`);
   }

@@ -67,7 +67,7 @@ import {solarizedDarkInit} from "@uiw/codemirror-theme-solarized";
 import {linter, lintGutter, setDiagnostics as setLintDiagnostics} from "@codemirror/lint";
 import {ghostAiExtension} from "./ghost_ai.ts";
 import {fluidText} from "./fluid_text.ts";
-import {heldPlace, measureNow} from "./held_place.ts";
+import {heldPlace, measureNow, readingPlace} from "./held_place.ts";
 import {selectionKeeper} from "./kept_selection.ts";
 import {isOnScreen, nearestPassage, passagesOf, showPassage, stepPassage} from "./review_place.ts";
 import {clickGesture} from "./click_gesture.ts";
@@ -1129,6 +1129,14 @@ export function createStudioEditor(parent, opts) {
     /** Change la page (texte, revue, largeur…) sans déplacer la ligne qu'on
      *  lit : elle est remise à sa hauteur avant que l'écran ne soit repeint. */
     holdPlace: (change: () => void) => place.hold(change),
+    getPlace: () => {
+      place.settle();
+      if (!view.scrollDOM.clientHeight) return null;
+      measureNow(view);
+      const here = readingPlace(view);
+      return here && {position: toPos(here.position), top: here.top};
+    },
+    showPlace: ({position, top}) => place.bring(toOffset(position), top),
     /** Pendant qu'on décide ce passage, le texte autour ne bouge pas. */
     holdPassage: (from: number, to: number) => {
       const clamp = (ch: number) => Math.max(0, Math.min(doc().length, ch));

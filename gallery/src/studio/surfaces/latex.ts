@@ -436,7 +436,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       getPdfPath: () => pdfPath,
       getEditor: () => editor,
       reloadPdf: () => { void loadPdf(); },
-      handleResize: (width) => ensurePdfSync().handleResize(width),
+      handleResize: (width, back) => ensurePdfSync().handleResize(width, back),
       onVisibilityChange: () => reader?.syncMode(),
       postMessage: dependencies.postToHost,
       document: doc,

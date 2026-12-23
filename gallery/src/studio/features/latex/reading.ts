@@ -1,6 +1,7 @@
 import type {StudioEditor, StudioPosition} from "../../core/editor_contract";
 import {findAnnotationRange} from "./annotations";
 import {createProseSelection, rangeOf} from "./prose_selection";
+import {createReadingPlace} from "./reading_place";
 
 export interface KatexRenderer {
   renderToString(source: string, options: Record<string, unknown>): string;
@@ -740,6 +741,9 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let lastContext = "";
   /** Ligne vers laquelle la Lecture défile en ce moment. */
   let heading: {line: number} | null = null;
+  const place = createReadingPlace({prose: reading, pane: options.right, getEditor: options.getEditor, blocks: () => lineIndex});
+  /** Le PDF et la Lecture se partagent le même panneau : où en était le PDF. */
+  let pdfTop = 0;
   const blockSignature = (html: string): string => html.replace(/data-(?:line(?:-end)?|pdf-line)="\d+"/g, 'data-anchor=""');
   const updateBlocks = (htmlBlocks: string[]): void => {
     const reusable = new Map<string, typeof renderedBlocks>();
@@ -887,6 +891,11 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   });
   doc.addEventListener("keydown", (event) => { if (event.key === "Escape") closeCiteCard(); });
   options.right.addEventListener("scroll", closeCiteCard, {passive: true});
+  let noting = 0;
+  options.right.addEventListener("scroll", () => {
+    if (!enabled || noting) return;
+    noting = win.requestAnimationFrame(() => { noting = 0; if (enabled && place.note()) resume(); });
+  }, {passive: true});
   reading.addEventListener("keydown", (event) => {
     const cite = (event.target as Element | null)?.closest<HTMLElement>(".tex-cite");
     if (cite && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openCiteCard(cite); }
@@ -905,24 +914,29 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     layoutSideNotes();
   };
 
+  /** Tenir la place a pu arrêter un défilement doux : il repart d'où il est. */
+  const resume = (): void => { if (heading) revealSourceLine(heading.line); };
   let late = false;
+  /** Onglet caché : la fenêtre garde sa taille, plus rien d'autre n'en a. */
+  const offScreen = (): boolean => !options.right.clientHeight && doc.documentElement.clientHeight > 0;
   const render = (): void => {
     frame = 0;
     if (editing) return;
-    // Pas sous la main : le texte neuf attend que le bouton soit relâché.
-    late = prose.choosing();
+    // Pas sous la main : le texte neuf attend que le bouton soit relâché. Ni
+    // onglet caché : la place qu'on tient ne s'y mesure pas.
+    late = prose.choosing() || offScreen();
     if (late) return;
     const source = options.getEditor()?.getValue() || "";
     const context = options.getContext?.() || {};
     const contextKey = JSON.stringify(context);
     if (source === lastSource && contextKey === lastContext) {scheduleLayout(); options.onRendered?.(); return;}
-    const viewportTop = options.right.getBoundingClientRect().top;
-    const anchor = Array.from(reading.querySelectorAll<HTMLElement>("[data-line]")).find(el => el.getBoundingClientRect().bottom > viewportTop);
-    const anchorLine = anchor?.dataset.line;
-    const offset = anchor ? anchor.getBoundingClientRect().top - viewportTop : 0;
-    reading.querySelectorAll(".tr-cut, .tr-cut-text, .tex-sidenote").forEach(node => node.remove());
-    let moved = false;
-    const show = (blocks: string[]): void => { moved = prose.keep(() => renderedBlocks.map(({node}) => node), () => updateBlocks(blocks)); };
+    let moved = false, scrolled = false;
+    const show = (blocks: string[]): void => {
+      scrolled = place.hold(() => {
+        reading.querySelectorAll(".tr-cut, .tr-cut-text, .tex-sidenote").forEach(node => node.remove());
+        moved = prose.keep(() => renderedBlocks.map(({node}) => node), () => updateBlocks(blocks));
+      });
+    };
     // Césure : la langue du document (babel, polyglossia), l'anglais sinon.
     reading.lang = /\\(?:usepackage\[[^\]]*\b(?:french|francais|frenchb)\b[^\]]*\]\{babel\}|setmainlanguage\{french\}|selectlanguage\{french\})/.test(source) ? "fr" : "en";
     try {
@@ -936,14 +950,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     applyAnnotationHighlights();
     applyDiffMarks();   // le rendu est reconstruit à chaque frappe : repeindre
     options.onRendered?.();
-    const restored = anchorLine && reading.querySelector<HTMLElement>(`[data-line="${anchorLine}"]`);
-    const off = restored ? restored.getBoundingClientRect().top - viewportTop - offset : 0;
-    // Écrire `scrollTop`, même à sa valeur, arrête un défilement doux : la
-    // Lecture restait en chemin vers le passage suivant.
-    if (Math.abs(off) >= 1) {
-      options.right.scrollTop += off;
-      if (heading) revealSourceLine(heading.line);
-    }
+    if (scrolled) resume();
     if (moved && options.hasProsePill?.()) proseSelection();
   };
   const syncMode = (): void => {
@@ -951,22 +958,28 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     options.splitButton.classList.toggle("on", options.right.style.display !== "none" && !enabled);
   };
   const setRead = (next: boolean): void => {
+    const root = doc.documentElement, {right} = options, editor = options.getEditor();
+    const opening = next && !enabled, closing = !next && enabled;
+    // Où l'on lit, tant que la vue qu'on quitte est encore à l'écran.
+    const from = opening ? editor?.getPlace?.() : closing ? place.here() : null;
     enabled = next;
     storage.setItem("texReadMode", next ? "1" : "0");
-    options.right.classList.toggle("reading", next);
+    // La Lecture prend tout le cadre et montre le panneau même quand le PDF est
+    // fermé (latex_studio.css). Sa place à lui se lit avant, se rend après.
+    if (opening) { root.classList.add("tex-read-only"); pdfTop = right.scrollTop; }
+    right.classList.toggle("reading", next);
     readButton.classList.toggle("on", next);
-    // Lecture = une vue à part entière, prose plein cadre. Le panneau droit
-    // doit d'abord exister (il porte #texread) avant qu'on masque l'éditeur.
-    if (next && options.right.style.display === "none") options.setPdfVisible(true);
-    doc.documentElement.classList.toggle("tex-read-only", next);
+    if (closing) { right.scrollTop = pdfTop; root.classList.remove("tex-read-only"); }
     if (next) {
-      options.splitButton.classList.remove("on");
       render();
       reading.querySelectorAll(".tr-cut, .tr-cut-text").forEach(node => node.remove());
       applyAnnotationHighlights(); applyDiffMarks();
+      if (from) place.show(from);
+      else if (opening) right.scrollTop = 0;
     } else {
       applyAnnotationHighlights();          // vide le registre en quittant
       options.onProseSelectionCleared?.();  // la pastille de prose avec lui
+      if (from) editor?.showPlace?.(from);
     }
     if (!next) options.onRendered?.();   // le rail se vide en quittant la Lecture
     win.setTimeout(() => options.getEditor()?.refresh(), 60);
@@ -1162,7 +1175,13 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       if(hit){event.stopPropagation();options.onAnnotationClick?.(annotation.id,hit);return;}
     }
   });
-  if(typeof ResizeObserver!=="undefined") new ResizeObserver(()=>{if(enabled)applyAnnotationHighlights();}).observe(reading);
+  if(typeof ResizeObserver!=="undefined") new ResizeObserver(()=>{
+    if(!enabled||offScreen()) return;
+    if(late) render();
+    // Une image arrive, la colonne s'élargit : ce qu'on lit reste où il est.
+    if(place.settle()) resume();
+    applyAnnotationHighlights(); scheduleLayout();
+  }).observe(reading);
   // ---- édition sur place : double-clic sur un paragraphe -------------------
   // Le rendu est irréversible mot à mot (citations, math, commandes) : on
   // n'édite donc jamais la prose rendue, mais le SOURCE du bloc, que le rendu
@@ -1179,6 +1198,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     const lastLength = (editor.getLine(to) || "").length;
     const sourceText = editor.getRange({line: from, ch: 0}, {line: to, ch: lastLength});
     editing = true;
+    place.stayOn(holder);
     const area = doc.createElement("textarea");
     area.className = "texread-edit";
     area.value = sourceText;
@@ -1295,6 +1315,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       };
       const toggle = (): void => {
         const open = !body.parentNode;
+        place.stayOn(block);
         if (open) insertAtAnchor();
         else body.remove();
         cut.classList.toggle("open", open);

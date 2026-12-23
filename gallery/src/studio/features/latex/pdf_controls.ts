@@ -1,5 +1,5 @@
 import type {StudioEditor} from "../../core/editor_contract";
-import {PDF_PAGE_GUTTER} from "./pdf_sync";
+import {PDF_PAGE_GUTTER, pdfOnScreen} from "./pdf_sync";
 
 export interface LatexPdfControlsOptions {
   path: string | null;
@@ -7,7 +7,8 @@ export interface LatexPdfControlsOptions {
   getPdfPath(): string | null;
   getEditor(): StudioEditor | null;
   reloadPdf(): void | Promise<void>;
-  handleResize(width: number): void;
+  /** `back` : le volet vient de reparaître. */
+  handleResize(width: number, back: boolean): void;
   onVisibilityChange?(): void;
   /** In the three-mode studio this button selects Split instead of toggling. */
   onSelectSplit?(): void;
@@ -58,6 +59,10 @@ export function createLatexPdfControls(options: LatexPdfControlsOptions): LatexP
   // arrive une fois le geste fini. Plus de volet qui saute ni de page vide.
   let sharpTimer: number | null = null;
   const stretchPages = (): void => {
+    // Hors de l'écran, ces pages n'ont pas de place à tenir : étirées depuis un
+    // volet fermé, elles l'ouvraient à la fin du PDF, et sous la Lecture c'est
+    // son texte qui partait.
+    if (!pdfOnScreen(right)) return;
     const target = Math.max(1, right.clientWidth - PDF_PAGE_GUTTER) * zoom;
     const pages = [...right.querySelectorAll<HTMLElement>(".pdfpage")];
     const first = pages.find(page => parseFloat(page.style.width) > 0);
@@ -121,14 +126,23 @@ export function createLatexPdfControls(options: LatexPdfControlsOptions): LatexP
   let resizeObserver: ResizeObserver | null = null;
   const ResizeObserverConstructor = (win as Window & {ResizeObserver?: typeof ResizeObserver}).ResizeObserver;
   if (ResizeObserverConstructor) {
+    // `back` : le volet reparaît. Rien à attendre alors, contrairement à une
+    // largeur qu'on est en train de tirer.
+    let onScreen = false, back = false;
     const observer = new ResizeObserverConstructor(() => {
-      if (right.clientWidth > 0) stretchPages();
+      const visible = pdfOnScreen(right);
+      back = visible && (back || !onScreen);
+      onScreen = visible;
+      stretchPages();
       pill?.place();
       if (resizeTimer !== null) win.clearTimeout(resizeTimer);
       resizeTimer = win.setTimeout(() => {
+        const returned = back;
+        resizeTimer = null;
+        back = false;
         right.classList.remove("pdf-stretching");
-        options.handleResize(right.clientWidth);
-      }, 300);
+        options.handleResize(right.clientWidth, returned);
+      }, back ? 0 : 300);
     });
     observer.observe(right);
     resizeObserver = observer;
@@ -219,7 +233,7 @@ function createPdfPill(options: PdfPillOptions): {sync(): void; place(): void; d
     zoomLabel.textContent = pdfZoomLabel(options.getZoom());
   };
   const place = (): void => {
-    const shown = right.style.display !== "none" && !right.classList.contains("reading") && right.clientWidth > 0 && pages().length > 0;
+    const shown = pdfOnScreen(right) && pages().length > 0;
     pill.hidden = !shown;
     if (!shown) return;
     pill.style.left = `${right.offsetLeft + right.clientWidth / 2}px`;
@@ -241,7 +255,7 @@ function createPdfPill(options: PdfPillOptions): {sync(): void; place(): void; d
   next.onclick = () => goTo(current + 1);
   let frame = 0;
   const onScroll = (): void => {
-    if (frame) return;
+    if (frame || !pdfOnScreen(right)) return;
     frame = win.requestAnimationFrame(() => { frame = 0; wake(); });
   };
   right.addEventListener("scroll", onScroll, {passive: true});

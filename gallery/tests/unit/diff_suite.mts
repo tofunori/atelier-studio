@@ -1766,7 +1766,8 @@ async function latexStudioTests() {
         createTextNode: (text) => ({textContent: text}),
       }, window: fakeWindow,
     });
-    await api.loadPdf();
+    cursorLine = 2; await api.loadPdf();
+    ok("autosync : le PDF paraît au passage du curseur", requests.length === 1 && requests[0].line === 3);
     requests = []; cursorLine = 5; api.autoForwardSync(); flush();
     ok("autosync : navigation → forward silencieux", requests.length === 1 && requests[0].dir === "view");
     requests = []; api.autoForwardSync(); flush();

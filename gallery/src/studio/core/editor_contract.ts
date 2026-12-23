@@ -54,6 +54,12 @@ export interface StudioLineDiagnostic {
   source?: string;
 }
 
+/** Une rangée du texte et sa hauteur dans la fenêtre. */
+export interface StudioPlace {
+  position: StudioPosition;
+  top: number;
+}
+
 /** Un texte tel qu'il était à un instant, suivi au fil des retouches. */
 export interface StudioLineFollower {
   /** Ligne qu'avait alors cette ligne d'aujourd'hui. */
@@ -96,6 +102,11 @@ export interface StudioEditor {
   getViewportAnchor(): StudioPosition;
   /** Change la page (largeur, habillage…) sans déplacer la ligne qu'on lit. */
   holdPlace?(change: () => void): void;
+  /** Où l'on lit : la rangée du curseur si elle se voit, sinon celle du milieu.
+   *  Rien quand l'éditeur n'est pas à l'écran. */
+  getPlace?(): StudioPlace | null;
+  /** Met cette rangée à cette hauteur, sans toucher au curseur. */
+  showPlace?(place: StudioPlace): void;
   getWrapperElement(): HTMLElement;
   focus(): void;
   refresh(): void;

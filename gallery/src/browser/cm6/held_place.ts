@@ -8,7 +8,7 @@
  *  AVANT que l'écran ne soit repeint : attendre une ou deux images, comme
  *  avant, montrait d'abord la page au mauvais endroit. */
 import {EditorSelection, type Extension} from "@codemirror/state";
-import {type BlockInfo, BlockType, EditorView} from "@codemirror/view";
+import {type BlockInfo, BlockType, EditorView, ViewPlugin} from "@codemirror/view";
 import {moved} from "./line_follower.ts";
 
 /** Une rangée du texte, celle du caractère d'avant (-1) ou d'après (1) cette
@@ -22,6 +22,8 @@ export interface HeldPlace {
   /** Jusqu'à ce qu'on relâche, ce qui ne bouge pas est le texte juste au-dessus
    *  de ce passage ou, s'il est hors de l'écran, celui juste en dessous. */
   pin(from: number, to: number): () => void;
+  /** Met la rangée de ce signe à cette hauteur de la fenêtre. */
+  bring(position: number, top: number): void;
   /** Sans attendre : avant d'aller ailleurs, ou de lire l'écran. */
   settle(): void;
 }
@@ -118,6 +120,11 @@ function keepAround(view: EditorView): () => void {
 export function heldPlace(getView: () => EditorView): HeldPlace {
   let pending: Place | null = null;
   let pinned: {above: number | null; below: number | null} | null = null;
+  /** Où l'on lisait à la dernière image, et le défilement que nous avons posé
+   *  nous-mêmes. Quand on apprend que la largeur a changé, il est trop tard pour
+   *  regarder : le texte s'est déjà replié autrement. */
+  let last: Place | null = null;
+  let ours = Number.NaN;
 
   /** Au-dessus du passage qu'on décide, rien ne change ; en dessous, le texte
    *  remonte. S'il commence plus haut que l'écran, c'est l'inverse. */
@@ -142,6 +149,8 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
     pending = null;
     if (!place || !view.scrollDOM.clientHeight) return;
     putBack(view, place);
+    last = {...place};
+    ours = view.scrollDOM.scrollTop;
     // Une hauteur peut encore se préciser à l'image suivante (WebKit) ; on ne
     // corrige que si personne n'a rien touché entre-temps.
     const {doc, selection} = view.state, scrolled = view.scrollDOM.scrollTop;
@@ -153,13 +162,45 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
     });
   };
 
+  /** Le volet du PDF s'ouvre, le chat s'élargit, l'onglet revient : la phrase
+   *  qu'on lisait reste à sa hauteur. */
+  const onResize = ViewPlugin.define(view => {
+    const {scrollDOM} = view;
+    let width = scrollDOM.clientWidth, hidden = !width;
+    const note = (): void => view.requestMeasure({
+      key: onResize,
+      read: () => scrollDOM.clientWidth === width ? readingPlace(view) : last,
+      write: place => { last = place; },
+    });
+    const onScroll = (): void => {
+      if (scrollDOM.scrollTop === ours) return;
+      // On est allé ailleurs : la place d'avant ne vaut plus rien.
+      last = null;
+      note();
+    };
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      const now = scrollDOM.clientWidth, back = hidden;
+      hidden = !now;
+      if (hidden || (now === width && !back)) return;
+      width = now;
+      if (last) { pending ??= {...last}; settle(); } else note();
+    }) : null;
+    observer?.observe(scrollDOM);
+    scrollDOM.addEventListener("scroll", onScroll, {passive: true});
+    note();
+    return {
+      update({docChanged, selectionSet}) { if (docChanged || selectionSet) note(); },
+      destroy() { observer?.disconnect(); scrollDOM.removeEventListener("scroll", onScroll); },
+    };
+  });
+
   return {
-    extension: EditorView.updateListener.of(({docChanged, changes}) => {
+    extension: [onResize, EditorView.updateListener.of(({docChanged, changes}) => {
       if (!docChanged) return;
-      if (pending) pending.position = moved(changes, pending.position);
+      for (const place of [pending, last]) if (place) place.position = moved(changes, place.position);
       if (pinned?.above != null) pinned.above = changes.mapPos(pinned.above, -1);
       if (pinned?.below != null) pinned.below = changes.mapPos(pinned.below, 1);
-    }),
+    })],
     hold(change) {
       const view = getView();
       // Plusieurs changements d'affilée (le texte, puis la revue) : la place
@@ -176,6 +217,11 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
       const {doc} = getView().state, above = doc.lineAt(from).from - 1, below = doc.lineAt(to).to + 1;
       const mine = pinned = {above: above >= 0 ? above : null, below: below <= doc.length ? below : null};
       return () => { if (pinned === mine) pinned = null; };
+    },
+    bring(position, top) {
+      const {top: high, bottom} = screenOf(getView());
+      pending = {position, side: 1, top: Math.max(high, Math.min(bottom - getView().defaultLineHeight, top))};
+      settle();
     },
     settle,
   };

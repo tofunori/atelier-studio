@@ -8,6 +8,7 @@ import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {removeTempRoot} from './temp-root.ts';
+import {LEADING, pdfOf} from './text_pdf.ts';
 
 const SNOW = 'La neige fraîche renvoie presque toute la lumière du soleil. Une fine couche de suie suffit pourtant à '
   + "l'assombrir, et la fonte commence alors plus tôt dans la saison~\\citep{warren1982}. Le soir, un regel durcit la surface.";
@@ -17,25 +18,6 @@ const ICE = 'La glace nue absorbe davantage de rayonnement que le névé qui la 
 const ICE_PRINTED = ['2 Glace', '', 'La glace nue absorbe davantage de rayonnement que le névé', 'qui la recouvrait encore au printemps.'];
 const MAIN = ['\\documentclass{article}', '\\begin{document}', '\\section{Neige}', '', SNOW, '', '\\include{chapitres/glace}', '\\end{document}', ''].join('\n');
 const CHAPTER = ['\\section{Glace}', '', ICE, ''].join('\n');
-const PAGE_HEIGHT = 700, LEADING = 22;
-
-function pdfOf(pages: string[][]): Buffer {
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'];
-  const kids = pages.map((lines) => {
-    const text = lines.map((line, index) => `1 0 0 1 60 ${PAGE_HEIGHT - 80 - index * LEADING} Tm (${line.replace(/[\\()]/g, (character) => `\\${character}`)}) Tj`).join('\n');
-    const stream = `BT /F1 12 Tf\n${text}\nET`, number = objects.length + 1;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 ${PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${number + 1} 0 R >>`,
-      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
-    return `${number} 0 R`;
-  });
-  objects[1] = `<< /Type /Pages /Count ${kids.length} /Kids [${kids.join(' ')}] >>`;
-  let body = '%PDF-1.4\n';
-  const offsets = objects.map((object, index) => { const at = body.length; body += `${index + 1} 0 obj\n${object}\nendobj\n`; return at; });
-  const table = body.length;
-  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`;
-  return Buffer.from(`${body}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`, 'latin1');
-}
-
 type HostMessage = {type: string; path?: string; line?: number; ch?: number};
 type Editor = {getCursor(): {line: number; ch: number}; setCursor(place: {line: number; ch: number}): void; getLine(line: number): string;
   replaceRange(text: string, at: {line: number; ch: number}): void};
@@ -134,6 +116,7 @@ test('latex pdf sync: the mark follows the caret line by line, and the page does
       return marker.classList.contains('on') ? Math.abs((mark.top + mark.bottom) / 2 - (line.top + line.bottom) / 2) : Infinity;
     }, word);
     const scroll = () => editor.locator('#right').evaluate((right) => right.scrollTop);
+    queries.length = 0; // à l'ouverture, le PDF a demandé où est le curseur
     await inEditor((window) => window.cm.replaceRange('% une note\n'.repeat(3), {line: 2, ch: 0}), null);
     const top = await scroll();
     await page.waitForTimeout(400); // pendant la frappe, le PDF reste où il est

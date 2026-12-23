@@ -918,6 +918,48 @@ Pour vérifier : `latex_selection.spec.ts` trace à la vraie souris, avant, pend
 après une écriture de l'agent. Un test qui pose la sélection par programme ne voit
 ni la cause 2 ni la cause 4.
 
+## 31. D'une vue à l'autre, la même phrase à la même hauteur (2026-12-23)
+
+Symptôme, sur une thèse de 357 pages : le volet PDF s'ouvrait à la page 316 quand on
+écrivait la page 174, et revenait à la page 1 après la Lecture. La Lecture, elle,
+s'ouvrait à la fin du chapitre. Ouvrir le volet poussait la phrase lue de 20 à 400
+pixels, parfois hors de l'écran.
+
+Quatre causes :
+1. **`#right` est un seul panneau, que le PDF et la Lecture se partagent.** Le
+   défilement de l'un devenait celui de l'autre, et une réponse de SyncTeX arrivée
+   pendant la Lecture la renvoyait en haut.
+2. **Un volet fermé n'a pas de largeur.** Les feuilles s'y mettaient en page quand
+   même, larges d'un pixel, et le défilement gardé ne voulait plus rien dire.
+3. **Le source et la prose n'ont pas les mêmes lignes.** Seuls les mots sont communs.
+4. **Quand on apprend que la largeur a changé, le texte s'est déjà replié** : il est
+   trop tard pour regarder où l'on lisait.
+
+**Règles**
+- Hors de l'écran (`pdfOnScreen`), le PDF ne se met pas en page et ne défile pas. Un
+  PDF recompilé entre-temps devient le document courant, ses feuilles attendent.
+- À la première ouverture, le PDF paraît d'emblée au passage du curseur. Ensuite, on
+  garde la page lue et la part de cette page, jamais un `scrollTop` : une feuille
+  mesurée en la dessinant change la hauteur de toutes les suivantes (`sizePage`).
+- La Lecture tient sa place par `createReadingPlace` : `show`/`here` pour passer
+  d'une vue à l'autre par les mots (`samePassage`), `hold` autour d'un redessin,
+  `settle` quand la prose change de taille toute seule, `stayOn` quand on vient de
+  toucher un bloc.
+- L'éditeur retient à chaque défilement la rangée qu'on lit (`onResize` de
+  `held_place.ts`) et la remet quand sa largeur change.
+- Corriger dans un `ResizeObserver`, jamais dans un `requestAnimationFrame` : il passe
+  après la mise en page et avant le dessin, donc le mauvais endroit n'est jamais peint.
+- `overflow-anchor: none` sur `#right`. Chromium corrige de lui-même, WebKit non : sans
+  cette ligne, les deux corrections s'ajoutent dans l'un des deux.
+- Onglet caché : dans Chromium les boîtes tombent à zéro et le `ResizeObserver` sonne ;
+  dans WebKitGTK rien ne change. `document.hidden` reste faux dans les deux. Ne rien
+  mesurer quand `clientHeight` est nul, et redessiner au retour.
+
+Pour vérifier : `latex_place.spec.ts` suit un mot à l'écran, à chaque image PEINTE.
+Pour cela, mesurer dans `requestAnimationFrame` puis de nouveau dans son propre
+`ResizeObserver`, créé en dernier : la première mesure seule montre des places que
+personne n'a vues.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 
