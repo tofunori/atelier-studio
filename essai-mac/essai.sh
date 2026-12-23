@@ -33,21 +33,27 @@ demande() { # lance, répond « Autoriser » à la demande si elle paraît
   lance; sleep 7; notes; nc arbre | head -40; photo "$1"
   for motif in "Allow" "Autoriser"; do nc action "Atelier" "^(Name:)?$motif"; done; sleep 1.5; statut
 }
-titre "Avant tout"; bash permission.sh etat
-titre "Premier lancement et permission"; demande permission; bash permission.sh etat; bash permission.sh journal 1m
-osascript -e 'display notification "bonjour" with title "Essai osascript"'; sleep 1.5; photo osascript; nc arbre | head -12
-titre "Centre de notifications réveillé, demande refaite"
-arrete; bash permission.sh reveille; bash permission.sh oublie; bash permission.sh etat
-demande permission2; bash permission.sh journal 30s
-arrete; lance; sleep 6; statut
+titre "Avant tout"; bash permission.sh reveille; bash permission.sh etat | head -8
+titre "Premier lancement et permission"; demande permission
 if ! grep -q "granted=true" $ERR; then
-  titre "Permission donnée par les réglages"; arrete; bash permission.sh force; bash permission.sh etat; lance; sleep 7; statut; bash permission.sh journal 20s | tail -12
+  titre "Permission donnée par les réglages"; arrete; bash permission.sh force; lance; sleep 7; statut
 fi
 notes; echo "devant : $(devant)"; ordre "js $etat"; notes
 
 titre "Clic, Atelier ouvert derrière le Finder"
-finder; ordre "envoie thread:th-fig3 Refaire la figure 3"; notes; nc arbre | head -30; photo banniere
+finder; ordre "envoie thread:th-fig3 Refaire la figure 3" 0.6; notes
 clique "Refaire la figure 3"; sleep 2; juge "clic derrière" "Refaire la figure 3"; photo apres-clic
+
+titre "Clic, fenêtre réduite dans le Dock"
+osascript -e 'tell application "System Events" to tell process "tauri-app" to set value of attribute "AXMinimized" of window 1 to true' 2>&1; sleep 1.2
+finder; ordre "envoie thread:th-coauteur Réponses au coauteur" 0.6; notes
+clique "Réponses au coauteur"; sleep 2; juge "fenêtre réduite" "Réponses au coauteur"
+echo "encore réduite : $(osascript -e 'tell application "System Events" to tell process "tauri-app" to get value of attribute "AXMinimized" of window 1' 2>&1)"; photo reduite
+
+titre "Clic plus tard, dans le centre de notifications"
+finder; ordre "envoie thread:th-fig3 Refaire la figure 3" 9; notes; nc ou "Refaire la figure 3"
+osascript -e 'tell application "System Events" to tell process "ControlCenter" to click (first menu bar item of menu bar 1 whose description is "Clock")' 2>&1; sleep 2; photo centre
+clique "Refaire la figure 3"; sleep 2; juge "clic plus tard" "Refaire la figure 3"; photo apres-centre
 
 titre "Clic, Atelier masqué (⌘H)"
 osascript -e 'tell application "System Events" to set visible of first process whose name is "tauri-app" to false' 2>&1; sleep 0.8
