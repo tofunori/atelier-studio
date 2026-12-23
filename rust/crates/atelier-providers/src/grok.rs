@@ -5,12 +5,12 @@
 //! fuir vers un autre projet. Il n'existe aucun repli mid-turn vers l'ancien
 //! mode `streaming-json` : une panne ACP reste visible et actionnable.
 
-use crate::acp_map::TurnEmitter;
+use crate::acp_map::{TurnCtx, TurnEmitter};
 use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{self, arret_non_confirme, Ouverture};
-use crate::grok_parse::{map_prompt_result_for_model, map_session_update};
+use crate::grok_parse::{finish_answered_tools, map_prompt_result_for_model, map_session_update};
 
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps, SendRequest,
@@ -18,7 +18,7 @@ use crate::traits::{
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -566,8 +566,7 @@ impl GrokProvider {
             .await?;
 
         let state = Arc::new(StdMutex::new((
-            HashMap::<String, Value>::new(),
-            HashSet::<String>::new(),
+            TurnCtx::default(),
             TurnEmitter::new(req.on_event.clone()),
         )));
         let saw_content = Arc::new(AtomicBool::new(false));
@@ -580,7 +579,7 @@ impl GrokProvider {
         let commands_cache = Arc::clone(&self.native_commands);
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
             activity.store(now_ms(), Ordering::Relaxed);
-            crate::acp_map::note_activity(&handler_activity, update);
+            handler_activity.bump();
             if update.get("sessionUpdate").and_then(Value::as_str)
                 == Some("available_commands_update")
             {
@@ -605,8 +604,10 @@ impl GrokProvider {
                 saw.store(true, Ordering::Relaxed);
             }
             let mut guard = handler_state.lock().unwrap();
-            let (tool_meta, seen_edits, emitter) = &mut *guard;
-            for event in map_session_update(update, tool_meta, seen_edits) {
+            let (ctx, emitter) = &mut *guard;
+            let events = map_session_update(update, ctx);
+            handler_activity.follow_tools(&events);
+            for event in events {
                 emitter.emit(event);
             }
         });
@@ -657,7 +658,11 @@ impl GrokProvider {
         match prompt_result {
             Ok(result) => {
                 let mut guard = state.lock().unwrap();
-                guard.2.flush();
+                let (ctx, emitter) = &mut *guard;
+                for event in finish_answered_tools(ctx) {
+                    emitter.emit(event);
+                }
+                emitter.flush();
                 if fin.incertaine {
                     (req.on_event)(arret_non_confirme("Grok"));
                 }
@@ -691,7 +696,7 @@ impl GrokProvider {
                 })
             }
             Err(error) => {
-                state.lock().unwrap().2.flush();
+                state.lock().unwrap().1.flush();
                 // Le CLI n'est pas « injoignable » quand il est muet : le
                 // message du filet se suffit.
                 let message = if muet { error.to_string() } else { grok_user_error(&error) };

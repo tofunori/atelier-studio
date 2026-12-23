@@ -4,6 +4,7 @@
 //! Atelier les lit en lecture seule : l'import crée seulement un pointeur vers
 //! l'identifiant natif, puis les prochains tours passent par `thread/resume`.
 
+use atelier_providers::{bounded_input, command_name, readable_output, ToolOutput};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -130,12 +131,54 @@ fn find_session_file(base: &Path, session_id: &str) -> Option<PathBuf> {
         .find(|path| session_id_from_path(path).as_deref() == Some(session_id))
 }
 
-/// Borne des sorties d'outils rejouées depuis un rollout, en CARACTÈRES
-/// (jamais en octets : couper un point de code casserait l'UTF-8).
-const NATIVE_TOOL_OUTPUT_MAX: usize = 8_000;
+/// Borne d'un message d'état (raison d'un échec, dernier mot d'un sous-agent),
+/// en CARACTÈRES. Ni une réponse ni la sortie d'un outil ne passent par ici.
+const STATUS_MESSAGE_MAX: usize = 8_000;
 
-fn bound_output(text: &str) -> String {
-    text.chars().take(NATIVE_TOOL_OUTPUT_MAX).collect()
+fn bound_message(text: &str) -> String {
+    text.chars().take(STATUS_MESSAGE_MAX).collect()
+}
+
+/// La commande d'un appel shell, sortie du JSON de ses arguments : relue, une
+/// commande se lit comme en direct.
+fn shell_call(name: &str, arguments: &str) -> Option<Value> {
+    if !matches!(name, "exec_command" | "shell" | "shell_command" | "container.exec") {
+        return None;
+    }
+    let arguments: Value = serde_json::from_str(arguments).ok()?;
+    let command = match arguments.get("cmd").or_else(|| arguments.get("command"))? {
+        Value::String(line) => line.clone(),
+        Value::Array(words) => {
+            let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+            match words[..] {
+                [_, "-lc" | "-c", script] => script.to_string(),
+                _ => words.join(" "),
+            }
+        }
+        _ => return None,
+    };
+    Some(json!({"command": command, "cwd": arguments.get("workdir")}))
+}
+
+/// En-tête que Codex met devant la sortie d'une commande pour son modèle. Il
+/// porte le code de sortie, que le fil montre autrement.
+fn split_shell_header(output: &str) -> (Option<i64>, &str) {
+    let mut exit_code = None;
+    let mut rest = output;
+    while let Some((line, after)) = rest.split_once('\n') {
+        if line == "Output:" && rest.len() < output.len() {
+            return (exit_code, after);
+        }
+        let code = line.strip_prefix("Process exited with code ").or_else(|| line.strip_prefix("Exit code: "));
+        let known = ["Chunk ID: ", "Wall time: ", "Process running with session ID ", "Original token count: ", "Total output lines: "];
+        match code {
+            Some(code) => exit_code = code.trim().parse().ok(),
+            None if known.iter().any(|start| line.starts_with(start)) => {}
+            None => break,
+        }
+        rest = after;
+    }
+    (None, output)
 }
 
 /// Résumé une-ligne d'un appel d'outil : première ligne non vide de l'entrée.
@@ -151,25 +194,13 @@ fn tool_detail(input: &str) -> Value {
     }
 }
 
-/// Texte lisible d'un résultat MCP (`result.Ok.content[].text`).
+/// Texte lisible d'un résultat MCP (`result.Ok.content[]`) et son état.
 fn mcp_result_text(result: &Value) -> (String, &'static str) {
-    if let Some(err) = result.get("Err") {
-        let text = err
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| err.to_string());
-        return (bound_output(&text), "failed");
+    if let Some(error) = result.get("Err") {
+        return (readable_output(error), "failed");
     }
-    let ok = result.get("Ok").unwrap_or(result);
-    let text = match ok.get("content").and_then(Value::as_array) {
-        Some(items) => items
-            .iter()
-            .filter_map(|item| item.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        None => ok.as_str().map(str::to_string).unwrap_or_default(),
-    };
-    (bound_output(&text), "completed")
+    let result = result.get("Ok").unwrap_or(result);
+    (readable_output(result.get("content").unwrap_or(result)), "completed")
 }
 
 /// Outils de collaboration multi-agents : leurs appels portent les chips.
@@ -321,7 +352,7 @@ fn status_message(value: &Value) -> Option<String> {
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map(bound_output)
+        .map(bound_message)
 }
 
 fn status_from_value(value: &Value) -> Option<(&'static str, Option<String>)> {
@@ -592,31 +623,29 @@ fn tool_update_event(
     status: &str,
     timestamp: Option<i64>,
 ) -> Value {
-    if COLLAB_TOOLS.contains(&name) {
-        let mut event = json!({
-            "kind": "tool_update",
-            "id": call_id,
-            "name": format!("agent:{name}"),
-            "detail": tool_detail(input),
-            "input": {"raw": input},
-            "output": bound_output(output),
-            "status": status,
-            "agentActivity": agent_activity(name, input, output),
-        });
-        if let Some(ts) = timestamp {
-            event["ts"] = json!(ts);
-        }
-        return event;
-    }
     let mut event = json!({
         "kind": "tool_update",
         "id": call_id,
         "name": name,
         "detail": tool_detail(input),
-        "input": {"raw": input},
-        "output": bound_output(output),
+        "input": bounded_input(&json!({"raw": input})),
         "status": status,
     });
+    let mut output = output;
+    if COLLAB_TOOLS.contains(&name) {
+        event["name"] = json!(format!("agent:{name}"));
+        event["agentActivity"] = agent_activity(name, input, output);
+    } else if let Some(call) = shell_call(name, input) {
+        event["name"] = json!("Bash");
+        event["detail"] = json!(command_name(&call));
+        event["input"] = bounded_input(&call);
+        let (exit_code, text) = split_shell_header(output);
+        output = text;
+        if let Some(code) = exit_code {
+            event["exitCode"] = json!(code);
+        }
+    }
+    ToolOutput::from(output).put(&mut event);
     if let Some(ts) = timestamp {
         event["ts"] = json!(ts);
     }
@@ -650,13 +679,13 @@ fn event_message(payload: &Value) -> Option<String> {
         .filter_map(|key| payload.get(key).and_then(Value::as_str))
         .map(str::trim)
         .find(|value| !value.is_empty())
-        .map(bound_output)
+        .map(str::to_string)
 }
 
 /// La fin d'un tour, écrite comme en direct : une seule, qui distingue l'arrêt
 /// demandé de l'échec. Un tour que Codex dit terminé peut porter une erreur.
 fn fin_du_tour(payload: &Value, termine: bool, timestamp: Option<i64>) -> Value {
-    let erreur = payload.pointer("/error/message").and_then(Value::as_str).map(bound_output);
+    let erreur = payload.pointer("/error/message").and_then(Value::as_str).map(bound_message);
     let demande = payload["type"] == "turn_aborted" && erreur.is_none() && payload["reason"] != "budget_limited";
     let done = json!({
         "kind": "done",
@@ -782,16 +811,13 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                 if is_internal_collaboration_call(&name, namespace.as_deref()) {
                     continue;
                 }
-                let output = payload
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let output = readable_output(payload.get("output").unwrap_or(&Value::Null));
                 if is_sanitized_collaboration_call(&name, namespace.as_deref()) {
                     events.push(sanitized_collaboration_event(
                         &id,
                         &name,
                         &input,
-                        output,
+                        &output,
                         "completed",
                         timestamp,
                     ));
@@ -800,7 +826,7 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                         &id,
                         &name,
                         &input,
-                        output,
+                        &output,
                         "completed",
                         timestamp,
                     ));
@@ -809,7 +835,6 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
             }
             "message" => {
                 if let Some(text) = assistant_message_text(payload) {
-                    let text = bound_output(&text);
                     if seen_assistant_texts.insert(text.clone()) {
                         let mut event = json!({"kind": "text", "text": text});
                         if let Some(ts) = timestamp {
@@ -876,14 +901,15 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                     .unwrap_or_default();
                 let (output, status) =
                     mcp_result_text(payload.get("result").unwrap_or(&Value::Null));
-                events.push(json!({
+                let mut event = json!({
                     "kind": "tool_update",
                     "id": call_id(),
                     "name": format!("{server}/{tool}"),
-                    "input": invocation.get("arguments").cloned().unwrap_or(Value::Null),
-                    "output": output,
+                    "input": bounded_input(invocation.get("arguments").unwrap_or(&Value::Null)),
                     "status": status,
-                }));
+                });
+                ToolOutput::from(output.as_str()).put(&mut event);
+                events.push(event);
                 continue;
             }
             "patch_apply_end" => {
@@ -900,13 +926,14 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
                         .filter(|text| !text.is_empty())
                         .or_else(|| payload.get("stdout").and_then(Value::as_str))
                 };
-                events.push(json!({
+                let mut event = json!({
                     "kind": "tool_update",
                     "id": call_id(),
                     "name": "apply_patch",
-                    "output": bound_output(raw.unwrap_or_default()),
                     "status": if success { "completed" } else { "failed" },
-                }));
+                });
+                ToolOutput::from(raw.unwrap_or_default()).put(&mut event);
+                events.push(event);
                 continue;
             }
             "agent_reasoning" => {
@@ -1060,6 +1087,62 @@ mod tests {
                 json!({"kind":"text","text":"Voici l’analyse."}),
             ]
         );
+    }
+
+    /// Le journal de Codex redit la réponse jusqu'à trois fois. Une longue
+    /// réponse se lit entière, et une seule fois.
+    #[test]
+    fn une_longue_reponse_se_lit_entiere_et_une_seule_fois() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "019f5e20-34f6-76c2-bad0-442af9683acd";
+        let mut file = File::create(rollout_path(dir.path(), id)).unwrap();
+        let reponse = format!("{}fin.", "Bilan de masse du glacier. ".repeat(600));
+        assert!(reponse.chars().count() > 9_000);
+        for ligne in [
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":reponse}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":reponse}]}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":reponse}}),
+        ] {
+            writeln!(file, "{ligne}").unwrap();
+        }
+        let events = load_codex_history_from_base(dir.path(), id);
+        let textes: Vec<&str> = events.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(textes.len(), 1, "{:?}", textes.iter().map(|t| t.len()).collect::<Vec<_>>());
+        assert_eq!(textes[0], reponse);
+    }
+
+    /// Relue, une commande se lit comme en direct : la commande elle-même, pas
+    /// le JSON de l'appel, et les deux bouts d'une longue sortie.
+    #[test]
+    fn une_commande_relue_se_lit_comme_en_direct() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "019f5e20-34f6-76c2-bad0-442af9683acd";
+        let mut file = File::create(rollout_path(dir.path(), id)).unwrap();
+        let sortie: String = (1..=30_000).map(|n| format!("essai {n} ... ok\n")).collect();
+        for ligne in [
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"c1","name":"exec_command",
+                "arguments":json!({"cmd":"cargo test","workdir":"/p"}).to_string()}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":sortie}}),
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"c2","name":"shell",
+                "arguments":json!({"command":["bash","-lc","ls -la"]}).to_string()}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c2",
+                "output":"Chunk ID: 0c7b4f\nWall time: 0.0520 seconds\nProcess exited with code 2\nOriginal token count: 3\nOutput:\na\nb\n"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"c3","name":"update_plan",
+                "arguments":json!({"plan":[]}).to_string()}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c3","output":"Plan updated"}}),
+        ] {
+            writeln!(file, "{ligne}").unwrap();
+        }
+        let events = load_codex_history_from_base(dir.path(), id);
+        assert_eq!((&events[0]["name"], &events[0]["detail"]), (&json!("Bash"), &json!("cargo test")));
+        assert_eq!(events[0]["input"], json!({"command":"cargo test","cwd":"/p"}));
+        let output = events[0]["output"].as_str().unwrap();
+        assert!(output.starts_with("essai 1 ... ok\n") && output.ends_with("essai 30000 ... ok\n"));
+        assert_eq!((&events[0]["truncated"], &events[0]["outputLines"]), (&json!(true), &json!(30_000)));
+        assert_eq!((&events[1]["detail"], &events[1]["output"]), (&json!("ls -la"), &json!("a\nb\n")));
+        assert_eq!((&events[1]["exitCode"], &events[0]["exitCode"]), (&json!(2), &Value::Null));
+        assert_eq!(events[2]["name"], "update_plan");
     }
 
     /// Le panneau d'un sous-agent doit montrer ce que l'agent FAIT : le

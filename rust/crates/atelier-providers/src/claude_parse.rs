@@ -3,8 +3,8 @@
 
 use serde_json::{json, Value};
 
-const TOOL_OUTPUT_MAX: usize = 64 * 1024;
-const TOOL_INPUT_MAX: usize = 16 * 1024;
+use crate::tool_output::{bounded_input, readable, ToolOutput};
+
 /// Avant/après d'un Edit (ou contenu d'un Write de fichier NOUVEAU) porté par
 /// l'événement `edit` pour un diff immédiat côté front — au-delà, fallback git.
 const SNIPPET_MAX: usize = 24 * 1024;
@@ -1206,7 +1206,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 if block.get("type").and_then(|v| v.as_str()) != Some("tool_result") {
                     continue;
                 }
-                let (output, truncated, original_length) = normalize_tool_result(block);
+                let mut output = tool_result(block);
                 let tool_use_id = block
                     .get("tool_use_id")
                     .and_then(|v| v.as_str())
@@ -1225,7 +1225,7 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                             // TaskCreate/TaskUpdate : la liste ENTIÈRE, à jour.
                             if let Some(op) = pt.task_op {
                                 if !matches!(op, TaskOp::Read) {
-                                    apply_task_op(state, op, &output, msg.get("tool_use_result"));
+                                    apply_task_op(state, op, &output.text(), msg.get("tool_use_result"));
                                     if let Some(items) = task_list_items(state) {
                                         out.push(json!({"kind":"todos","items": items}));
                                     }
@@ -1249,11 +1249,9 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     // Refus de permission déjà vu pour cet id : sert d'output
                     // de repli si le tool_result revient vide (cas observé
                     // à la sonde — le refus lui-même ne porte pas de sortie).
-                    let output = if output.is_empty() {
-                        pt.denial_message.clone().unwrap_or(output)
-                    } else {
-                        output
-                    };
+                    if output.is_empty() {
+                        output = pt.denial_message.as_deref().map(ToolOutput::from).unwrap_or_default();
+                    }
                     let mut ev = json!({
                         "kind": "tool_update",
                         "id": pt.id,
@@ -1262,17 +1260,9 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                         "input": pt.input,
                         "source": pt.source,
                         "status": if failed { "failed" } else { "completed" },
-                        "output": output,
                         "durationMs": duration,
                     });
-                    if truncated {
-                        ev.as_object_mut()
-                            .unwrap()
-                            .insert("truncated".into(), json!(true));
-                        ev.as_object_mut()
-                            .unwrap()
-                            .insert("outputLength".into(), json!(original_length));
-                    }
+                    output.put(&mut ev);
                     out.push(ev);
                     if let Some(path) = pt.edit_path {
                         if !failed {
@@ -1288,14 +1278,15 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                         }
                     }
                 } else {
-                    out.push(json!({
+                    let mut ev = json!({
                         "kind": "tool_update",
                         "id": tool_use_id,
                         "name": "unknown",
                         "source": "unknown",
                         "status": "completed",
-                        "output": output,
-                    }));
+                    });
+                    output.put(&mut ev);
+                    out.push(ev);
                 }
             }
         }
@@ -1827,55 +1818,9 @@ pub fn tool_detail(name: &str, input: &Value) -> String {
     }
 }
 
-pub(crate) fn bounded_input(input: &Value) -> Value {
-    match serde_json::to_string(input) {
-        Ok(s) if s.len() <= TOOL_INPUT_MAX => input.clone(),
-        Ok(s) => {
-            json!({"truncated": true, "preview": s.chars().take(TOOL_INPUT_MAX).collect::<String>()})
-        }
-        Err(_) => json!({}),
-    }
-}
-
-pub(crate) fn normalize_tool_result(block: &Value) -> (String, bool, usize) {
-    let c = block.get("content");
-    let text = match c {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .map(|b| {
-                if let Some(s) = b.as_str() {
-                    s.to_string()
-                } else if b.get("type").and_then(|v| v.as_str()) == Some("text") {
-                    b.get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string()
-                } else if b.get("type").and_then(|v| v.as_str()) == Some("image") {
-                    // Image rendue par un outil (figure du noyau Python) : la
-                    // ligne d'outil la signale, sans son base64.
-                    let mime = b
-                        .pointer("/source/media_type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("image");
-                    format!("[image jointe : {mime}]")
-                } else {
-                    b.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Some(other) => other.to_string(),
-        None => String::new(),
-    };
-    let original = text.len();
-    let truncated = original > TOOL_OUTPUT_MAX;
-    let output = if truncated {
-        text.chars().take(TOOL_OUTPUT_MAX).collect()
-    } else {
-        text
-    };
-    (output, truncated, original)
+/// Sortie d'un bloc `tool_result`.
+pub(crate) fn tool_result(block: &Value) -> ToolOutput {
+    ToolOutput::from(readable(block.get("content").unwrap_or(&Value::Null)).as_str())
 }
 
 fn now_ms() -> u128 {
@@ -3367,6 +3312,42 @@ mod tests {
         assert!(tasks_dir(&st).is_none());
     }
 
+    /// Un rapport écrit d'un coup dépasse la borne de l'entrée : la ligne garde
+    /// le fichier et son début, sans quoi elle ne dit plus ce qui a été fait.
+    #[test]
+    fn une_grande_ecriture_garde_son_fichier() {
+        let mut st = ClaudeStreamState::default();
+        let evs = parse_line(
+            &mut st,
+            &json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"Write",
+                "input":{"file_path":"/p/rapport.md","content":"Bilan de masse. ".repeat(5_000)}}]}})
+            .to_string(),
+        );
+        assert_eq!(evs[0]["input"]["file_path"], "/p/rapport.md");
+        assert!(evs[0]["input"]["content"].as_str().unwrap().starts_with("Bilan de masse. "));
+        assert!(evs[0].to_string().len() < 20_000);
+    }
+
+    #[test]
+    fn un_long_resultat_garde_son_debut_et_sa_fin() {
+        let mut st = ClaudeStreamState::default();
+        parse_line(
+            &mut st,
+            &json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"make"}}]}}).to_string(),
+        );
+        let sortie: String = (1..=20_000).map(|n| format!("étape {n}\n")).collect();
+        let evs = parse_line(
+            &mut st,
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","is_error":true,
+                "content":format!("{sortie}make: *** [all] Error 2")}]}})
+            .to_string(),
+        );
+        let output = evs[0]["output"].as_str().unwrap();
+        assert!(output.starts_with("étape 1\n") && output.ends_with("make: *** [all] Error 2"));
+        assert_eq!((&evs[0]["truncated"], &evs[0]["outputLines"]), (&json!(true), &json!(20_001)));
+        assert_eq!(evs[0]["status"], "failed");
+    }
+
     #[test]
     fn une_image_rendue_par_un_outil_ne_met_pas_son_base64_dans_la_ligne() {
         let data = "iVBORw0KGgo".repeat(20_000);
@@ -3374,9 +3355,8 @@ mod tests {
             {"type": "text", "text": "{\"cell\": 3}"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
         ]});
-        let (output, truncated, length) = normalize_tool_result(&block);
-        assert_eq!(output, "{\"cell\": 3}\n[image jointe : image/png]");
-        assert!(!truncated);
-        assert_eq!(length, output.len());
+        let output = tool_result(&block);
+        assert_eq!(output.text(), "{\"cell\": 3}\n[image jointe : image/png]");
+        assert!(!output.is_cut());
     }
 }

@@ -20,6 +20,7 @@ import {
   tickerRows,
   ToolOutputLine,
   toolCategory,
+  toolInputView,
   turnProgressSignature,
   truncateToolOutput,
 } from "./toolPresentation";
@@ -417,13 +418,27 @@ describe("truncateToolOutput", () => {
 
     const result = truncateToolOutput(raw);
     expect(result).toBe(`${head}${t("chat.output-omitted", { n: 400 })}\n${tail}`);
+    // Le serveur en a déjà retiré : le compte est celui de la sortie entière.
+    expect(truncateToolOutput(raw, 30_000)).toContain("29400 lines omitted");
     expect(result.startsWith(head)).toBe(true);
     expect(result.endsWith(tail)).toBe(true);
     expect(result).toContain("400 lines omitted");
   });
 
+  it("coupe en son milieu une ligne sans fin, sans rien compter ni casser un caractère", () => {
+    for (const raw of ["😀".repeat(20_000), `${"é".repeat(40_000)}\nfin`]) {
+      const result = truncateToolOutput(raw);
+      expect(result.length).toBeLessThan(6200);
+      expect(result).not.toContain("omitted");
+      expect(result).toContain("\n…\n");
+      expect(result).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+      expect(result.startsWith(raw.slice(0, 1000))).toBe(true);
+      expect(result.endsWith(raw.slice(-4000))).toBe(true);
+    }
+  });
+
   it("traduit le marqueur selon la langue active", () => {
-    const raw = "x".repeat(7000);
+    const raw = "ligne\n".repeat(2000);
     setLanguage("fr");
     expect(truncateToolOutput(raw)).toContain("lignes omises");
     setLanguage("en");
@@ -445,6 +460,15 @@ describe("stripAnsi", () => {
 
   it("laisse le texte sans séquences ANSI inchangé", () => {
     expect(stripAnsi("texte normal\nsur deux lignes")).toBe("texte normal\nsur deux lignes");
+  });
+
+  it("montre le dernier état d'une ligne réécrite, comme un terminal", () => {
+    const barre = ["  0%|     |", " 50%|##   |", "100%|#####|"].join("\r");
+    expect(stripAnsi(`début\r\n${barre}\nfini`)).toBe("début\n100%|#####|\nfini");
+    // Une barre en cours finit par un retour chariot : son dernier état reste.
+    expect(stripAnsi(" 40%\r 50%\r\r")).toBe(" 50%");
+    expect(stripAnsi("\x1b[2K\r 12%\x1b[0m\r\x1b[2K 13%")).toBe(" 13%");
+    expect(stripAnsi("\r")).toBe("");
   });
 });
 
@@ -652,5 +676,35 @@ describe("ToolOutputLine — rangée compacte", () => {
   it("affiche la durée en compact", () => {
     const { container } = renderUi(<ToolOutputLine compact event={update({ durationMs: 2400 })} />);
     expect(container.querySelector(".tool-duration")?.textContent).toBe("2,4 s");
+  });
+});
+
+describe("noms de champs des agents ACP", () => {
+  it("nomme le fichier d'OpenCode, qui l'appelle filePath", () => {
+    expect(summarizeActivity([tool("t1", "edit", "", { input: { filePath: "/p/src/bilan.py", oldString: "a" } })]).label).toContain("bilan.py");
+    expect(toolInputView({ filePath: "/p/bilan.py", content: "print(1)" })).toEqual({ lang: "py", text: "print(1)" });
+  });
+
+  it("range fetch avec les lectures du web", () => {
+    expect(toolCategory("fetch", "https://exemple.org")).toBe("web");
+  });
+
+  it("ne montre jamais deux fois le même passage, quelle que soit la longueur des lignes", () => {
+    for (const width of [40, 700, 2_900, 9_000, 18_500]) {
+      for (const size of [6_001, 7_400, 20_001, 24_000, 33_000]) {
+        const raw = Array.from({ length: Math.ceil(size / 8) }, (_, i) => String(i).padStart(7, "0"))
+          .map((word, i) => word + (((i + 1) * 8) % width < 8 ? "\n" : " ")).join("").slice(0, size);
+        for (const shown of [truncateToolOutput(raw), toolInputView(raw.length > 20_000 ? { command: raw } : raw)!.text]) {
+          const words = shown.match(/\b\d{7}\b/g)!;
+          expect(new Set(words).size, `${width} / ${size}`).toBe(words.length);
+        }
+      }
+    }
+  });
+
+  it("borne une entrée énorme d'un ancien historique", () => {
+    const text = toolInputView({ changes: [{ path: "/p/a.csv", diff: "+1,2\n".repeat(400_000) }] })!.text;
+    expect(text.length).toBeLessThan(25_000);
+    expect(text).toContain("/p/a.csv");
   });
 });

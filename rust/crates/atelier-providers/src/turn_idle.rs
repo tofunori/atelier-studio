@@ -17,6 +17,7 @@
 //! interrompu que sur un silence complet de `idle`. Une question posée à la
 //! personne et une commande en cours ne sont pas des silences de l'agent.
 
+use serde_json::Value;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -115,11 +116,21 @@ impl TurnActivity {
         }
     }
 
+    /// Les outils tels que le fil les montre : ce qui s'y dit en cours l'est
+    /// aussi pour le filet.
+    pub fn follow_tools(&self, events: &[Value]) {
+        for event in events.iter().filter(|event| event["kind"] == "tool_update") {
+            if let Some(id) = event["id"].as_str() {
+                self.tool(id, event["status"] == "running");
+            }
+        }
+    }
+
     fn tools(&self) -> MutexGuard<'_, HashSet<String>> {
         self.0.tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn silence_expected(&self) -> bool {
+    pub(crate) fn silence_expected(&self) -> bool {
         self.awaiting_human() || !self.tools().is_empty()
     }
 

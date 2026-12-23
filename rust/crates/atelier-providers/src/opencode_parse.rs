@@ -2,6 +2,8 @@
 
 use serde_json::{json, Value};
 
+use crate::tool_output::{bounded_input, readable, ToolOutput};
+
 pub fn normalize_opencode_message(msg: &Value) -> Vec<Value> {
     let ty = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match ty {
@@ -46,7 +48,7 @@ pub fn normalize_opencode_message(msg: &Value) -> Vec<Value> {
                 .chars()
                 .take(160)
                 .collect::<String>();
-            vec![json!({
+            let mut event = json!({
                 "kind": "tool_update",
                 "id": part.get("callID")
                     .or_else(|| part.get("id"))
@@ -54,14 +56,16 @@ pub fn normalize_opencode_message(msg: &Value) -> Vec<Value> {
                     .unwrap_or(json!(format!("{name}:{}", now_ms()))),
                 "name": name,
                 "detail": detail,
-                "input": state.get("input").or_else(|| part.get("input")),
-                "output": stringify(state.get("output").or_else(|| part.get("output"))),
+                "input": state.get("input").or_else(|| part.get("input")).map(bounded_input),
                 "status": state.get("status")
                     .or_else(|| part.get("status"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("running"),
                 "source": "opencode",
-            })]
+            });
+            let output = readable(state.get("output").or_else(|| part.get("output")).unwrap_or(&Value::Null));
+            ToolOutput::from(output.as_str()).put(&mut event);
+            vec![event]
         }
         "step_finish" => {
             let tokens = msg.pointer("/part/tokens").cloned().unwrap_or(json!({}));
@@ -91,14 +95,6 @@ fn text_from_part(part: Option<&Value>) -> String {
         return t.to_string();
     }
     String::new()
-}
-
-fn stringify(v: Option<&Value>) -> String {
-    match v {
-        None => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-    }
 }
 
 fn now_ms() -> u128 {
@@ -144,5 +140,19 @@ mod tests {
         }));
         assert_eq!(e[0]["kind"], "usage");
         assert_eq!(e[0]["sessionId"], "s1");
+    }
+
+    #[test]
+    fn un_outil_bavard_garde_son_debut_et_sa_fin() {
+        let sortie: String = (1..=20_000).map(|n| format!("ligne {n}\n")).collect();
+        let e = normalize_opencode_message(&json!({"type":"tool_use","part":{"callID":"c1","tool":"write","state":{
+            "status":"completed","title":"rapport.md","output":sortie,
+            "input":{"filePath":"/p/rapport.md","content":"a".repeat(50_000)},
+        }}}));
+        let output = e[0]["output"].as_str().unwrap();
+        assert!(output.starts_with("ligne 1\n") && output.ends_with("ligne 20000\n"));
+        assert_eq!((&e[0]["truncated"], &e[0]["outputLines"]), (&json!(true), &json!(20_000)));
+        assert_eq!(e[0]["input"]["filePath"], "/p/rapport.md");
+        assert!(e[0].to_string().len() < 90_000);
     }
 }

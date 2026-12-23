@@ -1,11 +1,9 @@
 //! Grok streaming-json + ACP sessionUpdate mapping (plan 033 Porte 8).
 
+use crate::acp_map::{text_of, todos_event, TurnCtx};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
 
-/// Plafond des snippets avant/après (même valeur que claude_parse) : au-delà,
-/// le diff inline retombe sur gitDiff à la demande.
-const SNIPPET_MAX: usize = 24 * 1024;
+const SOURCE: &str = "grok";
 
 /// Legacy `grok -p --output-format streaming-json` line → events.
 pub fn normalize_grok_message(msg: &Value) -> Vec<Value> {
@@ -63,133 +61,21 @@ pub fn parse_grok_jsonl(chunk: &str, carry: &str) -> (Vec<Value>, String) {
 }
 
 /// ACP `params.update` mapping (session/update or _x.ai/session_notification).
-pub fn map_session_update(
-    update: &Value,
-    tool_meta: &mut HashMap<String, Value>,
-    seen_edits: &mut HashSet<String>,
-) -> Vec<Value> {
+pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
     let kind = update
         .get("sessionUpdate")
         .and_then(|v| v.as_str())
         .unwrap_or("");
     match kind {
-        "agent_thought_chunk" => vec![json!({
-            "kind": "thinking_delta",
-            "text": update.pointer("/content/text").and_then(|v| v.as_str()).unwrap_or(""),
-        })],
-        "agent_message_chunk" => vec![json!({
-            "kind": "delta",
-            "text": update.pointer("/content/text").and_then(|v| v.as_str()).unwrap_or(""),
-        })],
-        "tool_call" => {
-            let id = update
-                .get("toolCallId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let name = update
-                // JSON Pointer : la clé littérale `x.ai/tool` encode `/` en `~1`.
-                .pointer("/_meta/x.ai~1tool/name")
-                .or_else(|| update.get("title"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("tool");
-            let ev = json!({
-                "kind": "tool_update",
-                "id": id,
-                "name": name,
-                "status": "running",
-                "detail": update.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                "output": "",
-                "input": update.get("rawInput"),
-                "source": "grok",
-            });
-            tool_meta.insert(id, ev.clone());
-            vec![ev]
+        // Grok reparle : il a reçu la sortie des outils dont il n'a pas dit la
+        // fin. Leur sortie seule ne la prouvait pas, elle s'écrit en route.
+        "agent_thought_chunk" | "agent_message_chunk" => {
+            let said = if kind == "agent_thought_chunk" { "thinking_delta" } else { "delta" };
+            let mut events = finish_answered_tools(ctx);
+            events.push(json!({"kind": said, "text": text_of(update)}));
+            events
         }
-        "tool_call_update" => {
-            let id = update
-                .get("toolCallId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let cached = tool_meta.get(&id).cloned();
-            let name = update
-                .pointer("/_meta/x.ai~1tool/name")
-                .or_else(|| update.get("title"))
-                .and_then(|v| v.as_str())
-                .or_else(|| {
-                    cached
-                        .as_ref()
-                        .and_then(|c| c.get("name").and_then(|v| v.as_str()))
-                })
-                .unwrap_or("tool");
-            let status = update
-                .pointer("/_meta/updateParams/status")
-                .or_else(|| update.get("status"))
-                .and_then(|v| v.as_str())
-                .map(normalize_tool_status)
-                .unwrap_or_else(|| {
-                    if update
-                        .get("content")
-                        .and_then(Value::as_array)
-                        .is_some_and(|items| !items.is_empty())
-                    {
-                        "completed"
-                    } else {
-                        "running"
-                    }
-                });
-            let mut out = vec![json!({
-                "kind": "tool_update",
-                "id": id,
-                "name": name,
-                "status": status,
-                "detail": update.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                "output": tool_call_output(update),
-                "input": update.get("rawInput").cloned().or_else(|| cached.as_ref().and_then(|c| c.get("input").cloned())),
-                "source": "grok",
-            })];
-            // edits from diffs — avec le canal `snippets` (avant/après portés
-            // par le bloc ACP) : diff inline sans git, même précédent que
-            // Claude (plafond SNIPPET_MAX, journalisé tel quel — l'ancienne
-            // réserve « redaction journal » du plan 045 est caduque depuis que
-            // les snippets Claude vivent au journal).
-            if let Some(arr) = update.get("content").and_then(|v| v.as_array()) {
-                let mut files = Vec::new();
-                let mut snippets = serde_json::Map::new();
-                for c in arr {
-                    if c.get("type").and_then(|v| v.as_str()) != Some("diff") {
-                        continue;
-                    }
-                    let Some(path) = c.get("path").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let new_text = c.get("newText").and_then(|v| v.as_str()).unwrap_or("");
-                    let key = format!("{}:{}:{}", id, path, new_text.len());
-                    if seen_edits.insert(key) {
-                        files.push(path.to_string());
-                        let old_text = c.get("oldText").and_then(|v| v.as_str()).unwrap_or("");
-                        if !new_text.is_empty()
-                            && new_text.len() <= SNIPPET_MAX
-                            && old_text.len() <= SNIPPET_MAX
-                        {
-                            snippets.insert(
-                                path.to_string(),
-                                json!({"oldText": old_text, "newText": new_text}),
-                            );
-                        }
-                    }
-                }
-                if !files.is_empty() {
-                    let mut edit = json!({"kind":"edit","files": files});
-                    if !snippets.is_empty() {
-                        edit["snippets"] = Value::Object(snippets);
-                    }
-                    out.push(edit);
-                }
-            }
-            out
-        }
+        "tool_call" | "tool_call_update" => ctx.tools.update(update, SOURCE),
         // Attente bloquante (permission, question, approbation de plan). C'est
         // un ÉTAT transitoire : Grok émet `interaction_resolved` dès la
         // réponse. On l'affichait comme une ligne d'outil définitive, jamais
@@ -222,31 +108,8 @@ pub fn map_session_update(
             })]
         }
         "plan" => {
-            let entries = update
-                .get("entries")
-                .or_else(|| update.get("plan"))
-                .or_else(|| update.get("items"))
-                .and_then(Value::as_array);
-            let items: Vec<Value> = entries
-                .into_iter()
-                .flatten()
-                .map(|entry| {
-                    json!({
-                        "text": entry.get("content")
-                            .or_else(|| entry.get("step"))
-                            .or_else(|| entry.get("text"))
-                            .and_then(Value::as_str)
-                            .unwrap_or(""),
-                        "completed": entry.get("status").and_then(Value::as_str) == Some("completed"),
-                    })
-                })
-                .filter(|item| item.get("text").and_then(Value::as_str).is_some_and(|s| !s.is_empty()))
-                .collect();
-            if items.is_empty() {
-                vec![]
-            } else {
-                vec![json!({"kind":"todos", "items": items})]
-            }
+            let todos = todos_event(update);
+            if todos["items"] == json!([]) { vec![] } else { vec![todos] }
         }
         // Auto-compaction : le CLI Grok compacte de lui-même dès que le
         // contexte atteint son seuil (`auto_compact_threshold_percent`, 85 %
@@ -367,22 +230,16 @@ pub fn map_session_update(
             // Seul `subagent_spawned` porte la description ; les avancements
             // ne la répètent pas. Sans mémoire, la carte perdait son sujet
             // dès la première mise à jour.
-            let cle = format!("subagent:{id}");
             let nom = match (type_agent, description) {
                 (Some(t), Some(d)) => format!("sous-agent {t} · {d}"),
                 (Some(t), None) => format!("sous-agent {t}"),
                 (None, Some(d)) => format!("sous-agent · {d}"),
-                (None, None) => tool_meta
-                    .get(&cle)
-                    .and_then(|cache| cache.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("sous-agent")
-                    .to_string(),
+                (None, None) => ctx.subagents.get(id).cloned().unwrap_or_else(|| "sous-agent".into()),
             };
-            tool_meta.insert(cle.clone(), json!({"name": nom}));
+            ctx.subagents.insert(id.to_string(), nom.clone());
             vec![json!({
                 "kind": "tool_update",
-                "id": cle,
+                "id": format!("subagent:{id}"),
                 "name": nom,
                 "status": status,
                 "detail": detail,
@@ -436,36 +293,9 @@ pub fn map_session_update(
     }
 }
 
-fn normalize_tool_status(raw: &str) -> &'static str {
-    let status = raw.to_ascii_lowercase();
-    if status.contains("fail") || status.contains("error") || status.contains("reject") {
-        "failed"
-    } else if status.contains("complet") || status.contains("done") || status.contains("success") {
-        "completed"
-    } else {
-        "running"
-    }
-}
-
-fn tool_call_output(update: &Value) -> String {
-    if let Some(arr) = update.get("content").and_then(|v| v.as_array()) {
-        return arr
-            .iter()
-            .filter_map(|c| {
-                if c.get("type").and_then(|v| v.as_str()) == Some("diff") {
-                    Some(format!(
-                        "# {}\n{}",
-                        c.get("path").and_then(|v| v.as_str()).unwrap_or("file"),
-                        c.get("newText").and_then(|v| v.as_str()).unwrap_or("")
-                    ))
-                } else {
-                    c.get("text").and_then(|v| v.as_str()).map(str::to_string)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    String::new()
+/// Termine les outils dont la sortie est venue sans un mot sur leur fin.
+pub(crate) fn finish_answered_tools(ctx: &mut TurnCtx) -> Vec<Value> {
+    ctx.tools.finish_answered(SOURCE)
 }
 
 pub fn map_prompt_result(result: &Value) -> Value {
@@ -522,45 +352,38 @@ mod tests {
 
     #[test]
     fn acp_message_and_thought_chunks() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let e = map_session_update(
             &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(e[0]["text"], "Hel");
         let e = map_session_update(
             &json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"think"}}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(e[0]["kind"], "thinking_delta");
     }
 
     #[test]
     fn unknown_session_update_ignored() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let e = map_session_update(
             &json!({"sessionUpdate":"some_future_event_type","foo":"bar"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert!(e.is_empty());
     }
 
     #[test]
     fn auto_compaction_becomes_a_visible_compacted_boundary() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let debut = map_session_update(
             &json!({
                 "sessionUpdate":"auto_compact_started",
                 "tokens_used": 204_800, "context_window": 256_000, "percentage": 80.0
             }),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(debut[0]["kind"], "tool_update");
         assert_eq!(debut[0]["name"], "__compacted");
@@ -576,8 +399,7 @@ mod tests {
                 "tokens_before": 204_800, "tokens_after": 42_000,
                 "summary_preview": "résumé…"
             }),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(fin[0]["id"], "__compacted");
         assert_eq!(fin[0]["status"], "completed");
@@ -587,12 +409,10 @@ mod tests {
 
     #[test]
     fn auto_compaction_failure_and_cancellation_are_reported() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let echec = map_session_update(
             &json!({"sessionUpdate":"auto_compact_failed","message":"this conversation is too large to compact."}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(echec[0]["status"], "failed");
         assert_eq!(
@@ -603,15 +423,13 @@ mod tests {
         // Sans champ de message, on reste explicite plutôt que muet.
         let nu = map_session_update(
             &json!({"sessionUpdate":"auto_compact_failed"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(nu[0]["detail"], "échec de la compaction automatique");
 
         let annule = map_session_update(
             &json!({"sessionUpdate":"auto_compact_cancelled"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(annule[0]["status"], "cancelled");
         assert_eq!(annule[0]["detail"], "compaction annulée");
@@ -619,8 +437,7 @@ mod tests {
 
     #[test]
     fn xai_tool_metadata_status_and_cache_are_preserved() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let call = map_session_update(
             &json!({
                 "sessionUpdate":"tool_call",
@@ -629,8 +446,7 @@ mod tests {
                 "rawInput":{"path":"/tmp/a"},
                 "_meta":{"x.ai/tool":{"name":"read_file"}}
             }),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(call[0]["name"], "read_file");
         assert_eq!(call[0]["source"], "grok");
@@ -641,8 +457,7 @@ mod tests {
                 "toolCallId":"call-xai",
                 "_meta":{"updateParams":{"status":"error"}}
             }),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(update[0]["name"], "read_file");
         assert_eq!(update[0]["status"], "failed");
@@ -654,13 +469,11 @@ mod tests {
     /// « permission (permission) » empilées, jamais retirées (vu 2026-08-13).
     #[test]
     fn une_attente_de_reponse_se_resout_au_lieu_de_sempiler() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
 
         let attente = map_session_update(
             &json!({"sessionUpdate":"pending_interaction","tool_call_id":"call-7","kind":"permission"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(attente[0]["kind"], "tool_update");
         assert_eq!(attente[0]["id"], "interaction:call-7");
@@ -669,8 +482,7 @@ mod tests {
 
         let resolue = map_session_update(
             &json!({"sessionUpdate":"interaction_resolved","tool_call_id":"call-7"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         // MÊME identifiant : la ligne se termine au lieu d'en créer une seconde.
         assert_eq!(resolue[0]["id"], "interaction:call-7");
@@ -681,13 +493,11 @@ mod tests {
     /// rien deux fois.
     #[test]
     fn chaque_type_dattente_porte_son_nom() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let mut nom = |k: &str| {
             map_session_update(
                 &json!({"sessionUpdate":"pending_interaction","tool_call_id":"c","kind":k}),
-                &mut meta,
-                &mut edits,
+                &mut ctx,
             )[0]["name"]
                 .as_str()
                 .unwrap()
@@ -700,8 +510,7 @@ mod tests {
         // Sans identifiant, rien : pas de carte fantôme.
         assert!(map_session_update(
             &json!({"sessionUpdate":"pending_interaction","kind":"permission"}),
-            &mut meta,
-            &mut edits
+            &mut ctx
         )
         .is_empty());
     }
@@ -711,37 +520,29 @@ mod tests {
     /// `spawn_subagent` était visible — le travail et le résultat, jamais.
     #[test]
     fn un_sous_agent_devient_une_carte_doutil_vivante() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
-        let map = |u: &Value, m: &mut HashMap<String, Value>, e: &mut HashSet<String>| {
-            map_session_update(u, m, e)
-        };
-
-        let depart = map(
+        let mut ctx = TurnCtx::default();
+        let depart = map_session_update(
             &json!({"sessionUpdate":"subagent_spawned","subagent_id":"019ffc67-ad93",
                 "child_session_id":"019ffc67-ad93"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(depart[0]["kind"], "tool_update");
         assert_eq!(depart[0]["id"], "subagent:019ffc67-ad93");
         assert_eq!(depart[0]["status"], "running");
 
-        let avance = map(
+        let avance = map_session_update(
             &json!({"sessionUpdate":"subagent_progress","subagent_id":"019ffc67-ad93",
                 "turn_count":2,"tool_call_count":3,"tokens_used":15368,"duration_ms":4479}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(avance[0]["status"], "running");
         assert_eq!(avance[0]["detail"], "2 tours · 3 outils · 15368 jetons · 4 s");
 
-        let fin = map(
+        let fin = map_session_update(
             &json!({"sessionUpdate":"subagent_finished","subagent_id":"019ffc67-ad93",
                 "status":"completed","tool_calls":1,"turns":1,"duration_ms":11560,
                 "tokens_used":15368,"output":"**Total: 3**"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(fin[0]["status"], "completed");
         assert_eq!(fin[0]["output"], "**Total: 3**");
@@ -755,13 +556,11 @@ mod tests {
     /// n'affiche qu'un compteur anonyme.
     #[test]
     fn la_carte_dit_sur_quoi_le_sous_agent_travaille() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let depart = map_session_update(
             &json!({"sessionUpdate":"subagent_spawned","subagent_id":"a1",
                 "subagent_type":"explore","description":"Résumer PIEGES_CONNUS"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(depart[0]["name"], "sous-agent explore · Résumer PIEGES_CONNUS");
 
@@ -769,26 +568,22 @@ mod tests {
         // garder au lieu de retomber sur un libellé anonyme.
         let avance = map_session_update(
             &json!({"sessionUpdate":"subagent_progress","subagent_id":"a1","turn_count":1}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(avance[0]["name"], "sous-agent explore · Résumer PIEGES_CONNUS");
     }
 
     #[test]
     fn un_sous_agent_en_echec_est_signale() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let fin = map_session_update(
             &json!({"sessionUpdate":"subagent_finished","subagent_id":"x","status":"error"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(fin[0]["status"], "failed");
         assert!(map_session_update(
             &json!({"sessionUpdate":"subagent_spawned"}),
-            &mut meta,
-            &mut edits
+            &mut ctx
         )
         .is_empty());
     }
@@ -826,35 +621,27 @@ mod tests {
     /// Charges utiles réelles de grok 1.0.3 (sonde 2026-08-13).
     #[test]
     fn lavancement_mcp_occupe_lattente() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
-        let map = |update: &Value, meta: &mut HashMap<String, Value>, edits: &mut HashSet<String>| {
-            map_session_update(update, meta, edits)
-        };
-
-        let progress = map(
+        let mut ctx = TurnCtx::default();
+        let progress = map_session_update(
             &json!({"sessionUpdate":"x_mcp_progress","phase":"_x.ai/mcp/init_progress",
                 "total":23,"connected":7}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(progress[0]["kind"], "heartbeat");
         assert_eq!(progress[0]["note"], "MCP 7/23");
 
-        let ready = map(
+        let ready = map_session_update(
             &json!({"sessionUpdate":"x_mcp_progress","phase":"_x.ai/mcp_initialized",
                 "mcpToolCount":225,"elapsedMs":798}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(ready[0]["note"], "MCP prêt · 225 outils");
 
         // Un serveur en panne doit se voir : sinon l'échec est muet.
-        let failed = map(
+        let failed = map_session_update(
             &json!({"sessionUpdate":"x_mcp_progress","phase":"_x.ai/mcp/server_status",
                 "name":"plan","status":"unavailable","reason":"handshake_failed"}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(failed[0]["note"], "MCP plan : handshake_failed");
 
@@ -862,22 +649,20 @@ mod tests {
         // par transition, les relayer noierait le compteur.
         for sain in ["initialized", "restart_succeeded", "config_changed", "ok"] {
             assert!(
-                map(
+                map_session_update(
                     &json!({"sessionUpdate":"x_mcp_progress","phase":"_x.ai/mcp/server_status",
                         "name":"exa","status":sain}),
-                    &mut meta,
-                    &mut edits,
+                    &mut ctx,
                 )
                 .is_empty(),
                 "statut sain relayé : {sain}"
             );
         }
         assert_eq!(
-            map(
+            map_session_update(
                 &json!({"sessionUpdate":"x_mcp_progress","phase":"_x.ai/mcp/server_status",
                     "name":"open-knowledge","status":"restart_failed"}),
-                &mut meta,
-                &mut edits,
+                &mut ctx,
             )[0]["note"],
             "MCP open-knowledge : restart_failed"
         );
@@ -906,15 +691,13 @@ mod tests {
 
     #[test]
     fn grok_plan_becomes_todos() {
-        let mut meta = HashMap::new();
-        let mut edits = HashSet::new();
+        let mut ctx = TurnCtx::default();
         let events = map_session_update(
             &json!({"sessionUpdate":"plan", "entries":[
                 {"content":"Inspecter", "status":"completed"},
                 {"content":"Corriger", "status":"in_progress"}
             ]}),
-            &mut meta,
-            &mut edits,
+            &mut ctx,
         );
         assert_eq!(events[0]["kind"], "todos");
         assert_eq!(events[0]["items"][0]["completed"], true);

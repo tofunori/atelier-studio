@@ -13,9 +13,7 @@
 //!   clé `usage` (différence absence ≠ zéro) ;
 //! - update inconnue ⇒ ignorée avec une trace debug bornée (jamais d'erreur).
 
-use crate::acp_map::{
-    dire_la_fin, edit_events, text_of, tool_call_event, tool_call_update_event, TurnCtx,
-};
+use crate::acp_map::{dire_la_fin, text_of, todos_event, TurnCtx};
 use serde_json::{json, Value};
 
 /// Updates connues et volontairement absentes du transcript : replay
@@ -29,29 +27,6 @@ const KNOWN_SILENT: &[&str] = &[
     "plan_removed",
     "current_mode_update",
 ];
-
-/// `plan.entries` → items du singleton `todos` Atelier :
-/// completed ⇒ (true, false), in_progress ⇒ (false, true), pending ⇒ (false, false).
-fn todos_event(update: &Value) -> Value {
-    let items: Vec<Value> = update
-        .get("entries")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|e| {
-                    let status = e.get("status").and_then(Value::as_str).unwrap_or("");
-                    json!({
-                        "text": e.get("content").and_then(Value::as_str).unwrap_or(""),
-                        "completed": status == "completed",
-                        "active": status == "in_progress",
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    json!({"kind": "todos", "items": items})
-}
 
 /// `params.update` Kimi → 0..n events Atelier destinés au transcript.
 ///
@@ -67,12 +42,7 @@ pub fn map_kimi_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> 
         Some("agent_message_chunk") => {
             vec![json!({"kind": "delta", "text": text_of(update)})]
         }
-        Some("tool_call") => vec![tool_call_event(update, ctx, "kimi")],
-        Some("tool_call_update") => {
-            let mut evs = vec![tool_call_update_event(update, ctx, "kimi")];
-            evs.extend(edit_events(update, ctx));
-            evs
-        }
+        Some("tool_call" | "tool_call_update") => ctx.tools.update(update, "kimi"),
         Some("plan") => vec![todos_event(update)],
         Some("config_option_update") | Some("available_commands_update") => vec![],
         Some("usage_update") => {

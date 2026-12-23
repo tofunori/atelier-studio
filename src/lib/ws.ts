@@ -171,9 +171,11 @@ type AgentEventBody =
       detail?: string;
       input?: unknown;
       source?: string | null;
-      /** sortie tronquée à 64 KiB par le provider (longueur originale dans outputLength) */
+      /** Le serveur n'a gardé que le début et la fin d'une longue sortie. Sa
+       * taille entière, en octets et en lignes, est alors dite ici. */
       truncated?: boolean;
       outputLength?: number;
+      outputLines?: number;
       durationMs?: number;
       /** Premier signe de cet appel (ms epoch) : `ts` suit, lui, le dernier. */
       startedAt?: number;

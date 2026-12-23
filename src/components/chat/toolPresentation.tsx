@@ -96,11 +96,12 @@ function kiloFormat(lang: string): Intl.NumberFormat {
   return format;
 }
 
-export function toolOutputSummary(output: string) {
-  const clean = output.trim();
-  if (!clean) return "";
-  const lines = clean.split(/\r?\n/).length;
-  const chars = clean.length;
+/** Taille d'une sortie. `lines` et `chars` : ceux de la sortie entière, quand
+ * le serveur n'en a envoyé que les deux bouts. */
+export function toolOutputSummary(
+  output: string, lines = output.trim().split("\n").length, chars = output.trim().length,
+) {
+  if (!output.trim()) return "";
   // libellés traduits, virgule décimale en français (CHAT-30)
   const kilo = kiloFormat(getResolvedLanguage()).format(Math.round(chars / 100) / 10);
   const size = chars >= 1000 ? t("tools.size-kchars", { n: kilo }) : t("tools.size-chars", { n: chars });
@@ -124,52 +125,57 @@ export function toolInputView(value: unknown): { lang: string; text: string } | 
   if (value == null || value === "") return null;
   if (typeof value === "string") return { lang: "", text: value };
   const o = value as Record<string, unknown>;
-  if (typeof o.command === "string" && o.command.trim()) return { lang: "bash", text: o.command };
-  if (typeof o.file_path === "string" && typeof o.content === "string") {
-    return { lang: String(o.file_path).split(".").pop() ?? "", text: o.content };
+  if (typeof o.command === "string" && o.command.trim()) return { lang: "bash", text: clipInput(o.command) };
+  const written = o.file_path ?? o.filePath;
+  if (typeof written === "string" && typeof o.content === "string") {
+    return { lang: written.split(".").pop() ?? "", text: clipInput(o.content) };
   }
-  return { lang: "json", text: toolPayloadText(value) };
+  return { lang: "json", text: clipInput(toolPayloadText(value)) };
 }
 
-// Séquences d'échappement ANSI (SGR/curseur, ex: \x1b[31m, \x1b[2K) et OSC
-// (ex: titre de fenêtre \x1b]0;...\x07, hyperliens \x1b]8;;url\x1b\) : les
-// providers CLI streament parfois de la sortie brute avec ces codes.
+/** Ce qu'un terminal montrerait de cette sortie : sans séquences ANSI (couleur,
+ * curseur, titre de fenêtre, hyperlien), et une ligne réécrite par des retours
+ * chariot (barre de progression) réduite à son dernier état. */
 export function stripAnsi(text: string | null | undefined): string {
-  return (text ?? "")
+  const plain = (text ?? "")
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+  if (!plain.includes("\r")) return plain;
+  return plain.split("\n").map((line) => {
+    let end = line.length;
+    while (end > 0 && line[end - 1] === "\r") end -= 1;
+    return line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
+  }).join("\n");
 }
 
-// Troncature tête+queue : au lieu de couper aveuglément la fin (perdant le
-// début — souvent le contexte le plus utile), on garde ~1500 premiers
-// caractères (étendus jusqu'à la fin de ligne) et ~4500 derniers (démarrant
-// à un début de ligne), avec un marqueur i18n entre les deux indiquant le
-// nombre de lignes complètes omises.
-export function truncateToolOutput(raw: string): string {
-  if (raw.length <= 6000) return raw;
-  const HEAD = 1500;
-  const TAIL = 4500;
+const countLines = (text: string) => text.split("\n").length - (text.endsWith("\n") || !text ? 1 : 0);
 
-  const headBreak = raw.indexOf("\n", HEAD);
-  const headEnd = headBreak === -1 ? raw.length : headBreak + 1;
-
-  let tailStart = raw.length - TAIL;
-  const tailBreak = raw.indexOf("\n", tailStart);
-  if (tailBreak !== -1) {
-    tailStart = tailBreak + 1;
-  } else {
-    const priorBreak = raw.lastIndexOf("\n", tailStart);
-    tailStart = priorBreak === -1 ? tailStart : priorBreak + 1;
-  }
-  if (tailStart < headEnd) tailStart = headEnd;
-
-  const head = raw.slice(0, headEnd);
-  const omitted = raw.slice(headEnd, tailStart);
-  const tail = raw.slice(tailStart);
-  const n = (omitted.match(/\n/g) ?? []).length;
-  const headPart = head && !head.endsWith("\n") ? `${head}\n` : head;
-  return `${headPart}${t("chat.output-omitted", { n })}\n${tail}`;
+/** Début et fin d'un long texte, coupés entre deux lignes. Une ligne sans fin
+ * se coupe en son milieu, jamais au milieu d'un caractère. `lines` : nombre de
+ * lignes du texte entier, quand le serveur en a déjà retiré. */
+function clip(raw: string, head: number, tail: number, lines = countLines(raw)): string {
+  const from = raw.length - tail;
+  const headBreak = raw.slice(head, Math.min(2 * head, from)).indexOf("\n");
+  let headEnd = head + Math.max(headBreak, 0);
+  if (headBreak === -1 && /[\uD800-\uDBFF]/.test(raw[headEnd - 1])) headEnd -= 1;
+  const tailBreak = raw.slice(from, from + tail / 2).indexOf("\n");
+  let tailStart = from + tailBreak + 1;
+  if (tailBreak === -1 && /[\uDC00-\uDFFF]/.test(raw[tailStart])) tailStart += 1;
+  const start = raw.slice(0, headEnd);
+  const end = raw.slice(tailStart);
+  const hidden = lines - countLines(start) - countLines(end);
+  return `${start}\n${hidden > 1 ? t("chat.output-omitted", { n: hidden }) : "…"}\n${end}`;
 }
+
+/** Sortie montrée dans une rangée ouverte : le début dit ce qui a été lancé, la
+ * fin porte le bilan ou l'erreur. */
+export function truncateToolOutput(raw: string, lines?: number): string {
+  return raw.length <= 6000 ? raw : clip(raw, 1500, 4500, lines);
+}
+
+/** Entrée montrée dans une rangée ouverte. Le serveur la borne ; un ancien
+ * historique peut porter un diff de plusieurs mégaoctets. */
+const clipInput = (text: string) => (text.length <= 20_000 ? text : clip(text, 14_000, 4_000));
 
 function isJsonText(text: string): boolean {
   try {
@@ -242,7 +248,7 @@ const AuthorizedGlyph = () => <ShieldCheckIcon className="tool-status-icon" size
 function toolInputFile(input: unknown): string {
   if (input == null || typeof input !== "object") return "";
   const o = input as Record<string, unknown>;
-  for (const key of ["path", "file_path", "notebook_path"]) {
+  for (const key of ["path", "file_path", "filePath", "notebook_path"]) {
     const value = typeof o[key] === "string" ? (o[key] as string).trim() : "";
     if (value) return value.split(/[/\\]/u).pop() || value;
   }
@@ -280,7 +286,7 @@ export const ToolOutputLine = memo(function ToolOutputLine(
   // rien : memo + useMemo évitent stripAnsi (regex sur ≤64 Ko) et JSON.parse
   // à chaque frame de streaming
   const cleanOutput = useMemo(() => stripAnsi(event.output), [event.output]);
-  const output = useMemo(() => truncateToolOutput(cleanOutput), [cleanOutput]);
+  const output = useMemo(() => truncateToolOutput(cleanOutput, event.outputLines), [cleanOutput, event.outputLines]);
   const inputView = toolInputView(event.input);
   const outcome = toolOutcome(event);
   // Un appel qui n'a pas abouti n'est une alerte que s'il a arrêté le
@@ -294,7 +300,7 @@ export const ToolOutputLine = memo(function ToolOutputLine(
   const turnId = event.meta && "turnId" in event.meta ? event.meta.turnId : "";
   const outputPlace = useOutputPlace(`${turnId}:${event.id}`, outcome === "running", open ? output : "");
   const setOpen = (next: boolean) => { setLocalOpen(next); onExpandedChange?.(next); };
-  const summary = event.detail || toolOutputSummary(output) || (inputView ? t("tools.payload-input") : "");
+  const summary = event.detail || toolOutputSummary(cleanOutput, event.outputLines, event.outputLength) || (inputView ? t("tools.payload-input") : "");
   // Rangée compacte : le libellé sémantique d'abord, complété par le NOM que
   // porte l'input quand ce libellé reste générique (« Commande exécutée »).
   // La phrase rédigée par l'agent, quand il y en a une, remplace les deux.
@@ -437,7 +443,7 @@ export function isSummarizableTool(e: AgentEvent): e is Extract<AgentEvent, { ki
  * réfèrent — pas deux listes de noms qui divergent. */
 export function isWebSearchName(name: string): boolean {
   const n = name.toLowerCase();
-  return n === "webfetch" || n === "websearch" || n.includes("web_search")
+  return n === "webfetch" || n === "fetch" || n === "websearch" || n.includes("web_search")
     || n.includes("web-search") || n.includes("browser") || n.includes("recherche web");
 }
 
@@ -600,7 +606,7 @@ function actionTarget(action: ToolAction): string {
   // Noyau Python : le but de la cellule dit mieux que son code ce qui tourne.
   if (/atelier_python$/.test(action.name) && input.purpose) return String(input.purpose);
   if (action.detail?.trim()) return action.detail.trim();
-  for (const key of ["file_path", "path", "query", "pattern", "command", "url"]) {
+  for (const key of ["file_path", "filePath", "path", "query", "pattern", "command", "url"]) {
     const value = input[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }

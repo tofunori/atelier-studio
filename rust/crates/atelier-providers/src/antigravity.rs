@@ -29,9 +29,9 @@ use crate::acp_session::{
     option_values, permission_outcome, remember_config_snapshot, set_session_mode, ConfigCache,
     Ouverture, SessionBook, SessionModes,
 };
+use crate::acp_tools::{native_name, tool_input};
 use crate::antigravity_map::{
-    close_orphan_questions, map_agy_prompt_result, map_agy_session_update, native_tool_name,
-    tool_input, ASK_QUESTION,
+    close_orphan_questions, map_agy_prompt_result, map_agy_session_update, ASK_QUESTION,
 };
 use crate::kimi::compare_kimi_versions as compare_versions;
 use crate::traits::{
@@ -418,7 +418,7 @@ pub(crate) fn classify(params: &Value) -> Demande {
     if feedback || plan_path {
         return Demande::Plan;
     }
-    let name = native_tool_name(&tool_call).unwrap_or("");
+    let name = native_name(&tool_call).unwrap_or("");
     let kind = tool_call.get("kind").and_then(Value::as_str).unwrap_or("");
     if name == ASK_QUESTION {
         return Demande::Other;
@@ -534,7 +534,7 @@ pub fn interaction_spec(params: &Value) -> Value {
     }
 
     let input = tool_input(&tool_call);
-    let name = native_tool_name(&tool_call).unwrap_or("");
+    let name = native_name(&tool_call).unwrap_or("");
     let (title, detail, always) = match &demande {
         Demande::Command(line) => (
             "Exécution de commande".to_string(),
@@ -655,7 +655,7 @@ pub(crate) fn auto_answer(
     let demande = classify(params);
     let is_question = params
         .get("toolCall")
-        .and_then(native_tool_name)
+        .and_then(native_name)
         .is_some_and(|n| n == ASK_QUESTION);
     if demande == Demande::Plan || is_question {
         return None;
@@ -1052,7 +1052,7 @@ impl AntigravityProvider {
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
-            crate::acp_map::note_activity(&handler_activity, update);
+            handler_activity.bump();
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
             if matches!(
                 kind,
@@ -1091,7 +1091,9 @@ impl AntigravityProvider {
             }
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
-            for ev in map_agy_session_update(update, ctx) {
+            let events = map_agy_session_update(update, ctx);
+            handler_activity.follow_tools(&events);
+            for ev in events {
                 emitter.emit(ev);
             }
         });

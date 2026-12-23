@@ -6,6 +6,7 @@ pub mod agent_groups;
 mod acp_map;
 mod acp_rpc;
 mod acp_session;
+mod acp_tools;
 mod antigravity;
 mod antigravity_map;
 mod api;
@@ -28,6 +29,7 @@ mod kimi_map;
 mod opencode;
 mod opencode_parse;
 mod registry;
+mod tool_output;
 mod traits;
 mod turn_idle;
 
@@ -43,7 +45,7 @@ pub use claude_history::{claude_subagent_events, load_claude_subagent_history};
 pub use claude_parse::{parse_line, parse_message, ClaudeStreamState};
 pub use claude_permissions::interaction_spec as claude_interaction_spec;
 pub use codex::CodexProvider;
-pub use codex_parse::{map_turn_notification, TurnMapState};
+pub use codex_parse::{command_name, map_turn_notification, TurnMapState};
 pub use fake::FakeProvider;
 pub use grok::GrokProvider;
 pub use grok_parse::{
@@ -59,6 +61,7 @@ pub use opencode_parse::{normalize_opencode_message, parse_opencode_jsonl};
 pub use registry::{
     build_registry, build_registry_except, builtin_catalog, provider_status_list, ProviderId,
 };
+pub use tool_output::{bounded_input, readable as readable_output, ToolOutput};
 pub use traits::{
     AtelierMcpLaunch, CommitMessageDetails, RestrictionMcp, RestrictionSkills, InteractionFn, Provider, ProviderCaps, ReviewError,
     ReviewAccess, ReviewAnnotations, ReviewRequest, ReviewResponse, RewriteOptions,

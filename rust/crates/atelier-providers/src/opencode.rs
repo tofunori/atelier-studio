@@ -596,10 +596,12 @@ impl OpenCodeProvider {
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
-            crate::acp_map::note_activity(&handler_activity, update);
+            handler_activity.bump();
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
-            for ev in map_session_update(update, ctx) {
+            let events = map_session_update(update, ctx);
+            handler_activity.follow_tools(&events);
+            for ev in events {
                 emitter.emit(ev);
             }
         });

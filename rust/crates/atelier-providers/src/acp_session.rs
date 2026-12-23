@@ -551,7 +551,19 @@ pub(crate) fn replay_to_history(updates: &[Value], map_tool: UpdateMapper) -> Ve
                 flush(&mut events, &mut user, "user");
                 flush(&mut events, &mut think, "thinking");
                 flush(&mut events, &mut text, "text");
-                events.extend(map_tool(u, &mut ctx));
+                for event in map_tool(u, &mut ctx) {
+                    // Chaque message rend la rangée entière : la dernière
+                    // remplace les précédentes, à leur place.
+                    let row = |other: &&mut Value| {
+                        event["kind"] == "tool_update"
+                            && other["kind"] == "tool_update"
+                            && other["id"] == event["id"]
+                    };
+                    match events.iter_mut().rev().find(row) {
+                        Some(earlier) => *earlier = event,
+                        None => events.push(event),
+                    }
+                }
             }
             _ => {}
         }

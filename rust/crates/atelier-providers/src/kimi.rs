@@ -647,7 +647,7 @@ impl KimiProvider {
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
-            crate::acp_map::note_activity(&handler_activity, update);
+            handler_activity.bump();
             if matches!(
                 update.get("sessionUpdate").and_then(Value::as_str),
                 Some(
@@ -684,7 +684,9 @@ impl KimiProvider {
             }
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
-            for ev in map_kimi_session_update(update, ctx) {
+            let events = map_kimi_session_update(update, ctx);
+            handler_activity.follow_tools(&events);
+            for ev in events {
                 emitter.emit(ev);
             }
         });
@@ -1895,10 +1897,11 @@ mod tests {
             .iter()
             .map(|e| e["kind"].as_str().unwrap_or(""))
             .collect();
-        assert_eq!(kinds, vec!["user", "text", "tool_update", "tool_update"]);
+        assert_eq!(kinds, vec!["user", "text", "tool_update"], "un outil, une rangée");
         assert_eq!(events[0]["text"], "question historique");
         assert_eq!(events[1]["text"], "réponse historique");
         assert_eq!(events[2]["id"], "1:call_hist");
+        assert_eq!(events[2]["status"], "completed");
 
         // Second import : la session est ouverte, plus de replay (pas de doublon).
         assert!(p
