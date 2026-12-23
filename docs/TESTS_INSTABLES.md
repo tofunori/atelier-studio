@@ -217,6 +217,32 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   défavorable. Preuve, Chromium avec barres visibles : 6 échecs sur 6 avant,
   12 réussites sur 12 après.
 
+### `gallery/tests/e2e/docx_studio.spec.ts` — « zoom au curseur et aux touches, retour à la largeur du panneau » (projet `webkit-docx`)
+
+- **Vu** : run 51327918173 (PR #302), le 2026-12-23.
+- **Symptôme** : le menu du zoom ne s'ouvre pas ; la rangée « Largeur de page »
+  n'apparaît jamais.
+- **Cause** : un défaut de la page, pas du test. Après un zoom, la page se pose
+  160 ms plus tard et réécrivait « 100 % » dans le bouton. WebKit n'envoie pas
+  le clic d'un bouton dont le texte est remplacé pendant l'appui, même par le
+  même texte. « Signé… » et le compte des commentaires perdaient aussi des
+  clics, après une frappe.
+- **Statut** : corrigé le 2026-12-23. Le pied n'écrit que ce qui change (`say`).
+  Preuve, vraie page dans WebKitGTK : 47 menus ouverts sur 60 avant, 60 sur 60
+  après. Un test neuf réécrit le texte pendant l'appui : 5 échecs sur 5 avant,
+  5 réussites sur 5 après.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « pendant que le panneau change de taille, la page s'étire sans se recouper » (projet `chromium`)
+
+- **Vu** : run 51321397710 (main 32bf70c4), le 2026-12-23, et sur la PR #281.
+- **Symptôme** : `during.stretching` vaut `false` au lieu de `true`.
+- **Cause** : l'essai. La page n'apprend sa nouvelle largeur qu'à l'image
+  suivante (`resize`) ; lue tout de suite, elle ne s'étire pas encore. Rien à
+  corriger dans la page.
+- **Statut** : corrigé le 2026-12-23. L'essai attend que la page s'étire. Preuve,
+  Chromium, avec un seul changement de largeur au lieu de quatre : 25 échecs sur
+  40 avant, 40 réussites sur 40 après.
+
 ### `gallery/tests/e2e/figure_compare.spec.ts` — « compare slider drags on the compositor only, without rebuilding the stage » (projet `webkit-compare`)
 
 - **Vu** : runs 51132563071 et 51302760237 (PR #293), 51280740589 (PR #296),

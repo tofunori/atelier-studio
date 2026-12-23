@@ -1835,12 +1835,11 @@
     <button id="ftWord" aria-label="Ouvrir dans Microsoft Word" data-tooltip="Voir ce document dans Microsoft Word (copie de lecture, à jour)">${ic("ext", 12)}<span class="far2">Ouvrir dans Word</span></button>
     <span class="sv" id="ftSave" role="status" aria-live="polite"></span>
     <button class="fb far1" id="who" aria-haspopup="dialog" data-tooltip="Nom inscrit sur tes retouches et commentaires"></button>
-    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" aria-haspopup="menu" data-tooltip="Choisir le zoom"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`);
+    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" id="zoomPct" aria-haspopup="menu" data-tooltip="Choisir le zoom"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`);
   const zoomEl = $("zoom");
   const zoomLabel = zoomEl.querySelector(".z-pct") as HTMLElement;
   function showZoom(px: number) {
-    const pct = Math.round(px / PT * 100);
-    zoomLabel.textContent = `${pct} %`;
+    say("zoomPct", `${Math.round(px / PT * 100)} %`);
     zoomLabel.classList.toggle("on", typeof zoom !== "number");
   }
   zoomEl.querySelector('[data-z="out"]')!.addEventListener("click", () => setZoom(zoomPct() - ZOOM_STEP));
@@ -5517,6 +5516,9 @@
   /** Ce que la barre dit déjà. Elle se relit à chaque pas du curseur : on n'écrit que ce qui change. */
   const said = new Map<string, unknown>();
   const news = (key: string, v: unknown) => said.get(key) !== v && !!said.set(key, v);
+  /** Le texte d'un bouton que la page remet à jour toute seule : réécrit
+   *  pendant l'appui, même à l'identique, il fait perdre le clic à WebKit. */
+  const say = (id: string, html: string) => { if (news(id, html)) $(id).innerHTML = html; };
   function syncToolbar() {
     if (!model) return;
     // Le clavier est ailleurs (recherche, fiche) : la barre reste comme elle
@@ -8349,7 +8351,7 @@
     ($("revBar") as HTMLElement).style.width = `${tops.length ? (100 * done / tops.length).toFixed(1) : 0}%`;
     $("revDone").textContent = tops.length ? `${nf(done)} réglé${done > 1 ? "s" : ""} sur ${nf(tops.length)}` : "Aucun commentaire";
     $("revCh").textContent = pl(shownChanges().length, "modif", "modifs");
-    $("tabComN").textContent = tops.length - done ? String(tops.length - done) : "";
+    say("tabComN", tops.length - done ? String(tops.length - done) : "");
     // L'onglet Commentaires de la surface Documents affiche le même compte.
     if (HOSTED && !peek && sentCount !== tops.length - done) {
       sentCount = tops.length - done;
@@ -9416,7 +9418,7 @@
       for (const k of new Set([sel.a.idx, sel.b.idx])) n += wordsIn(selectionText({ a: k === sel.a.idx ? sel.a : { idx: k, off: 0 }, b: k === sel.b.idx ? sel.b : { idx: k, off: Infinity } }));
     }
     const all = pl(words, "mot", "mots"), text = n ? `<b>${nf(n)}</b> sur ${all}` : all;
-    if (news("words", text)) $("ftWords").innerHTML = text;
+    say("ftWords", text);
   }
   $("ftWords").addEventListener("click", () => {
     if (!model) return;
@@ -9434,14 +9436,14 @@
     const other = model.other_parts.reduce((n, o) => n + o.changes, 0);
     const open = model.comments.filter((c) => !c.done && isTop(c)).length;
     tally();
-    $("laneN").textContent = open ? nf(open) : "";
-    $("ftOpen").innerHTML = peek ? "" : [
+    say("laneN", open ? nf(open) : "");
+    say("ftOpen", peek ? "" : [
       pl(open, "commentaire", "commentaires"),
       pl(shownChanges().length, "modification", "modifications"),
       ...(pending.length ? [`${nf(pending.length)} de ${esc(agentNames.join(", "))} en attente`] : []),
       ...(other ? [`<span data-tooltip="Notes de bas de page, en-têtes ou pieds de page : à traiter dans Word">${nf(other)} hors du texte</span>`] : []),
-    ].join(" · ");
-    $("who").textContent = `Signé ${author}`;
+    ].join(" · "));
+    say("who", `Signé ${esc(author)}`);
     zoomEl.hidden = !model.page;
     if (!inflight) status(SAVED);
     spy();
