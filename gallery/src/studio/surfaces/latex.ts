@@ -208,7 +208,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let selectionPill: LatexSelectionPillController | null = null;
   let statusBar: StudioStatusBarController | null = null;
   let manuscriptBar: ManuscriptBarController | null = null;
-  let lastCompile: {log: string; ok: boolean} | null = null;
+  let lastCompile: LatexCompileLog | null = null;
   let stateTimer: number | null = null;
   const state = doc.getElementById("state") as HTMLElement;
   const dirtyDot = doc.getElementById("ddot") as HTMLElement;
@@ -878,8 +878,13 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     return ensureSession().save();
   };
 
-  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, line => {
-    if (editor) revealLineRange(editor, {fromLine: line - 1, margin: 120, focus: true});
+  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, ({line, sameFile, source}) => {
+    if (!line) return;
+    if (sameFile) {
+      if (editor) revealLineRange(editor, {fromLine: line - 1, margin: 120, focus: true});
+    } else if (source) {
+      dependencies.postToHost({type: "atelier-open-file", path: source, line});
+    }
   });
   const compileChip = (kind: CompileChipKind, message: string): void => {
     consolePanel.state(kind, message);
@@ -891,7 +896,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   };
   const consoleToggle = (force?: boolean): void => { consolePanel.open(force); };
   const renderCompileLog = (log: LatexCompileLog): void => {
-    lastCompile = {log: log.log, ok: log.ok};
+    lastCompile = log;
     consolePanel.render(log);
   };
   const compileUi = isTex
@@ -1072,24 +1077,24 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       excerpt = lastCompile.log.split("\n").slice(-120).join("\n");
       if (excerpt.length > 6000) excerpt = excerpt.slice(-6000);
     }
+    // Le journal ne dit pas toujours l'erreur (« Nothing to do » quand rien n'a
+    // changé depuis l'échec) ; la liste, si.
+    const problems = lastCompile.issues.slice(0, 20).map((issue) => {
+      const place = issue.line && issue.name ? `${issue.name}, l. ${issue.line} : ` : "";
+      return `- ${place}${issue.message}\n`;
+    });
     dependencies.postToHost({
       type: "atelier-add-to-chat",
-      text: `Log de compilation LaTeX (${lastCompile.ok ? "réussie" : "ÉCHEC"}) — ${filename || "document.tex"} :\n\`\`\`\n${excerpt}\n\`\`\``,
+      text: `Log de compilation LaTeX (${lastCompile.ok ? "réussie" : "ÉCHEC"}) — ${filename || "document.tex"} :\n${problems.join("")}\`\`\`\n${excerpt}\n\`\`\``,
     });
     const button = doc.getElementById("tlChat") as HTMLElement;
     const previous = button.innerHTML;
     button.title = "Ajouté au brouillon du chat";
     win.setTimeout(() => { button.innerHTML = previous; }, 1400);
   };
-  (doc.getElementById("tlBody") as HTMLElement).addEventListener("click", (event) => {
-    const target = (event.target as Element | null)?.closest<HTMLElement>(".tl-jump");
-    if (!target || !editor) return;
-    revealLineRange(editor, {fromLine: Number.parseInt(target.dataset.l || "1", 10) - 1, margin: 120, focus: true});
-  });
   state.style.cursor = "pointer";
   state.addEventListener("click", () => {
-    const panel = doc.getElementById("texlog") as HTMLElement;
-    if ((doc.getElementById("tlBody") as HTMLElement).textContent) panel.classList.toggle("open");
+    if (lastCompile?.log) consoleToggle();
   });
   const buildButton = doc.getElementById("build") as HTMLElement;
   buildButton.title = "Compiler (⇧ clic : tout recompiler)";

@@ -1,10 +1,28 @@
 import {texPreflight, type LatexPreflightIssue} from "./preflight";
 
+/** Un problème de compilation, lu par le serveur dans les journaux de TeX, de
+ *  la bibliographie ou de tectonic (`atelier-gallery/src/tex_log.rs`). */
+export interface LatexIssue {
+  severity: "error" | "warning";
+  message: string;
+  line?: number | null;
+  /** Fichier tel que le journal l'écrit (`./chapitres/un.tex`). */
+  file?: string | null;
+  /** Le même, à afficher : relatif au document principal. */
+  name?: string | null;
+  /** Fichier du projet à ouvrir ; `null` hors du projet. */
+  source?: string | null;
+  /** C'est le fichier ouvert dans ce panneau. */
+  sameFile?: boolean;
+}
+
 export interface LatexCompileResponse {
   ok?: boolean;
   pdf?: string;
   log?: string;
   error?: string;
+  /** Erreurs d'abord, puis avertissements. */
+  issues?: LatexIssue[];
   /** `toolchain-missing` : ni latexmk ni tectonic sur cette machine ;
    *  `toolchain-download-failed` : le premier téléchargement de tectonic a
    *  échoué (réseau), rien n'a été installé. */
@@ -40,7 +58,8 @@ export function compileProgressLabel(progress: LatexCompileProgress | null, seco
 export interface LatexCompileLog {
   ok: boolean;
   log: string;
-  html: string;
+  /** Un échec en a toujours au moins un. */
+  issues: LatexIssue[];
   errors: number;
   warnings: number;
 }
@@ -52,48 +71,22 @@ export interface LatexLogDiagnostic {
   source: "latexmk";
 }
 
-/**
- * Diagnostics ligne à ligne tirés du log de latexmk : erreurs `! …` suivies
- * de `l.N`, avertissements `LaTeX Warning: … on input line N` (et Package …
- * Warning). Les avertissements sans ligne sont ignorés — ils n'ont pas
- * d'ancre dans la source.
- */
-export function parseLatexLogDiagnostics(log: string): LatexLogDiagnostic[] {
-  const lines = String(log || "").split("\n");
-  const out: LatexLogDiagnostic[] = [];
-  const seen = new Set<string>();
-  const push = (line: number, message: string, severity: "error" | "warning"): void => {
-    const text = message.replace(/\s+/g, " ").trim().slice(0, 200);
-    if (!Number.isFinite(line) || line < 1 || !text) return;
-    const key = `${severity}:${line}:${text}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({line, message: text, severity, source: "latexmk"});
-  };
-  for (let i = 0; i < lines.length; i += 1) {
-    const raw = lines[i] || "";
-    if (raw.startsWith("! ")) {
-      const message = raw.slice(2);
-      for (let j = i + 1; j < Math.min(lines.length, i + 12); j += 1) {
-        const at = /^l\.(\d+)/.exec(lines[j] || "");
-        if (at) { push(Number(at[1]), message, "error"); break; }
-        if ((lines[j] || "").startsWith("! ")) break;
-      }
-      continue;
-    }
-    const warning = /^(?:LaTeX|Package [^ ]+|Class [^ ]+) Warning: (.*)$/.exec(raw);
-    if (warning) {
-      // Le message peut continuer sur la ligne suivante avant « on input line N ».
-      let text = warning[1] || "";
-      let at = /on input line (\d+)/.exec(text);
-      if (!at && i + 1 < lines.length) {
-        at = /on input line (\d+)/.exec(lines[i + 1] || "");
-        if (at) text += " " + (lines[i + 1] || "").trim();
-      }
-      if (at) push(Number(at[1]), text.replace(/\s*on input line \d+\.?$/, ""), "warning");
-    }
-  }
-  return out;
+/** Problèmes à souligner dans l'éditeur : ceux du fichier ouvert, pas ceux
+ *  d'un autre chapitre à la même ligne. */
+export function editorDiagnostics(issues: readonly LatexIssue[]): LatexLogDiagnostic[] {
+  return issues.flatMap(({sameFile, line, message, severity}) =>
+    sameFile && line ? [{line, message, severity, source: "latexmk" as const}] : []);
+}
+
+/** Vrai si un clic peut y mener : une ligne d'un fichier du projet. */
+export function issueOpens({line, sameFile, source}: LatexIssue): boolean {
+  return Boolean(line && (sameFile || source));
+}
+
+/** « l. 5 » dans le fichier ouvert, « chapitres/un.tex · l. 5 » ailleurs. */
+export function issuePlace({line, name, sameFile}: LatexIssue): string {
+  if (!line) return "";
+  return sameFile || !name ? `l. ${line}` : `${name} · l. ${line}`;
 }
 
 export type CompileChipKind = "run" | "ok" | "err";
@@ -110,7 +103,7 @@ export interface LatexCompileCoordinatorOptions {
   setChip(kind: CompileChipKind, message: string): void;
   renderLog(log: LatexCompileLog): void;
   onCompiled(response: LatexCompileResponse): void;
-  /** Diagnostics du log (vide quand la compilation réussit sans avertissement ancré). */
+  /** Problèmes placés dans le fichier ouvert (vide : plus rien à souligner). */
   onDiagnostics?(list: LatexLogDiagnostic[]): void;
   /** Progression du serveur, interrogée chaque seconde pendant la compilation. */
   requestProgress?(): Promise<LatexCompileProgress | null>;
@@ -132,34 +125,23 @@ export interface LatexCompileCoordinator {
   dispose(): void;
 }
 
-function escapeLog(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+export function analyzeCompileResponse(response: LatexCompileResponse): LatexCompileLog {
+  const ok = Boolean(response.ok);
+  const issues = [...(response.issues ?? [])];
+  if (!ok && !issues.some(({severity}) => severity === "error")) {
+    issues.unshift({severity: "error", message: response.error || "Échec de la compilation — voir le journal."});
+  }
+  const errors = issues.filter(({severity}) => severity === "error").length;
+  return {ok, log: String(response.log || response.error || ""), issues, errors, warnings: issues.length - errors};
 }
 
-export function analyzeCompileResponse(response: LatexCompileResponse): LatexCompileLog {
-  const log = String(response.log || response.error || "");
-  let errors = 0;
-  let warnings = 0;
-  const html = escapeLog(log || "(pas de log)")
-    .split("\n")
-    .map((line) => {
-      let className = "";
-      if (/^!|Fatal error|Emergency stop/.test(line)) {
-        className = "tl-err";
-        errors += 1;
-      } else if (/^LaTeX Warning|^Package .* Warning|Overfull|Underfull/.test(line)) {
-        className = "tl-warn";
-        warnings += 1;
-      }
-      const withJumps = line
-        .replace(/\bl\.(\d+)/g, (_match, lineNumber: string) =>
-          `<span class="tl-jump" data-l="${lineNumber}">l.${lineNumber}</span>`)
-        .replace(/lines? (\d+)/g, (match, lineNumber: string) =>
-          `<span class="tl-jump" data-l="${lineNumber}">${match}</span>`);
-      return className ? `<span class="${className}">${withJumps}</span>` : withJumps;
-    })
-    .join("\n");
-  return {ok: Boolean(response.ok), log, html, errors, warnings};
+/** Faute vue avant même de compiler, dans le texte à l'écran. */
+function preflightLog({line, msg}: LatexPreflightIssue): LatexCompileLog {
+  return analyzeCompileResponse({
+    ok: false,
+    log: `l. ${line} : ${msg}`,
+    issues: [{severity: "error", message: msg, line, sameFile: true}],
+  });
 }
 
 export function createLatexCompileCoordinator(
@@ -216,7 +198,7 @@ export function createLatexCompileCoordinator(
 
   const run = async (auto: boolean, force: boolean): Promise<void> => {
         if (options.isDirty() && !(await options.save())) {
-          options.renderLog(analyzeCompileResponse({ok:false, log:"! Sauvegarde refusée — compilation annulée"}));
+          options.renderLog(analyzeCompileResponse({ok: false, error: "Sauvegarde refusée — compilation annulée"}));
           setChip("err", "sauvegarde refusée — compilation annulée");
           if (!auto) options.setState("err", "sauvegarde refusée — compilation annulée");
           return;
@@ -229,14 +211,14 @@ export function createLatexCompileCoordinator(
           // curseur et le défilement sous les doigts de l'utilisateur pendant
           // qu'un agent travaille), ni prise de la barre d'état du document.
           if (issue && auto) {
-            options.renderLog(analyzeCompileResponse({ok:false, log:`! ${issue.msg}\nl.${issue.line}`}));
+            options.renderLog(preflightLog(issue));
             setChip("err", `L.${issue.line} : ${issue.msg}`);
             return;
           }
           if (issue && checkedAt - lastPreflightAt > 8000) {
             lastPreflightAt = checkedAt;
             options.revealIssue(issue);
-            options.renderLog(analyzeCompileResponse({ok:false, log:`! ${issue.msg}\nl.${issue.line}`}));
+            options.renderLog(preflightLog(issue));
             setChip("err", `L.${issue.line} : ${issue.msg}`);
             options.setState("err", `L.${issue.line} : ${issue.msg} — re-⌘B pour compiler quand même`);
             return;
@@ -250,7 +232,7 @@ export function createLatexCompileCoordinator(
           runningSource = options.getText();
           response = await options.requestCompile(force);
         } catch {
-          options.renderLog(analyzeCompileResponse({ok:false, log:"! Serveur galerie injoignable"}));
+          options.renderLog(analyzeCompileResponse({ok: false, error: "Serveur galerie injoignable"}));
           setChip("err", "serveur galerie injoignable");
           options.setState("err", "compilation : serveur injoignable");
           return;
@@ -259,7 +241,7 @@ export function createLatexCompileCoordinator(
         const duration = ((now() - startedAt) / 1000).toFixed(1).replace(".", ",");
         const log = analyzeCompileResponse(response);
         options.renderLog(log);
-        options.onDiagnostics?.(parseLatexLogDiagnostics(log.log));
+        options.onDiagnostics?.(editorDiagnostics(log.issues));
         if (!response.ok) {
           // La pastille de la barre d'état porte déjà le résultat, en plus
           // précis (nombre d'erreurs et de warnings). Le répéter dans la barre

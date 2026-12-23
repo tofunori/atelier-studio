@@ -20,6 +20,7 @@ mod ranged;
 mod suggest;
 mod synctex;
 mod tectonic;
+mod tex_log;
 mod versions;
 mod workspace;
 mod watcher;

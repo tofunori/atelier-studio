@@ -632,6 +632,36 @@ keep » dans `diff.spec.ts`. Le serveur en mémoire des essais
 agent, disque lent, réponses perdues, vieilles versions) et compte chaque mot ;
 la fin de `unsaved_buffers.spec.ts` rejoue les pannes dans la page.
 
+## 22. Une erreur LaTeX se lit dans `main.log`, pas dans ce que latexmk affiche (2026-12-23)
+
+**Symptômes**, sur une thèse en chapitres :
+- la faute du chapitre 3 soulignait la même ligne du chapitre 5, seul ouvert ;
+- recompiler sans rien changer après un échec vidait la liste : latexmk ne
+  relance pas TeX, il dit seulement « Nothing to do » ;
+- des centaines d'avertissements déjà réglés : la sortie de latexmk empile
+  toutes les passes, et la première ne connaît aucune référence ;
+- une virgule oubliée dans le `.bib` : « échec », sans dire où.
+
+**Règles** (`rust/crates/atelier-gallery/src/tex_log.rs`, `read_compile`)
+- Lire le journal que TeX annonce (« Transcript written on … »), jamais la
+  sortie de latexmk : il ne contient que la dernière passe, et il est encore là
+  quand rien n'est recompilé. La bibliographie a le sien (`.blg`).
+- latexmk part avec `-file-line-error` (chaque erreur nomme son fichier) et
+  `max_print_line=1000` (sans quoi TeX coupe les noms de fichiers et les
+  messages à 79 caractères).
+- Un avertissement ne nomme pas son fichier : on le déduit des parenthèses que
+  TeX ouvre et ferme. Si elles ne tombent pas juste, l'avertissement reste, son
+  lien disparaît : mieux vaut pas de lien qu'un lien vers un autre chapitre.
+- Une compilation ratée donne toujours au moins une erreur.
+- `file` est ce que TeX écrit ; `name`, `source` et `sameFile` s'ajoutent **par
+  requête** (`link_issues`), car une compilation répond à plusieurs panneaux.
+- Côté page, on ne souligne que `sameFile` ; les autres s'ouvrent par
+  `atelier-open-file`. Aucune lecture de journal en JavaScript.
+
+**Vérification** : `tex_log.rs` (extraits de vrais journaux), `http_smoke.rs`
+(faux latexmk, deuxième compilation « Nothing to do ») et
+`latex_compile_errors.spec.ts` (deux chapitres, une seule ligne soulignée).
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

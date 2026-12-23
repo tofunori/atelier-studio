@@ -274,7 +274,8 @@ test('latex deterministic parity', async ({page}) => {
     'script.py': 'unused = 1\n'}, async ({root, url}) => {
     let quotePayload = null;
     await page.route('**/compile', route => route.fulfill({status: 200, contentType: 'application/json',
-      body: JSON.stringify({ok: false, log: '! Controlled compile failure\nl.2 deterministic'})}));
+      body: JSON.stringify({ok: false, log: './main.tex:2: Controlled compile failure\nl.2 deterministic',
+        issues: [{severity: 'error', message: 'Controlled compile failure', file: './main.tex', name: 'main.tex', line: 2, sameFile: true}]})}));
     await page.route('**/quote', async route => {
       quotePayload = route.request().postDataJSON();
       await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({ok: true, message: 'added'})});
@@ -330,7 +331,7 @@ test('latex deterministic parity', async ({page}) => {
 
     await page.locator('#build').click();
     await expect(page.locator('#texlog')).toHaveClass(/open/);
-    await expect(page.locator('#tlBody')).toContainText('Controlled compile failure');
+    await expect(page.locator('#tlIssues')).toContainText('Controlled compile failure');
 
     await page.evaluate(() => document.getElementById('openFile').click());
     await expect(page.locator('#picker')).toHaveClass(/show/);
@@ -339,7 +340,8 @@ test('latex deterministic parity', async ({page}) => {
     await page.evaluate(() => { cm.setValue('\\section{Beta}\nText\n'); cm.focus(); });
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
     await expect.poll(() => page.evaluate(() => cm.getValue())).toContain('Alpha');
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z');
+    // « Z » majuscule comme au vrai clavier : avec « z », Playwright rejouerait Ctrl+Z.
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+Z');
     await expect.poll(() => page.evaluate(() => cm.getValue())).toContain('Beta');
     await saveShortcut(page);
     expect(readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('Beta');
@@ -787,7 +789,8 @@ test('latex toolbar console docks below editor and follows real compile states',
   await withProject({'sample.tex':'\\section{Results}\nValid text.\n'}, async ({url}) => {
     await page.goto(url('latex_studio.html','sample.tex'));await expectEngine(page,'cm6');
     let release;const gate=new Promise(r=>release=r);
-    await page.route('**/compile',async route=>{await gate;await route.fulfill({json:{ok:false,log:'! Undefined control sequence.\nl.2 \\bad'}})});
+    await page.route('**/compile',async route=>{await gate;await route.fulfill({json:{ok:false,log:'./sample.tex:2: Undefined control sequence.\nl.2 \\bad',
+      issues:[{severity:'error',message:'Undefined control sequence: \\bad',file:'./sample.tex',name:'sample.tex',line:2,sameFile:true}]}})});
     await page.locator('#build').click();await expect(page.locator('#build')).toHaveAttribute('aria-busy','true');
     release();await expect(page.locator('#texlog')).toBeVisible();await expect(page.locator('#build')).toHaveAttribute('data-compile','err');
     const editor=await page.locator('#split').boundingBox(),consoleBox=await page.locator('#texlog').boundingBox();

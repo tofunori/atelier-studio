@@ -1,7 +1,44 @@
-import {parseLatexLogDiagnostics, type LatexCompileLog, type CompileChipKind} from './compile';
+import {issueOpens, issuePlace, type LatexCompileLog, type LatexIssue, type CompileChipKind} from './compile';
+
+const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+/** Le journal en HTML. Ne mènent quelque part que les lignes d'un problème de
+ *  la liste : les autres « l.12 » du journal, qui garde toutes les passes, ne
+ *  disent pas de quel fichier elles parlent. */
+export function journalHtml({log, issues}: LatexCompileLog): string {
+  const places = new Map<string, number>();
+  issues.forEach((issue, index) => {
+    const {file, line, message, severity} = issue;
+    if (issueOpens(issue)) places.set(severity === 'error' ? `${file}:${line}` : `${message}|${line}`, index);
+  });
+  let error: number | undefined;
+  return log.split('\n').map((line) => {
+    let kind = '', label = '', target: number | undefined;
+    const located = /^(?:error: )?(.+?:\d+): /.exec(line)?.[1];
+    if (located && places.has(located)) {
+      kind = 'tl-err'; label = located; target = error = places.get(located);
+    } else if (/^(?:!|error: )|Fatal error|Emergency stop/.test(line)) {
+      kind = 'tl-err';
+    } else if (/^l\.\d/.test(line)) {
+      label = /^l\.\d+/.exec(line)?.[0] || '';
+      if (error !== undefined && issues[error]?.line === Number(label.slice(2))) target = error;
+    } else if (/^LaTeX Warning|^(?:Package|Class) .* Warning|Overfull|Underfull/.test(line)) {
+      kind = 'tl-warn';
+      const at = /(?:on input line|at lines?) (\d+)/.exec(line);
+      const message = line.slice(0, at?.index).replace(/^\S.*? Warning: /, '').trim();
+      label = at?.[0] || ''; target = places.get(`${message}|${at?.[1]}`);
+    }
+    let html = escapeHtml(line);
+    if (target !== undefined) {
+      const from = line.indexOf(label), to = from + label.length;
+      html = `${escapeHtml(line.slice(0, from))}<span class="tl-jump" data-issue="${target}">${escapeHtml(label)}</span>${escapeHtml(line.slice(to))}`;
+    }
+    return kind ? `<span class="${kind}">${html}</span>` : html;
+  }).join('\n');
+}
 
 /** The console consumes the real coordinator state; it never starts its own build. */
-export function createLatexConsolePanel(doc: Document, win: Window, compile: () => void, reveal: (line: number) => void) {
+export function createLatexConsolePanel(doc: Document, win: Window, compile: () => void, reveal: (issue: LatexIssue) => void) {
   const panel = doc.getElementById('texlog') as HTMLElement;
   const build = doc.getElementById('build') as HTMLButtonElement;
   const status = doc.getElementById('tlStatus') as HTMLElement;
@@ -13,13 +50,16 @@ export function createLatexConsolePanel(doc: Document, win: Window, compile: () 
   const retry = doc.getElementById('tlRetry') as HTMLButtonElement;
   const chat = doc.getElementById('tlChat') as HTMLButtonElement;
   const resize = doc.getElementById('tlResize') as HTMLElement;
-  let rawLog = '', running = false;
+  let last: LatexCompileLog | null = null, running = false;
+  // Le journal d'une thèse compte des milliers de lignes : dessiné à l'ouverture de son onglet.
+  let journalStale = false;
   const originalIcon = build.querySelector('svg')!.outerHTML;
   const glyph = (path: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
   // The icon only changes while running; the outcome is a CSS dot on #build[data-compile].
   const runIcon = glyph('<path d="M12 3a9 9 0 1 1-9 9"/>');
   function tab(log: boolean) {
     journal.hidden = !log; issues.hidden = log;
+    if (log && last && journalStale) { journal.innerHTML = journalHtml(last); journalStale = false; }
     problemsTab.setAttribute('aria-pressed', String(!log)); logTab.setAttribute('aria-pressed', String(log));
   }
   const open = (force?: boolean) => panel.classList.toggle('open', force ?? !panel.classList.contains('open'));
@@ -46,27 +86,37 @@ export function createLatexConsolePanel(doc: Document, win: Window, compile: () 
   problemsTab.onclick = () => tab(false); logTab.onclick = () => tab(true);
   retry.onclick = () => { if (!running) compile(); };
   copy.onclick = async () => {
-    try { await win.navigator.clipboard.writeText(rawLog); copy.title = 'Journal copié'; }
+    try { await win.navigator.clipboard.writeText(last?.log || ''); copy.title = 'Journal copié'; }
     catch { tab(true); copy.title = 'Sélectionnez le journal pour le copier'; }
   };
+  journal.addEventListener('click', (event) => {
+    const index = (event.target as Element | null)?.closest<HTMLElement>('.tl-jump')?.dataset.issue;
+    const issue = last?.issues[Number(index)];
+    if (issue) reveal(issue);
+  });
   tab(false); copy.disabled = chat.disabled = true;
-  function render(log: LatexCompileLog) {
-    rawLog = log.log; journal.innerHTML = log.html; issues.replaceChildren();
-    copy.disabled = chat.disabled = !rawLog;
-    const diagnostics = parseLatexLogDiagnostics(rawLog);
-    // Diagnostics without a source line still belong in Problems, without a misleading link.
-    const unlocated = rawLog.split('\n').filter(line => /^! |^(?:LaTeX|Package .+|Class .+) Warning:|^(?:Overfull|Underfull)/.test(line))
-      .map(line => ({message:line.replace(/^! /,''), severity:line.startsWith('! ') ? 'error' : 'warning', line:0}))
-      .filter(item => !diagnostics.some(d => item.message.includes(d.message)));
-    for (const item of [...diagnostics, ...unlocated]) {
-      const row = doc.createElement('div'); row.className = 'tl-issue ' + item.severity;
-      const text = doc.createElement('span'); text.textContent = item.message; row.append(text);
-      if (item.line) { const link = doc.createElement('button'); link.textContent = `l. ${item.line}`; link.title = `Aller à la ligne ${item.line}`; link.onclick = () => reveal(item.line); row.append(link); }
-      issues.append(row);
+  function row(issue: LatexIssue): HTMLElement {
+    const element = doc.createElement('div'); element.className = 'tl-issue ' + issue.severity;
+    const text = doc.createElement('span'); text.textContent = issue.message; element.append(text);
+    const place = issuePlace(issue);
+    if (issueOpens(issue)) {
+      const link = doc.createElement('button'); link.textContent = place;
+      link.title = issue.sameFile ? `Aller à la ligne ${issue.line}` : `Ouvrir ${issue.name} à la ligne ${issue.line}`;
+      link.onclick = () => reveal(issue); element.append(link);
+    } else if (place) {
+      // Fichier de la distribution TeX : nommé, sans lien trompeur.
+      text.textContent += ` (${place})`;
     }
-    if (!issues.children.length) { const empty = doc.createElement('span'); empty.className = 'tl-empty'; empty.textContent = log.ok ? (log.warnings ? 'Avertissement — voir le journal.' : 'Aucun problème.') : rawLog.trim() || 'Échec de compilation — voir le journal.'; issues.append(empty); }
-    (doc.getElementById('tlIssueCount') as HTMLElement).textContent = String(log.errors + log.warnings);
-    if (!log.ok) { open(true); tab(false); }
+    return element;
+  }
+  function render(log: LatexCompileLog) {
+    last = log; journalStale = true;
+    copy.disabled = chat.disabled = !log.log;
+    issues.replaceChildren(...log.issues.map(row));
+    if (!log.issues.length) { const empty = doc.createElement('span'); empty.className = 'tl-empty'; empty.textContent = 'Aucun problème.'; issues.append(empty); }
+    (doc.getElementById('tlIssueCount') as HTMLElement).textContent = String(log.issues.length);
+    if (!log.ok) open(true);
+    tab(log.ok && !journal.hidden);
   }
   return {
     open, render,

@@ -2566,7 +2566,8 @@ fn compile_downloads_tectonic_once_when_no_tex_is_installed() {
 }
 
 /// latexmk factice : annonce une passe, expédie trois pages, attend, puis
-/// écrit le PDF (ou échoue sans le toucher si `fail` existe).
+/// écrit le PDF (ou échoue sans le toucher si `fail` existe). Comme le vrai,
+/// il ne recompile pas un document déjà en échec : il le redit en une ligne.
 #[cfg(unix)]
 fn fake_latexmk(bin: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -2574,10 +2575,21 @@ fn fake_latexmk(bin: &std::path::Path) {
     fs::write(
         &script,
         "#!/bin/sh\n\
+         if [ -e fail ] && [ -e main.log ]; then\n\
+           echo \"Latexmk: Nothing to do for './main.tex'.\"\n\
+           echo 'Collected error summary (may duplicate other messages):'\n\
+           echo '  pdflatex: gave an error in previous invocation of latexmk.'\n\
+           exit 12\n\
+         fi\n\
+         echo \"$max_print_line $*\" > latexmk-args.txt\n\
          echo \"Run number 1 of rule 'pdflatex'\"\n\
          echo '(./main.aux) [1] [2] [3]'\n\
          /bin/sleep 1.5\n\
-         if [ -e fail ]; then echo '! Undefined control sequence.'; echo 'l.4 \\oops'; exit 12; fi\n\
+         if [ -e fail ]; then\n\
+           log='(./main.tex (./chapitres/un.tex\\n./chapitres/un.tex:4: Undefined control sequence.\\nl.4 \\134oops\\n'\n\
+           printf \"$log\" > main.log; printf \"$log\"\n\
+           echo 'Transcript written on main.log.'; exit 12\n\
+         fi\n\
          printf '%%PDF-1.4' > main.pdf\n",
     )
     .unwrap();
@@ -2639,6 +2651,47 @@ fn compile_publishes_live_progress_and_flags_a_kept_pdf() {
         "{body}"
     );
     assert!(got["pdfMtime"].as_f64().is_some(), "{body}");
+
+    // L'erreur est rendue dans son chapitre, et y reste quand on recompile
+    // sans rien changer, ici depuis le chapitre lui-même.
+    let chapter = srv.root.join("chapitres/un.tex");
+    fs::create_dir_all(chapter.parent().unwrap()).unwrap();
+    fs::write(
+        &chapter,
+        "% !TEX root = ../main.tex\n\\chapter{Un}\n\n\\oops\n",
+    )
+    .unwrap();
+    fs::remove_file(srv.root.join("main.log")).unwrap();
+    for (request, same) in [
+        (r#"{"path":"main.tex"}"#, false),
+        (r#"{"path":"chapitres/un.tex"}"#, true),
+    ] {
+        let (st, body) = http(srv.port, "POST", "/compile", Some(request));
+        assert_eq!(st, 200, "{body}");
+        let got = json(&body);
+        assert_eq!(
+            got["issues"],
+            serde_json::json!([{
+                "severity": "error",
+                "message": "Undefined control sequence: \\oops",
+                "file": "./chapitres/un.tex",
+                "line": 4,
+                "name": "chapitres/un.tex",
+                "source": chapter.to_string_lossy(),
+                "sameFile": same,
+            }]),
+            "{body}"
+        );
+        assert_eq!(
+            got["error"],
+            serde_json::json!("chapitres/un.tex, l. 4 : Undefined control sequence: \\oops"),
+        );
+    }
+    // Une ligne de journal entière, et le fichier de chaque erreur.
+    let asked = fs::read_to_string(srv.root.join("latexmk-args.txt")).unwrap();
+    assert!(asked.starts_with("1000 "), "{asked}");
+    assert!(asked.contains(" -file-line-error "), "{asked}");
+
     let (st, _) = http(
         srv.port,
         "GET",
