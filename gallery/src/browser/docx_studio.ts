@@ -316,16 +316,10 @@
   };
   const ic = (k: keyof typeof PATHS, size = 16) => svg(PATHS[k], size);
   const MAC = /Mac|iP/.test(navigator.platform);
-  const HELD = ["⌘", "⌥", "⇧"];
-  const KEYS: Record<string, string> = { "⌘": "Ctrl", "⌥": "Alt", "⇧": "Maj", "↩": "Entrée", "↵": "Entrée", "⌫": "Retour arrière" };
-  /** Un raccourci comme on le lit sur ce clavier : ⇧⌘C, ou Ctrl+Maj+C hors du Mac. */
-  function keys(k: string): string {
-    if (MAC) return k;
-    const c = [...k];
-    return [...HELD.filter((x) => c.includes(x)), c.filter((x) => !HELD.includes(x)).join("")].map((x) => KEYS[x] || x).join("+");
-  }
-  /** Le même texte, ses raccourcis écrits pour ce clavier. */
-  const kb = (text: string) => (MAC ? text : text.replace(/[⌘⌥⇧]+[^\s()"<]/gu, keys));
+  /** Un raccourci comme on le lit sur ce clavier : ⇧⌘C, ou Ctrl+Maj+C hors du
+   *  Mac. La règle est celle de toutes les pages (atelier_tooltip.ts, chargé
+   *  après celle-ci) ; une infobulle s'écrit comme sur le Mac et y passe seule. */
+  const keys = (text: string) => window.__atelierKeys?.(text) ?? text;
   /** Marques de mise en forme : le raccourci de Word, qui n'est pas le même sur Mac. */
   const MARKS_KEYS = MAC ? "⌘8" : "⇧⌘8";
   const ICON = { check: ic("check", 14), warn: ic("warn", 14) };
@@ -1869,12 +1863,12 @@
   }, { passive: true });
 
   // Barre d'état : page, mots, revue, enregistrement, signature et zoom.
-  foot.innerHTML = kb(`<button class="fb" id="ftPage" aria-haspopup="dialog" data-tooltip="Aller à une page"></button><button class="fb far4" id="ftWords" aria-haspopup="dialog" data-tooltip="Compte des mots et des caractères"></button><button class="fb far3" id="ftOpen"></button>
+  foot.innerHTML = `<button class="fb" id="ftPage" aria-haspopup="dialog" data-tooltip="Aller à une page"></button><button class="fb far4" id="ftWords" aria-haspopup="dialog" data-tooltip="Compte des mots et des caractères"></button><button class="fb far3" id="ftOpen"></button>
     <span class="sp"></span>
     <button id="ftWord" aria-label="Ouvrir dans Microsoft Word" data-tooltip="Voir ce document dans Microsoft Word (copie de lecture, à jour)">${ic("ext", 12)}<span class="far2">Ouvrir dans Word</span></button>
     <span class="sv" id="ftSave" role="status" aria-live="polite"></span>
     <button class="fb far1" id="who" aria-haspopup="dialog" data-tooltip="Nom inscrit sur tes retouches et commentaires"></button>
-    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" id="zoomPct" aria-haspopup="menu" data-tooltip="Choisir le zoom"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`);
+    <span class="zoom" id="zoom" role="group" aria-label="Zoom" hidden><button class="z-step" data-z="out" aria-label="Zoom arrière" data-tooltip="Zoom arrière (⌘−)">${ic("minus", 12)}</button><button class="z-pct" id="zoomPct" aria-haspopup="menu" data-tooltip="Choisir le zoom"></button><button class="z-step" data-z="in" aria-label="Zoom avant" data-tooltip="Zoom avant (⌘+)">${ic("plus", 12)}</button></span>`;
   const zoomEl = $("zoom");
   const zoomLabel = zoomEl.querySelector(".z-pct") as HTMLElement;
   function showZoom(px: number) {
@@ -5326,7 +5320,7 @@
     <button class="ib" data-run="u" aria-label="Souligné" data-tooltip="Souligné (⌘U)"><span class="g u">S</span></button>`;
   const colors = (id: string, far: string) => `${duo(`${id}Ink`, far, "Couleur du texte", inked(ic("ink")), "Choisir la couleur du texte")}
     ${duo(`${id}Mark`, far, "Surlignage", inked(ic("marker")), "Choisir la couleur du surlignage")}`;
-  fmtbar.innerHTML = kb(`<div class="bar bar1">
+  fmtbar.innerHTML = `<div class="bar bar1">
     <button class="ib on" id="btnNav" aria-label="Plan et commentaires" aria-pressed="true" data-tooltip="Plan et commentaires">${ic("plan")}</button>
     <span class="vs far6"></span>
     <button class="ib far5" id="btnUndo" aria-label="Annuler" data-tooltip="Annuler (⌘Z)">${ic("undo")}</button>
@@ -5342,7 +5336,7 @@
     <button class="ib far2" id="btnFind" aria-label="Rechercher" data-tooltip="Rechercher et remplacer (⌘F)">${ic("search")}</button>
     <span class="vs far2"></span>
     <button class="ib far3" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
-    <button class="track far7 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications (⇧⌘E) : chaque retouche reste visible dans Word"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
+    <button class="track far7 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications : chaque retouche reste visible dans Word (⇧⌘E)"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
     <button class="ib far4" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
     <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>
   </div><div class="bar bar2">
@@ -5364,11 +5358,11 @@
     ${drop("btnLine", "far5", "Interligne et espacement", ic("leading"))}
     <span class="vs far8"></span>
     ${drop("btnInsert", "far8", "Insérer", ic("plus"))}
-    <button class="ib far2" id="btnMarks" aria-label="Marques de mise en forme" aria-pressed="false" data-tooltip="Marques de mise en forme (${MARKS_KEYS}) : espaces, tabulations, sauts, fins de paragraphe">${ic("pilcrow")}</button>
+    <button class="ib far2" id="btnMarks" aria-label="Marques de mise en forme" aria-pressed="false" data-tooltip="Marques de mise en forme : espaces, tabulations, sauts, fins de paragraphe (${MARKS_KEYS})">${ic("pilcrow")}</button>
     <span class="vs tbl"></span>
     <button class="dd tbl" id="ddTable" aria-label="Tableau" aria-haspopup="menu" data-tooltip="Lignes et colonnes du tableau"><span class="alt">${ic("table")}</span><span>Tableau</span>${ic("down", 12)}</button>
     <button class="ib" id="btnOver" aria-label="Autres outils" aria-haspopup="menu" data-tooltip="Ce qui ne tient pas dans la barre">${ic("more")}</button>
-  </div>`);
+  </div>`;
   const [row1, row2] = Array.from(fmtbar.children) as HTMLElement[];
   // La capsule d'un passage choisi (et du clic droit) : ce qu'on fait le plus
   // souvent à un passage, sans aller à la barre ; puis la note, le commentaire
@@ -5376,11 +5370,11 @@
   const selbar = $("selbar");
   selbar.setAttribute("role", "toolbar");
   selbar.setAttribute("aria-label", "Passage choisi");
-  selbar.innerHTML = kb(`<button class="dd cp-f cp-w" id="cpStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
+  selbar.innerHTML = `<button class="dd cp-f cp-w" id="cpStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
     <span class="vs cp-f cp-w"></span><span class="cp-g cp-f">${GIS}</span><span class="cp-g cp-f cp-w">${colors("cp", "")}</span><span class="vs cp-f cp-p"></span>
     <button class="ib cp-p" id="cpNote" aria-label="Annoter" data-tooltip="Annoter le passage, ou l'ajouter au chat">${ic("note")}</button>
     <button class="ib cp-p" id="cpComment" aria-label="Commenter" data-tooltip="Commenter (⌥⌘A)">${ic("msgPlus")}</button>
-    <button class="ib cp-p" id="cpAsk" aria-label="Demander à Claude" data-tooltip="Demander à Claude"${W.__atelierPost ? "" : " hidden"}>${ic("bot")}</button>`);
+    <button class="ib cp-p" id="cpAsk" aria-label="Demander à Claude" data-tooltip="Demander à Claude"${W.__atelierPost ? "" : " hidden"}>${ic("bot")}</button>`;
   /** `go` reçoit le bouton, sous lequel s'ouvre son menu. */
   const tool = (id: string, go: (at: HTMLElement) => void) => $(id).addEventListener("click", () => go($(id)));
   for (const el of [fmtbar, selbar]) {
@@ -6313,7 +6307,7 @@
     for (const [id, name, key, what] of [["btnUndo", "Annuler", "⌘Z", steps?.undo], ["btnRedo", "Rétablir", "⇧⌘Z", steps?.redo]] as const) {
       const off = !!steps && !what && !(busy && id === "btnUndo");
       if (news(`${id}-off`, off)) ($(id) as HTMLButtonElement).disabled = off;
-      const tip = `${name}${what && !busy ? ` : ${what}` : ""} (${keys(key)})`;
+      const tip = `${name}${what && !busy ? ` : ${what}` : ""} (${key})`;
       if (news(id, tip)) $(id).dataset.tooltip = tip;
     }
   }
@@ -7135,7 +7129,7 @@
     const fresh = unreadCount();
     laneBtn.classList.toggle("unread", any && fresh > 0);
     laneBtn.dataset.tooltip = !any && !on ? "Aucun commentaire ni modification"
-      : `${on ? "Masquer" : "Afficher"} les commentaires (${keys("⇧⌘M")})${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
+      : `${on ? "Masquer" : "Afficher"} les commentaires (⇧⌘M)${fresh ? ` · ${fresh === 1 ? "1 pas encore lu" : `${nf(fresh)} pas encore lus`}` : ""}`;
     $("ftOpen").dataset.tooltip = laneBtn.dataset.tooltip;
   }
   /** Fils non lus encore présents dans le document. */
@@ -7410,7 +7404,7 @@
     ($("btnAccept") as HTMLButtonElement).disabled = !count || locked();
     ($("btnReject") as HTMLButtonElement).disabled = !count || navMode === "com" || locked();
     if (peek) versions.count(curCh >= 0 ? changeOrder().findIndex((x) => x.id === curCh) : -1, count);
-    $("btnAccept").dataset.tooltip = kb(navMode === "com" ? "Régler le commentaire en cours (⌥⌘↩)" : "Accepter la modification en cours (⌥⌘↩)");
+    $("btnAccept").dataset.tooltip = navMode === "com" ? "Régler le commentaire en cours (⌥⌘↩)" : "Accepter la modification en cours (⌥⌘↩)";
     $("btnAccept").setAttribute("aria-label", navMode === "com" ? "Régler le commentaire" : "Accepter la modification");
   }
 
@@ -7973,7 +7967,7 @@
     // modifications, les siennes comprises (elles n'avaient qu'un ✕
     // « Retirer », lu comme « fermer », et pas d'Accepter). La bulle se
     // ferme d'un clic ailleurs ou avec Échap.
-    const acts = peek ? "" : `<button class="mini no" data-act="reject" aria-label="${mine ? "Retirer ma retouche" : "Refuser"}" data-tooltip="${mine ? "Retirer" : "Refuser"} (${keys("⌥⌘⌫")})">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter" data-tooltip="Accepter (${keys("⌥⌘↩")})">${ic("check", 14)}</button>`;
+    const acts = peek ? "" : `<button class="mini no" data-act="reject" aria-label="${mine ? "Retirer ma retouche" : "Refuser"}" data-tooltip="${mine ? "Retirer" : "Refuser"} (⌥⌘⌫)">${ic("x", 14)}</button><button class="mini ok" data-act="accept" aria-label="Accepter" data-tooltip="Accepter (⌥⌘↩)">${ic("check", 14)}</button>`;
     bub.innerHTML = `${avatar(by, true)}<span class="w"><b>${esc(mine ? "Toi" : firstName(by))}</b> · ${kindLabel(c)}${at ? `<small>${at}</small>` : ""}</span>${acts}`;
     bub.dataset.ch = String(id);
     bubAnchor = el;
@@ -8759,7 +8753,7 @@
       <label for="citeSuf">Suffixe</label><input id="citeSuf" type="text" autocomplete="off" placeholder="fig. 2">
       <label class="cchk"><input id="citeNoAuth" type="checkbox">Sans l'auteur, seulement l'année</label>
     </div>
-    <div class="cfoot"><button type="button" class="btn q danger" id="citeDel" hidden>Retirer</button><span class="ck" id="citeHint">↵ ajouter · ${keys("⌘↵")} insérer</span><button type="button" class="btn q cst" id="citeStyle" aria-haspopup="menu"><span></span>${ic("down", 12)}</button><button type="button" class="btn" id="citeOk">Insérer</button></div>`;
+    <div class="cfoot"><button type="button" class="btn q danger" id="citeDel" hidden>Retirer</button><span class="ck" id="citeHint" data-keys>↵ ajouter · ⌘↵ insérer</span><button type="button" class="btn q cst" id="citeStyle" aria-haspopup="menu"><span></span>${ic("down", 12)}</button><button type="button" class="btn" id="citeOk">Insérer</button></div>`;
   document.body.appendChild(citePop);
   const citeQ = citePop.querySelector("#citeQ") as HTMLInputElement;
   const citeList = citePop.querySelector("#citeList") as HTMLElement;
@@ -10096,7 +10090,7 @@
       nbox.classList.add("line");
       nbox.innerHTML = `<textarea class="c-input" rows="1" placeholder="Ta note…" aria-label="${esc(`Ta note sur « ${clip(oneLine(bub.quote), 60)} »`)}"></textarea><span class="sep" aria-hidden="true"></span>`
         + `<button class="mini on" data-act="doc" aria-label="Faire retoucher par Claude" data-tooltip="Faire retoucher par Claude ↵">${ic("bot", 14)}</button>`
-        + `<button class="mini" data-act="chat" aria-label="Ajouter au chat" data-tooltip="Ajouter le passage et ta note au chat ${keys("⌘↵")}">${ic("chat", 14)}</button>`;
+        + `<button class="mini" data-act="chat" aria-label="Ajouter au chat" data-tooltip="Ajouter le passage et ta note au chat ⌘↵">${ic("chat", 14)}</button>`;
       const f = draftField()?.closest(".cc")?.getBoundingClientRect();
       showNbox(f || rect);
       paintDraftMarks();

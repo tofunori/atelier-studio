@@ -4,7 +4,8 @@
    qu'au bout d'une seconde environ ; le shell React, lui, affiche la sienne
    (Tooltip shadcn) après 420 ms. Ce script donne aux iframes le même
    comportement sans toucher au balisage : délégation d'événements sur
-   document, pour tout élément de chrome qui porte un title.
+   document, pour tout élément de chrome qui porte un title, ou un
+   data-tooltip (le Word : son texte se relit à chaque fois, rien à retenir).
 
    - au survol (pointerover) ou au focus clavier (:focus-visible), le title
      passe dans data-atelier-title (la bulle native ne s'ouvre donc pas) et la
@@ -16,6 +17,8 @@
      des éditeurs qui met à jour un title en cours de survol reste correct) ;
    - un raccourci entre parenthèses final (« Compiler (⌘B) ») s'affiche en
      second segment, en gris atténué, avec les touches de la machine ;
+   - tant qu'un menu est ouvert, seules ses rangées ont une bulle : celle d'un
+     bouton de la barre se poserait dessus ;
    - les zones de contenu de l'utilisateur (texte du PDF, éditeur, rendu
      Markdown ou LaTeX) gardent leur comportement natif. */
 export interface AtelierTooltipApi {
@@ -111,16 +114,17 @@ function installAtelierTooltip(): AtelierTooltipApi {
 
   function candidate(target: EventTarget | null): HTMLElement | null {
     if (!(target instanceof Element)) return null;
-    const el = target.closest("[title]");
+    const el = target.closest("[title],[data-tooltip]");
     if (!(el instanceof HTMLElement)) return null;
     if (el === document.documentElement || el === document.body) return null;
     if (el.closest(CONTENT)) return null;
-    if (!(el.getAttribute("title") || "").trim()) return null;
+    if (!(el.getAttribute("title") || labelOf(el)).trim()) return null;
+    if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') && !el.closest('[role="menu"]')) return null;
     return el;
   }
 
   function labelOf(el: HTMLElement) {
-    return el.getAttribute("data-atelier-title") || "";
+    return el.getAttribute("data-atelier-title") || el.getAttribute("data-tooltip") || "";
   }
 
   function render() {
@@ -179,6 +183,7 @@ function installAtelierTooltip(): AtelierTooltipApi {
     const text = el.getAttribute("title") || "";
     current = el;
     source = from;
+    if (!text) { watch(el); return; }
     el.setAttribute("data-atelier-title", text);
     el.removeAttribute("title");
     // Un bouton icône nommé par son seul title garderait sinon un nom vide pendant le survol.
@@ -192,17 +197,23 @@ function installAtelierTooltip(): AtelierTooltipApi {
       get() { return el.getAttribute("data-atelier-title") || ""; },
       set(value) { el.setAttribute("data-atelier-title", String(value)); if (addedLabel) el.setAttribute("aria-label", String(value)); render(); place(); },
     });
+    watch(el);
+  }
+
+  /** Un libellé réécrit pendant le survol se relit aussitôt. */
+  function watch(el: HTMLElement) {
     observer = observer || new MutationObserver(() => {
       if (!current) return;
       const next = current.getAttribute("title");
-      if (next === null) return;
-      current.setAttribute("data-atelier-title", next);
-      if (addedLabel) current.setAttribute("aria-label", next);
-      current.removeAttribute("title");
+      if (next !== null) {
+        current.setAttribute("data-atelier-title", next);
+        if (addedLabel) current.setAttribute("aria-label", next);
+        current.removeAttribute("title");
+      }
       render();
       place();
     });
-    observer.observe(el, { attributes: true, attributeFilter: ["title"] });
+    observer.observe(el, { attributes: true, attributeFilter: ["title", "data-tooltip"] });
   }
 
   /** Rend le title à l'élément et ferme la bulle. */

@@ -229,6 +229,37 @@ test('docx: Annuler et Rétablir nomment leur geste ; éteints, ils ne prennent 
   await expect.poll(async () => (await look(page, BAR.bold, 'station')).italic).toBe(true);
 });
 
+test('docx: au survol, une icône dit son nom et son raccourci ; sous un menu ouvert, la barre se tait', async ({page, project}) => {
+  await open(page, project);
+  const tip = page.locator('.atelier-tooltip[data-open]'), name = tip.locator('.atelier-tooltip-label'), key = tip.locator('.atelier-tooltip-key');
+  const mac = process.platform === 'darwin';
+  await page.hover('#btnFind');
+  await expect(name).toHaveText('Rechercher et remplacer');
+  await expect(key).toHaveText(mac ? '⌘F' : 'Ctrl+F');
+  await page.hover('#btnMarks');
+  await expect(name).toHaveText(/^Marques de mise en forme/);
+  await expect(key).toHaveText(mac ? '⌘8' : 'Ctrl+Maj+8');
+  // Le geste à annuler change sous la souris : la bulle suit.
+  await select(page, BAR.bold, 'station');
+  await page.click('#fmtbar [data-run="i"]');
+  await page.hover('#btnUndo');
+  await expect(name).toHaveText(/^Annuler : mise en forme/);
+  await page.keyboard.type('x');
+  await expect(name).toHaveText(/^Annuler : (?!mise en forme)/);
+  // Un menu ouvert : ni son bouton ni le voisin ne posent leur bulle dessus.
+  await page.click('#ddStyle');
+  await expect(menu(page)).toHaveCount(1);
+  for (const id of ['ddFont', 'ddStyle']) {
+    await page.hover(`#${id}`);
+    await page.waitForTimeout(600);
+    await expect(tip).toHaveCount(0);
+  }
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  await page.hover('#ddFont');
+  await expect(name).toHaveText('Police');
+});
+
 test('docx: les menus de la barre au clavier, et le curseur qui revient à sa place', async ({page, project}) => {
   await open(page, project);
   await select(page, BAR.one, 'dôme');
