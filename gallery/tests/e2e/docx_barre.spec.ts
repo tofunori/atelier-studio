@@ -1,4 +1,4 @@
-import {test as base, expect, type Page} from '@playwright/test';
+import {test as base, expect, type Frame, type Page} from '@playwright/test';
 import {copyFile, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -78,14 +78,14 @@ const look = (page: Page, idx: number, needle: string) => page.evaluate(([i, n])
   throw new Error(`introuvable : ${n}`);
 }, [idx, needle] as const);
 
-const menu = (page: Page) => page.locator('.menu.show');
+const menu = (page: Page | Frame) => page.locator('.menu.show');
 /** Ouvre le menu du bouton et y choisit une rangée ou une case. */
 async function pick(page: Page, button: string, ...names: string[]) {
   await page.click(button);
   for (const name of names) await menu(page).locator('.mi').filter({hasText: name}).or(menu(page).locator(`.mi[aria-label="${name}"]`)).first().click();
 }
 /** Où est le curseur : l'élément qui a le clavier, le paragraphe, le nombre de lettres choisies. */
-const focus = (page: Page) => page.evaluate(() => {
+const focus = (page: Page | Frame) => page.evaluate(() => {
   const s = getSelection()!, n = s.anchorNode, el = n && (n.nodeType === 3 ? n.parentElement : n as Element);
   return {on: document.activeElement?.id, idx: Number(el?.closest<HTMLElement>('.d-p')?.dataset.idx ?? -1), chars: s.toString().length};
 });
@@ -400,7 +400,7 @@ test("docx: dans un volet étroit, la capsule tient sans dépasser", async ({pag
 });
 
 /** Le milieu de `needle` dans le paragraphe `idx`, à l'écran. */
-const middle = (page: Page, idx: number, needle: string) => page.evaluate(([i, n]) => {
+const middle = (page: Page | Frame, idx: number, needle: string) => page.evaluate(([i, n]) => {
   const w = document.createTreeWalker(document.querySelector(`.d-p[data-idx="${i}"]`)!, NodeFilter.SHOW_TEXT);
   for (let t = w.nextNode() as Text | null; t; t = w.nextNode() as Text | null) {
     const k = t.data.indexOf(n as string);
@@ -421,11 +421,11 @@ async function rightClick(page: Page, idx: number, needle: string) {
   return at;
 }
 /** Les rangées du menu ; entre crochets, celles qui sont éteintes. « Demander à Claude » dépend de l'app autour. */
-const rows = (page: Page) => menu(page).evaluate((m) => Array.from(m.children).map((x) => {
+const rows = (page: Page | Frame) => menu(page).evaluate((m) => Array.from(m.children).map((x) => {
   const label = x.querySelector('span span, span')?.textContent || '';
   return x.classList.contains('mi-sep') ? '|' : (x as HTMLButtonElement).disabled ? `[${label}]` : label;
 }).filter((label) => !label.includes('Claude')));
-const row = (page: Page, name: string) => menu(page).locator('.mi').filter({hasText: name}).first();
+const row = (page: Page | Frame, name: string) => menu(page).locator('.mi').filter({hasText: name}).first();
 const PASTE = ['Coller', 'Coller le texte seul'];
 
 test('docx: le clic droit dans un passage le garde, et la capsule vient avec le menu', async ({page, project}) => {
@@ -553,23 +553,27 @@ test('docx: le clic droit colle, avec la mise en forme ou le texte seul', async 
   await expect(said(page)).toHaveText('Rien à coller ici');
 });
 
+/** Le panneau dans une page qui tient lieu de l'app : `script` y répond aux messages et range dans `asked` ce qu'il veut garder. */
+async function inApp(page: Page, project: Project, script: string): Promise<Frame> {
+  await open(page, project);
+  await page.setContent(`<body style="margin:0"><iframe id="f" name="f" style="border:0;width:1000px;height:800px"></iframe><script>window.asked = [];${script}</script></body>`);
+  await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}#atelier_nonce=essai`);
+  await expect(page.frameLocator('#f').locator(`.d-p[data-idx="${BAR.long}"]`)).toBeVisible();
+  return page.frame('f')!;
+}
+const asked = (page: Page) => page.evaluate(() => (window as unknown as {asked: unknown[]}).asked);
+
 test("docx: dans l'app, « Coller » passe par elle, et dit s'il ne vient rien", async ({page, project}) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await open(page, project);
+  const inside = await inApp(page, project, "addEventListener('message', (e) => { if (e.data?.type === 'atelier-paste') window.asked.push(e.data); });");
   await clip(page, '<p>masse $m_0$</p>', 'masse $m_0$');
-  await page.setContent(`<body style="margin:0"><iframe id="f" style="border:0;width:1000px;height:800px"></iframe><script>
-    window.asked = [];
-    addEventListener('message', (e) => { if (e.data?.type === 'atelier-paste') window.asked.push(e.data); });
-  </script></body>`);
-  await page.locator('#f').evaluate((f: HTMLIFrameElement, url) => { f.src = url; }, `${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path.join(project.root, NAME))}#atelier_nonce=essai`);
-  const inside = page.frameLocator('#f'), para = (idx: number) => inside.locator(`.d-p[data-idx="${idx}"]`);
-  const asked = () => page.evaluate(() => (window as unknown as {asked: unknown[]}).asked);
+  const para = (idx: number) => inside.locator(`.d-p[data-idx="${idx}"]`);
   const choose = async (idx: number, name: string) => {
     await para(idx).click({button: 'right'});
-    await inside.locator('.menu.show .mi').filter({hasText: name}).first().click();
+    await row(inside, name).click();
   };
   await choose(BAR.two, 'Coller le texte seul');
-  await expect.poll(asked).toEqual([{type: 'atelier-paste', nonce: 'essai'}]);
+  await expect.poll(() => asked(page)).toEqual([{type: 'atelier-paste', nonce: 'essai'}]);
   expect(await page.evaluate(() => document.activeElement?.id)).toBe('f');
   // L'app fait coller le système : ici, la touche. La rangée choisie décide de ce qu'on en garde.
   await page.keyboard.press(`${MOD}+v`);
@@ -579,6 +583,51 @@ test("docx: dans l'app, « Coller » passe par elle, et dit s'il ne vient rien",
   await expect(para(BAR.three).locator('.chip.eq')).toBeVisible();
   await choose(BAR.one, 'Coller');
   await expect(inside.locator('#toast.show')).toHaveText('Rien à coller ici');
+});
+
+test('docx: sur le Mac, le clic droit offre les corrections du système', async ({page, project}) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', {get: () => 'MacIntel'}));
+  const inside = await inApp(page, project, `
+    const bad = {albédo: ['albedo', 'albédos'], dôme: []};
+    addEventListener('message', (e) => {
+      const d = e.data;
+      if (d?.type === 'atelier-spelling-learn') window.asked.push(d);
+      if (d?.type !== 'atelier-spelling' || window.mute) return;
+      const at = Object.keys(bad).find((w) => d.text.slice(d.start, d.end).endsWith(w));
+      e.source.postMessage({type: 'atelier-spelling-done', id: d.id, found: at ? {start: d.end - at.length, end: d.end, guesses: bad[at]} : null}, '*');
+    });`);
+  const press = async (idx: number, needle: string) => { const at = await middle(inside, idx, needle); await page.mouse.click(at.x, at.y, {button: 'right'}); };
+  // « l'albédo » : seul « albédo » est à corriger, et il reste en gras.
+  await press(BAR.bold, 'albédo');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside)).slice(0, 5)).toEqual(['albedo', 'albédos', 'Ajouter au dictionnaire', '|', '[Couper]']);
+  await row(inside, 'albédos').click();
+  await expect.poll(async () => (await piece(page, project, BAR.bold, 'albédos'))?.b).toBe(true);
+  expect((await disk(page, project)).paragraphs[BAR.bold].text).toContain("l'albédos toutes");
+  await page.keyboard.type('!');
+  await expect(inside.locator(`.d-p[data-idx="${BAR.bold}"]`)).toContainText('albédos! toutes');
+  // Rien à proposer : le menu le dit, et le mot peut entrer au dictionnaire.
+  await press(BAR.one, 'dôme');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside)).slice(0, 3)).toEqual(['[Aucune suggestion]', 'Ajouter au dictionnaire', '|']);
+  await row(inside, 'Ajouter au dictionnaire').click();
+  await expect.poll(() => asked(page)).toEqual([{type: 'atelier-spelling-learn', nonce: 'essai', word: 'dôme'}]);
+  // Un mot juste, ou une app qui ne répond pas : le menu ordinaire.
+  await press(BAR.two, 'niveau');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside))[0]).toBe('[Couper]');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { (window as unknown as {mute: boolean}).mute = true; });
+  await press(BAR.one, 'dôme');
+  await expect(menu(inside)).toBeVisible();
+  expect((await rows(inside))[0]).toBe('[Couper]');
+  await page.keyboard.press('Escape');
+  // Un clic pendant l'attente : le menu demandé avant lui ne vient plus.
+  await press(BAR.one, 'dôme');
+  const at = await middle(inside, BAR.three, 'pile');
+  await page.mouse.click(at.x, at.y);
+  await page.waitForTimeout(400);
+  await expect(menu(inside)).toHaveCount(0);
 });
 
 test("docx: le clic droit sur un objet le choisit et l'offre en premier", async ({page, project}) => {

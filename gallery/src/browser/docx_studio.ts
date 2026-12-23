@@ -284,6 +284,7 @@
     paste: '<path d="M11 14h10"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344"/><path d="m17 18 4-4-4-4"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+    bookPlus: '<path d="M12 7v6"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M9 10h6"/>',
     pen: '<path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.9z"/>',
     stop: '<rect width="12" height="12" x="6" y="6" rx="2.5" fill="currentColor" stroke="none"/>',
     trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
@@ -8767,6 +8768,7 @@
   let aimed: { sel: Sel | null } | null = null;
   document.addEventListener("mousedown", (e) => {
     aimed = secondary(e) ? { sel: readSel() } : null;
+    stackTurn++;
     // Le navigateur ne déplace pas le curseur : `pickAt` le fait.
     if (aimed && !e.shiftKey && scroller.contains(e.target as Node) && !cardsEl.contains(e.target as Node)) e.preventDefault();
   }, true);
@@ -8815,11 +8817,66 @@
     const more = decisions(figChip(f), null);
     return more.length ? [...more, { label: "", sep: true }] : [];
   }
+  /** Le menu demandé en dernier : un clic ou une touche d'ici là, et il n'est plus attendu. */
+  let stackTurn = 0;
   function openStack(t: Element, sel: Sel, line: DOMRect | null) {
     if (!line) return;
     syncToolbar();
-    const items = pageItems(t, sel);
-    if (items.length) showStack(line, items, !locked() || !collapsed(sel));
+    const turn = ++stackTurn, show = (bad: Misspelt | null) => {
+      if (turn !== stackTurn) return;
+      const items = pageItems(t, sel, bad);
+      if (items.length) showStack(line, items, !locked() || !collapsed(sel));
+    };
+    const asked = misspelt(sel);
+    if (asked) void asked.then(show); else show(null);
+  }
+  // L'orthographe. Sur le Mac, le menu du système, que celui-ci remplace,
+  // proposait des corrections : l'app les lui demande pour nous. Sous Linux,
+  // la vue web ne corrige pas, il n'y a rien à reprendre.
+  type SpellFound = { start: number; end: number; guesses: string[] } | null;
+  /** Un mot mal écrit : où il commence dans ce que `wordBounds` tient pour un mot (« l'ortographe »), et quoi mettre à la place. */
+  type Misspelt = { lead: number; word: string; guesses: string[] };
+  let spellId = 0, spellDone: ((found: SpellFound) => void) | null = null;
+  window.addEventListener("message", (e) => {
+    const d = e.data as { type?: string; id?: number; found?: SpellFound } | null;
+    if (e.source === parent && d?.type === "atelier-spelling-done" && d.id === spellId) spellDone?.(d.found ?? null);
+  });
+  /** Le mot sous la main est-il mal écrit ? Le menu attend la réponse, un quart
+   *  de seconde au plus ; `null` s'il n'y a pas à demander. */
+  function misspelt(sel: Sel): Promise<Misspelt | null> | null {
+    const { idx, off } = sel.a;
+    if (!MAC || parent === window || !LANE_NONCE || locked() || sel.b.idx !== idx) return null;
+    const text = virtualText(idx), [s, e] = wordBounds(text, off);
+    if (s === e || (!collapsed(sel) && (s !== off || e !== sel.b.off))) return null;
+    // Ce qui entoure le mot dit au système dans quelle langue on écrit.
+    const part = (a: number, b: number) => Array.from(text).slice(Math.max(0, a), b).join("");
+    const before = part(s - 500, s), word = part(s, e), id = ++spellId;
+    return new Promise((done) => {
+      const late = setTimeout(() => spellDone?.(null), 250);
+      spellDone = (f) => {
+        clearTimeout(late);
+        spellDone = null;
+        const [a, b] = f ? [f.start - before.length, f.end - before.length] : [0, 0];
+        done(f && a >= 0 && b > a ? { lead: cp(word.slice(0, a)), word: word.slice(a, b), guesses: f.guesses } : null);
+      };
+      parent.postMessage({ type: "atelier-spelling", nonce: LANE_NONCE, id, text: before + word + part(e, e + 200), start: before.length, end: before.length + word.length }, "*");
+    });
+  }
+  function spellItems(bad: Misspelt): Item[] {
+    return [
+      ...(bad.guesses.length ? bad.guesses.map((w) => ({ label: w, run: () => correct(bad, w) })) : [{ label: "Aucune suggestion", disabled: true }]),
+      { label: "Ajouter au dictionnaire", icon: ic("bookPlus", 14), run: () => parent.postMessage({ type: "atelier-spelling-learn", nonce: LANE_NONCE, word: bad.word }, "*") },
+    ];
+  }
+  /** Met `guess` à la place du mot, s'il est encore sous la main. */
+  function correct(bad: Misspelt, guess: string) {
+    if (waits(() => correct(bad, guess))) return;
+    const at = readSel()?.a;
+    if (!at) return;
+    const text = virtualText(at.idx), s = wordBounds(text, at.off)[0] + bad.lead, e = s + cp(bad.word);
+    if (Array.from(text).slice(s, e).join("") !== bad.word) return;
+    textEdit(at.idx, s, e, guess, true);
+    setCaret({ idx: at.idx, off: s + cp(guess) });
   }
   /** La figure sous la main. */
   function figAt(t: Element): FigSel | null {
@@ -8887,13 +8944,14 @@
     if (el) go(el);
   }
   /** Les rangées du clic droit, par groupes. */
-  function pageItems(t: Element, sel: Sel): Item[] {
+  function pageItems(t: Element, sel: Sel, bad: Misspelt | null): Item[] {
     const off = locked(), bare = collapsed(sel), { idx } = sel.a, p = model!.paragraphs[idx];
     const link = linkAt(virtualSegments(idx), sel.a.off, sel.b.idx === idx ? sel.b.off : sel.a.off, true);
     const cite = citeChip(t);
     if (off && bare && !link) return [];
     // Dans l'Original, rien ne s'écrit : les rangées qui écrivent n'y sont pas.
     const groups: Item[][] = [
+      bad ? spellItems(bad) : [],
       off ? [] : eqChip(t) ? [{ label: "Modifier l'équation…", icon: ic("pen", 14), run: () => chipNow("eq", openEq) }]
         : cite?.classList.contains("bibl") ? [
           { label: "Actualiser la bibliographie", icon: ic("again", 14), run: refreshCitations },
@@ -8942,7 +9000,9 @@
   }
   // Toute touche hors du menu en a fini avec la pile du clic droit.
   document.addEventListener("keydown", (e) => {
-    if (!openMenu && !["Shift", "Alt", "Meta", "Control", "CapsLock"].includes(e.key)) unstack();
+    if (openMenu || ["Shift", "Alt", "Meta", "Control", "CapsLock"].includes(e.key)) return;
+    unstack();
+    stackTurn++;
   }, true);
   // Capsule du texte des bulles : celle, commune, d'Atelier (PDF, LaTeX,
   // Markdown). Les gestes vers Claude, pas la mise en forme.

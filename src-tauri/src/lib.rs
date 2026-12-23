@@ -33,6 +33,7 @@ mod remote_gateway;
 mod sidecar;
 #[cfg(unix)]
 mod single_instance;
+mod spelling;
 mod ui_state;
 mod unsaved_guard;
 mod updater;
@@ -215,6 +216,8 @@ pub fn run() {
             clipboard::clipboard_read_text,
             clipboard::clipboard_write_text,
             clipboard::clipboard_paste,
+            spelling::spelling_check,
+            spelling::spelling_learn,
             atelier::gallery_token,
             appsnap::appsnap_get_state,
             appsnap::appsnap_read_capture,
