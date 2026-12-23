@@ -161,13 +161,19 @@ test('latex place: Reading opens on the same words at the same height, and gives
 
 test('latex place: what you read in Reading stays put when a figure loads or the agent writes above, tab shown or hidden', async ({page}) => {
   await openChapter(page, async ({frame, read, click, heightOf, painted, agent, arrive, tab, resize}) => {
+    // La figure est tout près : son image pousse ce qui la suit.
+    await read(FIGURE + 2, 330);
+    await click('readBtn');
+    await page.waitForTimeout(300);
+    const total = () => frame.evaluate(() => document.getElementById('texread')!.scrollHeight), before = await total();
+    const below = (await heightOf('lecture', FIGURE + 2))!;
+    still(await painted('lecture', FIGURE + 2, arrive), below);
+    expect(await total()).toBeGreaterThan(before + 200);
+    await click('readBtn');
     await read(33, 330);
     await click('readBtn');
     await page.waitForTimeout(300);
     const top = (await heightOf('lecture', 33))!;
-    const total = () => frame.evaluate(() => document.getElementById('texread')!.scrollHeight), before = await total();
-    still(await painted('lecture', 33, arrive), top);
-    expect(await total()).toBeGreaterThan(before + 200);
     const added = (n: number) => `L'agent ajoute le passage ${n}, assez long pour pousser la suite de plusieurs rangées. ${paragraph(1).slice(9)}`;
     still(await painted('lecture', 33, async () => {
       agent((text) => text.replace(paragraph(20), `${paragraph(20)}\n\n${added(1)}\n\n${added(2)}`));

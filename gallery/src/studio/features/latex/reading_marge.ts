@@ -286,7 +286,8 @@ export function createLatexReadingMarge(
   let herePending = false;
   const sectionTops = (): number[] => {
     const key = `${options.scroller.scrollHeight}:${options.reading.clientWidth}`;
-    if (!tops || key !== topsKey) {
+    // Tant que des blocs se réveillent au loin, les sections bougent entre elles.
+    if (!tops || key !== topsKey || options.reading.hasAttribute("data-resting")) {
       const list = blocks();
       tops = rows.map(({line}) => blockForLine(list, line + 1)?.offsetTop ?? 0);
       topsKey = key;

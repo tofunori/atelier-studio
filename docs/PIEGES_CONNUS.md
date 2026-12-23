@@ -980,6 +980,42 @@ Pour cela, mesurer dans `requestAnimationFrame` puis de nouveau dans son propre
 `ResizeObserver`, créé en dernier : la première mesure seule montre des places que
 personne n'a vues.
 
+## 32. Une thèse entière dans la Lecture : l'écran d'abord, le reste par tranches (2026-12-23)
+
+Ouvrir la Lecture d'une thèse d'un seul fichier (877 Ko, 1 300 blocs) figeait la
+fenêtre 2,7 secondes dans WebKit, la rouvrir 2 secondes ; un chapitre, 0,5 et 0,3.
+Chromium n'en montrait presque rien : ces gels se mesurent dans WebKitGTK.
+
+**D'où vient le temps, dans WebKit**
+- Chaque police de KaTeX qui arrive en retard refait le style et la mise en page de
+  TOUTE la prose. Elles se chargent ensemble, quand la page est calme (`formulaFonts`).
+- Un bloc qui remonte remet en page une bonne part des suivants : ses voisins « évitent
+  les flottants » et leurs marges se mêlent. D'où `display:flow-root;width:100%` sur
+  chaque bloc direct, et des marges portées par le bloc lui-même (`eq-first`, `eq-last`).
+- `reading.lang = …`, même à la même valeur, refait le style de toute la prose. Poser
+  un élément entre ses blocs aussi : les notes de marge et les pastilles vivent dans
+  deux calques, après elle.
+- Remplacer un paragraphe par un autre élément dérange tous les suivants. Un
+  paragraphe retouché garde son élément et change de texte (`updateBlocks`).
+
+**Le texte loin de l'écran attend son tour** (`reading_rest.ts`)
+- Un bloc endormi porte `.tr-rest` et une hauteur écrite, connue ou estimée. L'écran et
+  ses abords (une demi-hauteur de chaque côté) se réveillent avant de paraître, le
+  reste par tranches d'une dizaine de millisecondes, du plus proche au plus loin.
+- Rien ne bouge : l'écart d'un réveil est repris par le bloc endormi le plus loin du
+  même côté. Il se mesure sur la page (haut et bas du bloc lu), pas bloc par bloc : une
+  figure sans image change aussi de marges.
+- Ne JAMAIS mesurer dans un bloc endormi. Passer par `boxOf` (le cadre du bloc), ou
+  appeler `rest.around(bloc)` avant. `#texread[data-resting]` dit qu'il en reste.
+- Avant ce qui remettrait toute la prose en forme (police, largeur, réouverture),
+  `lieDown` la rendort ; avant de la cacher, `remember` retient ses hauteurs.
+- `content-visibility` n'existe qu'à partir de Safari 18. Sans lui, tout se met en forme
+  d'un coup, comme avant.
+
+Pour vérifier : `latex_reading_rest.spec.ts` filme ce qui est peint et compare la page
+finale à celle qu'on aurait eue sans attendre. `latex_reading_rest.test.mts` rejoue les
+mêmes gestes sur une mise en page imitée.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

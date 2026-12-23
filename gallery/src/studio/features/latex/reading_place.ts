@@ -6,6 +6,7 @@
  *  pas les commandes. On passe de l'une à l'autre par les mots eux-mêmes. */
 import type {StudioEditor, StudioPlace} from "../../core/editor_contract";
 import {rangeOf} from "./prose_selection";
+import {boxOf, isResting} from "./reading_rest";
 
 /** Un bloc affiché et la ligne du source où il commence (à partir de 1). */
 export interface ProseBlock {line: number; node: HTMLElement}
@@ -17,6 +18,8 @@ export interface ReadingPlaceOptions {
   getEditor(): StudioEditor | null;
   /** Dans l'ordre de la page. */
   blocks(): readonly ProseBlock[];
+  /** On va mesurer dans ce bloc : il doit être en forme, et ses abords aussi. */
+  attend?(block: HTMLElement): void;
 }
 
 export interface ReadingPlace {
@@ -25,8 +28,9 @@ export interface ReadingPlace {
   here(): StudioPlace | null;
   /** Met cette rangée du source à cette hauteur. */
   show(place: StudioPlace): void;
-  /** Redessine la prose sans déplacer ce qu'on lit. Vrai s'il a fallu défiler. */
-  hold(redraw: () => void): boolean;
+  /** Redessine la prose sans déplacer ce qu'on lit. `redraw` rend les blocs dont
+   *  le texte a changé sur place. Vrai s'il a fallu défiler. */
+  hold(redraw: () => ReadonlySet<HTMLElement>): boolean;
   /** On vient d'agir sur ce bloc : jusqu'au prochain défilement, c'est lui qui
    *  reste où il est, et non le milieu de l'écran. */
   stayOn(block: HTMLElement): void;
@@ -60,7 +64,7 @@ export function samePassage(text: string, from: number, other: string, near: num
   return null;
 }
 
-export function createReadingPlace({prose, pane, getEditor, blocks}: ReadingPlaceOptions): ReadingPlace {
+export function createReadingPlace({prose, pane, getEditor, blocks, attend}: ReadingPlaceOptions): ReadingPlace {
   const doc = prose.ownerDocument;
   let mark: Mark | null = null;
   /** La dernière place demandée par `show` : tant que rien n'a bougé depuis,
@@ -77,16 +81,16 @@ export function createReadingPlace({prose, pane, getEditor, blocks}: ReadingPlac
     let low = 0, high = list.length - 1;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (list[middle]!.node.getBoundingClientRect().bottom > y) high = middle; else low = middle + 1;
+      if (boxOf(list[middle]!.node).bottom > y) high = middle; else low = middle + 1;
     }
     return low;
   };
   const heightOf = ({node, part}: Pick<Mark, "node" | "part">): number => {
-    const {top, height} = node.getBoundingClientRect();
+    const {top, height} = boxOf(node);
     return top + height * part - pane.getBoundingClientRect().top + pane.scrollTop;
   };
   const markOf = (node: HTMLElement, y: number): Mark => {
-    const {top, height} = node.getBoundingClientRect();
+    const {top, height} = boxOf(node);
     const part = top < y && height ? Math.min(1, (y - top) / height) : 0;
     return {node, part, at: heightOf({node, part})};
   };
@@ -94,7 +98,7 @@ export function createReadingPlace({prose, pane, getEditor, blocks}: ReadingPlac
   const readingMark = (): Mark | null => {
     const list = blocks(), {top, bottom} = screen();
     if (!list.length || bottom <= top) return null;
-    const {node} = list[rankAt((top + bottom) / 2)]!, start = node.getBoundingClientRect().top;
+    const {node} = list[rankAt((top + bottom) / 2)]!, start = boxOf(node).top;
     return markOf(node, start >= top && start < bottom ? start : (top + bottom) / 2);
   };
   const scrollBy = (pixels: number): boolean => {
@@ -121,16 +125,19 @@ export function createReadingPlace({prose, pane, getEditor, blocks}: ReadingPlac
     const {top, height} = node.getBoundingClientRect();
     return top + (length ? at / length : 0) * height;
   };
-  /** Hauteur dans la fenêtre de ce point du source. */
-  const topOfSource = (editor: StudioEditor, {line, ch}: StudioPlace["position"]): number | null => {
+  /** Rang du bloc qui montre cette ligne du source (à partir de 0) ; -1 avant le premier. */
+  const rankOf = (line: number): number => {
     const list = blocks();
     let low = 0, high = list.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
       if (list[middle]!.line <= line + 1) low = middle + 1; else high = middle;
     }
-    if (!low) return null;
-    const {node} = list[low - 1]!, {start, text} = sourceOf(editor, low - 1);
+    return low - 1;
+  };
+  /** Hauteur dans la fenêtre de ce point du source, que montre le bloc de ce rang. */
+  const topOfSource = (editor: StudioEditor, rank: number, {line, ch}: StudioPlace["position"]): number => {
+    const {node} = blocks()[rank]!, {start, text} = sourceOf(editor, rank);
     const at = Math.min(text.length, editor.indexFromPos({line, ch}) - start), length = node.textContent?.length ?? 0;
     if (!text.slice(0, at).trim()) return topOf(node, 0);
     const near = Math.round(at / text.length * length), same = samePassage(text, at, node.textContent ?? "", near);
@@ -142,7 +149,8 @@ export function createReadingPlace({prose, pane, getEditor, blocks}: ReadingPlac
     if (!editor || !list.length || bottom <= top) return null;
     const caret = editor.getCursor();
     if (shown && Math.abs(pane.scrollTop - shown.scroll) < 1 && shown.caret === `${caret.line}:${caret.ch}` && shown.source === editor.getValue()) return shown.place;
-    const caretTop = topOfSource(editor, caret);
+    // Un bloc qui dort est hors de l'écran, et rien ne s'y mesure.
+    const caretRank = rankOf(caret.line), caretTop = caretRank < 0 || isResting(list[caretRank]!.node) ? null : topOfSource(editor, caretRank, caret);
     if (caretTop !== null && caretTop >= top && caretTop < bottom - 16) return {position: caret, top: caretTop};
     const middle = (top + bottom) / 2, rank = rankAt(middle), {node, line} = list[rank]!, start = node.getBoundingClientRect().top;
     const beginning = {position: {line: line - 1, ch: 0}, top: start};
@@ -186,15 +194,17 @@ export function createReadingPlace({prose, pane, getEditor, blocks}: ReadingPlac
   return {
     here,
     show(place) {
-      const editor = getEditor(), top = editor && topOfSource(editor, place.position);
-      if (!editor || top === null) pane.scrollTop = 0;
+      const editor = getEditor(), rank = rankOf(place.position.line);
+      if (!editor || rank < 0) pane.scrollTop = 0;
       else {
+        attend?.(blocks()[rank]!.node);
         const {top: high, bottom} = screen();
-        scrollBy(top - Math.max(high + 12, Math.min(bottom - 40, place.top)));
+        scrollBy(topOfSource(editor, rank, place.position) - Math.max(high + 12, Math.min(bottom - 40, place.top)));
         const caret = editor.getCursor();
         shown = {place, scroll: pane.scrollTop, source: editor.getValue(), caret: `${caret.line}:${caret.ch}`};
       }
-      note();
+      // Ce qu'on tenait avant a pu changer de place pendant que la Lecture était fermée.
+      mark = readingMark();
     },
     hold(redraw) {
       const first = mark && onScreen(mark) ? mark : readingMark(), list = blocks();
@@ -203,8 +213,8 @@ export function createReadingPlace({prose, pane, getEditor, blocks}: ReadingPlac
       const rank = first ? list.findIndex(({node}) => node === first.node) : -1;
       const near = rank < 0 ? [] : [...list.slice(Math.max(0, rank - 40), rank).reverse(), ...list.slice(rank + 1, rank + 10)];
       const marks = first ? [first, ...near.map(({node}) => markOf(node, -Infinity))] : [];
-      redraw();
-      mark = marks.find(({node}) => node.isConnected) ?? null;
+      const rewritten = redraw();
+      mark = marks.find(({node}) => node.isConnected && !rewritten.has(node)) ?? null;
       return settle();
     },
     stayOn(block) { mark = markOf(block, -Infinity); },

@@ -86,12 +86,31 @@ test("redessiner la prose laisse en place le bloc du milieu, ou son voisin quand
   scrollTo(1050);
   const read = nodes()[13]!, was = top(read);
   // L'agent écrit deux paragraphes plus haut, et en allonge un autre.
-  assert.equal(place.hold(() => { nodes()[2]!.before(block("Neuf", 140), block("Neuf aussi", 60)); sizes.set(nodes()[5]!, 175); }), true);
+  assert.equal(place.hold(() => { nodes()[2]!.before(block("Neuf", 140), block("Neuf aussi", 60)); sizes.set(nodes()[5]!, 175); return new Set(); }), true);
   assert.equal(top(read), was);
   // Le bloc du milieu lui-même est remplacé par un plus long : celui d'au-dessus ne bouge pas.
   const above = read.previousElementSibling!, height = top(above);
-  place.hold(() => { read.replaceWith(block("Bloc 13, réécrit", 260)); nodes()[0]!.before(block("Encore", 90)); });
+  place.hold(() => { read.replaceWith(block("Bloc 13, réécrit", 260)); nodes()[0]!.before(block("Encore", 90)); return new Set(); });
   assert.equal(top(above), height);
+});
+
+test("un long paragraphe réécrit sur place ne sert plus de repère : celui d'au-dessus garde sa hauteur", (t) => {
+  const {place, sizes, nodes, scrollTo, top} = openProse(t, Array.from({length: 30}, (_, k) => k === 13 ? 1000 : 100));
+  scrollTo(1500);
+  const read = nodes()[13]!, above = nodes()[12]!, was = top(above);
+  // Le même élément, plus de texte à la fin ; plus haut, un autre s'allonge aussi.
+  place.hold(() => { read.textContent = "Bloc 13, réécrit"; sizes.set(read, 1400); sizes.set(nodes()[3]!, 180); return new Set([read]); });
+  assert.equal(top(above), was);
+});
+
+test("la page a changé de taille pendant que la Lecture était fermée : la phrase s'ouvre où on la veut", (t) => {
+  const {place, sizes, nodes, scrollTo, top} = openProse(t, Array(30).fill(100));
+  scrollTo(1050);
+  sizes.set(nodes()[2]!, 300);
+  place.show({position: {line: 20, ch: 0}, top: 317.4});
+  assert.equal(top(nodes()[10]!), 317.4);
+  place.settle();
+  assert.equal(top(nodes()[10]!), 317.4);
 });
 
 test("ce qu'on vient de toucher reste sous la main jusqu'au prochain défilement", (t) => {
@@ -113,7 +132,7 @@ test("ce qu'on vient de toucher reste sous la main jusqu'au prochain défilement
 test("rien n'a bougé : le défilement n'est pas réécrit, ce qui arrêterait un défilement doux", (t) => {
   const {place, sizes, nodes, scrollTo, writes} = openProse(t, Array(30).fill(100));
   scrollTo(1050);
-  assert.equal(place.hold(() => {}), false);
+  assert.equal(place.hold(() => new Set()), false);
   sizes.set(nodes()[20]!, 300);
   assert.equal(place.settle(), false);
   sizes.set(nodes()[3]!, 100.4);

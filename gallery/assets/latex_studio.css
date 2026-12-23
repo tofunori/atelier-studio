@@ -683,6 +683,24 @@ header .tb-off,#compileActions>.tb-off,#wrapActions>.tb-off,#toolbarActions>.tb-
 #texread .tex-eq .katex-display{padding-right:48px}
 #texread .tex-eqno{position:absolute;right:0;top:50%;transform:translateY(-50%);font:400 12px/1 var(--ui-font);color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
 #texread .katex-display{overflow-x:auto;overflow-y:hidden;padding:5px 0}
+/* Chaque bloc est indépendant de ses voisins : quand l'un d'eux raccourcit (un
+   paragraphe réécrit, une image introuvable), WebKit remettait en page presque
+   tous les suivants (PIEGES_CONNUS §32). Les blancs qui sortaient d'un bloc, une
+   puce ou une équation au bord, sont donc portés par lui (reading.ts). */
+#texread > :is(p,ul,ol,figure):not(:empty){display:flow-root;width:100%;box-sizing:border-box}
+#texread > :is(ul,ol){margin-top:4px}
+#texread > :is(ul,ol) > li:first-child{margin-top:0}
+#texread > :is(ul,ol) > li:last-child{margin-bottom:0}
+#texread > .eq-first{margin-top:14px}
+#texread > p.eq-last{margin-bottom:14px}
+#texread .katex-display.eq-first{margin-top:0}
+#texread .katex-display.eq-last{margin-bottom:0}
+/* Loin de l'écran, un bloc attend son tour : sa hauteur est écrite, et le
+   navigateur ne fait rien de son contenu (reading_rest.ts). WebKit donne quand
+   même un style à ce qu'il ne met pas en page : les formules, très découpées,
+   sortent tout à fait. */
+#texread > .tr-rest{content-visibility:auto}
+#texread > .tr-rest .katex{display:none}
 /* Notes : en marge quand la place le permet (reading.ts), sinon en fin de document. */
 #texread .tex-notes{margin-top:36px;padding-top:12px;border-top:1px solid var(--tr-line,var(--border));font:400 12px/1.5 var(--ui-font);color:var(--tr-muted,var(--muted))}
 #texread .tex-notes ol{margin:0;padding-left:20px}

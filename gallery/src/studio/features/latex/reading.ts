@@ -2,6 +2,7 @@ import type {StudioEditor, StudioPosition} from "../../core/editor_contract";
 import {findAnnotationRange} from "./annotations";
 import {createProseSelection, rangeOf} from "./prose_selection";
 import {createReadingPlace} from "./reading_place";
+import {boxOf, createReadingRest, isResting} from "./reading_rest";
 
 export interface KatexRenderer {
   renderToString(source: string, options: Record<string, unknown>): string;
@@ -157,7 +158,10 @@ function renderLatexReadingBlocks(source: string, katex: KatexRenderer, context:
       const number = numbered ? (++equationCount, (label && context.references?.[label]) || String(equationCount)) : undefined;
       return stash(wrapper ? `\\begin{${wrapper}}${inner}\\end{${wrapper}}` : inner, true, whole, number);
     });
-  body = body.replace(/(?<!\\)\$([^$]+?)(?<!\\)\$/g, (whole, text: string) => stash(text, false, whole));
+  // Un « $ » échappé n'ouvre ni ne ferme rien, et un « $ » resté seul s'arrête à
+  // la fin de son paragraphe : la suite du texte ne passe pas en formules.
+  body = body.replace(/\\[\s\S]|\$((?:\\[\s\S]|[^\\$\n]|\n(?![ \t]*\n))+)\$/g,
+    (whole, text: string | undefined) => text === undefined ? whole : stash(text, false, whole));
   body = body.replace(/\\\(([\s\S]+?)\\\)/g, (whole, text: string) => stash(text, false, whole));
 
   const macros = {...context.macros};
@@ -543,6 +547,23 @@ export function proseRunRanges(
   return segments;
 }
 
+/** Chaque bloc porte lui-même ses blancs (latex_studio.css). Celui d'une équation
+ *  en tête ou en fin sortait du bloc pour se fondre dans celui du voisin : il
+ *  passe de l'équation au bloc. */
+function keepsItsMargins(block: HTMLElement): void {
+  if (!block.childElementCount && !block.textContent?.trim()) { block.textContent = ""; return; }
+  const holders = block.matches("ul, ol") ? [block.firstElementChild, block.lastElementChild] : [block, block];
+  for (const [side, name] of [["firstChild", "eq-first"], ["lastChild", "eq-last"]] as const) {
+    const next = side === "firstChild" ? "nextSibling" : "previousSibling";
+    let node = holders[side === "firstChild" ? 0 : 1]?.[side] ?? null;
+    while (node?.nodeType === 3 && !node.textContent?.trim()) node = node[next];
+    const element = node?.nodeType === 1 ? node as Element : null;
+    const equation = element?.matches(".tex-eq") ? element.firstElementChild : element;
+    if (!equation?.matches(".katex-display")) continue;
+    equation.classList.add(name); block.classList.add(name);
+  }
+}
+
 export function createLatexReadingController(options: LatexReadingOptions): LatexReadingController {
   const doc = options.document || document;
   const win = options.window || window;
@@ -550,6 +571,10 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   const reading = doc.createElement("div");
   reading.id = "texread";
   options.right.appendChild(reading);
+  // Notes en marge et pastilles, chacune dans son calque, après la prose : en
+  // poser une à côté des blocs refaisait le style de tous les suivants.
+  const [noteLayer, badgeLayer] = [doc.createElement("div"), doc.createElement("div")];
+  reading.append(noteLayer, badgeLayer);
 
   // ---- taille de police de la Lecture --------------------------------------
   // Le cache local donne la valeur au premier rendu ; la vérité vient de
@@ -598,7 +623,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   };
   const setFontSize = (next: number): void => {
     fontSize = clampFs(next);
-    applyFontSize();
+    reshape(applyFontSize);
     storage.setItem(FS_KEY, String(fontSize));
     persistState(FS_KEY, fontSize);
   };
@@ -629,7 +654,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   };
   const setWidth = (name: string): void => {
     readWidth = widthNames.has(name) ? name : "column";
-    applyWidth();
+    reshape(applyWidth);
     storage.setItem(WIDTH_KEY, readWidth);
     persistState(WIDTH_KEY, readWidth);
   };
@@ -694,7 +719,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       if (state[FS_KEY] !== undefined) {
         fontSize = clampFs(state[FS_KEY]);
         storage.setItem(FS_KEY, String(fontSize));
-        applyFontSize();
+        reshape(applyFontSize);
       }
       if (themeNames.has(String(state[THEME_KEY] || ""))) {
         readTheme = String(state[THEME_KEY]);
@@ -704,7 +729,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       if (widthNames.has(String(state[WIDTH_KEY] || ""))) {
         readWidth = String(state[WIDTH_KEY]);
         storage.setItem(WIDTH_KEY, readWidth);
-        applyWidth();
+        reshape(applyWidth);
       }
     })
     .catch(() => { /* serveur muet : le cache local fait foi */ });
@@ -734,6 +759,14 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let enabled = false;
   let frame = 0;
   let bound = false;
+  /** Une police de formule qui arrive refait la mise en page de toute la prose :
+   *  elles se chargent d'un coup, dès que la page est calme. Celle qui n'est pas
+   *  là au bout d'une seconde ne fait plus attendre. */
+  const formulaFonts = async (): Promise<void> => {
+    const late = [...doc.fonts ?? []].filter((face) => face.status !== "loaded" && /KaTeX/.test(face.family));
+    if (late.length) await Promise.race([Promise.all(late.map((face) => face.load().catch(() => undefined))), new Promise((done) => win.setTimeout(done, 1000))]);
+  };
+  win.setTimeout(() => void formulaFonts(), 1500);
 
   let renderedBlocks: Array<{html: string; signature: string; node: HTMLElement}> = [];
   let lineIndex: Array<{line: number; node: HTMLElement}> = [];
@@ -741,13 +774,47 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let lastContext = "";
   /** Ligne vers laquelle la Lecture défile en ce moment. */
   let heading: {line: number} | null = null;
-  const place = createReadingPlace({prose: reading, pane: options.right, getEditor: options.getEditor, blocks: () => lineIndex});
+  const place = createReadingPlace({prose: reading, pane: options.right, getEditor: options.getEditor, blocks: () => lineIndex, attend: (block) => rest.around(block)});
+  /** Les blocs qui ont une place dans la page, dans l'ordre. */
+  let page: HTMLElement[] = [];
+  const rest = createReadingRest({
+    prose: reading, pane: options.right, window: win,
+    blocks: () => page, isReading: () => enabled, busy: () => prose.choosing(),
+    prepare: (block) => loadImages(block),
+    settle: () => { place.settle(); },
+    onShown: () => { applyAnnotationHighlights(); layoutSideNotes(); },
+    onDone: () => { applyAnnotationHighlights(); layoutSideNotes(); options.onRendered?.(); },
+  });
+  /** La dernière forme de la page : la fenêtre, le panneau, la colonne et sa police. */
+  let shape = {inner: 0, pane: 0, column: 0, size: fontSize};
+  /** La page change de forme. Hors de l'écran, elle se rendort d'abord : tout
+   *  remettre en page figeait la fenêtre. La hauteur d'un texte suit le carré de
+   *  sa police, et l'inverse de sa largeur. */
+  const reshape = (change?: () => void): void => {
+    const {inner, pane, column, size} = shape, room = pane + win.innerWidth - inner, capped = column < pane - 1;
+    if (enabled && column && (change || !capped || room < column)) {
+      const widest = readWidth === "full" ? Infinity : capped ? column * fontSize / size : 36 * fontSize;
+      rest.lieDown((fontSize / size) ** 2 * column / Math.min(room, widest));
+    }
+    change?.();
+    if (!enabled) return;
+    place.settle(); rest.near();
+  };
+  win.addEventListener("resize", () => reshape());
   /** Le PDF et la Lecture se partagent le même panneau : où en était le PDF. */
   let pdfTop = 0;
   const blockSignature = (html: string): string => html.replace(/data-(?:line(?:-end)?|pdf-line)="\d+"/g, 'data-anchor=""');
-  const updateBlocks = (htmlBlocks: string[]): void => {
+  const blockFrom = (html: string): HTMLElement => {
+    const template = doc.createElement("template"); template.innerHTML = html;
+    const block = template.content.firstElementChild as HTMLElement;
+    keepsItsMargins(block);
+    return block;
+  };
+  /** Rend les blocs, et ceux dont le texte a été réécrit sur place. */
+  const updateBlocks = (htmlBlocks: string[], source: string): ReadonlySet<HTMLElement> => {
     const reusable = new Map<string, typeof renderedBlocks>();
     for (const block of renderedBlocks) {
+      if (block.node.classList.contains("editing")) continue;
       const list = reusable.get(block.signature) || []; list.push(block); reusable.set(block.signature, list);
     }
     const next: typeof renderedBlocks = [];
@@ -755,7 +822,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       const signature = blockSignature(html);
       const previous = reusable.get(signature)?.shift();
       let node: HTMLElement;
-      if (previous && !previous.node.classList.contains("editing")) {
+      if (previous) {
         node = previous.node;
         if (previous.html !== html) {
           // Only source anchors changed. Reuse prose and its selection ranges.
@@ -769,72 +836,94 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
             }
           }
         }
-      } else {
-        const template = doc.createElement("template"); template.innerHTML = html;
-        node = template.content.firstElementChild as HTMLElement;
-      }
+      } else node = blockFrom(html);
       next.push({html, signature, node});
+    }
+    const keep = new Set(next.map(block => block.node)), rewritten = new Set<HTMLElement>();
+    // Un paragraphe retouché garde sa place dans la page et change de texte : le
+    // retirer pour en poser un autre dérangeait tous les suivants.
+    const ranks = new Map(renderedBlocks.map(({node}, rank) => [node, rank]));
+    let after = -1;
+    for (const block of next) {
+      const rank = ranks.get(block.node);
+      if (rank !== undefined) { after = rank; continue; }
+      const old = renderedBlocks[after + 1]?.node;
+      if (!old || keep.has(old) || old.tagName !== block.node.tagName) continue;
+      rest.forget(old);
+      for (const {name} of [...old.attributes]) if (!block.node.hasAttribute(name)) old.removeAttribute(name);
+      for (const {name, value} of [...block.node.attributes]) old.setAttribute(name, value);
+      old.replaceChildren(...block.node.childNodes);
+      block.node = old; keep.add(old); rewritten.add(old);
+      after += 1;
     }
     // Retirer d'abord : un bloc intact ne quitte jamais la page. Pour un seul
     // paragraphe réécrit, tous les suivants étaient retirés puis reposés, et une
     // sélection posée dans l'un d'eux en choisissait alors des dizaines.
-    const keep = new Set(next.map(block => block.node));
-    for (const block of renderedBlocks) if (!keep.has(block.node)) block.node.remove();
+    for (const block of renderedBlocks) if (!keep.has(block.node)) { rest.forget(block.node); block.node.remove(); }
     let cursor = reading.firstChild;
     for (const {node} of next) {
       if (node === cursor) cursor = node.nextSibling;
       else reading.insertBefore(node, cursor);
     }
     renderedBlocks = next;
+    page = next.map(({node}) => node).filter((node) => /^(?:P|UL|OL|FIGURE|H\d)$/.test(node.tagName));
+    rest.arrive(next.map(({node}) => node).filter((node) => rewritten.has(node) || !ranks.has(node)), source);
     lineIndex = [...reading.querySelectorAll<HTMLElement>("[data-line]")]
       .map(node => ({line: Number(node.dataset.line), node})).filter(entry => Number.isFinite(entry.line));
+    return rewritten;
   };
   // ---- finitions typographiques après rendu --------------------------------
-  // Figures : la vignette du serveur, en essayant chaque chemin candidat.
-  const loadFigureImages = (): void => {
-    for (const image of reading.querySelectorAll<HTMLImageElement>("img.tex-figimg[data-candidates]:not([src])")) {
+  // Une figure demande la vignette du serveur, en essayant chaque chemin
+  // candidat. Vrai quand elle est là, ou qu'il n'y en a pas.
+  const loadImages = (block: HTMLElement): boolean => {
+    const images = block.tagName === "FIGURE" ? [...block.querySelectorAll<HTMLImageElement>("img.tex-figimg[data-candidates]")] : [];
+    // Ses marges changent : une figure qui dort le fait à son réveil.
+    if (!images.length && !isResting(block)) block.classList.remove("has-image");
+    for (const image of images) {
+      if (image.hasAttribute("src")) continue;
       let candidates: string[] = [];
       try { candidates = JSON.parse(image.dataset.candidates || "[]"); } catch { candidates = []; }
       let next = 0;
       const tryNext = (): void => {
         const url = candidates[next++];
-        if (!url) { image.closest("figure")?.classList.remove("has-image"); image.remove(); return; }
-        image.src = url;
+        if (url) { image.src = url; return; }
+        image.remove(); loadImages(block);
+        rest.start();
       };
       image.onerror = tryNext;
+      image.onload = () => rest.start();
       tryNext();
     }
+    return images.every((image) => image.complete || !image.isConnected);
   };
   // Notes en marge, à hauteur de leur appel, quand la colonne laisse la
   // place ; sinon elles restent en fin de document (.tex-notes).
   const SIDENOTE_WIDTH = 200, SIDENOTE_GAP = 32;
   const layoutSideNotes = (): void => {
-    reading.querySelectorAll(".tex-sidenote").forEach(node => node.remove());
-    reading.classList.remove("has-sidenotes");
-    if (!enabled) return;
     const items = new Map([...reading.querySelectorAll<HTMLElement>(".tex-notes li[data-fn]")].map(item => [item.dataset.fn, item]));
-    const calls = [...reading.querySelectorAll<HTMLElement>("sup.tex-fn[data-fn]")];
-    if (!calls.length || !items.size) return;
+    const calls = enabled ? [...reading.querySelectorAll<HTMLElement>("sup.tex-fn[data-fn]")].filter(call => items.has(call.dataset.fn)) : [];
     const box = reading.getBoundingClientRect();
-    const pane = options.right.getBoundingClientRect();
-    const paddingRight = typeof win.getComputedStyle === "function" ? Number.parseFloat(win.getComputedStyle(reading).paddingRight) || 0 : 0;
+    const paddingRight = calls.length && typeof win.getComputedStyle === "function" ? Number.parseFloat(win.getComputedStyle(reading).paddingRight) || 0 : 0;
     const textRight = box.right - paddingRight;
-    if (textRight + SIDENOTE_GAP + SIDENOTE_WIDTH > pane.right - 16) return;
-    reading.classList.add("has-sidenotes");
-    let floor = -Infinity;
-    for (const call of calls) {
-      const item = items.get(call.dataset.fn);
-      if (!item) continue;
+    const beside = calls.length > 0 && textRight + SIDENOTE_GAP + SIDENOTE_WIDTH <= options.right.getBoundingClientRect().right - 16;
+    reading.classList.toggle("has-sidenotes", beside);
+    // Toutes les hauteurs se lisent d'un coup, puis s'écrivent : une note à la
+    // fois, la prose se remettait en page à chacune.
+    const notes = (beside ? calls : []).filter(call => !isResting(call)).map(call => {
       const note = doc.createElement("aside");
       note.className = "tex-sidenote";
       note.dataset.fn = call.dataset.fn;
-      note.innerHTML = `<span class="tex-sidenote-n">${call.dataset.fn}</span>${item.innerHTML}`;
-      const top = Math.max(call.getBoundingClientRect().top - box.top - 2, floor);
-      note.style.top = `${top}px`;
+      note.innerHTML = `<span class="tex-sidenote-n">${call.dataset.fn}</span>${items.get(call.dataset.fn)!.innerHTML}`;
       note.style.left = `${textRight - box.left + SIDENOTE_GAP}px`;
       note.style.width = `${SIDENOTE_WIDTH}px`;
-      reading.appendChild(note);
-      floor = top + note.offsetHeight + 8;
+      return {note, top: call.getBoundingClientRect().top - box.top - 2};
+    });
+    noteLayer.replaceChildren(...notes.map(({note}) => note));
+    let floor = -Infinity;
+    for (const {note, top, height} of notes.map(entry => ({...entry, height: entry.note.offsetHeight}))) {
+      const at = Math.max(top, floor);
+      note.style.top = `${at}px`;
+      floor = at + height + 8;
     }
   };
   // Fiche de citation : titre, auteurs, revue et année, DOI, nombre d'appels.
@@ -894,7 +983,12 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let noting = 0;
   options.right.addEventListener("scroll", () => {
     if (!enabled || noting) return;
-    noting = win.requestAnimationFrame(() => { noting = 0; if (enabled && place.note()) resume(); });
+    noting = win.requestAnimationFrame(() => {
+      noting = 0;
+      if (!enabled) return;
+      if (place.note()) resume();
+      if (rest.waiting()) { rest.near(true); place.note(); }
+    });
   }, {passive: true});
   reading.addEventListener("keydown", (event) => {
     const cite = (event.target as Element | null)?.closest<HTMLElement>(".tex-cite");
@@ -909,16 +1003,19 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   };
   const ResizeObserverConstructor = (win as Window & {ResizeObserver?: typeof ResizeObserver}).ResizeObserver;
   if (ResizeObserverConstructor) new ResizeObserverConstructor(scheduleLayout).observe(options.right);
-  const finishRender = (): void => {
-    loadFigureImages();
-    layoutSideNotes();
-  };
+  /** Ouvrir la Lecture : aller où l'on était dans l'autre vue. */
+  let arrive: (() => void) | null = null;
+  const land = (): void => { arrive?.(); arrive = null; rest.near(); };
 
   /** Tenir la place a pu arrêter un défilement doux : il repart d'où il est. */
   const resume = (): void => { if (heading) revealSourceLine(heading.line); };
   let late = false;
   /** Onglet caché : la fenêtre garde sa taille, plus rien d'autre n'en a. */
   const offScreen = (): boolean => !options.right.clientHeight && doc.documentElement.clientHeight > 0;
+  /** Surlignages et marques du diff : à reposer quand la prose a changé, ou
+   *  quand on y revient. */
+  let dressed = false;
+  const dress = (): void => { dressed = true; applyAnnotationHighlights(); applyDiffMarks(); };
   const render = (): void => {
     frame = 0;
     if (editing) return;
@@ -929,16 +1026,26 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     const source = options.getEditor()?.getValue() || "";
     const context = options.getContext?.() || {};
     const contextKey = JSON.stringify(context);
-    if (source === lastSource && contextKey === lastContext) {scheduleLayout(); options.onRendered?.(); return;}
+    if (source === lastSource && contextKey === lastContext) {
+      land();
+      if (!dressed) dress();
+      scheduleLayout(); options.onRendered?.(); return;
+    }
+    rest.after(formulaFonts());
+    if (!page.length) rest.look();
     let moved = false, scrolled = false;
     const show = (blocks: string[]): void => {
       scrolled = place.hold(() => {
-        reading.querySelectorAll(".tr-cut, .tr-cut-text, .tex-sidenote").forEach(node => node.remove());
-        moved = prose.keep(() => renderedBlocks.map(({node}) => node), () => updateBlocks(blocks));
+        reading.querySelectorAll(".tr-cut, .tr-cut-text").forEach(node => node.remove());
+        let rewritten: ReadonlySet<HTMLElement> = new Set();
+        moved = prose.keep(() => renderedBlocks.map(({node}) => node), () => { rewritten = updateBlocks(blocks, source); });
+        return rewritten;
       });
     };
     // Césure : la langue du document (babel, polyglossia), l'anglais sinon.
-    reading.lang = /\\(?:usepackage\[[^\]]*\b(?:french|francais|frenchb)\b[^\]]*\]\{babel\}|setmainlanguage\{french\}|selectlanguage\{french\})/.test(source) ? "fr" : "en";
+    // L'écrire, même pareille, refait le style de toute la prose.
+    const lang = /\\(?:usepackage\[[^\]]*\b(?:french|francais|frenchb)\b[^\]]*\]\{babel\}|setmainlanguage\{french\}|selectlanguage\{french\})/.test(source) ? "fr" : "en";
+    if (reading.lang !== lang) reading.lang = lang;
     try {
       show(renderLatexReadingBlocks(source, options.katex, context));
       lastSource = source; lastContext = contextKey;
@@ -946,9 +1053,9 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       show([`<p style="color:var(--status-error,#e0726a)">Rendu impossible : ${escapeHtml(String(error))}</p>`]);
       lastSource = null;
     }
-    finishRender();
-    applyAnnotationHighlights();
-    applyDiffMarks();   // le rendu est reconstruit à chaque frappe : repeindre
+    land();
+    layoutSideNotes();
+    dress();
     options.onRendered?.();
     if (scrolled) resume();
     if (moved && options.hasProsePill?.()) proseSelection();
@@ -962,6 +1069,8 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     const opening = next && !enabled, closing = !next && enabled;
     // Où l'on lit, tant que la vue qu'on quitte est encore à l'écran.
     const from = opening ? editor?.getPlace?.() : closing ? place.here() : null;
+    if (opening) rest.lieDown(); else if (closing) rest.remember();
+    arrive = opening ? () => { if (from) place.show(from); else right.scrollTop = 0; } : null;
     enabled = next;
     storage.setItem("texReadMode", next ? "1" : "0");
     // La Lecture prend tout le cadre et montre le panneau même quand le PDF est
@@ -970,14 +1079,9 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     right.classList.toggle("reading", next);
     readButton.classList.toggle("on", next);
     if (closing) { right.scrollTop = pdfTop; root.classList.remove("tex-read-only"); }
-    if (next) {
-      render();
-      reading.querySelectorAll(".tr-cut, .tr-cut-text").forEach(node => node.remove());
-      applyAnnotationHighlights(); applyDiffMarks();
-      if (from) place.show(from);
-      else if (opening) right.scrollTop = 0;
-    } else {
-      applyAnnotationHighlights();          // vide le registre en quittant
+    if (next) render();
+    else {
+      applyAnnotationHighlights(); dressed = false;   // vide le registre en quittant
       options.onProseSelectionCleared?.();  // la pastille de prose avec lui
       if (from) editor?.showPlace?.(from);
     }
@@ -1134,13 +1238,11 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     return block ? locateText(block, annotation.text) : null;
   };
   const applyAnnotationHighlights = (): void => {
-    reading.querySelectorAll(".texread-annotation-number").forEach(node=>node.remove());
     const registry = (win as unknown as {CSS?: {highlights?: Map<string, unknown>}}).CSS?.highlights;
     const HighlightCtor = (win as unknown as {Highlight?: new (...ranges: Range[]) => unknown}).Highlight;
-    if (!registry || !HighlightCtor) return;
-    for (const color of HIGHLIGHT_COLORS) registry.delete(`texc-read-${color}`);
-    if (!enabled || !options.getAnnotations) return;
-    const byColor = new Map<string, Range[]>();
+    for (const color of HIGHLIGHT_COLORS) registry?.delete(`texc-read-${color}`);
+    if (!registry || !HighlightCtor || !enabled || !options.getAnnotations) { badgeLayer.replaceChildren(); return; }
+    const byColor = new Map<string, Range[]>(), badges: HTMLElement[] = [], box = reading.getBoundingClientRect();
     const annotations = options.getAnnotations();
     const numbers = new Map(annotations.filter(annotation => annotation.kind !== "hl").map((annotation, index) => [annotation, index + 1]));
     for (const annotation of annotations) {
@@ -1152,18 +1254,18 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       const list = byColor.get(color) || [];
       list.push(span);
       byColor.set(color, list);
-      if(annotation.id && annotation.kind !== "hl") {
-        const rect=span.getBoundingClientRect(), box=reading.getBoundingClientRect();
+      if(annotation.id && annotation.kind !== "hl" && !isResting(span.startContainer.parentElement!)) {
+        const rect=span.getBoundingClientRect();
         const badge=doc.createElement("button");
         badge.className=`atelier-annotation-number texread-annotation-number note-c-${color}`;
         badge.textContent=String(annotation.number || numbers.get(annotation) || 1);
         badge.setAttribute("aria-label",`Annotation ${badge.textContent}`);
-        reading.style.position="relative";
         badge.style.left=Math.max(0,rect.left-box.left-25)+"px";badge.style.top=(rect.top-box.top)+"px";
         badge.onclick=event=>{event.stopPropagation();options.onAnnotationClick?.(annotation.id!,badge.getBoundingClientRect());};
-        reading.appendChild(badge);
+        badges.push(badge);
       }
     }
+    badgeLayer.replaceChildren(...badges);
     for (const [color, list] of byColor) registry.set(`texc-read-${color}`, new HighlightCtor(...list));
   };
   reading.addEventListener("click",event=>{
@@ -1171,7 +1273,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     for(const annotation of options.getAnnotations?.() || []) {
       if(!annotation.id) continue;
       const range=locateAnnotation(annotation);
-      const hit=range && [...range.getClientRects()].find(rect=>event.clientX>=rect.left&&event.clientX<=rect.right&&event.clientY>=rect.top&&event.clientY<=rect.bottom);
+      const hit=range && !isResting(range.startContainer.parentElement!) && [...range.getClientRects()].find(rect=>event.clientX>=rect.left&&event.clientX<=rect.right&&event.clientY>=rect.top&&event.clientY<=rect.bottom);
       if(hit){event.stopPropagation();options.onAnnotationClick?.(annotation.id,hit);return;}
     }
   });
@@ -1180,6 +1282,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     if(late) render();
     // Une image arrive, la colonne s'élargit : ce qu'on lit reste où il est.
     if(place.settle()) resume();
+    shape = {inner: win.innerWidth, pane: options.right.clientWidth, column: reading.offsetWidth, size: fontSize};
     applyAnnotationHighlights(); scheduleLayout();
   }).observe(reading);
   // ---- édition sur place : double-clic sur un paragraphe -------------------
@@ -1362,9 +1465,11 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     if (!enabled) return false;
     const target = blockForLine(line + 1) || reading.querySelector<HTMLElement>("[data-line]");
     if (!target) return false;
+    rest.around(target);
     const screen = options.right.getBoundingClientRect(), box = target.getBoundingClientRect();
     if (!stay || box.top < screen.top || box.bottom > screen.bottom)
-      target.scrollIntoView({block: "start", behavior: win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+      // Entre des blocs qui se réveillent, un défilement doux manquerait son but.
+      target.scrollIntoView({block: "start", behavior: rest.waiting() || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
     target.classList.add("tr-jump");
     const trip = heading = {line};
     win.setTimeout(() => { target.classList.remove("tr-jump"); if (heading === trip) heading = null; }, 900);
@@ -1398,7 +1503,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       let lo = 0, hi = lineIndex.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (lineIndex[mid]!.node.getBoundingClientRect()[edge] <= y) lo = mid + 1; else hi = mid;
+        if (boxOf(lineIndex[mid]!.node)[edge] <= y) lo = mid + 1; else hi = mid;
       }
       return lo;
     };

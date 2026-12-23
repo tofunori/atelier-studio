@@ -1085,22 +1085,67 @@ function openProse(paragraphs: string[]) {
 }
 const PROSE = Array.from({length: 30}, (_, k) => `Paragraph ${k} says that smoke darkens the snow of glacier ${k} every single summer.`);
 
-test("reading: un paragraphe réécrit est le seul à quitter la page, la sélection plus bas ne bouge pas", async () => {
+test("reading: un paragraphe réécrit change sur place, et ses voisins ne bougent pas", async () => {
   const {win, chosen, pick, write, blocks, prose} = openProse(PROSE);
   pick("snow of glacier 20");
-  const removed: any[] = [], watcher = new win.MutationObserver(list => list.forEach(({removedNodes}) => removed.push(...removedNodes)));
+  const moved: any[] = [], watcher = new win.MutationObserver(list => list.forEach(({removedNodes, addedNodes}) => moved.push(...removedNodes, ...addedNodes)));
   watcher.observe(prose, {childList: true});
   const before = blocks();
   write("Paragraph 3 says", "Paragraph 3 no longer says");
-  write("Paragraph 5 says that smoke darkens the snow of glacier 5 every single summer.", "Every word of this one is new.");
+  write("Paragraph 5 says that smoke darkens the snow of glacier 5 every single summer.", "Every word of this one is new,\non two lines.");
   await Promise.resolve();
-  assert.deepEqual(removed, [before[3], before[5]]);
+  assert.deepEqual(moved, [], "aucun bloc n'entre ni ne sort");
+  assert.deepEqual(blocks(), before);
+  assert.match(before[3].textContent, /^Paragraph 3 no longer says/);
+  assert.deepEqual([before[5].textContent.replace(/\s+/g, " "), before[5].dataset.line, before[5].dataset.lineEnd, before[6].dataset.line], ["Every word of this one is new, on two lines.", "11", "12", "14"]);
   assert.equal(chosen(), "snow of glacier 20");
-  assert.equal(blocks()[20], before[20]);
-  // Un paragraphe ajouté au-dessus, un autre retiré : pareil.
+  // Un paragraphe ajouté au-dessus, un autre retiré : lui seul entre, lui seul sort.
   write("Paragraph 8 says", "A paragraph more.\n\nParagraph 8 says");
   write(`${PROSE[12]}\n\n`, "");
+  await Promise.resolve();
+  assert.deepEqual(moved.map(node => node.textContent), ["A paragraph more.", PROSE[12]]);
   assert.equal(chosen(), "snow of glacier 20");
+  win.close();
+});
+
+test("reading: rien de ce qui se pose à côté de la prose ne passe entre ses blocs, et sa langue ne se réécrit pas", async () => {
+  const {win, doc, write, prose} = openProse([...PROSE.slice(0, 6), "A note here\\footnote{Its text.}, and more words."]);
+  const seen: string[] = [], watcher = new win.MutationObserver(list => list.forEach(({type, attributeName, addedNodes, removedNodes}) =>
+    seen.push(type === "attributes" ? attributeName! : [...addedNodes, ...removedNodes].map((node: any) => node.tagName).join())));
+  // Une prose plus étroite que son panneau : la note se pose dans la marge.
+  win.Element.prototype.getBoundingClientRect = function (this: any) { const width = this.id === "right" ? 1200 : 600; return {left: 0, top: 0, right: width, bottom: 20, width, height: 20}; };
+  write("Paragraph 2 says", "Paragraph 2 now says");
+  const [notes, badges] = [...prose.children].slice(-2);
+  assert.equal(notes.querySelectorAll(".tex-sidenote").length, 1);
+  assert.equal(badges.childElementCount, 0);
+  watcher.observe(prose, {childList: true, attributes: true, attributeFilter: ["lang"]});
+  write("Paragraph 4 says", "Paragraph 4 now says");
+  await Promise.resolve();
+  assert.deepEqual(seen, []);
+  assert.equal(doc.querySelectorAll(".tex-sidenote").length, 1);
+  win.close();
+});
+
+test("reading: une équation au bord d'un paragraphe lui donne ses blancs, et les lui reprend", () => {
+  const {win, blocks, write} = openProse(["Before.", "\\[ a = 1 \\] then words.", "Words, then \\[ b = 2 \\]", "  \\label{seul}  "]);
+  const edges = (block: any): string[] => ["eq-first", "eq-last"].filter(name => block.classList.contains(name));
+  assert.deepEqual(blocks().slice(0, 3).map(edges), [[], ["eq-first"], ["eq-last"]]);
+  assert.equal(blocks()[1].querySelectorAll(".katex-display.eq-first").length, 1);
+  const [, first] = blocks();
+  write("\\[ a = 1 \\] then words.", "Words, \\[ a = 1 \\] then words.");
+  assert.equal(blocks()[1], first);
+  assert.deepEqual(edges(first), []);
+  win.close();
+});
+
+test("reading: un « $ » échappé ou resté seul n'emporte pas la suite du texte", () => {
+  const {win, blocks} = openProse(["It costs 5\\$ or 6\\$ a day, and $x = 5\\$$ holds.", "A lone $ here.", "The value $y$ is fine."]);
+  const words = blocks().map((block: any) => block.textContent);
+  assert.match(words[0], /^It costs 5\$ or 6\$ a day, and /);
+  assert.equal(blocks()[0].querySelectorAll(".katex").length, 1);
+  assert.equal(words[1], "A lone $ here.");
+  assert.equal(blocks()[2].querySelectorAll(".katex").length, 1);
+  assert.match(words[2], /^The value .* is fine\.$/s);
   win.close();
 });
 
