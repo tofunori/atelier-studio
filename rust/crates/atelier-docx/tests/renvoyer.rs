@@ -263,6 +263,22 @@ fn une_legende_effacee_ne_se_cite_plus() {
 }
 
 #[test]
+fn l_agent_lit_qui_chaque_renvoi_cite() {
+    let read = |d: &mut Docx| atelier_docx::ops::outline(&d.model().unwrap(), 0, None, 100_000);
+    let mut d = three();
+    let out = read(&mut d);
+    for line in ["Voir {renvoi p2 : Figure 1}, {renvoi p4 : Figure 2} et {renvoi p6 : Figure 3}.", "Figure {numéro 2}. Deux.", "Comme la {renvoi p6 : Figure 3}.", "Légender une figure ou un tableau : action caption."] {
+        assert!(out.contains(line), "{line}\n{out}");
+    }
+    // Sa légende effacée, un renvoi ne cite plus rien.
+    play(&mut d, json!({"op": "delete_range", "paragraph": "p2", "start": 0, "to": "p2", "end": 13}), false, "Thierry");
+    let out = read(&mut d);
+    assert!(out.contains("Voir {renvoi perdu : Figure 1}, {renvoi p4 : Figure 1}"), "{out}");
+    // Sans légende, il n'en est pas question.
+    assert!(!read(&mut with_body(&[text("Fin.")])).contains("Légendes :"));
+}
+
+#[test]
 fn le_journal_rejoue_le_meme_renvoi() {
     history::set_root(std::env::temp_dir().join(format!("atelier-docx-renvoyer-{}", std::process::id())));
     let dir = tempfile::tempdir().unwrap();

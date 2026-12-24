@@ -151,6 +151,18 @@ pub(crate) struct Head {
     pub text: usize,
 }
 
+/// Ce que dit une légende tapée d'un seul tenant : son mot et son numéro, le
+/// document les écrit. « Station 3 en juin » n'en a pas ; `label` : le mot
+/// demandé, s'il n'est pas d'usage.
+pub(crate) fn said<'t>(text: &'t str, label: Option<&str>) -> &'t str {
+    let text = text.trim_start();
+    let word = |h: &Head| text.chars().skip(h.label.start).take(h.label.len()).collect::<String>().to_lowercase();
+    match Head::typed(text, true).filter(|h| h.kind != Kind::Other || label.is_some_and(|l| l.to_lowercase() == word(h))) {
+        Some(h) => text.char_indices().nth(h.text).map_or("", |(k, _)| &text[k..]),
+        None => text,
+    }
+}
+
 impl Head {
     /// L'en-tête par lequel commence `text`. Hors d'un style de légende
     /// (`styled`), son numéro est suivi d'une ponctuation : « Figure 3 montre

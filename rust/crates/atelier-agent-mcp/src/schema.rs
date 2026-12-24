@@ -228,9 +228,9 @@ pub fn compute_tool_definition() -> Value {
 }
 
 pub const DOCX_TOOL_NAME: &str = "atelier_docx";
-const DOCX_ACTIONS: [&str; 28] = [
+const DOCX_ACTIONS: [&str; 30] = [
     "read", "images", "review_progress", "edit", "equation", "insert_equation", "insert_paragraph", "join", "split", "comment", "edit_comment", "withdraw_comment", "reply", "draft_reply", "checked", "format", "link",
-    "insert_note", "insert_figure", "replace_figure", "delete_figure", "move_figure", "insert_row", "delete_row", "delete_table", "cite_search", "cite", "bibliography",
+    "insert_note", "insert_figure", "insert_table", "caption", "replace_figure", "delete_figure", "move_figure", "insert_row", "delete_row", "delete_table", "cite_search", "cite", "bibliography",
 ];
 
 /// Documents Word du projet (panneau .docx). Les retouches de l'agent sont
@@ -243,11 +243,12 @@ pub fn docx_tool_definition() -> Value {
     yourself). read: p0…, notes n1.p0…, header1.p0…, tracked [+ins+]#id [-del-]#id, comments c1…. \
     images: figures, charts, text boxes as shown. Writes are tracked changes or comments in the \
     user's name; only the user decides. find = exact current text (+paragraph or \
-    occurrence). insert_note/insert_figure/cite/split: after find. cite: live Zotero citation, keys \
-    from cite_search; bibliography: add/refresh. insert_row/delete_row/delete_table: by a cell. join: p8 into \
-    p7. equation N/insert_equation: from latex. replace_figure/delete_figure/move_figure: \
-    image N. edit_comment/withdraw_comment: yours or the user's. draft_reply: a \
-    draft the user sends. review_progress: reviewer comments then vs now.",
+    occurrence). insert_note/insert_figure/cite/split: after find. caption: a figure or table; \
+    {renvoi p14 : Figure 2} in a text cites it. cite: Zotero, keys \
+    from cite_search; bibliography: add/refresh. *_row/delete_table: by a cell. join: p8 into \
+    p7. equation N/insert_equation: latex. replace_/delete_/move_figure: \
+    image N. edit_/withdraw_comment: yours or the user's. draft_reply: the user \
+    sends it. review_progress: reviewer comments then vs now.",
         "inputSchema": {
             "type": "object",
             "required": ["action", "path"],
@@ -259,20 +260,24 @@ pub fn docx_tool_definition() -> Value {
                 "start": { "type": "integer", "description": "images: resume at figure N (4 per call); review_progress: at comment N (40 per call)" },
                 "author": { "type": "string", "description": "review_progress: the reviewer (name or initials); default every author but the user" },
                 "since": { "type": "string", "description": "review_progress: a copy of the file as received, if Atelier kept none" },
-                "paragraph": { "type": "string", "description": "p12 (from read); images: only this paragraph's figures; optional for edit/comment/format/split when find is unique; join: the second paragraph (p8 joins p7); move_figure: the paragraph holding the figure alone, its caption follows, tracked as one change" },
+                "paragraph": { "type": "string", "description": "p12 (from read); images: only this paragraph's figures; optional for edit/comment/format/split when find is unique; join: the second paragraph (p8 joins p7); move_figure: the paragraph holding the figure alone, its caption follows, tracked as one change; caption: the figure's, a cell of the table, or the caption itself to change its label or side" },
                 "find": { "type": "string", "description": "Exact current text to replace, comment, format or link; split: text just before the cut" },
                 "occurrence": { "type": "integer", "description": "1-based, when find appears several times" },
-                "with": { "type": "string", "description": "edit: replacement text (empty = delete)" },
+                "with": { "type": "string", "description": "edit: replacement text (empty = delete); the {renvoi p14 : Figure 2}, numbers and citations of find that you keep in it stay live" },
                 "equation": { "type": "integer", "description": "equation: N of {équation N : …} in the paragraph (1 if alone); Word equations are objects, never edit them with edit" },
                 "latex": { "type": "string", "description": "equation / insert_equation: the whole equation in LaTeX (\\alpha_{rzt}, \\tau^{a}_{z}, \\frac, \\sum, \\left(…\\right)); only what changes is tracked" },
                 "display": { "type": "boolean", "description": "insert_equation: alone and centred in a new paragraph after paragraph, instead of inline after find" },
-                "after": { "type": "string", "description": "insert_paragraph / bibliography / move_figure: goes after this paragraph (p12); bibliography defaults to the end" },
+                "numbered": { "type": "boolean", "description": "insert_equation / equation: alone on its line, with its number (Word counts it)" },
+                "after": { "type": "string", "description": "insert_paragraph / insert_table / bibliography / move_figure, or insert_figure alone on its line: goes after this paragraph (p12); bibliography defaults to the end" },
+                "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "description": "insert_table: its rows, header first, each the list of its cells" },
+                "caption": { "type": "string", "description": "insert_figure / insert_table: what its caption says, without « Figure 2. »" },
+                "label": { "type": "string", "description": "caption: its first word, when not Figure or Table (Map, Box…)" },
                 "before": { "type": "string", "description": "move_figure: goes in front of this paragraph (p12), instead of after" },
-                "text": { "type": "string", "description": "insert_paragraph / comment / insert_note: the text; edit_comment: the whole corrected comment, same voice and length as the user's; reply / draft_reply: written as the user to the comment's author, in the language of that comment, one or two short natural sentences in the user's own voice (the one <atelier-docx> describes, else the tone of their earlier replies in the document); no list, bold, greeting, signature or rewritten passage (show a correction in your chat answer first); insert_figure / replace_figure: alt text (replace_figure keeps the old one by default); link: what the link shows, if it changes" },
+                "text": { "type": "string", "description": "insert_paragraph / comment / insert_note: the text ({renvoi p14 : Figure 2} cites caption p14 of read, live; so do Fig. 2 or 2 alone); caption: what it says, without « Figure 2. »; edit_comment: the whole corrected comment, same voice and length as the user's; reply / draft_reply: written as the user to the comment's author, in the language of that comment, one or two short natural sentences in the user's own voice (the one <atelier-docx> describes, else the tone of their earlier replies in the document); no list, bold, greeting, signature or rewritten passage (show a correction in your chat answer first); insert_figure / replace_figure: alt text (replace_figure keeps the old one by default); link: what the link shows, if it changes" },
                 "url": { "type": "string", "description": "link: where the passage leads: a web address, a DOI or an e-mail; \"\" removes the link" },
                 "figure": { "type": "string", "description": "insert_figure / replace_figure: PNG/JPEG/GIF/PDF path in the project (PDF: page 1)" },
-                "image": { "type": "integer", "description": "replace_figure / delete_figure: N of {image N : …} in the paragraph (1 if alone); the new figure keeps the old one's place, width and paragraph style" },
-                "above": { "type": "boolean", "description": "insert_row: above instead of below" },
+                "image": { "type": "integer", "description": "replace_figure / delete_figure / caption: N of {image N : …} in the paragraph (1 if alone); the new figure keeps the old one's place, width and paragraph style" },
+                "above": { "type": "boolean", "description": "insert_row: above instead of below; caption: above or below what it names (as the others by default)" },
                 "comment": { "type": "integer", "description": "reply / draft_reply / edit_comment / withdraw_comment / checked: comment number (c3 → 3)" },
                 "again": { "type": "boolean", "description": "comment: a second, different comment on a passage you already commented" },
                 "bold": { "type": "boolean" }, "italic": { "type": "boolean" }, "underline": { "type": "boolean" },

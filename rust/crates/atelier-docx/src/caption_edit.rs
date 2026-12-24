@@ -6,7 +6,7 @@
 //! (`references/fields.rs`, licence MIT) : l'étiquette d'un champ n'a pas
 //! d'espace, et une légende reste sur la page de son objet (`w:keepNext`).
 
-use crate::caption::{Kind, Legend, blank, series};
+use crate::caption::{Kind, Legend, blank, said, series};
 use crate::edit::{self, END, target};
 use crate::erase::neighbour;
 use crate::field::{self, Code, fields};
@@ -50,8 +50,16 @@ pub struct Ask {
     pub text: String,
 }
 
-/// Légende une image, ou un tableau. Rend la légende, la position de la fin de
-/// son texte, et les suivis posés.
+/// Une légende posée : son rang, celui de son image ou de la première cellule de
+/// son tableau, et ses suivis.
+struct Posed {
+    own: usize,
+    of: usize,
+    changes: Vec<u32>,
+}
+
+/// Légende une image, ou un tableau. Rend la légende, ce qu'elle légende (`of`),
+/// la position de la fin de son texte, et les suivis posés.
 pub fn insert(docx: &mut Docx, paragraph: &str, ask: &Ask, tracked: bool, sig: &Signature) -> Result<Value> {
     let k = rank(docx, paragraph)?;
     // Un refus ne laisse rien derrière lui.
@@ -67,7 +75,7 @@ fn write(docx: &mut Docx, paragraph: &str, k: usize, ask: &Ask, tracked: bool, s
     let model = docx.model()?;
     let p = model.paragraphs.get(k).ok_or_else(|| lost(paragraph))?;
     let index = ask.index.or_else(|| (p.cell.is_none() && images(p).next().is_some()).then_some(0));
-    let (own, mut changes) = match index {
+    let Posed { own, of, mut changes } = match index {
         Some(index) => for_image(docx, &model, k, index, ask, tracked, sig)?,
         None if p.cell.is_some() => for_table(docx, &model, k, ask, tracked, sig)?,
         None => return err("choisis l'image ou le tableau à légender"),
@@ -77,7 +85,7 @@ fn write(docx: &mut Docx, paragraph: &str, k: usize, ask: &Ask, tracked: bool, s
     let id = format!("p{own}");
     let (_, src) = docx.story_src(&id)?;
     let at = target(&src, &xml::parse(&src)?, &id)?.text.chars().count();
-    Ok(numbered.tell(json!({"paragraph": id, "at": at, "changes": changes})))
+    Ok(numbered.tell(json!({"paragraph": id, "of": format!("p{of}"), "at": at, "changes": changes})))
 }
 
 /// Le rang du paragraphe dans le corps du texte.
@@ -94,9 +102,8 @@ fn images(p: &Para) -> impl Iterator<Item = &Segment> {
 
 // --------------------------------------------------------------- la pose
 
-/// La légende de la `index`-ième image du paragraphe de rang `k` : son rang, et
-/// ses suivis.
-fn for_image(docx: &mut Docx, model: &DocModel, k: usize, index: usize, ask: &Ask, tracked: bool, sig: &Signature) -> Result<(usize, Vec<u32>)> {
+/// La légende de la `index`-ième image du paragraphe de rang `k`.
+fn for_image(docx: &mut Docx, model: &DocModel, k: usize, index: usize, ask: &Ask, tracked: bool, sig: &Signature) -> Result<Posed> {
     let p = &model.paragraphs[k];
     let (at, media) = nth_figure(docx, &p.id, index)?;
     if p.figure.as_ref().is_some_and(|f| f.caption.is_some()) || p.legend.as_ref().is_some_and(|l| l.kind != Kind::Equation) {
@@ -116,7 +123,7 @@ fn for_image(docx: &mut Docx, model: &DocModel, k: usize, index: usize, ask: &As
     let host = rank(docx, &seat.paragraph)?;
     changes.extend(beside(docx, host, &pattern, tracked, sig)?);
     let (image, own) = if pattern.side == Side::Above { (host + 1, host) } else { (host, host + 1) };
-    let Some(float) = float.filter(|_| p.cell.is_none()) else { return Ok((own, changes)) };
+    let Some(float) = float.filter(|_| p.cell.is_none()) else { return Ok(Posed { own, of: image, changes }) };
     let way = Way::named(float.wrap);
     let ask = Wrap { wrap: Some(way), y: (!float.page_y).then_some(float.y), ..Wrap::default() }.held(Some(&float));
     let there = float::wrap(docx, &format!("p{image}"), 0, &ask, tracked, sig)?;
@@ -130,7 +137,7 @@ fn for_image(docx: &mut Docx, model: &DocModel, k: usize, index: usize, ask: &As
         (_, Side::Above) => own,
         (_, Side::Below) => image,
     };
-    Ok((own, changes))
+    Ok(Posed { own, of: image, changes })
 }
 
 /// Écrit la légende juste au-dessus ou au-dessous du paragraphe de rang `host`.
@@ -175,7 +182,7 @@ fn beside(docx: &mut Docx, host: usize, pattern: &Pattern, tracked: bool, sig: &
 }
 
 /// La légende du tableau où est le paragraphe de rang `k`.
-fn for_table(docx: &mut Docx, model: &DocModel, k: usize, ask: &Ask, tracked: bool, sig: &Signature) -> Result<(usize, Vec<u32>)> {
+fn for_table(docx: &mut Docx, model: &DocModel, k: usize, ask: &Ask, tracked: bool, sig: &Signature) -> Result<Posed> {
     let id = format!("p{k}");
     let (story, src) = docx.story_src(&id)?;
     let doc = xml::parse(&src)?;
@@ -190,13 +197,13 @@ fn for_table(docx: &mut Docx, model: &DocModel, k: usize, ask: &Ask, tracked: bo
     let next = (k..paras.len()).find(|i| !inside(i)).unwrap_or(paras.len());
     let pattern = Pattern::find(docx, model, first, if is_plate(tbl) { Kind::Figure } else { Kind::Table }, ask)?;
     let mut props = pattern.props.clone();
-    let (at, own) = if pattern.side == Side::Above { (tbl.range().start, first) } else { (tbl.range().end, next) };
+    let (at, own, of) = if pattern.side == Side::Above { (tbl.range().start, first, first + 1) } else { (tbl.range().end, next, first) };
     if pattern.side == Side::Above {
         apply_para(&mut props, &ParaProps { keep_next: cell_of(tbl).is_none().then_some(true), ..ParaProps::default() }, &docx.sheet()?.styles, None);
     }
     let (new, changes) = fresh(docx, &src, &id, props, &pattern.body, tracked, sig)?;
     docx.set_part(&story.part, xml::splice(&src, vec![(at..at, new)])?);
-    Ok((own, changes))
+    Ok(Posed { own, of, changes })
 }
 
 /// Un tableau qui ne range que des images, avec leur lettre, est une planche :
@@ -391,7 +398,7 @@ impl Pattern {
             Some((id, l)) => Example::read(docx, id, l, label.as_deref())?,
             None => Example::plain(docx, label.as_deref().unwrap_or("Figure"))?,
         };
-        Ok(Pattern { side, body: own.body(&ask.text), props: own.props, plain })
+        Ok(Pattern { side, body: own.body(said(&ask.text, ask.label.as_deref())), props: own.props, plain })
     }
 }
 
@@ -541,6 +548,15 @@ pub(crate) fn held(model: &DocModel) -> HashMap<usize, Owner> {
         };
     }
     out
+}
+
+/// La légende de l'image ou du tableau où est `paragraph`.
+pub fn naming<'m>(model: &'m DocModel, paragraph: &str) -> Option<&'m Para> {
+    let k = model.paragraphs.iter().position(|p| p.id == paragraph)?;
+    let first = model.paragraphs[k].cell.and_then(|[table, ..]| model.paragraphs.iter().position(|p| p.cell.is_some_and(|c| c[0] == table)));
+    let held = held(model);
+    let of = |at: usize| held.iter().find(|(_, owner)| owner.at == at).and_then(|(own, _)| model.paragraphs.get(*own));
+    of(k).or_else(|| of(first?))
 }
 
 /// La légende la plus proche de `home` que retient `fits` : celle d'avant, sauf
