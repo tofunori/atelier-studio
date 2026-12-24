@@ -1485,8 +1485,10 @@ compte les pages et tient le menu « Page » ; `docx_studio.ts` place les feuill
   la portée du menu : en numéroter une partie demanderait un saut, donc une page neuve.
 - Sans `w:countBy`, ou à 0, Word n'en montre aucun, quoi que dise le reste de l'élément.
 - Ni les lignes d'un tableau, ni le paragraphe qui porte notre saut n'en ont un.
-- `decorate` pose le numéro sur la ligne de base de sa ligne, d'un autre corps ou pas. Les
-  navigateurs comptent les lettres en pixels entiers : un calcul en points tombe un pixel à côté.
+- `decorate` pose le numéro sur la ligne de base de sa ligne, d'un autre corps ou pas. Cette
+  place se MESURE au corps même (`seatOf`, docx_spacing.ts). Elle ne se calcule pas : chaque
+  navigateur arrondit une police à sa façon, et autrement selon l'écran. Le calcul, juste ici
+  dans deux moteurs, tombait un pixel à côté dans le WebKit du Mac et sur un écran Retina.
 
 Pour vérifier : `cargo test -p atelier-docx --test sections`, `docx_page.test.mts`,
 `docx_pages.test.mts`, `docx_paysage.spec.ts` et `docx_lignes.spec.ts` (Chromium et WebKit).

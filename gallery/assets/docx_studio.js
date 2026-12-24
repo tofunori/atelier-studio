@@ -2662,9 +2662,10 @@
   // ---- mesurer
   const NO_LOOK       = {};
   const lookOf = (el             )       => model .paragraphs[Number(el.dataset.idx)]?.look || NO_LOOK;
+  const layFor = (el         ) => lays.get(el) || Spacing.layOf([], NO_LOOK);
   /** Lignes d'un paragraphe (docx_spacing.ts), en px. */
   const lineOf = (el         ) => {
-    const { high, need, due, ink, drop, up } = lays.get(el) || Spacing.layOf([], NO_LOOK), px = ptPx;
+    const { high, need, due, ink, drop, up } = layFor(el), px = ptPx;
     return { high: high * px, need: need * px, due: due * px, ink: ink * px, drop: drop * px, up };
   };
   /** Espace que montre un paragraphe avant (0) ou après lui (1), en px. */
@@ -3753,9 +3754,7 @@
     const size = (ln?.size || 10) * ptPx;
     const x = ln ? ((side + pg.left - ln.distance) * ptPx).toFixed(2) : "";
     // Comme Word, un numéro se pose sur la ligne de base de sa ligne, d'un autre corps ou pas.
-    // Le navigateur compte en pixels entiers ce qu'une police met de chaque côté de la sienne.
-    const face = ln && Spacing.faceOf(ln.font || ""), up = face ? Math.round(face.a * size) : 0;
-    const rise = face ? up + Math.floor((size * 1.15 - up - Math.round(face.d * size)) / 2) : 0;
+    const rise = ln ? Spacing.seatOf({ font: ln.font || "", size: ln.size || 10 }, ptPx).drop : 0;
     let of               = null, low = 0;
     let n = c.line, sheet = c.sheet, html = "";
     let bar                                                                                = null;
@@ -3774,7 +3773,7 @@
       }
       if (!ln || !bl.num) return;
       if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
-      if (of !== bl) { const l = lineOf(bl.el); of = bl; low = Math.round(l.ink * (1 - l.up)); }
+      if (of !== bl) { of = bl; low = Spacing.seatOf(layFor(bl.el).main, ptPx).low; }
       if (n % ln.count_by === 0) html += `<span style="left:${x}px;top:${(bottom - low - rise).toFixed(2)}px">${n}</span>`;
       n++;
     });

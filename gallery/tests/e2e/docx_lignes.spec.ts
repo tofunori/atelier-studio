@@ -87,20 +87,25 @@ test('docx: les numéros de ligne se posent d\'un clic, sur toutes les pages', a
   await expect.poll(() => counted(page)).toEqual([...upTo(first, 5), ...upTo(second, 5)]);
 });
 
-test('docx: un numéro se pose sur la ligne d\'écriture, même à côté d\'un titre', async ({page, desk}) => {
-  const big = (text: string, size: number) => para(`<w:r><w:rPr><w:sz w:val="${size * 2}"/></w:rPr><w:t>${text}</w:t></w:r>`);
-  await open(desk, [big('Grand titre', 26), para(words(2)), big('Petite note', 8)]);
-  await choose(page, 'En continu');
-  await expect.poll(async () => (await counted(page)).length).toBeGreaterThan(2);
-  await still(page);
-  // Une boîte vide au bout d'un texte se pose sur sa ligne de base.
-  const off = await page.evaluate(() => {
-    const base = (el: Element) => { const foot = document.createElement('b'); foot.style.cssText = 'display:inline-block;width:0;height:0'; el.append(foot); const y = foot.getBoundingClientRect().bottom; foot.remove(); return y; };
-    const nums = Array.from(document.querySelectorAll('#lnums span')), ends = [nums[0], nums[nums.length - 1]].map(base);
-    const text = ['0', '2'].map((idx) => base(document.querySelector(`#paper .d-p[data-idx="${idx}"] span`)!));
-    return ends.map((y, k) => Math.abs(y - text[k]));
+// Un navigateur n'arrondit pas une police de la même façon sur un écran Retina.
+for (const [screen, deviceScaleFactor] of [['', 1], [', sur un écran Retina', 2]] as const) test.describe(() => {
+  test.use({deviceScaleFactor});
+  test(`docx: un numéro se pose sur la ligne d'écriture, même à côté d'un titre${screen}`, async ({page, desk}) => {
+    const big = (text: string, size: number) => para(`<w:r><w:rPr><w:sz w:val="${size * 2}"/></w:rPr><w:t>${text}</w:t></w:r>`);
+    const sizes = [26, 8, 9, 10, 14];
+    await open(desk, sizes.map((size) => big(`Corps ${size}`, size)));
+    await choose(page, 'En continu');
+    await expect.poll(() => counted(page)).toEqual(upTo(sizes.length));
+    await still(page);
+    // Une boîte vide au bout d'un texte se pose sur sa ligne de base.
+    const off = await page.evaluate(() => {
+      const base = (el: Element) => { const foot = document.createElement('b'); foot.style.cssText = 'display:inline-block;width:0;height:0'; el.append(foot); const y = foot.getBoundingClientRect().bottom; foot.remove(); return y; };
+      const text = Array.from(document.querySelectorAll('#paper .d-p'), (p) => p.querySelector('span')!);
+      return Array.from(document.querySelectorAll('#lnums span'), (n, k) => Math.round((base(n) - base(text[k])) * 100) / 100);
+    });
+    // Un navigateur qui arrondit autrement se lit ici, corps par corps.
+    expect(off.filter((y) => Math.abs(y) >= 0.5), `${sizes.join(', ')} points : ${off.join(', ')} px`).toEqual([]);
   });
-  expect(Math.max(...off)).toBeLessThan(1);
 });
 
 test('docx: un saut de page ne prend pas un numéro de plus', async ({page, desk}) => {

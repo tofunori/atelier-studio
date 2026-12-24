@@ -1707,14 +1707,27 @@ test("docx: accepter une modification loin d'un tableau coupé en deux feuilles 
   expect(figAt(await disk(page, project))).toBeGreaterThan(fig + 18);
   // Des lignes avant le tableau jusqu'à ce qu'une de ses rangées passe à la feuille suivante.
   await open(page, project);
-  // Attendre que la page montre chaque ligne avant d'en ajouter une autre :
-  // sinon (WebKit lent en CI) la vue saute plusieurs lignes d'un coup et le
-  // tableau passe d'une feuille à l'autre sans jamais être vu à cheval.
-  for (let k = 0; k < 40 && !(await page.locator('#paper tr.d-gap').count()); k++) {
-    await post({op: 'insert_paragraph', after: 'p2', text: `Ligne ${k + 1}.`});
-    await page.waitForFunction(t => Array.from(document.querySelectorAll('#paper .d-p')).some(e => e.textContent!.trim() === t), `Ligne ${k + 1}.`);
+  const lines = async (from: number, n: number) => {
+    await post({op: 'batch', ops: Array.from({length: n}, (_, k) => ({op: 'insert_paragraph', after: 'p2', text: `Ligne ${from + k}.`}))});
+    await page.waitForFunction(t => Array.from(document.querySelectorAll('#paper .d-p')).some(e => e.textContent!.trim() === t), `Ligne ${from + n - 1}.`);
     await page.waitForTimeout(150);
-  }
+  };
+  /** Place qui reste sous le tableau, sur sa feuille, marge du bas comprise. */
+  const room = () => page.evaluate(() => {
+    const low = Array.from(document.querySelectorAll('#paper table tr:not(.d-gap)')).at(-1)!.getBoundingClientRect().bottom;
+    return Array.from(document.querySelectorAll('#sheets .sheet')).map(e => e.getBoundingClientRect().bottom).find(y => y > low)! - low;
+  });
+  // La page ne relit le disque que toutes les 1,5 s : une ligne à la fois, l'essai
+  // y passait 21 s sur les 30 permises. D'un coup, toutes celles qui laissent le
+  // tableau entier ; puis une à une, et la page montre chacune avant la suivante :
+  // sinon (WebKit lent en CI) le tableau passe d'une feuille à l'autre sans jamais
+  // être vu à cheval.
+  const was = await room();
+  await lines(1, 1);
+  const left = await room(), many = Math.max(0, Math.floor((left - 96) / (was - left)) - 2);
+  if (many) await lines(2, many);
+  await expect(page.locator('#paper tr.d-gap')).toHaveCount(0);
+  for (let k = many + 2; k < 40 && !(await page.locator('#paper tr.d-gap').count()); k++) await lines(k, 1);
   await expect(page.locator('#paper tr.d-gap')).toHaveCount(1);
   // Christophe propose un ajout juste avant la figure.
   const m1 = await disk(page, project);
