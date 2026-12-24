@@ -3,33 +3,27 @@ import type { StudioLineDiagnostic } from "../../studio/core/editor_contract";
 // studio_editor.mjs — CM6 engine wearing a CM5 façade, sized to exactly the
 // API surface latex_studio.html uses (inventoried 2026-07-07). Not a general
 // CM5 shim: methods the page doesn't call don't exist here.
-import {EditorState, EditorSelection, StateEffect, StateField, Compartment, Prec, Annotation, RangeSet} from "@codemirror/state";
+import {ChangeSet, EditorState, EditorSelection, StateEffect, StateField, Compartment, Prec, Annotation, RangeSet, type Extension, type Transaction} from "@codemirror/state";
 import {EditorView, Decoration, keymap, highlightActiveLine, highlightActiveLineGutter, lineNumbers, gutter, GutterMarker, WidgetType, ViewPlugin, MatchDecorator, drawSelection} from "@codemirror/view";
-import {defaultKeymap, historyKeymap, history, indentWithTab, selectAll} from "@codemirror/commands";
+import {defaultKeymap, historyKeymap, history, indentWithTab, isolateHistory, selectAll} from "@codemirror/commands";
 import {openSearchPanel, searchKeymap, SearchCursor} from "@codemirror/search";
 import {bracketMatching, foldGutter, foldKeymap, StreamLanguage, indentUnit, HighlightStyle, syntaxHighlighting} from "@codemirror/language";
 import {tags} from "@lezer/highlight";
-import {diff as computeTextDiff, getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView, getOriginalDoc, Chunk, Change} from "@codemirror/merge";
-import {reviewAnchored, setReviewFocus, currentReviewOffset} from "./review_anchored.ts";
-import {reviewUnified} from "./review_unified.ts";
-import {ReviewDiff, pinned, reviewDiffByLine, type ReviewChange} from "./review_tokens.ts";
+import {getChunks, unifiedMergeView, getOriginalDoc, originalDocChangeEffect, type Chunk} from "@codemirror/merge";
+import {currentPassage, focusOn, reviewAnchored, setReviewFocus} from "./review_anchored.ts";
+import type {ReviewConfig, ReviewDecision} from "./review_row.ts";
+import {decideTexPassage, measureText, openTexReview, sectionsChanged, texReview, type TexReviewSetup} from "./tex_review.ts";
+import {readSections} from "./latex_sections.ts";
+import {Passages, rangesOf} from "./passages.ts";
 import {lineFollowers} from "./line_follower.ts";
 import {valueChanges} from "./value_changes.ts";
 import {diffLines} from "../../studio/core/text_diff.ts";
 
 const REVIEW_DIFF = {scanLimit: 1000, timeout: 250};
-// LaTeX : le diff de revue aligne d'abord les lignes, puis les mots dans les
-// lignes remplacées (diff raffiné v2, 2026-11-09) ; il ne coupe ni un mot ni
-// une commande (maquette A, 2026-09-30) : `\bar{` et `}` s'ajoutent autour de
-// `\alpha`, intact.
-const wordDiff = (a: string, b: string) => computeTextDiff(a, b, REVIEW_DIFF);
-const toChanges = (list: readonly ReviewChange[]) => list.map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB));
 
-// Décision sur un bloc du diff unifié : le texte résultant (`text`), la base
-// ajustée (`base`) et l'endroit (`range`) — partagé par les boutons dans le
-// texte (gouttière) et par ceux de la barre (variante C, `decideMergeChunk`).
-function decideMergeChunkIn(view: EditorView, kind: string, chunk: Chunk){
-  const state = view.state;
+// Décision sur un bloc de lignes (tout fichier sauf un .tex) : le texte qui en
+// résulte (`text`), la base ajustée (`base`) et l'endroit (`range`).
+function decideChunk(state: EditorState, kind: string, chunk: Chunk): ReviewDecision {
   const orig = getOriginalDoc(state), current = state.doc.toString();
   let text = current, base = orig.toString();
   if(kind === "reject"){
@@ -69,10 +63,9 @@ import {ghostAiExtension} from "./ghost_ai.ts";
 import {fluidText} from "./fluid_text.ts";
 import {heldPlace, measureNow, readingPlace} from "./held_place.ts";
 import {selectionKeeper} from "./kept_selection.ts";
-import {isOnScreen, nearestPassage, passagesOf, showPassage, stepPassage} from "./review_place.ts";
+import {isOnScreen, nearestPassage, passagesOf, reviewIsOpen, showPassage, stepPassage} from "./review_place.ts";
 import {clickGesture} from "./click_gesture.ts";
-import {latexVisual} from "./latex_visual.ts";
-import {reviewGutter} from "./review_gutter.ts";
+import {latexVisual, plainCaption} from "./latex_visual.ts";
 import {latex, latexOutline, latexStructureDiagnostics} from "./latex_lang/index.ts";
 import {clampPos, countColumn, cm5KeyToCm6, createOperationBatcher, languageKindFor, normalizeScrollTarget} from "./studio_compat.ts";
 
@@ -473,6 +466,18 @@ const addLineCls = StateEffect.define<{line: number; cls: string}>();  // {line,
 // `line` null : partout. Une ligne marquée a pu descendre depuis.
 const clearLineCls = StateEffect.define<{line: number | null; cls: string}>();
 const setValueAnno = Annotation.define();
+/** L'auteur a changé le texte : au clavier, en collant, en annulant. */
+const typedByAuthor = (tr: Transaction): boolean => tr.docChanged && !tr.annotation(setValueAnno);
+
+/** Revue d'un code : l'ancien texte suit ce que l'auteur tape. Un .tex le fait
+ *  dans `tex_review.ts`. */
+const originalFollows = (follow: (text: string) => string): Extension => EditorState.transactionExtender.of((tr) => {
+  if (!typedByAuthor(tr)) return null;
+  const before = getOriginalDoc(tr.startState).toString(), after = follow(tr.newDoc.toString());
+  if (after === before) return null;
+  const changes = valueChanges({a: before, b: after, changes: diffLines(before, after)});
+  return {effects: originalDocChangeEffect(tr.startState, ChangeSet.of(changes, before.length))};
+});
 class NodeWidget extends WidgetType {
   declare node: HTMLElement;
   declare own: boolean;
@@ -781,17 +786,16 @@ export function createStudioEditor(parent, opts) {
       editableComp.reconfigure(EditorView.editable.of(editable)),
     ]});
   };
-  // Revue d'un .tex : le document entier à l'ouverture et à chaque décision ;
-  // pendant la frappe, l'éditeur ne redemande que ce qui entoure la retouche.
-  const reviewDiff = new ReviewDiff(wordDiff);
-  const texReviewDiff = () => {
-    let whole = true;
-    return {...REVIEW_DIFF, override: (a: string, b: string) => {
-      const changes = whole ? reviewDiff.between(a, b) : reviewDiffByLine(a, b, wordDiff);
-      whole = false;
-      return toChanges(pinned(changes, a, b));
-    }};
-  };
+  // Revue d'un .tex : sa dernière lecture sert à la suivante, d'une ouverture à
+  // l'autre. Ce que l'agent a fait se lit à part : ce sont d'autres textes.
+  const passageReader = new Passages(), agentReader = new Passages(), textMetrics = {columns: 80, line: 20};
+  const agentPassages = (before: string, after: string) => (passageReader.knows(before, after) ? passageReader : agentReader).between(before, after)
+    .map((passage) => ({ranges: rangesOf(passage), moved: passage.kind === "moved"}));
+  const texReviewSetup = (config: ReviewConfig | null, follow: ((text: string) => string) | null): TexReviewSetup => ({
+    reader: passageReader, config, follow, typed: typedByAuthor, metrics: textMetrics,
+    sections: (text) => readSections(text, bibliographyContext),
+    plain: (title) => plainCaption(title, bibliographyContext),
+  });
   const handlers = {change: [], blur: [], cursorActivity: [], gutterClick: []};
   // Éditeur visuel (.tex) : balisage caché hors du curseur. Suspendu pendant
   // la revue des modifications, qui doit montrer la source telle quelle.
@@ -806,7 +810,7 @@ export function createStudioEditor(parent, opts) {
       const current = typeof location !== "undefined" ? new URLSearchParams(location.search).get("path") : null;
       return [...new Set([dir(bibliographyContext.root), dir(current)].filter((base): base is string => Boolean(base)))];
     },
-    suspended: (state) => getChunks(state) != null,
+    suspended: reviewIsOpen,
   });
   let markId = 0;
   let themeId = normalizeThemeId(localStorage.getItem("atelier.editorTheme"));
@@ -824,6 +828,11 @@ export function createStudioEditor(parent, opts) {
     if (event.key === "atelier.editorTheme" && event.newValue) applyTheme(event.newValue, {persist: false, broadcast: false});
   };
   window.addEventListener("storage", onStoredTheme);
+  // Une compilation a renuméroté les sections : « Déplacé depuis 3.2 … » suit.
+  const onContext = () => {
+    if (view.state.field(texReview, false)?.passages.some(({kind}) => kind === "moved")) view.dispatch({effects: sectionsChanged.of(null)});
+  };
+  window.addEventListener("atelier-latex-context", onContext);
   if (themeChannel) themeChannel.onmessage = (event) => applyTheme(event.data?.theme, {persist: true, broadcast: false});
   // Thème de l'app : passer à Claude Code aligne le profil de l'éditeur (le
   // profil d'avant revient quand on le quitte) ; le profil Claude Code suit
@@ -906,7 +915,8 @@ export function createStudioEditor(parent, opts) {
         keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
-            const origin = u.transactions.some((t) => t.annotation(setValueAnno)) ? "setValue" : u.transactions.some((t) => t.isUserEvent("input.complete")) ? "+ghost" : "+input";
+            const did = (event: string) => u.transactions.some((t) => t.isUserEvent(event));
+            const origin = u.transactions.some((t) => t.annotation(setValueAnno)) ? "setValue" : did("input.complete") ? "+ghost" : did("undo") ? "undo" : "+input";
             handlers.change.forEach((fn) => fn(facade, {origin}));
           }
           if (u.selectionSet || u.docChanged) handlers.cursorActivity.forEach((fn) => fn(facade));
@@ -997,14 +1007,14 @@ export function createStudioEditor(parent, opts) {
     // zones modifiées — ancre de souris comprise — reste exactement en place.
     const before = doc().toString(), after = nextText.toString();
     const lines = {a: before, b: after, changes: diffLines(before, after)};
-    if (opts.ext === "tex") reviewDiff.hear(lines);
     const changes = valueChanges(lines);
     // Pas de sélection explicite : hors des retouches elle couvre toujours le
     // même texte, dedans `selectionKeeper` la garde ou la replie sur place. Une
     // liste de changements conserve aussi ce qui sépare deux retouches éloignées.
     // La ligne qu'on lit reste à sa hauteur, où que l'agent ait écrit. Remettre
     // le même `scrollTop` la laissait partir avec le texte ajouté au-dessus.
-    place.hold(() => view.dispatch({changes, annotations: setValueAnno.of(true)}));
+    // ⌘Z reprend cette écriture d'un coup, sans la lettre tapée juste avant.
+    place.hold(() => view.dispatch({changes, annotations: [setValueAnno.of(true), isolateHistory.of("full")]}));
   };
   const replaceDocumentPreservingView = (text) => {
     const nextValue = String(text ?? "");
@@ -1034,10 +1044,15 @@ export function createStudioEditor(parent, opts) {
   let gatheredMarks: StateEffect<unknown>[] | null = null;
   const applyMark = (effect: StateEffect<unknown>) => { if (gatheredMarks) gatheredMarks.push(effect); else view.dispatch({effects: effect}); };
 
-  const reviewPassages = () => passagesOf(view.state).map((chunk) => {
-    const offset = Math.min(chunk.fromB, doc().length);
+  const reviewPassages = () => passagesOf(view.state).map((passage) => {
+    const offset = Math.min(passage.fromB, doc().length);
     return {pos: toPos(offset), ch: offset};
   });
+  const decidePassage = (kind: "accept" | "reject", rank: number): ReviewDecision | null => {
+    if (view.state.field(texReview, false)) return decideTexPassage(view.state, kind, rank);
+    const chunk = getChunks(view.state)?.chunks[rank];
+    return chunk ? decideChunk(view.state, kind, chunk) : null;
+  };
 
   const facade = {
     hasNativeGhost: opts.ext === "tex",
@@ -1237,97 +1252,59 @@ export function createStudioEditor(parent, opts) {
       : name === "theme" ? themeId : undefined,
     getThemes: () => STUDIO_THEMES.map((theme) => ({...theme, swatches: [...theme.swatches]})),
     setTheme: (id) => applyTheme(id),
-    // --- official CodeMirror merge view -----------------------------------
-    // The intervention journal remains owned by diff_versions.js. This seam
-    // only swaps its old hand-built marks/widgets for CM6's merge renderer.
+    // --- revue des modifications -------------------------------------------
+    // Le journal des interventions reste à diff_versions.js ; ici, le dessin et
+    // les décisions. Un .tex se relit paragraphe par paragraphe (tex_review.ts),
+    // les autres fichiers par blocs de lignes (@codemirror/merge).
+    /** Compare le document à cet ancien texte. `anchored` : une rangée de
+     * décision sous chaque passage ; sans `onDecision`, elle se lit seulement.
+     * `follow` : l'ancien texte face à celui que l'auteur vient de taper. */
     showMergeDiff: (original, review) => {
-      // Décision sur un bloc : même calcul pour les boutons dans le texte
-      // (gouttière) et pour ceux de la barre (mode `toolbar`, variante C).
-      const decideChunk = (kind: string, chunk: Chunk) => decideMergeChunkIn(view, kind, chunk);
-      const anchored = review?.anchored === true;
-      const inText = !!review?.onDecision && review.toolbar !== true && !anchored;
-      // .tex : diff unifié (Thierry 2026-10-18, maquette A) — l'ancienne
-      // version au-dessus, non modifiable, la nouvelle dessous, mots changés
-      // surlignés des deux côtés. Jamais d'affichage en ligne.
-      const texUnified = opts.ext === "tex" && !inText;
+      const tex = opts.ext === "tex", follow = review?.follow || null;
+      const config: ReviewConfig | null = !review?.anchored ? null : {
+        decide: decidePassage, onDecision: review.onDecision || null, onLatest: review.onLatest || null, onCurrent: review.onCurrent || null,
+      };
+      if (tex) measureText(view, textMetrics);
       place.hold(() => view.dispatch({effects: mergeDiffComp.reconfigure([
         // WebKit native selection can paint recycled deletion widgets on scroll.
-        // Draw only the editor state selection while the merge view is active.
+        // Draw only the editor state selection while the review is active.
         drawSelection(), EditorView.editorAttributes.of({class: "cm-review-selection"}),
-        ...(inText ? [reviewGutter, EditorView.editorAttributes.of({class: "atelier-review-gutter"})] : []),
-        // Variante F2 : pilule sur le passage courant + trait en rangées visuelles.
-        ...(anchored ? [reviewAnchored({
-          onDecision: review.onDecision ? (decision) => void review.onDecision(decision) : null,
-          decide: (kind, chunk) => decideMergeChunkIn(view, kind, chunk),
-          readOnly: !review.onDecision,
-          onLatest: review.onLatest || null,
-          onCurrent: review.onCurrent || null,
-        })] : []),
-        unifiedMergeView({
-        original: String(original ?? ""),
-        highlightChanges: true,
-        gutter: true,
-        syntaxHighlightDeletions: true,
-        allowInlineDiffs: !texUnified,
-        mergeControls: inText ? (kind) => {
-          const button = document.createElement("button");
-          button.type = "button";
-          const label = kind === "accept" ? "Accepter" : "Refuser";
-          button.title = label;button.setAttribute("aria-label", label);
-          button.dataset.decision = kind;
-          const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-          svg.setAttribute("viewBox", "0 0 16 16");svg.setAttribute("aria-hidden", "true");
-          const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-          path.setAttribute("d", kind === "accept" ? "M3 8l3 3 7-7" : "M4 4l8 8M12 4l-8 8");
-          svg.append(path);button.append(svg);
-          button.className = "atelier-review-decision";
-          button.onmousedown = e => e.preventDefault();
-          button.onclick = e => {
-            e.preventDefault();
-            const widget = button.closest<HTMLElement>(".cm-deletedChunk");
-            if(!widget) return;
-            const at = view.posAtDOM(widget);
-            const chunk = getChunks(view.state)?.chunks.find(c => c.fromB <= at && c.endB >= at);
-            if(!chunk) return;
-            void review.onDecision(decideChunk(kind, chunk));
-          };
-          return button;
-        } : false,
-        collapseUnchanged: review?.individual ? undefined : {margin: 3, minSize: 8},
-        diffConfig: opts.ext === "tex" ? texReviewDiff() : REVIEW_DIFF,
-      }), texUnified ? reviewUnified : []])}));
+        config ? reviewAnchored(config, tex) : [],
+        tex ? openTexReview(String(original ?? ""), texReviewSetup(config, follow)) : [unifiedMergeView({
+          original: String(original ?? ""),
+          highlightChanges: true,
+          gutter: true,
+          syntaxHighlightDeletions: true,
+          allowInlineDiffs: true,
+          mergeControls: false,
+          collapseUnchanged: review?.individual ? undefined : {margin: 3, minSize: 8},
+          diffConfig: REVIEW_DIFF,
+        }), follow ? originalFollows(follow) : []],
+      ])}));
       return reviewPassages();
     },
     /** Les passages tels qu'ils sont à présent : ce qu'on tape les déplace. */
     reviewPassages,
+    /** Reste-t-il un passage entre ces deux textes ? Seul un .tex sait le dire. */
+    hasPassages: opts.ext === "tex" ? (before: string, after: string) => passageReader.between(before, after).length > 0 : undefined,
+    /** Les passages entre deux textes, pour qui cherche ce que l'agent a fait. */
+    passagesBetween: opts.ext === "tex" ? agentPassages : undefined,
     /** Rang du passage qu'on a sous les yeux, sinon du plus proche. */
     nearestPassage: () => { place.settle(); measureNow(view); return nearestPassage(view); },
     /** Passage suivant (1) ou précédent (-1) à partir de là où l'on lit ; -1 : aucun. */
-    stepPassage: (k: number, step: -1 | 1) => stepPassage(view, k, step),
+    stepPassage: (rank: number, step: -1 | 1) => stepPassage(view, rank, step),
     /** Une partie de ce passage se voit : on ne décide rien sans l'avoir vu. */
-    passageOnScreen: (k: number) => { const chunk = passagesOf(view.state)[k]; return !!chunk && isOnScreen(view, chunk); },
+    passageOnScreen: (rank: number) => rank in passagesOf(view.state) && isOnScreen(view, rank),
     /** Amène ce passage sous les yeux ; rien ne bouge s'il s'y trouve déjà. */
-    revealPassage: (k: number, room?: {above?: number; below?: number; part?: boolean}) => {
-      const chunk = passagesOf(view.state)[k];
-      if (chunk) place.go(() => showPassage(view, chunk, room));
+    revealPassage: (rank: number, room?: {above?: number; below?: number; part?: boolean}) => {
+      if (rank in passagesOf(view.state)) place.go(() => showPassage(view, rank, room));
     },
-    /** Variante C : décide le bloc qui contient (ou suit) l'offset `ch` du
-     * document courant, sans bouton dans le texte. Renvoie la décision
-     * `{kind, current, text, base}` ou null si aucun bloc. */
-    decideMergeChunk: (kind, ch) => {
-      const chunks = getChunks(view.state)?.chunks || [];
-      if(!chunks.length) return null;
-      const at = Math.max(0, Math.min(view.state.doc.length, ch ?? view.state.selection.main.head));
-      const chunk = chunks.find(c => c.fromB <= at && c.endB >= at) || chunks.find(c => c.fromB >= at) || chunks[chunks.length - 1];
-      return decideMergeChunkIn(view, kind, chunk);
-    },
+    /** Le passage courant : celui qu'on a désigné, sinon celui sous le curseur. */
+    currentPassage: () => currentPassage(view.state),
+    focusPassage: (rank: number) => view.dispatch({effects: setReviewFocus.of(focusOn(view.state, rank))}),
+    /** Ce que donnerait cette décision, sans rien changer ; null sans passage. */
+    decidePassage,
     hideMergeDiff: () => place.hold(() => view.dispatch({effects: mergeDiffComp.reconfigure([])})),
-    /** Revue ancrée : désigne le changement courant (offset du document B). */
-    setReviewFocus: (ch: number | null) => { try { view.dispatch({effects: setReviewFocus.of(ch)}); } catch (e) { /* revue fermée */ } },
-    /** Passage courant de la revue ancrée (focus ‹ › ou curseur) — pour ⌥↩ / ⌥⌫. */
-    currentReviewOffset: () => { try { return currentReviewOffset(view.state); } catch (e) { return null; } },
-    nextMergeDiff: () => goToNextChunk(view),
-    previousMergeDiff: () => goToPreviousChunk(view),
     // --- keymaps/commands/events ---
     addKeyMap: (map: Record<string, () => unknown>) => {
       const bindings = Object.entries(map).map(([k, fn]) => ({
@@ -1347,6 +1324,7 @@ export function createStudioEditor(parent, opts) {
     off: (event: string|number, fn) => { const list = handlers[event]; if (list) { const i = list.indexOf(fn); if (i >= 0) list.splice(i, 1); } },
     destroy: () => {
       window.removeEventListener("storage", onStoredTheme);
+      window.removeEventListener("atelier-latex-context", onContext);
       window.removeEventListener("atelier-theme-applied", onHostTheme);
       themeChannel?.close();
       editorDocument.removeEventListener("pointerdown", onSelectionGestureStart, true);

@@ -603,6 +603,8 @@ function plainInline(source: string, context: VisualContext): string {
   }
   return text
     .replace(/\\label\{[^}]*\}/g, "")
+    // Un titre dit ses formules autrement au sommaire du PDF : c'est le texte simple.
+    .replace(/\\texorpdfstring\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g, "$1")
     .replace(/\\footnote\{[^{}]*\}/g, "")
     .replace(/\\(?:cite[a-z]*|parencite|textcite|autocite)(?:\[[^\]]*\])*\{([^}]*)\}/g, (_m, keys: string) =>
       formatCitation("\\citep", [], keys.split(","), context).text)

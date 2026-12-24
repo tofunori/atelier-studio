@@ -66,9 +66,9 @@ import {
   installStudioCommands,
   keys,
   liveContextComments,
-  readReview,
   renderSaveState,
   revealLineRange,
+  textWithoutAgent,
   type StudioDiffController,
   type StudioDiffFactoryOptions,
   type StudioDiffJournal,
@@ -1044,7 +1044,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   });
   diff = createStudioDiffController({
     individualReview: true,
-    readReview,
+    textWithoutAgent: (history) => textWithoutAgent({...history, code: !["tex", "ltx", "txt", "text"].includes(extension)}),
     factory: dependencies.diffFactory,
     getEditor: () => editor,
     getSaved: () => opened ? session?.state.baseline ?? null : null,

@@ -906,15 +906,12 @@ test('latex individual review keeps selection stable while scrolling diff widget
   });
 });
 
-test('latex individual review anchors the decision row under the changed passage and brackets its rows', async ({page}) => {
-  // F2 (2026-09-11) : plus de gouttière — une rangée de décision en BLOC sous la
-  // dernière ligne du passage courant, et un trait à gauche dessiné sur les
-  // rangées visuelles du changement (exact même au milieu d'un paragraphe).
-  const original = 'Old wording. '.repeat(28) + '\n\nUnchanged context.\n';
-  const current = 'New wording. '.repeat(34) + '\n\nUnchanged context.\n';
+test('latex review: the decision sits on the blank line under its paragraph, and a rule marks the passage', async ({page}) => {
+  const original = `${'Old wording. '.repeat(28).trim()}\n\nUnchanged context.\n`, current = `${'New wording. '.repeat(34).trim()}\n\nUnchanged context.\n`;
   await withProject({'sample.tex':current}, async ({url}) => {
     await page.goto(url('latex_studio.html','sample.tex'));
     await expectEngine(page,'cm6');
+    const context=page.locator('.cm-line',{hasText:'Unchanged context.'}), start=(await context.boundingBox())!.y;
     await page.evaluate(original=>cm.showMergeDiff(original,{individual:true,anchored:true,onDecision:(value)=>{window.__gutterDecision=value;}}), original);
     for (const width of [1050,620]) {
       await page.setViewportSize({width,height:850});
@@ -923,59 +920,84 @@ test('latex individual review anchors the decision row under the changed passage
       await expect(row.getByRole('button',{name:'Refuser',exact:true})).toBeVisible();
       await expect(row.getByRole('button',{name:'Accepter',exact:true})).toBeVisible();
       const geometry=await page.evaluate(()=>{
-        const row=document.querySelector('.cm-content .atelier-review-pill').getBoundingClientRect();
-        const chunk=document.querySelector('.cm-deletedChunk').getBoundingClientRect();
-        const content=document.querySelector('.cm-content').getBoundingClientRect();
-        const bracket=document.querySelector('.atelier-review-brackets');
-        const marks=bracket?[...bracket.children].map(el=>el.getBoundingClientRect()):[];
-        return {rowBelowChunk:row.top>=chunk.bottom-1, rowInsideContent:row.left>=content.left-1&&row.right<=content.right+1,
-          brackets:marks.length, bracketLeft:marks.length?Math.min(...marks.map(m=>m.left)):null, contentLeft:content.left};
+        const box=(selector:string)=>document.querySelector(selector)!.getBoundingClientRect();
+        const row=box('.cm-content .atelier-review-pill'), old=box('.cm-deletedChunk'), passage=box('.cm-changedLine'), content=box('.cm-content');
+        const rules=[...document.querySelectorAll('.cm-deletedChunk, .cm-changedLine')].map(line=>/inset|rgb/.test(getComputedStyle(line).boxShadow));
+        return {old:old.bottom<=passage.top+1, under:row.top>=passage.bottom-1&&row.bottom<=passage.bottom+40, inside:row.left>=content.left-1&&row.right<=content.right+1, rules};
       });
-      expect(geometry.rowBelowChunk).toBe(true);expect(geometry.rowInsideContent).toBe(true);
-      expect(geometry.brackets).toBeGreaterThan(0);
-      // Le trait mord dans la marge, jamais dans le texte.
-      expect(geometry.bracketLeft).toBeLessThan(geometry.contentLeft+2);
+      expect(geometry).toEqual({old:true, under:true, inside:true, rules:[true,true]});
+      await expect(page.locator('.atelier-review-brackets')).toHaveCount(0);
     }
     await page.screenshot({path:'/tmp/atelier-review-anchored.png'});
     await page.getByRole('button',{name:'Refuser',exact:true}).first().click();
     expect(await page.evaluate(()=>window.__gutterDecision.text)).toBe(original);
-    await page.evaluate(()=>{cm.hideMergeDiff();cm.setValue('Added.\nContext.\n');cm.showMergeDiff('Context.\n',{individual:true,anchored:true,onDecision:(value)=>{window.__gutterDecision=value;}});});
+    await page.evaluate(()=>{cm.hideMergeDiff();cm.setValue('Added.\n\nContext.\n');cm.showMergeDiff('Context.\n',{individual:true,anchored:true,onDecision:(value)=>{window.__gutterDecision=value;}});});
     await page.getByRole('button',{name:'Accepter',exact:true}).click();
-    expect(await page.evaluate(()=>window.__gutterDecision.base)).toBe('Added.\nContext.\n');
-    await page.evaluate(()=>cm.hideMergeDiff());
+    expect(await page.evaluate(()=>window.__gutterDecision.base)).toBe('Added.\n\nContext.\n');
+    await page.evaluate((text)=>{cm.hideMergeDiff();cm.setValue(text);}, current);
     await expect(page.locator('.atelier-review-pill')).toHaveCount(0);
-    await expect(page.locator('.atelier-review-brackets')).toHaveCount(0);
-    await expect(page.locator('.atelier-review-gutter')).toHaveCount(0);
+    await page.setViewportSize({width:1280,height:850});
+    await expect.poll(async()=>Math.abs((await context.boundingBox())!.y-start)).toBeLessThan(2);
   });
 });
 
-test('latex individual review reuses visible decision rows while the selection moves', async ({page}) => {
-  const original = Array.from({length:80}, (_, i) => `Old wording ${i}.\nStable context ${i}.\n`).join('');
-  const current = Array.from({length:80}, (_, i) => `New wording ${i}.\nStable context ${i}.\n`).join('');
-  await withProject({'sample.tex':current}, async ({url}) => {
+test('latex review: the decision rows on screen are kept while the current passage changes', async ({page}) => {
+  const text = (word: string) => Array.from({length:80}, (_, i) => `${word} wording ${i} of this paragraph.\n\nStable context ${i}.\n\n`).join('');
+  await withProject({'sample.tex':text('New')}, async ({url}) => {
     await page.goto(url('latex_studio.html','sample.tex'));
     await expectEngine(page,'cm6');
-    await page.evaluate(original => {
-      cm.showMergeDiff(original,{individual:true,anchored:true,onDecision:(..._args)=>{}});
-    }, original);
-    await expect.poll(() => page.locator('.atelier-review-pill').count()).toBeGreaterThan(2);
-    const initialActive = await page.locator('.atelier-review-pill.is-current').getAttribute('data-review-chunk');
+    await page.evaluate(original => { cm.showMergeDiff(original,{individual:true,anchored:true,onDecision:(..._args)=>{}}); }, text('Old'));
+    const rows=page.locator('.atelier-review-pill'), current=page.locator('.atelier-review-pill.is-current');
+    await expect.poll(() => rows.count()).toBeGreaterThan(2);
+    const first = await current.getAttribute('data-passage');
     await page.evaluate(() => {
-      window.__reviewRowsBeforeSelection = new Map([...document.querySelectorAll('.atelier-review-pill')]
-        .map(row => [(row as HTMLElement).dataset.reviewChunk, row]));
-      cm.setCursor({line:4,ch:0});
+      window.__reviewRowsBeforeSelection = new Map([...document.querySelectorAll('.atelier-review-pill')].map(row => [(row as HTMLElement).dataset.passage, row]));
+      cm.setCursor({line:8,ch:0});
     });
-    await expect.poll(() => page.locator('.atelier-review-pill.is-current').getAttribute('data-review-chunk')).not.toBe(initialActive);
+    await expect.poll(() => current.getAttribute('data-passage')).not.toBe(first);
     const reuse = await page.evaluate(() => {
-      const currentRows = new Map([...document.querySelectorAll('.atelier-review-pill')]
-        .map(row => [(row as HTMLElement).dataset.reviewChunk, row]));
+      const now = new Map([...document.querySelectorAll('.atelier-review-pill')].map(row => [(row as HTMLElement).dataset.passage, row]));
       const before = window.__reviewRowsBeforeSelection;
-      return {
-        visible: before.size,
-        preserved: [...before].filter(([key, row]) => currentRows.get(key) === row).length,
-      };
+      return {visible: before.size, preserved: [...before].filter(([key, row]) => now.get(key) === row).length};
     });
     expect(reuse.visible).toBeGreaterThan(2);
     expect(reuse.preserved).toBe(reuse.visible);
+  });
+});
+
+test('code review: each block has its decision row and its bracket, and what you type is not a change', async ({page}) => {
+  const before = Array.from({length:12}, (_, i) => `def step_${i}(value):\n    """Step ${i} of the melt model."""\n    return value * ${i}\n`).join('\n');
+  const after = before.replace('return value * 2\n', 'return value * 2.5\n').replace('return value * 7\n', 'scale = 7.25\n    return value * scale\n');
+  await withProject({'model.py':before}, async ({url, root}) => {
+    await page.goto(url('latex_studio.html','model.py'));
+    await expectEngine(page,'cm6');
+    writeFileSync(path.join(root,'model.py'), after);
+    const rows=page.locator('.atelier-review-pill'), text=()=>page.evaluate(()=>cm.getValue());
+    await expect(rows).toHaveCount(2,{timeout:15_000});
+    await expect(page.locator('.atelier-review-brackets > *').first()).toBeAttached();
+
+    // Une ligne à soi, loin des passages, puis dans l'un d'eux.
+    const put = async (needle: string, words: string) => {
+      await page.evaluate((needle)=>{cm.focus();cm.setCursor(cm.posFromIndex(cm.getValue().indexOf(needle)+needle.length));}, needle);
+      await page.keyboard.type(words);
+    };
+    await put('return value * 4', ' + 1');
+    await put('scale = 7.25', '  # mine');
+    await expect(rows).toHaveCount(2);
+
+    // Refuser le premier ne rend que lui ; l'annuler le remet à décider.
+    const typed = after.replace('return value * 4', 'return value * 4 + 1').replace('scale = 7.25', 'scale = 7.25  # mine');
+    expect(await text()).toBe(typed);
+    await rows.first().getByRole('button',{name:'Refuser',exact:true}).click();
+    await expect(rows).toHaveCount(1);
+    expect(await text()).toBe(typed.replace('return value * 2.5', 'return value * 2'));
+    await page.evaluate(()=>cm.focus());
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(rows).toHaveCount(2);
+    expect(await text()).toBe(typed);
+
+    await page.locator('.dv-rb-act',{hasText:'Tout refuser'}).click();
+    await expect(page.locator('.dv-review-bar')).toBeHidden();
+    expect(await text()).toBe(before.replace('return value * 4', 'return value * 4 + 1'));
   });
 });

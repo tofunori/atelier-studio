@@ -1,5 +1,5 @@
 import type {StudioEditor} from "./editor_contract";
-import type {ReviewHistory, ReviewReader} from "./review_authors";
+import type {ReviewHistory} from "./review_authors";
 import {VersionJournal} from "./version_journal";
 
 export interface StudioDiffJournal {
@@ -38,8 +38,8 @@ export interface StudioDiffFactoryOptions {
   onNavigate?(line: number, index: number, total: number): boolean;
   /** Lignes que montre la vue qui remplace l'éditeur ; null quand on le voit. */
   shownLines?(): {from: number; to: number} | null;
-  /** Qui a écrit quoi dans la revue : refuser ne défait que l'agent. */
-  readReview?(history: ReviewHistory): ReviewReader;
+  /** Le texte sans ce que l'agent y a fait : la revue s'y compare. */
+  textWithoutAgent?(history: ReviewHistory): string;
 }
 
 export interface StudioDiffControllerOptions {
@@ -54,7 +54,7 @@ export interface StudioDiffControllerOptions {
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   onNavigate?(line: number, index: number, total: number): boolean;
   shownLines?(): {from: number; to: number} | null;
-  readReview?(history: ReviewHistory): ReviewReader;
+  textWithoutAgent?(history: ReviewHistory): string;
   enableSelectionQuote?: boolean;
   hideEmbeddedIdentity?: boolean;
   postToHost?(message: unknown): void;
@@ -99,7 +99,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
     shownLines: options.shownLines,
-    readReview: options.readReview,
+    textWithoutAgent: options.textWithoutAgent,
   });
   let quotePill: HTMLButtonElement | null = null;
   let selectedText = "";

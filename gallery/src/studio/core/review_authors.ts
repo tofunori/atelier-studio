@@ -1,53 +1,53 @@
-import {changedParagraphs, commonRun, countWords, diffBlocks, diffWords, followLines, isBlank, paragraphBounds, sentenceBounds, type LineDiff, type TextChange} from "./text_diff";
+import {countWords, diffCode, diffWords, isBlank, lineBounds, paragraphBounds, sentenceBounds, type TextChange} from "./text_diff";
 
-/** Qui a écrit quoi dans un texte en revue : l'agent, ou l'auteur après lui.
+/** Le texte vivant, sans ce que l'agent y a fait et qui reste à décider.
  *
- * La revue compare le texte vivant à celui d'avant l'agent. Les phrases que
- * l'auteur ajoute ensuite s'y voient aussi, et « Tout refuser », qui remettait
- * le texte d'avant, les effaçait avec le reste (constaté le 2026-12-23).
- * Refuser défait ce que l'agent a fait, et seulement cela :
+ * La revue compare le texte vivant à celui-là. Ce que l'auteur écrit pendant la
+ * revue est dans les deux : ce n'est pas à décider, et refuser l'agent n'y
+ * touche pas (« Tout refuser » l'effaçait, constaté le 2026-12-23).
  *
- * - une phrase ajoutée ou réécrite par l'agent s'en va, l'ancienne revient ;
- * - une phrase de l'auteur reste, même au milieu d'un paragraphe de l'agent ;
- * - un passage de l'auteur que l'agent a réécrit retrouve ses mots ;
- * - une phrase retouchée par les deux appartient à celui qui en a écrit le
- *   plus : une virgule corrigée dans la phrase de l'agent part avec elle.
+ * - L'agent écrit : rien ne change ici.
+ * - L'auteur écrit : ses mots viennent ici aussi, à la même place.
+ * - Un passage est refusé : le texte vivant y reprend celui-ci, tel qu'on le lit.
+ * - Un passage est accepté : c'est celui-ci qui prend le texte vivant.
+ *
+ * Là où l'auteur écrit dans ce que l'agent vient d'écrire, une phrase à lui
+ * reste, même au milieu d'un paragraphe de l'agent ; une phrase retouchée par
+ * les deux appartient à celui qui en a écrit le plus : une virgule corrigée dans
+ * la phrase de l'agent part avec elle. Dans un fichier de code, la phrase est une
+ * ligne.
  *
  * Pur : ni page, ni éditeur, ni journal. */
 
 /** Une écriture de l'agent : le texte trouvé, le texte laissé. */
 export interface AgentWrite { before: string; after: string }
 
-/** Décision prise après l'écriture n° `after` et avant la suivante : ce qui
- * restait à décider se lisait alors entre `base` et `text`. */
-export interface ReviewMark { after: number; base: string; text: string }
-
 export interface ReviewHistory {
-  /** Écritures de l'agent encore en revue, dans l'ordre. Entre elles, tout
+  /** Un moment où l'on savait tout : le texte vivant, et le même sans l'agent.
+   * C'est la dernière décision, ou ce que la première écriture a trouvé. */
+  since: {base: string; text: string};
+  /** Les écritures de l'agent depuis ce moment, dans l'ordre. Entre elles, tout
    * changement est de l'auteur. */
   writes: readonly AgentWrite[];
-  /** Décisions prises en route, dans l'ordre ; entre deux écritures, la
-   * dernière compte. */
-  decided?: readonly ReviewMark[];
-  /** Texte auquel la revue compare le texte vivant. */
-  base: string;
-  /** Texte vivant, retouches non enregistrées comprises. */
+  /** Le texte vivant, retouches non enregistrées comprises. */
   live: string;
+  passages?: ReadPassages;
+  /** Un fichier de code : chaque ligne y tient lieu de phrase. */
+  code?: boolean;
 }
 
-/** Un passage : `base[fromA, toA)` face à `live[fromB, toB)`. */
-export type ReviewRange = TextChange;
+/** Ce que la revue montrerait entre deux textes. Sans elle, l'écart se lit mot à
+ * mot, et un paragraphe déplacé se lit retiré puis ajouté. */
+export type ReadPassages = (before: string, after: string) => readonly ReviewPassage[];
 
-export interface AgentRefusal {
-  /** Le texte vivant sans ce que l'agent a fait. */
-  text: string;
-  /** La base, ajustée pour que le passage décidé ne se représente plus. */
-  base: string;
-  /** L'agent a touché à ce passage ; sinon il est tout entier de l'auteur. */
-  agent: boolean;
-  /** Des mots de l'auteur ont été gardés à côté de ceux de l'agent. */
-  kept: boolean;
+export interface ReviewPassage {
+  /** Ses places : une, ou deux pour un paragraphe qui a changé d'endroit. */
+  ranges: readonly TextChange[];
+  /** Le même paragraphe, à un autre endroit. */
+  moved: boolean;
 }
+
+// ── Les bouts d'un texte écrit à deux ─────────────────────────────────────────
 
 const ORIGINAL = 0, AGENT = 1, AUTHOR = 2;
 type Who = typeof ORIGINAL | typeof AGENT | typeof AUTHOR;
@@ -58,38 +58,29 @@ const SETTLED = 3;
  * par qui). */
 interface Piece {
   text: string; who: Who; cut: Who | typeof SETTLED;
-  /** Absent de la base : l'auteur l'avait écrit avant que l'agent n'y touche ;
-   * pour l'agent, c'était déjà le texte d'origine. */
-  mine: boolean;
   /** Remplacement de l'agent dont ce bout fait partie (0 : ajout ou retrait
    * pur) ; pour l'auteur, ceux dont il a récrit les mots. */
   swap: readonly number[];
 }
 
 const NONE: readonly number[] = [];
-const live = (text: string, who: Who, swap = NONE): Piece => ({text, who, cut: ORIGINAL, mine: false, swap});
-const removed = (text: string, cut: Piece["cut"], mine = false, swap = NONE): Piece => ({text, who: ORIGINAL, cut, mine, swap});
-const blank = (text: string): boolean => !text.trim();
+const live = (text: string, who: Who, swap = NONE): Piece => ({text, who, cut: ORIGINAL, swap});
+const removed = (text: string, cut: Piece["cut"], swap = NONE): Piece => ({text, who: ORIGINAL, cut, swap});
 const settle = (piece: Piece): Piece => ({...piece, cut: SETTLED, swap: NONE});
+const byAgent = (piece: Piece): boolean => (piece.cut ? piece.cut === AGENT : piece.who === AGENT);
+const byAuthor = (piece: Piece): boolean => !piece.cut && piece.who === AUTHOR;
+
+const blank = (text: string): boolean => !text.trim();
 const squeeze = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** Les blancs qui finissent un texte. */
 const tailSpace = (text: string): string => text.slice(text.trimEnd().length);
-/** Sans aucun blanc : déplacer un saut de ligne ne change pas le texte. */
-const ink = (text: string): string => text.replace(/\s+/g, "");
-/** Signes qui ne sont pas des blancs. */
-function inkLength(text: string, from = 0, to = text.length): number {
-  let count = 0;
-  for (let at = from; at < to; at++) if (!isBlank(text.charCodeAt(at))) count++;
-  return count;
-}
-
 /** Réunit les bouts voisins qui disent la même chose. */
 function tidy(pieces: readonly Piece[]): Piece[] {
   const out: Piece[] = [];
   for (const piece of pieces) {
     if (!piece.text) continue;
     const last = out[out.length - 1];
-    if (last && last.who === piece.who && last.cut === piece.cut && last.mine === piece.mine && String(last.swap) === String(piece.swap)) last.text += piece.text;
+    if (last && last.who === piece.who && last.cut === piece.cut && String(last.swap) === String(piece.swap)) last.text += piece.text;
     else out.push({...piece});
   }
   return out;
@@ -113,77 +104,95 @@ function splitAt(pieces: readonly Piece[], positions: readonly number[]): Piece[
   return out;
 }
 
+/** Ce que l'agent a fait d'un texte ; chaque remplacement a son numéro. */
+function agentWrote(base: string, left: string, changes: readonly TextChange[]): Piece[] {
+  const out: Piece[] = [];
+  let done = 0;
+  changes.forEach(({fromA, toA, fromB, toB}, index) => {
+    const swap = fromA < toA && fromB < toB ? [index + 1] : NONE;
+    out.push(live(base.slice(done, fromA), ORIGINAL), removed(base.slice(fromA, toA), AGENT, swap), live(left.slice(fromB, toB), AGENT, swap));
+    done = toA;
+  });
+  out.push(live(base.slice(done), ORIGINAL));
+  return out.filter((piece) => piece.text);
+}
+
+/** Débuts des phrases d'un texte, ou des lignes d'un fichier de code. */
+type Cut = (text: string) => readonly number[];
+
 /** Une phrase du texte vivant refaite par l'agent, et ses remplacements. */
 interface Remade { from: number; to: number; swaps: readonly number[] }
 
-/** Rejoue une écriture (`changes`, de `before` vers `after`). `swap` : numéro
- * donné aux remplacements de l'agent. */
-function write(pieces: readonly Piece[], changes: readonly TextChange[], who: Who, before: string, after: string,
-  theirs: readonly Remade[], swap: (index: number) => number): Piece[] {
+/** Puis ce que l'auteur en a fait (`changes`, de `before` vers `after`). */
+function authorWrote(pieces: readonly Piece[], changes: readonly TextChange[], before: string, after: string, cut: Cut): Piece[] {
+  const theirs = sentences(pieces, cut).filter((s) => s.pieces.some(byAgent) && remade(measure(s.pieces)))
+    .map(({from, to, pieces: list}): Remade => ({from, to, swaps: [...new Set(list.filter((piece) => !piece.cut).flatMap((piece) => piece.swap))]}));
   const marks = [...changes.flatMap((c) => [c.fromA, c.toA]), ...theirs.flatMap((s) => [s.from, s.to])].sort((x, y) => x - y);
   const parts = splitAt(pieces, marks);
-  const starts = new Set(sentenceBounds(after)), ends = new Set(sentenceBounds(before));
-  const edge = (at: number): boolean => ends.has(at + /^\s*/.exec(before.slice(at, at + 200))![0].length);
+  const starts = new Set(cut(after)), ends = cut(before);
+  // Au bord d'une phrase, de quelque côté des blancs que ce soit.
+  const edge = (at: number): boolean => ends[boundBefore(ends, nextInk(before, at))]! >= inkBefore(before, at);
   const undone = new Set<number>();
   const out: Piece[] = [];
   let i = 0, at = 0;
-  changes.forEach((change, index) => {
+  for (const change of changes) {
     while (i < parts.length && at < change.fromA) {
       const part = parts[i++]!;
       out.push(part);
       if (!part.cut) at += part.text.length;
     }
     const inserted = after.slice(change.fromB, change.toB);
-    // Des mots ajoutés en tête d'une phrase vont avec elle, pas devant ce qui
-    // a été retiré juste avant.
-    if (starts.has(change.fromB) && !starts.has(change.toB)) while (i < parts.length && parts[i]!.cut) out.push(parts[i++]!);
+    // Des mots ajoutés en tête d'une phrase vont avec elle, une phrase en tête
+    // d'un paragraphe avec ce paragraphe : pas devant ce qui a été retiré là.
+    const joins = starts.has(change.fromB) && !starts.has(change.toB);
+    const heads = !blank(inserted) && gapAt(after, change.fromB + inserted.trimEnd().length) < gapAt(after, change.toB - inserted.trimStart().length);
+    // Ce que la phrase qui suit remplace reste derrière lui : devant la nouvelle,
+    // c'est devant l'ancienne.
+    let ahead = i, k = i;
+    while (k < parts.length && parts[k]!.cut) k++;
+    const follows = parts[k]?.swap ?? NONE;
+    if (joins || heads) for (let j = i; j < k; j++) if (!parts[j]!.swap.some((id) => follows.includes(id))) ahead = j + 1;
+    while (i < ahead) out.push(parts[i++]!);
     if (change.fromA === change.toA) {
-      // Texte remis là où l'agent l'avait retiré (à la main, ou par un refus) :
-      // il n'y a plus rien à défaire ici.
-      if (who === AUTHOR) {
-        let end = i;
-        while (end < parts.length && parts[end]!.cut === AGENT) end++;
-        const gone = parts.slice(i, end), back = ` ${squeeze(inserted)} `;
-        const returned = (text: string): boolean => {
-          const words = ` ${squeeze(text)} `;
-          return words === back || (countWords(text) > 2 && back.includes(words));
-        };
-        const all = returned(gone.map((part) => part.text).join(""));
-        i = end;
-        out.push(live(inserted, who), ...gone.map((part) => (all || returned(part.text) ? settle(part) : part)));
-      } else out.push(live(inserted, who));
-      return;
+      // Texte remis à la main là où l'agent l'avait retiré : il n'y a plus rien
+      // à défaire ici.
+      let end = i;
+      while (end < parts.length && parts[end]!.cut === AGENT) end++;
+      const gone = parts.slice(i, end), back = ` ${squeeze(inserted)} `;
+      const returned = (text: string): boolean => {
+        const words = ` ${squeeze(text)} `;
+        return words === back || (countWords(text) > 2 && back.includes(words));
+      };
+      const all = returned(gone.map((part) => part.text).join(""));
+      i = end;
+      out.push(live(inserted, AUTHOR), ...gone.map((part) => (all || returned(part.text) ? settle(part) : part)));
+      continue;
     }
-    // L'agent qui reprend sa propre phrase remplace toujours la même ancienne.
-    const number = who === AGENT && inserted ? [swap(index)] : NONE;
-    const rewritten = new Set<number>(number);
+    const rewritten = new Set<number>();
     while (i < parts.length && at < change.toA) {
       const part = parts[i++]!;
       if (part.cut) { out.push(part); continue; }
       // Mots d'origine que l'agent avait laissés dans une phrase refaite : les
       // retirer retouche sa phrase, ils reviennent avec l'ancienne.
-      const place = at;
-      const sentence = who === AUTHOR && !blank(part.text) ? theirs.find((s) => place >= s.from && place < s.to) : undefined;
-      const cut = sentence ? AGENT : who;
+      const place = at, sentence = blank(part.text) ? undefined : theirs.find((s) => place >= s.from && place < s.to);
       at += part.text.length;
       part.swap.forEach((id) => rewritten.add(id));
-      if (who === AUTHOR && part.who === AGENT && !part.swap.length) rewritten.add(0);
-      // Ce que l'auteur avait écrit et qu'il retire lui-même ne revient pas.
-      if (part.who === ORIGINAL && !(part.mine && cut === AUTHOR)) out.push(removed(part.text, cut, part.mine, sentence?.swaps ?? number));
+      if (part.who === AGENT && !part.swap.length) rewritten.add(0);
+      if (part.who === ORIGINAL) out.push(removed(part.text, sentence ? AGENT : AUTHOR, sentence?.swaps));
     }
-    if (inserted) out.push(live(inserted, who, [...rewritten]));
+    if (inserted) { out.push(live(inserted, AUTHOR, [...rewritten])); continue; }
     // L'auteur ôte d'une phrase les mots mis par l'agent : ceux qu'ils
     // remplaçaient n'ont plus de place. S'il ôte toute une phrase refaite par
     // l'agent, l'ancienne garde la sienne.
-    else if (who === AUTHOR) {
-      const whole = edge(change.fromA) && edge(change.toA);
-      rewritten.forEach((id) => { if (!whole || !theirs.some((s) => s.swaps.includes(id))) undone.add(id); });
-    }
-  });
+    const whole = edge(change.fromA) && edge(change.toA);
+    rewritten.forEach((id) => { if (!whole || !theirs.some((s) => s.swaps.includes(id))) undone.add(id); });
+  }
   for (; i < parts.length; i++) out.push(parts[i]!);
   for (const piece of out) if (!piece.cut) piece.swap.forEach((id) => undone.delete(id));
   return tidy(undone.size ? out.map((piece) => (piece.cut === AGENT && piece.swap.some((id) => undone.has(id)) ? settle(piece) : piece)) : out);
 }
+
+// ── À qui revient une phrase mêlée ────────────────────────────────────────────
 
 interface Unit {
   pieces: Piece[];
@@ -228,7 +237,9 @@ const remade = (unit: Unit): boolean => unit.agent > unit.original && unit.dropp
  * l'auteur : l'ancienne phrase ne revient pas, il l'a remplacée à son tour ;
  * sauf si l'agent a encore des mots à lui (`elsewhere`) dans ce remplacement. */
 function award(unit: Unit, elsewhere: (swap: number) => boolean): Piece[] {
-  if (unit.author <= unit.agent) return unit.pieces.map((piece) => (piece.cut || piece.who !== AUTHOR ? piece : live(piece.text, AGENT)));
+  // Sans un mot de l'un ni de l'autre : la fin de ce que l'auteur a écrit à la
+  // place de l'agent, dont les mots sont dans la phrase d'à côté.
+  if (unit.author <= unit.agent && (unit.agent || !unit.over)) return unit.pieces.map((piece) => (byAuthor(piece) ? live(piece.text, AGENT) : piece));
   const taken = new Set(unit.pieces.filter((piece) => !piece.cut).flatMap((piece) => piece.swap).filter((swap) => swap && !elsewhere(swap)));
   return unit.pieces.map((piece) => {
     if (piece.cut) return piece.cut === AGENT && piece.swap.some((swap) => taken.has(swap)) ? settle(piece) : piece;
@@ -236,16 +247,34 @@ function award(unit: Unit, elsewhere: (swap: number) => boolean): Piece[] {
   });
 }
 
-/** Écrit par l'auteur, avant ou après l'agent. */
-const own = (piece: Piece): boolean => piece.who === AUTHOR || piece.mine;
-const byAgent = (piece: Piece): boolean => piece.cut ? piece.cut === AGENT : piece.who === AGENT;
-/** Tapé par l'auteur depuis le dernier passage de l'agent dans cette phrase. */
-const fresh = (piece: Piece): boolean => !piece.cut && piece.who === AUTHOR;
+/** Débuts et fins des lignes que l'auteur a écrites seul, sans rien remplacer :
+ * elles sont à lui, même quand rien ne les sépare d'une phrase de l'agent (une
+ * rangée de tableau, une ligne sans point). */
+function ownLines(pieces: readonly Piece[]): number[] {
+  const out: number[] = [];
+  let start = 0, at = 0, own = false, shared = false;
+  const close = (end: number): void => {
+    if (own && !shared) out.push(start, end);
+    start = end; own = shared = false;
+  };
+  for (const piece of pieces) {
+    if (piece.cut) continue;
+    piece.text.split("\n").forEach((part, line) => {
+      if (line) close(++at);
+      at += part.length;
+      if (blank(part)) return;
+      if (piece.who === AUTHOR && !piece.swap.length) own = true; else shared = true;
+    });
+  }
+  close(at);
+  return out;
+}
 
 /** Phrase par phrase. Un retrait appartient à la phrase qui le suit : celle
- * qui le remplace. */
-function sentences(pieces: readonly Piece[]): Array<{from: number; to: number; pieces: Piece[]}> {
-  const bounds = sentenceBounds(pieces.filter((piece) => !piece.cut).map((piece) => piece.text).join(""));
+ * qui le remplace. `lines` : d'autres coupures (`ownLines`). */
+function sentences(pieces: readonly Piece[], cut: Cut, lines: readonly number[] = []): Array<{from: number; to: number; pieces: Piece[]}> {
+  const read = cut(pieces.filter((piece) => !piece.cut).map((piece) => piece.text).join(""));
+  const bounds = lines.length ? [...new Set([...read, ...lines])].sort((x, y) => x - y) : read;
   const parts = splitAt(pieces, bounds);
   const out: Array<{from: number; to: number; pieces: Piece[]}> = [];
   let i = 0, at = 0;
@@ -262,12 +291,20 @@ function sentences(pieces: readonly Piece[]): Array<{from: number; to: number; p
   return out;
 }
 
-/** Tranche une phrase mêlée. `standing` : bouts vivants de l'agent, par
- * remplacement, dans tout le texte. */
+/** Mots vivants de l'agent, par remplacement. */
+function tally(pieces: readonly Piece[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const piece of pieces) {
+    if (piece.cut || piece.who !== AGENT || blank(piece.text)) continue;
+    for (const swap of piece.swap) out.set(swap, (out.get(swap) ?? 0) + countWords(piece.text));
+  }
+  return out;
+}
+
+/** Tranche une phrase mêlée. `standing` : mots de l'agent dans tous ces bouts. */
 function share(sentence: Piece[], standing: ReadonlyMap<number, number>): Piece[] {
-  if (!sentence.some(fresh) || !sentence.some(byAgent)) return sentence;
-  const whole = measure(sentence);
-  const here = tally(sentence);
+  if (!sentence.some(byAuthor) || !sentence.some(byAgent)) return sentence;
+  const whole = measure(sentence), here = tally(sentence);
   const elsewhere = (swap: number): boolean => (standing.get(swap) ?? 0) > (here.get(swap) ?? 0);
   if (remade(whole)) return award(whole, elsewhere);
   // Sinon, endroit par endroit : des mots du texte d'origine les séparent.
@@ -275,7 +312,7 @@ function share(sentence: Piece[], standing: ReadonlyMap<number, number>): Piece[
   let spot: Piece[] = [];
   const close = (): void => {
     const unit = measure(spot);
-    out.push(...(spot.some(fresh) && spot.some(byAgent) && (unit.over || unit.held) ? award(unit, elsewhere) : spot));
+    out.push(...(spot.some(byAuthor) && spot.some(byAgent) && (unit.over || unit.held) ? award(unit, elsewhere) : spot));
     spot = [];
   };
   for (const piece of sentence) {
@@ -286,287 +323,71 @@ function share(sentence: Piece[], standing: ReadonlyMap<number, number>): Piece[
   return out;
 }
 
-function tally(pieces: readonly Piece[]): Map<number, number> {
-  const out = new Map<number, number>();
-  for (const piece of pieces) {
-    if (piece.cut || piece.who !== AGENT || blank(piece.text)) continue;
-    for (const swap of piece.swap) out.set(swap, (out.get(swap) ?? 0) + countWords(piece.text));
+/** Ce qui reste d'un texte sans ses commandes : une ligne qui n'a plus un mot
+ * (`\centering`, `\label{fig:x}`, `\end{figure}`) ne dit rien d'elle-même. */
+const saying = (text: string): number =>
+  countWords(text.replace(/%[^\n]*/g, "").replace(/\\[A-Za-z@]+\*?/g, " ").replace(/\[[^\]]*\]|\{[^\s{}]*\}/g, " "));
+const giveTo = (who: Who, pieces: readonly Piece[]): Piece[] => pieces.map((piece) => (piece.cut || piece.who === ORIGINAL ? piece : live(piece.text, who, who === AGENT ? piece.swap : NONE)));
+
+/** Une figure, une liste ou une équation que l'agent a écrite ne tient debout
+ * qu'entière. S'il y reste un texte de l'auteur, sa légende par exemple, ce qui la
+ * tient debout reste avec lui ; sinon elle part avec tout ce qu'elle contient. */
+function keepStanding(units: Array<{pieces: Piece[]}>): void {
+  const open: Array<{name: string; at: number}> = [];
+  units.forEach(({pieces}, at) => {
+    const text = pieces.filter((piece) => !piece.cut).map((piece) => piece.text).join("");
+    for (const [, verb, name = ""] of text.matchAll(/\\(begin|end)\{([^{}\n]*)\}/g)) {
+      if (verb === "begin") { open.push({name, at}); continue; }
+      let k = open.length - 1;
+      while (k >= 0 && open[k]!.name !== name) k--;
+      if (k < 0) continue;
+      const from = open[k]!.at, inside = units.slice(from, at + 1);
+      open.length = k;
+      const said = (who: Who): boolean => inside.some((unit) => unit.pieces.some((piece) => !piece.cut && piece.who === who && saying(piece.text) > 0));
+      if (!units[from]!.pieces.some((piece) => !piece.cut && piece.who === AGENT && piece.text.includes("\\begin")) || said(ORIGINAL)) continue;
+      const kept = said(AUTHOR);
+      inside.forEach((unit, i) => {
+        const frame = !i || i === inside.length - 1 || !unit.pieces.some((piece) => !piece.cut && saying(piece.text) > 0);
+        if (!kept || frame) unit.pieces = giveTo(kept ? AUTHOR : AGENT, unit.pieces);
+      });
+    }
+  });
+}
+
+/** Le point d'une phrase que l'auteur a remplacée ne revient pas tout seul. */
+function withoutOrphans(pieces: readonly Piece[]): Piece[] {
+  const out = [...pieces];
+  for (let i = 0; i < out.length;) {
+    let end = i;
+    while (end < out.length && out[end]!.cut) end++;
+    const run = out.slice(i, end);
+    if (run.some((piece) => piece.cut === SETTLED) && !run.some((piece) => piece.cut === AGENT && countWords(piece.text)))
+      for (let j = i; j < end; j++) if (out[j]!.cut === AGENT) out[j] = settle(out[j]!);
+    i = end + 1;
   }
   return out;
 }
 
-function resolve(pieces: readonly Piece[]): Piece[] {
-  if (!pieces.some(fresh) || !pieces.some(byAgent)) return [...pieces];
-  const standing = tally(pieces);
-  return tidy(sentences(pieces).flatMap((s) => share(s.pieces, standing)));
+function resolve(pieces: readonly Piece[], cut: Cut): Piece[] {
+  if (!pieces.some(byAuthor) || !pieces.some(byAgent)) return [...pieces];
+  const standing = tally(pieces), units = sentences(pieces, cut, ownLines(pieces)).map((s) => ({pieces: share(s.pieces, standing)}));
+  keepStanding(units);
+  return tidy(withoutOrphans(units.flatMap((unit) => unit.pieces)));
 }
 
-/** L'agent reprend des phrases : ce qu'il y trouve est pour lui le texte
- * d'origine, une fois dit à qui revient chaque phrase mêlée. Les autres
- * phrases attendent, l'auteur est peut-être en train de les finir. */
-function hand(pieces: readonly Piece[], changes: readonly TextChange[]): Piece[] {
-  if (!pieces.some(fresh)) return [...pieces];
-  const standing = tally(pieces);
-  return tidy(sentences(pieces).flatMap((s) => {
-    if (!changes.some((c) => c.fromA < s.to && c.toA > s.from)) return s.pieces;
-    return share(s.pieces, standing).map((piece) => (fresh(piece) ? {...piece, who: ORIGINAL, mine: true, swap: NONE} : piece));
-  }));
-}
+// ── Le texte, sans les bouts de l'agent ───────────────────────────────────────
 
-/** Les bouts compris entre deux positions du texte vivant ; les retraits posés
- * sur l'une ou l'autre borne en font partie. `parts` est déjà coupé là.
- * `first` : rang d'un bout qui commence en `at`, avant `from`. */
-function between(parts: readonly Piece[], from: number, to: number, first = 0, at = 0): Piece[] {
-  const out: Piece[] = [];
-  for (let index = first; index < parts.length && at <= to; index++) {
-    const part = parts[index]!;
-    if (part.cut) { if (at >= from) out.push(part); continue; }
-    if (at >= from && at + part.text.length <= to) out.push(part);
-    at += part.text.length;
-  }
-  return out;
-}
+/** La dernière ligne finit par un commentaire. */
+const COMMENTED = /(?:^|[^\\])(?:\\\\)*%[^\n]*$/;
+const TIGHT_END = /[\p{L}\p{N}.,;:!?…%$}\])”’»]$/u, TIGHT_START = /^[\p{L}\p{N}$\\{[(“‘«]/u;
 
-const inBase = (piece: Piece): boolean => piece.who === ORIGINAL && !piece.mine;
-/** Les bouts redisent-ils la base, aux blancs près ? */
-function retell(pieces: readonly Piece[], base: string): boolean {
-  const pass = (text: string, at: number): number => { while (at < text.length && isBlank(text.charCodeAt(at))) at++; return at; };
-  let at = pass(base, 0);
-  for (const {text} of pieces.filter(inBase)) {
-    for (let k = pass(text, 0); k < text.length;) {
-      const run = commonRun(text, k, base, at), next = pass(text, k + run);
-      at += run;
-      // L'écart ne tient-il qu'à des blancs ?
-      if (next === k + run && next < text.length && pass(base, at) === at) return false;
-      k = next; at = pass(base, at);
-    }
-  }
-  return at === base.length;
+/** Ce qui sépare deux bouts : rien, une espace, une ligne, un paragraphe. */
+function gap(space: string): number {
+  const lines = space.split("\n").length - 1;
+  return lines ? Math.min(lines, 2) + 1 : space ? 1 : 0;
 }
-
-/** Coupe un texte après `count` caractères non blancs ; les blancs qui suivent
- * restent à gauche. */
-function cutInk(text: string, count: number): number {
-  if (count <= 0) return 0;
-  let at = 0;
-  while (at < text.length && (count > 0 || blank(text[at]!))) { if (!blank(text[at]!)) count--; at++; }
-  return at;
-}
-
-/** Les bouts d'un passage. Un retrait posé sur sa borne en fait partie si la
- * base le met dans le passage ; un texte de l'auteur que l'agent a retiré n'y
- * est pas : il suit le paragraphe auquel il touchait. */
-function cutOut(pieces: readonly Piece[], range: ReviewRange, base: string): Piece[] {
-  const start = inkLength(base, 0, range.fromA), stop = start + inkLength(base, range.fromA, range.toA);
-  const parts: Array<{piece: Piece; inside: boolean}> = [];
-  let a = 0, b = 0;
-  for (const piece of splitAt(pieces, [range.fromB, range.toB])) {
-    const size = inBase(piece) ? inkLength(piece.text) : 0;
-    if (!piece.cut) {
-      parts.push({piece, inside: b >= range.fromB && b + piece.text.length <= range.toB});
-      b += piece.text.length;
-    } else {
-      const from = cutInk(piece.text, start - a), to = cutInk(piece.text, stop - a);
-      const cut = (left: number, right: number, inside: boolean): void => {
-        if (right > left) parts.push({piece: {...piece, text: piece.text.slice(left, right)}, inside});
-      };
-      // Des blancs seuls suivent ce qui les précède.
-      if (!size) cut(0, piece.text.length, !!parts[parts.length - 1]?.inside && inBase(piece));
-      else { cut(0, from, false); cut(from, to, true); cut(Math.max(from, to), piece.text.length, false); }
-    }
-    a += size;
-  }
-  let first = parts.findIndex((part) => part.inside), last = first;
-  if (first < 0) return [];
-  parts.forEach((part, index) => { if (part.inside) last = index; });
-  const loose = (index: number): boolean => !!parts[index]?.piece.mine && !!parts[index]!.piece.cut;
-  while (loose(first - 1) && gap(tailSpace(parts[first - 1]!.piece.text)) < 3) first--;
-  while (loose(last + 1) && gap(tailSpace(parts[last]!.piece.text)) < 2) last++;
-  // Les blancs du texte vivant pris entre deux bouts restent où ils sont, après
-  // le passage : ils disent seulement ce qui séparait ces bouts.
-  return parts.slice(first, last + 1).filter((part) => part.inside || part.piece.cut || blank(part.piece.text))
-    .map((part) => (part.inside || part.piece.cut ? part.piece : live(part.piece.text, AGENT)));
-}
-
-/** Les bouts d'un passage encore à décider, tels que la base les dit : un
- * retrait qu'elle n'a plus est accepté, il s'en va. `null` si le suivi ne redit
- * plus la base (passage accepté puis repris). */
-function fit(pieces: readonly Piece[], base: string): Piece[] | null {
-  const want = ink(base);
-  const out: Piece[] = [];
-  let at = 0, run: Piece[] = [], gone = false, held = false;
-  const close = (): void => {
-    // Les mots de l'auteur pris dans un retrait accepté partent avec lui.
-    out.push(...(gone && !held ? run.filter((piece) => !piece.mine) : run));
-    run = []; gone = held = false;
-  };
-  for (const piece of pieces) {
-    const cuts = piece.cut && inBase(piece) ? paragraphBounds(piece.text) : [0, piece.text.length];
-    for (let k = 1; k < cuts.length; k++) {
-      const text = piece.text.slice(cuts[k - 1]!, cuts[k]!);
-      const bit = {...piece, text}, letters = inBase(piece) ? ink(text) : "";
-      if (!piece.cut) {
-        if (!want.startsWith(letters, at)) return null;
-        close(); out.push(bit); at += letters.length;
-      } else if (!letters) run.push(bit);
-      else if (want.startsWith(letters, at)) { run.push(bit); held = true; at += letters.length; }
-      else gone = true;
-    }
-  }
-  close();
-  if (at !== want.length) return null;
-  // Rien de l'auteur n'a pris la place d'un retrait : il reste à décider.
-  const taken = (index: number, step: number): boolean => {
-    for (let piece = out[index]; piece; piece = out[index += step]) {
-      if (own(piece) && !blank(piece.text)) return true;
-      if (!piece.cut && !blank(piece.text)) return false;
-    }
-    return false;
-  };
-  out.forEach((piece, index) => { if (piece.cut === SETTLED && !taken(index, -1) && !taken(index, 1)) out[index] = {...piece, cut: AGENT}; });
-  return spaced(out, base);
-}
-
-/** Rend aux retraits les blancs que la base met autour d'eux, sauf ceux que le
- * texte vivant a gardés : l'ancien paragraphe revient à sa place exacte. */
-function spaced(pieces: readonly Piece[], base: string): Piece[] {
-  const out = pieces.map((piece) => ({...piece}));
-  let previous: Piece | null = null, kept = "", at = 0;
-  // Au passage d'un bout à l'autre : ce que la base y met de blanc, et ce qu'il en reste.
-  const seam = (next: Piece | null): void => {
-    const from = at;
-    while (at < base.length && isBlank(base.charCodeAt(at))) at++;
-    const space = base.slice(from, at), missing = space.startsWith(kept) ? space.slice(kept.length) : "";
-    if (previous?.cut) previous.text += missing;
-    else if (next?.cut) next.text = missing + next.text;
-  };
-  for (const piece of out) {
-    if (!inBase(piece)) continue;
-    if (blank(piece.text)) { if (piece.cut) piece.text = ""; else kept += piece.text; continue; }
-    if (piece.cut) piece.text = piece.text.trim();
-    else kept += /^\s*/.exec(piece.text)![0];
-    seam(piece);
-    for (let left = inkLength(piece.text); left > 0; at++) if (!isBlank(base.charCodeAt(at))) left--;
-    kept = piece.cut ? "" : tailSpace(piece.text);
-    previous = piece;
-  }
-  seam(null);
-  return out.filter((piece) => piece.text);
-}
-
-/** Dernier écart relu : d'une décision à l'autre, un seul passage change. */
-let compared: LineDiff = {a: "", b: "", changes: []};
-
-/** Repart d'une décision : hors des passages qui restaient à décider, tout est
- * réglé ; dans ces passages, on garde qui a écrit quoi. */
-function restart(pieces: readonly Piece[], base: string, text: string): Piece[] {
-  compared = followLines(compared, base, text);
-  const blocks = diffBlocks(base, text, compared.changes), passages = changedParagraphs(blocks, base, text);
-  const parts = splitAt(pieces, [...new Set([...blocks, ...passages].flatMap((c) => [c.fromB, c.toB]))].sort((x, y) => x - y));
-  const starts: number[] = [];
-  parts.reduce((at, piece) => { starts.push(at); return piece.cut ? at : at + piece.text.length; }, 0);
-  /** Rang du premier bout qui commence à cette position ou après elle. */
-  const since = (place: number): number => {
-    let low = 0, high = starts.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (starts[middle]! < place) low = middle + 1; else high = middle;
-    }
-    return low;
-  };
-  const within = (from: number, to: number): Piece[] => {
-    const first = since(from);
-    return first < parts.length ? between(parts, from, to, first, starts[first]) : [];
-  };
-  const out: Piece[] = [];
-  // Texte réglé : tout y est d'origine. Un texte de l'auteur que l'agent a
-  // retiré sans rien mettre à la place ne s'est jamais vu dans la revue : il
-  // reste à rendre.
-  const settled = (from: number, to: number): void => {
-    let at = from, lost: Piece[] = [], shown = false;
-    const keep = (): void => {
-      const mine = lost.filter((piece) => piece.mine);
-      const seen = (words: string): boolean => ` ${squeeze(text.slice(from, to))} `.includes(` ${squeeze(words)} `);
-      if (mine.length && !shown && !seen(mine.map((piece) => piece.text).join(""))) out.push(...mine);
-      lost = [];
-    };
-    for (const piece of within(from, to)) {
-      if (!piece.cut) {
-        shown = shown || piece.who === AGENT;
-        keep();
-        shown = piece.who === AGENT;
-        out.push(live(piece.text, ORIGINAL)); at += piece.text.length;
-      // Sur la borne d'un passage à décider, le retrait est à ce passage.
-      } else if (piece.cut === AGENT && (at !== from || !from) && (at !== to || to === text.length)) {
-        lost.push({...piece, swap: NONE});
-        shown = shown || !(piece.mine || blank(piece.text));
-      }
-    }
-    keep();
-    out.push(live(text.slice(at, to), ORIGINAL));
-  };
-  // Les bouts d'un passage, et les retraits qui n'en sont séparés que par des
-  // blancs : un paragraphe retiré peut se trouver d'un côté ou de l'autre d'une
-  // ligne vide.
-  const around = (from: number, to: number): Piece[] => {
-    const first = since(from);
-    let last = first;
-    while (last < parts.length && (parts[last]!.cut ? starts[last]! <= to : starts[last]! + parts[last]!.text.length <= to)) last++;
-    const beside = (index: number): boolean => !!parts[index] && (!!parts[index]!.cut || blank(parts[index]!.text));
-    let left = first, right = last;
-    while (beside(left - 1)) left--;
-    while (beside(right)) right++;
-    const near = (piece: Piece): boolean => !!piece.cut && inBase(piece);
-    return [...parts.slice(left, first).filter(near), ...parts.slice(first, last), ...parts.slice(last, right).filter(near)];
-  };
-  const read = ({fromA, toA, fromB, toB}: ReviewRange): Piece[] | null => fit(around(fromB, toB), base.slice(fromA, toA));
-  let at = 0, next = 0;
-  for (const passage of passages) {
-    const first = next;
-    while (next < blocks.length && blocks[next]!.toB <= passage.toB) next++;
-    const inside = blocks.slice(first, next).map((block) => ({block, told: read(block)}));
-    if (inside.every(({told}) => told)) {
-      for (const {block, told} of inside) { settled(at, block.fromB); at = block.toB; out.push(...told!); }
-      continue;
-    }
-    // Lignes communes à deux figures : c'est le paragraphe entier qui dit
-    // laquelle est la nouvelle.
-    settled(at, passage.fromB); at = passage.toB;
-    out.push(...(read(passage) ?? realign(within(passage.fromB, passage.toB), passage, base, text)));
-  }
-  settled(at, text.length);
-  return tidy(out);
-}
-
-/** Refait l'écart d'un passage dont les bouts ne redisent pas la base ; chaque
- * mot garde son auteur. */
-function realign(pieces: readonly Piece[], {fromA, toA, fromB, toB}: ReviewRange, base: string, text: string): Piece[] {
-  const before = base.slice(fromA, toA), after = text.slice(fromB, toB), changes = diffWords(before, after);
-  const fine = splitAt(pieces, changes.flatMap((c) => [c.fromB, c.toB]));
-  const out: Piece[] = [];
-  let done = 0;
-  for (const change of changes) {
-    out.push(live(after.slice(done, change.fromB), ORIGINAL));
-    done = change.toB;
-    const touched = between(fine, change.fromB, change.toB);
-    const taken = touched.some((piece) => piece.cut === AUTHOR), agent = touched.some(byAgent) || !(taken || touched.some(fresh));
-    // Dans le doute, ce qui manque a été retiré par l'agent : refuser le rend.
-    const back = removed(before.slice(change.fromA, change.toA), agent || !taken ? AGENT : AUTHOR);
-    out.push(back);
-    let at = fromB + change.fromB, first = true;
-    for (const piece of touched) {
-      if (piece.cut ? piece.mine && countWords(piece.text) > 2 : piece.who !== ORIGINAL || piece.mine) out.push(piece);
-      else if (!piece.cut) out.push(live(piece.text, agent ? AGENT : AUTHOR));
-      if (piece.cut || blank(piece.text)) { at += piece.cut ? 0 : piece.text.length; continue; }
-      // Un paragraphe de l'auteur ne se met pas à la suite de celui qui revient.
-      const apart = first && own(piece) && !blank(back.text) ? Math.min(gapAt(base, fromA + change.toA), gapAt(text, at)) : 0;
-      if (apart > 1) back.text = back.text.trimEnd() + "\n".repeat(apart - 1);
-      at += piece.text.length; first = false;
-    }
-  }
-  out.push(live(after.slice(done), ORIGINAL));
-  return out;
-}
+/** Le plus grand vide de ce texte. */
+const widest = (text: string): number => Math.max(0, ...(text.match(/\s+/g) ?? []).map(gap));
 
 /** Les blancs autour d'une position (`gap`) : 3 entre deux paragraphes, ou au
  * bord du texte ; 2 entre deux lignes. */
@@ -577,169 +398,351 @@ function gapAt(text: string, at: number): number {
   return from && to < text.length ? gap(text.slice(from, to)) : 3;
 }
 
-/** Ce qu'on sait à une étape de l'histoire, et les textes qui y ont mené. */
-interface Stage { told: readonly string[]; text: string; pieces: Piece[]; swaps: number }
-/** L'histoire se relit à chaque décision, et seule sa fin change : on repart de
- * la dernière étape commune. Relire un manuscrit entier arrêtait l'écran un
- * quart de seconde par passage accepté. */
-let known: readonly Stage[] = [];
-
-/** Suit le texte d'une écriture à l'autre, jusqu'au texte vivant. */
-function follow(history: ReviewHistory): Piece[] {
-  const start = history.writes[0]?.before ?? history.base;
-  let {text, pieces, swaps}: Omit<Stage, "told"> = {text: start, pieces: [live(start, ORIGINAL)], swaps: 0};
-  const stages: Stage[] = [], past = known;
-  let common = true;
-  const reach = (told: readonly string[], go: () => void): void => {
-    const before = past[stages.length];
-    common = common && !!before && before.told.length === told.length && told.every((value, index) => value === before.told[index]);
-    if (common) ({text, pieces, swaps} = before!); else go();
-    stages.push({told, text, pieces, swaps});
-  };
-  const move = (to: string, who: Who): void => {
-    if (to === text) return;
-    const changes = diffWords(text, to);
-    if (who === AGENT) pieces = hand(pieces, changes);
-    const theirs = who !== AUTHOR || !pieces.some(byAgent) ? [] : sentences(pieces).filter((s) => s.pieces.some(byAgent) && remade(measure(s.pieces)))
-      .map(({from, to, pieces: list}): Remade => ({from, to, swaps: [...new Set(list.filter((piece) => !piece.cut).flatMap((piece) => piece.swap))]}));
-    const first = swaps + 1;
-    swaps += changes.length;
-    pieces = write(pieces, changes, who, text, to, theirs, (index) => first + index);
-    text = to;
-  };
-  reach(["départ", start], () => {});
-  history.writes.forEach((write, index) => {
-    reach(["écriture", write.before, write.after], () => { move(write.before, AUTHOR); move(write.after, AGENT); });
-    const decided = history.decided?.filter((mark) => mark.after === index).pop();
-    if (!decided) return;
-    reach(["texte", decided.text], () => move(decided.text, AUTHOR));
-    reach(["décision", decided.base], () => { pieces = restart(resolve(pieces), decided.base, decided.text); });
-  });
-  reach(["fin", history.base, history.live], () => {
-    move(history.live, AUTHOR);
-    pieces = resolve(pieces);
-    if (!retell(pieces, history.base)) pieces = restart(pieces, history.base, history.live);
-  });
-  known = stages;
-  return pieces;
+/** Le retrait de la ligne qui commence là. */
+function indentAt(text: string, at: number): string {
+  let from = at;
+  while (from && (text[from - 1] === " " || text[from - 1] === "\t")) from--;
+  return !from || text[from - 1] === "\n" ? text.slice(from, at) : "";
 }
 
-const TIGHT_END = /[\p{L}\p{N}.,;:!?…%$}\])”’»]$/u, TIGHT_START = /^[\p{L}\p{N}$\\{[(“‘«]/u;
-/** Deux mots, ou la fin d'une phrase et le début d'une autre, se séparent toujours. */
-const GLUED = /(?:[\p{L}\p{N}] [\p{L}\p{N}]|[.!?…]["'”’»)\]}]* \p{L})$/u;
+interface Lines { from: number; to: number }
+/** Un bout gardé, sans les blancs qui le bordent, et sa place dans le texte
+ * d'avant l'agent et dans le texte vivant. Là où il n'est pas (`at`), c'est
+ * l'endroit où il viendrait ; un bout que l'agent a remplacé a la place de ce
+ * qui le remplace. */
+interface Place extends Lines { at: boolean }
+interface Kept { text: string; base: Place; now: Place }
 
-/** Ce qui sépare deux bouts : rien, une espace, une ligne, un paragraphe. */
-function gap(space: string): number {
-  const lines = space.split("\n").length - 1;
-  return lines ? Math.min(lines, 2) + 1 : space ? 1 : 0;
-}
-
-/** Raccord entre deux bouts que l'agent séparait : ni mots collés, ni double
- * espace, ni paragraphes soudés. */
-function join(text: string, next: string, gone: string): string {
-  const tail = tailSpace(text), head = /^\s*/.exec(next)![0];
-  // La ligne vide qui les séparait peut être à cheval : son début dans l'un des
-  // bouts, sa fin dans ce qui s'en va.
-  const between = Math.max(GLUED.test(`${text.slice(-8)} ${next[0] ?? ""}`) ? 1 : 0, ...((tail + gone + head).match(/\s+/g) ?? []).map(gap));
-  const wide = Math.max(gap(tail), gap(head), between);
-  // Rien ne les séparait, ou la ponctuation se colle d'elle-même au mot.
-  if (!wide || (!tail && !head && between === 1 && !(TIGHT_END.test(text) && TIGHT_START.test(next)))) return text + next;
-  const space = gap(tail) === wide ? tail : gap(head) === wide ? head : ["", " ", "\n", "\n\n"][wide]!;
-  return text.slice(0, text.length - tail.length) + space + next.slice(head.length);
-}
-
-/** Un paragraphe qui revient et celui que l'auteur a écrit à côté restent deux
- * paragraphes ; deux lignes, deux lignes. Le vide qui doit les séparer se pose
- * entre eux comme un bout de l'agent : il s'en va, et leur raccord en tient
- * compte. */
-function keptApart(pieces: readonly Piece[], {fromA, fromB}: ReviewRange, base: string, text: string): Piece[] {
-  const out: Piece[] = [];
-  let a = fromA, b = fromB, last: {back: boolean; after: number} | null = null;
-  for (const piece of pieces) {
-    let from = b;
-    if (!piece.cut) b += piece.text.length;
-    if (inBase(piece)) {
-      from = a;
-      for (let left = inkLength(piece.text); left > 0; a++) if (!isBlank(base.charCodeAt(a))) left--;
-    }
-    if (!blank(piece.text)) {
-      const back = piece.cut === AGENT && inBase(piece);
-      if (back || fresh(piece)) {
-        const lines = last && last.back !== back ? Math.min(last.after, gapAt(back ? base : text, from)) : 0;
-        if (lines > 1) out.push(live("\n".repeat(lines - 1), AGENT));
-        last = {back, after: back ? gapAt(base, a) : gapAt(text, b)};
-      } else if (!piece.cut && piece.who === ORIGINAL) last = null;
-    }
-    out.push(piece);
+/** Où sont, dans le texte vivant, les mots que l'agent a mis à la place d'autres. */
+function replacements(pieces: readonly Piece[]): Map<number, Lines> {
+  const out = new Map<number, Lines>();
+  let at = 0;
+  for (const {text, who, cut, swap} of pieces) {
+    if (cut) continue;
+    const from = at + text.length - text.trimStart().length, to = at + text.trimEnd().length;
+    at += text.length;
+    if (who === AGENT && to > from) for (const id of swap) out.set(id, {from: out.get(id)?.from ?? from, to});
   }
   return out;
 }
 
-/** Le texte tel qu'il serait sans l'agent. */
-function withoutAgent(pieces: readonly Piece[]): string {
-  let text = "", gone = "", last: Piece | null = null, pulled = false;
-  for (const piece of pieces) {
-    if (!piece.cut && piece.who === AGENT) { gone += piece.text; continue; }
-    if (piece.cut && piece.cut !== AGENT) { pulled = true; continue; }
-    // Deux bouts voisins dans le texte vivant se raccordent déjà ; là où
-    // l'auteur n'a rien touché, le texte d'origine revient au caractère près.
-    const mixed = own(piece) || (!!last && own(last));
-    const seam = gone ? pulled || mixed : (piece.cut || last?.cut) && mixed;
-    if (!seam) text += piece.text;
-    else text = text ? join(text, piece.text, gone) : piece.text.trimStart();
-    last = piece; gone = ""; pulled = false;
-  }
-  // Une phrase de l'auteur restée seule sur la ligne de l'agent garde sa fin de ligne.
-  if (!last || !(pulled || own(last)) || gap(tailSpace(gone)) < 2) return text;
-  return text.replace(/[^\S\n]+$/, "") + (text.endsWith("\n") ? "" : "\n");
-}
-
-/** Un passage sans l'agent, raccordé au texte qui l'entoure : une ligne vide
- * peut tenir pour moitié dans le passage, pour moitié dehors. */
-function passageWithoutAgent(head: string, pieces: readonly Piece[], tail: string): string {
-  let ink = head.length;
-  while (ink && isBlank(head.charCodeAt(ink - 1))) ink--;
-  // Quelques signes suffisent à juger d'un raccord.
-  const left = head.slice(Math.max(0, ink - 8)), right = /^\s*\S?/.exec(tail)![0];
-  const whole = withoutAgent([live(left, ORIGINAL), ...pieces, live(right, ORIGINAL)].filter((piece) => piece.text));
-  return whole.startsWith(left) && whole.endsWith(right) && whole.length >= left.length + right.length
-    ? whole.slice(left.length, whole.length - right.length) : withoutAgent(pieces);
-}
-
-/** Lit l'histoire d'une revue. */
-export function readReview(history: ReviewHistory) {
-  const pieces = follow(history);
-
-  /** Reste-t-il quelque chose de l'agent à décider ? */
-  const agentLeft = (): boolean => pieces.some((piece) => byAgent(piece) && !(piece.cut && piece.mine) && !blank(piece.text));
-
-  /** Refuse un passage, ou tout ce que l'agent a fait. */
-  const refuse = (range?: ReviewRange): AgentRefusal => {
-    const {base, live} = history, size = live.length;
-    const from = range ? Math.min(range.fromB, size) : 0;
-    const to = range ? Math.max(from, Math.min(range.toB, size)) : size;
-    const before = range ? base.slice(range.fromA, range.toA) : base, after = live.slice(from, to);
-    let inside = range ? cutOut(pieces, {...range, fromB: from, toB: to}, base) : pieces;
-    // Deux paragraphes finissent par la même ligne (`\end{figure}`) : la revue
-    // et le suivi ne disent pas toujours laquelle est la nouvelle. La revue a
-    // raison, c'est elle qu'on voit.
-    if (range) inside = retell(inside, before) ? spaced(inside, before) : realign(between(splitAt(pieces, [from, to]), from, to), {...range, fromB: from, toB: to}, base, live);
-    const agent = inside.some((piece) => byAgent(piece) && !blank(piece.text));
-    const kept = agent && inside.some((piece) => own(piece) && !blank(piece.text));
-    if (!range) {
-      const text = withoutAgent(keptApart(inside, {fromA: 0, toA: base.length, fromB: 0, toB: size}, base, live));
-      return {text, base: text, agent, kept};
-    }
-    // L'auteur n'a rien fait ici : l'ancien passage revient tel quel.
-    if (!inside.some((piece) => (own(piece) || (piece.cut && piece.cut !== AGENT)) && !blank(piece.text)))
-      return {text: live.slice(0, from) + before + live.slice(to), base, agent, kept};
-    // Un passage est fait de lignes entières : il ne se soude pas à la suivante.
-    const passage = passageWithoutAgent(live.slice(0, from), keptApart(inside, {...range, fromB: from, toB: to}, base, live), live.slice(to)), lines = (before || after).endsWith("\n");
-    const put = (head: string, tail: string): string => head + passage + (lines && passage && tail && !passage.endsWith("\n") ? "\n" : "") + tail;
-    return {text: put(live.slice(0, from), live.slice(to)), base: put(base.slice(0, range.fromA), base.slice(range.toA)), agent, kept};
+/** Les bouts gardés, raccordés. Loin de l'auteur, le texte d'avant l'agent
+ * revient au caractère près ; loin de l'agent, le texte vivant reste tel quel.
+ * Là où les deux ont écrit : ni mots collés, ni paragraphes soudés, ni ligne vide
+ * que personne n'a voulue. */
+function assemble(pieces: readonly Piece[], base: string, now: string): string {
+  const replaced = replacements(pieces);
+  let out = "", last: Kept | null = null;
+  let atBase = 0, atNow = 0;
+  // Depuis le dernier bout gardé : l'un et l'autre sont passés ; vides de l'auteur.
+  let agent = false, author = false, own = 0;
+  // Le plus grand vide qu'il y avait là dans un texte.
+  const between = (text: string, a: Place, b: Place): number =>
+    Math.max(widest(text.slice(a.to, b.from)), a.at ? gapAt(text, a.to) : 0, b.at ? gapAt(text, b.from) : 0);
+  const seam = (next: Kept): string => {
+    if (!last) return agent || author ? "" : base.slice(0, next.base.from);
+    const inBase = !last.base.at && !next.base.at;
+    if (inBase && !author) return base.slice(last.base.to, next.base.from);
+    if (!last.now.at && !next.now.at && !agent) return now.slice(last.now.to, next.now.from);
+    // Le plus petit des deux : le plus grand serait une coupure de l'agent, ou une
+    // ligne vide que l'auteur vient de fermer.
+    let wide = Math.max(own, Math.min(between(base, last.base, next.base), between(now, last.now, next.now)));
+    // Ce que l'auteur a écrit au bout d'une ligne y reste ; sauf derrière un
+    // commentaire, qui l'avalerait.
+    const beside = next.base.at ? gapAt(now, next.now.from) : last.base.at ? gapAt(now, last.now.to) : wide;
+    if (wide === 2 && own < 2 && beside < 2 && !COMMENTED.test(out)) wide = beside;
+    if (wide > 1) return (wide === 2 ? "\n" : "\n\n") + (next.now.at ? indentAt(base, next.base.from) : indentAt(now, next.now.from));
+    // Une espace, sauf devant une ponctuation, qui se colle d'elle-même au mot.
+    const gone = inBase ? base.slice(last.base.to, next.base.from) : "·";
+    return (blank(gone) ? !!gone : TIGHT_END.test(out) && TIGHT_START.test(next.text)) ? " " : "";
   };
-
-  return {agentLeft, refuse};
+  for (const piece of pieces) {
+    const inBase = piece.who === ORIGINAL, inNow = !piece.cut, size = piece.text.length, a = atBase, b = atNow;
+    if (inBase) atBase += size;
+    if (inNow) atNow += size;
+    const mine = piece.cut ? piece.cut !== AGENT : piece.who === AUTHOR;
+    if (byAgent(piece)) agent = true;
+    if (mine) author = true;
+    if (piece.cut ? mine : piece.who === AGENT) continue;
+    const ink = piece.text.trim(), lead = ink ? piece.text.length - piece.text.trimStart().length : size;
+    if (mine) own = Math.max(own, gap(piece.text.slice(0, lead)));
+    if (!ink) continue;
+    const instead = piece.swap.map((id) => replaced.get(id)).find((place) => place);
+    const next: Kept = {
+      text: ink,
+      base: inBase ? {from: a + lead, to: a + lead + ink.length, at: false} : {from: a, to: a, at: true},
+      now: inNow ? {from: b + lead, to: b + lead + ink.length, at: false} : instead ? {...instead, at: false} : {from: b, to: b, at: true},
+    };
+    out += seam(next) + ink;
+    last = next; agent = byAgent(piece); author = mine; own = mine ? gap(piece.text.slice(lead + ink.length)) : 0;
+  }
+  if (!last) return "";
+  if (!last.base.at && !author) return out + base.slice(last.base.to);
+  if (!last.now.at && !agent) return out + now.slice(last.now.to);
+  return out + (tailSpace(now) || tailSpace(base));
 }
 
-export type ReviewReader = ReturnType<typeof readReview>;
+// ── Reporter ce que l'auteur a écrit ──────────────────────────────────────────
+
+const shift = (changes: readonly TextChange[], a: number, b: number): TextChange[] =>
+  changes.map(({fromA, toA, fromB, toB}) => ({fromA: fromA + a, toA: toA + a, fromB: fromB + b, toB: toB + b}));
+
+/** Du code se garde tel quel, blancs compris : ses bouts sont des lignes entières,
+ * ou des mots dans une ligne. */
+function assembleCode(pieces: readonly Piece[], base: string, now: string): string {
+  const opens = (text: string, at: number): boolean => !at || text[at - 1] === "\n";
+  let out = "", atBase = 0, atNow = 0, unclosed = false;
+  for (const piece of pieces) {
+    const opening = piece.cut ? opens(base, atBase) : opens(now, atNow);
+    if (piece.who === ORIGINAL) atBase += piece.text.length;
+    if (!piece.cut) atNow += piece.text.length;
+    if (piece.cut ? piece.cut !== AGENT : piece.who === AGENT) continue;
+    // La dernière ligne d'un texte peut n'avoir pas de saut de ligne.
+    out += (unclosed && opening ? "\n" : "") + piece.text;
+    unclosed = !out.endsWith("\n") && ((piece.who === ORIGINAL && atBase === base.length) || (!piece.cut && atNow === now.length));
+  }
+  return out;
+}
+
+/** L'écart mot à mot de deux textes, qui met chaque paragraphe en face de celui
+ * que la revue lui donne : deux figures finissent par la même ligne, et les mots
+ * seuls ne disent pas laquelle est la nouvelle. */
+function wordsBetween(a: string, b: string, passages: readonly ReviewPassage[] | undefined): TextChange[] {
+  if (!passages) return diffWords(a, b);
+  const ranges = passages.flatMap((passage) => passage.ranges).sort((x, y) => x.fromB - y.fromB || x.fromA - y.fromA || x.toB - y.toB);
+  const out: TextChange[] = [];
+  let atA = 0, atB = 0;
+  const read = (toA: number, toB: number): void => {
+    const was = a.slice(atA, toA), is = b.slice(atB, toB);
+    if (was !== is) out.push(...(was && is ? shift(diffWords(was, is), atA, atB) : [{fromA: atA, toA, fromB: atB, toB}]));
+    atA = toA; atB = toB;
+  };
+  for (const {fromA, toA, fromB, toB} of ranges) {
+    if (fromA < atA || fromB < atB) return diffWords(a, b);
+    read(fromA, fromB);
+    read(toA, toB);
+  }
+  read(a.length, b.length);
+  return out;
+}
+
+/** Rang de la dernière borne qui ne dépasse pas cette position. */
+function boundBefore(bounds: readonly number[], at: number): number {
+  let low = 0, high = bounds.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (bounds[middle]! <= at) low = middle; else high = middle - 1;
+  }
+  return low;
+}
+
+/** Ces lignes, sans les blancs qui les suivent. */
+const trimmed = (text: string, from: number, to: number): Lines => ({from, to: from + text.slice(from, to).trimEnd().length});
+const nextInk = (text: string, at: number): number => { while (at < text.length && isBlank(text.charCodeAt(at))) at++; return at; };
+const inkBefore = (text: string, at: number): number => { while (at && isBlank(text.charCodeAt(at - 1))) at--; return at; };
+const flip = (changes: readonly TextChange[]): TextChange[] => changes.map(({fromA, toA, fromB, toB}) => ({fromA: fromB, toA: toB, fromB: fromA, toB: toA}));
+
+/** Ce que l'agent a fait d'un texte. L'auteur tape, cela ne change pas. */
+interface Written {
+  readonly base: string; readonly left: string; readonly read: ReadPassages | undefined;
+  readonly changes: readonly TextChange[];
+  /** Paragraphes et phrases qu'il a changés de place. */
+  readonly moves: readonly Move[];
+  /** Débuts de paragraphe de `left`. */
+  readonly bounds: readonly number[];
+  readonly code: boolean;
+}
+function written(base: string, left: string, read?: ReadPassages, code = false): Written {
+  const passages = read?.(base, left), changes = code ? diffCode(base, left) : wordsBetween(base, left, passages);
+  return {base, left, read, code, changes, moves: passages ? movesBetween(base, left, passages, changes) : [], bounds: paragraphBounds(left)};
+}
+
+// ── Ce qui a changé de place ──────────────────────────────────────────────────
+
+/** Un paragraphe (`whole`) ou une phrase que l'on retrouve ailleurs : où c'était,
+ * où c'est, et l'endroit du premier texte où le mettre. */
+interface Move { gone: Lines; come: Lines; at: number; whole: boolean }
+
+/** En deçà, une phrase identique ailleurs n'est pas la même. */
+const WORDS_TO_MOVE = 5;
+
+/** Les paragraphes que la revue dit déplacés, puis les phrases reprises mot pour
+ * mot ailleurs. */
+function movesBetween(a: string, b: string, passages: readonly ReviewPassage[], changes: readonly TextChange[]): Move[] {
+  const out: Move[] = [];
+  for (const {ranges, moved} of passages) {
+    const gone = moved && ranges.find(({fromB, toB}) => fromB === toB), come = moved && ranges.find(({fromA, toA}) => fromA === toA);
+    if (gone && come) out.push({gone: trimmed(a, gone.fromA, gone.toA), come: trimmed(b, come.fromB, come.toB), at: come.fromA, whole: true});
+  }
+  const paragraphs = [...out], waiting = new Map<string, Lines[]>();
+  const each = (text: string, side: "gone" | "come", from: number, to: number, visit: (place: Lines, words: string) => void): void => {
+    if (to - from < WORDS_TO_MOVE * 2) return;
+    const bounds = sentenceBounds(text);
+    for (let k = boundBefore(bounds, from); k + 1 < bounds.length && bounds[k]! < to; k++) {
+      const place = trimmed(text, nextInk(text, bounds[k]!), bounds[k + 1]!);
+      if (place.from < from || place.to > to || paragraphs.some((move) => place.from >= move[side].from && place.to <= move[side].to)) continue;
+      const words = squeeze(text.slice(place.from, place.to));
+      if (countWords(words) >= WORDS_TO_MOVE) visit(place, words);
+    }
+  };
+  for (const {fromA, toA} of changes) each(a, "gone", fromA, toA, (place, words) => { waiting.set(words, [...(waiting.get(words) ?? []), place]); });
+  if (waiting.size) for (const {fromA, fromB, toB} of changes) each(b, "come", fromB, toB, (come, words) => {
+    const gone = waiting.get(words)?.shift();
+    if (gone) out.push({gone, come, at: fromA, whole: false});
+  });
+  return out;
+}
+
+/** Où est ce paragraphe, ou cette phrase, une fois ces changements faits. Un
+ * autre ajouté juste avant ou juste après n'en fait pas partie (`bounds` : ceux du
+ * second texte). Null s'il a fondu dans un voisin. */
+function follow({from, to}: Lines, changes: readonly TextChange[], bounds: readonly number[]): Lines | null {
+  let start = from, end = to;
+  for (const {fromA, toA, fromB, toB} of changes) {
+    if (toA < from || (toA === from && fromA < toA)) { start = from + toB - toA; end = to + toB - toA; continue; }
+    if (fromA > to || (fromA === to && fromA < toA)) break;
+    if (fromA < from || toA > to) return null;
+    end = to + toB - toA;
+    if (toA === from) start = Math.max(fromB, bounds[boundBefore(bounds, toB)]!);
+    if (fromA === to) end = Math.min(toB, bounds[boundBefore(bounds, fromB) + 1] ?? toB);
+  }
+  return end > start ? {from: start, to: end} : null;
+}
+
+interface Reword extends Lines { words: string }
+function reword(text: string, places: readonly Reword[]): string {
+  let out = "", done = 0;
+  for (const {from, to, words} of [...places].sort((x, y) => x.from - y.from || x.to - y.to)) { out += text.slice(done, from) + words; done = Math.max(done, to); }
+  return out + text.slice(done);
+}
+
+/** Ce morceau ôté de sa place, et ces mots posés à `at` avec les blancs que
+ * l'auteur a mis autour (`before`, `after`). Il part, et se pose, du côté du
+ * voisin dont il est le plus près. */
+function carry(text: string, place: Lines, at: number, words: string, before: string, after: string): Reword[] {
+  const start = inkBefore(text, place.from), next = nextInk(text, place.to), to = nextInk(text, at);
+  // Il y est déjà.
+  if (at >= start && at <= next) return [];
+  return [
+    next === text.length || gap(text.slice(start, place.from)) < gap(text.slice(place.to, next)) ? {from: start, to: place.to, words: ""} : {from: place.from, to: next, words: ""},
+    to === text.length || gap(before) < gap(after) ? {from: at, to: at, words: before + words} : {from: to, to, words: words + after},
+  ];
+}
+
+/** L'auteur a déplacé un paragraphe ou une phrase que l'agent avait retouchés :
+ * l'ancien texte le suit. Rend ce que l'agent a fait comme s'il l'avait trouvé à
+ * sa nouvelle place. */
+function carried(did: Written, now: string, author: readonly TextChange[]): Written | null {
+  const {base, left, read, changes, moves: earlier} = did;
+  // Rien ne change de place sans partir d'un endroit et venir à un autre.
+  if (!read || !author.some(({fromA, toA}) => countWords(left.slice(fromA, toA)) >= WORDS_TO_MOVE)
+    || !author.some(({fromB, toB}) => countWords(now.slice(fromB, toB)) >= WORDS_TO_MOVE)) return null;
+  const mine = read(left, now), moves = movesBetween(left, now, mine, wordsBetween(left, now, mine)), back = flip(changes);
+  const inBase: Reword[] = [], inLeft: Reword[] = [];
+  for (const {gone, come, at: near, whole} of moves) {
+    if (!back.some(({fromA, toA}) => fromA <= gone.to && toA >= gone.from)) continue;
+    const next = nextInk(now, come.to), start = inkBefore(now, come.from), at = inkBefore(left, near);
+    const before = now.slice(start, come.from) || "\n\n", after = next < now.length ? now.slice(come.to, next) : "\n\n";
+    inLeft.push(...carry(left, gone, at, left.slice(gone.from, gone.to), before, after));
+    // L'agent l'avait peut-être déplacé lui-même : l'ancien part alors d'ailleurs.
+    const old = earlier.find((move) => move.come.from <= gone.from && gone.to <= move.come.to)?.gone ?? follow(gone, back, whole ? paragraphBounds(base) : sentenceBounds(base));
+    if (!old || blank(base.slice(old.from, old.to))) continue;
+    // Derrière ce qui le précède, avant ce que l'agent a pu y retirer.
+    let to = at;
+    for (const {fromA, toA, toB} of back) {
+      if (fromA >= at) break;
+      to = toA > at ? toB : at + toB - toA;
+      if (toA > at) break;
+    }
+    if (whole && gapAt(base, to) < gapAt(left, at)) to = inkBefore(base, paragraphBounds(base).find((bound) => bound >= to) ?? base.length);
+    inBase.push(...carry(base, trimmed(base, old.from, old.to), to, base.slice(old.from, old.to).trimEnd(), before, after));
+  }
+  return inLeft.length ? written(reword(base, inBase), reword(left, inLeft), read) : null;
+}
+
+/** L'auteur a écrit dans un paragraphe ou une phrase que l'agent avait déplacés :
+ * ses mots y vont, où que ce soit. Rend ce que l'agent a fait comme s'il les y
+ * avait trouvés. */
+function intoMoved({base, left, read, moves}: Written, now: string, author: readonly TextChange[]): Written | null {
+  if (!read || !moves.length) return null;
+  const inBase: Reword[] = [], inLeft: Reword[] = [];
+  for (const {gone, come, whole} of moves) {
+    if (!author.some(({fromA, toA}) => fromA <= come.to && toA >= come.from)) continue;
+    const there = follow(come, author, whole ? paragraphBounds(now) : sentenceBounds(now));
+    const found = left.slice(come.from, come.to), words = there ? now.slice(there.from, there.to).trimEnd() : "";
+    if (!words || words === found) continue;
+    const old = base.slice(gone.from, gone.to);
+    inBase.push({...gone, words: old === found ? words : report(written(old, found), words, diffWords(found, words)).trimEnd()});
+    inLeft.push({...come, words});
+  }
+  // Chacun y est à sa place : ils ne se cherchent plus ailleurs.
+  return inBase.length ? {...written(reword(base, inBase), reword(left, inLeft), read), moves: []} : null;
+}
+
+/** Reporte dans le texte sans l'agent ce que l'auteur a écrit (`author`, de
+ * `left` à `now`), paragraphe par paragraphe ; ceux qui se touchent se lisent
+ * ensemble. Loin de ce que l'agent a fait, ses mots y viennent tels quels. */
+function report({base, left, changes: agent, bounds, code}: Written, now: string, author: readonly TextChange[]): string {
+  const spots = [...agent.map((change, k) => ({from: change.fromB, to: change.toB, agent: k, author: -1})), ...author.map((change, k) => ({from: change.fromA, to: change.toA, agent: -1, author: k}))]
+    .map(({from, to, ...rest}) => {
+      const first = boundBefore(bounds, from), last = boundBefore(bounds, to);
+      // Ce qui s'ajoute ou s'en va devant un paragraphe se lit avec lui.
+      return {...rest, from: bounds[first]!, to: bounds[last] === to && from < to ? to : bounds[last + 1] ?? left.length};
+    }).sort((x, y) => x.from - y.from || x.to - y.to);
+  const grown = (changes: readonly TextChange[]): number => changes.reduce((sum, {fromA, toA, fromB, toB}) => sum + toB - fromB - toA + fromA, 0);
+  const byPlace = (x: TextChange, y: TextChange): number => x.fromB - y.fromB || x.fromA - y.fromA;
+  const cut = code ? lineBounds : sentenceBounds, join = code ? assembleCode : assemble;
+  let out = "", atBase = 0, atLeft = 0, atNow = 0;
+  for (let i = 0; i < spots.length;) {
+    const from = spots[i]!.from, theirs: TextChange[] = [], mine: TextChange[] = [];
+    let to = from;
+    for (; i < spots.length && spots[i]!.from <= to; i++) {
+      const spot = spots[i]!;
+      to = Math.max(to, spot.to);
+      if (spot.agent >= 0) theirs.push(agent[spot.agent]!); else mine.push(author[spot.author]!);
+    }
+    const same = left.slice(atLeft, from), a = atBase + same.length, b = atNow + same.length;
+    atBase = a + to - from - grown(theirs); atNow = b + to - from + grown(mine); atLeft = to;
+    const was = base.slice(a, atBase), is = now.slice(b, atNow), found = left.slice(from, to);
+    out += same;
+    if (!mine.length) out += was;
+    else if (!theirs.length) out += is;
+    else out += join(resolve(authorWrote(agentWrote(was, found, shift(theirs.sort(byPlace), -a, -from)), shift(mine.sort(byPlace), -from, -b), found, is, cut), cut), was, is);
+  }
+  return out + left.slice(atLeft);
+}
+
+let recent: Written | null = null;
+function follows(base: string, left: string, now: string, read: ReadPassages | undefined, code: boolean): string {
+  if (left === now) return base;
+  if (base === left) return now;
+  if (recent?.base !== base || recent.left !== left || recent.read !== read || recent.code !== code) recent = written(base, left, read, code);
+  let did = recent, author = code ? diffCode(left, now) : diffWords(left, now);
+  // Un paragraphe changé de place emporte son ancien texte, ou les mots de
+  // l'auteur : l'histoire se relit comme si l'agent l'avait trouvé là.
+  for (const placed of [carried, intoMoved]) {
+    const next = placed(did, now, author);
+    if (next) { did = next; author = diffWords(did.left, now); }
+  }
+  return report(did, now, author);
+}
+
+/** L'histoire se relit à chaque enregistrement, et seule sa fin change : on
+ * repart de la dernière étape commune. */
+interface Stage { base: string; left: string; now: string; out: string }
+let known: readonly Stage[] = [];
+
+export function textWithoutAgent({since, writes, live: last, passages, code = false}: ReviewHistory): string {
+  const stages: Stage[] = [], past = known;
+  let {base, text: left} = since;
+  const reach = (now: string): void => {
+    const before = past[stages.length];
+    const out = before && before.base === base && before.left === left && before.now === now ? before.out : follows(base, left, now, passages, code);
+    stages.push({base, left, now, out});
+    base = out;
+  };
+  for (const {before, after} of writes) { reach(before); left = after; }
+  reach(last);
+  known = stages;
+  return base;
+}

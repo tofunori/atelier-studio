@@ -45,10 +45,10 @@
 //       masqué ne défile pas.
 //     shownLines: () => ({from, to}) | null, // OPTIONNEL — lignes que montre
 //       la vue qui remplace l'éditeur (Lecture) ; null quand on voit l'éditeur.
-//     readReview: (history) => ({agentLeft, refuse}), // OPTIONNEL — qui a
-//       écrit quoi dans la revue cumulée (studio/core/review_authors.ts).
-//       Sans lui, refuser remet le texte d'avant, retouches de l'auteur
-//       comprises.
+//     textWithoutAgent: (history) => text, // OPTIONNEL — le texte sans ce que
+//       l'agent y a fait (studio/core/review_authors.ts), auquel la revue
+//       cumulée se compare. Sans lui, elle se compare au texte d'avant l'agent,
+//       et refuser reprend aussi les retouches de l'auteur.
 const createDiffVersions = function(opts){
   const { getCm, path, notify, els, restoreText, onMarks, onNavigate, shownLines } = opts;
   const launchParams = (() => {
@@ -66,7 +66,9 @@ const createDiffVersions = function(opts){
   let baseVersion = null; // {before,ts,head?,sha?}
   let shown = false, marks = [];
   let changePts = [], changeAt = 0; // positions {pos, ch} des changements + index courant
-  let extCmp = null; // comparaison ponctuelle depuis l'historique : {before, label}
+  // Comparaison affichée : {before, label}. `follow` : dans la revue cumulée, ce
+  // que `before` devient quand l'auteur tape.
+  let extCmp                                                                                                     = null;
   const curVersion = () => extCmp || baseVersion;
   let headText = null, headSha = "", baseTs = 0; // ts (ms) du commit-base
   let baseGitLocked = false;
@@ -603,6 +605,7 @@ const createDiffVersions = function(opts){
     if(!v || !cm) return;
     clearMarks(); changePts = []; reviewWords = null;
     const after = cm.getValue();
+    if(extCmp?.follow) extCmp.before = extCmp.follow(after);
     // cm6 : le diff se rend NATIVEMENT (showMergeDiff) et applyRender ne
     // tourne jamais — mais la vue Lecture a quand même besoin des marques en
     // termes de source. On laisse donc la distribution async se dérouler,
@@ -618,7 +621,7 @@ const createDiffVersions = function(opts){
       // L'éditeur garde en place la ligne qu'on lit pendant qu'il ouvre la
       // revue (l'ancien texte s'insère, les zones inchangées se replient).
       changePts = cm.showMergeDiff(v.before, individualReview
-        ? {onDecision: !tt ? decideReview : null, individual: true, anchored: true, onLatest: () => showStep(interList().length - 1), onCurrent}
+        ? {onDecision: !tt ? decideReview : null, individual: true, anchored: true, onLatest: () => showStep(interList().length - 1), onCurrent, follow: extCmp?.follow}
         : undefined) || [];
       changeAt = 0;
       if(changePts.length){
@@ -636,7 +639,7 @@ const createDiffVersions = function(opts){
       // les yeux s'il y en a un (rien ne bouge), sinon le plus proche. Aller au
       // premier renvoyait en tête du chapitre après chaque décision.
       if(changePts.length && navigate) gotoChange(changeAt, true, from == null);
-      else if(typeof cm.setReviewFocus === "function") cm.setReviewFocus(changePts[changeAt]?.ch ?? null);
+      else cm.focusPassage?.(changeAt);
       nativeShown = true;
     }
     const wsn = (s        ) => s.replace(/\s+/g, " ").trim();
@@ -811,7 +814,13 @@ const createDiffVersions = function(opts){
   let reviewWords                                          = null;
   let reviewBusy = false;
 
-  let reviewUndo                                                                                               = null;
+  /** Une décision à reprendre : le texte d'avant, celui qu'elle a donné, l'ancien
+   * texte. `step` : l'intervention qui portait le passage. `closed` : elle a
+   * refermé la revue. */
+
+  let reviewUndo                  = null;
+  /** Les derniers refus, pour ⌘Z : elle rend le texte, et son passage avec lui. */
+  const refusals             = [], MAX_REFUSALS = 20;
   /** Décision d'avant, textes en main : le journal ne garde que ce qu'il cite. */
   function decidedBefore(id        )          {
     const choice = journal.decision(id);
@@ -829,14 +838,12 @@ const createDiffVersions = function(opts){
   /** Décide le bloc courant (celui de ‹ ⌥↑/⌥↓ ›) sans bouton dans le texte. */
   function decideCurrent(kind        ){
     const cm = getCm();
-    if(!cm || !shown || tt || reviewBusy || !changePts.length || typeof cm.decideMergeChunk !== "function") return;
+    if(!cm || !shown || tt || reviewBusy || !changePts.length || typeof cm.decidePassage !== "function") return;
     // Loin de tout passage, la touche amène d'abord le plus proche.
     if(!isChangeSeen(cm)){ gotoChange(nearestChange(cm), true); return; }
-    // Le passage courant peut avoir été choisi au clic (revue ancrée) : l'hôte
-    // fait foi ; repli sur ‹ › si l'hôte ne sait pas.
-    const live = typeof cm.currentReviewOffset === "function" ? cm.currentReviewOffset() : null;
-    const target = changePts[Math.max(0, Math.min(changePts.length - 1, changeAt))];
-    const decision = cm.decideMergeChunk(kind, live != null ? live : (target ? target.ch : undefined));
+    // Le passage courant peut avoir été choisi au clic (revue ancrée) : l'éditeur
+    // fait foi.
+    const at = cm.currentPassage?.() ?? -1, decision = cm.decidePassage(kind, at < 0 ? changeAt : at);
     if(decision) void decideReview(decision);
   }
   let undoTimer                               = null;
@@ -857,27 +864,38 @@ const createDiffVersions = function(opts){
     if(undoTimer){ clearTimeout(undoTimer); undoTimer = null; }
     if(undoButton) undoButton.hidden = true;
   }
-  /** Qui a écrit quoi dans la revue cumulée : `base` face à `live`. `last` :
-   * décision que l'on s'apprête à enregistrer. Null sans écriture d'agent. */
-  function reviewAuthors(span                      , base        , live        , last = null){
-    if(typeof opts.readReview !== "function" || !span) return null;
-    // L'éditeur lit tout en fins de ligne simples ; le disque, pas toujours.
-    const lf = (text) => text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
-    const writes = [], decided = [];
-    const decide = (choice                                     ) => { if(choice) decided.push({after: writes.length - 1, base: lf(choice.base), text: lf(choice.text)}); };
+  // L'éditeur lit tout en fins de ligne simples ; le disque, pas toujours.
+  const lines = (text        ) => text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+  /** Revue cumulée : ce que serait un texte sans ce que l'agent y a fait et qui
+   * reste à décider. Ce que l'auteur tape va des deux côtés, il n'a jamais à le
+   * décider. Se lit dans le journal depuis la dernière décision, pas de lettre en
+   * lettre : le chemin suivi au clavier n'y change rien. */
+  function withoutAgent(span               )                           {
+    let since = {base: lines(span[0].before), text: lines(span[0].before)}, writes                                    = [];
     for(const it of span){
-      if(AGENT_SOURCES.has(it.source)) writes.push({before: lf(it.before), after: lf(it.after)});
-      decide(journal.decision(it.id));
+      if(AGENT_SOURCES.has(it.source)) writes.push({before: lines(it.before), after: lines(it.after)});
+      const choice = journal.decision(it.id);
+      if(choice){ since = {base: lines(choice.base), text: lines(choice.text)}; writes = []; }
     }
-    decide(last);
-    try{ return opts.readReview({writes, decided, base: lf(base), live: lf(live)}); }
-    catch(e){ console.error("revue : auteurs illisibles", e); return null; }
+    return live => {
+      if(typeof opts.textWithoutAgent !== "function") return since.base;
+      try{ return opts.textWithoutAgent({since, writes, live, passages: getCm()?.passagesBetween}); }
+      catch(e){ console.error("revue : auteurs illisibles", e); return since.base; }
+    };
   }
+  /** Rien de visible ne sépare ces deux textes. */
+  const settled = (base        , text        )          => equivalent(text, base) || getCm()?.hasPassages?.(base, text) === false;
   /** Décide un passage. Au-dessus de lui, rien ne change de place ; en dessous,
    * le texte remonte. Puis vient le passage suivant. */
   async function decideReview(decision){
     const {fromB = null, toB = null} = decision.range || {}, release = holdPassage(fromB, toB);
     try{ await applyDecision(decision, fromB); }finally{ release(); }
+  }
+  /** Où reprendre une fois le passage tranché : là où il était. Un paragraphe
+   * rendu à sa place d'avant, plus haut, a poussé tout ce qui le suit. */
+  function placeAfter({current, text, range, places})                {
+    if(!range) return null;
+    return places?.some(({fromB}) => fromB < range.fromB) ? text.length - (current.length - range.toB) : range.fromB;
   }
   function holdPassage(from               , to                = from)             {
     const cm = getCm();
@@ -888,13 +906,6 @@ const createDiffVersions = function(opts){
     const cm = getCm(), it = interList()[navMode];
     if(!it || navMode !== interList().length - 1 || cm.getValue() !== decision.current) {notify("Ce passage a changé — afficher la dernière intervention");return;}
     const span = pendingAgentSpan(interList());
-    // Refuser un passage ne défait que ce que l'agent y a fait : une phrase que
-    // l'auteur a tapée au milieu reste. Un passage tout entier de l'auteur
-    // revient, lui, à l'ancien texte.
-    if(decision.kind === "reject" && decision.range){
-      const out = reviewAuthors(span, decision.base, decision.current)?.refuse(decision.range);
-      if(out?.agent) decision = {...decision, text: out.text, base: out.base, kept: out.kept};
-    }
     // Rien à taper pendant que le disque répond ; accepter ne l'attend pas.
     const locked = decision.kind === "reject";
     reviewBusy = true;
@@ -907,12 +918,11 @@ const createDiffVersions = function(opts){
       if(decision.kind === "reject" && (!restoreText || !await restoreText(decision.text))){notify("Refus non enregistré : le fichier a changé ou la sauvegarde a échoué");return;}
       if(cm.getValue() !== decision.current && cm.getValue() !== decision.text){notify("Le document a changé pendant la décision");return;}
       if(decision.kind === "reject") journal.setCurrent(decision.text, Date.now());
-      reviewUndo = {...before, text: decision.current, result: decision.text, kind: decision.kind, at, others: []};
+      const step = span?.filter(one => AGENT_SOURCES.has(one.source)).pop() ?? it;
+      reviewUndo = {...before, text: decision.current, result: decision.text, base: decision.base, kind: decision.kind, at, step: step.id, others: [], closed: false};
       if(cm.getValue() !== decision.text) cm.setValue(decision.text);
-      // Fini aussi quand il ne reste que des passages de l'auteur : ses propres
-      // phrases ne sont pas à accepter.
-      completed = equivalent(liveText(), decision.base)
-        || reviewAuthors(span, decision.base, decision.text, decision)?.agentLeft() === false;
+      completed = reviewUndo.closed = settled(decision.base, liveText());
+      if(decision.kind === "reject" && refusals.push(reviewUndo) > MAX_REFUSALS) refusals.shift();
       journal.decide(it.id, {base: decision.base, text: decision.text, accepted: completed});
       // Revue cumulée entièrement décidée : chaque passage d'agent qu'elle
       // couvrait est décidé avec elle (annulable avec la décision).
@@ -923,11 +933,11 @@ const createDiffVersions = function(opts){
           journal.accept(other);
         }
       }
-      extCmp = {...extCmp, before: decision.base};
+      extCmp = {...extCmp, before: decision.base, follow: span && withoutAgent(span)};
       persist();
       if(!completed){
-        render({from: at});
-        notify(decision.kind === "accept" ? "Passage accepté" : decision.kept ? "Passage refusé, ton texte est gardé" : "Passage refusé");
+        render({from: placeAfter(decision)});
+        notify(decision.kind === "accept" ? "Passage accepté" : "Passage refusé");
         showUndo();
       }
     }catch(e){notify("Décision non enregistrée : sauvegarde indisponible");}finally{
@@ -941,8 +951,7 @@ const createDiffVersions = function(opts){
     // Revue cumulée : il ne reste que des sauvegardes de l'auteur, rien à décider.
     if(span && !pendingAgentSpan(remaining)){
       toggle(false);
-      notify(decision.kind === "accept" ? "Toutes les modifications sont acceptées"
-        : decision.kept ? "Modifications de l'agent refusées, ton texte est gardé" : "Toutes les modifications sont décidées");
+      notify(decision.kind === "accept" ? "Toutes les modifications sont acceptées" : "Toutes les modifications sont décidées");
     } else if(remaining.length){
       // La précédente devient la dernière et se comparera au texte vivant, qui
       // contient déjà les changements que l'on vient d'accepter : les lui
@@ -978,6 +987,26 @@ const createDiffVersions = function(opts){
     if(typeof patched !== "string" || patched === target || equivalent(patched, live)) return null;
     return patched;
   }
+  /** ⌘Z vient de rendre le texte d'avant un refus : le passage est de nouveau à
+   * décider. Sans cela, il passait pour écrit par l'auteur. */
+  function onUndone(){
+    const undo = refusals[refusals.length - 1], cm = getCm();
+    if(!undo || tt || reviewBusy || cm.getValue() !== undo.text) return;
+    refusals.pop();
+    if(undo.closed) for(const {id, previous} of [undo, ...undo.others]) journal.decide(id, previous);
+    const pending = pendingAgentSpan(interList());
+    const step = pending ? pending[pending.length - 1] : journal.steps.find(it => it.id === undo.step);
+    if(!step) return;
+    // Refuser n'avait pas touché à l'ancien texte : c'est celui d'à présent,
+    // décisions prises depuis comprises. Tout accepté depuis : c'est le texte
+    // que le refus avait laissé, et ce passage est seul à décider.
+    const choice = journal.decision(step.id);
+    const base = undo.closed ? undo.base : pending ? withoutAgent(pending)(undo.result) : choice && !choice.accepted ? choice.base : undo.result;
+    journal.decide(step.id, {base, text: undo.text});
+    persist();reviewUndo = null;hideUndo();
+    if(shown || undo.closed || !pending) showStep(interList().length - 1, {from: undo.at});
+    else{ updateTag(); updateNav(); }
+  }
   const undoButton = individualReview && els.group ? document.createElement("button") : null;
   if(undoButton){
     undoButton.id = "diffUndo";undoButton.textContent = "Annuler";undoButton.hidden = true;
@@ -991,7 +1020,7 @@ const createDiffVersions = function(opts){
         if(undo.kind === "reject" && !await restoreText(undo.text)) notify("Annulation non enregistrée : le fichier a changé");
         else {
           cm.setValue(undo.text);
-          if(undo.kind === "reject") journal.setCurrent(undo.text, Date.now());
+          if(undo.kind === "reject"){ journal.setCurrent(undo.text, Date.now()); refusals.pop(); }
           // Passages d'agent décidés avec la revue cumulée, et base transplantée
           // dans l'intervention précédente à la clôture : rendus aussi.
           for(const {id, previous} of [undo, ...undo.others]) journal.decide(id, previous);
@@ -1068,9 +1097,8 @@ const createDiffVersions = function(opts){
     const cm = getCm();
     if(!cm || !shown || tt || reviewBusy || !extCmp || !changePts.length) return;
     const current = cm.getValue();
-    if(kind === "accept"){ void decideReview({kind, current, text: current, base: current}); return; }
-    const out = reviewAuthors(pendingAgentSpan(interList()), extCmp.before, current)?.refuse();
-    void decideReview({kind, current, text: out ? out.text : extCmp.before, base: out ? out.base : extCmp.before, kept: out?.kept});
+    const text = kind === "accept" ? current : extCmp.follow?.(current) ?? extCmp.before;
+    void decideReview({kind, current, text, base: text});
   }
   function updateReviewBar(it){
     if(!reviewBar) return;
@@ -1162,16 +1190,6 @@ const createDiffVersions = function(opts){
     const first = list.findIndex(it => AGENT_SOURCES.has(it.source) && it.status !== "pending-conflict");
     return first < 0 ? null : list.slice(first).filter(it => it.status !== "pending-conflict");
   }
-  /** Base de la revue cumulée : la dernière base ajustée par une décision
-   * (elle porte déjà tout ce qui a été accepté avant elle), sinon le texte
-   * d'avant la première écriture d'agent. */
-  function pendingBase(span               ){
-    for(let k = span.length - 1; k >= 0; k--){
-      const choice = journal.decision(span[k].id);
-      if(choice) return choice.base;
-    }
-    return span[0].before;
-  }
   function showStep(j        , view                                             = {}){
     if(reviewBusy) return;
     hideUndo();
@@ -1180,20 +1198,30 @@ const createDiffVersions = function(opts){
     if(!list.length) return;
     j = Math.max(0, Math.min(list.length - 1, j));
     const it = list[j];
-    let from        , to        , live         ;
+    let from        , to        , live         , follow                                    = null;
     // Dernière intervention : elle se compare TOUJOURS au texte vivant, jamais
-    // à un état historique — les retouches de l'auteur depuis le passage de
-    // l'agent font partie de ce qu'il veut voir, et rien n'est remplacé dans
-    // le buffer (`live`), donc aucun risque pour ses modifications non
-    // sauvegardées. Refuser d'ouvrir (« Sauvegarde tes retouches ») laissait
-    // la comparaison muette dès la première lettre tapée après l'intervention
-    // (Thierry 2026-09-10, methods_en.tex 29/29).
+    // à un état historique. Rien n'est remplacé dans le buffer (`live`), donc
+    // aucun risque pour ses modifications non sauvegardées. Refuser d'ouvrir
+    // (« Sauvegarde tes retouches ») laissait la comparaison muette dès la
+    // première lettre tapée après l'intervention (Thierry 2026-09-10,
+    // methods_en.tex 29/29).
     if(individualReview && j === list.length - 1){
       // Diff unifié (Thierry 2026-10-18) : les modifications de TOUS les
       // passages d'agent pas encore décidés se voient et se décident ici,
       // ensemble — plus d'intervention antérieure en lecture seule.
       const span = pendingAgentSpan(list);
-      from = pendingBase(span || [it]); to = liveText(); live = true;
+      to = liveText(); live = true;
+      follow = span && withoutAgent(span);
+      from = follow ? follow(to) : journal.decision(it.id)?.base ?? it.before;
+      // L'auteur a déjà remis l'ancien texte lui-même, ou seuls des blancs ont
+      // bougé : une revue ouverte sur rien ne dirait rien.
+      if(span && settled(from, to)){
+        for(const one of span) journal.accept(one);
+        persist();
+        toggle(false);
+        notify("Plus rien à décider");
+        return;
+      }
     } else {
       from = it.before; to = it.after; live = liveText() === to;
     }
@@ -1205,7 +1233,7 @@ const createDiffVersions = function(opts){
       cm.setValue(to);   // état APRÈS l'intervention j (origin setValue : pas de dirty)
     }
     if(individualReview){ shown = true; els.tag.classList.add("on"); els.tag.setAttribute("aria-pressed", "true"); cm.setOption("readOnly", !!tt); }
-    extCmp = {before: from,
+    extCmp = {before: from, follow,
       label: "intervention " + (j + 1) + "/" + list.length + " · " + interventionLabel(it)};
     render(view);
   }
@@ -1257,7 +1285,7 @@ const createDiffVersions = function(opts){
     changeAt = Math.max(0, Math.min(changePts.length - 1, k));
     const target = changePts[changeAt];
     // ⌥↩ et ⌥⌫ décident le passage montré, en Lecture aussi.
-    if(typeof cm.setReviewFocus === "function") cm.setReviewFocus(target.ch);
+    cm.focusPassage?.(changeAt);
     // L'hôte peut router la navigation vers une autre vue (Lecture) : s'il
     // prend le changement en charge (true), l'éditeur masqué ne défile pas.
     if(typeof onNavigate === "function" && onNavigate(target.pos.line, changeAt, changePts.length)){
@@ -2342,6 +2370,8 @@ const createDiffVersions = function(opts){
     const now = getCm() ? savedText() : null;
     if(now === null) return;
     clearInterval(waitCm);
+    // Une fois l'éditeur au repos : la revue se redessine.
+    if(individualReview) getCm().on("change", (_cm, change) => { if(change?.origin === "undo") void Promise.resolve().then(onUndone); });
     await restoreVersions();
     // Une version journalisée pendant ce chargement couvre déjà le fichier.
     if(!runtimePushes && journal.current && record(journal.current.text, now, {source: "external-reload", status: "applied"})){

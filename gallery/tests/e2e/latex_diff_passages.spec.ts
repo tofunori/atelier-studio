@@ -74,7 +74,8 @@ test('latex diff passages: a figure added in front of another one and a removed 
     const seen = await passages();
     expect(seen.map(({old, now}) => [read(old), read(now)])).toEqual([
       ['', read(SMOKE)],
-      [read(paragraph(2).split('\n')[0]!), expect.stringContaining('the late summer albedo')],
+      // Aucun mot n'y est parti : pas d'ancien texte.
+      ['', expect.stringContaining('the late summer albedo')],
       [read(paragraph(3)), ''],
     ]);
     await decide(2, 'drop');

@@ -929,29 +929,17 @@ Causes : deux alignements différents, l'un pour l'écran, l'autre pour savoir q
 écrit quoi ; un écart calculé en caractères, alors que deux figures commencent et
 finissent par les mêmes lignes ; tout le texte relu à chaque décision.
 
-**Règles**
-- L'écran (`review_tokens.ts`) et le refus (`review_authors.ts`) partent des mêmes
-  lignes et des mêmes paragraphes (`text_diff.ts` : `diffLines`,
-  `changedParagraphs`). Les lignes d'abord, les mots ensuite, à l'intérieur d'un
-  paragraphe. Dans le doute, c'est l'agent qui a retiré : refuser le rend.
-- Des lignes ajoutées ou retirées glissent jusqu'au début d'un paragraphe, dans
-  les textes ENTIERS (`toParagraphs`), une fois réunis les changements qui se
-  touchent.
-- `@codemirror/merge` retouche ce que rend `diffConfig.override` : un ajout pur de
-  plus de trois signes, dont la première ligne se répète juste après, descend
-  d'une ligne. `pinned()` coupe ces ajouts en deux pour qu'ils restent en place.
-  Il colle aussi en un seul passage deux changements séparés par une seule ligne.
-- Un changement posé SUR une ligne vide donne un passage vide, impossible à
-  décider : il commence toujours à une ligne écrite.
-- `unifiedMergeView` mis à jour sur place garde les vieux blocs (ils sont rangés
-  par changement, avec le texte d'avant) : reconfigurer la revue en entier.
-- D'une décision à l'autre, reprendre l'écart d'avant (`followLines`,
-  `ReviewDiff`, `readReview`). Un passage neuf qui en touche un ancien se relit
-  avec lui : un paragraphe rendu à côté de son retrait restait à décider sans fin.
+**Règles** (réécrites le 2026-12-24 ; le détail de la revue d'un .tex est au §38)
+- L'écran et le refus partent du même écart (`text_diff.ts`) : les lignes d'abord,
+  les paragraphes ensuite, les mots seulement à l'intérieur d'un paragraphe
+  (`passages.ts`). Deux alignements finissent toujours par se contredire.
+- D'une frappe à l'autre, reprendre la lecture d'avant : `Passages` ne relit que les
+  paragraphes qui ont bougé, `written()` ne relit pas ce que l'agent a fait.
+- Un fichier de code garde `unifiedMergeView`. Mis à jour sur place, il conserve les
+  vieux blocs (rangés par changement, avec le texte d'avant) : reconfigurer la revue
+  en entier.
 - Verrouiller la frappe pendant une décision : `readOnly`, jamais `editable`. Une
   page non éditable perd le clavier, et la lettre suivante ne va nulle part.
-- Une ligne vide peut tenir pour moitié dans un passage, pour moitié dehors :
-  raccorder deux morceaux regarde le blanc des deux côtés (`join`, `keptApart`).
 
 Pour vérifier : `review_passages.test.mts` joue la vraie revue sur des histoires au
 hasard, avec des phrases répétées et des figures bâties pareil. Un texte où toutes
@@ -1195,6 +1183,55 @@ Règles relevées dans LibreOffice sur des documents d'essai, pas vérifiées da
 
 Verrouillé par `docx_habillage.spec.ts` (dont soixante pages pleines d'images, et des
 gestes au hasard comparés à une page neuve), `docx_wrap.test.mts` et `docx_pages.test.mts`.
+
+## 38. La revue compare ton texte au même texte sans l'agent (2026-12-24)
+
+Symptômes : trois paragraphes retouchés de suite ne faisaient qu'un passage, à
+prendre ou à refuser en bloc. Ce que Thierry tapait pendant une revue s'y montrait
+comme un changement à décider, et « Tout refuser » l'effaçait. Un paragraphe déplacé
+se lisait supprimé puis ajouté.
+
+**L'état d'une revue, c'est deux textes** : celui qui est ouvert, et le même sans ce
+que l'agent y a fait et qui reste à décider (`textWithoutAgent`, `review_authors.ts`).
+- L'agent écrit : le second ne bouge pas. L'auteur écrit : les deux bougent.
+- Refuser un passage : le texte ouvert y reprend le second. Accepter : l'inverse.
+- Le second se REFAIT à partir du journal (dernière décision, écritures de l'agent
+  depuis, texte ouvert), jamais de touche en touche : un état tenu à la main dérive.
+- Tout le reste en découle. Une règle spéciale de plus dans l'affichage ou dans une
+  décision est le signe que ce second texte est faux : c'est lui qu'il faut corriger.
+
+**Ce qui est à toi, ce qui est à l'agent** quand vous écrivez au même endroit
+- Une phrase à toi reste, même au milieu d'un paragraphe de l'agent. Une phrase
+  mêlée va à celui qui en a écrit le plus.
+- Une ligne que tu as écrite seul est à toi, même sans point : un commentaire, une
+  rangée de tableau, un `\label`.
+- Une figure, une liste, une équation de l'agent reste debout s'il y a de ta prose
+  dedans ; sinon elle part avec tout ce qu'elle contient.
+- Un paragraphe ou une phrase que tu déplaces emporte son ancien texte : la retouche
+  de l'agent y reste à décider.
+- Rien ne se colle derrière un `%`.
+- Dans un fichier de code, la phrase est une LIGNE, gardée avec son retrait
+  (`diffCode`, `assembleCode`). La lire comme de la prose collait un commentaire au
+  bout d'une autre ligne. Les extensions qui se lisent en prose sont dites une fois,
+  dans `surfaces/latex.ts`.
+
+**L'écran** (`tex_review.ts`, `review_row.ts`, `review_anchored.ts`)
+- Un passage se nomme par son RANG. Sa position change à chaque lettre, et deux
+  passages peuvent commencer au même endroit (un paragraphe retiré devant un autre).
+- La rangée de décision s'assoit sur la ligne vide qui suit : elle n'ajoute rien à la
+  page. Elle garde ses boutons quand le rang change (`updateDOM`), sinon le clic en
+  cours se perd.
+- Une décoration en bloc vient d'un `StateField`, jamais d'un `ViewPlugin`. Une
+  décoration posée sur un début de ligne caché par « Texte fluide » ne se dessine pas.
+- Les `eventHandlers` de CodeMirror ne reçoivent pas ce qui se passe dans un widget
+  (`ignoreEvent`) : pour suivre la souris sur l'ancien texte, écouter `contentDOM`.
+- Le style de l'ancien texte est dans `latex_studio.css` : sans `unifiedMergeView`,
+  `@codemirror/merge` n'apporte plus le sien.
+
+Pour vérifier : `review_authors.test.mts` (histoires à deux, au hasard),
+`passages.test.mts` (décider dans n'importe quel ordre rend l'un ou l'autre texte),
+`tex_review.test.mts`, `latex_review.spec.ts`. Quand un cas échoue, écrire d'abord à
+la main ce que le texte devrait être : l'attente se trompe aussi souvent que le code.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

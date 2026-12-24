@@ -34,7 +34,7 @@ export default defineConfig({
     {name: 'chromium', use: {browserName: 'chromium'}},
     {
       name: 'webkit-scroll',
-      testMatch: /(editor_cm6_scroll|latex_diff_place|latex_notes|latex_place|latex_selection)\.spec\.ts/,
+      testMatch: /(editor_cm6_scroll|latex_diff_place|latex_notes|latex_place|latex_review|latex_selection)\.spec\.ts/,
       use: {browserName: 'webkit'},
     },
     {

@@ -570,7 +570,7 @@ for (const engine of ['cm6']) {
         await replaceTextAndSave(page, changed);
         await page.locator('#diffTag').click();
         await expect(page.locator('.cm-review-selection')).toBeVisible();
-        await expect(page.locator('.cm-deletedChunk')).toHaveCount(1);
+        await expect(page.locator('.cm-changedText')).toHaveText(['visibly', 'sharply']);
         await expect(page.locator('#dvNav .dv-count')).toHaveText('1/1');
         await expect.poll(() => page.evaluate(() => cm.getOption('readOnly'))).toBe(false);
         await page.locator('#diffTag').click();

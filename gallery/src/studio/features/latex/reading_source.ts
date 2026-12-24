@@ -1,3 +1,5 @@
+import {chapterPrefix} from "../../core/section_numbers";
+
 /** Le source LaTeX découpé en blocs de lecture : titres, paragraphes, listes,
  *  figures, dans l'ordre du texte et avec leurs lignes.
  *
@@ -61,9 +63,6 @@ export const flat = (text: string): string => text.replace(/\n\x00C\x00/g, "")
 const has = (table: object, name: string): boolean => Object.hasOwn(table, name);
 const linesIn = (text: string): number => (text.match(/\n/g) || []).length;
 const withoutComments = (text: string): string => text.replace(/\\[\s\S]|%.*/g, (part) => part[0] === "%" ? "" : part);
-/** Chapitre 2 → « 2. », annexe B → « B. » : ce qui précède le numéro d'une figure. */
-export const chapterPrefix = (count: number, appendix: boolean): string =>
-  count ? `${appendix ? String.fromCharCode(64 + count) : count}.` : "";
 
 /** Compte les équations, ou les figures. Un numéro connu du .aux fait foi, et la
  *  suite repart de lui : un chapitre inclus ne sait pas où il commence. */
@@ -80,7 +79,7 @@ export function numbering(references: Record<string, string>): {restart(prefix: 
   };
 }
 /** L'étiquette posée juste après un titre. */
-function labelAfter(text: string, at: number): string | undefined {
+export function labelAfter(text: string, at: number): string | undefined {
   const label = /(?:\s|\x00[CK]\x00|%[^\n]*\n)*\\label\s*\{([^{}]*)\}/y;
   label.lastIndex = at;
   return label.exec(text)?.[1];

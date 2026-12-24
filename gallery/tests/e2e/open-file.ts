@@ -21,6 +21,8 @@ export async function openFile(page: Page, [asset, name, text]: readonly [string
   frame: Frame;
   /** L'agent change ce passage sur le disque. */
   agent(was: string, is: string): void;
+  /** Le fichier, tel qu'il est sur le disque. */
+  disk(): string;
   /** Il retouche les notes gardées pour ce fichier ; rend la liste d'après. */
   annotate(kind: string, change?: (notes: Note[]) => void): Note[];
   /** Presser, passer par ces points, relâcher (ou pas encore). */
@@ -45,8 +47,9 @@ export async function openFile(page: Page, [asset, name, text]: readonly [string
       agent(was, is) {
         const now = readFileSync(file, 'utf8');
         expect(now).toContain(was);
-        writeFileSync(file, now.replace(was, is));
+        writeFileSync(file, now.replace(was, () => is));
       },
+      disk: () => readFileSync(file, 'utf8'),
       annotate(kind, change) {
         const all = JSON.parse(readFileSync(store, 'utf8')), list: Note[] = all[`${kind}:${file}`] ?? [];
         if (change) { change(list); writeFileSync(`${store}.tmp`, JSON.stringify(all)); renameSync(`${store}.tmp`, store); }

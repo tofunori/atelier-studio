@@ -1,153 +1,185 @@
-// Ce que la revue d'un .tex montre et ce que « Refuser » rend, ensemble : les
-// passages viennent du paquet de comparaison de la page, le texte rendu de qui a
-// écrit quoi. Tous deux alignent les mêmes paragraphes ; sinon une figure
-// ajoutée avant une autre se lit à cheval sur les deux, et un refus rend un
-// texte faux (constaté le 2026-12-23).
+// La revue d'un .tex, comme on la tranche à l'écran : ce que serait le texte sans
+// l'agent (`textWithoutAgent`), ses écarts avec le texte vivant (`Passages`), et
+// ce que laisse chaque décision (`compose`).
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import vm from "node:vm";
-import {Text} from "@codemirror/state";
-import {Change, Chunk, diff} from "@codemirror/merge";
-import {pinned, ReviewDiff} from "../../src/browser/cm6/review_tokens.ts";
-
-type Range = {fromA: number; toA: number; fromB: number; toB: number};
-type History = {writes: Array<{before: string; after: string}>; decided: Array<{after: number; base: string; text: string}>; base: string; live: string};
-type Refusal = {text: string; base: string; agent: boolean};
+import {Passages, compose, rangesOf, type Passage} from "../../src/browser/cm6/passages.ts";
+import type {ReviewHistory, ReviewPassage} from "../../src/studio/core/review_authors.ts";
+import {tell} from "./review_stories.mts";
 
 const context = vm.createContext({console});
 vm.runInContext(await readFile(new URL("../../assets/studio_core.bundle.js", import.meta.url), "utf8"), context);
-const readReview: (history: History) => {agentLeft(): boolean; refuse(range?: Range): Refusal} = context.AtelierStudioCore.readReview;
+const textWithoutAgent: (history: ReviewHistory) => string = context.AtelierStudioCore.textWithoutAgent;
 
-const review = (): ReviewDiff => new ReviewDiff((a, b) => diff(a, b, {scanLimit: 500, timeout: 200}));
-/** Les passages que la page montre entre ces deux textes. */
-function passages(base: string, text: string, compare = review()): Range[] {
-  const lines = (value: string): Text => Text.of(value.split("\n"));
-  const override = (a: string, b: string): Change[] => pinned(compare.between(a, b), a, b).map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB));
-  return Chunk.build(lines(base), lines(text), {override}).map(({fromA, toA, fromB, toB}) => ({
-    fromA: Math.min(fromA, base.length), toA: Math.min(toA, base.length), fromB: Math.min(fromB, text.length), toB: Math.min(toB, text.length),
-  }));
+const reader = new Passages();
+const passages = (before: string, after: string): ReviewPassage[] =>
+  reader.between(before, after).map((passage) => ({ranges: rangesOf(passage), moved: passage.kind === "moved"}));
+
+class Review {
+  private since: ReviewHistory["since"];
+  private writes: ReviewHistory["writes"];
+  text: string;
+
+  constructor(since: ReviewHistory["since"], writes: ReviewHistory["writes"], text: string) {
+    this.since = since; this.writes = writes; this.text = text;
+  }
+
+  /** Ce que rend « Tout refuser ». */
+  get base(): string { return textWithoutAgent({since: this.since, writes: this.writes, live: this.text, passages}); }
+  get left(): readonly Passage[] { return reader.between(this.base, this.text); }
+  get kinds(): string[] { return this.left.map(({kind}) => kind); }
+
+  private decide({parts}: Passage, keep: boolean): void {
+    const {base, text} = this, out = compose(parts, keep, base, text);
+    this.since = keep ? {base: out, text} : {base, text: out};
+    this.writes = [];
+    this.text = this.since.text;
+  }
+  refuse(passage: Passage): void { this.decide(passage, false); }
+  accept(passage: Passage): void { this.decide(passage, true); }
+
+  /** L'agent écrit de nouveau. */
+  rewrite(after: string): void { this.writes = [...this.writes, {before: this.text, after}]; this.text = after; }
 }
-const shown = (base: string, text: string): string[][] => passages(base, text).map((p) => [base.slice(p.fromA, p.toA), text.slice(p.fromB, p.toB)]);
+/** Une écriture de l'agent, puis ce que l'auteur en a fait. */
+const once = (before: string, after: string, live = after): Review => new Review({base: before, text: before}, [{before, after}], live);
 
 const figure = (name: string): string => `\\begin{figure}[t]\n  \\centering\n  \\includegraphics{${name}}\n  \\caption{The ${name} map.}\n\\end{figure}\n`;
+const SNOW = "The snow on the upper glacier stays bright until late in July.", ICE = "Bare ice appears early on the smallest glaciers of the range.";
+const SOOT = "Soot from distant fires darkens the surface for several weeks.", RAIN = "Rain events in the autumn refreeze within the remaining firn.";
+const text = (...paragraphs: string[]): string => `${paragraphs.join("\n\n")}\n`;
 
 test("une figure ajoutée ou retirée devant une autre se montre entière", () => {
   const one = `Snow is bright.\n\n${figure("albedo")}\nIce is dark.\n`, two = `Snow is bright.\n\n${figure("smoke")}\n${figure("albedo")}\nIce is dark.\n`;
-  assert.deepEqual(shown(one, two), [["", `${figure("smoke")}\n`]]);
-  assert.deepEqual(shown(two, one), [[`${figure("smoke")}\n`, ""]]);
+  for (const [base, live, kind] of [[one, two, "added"], [two, one, "removed"]] as const) {
+    const [only, ...others] = once(base, live).left;
+    assert.ok(only && !others.length);
+    assert.deepEqual([only.kind, (base.slice(only.fromA, only.toA) + live.slice(only.fromB, only.toB)).trim()], [kind, figure("smoke").trim()]);
+  }
+});
+
+test("ce que l'auteur tape pendant la revue n'est pas un passage", () => {
+  const after = text(SNOW.replace("bright", "white"), ICE, RAIN), typed = "Mine is a whole new paragraph of the review.";
+  // Un mot, une phrase, un paragraphe ; et un paragraphe coupé.
+  for (const live of [after.replace("range.", "range. Mine is here."), text(SNOW.replace("bright", "white"), typed, ICE, RAIN), after.replace("autumn", "fall"), after.replace("early on", "early\n\non")]) {
+    const review = once(text(SNOW, ICE, RAIN), after, live);
+    assert.deepEqual(review.kinds, ["changed"], live);
+    review.refuse(review.left[0]!);
+    assert.equal(review.text, live.replace("white", "bright"));
+    assert.deepEqual(review.kinds, []);
+  }
+  // Dans le passage même : son mot reste, celui de l'agent part.
+  const review = once(text(SNOW, ICE), text(SNOW.replace("bright", "white"), ICE), text(SNOW.replace("bright", "white").replace("July", "August"), ICE));
+  assert.deepEqual(review.kinds, ["changed"]);
+  review.refuse(review.left[0]!);
+  assert.equal(review.text, text(SNOW.replace("July", "August"), ICE));
+});
+
+test("ce que l'auteur a remis comme avant n'est plus à décider", () => {
+  const before = text(SNOW, ICE), after = text(SNOW.replace("bright", "white"), ICE.replace("early", "sooner"));
+  assert.deepEqual(once(before, after, after.replace("white", "bright")).kinds, ["changed"]);
+  assert.deepEqual(once(before, after, before).kinds, []);
 });
 
 test("un paragraphe retiré ne se mêle pas au voisin retouché", () => {
-  const paragraph = (n: number, word = "summer"): string => `Paragraph ${n} describes the ${word} albedo of the glaciers here,\nand how it changes with elevation in July.\n`;
-  const before = [1, 2, 3, 4].map((n) => paragraph(n)).join("\n"), after = [paragraph(1), paragraph(2, "late summer"), paragraph(4)].join("\n");
-  assert.deepEqual(shown(before, after), [
-    ["Paragraph 2 describes the summer albedo of the glaciers here,\n", "Paragraph 2 describes the late summer albedo of the glaciers here,\n"],
-    [`${paragraph(3)}\n`, ""],
-  ]);
+  const review = once(text(SNOW, ICE, SOOT, RAIN), text(SNOW, ICE.replace("early", "sooner"), RAIN));
+  assert.deepEqual(review.kinds, ["changed", "removed"]);
+  review.refuse(review.left[1]!);
+  assert.equal(review.text, text(SNOW, ICE.replace("early", "sooner"), SOOT, RAIN));
 });
 
-test("une ligne vide ajoutée ou retirée est un passage qui se décide", () => {
-  const together = "Snow is bright.\nIce is dark.\n", apart = "Snow is bright.\n\nIce is dark.\n", wider = "Snow is bright.\n\n\nIce is dark.\n";
-  for (const [base, text] of [[together, apart], [apart, together], [apart, wider], [wider, apart]] as const) {
-    const [only, ...others] = passages(base, text);
-    assert.ok(only && !others.length);
-    assert.equal(text.slice(0, only.fromB) + base.slice(only.fromA, only.toA) + text.slice(only.toB), base, JSON.stringify([base, text, only]));
+test("un paragraphe coupé en deux, ou deux réunis, se décident", () => {
+  const together = `${SNOW}\n${ICE}\n`, apart = `${SNOW}\n\n${ICE}\n`;
+  for (const [base, live, kind] of [[together, apart, "split"], [apart, together, "joined"]] as const) {
+    const review = once(base, live);
+    assert.deepEqual(review.kinds, [kind]);
+    review.refuse(review.left[0]!);
+    assert.equal(review.text, base);
   }
 });
 
-/** Histoires au hasard : phrases répétées d'un paragraphe à l'autre, figures
- * toutes bâties pareil. Les mots de l'agent finissent par Z, les phrases de
- * l'auteur commencent par un numéro (« Q12 … Q. »). */
-function chance(start: number) {
+test("refuser un paragraphe déplacé le remet à sa place, avec ce que l'auteur y a écrit", () => {
+  const before = text(SNOW, ICE, SOOT, RAIN), up = text(SOOT, SNOW, ICE, RAIN), soot = SOOT.replace("several", "many");
+  const cases: Array<[name: string, after: string, live: string, back: string]> = [
+    ["rien", up, up, SOOT],
+    ["un mot corrigé", up, up.replace("darkens", "dims"), SOOT.replace("darkens", "dims")],
+    ["une phrase à la fin", up, up.replace("weeks.", "weeks. Mine comes last."), `${SOOT} Mine comes last.`],
+    ["une phrase au début", up, `Mine comes first. ${up}`, `Mine comes first. ${SOOT}`],
+    ["l'agent l'a aussi retouché", up.replace(SOOT, soot), up.replace(SOOT, soot.replace("darkens", "dims")), SOOT.replace("darkens", "dims")],
+    ["l'agent y a mis une phrase", up.replace(SOOT, `${SOOT} His own line follows here.`), up.replace(SOOT, `${SOOT} Mine is between. His own line follows here.`), `${SOOT} Mine is between.`],
+  ];
+  for (const [name, after, live, back] of cases) {
+    const review = once(before, after, live), moved = review.left.find(({kind}) => kind === "moved");
+    assert.ok(moved, name);
+    assert.equal(review.base, before.replace(SOOT, back), `tout refuser : ${name}`);
+    review.refuse(moved);
+    assert.equal(review.text, before.replace(SOOT, back), name);
+    assert.deepEqual(review.kinds, [], name);
+  }
+});
+
+test("déplacé par une écriture, corrigé par l'auteur, retouché par la suivante", () => {
+  const mine = (paragraph: string): string => paragraph.replace("darkens", "dims").replace("Soot from", "Black soot from");
+  const review = once(text(SNOW, ICE, SOOT, RAIN), text(SOOT, SNOW, ICE, RAIN));
+  review.text = review.text.replace("darkens", "dims");
+  review.rewrite(review.text.replace("several", "many"));
+  review.text = review.text.replace("Soot from", "Black soot from");
+  assert.deepEqual(review.kinds, ["moved"]);
+  assert.equal(review.base, text(SNOW, ICE, mine(SOOT), RAIN));
+  review.refuse(review.left[0]!);
+  assert.equal(review.text, text(SNOW, ICE, mine(SOOT), RAIN));
+});
+
+test("refuser un déplacement ne touche pas aux autres passages, ni à ce que l'auteur a écrit ailleurs", () => {
+  const before = text(SNOW, ICE, SOOT, RAIN), after = text(SOOT, SNOW.replace("bright", "white"), ICE, RAIN);
+  const review = once(before, after, after.replace("darkens", "dims").replace("autumn", "fall"));
+  assert.deepEqual(review.kinds, ["moved", "changed"]);
+  review.refuse(review.left[0]!);
+  assert.equal(review.text, text(SNOW.replace("bright", "white"), ICE, SOOT.replace("darkens", "dims"), RAIN.replace("autumn", "fall")));
+  assert.deepEqual(review.kinds, ["changed"]);
+  assert.equal(review.base, text(SNOW, ICE, SOOT.replace("darkens", "dims"), RAIN.replace("autumn", "fall")));
+});
+
+test("un passage accepté ne revient pas, même refusé avec le reste", () => {
+  const review = once(text(SNOW, ICE, RAIN), text(SNOW.replace("bright", "white"), ICE.replace("early", "sooner"), RAIN));
+  review.accept(review.left[0]!);
+  assert.deepEqual(review.kinds, ["changed"]);
+  assert.equal(review.base, text(SNOW.replace("bright", "white"), ICE, RAIN));
+  // L'agent revient sur la phrase acceptée : c'est elle, l'ancien texte.
+  review.rewrite(review.text.replace("white", "clean"));
+  assert.deepEqual(review.kinds, ["changed", "changed"]);
+  assert.equal(review.base, text(SNOW.replace("bright", "white"), ICE, RAIN));
+});
+
+function chance(start: number): (n: number) => number {
   let state = start;
-  const next = (): number => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return state / 4294967296; };
-  const roll = (n: number): number => Math.floor(next() * n), pick = <T,>(list: readonly T[]): T => list[roll(list.length)]!;
-  const words = "the glacier albedo of ice snow in summer decreases with fires and dust over western Canada".split(" ");
-  const sentence = (sign = ""): string => `${Array.from({length: 4 + roll(6)}, () => pick(words) + sign).join(" ")}.`;
-  const usual = Array.from({length: 8}, () => sentence());
-  const block = (sign = ""): string => roll(10) < 3 ? `\\begin{figure}\n\\centering\n${sentence(sign)}\n\\end{figure}`
-    : Array.from({length: 1 + roll(3)}, () => (sign || roll(2) ? sentence(sign) : pick(usual))).join("\n");
-  return {roll, pick, block, sentence, retouch: (text: string): string => text.split("\n").map((line) => line.startsWith("\\") ? line : line.replace(pick(words), `${pick(words)}Z`)).join("\n")};
+  return (n) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return Math.floor(state / 4294967296 * n); };
 }
 
-test("au hasard : refuser un passage de l'agent rend l'ancien texte, et il en reste un de moins", () => {
-  const {roll, pick, block, retouch} = chance(5);
-  for (let round = 0; round < 150; round += 1) {
-    const before = Array.from({length: 3 + roll(5)}, () => block()), after = [...before];
-    for (let k = 1 + roll(3); k > 0; k -= 1) {
-      const at = roll(after.length + 1), what = roll(10);
-      if (what < 4) after.splice(at, 0, block("Z"));
-      else if (what < 7 && after.length > 1) after.splice(Math.min(at, after.length - 1), 1);
-      else if (at < after.length) after[at] = retouch(after[at]!);
+test("au hasard : chaque décision enlève un passage, et « Refuser » jusqu'au bout rend « Tout refuser »", () => {
+  const roll = chance(5);
+  for (let seed = 0; seed < 250; seed += 1) {
+    const {since, writes, live} = tell(seed, false), review = new Review(since, writes, live), all = review.base;
+    for (let left = review.left.length; left; left -= 1) {
+      review.refuse(review.left[roll(left)]!);
+      assert.equal(review.base, all, `histoire ${seed}`);
+      assert.equal(review.left.length, left - 1, JSON.stringify([seed, all, review.text]));
     }
-    const base = `${before.join("\n\n")}\n`, written = `${after.join("\n\n")}\n`, decided: History["decided"] = [], compare = review();
-    let text = written;
-    for (let left = passages(base, text, compare); left.length;) {
-      const out = readReview({writes: [{before: base, after: written}], decided: [...decided], base, live: text}).refuse(pick(left));
-      assert.equal(out.base, base);
-      text = out.text;
-      decided.push({after: 0, base, text});
-      const now = passages(base, text, compare);
-      assert.equal(now.length, left.length - 1, JSON.stringify([base, written, text]));
-      left = now;
-    }
-    assert.equal(text, base);
+    assert.equal(review.text, all, `histoire ${seed}`);
   }
 });
 
-test("au hasard : tout refuser, d'un coup ou un par un, ne laisse que l'auteur", () => {
-  const {roll, pick, block, sentence, retouch} = chance(9);
-  let mark = 0;
-  for (let round = 0; round < 150; round += 1) {
-    const parts = Array.from({length: 3 + roll(5)}, () => block()), start = `${parts.join("\n\n")}\n`, writes: History["writes"] = [];
-    // Les phrases de l'auteur, et celles qui font un paragraphe à elles seules.
-    const own: string[] = [], alone = new Set<string>();
-    let text = start;
-    for (let turn = 1 + roll(2); turn > 0; turn -= 1) {
-      const before = text;
-      for (let k = 1 + roll(3); k > 0; k -= 1) {
-        const at = roll(parts.length + 1), what = roll(10), free = at < parts.length && !parts[at]!.includes("Q");
-        if (what < 4) parts.splice(at, 0, block("Z"));
-        else if (what < 7 && free && parts.length > 1) parts.splice(at, 1);
-        else if (free) parts[at] = retouch(parts[at]!);
-      }
-      text = `${parts.join("\n\n")}\n`;
-      writes.push({before, after: text});
-      // L'auteur ajoute un paragraphe, ou une phrase dans une ligne de texte.
-      for (let k = roll(3); k > 0; k -= 1) {
-        const mine = `Q${mark += 1} ${sentence("Q")}`, at = roll(parts.length), lines = parts[at]!.split("\n");
-        const free = lines.flatMap((line, index) => (line.startsWith("\\") ? [] : [index]));
-        own.push(mine);
-        if (roll(2) && free.length) {
-          const line = pick(free);
-          alone.delete(parts[at]!);
-          lines[line] = roll(2) ? `${lines[line]} ${mine}` : `${mine} ${lines[line]}`;
-          parts[at] = lines.join("\n");
-        } else { parts.splice(at, 0, mine); alone.add(mine); }
-      }
-      text = `${parts.join("\n\n")}\n`;
+test("au hasard : accepter ou refuser dans n'importe quel ordre laisse les autres passages, et finit", () => {
+  const roll = chance(9);
+  for (let seed = 1000; seed < 1250; seed += 1) {
+    const {since, writes, live} = tell(seed, false), review = new Review(since, writes, live);
+    for (let left = review.left.length; left; left -= 1) {
+      const at = roll(left), others = review.kinds.filter((_, rank) => rank !== at);
+      if (roll(2)) review.accept(review.left[at]!); else review.refuse(review.left[at]!);
+      assert.deepEqual(review.kinds, others, JSON.stringify([seed, review.base, review.text]));
     }
-    const check = (got: string): void => {
-      const story = JSON.stringify([writes, text, got]);
-      for (const mine of own) assert.ok(got.includes(mine), story);
-      assert.doesNotMatch(got, /Z\b/, story);
-      const paragraphs = (value: string): string[] => value.split(/\n[^\S\n]*\n/).map((part) => part.trim()).filter(Boolean);
-      assert.deepEqual(paragraphs(got.replace(/ ?Q\d+ [^.\n]*\. ?/g, "")), paragraphs(start), story);
-      // Un paragraphe de l'auteur ne se soude pas à celui qui revient.
-      for (const mine of alone) assert.ok(paragraphs(got).includes(mine), story);
-    };
-    check(readReview({writes, decided: [], base: start, live: text}).refuse().text);
-    const decided: History["decided"] = [], compare = review();
-    let base = start, live = text;
-    for (;;) {
-      const now = readReview({writes, decided: [...decided], base, live});
-      if (base === live || !now.agentLeft()) break;
-      const out = passages(base, live, compare).map((range) => now.refuse(range)).filter(({agent}) => agent);
-      assert.ok(out.length, JSON.stringify([writes, base, live]));
-      ({base, text: live} = pick(out));
-      decided.push({after: writes.length - 1, base, text: live});
-    }
-    check(live);
+    assert.equal(review.text, review.base, `histoire ${seed}`);
   }
 });
