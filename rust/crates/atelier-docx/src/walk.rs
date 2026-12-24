@@ -4,6 +4,7 @@
 //! référence au run XML qui permettra de le retoucher.
 
 use crate::math::{self, View};
+use crate::numbered::Number;
 use crate::story::Scope;
 use crate::xml::{M, R, W, id_of, inner_range, is_w, start_tag, w_attr, w_child};
 use roxmltree::{Document, Node, NodeId};
@@ -170,6 +171,8 @@ pub struct Formula {
     pub display: bool,
     /// Sa place dans le XML.
     pub at: Range<usize>,
+    /// Son numéro, contre la marge.
+    pub number: Option<Number>,
 }
 
 /// Un lien : un `w:hyperlink`, ou un champ `HYPERLINK` (Word en fait un quand
@@ -382,7 +385,7 @@ fn classify_field(instr: &str) -> String {
 
 /// Un champ qui montre un numéro, ou qui en cite un.
 fn counts(kind: &str) -> bool {
-    ["seq", "ref", "pageref"].contains(&kind)
+    ["seq", "styleref", "ref", "pageref"].contains(&kind)
 }
 
 struct Ctx<'s> {
@@ -429,7 +432,14 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     let ns = node.tag_name().namespace();
     let name = node.tag_name().name();
     if ns == Some(M) && (name == "oMath" || name == "oMathPara") {
-        let formula = |latex: String| Some(Formula { latex, display: name == "oMathPara", at: node.range() });
+        let src = ctx.src;
+        // Ce qu'elle est dans une version : sa formule, et le code qui compte son numéro.
+        let formula = |view: View| {
+            let number = math::seen(view, || Number::read(src, node));
+            let code = number.as_ref().and_then(|n| n.code.clone());
+            let latex = math::to_latex_view(node, if view == View::Before { view } else { View::Now });
+            (Some(Formula { latex, display: name == "oMathPara", at: node.range(), number }), code)
+        };
         let inner = if ctx.revs.is_empty() { math::inner_revisions(node) } else { Vec::new() };
         if !inner.is_empty() {
             // Retouchée en suivi à l'intérieur (comme Word le note) : l'ancienne
@@ -444,7 +454,7 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                 let mine: Vec<(u32, String)> = inner.iter().filter(|r| !both || r.kind == kind.name()).map(|r| (r.id, r.text.clone())).collect();
                 push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
                 let last = out.pieces.last_mut().expect("morceau poussé");
-                last.math = formula(math::to_latex_view(node, view));
+                (last.math, last.code) = formula(view);
                 // Sans marque de ce genre, la version porte la première de toutes.
                 last.rev = Some((kind, mine.first().map_or(inner[0].id, |(id, _)| *id)));
                 last.inner_revs = mine;
@@ -455,10 +465,9 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             }
             return;
         }
-        let text: String = node.descendants().filter(|n| n.tag_name().namespace() == Some(M) && n.tag_name().name() == "t").filter_map(|n| n.text()).collect();
-        push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
+        push(ctx, state, out, math::text_view(node, View::Both), Kind::Object("équation".into()), Fmt::default(), None);
         if let Some(last) = out.pieces.last_mut() {
-            last.math = formula(math::to_latex(node));
+            (last.math, last.code) = formula(View::Both);
             if ctx.revs.is_empty() && ctx.top == node.range() {
                 last.unit = Some(node.range());
             } else if ctx.revs.len() == 1 && ctx.revs[0].0 == RevKind::Ins {

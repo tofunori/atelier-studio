@@ -14,6 +14,7 @@ use crate::edit::{Target, cut, next_ids, run_len, run_starts, run_xml, target, t
 use crate::field::{Code, close, fields, fresh_names, open};
 use crate::mention::{Book, Cited, Mention, family};
 use crate::model::{DocModel, Para};
+use crate::numbered::within;
 use crate::ops::{self, Op};
 use crate::recount::{self, Series, counts};
 use crate::story::{Scope, local_index, parse_ref};
@@ -37,6 +38,14 @@ impl Automated {
     pub(crate) fn any(self) -> bool {
         self != Automated::default()
     }
+
+    /// Le résultat d'un geste, avec ce qu'il a rendu automatique.
+    pub(crate) fn tell(self, mut result: Value) -> Value {
+        if let Some(told) = result.as_object_mut().filter(|_| self.any()) {
+            told.insert("numbered".into(), json!(self));
+        }
+        result
+    }
 }
 
 /// Joue `op` sur le document dont les numéros tapés sont devenus automatiques, si
@@ -48,15 +57,12 @@ pub(crate) fn through(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) 
     let mut trial = docx.clone();
     let done = automate(&mut trial)?;
     // Une retouche refusée le dit par le chemin ordinaire.
-    let Some(mut result) = done.any().then(|| ops::play(&mut trial, op, tracked, sig).ok()).flatten() else { return Ok(None) };
+    let Some(result) = done.any().then(|| ops::play(&mut trial, op, tracked, sig).ok()).flatten() else { return Ok(None) };
     if !recount::settle(&mut trial)? {
         return Ok(None);
     }
-    if let Some(told) = result.as_object_mut() {
-        told.insert("numbered".into(), json!(done));
-    }
     *docx = trial;
-    Ok(Some(result))
+    Ok(Some(done.tell(result)))
 }
 
 /// Ce geste peut-il emporter ou déplacer une légende ?
@@ -67,6 +73,8 @@ fn shuffles(docx: &mut Docx, op: &Op) -> bool {
         Op::WrapImage { ask, .. } => ask.to.is_some(),
         // Des légendes rangées dans les cellules d'un tableau.
         Op::DeleteTable { .. } | Op::DeleteRow { .. } | Op::DeleteColumn { .. } => true,
+        // Une équation qui perd son numéro.
+        Op::ReplaceMath { stand, .. } => stand.display == Some(false) || stand.numbered == Some(false),
         // Toute sa ligne, ou plus ; un numéro qu'on corrige à la main reste à soi.
         Op::DeleteRange { paragraph, start, to, with, paragraphs, .. } => {
             (paragraph != to || *start == 0 && with.is_empty() && paragraphs.is_empty()) && captioned(docx, paragraph, to).unwrap_or(false)
@@ -335,6 +343,9 @@ fn spot(p: Node, t: &Target, c: &Caption) -> Option<Option<String>> {
 
 /// Ces caractères sont-ils du texte qu'on retouche, d'un seul tenant ?
 fn seats(p: Node, t: &Target, at: &Range<usize>) -> bool {
+    if let Some((number, own)) = within(t, at) {
+        return number.typed(&own);
+    }
     let over = t.inline.pieces.iter().zip(&t.spans).filter(|(_, s)| s.is_some_and(|(a, b)| a < at.end && at.start < b));
     let Some(runs) = over.map(|(piece, _)| Some(t.inline.runs[piece.run?.0].range.start)).collect::<Option<Vec<usize>>>() else { return false };
     let mut homes = p.descendants().filter(|n| is_w(*n, "r") && runs.contains(&n.range().start)).map(|n| n.parent().map(|x| x.id()));
@@ -381,6 +392,12 @@ pub(crate) fn dress(src: &str, p: Node, t: &Target, covers: &[Cover]) -> Vec<(Ra
         }
         edits.push((run.range.clone(), out + &written(&rest)));
     }
+    // Les chiffres d'une équation sont dans ses signes.
+    edits.extend(covers.iter().filter_map(|c| {
+        let (number, own) = within(t, &c.at)?;
+        let (open, shut) = c.mark.as_ref().map(|m| (opened(m), shut(m))).unwrap_or_default();
+        number.count(&own, &c.code, &open, &shut)
+    }));
     edits
 }
 
