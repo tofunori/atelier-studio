@@ -288,8 +288,10 @@
     // Plan du document (sommaire en escalier) : distinct de la bascule de la
     // liste des documents d'Atelier, qui garde le rectangle à filet.
     plan: '<path d="M4 6h16"/><path d="M10 12h10"/><path d="M10 18h7"/><path d="M5.5 9v9"/><path d="M5.5 12h2"/><path d="M5.5 18h2"/>',
-    // Marge de révision : page et colonne de notes à droite.
-    marge: '<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M14.5 4v16"/><path d="M17 9h1.5"/><path d="M17 13h1.5"/>',
+    // Le post-it des notes, le même dessin que dans le LaTeX et le PDF : la
+    // marge, qui les montre, et « Annoter ». Jamais un cadre à colonne, qui se
+    // confond avec l'icône du panneau, au coin de l'app juste au-dessus.
+    note: '<path d="M14 20.5H5.5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2V14z"/><path d="M14 20.5V16a2 2 0 0 1 2-2h4.5"/>',
     ruban: '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
@@ -298,7 +300,6 @@
     right: '<path d="m9 18 6-6-6-6"/>',
     msgPlus: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/>',
     chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-    note: '<path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/>',
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
     minus: '<path d="M5 12h14"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
@@ -6550,7 +6551,7 @@
     <button class="ib far3" id="btnComment" aria-label="Commenter" data-tooltip="Commenter la sélection (⌥⌘A)">${ic("msgPlus")}</button>
     <button class="track far7 on" id="btnTrack" aria-label="Suivi" aria-pressed="true" data-tooltip="Suivi des modifications : chaque retouche reste visible dans Word (⇧⌘E)"><span class="sw"><i></i></span><span class="far1">Suivi</span></button>
     <button class="ib far4" id="btnVer" aria-label="Versions" aria-pressed="false" data-tooltip="Versions du document">${ic("hist")}</button>
-    <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("marge")}<span class="n" id="laneN"></span></button>
+    <button class="ib lanebtn" id="btnLane" aria-label="Marge de révision" aria-pressed="false" data-tooltip="Afficher la marge (⇧⌘M)">${ic("note")}<span class="n" id="laneN"></span></button>
   </div><div class="bar bar2">
     <button class="dd w-style" id="ddStyle" aria-haspopup="menu" data-tooltip="Style du paragraphe"><span>Normal</span>${ic("down", 12)}</button>
     <button class="dd w-font far3" id="ddFont" aria-haspopup="menu" data-tooltip="Police"><span></span>${ic("down", 12)}</button>

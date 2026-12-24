@@ -144,14 +144,15 @@ export function buildItems(ctx: PaletteContext): PaletteItem[] {
       : []),
   ];
 
+  // Mêmes noms que les deux boutons du coin ; « plein écran » les retrouve.
   const layoutItems: PaletteItem[] = ([
-    ["chat", "palette.action.layout-chat", "mod+1"],
+    ["chat", "layout.panel-hide", "mod+1"],
     ["split", "palette.action.layout-split", "mod+0"],
-    ["atelier", "palette.action.layout-atelier", "mod+2"],
+    ["atelier", "layout.panel-expand", "mod+2"],
   ] as const).map(([layout, labelKey, shortcut]) => ({
     id: `layout:${layout}`,
     label: t(labelKey),
-    keywords: `${t("palette.hint.layout")} layout ${layout}`,
+    keywords: `${t(`palette.hint.layout-${layout}`)} layout`,
     shortcut,
     section: "layout",
     start: true,

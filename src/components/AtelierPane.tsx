@@ -27,6 +27,7 @@ import { replayFrameShortcut } from "../lib/frameShortcuts";
 import { loadGalleryFavorites, setGalleryFavorite } from "../lib/galleryFavorites";
 import { GallerySkeleton } from "./GallerySkeleton";
 import { IconButton } from "./ui";
+import { MoreIcon } from "./icons";
 import { OpenFilesHome } from "./OpenFilesHome";
 import { AgentDetailPanel, type AgentDisplay } from "./chat/AgentActivity";
 import ThreadAgent from "./chat/ThreadAgent";
@@ -80,7 +81,6 @@ import {
   type WorkspacePointerDragStartDetail,
 } from "../lib/workspaceDrag";
 
-import { PanelRightIcon } from "lucide-react";
 export type AtelierTab = {
   id: string;
   url: string;
@@ -1286,7 +1286,7 @@ export default function AtelierPane({
               title={t("workspace.pane-actions")}
               size="s"
             >
-              <PanelRightIcon size={14} />
+              <MoreIcon />
             </IconButton>
           )}
         />
