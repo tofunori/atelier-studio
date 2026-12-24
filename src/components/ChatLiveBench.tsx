@@ -81,7 +81,8 @@ export function ChatLiveBench() {
     return () => { delete window.__fil; document.documentElement.removeAttribute("data-theme"); };
   }, []);
   return (
-    <div style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--bg)", color: "var(--text-primary)" }}>
+    // le panneau du chat, comme dans l'app : c'est lui qui porte les voiles
+    <div data-panel-id="chat" style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--bg)", color: "var(--text-primary)" }}>
       <ThreadChat
         eventStore={store}
         threadPins={undefined}

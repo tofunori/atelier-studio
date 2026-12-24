@@ -320,3 +320,22 @@ test("sans personne pour le lire, le travail se replie à la fin du tour", async
   await expect(page.locator("p", { hasText: "Paragraphe-2" })).toHaveCount(0);
   await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
 });
+
+test("à la fin du fil, la dernière ligne respire au-dessus de la boîte et n'est jamais estompée", async ({ page }) => {
+  // Le voile du bas n'estompe que le texte qui passe sous la boîte d'écriture.
+  const air = () => page.evaluate(() => {
+    const zone = [...document.querySelectorAll<HTMLElement>(".timeline-scroll-wrap")].at(-1)!;
+    const voile = zone.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(zone, "::after").height);
+    const bas = Math.max(...[...zone.querySelectorAll(".timeline-virtual-row")].map((r) => r.getBoundingClientRect().bottom));
+    return voile - bas;
+  });
+  await commencer(page, { outils: 2 });
+  await page.evaluate(() => window.__essai.outil("vivante"));
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await expect.poll(air).toBeGreaterThanOrEqual(0);
+  await page.evaluate(() => window.__essai.outil("vivante", true));
+  await ecrire(page, { mots: 80, cadence: 8 });
+  await page.evaluate(() => window.__essai.finir());
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await expect.poll(air).toBeGreaterThanOrEqual(0);
+});
