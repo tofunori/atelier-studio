@@ -1289,6 +1289,41 @@ Pour vérifier : `page_marks.test.mts` (des pages composées comme pdf.js les re
 d'essai aux phrases répétées pousse à refuser, de la vraie prose pousse à accepter. Il
 faut les deux, avec de vraies compilations.
 
+## 40. L'aperçu au survol : une clé, sa fiche, et l'infobulle de CodeMirror (2026-12-24)
+
+La souris posée sur une citation ou un renvoi ouvre une fiche (`cm6/link_hover.ts`) ; ce
+qu'elle dit vient de la page (`StudioLinks`, `reference_preview.ts`). La clé se lit dans le
+texte de l'écran, les fichiers voisins dans `ReadingContext.files`, et seuls les numéros
+viennent de la dernière compilation.
+
+**L'infobulle de CodeMirror**
+- Dans WebKit elle finit toujours en `position:absolute` : CodeMirror y prend une fiche
+  déjà placée pour une fiche décalée, dès sa deuxième mesure. On l'y met d'emblée, pour que
+  les essais dans Chromium voient ce que voit l'app. Conséquence : un `overflow:hidden` sur
+  `#left` ou `.split` couperait la fiche au bord du volet PDF.
+- Un événement né dans une pastille (`ignoreEvent` vaut vrai) n'arrive pas à
+  `eventHandlers`. Le survol, lui, arrive : la pastille de l'éditeur visuel porte ses clés
+  (`data-key`) et la fiche se place sous la clé, pas sous la pastille (`getCoords`).
+- La touche ⌘ se tient aussi quand le clavier est ailleurs dans la page : `keydown` et
+  `keyup` s'écoutent sur le document.
+- Rien ne s'ouvre bouton tenu, ni sur la clé qu'on écrit (elle a sa liste de suggestions).
+
+**Lire du LaTeX avec des expressions partagées**
+- `matchAll` part du `lastIndex` de l'expression. Une expression `g` du module qui sert
+  aussi à `exec` se remet à 0 avant, ou elle saute les premières occurrences une fois sur
+  deux. Le même essai doit lire deux étiquettes à la suite.
+- Une étiquette nomme ce qui l'entoure : la légende d'à côté, le point de SA liste (pas de
+  celle qui vient de se refermer), et un environnement inconnu seulement si son numéro
+  n'est pas celui du titre.
+- `\ref{fig:#1}` dans une macro n'est pas une clé.
+
+**Du CSS que Safari 15 refuse en entier** : `text-decoration` avec une épaisseur ou une
+couleur, `overflow` à deux valeurs. Écrire les propriétés longues, sinon la règle disparaît
+sans un mot sur le macOS le plus ancien qu'on accepte.
+
+Pour vérifier : `reference_keys.test.mts`, `reference_preview.test.mts`,
+`latex_hover.spec.ts` (vraie souris), `latex_suggestions.spec.ts`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

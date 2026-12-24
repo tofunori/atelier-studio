@@ -130,35 +130,75 @@ function renderMath(math: VisualMath, tex: string, macros: Record<string, string
 
 // ------------------------------------------------------- mise en forme ----
 
+/** Ce qu'affiche une pastille : du texte, et les clés à leur place. */
+export type ChipPiece = string | {readonly key: string; readonly text: string};
+export const chipText = (pieces: readonly ChipPiece[]): string => pieces.map(piece => typeof piece === "string" ? piece : piece.text).join("");
+
+/** Les clés d'un argument, chacune dans son élément, séparées par `between`. */
+const keyPieces = (keys: string[], between: string, shown: (key: string) => string): ChipPiece[] =>
+  keys.map(key => key.trim()).filter(Boolean).flatMap((key, rank) => [...rank ? [between] : [], {key, text: shown(key)}]);
+
 /** Citation à la natbib : (Ren et al., 2021; Smith, 2020), (voir Ren et al.,
  * 2021, p. 3) ; \citet sans parenthèses. Un argument optionnel = note après,
  * deux = note avant puis note après. */
-export function formatCitation(command: string, notes: string[], keys: string[], context: VisualContext): {text: string; title: string} {
-  const entries = keys.map(key => key.trim()).filter(Boolean).map(key => ({key, entry: context.citations?.[key]}));
-  const labels = entries.map(({key, entry}) => entry?.label || key).join("; ");
-  const title = entries.map(({key, entry}) => entry?.title ? `${entry.label || key} : ${entry.title}` : `Référence non résolue : ${key}`).join("\n");
+export function formatCitation(command: string, notes: string[], keys: string[], context: VisualContext): ChipPiece[] {
   const cleaned = notes.map(note => note.replace(/~/g, " ").trim());
   const [pre, post] = cleaned.length >= 2 ? cleaned : ["", cleaned[0] || ""];
   const textual = /^(citet|textcite|citeauthor)$/i.test(command.replace(/^\\/, "").replace(/\*$/, ""));
-  const inner = `${pre ? pre + " " : ""}${labels}${post ? ", " + post : ""}`;
-  return {text: textual ? inner : `(${inner})`, title};
+  return [`${textual ? "" : "("}${pre ? pre + " " : ""}`,
+    ...keyPieces(keys, "; ", key => context.citations?.[key]?.label || key), `${post ? ", " + post : ""}${textual ? "" : ")"}`].filter(Boolean);
 }
 
 const CREF_PREFIX: Array<[RegExp, string, string]> = [
   [/^fig/i, "fig.", "Fig."], [/^tab/i, "tab.", "Tab."], [/^eq/i, "eq.", "Eq."],
   [/^(sec|ssec|subsec)/i, "sec.", "Sec."], [/^(chap|ch)[:.-]/i, "chap.", "Chap."],
 ];
-/** \ref → 3 ; \eqref → (3) ; \cref → fig. 3 (préfixe deviné d'après la clé). */
-export function formatReference(command: string, key: string, context: VisualContext): {text: string; title: string; resolved: boolean} {
+/** \ref → 3 ; \eqref → (3) ; \cref → fig. 3 (préfixe deviné d'après la clé). Une
+ * clé que la dernière compilation ne connaît pas reste telle quelle. */
+export function formatReference(command: string, argument: string, context: VisualContext): {pieces: ChipPiece[]; resolved: boolean} {
   const name = command.replace(/^\\/, "").replace(/\*$/, "");
-  const number = context.references?.[key];
-  if (!number) return {text: key, title: `Renvoi non résolu (compiler pour le numéro) : ${key}`, resolved: false};
-  if (name === "eqref") return {text: `(${number})`, title: key, resolved: true};
-  if (name === "cref" || name === "Cref" || name === "autoref") {
-    const prefix = CREF_PREFIX.find(([pattern]) => pattern.test(key));
-    if (prefix) return {text: `${name === "cref" ? prefix[1] : prefix[2]} ${number}`, title: key, resolved: true};
+  let resolved = true;
+  const pieces = keyPieces(/^c(?:page)?ref/i.test(name) ? argument.split(",") : [argument], ", ", (key) => {
+    const number = context.references?.[key];
+    if (!number) { resolved = false; return key; }
+    if (name === "eqref") return `(${number})`;
+    const prefix = /^(?:[cC]|auto)ref$/.test(name) ? CREF_PREFIX.find(([pattern]) => pattern.test(key)) : undefined;
+    return prefix ? `${name === "cref" ? prefix[1] : prefix[2]} ${number}` : number;
+  });
+  return {pieces, resolved};
+}
+
+/** Une citation ou un renvoi. Chaque clé y a son élément, où s'accroche sa fiche
+ *  au survol (link_hover.ts) ; `length` est la longueur de la commande. */
+class ChipWidget extends WidgetType {
+  readonly pieces: readonly ChipPiece[];
+  readonly className: string;
+  readonly length: number;
+  constructor(pieces: readonly ChipPiece[], className: string, length: number) {
+    super();
+    this.pieces = pieces;
+    this.className = className;
+    this.length = length;
   }
-  return {text: number, title: key, resolved: true};
+  eq(other: ChipWidget) {
+    return other.className === this.className && other.length === this.length && JSON.stringify(other.pieces) === JSON.stringify(this.pieces);
+  }
+  toDOM() {
+    const chip = document.createElement("span");
+    chip.className = `cm-vis-chip ${this.className}`;
+    chip.dataset.length = String(this.length);
+    for (const piece of this.pieces) {
+      if (typeof piece === "string") { chip.append(piece); continue; }
+      const key = document.createElement("span");
+      key.dataset.key = piece.key;
+      key.textContent = piece.text;
+      chip.append(key);
+    }
+    return chip;
+  }
+  // Un clic place le curseur contre la pastille : elle s'ouvre alors en source,
+  // comme chez Overleaf.
+  ignoreEvent() { return false; }
 }
 
 // ------------------------------------------------------------ candidats ----
@@ -225,18 +265,17 @@ function citeCandidate(state: EditorState, node: SyntaxNode, context: VisualCont
   const keys = node.getChild("BibKeyArgument");
   if (!control || !keys || !sameLine(state, node.from, node.to)) return null;
   const notes = node.getChildren("OptionalArgument").map(arg => argumentText(state, arg));
-  const {text, title} = formatCitation(state.sliceDoc(control.from, control.to), notes, argumentText(state, keys).split(","), context);
-  return {from: node.from, to: node.to, always: [], rendered: replaced(state, node.from, node.to, new TextWidget(text, "cm-vis-chip cm-vis-cite", title))};
+  const pieces = formatCitation(state.sliceDoc(control.from, control.to), notes, argumentText(state, keys).split(","), context);
+  return {from: node.from, to: node.to, always: [], rendered: replaced(state, node.from, node.to, new ChipWidget(pieces, "cm-vis-cite", node.to - node.from))};
 }
 
 function refCandidate(state: EditorState, node: SyntaxNode, context: VisualContext): Candidate | null {
   const control = node.firstChild;
   const argument = node.getChild("RefArgument");
   if (!control || !argument || !sameLine(state, node.from, node.to)) return null;
-  const key = argumentText(state, argument).trim();
-  const {text, title, resolved} = formatReference(state.sliceDoc(control.from, control.to), key, context);
-  const className = `cm-vis-chip cm-vis-ref${resolved ? "" : " cm-vis-unresolved"}`;
-  return {from: node.from, to: node.to, always: [], rendered: replaced(state, node.from, node.to, new TextWidget(text, className, title))};
+  const {pieces, resolved} = formatReference(state.sliceDoc(control.from, control.to), argumentText(state, argument), context);
+  return {from: node.from, to: node.to, always: [],
+    rendered: replaced(state, node.from, node.to, new ChipWidget(pieces, `cm-vis-ref${resolved ? "" : " cm-vis-unresolved"}`, node.to - node.from))};
 }
 
 function labelCandidate(state: EditorState, node: SyntaxNode): Candidate | null {
@@ -607,8 +646,8 @@ function plainInline(source: string, context: VisualContext): string {
     .replace(/\\texorpdfstring\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g, "$1")
     .replace(/\\footnote\{[^{}]*\}/g, "")
     .replace(/\\(?:cite[a-z]*|parencite|textcite|autocite)(?:\[[^\]]*\])*\{([^}]*)\}/g, (_m, keys: string) =>
-      formatCitation("\\citep", [], keys.split(","), context).text)
-    .replace(/\\(eqref|ref|cref|Cref|autoref)\{([^}]*)\}/g, (_m, kind: string, key: string) => formatReference(`\\${kind}`, key.trim(), context).text)
+      chipText(formatCitation("\\citep", [], keys.split(","), context)))
+    .replace(/\\(eqref|ref|cref|Cref|autoref)\{([^}]*)\}/g, (_m, kind: string, key: string) => chipText(formatReference(`\\${kind}`, key, context).pieces))
     .replace(/\$([^$]*)\$/g, "$1")
     .replace(/\\\\(?:\[[^\]]*\])?/g, " ").replace(/\\ /g, " ")
     .replace(/~/g, " ").replace(/\\([%&_#$])/g, "$1").replace(/---/g, "—").replace(/--/g, "–").replace(/``/g, "“").replace(/''/g, "”")

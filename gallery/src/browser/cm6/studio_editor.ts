@@ -1,5 +1,5 @@
 import type { DecorationSet } from "@codemirror/view";
-import type { Revision, StudioLineDiagnostic } from "../../studio/core/editor_contract";
+import type { Revision, StudioLineDiagnostic, StudioLinks } from "../../studio/core/editor_contract";
 // studio_editor.mjs — CM6 engine wearing a CM5 façade, sized to exactly the
 // API surface latex_studio.html uses (inventoried 2026-07-07). Not a general
 // CM5 shim: methods the page doesn't call don't exist here.
@@ -14,11 +14,12 @@ import {currentPassage, designatedPassage, focusOn, reviewAnchored, setReviewFoc
 import {reviewMap} from "./review_map.ts";
 import type {ReviewConfig, ReviewDecision} from "./review_row.ts";
 import {decideTexPassage, measureText, openTexReview, sectionsChanged, texOutline, texReview, type TexReviewSetup} from "./tex_review.ts";
-import {readSections} from "./latex_sections.ts";
+import {readSections, sectionAt} from "./latex_sections.ts";
 import {Passages, rangesOf} from "./passages.ts";
 import {lineFollowers} from "./line_follower.ts";
 import {valueChanges} from "./value_changes.ts";
 import {diffLines} from "../../studio/core/text_diff.ts";
+import {keyWanted} from "../../studio/features/latex/reference_keys";
 
 const REVIEW_DIFF = {scanLimit: 1000, timeout: 250};
 
@@ -66,6 +67,7 @@ import {endRoom} from "./end_room.ts";
 import {heldPlace, measureNow, readingPlace} from "./held_place.ts";
 import {selectionKeeper} from "./kept_selection.ts";
 import {isOnScreen, nearestPassage, passagesOf, reviewIsOpen, showPassage, stepPassage} from "./review_place.ts";
+import {linkHover} from "./link_hover.ts";
 import {clickGesture} from "./click_gesture.ts";
 import {latexVisual, plainCaption} from "./latex_visual.ts";
 import {latex, latexOutline, latexStructureDiagnostics} from "./latex_lang/index.ts";
@@ -137,16 +139,17 @@ const THEME_PALETTES = {
   "solarized-dark": {bg: "#002b36", fg: "#839496", gutter: "#586e75", gutterActive: "#eee8d5", accent: "#d30102", selection: "#004454aa", active: "#00cafe11", panel: "#00232c", surface: "#073642", border: "#586e75"},
 };
 
-let bibliographyContext: {citations?: Record<string, {label?: string; title?: string; url?: string}>; references?: Record<string, string>; macros?: Record<string, string>; root?: string | null} = {};
+let bibliographyContext: {citations?: Record<string, {label?: string; title?: string; url?: string}>; references?: Record<string, string>; macros?: Record<string, string>; root?: string | null; files?: ReadonlyMap<string, string>} = {};
 if (typeof window !== "undefined") window.addEventListener("atelier-latex-context", event => { bibliographyContext = (event as CustomEvent).detail || {}; });
 function bibliographyCompletion(ctx) {
-  const before = ctx.state.sliceDoc(Math.max(0, ctx.pos - 160), ctx.pos);
-  const match = /\\(cite[a-z]*|ref|eqref|cref|Cref)\{[^}]*?([^,{}\s]*)$/.exec(before);
-  if (!match) return null;
-  const cite = match[1].startsWith("cite");
+  const start = Math.max(0, ctx.pos - 400), wanted = keyWanted(ctx.state.sliceDoc(start, ctx.pos));
+  if (!wanted) return null;
+  const cite = wanted.kind === "citation";
   const known = cite ? bibliographyContext.citations || {} : bibliographyContext.references || {};
-  const local = [...ctx.state.doc.toString().matchAll(/\\(?:label|bibitem)\{([^}]+)\}/g)].map(m => m[1]);
-  return {from: ctx.pos - match[2].length, validFor: /^[^},\s]*$/, options: [...new Set([...Object.keys(known), ...local])].map(label => ({
+  // Ce qui vient d'être écrit, ici ou dans un autre chapitre, avant toute compilation.
+  const texts = [ctx.state.doc.toString(), ...bibliographyContext.files?.values() ?? []];
+  const written = texts.flatMap((text) => [...text.matchAll(cite ? /\\bibitem\s*(?:\[[^\]]*\]\s*)?\{([^{}#]+)\}/g : /\\label\s*\{([^{}#]+)\}/g)].map(([, key]) => key.trim()));
+  return {from: start + wanted.from, validFor: /^[^{}\],\s]*$/, options: [...new Set([...Object.keys(known), ...written])].map(label => ({
     label, type: "constant", detail: cite ? (known[label] as {label?: string})?.label || "" : String(known[label] || ""), info: cite ? (known[label] as {title?: string})?.title || "" : undefined,
   }))};
 }
@@ -862,6 +865,7 @@ export function createStudioEditor(parent, opts) {
   window.addEventListener("atelier-theme-applied", onHostTheme);
 
   const followers = lineFollowers(), place = heldPlace(() => view), room = endRoom(() => view);
+  let links: StudioLinks | null = null;
   view = new EditorView({
     parent,
     state: EditorState.create({
@@ -871,7 +875,7 @@ export function createStudioEditor(parent, opts) {
         // Un texte réécrit sous une sélection ne se retrouve pas sélectionné
         // en entier (PIEGES_CONNUS §33).
         selectionKeeper((transaction) => transaction.annotation(setValueAnno) === true),
-        ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexDiagnosticsExtension(), todoKeywords] : []),
+        ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexDiagnosticsExtension(), todoKeywords, linkHover(() => links)] : []),
         // Pas de fond de ligne active en .tex : une ligne logique y est un
         // paragraphe entier (texte fluide ou non), donc un clic grisait tout
         // le bloc. Le numéro de ligne actif reste marqué dans la gouttière.
@@ -1331,6 +1335,13 @@ export function createStudioEditor(parent, opts) {
     focusPassage: (rank: number) => view.dispatch({effects: setReviewFocus.of(focusOn(view.state, rank))}),
     /** Ce que donnerait cette décision, sans rien changer ; null sans passage. */
     decidePassage,
+    /** Le titre sous lequel se trouve cette place d'un .tex, l'ouvert ou un autre. */
+    titleAt: opts.ext === "tex" ? (text: string, position: number) => {
+      const section = sectionAt(readSections(text, bibliographyContext), position);
+      return section && {number: section.number, title: plainCaption(section.title, bibliographyContext)};
+    } : undefined,
+    /** Ce que désignent les clés du texte : l'aperçu au survol et ⌘ clic. */
+    setLinks: (next: StudioLinks) => { links = next; },
     /** Les passages d'un .tex rangés par section, un par ligne. */
     reviewOutline: opts.ext === "tex" ? () => texOutline(view.state) : undefined,
     /** Prend ces passages d'un seul geste. */

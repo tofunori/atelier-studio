@@ -44,7 +44,7 @@ const floatNames = (name: string): [string, string] => /tab|tblr/.test(name) ? [
   : /^algorithm/.test(name) ? ["Algorithme", "l’algorithme"] : name === "listing" ? ["Code", "le code"] : ["Figure", "la figure"];
 
 /** Les légendes d'un flottant, dans l'ordre du texte, et ses images. */
-function readFloat(text: string): {captions: Array<{text: string; numbered: boolean; label?: string}>; parts: string[]; images: string[]} {
+export function readFloat(text: string): {captions: Array<{text: string; numbered: boolean; label?: string}>; parts: string[]; images: string[]} {
   const captions: Array<{text: string; numbered: boolean; label?: string}> = [], parts: string[] = [], images: string[] = [];
   const token = /\\(begin|end)\s*\{sub(?:figure|table|float|caption(?:block|group))\*?\}|\\(caption|captionof|subcaption|subfloat|subfigure|subcaptionbox|label|includegraphics)(\*?)(?![a-zA-Z])/g;
   let inside = 0, waiting: string | undefined;

@@ -1,4 +1,5 @@
 import type {ReadingContext} from "./reading";
+import {accented, SIGNS} from "./reading_commands";
 import {declaredEnvironments} from "./reading_source";
 
 /** Une thèse : un fichier par section, et le .aux de chacun. */
@@ -15,10 +16,16 @@ export function texGroup(text: string, start: number): {value: string; end: numb
   }
   return null;
 }
-const plain = (s: string) => s.replace(/\\([~'`"^=])\s*\{?([a-zA-Z])\}?/g, (_m, accent: string, letter: string) => {
-  const marks: Record<string,string> = {"~":"\u0303", "'":"\u0301", "`":"\u0300", '"':"\u0308", "^":"\u0302", "=":"\u0304"};
-  return (letter + marks[accent]).normalize("NFC");
-}).replace(/\\(?:textit|textbf|emph)\b/g, "").replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+const LETTER = /\\(aa|AA|ae|AE|oe|OE|o|O|l|L|ss|i|j|dh|DH|th|TH)(?![a-zA-Z])(?:\{\}|\s+)?/g;
+const ACCENT = /\\(?:([~'`"^=.])\s*|([ckvuHdbr])(?:(?=\{)|\s+))(?:\{([a-zA-Zıȷ])\}|([a-zA-Zıȷ]))/g;
+/** « \'{e} », « \c{c} », « {\o} » : la lettre qui s'imprime. */
+const letters = (s: string) => s.replace(LETTER, (_whole, name: string) => SIGNS[name]!)
+  .replace(ACCENT, (_whole, sign?: string, name?: string, inside?: string, bare?: string) => accented(sign ?? name!, inside ?? bare!));
+const bared = (s: string) => s.replace(/\\(?:textit|textbf|emph)\b/g, "").replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+const plain = (s: string) => bared(letters(s));
+/** Un titre ou une revue : les signes de LaTeX y deviennent ceux qu'il imprime. */
+const words = (s: string) => bared(letters(s).replace(/\\([&%_#$])|~|---?|``|''/g, (sign, escaped?: string) =>
+  escaped ?? ({"~": " ", "---": "—", "--": "–", "``": "“", "''": "”"})[sign]!));
 
 export function parseReadingContext(tex: string, bib: string, aux: string): ReadingContext {
   return {citations: citationsIn(bib), ...labelsIn(aux), ...declarationsIn(tex)};
@@ -40,7 +47,7 @@ function citationsIn(bib: string): NonNullable<ReadingContext["citations"]> {
       const bare = /^[^,\n]+/.exec(group.value.slice(pos));
       const key = match[1]!.toLowerCase();
       const value = nested?.value ?? quoted?.[1] ?? bare?.[0] ?? "";
-      fields[key] = /^(author|editor)$/.test(key) ? value.trim() : plain(value);
+      fields[key] = /^(?:author|editor|title|journal|journaltitle|booktitle|publisher)$/.test(key) ? value.trim() : plain(value);
       field.lastIndex = nested?.end ?? pos + (quoted?.[0].length ?? bare?.[0].length ?? 1);
     }
     const authors = (fields.author || fields.editor || "").split(/\s+and\s+/i).filter(Boolean);
@@ -50,12 +57,12 @@ function citationsIn(bib: string): NonNullable<ReadingContext["citations"]> {
     const doi = fields.doi ? fields.doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//, "") : undefined;
     const fullName = (author: string) => {
       const clean = plain(author);
-      return author.includes(",") && !author.startsWith("{") ? clean.split(",").map(part => part.trim()).reverse().join(" ") : clean;
+      return author.includes(",") && !(author.startsWith("{") && author.endsWith("}")) ? clean.split(",").map(part => part.trim()).reverse().join(" ") : clean;
     };
-    citations[entry[1]!] = {label, title: fields.title || entry[1]!, url: doi ? `https://doi.org/${doi}` : fields.url,
+    citations[entry[1]!] = {label, title: words(fields.title ?? "") || entry[1]!, source: fields.title || undefined, url: doi ? `https://doi.org/${doi}` : fields.url,
       names: names || undefined, year: fields.year || undefined, doi,
       authors: authors.length ? (authors.length > 6 ? `${authors.slice(0, 6).map(fullName).join(", ")} et al.` : authors.map(fullName).join(", ")) : undefined,
-      venue: plain(fields.journal || fields.journaltitle || fields.booktitle || fields.publisher || "") || undefined};
+      venue: words(fields.journal || fields.journaltitle || fields.booktitle || fields.publisher || "") || undefined};
   }
   return citations;
 }
@@ -186,7 +193,8 @@ export async function loadReadingContext(root: string, read: (path: string) => P
     return task;
   };
   const seen = new Set<string>();
-  const context: ReadingContext & {macros: Record<string, string>} = {citations: {}, references: {}, places: {}, macros: {}, environments: {}, imageFolders: []};
+  const texts = new Map<string, string>();
+  const context: ReadingContext & {macros: Record<string, string>} = {citations: {}, references: {}, places: {}, macros: {}, environments: {}, imageFolders: [], files: texts};
   const aux: Array<ReturnType<typeof labelsIn> & {path: string; prefix: string; external: boolean}> = [];
   const referenceTargets: NonNullable<ReadingContext["referenceTargets"]> = {};
   const visit = async (path: string, depth = 0, prefix = "", external = false): Promise<void> => {
@@ -194,6 +202,7 @@ export async function loadReadingContext(root: string, read: (path: string) => P
     if (seen.has(key) || seen.size >= MAX_FILES || depth > 5) return;
     seen.add(key);
     const text = await readOnce(path);
+    if (text && !external && !path.endsWith(".aux")) texts.set(path, text);
     if (path.endsWith(".bib")) { Object.assign(context.citations!, once(path, text, citationsIn)); return; }
     if (path.endsWith(".aux")) {
       aux.push({...once(path, text, labelsIn), path, prefix, external});

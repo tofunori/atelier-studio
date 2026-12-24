@@ -77,6 +77,17 @@ export interface StudioLineFollower {
 
 export interface TextSpan {readonly from: number; readonly to: number}
 
+/** Les clés du texte qui désignent autre chose (citations, renvois). La souris
+ *  posée dessus montre ce qu'elles désignent ; ⌘ clic y va. */
+export interface StudioLinks<Link extends TextSpan = TextSpan> {
+  /** La clé à cette place de `text`, le texte autour de la souris ; `side` : la
+   *  souris est avant (-1) ou après (1) cette place. */
+  at(text: string, position: number, side: number): Link | null;
+  /** Sa fiche, prête à montrer ; rien s'il n'y a rien à dire. */
+  preview(link: Link): Promise<HTMLElement | null>;
+  open(link: Link): void;
+}
+
 /** Un passage de la revue d'un .tex : ce qu'une autre vue doit en savoir
  *  (`cm6/passages.ts`). */
 export interface ReviewedPassage extends TextChange {
@@ -112,6 +123,9 @@ export interface StudioEditor {
   getReview?(): Revision | null;
   /** Rang du passage courant ; −1 : aucun. */
   currentPassage?(): number;
+  /** Le titre sous lequel se trouve cette place d'un .tex, l'ouvert ou un autre. */
+  titleAt?(text: string, position: number): {number: string; title: string} | null;
+  setLinks?(links: StudioLinks): void;
   getSelection(): string;
   getCursor(which?: "from" | "to" | "anchor" | "head"): StudioPosition;
   setCursor(position: StudioPosition): void;

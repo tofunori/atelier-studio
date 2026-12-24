@@ -205,9 +205,9 @@ const HEADINGS: Record<string, string> = {
 const UNNUMBERED = /^(?:bmhead|add|mini|frame)/;
 /** Titres tout faits de certaines classes (Copernicus). */
 const READY: Record<string, string> = {introduction: "Introduction", conclusions: "Conclusions"};
-const LISTS = /^(?:itemize|enumerate|description|compactitem|compactenum|compactdesc|inparaenum|inparaitem|labeling|itemize\*|enumerate\*)$/;
+export const LISTS = /^(?:itemize|enumerate|description|compactitem|compactenum|compactdesc|inparaenum|inparaitem|labeling|itemize\*|enumerate\*)$/;
 /** Ce que la Lecture montre par sa légende, avec un lien vers le PDF. */
-const FLOATS = new RegExp("^(?:figure|wrapfigure|sidewaysfigure|SCfigure|marginfigure|floatingfigure"
+export const FLOATS = new RegExp("^(?:figure|wrapfigure|sidewaysfigure|SCfigure|marginfigure|floatingfigure"
   + "|table|wraptable|sidewaystable|SCtable|margintable|longtable|tabular[xy]?|tabu|longtabu|supertabular|xltabular|tblr|longtblr|threeparttable"
   + "|tikzpicture|pgfpicture|picture|pspicture|circuitikz|forest|axis|algorithm|algorithm2e|algorithmic|listing)\\*?$");
 /** Environnements dont le texte se lit comme le reste : le nombre d'arguments à
@@ -226,8 +226,12 @@ const NAMED: Record<string, string> = {
   theorem: "Theorem", lemma: "Lemma", corollary: "Corollary", proposition: "Proposition", definition: "Definition", remark: "Remark", example: "Example",
   proof: "Proof", hypothesis: "Hypothesis", conjecture: "Conjecture", assumption: "Assumption",
 };
-export const isNamed = (name: string, environments: Record<string, string> = {}): boolean =>
-  [NAMED, environments].some((table) => has(table, name.replace(/\*$/, "")));
+/** Ce qu'imprime un théorème, une définition… : celui du document, sinon l'usage. */
+export const printedName = (name: string, environments: Record<string, string> = {}): string | undefined => {
+  const bare = name.replace(/\*$/, "");
+  return [environments, NAMED].find((table) => has(table, bare))?.[bare];
+};
+export const isNamed = (name: string, environments: Record<string, string> = {}): boolean => printedName(name, environments) !== undefined;
 /** Les autres environnements se montrent tels qu'ils sont écrits. */
 export const isKnown = (name: string, environments?: Record<string, string>): boolean =>
   [LISTS, FLOATS, FORMULAS, VERBATIM, /^thebibliography$/].some((names) => names.test(name)) || has(PLAIN, name.replace(/\*$/, "")) || isNamed(name, environments);
@@ -381,10 +385,10 @@ function readBlocks(text: string, codes: string[], title: {text: string; line: n
           if (title) heading(tag, title, lineAt(start), {starred: true});
         }
         jump(args.at);
-      } else if (has(environments, bare) || has(NAMED, bare)) {
+      } else if (isNamed(bare, environments)) {
         read(start); endParagraph();
         open.push({name: environment, into, style, known: true});
-        const named = has(environments, bare) ? environments[bare]! : NAMED[bare]!, note = args.option();
+        const named = printedName(bare, environments)!, note = args.option();
         words = "\\noindent" + (bare === "proof" ? `\\textit{${note ?? named}.} ` : `\\textbf{${named}${note ? ` (${note})` : ""}.} `);
         from = to = lineAt(start);
         jump(args.at);

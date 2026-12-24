@@ -27,9 +27,15 @@ export async function openFile(page: Page, [asset, name, text]: readonly [string
   annotate(kind: string, change?: (notes: Note[]) => void): Note[];
   /** Presser, passer par ces points, relâcher (ou pas encore). */
   drag(points: readonly Point[], hold?: boolean): Promise<void>;
-}) => Promise<void>, notes: Record<string, unknown[]> = {}) {
+  /** Le dossier ouvert. */
+  root: string;
+}) => Promise<void>, notes: Record<string, unknown[]> = {}, beside: Record<string, string | Uint8Array> = {}) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'atelier-choisir-'))), file = path.join(root, name);
-  writeFileSync(file, text);
+  // Le fichier, et ceux du même document à côté de lui.
+  for (const [other, content] of Object.entries({[name]: text, ...beside})) {
+    mkdirSync(path.dirname(path.join(root, other)), {recursive: true});
+    writeFileSync(path.join(root, other), content);
+  }
   mkdirSync(path.join(root, '.fig_thumbs'));
   const store = path.join(root, '.fig_thumbs', 'pdf_annots.json');
   writeFileSync(store, JSON.stringify(Object.fromEntries(Object.entries(notes).map(([kind, list]) => [`${kind}:${file}`, list]))));
@@ -43,7 +49,7 @@ export async function openFile(page: Page, [asset, name, text]: readonly [string
     const frame = page.frames()[1]!;
     await expect.poll(() => textOf(frame).catch(() => '')).toContain(text.trim());
     await run({
-      frame,
+      frame, root,
       agent(was, is) {
         const now = readFileSync(file, 'utf8');
         expect(now).toContain(was);

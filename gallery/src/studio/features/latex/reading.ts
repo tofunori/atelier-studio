@@ -1,12 +1,14 @@
 import type {StudioEditor, StudioPosition} from "../../core/editor_contract";
 import {findAnnotationRange} from "./annotations";
 import {createProseSelection} from "./prose_selection";
+import {formulaFonts} from "./formula_fonts";
 import {escapeHtml} from "./reading_commands";
 import {createReadingPlace} from "./reading_place";
 import {renderLatexReadingBlocks} from "./reading_render";
 import {boxOf, createReadingRest, isResting} from "./reading_rest";
 import {createReadingCuts} from "./reading_cuts";
 import {createReadingWords} from "./reading_words";
+import {citationLines, createReferenceText} from "./reference_text";
 
 export interface KatexRenderer {
   renderToString(source: string, options: Record<string, unknown>): string;
@@ -27,11 +29,16 @@ export interface ReadingContext {
   imageFolders?: string[];
   /** Jusqu'où les titres sont numérotés, quand le document le dit (secnumdepth). */
   sectionDepth?: number;
+  /** Le texte des .tex et des .bib du document, par chemin, dans l'ordre où LaTeX
+   *  les lit. */
+  files?: ReadonlyMap<string, string>;
 }
 
 export interface ReadingCitation {
   label: string;
   title: string;
+  /** Le titre tel que le .bib l'écrit, formules et italiques comprises. */
+  source?: string;
   url?: string;
   /** Noms courts (« Ren et al. ») et année, pour \citet : « Ren et al. (2021) ». */
   names?: string;
@@ -321,14 +328,8 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let enabled = false;
   let frame = 0;
   let bound = false;
-  /** Une police de formule qui arrive refait la mise en page de toute la prose :
-   *  elles se chargent d'un coup, dès que la page est calme. Celle qui n'est pas
-   *  là au bout d'une seconde ne fait plus attendre. */
-  const formulaFonts = async (): Promise<void> => {
-    const late = [...doc.fonts ?? []].filter((face) => face.status !== "loaded" && /KaTeX/.test(face.family));
-    if (late.length) await Promise.race([Promise.all(late.map((face) => face.load().catch(() => undefined))), new Promise((done) => win.setTimeout(done, 1000))]);
-  };
-  win.setTimeout(() => void formulaFonts(), 1500);
+  // Elles refont la mise en page de toute la prose : dès que la page est calme.
+  win.setTimeout(() => void formulaFonts(doc, win), 1500);
 
   let renderedBlocks: Array<{html: string; signature: string; node: HTMLElement}> = [];
   let lineIndex: Array<{line: number; node: HTMLElement}> = [];
@@ -509,6 +510,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   citeCard.setAttribute("role", "dialog");
   citeCard.hidden = true;
   doc.body.appendChild(citeCard);
+  const citeText = createReferenceText(doc, options.katex, () => options.getContext?.() ?? {});
   let citeOpenFor: HTMLElement | null = null;
   const closeCiteCard = (): void => {
     if (citeCard.hidden) return;
@@ -521,11 +523,9 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     const key = cite.dataset.cite || "";
     const entry = options.getContext?.().citations?.[key];
     const uses = reading.querySelectorAll(`.tex-cite[data-cite="${(win as Window & {CSS?: {escape(value: string): string}}).CSS?.escape?.(key) ?? key}"]`).length;
-    const meta = [entry?.venue, entry?.year].filter(Boolean).join(" · ");
     const url = cite.dataset.url || entry?.url || "";
-    citeCard.innerHTML = entry
-      ? `<div class="tcc-title">${escapeHtml(entry.title)}</div>${entry.authors ? `<div class="tcc-authors">${escapeHtml(entry.authors)}</div>` : ""}${meta || entry.doi ? `<div class="tcc-meta">${escapeHtml([meta, entry.doi].filter(Boolean).join(" · "))}</div>` : ""}`
-      : `<div class="tcc-title">Référence introuvable</div><div class="tcc-meta">La clé ${escapeHtml(key)} n’est dans aucun fichier .bib du document.</div>`;
+    if (entry) citeCard.replaceChildren(...citationLines(doc, entry, citeText));
+    else citeCard.innerHTML = `<div class="tcc-title">Référence introuvable</div><div class="tcc-meta">La clé ${escapeHtml(key)} n’est dans aucun fichier .bib du document.</div>`;
     const row = doc.createElement("div"); row.className = "tcc-row";
     if (url && /^https?:\/\//i.test(url)) {
       const link = doc.createElement("a"); link.className = "tcc-btn"; link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
@@ -608,7 +608,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       if (!dressed) dress();
       scheduleLayout(); options.onRendered?.(); return;
     }
-    rest.after(formulaFonts());
+    rest.after(formulaFonts(doc, win));
     if (!page.length) rest.look();
     let moved = false, scrolled = false;
     const show = (blocks: string[]): void => {

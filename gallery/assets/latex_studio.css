@@ -791,8 +791,11 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   opacity:0;transform:translateY(4px);transition:opacity 150ms ease-out,transform 150ms ease-out}
 .tex-citecard.on{opacity:1;transform:none}
 .tex-citecard[hidden]{display:none}
-.tex-citecard .tcc-title{font-size:13px;font-weight:600;line-height:1.3;letter-spacing:-.01em;color:var(--txt);margin-bottom:4px}
-.tex-citecard .tcc-meta{color:var(--text-muted,var(--muted))}
+.tcc-title{font-size:13px;font-weight:600;line-height:1.3;letter-spacing:-.01em;color:var(--txt);margin-bottom:4px}
+.tcc-meta{color:var(--text-muted,var(--muted))}
+.tcc-meta a{color:inherit;text-decoration-line:underline;text-decoration-thickness:1px;text-decoration-color:transparent;text-underline-offset:4px;border-radius:6px;transition:text-decoration-color 120ms ease-out}
+.tcc-meta a:hover{text-decoration-color:currentColor}
+.tcc-meta a:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
 .tex-citecard .tcc-row{display:flex;gap:8px;margin-top:12px}
 .tex-citecard .tcc-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bg-ctl,var(--card2));
   color:var(--txt);font:400 12px/1 var(--ui-font);text-decoration:none;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
@@ -800,8 +803,27 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 .tex-citecard .tcc-btn.ghost{background:transparent;color:var(--text-muted,var(--muted))}
 .tex-citecard .tcc-btn.ghost:hover{color:var(--txt);background:color-mix(in srgb,var(--txt) 6%,transparent)}
 .tex-citecard .tcc-btn:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-.tex-citecard .tcc-used{margin-top:12px;padding-top:12px;border-top:1px solid var(--border);color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
-@media (prefers-reduced-motion: reduce){.tex-citecard,#texread .tex-cite{transition:none}}
+.tcc-used{margin-top:12px;padding-top:12px;border-top:1px solid var(--border);color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
+/* Aperçu au survol d'une citation ou d'un renvoi dans l'éditeur (cm6/link_hover.ts).
+   La surface est l'infobulle de CodeMirror, posée dans l'éditeur : elle passe par-dessus
+   le volet voisin tant qu'aucun de ses parents ne rogne ce qui dépasse. */
+.cm-tooltip.cm-tooltip-hover{overflow-x:hidden;overflow-y:auto;animation:refcard-in 140ms ease-out}
+@keyframes refcard-in{from{opacity:0}}
+.tex-refcard{box-sizing:border-box;width:340px;max-width:calc(100vw - 32px);padding:16px;font:400 12px/1.5 var(--ui-font);color:var(--text-secondary,var(--muted));cursor:default}
+.tex-refcard.is-formula{width:max-content;min-width:min(380px,calc(100vw - 32px));max-width:min(560px,calc(100vw - 32px))}
+.tex-refcard p{margin:0}
+.trc-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
+.trc-text.is-opening{-webkit-line-clamp:3}
+.trc-figures{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.trc-figures img{flex:1 1 100%;min-width:0;max-height:240px;box-sizing:border-box;padding:8px;border-radius:6px;object-fit:contain;background:var(--pdf-paper,#fff)}
+.trc-figures img:not(:only-child){flex-basis:calc(50% - 4px)}
+.trc-formula{padding:8px 0 12px;overflow-x:auto;overflow-y:hidden;font-size:13px;color:var(--text-primary,var(--txt))}
+.trc-formula .katex-display{margin:0}
+.trc-source{max-height:160px;margin-bottom:12px;overflow:auto;white-space:pre-wrap;font-family:var(--code-font);color:var(--text-primary,var(--txt))}
+.cm-link{text-decoration-line:underline;text-decoration-thickness:1px;text-decoration-color:var(--text-muted,var(--muted));text-underline-offset:4px}
+.cm-link-ready .cm-content,.cm-link-ready .cm-content .cm-vis-chip{cursor:pointer}
+.cm-link-ready .cm-link,.cm-link-ready .cm-vis-chip [data-key]:hover{text-decoration-line:underline;text-decoration-thickness:1px;text-decoration-color:currentColor;text-underline-offset:4px}
+@media (prefers-reduced-motion: reduce){.tex-citecard,#texread .tex-cite,.tcc-meta a{transition:none}.cm-tooltip.cm-tooltip-hover{animation:none}}
 .pdf-load-status{padding:28px;color:var(--txt);font:13px/1.6 var(--ui-font)}
 .pdf-load-status[hidden],#right.reading .pdf-load-status{display:none}
 .pdf-load-status button{display:block;margin-top:12px;border:1px solid var(--border);border-radius:6px;padding:6px 12px;color:inherit;background:var(--card);cursor:pointer}

@@ -16,6 +16,7 @@ import {
   createLatexReadingController,
   loadReadingContext,
   createReadingContextReader,
+  createReferencePreview,
   type ReadingContext,
   createLatexReadingMarge,
   createLatexSelectionPill,
@@ -408,6 +409,13 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     });
     return outline;
   };
+  /** Ouvre un .bib à cette référence, dans un onglet de l'app. */
+  const openBibliography = (target: string, where: {key?: string; line?: number}): void => {
+    const query = `path=${encodeURIComponent(target)}${where.key ? `&bibkey=${encodeURIComponent(where.key)}` : ""}${where.line ? `&line=${where.line}` : ""}`;
+    const url = `/.fig_thumbs/latex_studio.html?${query}`;
+    if (win.self !== win.top) dependencies.postToHost({type: "atelier-open-tab", url, title: target.split("/").pop() || target});
+    else win.open(url, "_blank");
+  };
   // Références : la .bib vérifiée contre Crossref (Rust, /bibcheck/*). Une
   // correction ne touche le tampon qu'au clic, puis s'enregistre telle quelle
   // (sans le reformatage automatique, pensé pour la prose LaTeX).
@@ -422,12 +430,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       menuItem: doc.getElementById("moreRefs"),
       revealLine: (line) => { if (editor) revealLineRange(editor, {fromLine: line, contextAfter: 8, margin: 80}); },
       save: () => ensureSession().save(),
-      openFile: (target, where) => {
-        const query = `path=${encodeURIComponent(target)}${where.key ? `&bibkey=${encodeURIComponent(where.key)}` : ""}${where.line ? `&line=${where.line}` : ""}`;
-        const url = `/.fig_thumbs/latex_studio.html?${query}`;
-        if (win.self !== win.top) dependencies.postToHost({type: "atelier-open-tab", url, title: target.split("/").pop() || target});
-        else win.open(url, "_blank");
-      },
+      openFile: openBibliography,
       notify: (kind, message) => setState(kind, message),
       document: doc,
       window: win,
@@ -540,14 +543,17 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     win.dispatchEvent(new CustomEvent("atelier-latex-context", {detail: {...readingContext, root: readingRoot}}));
     if (reader?.isReading()) reader.render();
   };
+  /** Ce qu'on sait du document. Ses figures se résolvent comme \includegraphics :
+   *  depuis le dossier de la racine compilée, puis celui du fichier ouvert. */
+  const documentContext = (): ReadingContext => {
+    const directory = (file: string | null | undefined): string | null => file && file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : null;
+    return {...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path), ...readingContext.imageFolders ?? []].filter((base): base is string => Boolean(base)))]};
+  };
   const ensureReader = (): LatexReadingController | null => {
     if (!isTex) return null;
     if (reader) return reader;
-    // Les figures de la Lecture se résolvent comme \includegraphics : depuis
-    // le dossier de la racine compilée, puis celui du fichier ouvert.
-    const directory = (file: string | null | undefined): string | null => file && file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : null;
     reader = createLatexReadingController({
-      getContext: () => ({...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path), ...readingContext.imageFolders ?? []].filter((base): base is string => Boolean(base)))]}),
+      getContext: documentContext,
       openPdfAtLine: (line, destination) => {
         if (destination?.external) {
           setState("hint", `Ce renvoi appartient à ${destination.path.split("/").at(-1)} — ouvre son PDF pour le consulter.`);
@@ -790,6 +796,19 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       },
     }) as LatexSurfaceEditor;
     win.cm = editor;
+    if (isTex) editor.setLinks?.(createReferencePreview({
+      path: path || "",
+      getEditor: () => editor,
+      getContext: documentContext,
+      refresh: refreshReadingContext,
+      readFile: readContextFile,
+      revealLines: (fromLine, toLine) => { if (editor) revealLineRange(editor, {fromLine, toLine, margin: 120, focus: true}); },
+      openFile: (file, line) => dependencies.postToHost({type: "atelier-open-file", path: file, line}),
+      openEntry: (file, key) => openBibliography(file, {key}),
+      katex: dependencies.katex,
+      document: doc,
+      window: win,
+    }));
     followCompiled(editor.followLines?.());
     editor.on("review", () => pdfReview?.refresh());
     if (win.__ENGINE === "cm6") win.CodeMirrorPass = editor.Pass;
@@ -1272,6 +1291,14 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   win.texcAnchorAll = () => ensureAnnotations().anchorAll();
   win.toggleTexcPanel = (force) => ensureAnnotations().togglePanel(force);
   win.toggleOutline = (force) => ensureOutline().toggle(force);
+  // Un lien vers le web s'ouvre dans le navigateur : dans l'app, la page est un
+  // cadre, où « target=_blank » ne mène nulle part.
+  if (win.self !== win.top) doc.addEventListener("click", (event) => {
+    const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[target="_blank"]');
+    if (!link || event.defaultPrevented || !/^https?:$/.test(link.protocol) || link.origin === win.location.origin) return;
+    event.preventDefault();
+    dependencies.postToHost({type: "atelier-open-url", url: link.href});
+  });
   win.loadPdf = loadPdf;
   win.showMarker = (page, y) => ensurePdfSync().showMarker(page, y);
   win.synctexView = (silent) => ensurePdfSync().synctexView(silent);
