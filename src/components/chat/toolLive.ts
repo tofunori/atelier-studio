@@ -15,14 +15,16 @@ export function outputTail(output: string, lines = 3): string[] {
     .filter((line) => line.trim() !== "").slice(-lines);
 }
 
-/** Ce qu'une étape dit d'elle-même : durée cumulée, appels en cours, et ratés.
+/** Ce qu'une étape dit d'elle-même : durée cumulée (outils et
+ * pensées), appels en cours, et ratés.
  * `blocking` : celui de ses appels qui a arrêté le travail (le seul rouge) ;
  * `setbacks` : appels sans succès que l'agent a rattrapés, ou refusés. */
 export function stepFacts(actions: ActivityAction[], verdicts: ToolVerdicts) {
   const updates = actions.filter((action): action is ActivityAction & ToolUpdate => action.kind === "tool_update");
   const tones = updates.map((action) => toolSetback(action, verdicts));
   return {
-    totalMs: updates.reduce((sum, { durationMs }) => sum + Math.max(durationMs ?? 0, 0), 0),
+    totalMs: actions.reduce((sum, action) => sum + Math.max(
+      (action.kind === "tool_update" ? action.durationMs : action.thoughtMs) ?? 0, 0), 0),
     running: updates.filter((action, index) => toolOutcome(action) === "running" && !tones[index]),
     blocking: updates[tones.indexOf("blocking")] ?? null,
     setbacks: tones.filter((tone) => tone === "soft" || tone === "declined").length,

@@ -4,7 +4,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installerPiloteur } from "./fil-pilote";
 
-type Place = { dit: string; x: number; y: number };
+/** Le milieu de son icône, et le début de ses mots s'il y en a. */
+type Place = { dit: string; x: number; y: number; mots: number | null };
 declare global { interface Window { __places?: { lues: Place[]; suite: number } } }
 
 test.use({ reducedMotion: "no-preference", viewport: { width: 700, height: 900 } });
@@ -23,14 +24,25 @@ const suivre = (page: Page) => page.evaluate(() => {
   const releve = window.__places = { lues: [] as Place[], suite: 0 };
   const canal = new MessageChannel();
   canal.port1.onmessage = () => {
-    // la ligne dès qu'elle existe, sinon la phrase d'attente qui la précède
-    const mots = document.querySelector<HTMLElement>(".activity-cluster > .ui-activity .ui-activity-label")
-      ?? document.querySelector<HTMLElement>(".active-turn-tail [role=status]");
-    if (!mots) return;
+    // la ligne dès qu'elle existe, sinon les grains qui l'annoncent, seuls
+    const lignes = document.querySelectorAll<HTMLElement>(".activity-cluster > .ui-activity");
+    const ligne = lignes[lignes.length - 1] ?? document.querySelector<HTMLElement>(".active-turn-tail .turn-tail-row");
+    const icone = ligne?.querySelector(".ui-activity-icon, .turn-activity-glyph")?.getBoundingClientRect();
+    if (!ligne || !icone) return;
+    // ce qui se voit : pas la phrase réservée aux lecteurs d'écran
+    const vus = [...ligne.querySelectorAll(".ui-activity-label")].flatMap((mots) => {
+      const textes = document.createTreeWalker(mots, NodeFilter.SHOW_TEXT, (texte) =>
+        (texte.parentElement?.closest(".sr-only") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+      const suite: Node[] = [];
+      while (textes.nextNode()) suite.push(textes.currentNode);
+      return suite;
+    });
     const portee = document.createRange();
-    portee.selectNodeContents(mots);
-    const { left, top, height } = portee.getBoundingClientRect();
-    releve.lues.push({ dit: mots.textContent ?? "", x: left, y: top + height / 2 });
+    if (vus[0]) portee.selectNode(vus[0]);
+    releve.lues.push({
+      dit: vus.map((texte) => texte.textContent).join(""), mots: vus[0] ? portee.getBoundingClientRect().left : null,
+      x: icone.left + icone.width / 2, y: icone.top + icone.height / 2,
+    });
   };
   const image = () => { canal.port2.postMessage(0); releve.suite = requestAnimationFrame(image); };
   releve.suite = requestAnimationFrame(image);
@@ -56,10 +68,12 @@ test("la ligne ne bouge pas, de l'attente du modèle au compte de l'étape", asy
   await page.waitForTimeout(600);
   const lues = await places(page);
   const dits = new Set(lues.map((place) => place.dit));
-  // l'attente, au moins une commande en direct, puis le compte
+  // les grains seuls, au moins une commande en direct, puis le compte
+  expect([...dits][0]).toBe("");
   expect(dits.size).toBeGreaterThanOrEqual(3);
   expect(ecart(lues.map((place) => place.y))).toBeLessThanOrEqual(1);
   expect(ecart(lues.map((place) => place.x))).toBeLessThanOrEqual(1);
+  expect(ecart(lues.flatMap((place) => place.mots ?? []))).toBeLessThanOrEqual(1);
 });
 
 test("huit outils et deux pensées tiennent sur une ligne, qui s'ouvre à sa place", async ({ page }) => {
@@ -78,18 +92,33 @@ test("huit outils et deux pensées tiennent sur une ligne, qui s'ouvre à sa pla
   expect(Math.abs((await lignes(page).boundingBox())!.y - avant)).toBeLessThanOrEqual(1);
 });
 
-test("une pensée en direct prend la place de la phrase, sans la déplacer", async ({ page }) => {
+test("une pensée en direct a sa ligne, défile sur trois lignes sans rien pousser, puis rejoint les outils", async ({ page }) => {
   await outil(page, "avant");
   await outil(page, "avant", true);
   await page.waitForTimeout(700);
-  await suivre(page);
-  for (const morceau of ["Je compare ", "les deux masques ", "avant de choisir ", "le plus récent."]) {
-    await page.evaluate((texte) => window.__essai.penser(texte), morceau);
-    await page.waitForTimeout(250);
+  const premiere = (await lignes(page).first().boundingBox())!.y;
+  const fenetre = page.locator(".messages .activity-thought-live");
+  const hauteurs: number[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    await page.evaluate((n) => window.__essai.penser(`Je compare le masque ${n} au relevé de la même date avant de choisir le plus récent. `), i);
+    await page.waitForTimeout(150);
+    hauteurs.push((await fenetre.boundingBox())?.height ?? 0);
   }
+  await page.waitForTimeout(600);
+  await expect(lignes(page)).toHaveCount(2);
+  // Trois lignes de 12 px, pas une de plus, et la fin se lit.
+  expect(Math.max(...hauteurs)).toBeLessThanOrEqual(61);
+  const fin = await fenetre.evaluate((boite) => {
+    const portee = document.createRange();
+    portee.selectNodeContents(boite);
+    const texte = [...portee.getClientRects()].pop()!;
+    const vue = boite.getBoundingClientRect();
+    return { dedans: texte.bottom <= vue.bottom + 1 && texte.top >= vue.top - 1, coupe: portee.getBoundingClientRect().height > vue.height };
+  });
+  expect(fin).toEqual({ dedans: true, coupe: true });
   await outil(page, "apres");
+  await outil(page, "apres", true);
   await page.waitForTimeout(700);
-  const lues = await places(page);
-  expect(lues.filter((place) => place.dit.includes("masques")).length).toBeGreaterThan(5);
-  expect(ecart(lues.map((place) => place.y))).toBeLessThanOrEqual(1);
+  await expect(lignes(page)).toHaveCount(1);
+  expect(Math.abs((await lignes(page).first().boundingBox())!.y - premiere)).toBeLessThanOrEqual(1);
 });

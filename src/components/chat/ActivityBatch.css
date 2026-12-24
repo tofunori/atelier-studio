@@ -1,36 +1,50 @@
 /* Une étape du travail de l'agent tient sur UNE ligne (« A · Une ligne par
-   étape », Thierry 2026-12-23) : 28 px, l'icône en tête, le texte à 23 px du
-   bord comme les rangées qu'elle ouvre et comme la ligne vivante seule. */
-.activity-cluster { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+   étape », Thierry 2026-12-23) : 28 px, l'icône dans la marge, le texte à 22 px
+   du bord, sur la même colonne que les phrases de la réponse. Un trait fin relie
+   les étapes d'un tour (« B · Lignes reliées », 2026-12-24). */
+.activity-cluster { display: flex; flex-direction: column; min-width: 0; }
 /* Le déclencheur .ui-activity, pensé pour flotter au centre de la colonne,
    occupe ici toute la largeur. */
 .activity-cluster > .ui-activity { --activity-icon-size: 14px; width: 100%; max-width: none; margin: 0; }
-.activity-cluster > .ui-activity > .ui-activity-trigger { min-height: 28px; padding-block: 4px; }
+.activity-cluster > .ui-activity > .ui-activity-trigger { min-height: 28px; padding-block: 4px; line-height: 20px; }
 @media (max-width: 650px), (pointer: coarse) {
   .activity-cluster > .ui-activity > .ui-activity-trigger { min-height: 44px; }
 }
-.activity-cluster > .ui-activity > .ui-activity-trigger > .ui-activity-icon { margin-right: 1px; }
-.activity-cluster .ui-activity-icon > .turn-activity-glyph { width: 15px; height: 15px; margin-right: -1px; }
-/* Une phrase coupée finit de pâlir avant l'espace qui la sépare du compte. */
-.activity-cluster > .ui-activity > .ui-activity-trigger > .ui-activity-label { margin-right: 0; }
 
 /* Finie, l'étape s'efface derrière le texte de la réponse. */
 .activity-cluster > .ui-activity:not(.is-running) > .ui-activity-trigger > .ui-activity-label { color: var(--text-muted);
   transition: color var(--motion-fast) ease; }
-.activity-cluster > .ui-activity:not(.is-running) > .ui-activity-trigger:hover > .ui-activity-label { color: var(--text-secondary); }
+.activity-cluster > .ui-activity:not(.is-running) > .ui-activity-trigger:is(:hover, [aria-expanded="true"]) > .ui-activity-label { color: var(--text-secondary); }
 .activity-cluster .ui-activity-label .tool-output-target { margin-left: 8px; color: var(--text-muted);
   font-family: var(--code-font); font-size: var(--fs-m); }
 .activity-cluster .ui-activity-label .edit-line-file { margin-left: 8px; color: inherit; }
+.activity-cluster .ui-activity-meta .edit-line-counts { gap: 6px; font-size: inherit; }
 .activity-cluster .ui-activity-label code { padding: 0; background: none; color: inherit;
   font-family: var(--code-font); font-size: var(--fs-m); }
 
-/* Le détail : une fine règle sous l'icône, les rangées alignées sur elle, leurs
-   durées au même bord droit que celle de la ligne. */
-.activity-cluster > .ui-activity > .ui-activity-detail { margin: 0 0 4px 8px; padding: 0 0 0 16px; }
-.activity-action-list .edit-line-head { min-height: 28px; padding-block: 4px; }
 /* Seule action de la ligne : son détail, sans la rangée qui la nomme. */
-.activity-action-list.is-bare { padding-top: 4px; }
 .activity-action-list.is-bare :is(.tool-output-body, .tool-query-chips, .activity-thought-body, .edit-line-card) { margin-left: 0; }
+.activity-cluster > .ui-activity > .ui-activity-detail { margin: 0 0 4px; }
+
+/* Le trait. Chaque ligne porte le sien, sur l'axe de son icône ; il s'arrête à
+   l'icône de la première et de la dernière étape du tour. La marge de 4 px
+   autour des icônes le coupe. */
+[data-chain] .activity-cluster > :is(.ui-activity, .activity-cluster-live),
+[data-chain] .activity-cluster > .activity-action-list > * { --step-axis: 14px; position: relative; }
+[data-chain] .activity-cluster > :is(.ui-activity, .activity-cluster-live)::before,
+[data-chain] .activity-cluster > .activity-action-list > *::before,
+[data-chain].is-narration::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 6.5px; width: 1px; background: var(--border-interactive); pointer-events: none; }
+[data-chain] .activity-cluster :is(.ui-activity-icon, .tool-output-icon, .edit-line-icon, .turn-activity-glyph) {
+  position: relative; z-index: 1; background: var(--bg); box-shadow: 0 0 0 4px var(--bg); }
+[data-chain="start"].is-narration::before,
+:is([data-chain="start"], [data-chain="only"]) .activity-cluster > :is(.ui-activity, .activity-cluster-live):first-child::before,
+:is([data-chain="start"], [data-chain="only"]) .activity-cluster > .activity-action-list:first-child > :first-child::before { top: var(--step-axis, 14px); }
+:is([data-chain="end"], [data-chain="only"]) .activity-cluster > :is(.ui-activity, .activity-cluster-live):last-child::before,
+:is([data-chain="end"], [data-chain="only"]) .activity-cluster > .activity-action-list:last-child > :last-child::before { bottom: calc(100% - var(--step-axis, 14px)); }
+@media (max-width: 650px), (pointer: coarse) {
+  [data-chain] .activity-cluster > .ui-activity, [data-chain] .activity-cluster > .activity-action-list > * { --step-axis: 22px; }
+}
 
 /* Pendant le travail : la phrase en cours au plein contraste, la commande en
    mono, puis les trois dernières lignes de sortie (Codex seulement : Claude
@@ -40,14 +54,21 @@
 .activity-cluster > .ui-activity .turn-quiet { line-height: inherit; }
 .activity-cluster .activity-live-label { color: var(--text-primary); }
 .activity-cluster .activity-live-target { margin-left: 8px; }
-/* Compte des actions devant le chrono de l'appel (variante B, 2026-11-01) :
-   même corps que lui, collé à lui. */
-.activity-cluster-count, .activity-cluster-count + .activity-cluster-sep { font-size: var(--fs-m); }
-.activity-cluster-sep + .turn-activity-elapsed { padding-left: 0; }
-.activity-live-tail { margin: -4px 0 4px 23px; min-width: 0; color: var(--text-muted);
+/* « 3 actions · 2 s », à la suite de la phrase. */
+.activity-cluster .ui-activity-meta > .turn-activity-elapsed { margin: 0; padding: 0; font-size: inherit; }
+.activity-cluster-count + .turn-activity-elapsed::before { content: "·"; margin: 0 6px; color: var(--text-disabled); }
+.activity-live-tail { margin: -4px 0 4px 22px; min-width: 0; color: var(--text-muted);
   font: var(--fs-s)/1.6 var(--code-font); font-variant-numeric: tabular-nums; }
 .activity-live-tail > div { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .activity-live-tail > div:first-child:not(:last-child) { opacity: .55; }
+
+/* La pensée qui s'écrit : trois lignes, la fin toujours visible. Ce qui dépasse
+   glisse vers le haut et s'efface. */
+.activity-thought-live { max-width: 44em; max-height: 60px; margin-left: 22px; overflow: hidden;
+  color: var(--text-muted); font-size: var(--fs-m); line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-thought-live.is-full { -webkit-mask-image: linear-gradient(transparent, black 36px);
+  mask-image: linear-gradient(transparent, black 36px); }
+.activity-thought-live > div { transition: transform var(--motion-standard) var(--ease-out); }
 
 /* Une phrase chasse l'autre en fondu. Il se pose sur le libellé qui porte le
    reflet, à côté de lui : faire pâlir un élément à l'intérieur effacerait le
@@ -59,4 +80,5 @@
 @keyframes phrase-in-b { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .activity-cluster .ui-activity-label.is-shimmering:is(.is-phrase-a, .is-phrase-b) { animation: none; }
+  .activity-thought-live > div { transition: none; }
 }

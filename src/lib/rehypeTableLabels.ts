@@ -3,6 +3,10 @@
 // trop étroit pour un tableau de trois colonnes ou plus, App.css l'empile en
 // fiches (une par rangée) et affiche ces étiquettes devant chaque valeur, au
 // lieu de faire défiler le tableau horizontalement.
+//
+// Une colonne de nombres se marque aussi (`data-num`, alignée à droite), et un
+// tableau de valeurs courtes (`data-even`) prend des colonnes égales : il a la
+// même largeur pendant qu'il s'écrit et une fois fini.
 
 type HastNode = {
   type: string;
@@ -37,11 +41,45 @@ function relaxLongWords(node: HastNode) {
   });
 }
 
+/** « −0,41 », « 6 % », « ≈ 1 234 », « 0,035 ± 0,01 », « 12 km ». */
+const NUMBER = /^[~≈<>≤≥=±+\-−–\s]*\d[\d\s.,]*(\s?[%‰°×a-zA-Zµ²³/·]{1,6})?(\s?[±(\[][^a-zA-Z]*)?$/u;
+const NO_VALUE = /^[-−–—]?$/u;
+/** Au-delà, une cellule passerait à la ligne dans une colonne égale (14em). */
+const SHORT = 22;
+/** Quatre colonnes tiennent encore à parts égales dans un panneau étroit, sans
+ * couper un mot de douze lettres. Plus de colonnes, ou un mot plus long, et
+ * chacune reprend la place de son contenu. */
+const EVEN_COLUMNS = 4;
+const EVEN_WORD = 12;
+const fitsEven = (text: string) => text.length <= SHORT && text.split(/[\s-]/).every((word) => word.length <= EVEN_WORD);
+
+const cellText = (cell: HastNode) => textOf(cell).replace(/\s+/g, " ").trim();
+const mark = (node: HastNode, properties: Record<string, unknown>) => {
+  node.properties = { ...node.properties, ...properties };
+};
+
+/** La première colonne nomme les rangées : une année y reste un nom. */
+function shape(table: HastNode, head: HastNode | undefined, rows: HastNode[]) {
+  const titles = kids(head, "th");
+  const cells = rows.map((row) => kids(row, "td"));
+  if (!titles.length) return;
+  if (titles.length <= EVEN_COLUMNS && [titles, ...cells].every((row) => row.every((cell) => fitsEven(cellText(cell))))) {
+    mark(table, { dataEven: "true", style: `--cols:${titles.length}` });
+  }
+  titles.forEach((title, i) => {
+    if (i === 0) return;
+    const values = cells.map((row) => row[i]).filter(Boolean);
+    const said = values.map(cellText).filter((value) => !NO_VALUE.test(value));
+    if (said.length && said.every((value) => NUMBER.test(value))) for (const cell of [title, ...values]) mark(cell, { dataNum: "true" });
+  });
+}
+
 function label(table: HastNode) {
   const head = kids(kids(table, "thead")[0], "tr")[0];
   const rows = kids(kids(table, "tbody")[0], "tr");
+  shape(table, head, rows);
   for (const row of [head, ...rows]) (row?.children ?? []).forEach(relaxLongWords);
-  const names = kids(head, "th").map((th) => textOf(th).replace(/\s+/g, " ").trim());
+  const names = kids(head, "th").map(cellText);
   if (!names.some(Boolean)) return;
   for (const row of rows) {
     kids(row, "td").forEach((td, i) => {

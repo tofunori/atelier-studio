@@ -29,7 +29,7 @@ describe('activité unique du tour', () => {
   it('dit une réflexion quand le modèle en montre une, et une connexion perdue quand elle l’est', () => {
     expect(status([codexUser, supervision('running')])).toEqual({ kind: 'processing', label: 'En attente du modèle…' });
     expect(status([codexUser, supervision('failed')]).label).toContain('Connexion à vérifier');
-    expect(status([codexUser, { kind: 'tool', name: '__thinking' }])).toEqual({ kind: 'thinking', label: 'Réflexion en cours…' });
+    expect(status([codexUser, { kind: 'tool', name: '__thinking' }])).toEqual({ kind: 'thinking', label: 'Réflexion' });
   });
   it('priorise la compaction, les outils et les demandes humaines sur la surveillance', () => {
     for (const name of ['__compacted', 'web_search', 'Read']) {

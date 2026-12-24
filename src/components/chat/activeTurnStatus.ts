@@ -8,6 +8,14 @@ export type TurnActivityStatus = {
   label: string;
 };
 
+/** L'agent travaille sans rien nommer : les grains le disent seuls. Une phrase
+ * d'attente se répétait entre deux outils et sous un texte qui s'écrit. */
+const QUIET = ['chat.awaiting-model', 'chat.processing', 'chat.answering', 'chat.subagent-working'] as const;
+
+export function isQuietStatus(label: string): boolean {
+  return QUIET.some((key) => t(key) === label);
+}
+
 /**
  * Present the canonical lifecycle projection.
  *
@@ -18,7 +26,7 @@ export type TurnActivityStatus = {
  */
 export function activeTurnStatus(turn: ChatTurnViewModel, _events?: AgentEvent[]): TurnActivityStatus {
   const lifecycle = turn.lifecycle;
-  if (!lifecycle) return { kind: 'thinking', label: t('chat.turn-active') };
+  if (!lifecycle) return { kind: 'thinking', label: t('chat.thinking') };
 
   if (lifecycle.state.kind === 'terminal') {
     if (lifecycle.state.status === 'failed') return { kind: 'failed', label: t('chat.action-failed') };
@@ -52,7 +60,8 @@ export function activeTurnStatus(turn: ChatTurnViewModel, _events?: AgentEvent[]
     return { kind: 'processing', label: t('chat.awaiting-model') };
   }
   if (lifecycle.state.kind === 'answering') return { kind: 'writing', label: t('chat.answering') };
-  if (lifecycle.state.kind === 'reasoning') return { kind: 'thinking', label: t('chat.turn-active') };
+  // Une pensée finie n'est plus une réflexion en cours.
+  if (lifecycle.state.kind === 'reasoning' && lifecycle.state.live) return { kind: 'thinking', label: t('chat.thinking') };
   if (lifecycle.state.kind === 'processing') return { kind: 'processing', label: t('chat.processing') };
   // Rien ne dit que le modèle réfléchit : seulement qu'il n'a pas encore répondu.
   return { kind: 'processing', label: t('chat.awaiting-model') };

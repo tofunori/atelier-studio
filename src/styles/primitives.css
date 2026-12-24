@@ -292,86 +292,63 @@
   --activity-icon-size: max(14px, calc(var(--chat-fs, 13.5px) + .5px));
   max-width: min(var(--chat-col, 760px), 100%); margin: 2px auto;
   color: var(--text-secondary); font-size: var(--activity-fs); line-height: 1.6; }
-.ui-activity-trigger { width: calc(100% + 16px); min-height: 36px; margin: 0 -8px;
-  display: flex; align-items: center; gap: 8px; padding: 8px 8px;
+/* Ni fond ni cadre : au survol, seuls le texte et le chevron répondent. */
+.ui-activity-trigger { width: 100%; min-height: 36px; margin: 0;
+  display: flex; align-items: center; gap: 8px; padding: 8px 0;
   border: 0; border-radius: var(--radius-control); background: transparent; color: inherit;
-  font: inherit; text-align: left; cursor: pointer; transition: background-color var(--motion-fast) ease; }
-.ui-activity-trigger:hover, .ui-activity-trigger[aria-expanded="true"] { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
+  font: inherit; text-align: left; cursor: pointer; }
 .ui-activity-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
 .ui-activity.is-summary .ui-activity-label { -webkit-mask-image: none; mask-image: none; }
-/* Le libellé prend la place libre et s'arrête AU bord de l'état ou de la
-   durée : son fondu de fin vit dans l'espace entre les deux, il ne passe plus
-   jamais sous la durée (variante A « rangées calmes », 2026-11-14). */
-.ui-activity-label { flex: 1 1 auto; min-width: 0; padding-right: 16px; margin-right: -8px; color: var(--text-secondary);
+/* Le libellé a la largeur de son texte : la durée se lit collée au nom, pas à
+   l'autre bout de la colonne (2026-12-24). Trop long, il se fond dans la marge
+   qui le suit. */
+.ui-activity-label { flex: 0 1 auto; min-width: 0; padding-right: 12px; margin-right: -12px; color: var(--text-secondary);
   overflow: hidden; text-overflow: clip; white-space: nowrap;
-  mask-image: linear-gradient(90deg, black calc(100% - 16px), transparent); }
-/* Rien à sa droite : il finit au bord de la colonne. */
-.ui-activity-label.is-alone { margin-right: 0; }
+  mask-image: linear-gradient(90deg, black calc(100% - 12px), transparent); }
 .ui-activity-icon { width: var(--activity-icon-size); height: var(--activity-icon-size); flex: none;
-  display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted);
-  transition: opacity var(--motion-fast) ease; }
+  display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
 .ui-activity-icon svg, .ui-activity-source-icon { width: 100%; height: 100%; display: block; }
 .ui-activity-source-icon { object-fit: contain; border-radius: var(--radius-control); }
-.ui-activity-trigger > .tool-tick { flex: none; width: 12px; height: 12px; color: var(--text-disabled); }
-/* Même ordre que les rangées d'outil du fil (App.css, .tool-output.is-compact) :
-   icône · libellé · état · durée, la durée calée au bord droit. Une colonne
-   vide ne réserve rien. */
-.ui-activity-meta { flex: none; order: 2; text-align: right;
-  color: var(--text-muted); font-size: var(--fs-m, 12px);
+/* Le chevron suit le nom et ne se montre qu'au survol, au focus et à
+   l'ouverture. */
+.ui-activity-trigger > .tool-tick { flex: none; width: 12px; height: 12px; color: var(--text-muted); opacity: 0; }
+.ui-activity-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) > .tool-tick { opacity: 1; }
+.ui-activity-meta { flex: none; margin-left: -2px; color: var(--text-muted); font-size: var(--fs-m, 12px);
   font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ui-activity-meta::before { content: "·"; margin-right: 6px; color: var(--text-disabled); }
+/* Une colonne vide ne réserve rien. */
 .ui-activity-meta:empty, .ui-activity-state:empty { display: none; }
-.ui-activity-trigger > .tool-tick { order: 3; }
-/* Avec une icône de tête, le chevron n'a pas de colonne : il prend la place
-   de l'icône au survol, au focus et à l'ouverture. Le repli de fin de tour
-   (.is-summary), sans icône, garde son chevron en bout de ligne. */
-.ui-activity:not(.is-summary) > .ui-activity-trigger.has-icon { position: relative; }
-.ui-activity:not(.is-summary) > .ui-activity-trigger.has-icon > .tool-tick { position: absolute; top: 50%;
-  left: calc(8px + (var(--activity-icon-size) - 12px) / 2); margin-top: -6px; color: var(--text-muted);
-  opacity: 0; transition: opacity var(--motion-fast) ease; }
-.ui-activity:not(.is-summary) > .ui-activity-trigger.has-icon:is(:hover, :focus-visible, [aria-expanded="true"]) > .tool-tick { opacity: 1; }
-.ui-activity:not(.is-summary) > .ui-activity-trigger.has-icon:is(:hover, :focus-visible, [aria-expanded="true"]) > .ui-activity-icon { opacity: 0; }
-.ui-activity.is-summary .ui-activity-meta { color: var(--text-muted); font-size: var(--fs-m, 12px); }
-/* Repli de fin de tour (variante B « colonne de lecture », 2026-11-12) : une
-   seule ligne éteinte en 12 px, sans glyphe ; la durée suit le résumé après
-   un point au lieu d'être repoussée au bord droit. */
-.ui-activity.is-summary { --activity-fs: var(--fs-m, 12px); color: var(--text-muted); }
-.ui-activity.is-summary .ui-activity-trigger { min-height: 28px; gap: 4px; padding-block: 4px; }
+/* Repli de fin de tour (« Lignes reliées », 2026-12-24) : le chevron tient la
+   place de l'icône, toujours visible ; ce qu'il résume est sur la colonne du
+   texte, la durée juste après. */
+.ui-activity.is-summary { color: var(--text-muted); }
+.ui-activity.is-summary .ui-activity-trigger { min-height: 28px; padding-block: 4px; }
 .ui-activity.is-summary .ui-activity-icon { display: none; }
-.ui-activity.is-summary .ui-activity-label { flex: 0 1 auto; padding-right: 0; margin-right: 0; color: var(--text-muted); text-overflow: ellipsis; }
-.ui-activity.is-summary .ui-activity-meta { order: 0; text-align: left; font-size: inherit; }
-.ui-activity.is-summary .ui-activity-trigger > .tool-tick { order: 0; }
-.ui-activity.is-summary .ui-activity-meta:not(:empty)::before { content: "·"; margin-right: 4px; color: var(--text-disabled); }
-.ui-activity.is-running .ui-activity-meta { color: var(--text-muted); }
-.ui-activity-state { flex: none; order: 1; min-width: 12px; height: 12px; display: inline-flex;
+.ui-activity.is-summary .ui-activity-label { padding-right: 0; margin-right: 0; color: var(--text-muted); text-overflow: ellipsis; }
+.ui-activity.is-summary .ui-activity-trigger > .tool-tick { order: -1; margin: 0 1px; opacity: 1; }
+.ui-activity-state { flex: none; min-width: 12px; height: 12px; display: inline-flex;
   align-items: center; justify-content: center; color: var(--text-muted); }
-.ui-activity.is-summary .ui-activity-state { order: 0; }
 /* Plus aucune croix. Point rouge : un échec a arrêté le travail (le seul
    rouge). Petit anneau gris : un appel sans succès que l'agent a rattrapé ;
    creux, parce qu'un point plein dit déjà « non lu » sur les bulles Word. */
-.tool-state-dot { display: block; width: 5px; height: 5px; border-radius: var(--radius-pill); background: var(--status-error); }
+.tool-state-dot { display: block; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--status-error); }
 .tool-state-ring { display: block; box-sizing: border-box; width: 7px; height: 7px; border-radius: var(--radius-pill);
   border: 1px solid currentColor; }
-.ui-activity-detail { margin: 4px 0 8px 8px; padding: 8px 12px 8px 16px;
-  border-left: 1px solid var(--border-interactive); font-size: var(--activity-fs); }
+/* Le détail commence sur la colonne du texte de la ligne qui l'ouvre. */
+.ui-activity-detail { margin: 0 0 8px; padding-left: calc(var(--activity-icon-size) + 8px); font-size: var(--activity-fs); }
 .ui-activity .tool-ticker-code { font-size: inherit; }
 @media (max-width: 650px), (pointer: coarse) { .ui-activity-trigger { min-height: 44px; } }
-@media (prefers-reduced-motion: reduce) { .ui-activity-trigger, .ui-activity-icon, .ui-activity-trigger > .tool-tick { transition: none; } }
 
-/* ---- ScrollToBottom — bouton contextuel compact, façon Codex ---------- */
-.ui-scroll-to-bottom { position: absolute; bottom: var(--sp-3); left: 50%; transform: translateX(-50%); width: 32px; height: 32px;
-  display: flex; align-items: center; justify-content: center; z-index: var(--z-sticky); padding: 0; border: 0;
-  border-radius: var(--radius-pill); background: var(--surface-inset); color: var(--text-secondary); box-shadow: var(--elevation-overlay);
+/* ---- ScrollToBottom : la flèche, précédée des grains du chat pendant une
+ * réponse. Remonté lire, on voit qu'elle s'écrit encore. */
+.ui-scroll-to-bottom { position: absolute; bottom: var(--sp-3); left: 50%; transform: translateX(-50%); min-width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center; gap: 8px; z-index: var(--z-sticky); padding: 0 8px; border: 0;
+  border-radius: var(--radius-pill); background: var(--bg-ctl); color: var(--text-secondary); box-shadow: var(--elevation-overlay);
   cursor: pointer; opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
 .ui-scroll-to-bottom.is-visible { opacity: 1; pointer-events: auto; }
-/* Pendant un tour actif, la pastille porte aussi le chrono : c'est le seul
-   endroit qui dit « ça travaille » quand on est remonté lire (le dock qui le
-   portait a disparu — spec « grappes d'activité », 2026-09-10). */
-.ui-scroll-to-bottom.has-elapsed { width: auto; gap: var(--sp-2); padding: 0 12px; }
-.ui-scroll-elapsed { min-width: 3ch; font-size: var(--fs-body-s); font-variant-numeric: tabular-nums; }
 .ui-scroll-to-bottom:hover { color: var(--text-primary); }
 .ui-scroll-to-bottom svg { width: 16px; height: 16px; }
-.ui-scroll-to-bottom svg.ui-scroll-working { width: 12px; height: 12px; }
-
+.ui-scroll-to-bottom:not(.is-visible) .tg-moving { display: none; }
 
 /* UNE touche de raccourci (PRIM-29) : pastille plate --bg-ctl, sans bordure,
  * 11 px / 500, --text-muted, chiffres tabulaires — dans une infobulle, un

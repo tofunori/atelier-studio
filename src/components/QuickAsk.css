@@ -59,7 +59,7 @@ body.dragging .qa-head { cursor: grabbing; }
 .qa-msg.user { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-1); }
 .qa-msg.assistant { position: relative; min-width: 0; }
 /* Les gestes d'une réponse tiennent dans l'intervalle qui la suit. */
-.qa-msg.assistant > .msg-actions { position: absolute; top: 100%; left: -6px; height: 24px; }
+.qa-msg.assistant > .msg-actions { position: absolute; top: 100%; left: -7px; }
 .qa-msg-stopped { color: var(--text-muted); font-size: var(--fs-body-s); }
 
 .qa-failure { width: auto; margin: 0 var(--sp-5) var(--sp-3); }

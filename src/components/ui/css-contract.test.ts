@@ -455,7 +455,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   // (.rv-wait), posée sous un tour TERMINÉ — une relecture ne démarre jamais
   // sur un tour en cours ; App.css ne lui ajoute aucune animation.
   it("chat : seules les animations explicites de statut et de repli sont autorisées", () => {
-    const rules = [...appCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    const rules = [...appSheets.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
       selector: m[1].trim().replace(/\s+/g, " "),
       body: m[2],
     }));
@@ -490,9 +490,13 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // donc aucun battement contre lui) et se figent avec lui ; leur répétition
     // infinie est posée en une seule règle. AMENDÉ le 2026-12-23 (« A · Une
     // ligne par étape ») : la ligne d'une étape qui attend porte le même signe,
-    // il va avec le reflet de son libellé.
+    // il va avec le reflet de son libellé. AMENDÉ le 2026-12-24 (« B · Lignes
+    // reliées ») : les mêmes grains disent, dans « Aller en bas », qu'une
+    // réponse s'écrit ; ils n'y tournent que si le bouton est visible.
     expect(loops.sort()).toEqual([
-      ".turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot, .ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot",
+      // le MÊME balayage, redit à côté du fondu d'une phrase à la suivante
+      ".activity-cluster .ui-activity-label.is-shimmering:is(.is-phrase-a, .is-phrase-b)",
+      ".turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot, .ui-scroll-to-bottom .turn-activity-glyph .tg-layer, .ui-scroll-to-bottom .turn-activity-glyph .tg-dot, .ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot",
       ".turn-working-shimmer",
       ".ui-activity-label.is-shimmering .tool-ticker-row, .ui-activity-label.is-shimmering:not(:has(.tool-ticker))",
       // anneau d'une action en cours (colonne d'état d'une rangée à plat,
@@ -1273,7 +1277,7 @@ describe("contrat lot 2 (socle)", () => {
     expect(disabledText).toBeLessThanOrEqual(47);
     for (const sel of [
       ".row-time", ".sidebar li.thread-recency-label", ".sidebar button.pnav-more", ".pnav-row .prov-ico",
-      ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions button",
+      ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions .ui-iconbtn",
       ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".side-view-meta", ".kb-meta", ".ur-reset", ".ur-note",
       ".pasted-thumb figcaption", ".calculs-run-hint", ".evidence-group-loc",
     ]) {
@@ -1283,16 +1287,16 @@ describe("contrat lot 2 (socle)", () => {
       expect(rule, `${sel} écrit en gris éteint`).not.toContain("--text-disabled");
     }
     expect(primitives).toMatch(/\.ui-activity-meta\s*\{[^}]*color:\s*var\(--text-muted\)/);
-    // Variante A « rangées calmes » (2026-11-14) : le fondu du libellé vit
-    // dans l'espace AVANT la durée (marge négative = l'espacement, pas plus),
-    // la durée n'a plus de largeur réservée et se cale au bord ; l'état d'un
-    // appel se dit par un point (échec bloquant) ou un anneau (raté rattrapé).
+    // Le libellé a la largeur de son texte et la durée le suit, sans largeur
+    // réservée (2026-12-24) : son fondu vit dans la marge qu'il rend aussitôt.
+    // L'état d'un appel se dit par un point (échec bloquant) ou un anneau (raté
+    // rattrapé).
     const label = primitives.match(/(?:^|\n)\.ui-activity-label \{([^}]*)\}/)?.[1] ?? "";
-    expect(label).toMatch(/margin-right:\s*-8px/);
+    expect(label).toMatch(/flex:\s*0 1 auto/);
+    expect(label).toMatch(/padding-right:\s*12px;\s*margin-right:\s*-12px/);
     expect(primitives.match(/(?:^|\n)\.ui-activity-meta \{([^}]*)\}/)?.[1] ?? "").not.toMatch(/min-width/);
     expect(primitives).toMatch(/\.tool-state-dot\s*\{[^}]*background:\s*var\(--status-error\)/);
     expect(primitives).toMatch(/\.tool-state-ring\s*\{[^}]*border:\s*1px solid currentColor/);
-    expect(appCss).toMatch(/\.tool-output\.is-compact \.tool-output-head, \.activity-thought-head \{\s*grid-template-columns:\s*15px minmax\(0, 1fr\) auto auto;/);
     // l'accent écrit passe par --accent-text (lisible) ; --accent reste le remplissage
     expect([...all.matchAll(/(^|[^-\w])color:\s*var\(--accent\)/g)].length).toBeLessThanOrEqual(2);
     expect(tokens).toContain("--accent-text: var(--accent)");

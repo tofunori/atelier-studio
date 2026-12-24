@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useContext, useState } from 'react';
+import { Fragment, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityDisclosure, RowButton } from "../ui";
 import type { ToolAction } from '../../lib/chat/turnViewModel';
 import type { AgentEvent } from '../../lib/ws';
@@ -13,11 +13,11 @@ import { lastOutputLine, type ToolVerdicts, ToolVerdictsContext } from './toolVe
 import { isThought, livePhrase, segmentStep, sharedIcon, shownActions } from './stepSegments';
 import { type LivePhrase, useSteadyPhrase } from './useSteadyPhrase';
 import { useLiveLabel, useLiveTailText } from '../../hooks/useThreadEvents';
-import { thoughtPreview } from '../../lib/chat/thoughtPreview';
 import { collerPensee } from '../../lib/harnessEvents';
-import { fmtToolDur } from '../../lib/duration';
+import { fmtClock, fmtToolDur } from '../../lib/duration';
 import { t } from '../../lib/i18n';
 import { AgentActivityGroup, isAgentActivityAction, type AgentDisplay, type AgentToolAction } from './AgentActivity';
+import { isQuietStatus } from './activeTurnStatus';
 import type { ActivityAction } from './groupActivityRows';
 import { editedFile } from './editRows';
 import { EditCounts, EditGlyph, editHead, EditLine, EditName, ThinkingProse } from './turnParts';
@@ -25,6 +25,7 @@ import { GrainGlyph, TurnActivityStatus } from './turns';
 import { LiveClock } from './LiveClock';
 import { useSmoothedStream } from './useSmoothedStream';
 import './ActivityBatch.css';
+import './actionRows.css';
 
 type StepFacts = ReturnType<typeof stepFacts>;
 
@@ -87,6 +88,10 @@ function useThoughtText(action: ActivityAction | undefined, threadId: string | n
   return action && 'detail' in action ? action.detail?.trim() ?? '' : '';
 }
 
+/** Le temps qu'elle a pris, collé à « Réflexion ». Rien sous une seconde, ni
+ * dans les journaux d'avant, qui ne le disent pas. */
+const thoughtTime = (ms = 0) => (ms >= 1000 ? fmtClock(ms) : undefined);
+
 /** A reasoning leaf has the same depth as a tool leaf: one compact row, then
  * an optional body. It intentionally avoids `.ui-activity`, so a completed
  * turn still has a single outer fold and no nested category disclosure.
@@ -97,19 +102,21 @@ function ThoughtLeaf({ action, threadId, unfolded, bare }: {
 }) {
   const [opened, setOpened] = useState(unfolded || bare);
   const text = useThoughtText(action, threadId);
-  const live = action.live != null;
+  const { live } = action;
   const open = bare || opened;
+  const time = thoughtTime(action.thoughtMs);
   return (
     <div className={`activity-thought ${open ? 'open' : 'collapsed'}`}>
       {bare ? null : (
         <RowButton type="button" className="activity-thought-head" aria-expanded={open} onClick={() => setOpened(!open)}>
-          <ToolGlyph icon={{ cat: 'thinking' }} />
-          <span className="activity-thought-preview">{inlineCode(thoughtPreview(text, live))}</span>
-          {/* Le chevron prend la place de l'icône au survol, comme sur les outils. */}
+          <span className="ui-activity-icon">{live ? <GrainGlyph /> : <ToolGlyph icon={{ cat: 'thinking' }} />}</span>
+          <span className="activity-thought-name" role={live ? 'status' : undefined}>{t('chat.thinking')}</span>
+          {live?.since != null ? <LiveClock since={live.since} className="tool-duration" quiet />
+            : time ? <span className="tool-duration">{time}</span> : null}
           <Tick open={open} />
         </RowButton>
       )}
-      {open && <ThoughtBody text={text} live={live} />}
+      {open && <ThoughtBody text={text} live={live != null} />}
     </div>
   );
 }
@@ -124,44 +131,60 @@ function ThoughtBody({ text, live }: { text: string; live: boolean }) {
   );
 }
 
-/** Aperçu d'une pensée : le code en ligne (`bascule.py`) passe en mono au
- * lieu de montrer ses backticks bruts. */
-function inlineCode(text: string): ReactNode {
-  const parts = text.split(/`([^`\n]+)`/u);
-  if (parts.length === 1) return text;
-  return parts.map((part, index) => (index % 2 ? <code key={`${index}:${part}`}>{part}</code> : part));
+/** La pensée qui s'écrit, sous « Réflexion » : trois lignes au plus, la fin
+ * toujours visible. Ce qui précède glisse vers le haut et s'efface. */
+function ThoughtWindow({ action, threadId }: { action: ActivityAction; threadId: string | null }) {
+  const text = useSmoothedStream(useThoughtText(action, threadId), true);
+  const view = useRef<HTMLDivElement>(null);
+  const said = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const [box, inner] = [view.current, said.current];
+    if (!box || !inner) return;
+    // Posé sans passer par React : le texte se publie déjà 25 fois par seconde.
+    const settle = () => {
+      const over = Math.max(0, inner.offsetHeight - box.clientHeight);
+      inner.style.transform = over ? `translateY(${-over}px)` : '';
+      box.classList.toggle('is-full', over > 0);
+    };
+    const size = new ResizeObserver(settle);
+    size.observe(inner);
+    return () => size.disconnect();
+  }, []);
+  return (
+    // Un texte qui change à chaque mot : un lecteur d'écran ne le suit pas.
+    <div ref={view} className="activity-thought-live" aria-hidden="true">
+      <div ref={said}><ThinkingProse text={text} fade /></div>
+    </div>
+  );
 }
 
 /** La phrase en cours, seule (variante B, Thierry 2026-11-01) : ce que fait
- * l'agent, avec la commande en mono s'il y en a une, ou l'aperçu de la pensée
- * qui s'écrit. Le balayage du libellé dit « ça tourne ». */
-function LiveLabel({ phrase, thought, threadId }: { phrase: LivePhrase; thought?: ActivityAction; threadId: string | null }) {
-  const text = useThoughtText(thought, threadId);
-  const preview = thought ? thoughtPreview(text, true) : '';
-  const said = phrase.code != null
-    ? <>{phrase.pre}<code className="activity-live-target">{phrase.code}</code>{phrase.post}</>
-    : phrase.label;
+ * l'agent, avec la commande en mono s'il y en a une. Le balayage du libellé dit
+ * « ça tourne ». */
+function LiveLabel({ phrase }: { phrase: LivePhrase }) {
   return (
     <span className="active-turn-tail activity-cluster-live">
-      {/* Un aperçu change à chaque mot : un lecteur d'écran ne le suit pas. */}
-      <span className="turn-quiet is-on activity-live-label" role="status" aria-live={preview ? 'off' : 'polite'}>
-        {preview ? inlineCode(preview) : said}
+      <span className="turn-quiet is-on activity-live-label" role="status" aria-live="polite">
+        {phrase.code != null
+          ? <>{phrase.pre}<code className="activity-live-target">{phrase.code}</code>{phrase.post}</>
+          : phrase.label}
       </span>
     </span>
   );
 }
 
-/** Colonne de durée pendant le travail : le compte des actions, dès deux, puis
- * le chrono de l'appel en cours. */
+/** Entre deux outils, la ligne compte et les grains disent que ça continue ; un
+ * lecteur d'écran, qui ne les voit pas, l'entend. */
+function QuietLabel({ said, children }: { said: string; children: ReactNode }) {
+  return <>{children}<span className="active-turn-tail sr-only"><span role="status" aria-live="polite">{said}</span></span></>;
+}
+
+/** À côté de la phrase en cours : le compte des actions, dès deux, puis le
+ * chrono de l'appel. */
 function liveMeta(count: number, since?: number): ReactNode {
-  const clock = since == null ? null : <LiveClock since={since} />;
+  const clock = since == null ? null : <LiveClock since={since} quiet />;
   if (count < 2) return clock ?? undefined;
-  return (
-    <>
-      <span className="activity-cluster-count" aria-label={`${count}`}>{count}</span>
-      {clock && <><span className="activity-cluster-sep" aria-hidden="true"> · </span>{clock}</>}
-    </>
-  );
+  return <><span className="activity-cluster-count">{t('chat.actions-used', { count })}</span>{clock}</>;
 }
 
 /** Traîne de sortie sous la commande en cours (Codex seulement). */
@@ -183,14 +206,13 @@ function blockingReason(action: StepFacts['blocking'], open: boolean): ReactNode
 
 /** Ce que dit une étape finie : des comptes (« 2 lectures, 10 commandes ») et sa
  * durée. Une seule action garde les mots de sa rangée ; des pensées seules,
- * l'aperçu de la dernière. Un appel qui attend encore (un accord demandé juste
+ * « Réflexion » et leur temps. Un appel qui attend encore (un accord demandé juste
  * dessous) ne se compte qu'une fois fini. */
 function settledHead(actions: ActivityAction[], facts: StepFacts, verdicts: ToolVerdicts, plugins?: PluginCatalogEntry[]) {
   const tools = actions.filter((action) => !isThought(action));
   if (!tools.length) {
-    const last = actions[actions.length - 1];
     const icon: ActivityIcon = { cat: 'thinking' };
-    return { icon, label: inlineCode(thoughtPreview('detail' in last ? last.detail ?? '' : '', false)) };
+    return { icon, label: t('chat.thinking'), meta: thoughtTime(facts.totalMs) };
   }
   const pending = new Set<ActivityAction>(facts.running);
   const done = tools.filter((action) => !pending.has(action));
@@ -201,7 +223,7 @@ function settledHead(actions: ActivityAction[], facts: StepFacts, verdicts: Tool
   const summary = summarizeActivity(told.map((action) => (
     action.editEvent ? editedFile(action.editEvent.files[0].path) : action)), plugins);
   const { single } = summary;
-  const time = facts.totalMs > 0 ? fmtToolDur(facts.totalMs) : undefined;
+  const time = facts.totalMs >= 1000 ? fmtToolDur(facts.totalMs) : undefined;
   const edits = told.flatMap(({ editEvent }) => (editEvent ? [editEvent] : []));
   if (single && edits.length) {
     const { file, add, del } = editHead(edits);
@@ -225,8 +247,9 @@ function settledHead(actions: ActivityAction[], facts: StepFacts, verdicts: Tool
 }
 
 /** LA ligne d'une étape, du premier outil à la relecture : en direct elle dit
- * ce que l'agent fait maintenant, ensuite elle compte. Un clic ouvre à leur
- * place les outils et les pensées, chacun avec son détail. */
+ * ce que l'agent fait maintenant, ensuite elle compte. Entre deux outils, elle
+ * compte déjà et les grains disent seuls que le travail continue. Un clic ouvre
+ * à leur place les outils et les pensées, chacun avec son détail. */
 function StepLine(p: {
   actions: ActivityAction[];
   plugins?: PluginCatalogEntry[];
@@ -239,14 +262,18 @@ function StepLine(p: {
   const verdicts = useContext(ToolVerdictsContext);
   const facts = stepFacts(p.actions, verdicts);
   const { phrase, turn } = useSteadyPhrase(p.live && livePhrase(p.actions, facts.running, p.live, p.plugins));
-  if (!phrase) {
+  const quiet = phrase?.idle && isQuietStatus(phrase.label);
+  if (!phrase || quiet) {
+    const head = settledHead(p.actions, facts, verdicts, p.plugins);
     return (
       <ActivityDisclosure open={p.open} onToggle={p.onToggle} status={facts.blocking ? 'failed' : 'completed'}
-        {...settledHead(p.actions, facts, verdicts, p.plugins)} aside={blockingReason(facts.blocking, p.open)}>
+        {...head} {...(quiet && { glyph: <GrainGlyph />, label: <QuietLabel said={phrase.label}>{head.label}</QuietLabel> })}
+        aside={blockingReason(facts.blocking, p.open)}>
         {p.children}
       </ActivityDisclosure>
     );
   }
+  const thought = phrase.at == null ? undefined : p.actions[phrase.at];
   // Ouverte, chaque rangée montre la sienne.
   const tail = facts.running.length === 1 && !p.open ? outputTail(facts.running[0].output) : [];
   const count = p.actions.filter((action) => !isThought(action)).length;
@@ -257,9 +284,9 @@ function StepLine(p: {
       icon={phrase.icon} glyph={phrase.icon ? undefined : <GrainGlyph />}
       // Deux noms en alternance : le fondu rejoue à chaque phrase, pas le reflet.
       labelClass={turn % 2 ? 'is-phrase-b' : 'is-phrase-a'}
-      label={<LiveLabel phrase={phrase} thought={phrase.at == null ? undefined : p.actions[phrase.at]} threadId={p.threadId} />}
+      label={<LiveLabel phrase={phrase} />}
       meta={liveMeta(told ? 0 : count, phrase.since)}
-      aside={liveTail(tail)}>
+      aside={thought?.live && !p.open ? <ThoughtWindow action={thought} threadId={p.threadId} /> : liveTail(tail)}>
       {p.children}
     </ActivityDisclosure>
   );
@@ -286,18 +313,28 @@ export function ActivityStep(p: LeafProps & {
   liveKind?: string;
 }) {
   const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => p.open ?? new Set());
+  // Une pensée ouverte pendant qu'elle s'écrit garde sa ligne une fois finie.
+  const [kept, setKept] = useState(openKeys);
   const view = p.view ?? 'normal';
   const threadId = p.threadId ?? null;
   const kind = p.liveKind ?? 'processing';
   const label = useLiveLabel(p.active ? threadId : null, p.liveLabel ?? '', kind);
   const live = p.active && p.liveLabel ? { label, kind } : null;
-  const segments = segmentStep(shownActions(p.actions, view), view, p.flat);
+  const segments = segmentStep(shownActions(p.actions, view), view, p.flat, kept);
   const last = segments[segments.length - 1];
-  const liveLine = live && last?.kind === 'line' ? last : null;
+  const thinking = last?.actions[last.actions.length - 1]?.live != null;
+  // L'agent réfléchit sans livrer sa pensée : la réflexion a sa propre ligne,
+  // comme les autres. Une pensée dépliée à sa place porte déjà la sienne.
+  const unsaid = live?.kind === 'thinking' && !thinking;
+  const liveLine = live && last?.kind === 'line' && !unsaid ? last : null;
+  const told = liveLine || (thinking && live?.kind !== 'waiting');
   if (!segments.length && !live) return null;
   const toggle = (key: string) => {
     const next = new Set(openKeys);
-    if (!next.delete(key)) next.add(key);
+    if (!next.delete(key)) {
+      next.add(key);
+      setKept(new Set([...kept, key]));
+    }
     setOpenKeys(next);
     p.onToggle?.(next);
   };
@@ -322,7 +359,7 @@ export function ActivityStep(p: LeafProps & {
           </StepLine>
         );
       })}
-      {live && !liveLine ? (
+      {live && !told ? (
         <div className="working-stack active-turn-tail activity-cluster-live">
           <TurnActivityStatus label={live.label} kind={live.kind} />
         </div>

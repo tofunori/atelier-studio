@@ -39,4 +39,35 @@ describe("rehypeTableLabels", () => {
     rehypeTableLabels()(table as any);
     expect(td.properties).toEqual({});
   });
+
+  const grid = (...rows: string[][]) => {
+    const [titles, ...values] = rows;
+    const line = (tag: string, texts: string[]) => el("tr", texts.map((text) => el(tag, text ? [txt(text)] : [])));
+    const table = el("table", [el("thead", [line("th", titles)]), el("tbody", values.map((row) => line("td", row)))]) as any;
+    rehypeTableLabels()(table);
+    const numbers = [...table.children[0].children, ...table.children[1].children]
+      .map((row: any) => row.children.map((cell: any) => (cell.properties.dataNum ? "n" : "-")).join(""));
+    return { table, numbers };
+  };
+
+  it("aligne les colonnes de nombres, unités et incertitudes comprises, jamais celle qui nomme les rangées", () => {
+    expect(grid(
+      ["Année", "Albédo", "Écart", "Note"],
+      ["2018", "0,42 ± 0,03", "−6 %", "sec"],
+      ["2019", "≈ 0,39", "—", "2 feux"],
+      ["2020", "", "+1 234 km²", "3"],
+    ).numbers).toEqual(["-nn-", "-nn-", "-nn-", "-nn-"]);
+    // rien d'écrit encore : la colonne ne dit pas ce qu'elle porte
+    expect(grid(["a", "b"], ["x", ""]).numbers).toEqual(["--", "--"]);
+  });
+
+  it("des colonnes égales tant que tout est court, la même mesure pendant l'écriture et une fois fini", () => {
+    const { properties } = grid(["Glacier", "Albédo"], ["Peyto", "0,41"]).table;
+    expect(properties).toMatchObject({ dataEven: "true", style: "--cols:2" });
+    expect(grid(["Glacier", "Albédo"], []).table.properties).toMatchObject({ dataEven: "true", style: "--cols:2" });
+    expect(grid(["Glacier", "Lecture"], ["Peyto", "un texte qui prend plus d'une colonne"]).table.properties.dataEven).toBeUndefined();
+    // une colonne par année, ou un mot qu'une colonne égale couperait : chacune selon son contenu
+    expect(grid(["Glacier", "2020", "2021", "2022", "2023"], ["Peyto", "1", "2", "3", "4"]).table.properties.dataEven).toBeUndefined();
+    expect(grid(["Glacier", "Méthode"], ["Peyto", "spectroradiomètre"]).table.properties.dataEven).toBeUndefined();
+  });
 });

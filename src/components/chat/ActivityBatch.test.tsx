@@ -30,9 +30,15 @@ const props = {
     action.kind === 'tool_update' ? <ToolOutputLine event={action} compact bare={bare} /> : <span>{action.name}</span>,
 };
 const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
-const trigger = () => document.querySelector('.ui-activity-trigger') as HTMLButtonElement;
-const label = () => document.querySelector('.ui-activity-label')?.textContent;
-const meta = () => document.querySelector('.ui-activity-meta')?.textContent;
+const trigger = (at = 0) => all('.ui-activity-trigger')[at] as HTMLButtonElement;
+/** Ce qui se voit : sans la phrase réservée aux lecteurs d'écran. */
+const seen = (node: Element | null | undefined) => {
+  const copy = node?.cloneNode(true) as Element | undefined;
+  copy?.querySelectorAll('.sr-only').forEach((hidden) => hidden.remove());
+  return copy?.textContent;
+};
+const label = (at = 0) => seen(all('.ui-activity-label')[at]);
+const meta = (at = 0) => all('.ui-activity-meta')[at]?.textContent;
 const body = () => document.querySelector('.activity-thought-body')?.textContent ?? null;
 
 describe('ActivityBatch', () => {
@@ -40,7 +46,7 @@ describe('ActivityBatch', () => {
     const view = renderUi(<ActivityBatch {...props} actions={[command('first'), thought('Vérification utile'), command('second')]} />);
     expect(screen.getAllByRole('button')).toHaveLength(3);
     expect(screen.queryByText(/activité|Commandes ·|Phases de réflexion/)).toBeNull();
-    expect(view.container.textContent!.indexOf('Vérification utile')).toBeGreaterThan(view.container.textContent!.indexOf('Commande'));
+    expect(all('.activity-action-list > *').map((row) => row.className.split(' ')[0])).toEqual(['tool-output', 'activity-thought', 'tool-output']);
     fireEvent.click(screen.getAllByRole('button')[0]);
     expect(screen.getByText('first')).toBeTruthy();
     view.rerender(<ActivityBatch {...props} actions={[command('first'), thought('Vérification utile'), command('second'), command('third')]} />);
@@ -52,7 +58,7 @@ describe('ActivityBatch', () => {
     const button = screen.getByRole('button');
     expect(button.getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByText('exit 1')).toBeTruthy();
-    expect(document.querySelector('.tool-status')?.getAttribute('aria-label')).toBeTruthy();
+    expect(document.querySelector('.tool-status')?.getAttribute('title')).toBeTruthy();
     fireEvent.click(button);
     expect(screen.getByText('failure')).toBeTruthy();
   });
@@ -92,13 +98,15 @@ describe('la feuille de pensée', () => {
     expect(body()).toBe(rafale);
   });
 
-  it('dit en une ligne où en est la pensée, puis ses titres', () => {
+  it('se nomme « Réflexion », avec le temps qu’elle a pris ; ses mots se lisent en l’ouvrant', () => {
     const codex = '**Lecture du réducteur**\n\nJe lis `merge`.\n\n**Plan**\n\nJe pose le texte.';
-    const line = () => document.querySelector('.activity-thought-preview')?.textContent;
-    const view = renderUi(<ActivityBatch {...props} actions={[writing(codex)]} />);
-    expect(line()).toBe('Plan');
-    view.rerender(<ActivityBatch {...props} actions={[thought(codex)]} />);
-    expect(line()).toBe('Lecture du réducteur · Plan');
+    const time = () => head().querySelector('.tool-duration')?.textContent;
+    const view = renderUi(<ActivityBatch {...props} actions={[{ ...thought(codex), thoughtMs: 5200 }]} />);
+    expect(document.querySelector('.activity-thought-name')?.textContent).toBe('Réflexion');
+    expect(time()).toBe('5 s');
+    // Sous une seconde, ou dans un vieux journal qui ne le dit pas : rien.
+    view.rerender(<ActivityBatch {...props} actions={[{ ...thought(codex), thoughtMs: 400 }]} />);
+    expect(time()).toBeUndefined();
     // le statut d'un sous-agent, lui, n'a de place que pour le titre en cours
     expect(activeToolLabel(thought(codex))).toBe('Plan');
   });
@@ -107,7 +115,7 @@ describe('la feuille de pensée', () => {
 describe('ActivityStep — étape finie', () => {
   it('tient outils, pensées et fichiers modifiés sur une ligne qui les compte, dépliée au clic', () => {
     renderUi(<ActivityStep {...props} actions={[
-      thought('Je cherche la figure.'), read('r', 'albedo.csv'), edit('fig.py'), command('c', { durationMs: 1200 }), command('d', { durationMs: 1800 }),
+      read('r', 'albedo.csv'), thought('Je cherche la figure.'), edit('fig.py'), command('c', { durationMs: 1200 }), command('d', { durationMs: 1800 }),
     ]} />);
     expect(all('.ui-activity')).toHaveLength(1);
     // Des comptes, sans les pensées : elles n'ont rien à compter.
@@ -118,7 +126,7 @@ describe('ActivityStep — étape finie', () => {
     expect(all('.activity-action-list')).toHaveLength(0);
     fireEvent.click(trigger());
     expect(all('.activity-action-list > *').map((row) => row.className.split(' ')[0]))
-      .toEqual(['activity-thought', 'tool-output', 'edit-lines', 'tool-output', 'tool-output']);
+      .toEqual(['tool-output', 'activity-thought', 'edit-lines', 'tool-output', 'tool-output']);
     // Chacun avec son détail, encore fermé.
     expect(all('.activity-action-list [aria-expanded="true"]')).toHaveLength(0);
   });
@@ -133,10 +141,16 @@ describe('ActivityStep — étape finie', () => {
     expect(screen.getByText('sortie du calcul')).toBeTruthy();
   });
 
-  it('une seule pensée se lit à son aperçu, un seul fichier modifié à son nom et à ses lignes', () => {
+  it('la réflexion qui ouvre l’étape a sa ligne, avec son temps, avant celle des outils', () => {
+    renderUi(<ActivityStep {...props} actions={[{ ...thought('Je cherche.'), thoughtMs: 5000 }, command('a'), thought('Je vérifie.'), command('b')]} />);
+    expect(all('.ui-activity')).toHaveLength(2);
+    expect([label(0), meta(0)]).toEqual(['Réflexion', '5 s']);
+    expect(label(1)).toBe('2 commandes');
+  });
+
+  it('une seule pensée se nomme et s’ouvre, un seul fichier modifié se lit à son nom et à ses lignes', () => {
     const view = renderUi(<ActivityStep {...props} actions={[thought('Je relis `merge` avant de trancher.')]} />);
-    expect(label()).toBe('Je relis merge avant de trancher.');
-    expect(document.querySelector('.ui-activity-label code')?.textContent).toBe('merge');
+    expect(label()).toBe('Réflexion');
     expect(all('.ui-activity-icon[data-activity-icon="thinking"]')).toHaveLength(1);
     fireEvent.click(trigger());
     expect(body()).toBe('Je relis merge avant de trancher.');
@@ -185,10 +199,10 @@ describe('ActivityStep — étape finie', () => {
     // L'accord demandé pour le second a fermé l'étape : elle ne porte plus le
     // statut vivant, mais tout n'y est pas fait.
     const asked = command('b', { status: 'inProgress', output: '', input: { command: 'make pdf' } });
-    const built = command('a', { durationMs: 900, input: { command: 'make figures' } });
+    const built = command('a', { durationMs: 1900, input: { command: 'make figures' } });
     const view = renderUi(<ActivityStep {...props} actions={[built, asked]} />);
     expect(label()).toBe('Commande exécutéemake figures');
-    expect(meta()).toBe('900 ms');
+    expect(meta()).toBe('1,9 s');
     view.rerender(<ActivityStep {...props} actions={[built, { ...asked, status: 'completed', durationMs: 100 }]} />);
     expect(label()).toBe('2 commandes');
     // Rien n'est encore fait : la ligne dit ce qui se prépare, au présent.
@@ -245,7 +259,8 @@ describe('ActivityStep — les vues', () => {
   it('changer de vue rend à chaque rangée la façon de s’ouvrir de cette vue', () => {
     const view = renderUi(<ActivityStep {...props} view="detaille" actions={work} />);
     view.rerender(<ActivityStep {...props} view="normal" actions={work} />);
-    fireEvent.click(trigger());
+    fireEvent.click(trigger(1));
+    expect(all('.activity-thought')).toHaveLength(1);
     expect(all('.activity-thought.open, .edit-line-card')).toHaveLength(0);
   });
 });
@@ -256,22 +271,33 @@ describe('ActivityStep — étape en cours', () => {
   const running = (id: string, input: Record<string, unknown>, over: Partial<Update> = {}) =>
     command(id, { status: 'inProgress', output: '', startedAt: Date.now() - 12_000, input, ...over });
 
-  it('dit sur une seule ligne ce que fait l’agent, le compte des actions à droite', () => {
+  it('entre deux outils, la ligne compte ce qui est fait et les grains disent que ça continue', () => {
     renderUi(<ActivityStep {...props} actions={[command('a'), thought('Je vérifie.'), command('b'), command('c')]} {...live} />);
     expect(all('.ui-activity')).toHaveLength(1);
     expect(all('.tool-output')).toHaveLength(0);
-    expect(all('.activity-cluster-live [role=status]').map((status) => status.textContent)).toEqual(['En attente du modèle…']);
+    // « En attente du modèle » ne se répète plus à l'écran ; un lecteur
+    // d'écran, qui ne voit pas les grains, l'entend.
+    expect(label()).toBe('3 commandes');
+    expect(all('[role=status]').map((status) => status.textContent)).toEqual(['En attente du modèle…']);
+    expect(document.querySelector('[role=status]')?.closest('.sr-only')).toBeTruthy();
+    // Une seule chose bouge sur la ligne.
+    expect(all('.ui-activity-icon .turn-activity-glyph')).toHaveLength(1);
+    expect(all('.is-shimmering, .tool-run-ring')).toHaveLength(0);
+    fireEvent.click(trigger());
+    expect(all('.activity-action-list > *')).toHaveLength(4);
+    expect(all('[role=status]')).toHaveLength(1);
+  });
+
+  it('un outil tourne après d’autres : sa phrase, le compte des actions et son chrono', () => {
+    const job = running('run-0', { command: 'python fig.py' });
+    renderUi(<ActivityStep {...props} actions={[command('a'), command('b'), job]} {...doing(job)} />);
     // Variante B (2026-11-01) : le libellé balaie et remplace l'anneau, une
-    // seule boucle par rangée. Rien ne tourne : le compte seul, sans chrono.
+    // seule boucle par rangée.
     expect(document.querySelector('.ui-activity-label')).toHaveClass('is-shimmering');
     expect(document.querySelector('[role=status]')).not.toHaveClass('turn-working-shimmer');
     expect(all('.tool-run-ring')).toHaveLength(0);
-    expect(meta()).toBe('3');
-    // Sans outil qui tourne, les trois grains à la place d'une icône.
-    expect(document.querySelector('.ui-activity-icon .turn-activity-glyph')).toBeTruthy();
-    fireEvent.click(trigger());
-    expect(all('.activity-action-list > *')).toHaveLength(4);
-    expect(all('.activity-cluster-live [role=status]')).toHaveLength(1);
+    expect(document.querySelector('.activity-cluster-count')?.textContent).toBe('3 actions');
+    expect(meta()).toContain('12 s');
   });
 
   it('commande seule en cours : sa commande en mono, SON chrono, sa traîne de sortie', () => {
@@ -299,7 +325,7 @@ describe('ActivityStep — étape en cours', () => {
     expect(meta() ?? '').toBe('');
     // Avec une troisième déjà finie, il dit autre chose : tout ce que l'étape a fait.
     view.rerender(<ActivityStep {...props} actions={[command('a'), ...together]} {...doingBoth} />);
-    expect(meta()).toBe('3');
+    expect(meta()).toBe('3 actions');
   });
 
   it('ouverte, la ligne laisse à chaque rangée sa sortie : pas de traîne entre elle et sa liste', () => {
@@ -319,15 +345,28 @@ describe('ActivityStep — étape en cours', () => {
     expect(all('.activity-live-target, .activity-live-tail')).toHaveLength(0);
   });
 
-  it('la pensée qui s’écrit se lit sur la ligne, sous l’ampoule', () => {
-    renderUi(<ActivityStep {...props} actions={[command('a'), writing('Je compare les deux `sorties`')]}
-      active liveKind="thinking" liveLabel="Réflexion en cours…" />);
-    const status = document.querySelector('[role=status]') as HTMLElement;
-    expect(status.textContent).toBe('Je compare les deux sorties');
+  it('la pensée qui s’écrit a sa ligne, ses mots dessous, puis rejoint les outils', () => {
+    const talking = { active: true, liveKind: 'thinking', liveLabel: 'Réflexion' };
+    const live = writing('Je compare les deux `sorties`');
+    const view = renderUi(<ActivityStep {...props} actions={[command('a'), live]} {...talking} />);
+    expect(label(0)).toBe('Commande exécutée');
+    expect(all('[role=status]').map((status) => status.textContent)).toEqual(['Réflexion']);
+    const said = document.querySelector('.activity-thought-live') as HTMLElement;
+    expect(said.textContent).toBe('Je compare les deux sorties');
     // Un lecteur d'écran ne suit pas une phrase qui change à chaque mot.
-    expect(status).toHaveAttribute('aria-live', 'off');
-    expect(all('.ui-activity-icon[data-activity-icon="thinking"]')).toHaveLength(1);
-    expect(all('.activity-thought')).toHaveLength(0);
+    expect(said).toHaveAttribute('aria-hidden', 'true');
+    // Ouverte, le texte entier remplace la fenêtre de trois lignes.
+    fireEvent.click(trigger(1));
+    expect(all('.activity-thought-live')).toHaveLength(0);
+    expect(body()).toBe('Je compare les deux sorties');
+    // Lue ouverte, elle garde sa place quand l'outil suivant arrive.
+    view.rerender(<ActivityStep {...props} actions={[command('a'), thought('Je compare les deux `sorties`'), command('b')]} />);
+    expect(all('.ui-activity')).toHaveLength(3);
+    expect(body()).toBe('Je compare les deux sorties');
+    // Jamais ouverte, elle rejoint la ligne des outils.
+    view.rerender(<ActivityStep key="closed" {...props} actions={[command('a'), thought('Je compare.'), command('b')]} />);
+    expect(all('.ui-activity')).toHaveLength(1);
+    expect(label()).toBe('2 commandes');
   });
 
   it('une question posée à l’utilisateur passe devant l’outil qui l’attend', () => {
@@ -343,7 +382,7 @@ describe('ActivityStep — étape en cours', () => {
     const view = renderUi(<ActivityStep {...props} actions={timed.slice(0, 1)} {...live} onToggle={onToggle} />);
     const line = document.querySelector('.ui-activity') as HTMLElement;
     const button = trigger();
-    expect(line).toHaveClass('is-running');
+    expect(all('.ui-activity-icon .turn-activity-glyph')).toHaveLength(1);
     fireEvent.click(button);
     expect(all('.tool-output-head')).toHaveLength(0);
     // Une deuxième action arrive pendant la lecture de la première : la première
@@ -353,7 +392,7 @@ describe('ActivityStep — étape en cours', () => {
     view.rerender(<ActivityStep {...props} actions={[...timed, thought('Je conclus.')]} onToggle={onToggle} />);
     expect(document.querySelector('.ui-activity')).toBe(line);
     expect(trigger()).toBe(button);
-    expect(line).toHaveClass('is-completed');
+    expect(all('.turn-activity-glyph')).toHaveLength(0);
     expect(button).toHaveAttribute('aria-expanded', 'true');
     expect(label()).toBe('2 commandes');
     expect(meta()).toBe('2 s');

@@ -88,8 +88,9 @@ describe("la ligne d'une étape pendant une rafale", () => {
       {step(actions)}
     </ToolVerdictsContext.Provider>);
     expect(document.querySelector(".ui-activity")).toHaveClass("is-failed");
-    expect(document.querySelector(".ui-activity-state .tool-state-dot")).toBeTruthy();
-    expect(document.querySelector(".ui-activity-state .tool-state-ring")).toBeNull();
+    // Le point rouge prend la place de l'icône, au début de la ligne ; rien ne le répète.
+    expect(document.querySelector(".ui-activity-icon .tool-state-dot")).toBeTruthy();
+    expect(document.querySelector(".ui-activity-state")?.childElementCount).toBe(0);
   });
 
   it("replié sur un échec bloquant, le groupe garde écrit ce qui a arrêté le travail", () => {

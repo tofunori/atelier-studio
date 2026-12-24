@@ -23,8 +23,11 @@ type Block =
 /** Une pensée du transcript. Celle qui s'écrit porte son texte elle-même : le
  * canal vivant du fil n'écoute que l'agent principal (`index` négatif). */
 function thoughtAction(event: Extract<AgentEvent, { kind: "thinking" | "thinking_live" }>): ActivityAction {
-  const live = event.kind === "thinking_live" ? { live: { index: -1, before: "", text: event.text } } : {};
-  return { kind: "tool", name: "__thinking-step", detail: event.text, ...live };
+  const base = { kind: "tool", name: "__thinking-step", detail: event.text } as const;
+  if (event.kind === "thinking_live") {
+    return { ...base, live: { index: -1, before: "", text: event.text, since: event.ts } };
+  }
+  return event.startedAt && event.ts ? { ...base, thoughtMs: Math.max(0, event.ts - event.startedAt) } : base;
 }
 
 /** Le transcript dans l'ordre : chaque suite d'outils et de pensées devient

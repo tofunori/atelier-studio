@@ -56,7 +56,9 @@ type AgentEventBody =
   /** progression de réflexion quand le CLI caviarde le texte (headless ≥2.1.8) :
    * seul le COMPTE de segments avance — éphémère, jamais journalisé */
   | { kind: "thinking_progress"; count: number; ts?: number }
-  | { kind: "thinking"; text: string; glued?: string[]; ts?: number }
+  /* `startedAt` : l'heure du premier mot, posée par le serveur quand il a vu la
+     pensée s'écrire. Absente des journaux d'avant le 2026-12-24. */
+  | { kind: "thinking"; text: string; startedAt?: number; glued?: string[]; ts?: number }
   | { kind: "thinking_live"; text: string; ts?: number }
   | {
       // événement interactif générique (plan 025, step 5) : approvals Codex,

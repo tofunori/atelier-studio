@@ -119,7 +119,7 @@ export type WireAgentEventBody =
   | { kind: "delta"; text: string; ts?: number }
   | { kind: "stream_set" | "thinking_set"; text: string; ts?: number }
   | { kind: "streaming"; text: string; ts?: number }
-  | { kind: "thinking"; text: string; ts?: number }
+  | { kind: "thinking"; text: string; startedAt?: number; ts?: number }
   | { kind: "thinking_delta"; text: string; ts?: number }
   | { kind: "thinking_live"; text: string; ts?: number }
   | { kind: "started"; ts?: number }

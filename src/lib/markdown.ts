@@ -137,8 +137,10 @@ export function hardenPartialMarkdown(text: string): string {
     const m = DANGLING_LINK_RE.exec(result);
     if (m) result = result.slice(0, m.index) + m[1];
   }
+  // La clôture qui arrive (« ` », puis « `` ») n'est pas une ligne de code, ni
+  // la ligne vide qui la précède : le bloc perdait une ligne en se fermant.
   if (insideOpenFence) {
-    result += "\n```";
+    result = result.replace(/\n[ \t]*`{0,2}$/, "") + "\n```";
   }
 
   const outsideFences = stripFencedBlocks(result);

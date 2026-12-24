@@ -498,6 +498,11 @@ impl HarnessThread {
         if let Some(outil) = annonce.filter(|_| event["kind"] == "tool_update" && event["startedAt"].is_null()) {
             event["startedAt"] = outil.debut.clone();
         }
+        // Une pensée finie dit de même depuis quand elle s'écrivait : sa ligne
+        // montre combien de temps l'agent a réfléchi, aussi à la réouverture.
+        if let Some(pensee) = tour.pensee.as_ref().filter(|_| event["kind"] == "thinking" && event["startedAt"].is_null()) {
+            event["startedAt"] = pensee.debut.clone();
+        }
         // The provider announces its native turn in the first `started` event.
         // Capture it before decorating that event so every following durable
         // item (especially image artifacts) carries the exact native turn
@@ -609,7 +614,13 @@ impl HarnessThread {
         let rate = event["kind"] == "error" || event["ok"] == false;
         let ecrits = t.directs().into_iter().filter(|(_, direct)| !direct.texte.trim().is_empty());
         let mut restes: Vec<(Value, Option<String>, &str)> = ecrits
-            .map(|(kind, direct)| (json!({"kind":kind, "text":direct.texte}), direct.item.clone(), "provider"))
+            .map(|(kind, direct)| {
+                let mut reste = json!({"kind":kind, "text":direct.texte});
+                if kind == "thinking" {
+                    reste["startedAt"] = direct.debut.clone();
+                }
+                (reste, direct.item.clone(), "provider")
+            })
             .collect();
         (t.texte, t.pensee) = (None, None);
         for outil in std::mem::take(&mut t.outils) {
@@ -1058,6 +1069,25 @@ mod tests {
         assert_eq!((&vus[1]["startedAt"], &vus[2]["startedAt"]), (debut, debut));
         assert!(vus[3]["startedAt"].is_null(), "un outil annoncé fini n'a pas de début connu");
         assert_eq!(&journal.materialize("t1")[0]["startedAt"], debut);
+    }
+
+    /// « Réflexion · 5 s » se lit encore à la réouverture : la pensée finie
+    /// garde l'heure de son premier mot, même coupée par la fin du tour.
+    #[test]
+    fn une_pensee_finie_dit_quand_elle_a_commence() {
+        let (_dir, mut h, journal, vus) = banc("claude");
+        let tour = h.start_turn(Some("a"), None, None).unwrap();
+        h.emit(&tour, json!({"kind":"thinking","text":"D'un seul bloc"}), None).unwrap();
+        for (kind, text) in [("thinking_delta", "Je "), ("thinking_delta", "relis"), ("thinking", "Je relis"), ("thinking_delta", "Puis")] {
+            h.emit(&tour, json!({"kind":kind,"text":text}), None).unwrap();
+        }
+        h.terminal(&tour, json!({"kind":"done"})).unwrap();
+        let vus = vus.lock().unwrap();
+        let ecrits = journal.materialize("t1");
+        assert!(ecrits[0]["startedAt"].is_null(), "une pensée reçue d'un bloc n'a pas de durée connue");
+        assert!(vus[1]["meta"]["ts"].is_number());
+        assert_eq!(ecrits[1]["startedAt"], vus[1]["meta"]["ts"]);
+        assert_eq!(ecrits[2]["startedAt"], vus[4]["meta"]["ts"]);
     }
 
     /// Stop au milieu d'une phrase : l'écran la gardait, et elle disparaissait

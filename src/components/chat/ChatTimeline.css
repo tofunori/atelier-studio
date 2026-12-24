@@ -1,0 +1,34 @@
+/* Le fil : marge, rythme des rangées, voiles du haut et du bas.
+   Tout le texte de l'agent partage une colonne à 22 px du bord ; la marge porte
+   les icônes des étapes (« B · Lignes reliées », Thierry 2026-12-24). */
+.timeline-virtual-row { position: relative; max-width: var(--chat-col, 760px); width: calc(100% - 16px); margin: 0 auto; padding-bottom: 12px; }
+.timeline-virtual-row.on-text { padding-left: 22px; }
+/* Une carte a son propre bord : dans un panneau étroit elle reprend la marge. */
+@container (max-width: 620px) {
+  .timeline-virtual-row:is([data-row-kind="interaction"], [data-row-kind="proposed_plan"]) { padding-left: 0; }
+}
+
+/* L'air vit SOUS chaque rangée et ne dépend pas de ce qui suivra : une rangée
+   déjà lue ne bouge jamais quand la suivante arrive. Exception : ce qui vient
+   après une étape, dont la ligne de 28 px n'a pas d'air à elle. */
+.timeline-virtual-row:is([data-row-kind="actions"], [data-row-kind="agents"], [data-row-kind="active-turn-tail"], [data-row-kind="live-status"]) { padding-bottom: 0; }
+.timeline-virtual-row[data-row-kind="assistant-text"] { padding-bottom: 8px; }
+.timeline-virtual-row[data-row-kind="fold-open"] { padding-bottom: 4px; }
+.timeline-virtual-row.after-step { padding-top: 8px; }
+/* Un tour se lit comme un seul bloc : de l'air avant la question, puis 28 px où
+   ses actions paraissent au survol. */
+.timeline-virtual-row.opens-turn { padding-top: 16px; padding-bottom: 28px; }
+.timeline-virtual-row.opens-turn.is-first { padding-top: 0; }
+
+/* Une phrase dite entre deux étapes recule d'un ton : la réponse, elle, garde
+   le plein contraste. */
+.timeline-virtual-row .chat-md { transition: color var(--motion-standard) var(--ease-out); }
+.timeline-virtual-row.is-narration .chat-md { color: var(--text-secondary); }
+
+/* Le texte qui défile s'efface sous la barre d'onglets et au-dessus de la boîte
+   d'écriture au lieu d'être coupé net. Un voile du fond du panneau, pas un
+   masque : rien à recomposer pendant une réponse. */
+[data-panel-id="chat"] .timeline-scroll-wrap::before,
+[data-panel-id="chat"] .timeline-scroll-wrap::after { content: ""; position: absolute; z-index: 1; pointer-events: none; }
+[data-panel-id="chat"] .timeline-scroll-wrap::before { inset: 0 0 auto; height: 16px; background: linear-gradient(to bottom, var(--bg), transparent); }
+[data-panel-id="chat"] .timeline-scroll-wrap::after { inset: auto 0 0; height: 28px; background: linear-gradient(to top, var(--bg), transparent); }

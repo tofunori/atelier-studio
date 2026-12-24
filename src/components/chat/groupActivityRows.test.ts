@@ -97,4 +97,15 @@ describe('groupActivityRows', () => {
     // a finished one is read from the list
     expect(actionsOf(groupActivityRows([event({ kind: 'thinking', text: 'Vérifié.' }, 1)]))[0]).not.toHaveProperty('live');
   });
+  it('a thought is over as soon as something follows it, even when its agent never closes it', () => {
+    const open = event({ kind: 'thinking_live', text: 'Je compare' }, 1);
+    const [step] = groupActivityRows([tools('Read', 0), open, tools('Bash', 2)]);
+    expect(step.type === 'actions' && step.actions[1]).toMatchObject({ detail: 'Je compare' });
+    expect(step.type === 'actions' && step.actions[1]).not.toHaveProperty('live');
+    // the live status line is not one more thing the agent did
+    const [writing] = groupActivityRows([open, { type: 'active-turn-tail', key: 'tail', turn: {} as never }]);
+    expect(writing.type === 'actions' && writing.actions[0]).toHaveProperty('live');
+    const [alone] = groupActivityRows([open, event({ kind: 'text', text: 'Voilà.' }, 2)]);
+    expect(alone.type === 'actions' && alone.actions[0]).not.toHaveProperty('live');
+  });
 });

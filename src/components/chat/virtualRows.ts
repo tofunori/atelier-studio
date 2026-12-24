@@ -3,7 +3,19 @@
 // Le réducteur réutilisant les objets event inchangés, un shallow-equal
 // suffit à réutiliser l'objet rangée précédent, et les deltas du stream ne
 // coûtent plus qu'UNE rangée re-rendue (la bulle en cours) au lieu de ≥12.
+import type { TranscriptView } from "../../lib/settings";
 import type { TimelineVirtualItem } from "./ChatTimeline";
+import { shownActions } from "./stepSegments";
+
+/** Place d'une rangée dans son tour. Portée par la rangée, pas par `item`. */
+export type RowPlace = {
+  /** Le trait qui relie les étapes d'un tour, et les phrases dites entre elles. */
+  chain?: "start" | "mid" | "end" | "only";
+  /** Une phrase suivie d'une étape : elle raconte le travail, elle ne répond pas. */
+  narration?: boolean;
+  /** Ce qui la précède décide de l'air au-dessus d'elle. */
+  after?: "step" | "fold" | "text";
+};
 
 function shallowEqual(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   const ka = Object.keys(a);
@@ -13,12 +25,14 @@ function shallowEqual(a: Record<string, unknown>, b: Record<string, unknown>): b
 
 export function sameVirtualRow(a: TimelineVirtualItem, b: TimelineVirtualItem): boolean {
   if (a.type !== b.type) return false;
-  // `done` et `flat` vivent sur la RANGÉE, pas dans `item` : shallowEqual(ia,
-  // ib) ne les verrait jamais, et LegendList garderait l'ancienne rangée.
+  // `done`, `flat` et sa place vivent sur la RANGÉE, pas dans `item` :
+  // shallowEqual(ia, ib) ne les verrait jamais, et LegendList garderait
+  // l'ancienne rangée.
   const da = (a as { done?: { event: unknown; index: number } }).done;
   const db = (b as { done?: { event: unknown; index: number } }).done;
   if (da?.event !== db?.event || da?.index !== db?.index) return false;
-  if ((a as { flat?: boolean }).flat !== (b as { flat?: boolean }).flat) return false;
+  const [pa, pb] = [a as RowPlace & { flat?: boolean }, b as RowPlace & { flat?: boolean }];
+  if (pa.flat !== pb.flat || pa.chain !== pb.chain || pa.narration !== pb.narration || pa.after !== pb.after) return false;
   const ia = (a as { item?: Record<string, unknown> }).item;
   const ib = (b as { item?: Record<string, unknown> }).item;
   if (!ia || !ib) return ia === ib;
@@ -57,6 +71,54 @@ export function flattenLoneSteps(rows: TimelineVirtualItem[]): TimelineVirtualIt
   });
   closeFold();
   return next;
+}
+
+/** Relie les étapes d'un tour (« B · Lignes reliées », Thierry 2026-12-24) : le
+ * trait part de la première rangée du travail et s'arrête à la dernière étape,
+ * en passant le long des phrases dites entre elles. Tout le reste (carte,
+ * question, réponse finale) l'interrompt. */
+export function placeRows(rows: TimelineVirtualItem[], view: TranscriptView): TimelineVirtualItem[] {
+  const places = new Map<number, RowPlace>();
+  const place = (at: number, more: RowPlace) => places.set(at, { ...places.get(at), ...more });
+  let chain: number[] = [];
+  // Phrases dites depuis la dernière étape : des narrations si une autre suit.
+  let said: number[] = [];
+  let before: RowPlace["after"];
+  const close = () => {
+    chain.forEach((at, rank) => place(at, {
+      chain: chain.length === 1 ? "only" : rank === 0 ? "start" : rank === chain.length - 1 ? "end" : "mid",
+    }));
+    chain = [];
+    said = [];
+  };
+  rows.forEach((row, at) => {
+    const item = row.type === "rendered" ? row.item : null;
+    // Une étape dont la vue ne montre rien ne tient aucune place.
+    if (item?.type === "actions" && !shownActions(item.actions, view).length) return;
+    const step = item?.type === "actions" || item?.type === "agents";
+    if (step) {
+      for (const phrase of said) place(phrase, { narration: true });
+      chain.push(...said, at);
+      said = [];
+    } else {
+      const text = item?.type === "event" && (item.event.kind === "text" || item.event.kind === "streaming");
+      // Sous un texte, seule la ligne vivante se comporte autrement.
+      if (before && (before !== "text" || item?.type === "active-turn-tail")) place(at, { after: before });
+      if (text) said.push(at);
+      else close();
+      before = text ? "text" : item?.type === "fold" ? "fold" : undefined;
+      return;
+    }
+    before = "step";
+  });
+  close();
+  return rows.map((row, at) => (row.type === "rendered" && places.has(at) ? { ...row, ...places.get(at) } : row));
+}
+
+/** Les rangées qui posent elles-mêmes leur icône dans la marge, ou qui ne sont
+ * pas de l'agent. Toutes les autres commencent sur la colonne du texte. */
+export function ownsMargin(item: Extract<TimelineVirtualItem, { type: "rendered" }>["item"]): boolean {
+  return item.type !== "event" || ["user", "tool", "tool_update", "edit"].includes(item.event.kind);
 }
 
 // LegendList apprend une hauteur moyenne par type. Une commande compacte

@@ -12,8 +12,10 @@ export type ActivityAction = ToolAction & {
   editEvent?: EditEvent;
   /** A thought still being written: its row in the conversation, and what the
    * same leaf already says before it. The list is not published while text
-   * alone arrives, so the leaf reads that row itself. */
-  live?: { index: number; before: string; text: string };
+   * alone arrives, so the leaf reads that row itself. `since`: its first word. */
+  live?: { index: number; before: string; text: string; since?: number };
+  /** How long the finished part of a thought took. Unknown in old journals. */
+  thoughtMs?: number;
 };
 
 type Actions = { type: 'actions'; actions: ActivityAction[]; index: number; key: string };
@@ -39,9 +41,12 @@ export function groupActivityRows(rows: Input[]): (ProjectedTimelineItem | Actio
     // the middle of a word; the other agents end each one with a full sentence.
     const follows = batch != null && lastThought != null && batch.actions[batch.actions.length - 1] === lastThought;
     const before = follows ? lastThought?.detail ?? '' : '';
+    const lasted = event.kind === 'thinking' && event.startedAt && event.ts ? Math.max(0, event.ts - event.startedAt) : 0;
+    const thoughtMs = (follows ? lastThought?.thoughtMs ?? 0 : 0) + lasted;
     const action: ActivityAction = {
       kind: 'tool', name: '__thinking-step', detail: collerPensee(before, event.text),
-      ...(event.kind === 'thinking_live' ? { live: { index, before, text: event.text } } : {}),
+      ...(thoughtMs > 0 && { thoughtMs }),
+      ...(event.kind === 'thinking_live' && { live: { index, before, text: event.text, since: event.ts } }),
     };
     if (batch && follows) batch.actions[batch.actions.length - 1] = action;
     else append(action, index, key);
@@ -78,11 +83,22 @@ export function groupActivityRows(rows: Input[]): (ProjectedTimelineItem | Actio
       result.push(row);
     }
   }
+  // The live status line closes nothing: it always comes last.
+  const latest = result.filter((row) => row.type !== 'active-turn-tail').pop();
   for (const row of result) {
     if (row.type !== 'actions') continue;
     // The deduper keys tool updates by lifecycle identity while preserving the
     // synthetic metadata carried by edit leaves.
-    row.actions = distinctToolActions(row.actions) as ActivityAction[];
+    const actions = distinctToolActions(row.actions) as ActivityAction[];
+    // Not every agent closes a thought. Whatever comes after it does: later
+    // words open a new row (`lastIsAttachableThinking`).
+    const writing = row === latest ? actions.length - 1 : -1;
+    row.actions = actions.map((action, at) => {
+      if (!action.live || at === writing) return action;
+      const finished = { ...action };
+      delete finished.live;
+      return finished;
+    });
   }
   return result;
 }

@@ -79,3 +79,18 @@ describe("normalizeMathDelimiters — non-régression", () => {
     expect(normalizeMathDelimiters("`\\(reste littéral\\)`")).toBe("`\\(reste littéral\\)`");
   });
 });
+
+describe("hardenPartialMarkdown — bloc de code qui se ferme", () => {
+  it("garde la même hauteur pendant que sa clôture arrive", () => {
+    const open = "```python\nx = 1";
+    const shown = "```python\nx = 1\n```";
+    for (const arriving of ["", "\n", "\n`", "\n``", "\n```"]) {
+      expect(hardenPartialMarkdown(open + arriving), JSON.stringify(arriving)).toBe(shown);
+    }
+  });
+
+  it("garde une ligne vide au milieu du code, et un bloc qui vient de s'ouvrir", () => {
+    expect(hardenPartialMarkdown("```\na\n\nb")).toBe("```\na\n\nb\n```");
+    expect(hardenPartialMarkdown("```python\n")).toBe("```python\n```");
+  });
+});

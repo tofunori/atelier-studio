@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flattenLoneSteps, sameVirtualRow, stabilizeVirtualRows } from "./virtualRows";
+import { flattenLoneSteps, ownsMargin, placeRows, sameVirtualRow, stabilizeVirtualRows } from "./virtualRows";
 
 const row = (key: string, item?: Record<string, unknown>, more: Record<string, unknown> = {}) =>
   ({ type: item ? "rendered" : "working", key, item, ...more } as any);
@@ -74,5 +74,64 @@ describe("flattenLoneSteps (réponse finie dont le pli ne contient qu'une étape
     expect(next[0]).toBe(rows[0]);
     expect(next[2]).toBe(rows[2]);
     expect(sameVirtualRow(rows[1], next[1])).toBe(false);
+  });
+});
+
+describe("placeRows (« B · Lignes reliées »)", () => {
+  const event = (key: string, kind: string) => row(key, { type: "event", index: 0, event: { kind } });
+  const step = (key: string, name = "Read") => row(key, { type: "actions", index: 0, actions: [{ kind: "tool", name, detail: "x" }] });
+  const fold = (key: string) => row(key, { type: "fold", index: 0, open: true, fold: { start: 0, end: 9 } });
+  const tail = (key: string) => row(key, { type: "active-turn-tail", turn: {} });
+  const placed = (rows: ReturnType<typeof row>[], view: Parameters<typeof placeRows>[1] = "normal") =>
+    placeRows(rows, view).map((one: any) => [one.key, one.chain, one.narration, one.after].map((part) => part ?? "-").join(" "));
+
+  it("relie les étapes d'un tour en passant le long des phrases dites entre elles", () => {
+    expect(placed([event("q", "user"), step("a"), event("dit", "text"), step("b"), event("fin", "text")])).toEqual([
+      "q - - -", "a start - -", "dit mid true step", "b end - -", "fin - - step",
+    ]);
+  });
+
+  it("une phrase dite avant le premier outil est une narration, la réponse finale jamais", () => {
+    expect(placed([event("q", "user"), event("dit", "text"), step("a"), event("fin", "text")])).toEqual([
+      "q - - -", "dit start true -", "a end - -", "fin - - step",
+    ]);
+  });
+
+  it("une étape seule n'a pas de trait à relier ; une carte ou une question l'interrompt", () => {
+    expect(placed([step("a"), event("carte", "interaction"), step("b"), step("c"), event("q", "user"), step("d")])).toEqual([
+      "a only - -", "carte - - step", "b start - -", "c end - -", "q - - step", "d only - -",
+    ]);
+  });
+
+  it("ce qui suit le pli d'une réponse finie s'en approche", () => {
+    expect(placed([fold("pli"), event("fin", "text")])).toEqual(["pli - - -", "fin - - fold"]);
+  });
+
+  it("une étape dont la vue ne montre rien ne tient aucune place", () => {
+    expect(placed([step("a"), step("pensée", "__thinking-step"), event("fin", "text")], "resume")).toEqual([
+      "a only - -", "pensée - - -", "fin - - step",
+    ]);
+  });
+
+  it("seule la ligne vivante sait qu'un texte la précède : une question garde son air", () => {
+    expect(placed([event("t", "streaming"), tail("vivante")])).toEqual(["t - - -", "vivante - - text"]);
+    expect(placed([event("t", "text"), event("q", "user")])).toEqual(["t - - -", "q - - -"]);
+  });
+
+  it("une rangée dont la place change se redessine", () => {
+    const said = event("dit", "text");
+    const [before] = placeRows([said], "normal");
+    const [after] = placeRows([said, step("a")], "normal");
+    expect(sameVirtualRow(before, after)).toBe(false);
+    expect(sameVirtualRow(after, placeRows([said, step("a")], "normal")[0])).toBe(true);
+  });
+});
+
+describe("ownsMargin", () => {
+  it("la prose et les cartes commencent sur la colonne du texte ; les lignes d'icône et la question, non", () => {
+    const item = (kind: string) => ({ type: "event", index: 0, event: { kind } }) as any;
+    expect(["user", "tool", "tool_update", "edit"].map((kind) => ownsMargin(item(kind)))).toEqual([true, true, true, true]);
+    expect(["text", "streaming", "interaction", "error"].map((kind) => ownsMargin(item(kind)))).toEqual([false, false, false, false]);
+    expect(ownsMargin({ type: "actions", index: 0, actions: [] } as any)).toBe(true);
   });
 });

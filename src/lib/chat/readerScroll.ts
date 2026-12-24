@@ -30,6 +30,9 @@ const REVEAL_MS = 600;
 /** Largeur de la barre de défilement. WebKit n'envoie aucun événement de
  * souris pendant qu'on la tire : le pointeur posé dessus en tient lieu. */
 const SCROLLBAR_PX = 16;
+/** Au-delà, ce qui se replie n'est plus la fin d'une étape : rien à garder. */
+const ROOM_PX = 160;
+const CONTENT = ".legend-list-content-container";
 const ROW = ".timeline-virtual-row";
 const TEXT = "p, li, pre, h1, h2, h3, h4, tr";
 const SCROLL_KEY = /^(Page(Up|Down)|Arrow(Up|Down)|Home|End| )$/;
@@ -88,6 +91,10 @@ export function attachReaderScroll(
   let selecting = false;
   let pointerX = -1;
   let cancelOther: (() => void) | null = null;
+  // Place gardée sous le fil, et sa hauteur sans elle.
+  let room = 0;
+  let tall = 0;
+  let list: HTMLElement | null = null;
   const ends: { at: number; top: number }[] = [];
 
   const end = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -179,6 +186,25 @@ export function attachReaderScroll(
       anchor.top = Math.abs(now - top) < 1 ? top : now;
     }
     anchor.rowTop = topOf(row);
+  };
+
+  /** Pendant une réponse, le fil ne rapetisse jamais : une réflexion qui se
+   * replie laisse sa place à la suite, qui la remplit ; sans cela, tout ce qui
+   * est au-dessus redescendrait puis remonterait. Une bordure, parce que la
+   * liste écrit elle-même la marge intérieure de ce bloc. */
+  const keepRoom = () => {
+    const content = list?.parentElement;
+    if (!list || !content) return;
+    const now = performance.now();
+    const lost = tall - list.offsetHeight;
+    tall = list.offsetHeight;
+    const wanted = lost < 0 ? Math.max(0, room + lost)
+      : live && following && !held(now) && room + lost <= ROOM_PX ? room + lost : room;
+    if (wanted === room) return;
+    room = wanted;
+    content.style.borderBottom = room ? `${room}px solid transparent` : "";
+    // Le navigateur a déjà ramené la vue au nouveau bout.
+    if (lost > 0 && scroller.scrollTop < lastTop) write(Math.min(end(), lastTop));
   };
 
   const leave = (kept?: Anchor | null) => {
@@ -360,8 +386,18 @@ export function attachReaderScroll(
   // correction avant la même peinture ; observer le fil entier, une image trop
   // tard.
   const observer = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
+  // La liste écrit la hauteur du fil sur son bloc, parfois après ses rangées :
+  // lue dès qu'elle change, donc avant d'être peinte.
+  const height = new MutationObserver(keepRoom);
   const tracked = new WeakSet<Element>();
   const track = () => {
+    const block = scroller.querySelector<HTMLElement>(CONTENT)?.lastElementChild as HTMLElement | null | undefined;
+    if (block && block !== list) {
+      list = block;
+      tall = block.offsetHeight;
+      height.disconnect();
+      height.observe(block, { attributes: true, attributeFilter: ["style"] });
+    }
     for (const row of scroller.querySelectorAll(ROW)) {
       const box = row.parentElement;
       if (!box || tracked.has(box)) continue;
@@ -424,6 +460,8 @@ export function attachReaderScroll(
       });
     },
     stop() {
+      height.disconnect();
+      if (list?.parentElement) list.parentElement.style.borderBottom = "";
       cancelAnimationFrame(frame);
       observer?.disconnect();
       rows.disconnect();

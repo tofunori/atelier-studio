@@ -1,0 +1,14 @@
+/* Une ligne du fond du chat, qui se fond dans le texte dessous : ni barre, ni
+   filet. Elle recouvre le voile du haut (ChatTimeline.css) ; seule la phrase
+   prend le clic, la molette passe au travers. */
+.question-recall { position: absolute; z-index: 2; inset: 0 0 auto; height: 48px; padding: 0 32px;
+  background: linear-gradient(to bottom, var(--bg) 60%, transparent); pointer-events: none;
+  opacity: 0; visibility: hidden; transition: opacity var(--motion-standard) var(--ease-out), visibility var(--motion-standard); }
+.question-recall[data-on] { opacity: 1; visibility: visible; }
+.question-recall-text.ui-rowbtn { display: block; max-width: var(--chat-col, 760px); width: calc(100% - 16px); height: 28px; margin: 0 auto;
+  padding: 0 0 0 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+  color: var(--text-muted); font-size: var(--fs-m); line-height: 28px; border-radius: var(--radius-control);
+  transition: color var(--motion-fast) var(--ease-out); }
+.question-recall[data-on] .question-recall-text { pointer-events: auto; }
+.question-recall-text.ui-rowbtn:hover { color: var(--text-primary); }
+@media (prefers-reduced-motion: reduce) { .question-recall { transition: none; } }

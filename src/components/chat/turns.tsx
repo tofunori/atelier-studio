@@ -3,7 +3,7 @@
 // (editing, plis) et callbacks restent dans Chat, passés en props.
 // Clés et classes inchangées : le streaming et l'ancrage ne bougent pas.
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { activeTurnStatus } from "./activeTurnStatus";
+import { activeTurnStatus, isQuietStatus } from "./activeTurnStatus";
 import { useSmoothedStream } from "./useSmoothedStream";
 import { useLiveLabel, useLiveTailText } from "../../hooks/useThreadEvents";
 import { BookIcon, CheckIcon, ClockIcon, EyeIcon, FileTextIcon, Undo2Icon } from "lucide-react";
@@ -12,6 +12,7 @@ import type { ChatTurnViewModel, ToolAction } from "../../lib/chat/turnViewModel
 import { isUnfinished, type TurnEnd } from "../../lib/chat/turnEnd";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { type ClockFormat, clockText } from "../../lib/dateText";
+import { fmtClock } from "../../lib/duration";
 import { t } from "../../lib/i18n";
 import { pasteLineCountLabel } from "../../lib/pasteView";
 import { liveContextWhere } from "../../lib/liveContext";
@@ -25,6 +26,7 @@ import { DoneDiffToggle, PencilIcon, PinBtn } from "./turnParts";
 import type { ChangedFile } from "./changedFiles";
 import { summarizeActivity } from "./toolPresentation";
 import { ActivityDisclosure, Button, EmptyState, IconButton, RowButton, Tooltip, useCopy } from "../ui";
+import { cx } from "../ui/internal";
 import { Bubble, BubbleContent } from "../shadcn/bubble";
 import { Message, MessageContent, MessageFooter } from "../shadcn/message";
 import { Textarea } from "../shadcn/textarea";
@@ -37,6 +39,7 @@ import { sendMotion } from "../../lib/chat/sendMotion";
 const FigureAnnotationCard = lazy(() => import("./FigureAnnotationCard").then((m) => ({ default: m.FigureAnnotationCard })));
 const ChatFileCards = lazy(() => import("./ChatFileCards").then((m) => ({ default: m.ChatFileCards })));
 import { RevertConfirmDialog } from "./RevertConfirmDialog";
+import "./turns.css";
 
 export function MessageAction(p: {
   label: string;
@@ -354,6 +357,8 @@ export const AssistantText = memo(function AssistantText(p: {
   timeFormat?: ClockFormat;
   pinned: boolean;
   showActions?: boolean;
+  /** Dernière réponse du chat : ses actions restent affichées. */
+  latest?: boolean;
   onFork: (index: number) => void;
   onTogglePin: (index: number, label: string) => void;
   /** Clé de rangée : reprend la frappe là où la bulle streaming l'a laissée
@@ -364,6 +369,8 @@ export const AssistantText = memo(function AssistantText(p: {
    * modifiés et actions tiennent dans une seule ligne de pied, au lieu de
    * trois rangées séparées. Absente : réponse au milieu d'un tour. */
   closing?: { event: TurnEnd; isLastDone: boolean; threadId: string | null; changedFiles?: ChangedFile[] } | null;
+  /** Durée d'une réponse qu'on a arrêtée. */
+  stoppedMs?: number | null;
   /** ce qui se lit entre le texte et le pied : sources, relecture */
   children?: ReactNode;
 }) {
@@ -374,20 +381,22 @@ export const AssistantText = memo(function AssistantText(p: {
   const enFinition = lisse !== e.text;
   const kbCiteSources = useKbCiteSources(e.text);
   const foot = (count: ReactNode) => (
-    <MessageFooter className="msg-actions is-persistent tw:px-0">
-      {"ts" in e && e.ts && (
-        <span className="msg-time">
-          {clockText(e.ts, p.timeFormat)}
-        </span>
-      )}
+    <MessageFooter className={cx("msg-actions is-persistent tw:px-0", p.latest && "is-latest")}>
+      {p.stoppedMs != null && <span className="msg-stopped">{t("chat.stopped-after", { duration: fmtClock(p.stoppedMs) })}</span>}
       {count}
       <CopyMessageAction text={e.text} />
       <MessageAction label={t("action.fork")} onClick={() => p.onFork(i)}>
         <ForkIcon />
       </MessageAction>
       <PinBtn pinned={p.pinned} onClick={() => p.onTogglePin(i, e.text.replace(/[#*>`]/g, "").trim().slice(0, 44))} />
+      {"ts" in e && e.ts && (
+        <span className="msg-time">
+          {clockText(e.ts, p.timeFormat)}
+        </span>
+      )}
     </MessageFooter>
   );
+  const footed = Boolean(p.closing) || p.showActions !== false;
   return (
     <Message id={`msg-${i}`} align="start" className="chat-message assistant-message" data-pictures="">
     <MessageContent className="msg-wrap">
@@ -403,9 +412,9 @@ export const AssistantText = memo(function AssistantText(p: {
       </BubbleContent>
       </Bubble>
       {p.children}
-      {p.closing && !enFinition
-        ? <ResultCapsule {...p.closing} line={foot} />
-        : p.showActions !== false && !enFinition ? foot(null) : null}
+      {/* La place du pied est tenue pendant que les derniers mots s'écrivent. */}
+      {!footed ? null : enFinition ? <div className="msg-foot-hold" aria-hidden="true" />
+        : p.closing ? <ResultCapsule {...p.closing} line={foot} /> : foot(null)}
     </MessageContent>
     </Message>
   );
@@ -507,17 +516,39 @@ export function ActiveTurnTail(p: {
   events: AgentEvent[];
   onStop: () => void;
   since?: number;
+  /** La rangée du dessus est un texte qui s'écrit, ou vient de s'écrire. */
+  underText?: boolean;
 }) {
   const fallbackSince = useRef(Date.now());
   const status = activeTurnStatus(p.turn, p.events);
+  const last = p.events[p.events.length - 1];
+  const written = useLiveTailText(p.underText ? p.threadId ?? null : null, "streaming",
+    last?.kind === "streaming" || last?.kind === "text" ? last.text : "");
+  const still = useStill(p.underText ? written : null);
 
   return (
     <div className="working-stack active-turn-tail" data-turn-id={p.turn.turnId ?? p.turn.key}>
       {/* Stable live status: a quiet provider is still working until the turn
           settles. Keep this slot mounted so updates never shift the timeline. */}
-      <TurnActivityStatus threadId={p.threadId} label={status.label} kind={status.kind} since={p.turn.startedAtMs ?? p.since ?? fallbackSince.current} />
+      <TurnActivityStatus threadId={p.threadId} label={status.label} kind={status.kind} silent={!still}
+        since={p.turn.startedAtMs ?? p.since ?? fallbackSince.current} />
     </div>
   );
+}
+
+/** Un texte qui s'écrit dit déjà que l'agent travaille : rien ne s'affiche sous
+ * lui avant ce silence. */
+const STILL_MS = 800;
+
+/** Le texte surveillé n'a pas bougé depuis un moment ; `null` : rien à attendre. */
+function useStill(text: string | null): boolean {
+  const [settled, setSettled] = useState<string | null>(null);
+  useEffect(() => {
+    if (text == null) return;
+    const timer = setTimeout(() => setSettled(text), STILL_MS);
+    return () => clearTimeout(timer);
+  }, [text]);
+  return text == null || settled === text;
 }
 
 /** Trois grains en enchaînement (choix de Thierry, 2026-11-16 ; maquette
@@ -558,16 +589,20 @@ export function GrainGlyph() {
  * rangées d'outil ne portent que leur propre durée (`since` reste accepté
  * pour les appelants existants). `threadId` : le fil dont l'agent peut dire
  * lui-même ce qu'il attend. */
-export function TurnActivityStatus({ label, kind = "processing", threadId }: {
+export function TurnActivityStatus({ label, kind = "processing", threadId, silent = false }: {
   label: string; since?: number; kind?: string; threadId?: string | null;
+  /** Un texte s'écrit juste au-dessus : la ligne garde sa place, vide. */
+  silent?: boolean;
 }) {
   const shown = useLiveLabel(threadId, label, kind);
   const settled = kind === "failed" || kind === "interrupted";
+  // Rien de précis à dire : les grains seuls, la phrase aux lecteurs d'écran.
+  const quiet = isQuietStatus(shown);
   return (
-    <div className={`turn-tail-row${settled ? " is-settled" : ""}`} data-activity-state={kind}>
+    <div className={cx("turn-tail-row", settled && "is-settled", silent && quiet && "is-silent")} data-activity-state={kind}>
         <GrainGlyph />
         <span
-          className="turn-quiet is-on turn-working-shimmer"
+          className={quiet ? "sr-only" : "turn-quiet is-on turn-working-shimmer"}
           role="status"
           aria-live="polite"
         >

@@ -1,0 +1,42 @@
+/* La ligne vivante. Sa place est exactement celle que prendra le pied de la
+   réponse, ou la prochaine étape : rien ne descend, rien ne remonte. */
+.turn-tail-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding-block: 4px;
+  transition: opacity var(--motion-fast) var(--ease-out); }
+.turn-tail-row.is-silent { opacity: 0; }
+.turn-tail-row.is-silent .tg-moving { display: none; }
+/* Mêmes cotes qu'une ligne d'étape (ActivityBatch.css) : la phrase ne bouge pas
+   quand le premier outil arrive. */
+.turn-tail-row .turn-quiet { line-height: 20px; }
+.turn-tail-row .turn-activity-glyph { width: 14px; height: 14px; }
+
+/* Actions d'un message : au survol ET au focus clavier (jamais au survol seul,
+   plan 020 §4). Sous la question, elles tiennent dans l'air qui la suit. */
+.msg-actions { display: flex; align-items: center; gap: 0; height: 28px; color: var(--text-muted); font-size: var(--fs-m); font-weight: 400;
+  opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.msg-actions .ui-iconbtn { width: 28px; height: 28px; padding: 0; color: var(--text-muted); }
+.msg-actions .ui-iconbtn:hover { color: var(--text-primary); background: var(--bg-ctl); }
+/* Posée, l'épingle est pleine et reste visible sans survol ; neutre, comme
+   celles de la colonne et des onglets. */
+.msg-actions .ui-iconbtn.is-active { color: var(--text-secondary); background: transparent; }
+.msg-actions .ui-iconbtn.is-active:hover { color: var(--text-primary); background: var(--bg-ctl); }
+.msg-time { padding-inline: 8px; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.user-wrap > .msg-actions { position: absolute; top: 100%; right: -7px; }
+.user-wrap:is(:hover, :focus-within) > .msg-actions { opacity: 1; }
+
+/* Pied d'une réponse : ce qu'elle a changé d'abord, ses actions, puis l'heure.
+   Le trait de la première icône tombe sur la colonne du texte. La dernière
+   réponse garde ses actions ; les autres les montrent au survol. */
+.assistant-message :is(.msg-actions, .msg-foot-hold) { height: 28px; margin: 0 0 -4px -7px; opacity: 1; }
+.assistant-message .msg-actions > :is(.changed-files-count, .turn-diff-toggle, .msg-stopped):first-child { margin-left: -1px; }
+.assistant-message .msg-actions > :is(.changed-files-count, .turn-diff-toggle, .msg-stopped) { flex: none; padding: 0 8px; font-size: var(--fs-m); font-variant-numeric: tabular-nums; }
+.assistant-message .msg-actions > .msg-stopped + :is(.changed-files-count, .turn-diff-toggle)::before { content: "·"; margin-right: 8px; color: var(--text-disabled); }
+.assistant-message .msg-actions > .msg-stopped + :is(.changed-files-count, .turn-diff-toggle) { padding-left: 0; }
+.assistant-message .msg-actions > .turn-diff-toggle:hover { background: transparent; }
+.assistant-message .msg-actions :is(.ui-iconbtn, .msg-time) { opacity: 0; transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+.assistant-message .msg-actions .ui-iconbtn.is-active,
+.assistant-message .msg-actions.is-latest .ui-iconbtn,
+.msg-wrap:is(:hover, :focus-within) .msg-actions :is(.ui-iconbtn, .msg-time) { opacity: 1; }
+@media (hover: none) { .assistant-message .msg-actions :is(.ui-iconbtn, .msg-time) { opacity: 1; } }
+.assistant-message .result-capsule { gap: 0; }
+.assistant-message .result-capsule .changed-files-card { margin: 4px 0 0; }
+.assistant-message .result-capsule .turn-diff:empty { display: none; }

@@ -95,7 +95,7 @@ describe("ce que l'agent dit attendre", () => {
   });
 
   it.each([
-    ["une pensée", { kind: "thinking_delta", text: "Je relis la légende." }, "Je relis la légende."],
+    ["une pensée", { kind: "thinking_delta", text: "Je relis la légende." }, "Thinking"],
     ["un outil", { ...outil("running"), kind: "tool_update" }, "Running make carte"],
     ["un texte", { kind: "text", text: "Voici la carte." }, "Waiting for the model…"],
   ])("s'efface dès que %s arrive", async (_quoi, event, attendu) => {
