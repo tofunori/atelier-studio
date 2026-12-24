@@ -1,0 +1,112 @@
+{
+  "about": "Espaces avant et après que Word montre, en points. Rejoué par le moteur (src/spaces.rs) et par la page du panneau (gallery/tests/unit/docx_spacing.test.mts).",
+  "cases": [
+    {
+      "name": "le plus grand des deux, pas leur somme",
+      "paragraphs": [{ "after": 10 }, { "before": 12, "after": 6 }, { "before": 4, "after": 8 }],
+      "shown": [[0, 10], [2, 6], [0, 8]]
+    },
+    {
+      "name": "leur somme, quand le document le demande",
+      "sums": true,
+      "paragraphs": [{ "after": 10 }, { "before": 12, "after": 6 }, { "before": 4 }],
+      "shown": [[0, 10], [12, 6], [4, 0]]
+    },
+    {
+      "name": "l'espace du premier et du dernier reste entier",
+      "paragraphs": [{ "before": 24, "after": 6 }, { "before": 6, "after": 18 }],
+      "shown": [[24, 6], [0, 18]]
+    },
+    {
+      "name": "même style, sans espace entre eux",
+      "paragraphs": [
+        { "style": "Liste", "before": 6, "after": 8, "contextual": true },
+        { "style": "Liste", "before": 6, "after": 8, "contextual": true },
+        { "style": "Autre", "before": 2, "after": 8, "contextual": true }
+      ],
+      "shown": [[6, 0], [0, 8], [0, 8]]
+    },
+    {
+      "name": "un paragraphe sans style est du style Normal",
+      "paragraphs": [{ "after": 8, "contextual": true }, { "style": "Normal", "before": 8, "contextual": true }],
+      "shown": [[0, 0], [0, 0]]
+    },
+    {
+      "name": "seul celui du dessus le demande : l'autre garde ce qui dépasse",
+      "paragraphs": [{ "after": 12, "contextual": true }, { "before": 8 }, { "after": 12, "contextual": true }, { "before": 20 }],
+      "shown": [[0, 0], [0, 0], [0, 0], [8, 0]]
+    },
+    {
+      "name": "seul celui du dessous le demande : l'espace après reste",
+      "paragraphs": [{ "after": 12 }, { "before": 20, "contextual": true }],
+      "shown": [[0, 12], [0, 0]]
+    },
+    {
+      "name": "espace automatique : rien en haut du document, le plus grand entre deux textes",
+      "paragraphs": [
+        { "before": 14, "after": 14, "before_auto": true, "after_auto": true },
+        { "before": 14, "after": 14, "before_auto": true, "after_auto": true },
+        { "before": 20 }
+      ],
+      "shown": [[0, 14], [0, 14], [6, 0]]
+    },
+    {
+      "name": "espace automatique entre deux points d'une liste",
+      "paragraphs": [
+        { "num": true, "before": 14, "after": 14, "before_auto": true, "after_auto": true },
+        { "num": true, "before": 14, "after": 14, "before_auto": true, "after_auto": true },
+        { "before": 14, "after": 14, "before_auto": true, "after_auto": true },
+        { "num": true, "before": 6, "after": 6 },
+        { "num": true, "before": 14, "before_auto": true }
+      ],
+      "shown": [[0, 0], [0, 14], [0, 14], [0, 6], [0, 0]]
+    },
+    {
+      "name": "un tableau sépare ses voisins",
+      "paragraphs": [
+        { "after": 10 },
+        { "cell": [0, 0, 0], "before": 3, "after": 5 },
+        { "cell": [0, 0, 0], "before": 9, "after": 2 },
+        { "cell": [0, 0, 1], "before": 4, "after": 1 },
+        { "before": 12 }
+      ],
+      "shown": [[0, 10], [3, 5], [4, 2], [4, 1], [12, 0]]
+    },
+    {
+      "name": "le bord d'une cellule : rien d'automatique, et rien sous un Normal sans espace",
+      "paragraphs": [
+        { "cell": [0, 0, 0], "before": 14, "after": 14, "before_auto": true, "after_auto": true },
+        { "cell": [0, 0, 1], "after": 8, "contextual": true },
+        { "cell": [0, 0, 2], "style": "Liste", "after": 8, "contextual": true },
+        { "cell": [0, 1, 0], "after": 8 }
+      ],
+      "shown": [[0, 0], [0, 0], [0, 8], [0, 8]]
+    },
+    {
+      "name": "un tableau dans une cellule la coupe sans la finir",
+      "paragraphs": [
+        { "cell": [0, 0, 0], "after": 14, "after_auto": true },
+        { "cell": [1, 0, 0], "before": 14, "before_auto": true },
+        { "cell": [0, 0, 0], "before": 14, "after": 14, "before_auto": true, "after_auto": true },
+        { "cell": [0, 0, 1], "before": 14, "before_auto": true }
+      ],
+      "shown": [[0, 14], [0, 0], [14, 0], [0, 0]]
+    },
+    {
+      "name": "un paragraphe qui n'est plus là ne sépare personne",
+      "paragraphs": [{ "after": 10 }, { "hidden": true, "before": 40, "after": 40 }, { "before": 12 }],
+      "shown": [[0, 10], [0, 0], [2, 0]]
+    },
+    {
+      "name": "une figure et sa légende, à côté du texte",
+      "paragraphs": [
+        { "after": 10 },
+        { "frame": 1, "before": 6, "after": 6 },
+        { "frame": 1, "before": 6, "after": 12 },
+        { "frame": 2, "before": 9 },
+        { "before": 12 }
+      ],
+      "shown": [[0, 10], [6, 6], [0, 12], [9, 0], [2, 0]]
+    }
+  ]
+}

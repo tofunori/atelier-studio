@@ -88,7 +88,7 @@ fn le_modele_porte_les_zones_de_texte_posees_sur_la_figure() {
 
     // La figure seule dans son paragraphe centré : sa place dans le repère
     // des zones (colonne de 468 points, figure de 72), pour les dessiner dessus.
-    let (seg, rect) = shapes::lone_figure(para, model.page.as_ref()).unwrap();
+    let (seg, rect) = shapes::lone_figure(para, 0.0, model.page.as_ref()).unwrap();
     assert!(para.segments[seg].media.is_some());
     assert_eq!(rect, [198.0, 0.0, 72.0, 72.0]);
     let refs: Vec<&shapes::Shape> = para.shapes.iter().collect();
@@ -98,6 +98,26 @@ fn le_modele_porte_les_zones_de_texte_posees_sur_la_figure() {
     assert_eq!(w.round(), 411.0);
     assert!((107.0..=115.0).contains(&h.round()), "{h}");
     assert!(svg.find("<image ").unwrap() < svg.find("Niveau initial").unwrap(), "les zones par-dessus la figure");
+}
+
+/// Dans une zone aussi, les lettres se serrent ou s'écartent comme le document
+/// le demande, et seulement là.
+#[test]
+fn les_lettres_d_une_zone_suivent_ce_que_dit_le_passage() {
+    let with = |rpr: &str| {
+        let doc = with_document(|doc| {
+            let one = text_box(0, 0, 2540000, 381000, 2, &["Niveau"]).replace("<w:r><w:t>Niveau", &format!("<w:r>{rpr}<w:t>Niveau"));
+            let at = doc.find("<w:r><w:drawing><wp:inline").expect("la figure de la fixture");
+            format!("{}{one}{}", &doc[..at], &doc[at..])
+        });
+        let mut doc = doc;
+        let model = doc.model().unwrap();
+        let shape = model.paragraphs.iter().flat_map(|p| &p.shapes).next().unwrap();
+        let run = &shape.parts[0].text[0].runs[0];
+        (run.text.clone(), run.kern, run.spacing)
+    };
+    assert_eq!(with(""), ("Niveau".into(), None, None));
+    assert_eq!(with("<w:rPr><w:spacing w:val=\"40\"/><w:kern w:val=\"16\"/></w:rPr>"), ("Niveau".into(), Some(8.0), Some(2.0)));
 }
 
 #[test]
@@ -142,7 +162,7 @@ fn zones_dans_un_paragraphe_de_texte_et_vml_seul() {
     assert_eq!((arrow.wrap, arrow.parts[0].geom, arrow.parts[0].line.as_deref()), ("behind", "path", Some("FF0000")));
     assert!(arrow.parts[0].heads.is_some());
     // Du texte à côté : on ne sait pas où tomberait une figure, rien à superposer.
-    assert!(shapes::lone_figure(para, model.page.as_ref()).is_none());
+    assert!(shapes::lone_figure(para, 0.0, model.page.as_ref()).is_none());
 
     let plan = ops::outline(&model, 0, None, 100_000);
     let line = plan.lines().find(|l| l.contains("Ces valeurs sont")).unwrap();

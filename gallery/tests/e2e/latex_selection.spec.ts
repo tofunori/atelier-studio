@@ -88,7 +88,8 @@ test('latex selection: in Reading mode a drag over a note, a badge, the outline 
   await openFile(page, ['latex_studio.html', 'albedo.tex', chapter(PARAGRAPHS)], async ({frame, drag}) => {
     await frame.locator('#readBtn').click();
     await expect(frame.locator('.tex-sidenote').first()).toBeVisible();
-    const middle = async (selector: string): Promise<Point> => { const box = (await frame.locator(selector).first().boundingBox())!; return {x: box.x + box.width / 2, y: box.y + box.height / 2}; };
+    // Lu dans la page, d'un seul pas : tant qu'elle prend forme, elle refait ses pastilles, et `boundingBox` peut en tenir une déjà partie.
+    const middle = (selector: string): Promise<Point> => frame.evaluate((selector) => { const box = document.querySelector(selector)!.getBoundingClientRect(); return {x: 120 + box.x + box.width / 2, y: box.y + box.height / 2}; }, selector);
     const paragraph = frame.locator('#texread p', {hasText: 'Le glacier 6 '});
     await paragraph.evaluate((one) => one.scrollIntoView({block: 'center'}));
     const {x, y, width, height} = (await paragraph.boundingBox())!, start = {x: x + width / 2, y: y + height / 2};

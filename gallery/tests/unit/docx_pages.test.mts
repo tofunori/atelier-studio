@@ -7,7 +7,7 @@ import type {DocxBlock, DocxCuts, DocxPagesApi, DocxSheet} from "../../src/brows
 const source = await readFile(new URL("../../assets/docx_pages.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxPagesApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {} as Record<string, unknown>, Math, Float64Array}, {filename: "docx_pages.js"});
-const {cut, linesFrom, forcedLines, numSpot} = module.exports;
+const {cut, linesFrom, trueLines, forcedLines, numSpot} = module.exports;
 
 // Feuille de 1000 px, marges de 100, intervalle de 24 : 800 px de texte.
 const SHEET: DocxSheet = {height: 1000, gap: 24, top: 100, bottom: 100};
@@ -72,13 +72,33 @@ test("veuves et orphelines : jamais une ligne seule, sauf si le document le perm
   assert.deepEqual(cutsOf(run([{n: 34, loose: true}])), [[0, 33]], "veuve permise");
 });
 
-test("l'espace avant disparaît en haut d'une feuille après un saut naturel, pas après un saut voulu", () => {
-  const natural = run([{n: 33}, {n: 4, before: 48}]);
-  assert.deepEqual(cutsOf(natural), [[1, 0]]);
-  assert.equal(placed(natural)[1][0][0], TOP(1) + 2);
-  const wanted = run([{n: 4}, {n: 4, before: 48, fresh: true}]);
-  assert.deepEqual(cutsOf(wanted), [[1, 0]]);
-  assert.equal(placed(wanted)[1][0][0], TOP(1) + 48 + 2);
+test("l'espace avant ne paraît pas en haut d'une feuille, sauf après un « saut de page avant » d'avant 2013", () => {
+  const OLD: DocxSheet = {...SHEET, old: true};
+  const space = {n: 4, before: 48};
+  /** Du haut de la deuxième feuille à la première ligne qui s'y pose. */
+  const under = (specs: Spec[], sheet: DocxSheet) => {
+    const r = run(specs, sheet);
+    assert.deepEqual(cutsOf(r), [[1, 0]]);
+    return placed(r)[1][0][0] - TOP(1) - 2;
+  };
+  for (const sheet of [SHEET, OLD]) {
+    assert.equal(under([{n: 33}, space], sheet), 0, "la feuille est pleine");
+    assert.equal(under([{n: 4, tail: true}, space], sheet), 0, "le paragraphe d'avant finit par un saut");
+    assert.equal(under([{n: 4, tail: true}, {...space, fresh: true}], sheet), 0, "les deux demandent le même saut");
+  }
+  assert.equal(under([{n: 4}, {...space, fresh: true}], SHEET), 0, "saut de page avant");
+  assert.equal(under([{n: 4}, {...space, fresh: true}], OLD), 48, "saut de page avant, d'avant 2013");
+});
+
+test("un paragraphe qui commence par un saut de page emmène son espace avant sur l'autre feuille", () => {
+  // Sa première ligne ne porte que le saut ; le texte vient après.
+  const r = run([{n: 4}, {n: 5, before: 48, forced: [1], late: true}, {n: 2}]);
+  assert.deepEqual(cutsOf(r), [[1, 1]]);
+  assert.equal(placed(r)[1][1][0], TOP(1) + 48 + 2);
+  // Au bas d'une feuille, la ligne du saut n'a que sa hauteur à y trouver.
+  const low = [{n: 32}, {n: 5, before: 30, forced: [1]}, {n: 2}];
+  assert.deepEqual(cutsOf(run([low[0], {...low[1], late: true}, low[2]])), [[1, 1]]);
+  assert.deepEqual(cutsOf(run(low)), [[1, 0], [1, 1]]);
 });
 
 test("un grand espace avant ne fait pas sauter une fin de feuille", () => {
@@ -89,7 +109,7 @@ test("un grand espace avant ne fait pas sauter une fin de feuille", () => {
     assert.deepEqual(cutsOf(natural), [[1, 0]], `${before} px`);
     // Un intervalle ne remonte rien : plus grand que lui, l'espace garde son surplus.
     assert.equal(placed(natural)[1][0][0], TOP(1) + 2 + Math.max(0, before - (TOP(1) - 868)));
-    const wanted = run([{n: 32}, {n: 4, before, fresh: true}, {n: 2}]);
+    const wanted = run([{n: 32}, {n: 4, before, fresh: true}, {n: 2}], {...SHEET, old: true});
     assert.deepEqual(cutsOf(wanted), [[1, 0]], `${before} px, saut voulu`);
     assert.equal(placed(wanted)[1][0][0], TOP(1) + before + 2);
   }
@@ -208,6 +228,87 @@ test("les lignes se forment des morceaux qui se chevauchent, et les sauts trouve
   assert.equal(forcedLines(lines, [25]).tail, false);
   assert.equal(forcedLines(lines, [49]).tail, true);
   assert.equal(forcedLines([], [4]).tail, false);
+});
+
+/** Times 12 de Word : 13,8 points la ligne simple, dont 13,29 de lettres. */
+const TIMES = {high: 12 * 1.14990234375, ink: 12 * 1.107421875};
+/** Paragraphe tel que le navigateur le pose à `k` px par point : chaque ligne prend `line`
+ *  px à l'écran, et ses lettres `sink` px sous leur place d'un interligne simple. */
+function typed(n: number, k: number, {mult = 1, before = 0, after = 0, grain = 1 / 64} = {}) {
+  const own = TIMES.high * k, high = own * mult, ink = Math.round(TIMES.ink * k);
+  const line = Math.floor(high / grain) * grain;
+  const pitch = {high, need: Math.min(own, high), due: own - ink, ink, before: before * k, after: after * k};
+  const frags: number[] = [];
+  for (let i = 0; i < n; i++) { const y = pitch.before + i * line + pitch.due; frags.push(y, y + ink); }
+  return {frags, h: pitch.before + n * line + pitch.after, pitch, line};
+}
+const near = (got: number, want: number, by = 0.02) => assert.ok(Math.abs(got - want) <= by, `${got} au lieu de ${want}`);
+
+test("les lignes d'un paragraphe se comptent sans les arrondis du navigateur", () => {
+  for (const k of [0.8, 1.12, 4 / 3, 1.7333]) {
+    const {frags, h, pitch, line} = typed(47, k, {before: 6, after: 6});
+    const r = trueLines(frags, linesFrom(frags), h, pitch);
+    assert.equal(r.fit.length, 94);
+    near(r.fit[2 * 46] - r.fit[0], 46 * pitch.high, 1e-6);
+    near(r.fit[1] - r.fit[0], pitch.need, 1e-6);
+    near(r.lost, 47 * (pitch.high - line), 1e-6);
+    near(r.tops[46], pitch.before + 46 * line);
+    near(r.ink[46], pitch.before + 46 * line + pitch.due);
+  }
+  assert.equal(trueLines([], [], 10, typed(1, 1).pitch).fit.length, 0);
+});
+
+test("une ligne plus haute que les autres garde sa hauteur, ses voisines la leur", () => {
+  const k = 4 / 3, {frags, pitch, line, h} = typed(6, k);
+  // Une équation de 40 px sur la troisième ligne : la ligne s'ouvre au-dessus et au-dessous.
+  const more = 14, below = 9;
+  for (let i = 0; i < frags.length; i++) if (i > 3) frags[i] += i < 6 ? more : more + below;
+  frags.splice(6, 0, 2 * line + 1, 3 * line + more + below - 1);
+  const r = trueLines(frags, linesFrom(frags), h + more + below, pitch);
+  assert.equal(r.tops.length, 6);
+  [0, line, 2 * line, 3 * line + more + below, 4 * line + more + below, 5 * line + more + below].forEach((y, i) => near(r.tops[i], y, 0.6));
+  near(r.fit[2 * 3] - r.fit[2 * 2], line + more + below, 0.6);
+  near(r.fit[2 * 5] - r.fit[2 * 3], 2 * pitch.high, 1e-6);
+  // Un exposant qui dépasse un peu ne change rien.
+  const small = typed(6, k), up = small.frags.slice();
+  up.splice(6, 0, small.frags[6] - 1.4, small.frags[6] + 10.3);
+  const fits = (frags: number[]) => Array.from(trueLines(frags, linesFrom(frags), small.h, small.pitch).fit);
+  assert.deepEqual(fits(up), fits(small.frags));
+});
+
+test("un moteur qui tronque ses lignes au pixel ne perd rien à la mesure", () => {
+  // WebKit sans `round()` : 18 px au lieu de 18,4.
+  const {frags, h, pitch} = typed(46, 4 / 3, {grain: 1});
+  const r = trueLines(frags, linesFrom(frags), h, pitch);
+  near(r.fit[2 * 45], 45 * pitch.high, 1e-6);
+  near(r.lost, 46 * (pitch.high - 18), 1e-6);
+});
+
+test("une feuille porte autant de lignes que dans Word, à toutes les échelles", () => {
+  // Lettre US, marges d'un pouce : 648 points, soit 46 lignes simples de Times 12 et 23 doubles.
+  for (const k of [0.6667, 0.8, 1.12, 4 / 3, 1.51, 1.7333, 2.6667]) for (const [mult, want] of [[1, 46], [2, 23], [1.15, 40]] as const) {
+    const sheet: DocxSheet = {height: 792 * k, gap: 24, top: 72 * k, bottom: 72 * k};
+    let y = sheet.top;
+    const blocks: DocxBlock[] = [];
+    // Des paragraphes de tailles diverses, bout à bout, sans veuve ni orpheline.
+    for (let b = 0, left = 6 * want; left > 0; b++) {
+      const n = Math.min(left, 3 + b % 7);
+      left -= n;
+      const {frags, h, pitch} = typed(n, k, {mult});
+      const lines = linesFrom(frags);
+      blocks.push({y, lead: 0, lines, h, lh: pitch.high, before: 0, box: 0, loose: true, ...trueLines(frags, lines, h, pitch)});
+      y += h;
+    }
+    const r = cut(blocks, sheet, y);
+    const rank = (b: number, line: number) => blocks.slice(0, b).reduce((s, bl) => s + bl.lines.length / 2, line);
+    assert.deepEqual(Array.from(r.cuts, (c) => rank(c.b, c.line)), [1, 2, 3, 4, 5].map((p) => p * want), `${k} px, interligne ${mult}`);
+    assert.equal(r.pages, 6);
+    // La première ligne d'une feuille se pose à la marge, sans dérive d'une feuille à l'autre.
+    r.cuts.forEach((c, i) => {
+      const gone = r.cuts.slice(0, i + 1).reduce((s, x) => s + x.h, 0);
+      near(blocks[c.b].y + blocks[c.b].tops![c.line] + gone, (i + 1) * (sheet.height + sheet.gap) + sheet.top, 0.03);
+    });
+  }
 });
 
 /** Tirage reproductible. */

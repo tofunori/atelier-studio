@@ -6,8 +6,8 @@ mod common;
 use atelier_docx::format::{ParaProps, format_paragraph};
 use atelier_docx::ops::{self, Op};
 use atelier_docx::review::{Decision, decide_all};
-use atelier_docx::layout::Look;
-use atelier_docx::Docx;
+use atelier_docx::layout::{Compat, Look};
+use atelier_docx::{Docx, spaces};
 use common::*;
 use serde_json::{Value, json};
 
@@ -122,23 +122,113 @@ fn les_enchainements_se_posent_et_se_retirent() {
     assert!(ppr(&d, 1).ends_with(r#"<w:keepNext w:val="0"/>"#) && !look(&mut d, 1).keep_next);
 }
 
-/// Le style d'une liste retient l'espace entre ses paragraphes : la page n'en
-/// montre pas, la valeur réglée se lit quand même, et le réglage se lève.
+/// L'espace que la page ne montre pas entre deux voisins se lit quand même,
+/// tel qu'il est écrit, et le réglage qui le retient se lève.
 #[test]
-fn l_espace_retenu_entre_voisins_du_meme_style_se_lit_et_se_rend() {
+fn l_espace_ecrit_ne_depend_pas_des_voisins() {
     let own = r#"<w:spacing w:before="120"/><w:contextualSpacing/>"#;
     let mut d = doc(&[&para(own, "Un."), &para(own, "Deux."), &para("", "Trois."), &para(&style("Corps"), "Quatre.")]);
-    let l = look(&mut d, 0);
-    assert_eq!((l.contextual, l.before, l.held_before, l.after, l.held_after), (true, Some(6.0), None, Some(0.0), Some(8.0)));
-    let l = look(&mut d, 1);
-    assert_eq!((l.before, l.held_before, l.after, l.held_after), (Some(0.0), Some(6.0), Some(0.0), Some(8.0)));
-    assert_eq!((look(&mut d, 2).contextual, look(&mut d, 2).after, look(&mut d, 2).held_after), (false, Some(8.0), None));
+    let shown = |d: &mut Docx| {
+        let m = d.model().unwrap();
+        spaces::shown(&m.paragraphs, m.compat.sums)
+    };
+    for i in 0..2 {
+        let l = look(&mut d, i);
+        assert_eq!((l.contextual, l.before, l.after), (true, Some(6.0), Some(8.0)));
+    }
+    assert_eq!(shown(&mut d), [[6.0, 0.0], [0.0, 0.0], [0.0, 8.0], [0.0, 8.0]]);
     set(&mut d, "p1", json!({"contextual": false}), false);
     assert_eq!(ppr(&d, 1), r#"<w:spacing w:before="120"/>"#);
     let l = look(&mut d, 1);
-    assert_eq!((l.contextual, l.before, l.held_before, l.after), (false, Some(6.0), None, Some(8.0)));
+    assert_eq!((l.contextual, l.before, l.after), (false, Some(6.0), Some(8.0)));
+    assert_eq!(shown(&mut d), [[6.0, 0.0], [0.0, 8.0], [0.0, 8.0], [0.0, 8.0]]);
     set(&mut d, "p3", json!({"contextual": true}), false);
-    assert!(ppr(&d, 3).ends_with("<w:contextualSpacing/>") && look(&mut d, 3).held_after.is_none());
+    assert!(ppr(&d, 3).ends_with("<w:contextualSpacing/>") && look(&mut d, 3).after == Some(8.0));
+}
+
+/// L'espace automatique vient d'un style et y reste tant qu'on ne le retire
+/// pas : la mesure écrite à côté ne compte pas. Quatorze points écrits par un
+/// style ne sont pas de l'espace automatique.
+#[test]
+fn l_espace_automatique_se_lit_a_part_de_la_mesure() {
+    let styles = STYLES.replace(
+        "</w:styles>",
+        r#"<w:style w:type="paragraph" w:styleId="Large"><w:name w:val="Large"/><w:pPr><w:spacing w:before="280"/></w:pPr></w:style></w:styles>"#,
+    );
+    let web = style("Web");
+    let body = [
+        para(&format!(r#"{web}<w:spacing w:before="240"/>"#), "Encore automatique."),
+        para(&format!(r#"{web}<w:spacing w:before="240" w:beforeAutospacing="0"/>"#), "Mesuré."),
+        para(&style("Large"), "Quatorze points."),
+    ];
+    let mut d = with_body_and(&body, &[("word/styles.xml", &styles)]);
+    let l = look(&mut d, 0);
+    assert_eq!((l.before, l.before_auto, l.after, l.after_auto), (Some(14.0), true, Some(14.0), true));
+    let l = look(&mut d, 1);
+    assert_eq!((l.before, l.before_auto, l.after_auto), (Some(12.0), false, true));
+    set(&mut d, "p2", json!({"before": 6}), false);
+    assert_eq!(ppr(&d, 2), format!(r#"{}<w:spacing w:before="120"/>"#, style("Large")));
+}
+
+#[test]
+fn les_reglages_du_document_disent_sa_mise_en_page() {
+    let read = |compat: &str| {
+        let xml = format!(r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/>{compat}</w:settings>"#);
+        with_body_and(&[para("", "Texte.")], &[("word/settings.xml", &xml)]).model().unwrap().compat
+    };
+    let mode = |n: u32| format!(r#"<w:compatSetting w:name="overrideTableStyleFontSizeAndJustification" w:uri="u" w:val="1"/><w:compatSetting w:name="compatibilityMode" w:uri="u" w:val="{n}"/>"#);
+    assert_eq!(read(""), Compat { mode: 12, sums: false });
+    assert_eq!(read(&format!("<w:compat>{}</w:compat>", mode(15))), Compat { mode: 15, sums: false });
+    assert_eq!(read(&format!("<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>{}</w:compat>", mode(14))), Compat { mode: 14, sums: true });
+    assert!(!read(r#"<w:compat><w:doNotUseHTMLParagraphAutoSpacing w:val="0"/></w:compat>"#).sums);
+}
+
+/// Comme un Word récent : crénage et ligatures demandés partout, un titre qui
+/// resserre ses lettres et ne crène qu'à partir de 14 points, un style qui
+/// retire tout, un style de caractère qui écarte.
+const LETTRES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:docDefaults><w:rPrDefault><w:rPr><w:kern w:val="2"/><w:sz w:val="24"/><w14:ligatures w14:val="standardContextual"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Titre"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:spacing w:val="-10"/><w:kern w:val="28"/><w:sz w:val="56"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Sans"><w:name w:val="Sans"/><w:basedOn w:val="Normal"/><w:rPr><w:kern w:val="0"/><w14:ligatures w14:val="none"/></w:rPr></w:style>
+<w:style w:type="character" w:styleId="Large"><w:name w:val="Large"/><w:rPr><w:spacing w:val="20"/></w:rPr></w:style>
+</w:styles>"#;
+
+#[test]
+fn les_lettres_se_serrent_ou_s_ecartent_comme_le_document_le_demande() {
+    let run = |rpr: &str, text: &str| format!("<w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r>");
+    let mixed = [
+        run("", "a"),
+        run("<w:kern w:val=\"0\"/>", "b"),
+        run("<w14:ligatures w14:val=\"none\"/>", "c"),
+        run("<w:spacing w:val=\"-6\"/>", "d"),
+        run("<w:rStyle w:val=\"Large\"/>", "e"),
+        run("<w:rStyle w:val=\"Large\"/><w:spacing w:val=\"0\"/><w:kern w:val=\"2\"/>", "f"),
+    ]
+    .concat();
+    let body = [para("", "Texte."), para(&style("Titre"), "Titre."), para(&style("Sans"), "Sans."), format!("<w:p>{mixed}</w:p>")];
+    let mut d = with_body_and(&body, &[("word/styles.xml", LETTRES)]);
+    let letters = |l: &Look| (l.kern, l.liga, l.spacing);
+    // Du document, puis du style.
+    assert_eq!(letters(&look(&mut d, 0)), (Some(1.0), true, None));
+    assert_eq!(letters(&look(&mut d, 1)), (Some(14.0), true, Some(-0.5)));
+    assert_eq!(letters(&look(&mut d, 2)), (None, false, None));
+    // Un passage ne dit que ce qui le distingue de son paragraphe.
+    let model = d.model().unwrap();
+    for p in &model.paragraphs[..3] {
+        assert!(p.segments.iter().all(|s| (s.kern, s.liga, s.spacing) == (None, None, None)), "{:?}", p.segments);
+    }
+    let said: Vec<_> = model.paragraphs[3].segments.iter().map(|s| (s.text.as_str(), s.kern, s.liga, s.spacing)).collect();
+    assert_eq!(
+        said,
+        [("a", None, None, None), ("b", Some(0.0), None, None), ("c", None, Some(false), None), ("d", None, None, Some(-0.3)), ("e", None, None, Some(1.0)), ("f", None, None, None)]
+    );
+
+    // Un document qui ne demande rien, comme ceux d'avant 2023 : rien.
+    let mut plain = doc(&[&para("", "Texte.")]);
+    assert_eq!(letters(&look(&mut plain, 0)), (None, false, None));
+    let said = serde_json::to_string(&plain.model().unwrap().paragraphs[0]).unwrap();
+    assert!(!said.contains("kern") && !said.contains("liga") && !said.contains("spacing"), "{said}");
 }
 
 #[test]

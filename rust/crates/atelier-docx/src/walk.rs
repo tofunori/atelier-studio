@@ -59,6 +59,11 @@ pub struct Fmt {
     pub highlight: Option<String>,
     /// Couleur `RRGGBB`, ou `auto`.
     pub color: Option<String>,
+    /// Crénage à partir de cette taille, en demi-points (0 : jamais) ;
+    /// ligatures ; espacement des caractères, en vingtièmes de point.
+    pub kern: Option<u32>,
+    pub liga: Option<bool>,
+    pub spacing: Option<i32>,
     /// Style de caractère (`w:rStyle`).
     pub style: Option<String>,
 }
@@ -348,6 +353,9 @@ pub fn fmt_of(rpr: Option<Node>) -> Fmt {
     f.u = on("u");
     f.strike = on("strike") == Some(true) || on("dstrike") == Some(true);
     f.color = crate::layout::color_of(rpr);
+    f.kern = crate::layout::kern_of(rpr);
+    f.liga = crate::layout::liga_of(rpr);
+    f.spacing = crate::layout::spacing_of(rpr);
     f.font = w_child(rpr, "rFonts").and_then(|n| w_attr(n, "ascii").or(w_attr(n, "hAnsi"))).map(str::to_string);
     f.style = w_child(rpr, "rStyle").and_then(|n| w_attr(n, "val")).map(str::to_string);
     f.highlight = w_child(rpr, "highlight").and_then(|n| w_attr(n, "val")).filter(|v| *v != "none").map(str::to_string);

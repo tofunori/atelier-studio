@@ -258,6 +258,7 @@ describe("la page de nouvel onglet", () => {
     render(<BrowserTab visible />);
     fireEvent.click(button("Importer de Vivaldi"));
     await waitFor(() => expect(showSuccess).toHaveBeenCalledWith("2 favoris importés · recherche avec DuckDuckGo"));
-    expect(stored(BOOKMARKS).map((item: { title: string }) => item.title)).toEqual(["Glacier 0", "nsidc.org"]);
+    // Le message part avant le dessin ; les favoris s'enregistrent juste après.
+    await waitFor(() => expect(stored(BOOKMARKS).map((item: { title: string }) => item.title)).toEqual(["Glacier 0", "nsidc.org"]));
   });
 });

@@ -41,7 +41,7 @@ async function open(page: Page, project: Project, width = 1200) {
 }
 
 type Seg = {text: string; b?: boolean; i?: boolean; u?: boolean; color?: string; highlight?: string; size?: number; link?: string; rev?: string};
-type Para = {text: string; style?: string; align?: string; heading?: number; segments: Seg[]; num?: {label: string; bullet?: boolean}; look?: {left?: number; first?: number; right?: number; line?: number; line_exact?: number; before?: number; after?: number; held_after?: number; keep_next?: boolean}};
+type Para = {text: string; style?: string; align?: string; heading?: number; segments: Seg[]; num?: {label: string; bullet?: boolean}; look?: {left?: number; first?: number; right?: number; line?: number; line_exact?: number; before?: number; after?: number; contextual?: boolean; keep_next?: boolean}};
 type Model = {page: {left: number; right: number}; paragraphs: Para[]; changes: {kind: string; author: string}[]; comments: {quote: string; text: string}[]; steps: {undo: string | null; redo: string | null}};
 const disk = async (page: Page, project: Project): Promise<Model> =>
   (await page.request.get(`${project.url}/docx/model?path=${encodeURIComponent(path.join(project.root, NAME))}`)).json();
@@ -1022,7 +1022,7 @@ test('docx: la fenêtre « Paragraphe » laisse à chacun ce qui diffère, et to
   await paraWin(page).getByRole('button', {name: 'Appliquer'}).click();
   await expect(paraWin(page)).toHaveCount(0);
   expect(await focus(page)).toEqual(chosen);
-  const three = async () => (await disk(page, project)).paragraphs.slice(BAR.one, BAR.between + 1).map(({look: l}) => [l!.held_after ?? l!.after, !!l!.keep_next, l!.left ?? 0, l!.first ?? 0]);
+  const three = async () => (await disk(page, project)).paragraphs.slice(BAR.one, BAR.between + 1).map(({look: l}) => [l!.after, !!l!.keep_next, l!.left ?? 0, l!.first ?? 0]);
   await expect.poll(three).toEqual([[12, true, 36, -18], [12, true, 36, -18], [12, true, 0, 0]]);
   await page.click('#btnUndo');
   await expect.poll(three).toEqual([[6, false, 36, -18], [6, false, 36, -18], [6, false, 0, 0]]);
@@ -1099,12 +1099,17 @@ test('docx: la fenêtre « Paragraphe » au clavier : pas, choix, valeur illisib
 
 test("docx: dans une liste, un espace demandé après une rangée se voit", async ({page, project}) => {
   await open(page, project);
-  const after = async () => (await disk(page, project)).paragraphs[BAR.one].look!.after;
+  const written = async () => { const l = (await disk(page, project)).paragraphs[BAR.one].look!; return [l.after, !!l.contextual]; };
+  /** Ce que la page en montre, en points. */
+  const shown = () => page.locator(`.d-p[data-idx="${BAR.one}"]`).evaluate((p) =>
+    Math.round(parseFloat(getComputedStyle(p).paddingBottom) / parseFloat(getComputedStyle(p).getPropertyValue('--pt')) * 10) / 10);
   // Le style des listes de Word retient l'espace entre leurs rangées.
-  expect(await after()).toBe(0);
+  expect(await written()).toEqual([6, true]);
+  expect(await shown()).toBe(0);
   await select(page, BAR.one, 'dôme', 2);
   await pick(page, '#btnLine', "Ajouter un espace après le paragraphe");
-  await expect.poll(after).toBe(8);
+  await expect.poll(written).toEqual([8, false]);
+  await expect.poll(shown).toBe(8);
   await page.click('#btnLine');
   await expect(row(page, "Supprimer l'espace après le paragraphe")).toBeVisible();
 });

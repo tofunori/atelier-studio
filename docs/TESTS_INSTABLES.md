@@ -435,3 +435,45 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   défilements et garde le repère.
 - **Mesures** : la même ouverture filmée dans WebKitGTK, 15 films sur 15 glissent
   de plus d'un pixel avant (1,11 px), 0 sur 15 après (0,44 px au plus).
+
+### `src/components/BrowserTab.test.tsx` — « importe les favoris de Vivaldi sans doublon et dit combien » (Vitest)
+
+- **Vu** : job 159174210053 (PR #310, `verify`), le 2026-12-24.
+- **Symptôme** : `expected [ 'Glacier 0' ] to deeply equal [ 'Glacier 0', 'nsidc.org' ]`.
+- **Cause** : l'essai. Il attend le message « 2 favoris importés », puis lit
+  aussitôt `localStorage`. Le message part avant le dessin, et les favoris
+  s'écrivent dans un effet, après lui. Quand le dessin dépasse la tranche de
+  React (5 ms), l'effet passe au tour suivant, et la lecture peut le devancer.
+- **Statut** : corrigé le 2026-12-24. L'essai attend l'enregistrement.
+- **Mesures** : le même essai, chaque élément créé ralenti d'une milliseconde,
+  quatre séries de 150 à la fois avec deux processus qui occupent le
+  processeur : 3 échecs sur 600 avant, 0 sur 600 après. Sans ce ralenti,
+  0 échec sur 240 ici.
+
+### `gallery/tests/e2e/latex_selection.spec.ts` — « in Reading mode a drag over a note, a badge, the outline or the bar stays in the text » (projet `chromium`)
+
+- **Vu** : job 159196540096 (PR #310, e2e 2/2), le 2026-12-24.
+- **Symptôme** : `TypeError: Cannot read properties of null (reading 'x')`, au
+  moment de lire la place de la pastille `.texread-annotation-number`.
+- **Cause** : l'essai. La Lecture refait toutes ses pastilles chaque fois que sa
+  hauteur change, donc plusieurs fois pendant que la page prend forme.
+  `boundingBox()` trouve la pastille, puis la mesure dans un second échange ;
+  entre les deux elle a pu être remplacée, et la mesure vaut `null`.
+- **Statut** : corrigé le 2026-12-24. La place se lit dans la page, d'un seul pas.
+- **Mesures** : le même essai, pastilles refaites à chaque image : 22 échecs sur
+  30 avant, tous avec ce message, 0 sur 30 après. Sans rien forcer, 0 échec sur
+  30 après.
+
+### `gallery/tests/e2e/docx_versions.spec.ts` — « docx: au clavier, on va de la page à la liste et on revient au même endroit » (projet `webkit-docx`)
+
+- **Vu** : job 159215295098 (PR #310, e2e 1/2), le 2026-12-24.
+- **Symptôme** : `expect(asked).toHaveLength(1)`, « Received length: 2 » : la
+  version du bas de la liste a été demandée, puis celle où l'on s'arrête.
+- **Cause** : l'essai. La liste montre une version après 90 ms sur sa rangée,
+  pour qu'on la traverse sans tout ouvrir. L'essai envoyait Fin puis ↑ en deux
+  commandes ; sur une machine chargée il passe plus de 90 ms entre les deux, et
+  la première version s'ouvre, à raison.
+- **Statut** : corrigé le 2026-12-24. Les deux touches arrivent d'un seul geste.
+- **Mesures** : le même essai, chaque commande partie avec 0 à 150 ms de retard :
+  13 échecs sur 30 avant, tous avec ce message, 0 sur 30 après. Sans ce retard,
+  0 échec sur 30 ici, même avec huit processus qui occupent le processeur.

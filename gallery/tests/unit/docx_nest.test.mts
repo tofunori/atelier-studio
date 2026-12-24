@@ -16,7 +16,7 @@ const PAGE = {pt: 1, left: 50, width: 300, top: 40, bottom: 360, high: 400, wide
 const SHEET = sheetAt(PAGE, 100);
 /** Un paragraphe de `n` lignes de 10 px qui commence en `top`. */
 const row = (idx: number, top: number, n: number, more: Partial<NestRow> = {}): NestRow =>
-  ({idx, top, lines: Array.from({length: n}, (_, k) => [top + 10 * k, top + 10 * k + 10]).flat(), air: 0, ...more});
+  ({idx, top, lines: Array.from({length: n}, (_, k) => [top + 10 * k, top + 10 * k + 10]).flat(), ...more});
 const at = (rows: NestRow[], top: number) => {
   const a = anchor(rows, SHEET, top);
   return a && [a.row.idx, a.y, a.told];
@@ -95,8 +95,8 @@ test("ce que la main demande, dit en points", () => {
   assert.equal(aim(rows, page, held, 20, 107, true)!.x, 0, "les mots s'écartent : elle reste dans la colonne");
   // Devant le texte, elle va jusqu'au bord de la feuille.
   assert.deepEqual(plain(aim(rows, page, {...held, wraps: false}, 5, 15, true)), {x: -50, top: 5, idx: 0, y: -35, told: -35});
-  // En points, quand la page est agrandie, et sans le blanc au-dessus des lettres.
-  const big = rows.map((r) => ({...r, top: 2 * r.top, lines: r.lines.map((v) => 2 * v), air: 3}));
+  // En points, quand la page est agrandie.
+  const big = rows.map((r) => ({...r, top: 2 * r.top, lines: r.lines.map((v) => 2 * v)}));
   const twice = {pt: 2, left: 100, width: 600, top: 80, bottom: 720, high: 800, wide: 800, stride: 840};
-  assert.deepEqual(plain(aim(big, twice, held, 260, 214, false)), {x: 75, top: 204, idx: 1, y: 30.5, told: 30.5});
+  assert.deepEqual(plain(aim(big, twice, held, 260, 214, false)), {x: 75, top: 204, idx: 1, y: 32, told: 32});
 });

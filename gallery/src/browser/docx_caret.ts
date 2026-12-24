@@ -43,12 +43,12 @@ function createDocxCaretApi() {
     const rs = range.getClientRects();
     return rs[rs.length - 1];
   }
-  /** Cadres d'un objet, ligne par ligne. Une équation centrée prend toute la largeur : on garde celle de ses signes. */
+  /** Cadres d'un objet, ligne par ligne. Une équation centrée prend toute la largeur, et sous elle le blanc de l'interligne : on garde sa ligne, à la largeur de ses signes. */
   function boxes(x: HTMLElement): DOMRect[] {
     const rs = Array.from(x.getClientRects()), ink = x.classList.contains("disp") ? x.querySelectorAll(".base") : [];
     if (!rs.length || !ink.length) return rs;
-    const from = ink[0].getBoundingClientRect().left, to = ink[ink.length - 1].getBoundingClientRect().right;
-    return [new DOMRect(from, rs[0].top, to - from, rs[0].height)];
+    const from = ink[0].getBoundingClientRect().left, to = ink[ink.length - 1].getBoundingClientRect().right, { top, height } = (x.querySelector(".katex-display") || x).getBoundingClientRect();
+    return [new DOMRect(from, top, to - from, height)];
   }
 
   /** Les lignes affichées d'un paragraphe, ou de tous ceux d'une cellule, de haut en bas. */
