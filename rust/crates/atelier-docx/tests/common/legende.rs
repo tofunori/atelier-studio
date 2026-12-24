@@ -1,6 +1,6 @@
 //! De quoi écrire des légendes, leurs champs et leurs renvois comme Word.
 
-use super::pose::texts;
+use super::pose::{styled, texts};
 use super::{build, entries, with_body_and};
 use atelier_docx::Docx;
 
@@ -66,4 +66,41 @@ pub fn three() -> Docx {
 pub fn said(d: &mut Docx) -> Vec<String> {
     let note = d.model().unwrap().notes.iter().map(|n| n.paragraphs[0].text.clone()).collect::<Vec<_>>();
     texts(d).into_iter().filter(|t| t != "▣").chain(note).collect()
+}
+
+/// Une légende tapée d'un bout à l'autre.
+pub fn typed(t: &str) -> String {
+    styled(t, r#"<w:pStyle w:val="Lgende"/>"#)
+}
+
+pub fn title(t: &str) -> String {
+    styled(t, r#"<w:pStyle w:val="Titre1"/>"#)
+}
+
+/// La note 1, qui dit `t`, et son appel.
+pub fn note(t: &str) -> (String, String) {
+    let call = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#.to_string();
+    (call, format!(r#"<w:footnotes {NS}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#, para(&run(t))))
+}
+
+/// Le texte du corps sans les images, et ses champs : leur code et ce qu'ils
+/// montrent.
+pub fn shown(d: &mut Docx) -> (Vec<String>, Vec<(String, String)>) {
+    let xml = d.document_xml().to_string();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let name = |n: &roxmltree::Node, k: &str| n.is_element() && n.tag_name().name() == k;
+    let (mut all, mut open, mut inside): (Vec<(String, String)>, Vec<usize>, Vec<bool>) = (vec![], vec![], vec![]);
+    for n in doc.descendants() {
+        if name(&n, "fldChar") {
+            match n.attributes().find(|a| a.name() == "fldCharType").unwrap().value() {
+                "begin" => (open.push(all.len()), inside.push(false), all.push(Default::default())).0,
+                "separate" => *inside.last_mut().unwrap() = true,
+                _ => (open.pop(), inside.pop()).0.map(|_| ()).unwrap(),
+            }
+        } else if (name(&n, "instrText") || name(&n, "t")) && let Some(k) = open.last() {
+            let to = if *inside.last().unwrap() { &mut all[*k].1 } else { &mut all[*k].0 };
+            to.push_str(n.text().unwrap_or_default().trim());
+        }
+    }
+    (texts(d).into_iter().filter(|t| t != "▣").collect(), all)
 }

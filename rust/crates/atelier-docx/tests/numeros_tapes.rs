@@ -12,43 +12,6 @@ use common::pose::*;
 use common::*;
 use serde_json::{Value, json};
 
-/// Une légende tapée d'un bout à l'autre.
-fn typed(t: &str) -> String {
-    styled(t, r#"<w:pStyle w:val="Lgende"/>"#)
-}
-
-fn title(t: &str) -> String {
-    styled(t, r#"<w:pStyle w:val="Titre1"/>"#)
-}
-
-/// La note 1, qui dit `t`, et son appel.
-fn note(t: &str) -> (String, String) {
-    let call = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#.to_string();
-    (call, format!(r#"<w:footnotes {NS}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#, para(&run(t))))
-}
-
-/// Le texte du corps sans les images, et ses champs : leur code et ce qu'ils
-/// montrent.
-fn told(d: &mut Docx) -> (Vec<String>, Vec<(String, String)>) {
-    let xml = d.document_xml().to_string();
-    let doc = roxmltree::Document::parse(&xml).unwrap();
-    let name = |n: &roxmltree::Node, k: &str| n.is_element() && n.tag_name().name() == k;
-    let (mut all, mut open, mut shown): (Vec<(String, String)>, Vec<usize>, Vec<bool>) = (vec![], vec![], vec![]);
-    for n in doc.descendants() {
-        if name(&n, "fldChar") {
-            match n.attributes().find(|a| a.name() == "fldCharType").unwrap().value() {
-                "begin" => (open.push(all.len()), shown.push(false), all.push(Default::default())).0,
-                "separate" => *shown.last_mut().unwrap() = true,
-                _ => (open.pop(), shown.pop()).0.map(|_| ()).unwrap(),
-            }
-        } else if (name(&n, "instrText") || name(&n, "t")) && let Some(k) = open.last() {
-            let to = if *shown.last().unwrap() { &mut all[*k].1 } else { &mut all[*k].0 };
-            to.push_str(n.text().unwrap_or_default().trim());
-        }
-    }
-    (texts(d).into_iter().filter(|t| t != "▣").collect(), all)
-}
-
 /// Le document après `op`, et ce qu'elle a rendu automatique : des légendes, des
 /// numéros qui les citent.
 fn after(start: &Docx, op: Value) -> (Docx, Value) {
@@ -109,7 +72,7 @@ fn les_codes_disent_ce_que_word_doit_compter() {
         body.push(text("Fin."));
         let start = with_body(&body);
         let (mut d, _) = after(&start, json!({"op": "insert_caption", "paragraph": "p0", "label": "Carte"}));
-        let (said, fields) = told(&mut d);
+        let (said, fields) = shown(&mut d);
         let caps: Vec<String> = said.into_iter().filter(|t| t.contains("igure ") || t.contains("Table")).collect();
         (caps, fields.into_iter().filter(|(c, _)| c.contains("SEQ") && !c.contains("Carte")).map(|(c, t)| format!("{c} = {t}")).collect::<Vec<_>>())
     };
@@ -139,7 +102,7 @@ fn shifted(body: &[String], parts: &[(&str, &str)]) -> (Vec<String>, Vec<(String
     let mut all = vec![figure(), typed("Figure 1. Partante.")];
     all.extend_from_slice(body);
     let (mut d, r) = after(&with_body_and(&all, parts), first_two());
-    let (said, fields) = told(&mut d);
+    let (said, fields) = shown(&mut d);
     (said, fields, r)
 }
 
@@ -227,13 +190,13 @@ fn les_numeros_d_un_chapitre() {
     let start = with_body(&body);
     let gone = json!({"op": "delete_range", "paragraph": "p2", "start": 0, "to": "p4", "end": 0});
     let (mut d, r) = after(&start, gone);
-    assert_eq!(told(&mut d).0, ["Un", "Voir les figures 1.1, 1.2 et 2.1.", "Figure 1.1. B.", "Figure 1.2. C.", "Deux", "Figure 2.1. D."]);
+    assert_eq!(shown(&mut d).0, ["Un", "Voir les figures 1.1, 1.2 et 2.1.", "Figure 1.1. B.", "Figure 1.2. C.", "Deux", "Figure 2.1. D."]);
     assert_eq!(r, json!({"captions": 4, "mentions": 3}));
     // Le même numéro dans deux chapitres : chacun parle de la sienne.
     let part = |t: &str, a: &str, b: &str| [title(t), text("Comme à la figure 2."), figure(), typed(&format!("Figure 1. {a}.")), figure(), typed(&format!("Figure 2. {b}."))];
     let start = with_body(&[part("Un", "A", "B"), part("Deux", "C", "D")].concat());
     let (mut d, _) = after(&start, json!({"op": "delete_range", "paragraph": "p8", "start": 0, "to": "p10", "end": 0}));
-    assert_eq!(told(&mut d).0, ["Un", "Comme à la figure 2.", "Figure 1. A.", "Figure 2. B.", "Deux", "Comme à la figure 1.", "Figure 1. D."]);
+    assert_eq!(shown(&mut d).0, ["Un", "Comme à la figure 2.", "Figure 1. A.", "Figure 2. B.", "Deux", "Comme à la figure 1.", "Figure 1. D."]);
 }
 
 #[test]
@@ -245,7 +208,7 @@ fn les_numeros_que_word_tient_deja_gardent_leurs_champs() {
     let mut all = vec![figure(), auto(1, "Partante.")];
     all.extend_from_slice(&body);
     let (mut d, r) = after(&with_body(&all), first_two());
-    let (said, fields) = told(&mut d);
+    let (said, fields) = shown(&mut d);
     // La troisième, tapée, ne comptait pas pour Word : la dernière disait déjà 4
     // parce que quelqu'un l'avait écrit.
     assert_eq!(said, ["Voir la figure 1, la figure 2 et la figure 3.", "Figure 1. Deux.", "Figure 2. Trois.", "Figure 3. Quatre."]);
@@ -261,7 +224,7 @@ fn un_geste_qui_ne_change_aucun_numero_laisse_tout_tel_quel() {
         let mut d = start.clone();
         let r = play(&mut d, op.clone(), false, "Thierry");
         assert!(r["numbered"].is_null() && !d.document_xml().contains("instrText"), "{op}");
-        told(&mut d).0
+        shown(&mut d).0
     };
     // Une ligne retirée, la dernière figure qui part, un numéro retapé à la main.
     quiet(json!({"op": "delete_range", "paragraph": "p6", "start": 0, "to": "p6", "end": 18}));
@@ -271,10 +234,10 @@ fn un_geste_qui_ne_change_aucun_numero_laisse_tout_tel_quel() {
     quiet(json!({"op": "move_figure", "paragraph": "p1", "to": "p3"}));
     // Toute la légende, sans son paragraphe : sa place reste, son numéro non.
     let (mut d, r) = after(&start, json!({"op": "delete_range", "paragraph": "p2", "start": 0, "to": "p2", "end": 13}));
-    assert_eq!((told(&mut d).0, r), (["Voir la figure 1.", "", "Au milieu.", "Figure 1. Deux.", "Une ligne de trop."].map(String::from).to_vec(), json!({"captions": 2, "mentions": 1})));
+    assert_eq!((shown(&mut d).0, r), (["Voir la figure 1.", "", "Au milieu.", "Figure 1. Deux.", "Une ligne de trop."].map(String::from).to_vec(), json!({"captions": 2, "mentions": 1})));
     // Mais une légende neuve entre les deux, oui.
     let (mut d, r) = after(&with_body(&[&body[..4], &[figure()], &body[4..]].concat()), json!({"op": "insert_caption", "paragraph": "p4"}));
-    assert_eq!(told(&mut d).0[1..5], ["Figure 1. Un.", "Au milieu.", "Figure 2. ", "Figure 3. Deux."]);
+    assert_eq!(shown(&mut d).0[1..5], ["Figure 1. Un.", "Au milieu.", "Figure 2. ", "Figure 3. Deux."]);
     assert_eq!(r, json!({"captions": 2, "mentions": 1}));
 }
 
@@ -296,7 +259,7 @@ fn les_equations_et_les_tableaux_comptent_a_part() {
         typed("Figure 1. Un."),
     ];
     let (mut d, r) = after(&with_body(&body), json!({"op": "insert_caption", "paragraph": "p0"}));
-    let (said, fields) = told(&mut d);
+    let (said, fields) = shown(&mut d);
     assert_eq!(said[3], "Voir l'éq. (2), les Eqs. (1)–(3), le tableau 2 et la figure 1.");
     assert_eq!(r, json!({"captions": 5, "mentions": 5}));
     for name in ["Equation", "Tableau", "Figure"] {
@@ -304,7 +267,7 @@ fn les_equations_et_les_tableaux_comptent_a_part() {
     }
     // Une équation qui part : le geste ne touche que les siennes.
     let (mut d, _) = after(&with_body(&body), json!({"op": "delete_range", "paragraph": "p3", "start": 0, "to": "p4", "end": 0}));
-    assert_eq!(told(&mut d).0[2], "Voir l'éq. (1), les Eqs. (1)–(2), le tableau 1 et la figure 1.");
+    assert_eq!(shown(&mut d).0[2], "Voir l'éq. (1), les Eqs. (1)–(2), le tableau 1 et la figure 1.");
 }
 
 #[test]
@@ -396,7 +359,7 @@ fn au_hasard_chaque_numero_nomme_toujours_sa_figure() {
             (json!({"op": "delete_range", "paragraph": format!("p{}", rank(from)), "start": 0, "to": format!("p{}", rank(from) + 2), "end": 0}), page(&now, &gone))
         };
         for (mut d, _) in both_ways(&with_body(&body), &op) {
-            let shown: Vec<String> = told(&mut d).0.into_iter().filter(|t| !t.is_empty()).collect();
+            let shown: Vec<String> = shown(&mut d).0.into_iter().filter(|t| !t.is_empty()).collect();
             assert_eq!(shown, now, "{op}\n{body:#?}");
         }
     }
@@ -419,7 +382,7 @@ fn une_legende_en_suivi_ou_dans_un_tableau() {
         line(run("Figure ") + &struck("3") + &by("ins", 903, &run("2")) + &run(". Corrigée.")),
     ];
     let (mut d, r) = after(&with_body(&body), json!({"op": "insert_caption", "paragraph": "p1"}));
-    let (said, _) = told(&mut d);
+    let (said, _) = shown(&mut d);
     assert_eq!(said, ["Voir la figure 2 et la figure 3.", "Figure 1. ", "", "Figure 2. Ajoutée.", "Figure 3. Corrigée."]);
     assert_eq!(r, json!({"captions": 2, "mentions": 2}));
     // Deux figures rangées dans un tableau, qui s'en vont avec lui.
@@ -428,5 +391,5 @@ fn une_legende_en_suivi_ou_dans_un_tableau() {
     let plate = format!(r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>{grid}<w:tr>{}{}</w:tr></w:tbl>"#, cell(1), cell(2));
     let start = with_body(&[text("Voir la figure 3."), plate, text("Entre."), figure(), typed("Figure 3. Après.")]);
     let [(mut plain, r), _] = both_ways(&start, &json!({"op": "delete_table", "paragraph": "p1"}));
-    assert_eq!((told(&mut plain).0, &r["numbered"]), (["Voir la figure 1.", "Entre.", "Figure 1. Après."].map(String::from).to_vec(), &json!({"captions": 3, "mentions": 1})));
+    assert_eq!((shown(&mut plain).0, &r["numbered"]), (["Voir la figure 1.", "Entre.", "Figure 1. Après."].map(String::from).to_vec(), &json!({"captions": 3, "mentions": 1})));
 }
