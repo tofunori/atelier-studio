@@ -314,7 +314,10 @@ ask the user to type or retype one by hand. A figure (read: {{image N : …}}) i
 action=replace_figure (paragraph, image=N, figure = a PNG/JPEG/GIF/PDF of the project): same place, \
 width and paragraph style, tracked; action=delete_figure removes one. Never insert a new figure next \
 to an old one and ask the user to delete the old one by hand; if replace_figure refuses, insert nothing \
-and tell the user its reason. Never unzip, convert or rewrite a .docx yourself (python-docx, pandoc, unzip): that breaks the \
+and tell the user its reason. A new figure or a filled table goes in with its caption (action=insert_figure \
+or insert_table, after=p12, caption); action=caption names one already there. Word holds the numbers: never \
+type one, and cite a caption or a numbered equation as {{renvoi p14 : Figure 2}} in your text (p14 = the \
+caption's paragraph), which becomes a live cross-reference. Never unzip, convert or rewrite a .docx yourself (python-docx, pandoc, unzip): that breaks the \
 other authors' tracked changes, comments and Zotero citations. Your edits become tracked changes \
 signed with your name; only the user accepts or rejects them. Your own comments and the user's \
 you fix (edit_comment) or remove (withdraw_comment) yourself: never add a second version, never \
@@ -4210,6 +4213,7 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
         assert!(enriched.contains("action=images"), "l'agent regarde les figures au lieu de deviner");
         assert!(enriched.contains("Excel charts") && enriched.contains("EMF/WMF"), "graphiques et images Windows comprises");
         assert!(enriched.contains("never say you cannot see it"), "pas de « je ne vois pas ce graphique »");
+        assert!(enriched.contains("action=caption") && enriched.contains("as {renvoi p14 : Figure 2} in your text"), "Word tient les numéros");
         assert_eq!(with_docx_instruction("relis mon intro".into(), "claude", None), "relis mon intro");
         assert_eq!(with_docx_instruction("a.docx".into(), "openrouter", None), "a.docx");
     }

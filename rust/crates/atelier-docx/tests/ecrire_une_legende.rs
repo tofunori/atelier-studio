@@ -279,6 +279,33 @@ fn ce_qui_ne_se_legende_pas_le_dit() {
 }
 
 #[test]
+fn un_numero_tape_dans_son_texte_cede_au_vrai() {
+    let start = with_body(&[text("Avant."), held(), text("Entre."), table(&["a", "b"], 2000), text("Fin.")]);
+    let told = |paragraph: &str, label: Option<&str>, said: &str| json!({"op": "insert_caption", "paragraph": paragraph, "label": label, "text": said});
+    for (label, said, want) in [
+        (None, "Figure 7. Albédo", "Figure 1. Albédo"),
+        (None, " Fig. 12 : Albédo ", "Figure 1. Albédo "),
+        (None, "Tableau 2. Albédo", "Figure 1. Albédo"),
+        (None, "Station 3 en juin", "Figure 1. Station 3 en juin"),
+        (Some("Station"), "Station 3. Albédo", "Station 1. Albédo"),
+        (None, "2014 et 2015", "Figure 1. 2014 et 2015"),
+    ] {
+        let mut d = start.clone();
+        let r = play(&mut d, told("p1", label, said), true, "Thierry");
+        assert_eq!(written(&mut d, &r).0, want, "{said}");
+        assert_eq!((&r["of"], &r["paragraph"]), (&json!("p1"), &json!("p2")));
+    }
+    // Au-dessus, elle décale le tableau : la réponse dit où il est.
+    let mut d = start.clone();
+    let r = play(&mut d, told("p4", None, "Tableau 9. Aires"), true, "Thierry");
+    assert_eq!((written(&mut d, &r).0.as_str(), &r["of"]), ("Tableau 1. Aires", &json!("p4")));
+    let m = d.model().unwrap();
+    let naming = |p: &str| atelier_docx::caption_edit::naming(&m, p).map(|p| p.text.as_str());
+    assert_eq!([naming("p5"), naming("p1"), naming("p0")], [Some("Tableau 1. Aires"), None, None]);
+    assert_eq!(atelier_docx::caption_edit::naming(&three().model().unwrap(), "p3").unwrap().text, "Figure 2. Deux.");
+}
+
+#[test]
 fn le_chapitre_que_word_tient_reste_un_champ() {
     let head = |at: &str, n: &str| run("Figure ") + &field(r"STYLEREF 1 \s", at) + &run(".") + &field(r"SEQ Figure \* ARABIC \s 1", n) + &run(". Une.");
     let said = |inner: String| format!(r#"<w:p><w:pPr><w:pStyle w:val="Lgende"/></w:pPr>{inner}</w:p>"#);

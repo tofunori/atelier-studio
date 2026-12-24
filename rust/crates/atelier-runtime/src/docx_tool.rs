@@ -9,7 +9,6 @@
 
 use atelier_docx::ops::{self, Op};
 use atelier_docx::picture::Picture;
-use atelier_docx::place::Place;
 use atelier_docx::unread::Mark;
 use atelier_docx::{Docx, Signature};
 use serde_json::{Value, json};
@@ -18,6 +17,9 @@ use std::sync::Arc;
 
 use crate::state::AppState;
 use atelier_protocol::agent_mcp_limits as lim;
+
+mod objects;
+mod refs;
 
 /// Plafond du texte rendu par `read` : au-delà, la suite est annoncée.
 const READ_MAX_CHARS: usize = 60_000;
@@ -765,6 +767,7 @@ fn run(project_root: &str, provider: &str, action: &str, req: &Value) -> Result<
 
 fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: Option<&Library>) -> Result<Value, String> {
     let path = resolve(project_root, str_arg(req, "path").unwrap_or(""))?;
+    let req = &refs::as_shown(action, req);
     if matches!(action, "cite_search" | "cite" | "bibliography") {
         let none = Library { notices: &|_| Err("Zotero inaccessible".into()), search: &|_, _| Err("Zotero inaccessible".into()), styles: &Vec::new };
         return cite_action(project_root, provider, action, req, &path, lib.unwrap_or(&none));
@@ -840,29 +843,8 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
             Ok(r)
         })
         .map_err(|e| e.0)?
-    } else if action == "insert_note" || action == "insert_figure" {
-        // Placé juste après `find` ; la figure vient du projet.
-        let find = str_arg(req, "find").ok_or("find manquant : le texte juste avant l'appel de note ou la figure")?.to_string();
-        let mut bytes = None;
-        if action == "insert_figure" {
-            let fig = str_arg(req, "figure").ok_or("figure manquant : chemin de l'image dans le projet")?;
-            bytes = Some(Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?));
-        }
-        let (paragraph, occurrence) = (str_arg(req, "paragraph").map(str::to_string), usize_arg(req, "occurrence"));
-        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: if action == "insert_note" { "note" } else { "image" } };
-        atelier_docx::edit_file_as(&path, expected, &origin, |d| {
-            let (p, at) = ops::place_after(d, paragraph.as_deref(), &find, occurrence)?;
-            let op = if action == "insert_note" {
-                Op::InsertNote { paragraph: p.clone(), at, text: str_arg(req, "text").unwrap_or("").to_string(), endnote: false }
-            } else {
-                let picture = Picture { path: str_arg(req, "figure").unwrap_or("").to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: bytes.clone(), ..Picture::default() };
-                Op::InsertImage { paragraph: p.clone(), at, place: Place::Line, picture }
-            };
-            let mut r = ops::apply(d, &op, true, &sig)?;
-            r["paragraph"] = json!(p);
-            Ok(r)
-        })
-        .map_err(|e| e.0)?
+    } else if objects::ACTIONS.contains(&action) {
+        objects::put(project_root, &path, provider, action, req, &sig)?
     } else if action == "insert_equation" {
         // En ligne juste après `find`, ou centrée seule sur sa ligne dans un
         // paragraphe neuf après `paragraph` (display) ; en suivi comme Word.
@@ -927,7 +909,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
                     return Ok(json!({"comment": id, "already": true}));
                 }
             }
-            ops::apply(d, &op, true, &sig)
+            refs::play(d, op, &sig)
         })
         .map_err(|e| e.0)?
     };
@@ -944,8 +926,16 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
     if let Some(p) = para.and_then(|p| p.strip_prefix('p').and_then(|n| n.parse::<usize>().ok())) {
         let mut docx = Docx::open(&path).map_err(|e| e.0)?;
         let model = docx.model().map_err(|e| e.0)?;
-        let text = ops::outline(&model, p, Some(p + 1), READ_MAX_CHARS);
-        out["now"] = json!(text.lines().find(|l| l.starts_with(&format!("p{p} "))).unwrap_or(""));
+        let line = |p: usize| {
+            let text = ops::outline(&model, p, Some(p + 1), READ_MAX_CHARS);
+            text.lines().find(|l| l.starts_with(&format!("p{p} "))).unwrap_or("").to_string()
+        };
+        // Une figure ou un tableau posés avec leur légende : les deux.
+        let own = out["result"]["caption"].as_str().and_then(|own| own.strip_prefix('p')?.parse::<usize>().ok());
+        out["now"] = match own {
+            Some(own) => json!([line(own.min(p)), line(own.max(p))]),
+            None => json!(line(p)),
+        };
     } else if let ("format", Some(from), Some(to)) = (action, usize_arg(req, "from"), usize_arg(req, "to")) {
         // Le début de chaque paragraphe, avec son style et son numéro.
         let model = Docx::open(&path).and_then(|mut d| d.model()).map_err(|e| e.0)?;
@@ -960,7 +950,9 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
     } else if action == "move_figure" && out["result"]["moved"] == json!(false) {
         "La figure est déjà à cette place : rien n'a changé dans le document."
     } else if action == "move_figure" {
-        "Figure déplacée en suivi avec sa légende : ancienne place barrée, nouvelle ajoutée (`now` = son nouveau paragraphe). L'utilisateur accepte ou refuse le déplacement d'un seul geste ; les numéros de figure se recalculent dans Word."
+        "Figure déplacée en suivi avec sa légende : ancienne place barrée, nouvelle ajoutée (`now` = son nouveau paragraphe). L'utilisateur accepte ou refuse le déplacement d'un seul geste ; les numéros des légendes et leurs renvois ont déjà suivi."
+    } else if action == "caption" || out["result"].get("caption").is_some() {
+        "Légende écrite en suivi, avec un numéro que le document tient : les légendes d'après et leurs renvois ont déjà suivi. Pour la citer : {renvoi p14 : Figure 2}, avec son paragraphe, dans le texte de edit ou insert_paragraph. L'utilisateur accepte ou refuse."
     } else if action == "edit_comment" {
         "Commentaire de l'utilisateur corrigé dans le .docx, toujours à son nom : dis-lui en une phrase ce que tu as changé."
     } else if action == "link" {
@@ -970,6 +962,9 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
     } else {
         "Proposé en suivi des modifications : l'utilisateur l'accepte ou le refuse dans le panneau .docx ou dans Word."
     });
+    if out["result"].get("numbered").is_some() {
+        out["numbered"] = json!("Les numéros de ce document étaient tapés à la main : ils sont maintenant tenus par lui (captions = légendes, mentions = renvois). Dis-le à l'utilisateur en une phrase.");
+    }
     Ok(out)
 }
 
@@ -1025,6 +1020,28 @@ mod tests {
         let path = root.join("article.docx");
         std::fs::write(&path, z.finish().unwrap().into_inner()).unwrap();
         path
+    }
+
+    /// Un document inventé, `article.docx`, dont le corps est `body`, à côté d'une
+    /// image `fig.png` ; il se retouche au nom de Thierry.
+    pub(super) fn invented(root: &Path, body: &str) -> PathBuf {
+        let path = fixture(root);
+        rewrite_document(&path, |doc| {
+            let open = doc.find("<w:body>").unwrap() + "<w:body>".len();
+            format!("{}{body}<w:sectPr/></w:body></w:document>", &doc[..open])
+        });
+        std::fs::create_dir_all(root.join(".fig_thumbs")).unwrap();
+        std::fs::write(root.join(".fig_thumbs/docx_prefs.json"), r#"{"author":"Thierry"}"#).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 40, 0, 0, 0, 20, 8, 6, 0, 0, 0]);
+        std::fs::write(root.join("fig.png"), &png).unwrap();
+        path
+    }
+
+    /// Un paragraphe de ce document, dans son style.
+    pub(super) fn line(style: &str, text: &str) -> String {
+        let style = if style.is_empty() { String::new() } else { format!(r#"<w:pPr><w:pStyle w:val="{style}"/></w:pPr>"#) };
+        format!(r#"<w:p>{style}<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
     }
 
     /// Bibliothèque Zotero factice : deux notices.
