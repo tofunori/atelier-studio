@@ -14,6 +14,7 @@ import { Tick, ToolGlyph, ToolStateGlyph, activityIconForAction } from "./toolPr
 import { LiveClock } from "./LiveClock";
 import { ToolVerdictsContext } from "./toolVerdicts";
 import { agentTitle, agentToolLabel, currentAgentActivity, liveStatusMessage, opaqueAgentText, statusLabel, subagentTranscript } from "./agentText";
+import "./actionRows.css";
 
 export type AgentToolAction = Extract<AgentEvent, { kind: "tool_update" }> & {
   agentActivity: NonNullable<Extract<AgentEvent, { kind: "tool_update" }>["agentActivity"]>;
