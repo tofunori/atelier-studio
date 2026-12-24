@@ -137,6 +137,10 @@ function createDocxPageApi() {
     /** La portée choisie, dans le menu ouvert, et ses paragraphes s'ils changent de rang d'ici le clic. */
     let at: DocxPageScope = { name: "Tout" }, live = new Map<DocxPageScope, () => DocxPageScope>();
     const now = () => live.get(at)?.() || at;
+    /** Une feuille et ses lignes de texte, au trait des icônes. */
+    const sheet = (w: number, h: number, rows: number[]) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">`
+      + `<rect x=".75" y=".75" width="${w - 1.5}" height="${h - 1.5}" rx="1.25"/>${rows.map((y) => `<path d="M4 ${y}H${w - 4}"/>`).join("")}</svg>`;
+    const drawn = { portrait: sheet(22, 30, [6.75, 11.75, 16.75]), paysage: sheet(30, 22, [6.75, 11.75]) };
     /** Où elle s'applique, puis le sens des feuilles. */
     function face(row: HTMLElement, m: Doc, list: DocxPageScope[]) {
       row.className = "mi-row pg-set";
@@ -158,7 +162,7 @@ function createDocxPageApi() {
         return b;
       };
       const parts = list.map((s) => radio("porte-b", s.name, () => { at = s; say(); }));
-      const tiles = (["portrait", "paysage"] as const).map((way) => radio(`pg-way ${way}`, `<i></i>${way === "portrait" ? "Portrait" : "Paysage"}`, () => {
+      const tiles = (["portrait", "paysage"] as const).map((way) => radio(`pg-way ${way}`, `${drawn[way]}${way === "portrait" ? "Portrait" : "Paysage"}`, () => {
         host.closeMenu();
         if (facing(pagesOf(m, at)) !== way) host.setup(now(), { landscape: way === "paysage" });
       }));

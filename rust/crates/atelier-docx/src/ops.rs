@@ -415,6 +415,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
     if op.takes_away() && sections::hollow(docx) > bare {
         sections::tidy(docx)?.into_iter().for_each(|shift| tell(&mut result, shift));
     }
+    sections::wake(docx)?;
     // Nos tables des matières aussi, sauf celle que ce geste vient d'écrire.
     let own = matches!(op, Op::InsertToc { .. } | Op::UpdateToc { .. } | Op::DeleteToc { .. } | Op::TocPages { .. });
     if !own && listed.is_some() && toc::trace(docx) != listed {

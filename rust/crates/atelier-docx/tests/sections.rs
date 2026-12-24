@@ -94,6 +94,22 @@ fn un_en_tete_a_trois_places_tient_aux_marges_de_chaque_page() {
 }
 
 #[test]
+fn ecrire_apres_un_tableau_couche_donne_un_paragraphe_ordinaire() {
+    for tracked in [false, true] {
+        let mut d = with_body(&[text("Avant."), table("a"), text("Après.")]);
+        turn(&mut d, Some("p1"), Some("p1"), true);
+        assert!(d.document_xml().contains(r#"w:line="20""#));
+        // Entrée, puis du texte : un paragraphe vide, et le sien.
+        for op in [Op::Split { paragraph: "p3".into(), at: 0 }, serde_json::from_value(serde_json::json!({"op": "insert", "paragraph": "p4", "at": 0, "with": "Note du tableau."})).unwrap()] {
+            ops::apply(&mut d, &op, tracked, &sig("Thierry")).unwrap();
+        }
+        assert_eq!(pages(&mut d), ["| Avant.", "— a/2//Note du tableau.", "| Après."]);
+        let src = body(&d);
+        assert!(!src.contains(r#"w:line="20""#) && !src.contains(r#"w:val="2"/>"#) && !src.contains("suppressLineNumbers"), "{src}");
+    }
+}
+
+#[test]
 fn la_page_couchee_tourne_ses_marges() {
     let mut d = with_body(&[text("Un."), text("Deux.")]);
     let m = Margins { top: Some(10.0), right: Some(20.0), bottom: Some(30.0), left: Some(40.0) };

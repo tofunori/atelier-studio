@@ -1269,7 +1269,7 @@
     el.className = "d-p";
     el.dataset.idx = String(idx);
     const lay = p.look && model .page ? Spacing.layOf(segs, p.look, p.mark) : undefined;
-    if (lay) { dressLines(el, lay); applyLook(el, p.look ); dressSpace(el, idx); }
+    if (lay) { dressLines(el, lay); applyLook(el, p.look ); dressSpace(el, idx); el.classList.toggle("d-thin", thin(idx)); }
     else if (p.heading !== undefined && p.heading !== null) el.classList.add(`h${Math.min(p.heading, 3)}`);
     if (p.align && p.align !== "left") el.classList.add(`a-${p.align}`);
     if (p.num) dressNum(el, p.num, p.look || {});
@@ -5503,6 +5503,16 @@
     status(of === "contents" ? `Cette table suit les titres : ${FOLLOW} sur une ligne pour aller au sien` : `Cette liste suit les légendes : ${FOLLOW} sur une ligne pour aller à la sienne`);
     return true;
   }
+  /** Le paragraphe `idx` ne fait que finir une page couchée, haut d'un point (`sections.rs`). Dès
+   *  qu'on y écrit, la base en fait un paragraphe comme les autres : l'écran l'attend. */
+  const thin = (idx        ) => { const p = model .paragraphs[idx]; return !p.text && !p.story && (p.mark?.size ?? 12) <= 1 && sects().length > 1 && sects()[sectAt(idx)].last === idx; };
+  function fillThin(idx        , text        ) {
+    structural(async () => {
+      const op = text === "\n" ? { op: "split", paragraph: ref(idx), at: 0 } : { op: "insert", paragraph: ref(idx), at: 0, with: text };
+      const pos = text === "\n" ? { idx: idx + 1, off: 0 } : { idx, off: cp(text) };
+      if (await sendOp(op, samePlace({ a: pos, b: pos }))) followCaret();
+    });
+  }
   function typeText(text        ) {
     if (opened()) { document.execCommand("insertText", false, text); return; }
     if (waits(() => typeText(text))) return;
@@ -5521,6 +5531,7 @@
       structural(() => replaceSel(sel, text.replace(/\n/g, "\v")));
       return;
     }
+    if (thin(sel.a.idx)) { fillThin(sel.a.idx, text); return; }
     const props = wishAt(sel.a);
     wish = null;
     textEdit(sel.a.idx, sel.a.off, sel.a.off, text, false, props);
@@ -5885,6 +5896,7 @@
     }
     const { idx, off } = sel.a;
     const p = model.paragraphs[idx];
+    if (thin(idx)) { fillThin(idx, "\n"); return; }
     // Sur un élément vide : un niveau de moins, puis la fin de la liste.
     if (p.num && !virtualText(idx) && (p.heading ?? null) === null) { setList(p.num.level > 0 ? "out" : "off", sel); return; }
     const look = typedFmt(sel.a);

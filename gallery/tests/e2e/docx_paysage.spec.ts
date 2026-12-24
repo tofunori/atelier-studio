@@ -170,6 +170,29 @@ test('docx: au bout du document, la suite s\'écrit sur une page couchée', asyn
   await asNew(page, desk);
 });
 
+test('docx: juste sous un tableau couché, on écrit en lettres ordinaires, sur sa page', async ({page, desk}) => {
+  await open(desk, report());
+  await caret(page, 3, 2);
+  await turn(page, 'Paysage');
+  await expect.poll(() => papers(page)).toEqual([DEBOUT, COUCHE, DEBOUT]);
+  await still(page);
+  const size = (idx: number) => page.locator(`#paper .d-p[data-idx="${idx}"]`).evaluate((e) => Math.round(parseFloat(getComputedStyle(e).fontSize)));
+  const plain = await size(0);
+  // Le paragraphe qui porte le saut n'a qu'un point de haut, mais son curseur se voit.
+  await caret(page, 5, (await textOf(page, 5)).length - 2);
+  await page.keyboard.press('ArrowDown');
+  expect(await ends(page)).toEqual([[6, 0], [6, 0]]);
+  expect(await size(6)).toBe(plain);
+  await page.keyboard.type('Note du tableau.');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Suite.');
+  await expect.poll(() => Promise.all([6, 7].map((k) => textOf(page, k)))).toEqual(['Note du tableau.', 'Suite.']);
+  await still(page);
+  expect(await Promise.all([6, 7].map(size))).toEqual([plain, plain]);
+  expect(await Promise.all([5, 6, 7, 8].map((k) => sheetOf(page, k)))).toEqual([2, 2, 2, 3]);
+  await asNew(page, desk);
+});
+
 test('docx: le saut de page envoie la suite à la feuille d\'après, et on continue d\'y écrire', async ({page, desk}) => {
   await open(desk, [para('Avant et après.'), para('Fin.')]);
   await caret(page, 0, 9);

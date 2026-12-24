@@ -450,6 +450,34 @@ fn carrier(sect: &str, id: Option<String>) -> String {
     format!("<w:p{id}><w:pPr>{THIN}{sect}</w:pPr></w:p>")
 }
 
+/// Ce paragraphe, dès qu'on y écrit ou qu'Entrée en fait deux, redevient un
+/// paragraphe comme les autres : personne n'écrit en lettres d'un point.
+pub(crate) fn wake(docx: &mut Docx) -> Result<()> {
+    const LINE: &str = r#"<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>"#;
+    let src = docx.document_xml().to_string();
+    // Presque toujours, il n'y en a pas, ou il est vide et finit sa section : rien n'est lu.
+    let used = |(at, _): (usize, &str)| {
+        let rest = &src[at..src[at..].find("</w:p>").map_or(src.len(), |n| at + n)];
+        !rest.contains("<w:sectPr") || rest.contains("<w:r>") || rest.contains("<w:r ")
+    };
+    if !src.match_indices(LINE).any(used) {
+        return Ok(());
+    }
+    let doc = xml::parse(&src)?;
+    let mut edits = Vec::new();
+    for p in paragraphs_in(&doc, &Scope::Body).iter().map(|p| p.node).filter(|p| !has_section(*p) || holds(*p, None)) {
+        let Some(ppr) = w_child(p, "pPr") else { continue };
+        let (Some(quiet), Some(line)) = (w_child(ppr, "suppressLineNumbers"), w_child(ppr, "spacing").filter(|n| src[n.range()] == *LINE)) else { continue };
+        let tiny = p.descendants().filter(|n| (is_w(*n, "sz") || is_w(*n, "szCs")) && w_attr(*n, "val") == Some("2"));
+        edits.extend([quiet, line].into_iter().chain(tiny).map(|n| (n.range(), String::new())));
+    }
+    drop(doc);
+    if !edits.is_empty() {
+        docx.set_part(DOCUMENT, xml::splice(&src, edits)?);
+    }
+    Ok(())
+}
+
 /// Retire les sauts qu'on avait posés entre deux pages redevenues pareilles.
 fn rejoin(docx: &mut Docx, moved: &mut Vec<Shift>) -> Result<()> {
     loop {
