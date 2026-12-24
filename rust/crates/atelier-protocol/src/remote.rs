@@ -19,6 +19,9 @@ pub struct ClientHello {
     pub client_instance_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_kind: Option<String>,
+    /// Fil qu'on vient d'ouvrir : le serveur redit ce qui s'y écrit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -299,12 +302,14 @@ mod tests {
             "protocolVersion": 1,
             "clientInstanceId": "phone-1",
             "clientKind": "mobile",
+            "threadId": "t",
             "futureField": true
         });
         // flatten unknown: we only deserialize known fields
         let hello: ClientHello = serde_json::from_value(raw).unwrap();
         assert_eq!(hello.protocol_version, 1);
         assert_eq!(hello.client_instance_id, "phone-1");
+        assert_eq!(hello.thread_id.as_deref(), Some("t"));
     }
 
     #[test]

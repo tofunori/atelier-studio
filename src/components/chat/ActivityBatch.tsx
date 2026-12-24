@@ -1,57 +1,62 @@
-import { Fragment, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useContext, useState } from 'react';
 import { ActivityDisclosure, RowButton } from "../ui";
-import { TriangleAlertIcon } from "lucide-react";
 import type { ToolAction } from '../../lib/chat/turnViewModel';
 import type { AgentEvent } from '../../lib/ws';
-import { isStoppedTerminal } from '../../lib/chat/turnViewModel';
 import type { PluginCatalogEntry } from '../../lib/plugins';
-import { activityPartKind, distinctToolActions, stripAnsi, summarizeActivity, type SummaryPartKind, Tick, ToolGlyph } from './toolPresentation';
-import { clusterFacts, toolStartedAt } from './toolLive';
-import { lastOutputLine, ToolVerdictsContext } from './toolVerdicts';
+import type { TranscriptView } from '../../lib/settings';
+import {
+  type ActivityIcon, activityIconForAction, stripAnsi, summarizeActivity, Tick, ToolGlyph, toolHead, ToolHeadLabel, toolHeadState,
+  toolHeadTime,
+} from './toolPresentation';
+import { outputTail, stepFacts } from './toolLive';
+import { lastOutputLine, type ToolVerdicts, ToolVerdictsContext } from './toolVerdicts';
+import { isThought, livePhrase, segmentStep, sharedIcon, shownActions } from './stepSegments';
+import { type LivePhrase, useSteadyPhrase } from './useSteadyPhrase';
+import { useLiveLabel, useLiveTailText } from '../../hooks/useThreadEvents';
+import { thoughtPreview } from '../../lib/chat/thoughtPreview';
+import { collerPensee } from '../../lib/harnessEvents';
 import { fmtToolDur } from '../../lib/duration';
 import { t } from '../../lib/i18n';
 import { AgentActivityGroup, isAgentActivityAction, type AgentDisplay, type AgentToolAction } from './AgentActivity';
 import type { ActivityAction } from './groupActivityRows';
-import { EditLine } from './turnParts';
-import { TurnActivityStatus } from './turns';
+import { editedFile } from './editRows';
+import { EditCounts, EditGlyph, editHead, EditLine, EditName, ThinkingProse } from './turnParts';
+import { GrainGlyph, TurnActivityStatus } from './turns';
 import { LiveClock } from './LiveClock';
+import { useSmoothedStream } from './useSmoothedStream';
+import './ActivityBatch.css';
 
-/** The turn owns disclosure; its actions stay in chronological order. */
-export function ActivityBatch(p: {
-  actions: ToolAction[];
+type StepFacts = ReturnType<typeof stepFacts>;
+
+type LeafProps = {
   eventsByThreadId?: ReadonlyMap<string, AgentEvent[]>;
-  renderToolLine: (action: ToolAction, offset: number) => ReactNode;
+  /** `bare` : le détail de l'action seul, sans la rangée qui la nomme. */
+  renderToolLine: (action: ToolAction, offset: number, bare?: boolean) => ReactNode;
   onOpenAgent: (agent: AgentDisplay) => void;
-  hideThinking?: boolean; threadId?: string | null;
-  /** Normal view keeps long reasoning folded while retaining a readable leaf. */
-  thinkingCollapsed?: boolean;
-  /** L'étape rend ses erreurs au-dessus du pli : le corps n'en reprend pas. */
-  hideErrors?: boolean;
+  threadId?: string | null;
+};
+
+function actionKey(action: ActivityAction, index: number): string {
+  return action.kind === 'tool_update' ? action.id : `${action.name}:${index}`;
+}
+
+/** Une rangée par action, dans l'ordre du travail. `bare` : la ligne cliquée
+ * nomme déjà sa seule action, on n'en montre que le détail. */
+export function ActivityBatch({ actions, view = 'normal', bare = false, ...p }: LeafProps & {
+  actions: ActivityAction[];
+  view?: TranscriptView;
+  bare?: boolean;
 }) {
-  const actions: ActivityAction[] = (distinctToolActions(p.actions) as ActivityAction[]).filter(action =>
-    action.name !== '__thinking-step' || (!p.hideThinking && 'detail' in action && Boolean(action.detail?.trim())));
-  if (!actions.length) return null;
-  const actionKey = (action: ActivityAction, index: number) =>
-    action.kind === 'tool_update'
-      ? action.id
-      : action.errorEvent
-      ? `error:${action.errorEvent.meta && 'eventId' in action.errorEvent.meta ? action.errorEvent.meta.eventId : index}`
-      : `${action.name}:${index}`;
-  return <div className="activity-action-list">
+  const threadId = p.threadId ?? null;
+  return <div className={`activity-action-list${bare ? ' is-bare' : ''}`}>
     {actions.map((action, index) => {
       const key = actionKey(action, index);
-      if (action.name === '__thinking-step') {
-        const text = 'detail' in action ? action.detail?.trim() : '';
-        return !p.hideThinking && text
-          ? <ThoughtLeaf key={key} text={text} collapsed={p.thinkingCollapsed ?? false} />
-          : null;
+      if (isThought(action)) {
+        return <ThoughtLeaf key={key} action={action} threadId={threadId}
+          unfolded={view === 'reflexion' || view === 'detaille'} bare={bare} />;
       }
-      if (action.editEvent) return <EditLine key={key} event={action.editEvent} threadId={p.threadId ?? null} />;
-      if (action.errorEvent) {
-        // A voluntary stop is represented by the turn status and should not
-        // leave a second red error row in the transcript.
-        if (isStoppedTerminal(action.errorEvent) || p.hideErrors) return null;
-        return <ActivityErrorLeaf key={key} message={action.errorEvent.message} />;
+      if (action.editEvent) {
+        return <EditLine key={key} event={action.editEvent} threadId={threadId} unfolded={view === 'detaille'} bare={bare} />;
       }
       if (isAgentActivityAction(action)) {
         if (index > 0 && isAgentActivityAction(actions[index - 1])) return null;
@@ -67,32 +72,54 @@ export function ActivityBatch(p: {
         return <AgentActivityGroup key={key} actions={agentActions}
           eventsByThreadId={p.eventsByThreadId} onOpenAgent={p.onOpenAgent} />;
       }
-      return <Fragment key={key}>{p.renderToolLine(action, index)}</Fragment>;
+      return <Fragment key={key}>{p.renderToolLine(action, index, bare)}</Fragment>;
     })}
   </div>;
 }
 
+/** Le texte d'une pensée. Pendant qu'elle s'écrit, la liste ne se publie pas :
+ * il se lit au canal vivant du fil, ou dans la transcription d'un sous-agent
+ * (`index` négatif). */
+function useThoughtText(action: ActivityAction | undefined, threadId: string | null): string {
+  const live = action?.live;
+  const tail = useLiveTailText(live && live.index >= 0 ? threadId : null, 'thinking_live', live?.text ?? '', live?.index);
+  if (live) return collerPensee(live.before, tail).trim();
+  return action && 'detail' in action ? action.detail?.trim() ?? '' : '';
+}
+
 /** A reasoning leaf has the same depth as a tool leaf: one compact row, then
  * an optional body. It intentionally avoids `.ui-activity`, so a completed
- * turn still has a single outer fold and no nested category disclosure. */
-function ThoughtLeaf({ text, collapsed }: { text: string; collapsed: boolean }) {
-  const [open, setOpen] = useState(!collapsed);
-  useEffect(() => { setOpen(!collapsed); }, [collapsed]);
-  const preview = text.replace(/\s+/g, ' ').trim();
+ * turn still has a single outer fold and no nested category disclosure.
+ * The same leaf serves the thought from its first word to its rereading: it
+ * keeps its place and stays open when the thought ends. */
+function ThoughtLeaf({ action, threadId, unfolded, bare }: {
+  action: ActivityAction; threadId: string | null; unfolded: boolean; bare: boolean;
+}) {
+  const [opened, setOpened] = useState(unfolded || bare);
+  const text = useThoughtText(action, threadId);
+  const live = action.live != null;
+  const open = bare || opened;
   return (
     <div className={`activity-thought ${open ? 'open' : 'collapsed'}`}>
-      <RowButton
-        type="button"
-        className="activity-thought-head"
-        aria-expanded={open}
-        onClick={() => setOpen((previous) => !previous)}
-      >
-        <ToolGlyph icon={{ cat: 'thinking' }} />
-        <span className="activity-thought-preview">{inlineCode(preview)}</span>
-        {/* Le chevron prend la place de l'icône au survol, comme sur les outils. */}
-        <Tick open={open} />
-      </RowButton>
-      {open && <div className="activity-thought-body">{text}</div>}
+      {bare ? null : (
+        <RowButton type="button" className="activity-thought-head" aria-expanded={open} onClick={() => setOpened(!open)}>
+          <ToolGlyph icon={{ cat: 'thinking' }} />
+          <span className="activity-thought-preview">{inlineCode(thoughtPreview(text, live))}</span>
+          {/* Le chevron prend la place de l'icône au survol, comme sur les outils. */}
+          <Tick open={open} />
+        </RowButton>
+      )}
+      {open && <ThoughtBody text={text} live={live} />}
+    </div>
+  );
+}
+
+/** Le texte de la pensée, au débit où il se lit : un agent le livre par blocs. */
+function ThoughtBody({ text, live }: { text: string; live: boolean }) {
+  const shown = useSmoothedStream(text, live);
+  return (
+    <div className="activity-thought-body">
+      <ThinkingProse text={shown} fade={live || shown.length < text.length} />
     </div>
   );
 }
@@ -105,110 +132,36 @@ function inlineCode(text: string): ReactNode {
   return parts.map((part, index) => (index % 2 ? <code key={`${index}:${part}`}>{part}</code> : part));
 }
 
-/** Une erreur reste LISIBLE sous une étape repliée : elle vit à côté du pli,
- * jamais dans son corps (spec « grappes d'activité », 2026-09-10). */
-export function ActivityErrorLeaf({ message }: { message: string }) {
-  return (
-    <div className="activity-batch-error" role="alert">
-      <TriangleAlertIcon size={14} />
-      <span>{message}</span>
-    </div>
-  );
-}
-
-/** Une feuille d'outil réelle : ni raisonnement, ni erreur, ni édition
- * synthétique — ce sont elles seules que la synthèse compte. */
-function isToolLeaf(action: ActivityAction): boolean {
-  if (action.errorEvent || action.editEvent) return false;
-  return action.name !== '__thinking-step' && action.name !== '__error'
-    && !action.name.startsWith('__edits:');
-}
-
-/** Seuil de repli : en dessous, la liste plate reste plus lisible que le pli. */
-const STEP_FOLD_THRESHOLD = 3;
-
-type StepSegment =
-  | { kind: 'cluster'; key: string; part: SummaryPartKind; actions: ActivityAction[] }
-  | { kind: 'flat'; key: string; actions: ActivityAction[] };
-
-function actionKey(action: ActivityAction, index: number): string {
-  if (action.kind === 'tool_update') return action.id;
-  if (action.errorEvent) return `error:${action.errorEvent.meta && 'eventId' in action.errorEvent.meta ? action.errorEvent.meta.eventId : index}`;
-  return `${action.name}:${index}`;
-}
-
-/** Découpe une étape en SÉRIES : les outils consécutifs de même catégorie
- * (commandes, lectures, recherches…) forment une grappe ; tout le reste
- * (pensée, édition, erreur, sous-agents) reste à plat, dans l'ordre. Sans ce
- * découpage, un tour de trente outils sans narration ne faisait qu'une seule
- * grappe muette (Thierry 2026-09-10). */
-export function segmentStep(actions: ActivityAction[]): StepSegment[] {
-  const segments: StepSegment[] = [];
-  actions.forEach((action, index) => {
-    const key = actionKey(action, index);
-    const last = segments[segments.length - 1];
-    if (isToolLeaf(action) && !isAgentActivityAction(action)) {
-      const part = activityPartKind(action);
-      if (last?.kind === 'cluster' && last.part === part) { last.actions.push(action); return; }
-      segments.push({ kind: 'cluster', key: `cluster:${key}`, part, actions: [action] });
-      return;
-    }
-    if (last?.kind === 'flat') { last.actions.push(action); return; }
-    segments.push({ kind: 'flat', key: `flat:${key}`, actions: [action] });
-  });
-  return segments;
-}
-
-/** Étape posée : fusionne toutes les grappes en une seule (les segments plats
- * — pensée, édition, erreur, agents — restent à leur place, après). Le total
- * d'outils décide seul du pli. */
-export function mergeSettledStep(segments: StepSegment[]): StepSegment[] {
-  const clusters = segments.filter((segment): segment is Extract<StepSegment, { kind: 'cluster' }> => segment.kind === 'cluster');
-  if (clusters.length <= 1) return segments;
-  const merged: StepSegment = { kind: 'cluster', key: clusters[0].key, part: clusters[0].part,
-    actions: clusters.flatMap((cluster) => cluster.actions) };
-  const flats = segments.filter((segment) => segment.kind === 'flat');
-  return [merged, ...flats];
-}
-
-/** Libellé d'une grappe active (variante B, Thierry 2026-11-01) : la phrase
- * en cours d'abord, seule, avec la commande en mono s'il y en a une. Le
- * balayage du libellé dit « ça tourne » et remplace l'anneau ; le compte des
- * actions passe dans la colonne de durée. La synthèse revient une fois posée. */
-function clusterLiveLabel(label: string, row: ReturnType<typeof clusterFacts>['liveRow']): ReactNode {
+/** La phrase en cours, seule (variante B, Thierry 2026-11-01) : ce que fait
+ * l'agent, avec la commande en mono s'il y en a une, ou l'aperçu de la pensée
+ * qui s'écrit. Le balayage du libellé dit « ça tourne ». */
+function LiveLabel({ phrase, thought, threadId }: { phrase: LivePhrase; thought?: ActivityAction; threadId: string | null }) {
+  const text = useThoughtText(thought, threadId);
+  const preview = thought ? thoughtPreview(text, true) : '';
+  const said = phrase.code != null
+    ? <>{phrase.pre}<code className="activity-live-target">{phrase.code}</code>{phrase.post}</>
+    : phrase.label;
   return (
     <span className="active-turn-tail activity-cluster-live">
-      <span className="turn-quiet is-on activity-live-label" role="status" aria-live="polite">
-        {row?.code != null
-          ? <>{row.pre?.trim()}<code className="activity-live-target">{row.code}</code>{row.post}</>
-          : label}
+      {/* Un aperçu change à chaque mot : un lecteur d'écran ne le suit pas. */}
+      <span className="turn-quiet is-on activity-live-label" role="status" aria-live={preview ? 'off' : 'polite'}>
+        {preview ? inlineCode(preview) : said}
       </span>
     </span>
   );
 }
 
-/** Colonne de durée d'une grappe : pendant le travail, le compte des actions
- * (dès deux) puis le chrono de l'appel en cours ; sinon l'horodatage fourni ou
- * la durée cumulée. */
-function clusterMeta(facts: ReturnType<typeof clusterFacts>, count: number, live: boolean, stamp?: ReactNode): ReactNode {
-  if (live) {
-    const clock = facts.runningOne ? <LiveClock since={toolStartedAt(facts.runningOne)} /> : null;
-    if (count < 2) return clock ?? undefined;
-    return (
-      <>
-        <span className="activity-cluster-count" aria-label={`${count}`}>{count}</span>
-        {clock && <><span className="activity-cluster-sep" aria-hidden="true"> · </span>{clock}</>}
-      </>
-    );
-  }
-  return stamp ?? (facts.totalMs > 0 ? fmtToolDur(facts.totalMs) : undefined);
-}
-
-/** Groupe replié sur un échec qui a arrêté le travail : ce qui l'a arrêté
- * reste écrit sous la ligne (ouvert, c'est la rangée de l'appel qui le dit). */
-function blockingReason(action: ReturnType<typeof clusterFacts>['blocking'], open: boolean): ReactNode {
-  const line = action && !open ? lastOutputLine(stripAnsi(action.output)) : '';
-  return line ? <div className="tool-output-reason" role="status">{line}</div> : undefined;
+/** Colonne de durée pendant le travail : le compte des actions, dès deux, puis
+ * le chrono de l'appel en cours. */
+function liveMeta(count: number, since?: number): ReactNode {
+  const clock = since == null ? null : <LiveClock since={since} />;
+  if (count < 2) return clock ?? undefined;
+  return (
+    <>
+      <span className="activity-cluster-count" aria-label={`${count}`}>{count}</span>
+      {clock && <><span className="activity-cluster-sep" aria-hidden="true"> · </span>{clock}</>}
+    </>
+  );
 }
 
 /** Traîne de sortie sous la commande en cours (Codex seulement). */
@@ -221,129 +174,157 @@ function liveTail(lines: string[]): ReactNode {
   );
 }
 
-/** Une grappe : une ligne de synthèse repliable ; active, elle porte AUSSI
- * la partie vivante (« 8 commandes exécutées · Réflexion en cours… »). */
-function ClusterLine(p: {
+/** Ligne repliée sur un échec qui a arrêté le travail : ce qui l'a arrêté
+ * reste écrit dessous (ouverte, c'est la rangée de l'appel qui le dit). */
+function blockingReason(action: StepFacts['blocking'], open: boolean): ReactNode {
+  const line = action && !open ? lastOutputLine(stripAnsi(action.output)) : '';
+  return line ? <div className="tool-output-reason" role="status">{line}</div> : undefined;
+}
+
+/** Ce que dit une étape finie : des comptes (« 2 lectures, 10 commandes ») et sa
+ * durée. Une seule action garde les mots de sa rangée ; des pensées seules,
+ * l'aperçu de la dernière. Un appel qui attend encore (un accord demandé juste
+ * dessous) ne se compte qu'une fois fini. */
+function settledHead(actions: ActivityAction[], facts: StepFacts, verdicts: ToolVerdicts, plugins?: PluginCatalogEntry[]) {
+  const tools = actions.filter((action) => !isThought(action));
+  if (!tools.length) {
+    const last = actions[actions.length - 1];
+    const icon: ActivityIcon = { cat: 'thinking' };
+    return { icon, label: inlineCode(thoughtPreview('detail' in last ? last.detail ?? '' : '', false)) };
+  }
+  const pending = new Set<ActivityAction>(facts.running);
+  const done = tools.filter((action) => !pending.has(action));
+  if (!done.length && tools.length > 1) {
+    return { icon: sharedIcon(tools, plugins), label: t('chat.tools-running', { n: tools.length }) };
+  }
+  const told = done.length ? done : tools;
+  const summary = summarizeActivity(told.map((action) => (
+    action.editEvent ? editedFile(action.editEvent.files[0].path) : action)), plugins);
+  const { single } = summary;
+  const time = facts.totalMs > 0 ? fmtToolDur(facts.totalMs) : undefined;
+  const edits = told.flatMap(({ editEvent }) => (editEvent ? [editEvent] : []));
+  if (single && edits.length) {
+    const { file, add, del } = editHead(edits);
+    return { glyph: <EditGlyph file={file} />, label: <EditName file={file} />,
+      meta: add || del ? <EditCounts add={add} del={del} /> : time };
+  }
+  if (single?.kind === 'tool_update') {
+    const head = toolHead(single, verdicts);
+    return { icon: activityIconForAction(single, plugins, true), label: <ToolHeadLabel head={head} />,
+      meta: toolHeadTime(single, head.blocking) ?? undefined, state: toolHeadState(head) };
+  }
+  const mixed: ActivityIcon = { cat: 'mixed' };
+  return {
+    icon: summary.parts.length > 1 ? mixed : summary.icon,
+    label: single ? summary.label : summary.shortLabel,
+    meta: time,
+    setback: facts.setbacks > 0
+      ? t(facts.setbacks === 1 ? 'tools.setback.group-1' : 'tools.setback.group-n', { n: facts.setbacks })
+      : undefined,
+  };
+}
+
+/** LA ligne d'une étape, du premier outil à la relecture : en direct elle dit
+ * ce que l'agent fait maintenant, ensuite elle compte. Un clic ouvre à leur
+ * place les outils et les pensées, chacun avec son détail. */
+function StepLine(p: {
   actions: ActivityAction[];
   plugins?: PluginCatalogEntry[];
+  threadId: string | null;
   open: boolean;
   onToggle: () => void;
-  live?: { label: string; since: number };
-  stamp?: ReactNode;
+  live: { label: string; kind: string } | null;
   children: ReactNode;
 }) {
-  const summary = summarizeActivity(p.actions, p.plugins);
-  const facts = clusterFacts(p.actions, p.live?.label, useContext(ToolVerdictsContext));
-  // Le libellé de synthèse attend 160 ms de stabilité : une rafale d'outils de
-  // 40 ms faisait clignoter la ligne (leçon ActivityGroup, 2026-08). Un groupe
-  // se résume en comptes courts ; seul, un appel garde sa phrase nominale.
-  const nextLabel = summary.actionCount > 1 ? summary.shortLabel : summary.label;
-  const nextLabelRef = useRef(nextLabel);
-  nextLabelRef.current = nextLabel;
-  const [shownLabel, setShownLabel] = useState(nextLabel);
-  const labelTimer = useRef<number | null>(null);
-  useEffect(() => {
-    if (labelTimer.current != null || nextLabel === shownLabel) return;
-    labelTimer.current = window.setTimeout(() => {
-      labelTimer.current = null;
-      setShownLabel(nextLabelRef.current);
-    }, 160);
-  }, [nextLabel, shownLabel]);
-  useEffect(() => () => { if (labelTimer.current != null) window.clearTimeout(labelTimer.current); }, []);
+  const verdicts = useContext(ToolVerdictsContext);
+  const facts = stepFacts(p.actions, verdicts);
+  const { phrase, turn } = useSteadyPhrase(p.live && livePhrase(p.actions, facts.running, p.live, p.plugins));
+  if (!phrase) {
+    return (
+      <ActivityDisclosure open={p.open} onToggle={p.onToggle} status={facts.blocking ? 'failed' : 'completed'}
+        {...settledHead(p.actions, facts, verdicts, p.plugins)} aside={blockingReason(facts.blocking, p.open)}>
+        {p.children}
+      </ActivityDisclosure>
+    );
+  }
+  // Ouverte, chaque rangée montre la sienne.
+  const tail = facts.running.length === 1 && !p.open ? outputTail(facts.running[0].output) : [];
+  const count = p.actions.filter((action) => !isThought(action)).length;
+  // « 2 actions en cours… » dit déjà leur nombre.
+  const told = phrase.key === 'tools' && count === facts.running.length;
   return (
-    <ActivityDisclosure
-      open={p.open}
-      onToggle={p.onToggle}
-      status={facts.blocking ? 'failed' : p.live ? 'running' : 'completed'}
-      setback={facts.setbacks > 0 && !p.live
-        ? t(facts.setbacks === 1 ? 'tools.setback.group-1' : 'tools.setback.group-n', { n: facts.setbacks })
-        : undefined}
-      shimmer={Boolean(p.live)}
-      icon={summary.parts.length > 1 ? { cat: 'mixed' } : summary.icon}
-      label={p.live ? clusterLiveLabel(p.live.label, facts.liveRow) : shownLabel}
-      meta={clusterMeta(facts, p.actions.length, Boolean(p.live), p.stamp)}
-      aside={liveTail(facts.tail) ?? blockingReason(facts.blocking, p.open)}
-    >
+    <ActivityDisclosure open={p.open} onToggle={p.onToggle} status="running" shimmer
+      icon={phrase.icon} glyph={phrase.icon ? undefined : <GrainGlyph />}
+      // Deux noms en alternance : le fondu rejoue à chaque phrase, pas le reflet.
+      labelClass={turn % 2 ? 'is-phrase-b' : 'is-phrase-a'}
+      label={<LiveLabel phrase={phrase} thought={phrase.at == null ? undefined : p.actions[phrase.at]} threadId={p.threadId} />}
+      meta={liveMeta(told ? 0 : count, phrase.since)}
+      aside={liveTail(tail)}>
       {p.children}
     </ActivityDisclosure>
   );
 }
 
-/**
- * Une ÉTAPE du tour : les outils consécutifs entre deux narrations, rendus en
- * séries de même catégorie. Une série posée de 3 outils ou plus se replie en
- * une ligne ; en dessous, rangées plates. La dernière série de l'étape ACTIVE
- * tient toujours sur une ligne « synthèse · statut vivant », l'unique ligne de
- * statut du fil ; sans outil, la ligne vivante seule.
- */
-export function ActivityStep(p: {
+/** Une ÉTAPE du tour, ce que l'agent fait entre deux phrases : une ligne qui se
+ * déplie, et à côté ce qui ne se replie jamais (sous-agent, image produite). La
+ * dernière ligne de l'étape ACTIVE porte l'unique statut vivant du fil ; sans
+ * elle, il se tient seul en bas. */
+export function ActivityStep(p: LeafProps & {
   actions: ToolAction[];
-  eventsByThreadId?: ReadonlyMap<string, AgentEvent[]>;
   plugins?: PluginCatalogEntry[];
-  renderToolLine: (action: ToolAction, offset: number) => ReactNode;
-  onOpenAgent: (agent: AgentDisplay) => void;
-  hideThinking?: boolean; threadId?: string | null; thinkingCollapsed?: boolean;
-  /** `open` : graine d'ouverture au montage (liste virtualisée) ;
-   * `onToggle` est notifié à chaque bascule. L'état vit par grappe. */
-  open?: boolean;
-  onToggle?: () => void;
-  /** Étape courante du tour actif : porte la ligne vivante. */
+  view?: TranscriptView;
+  /** Seule étape d'une réponse finie qu'on vient d'ouvrir : son pli disait déjà
+   * les mêmes comptes, les actions se montrent sans second clic. */
+  flat?: boolean;
+  /** Lignes ouvertes au montage : la liste virtualisée démonte les étapes hors
+   * de vue. `onToggle` reçoit celles qui le sont après chaque bascule. */
+  open?: ReadonlySet<string>;
+  onToggle?: (open: ReadonlySet<string>) => void;
+  /** Étape courante du tour actif. */
   active?: boolean;
   liveLabel?: string;
   liveKind?: string;
-  liveSince?: number;
-  stamp?: ReactNode;
 }) {
-  const [openKeys, setOpenKeys] = useState<Set<string>>(() => new Set(
-    p.open ? segmentStep(distinctToolActions(p.actions) as ActivityAction[]).map((segment) => segment.key) : [],
-  ));
-  const distinct = distinctToolActions(p.actions) as ActivityAction[];
-  // Étape DÉPASSÉE (une narration l'a suivie, ou le tour est fini) : plus
-  // besoin de suivre le travail série par série — tous ses outils se
-  // regroupent en UNE ligne dès qu'ils sont 3 ou plus ; les séries par
-  // catégorie ne servent qu'à l'étape active (Thierry 2026-09-10).
-  const segments = p.active ? segmentStep(distinct) : mergeSettledStep(segmentStep(distinct));
+  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => p.open ?? new Set());
+  const view = p.view ?? 'normal';
+  const threadId = p.threadId ?? null;
+  const kind = p.liveKind ?? 'processing';
+  const label = useLiveLabel(p.active ? threadId : null, p.liveLabel ?? '', kind);
+  const live = p.active && p.liveLabel ? { label, kind } : null;
+  const segments = segmentStep(shownActions(p.actions, view), view, p.flat);
   const last = segments[segments.length - 1];
-  const liveCluster = p.active && p.liveLabel && last?.kind === 'cluster' ? last : null;
-  const live = p.active && p.liveLabel ? { label: p.liveLabel, since: p.liveSince ?? Date.now() } : null;
-  const batch = (actions: ActivityAction[], hideErrors = false) => (
-    <ActivityBatch actions={actions} renderToolLine={p.renderToolLine}
-      eventsByThreadId={p.eventsByThreadId} onOpenAgent={p.onOpenAgent} hideThinking={p.hideThinking} threadId={p.threadId}
-      thinkingCollapsed={p.thinkingCollapsed} hideErrors={hideErrors} />
-  );
+  const liveLine = live && last?.kind === 'line' ? last : null;
   if (!segments.length && !live) return null;
+  const toggle = (key: string) => {
+    const next = new Set(openKeys);
+    if (!next.delete(key)) next.add(key);
+    setOpenKeys(next);
+    p.onToggle?.(next);
+  };
   return (
-    <div className={`activity-cluster${p.active ? ' is-active' : ''}`}>
+    // Chaque vue ouvre ses rangées à sa façon : en changer les remonte.
+    <div key={view} className={`activity-cluster${p.active ? ' is-active' : ''}`}>
       {segments.map((segment) => {
-        if (segment.kind === 'flat') return <Fragment key={segment.key}>{batch(segment.actions)}</Fragment>;
-        const isLive = segment === liveCluster;
-        if (!isLive && segment.actions.length < STEP_FOLD_THRESHOLD) {
-          return <Fragment key={segment.key}>{batch(segment.actions)}</Fragment>;
-        }
-        // Ouverture PAR grappe : la prop `open` du parent ne sert que de graine
-        // (une étape rouverte par la liste virtualisée), jamais de forçage —
-        // sinon cliquer une série ouvrait toutes celles de l'étape.
-        const open = openKeys.has(segment.key);
+        const { actions, key } = segment;
+        const [only] = actions;
+        // Une vieille action sans entrée ni sortie n'a rien à déplier.
+        const nothing = actions.length === 1 && only.kind === 'tool' && !isThought(only) && !only.editEvent;
+        const folds = segment.kind === 'line' && (segment === liveLine || !nothing);
+        const rows = (
+          <ActivityBatch actions={actions} view={view} bare={folds && actions.length === 1} threadId={threadId}
+            renderToolLine={p.renderToolLine} eventsByThreadId={p.eventsByThreadId} onOpenAgent={p.onOpenAgent} />
+        );
+        if (!folds) return <Fragment key={key}>{rows}</Fragment>;
         return (
-          <ClusterLine key={segment.key} actions={segment.actions} plugins={p.plugins}
-            open={open}
-            onToggle={() => {
-              setOpenKeys((prev) => {
-                const next = new Set(prev);
-                if (next.has(segment.key)) next.delete(segment.key); else next.add(segment.key);
-                return next;
-              });
-              p.onToggle?.();
-            }}
-            live={isLive && live ? live : undefined}
-            stamp={p.stamp}>
-            {batch(segment.actions, true)}
-          </ClusterLine>
+          <StepLine key={key} actions={actions} plugins={p.plugins} threadId={threadId}
+            open={openKeys.has(key)} onToggle={() => toggle(key)} live={segment === liveLine ? live : null}>
+            {rows}
+          </StepLine>
         );
       })}
-      {live && !liveCluster ? (
+      {live && !liveLine ? (
         <div className="working-stack active-turn-tail activity-cluster-live">
-          <TurnActivityStatus label={live.label} kind={p.liveKind ?? 'processing'} since={live.since} />
+          <TurnActivityStatus label={live.label} kind={live.kind} />
         </div>
       ) : null}
     </div>

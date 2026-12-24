@@ -1,40 +1,29 @@
 //! Mapping ACP standard `session/update` → events Atelier (plan 045).
 //!
-//! Miroir Rust de la logique éprouvée de `sidecar/providers/grok.mjs`
-//! (mapSessionUpdate/mapPromptResult/makeTurnEmitter), sans les extensions
-//! xAI (`_meta["x.ai/tool"]`) : champs ACP standard uniquement
-//! (title/kind/status/content/rawInput). Contrat frontend (src/lib/ws.ts) :
-//! `tool_update.output` est une string REQUISE — jamais absente.
+//! Les outils ont leur propre module, commun à tous les agents ACP :
+//! `acp_tools`.
 
-use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use crate::acp_tools::AcpTools;
+use crate::failure_text::exited;
+use serde_json::{json, Value};
 use std::sync::Arc;
-
-/// Métadonnées mémorisées d'un toolCallId — une update de suivi sans
-/// title/rawInput ne doit pas dégrader la carte déjà affichée (comportement
-/// observé en E2E grok 2026-07-08, cf. rememberToolMeta grok.mjs:382).
-#[derive(Default, Clone)]
-pub struct ToolMeta {
-    pub name: Option<String>,
-    pub detail: Option<String>,
-    pub input: Option<Value>,
-}
 
 /// État mémoire d'un tour.
 #[derive(Default)]
 pub struct TurnCtx {
-    pub tool_meta: HashMap<String, ToolMeta>,
-    /// Clés "toolCallId:path:len(newText)" déjà émises en `edit`.
-    pub seen_edits: HashSet<String>,
+    pub(crate) tools: AcpTools,
     /// Dernier `usage_update` brut — absorbé, jamais ré-émis (piège journal).
     pub last_usage_update: Option<Value>,
-    /// Outils encore ouverts (ni `completed` ni `failed`), dans l'ordre
-    /// d'apparition. Seul le mappeur Antigravity le tient : il ferme à la fin
-    /// du tour un `ask_question` laissé `pending` par le CLI.
-    pub open_tools: Vec<String>,
-    /// Nom natif d'outil par toolCallId, quand l'agent le donne à part du
-    /// titre affiché (Antigravity : `run_command`, `write_file`…).
-    pub tool_names: HashMap<String, String>,
+    /// Message dont l'agent écrit le texte, s'il les nomme.
+    pub(crate) message: Option<String>,
+    /// Pourquoi le modèle n'a pas servi la dernière requête, tant que rien
+    /// n'est venu depuis.
+    pub(crate) trouble: Option<String>,
+    /// Le message où l'agent résume la conversation pour lui-même. OpenCode
+    /// l'envoie comme une réponse.
+    pub(crate) summary: Option<String>,
+    /// Il est en train de l'écrire.
+    pub(crate) compacting: bool,
 }
 
 pub(crate) fn text_of(update: &Value) -> String {
@@ -45,340 +34,226 @@ pub(crate) fn text_of(update: &Value) -> String {
         .to_string()
 }
 
-fn non_empty(v: Option<&str>) -> Option<&str> {
-    v.filter(|s| !s.is_empty())
-}
-
-/// Statut d'un tool_call_update — mêmes heuristiques que grok.mjs:346-359 :
-/// pas de statut explicite ⇒ la présence d'un contenu signale la fin.
-fn tool_status(update: &Value) -> String {
-    if let Some(raw) = non_empty(update.get("status").and_then(|v| v.as_str())) {
-        let s = raw.to_lowercase();
-        if s.contains("fail") || s.contains("error") || s.contains("reject") {
-            return "failed".into();
-        }
-        if s.contains("complet") || s.contains("done") || s.contains("success") {
-            return "completed".into();
-        }
-        if s.contains("progress") || s.contains("pending") {
-            return "running".into();
-        }
-        return s;
-    }
-    let has_content = update
-        .get("content")
-        .and_then(|v| v.as_array())
-        .map(|a| !a.is_empty())
-        .unwrap_or(false);
-    if has_content {
-        "completed".into()
-    } else {
-        "running".into()
-    }
-}
-
-/// Concatène le contenu d'un tool call en string (diff → "# path\nnewText",
-/// texte direct ou imbriqué {type:"content",content:{text}}), grok.mjs:361-374.
-fn tool_output(update: &Value) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let items = update.get("content").and_then(|v| v.as_array());
-    for c in items.into_iter().flatten() {
-        match c.get("type").and_then(|v| v.as_str()).unwrap_or("") {
-            "diff" => {
-                let label = c
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .map(|p| format!("# {p}"))
-                    .unwrap_or_else(|| "# fichier".into());
-                let new_text = c.get("newText").and_then(|v| v.as_str()).unwrap_or("");
-                parts.push(format!("{label}\n{new_text}"));
-            }
-            "text" => {
-                if let Some(t) = non_empty(c.get("text").and_then(|v| v.as_str())) {
-                    parts.push(t.to_string());
-                }
-            }
-            _ => {
-                if let Some(t) = non_empty(c.pointer("/content/text").and_then(|v| v.as_str())) {
-                    parts.push(t.to_string());
-                }
-            }
-        }
-    }
-    parts.join("\n\n")
-}
-
-fn remember(ctx: &mut TurnCtx, id: &str, name: &str, detail: Option<&str>, input: &Value) {
-    if id.is_empty() {
-        return;
-    }
-    let meta = ctx.tool_meta.entry(id.to_string()).or_default();
-    if name != "tool" {
-        meta.name = Some(name.to_string());
-    }
-    if let Some(d) = detail {
-        meta.detail = Some(d.to_string());
-    }
-    if !input.is_null() {
-        meta.input = Some(input.clone());
-    }
-}
-
-/// Construit l'event `tool_update` — `output` TOUJOURS string (contrat front).
-/// `source` identifie le provider émetteur (plan 046 : Kimi ne porte pas
-/// `source:"opencode"`).
-fn tool_event(
-    id: &str,
-    name: &str,
-    status: &str,
-    detail: Option<&str>,
-    output: String,
-    input: Value,
-    source: &str,
-) -> Value {
-    let mut m = Map::new();
-    m.insert("kind".into(), json!("tool_update"));
-    m.insert("id".into(), json!(id));
-    m.insert("name".into(), json!(name));
-    m.insert("status".into(), json!(status));
-    if let Some(d) = detail {
-        // clé absente quand vide — même forme wire que grok.mjs (detail: undefined)
-        m.insert("detail".into(), json!(d));
-    }
-    m.insert("output".into(), json!(output));
-    m.insert("input".into(), input);
-    m.insert("source".into(), json!(source));
-    Value::Object(m)
-}
-
-pub(crate) fn tool_call_event(update: &Value, ctx: &mut TurnCtx, source: &str) -> Value {
-    let id = update
-        .get("toolCallId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let title = non_empty(update.get("title").and_then(|v| v.as_str()));
-    let kind = non_empty(update.get("kind").and_then(|v| v.as_str()));
-    let name = title.or(kind).unwrap_or("tool");
-    let detail = kind.filter(|k| *k != name);
-    let input = update.get("rawInput").cloned().unwrap_or(Value::Null);
-    remember(ctx, id, name, detail, &input);
-    tool_event(id, name, "running", detail, String::new(), input, source)
-}
-
-pub(crate) fn tool_call_update_event(update: &Value, ctx: &mut TurnCtx, source: &str) -> Value {
-    let id = update
-        .get("toolCallId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let cached = ctx.tool_meta.get(id).cloned().unwrap_or_default();
-    let title = non_empty(update.get("title").and_then(|v| v.as_str()));
-    let kind = non_empty(update.get("kind").and_then(|v| v.as_str()));
-    let name = title
-        .map(str::to_string)
-        .or(cached.name.clone())
-        .or(kind.map(str::to_string))
-        .unwrap_or_else(|| "tool".into());
-    let detail = kind
-        .filter(|k| *k != name)
-        .map(str::to_string)
-        .or(cached.detail.clone());
-    let input = update
-        .get("rawInput")
-        .cloned()
-        .filter(|v| !v.is_null())
-        .or(cached.input.clone())
-        .unwrap_or(Value::Null);
-    let status = tool_status(update);
-    remember(ctx, id, &name, detail.as_deref(), &input);
-    tool_event(
-        id,
-        &name,
-        &status,
-        detail.as_deref(),
-        tool_output(update),
-        input,
-        source,
-    )
-}
-
-/// Plafond des snippets avant/après (même valeur que claude_parse) : au-delà,
-/// le diff inline retombe sur gitDiff à la demande.
-const SNIPPET_MAX: usize = 24 * 1024;
-
-/// Events `edit` depuis les contenus diff, dédupliqués par
-/// (toolCallId, path, len(newText)) — grok.mjs:427-441. Le canal `snippets`
-/// transporte l'avant/après du bloc ACP (diff inline sans git) : la réserve
-/// « redaction journal » de la décision 6 du plan 045 est caduque depuis que
-/// les snippets Claude vivent au journal sans caviardage (précédent 2026-08).
-pub(crate) fn edit_events(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
-    let id = update
-        .get("toolCallId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let mut files: Vec<String> = Vec::new();
-    let mut snippets = Map::new();
-    let items = update.get("content").and_then(|v| v.as_array());
-    for c in items.into_iter().flatten() {
-        if c.get("type").and_then(|v| v.as_str()) != Some("diff") {
-            continue;
-        }
-        let Some(path) = non_empty(c.get("path").and_then(|v| v.as_str())) else {
-            continue;
-        };
-        let new_text = c.get("newText").and_then(|v| v.as_str()).unwrap_or("");
-        let key = format!("{id}:{path}:{}", new_text.len());
-        if ctx.seen_edits.contains(&key) {
-            continue;
-        }
-        ctx.seen_edits.insert(key);
-        files.push(path.to_string());
-        let old_text = c.get("oldText").and_then(|v| v.as_str()).unwrap_or("");
-        if !new_text.is_empty() && new_text.len() <= SNIPPET_MAX && old_text.len() <= SNIPPET_MAX {
-            snippets.insert(
-                path.to_string(),
-                json!({"oldText": old_text, "newText": new_text}),
-            );
-        }
-    }
-    if files.is_empty() {
-        vec![]
-    } else {
-        let mut edit = json!({"kind": "edit", "files": files});
-        if !snippets.is_empty() {
-            edit["snippets"] = Value::Object(snippets);
-        }
-        vec![edit]
-    }
+/// Le plan de l'agent → la liste de tâches du fil : une seule liste, que
+/// chaque envoi remplace.
+pub(crate) fn todos_event(update: &Value) -> Value {
+    let items: Vec<Value> = ["entries", "plan", "items", "todos"]
+        .iter()
+        .find_map(|key| update.get(key)?.as_array())
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let text = ["content", "step", "text"].iter().find_map(|key| entry.get(key)?.as_str());
+            json!({
+                "text": text.unwrap_or(""),
+                "completed": entry["status"] == "completed",
+                "active": entry["status"] == "in_progress" || entry["status"] == "inProgress",
+            })
+        })
+        .filter(|item| item["text"] != "")
+        .collect();
+    json!({"kind": "todos", "items": items})
 }
 
 /// `params.update` → 0..n events Atelier. Update inconnue ⇒ vec![] (jamais
-/// d'erreur — tolérance aux évolutions du CLI, même règle que grok.mjs:485).
+/// d'erreur : le CLI évolue sans prévenir).
 pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
     match update.get("sessionUpdate").and_then(|v| v.as_str()) {
+        Some("agent_thought_chunk") if ctx.compacting => vec![],
+        Some("agent_message_chunk") if ctx.summary.is_some() && update["messageId"].as_str() == ctx.summary.as_deref() => {
+            vec![]
+        }
         Some("agent_thought_chunk") => {
             vec![json!({"kind": "thinking_delta", "text": text_of(update)})]
         }
         Some("agent_message_chunk") => {
-            vec![json!({"kind": "delta", "text": text_of(update)})]
+            // OpenCode écrit un message par requête au modèle. Le résumé d'une
+            // compaction n'est suivi d'aucun outil : la suite s'y collait.
+            let same = update["messageId"].as_str() == ctx.message.as_deref();
+            let next = (!same).then(|| json!({"kind": NEXT_MESSAGE}));
+            ctx.message = update["messageId"].as_str().map(str::to_string);
+            next.into_iter().chain([json!({"kind": "delta", "text": text_of(update)})]).collect()
         }
-        Some("tool_call") => vec![tool_call_event(update, ctx, "opencode")],
-        Some("tool_call_update") => {
-            let mut evs = vec![tool_call_update_event(update, ctx, "opencode")];
-            evs.extend(edit_events(update, ctx));
-            evs
+        Some("tool_call" | "tool_call_update") => {
+            ctx.tools.update(&crate::opencode_tools::plain(update), "opencode")
         }
+        Some("plan") => vec![todos_event(update)],
         Some("usage_update") => {
             // Absorbé dans le ctx, fusionné dans le `done` final — ne JAMAIS
-            // ré-émettre (event fréquent ⇒ gonflement du journal).
-            ctx.last_usage_update = Some(update.clone());
+            // ré-émettre (event fréquent ⇒ gonflement du journal). Un Stop
+            // remet le compte à zéro sans vider la conversation.
+            if update["used"].as_u64() != Some(0) {
+                ctx.last_usage_update = Some(update.clone());
+            }
             vec![]
         }
         _ => vec![],
     }
 }
 
-/// Réponse de `session/prompt` → event `done`. `ok` couvre `cancelled`
-/// (interruption utilisateur = succès, comme grok.mjs:518-535). Usage fusionné :
-/// tokens de la réponse prompt + window/cost du dernier `usage_update`.
-pub fn map_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
-    let stop = result
-        .get("stopReason")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let ok = stop == "end_turn" || stop == "cancelled";
-    let uu = ctx.last_usage_update.as_ref();
+/// La place prise dans le contexte, d'après la réponse, sinon d'après le dernier
+/// `usage_update`. Inconnue, elle ne se dit pas : un zéro viderait la jauge du
+/// chat, dont la conversation est toujours là.
+fn usage(result: &Value, ctx: &TurnCtx) -> Option<Value> {
+    let last = ctx.last_usage_update.as_ref();
     let context = result
         .pointer("/usage/totalTokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| uu.and_then(|u| u.get("used").and_then(|v| v.as_u64())))
-        .unwrap_or(0);
-    let output = result
-        .pointer("/usage/outputTokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let cost = uu.and_then(|u| u.pointer("/cost/amount").and_then(|v| v.as_f64()));
-    let window = uu.and_then(|u| u.get("size").and_then(|v| v.as_u64()));
-    json!({
-        "kind": "done",
-        "ok": ok,
-        "result": "",
-        "usage": {
-            "context": context,
-            "output": output,
-            "cost": cost,
-            "turns": null,
-            "window": window,
-        }
-    })
+        .and_then(Value::as_u64)
+        .filter(|tokens| *tokens > 0)
+        .or_else(|| last?.get("used")?.as_u64())?;
+    Some(json!({
+        "context": context,
+        "output": result.pointer("/usage/outputTokens").and_then(Value::as_u64).unwrap_or(0),
+        "cost": last.and_then(|update| update.pointer("/cost/amount")?.as_f64()),
+        "turns": null,
+        "window": last.and_then(|update| update.get("size")?.as_u64()),
+    }))
 }
 
-/// Émetteur bufferisé d'un tour — adjacence bloc live → bloc final exigée par
-/// le reducer du front (miroir makeTurnEmitter, grok.mjs:769-798) : avant
-/// d'émettre autre chose que le delta du buffer actif, flusher le(s) buffer(s).
+/// Réponse de `session/prompt` → event `done`, le même pour tous les agents. Un
+/// tour arrêté par l'utilisateur s'annonce comme tel ; une réponse inachevée dit
+/// pourquoi, sans quoi le fil n'affichait qu'un échec muet.
+pub(crate) fn map_prompt_result(result: &Value, ctx: &TurnCtx, agent: &str) -> Value {
+    let mut done = json!({"kind": "done", "ok": true, "result": ""});
+    if let Some(usage) = usage(result, ctx) {
+        done["usage"] = usage;
+    }
+    let why = match result["stopReason"].as_str().unwrap_or("") {
+        "end_turn" => return done,
+        "cancelled" => {
+            done["status"] = json!("cancelled");
+            return done;
+        }
+        "refusal" => format!("{agent} a refusé de répondre à cette demande."),
+        "max_tokens" => {
+            format!("{agent} a atteint la longueur maximale d'une réponse. Envoie « continue » pour la suite.")
+        }
+        "max_turn_requests" => {
+            format!("{agent} a atteint le nombre maximal d'étapes d'un tour. Envoie « continue » pour la suite.")
+        }
+        "" => exited(agent, None, ""),
+        other => format!("{agent} s'est arrêté avant d'avoir fini ({other})."),
+    };
+    done["ok"] = json!(false);
+    done["result"] = json!(why);
+    done
+}
+
+/// Signal des traducteurs à l'émetteur, jamais montré : l'agent a perdu le
+/// flux de sa réponse et la reprend du début. `keepText` : le texte à l'écran
+/// vient d'une requête précédente, seule la pensée se reprend.
+pub(crate) const RESTART: &str = "__restart";
+
+/// Autre signal : un nouveau message commence, le précédent est entier.
+pub(crate) const NEXT_MESSAGE: &str = "__next_message";
+
+/// Ce que l'agent écrit, sa réponse ou sa pensée, jusqu'au prochain outil.
+#[derive(Default)]
+struct Block {
+    text: String,
+    /// L'écran montre encore un début que l'agent a abandonné.
+    stale: bool,
+}
+
+impl Block {
+    /// Le morceau suivant. Le premier d'une réponse reprise remplace, sous le
+    /// nom `whole`, ce qui en restait.
+    fn write(&mut self, mut piece: Value, whole: &str) -> Value {
+        self.text.push_str(piece["text"].as_str().unwrap_or(""));
+        if std::mem::take(&mut self.stale) {
+            piece["kind"] = json!(whole);
+        }
+        piece
+    }
+
+    fn restart(&mut self) {
+        self.stale |= !self.text.is_empty();
+        self.text.clear();
+    }
+
+    /// Le texte entier ; à défaut, le retrait d'un début resté sans suite.
+    fn close(&mut self, kind: &str, whole: &str) -> Option<Value> {
+        let stale = std::mem::take(&mut self.stale);
+        let text = std::mem::take(&mut self.text);
+        match text.is_empty() {
+            false => Some(json!({"kind": kind, "text": text})),
+            true => stale.then(|| json!({"kind": whole, "text": ""})),
+        }
+    }
+}
+
+/// Émetteur d'un tour : l'interface remplace les morceaux d'un bloc par son
+/// texte entier, qui doit donc sortir avant tout autre événement.
 pub struct TurnEmitter {
     on_event: Arc<dyn Fn(Value) + Send + Sync>,
-    message_buffer: String,
-    thought_buffer: String,
+    message: Block,
+    thought: Block,
+    answered: bool,
+    over: bool,
 }
 
 impl TurnEmitter {
     pub fn new(on_event: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
-        Self {
-            on_event,
-            message_buffer: String::new(),
-            thought_buffer: String::new(),
-        }
+        Self { on_event, message: Block::default(), thought: Block::default(), answered: false, over: false }
     }
 
-    fn flush_thinking(&mut self) {
-        if self.thought_buffer.is_empty() {
-            return;
-        }
-        let text = std::mem::take(&mut self.thought_buffer);
-        (self.on_event)(json!({"kind": "thinking", "text": text}));
+    /// Le tour a montré autre chose que des pensées ou un début abandonné.
+    pub(crate) fn answered(&self) -> bool {
+        self.answered || !self.message.text.trim().is_empty()
     }
 
-    fn flush_text(&mut self) {
-        if self.message_buffer.is_empty() {
-            return;
-        }
-        let text = std::mem::take(&mut self.message_buffer);
-        (self.on_event)(json!({"kind": "text", "text": text}));
+    /// La fin du tour : ce qui arriverait encore n'est plus de ce tour.
+    pub(crate) fn finish(&mut self, end: Value) {
+        self.emit(end);
+        self.over = true;
     }
 
     pub fn flush(&mut self) {
-        self.flush_thinking();
-        self.flush_text();
+        let thought = self.thought.close("thinking", "thinking_set");
+        let text = self.message.close("text", "stream_set");
+        thought.into_iter().chain(text).for_each(|event| (self.on_event)(event));
+    }
+
+    /// Avant un échec ou un arrêt : un début abandonné que rien n'a remplacé
+    /// est tout ce qu'on a lu de la réponse, il reste à l'écran.
+    pub(crate) fn flush_unfinished(&mut self) {
+        (self.thought.stale, self.message.stale) = (false, false);
+        self.flush();
     }
 
     pub fn emit(&mut self, ev: Value) {
-        match ev.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
-            // Une alternance pensée↔texte ne clôt AUCUN bloc : Grok pense en
-            // écrivant, et vider le tampon à chaque bascule coupait la réponse
+        if self.over {
+            return;
+        }
+        match ev["kind"].as_str().unwrap_or("") {
+            "delta" | "thinking_delta" if ev["text"] == "" => {}
+            // Une alternance pensée↔texte ne clôt AUCUN bloc : un agent pense
+            // en écrivant, et vider le tampon à chaque bascule coupait la réponse
             // en pleine phrase (« Le défaut n'est pas le » | « ton, c'est… »),
             // chaque morceau devenant un message séparé avec son horodatage.
             // Seul un vrai changement d'activité (outil, fin de tour) clôt.
-            "thinking_delta" => {
-                if let Some(t) = ev.get("text").and_then(|v| v.as_str()) {
-                    self.thought_buffer.push_str(t);
-                }
-                (self.on_event)(ev);
+            "thinking_delta" => (self.on_event)(self.thought.write(ev, "thinking_set")),
+            "delta" => (self.on_event)(self.message.write(ev, "stream_set")),
+            NEXT_MESSAGE => {
+                self.answered = self.answered();
+                self.message.close("text", "stream_set").into_iter().for_each(|event| (self.on_event)(event));
             }
-            "delta" => {
-                if let Some(t) = ev.get("text").and_then(|v| v.as_str()) {
-                    self.message_buffer.push_str(t);
+            RESTART => {
+                self.thought.restart();
+                if ev["keepText"] != true {
+                    self.message.restart();
                 }
-                (self.on_event)(ev);
             }
             // Signaux de vie et d'état : ils ne disent RIEN du contenu et ne
             // doivent donc rien clore. Le heartbeat tombant chaque seconde,
             // les laisser vider les tampons coupait la réponse en autant de
             // messages horodatés qu'il y avait eu de battements.
-            "heartbeat" | "started" | "streaming" | "stream_set" | "usage" => {
+            "heartbeat" | "drafting" | "started" | "streaming" | "stream_set" | "thinking_set" | "usage" => {
                 (self.on_event)(ev);
             }
             _ => {
                 self.flush();
+                self.answered = true;
                 (self.on_event)(ev);
             }
         }
@@ -407,8 +282,9 @@ mod tests {
         let mut ctx = TurnCtx::default();
         let u = json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_1",
             "content":{"type":"text","text":"ok"}});
-        let evs = map_session_update(&u, &mut ctx);
-        assert_eq!(evs, vec![json!({"kind":"delta","text":"ok"})]);
+        let delta = json!({"kind":"delta","text":"ok"});
+        assert_eq!(map_session_update(&u, &mut ctx), [json!({"kind":NEXT_MESSAGE}), delta.clone()]);
+        assert_eq!(map_session_update(&u, &mut ctx), [delta]);
     }
 
     #[test]
@@ -444,7 +320,7 @@ mod tests {
                 json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress"}),
                 "running",
             ),
-            // pas de statut mais un contenu -> completed (heuristique grok)
+            // pas de statut mais un contenu -> completed
             (
                 json!({"sessionUpdate":"tool_call_update","toolCallId":"c",
                 "content":[{"type":"text","text":"fini"}]}),
@@ -469,7 +345,7 @@ mod tests {
         let call = json!({"sessionUpdate":"tool_call","toolCallId":"call_2","title":"write",
             "kind":"edit","rawInput":{"path":"/tmp/a"}});
         map_session_update(&call, &mut ctx);
-        // update de suivi SANS title ni rawInput (vu en réel avec grok)
+        // update de suivi SANS title ni rawInput
         let follow =
             json!({"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed"});
         let evs = map_session_update(&follow, &mut ctx);
@@ -489,10 +365,8 @@ mod tests {
         // le canal snippets porte l'avant/après du bloc ACP (diff inline, 2026-08-22)
         assert_eq!(evs[1], json!({"kind":"edit","files":["/a.txt"],
             "snippets":{"/a.txt":{"oldText":"","newText":"x"}}}));
-        // même update rejouée avec le même ctx : plus d'edit
-        let evs2 = map_session_update(&u, &mut ctx);
-        assert_eq!(evs2.len(), 1);
-        assert_eq!(evs2[0]["kind"], "tool_update");
+        // même update rejouée avec le même ctx : rien de neuf à dire
+        assert_eq!(map_session_update(&u, &mut ctx), Vec::<Value>::new());
     }
 
     #[test]
@@ -504,6 +378,9 @@ mod tests {
         let evs = map_session_update(&u, &mut ctx);
         assert!(evs.is_empty());
         assert_eq!(ctx.last_usage_update.as_ref().unwrap()["size"], 200000);
+        // un Stop annonce un compte à zéro : la conversation, elle, est restée
+        map_session_update(&json!({"sessionUpdate":"usage_update","used":0,"size":200000}), &mut ctx);
+        assert_eq!(ctx.last_usage_update.as_ref().unwrap()["used"], 80401);
     }
 
     #[test]
@@ -534,7 +411,7 @@ mod tests {
         // forme wire exacte de la sonde
         let result = json!({"stopReason":"end_turn","usage":{"inputTokens":78609,
             "outputTokens":4,"totalTokens":80437,"thoughtTokens":32,"cachedReadTokens":1792},"_meta":{}});
-        let done = map_prompt_result(&result, &ctx);
+        let done = map_prompt_result(&result, &ctx, "OpenCode");
         assert_eq!(done["kind"], "done");
         assert_eq!(done["ok"], true);
         assert_eq!(done["usage"]["context"], 80437);
@@ -543,63 +420,183 @@ mod tests {
         assert_eq!(done["usage"]["cost"], 0.0125);
     }
 
+    /// Après un Stop, OpenCode renvoie des comptes à zéro : la jauge du chat garde
+    /// le dernier chiffre connu, et ne tombe jamais à zéro.
     #[test]
-    fn prompt_result_cancelled_ok_refusal_ko() {
+    fn un_compte_inconnu_ne_vide_pas_la_jauge() {
+        let mut ctx = TurnCtx::default();
+        let arret = json!({"stopReason": "cancelled", "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}});
+        assert_eq!(map_prompt_result(&arret, &ctx, "OpenCode").get("usage"), None);
+        assert_eq!(map_prompt_result(&json!({"stopReason": "end_turn"}), &ctx, "Kimi").get("usage"), None);
+        for used in [13_400, 0] {
+            map_session_update(&json!({"sessionUpdate": "usage_update", "used": used, "size": 200_000}), &mut ctx);
+        }
+        let done = map_prompt_result(&arret, &ctx, "OpenCode");
+        assert_eq!((&done["usage"]["context"], &done["usage"]["window"]), (&json!(13_400), &json!(200_000)));
+    }
+
+    /// Une réponse inachevée ne laisse jamais le fil sans explication, et un
+    /// tour annulé ne passe ni pour un succès ni pour une panne.
+    #[test]
+    fn chaque_fin_inachevee_dit_pourquoi() {
         let ctx = TurnCtx::default();
-        let cancelled = map_prompt_result(&json!({"stopReason":"cancelled"}), &ctx);
-        assert_eq!(cancelled["ok"], true);
-        let refusal = map_prompt_result(&json!({"stopReason":"refusal"}), &ctx);
-        assert_eq!(refusal["ok"], false);
-        assert_eq!(refusal["usage"]["context"], 0);
-        assert!(refusal["usage"]["window"].is_null());
+        let fin = |stop: &str| map_prompt_result(&json!({ "stopReason": stop }), &ctx, "OpenCode");
+        assert_eq!((&fin("cancelled")["status"], &fin("cancelled")["ok"]), (&json!("cancelled"), &json!(true)));
+        assert_eq!((&fin("end_turn")["result"], &fin("end_turn")["ok"]), (&json!(""), &json!(true)));
+        for (stop, attendu) in [
+            ("refusal", "OpenCode a refusé de répondre"),
+            ("max_tokens", "OpenCode a atteint la longueur maximale"),
+            ("max_turn_requests", "OpenCode a atteint le nombre maximal d'étapes"),
+            ("autre_chose", "(autre_chose)"),
+            ("", "OpenCode s'est arrêté avant d'avoir fini."),
+        ] {
+            let done = fin(stop);
+            assert!(done["result"].as_str().unwrap().contains(attendu), "{stop} : {done}");
+            assert_eq!(done["ok"], false);
+        }
+    }
+
+    /// Un émetteur, et ce qu'il a dit : « genre texte ».
+    fn emetteur() -> (TurnEmitter, impl Fn() -> Vec<String>) {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let write = Arc::clone(&seen);
+        let em = TurnEmitter::new(Arc::new(move |ev: Value| {
+            let said = format!("{} {}", ev["kind"].as_str().unwrap(), ev["text"].as_str().unwrap_or(""));
+            write.lock().unwrap().push(said.trim_end().to_string());
+        }));
+        (em, move || std::mem::take(&mut *seen.lock().unwrap()))
+    }
+
+    fn morceau(kind: &str, text: &str) -> Value {
+        json!({"kind": kind, "text": text})
     }
 
     #[test]
     fn emitter_adjacence_flush() {
-        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
-        let seen2 = Arc::clone(&seen);
-        let mut em = TurnEmitter::new(Arc::new(move |ev: Value| {
-            seen2
-                .lock()
-                .unwrap()
-                .push(ev["kind"].as_str().unwrap_or("").to_string());
-        }));
-        em.emit(json!({"kind":"thinking_delta","text":"a"}));
-        em.emit(json!({"kind":"delta","text":"b"}));
-        em.emit(
-            json!({"kind":"tool_update","id":"t","name":"bash","status":"running",
-            "output":"","input":null,"source":"opencode"}),
-        );
+        let (mut em, dit) = emetteur();
+        em.emit(morceau("thinking_delta", "a"));
+        em.emit(morceau("delta", "b"));
+        em.emit(json!({"kind":"tool_update","id":"t","name":"bash","status":"running"}));
         em.flush();
         // le tool_update est précédé des blocs finaux thinking puis text
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec!["thinking_delta", "delta", "thinking", "text", "tool_update"]
-        );
+        assert_eq!(dit(), ["thinking_delta a", "delta b", "thinking a", "text b", "tool_update"]);
     }
 
-    /// Grok pense EN écrivant : il alterne sans cesse. Chaque bascule vidait
+    /// Le flux du modèle casse au milieu d'une phrase, l'agent la récrit :
+    /// le nouveau texte prend la place de l'ancien au lieu de s'y coller.
+    #[test]
+    fn une_reponse_reprise_du_debut_remplace_ce_qui_en_restait() {
+        let (mut em, dit) = emetteur();
+        for ev in [
+            morceau("thinking_delta", "Je lis"), morceau("delta", "Le glacier perd de la"),
+            morceau(RESTART, ""), json!({"kind":"heartbeat","note":"nouvel essai"}),
+            morceau("thinking_delta", ""), morceau("thinking_delta", "Je relis"), morceau("thinking_delta", " tout"),
+            morceau("delta", "Le"), morceau("delta", " glacier fond."),
+        ] {
+            em.emit(ev);
+        }
+        em.flush();
+        assert_eq!(dit(), [
+            "thinking_delta Je lis", "delta Le glacier perd de la", "heartbeat",
+            "thinking_set Je relis", "thinking_delta  tout", "stream_set Le", "delta  glacier fond.",
+            "thinking Je relis tout", "text Le glacier fond.",
+        ]);
+    }
+
+    /// Repris par une commande ou fini sans un mot de plus, le début abandonné
+    /// se retire. Après un échec, c'est tout ce qu'on a lu : il reste.
+    #[test]
+    fn un_debut_abandonne_sans_suite_se_retire_sauf_apres_un_echec() {
+        let coupe = || {
+            let (mut em, dit) = emetteur();
+            for ev in [morceau("thinking_delta", "Je lis"), morceau("delta", "Le glacier"), morceau(RESTART, ""), morceau(RESTART, "")] {
+                em.emit(ev);
+            }
+            dit();
+            (em, dit)
+        };
+        let (mut em, dit) = coupe();
+        em.emit(json!({"kind":"tool_update"}));
+        em.flush();
+        assert_eq!(dit(), ["thinking_set", "stream_set", "tool_update"], "une seule fois, et avant la commande");
+
+        let (mut em, dit) = coupe();
+        em.flush();
+        assert_eq!(dit(), ["thinking_set", "stream_set"]);
+
+        let (mut em, dit) = coupe();
+        em.emit(morceau("delta", "Le bilan"));
+        dit();
+        em.flush_unfinished();
+        assert_eq!(dit(), ["text Le bilan"], "la pensée abandonnée reste lisible");
+    }
+
+    /// Une compaction au milieu d'un tour : son résumé, puis la réponse, sans
+    /// outil entre les deux.
+    #[test]
+    fn deux_messages_ne_se_collent_pas() {
+        let (mut em, dit) = emetteur();
+        for ev in [
+            morceau(NEXT_MESSAGE, ""), morceau("delta", "Résumé."), morceau(NEXT_MESSAGE, ""),
+            morceau("delta", "La suite"), morceau("delta", " arrive."),
+        ] {
+            em.emit(ev);
+        }
+        em.flush();
+        assert_eq!(dit(), ["delta Résumé.", "text Résumé.", "delta La suite", "delta  arrive.", "text La suite arrive."]);
+    }
+
+    /// Une requête refusée avant d'avoir rien écrit ne retire pas le texte de
+    /// la requête précédente.
+    #[test]
+    fn un_texte_deja_entier_survit_a_la_reprise_du_suivant() {
+        let (mut em, dit) = emetteur();
+        for ev in [morceau("delta", "Un texte entier."), json!({"kind":RESTART,"keepText":true}), json!({"kind":"tool_update"})] {
+            em.emit(ev);
+        }
+        assert_eq!(dit(), ["delta Un texte entier.", "text Un texte entier.", "tool_update"]);
+    }
+
+    #[test]
+    fn rien_ne_sort_apres_la_fin() {
+        let (mut em, dit) = emetteur();
+        em.finish(json!({"kind":"done","ok":true}));
+        em.emit(json!({"kind":"heartbeat","note":""}));
+        assert_eq!(dit(), ["done"]);
+    }
+
+    #[test]
+    fn une_pensee_ou_un_blanc_ne_sont_pas_une_reponse() {
+        let (mut em, _) = emetteur();
+        for ev in [
+            morceau("thinking_delta", "Je lis"), morceau("delta", "Un début abandonné"), morceau(RESTART, ""),
+            morceau("delta", " \n"), morceau(NEXT_MESSAGE, ""),
+            json!({"kind":"heartbeat"}), json!({"kind":"drafting","tool":"write"}), json!({"kind":"usage"}),
+        ] {
+            em.emit(ev);
+        }
+        assert!(!em.answered());
+        for ev in [morceau("delta", "Oui"), json!({"kind":"tool_update"}), json!({"kind":"todos"}), json!({"kind":"tool","name":"__compacted"})] {
+            let (mut em, _) = emetteur();
+            em.emit(ev);
+            assert!(em.answered());
+        }
+    }
+
+    /// Un agent qui pense EN écrivant alterne sans cesse. Chaque bascule vidait
     /// le tampon, produisant un message par morceau — la réponse arrivait
     /// coupée en pleine phrase, chaque bout avec son propre horodatage.
     #[test]
     fn lalternance_pensee_texte_ne_coupe_pas_la_reponse() {
-        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
-        let seen2 = Arc::clone(&seen);
-        let mut em = TurnEmitter::new(Arc::new(move |ev: Value| seen2.lock().unwrap().push(ev)));
-        // séquence réelle observée (grok 1.0.3) : « Le défaut n'est pas le »
+        let (mut em, dit) = emetteur();
+        // séquence réelle observée : « Le défaut n'est pas le »
         // puis une pensée, puis « ton, c'est la syntaxe… »
-        em.emit(json!({"kind":"delta","text":"Le défaut n'est pas le"}));
-        em.emit(json!({"kind":"thinking_delta","text":"je vérifie la phrase"}));
-        em.emit(json!({"kind":"delta","text":" ton, c'est la syntaxe."}));
+        em.emit(morceau("delta", "Le défaut n'est pas le"));
+        em.emit(morceau("thinking_delta", "je vérifie la phrase"));
+        em.emit(morceau("delta", " ton, c'est la syntaxe."));
+        dit();
         em.flush();
-
-        let events = seen.lock().unwrap();
-        let blocks: Vec<&Value> = events
-            .iter()
-            .filter(|ev| ev["kind"] == "text")
-            .collect();
-        assert_eq!(blocks.len(), 1, "la réponse doit rester UN seul message");
-        assert_eq!(blocks[0]["text"], "Le défaut n'est pas le ton, c'est la syntaxe.");
+        assert_eq!(dit(), ["thinking je vérifie la phrase", "text Le défaut n'est pas le ton, c'est la syntaxe."]);
     }
 
     /// Le heartbeat tombe chaque seconde pendant tout le tour. Le laisser
@@ -607,21 +604,17 @@ mod tests {
     /// eu de battements — vécu le 2026-08-13 sur une réponse de 1 min.
     #[test]
     fn le_battement_de_coeur_ne_coupe_pas_la_reponse() {
-        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
-        let seen2 = Arc::clone(&seen);
-        let mut em = TurnEmitter::new(Arc::new(move |ev: Value| seen2.lock().unwrap().push(ev)));
-        em.emit(json!({"kind":"delta","text":"Une phrase"}));
+        let (mut em, dit) = emetteur();
+        em.emit(morceau("delta", "Une phrase"));
         em.emit(json!({"kind":"heartbeat","tokens":12}));
-        em.emit(json!({"kind":"delta","text":" qui continue"}));
+        em.emit(morceau("delta", " qui continue"));
         em.emit(json!({"kind":"heartbeat","tokens":24}));
-        em.emit(json!({"kind":"delta","text":" jusqu'au bout."}));
+        em.emit(morceau("delta", " jusqu'au bout."));
         em.flush();
-
-        let events = seen.lock().unwrap();
-        let blocks: Vec<&Value> = events.iter().filter(|ev| ev["kind"] == "text").collect();
-        assert_eq!(blocks.len(), 1, "un battement ne clôt pas un message");
-        assert_eq!(blocks[0]["text"], "Une phrase qui continue jusqu'au bout.");
         // le signal lui-même doit continuer de passer (ticker « Working »)
-        assert_eq!(events.iter().filter(|ev| ev["kind"] == "heartbeat").count(), 2);
+        assert_eq!(dit(), [
+            "delta Une phrase", "heartbeat", "delta  qui continue", "heartbeat", "delta  jusqu'au bout.",
+            "text Une phrase qui continue jusqu'au bout.",
+        ]);
     }
 }

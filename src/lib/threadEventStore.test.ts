@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createThreadEventStore } from "./threadEventStore";
 import { mergeHarnessHistory, reduceHarnessEvent } from "./harnessEvents";
 
@@ -101,5 +101,77 @@ describe("canal vivant : un delta de queue ne republie pas la liste", () => {
     expect(timeline).toHaveBeenCalledTimes(2);
     expect(store.getCommitted("a")).toEqual([]);
   });
+
+  it("publie la liste quand une pensée vide reçoit son premier mot", () => {
+    const store = createThreadEventStore({ a: [{ kind: "user", text: "Q ?" }, { kind: "thinking_live", text: "\n\n" }] });
+    const list = vi.fn();
+    store.subscribe("a", list);
+    store.update((prev) => ({ ...prev, a: [...prev.a.slice(0, -1), { kind: "thinking_live", text: "\n\nJe relis" }] }));
+    expect(list).toHaveBeenCalledTimes(1);
+    store.update((prev) => ({ ...prev, a: [...prev.a.slice(0, -1), { kind: "thinking_live", text: "\n\nJe relis la" }] }));
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("lit une bulle vivante par sa position quand le fil en porte deux", () => {
+    const store = createThreadEventStore({ a: [
+      { kind: "thinking_live", text: "La première." },
+      { kind: "streaming", text: "Une réponse" },
+      { kind: "thinking_live", text: "La seconde." },
+    ] });
+    expect(store.liveText("a", "thinking_live", 0)).toBe("La première.");
+    expect(store.liveText("a", "thinking_live", 2)).toBe("La seconde.");
+    expect(store.liveText("a", "thinking_live", 1)).toBeNull();
+    expect(store.liveText("a", "thinking_live")).toBe("La seconde.");
+  });
 });
 
+describe("note d'attente : elle dure le temps d'attendre, pas plus", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const suivi = () => {
+    const store = createThreadEventStore({ a: [{ kind: "user", text: "q" }], b: [] });
+    const liste = vi.fn(); const live = vi.fn();
+    store.subscribe("a", liste); store.subscribeLive("a", live);
+    return { store, liste, live };
+  };
+
+  it("se montre quand elle a duré, sans republier la liste", () => {
+    const { store, liste, live } = suivi();
+    store.setNote("a", "Essai 2/10");
+    vi.advanceTimersByTime(199);
+    expect(store.note("a")).toBeNull();
+    store.setNote("a", "Essai 2/10"); // redite : elle ne repart pas de zéro
+    vi.advanceTimersByTime(1);
+    expect(store.note("a")).toBe("Essai 2/10");
+    expect(store.note("b")).toBeNull();
+    expect(live).toHaveBeenCalledTimes(1);
+    expect(liste).not.toHaveBeenCalled();
+  });
+
+  it("garde l'ancienne tant que la suivante n'a pas duré, et s'efface tout de suite", () => {
+    const { store, live } = suivi();
+    store.setNote("a", "Essai 2/10"); vi.advanceTimersByTime(200);
+    store.setNote("a", "Essai 3/10"); vi.advanceTimersByTime(100);
+    expect(store.note("a")).toBe("Essai 2/10");
+    store.setNote("a", "Essai 2/10"); vi.advanceTimersByTime(500); // revenue à temps : rien ne bouge
+    expect(store.note("a")).toBe("Essai 2/10");
+    expect(live).toHaveBeenCalledTimes(1);
+    store.setNote("a", null);
+    expect(store.note("a")).toBeNull();
+    expect(live).toHaveBeenCalledTimes(2);
+    store.setNote("a", null);
+    expect(live).toHaveBeenCalledTimes(2);
+  });
+
+  it("un événement du chat l'efface, même celle qui n'est pas encore montrée", () => {
+    const { store } = suivi();
+    store.setNote("a", "Essai 2/10"); store.setNote("b", "Compaction"); vi.advanceTimersByTime(200);
+    store.update(p => ({ ...p, a: reduceHarnessEvent(p.a, { kind: "delta", text: "Je reprends" }) }));
+    expect(store.note("a")).toBeNull();
+    expect(store.note("b")).toBe("Compaction");
+    store.setNote("a", "Essai 3/10");
+    store.update(p => ({ ...p, a: reduceHarnessEvent(p.a, { kind: "delta", text: "…" }) }));
+    vi.advanceTimersByTime(1000);
+    expect(store.note("a")).toBeNull();
+  });
+});

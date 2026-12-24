@@ -4,6 +4,7 @@
 // des automatisations se lisent ici, nulle part ailleurs.
 import { annotationCards, isAnnotationLabel, NO_COMMENT, type AnnotationCard } from "./annotationCards";
 import type { DraftAttachment } from "./chatDraftStore";
+import { pastedTextAttachment } from "./composerAttachments";
 import { splitFigureEnvelopes } from "./figureEnvelope";
 import { isPastedName, pictureName } from "./pictures";
 import { chatFileLabel } from "./turnPayload";
@@ -108,39 +109,26 @@ function fileText(file: ChatFileRef): string {
   ].join("\n");
 }
 
-/** Message modifié puis renvoyé. Le tour d'origine est effacé : ses images,
- *  ses fichiers et ses collages repartent avec les nouveaux mots, à l'écran
- *  (`bubble`) comme pour l'agent (`attachments`). */
-export function resentMessage(original: AgentEvent | undefined, text: string, ts: number): {
-  bubble: UserEvent;
-  attachments: DraftAttachment[];
-} {
-  if (original?.kind !== "user") return { bubble: { kind: "user", text, ts }, attachments: [] };
+/** Pièces d'un message modifié puis renvoyé. Le tour d'origine est effacé : ses
+ *  images, ses fichiers et ses collages repartent avec les nouveaux mots, et se
+ *  montrent comme avant. */
+export function resentAttachments(original: AgentEvent | undefined): DraftAttachment[] {
+  if (original?.kind !== "user") return [];
   // Un ancien message range ses images parmi ses fichiers : chacune une fois.
   const inFiles = new Set(original.images ? [] : original.files?.flatMap((file) => (file.path ? [baseName(file.path)] : [])));
   const images = sentImages(original).filter((image) => !inFiles.has(image.name));
   // Les notes d'une figure restées dans le texte ne se répètent pas.
   const inText = new Set(sentMessage(original).figures.flatMap((figure) => (figure.envelope && figure.image ? [figure.image] : [])));
-  const { label, files, pastes } = original;
-  return {
-    bubble: {
-      kind: "user", text, ts,
-      ...(images.length ? { images } : {}),
-      ...(label && label !== AUTOMATION_LABEL ? { label } : {}),
-      ...(files?.length ? { files } : {}),
-      ...(pastes?.length ? { pastes } : {}),
-    },
-    attachments: [
-      ...images.map((image): DraftAttachment => ({
-        name: image.name, lines: null, ...(image.path ? { path: image.path } : {}),
-        text: [readable("Image jointe", image.name, image.path),
-          ...(inText.has(image) ? [] : image.notes ?? []).map((note) => `${note.n}. ${note.text}`)].join("\n"),
-      })),
-      ...(files ?? []).map((file): DraftAttachment => ({
-        name: file.name, lines: file.lines ?? null, ...(file.path ? { path: file.path } : {}), text: fileText(file),
-      })),
-      ...(pastes ?? []).flatMap((paste): DraftAttachment[] =>
-        paste.text ? [{ name: paste.name, lines: null, kind: "paste", text: paste.text }] : []),
-    ],
-  };
+  return [
+    ...images.map(({ name, path, src, notes }, i): DraftAttachment => ({
+      name, lines: null, ...(path ? { path } : {}), ...(src ? { imageUrl: src } : {}), ...(notes?.length ? { notes } : {}),
+      text: [readable("Image jointe", name, path),
+        ...(inText.has(images[i]) ? [] : notes ?? []).map((note) => `${note.n}. ${note.text}`)].join("\n"),
+    })),
+    ...(original.files ?? []).map((file): DraftAttachment => ({
+      name: file.name, lines: file.lines ?? null, ...(file.path ? { path: file.path } : {}), card: file, text: fileText(file),
+    })),
+    ...(original.pastes ?? []).flatMap((paste): DraftAttachment[] =>
+      paste.text ? [pastedTextAttachment(paste.name, paste.text)] : []),
+  ];
 }

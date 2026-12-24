@@ -145,8 +145,8 @@ fn git_files_bounded(root: &Path) -> Option<Vec<String>> {
     let canonical_root = std::fs::canonicalize(root).ok()?;
     let root = canonical_root.as_path();
     let mut command = Command::new("git");
-    // `-z` : sans lui, Git rend un nom accentué entre guillemets, en octal, et
-    // le fichier devient introuvable dans la palette et derrière « @ ».
+    // `-z` : noms bruts. Sinon Git échappe les accents, et « @ » ou la palette
+    // proposaient un fichier introuvable.
     command.args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .current_dir(root)
         .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap_or(root));

@@ -170,18 +170,10 @@ fn with_lifecycle(mut info: SidecarInfo, lifecycle: &str) -> SidecarInfo {
     info
 }
 
-fn process_alive(pid: u32) -> bool {
-    // Un PID au-delà de i32::MAX n'existe pas ; sous Linux, `kill -0 4294967295`
-    // le lit comme -1 (« tous les processus ») et réussit.
-    pid > 0
-        && pid <= i32::MAX as u32
-        && Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+/// Le serveur noté dans le verrou tourne-t-il encore ? Après un plantage ou une
+/// coupure de courant, son numéro a pu être redonné à un autre programme.
+fn server_alive(pid: u32) -> bool {
+    atelier_store::process::read(pid).is_some_and(|process| process.name == "atelier-studio-server")
 }
 
 enum LockInspection {
@@ -211,7 +203,7 @@ fn inspect_lockfile(expected_hash: &str) -> LockInspection {
         Err(_) => return LockInspection::Stale { path, info: None },
     };
     let pid = info.identity.as_ref().and_then(|health| health.pid);
-    if pid.is_some_and(|pid| !process_alive(pid)) {
+    if pid.is_some_and(|pid| !server_alive(pid)) {
         return LockInspection::Stale {
             path,
             info: Some(info),
@@ -234,14 +226,14 @@ fn terminate_stale_lock(path: PathBuf, info: Option<SidecarInfo>) {
         .and_then(|info| info.identity.as_ref())
         .and_then(|health| health.pid);
     if let Some(pid) = pid {
-        if process_alive(pid) {
-            // Best-effort: only kill a pid we previously wrote into our own lock.
+        if server_alive(pid) {
+            // Il conclut ses réponses avant de sortir ; le serveur lancé juste
+            // après l'attend (`atelier-runtime/src/instance.rs`).
             let _ = Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            // brief wait so the port frees before we re-bind
             thread::sleep(Duration::from_millis(200));
         }
     }
@@ -479,8 +471,10 @@ mod tests {
     }
 
     #[test]
-    fn process_liveness_distinguishes_current_and_impossible_pid() {
-        assert!(process_alive(std::process::id()));
-        assert!(!process_alive(u32::MAX));
+    fn un_autre_programme_n_est_jamais_pris_pour_le_serveur() {
+        let vivant = std::process::id();
+        assert!(atelier_store::process::read(vivant).is_some());
+        assert!(!server_alive(vivant));
+        assert!(!server_alive(u32::MAX));
     }
 }

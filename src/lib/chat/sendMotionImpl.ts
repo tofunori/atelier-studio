@@ -1,10 +1,9 @@
 // Mouvement de l'envoi d'un message (« B · Envol », choisi par Thierry le
-// 2026-11-09 sur maquette animée), chargé à part (voir sendMotion.ts). Trois pièces, toutes sans état React :
+// 2026-11-09 sur maquette animée), chargé à part (voir sendMotion.ts). Deux
+// pièces, sans état React (le suivi du bas vit dans readerScroll.ts) :
 //  - landAtBottom : un seul défilement vers le bas du fil, la cible étant
 //    recalculée à chaque image (rangée estimée puis mesurée, composeur qui se
 //    replie) ;
-//  - followBottom : suivi continu du bas pendant un tour (remplace les
-//    à-coups du filet, mesurés toutes les ≈ 500 ms) ;
 //  - armSendFlight / flySentBubble : le texte quitte le composeur et vole
 //    jusqu'à sa bulle, qui ne se montre qu'à l'atterrissage.
 // Durées du système (≤ 200 ms), courbe --ease-out ; rien ne bouge sous
@@ -14,11 +13,6 @@
 export const SEND_FLIGHT_MS = 180;
 /** Repli du composeur vidé par l'envoi (= --motion-standard). */
 export const COMPOSER_COLLAPSE_MS = 140;
-/** Constante de temps du suivi continu : rattrape une ligne en ≈ 3 images. */
-const FOLLOW_TAU_MS = 70;
-/** Au-delà, une position que le suivi n'a pas écrite = l'utilisateur lit plus
- * haut (même seuil que le bouton « Aller en bas » de ChatTimeline). */
-const USER_AWAY_PX = 32;
 /** Un envoi armé qui ne trouve pas sa bulle dans ce délai est abandonné
  * (relance mise en file, commande locale, pièce jointe seule…). */
 const FLIGHT_MAX_AGE_MS = 800;
@@ -64,45 +58,6 @@ export function landAtBottom(scroller: HTMLElement, onDone: () => void): () => v
   };
   frame = requestAnimationFrame(step);
   return finish;
-}
-
-/** Suivi continu du bas : chaque croissance du contenu (ResizeObserver)
- * relance une boucle d'images qui s'arrête dès que le bas est rejoint — rien
- * ne tourne quand le fil est immobile. `paused()` laisse la main à un autre
- * mouvement (atterrissage, saut de marge).
- * `data-following` porte la dernière position écrite par le suivi : un
- * événement scroll qui la retrouve est le nôtre (ChatTimeline n'affiche pas
- * « Aller en bas » pour un écart de quelques images). Toute autre position
- * vient de l'utilisateur (barre de défilement, clavier) : loin du bas, on ne
- * le ramène pas, et le bouton apparaît comme avant. */
-export function followBottom(scroller: HTMLElement, paused: () => boolean): () => void {
-  let frame = 0;
-  let last = 0;
-  const mark = () => { scroller.dataset.following = String(scroller.scrollTop); };
-  const step = (now: number) => {
-    frame = 0;
-    if (paused()) return;
-    const dt = last ? Math.min(64, now - last) : 16;
-    last = now;
-    const gap = bottomOf(scroller) - scroller.scrollTop;
-    const user = String(scroller.scrollTop) !== scroller.dataset.following;
-    if (gap <= 0.5 || (user && gap > USER_AWAY_PX)) { last = 0; return; }
-    scroller.scrollTop += gap < 1 ? gap : gap * (1 - Math.exp(-dt / FOLLOW_TAU_MS));
-    mark();
-    frame = requestAnimationFrame(step);
-  };
-  const kick = () => { if (!frame) frame = requestAnimationFrame(step); };
-  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(kick) : null;
-  observer?.observe(scroller);
-  if (scroller.firstElementChild) observer?.observe(scroller.firstElementChild);
-  mark();
-  kick();
-  return () => {
-    delete scroller.dataset.following;
-    observer?.disconnect();
-    cancelAnimationFrame(frame);
-    frame = 0;
-  };
 }
 
 type Flight = { left: number; top: number; at: number };

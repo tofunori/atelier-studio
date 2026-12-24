@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderUi } from "../../test/render";
 import type { QueuedTurn } from "../../lib/chatDraftStore";
+import { buildAnnotationBlock } from "../../lib/annotations";
 import { t } from "../../lib/i18n";
 import { QueuedTurns } from "./QueuedTurns";
 
@@ -83,5 +84,40 @@ describe("QueuedTurns", () => {
     });
     fireEvent.click(await screen.findByRole("menuitem", { name: t("queue.edit") }));
     expect(onEdit).toHaveBeenCalledWith("q-1");
+  });
+
+  it("montre ce qui a été tapé, pas le bloc d'annotations ajouté pour l'agent", () => {
+    const block = buildAnnotationBlock([{ text: "un albédo de 0,35", kind: "an", note: "vérifier" }, { text: "la figure 2", kind: "an" }]);
+    renderUi(
+      <QueuedTurns
+        turns={[queuedTurn("q-1", `${block}\n\ncorrige ces passages`), queuedTurn("q-2", block)]}
+        onSteer={vi.fn()} onEdit={vi.fn()} onRemove={vi.fn()} onReorder={vi.fn()}
+        followUpMode="queue" onFollowUpModeChange={vi.fn()}
+      />,
+    );
+    const [written, alone] = screen.getAllByTestId("queued-follow-up-row");
+    expect(written.querySelector(".queued-turn-prompt")).toHaveTextContent(/^corrige ces passages$/);
+    expect(written).not.toHaveTextContent("un albédo de 0,35");
+    expect(written).toHaveTextContent("2");
+    // rien de tapé : la rangée garde quand même un texte lisible
+    expect(alone.querySelector(".queued-turn-prompt")?.textContent?.trim()).toBeTruthy();
+  });
+
+  it("désactive Steer pour une relance qui ne peut pas partir maintenant", () => {
+    const onSteer = vi.fn();
+    renderUi(
+      <QueuedTurns
+        turns={[queuedTurn("q-1", "/compact"), queuedTurn("q-2", "précise la légende")]}
+        canSteer={(turn) => turn.id !== "q-1"}
+        onSteer={onSteer} onEdit={vi.fn()} onRemove={vi.fn()} onReorder={vi.fn()}
+        followUpMode="queue" onFollowUpModeChange={vi.fn()}
+      />,
+    );
+    const [held, ready] = screen.getAllByRole("button", { name: t("queue.send-now") });
+    expect(held).toBeDisabled();
+    fireEvent.click(held);
+    expect(onSteer).not.toHaveBeenCalled();
+    fireEvent.click(ready);
+    expect(onSteer).toHaveBeenCalledWith("q-2");
   });
 });

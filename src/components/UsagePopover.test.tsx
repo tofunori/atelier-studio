@@ -33,7 +33,7 @@ it("une rangée par fenêtre, avec sa part et sa remise à zéro", () => {
     claude: { kind: "limits", ts: now, stale_s: 20, data: {
       primary: { used_percent: 42, resets_at: now / 1000 + 60 }, secondary: { used_percent: 87, resets_at: now / 1000 + 5 * 86_400 },
     } },
-    grok: { kind: "limits", ts: now, stale_s: 7200, label: "SuperGrok", data: { primary: { used_percent: 12, window_minutes: 10_080, resets_at: now / 1000 - 60 }, secondary: null } },
+    codex: { kind: "limits", ts: now, stale_s: 7200, label: "Pro", data: { primary: { used_percent: 12, window_minutes: 10_080, resets_at: now / 1000 - 60 }, secondary: null } },
     kimi: null,
     opencode: { kind: "ledger" },
   } });
@@ -42,9 +42,9 @@ it("une rangée par fenêtre, avec sa part et sa remise à zéro", () => {
   expect(within(claude).getAllByRole("listitem").map(plain)[1]).toMatch(/^Semaine87 %\S+ \d\d h \d\d$/);
   expect(within(claude).getByRole("meter", { name: "Claude · Semaine" }).getAttribute("data-tone")).toBe("error");
   expect(claude.querySelector("h3")!.textContent).toBe("Claude");
-  // la seule fenêtre de Grok est d'une semaine, et son relevé date
-  const grok = within(shown()).getByRole("region", { name: "Grok" });
-  expect(plain(grok)).toBe("GrokSuperGrok · mis à jour il y a 2 hSemaineremis à zéro");
+  // une seule fenêtre, d'une semaine, rangée à la première place, et un relevé qui date
+  const codex = within(shown()).getByRole("region", { name: "Codex" });
+  expect(plain(codex)).toBe("CodexPro · mis à jour il y a 2 hSemaineremis à zéro");
   expect(within(shown()).getByText("Quota non communiqué : Kimi, OpenCode")).toBeTruthy();
 });
 

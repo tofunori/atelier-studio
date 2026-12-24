@@ -61,6 +61,8 @@ impl QaTurn {
 pub struct InteractionWaiter {
     pub thread_id: String,
     pub tx: oneshot::Sender<Value>,
+    /// Ce qu'y répondre permettrait. `None` : elle attend toujours un clic.
+    pub(crate) accord: Option<crate::permissions::Accord>,
 }
 
 pub struct AgentDelivery {
@@ -118,6 +120,7 @@ struct Inner {
     qa_turns: std::sync::Mutex<HashMap<String, Arc<QaTurn>>>,
     retitle_running: AtomicBool,
     goal_events_started: AtomicBool,
+    fermeture: AtomicBool,
     /// Capability grants for atelier-agent-mcp (plan 057) — ephemeral, hashed.
     capabilities: Mutex<CapabilityRegistry>,
     /// Durable inter-agent mailbox (plan 057).
@@ -202,13 +205,8 @@ impl AppState {
             Err(error) => tracing::warn!(%error, "integrations.json non créé"),
         }
         let providers = std::sync::RwLock::new(build_registry(&paths.app_dir));
-        // Purge ghost "running" status from previous process (Node index.mjs boot).
         let mut threads = threads;
-        for t in threads.list() {
-            if t.status == "running" {
-                let _ = threads.upsert(serde_json::json!({"id": t.id, "status": "idle"}), true);
-            }
-        }
+        crate::send::refermer_les_coupures(&mut threads, &journal, &receipts);
         let state = Self {
             inner: Arc::new(Inner {
                 ws_budget: Arc::new(crate::ws_dispatch::Budget::default()),
@@ -245,6 +243,7 @@ impl AppState {
                 qa_turns: std::sync::Mutex::new(HashMap::new()),
                 retitle_running: AtomicBool::new(false),
                 goal_events_started: AtomicBool::new(false),
+                fermeture: AtomicBool::new(false),
                 capabilities: Mutex::new(CapabilityRegistry::new()),
                 mailbox: Mutex::new(mailbox),
                 delivery_tx,
@@ -269,6 +268,12 @@ impl AppState {
                 while let Some((id, event)) = rx.recv().await {
                     let Some(inner) = weak.upgrade() else { break; };
                     let state = AppState { inner };
+                    if event["kind"] == "native_turn" {
+                        let texte = |cle: &str| event[cle].as_str().unwrap_or_default().to_string();
+                        let (session, objectif) = (texte("__nativeSessionId"), texte("objective"));
+                        tokio::spawn(crate::send::natif::suivre(state, id, session, objectif));
+                        continue;
+                    }
                     let exists = state.threads().lock().await.get(&id).map(|t| t.provider == "codex").unwrap_or(false);
                     if exists { crate::goals::emit_native(&state, &id, event).await; }
                 }
@@ -425,6 +430,15 @@ impl AppState {
         &self.inner.paths.app_dir
     }
 
+    /// Le serveur se ferme : plus aucun tour ne s'ouvre.
+    pub(crate) fn annoncer_la_fermeture(&self) {
+        self.inner.fermeture.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn en_fermeture(&self) -> bool {
+        self.inner.fermeture.load(Ordering::SeqCst)
+    }
+
     pub fn harness(&self) -> &HarnessManager {
         &self.inner.harness
     }
@@ -436,6 +450,16 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(id)
             .cloned()
+    }
+
+    pub(crate) fn providers(&self) -> Vec<Arc<dyn Provider>> {
+        self.inner
+            .providers
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Détecte les CLI d'agents apparus depuis le lancement et les ajoute ;
@@ -539,6 +563,15 @@ impl AppState {
             .get_mut()
             .unwrap()
             .insert(provider.id().to_string(), Arc::new(provider));
+        self
+    }
+
+    /// Installe un fournisseur écrit par le test lui-même.
+    #[cfg(test)]
+    pub(crate) fn with_test_dyn(mut self, provider: Arc<dyn atelier_providers::Provider>) -> Self {
+        let inner = Arc::get_mut(&mut self.inner)
+            .expect("test providers must be installed before AppState is cloned");
+        inner.providers.get_mut().unwrap().insert(provider.id().to_string(), provider);
         self
     }
 

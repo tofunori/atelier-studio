@@ -35,7 +35,7 @@ async fn request(state: &GatewayState, device: &str, mut query: Value, expected:
     query["requestId"] = json!(request_id);
     // Bounds connection setup AND the collectors, which can visit three hosts.
     tokio::time::timeout(std::time::Duration::from_secs(90), async {
-        let mut socket = read_socket(state, &format!("{device}-compute-{request_id}")).await?;
+        let mut socket = read_socket(state, &format!("{device}-compute-{request_id}"), None).await?;
         socket.send(Message::Text(query.to_string().into())).await.map_err(|_| unavailable())?;
         while let Some(Ok(frame)) = socket.next().await {
             if let Message::Text(text) = frame {

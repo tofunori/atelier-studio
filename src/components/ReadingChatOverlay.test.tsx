@@ -30,6 +30,18 @@ it('renders a table and a link like the conversation does', () => {
   expect(fireEvent.click(screen.getByRole('link',{name:'Khan'}))).toBe(false);
   expect(openUrl).toHaveBeenCalledWith('https://example.org/khan');
 });
+it('shows the answer while it is being written', () => {
+  const {props}=setup();
+  fireEvent.click(screen.getByRole('button',{name:'Dernière réponse'}));
+  act(()=>props.store.update(prev=>({...prev,a:[...prev.a,{kind:'user',text:'Et ensuite ?'},{kind:'streaming',text:'La neige'}]})));
+  // Only the text grows: the thread's displayed list is not published again.
+  act(()=>props.store.update(prev=>({...prev,a:[...prev.a.slice(0,-1),{kind:'streaming',text:'La neige fond en juin.'}]})));
+  // Words being written are split into spans: read the whole region.
+  const answer = () => screen.getByRole('region',{name:'Dernière réponse'}).textContent;
+  expect(answer()).toBe('La neige fond en juin.');
+  act(()=>props.store.update(prev=>({...prev,a:[...prev.a.slice(0,-1),{kind:'text',text:'La neige fond en juillet.'}]})));
+  expect(answer()).toBe('La neige fond en juillet.');
+});
 it('separates annotation-only sends, normal sends and removal from draft', () => {
   const {props}=setup();
   fireEvent.click(screen.getByRole('button',{name:'Envoyer les annotations'}));

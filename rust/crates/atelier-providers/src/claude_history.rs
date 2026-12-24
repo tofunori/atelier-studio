@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::claude_parse::{bounded_input, normalize_tool_result, tool_detail};
+use crate::claude_parse::{tool_detail, tool_result};
+use crate::tool_output::bounded_input;
 
 /// Un id de session ou d'agent ne sert qu'à composer un chemin : rien d'autre
 /// que des lettres, chiffres, `-` et `_`.
@@ -121,7 +122,6 @@ pub fn claude_subagent_events(jsonl: &str) -> Vec<Value> {
                     let Some(tool) = pending.remove(id) else {
                         continue;
                     };
-                    let (output, truncated, length) = normalize_tool_result(block);
                     let failed = block
                         .get("is_error")
                         .and_then(Value::as_bool)
@@ -129,15 +129,12 @@ pub fn claude_subagent_events(jsonl: &str) -> Vec<Value> {
                     let mut event = json!({
                         "kind": "tool_update", "id": id, "name": tool.name, "detail": tool.detail,
                         "input": tool.input, "source": tool.source,
-                        "status": if failed { "failed" } else { "completed" }, "output": output, "ts": ts,
+                        "status": if failed { "failed" } else { "completed" }, "ts": ts,
                     });
                     if let (Some(start), Some(end)) = (tool.started, ts) {
                         event["durationMs"] = json!(end.saturating_sub(start));
                     }
-                    if truncated {
-                        event["truncated"] = json!(true);
-                        event["outputLength"] = json!(length);
-                    }
+                    tool_result(block).put(&mut event);
                     out.push(event);
                 }
             }

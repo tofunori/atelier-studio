@@ -3,19 +3,23 @@
 //! Extrait de `kimi.rs` sans changement de comportement pour Kimi : livre de
 //! sessions par génération, lecture des `configOptions`, modes de session
 //! standard, blocs de prompt (texte, images, liens), verdict de permission,
-//! rejeu d'une session chargée vers l'historique Atelier, et sonde
-//! d'annulation avec escalade optionnelle du Stop.
+//! rejeu d'une session chargée vers l'historique Atelier, attente d'un tour
+//! avec l'escalade du Stop, et fin du tour.
 //!
 //! Ce module ne connaît aucun CLI : chaque provider lui passe son libellé
 //! (« Kimi », « Antigravity »…) pour les messages, et son propre mapper de
 //! `session/update` pour le rejeu.
 
-use crate::acp_map::TurnCtx;
+use crate::acp_map::{map_prompt_result, TurnCtx, TurnEmitter};
 use crate::acp_rpc::{AcpRpcError, AcpServer};
+use crate::failure_text::{empty, silent, unserved};
+use crate::traits::SendResult;
+use crate::turn_idle::{with_idle_timeout, TurnActivity};
 use base64::Engine as _;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
@@ -30,10 +34,14 @@ pub(crate) struct SessionBook {
     /// l'empreinte des `mcpServers` déclarés à l'ouverture : la session n'a
     /// besoin d'être rouverte que si cette déclaration a changé.
     opened: HashMap<String, u64>,
-    /// Sessions refusées au resume (session disparue) : le tour suivant
-    /// repart sur `session/new` (jamais de création silencieuse dans le MÊME
-    /// tour).
-    invalid: HashSet<String>,
+}
+
+/// Issue de l'ouverture de la session d'un tour.
+pub(crate) enum Ouverture {
+    Prete(String),
+    /// L'agent ne connaît plus cette session : le tour rend
+    /// `SendResult::session_gone`, le runtime en rouvre une avec l'historique.
+    Perdue(String),
 }
 
 impl SessionBook {
@@ -68,14 +76,6 @@ impl SessionBook {
     /// la rouvrira au lieu de prendre la voie rapide.
     pub(crate) fn forget(&mut self, sid: &str) {
         self.opened.remove(sid);
-    }
-
-    pub(crate) fn mark_invalid(&mut self, sid: &str) {
-        self.invalid.insert(sid.to_string());
-    }
-
-    pub(crate) fn is_invalid(&self, sid: &str) -> bool {
-        self.invalid.contains(sid)
     }
 }
 
@@ -268,6 +268,18 @@ pub(crate) fn image_block(path: &str, max_bytes: u64, label: &str) -> Result<Val
 /// Inputs structurés Atelier → content blocks ACP. Un input invalide échoue
 /// AVANT le prompt (jamais de drop silencieux) ; skills et mentions passent en
 /// `resource_link` file:// que l'agent résout localement.
+/// La commande que ce message demande : « /nom … ».
+pub(crate) fn command_name(message: &str) -> Option<&str> {
+    message.trim_start().strip_prefix('/')?.split(char::is_whitespace).next()
+}
+
+/// Un message qui commence par « / » sans demander de commande, un chemin par
+/// exemple. Un agent peut le jeter sans un mot (vérifié avec OpenCode) : il part
+/// derrière quelques mots.
+pub(crate) fn not_a_command(message: &str) -> String {
+    format!("User message:\n{message}")
+}
+
 pub(crate) fn build_prompt_blocks(
     prompt: &str,
     inputs: Option<&Vec<Value>>,
@@ -553,7 +565,20 @@ pub(crate) fn replay_to_history(updates: &[Value], map_tool: UpdateMapper) -> Ve
                 flush(&mut events, &mut user, "user");
                 flush(&mut events, &mut think, "thinking");
                 flush(&mut events, &mut text, "text");
-                events.extend(map_tool(u, &mut ctx));
+                let shown = map_tool(u, &mut ctx).into_iter().filter(|event| event["kind"] != "drafting");
+                for event in shown {
+                    // Chaque message rend la rangée entière : la dernière
+                    // remplace les précédentes, à leur place.
+                    let row = |other: &&mut Value| {
+                        event["kind"] == "tool_update"
+                            && other["kind"] == "tool_update"
+                            && other["id"] == event["id"]
+                    };
+                    match events.iter_mut().rev().find(row) {
+                        Some(earlier) => *earlier = event,
+                        None => events.push(event),
+                    }
+                }
             }
             _ => {}
         }
@@ -565,52 +590,143 @@ pub(crate) fn replay_to_history(updates: &[Value], map_tool: UpdateMapper) -> Ve
 }
 
 // ---------------------------------------------------------------------------
-// Stop et escalade (G6)
+// Attente d'un tour, Stop et escalade (G6)
 // ---------------------------------------------------------------------------
 
-/// Escalade du Stop quand `session/cancel` reste sans effet : `session/close`
-/// après `close_after`. Jamais d'arrêt du process ACP depuis ici : il porte
-/// les tours des AUTRES fils (et un respawn pendant l'attente serait tué par
-/// erreur) ; un CLI réellement figé reste l'affaire du filet d'inactivité.
-/// `closed` passe à `true` quand le close est parti : l'appelant oublie alors
-/// la session (`SessionBook::forget`) pour que le tour suivant la rouvre.
-#[derive(Debug, Clone)]
-pub(crate) struct StopEscalation {
-    pub close_after: Duration,
-    pub closed: Arc<std::sync::atomic::AtomicBool>,
+/// Sonde du Stop pendant l'attente.
+const STOP_POLL: Duration = Duration::from_millis(250);
+
+/// Délai pour fermer une session, puis pour rendre le prompt qu'elle portait.
+const CLOSE_PATIENCE: Duration = Duration::from_secs(2);
+
+/// Fin d'un `session/prompt`.
+pub(crate) struct FinDuPrompt {
+    /// `Err` : agent muet pendant toute cette fenêtre d'inactivité. Un Stop
+    /// ignoré finit comme un Stop obéi.
+    pub reponse: Result<Result<Value, AcpRpcError>, Duration>,
+    /// Session fermée en route : l'oublier, le tour suivant la rouvrira.
+    pub fermee: bool,
+    /// Stop ignoré par un process qui sert d'autres fils : l'agent travaille
+    /// peut-être encore.
+    pub incertaine: bool,
 }
 
-/// Sonde d'annulation d'un tour. Sans escalade (Kimi) : UNE notification
-/// `session/cancel`, le prompt en cours se résout ensuite avec
-/// `stopReason:"cancelled"`. Avec escalade : la tâche reste en vie après le
-/// cancel et envoie `session/close` si le prompt ne s'est toujours pas
-/// résolu ; l'appelant l'interrompt (`abort`) dès que le prompt s'est résolu.
-pub(crate) fn spawn_cancel_watcher(
-    acp: AcpServer,
-    sid: String,
-    is_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
-    escalation: Option<StopEscalation>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            if is_cancelled() {
-                acp.notify("session/cancel", json!({"sessionId": sid}))
-                    .await;
-                break;
+/// Envoie le prompt et attend la fin du tour. Un Stop part en `session/cancel`,
+/// et le prompt se résout avec `stopReason:"cancelled"`. Sinon la session est
+/// fermée, puis le process arrêté, sauf s'il sert un autre fil. Un agent muet
+/// est arrêté de même : il ne répondrait pas non plus au tour suivant.
+pub(crate) async fn prompt(
+    acp: &AcpServer,
+    sid: &str,
+    prompt: Value,
+    idle: Duration,
+    activity: &TurnActivity,
+    is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+) -> FinDuPrompt {
+    let cancel = || acp.notify("session/cancel", json!({"sessionId": sid}));
+    let fermee = AtomicBool::new(false);
+    let stop = async {
+        while !is_cancelled() {
+            tokio::time::sleep(STOP_POLL).await;
+        }
+        cancel().await;
+        tokio::time::sleep(acp.stop_patience()).await;
+        fermee.store(true, Ordering::SeqCst);
+        match tokio::time::timeout(CLOSE_PATIENCE, close_session(acp, sid)).await {
+            Ok(Ok(())) => tokio::time::sleep(CLOSE_PATIENCE).await,
+            // Cet agent ne sait pas fermer une session.
+            Ok(Err(_)) => fermee.store(false, Ordering::SeqCst),
+            Err(_) => {}
+        }
+    };
+    let request = acp.request("session/prompt", json!({"sessionId": sid, "prompt": prompt}), None);
+    let reponse = tokio::select! {
+        biased;
+        reponse = with_idle_timeout(request, idle, activity) => Some(reponse),
+        () = stop => None,
+    };
+    let mut incertaine = false;
+    let reponse = match reponse {
+        Some(Ok(reponse)) => Ok(reponse),
+        Some(Err(())) => {
+            if !acp.shutdown_if_alone().await {
+                cancel().await;
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            Err(idle)
         }
-        let Some(esc) = escalation else {
-            return;
-        };
-        let generation = acp.generation();
-        tokio::time::sleep(esc.close_after).await;
-        if acp.generation() != generation {
-            return; // process remplacé : la session n'existe plus de toute façon
+        None => {
+            incertaine = !acp.shutdown_if_alone().await;
+            Ok(Ok(json!({"stopReason": "cancelled"})))
         }
-        esc.closed
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = close_session(&acp, &sid).await;
+    };
+    FinDuPrompt { reponse, fermee: fermee.load(Ordering::SeqCst), incertaine }
+}
+
+/// Pourquoi un tour n'a pas donné de réponse.
+pub(crate) enum Echec<'a> {
+    /// Aucun signe de vie pendant ce temps, et ce qu'on sait de son modèle.
+    Muet(Duration, Option<&'a str>),
+    Refus(&'a AcpRpcError),
+    /// L'agent dit avoir fini, et n'a montré que des pensées.
+    Vide,
+}
+
+impl Echec<'_> {
+    /// La phrase commune à tous les agents.
+    pub(crate) fn dit_par(&self, agent: &str) -> String {
+        match self {
+            Self::Muet(idle, None) => silent(agent, *idle),
+            Self::Muet(idle, Some(cause)) => unserved(agent, *idle, cause),
+            Self::Refus(error) => error.told_by(agent),
+            Self::Vide => empty(agent),
+        }
+    }
+}
+
+/// Clôt le tour : ce qu'il restait à montrer, puis sa fin. `phrase` dit un échec
+/// quand l'agent en sait plus que la phrase commune.
+pub(crate) fn conclure(
+    sid: String,
+    fin: FinDuPrompt,
+    tour: &StdMutex<(TurnCtx, TurnEmitter)>,
+    agent: &str,
+    phrase: impl FnOnce(Echec<'_>) -> String,
+) -> SendResult {
+    let mut tour = tour.lock().unwrap_or_else(|e| e.into_inner());
+    let (ctx, emitter) = &mut *tour;
+    let done = match &fin.reponse {
+        Ok(Ok(result)) => {
+            let mut done = map_prompt_result(result, ctx, agent);
+            if done["ok"] == true && done["status"] != "cancelled" && !emitter.answered() {
+                done["ok"] = json!(false);
+                done["result"] = json!(phrase(Echec::Vide));
+            }
+            done
+        }
+        Ok(Err(error)) => json!({"kind": "error", "message": phrase(Echec::Refus(error))}),
+        Err(idle) => json!({"kind": "error", "message": phrase(Echec::Muet(*idle, ctx.trouble.as_deref()))}),
+    };
+    let ok = done["ok"] == true;
+    if ok && done["status"] != "cancelled" {
+        emitter.flush();
+    } else {
+        emitter.flush_unfinished();
+    }
+    if fin.incertaine {
+        emitter.emit(arret_non_confirme(agent));
+    }
+    let error = done["message"].as_str().or(done["result"].as_str()).filter(|_| !ok).map(str::to_string);
+    emitter.finish(done);
+    SendResult { session_id: Some(sid), ok, error }
+}
+
+/// Avis dans le fil : le tour est clos, mais rien ne dit que l'agent a cessé.
+pub(crate) fn arret_non_confirme(agent: &str) -> Value {
+    json!({
+        "kind": "tool",
+        "name": "__notice",
+        "detail": format!("{agent} n'a pas confirmé l'arrêt : il travaille peut-être encore en arrière-plan."),
+        "tone": "warning",
     })
 }
 
@@ -631,10 +747,8 @@ mod tests {
         let mut book = SessionBook::default();
         assert!(book.reset_if_respawned(1));
         book.mark_open("s1", 42);
-        book.mark_invalid("s2");
         assert!(book.is_open_with("s1", 42));
         assert!(!book.is_open_with("s1", 43));
-        assert!(book.is_invalid("s2"));
         assert!(
             !book.reset_if_respawned(1),
             "même génération : rien ne bouge"
@@ -645,7 +759,83 @@ mod tests {
         book.mark_open("s1", 42);
         assert!(book.reset_if_respawned(2));
         assert!(!book.is_open_with("s1", 42));
-        assert!(!book.is_invalid("s2"));
+    }
+
+    /// Clôt un tour où l'agent a envoyé `dits` : ce qu'on en voit après, et son
+    /// issue.
+    fn cloture(dits: &[Value], reponse: Result<Result<Value, AcpRpcError>, Duration>) -> (Vec<Value>, SendResult) {
+        let vus: Arc<StdMutex<Vec<Value>>> = Arc::default();
+        let ecrit = Arc::clone(&vus);
+        let mut emitter = TurnEmitter::new(Arc::new(move |event| ecrit.lock().unwrap().push(event)));
+        dits.iter().for_each(|event| emitter.emit(event.clone()));
+        vus.lock().unwrap().clear();
+        let tour = StdMutex::new((TurnCtx::default(), emitter));
+        let fin = FinDuPrompt { reponse, fermee: false, incertaine: false };
+        let issue = conclure("s1".into(), fin, &tour, "OpenCode", |echec| echec.dit_par("OpenCode"));
+        let vus = std::mem::take(&mut *vus.lock().unwrap());
+        (vus, issue)
+    }
+
+    fn fini(raison: &str) -> Result<Result<Value, AcpRpcError>, Duration> {
+        Ok(Ok(json!({ "stopReason": raison })))
+    }
+
+    #[test]
+    fn une_reponse_sans_rien_que_des_pensees_se_signale() {
+        let pensee = json!({"kind": "thinking_delta", "text": "Voyons."});
+        let (vus, issue) = cloture(&[pensee.clone()], fini("end_turn"));
+        assert_eq!(vus[0], json!({"kind": "thinking", "text": "Voyons."}));
+        assert_eq!((&vus[1]["kind"], &vus[1]["ok"]), (&json!("done"), &json!(false)));
+        assert!(!issue.ok && issue.error.unwrap().starts_with("OpenCode n'a rien répondu."));
+        // Un texte ou un outil suffisent, et un Stop n'est pas une réponse vide.
+        let texte = json!({"kind": "delta", "text": "Bonjour."});
+        let outil = json!({"kind": "tool_update", "toolCallId": "t1", "status": "completed"});
+        for (dits, raison) in [(texte, "end_turn"), (outil, "end_turn"), (pensee, "cancelled")] {
+            let (vus, issue) = cloture(&[dits], fini(raison));
+            assert_eq!((vus.last().unwrap()["ok"] == true, issue.ok, issue.error), (true, true, None), "{raison}");
+        }
+    }
+
+    /// L'agent recommençait sa réponse quand elle s'est terminée sans suite : ce
+    /// qu'on en avait lu reste à l'écran.
+    #[test]
+    fn un_debut_abandonne_reste_quand_rien_ne_l_a_remplace() {
+        let dits = [json!({"kind": "delta", "text": "Un début"}), json!({"kind": crate::acp_map::RESTART})];
+        let refus = AcpRpcError { code: Some(-32603), message: "Internal error: quota épuisé".into(), data: None, transport: false };
+        for (reponse, genre) in [(fini("cancelled"), "done"), (Ok(Err(refus)), "error"), (Err(Duration::from_secs(600)), "error")] {
+            let (vus, issue) = cloture(&dits, reponse);
+            assert_eq!(vus.len(), 1, "{vus:?}");
+            assert_eq!(vus[0]["kind"], genre);
+            assert_eq!(issue.error.as_deref(), vus[0]["message"].as_str());
+        }
+    }
+
+    async fn stop_ignore(acp: &AcpServer, sid: &str) -> FinDuPrompt {
+        let question = json!([{"type": "text", "text": "[hang]"}]);
+        let activity = TurnActivity::new();
+        let attente = prompt(acp, sid, question, Duration::from_secs(600), &activity, &|| true);
+        tokio::time::timeout(Duration::from_secs(8), attente).await.expect("le Stop doit finir le tour")
+    }
+
+    #[tokio::test]
+    async fn un_agent_qui_ignore_le_stop_est_arrete_sauf_s_il_sert_un_autre_fil() {
+        let node = std::path::PathBuf::from("node");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_kimi_acp.mts");
+        let mut acp = AcpServer::new("sourd");
+        acp.set_stop_patience(Duration::from_millis(100));
+        let args = [script.to_string(), "nominal".to_string()];
+        acp.ensure(&node, &args, json!({"protocolVersion": 1})).await.unwrap();
+        let session = acp.request("session/new", json!({"cwd": "/tmp", "mcpServers": []}), None).await.unwrap();
+        let sid = session["sessionId"].as_str().unwrap();
+
+        let _tour = acp.tour();
+        let voisin = acp.tour();
+        let fin = stop_ignore(&acp, sid).await;
+        assert!(fin.incertaine && acp.is_alive().await, "le tour voisin garde son agent");
+        drop(voisin);
+        let fin = stop_ignore(&acp, sid).await;
+        assert!(!fin.incertaine && !acp.is_alive().await);
+        assert_eq!(fin.reponse.unwrap().unwrap()["stopReason"], "cancelled");
     }
 
     #[test]

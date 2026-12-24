@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { parseAnnotationBlock } from "./annotations";
 import { parseLiveContext, type LiveContext } from "./liveContext";
 import type { ChatReviewRef } from "./reviewSession";
+import type { ChatFileRef } from "./ws";
 
 const STORAGE_KEY = "atelier-studio.chat-drafts:v1";
 const SCHEMA_VERSION = 1;
@@ -11,6 +13,8 @@ export type DraftAttachment = {
   lines: string | null;
   text: string;
   imageUrl?: string;
+  /** Image collée que le serveur enregistre : elle n'a pas encore de fichier. */
+  saving?: true;
   pdfAnnotation?: { origin: string; rel: string; id: string };
   path?: string;
   kind?: "file" | "folder" | "zotero" | "quote" | "paste" | "appsnap" | "review" | "link";
@@ -25,6 +29,8 @@ export type DraftAttachment = {
   /** Figure annotée depuis la galerie : badges numérotés de l'image. */
   notes?: { n: number; text: string }[];
   preview?: { title: string; rows: { label: string; value: string }[] };
+  /** Pièce reprise d'un message déjà envoyé : la carte qu'elle y avait. */
+  card?: ChatFileRef;
 };
 
 export type QueuedTurn = {
@@ -34,6 +40,8 @@ export type QueuedTurn = {
   model: string;
   effort: string;
   permissionMode: string;
+  /** En mode Plan, le mode que le plan accepté reprendra. */
+  permissionModeBeforePlan?: string;
   /** Niveau de service Codex résolu à la mise en file (Fast = priority). */
   fastMode: boolean;
   attachments: DraftAttachment[];
@@ -54,6 +62,11 @@ export type QueuedTurn = {
   /** Contexte vivant capturé à la mise en file : c'est lui qui part, pas
    * celui de l'onglet focalisé au moment du flush. */
   liveContext?: LiveContext;
+  /** Texte montré dans la bulle quand il diffère de celui qui part. */
+  display?: string;
+  /** Message destiné au tour en cours (Steer) et retenu par une coupure de la
+   * connexion : au retour il rejoint le tour, sans en attendre la fin. */
+  steer?: boolean;
 };
 
 export type FollowUpMode = "queue" | "steer";
@@ -117,11 +130,13 @@ function normalizeQueuedTurn(value: unknown): QueuedTurn | null {
         ...(typeof item.autoReview.autofix === "boolean" ? { autofix: item.autoReview.autofix } : {}),
       }
     : null;
-  const { liveContext: rawLiveContext, ...rest } = item;
+  const { liveContext: rawLiveContext, display, steer, ...rest } = item;
   const liveContext = parseLiveContext(rawLiveContext);
   return {
     ...rest,
     ...(liveContext ? { liveContext } : {}),
+    ...(typeof display === "string" ? { display } : {}),
+    ...(steer === true ? { steer: true } : {}),
     id: item.id!,
     prompt: item.prompt!,
     provider: item.provider!,
@@ -182,11 +197,12 @@ export function loadChatDrafts(storage: Pick<Storage, "getItem"> = localStorage)
   }
 }
 
-function persistableAttachment(attachment: DraftAttachment): DraftAttachment {
+export function persistableAttachment(attachment: DraftAttachment): DraftAttachment {
   // Le PNG AppSnap est déjà sauvegardé dans le dossier privé de l'app. Son
   // object URL appartient au WebView courant et doit être recréée au chargement.
-  // Les data URLs ordinaires restent aussi exclues pour préserver le quota.
-  if (attachment.kind !== "appsnap" && !attachment.imageUrl?.startsWith("data:")) return attachment;
+  // De même pour une image collée (useAppSnapPreviews) ; une data URL viderait
+  // le quota.
+  if (attachment.kind !== "appsnap" && !/^(?:blob|data):/.test(attachment.imageUrl ?? "")) return attachment;
   const { imageUrl: _imageUrl, ...rest } = attachment;
   return rest;
 }
@@ -194,10 +210,11 @@ function persistableAttachment(attachment: DraftAttachment): DraftAttachment {
 export function serializeChatDrafts(drafts: Record<string, ChatDraft>): string {
   const persisted: Record<string, ChatDraft> = {};
   for (const [key, draft] of Object.entries(drafts)) {
-    if (!draft.prompt && !draft.attachments.length && !draft.queuedTurns.length && draft.followUpMode === "queue") continue;
+    const attachments = draft.attachments.filter((attachment) => !attachment.saving);
+    if (!draft.prompt && !attachments.length && !draft.queuedTurns.length && draft.followUpMode === "queue") continue;
     persisted[key] = {
       ...draft,
-      attachments: draft.attachments.map(persistableAttachment),
+      attachments: attachments.map(persistableAttachment),
       queuedTurns: draft.queuedTurns.map((turn) => ({
         ...turn,
         attachments: turn.attachments.map(persistableAttachment),
@@ -323,6 +340,15 @@ export function useChatDraftStore(activeKey: string) {
     }));
   }, [updateDraft]);
 
+  /** La réponse en cours passe à une nouvelle étape : le premier message qui
+   * attend y entre, sans attendre qu'elle finisse. */
+  const steerNextQueuedTurn = useCallback((key: string) => {
+    if (!draftsRef.current[key]?.queuedTurns.length) return;
+    updateDraft(key, (draft) => ({
+      ...draft, queuedTurns: draft.queuedTurns.map((turn, index) => index ? turn : { ...turn, steer: true }),
+    }));
+  }, [updateDraft]);
+
   const reorderQueuedTurn = useCallback((key: string, draggedId: string, targetId: string) => {
     if (draggedId === targetId) return;
     updateDraft(key, (draft) => {
@@ -336,18 +362,60 @@ export function useChatDraftStore(activeKey: string) {
     });
   }, [updateDraft]);
 
+  /** Rend au champ un message qui n'est pas parti : son texte et ses pièces
+   * reviennent dans SA conversation, devant ce qui a été tapé entre-temps. Le
+   * bloc d'annotations ajouté à l'envoi reste dehors : les annotations sont
+   * encore posées dans la conversation, il sera refait. */
+  const giveBack = useCallback((key: string, turn: Pick<QueuedTurn, "prompt" | "attachments">) => {
+    const text = parseAnnotationBlock(turn.prompt)?.tail ?? turn.prompt;
+    const typed = prompts.get(key);
+    if (typed !== text) prompts.set(key, typed.trim() && text ? `${text}\n\n${typed}` : text || typed);
+    const { attachments } = turn;
+    if (attachments.length) updateDraft(key, (draft) => ({
+      ...draft,
+      attachments: [...attachments, ...draft.attachments.filter((entry) => !attachments.includes(entry))],
+    }));
+  }, [prompts, updateDraft]);
+
+  /** « Modifier » un message en attente : il quitte la file pour le champ. Ce
+   * qui s'y écrivait déjà reste, à la suite. */
   const restoreQueuedTurn = useCallback((key: string, id: string) => {
     // lu dans le ref, pas dans l'updater : React peut différer ce dernier
     const restored = draftsRef.current[key]?.queuedTurns.find((turn) => turn.id === id) ?? null;
     if (!restored) return null;
-    prompts.set(key, restored.prompt);
-    updateDraft(key, (draft) => ({
-      ...draft,
-      attachments: restored.attachments,
-      queuedTurns: draft.queuedTurns.filter((turn) => turn.id !== id),
-    }));
+    removeQueuedTurn(key, id);
+    giveBack(key, restored);
     return restored;
-  }, [prompts, updateDraft]);
+  }, [giveBack, removeQueuedTurn]);
+
+  /** La conversation a changé d'agent : les messages qui attendaient et que
+   * `follows` désigne partent avec elle, dans le même ordre. */
+  const moveQueuedTurns = useCallback((from: string, to: string, follows: (turn: QueuedTurn) => boolean) => {
+    const moved = (draftsRef.current[from]?.queuedTurns ?? []).filter(follows);
+    if (from === to || !moved.length) return;
+    const ids = new Set(moved.map((turn) => turn.id));
+    updateDraft(from, (draft) => ({ ...draft, queuedTurns: draft.queuedTurns.filter((turn) => !ids.has(turn.id)) }));
+    updateDraft(to, (draft) => ({ ...draft, queuedTurns: [...draft.queuedTurns, ...moved] }));
+  }, [updateDraft]);
+
+  /** Conversation supprimée : rien de ce qui y attendait ne doit repartir. */
+  const forgetDraft = useCallback((key: string) => {
+    prompts.set(key, "");
+    setDrafts((current) => {
+      if (!current[key]) return current;
+      const { [key]: _forgotten, ...rest } = current;
+      return rest;
+    });
+  }, [prompts]);
+
+  /** La conversation n'a pas pu naître : ce qu'on y avait tapé, joint et mis
+   * en attente retourne à celle d'où elle venait. */
+  const moveDraft = useCallback((from: string, to: string) => {
+    moveQueuedTurns(from, to, () => true);
+    const attachments = draftsRef.current[from]?.attachments ?? [];
+    giveBack(to, { prompt: prompts.get(from), attachments });
+    forgetDraft(from);
+  }, [forgetDraft, giveBack, moveQueuedTurns, prompts]);
 
   const flush = useCallback(() => {
     try { localStorage.setItem(STORAGE_KEY, serializeChatDrafts(withPrompts(draftsRef.current, prompts))); } catch { /* quota/webview restreinte */ }
@@ -384,8 +452,13 @@ export function useChatDraftStore(activeKey: string) {
     updateDraft,
     enqueueTurn,
     removeQueuedTurn,
+    steerNextQueuedTurn,
     reorderQueuedTurn,
     restoreQueuedTurn,
+    moveQueuedTurns,
+    giveBack,
+    forgetDraft,
+    moveDraft,
     flush,
   };
 }

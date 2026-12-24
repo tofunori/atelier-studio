@@ -174,3 +174,44 @@ describe("reduceHarnessEvent — snapshots en retard", () => {
     expect(merged.some((event) => event.kind === "tool_update")).toBe(true);
   });
 });
+
+describe("les journaux d'avant décembre 2026 : rien ne tourne derrière une réponse arrêtée", () => {
+  const replay = (events: AgentEvent[]) => mergeHarnessHistory([], events);
+  const user = (sequence: number, turnId: string): AgentEvent => ({ kind: "user", text: "go", meta: meta(`u-${sequence}`, sequence, turnId) });
+  const statuses = (events: AgentEvent[]) => events.flatMap((event) => event.kind === "tool_update" ? [event.status] : []);
+  const agent = (source: string): AgentEvent => ({
+    ...tool("agent", 3, "inProgress") as Extract<AgentEvent, { kind: "tool_update" }>, source,
+    agentActivity: { tool: "activity", receiverThreadIds: ["a1"], agentsStates: { a1: { status: "running", message: "Lecture" } } },
+  });
+  const childState = (events: AgentEvent[]) => events.flatMap((event) =>
+    event.kind === "tool_update" && event.agentActivity ? [event.agentActivity.agentsStates.a1.status] : []);
+
+  it.each([
+    ["arrêt", { kind: "error", message: "interrupted" }],
+    ["échec", { kind: "done", ok: false, result: "Quota épuisé." }],
+  ])("%s : l'outil en cours est interrompu, dans ce tour seulement", (_, end) => {
+    const events = [
+      user(1, "turn-0"), tool("t0", 2, "running", "turn-0", "fond"), { kind: "done", ok: true, result: "", meta: meta("d0", 3, "turn-0") } as AgentEvent,
+      user(4, "turn-1"), tool("t1", 5, "completed"), tool("t2", 6, "inProgress", "turn-1", "item-2"),
+      { ...end, meta: meta("d1", 7) } as AgentEvent,
+    ];
+    // une commande de fond d'un tour réussi peut continuer : elle reste telle quelle
+    expect(statuses(replay(events))).toEqual(["running", "completed", "interrupted"]);
+    expect(statuses(events.reduce(reduceHarnessEvent, []))).toEqual(["running", "completed", "interrupted"]);
+  });
+
+  it("sans métadonnées, le dernier message borne le tour", () => {
+    const bare = (status: string, id: string): AgentEvent => ({ kind: "tool_update", id, name: "Bash", output: "", status });
+    const events: AgentEvent[] = [
+      { kind: "user", text: "un" }, bare("running", "a"), { kind: "done", ok: true, result: "" },
+      { kind: "user", text: "deux" }, bare("running", "b"), { kind: "error", message: "Panne" },
+    ];
+    expect(statuses(events.reduce(reduceHarnessEvent, []))).toEqual(["running", "interrupted"]);
+  });
+
+  it("un sous-agent de Claude s'arrête avec lui ; celui de Codex a son propre fil", () => {
+    const stop: AgentEvent = { kind: "error", message: "interrupted", meta: meta("d1", 9) };
+    expect(childState(replay([user(1, "turn-1"), agent("claude"), stop]))).toEqual(["interrupted"]);
+    expect(childState(replay([user(1, "turn-1"), agent("codex"), stop]))).toEqual(["running"]);
+  });
+});

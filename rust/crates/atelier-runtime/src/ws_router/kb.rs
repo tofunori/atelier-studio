@@ -809,7 +809,7 @@ pub(super) async fn handle_kb_add(state: &AppState, msg: &Value) -> Vec<String> 
             // bouton livre : message non circulaire (miroir router.mjs)
             let via_browser = msg.get("via").and_then(|v| v.as_str()) == Some("browser");
             if via_browser && message.contains("bloque le téléchargement direct") {
-                kb_error("La capture du texte n'a rien donné et le site bloque le téléchargement direct — recharge la page, attends la fin du chargement, puis reclique le livre.".into())
+                kb_error("La capture du texte n'a rien donné et le site bloque le téléchargement direct. Recharge la page, attends la fin du chargement, puis reclique sur le livre.".into())
             } else {
                 kb_error(message)
             }

@@ -196,7 +196,7 @@
   const Q = new URLSearchParams(location.search);
   const PATH = Q.get("path") || Q.get("file") || "";
   const NAME = PATH.split("/").pop() || "document.docx";
-  const AGENT = /^(claude|codex|kimi|grok|opencode|agent)\b/i;
+  const AGENT = /^(claude|codex|opencode|antigravity|kimi|grok|agent)\b/i;
   const IDLE_MS = 450;
   const POLL_MS = 1500;
 

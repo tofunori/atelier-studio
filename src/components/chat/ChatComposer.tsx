@@ -2,7 +2,7 @@
 // orchestration du composer. Composition pure — tout l'état vit chez Chat,
 // passé en QUELQUES bundles typés par domaine (au lieu de ~50 props à plat) :
 // input · model · menus · catalog · context · host.
-import React, { useEffect, useRef, type MutableRefObject } from "react";
+import React, { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { t } from "../../lib/i18n";
 import { ProviderInfo } from "../../lib/providers";
 import { ContextShelf, type ShelfAttachment } from "./ContextShelf";
@@ -20,11 +20,14 @@ import { Field, FieldLabel } from "../shadcn/field";
 import { ButtonGroup } from "../shadcn/button-group";
 import { Button } from "../ui/Button";
 import { parseNativeSlashCommand, permissionModeFromSlash } from "../../lib/slashCommands";
+import { modePourFournisseur } from "./modeApresPlan";
 import type { FollowUpMode } from "../../lib/chatDraftStore";
+import type { GrantId, PermissionGrants } from "../../lib/ws";
 import { sendMotion } from "../../lib/chat/sendMotion";
 import { codexSupportsFastMode } from "../../lib/modelCatalog";
 import { useComposerDictation } from "./useComposerDictation";
 import { ComposerDictationBar } from "./ComposerDictationBar";
+import { useAwaitedImages } from "../../hooks/useAwaitedImages";
 
 type ModelEntry = { id: string; label: string };
 type Dispatch<T> = React.Dispatch<React.SetStateAction<T>>;
@@ -42,7 +45,7 @@ export type ComposerInput = {
   setSelIdx: Dispatch<number>;
   applySuggestion: (s: Suggestion) => void;
   commands: { name: string; source: string }[];
-  onPasteImage: (dataURL: string) => void;
+  onPasteImage: (image: File) => void;
   onPasteText: (text: string) => void;
 };
 
@@ -58,7 +61,12 @@ export type ComposerModel = {
   fastMode: boolean;
   setFastMode: (v: boolean) => void;
   permissionMode: string;
+  /** Le mode que montre le champ, pour les messages qui partiront. */
   setPermissionMode: Dispatch<string>;
+  /** Le mode du chat, appliqué aussi à la réponse en cours. */
+  choosePermissionMode: (mode: string) => void;
+  permissionGrants?: PermissionGrants;
+  forgetGrant?: (grant: GrantId) => void;
 };
 
 /** États d'ouverture des menus/popovers + éditeur d'objectif. */
@@ -113,10 +121,12 @@ export type ComposerHost = {
   disabled: boolean;
   workingSince: number | null;
   onStop: () => void;
-  onSubmit: (prompt: string, provider: string, model: string, effort: string, permissionMode: string, mode: "steer" | "queue", fastMode: boolean) => void;
+  /** `false` : rien n'a été pris, le texte reste dans le champ. */
+  onSubmit: (prompt: string, provider: string, model: string, effort: string, permissionMode: string, mode: "steer" | "queue", fastMode: boolean, isolatedAttachments?: []) => boolean | void;
   followUpMode: FollowUpMode;
   onFollowUpModeChange?: (mode: FollowUpMode) => void;
-  onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => void;
+  /** `false` : rien n'est parti. */
+  onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => boolean | void;
   /** goal Codex actif (dernier événement goal non-cleared) — pilote la barre épinglée */
   activeGoal?: GoalInfo | null;
   defaults: {
@@ -159,9 +169,15 @@ export function ChatComposer(props: {
   const { goalOpen, goalText, setGoalText, setGoalOpen } = menus;
   const hasContent = Boolean(text.trim()) || context.attachments.length > 0
     || (context.annotations?.length ?? 0) > 0;
-  // un goal actif rend l'éditeur de création inerte : referme l'état goalOpen
-  // pour que l'éditeur ne surgisse pas au moment où le goal sera arrêté
-  useEffect(() => { if (host.activeGoal) setGoalOpen(false); }, [host.activeGoal, setGoalOpen]);
+  // `goalOpen` déplie l'éditeur tant qu'aucun objectif n'est fixé, puis les
+  // détails de la barre. Passer de l'un à l'autre referme.
+  const goalSet = Boolean(host.activeGoal && host.onGoal);
+  const goalPanel = useRef({ scope: props.scopeKey, goalSet });
+  useLayoutEffect(() => {
+    const before = goalPanel.current;
+    goalPanel.current = { scope: props.scopeKey, goalSet };
+    if (before.scope === props.scopeKey && before.goalSet !== goalSet) setGoalOpen(false);
+  }, [props.scopeKey, goalSet, setGoalOpen]);
 
   // reconstruit le contrat plat attendu par ComposerControls à partir des
   // bundles — plumbing local, aucune logique
@@ -200,10 +216,13 @@ export function ChatComposer(props: {
       && codexSupportsFastMode(catalog.resolvedModelId(model.provider, model.model));
   }
 
+  const awaitsImages = useAwaitedImages(props.scopeKey ?? null, context.attachments, submit);
+
   function submit(mode: FollowUpMode, value = text) {
     dictation.cancel();
     const prompt = value.trim();
     if (!prompt && context.attachments.length === 0 && (context.annotations?.length ?? 0) === 0) return;
+    if (awaitsImages(mode)) return;
     const command = parseNativeSlashCommand(prompt);
     if (command?.name === "model") {
       const requested = command.args.toLowerCase();
@@ -223,27 +242,48 @@ export function ChatComposer(props: {
     }
     if (command?.name === "permissions") {
       const requested = permissionModeFromSlash(command.args);
-      if (requested) model.setPermissionMode(requested);
+      const permitted = catalog.providerInfo(model.provider)?.capabilities?.permissionModes;
+      if (requested) model.choosePermissionMode(modePourFournisseur(requested, permitted));
       else requestAnimationFrame(() => {
         document.querySelector<HTMLButtonElement>(".composer .custom-select-trigger")?.click();
       });
       setText("");
       return;
     }
-    // « B · Envol » : retenir d'où part le texte avant que le champ se vide.
-    // Une relance mise en file reste dans le composeur : pas de bulle, pas de
-    // vol (un envoi armé sans bulle expire seul, ex. /plan sans texte).
-    if (!(mode === "queue" && host.workingSince != null)) sendMotion()?.armSendFlight(input.formRef?.current);
-    if (command?.name === "plan") {
-      model.setPermissionMode("plan");
-      if (command.args) {
-        host.onSubmit(command.args, model.provider, model.model, model.effort, "plan", mode, effectiveFastMode());
-      }
+    // `/goal` seul : son éditeur, ou ses détails. Ailleurs que chez Codex, la
+    // CLI répond elle-même à la commande.
+    if (command?.name === "goal" && !command.args && host.onGoal
+      && (catalog.providerInfo(model.provider)?.capabilities?.goals ?? model.provider === "codex")) {
+      setGoalOpen(true);
       setText("");
       return;
     }
-    host.onSubmit(value, model.provider, model.model, model.effort, model.permissionMode, mode, effectiveFastMode());
+    const waits = mode === "queue" && host.workingSince != null;
+    // « B · Envol » : retenir d'où part le texte avant que le champ se vide.
+    // Une relance mise en file reste dans le composeur : pas de bulle, pas de
+    // vol (un envoi armé sans bulle expire seul, ex. /plan sans texte).
+    if (!waits) sendMotion()?.armSendFlight(input.formRef?.current);
+    if (command?.name === "plan") {
+      // Un plan qui attend son tour ne change pas la réponse en cours.
+      if (waits && command.args) model.setPermissionMode("plan");
+      else model.choosePermissionMode("plan");
+      if (command.args
+        && host.onSubmit(command.args, model.provider, model.model, model.effort, "plan", mode, effectiveFastMode()) === false) return;
+      setText("");
+      return;
+    }
+    if (host.onSubmit(value, model.provider, model.model, model.effort, model.permissionMode, mode, effectiveFastMode()) === false) return;
     setText("");
+  }
+
+  /** L'éditeur d'objectif envoie `/goal …` comme s'il était tapé, sans toucher
+   * au message qui s'écrit dans le champ. */
+  function submitGoal() {
+    const objective = goalText.trim();
+    if (objective && host.onSubmit(`/goal ${objective}`, model.provider, model.model, model.effort, model.permissionMode,
+      host.workingSince != null ? resolvedFollowUpMode() : "steer", effectiveFastMode(), []) === false) return;
+    setGoalOpen(false);
+    setGoalText("");
   }
 
   // A gallery annotation can be submitted alone, preserving the current draft
@@ -289,10 +329,12 @@ export function ChatComposer(props: {
         }}
       >
         {host.activeGoal && host.onGoal && (
-          <GoalBar goal={host.activeGoal} onGoal={host.onGoal} onStop={host.onStop} />
+          // une par conversation : l'objectif qu'on corrige ne passe pas au suivant
+          <GoalBar key={props.scopeKey} goal={host.activeGoal} working={host.workingSince != null}
+            open={goalOpen} onOpen={setGoalOpen} onGoal={host.onGoal} onStop={host.onStop} />
         )}
         <InputGroup className="composer-input-group">
-          {goalOpen && !host.activeGoal && (
+          {goalOpen && !goalSet && (
             <Field className="goal-editor" onClick={(ev) => ev.stopPropagation()}>
               <div className="goal-editor-head">
                 <GoalGlyph />
@@ -305,22 +347,16 @@ export function ChatComposer(props: {
                 onChange={(ev) => setGoalText(ev.target.value)}
                 placeholder={t("goal.placeholder")}
                 onKeyDown={(ev) => {
-                  if (ev.key === "Enter") {
+                  if (ev.key === "Enter" && !ev.nativeEvent.isComposing) {
                     ev.preventDefault();
-                    if (goalText.trim()) host.onGoal?.("set", goalText.trim());
-                    setGoalOpen(false);
-                    setGoalText("");
+                    submitGoal();
                   }
                   if (ev.key === "Escape") setGoalOpen(false);
                 }}
               />
               <ButtonGroup className="goal-editor-actions">
                 <Button type="button" variant="ghost" className="ghost" onClick={() => setGoalOpen(false)}>{t("action.cancel")}</Button>
-                <Button type="button" variant="ghost" className="ghost goal-bar-save" onClick={() => {
-                  if (goalText.trim()) host.onGoal?.("set", goalText.trim());
-                  setGoalOpen(false);
-                  setGoalText("");
-                }}>{t("goal.set")}</Button>
+                <Button type="button" variant="ghost" className="ghost goal-bar-save" onClick={submitGoal}>{t("goal.set")}</Button>
               </ButtonGroup>
             </Field>
           )}

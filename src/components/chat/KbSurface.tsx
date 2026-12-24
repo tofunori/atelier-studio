@@ -48,7 +48,7 @@ import { SearchField } from "../ui/SearchField";
 import { Spinner } from "../ui/Spinner";
 import { BarGap, BarSep, SurfaceBar, SurfaceFoot } from "../ui/SurfaceBar";
 import { Tabs, TabsList, TabsTrigger } from "../ui/Tabs";
-import { KindIcon, type GbrainSectionProps } from "./KbPicker";
+import { KindIcon, type GbrainSectionProps } from "./KbPickerPanel";
 import { KbRail } from "./KbRail";
 import { KbRowView } from "./KbRow";
 import {

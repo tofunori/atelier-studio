@@ -10,6 +10,7 @@
 //! réponses, sort des suivis du relecteur dans ce paragraphe).
 
 use crate::feedback::align;
+use crate::marks::is_agent;
 use crate::model::{Change, Comment, DocModel, Para};
 use crate::{Docx, DocxError, Result, history};
 use std::collections::HashMap;
@@ -37,10 +38,6 @@ pub fn reviewer_filter<'a>(author: Option<&'a str>, user: &'a str) -> impl Fn(&s
 
 fn initials(name: &str) -> String {
     name.split_whitespace().filter_map(|w| w.chars().next()).collect()
-}
-
-fn is_agent(name: &str) -> bool {
-    ["claude", "codex", "kimi", "grok", "opencode", "agent"].iter().any(|a| name == *a || name.starts_with(&format!("{a} ")))
 }
 
 /// La plus ancienne version reçue gardée par l'historique qui porte des

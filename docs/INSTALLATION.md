@@ -66,8 +66,8 @@ Environment** (or in **Settings → Models**, under **Unavailable**). Claude
 sessions need a recent Claude Code (2.1.139 or newer); the official installer
 above always gets the current version.
 
-Atelier also works with the Grok, Kimi and OpenCode command-line agents if you
-install them yourself. They appear in **Settings → Models**.
+Atelier also works with the OpenCode, Antigravity and Kimi command-line agents
+if you install them yourself. They appear in **Settings → Models**.
 
 ## Optional tools
 
@@ -172,10 +172,10 @@ Go → Go to Folder…):
 
 Each file stops at 5 MB; the three previous ones are kept as `.1.log` to
 `.3.log`. If a server crashes, the place and the stack trace of the crash are
-written there. Two other logs live elsewhere:
-`~/Library/Logs/atelier-studio/claude-cli.log` (Claude CLI calls) and
-`~/Library/Application Support/atelier-studio/remote/gateway.log` (iPhone
-gateway).
+written there. `claude-cli.log`, in the same folder, holds what the Claude CLI
+writes on its error output (10 MB, then `claude-cli.log.old`). The iPhone
+gateway keeps its own log in
+`~/Library/Application Support/atelier-studio/remote/gateway.log`.
 
 ## Troubleshooting
 

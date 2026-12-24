@@ -11,9 +11,9 @@
 //! - modes de session standard (`session/set_mode`), posés à CHAQUE tour (D6) ;
 //! - modèle et effort sont deux options séparées, `model` (ids sans effort,
 //!   jamais dérivés en coupant un suffixe) et `thought_level` (D12) ;
-//! - permissions `allow`/`deny` seulement : « toujours » est une règle tenue
-//!   par Atelier pour le fil (D10), « toujours les modifications » passe la
-//!   session en `accept-edits` ;
+//! - permissions `allow`/`deny` seulement : « toujours » est un accord tenu
+//!   par Atelier et gardé dans la fiche du chat (D10), « toujours les
+//!   modifications » passe le chat en « Éditions auto » ;
 //! - la revue de plan est la permission d'écrire `implementation_plan.md`
 //!   (D13) ;
 //! - le process vit dans un dossier neutre, sans `--log-file` relatif (D11),
@@ -25,18 +25,19 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{
-    find_config_option_by, has_image_block, iso8601_to_epoch_ms, option_values, permission_outcome,
-    remember_config_snapshot, set_session_mode, spawn_cancel_watcher, ConfigCache, SessionBook,
-    SessionModes, StopEscalation,
+    self, command_name, find_config_option_by, has_image_block, iso8601_to_epoch_ms, not_a_command,
+    option_values, permission_outcome, remember_config_snapshot, set_session_mode, ConfigCache, Echec,
+    Ouverture, SessionBook, SessionModes,
 };
-use crate::antigravity_map::{
-    close_orphan_questions, map_agy_prompt_result, map_agy_session_update, native_tool_name,
-    tool_input, ASK_QUESTION,
-};
+use crate::acp_tools::{native_name, tool_input};
+use crate::antigravity_map::{close_orphan_questions, map_agy_session_update, ASK_QUESTION};
+use crate::failure_text::{no_images, unknown_protocol, working_dir};
 use crate::kimi::compare_kimi_versions as compare_versions;
+use crate::outil_mcp::{permettre, Appel, DETAIL_MAX, EDITIONS_AUTO, UNE_FOIS};
+use crate::tool_output::shortened;
 use crate::traits::{
-    atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps,
-    SendRequest, SendResult,
+    atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, PermissionGrants, Provider,
+    ProviderCaps, SendRequest, SendResult,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -63,9 +64,6 @@ const AGY_IMAGE_MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// compte Google connecté (décision D8).
 const ENV_REMOVED: &[&str] = &["GEMINI_API_KEY", "GOOGLE_API_KEY"];
 
-/// Stop resté sans effet : `session/close` après ce délai.
-const STOP_CLOSE_AFTER: Duration = Duration::from_secs(10);
-
 /// Choix ajoutés par Atelier à la carte de permission (D10). Ils ne partent
 /// jamais vers agy : le provider les traduit en `allow` après avoir posé la
 /// règle.
@@ -79,6 +77,18 @@ pub const PERMISSION_METHOD: &str = "antigravity/request_permission";
 /// Plan proposé en mode plan : borne de sûreté de la carte.
 const PLAN_MAX: usize = 64 * 1024;
 
+/// sessionId → modes annoncés et mode courant.
+type Modes = Arc<StdMutex<HashMap<String, SessionModes>>>;
+
+/// Droits d'un tour en cours : une carte ou le cadenas peut les changer.
+struct Droits {
+    sid: String,
+    /// « Accès complet » : Atelier répond lui-même (`map_permission_mode`).
+    bypass: AtomicBool,
+    /// Accords « toujours » du chat (`Demande::rule_key`).
+    regles: StdMutex<HashSet<String>>,
+}
+
 pub struct AntigravityProvider {
     bin: PathBuf,
     acp_args: Vec<String>,
@@ -90,20 +100,10 @@ pub struct AntigravityProvider {
     process_dir: PathBuf,
     state: StdMutex<SessionBook>,
     config: ConfigCache,
-    /// sessionId → modes annoncés et mode courant.
-    modes: Arc<StdMutex<HashMap<String, SessionModes>>>,
-    /// sessionId → dernier catalogue de commandes (`available_commands_update`).
-    commands: Arc<StdMutex<HashMap<String, Value>>>,
-    /// thread_id → sessionId du tour en cours (Stop).
-    active_turns: StdMutex<HashMap<String, String>>,
-    /// thread_id → règles « toujours pour ce fil » (commande exacte, outil
-    /// MCP exact). Perdues à la fermeture d'Atelier (§ 2 de la conception).
-    rules: Arc<StdMutex<HashMap<String, HashSet<String>>>>,
-    /// Fils où l'utilisateur a choisi « toujours autoriser les modifications ».
-    edits_always: Arc<StdMutex<HashSet<String>>>,
+    modes: Modes,
+    /// thread_id → tour en cours (Stop, cadenas).
+    active_turns: StdMutex<HashMap<String, Arc<Droits>>>,
     idle: Duration,
-    /// Délai avant `session/close` quand le Stop reste sans effet.
-    stop_close_after: Duration,
     /// Options de la dernière session de sonde (catalogue, lot 3).
     catalog: StdMutex<Option<Value>>,
     /// Palier du compte tel qu'agy le rapporte (`_meta.antigravity.tier`).
@@ -118,22 +118,18 @@ impl AntigravityProvider {
     }
 
     /// Constructeur direct (tests : `node fake_agy_acp.mts <mode>`).
-    fn with_bin(bin: PathBuf, acp_args: Vec<String>, cli_prefix: Vec<String>) -> Self {
+    pub(crate) fn with_bin(bin: PathBuf, acp_args: Vec<String>, cli_prefix: Vec<String>) -> Self {
         Self {
             bin,
             acp_args,
             cli_prefix,
-            acp: AcpServer::new("antigravity").with_env_removed(ENV_REMOVED),
+            acp: AcpServer::new(LABEL).with_env_removed(ENV_REMOVED),
             process_dir: std::env::temp_dir(),
             state: StdMutex::new(SessionBook::default()),
             config: Arc::new(StdMutex::new(HashMap::new())),
             modes: Arc::new(StdMutex::new(HashMap::new())),
-            commands: Arc::new(StdMutex::new(HashMap::new())),
             active_turns: StdMutex::new(HashMap::new()),
-            rules: Arc::new(StdMutex::new(HashMap::new())),
-            edits_always: Arc::new(StdMutex::new(HashSet::new())),
             idle: crate::turn_idle::idle_from_env(),
-            stop_close_after: STOP_CLOSE_AFTER,
             catalog: StdMutex::new(None),
             tier: StdMutex::new(None),
             labels: StdMutex::new(serde_json::Map::new()),
@@ -147,13 +143,17 @@ impl AntigravityProvider {
     }
 
     #[cfg(test)]
-    fn with_stop_close_after(mut self, after: Duration) -> Self {
-        self.stop_close_after = after;
+    fn with_stop_patience(mut self, patience: Duration) -> Self {
+        self.acp.set_stop_patience(patience);
         self
     }
 
     pub fn bin_path(&self) -> &PathBuf {
         &self.bin
+    }
+
+    fn droits(&self, thread_id: &str) -> Option<Arc<Droits>> {
+        self.active_turns.lock().unwrap().get(thread_id).cloned()
     }
 }
 
@@ -191,19 +191,28 @@ pub(crate) fn resolve_bin() -> Option<PathBuf> {
 /// c'est Atelier qui répond « autoriser une fois » pour ce fil, jamais aux
 /// questions ni à la revue de plan (le drapeau
 /// `--dangerously-skip-permissions` toucherait tout le process).
-pub(crate) fn map_permission_mode(mode: &str, edits_always: bool) -> Option<&'static str> {
-    let base = if edits_always {
-        "accept-edits"
-    } else {
-        "default"
-    };
+pub(crate) fn map_permission_mode(mode: &str) -> Option<&'static str> {
     match mode {
-        "" | "default" | "bypassPermissions" => Some(base),
+        "" | "default" | "bypassPermissions" => Some("default"),
         "acceptEdits" => Some("accept-edits"),
         "plan" => Some("plan"),
         "auto" => Some("auto"),
         _ => None,
     }
+}
+
+/// Pose dans la session le mode choisi dans Atelier.
+async fn passer(acp: &AcpServer, modes: &Modes, sid: &str, mode: &str) -> Result<(), String> {
+    let Some(target) = map_permission_mode(mode) else {
+        return Err(format!("mode Atelier inconnu pour Antigravity : {mode}"));
+    };
+    let current = modes.lock().unwrap().get(sid).cloned();
+    let Some(mut current) = current else {
+        return Err("Antigravity n'a annoncé aucun mode pour cette session.".into());
+    };
+    set_session_mode(acp, sid, &mut current, target, LABEL).await?;
+    modes.lock().unwrap().insert(sid.to_string(), current);
+    Ok(())
 }
 
 /// Session disparue côté agy. `-32002` est le code ACP « ressource
@@ -229,10 +238,8 @@ fn user_error(e: &AcpRpcError) -> String {
         "Connexion Antigravity requise : lance `agy` une fois dans un terminal et connecte ton \
          compte Google, puis renvoie ton message."
             .into()
-    } else if e.transport {
-        format!("Antigravity injoignable : {e}")
     } else {
-        format!("Antigravity : {e}")
+        e.told_by(LABEL)
     }
 }
 
@@ -424,7 +431,7 @@ pub(crate) fn classify(params: &Value) -> Demande {
     if feedback || plan_path {
         return Demande::Plan;
     }
-    let name = native_tool_name(&tool_call).unwrap_or("");
+    let name = native_name(&tool_call).unwrap_or("");
     let kind = tool_call.get("kind").and_then(Value::as_str).unwrap_or("");
     if name == ASK_QUESTION {
         return Demande::Other;
@@ -540,29 +547,45 @@ pub fn interaction_spec(params: &Value) -> Value {
     }
 
     let input = tool_input(&tool_call);
-    let name = native_tool_name(&tool_call).unwrap_or("");
-    let (title, detail, always) = match &demande {
-        Demande::Command(line) => (
+    let name = native_name(&tool_call).unwrap_or("");
+    let appel = Appel::d_antigravity(name, input.unwrap_or(&Value::Null));
+    let mut libre_en = appel.as_ref().map(Appel::libre_en).unwrap_or_default();
+    if appel.is_none() && auto_answer(params, true, &HashSet::new()).is_some() {
+        libre_en.push("bypassPermissions");
+    }
+    if demande == Demande::Edit {
+        libre_en.push("acceptEdits");
+    }
+    let toujours = |id: &str, label: &str, description: &str, accord: Value| {
+        let mut toujours = choice(id, label, description, "allow_always");
+        toujours["grants"] = accord;
+        Some(toujours)
+    };
+    let regle = json!({"rules": [demande.rule_key()]});
+    let (title, detail, always) = match (&demande, &appel) {
+        (Demande::Command(line), _) => (
             "Exécution de commande".to_string(),
             line.clone(),
-            Some(choice(
+            toujours(
                 OPT_ALWAYS_THREAD,
                 "Toujours dans ce chat",
                 "Cette commande exacte ne redemande plus dans ce chat",
-                "allow_always",
-            )),
+                regle,
+            ),
         ),
-        Demande::Mcp(tool) => (
-            "Outil MCP".to_string(),
-            tool.clone(),
-            Some(choice(
-                OPT_ALWAYS_THREAD,
-                "Toujours dans ce chat",
-                "Cet outil ne redemande plus dans ce chat",
-                "allow_always",
-            )),
+        (Demande::Mcp(_), Some(appel)) => (
+            String::new(),
+            String::new(),
+            appel.toujours().or_else(|| {
+                toujours(
+                    OPT_ALWAYS_THREAD,
+                    &format!("Oui, et ne plus demander pour {}", appel.nom()),
+                    "Règle retenue dans ce chat",
+                    regle,
+                )
+            }),
         ),
-        Demande::Edit => {
+        (Demande::Edit, _) => {
             let mut paths: Vec<String> = diff_paths(&tool_call)
                 .into_iter()
                 .map(str::to_string)
@@ -577,12 +600,12 @@ pub fn interaction_spec(params: &Value) -> Value {
             (
                 "Modification de fichiers".to_string(),
                 paths.join(" · "),
-                Some(choice(
+                toujours(
                     OPT_ALWAYS_EDITS,
                     "Toujours autoriser les modifications",
-                    "La session passe en mode « accepter les modifications »",
-                    "allow_always",
-                )),
+                    EDITIONS_AUTO,
+                    json!({"mode": "acceptEdits"}),
+                ),
             )
         }
         _ => {
@@ -594,8 +617,7 @@ pub fn interaction_spec(params: &Value) -> Value {
             (format!("Outil {title}"), String::new(), None)
         }
     };
-    let mut choices = vec![choice(allow, "Autoriser", "Une seule fois", "allow_once")];
-    choices.extend(always);
+    let mut choices = permettre(choice(allow, "Autoriser", UNE_FOIS, "allow_once"), always);
     choices.push(choice(
         deny,
         "Refuser",
@@ -607,9 +629,13 @@ pub fn interaction_spec(params: &Value) -> Value {
         "title": title,
         "choices": choices,
         "itemId": item_id,
+        "freeIn": libre_en,
     });
     if !detail.is_empty() {
-        spec["detail"] = json!(bounded(&detail, 400));
+        spec["detail"] = json!(shortened(&detail, DETAIL_MAX));
+    }
+    if let Some(appel) = appel {
+        appel.decrire(&mut spec);
     }
     spec
 }
@@ -618,9 +644,9 @@ pub fn interaction_spec(params: &Value) -> Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Suite {
     Rien,
-    /// Retenir la règle (clé) pour le fil.
+    /// Garder cet accord dans le chat.
     Regle(String),
-    /// Passer la session en `accept-edits` et le retenir pour le fil.
+    /// Passer le chat en « Éditions auto ».
     ModificationsToujours,
 }
 
@@ -650,25 +676,19 @@ pub(crate) fn resolve_answer(params: &Value, answer: Option<Value>) -> (Value, S
     (permission_outcome(params, answer, LABEL, true), Suite::Rien)
 }
 
-/// Réponse automatique sans carte : règle du fil, ou `bypassPermissions`
+/// Réponse automatique sans carte : accord du chat, ou `bypassPermissions`
 /// hors questions et revue de plan.
-pub(crate) fn auto_answer(
-    params: &Value,
-    bypass: bool,
-    rules: Option<&HashSet<String>>,
-) -> Option<Value> {
+pub(crate) fn auto_answer(params: &Value, bypass: bool, rules: &HashSet<String>) -> Option<Value> {
     let allow = option_of_kind(params, "allow_once", "allow")?;
     let demande = classify(params);
     let is_question = params
         .get("toolCall")
-        .and_then(native_tool_name)
+        .and_then(native_name)
         .is_some_and(|n| n == ASK_QUESTION);
     if demande == Demande::Plan || is_question {
         return None;
     }
-    let by_rule = demande
-        .rule_key()
-        .is_some_and(|k| rules.is_some_and(|r| r.contains(&k)));
+    let by_rule = demande.rule_key().is_some_and(|key| rules.contains(&key));
     (bypass || by_rule).then(|| json!({"outcome": {"outcome": "selected", "optionId": allow}}))
 }
 
@@ -700,10 +720,7 @@ impl AntigravityProvider {
     async fn ensure_ready(&self) -> Result<AcpInitializeResult, String> {
         let init = self.ensure_acp().await.map_err(|e| user_error(&e))?;
         if init.protocol_version != 1 {
-            return Err(format!(
-                "Antigravity annonce protocolVersion {} (attendu 1) : intégration à mettre à jour.",
-                init.protocol_version
-            ));
+            return Err(unknown_protocol(LABEL, init.protocol_version));
         }
         let info = init.agent_info.as_ref();
         if let Some(name) = info.and_then(|i| i.get("name")).and_then(Value::as_str) {
@@ -728,7 +745,6 @@ impl AntigravityProvider {
         if self.state.lock().unwrap().reset_if_respawned(generation) {
             self.config.lock().unwrap().clear();
             self.modes.lock().unwrap().clear();
-            self.commands.lock().unwrap().clear();
         }
     }
 
@@ -745,19 +761,12 @@ impl AntigravityProvider {
         }
     }
 
-    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<String, String> {
+    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<Ouverture, String> {
         let servers = atelier_mcp_servers(req.atelier_mcp.as_ref());
         let empreinte = atelier_mcp_fingerprint(&servers);
-        let requested = req
-            .session_id
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .filter(|sid| !self.state.lock().unwrap().is_invalid(sid));
-
-        if let Some(sid) = requested {
+        if let Some(sid) = req.session_id.clone().filter(|s| !s.is_empty()) {
             if self.state.lock().unwrap().is_open_with(&sid, empreinte) {
-                return Ok(sid);
+                return Ok(Ouverture::Prete(sid));
             }
             match self
                 .acp
@@ -771,15 +780,9 @@ impl AntigravityProvider {
                 Ok(result) => {
                     self.state.lock().unwrap().mark_open(&sid, empreinte);
                     self.remember_session(&sid, &result);
-                    return Ok(sid);
+                    return Ok(Ouverture::Prete(sid));
                 }
-                Err(e) if is_session_gone(&e) => {
-                    self.state.lock().unwrap().mark_invalid(&sid);
-                    return Err(format!(
-                        "La session Antigravity {sid} n'existe plus : renvoie ton message pour \
-                         en démarrer une nouvelle."
-                    ));
-                }
+                Err(e) if is_session_gone(&e) => return Ok(Ouverture::Perdue(sid)),
                 Err(e) => return Err(user_error(&e)),
             }
         }
@@ -800,7 +803,7 @@ impl AntigravityProvider {
             .to_string();
         self.state.lock().unwrap().mark_open(&sid, empreinte);
         self.remember_session(&sid, &result);
-        Ok(sid)
+        Ok(Ouverture::Prete(sid))
     }
 
     /// Aligne une option de session (`model`, `thought_level`). Un refus
@@ -871,51 +874,34 @@ impl AntigravityProvider {
             self.align_option(sid, "thought_level", effort, false)
                 .await?;
         }
-        let mode = req.permission_mode.as_deref().unwrap_or("");
-        let edits_always = self.edits_always.lock().unwrap().contains(&req.thread_id);
-        let Some(target) = map_permission_mode(mode, edits_always) else {
-            return Err(format!("mode Atelier inconnu pour Antigravity : {mode}"));
-        };
-        let current = self.modes.lock().unwrap().get(sid).cloned();
-        let Some(mut modes) = current else {
-            return Err("Antigravity n'a annoncé aucun mode pour cette session.".into());
-        };
-        set_session_mode(&self.acp, sid, &mut modes, target, LABEL).await?;
-        self.modes.lock().unwrap().insert(sid.to_string(), modes);
-        Ok(())
+        passer(&self.acp, &self.modes, sid, req.permission_mode.as_deref().unwrap_or("")).await
     }
 
     fn make_server_handler(
         &self,
-        sid: &str,
-        thread_id: &str,
-        bypass: bool,
+        droits: &Arc<Droits>,
+        on_event: Arc<dyn Fn(Value) + Send + Sync>,
         on_interaction: Option<InteractionFn>,
         activity: crate::turn_idle::TurnActivity,
     ) -> ServerRequestHandler {
-        let rules = Arc::clone(&self.rules);
-        let edits_always = Arc::clone(&self.edits_always);
+        let droits = Arc::clone(droits);
         let modes = Arc::clone(&self.modes);
         let acp = self.acp.clone();
-        let sid = sid.to_string();
-        let thread_id = thread_id.to_string();
         Arc::new(move |method: String, params: Value| {
             let relay = on_interaction.clone();
+            let on_event = on_event.clone();
             let activity = activity.clone();
-            let rules = Arc::clone(&rules);
-            let edits_always = Arc::clone(&edits_always);
+            let droits = Arc::clone(&droits);
             let modes = Arc::clone(&modes);
             let acp = acp.clone();
-            let sid = sid.clone();
-            let thread_id = thread_id.clone();
             Box::pin(async move {
                 activity.bump();
                 if method != "session/request_permission" {
                     return Value::Null; // non annoncé ⇒ -32601
                 }
                 let auto = {
-                    let rules = rules.lock().unwrap();
-                    auto_answer(&params, bypass, rules.get(&thread_id))
+                    let regles = droits.regles.lock().unwrap();
+                    auto_answer(&params, droits.bypass.load(Ordering::Relaxed), &regles)
                 };
                 if let Some(outcome) = auto {
                     return outcome;
@@ -929,28 +915,16 @@ impl AntigravityProvider {
                 match suite {
                     Suite::Rien => {}
                     Suite::Regle(key) => {
-                        rules
-                            .lock()
-                            .unwrap()
-                            .entry(thread_id)
-                            .or_default()
-                            .insert(key);
+                        on_event(json!({"kind": "permission_grants", "rules": [key]}));
+                        droits.regles.lock().unwrap().insert(key);
                     }
                     Suite::ModificationsToujours => {
-                        edits_always.lock().unwrap().insert(thread_id);
+                        on_event(json!({"kind": "permission_mode", "mode": "acceptEdits"}));
                         // Après la réponse : agy traite la permission en
                         // attente, puis change de mode.
                         tokio::spawn(async move {
-                            let current = modes.lock().unwrap().get(&sid).cloned();
-                            if let Some(mut m) = current {
-                                match set_session_mode(&acp, &sid, &mut m, "accept-edits", LABEL)
-                                    .await
-                                {
-                                    Ok(()) => {
-                                        modes.lock().unwrap().insert(sid, m);
-                                    }
-                                    Err(e) => eprintln!("[antigravity] {e}"),
-                                }
+                            if let Err(e) = passer(&acp, &modes, &droits.sid, "acceptEdits").await {
+                                eprintln!("[antigravity] {e}");
                             }
                         });
                     }
@@ -1031,14 +1005,11 @@ impl AntigravityProvider {
     }
 
     async fn send_acp(&self, req: &SendRequest) -> Result<SendResult, String> {
-        let cwd = if req.project_root.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-        } else {
-            req.project_root.clone()
-        };
+        let cwd = working_dir(&req.project_root).await?;
+        let _tour = self.acp.tour();
         let init = self.ensure_ready().await?;
 
-        let prompt_blocks = build_prompt_blocks(req)?;
+        let mut prompt_blocks = build_prompt_blocks(req)?;
         if has_image_block(&prompt_blocks)
             && init
                 .agent_capabilities
@@ -1046,40 +1017,33 @@ impl AntigravityProvider {
                 .and_then(Value::as_bool)
                 != Some(true)
         {
-            return Err("Antigravity n'annonce pas la capacité image.".into());
+            return Err(no_images(LABEL));
         }
 
-        let sid = self.open_session(req, &cwd).await?;
+        let sid = match self.open_session(req, &cwd).await? {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(sid) => return Ok(SendResult::session_gone(sid)),
+        };
+        req.lier_session(&sid).await?;
         self.align_session(&sid, req).await?;
+        let first = prompt_blocks[0]["text"].as_str().unwrap_or("");
+        if command_name(first).is_some_and(|name| self.acp.understands(&sid, name) == Some(false)) {
+            prompt_blocks[0]["text"] = json!(not_a_command(first));
+        }
 
         let state = Arc::new(StdMutex::new((
             TurnCtx::default(),
             TurnEmitter::new(req.on_event.clone()),
         )));
-        let saw_content = Arc::new(AtomicBool::new(false));
-        let saw_content_handler = Arc::clone(&saw_content);
         let handler_state = Arc::clone(&state);
         let config_cache = Arc::clone(&self.config);
         let modes_cache = Arc::clone(&self.modes);
-        let commands_cache = Arc::clone(&self.commands);
         let sid_for_handler = sid.clone();
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
             handler_activity.bump();
-            let kind = update.get("sessionUpdate").and_then(Value::as_str);
-            if matches!(
-                kind,
-                Some(
-                    "agent_message_chunk"
-                        | "agent_thought_chunk"
-                        | "tool_call"
-                        | "tool_call_update"
-                )
-            ) {
-                saw_content_handler.store(true, Ordering::Relaxed);
-            }
-            match kind {
+            match update.get("sessionUpdate").and_then(Value::as_str) {
                 Some("config_option_update") => {
                     if let Some(opts) = update.get("configOptions").filter(|o| o.is_array()) {
                         config_cache
@@ -1093,31 +1057,28 @@ impl AntigravityProvider {
                         m.apply_update(update);
                     }
                 }
-                Some("available_commands_update") => {
-                    if let Some(cmds) = update.get("availableCommands").filter(|c| c.is_array()) {
-                        commands_cache
-                            .lock()
-                            .unwrap()
-                            .insert(sid_for_handler.clone(), cmds.clone());
-                    }
-                }
                 _ => {}
             }
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
-            for ev in map_agy_session_update(update, ctx) {
+            let events = map_agy_session_update(update, ctx);
+            handler_activity.follow_tools(ctx.tools.open());
+            for ev in events {
                 emitter.emit(ev);
             }
         });
         self.acp.set_session_handler(&sid, handler).await;
-        let bypass = req.permission_mode.as_deref() == Some("bypassPermissions");
+        let droits = Arc::new(Droits {
+            sid: sid.clone(),
+            bypass: AtomicBool::new(req.permission_mode.as_deref() == Some("bypassPermissions")),
+            regles: StdMutex::new(req.permission_grants.rules.iter().cloned().collect()),
+        });
         self.acp
             .set_session_server_handler(
                 &sid,
                 self.make_server_handler(
-                    &sid,
-                    &req.thread_id,
-                    bypass,
+                    &droits,
+                    req.on_event.clone(),
                     req.on_interaction.clone(),
                     activity.clone(),
                 ),
@@ -1126,110 +1087,34 @@ impl AntigravityProvider {
         self.active_turns
             .lock()
             .unwrap()
-            .insert(req.thread_id.clone(), sid.clone());
-
-        let closed = Arc::new(AtomicBool::new(false));
-        let watcher = spawn_cancel_watcher(
-            self.acp.clone(),
-            sid.clone(),
-            Arc::clone(&req.is_cancelled),
-            Some(StopEscalation {
-                close_after: self.stop_close_after,
-                closed: Arc::clone(&closed),
-            }),
-        );
+            .insert(req.thread_id.clone(), droits);
 
         // Jamais deux prompts sur la même session : agy fusionnerait le
         // second dans le tour en cours (pilotage, lot 8).
-        let prompt_res = crate::turn_idle::with_idle_timeout(
-            self.acp.request(
-                "session/prompt",
-                json!({"sessionId": sid, "prompt": prompt_blocks}),
-                None,
-            ),
+        let fin = acp_session::prompt(
+            &self.acp,
+            &sid,
+            json!(prompt_blocks),
             self.idle,
             &activity,
+            &*req.is_cancelled,
         )
         .await;
-        if prompt_res.is_err() {
-            self.acp
-                .notify("session/cancel", json!({"sessionId": sid}))
-                .await;
-        }
-
-        watcher.abort();
         self.acp.clear_session_handler(&sid).await;
         self.acp.clear_session_server_handler(&sid).await;
         self.active_turns.lock().unwrap().remove(&req.thread_id);
-        if closed.load(Ordering::SeqCst) {
-            // Session fermée par l'escalade du Stop : le prochain tour la
-            // rouvre au lieu d'écrire dans une session close.
+        if fin.fermee {
             self.state.lock().unwrap().forget(&sid);
         }
 
-        let (ok, error) = match prompt_res {
-            Err(()) => {
-                state.lock().unwrap().1.flush();
-                let message = format!(
-                    "timeout Antigravity : CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                    crate::turn_idle::describe(self.idle)
-                );
-                (req.on_event)(json!({"kind": "error", "message": message.clone()}));
-                (false, Some(message))
-            }
-            Ok(Err(e)) => {
-                state.lock().unwrap().1.flush();
-                (req.on_event)(json!({"kind": "error", "message": user_error(&e)}));
-                (false, Some(e.to_string()))
-            }
-            Ok(Ok(result)) => {
-                let mut done = {
-                    let mut guard = state.lock().unwrap();
-                    let (ctx, emitter) = &mut *guard;
-                    for ev in close_orphan_questions(ctx) {
-                        emitter.emit(ev);
-                    }
-                    emitter.flush();
-                    map_agy_prompt_result(&result, ctx)
-                };
-                let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let stop = result
-                    .get("stopReason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stopReason inconnu");
-                let silent = ok
-                    && stop == "end_turn"
-                    && !saw_content.load(Ordering::Relaxed)
-                    && result.get("usage").is_none();
-                if silent {
-                    done["ok"] = json!(false);
-                    ok = false;
-                    (req.on_event)(json!({
-                        "kind": "error",
-                        "message": "Antigravity a terminé le tour sans répondre. Réessaie, ou \
-                                    démarre une nouvelle conversation."
-                    }));
-                }
-                (req.on_event)(done);
-                let error = if ok {
-                    None
-                } else if silent {
-                    Some("tour Antigravity vide (end_turn sans contenu)".to_string())
-                } else {
-                    Some(match stop {
-                        "refusal" => "Antigravity a refusé la requête (refusal).".to_string(),
-                        other => format!("tour Antigravity terminé : {other}"),
-                    })
-                };
-                (ok, error)
-            }
-        };
-
-        Ok(SendResult {
-            session_id: Some(sid),
-            ok,
-            error,
-        })
+        if matches!(fin.reponse, Ok(Ok(_))) {
+            let (ctx, emitter) = &mut *state.lock().unwrap();
+            close_orphan_questions(ctx).into_iter().for_each(|event| emitter.emit(event));
+        }
+        Ok(acp_session::conclure(sid, fin, &state, LABEL, |echec| match echec {
+            Echec::Refus(error) => user_error(error),
+            _ => echec.dit_par(LABEL),
+        }))
     }
 }
 
@@ -1264,28 +1149,38 @@ impl Provider for AntigravityProvider {
     async fn send(&self, req: SendRequest) -> SendResult {
         match self.send_acp(&req).await {
             Ok(r) => r,
-            Err(message) => {
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                SendResult {
-                    session_id: req.session_id.clone(),
-                    ok: false,
-                    error: Some(message),
-                }
-            }
+            Err(message) => req.refuse(message),
         }
     }
 
     async fn interrupt(&self, thread_id: &str) -> bool {
-        let sid = self.active_turns.lock().unwrap().get(thread_id).cloned();
-        match sid {
-            Some(sid) => {
+        match self.droits(thread_id) {
+            Some(droits) => {
                 self.acp
-                    .notify("session/cancel", json!({"sessionId": sid}))
+                    .notify("session/cancel", json!({"sessionId": droits.sid}))
                     .await;
                 true
             }
             None => false,
         }
+    }
+
+    async fn set_permission_mode(&self, thread_id: &str, mode: &str) -> bool {
+        let Some(droits) = self.droits(thread_id) else { return false };
+        droits.bypass.store(mode == "bypassPermissions", Ordering::Relaxed);
+        match passer(&self.acp, &self.modes, &droits.sid, mode).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("[antigravity] {e}");
+                false
+            }
+        }
+    }
+
+    async fn set_permission_grants(&self, thread_id: &str, grants: &PermissionGrants) -> bool {
+        let Some(droits) = self.droits(thread_id) else { return false };
+        *droits.regles.lock().unwrap() = grants.rules.iter().cloned().collect();
+        true
     }
 
     /// Sonde Réglages : binaire, version, handshake, puis une session de

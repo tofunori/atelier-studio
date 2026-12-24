@@ -3,11 +3,16 @@ use crate::{
     state::AppState,
     ws_dispatch::{self, Class, Work},
 };
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{future::Future, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch, Semaphore};
+
+pub(crate) fn limits(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    ws.max_message_size(ws_dispatch::FRAME_MAX)
+        .max_frame_size(ws_dispatch::FRAME_MAX)
+}
 
 pub(crate) async fn handle<F, Fut>(socket: WebSocket, state: AppState, route: F, deadline: Duration)
 where
@@ -66,9 +71,6 @@ where
             Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
             _ => continue,
         };
-        if text.len() > 8 * 1024 * 1024 {
-            break;
-        }
         let request: Value = match serde_json::from_str(&text) {
             Ok(request) => request,
             Err(_) => {
@@ -89,6 +91,17 @@ where
         if kind == "ping" {
             if out
                 .try_send(Message::Text(json!({"type":"pong"}).to_string().into()))
+                .is_err()
+            {
+                break;
+            }
+            continue;
+        }
+        if let Some(reason) = ws_dispatch::too_large(kind, text.len()) {
+            if out
+                .try_send(Message::Text(
+                    ws_dispatch::failure(&request, "REQUEST_TOO_LARGE", &reason).into(),
+                ))
                 .is_err()
             {
                 break;
@@ -136,7 +149,8 @@ where
             // It still uses bounded read slots and never blocks sends or controls.
             "listPlugins" | "listCodexApps" => deadline.saturating_mul(3),
             "ragdocSearch" | "kbRagdocPage" | "articleList" | "ragdocStatus" | "ragdocZotero" | "articleReview" => Duration::from_secs(135),
-            "getHistory" | "getAgentHistory" | "narvalSnapshot" | "narvalReadText"
+            // `listCommands` met parfois l'agent en route pour lui demander les siennes.
+            "getHistory" | "getAgentHistory" | "narvalSnapshot" | "narvalReadText" | "listCommands"
             | "computeSnapshot" | "computeReadLog" => deadline.saturating_mul(2),
             _ => deadline,
         };

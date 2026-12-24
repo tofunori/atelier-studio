@@ -21,7 +21,7 @@ describe("historique indexé — parité avec le flux immuable", () => {
           itemId: `i${random(3)}`, messageId: `m${random(8)}`, sequence: random(200),
         });
         const text = ["a", " 🧊", " code\n", "", "é"][random(5)];
-        const kind = ["user", "delta", "thinking_delta", "stream_set", "text", "thinking", "done", "error", "tool_update", "activity", "interaction", "todos", "goal", "thinking_progress"][random(14)];
+        const kind = ["user", "delta", "thinking_delta", "stream_set", "thinking_set", "text", "thinking", "done", "error", "tool_update", "activity", "interaction", "todos", "goal", "thinking_progress"][random(15)];
         const event = kind === "user" ? { kind, text: "Question", meta }
           : kind === "done" ? { kind, ok: true, result: "", meta }
           : kind === "error" ? { kind, message: "interrompu", meta }

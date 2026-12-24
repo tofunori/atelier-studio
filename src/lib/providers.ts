@@ -1,5 +1,5 @@
 import { providerName } from "./providerName";
-import { ProviderId, Settings } from "./settings";
+import type { ProviderId, Settings } from "./settings";
 
 /** Capacités annoncées par le sidecar (plan 025, step 9) — le composer ne
  *  montre que les contrôles réellement supportés. Tous les champs sont
@@ -62,7 +62,6 @@ export type ProviderInfo = {
 
 const NATIVE_COMMAND_CAPABILITY: Partial<Record<string, keyof ProviderCapabilities>> = {
   goal: "goals",
-  clear: "compact",
   compact: "compact",
   review: "review",
   permissions: "permissions",
@@ -70,18 +69,29 @@ const NATIVE_COMMAND_CAPABILITY: Partial<Record<string, keyof ProviderCapabiliti
   plugins: "plugins",
 };
 
-/** Les commandes natives et skills proposés suivent le provider sélectionné.
- * Une capability absente d'un catalogue moderne signifie « non supporté »;
+/** Exécutées par l'agent lui-même : le menu les montre quand il les annonce. */
+const AGENT_COMMANDS = new Set(["context", "loop"]);
+
+/** Une capability absente d'un catalogue moderne signifie « non supporté »;
  * l'absence du bloc capabilities entier conserve la compatibilité legacy. */
-export function providerAllowsCommand(
-  info: ProviderInfo | undefined,
-  command: { name: string; source: string },
-): boolean {
-  const capabilities = info?.capabilities;
+function providerAllowsCommand({ id, capabilities }: ProviderInfo, { name, source }: { name: string; source: string }): boolean {
   if (!capabilities) return true;
-  if (command.source !== "builtin") return capabilities.skills !== false;
-  const capability = NATIVE_COMMAND_CAPABILITY[command.name.toLowerCase()];
-  return capability == null || capabilities[capability] === true;
+  if (source === "project" || source === "user") return capabilities.skills !== false;
+  if (source !== "builtin") return source === "atelier" || source === id;
+  const capability = NATIVE_COMMAND_CAPABILITY[name.toLowerCase()];
+  return capability ? capabilities[capability] === true : !AGENT_COMMANDS.has(name);
+}
+
+/** Ce que le menu « / » propose chez cet agent : les commandes d'Atelier qu'il
+ * permet, les siennes, et les compétences du disque s'il sait les lire. Un même
+ * nom peut venir de deux endroits : le premier qui vaut l'emporte. */
+export function commandsFor<T extends { name: string; source: string }>(info: ProviderInfo | undefined, commands: T[]): T[] {
+  const names = new Set<string>();
+  return commands.filter((command) => {
+    if (names.has(command.name) || (info && !providerAllowsCommand(info, command))) return false;
+    names.add(command.name);
+    return true;
+  });
 }
 
 /** Providers du picker : ordre des réglages, masqués filtrés — mais le
@@ -103,7 +113,27 @@ export function orderedVisibleProviders(
     .sort((a, b) => rank(a.id) - rank(b.id));
 }
 
-const AGENT_IDS = ["claude", "codex", "grok", "kimi", "opencode", "antigravity"];
+export const AGENT_IDS = ["claude", "codex", "kimi", "opencode", "antigravity"];
+/** Agents retirés d'Atelier (`RETIRED` côté Rust, registry.rs). Leurs chats
+ *  restent lisibles et continuent avec un autre. */
+export const RETIRED_AGENTS = ["grok", "gemini"];
+
+/** Un serveur plus ancien que l'app peut encore annoncer un agent retiré. */
+export function offeredProviders<T extends { id: string }>(providers: T[]): T[] {
+  return providers.filter((entry) => !RETIRED_AGENTS.includes(entry.id));
+}
+
+/** Cet agent n'existe plus : retiré d'Atelier, ou fournisseur par API enlevé des
+ *  réglages. Un agent qui manque seulement sur cette machine s'installe. */
+export function agentIsGone(id: string, providers: ProviderInfo[]): boolean {
+  if (RETIRED_AGENTS.includes(id)) return true;
+  return Boolean(id) && providers.length > 0 && !AGENT_IDS.includes(id) && !providers.some((entry) => entry.id === id);
+}
+
+/** Qui répond : le premier de ces agents qui existe encore, sinon Claude. */
+export function answeringAgent(providers: ProviderInfo[], ...wanted: (string | null | undefined)[]): string {
+  return wanted.find((id) => id && !agentIsGone(id, providers)) ?? "claude";
+}
 
 export type ChatAgent = { id: string; label: string; ok: boolean };
 

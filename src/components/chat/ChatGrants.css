@@ -1,0 +1,8 @@
+/* Accords du chat, sous les modes du cadenas : une rangée par accord. */
+.chat-grants { margin-top: 12px; }
+.chat-grants-title { margin: 0; padding: 4px 4px 8px; font: inherit; }
+.chat-grants .cm-card { margin: 0; list-style: none; max-height: 172px; overflow-y: auto; }
+.chat-grant { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px 0 8px;
+  border-radius: var(--r-s); font-size: var(--fs-m); color: var(--text-secondary); }
+.chat-grant > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-grant code { padding: 0; background: none; font-family: var(--code-font); font-size: var(--fs-s); }

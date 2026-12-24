@@ -9,20 +9,11 @@ describe("effortName", () => {
 });
 
 describe("sortEffortLevels", () => {
-  it("redresse une liste annoncée du plus fort au plus faible (cas Grok)", () => {
-    // le CLI Grok annonce ses efforts décroissants ; le slider plaçait donc
-    // « Extra High » en deuxième position alors que le libellé disait vrai
+  it("redresse une liste annoncée du plus fort au plus faible", () => {
+    // le slider plaçait sinon « Extra High » en deuxième position alors que le
+    // libellé disait vrai
     expect(sortEffortLevels(["max", "xhigh", "high", "medium", "low"])).toEqual([
       "low", "medium", "high", "xhigh", "max",
-    ]);
-  });
-
-  it("place xhigh au bout intelligent sur le vrai catalogue Grok", () => {
-    // ordre réellement annoncé par l'ACP Grok, repris du fixture de
-    // rust/crates/atelier-providers/src/grok.rs : ["xhigh","high","medium","low"],
-    // précédé de "" (Auto) par levelsFor
-    expect(sortEffortLevels(["", "xhigh", "high", "medium", "low"])).toEqual([
-      "", "low", "medium", "high", "xhigh",
     ]);
   });
 
@@ -65,16 +56,15 @@ describe("sortEffortLevels", () => {
 });
 
 describe("effortLevelsFor", () => {
-  it("propose Auto puis les paliers de l'agent, sauf chez Grok qui en exige un", () => {
+  it("propose Auto puis les paliers de l'agent", () => {
     const info = { kind: "cli" as const, efforts: ["high", "low"] };
-    expect(effortLevelsFor(info, "codex", "m")).toEqual(["", "low", "high"]);
-    expect(effortLevelsFor(info, "grok", "m")).toEqual(["low", "high"]);
+    expect(effortLevelsFor(info, "m")).toEqual(["", "low", "high"]);
   });
 
   it("suit ce que l'agent annonce pour CE modèle", () => {
     const info = { kind: "cli" as const, efforts: ["low"], modelReasoning: { k2: { supported_efforts: ["on", "off"] } } };
-    expect(effortLevelsFor(info, "kimi", "k2")).toEqual(["", "off", "on"]);
-    expect(effortLevelsFor(info, "kimi", "autre")).toEqual(["", "low"]);
+    expect(effortLevelsFor(info, "k2")).toEqual(["", "off", "on"]);
+    expect(effortLevelsFor(info, "autre")).toEqual(["", "low"]);
   });
 
   it("chez un fournisseur par API, ajoute l'arrêt du raisonnement sauf s'il est obligatoire", () => {
@@ -82,12 +72,12 @@ describe("effortLevelsFor", () => {
       libre: { supported_efforts: ["high", "low", "inventé"] },
       oblige: { supported_efforts: ["high", "low"], mandatory: true },
     } };
-    expect(effortLevelsFor(info, "zai", "libre")).toEqual(["", "none", "low", "high"]);
-    expect(effortLevelsFor(info, "zai", "oblige")).toEqual(["", "low", "high"]);
-    expect(effortLevelsFor(info, "zai", "sans-detail")).toEqual(["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    expect(effortLevelsFor(info, "libre")).toEqual(["", "none", "low", "high"]);
+    expect(effortLevelsFor(info, "oblige")).toEqual(["", "low", "high"]);
+    expect(effortLevelsFor(info, "sans-detail")).toEqual(["", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
   });
 
   it("ne promet rien avant la détection", () => {
-    expect(effortLevelsFor(undefined, "codex", "m")).toEqual([""]);
+    expect(effortLevelsFor(undefined, "m")).toEqual([""]);
   });
 });

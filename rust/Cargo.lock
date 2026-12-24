@@ -418,6 +418,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "atelier-harness",
+ "atelier-logs",
  "atelier-protocol",
  "atelier-store",
  "base64 0.22.1",
@@ -428,6 +429,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shell-words",
  "tempfile",
  "tokio",
  "uuid",
@@ -521,10 +523,13 @@ dependencies = [
  "atelier-fdlimit",
  "atelier-logs",
  "atelier-runtime",
+ "atelier-store",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "tungstenite 0.28.0",
 ]
 
 [[package]]
@@ -534,6 +539,7 @@ dependencies = [
  "flate2",
  "fs2",
  "hex",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

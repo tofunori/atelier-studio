@@ -8,13 +8,16 @@
 //    garde la recherche globale historique ;
 //  - identité d'un tool_update = (turnId, itemId) — deux turns peuvent
 //    réutiliser le même id d'outil sans se remplacer ;
-//  - thinking final remplace le thinking_live du même turn seulement ;
+//  - une pensée finie prend la place des morceaux live du même turn qu'elle
+//    contient, là où l'historique la relira ; elle n'en laisse aucun derrière ;
 //  - un terminal (done/error) ne fige que la bulle streaming du même turn ;
 //  - un meta.eventId déjà présent dans la liste est ignoré (dédup reconnexion
 //    WS) — l'état de dédup vit DANS la liste elle-même, aucun état module ;
 //  - un history tardif fusionne les événements manquants par eventId/sequence
 //    sans jamais écraser les événements live plus récents.
 import type { AgentEvent, HarnessEventMeta } from "./ws";
+import { isTurnEnd, isUnfinished, type TurnEnd } from "./chat/turnEnd";
+import { isRunningStatus } from "./chat/turnLifecycle";
 
 const COMPUTE_FINAL = new Set<string>(["completed", "failed", "refused", "launch_failed", "cancelled"]);
 
@@ -199,6 +202,45 @@ function lastIsAttachableThinking(list: AgentEvent[], ev: AgentEvent): boolean {
   return !m || turnOf(last) === m.turnId;
 }
 
+/** Une rangée que le journal ne garde pas : un flux en cours, un signe de vie. */
+const JAMAIS_AU_JOURNAL = new Set<AgentEvent["kind"]>(["streaming", "thinking_live", "thinking_progress", "activity"]);
+
+const sansBlancs = (text: string) => text.replace(/\s+/gu, "");
+
+/** Pose une pensée finie à la place de ses morceaux live, ou rend faux si elle
+ * n'en a aucun. Une pensée arrive en plusieurs morceaux quand autre chose
+ * s'écrit au milieu : une réponse (Kimi, Grok, OpenCode et Antigravity pensent
+ * en écrivant) ou un message envoyé pendant la réponse. Ne remplacer que le
+ * dernier laissait les autres à côté du texte complet. Elle se pose à la place
+ * du premier, ou sous la dernière rangée durable qui les sépare : c'est là que
+ * l'historique la relira. */
+function settleThinking(list: AgentEvent[], ev: Extract<AgentEvent, { kind: "thinking" }>, replay?: HistoryReplayIndex): boolean {
+  const texte = sansBlancs(ev.text);
+  const enCours = lastIsAttachableThinking(list, ev) ? list.length - 1 : -1;
+  const morceaux = findThinkingLiveIndexes(list, ev, replay)
+    .filter((index) => index === enCours || texte.includes(sansBlancs((list[index] as typeof ev).text)));
+  if (!morceaux.length) return false;
+  const [dernier] = morceaux;
+  let place = morceaux[morceaux.length - 1];
+  for (let index = dernier - 1; index > place; index -= 1) {
+    if (JAMAIS_AU_JOURNAL.has(list[index].kind)) continue;
+    // les morceaux au-dessus de cette rangée vont disparaître : elle remonte
+    place = index + 1;
+    break;
+  }
+  const row: AgentEvent = { kind: "thinking", text: ev.text, ts: stamp(ev), meta: ev.meta };
+  if (morceaux.length === 1) {
+    putHistoryRow(list, place, row, replay);
+    return true;
+  }
+  for (const index of morceaux) {
+    removeHistoryRow(list, index, replay);
+    if (index < place) place -= 1;
+  }
+  insertHistoryRow(list, place, row, replay);
+  return true;
+}
+
 /** Blocs de raisonnement live rattachables au terminal courant.
  * Contrairement au remplacement par `thinking` (qui exige l'adjacence), un
  * `done` peut arriver après le texte final : il doit tout de même fermer tous
@@ -219,6 +261,38 @@ function findThinkingLiveIndexes(list: AgentEvent[], ev: AgentEvent, replay?: Hi
     if (!m || turnOf(it) === m.turnId) indexes.push(k);
   }
   return indexes;
+}
+
+type LiveRow = Extract<AgentEvent, { kind: "streaming" | "thinking_live" }>;
+
+/** Le serveur redit en entier ce qui s'écrit, à qui ouvre la conversation ou
+ * retrouve la connexion au milieu d'une réponse. Qui n'a rien manqué garde ses
+ * rangées. Sinon le texte entier remplace ce qu'on en avait : sur place s'il
+ * commence au même endroit, à l'heure où il a commencé sinon. Un texte vide
+ * retire un début que l'agent a abandonné sans le récrire. */
+function rewriteLive(list: AgentEvent[], ev: Extract<AgentEvent, { kind: "stream_set" | "thinking_set" }>, replay?: HistoryReplayIndex): void {
+  // du dernier morceau au premier
+  const pieces = ev.kind === "thinking_set" ? findThinkingLiveIndexes(list, ev, replay)
+    : [findStreamingIdx(list, ev, replay)].filter((index) => index >= 0);
+  if (!ev.text) {
+    for (const index of pieces) removeHistoryRow(list, index, replay);
+    return;
+  }
+  const rows = pieces.map((index) => list[index] as LiveRow);
+  if (rows.length && rows.map((row) => row.text).reverse().join("") === ev.text) {
+    putHistoryRow(list, pieces[0], { ...rows[0], meta: ev.meta ?? rows[0].meta }, replay);
+    return;
+  }
+  const row: LiveRow = { kind: ev.kind === "thinking_set" ? "thinking_live" : "streaming", text: ev.text, ts: stamp(ev), meta: ev.meta };
+  const first = pieces.pop();
+  const inPlace = first != null && (!harnessMeta(ev) || rows[rows.length - 1].ts === row.ts);
+  for (const index of pieces) removeHistoryRow(list, index, replay);
+  if (inPlace) {
+    putHistoryRow(list, first, row, replay);
+    return;
+  }
+  if (first != null) removeHistoryRow(list, first, replay);
+  insertHistoryRow(list, placeOf(list, row), row, replay);
 }
 
 /** Indices des marqueurs de progression éphémères rattachés au terminal. */
@@ -249,9 +323,9 @@ export function thinkingProgressIsStale(events: AgentEvent[], ev: AgentEvent): b
   });
 }
 
-type StreamEvent = Extract<AgentEvent, { kind: "delta" | "stream_set" | "thinking_delta" }>;
-function isStreamEvent(ev: AgentEvent): ev is StreamEvent {
-  return ev.kind === "delta" || ev.kind === "stream_set" || ev.kind === "thinking_delta";
+type StreamFragment = Extract<AgentEvent, { kind: "delta" | "thinking_delta" }>;
+function isStreamFragment(ev: AgentEvent): ev is StreamFragment {
+  return ev.kind === "delta" || ev.kind === "thinking_delta";
 }
 
 /**
@@ -343,7 +417,7 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
   let out = list;
   for (let start = 0; start < events.length;) {
     const first = events[start];
-    if (!isStreamEvent(first)) {
+    if (!isStreamFragment(first)) {
       out = reduceHarnessEvent(out, first);
       start += 1;
       continue;
@@ -372,7 +446,7 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
       ? (lastIsAttachableThinking(out, first) ? out.length - 1 : -1)
       : findStreamingIdx(out, first);
     for (let i = start; i < end; i += 1) {
-      const ev = events[i] as StreamEvent;
+      const ev = events[i] as StreamFragment;
       const meta = harnessMeta(ev);
       if (meta && ids.has(meta.eventId)) continue;
       if (next === out) next = [...out];
@@ -387,8 +461,7 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
           const count = ids.get(oldId)!;
           if (count === 1) ids.delete(oldId); else ids.set(oldId, count - 1);
         }
-        next[index] = { ...row, text: ev.kind === "stream_set" ? ev.text : row.text + ev.text,
-          meta: ev.meta ?? row.meta };
+        next[index] = { ...row, text: row.text + ev.text, meta: ev.meta ?? row.meta };
       }
       const newId = harnessMeta(next[index])?.eventId;
       if (newId != null) ids.set(newId, (ids.get(newId) ?? 0) + 1);
@@ -473,6 +546,47 @@ function removeHistoryRow(list: AgentEvent[], index: number, replay?: HistoryRep
   if (replay) for (let i = index; i < list.length; i++) replay.add(list[i], i);
 }
 
+function insertHistoryRow(list: AgentEvent[], index: number, event: AgentEvent, replay?: HistoryReplayIndex): void {
+  if (replay) for (let i = index; i < list.length; i++) replay.delete(list[i], i);
+  list.splice(index, 0, event);
+  if (replay) for (let i = index; i < list.length; i++) replay.add(list[i], i);
+}
+
+/** Identités portées par une rangée qui en recolle d'autres. */
+function gluedIds(row: Extract<AgentEvent, { kind: "text" | "thinking" }>): string[] | undefined {
+  const id = harnessMeta(row)?.eventId;
+  return id == null ? row.glued : [...(row.glued ?? []), id];
+}
+
+/** Derrière une réponse arrêtée ou en échec, plus rien ne tourne. Le serveur
+ * referme lui-même ces appels ; les journaux d'avant décembre 2026 les
+ * laissaient « en cours » pour toujours. */
+function closeAbandonedWork(list: AgentEvent[], end: TurnEnd, replay?: HistoryReplayIndex): void {
+  const turn = turnOf(end);
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const row = list[index];
+    const rowTurn = turnOf(row);
+    // Un message envoyé pendant la réponse peut déjà être sous elle : seul
+    // celui d'un autre tour marque le début de celui-ci.
+    if (row.kind === "user" && (!turn || (rowTurn && rowTurn !== turn))) return;
+    if (rowTurn !== turn) continue;
+    if (row.kind === "tool_update" && isRunningStatus(row.status)) {
+      putHistoryRow(list, index, { ...row, status: "interrupted", agentActivity: interruptedAgents(row) }, replay);
+    } else if (row.kind === "activity" && isRunningStatus(row.status)) {
+      putHistoryRow(list, index, { ...row, status: undefined }, replay);
+    }
+  }
+}
+
+/** Les sous-agents de Claude vivent dans son processus et s'arrêtent avec lui.
+ * Ceux de Codex ont leur propre fil, qui dit lui-même où il en est. */
+function interruptedAgents(row: Extract<AgentEvent, { kind: "tool_update" }>) {
+  const activity = row.agentActivity;
+  if (!activity || row.source !== "claude") return activity;
+  return { ...activity, agentsStates: Object.fromEntries(Object.entries(activity.agentsStates)
+    .map(([id, state]) => [id, isRunningStatus(state.status) ? { ...state, status: "interrupted" } : state])) };
+}
+
 function replayHarnessEvents(events: AgentEvent[]): AgentEvent[] {
   const out: AgentEvent[] = [];
   const replay = new HistoryReplayIndex();
@@ -516,7 +630,23 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     if (mid) {
       const idx = replay ? replay.messageIndex(mid) : next.findIndex((x) => x.kind === "user" && x.meta?.messageId === mid);
       if (idx >= 0) {
-        putHistoryRow(next, idx, { ...next[idx], meta: ev.meta, ...(ev.context ? { context: ev.context } : {}) }, replay);
+        // Une bulle locale rejouée ne reprend jamais la place du serveur.
+        if (!meta && harnessMeta(next[idx])) {
+          putHistoryRow(next, idx, { ...ev, ...next[idx] } as AgentEvent, replay);
+          return next;
+        }
+        const row = { ...next[idx], meta: ev.meta, ...(ev.context ? { context: ev.context } : {}) } as AgentEvent;
+        // Resté en attente pendant une réponse, un message est réinscrit dans
+        // le tour qui le prend : la bulle quitte la réponse qu'elle coupait et
+        // se pose devant la sienne, là où l'historique la relira.
+        const depasse = meta && next.slice(idx + 1).some((x) => {
+          const suivant = harnessMeta(x);
+          return suivant != null && suivant.turnId !== meta.turnId;
+        });
+        if (depasse) {
+          removeHistoryRow(next, idx, replay);
+          putHistoryRow(next, next.length, row, replay);
+        } else putHistoryRow(next, idx, row, replay);
         return next;
       }
     }
@@ -551,11 +681,7 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     return next;
   }
   if (ev.kind === "thinking") {
-    // bloc final : remplace le live du même turn s'il termine le fil, sinon s'ajoute
-    if (lastIsAttachableThinking(next, ev)) {
-      putHistoryRow(next, next.length - 1, { kind: "thinking", text: ev.text, ts: stamp(ev), meta: ev.meta }, replay);
-      return next;
-    }
+    if (settleThinking(next, ev, replay)) return next;
     // Grok ne clôt pas une pensée : il découpe un flux continu tous les
     // ~100 caractères, parfois en plein mot. Un bloc par morceau donnait des
     // dizaines de « Réflexion » repliables ne montrant chacun qu'un fragment.
@@ -566,34 +692,41 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     // final, mesuré sur un fil réel). Chercher seulement l'adjacence laissait
     // un « Réflexion » orphelin sous la réponse, qui semblait sans rapport
     // alors qu'il prolongeait celle d'au-dessus.
+    //
+    // Les autres agents rendent des pensées complètes, comme Grok depuis que le
+    // serveur les nomme (`itemId`) : chacune reste à sa place, celle où on l'a
+    // lue en direct. Les recoller les remontait toutes sur la première à la
+    // réouverture. À l'écran, deux pensées qui se suivent font une seule ligne.
     const evMeta = harnessMeta(ev);
-    for (let idx = next.length - 1; idx >= 0; idx -= 1) {
+    const enTranches = !evMeta?.itemId && (!evMeta?.provider || evMeta.provider === "grok");
+    for (let idx = next.length - 1; enTranches && idx >= 0; idx -= 1) {
       const item = next[idx];
       if (item.kind !== "thinking") {
         // on ne remonte que dans le tour courant : un texte d'assistant ne
         // ferme pas la recherche, un tour précédent si
-        if (item.kind === "user" || item.kind === "done") break;
+        if (item.kind === "user" || isTurnEnd(item)) break;
         continue;
       }
       if (evMeta && turnOf(item) !== evMeta.turnId) break;
-      putHistoryRow(next, idx, { ...item, text: collerPensee(item.text, ev.text), meta: ev.meta ?? item.meta }, replay);
+      putHistoryRow(next, idx, { ...item, text: collerPensee(item.text, ev.text), glued: gluedIds(item), meta: ev.meta ?? item.meta }, replay);
       return next;
     }
     putHistoryRow(next, next.length, { kind: "thinking", text: ev.text, ts: stamp(ev), meta: ev.meta }, replay);
     return next;
   }
 
-  // texte en cours de frappe : accumuler (delta) ou remplacer (stream_set),
-  // puis le bloc final "text" remplace la bulle streaming
-  if (ev.kind === "delta" || ev.kind === "stream_set") {
+  if (ev.kind === "stream_set" || ev.kind === "thinking_set") {
+    rewriteLive(next, ev, replay);
+    return next;
+  }
+
+  // texte en cours de frappe : accumuler, puis le bloc final "text" remplace
+  // la bulle streaming
+  if (ev.kind === "delta") {
     const sIdx = findStreamingIdx(next, ev, replay);
     if (sIdx >= 0) {
       const sb = next[sIdx] as Extract<AgentEvent, { kind: "streaming" }>;
-      putHistoryRow(next, sIdx, {
-        ...sb,
-        text: ev.kind === "delta" ? sb.text + ev.text : ev.text,
-        meta: ev.meta ?? sb.meta,
-      }, replay);
+      putHistoryRow(next, sIdx, { ...sb, text: sb.text + ev.text, meta: ev.meta ?? sb.meta }, replay);
     } else {
       putHistoryRow(next, next.length, { kind: "streaming", text: ev.text, ts: stamp(ev), meta: ev.meta }, replay);
     }
@@ -615,7 +748,7 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     const prev = findTextToJoinIdx(next, pose, ev);
     if (prev >= 0) {
       const bulle = next[prev] as Extract<AgentEvent, { kind: "text" }>;
-      putHistoryRow(next, prev, { ...bulle, text: bulle.text + ev.text, meta: ev.meta ?? bulle.meta }, replay);
+      putHistoryRow(next, prev, { ...bulle, text: bulle.text + ev.text, glued: gluedIds(bulle), meta: ev.meta ?? bulle.meta }, replay);
       removeHistoryRow(next, pose, replay);
     }
     return next;
@@ -630,10 +763,10 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     // Un état en retard ne doit jamais ressusciter « running » après un état
     // terminal déjà matérialisé. Les journaux legacy sans metadata conservent
     // leur remplacement historique (pas de séquence fiable à comparer).
-    if (idx >= 0 && isOlderLifecycleSnapshot(next[idx], ev, ev.id)) return list;
-    const upd: AgentEvent = { ...ev, ts: stamp(ev) };
-    if (idx >= 0) putHistoryRow(next, idx, upd, replay);
-    else putHistoryRow(next, next.length, upd, replay);
+    const row = idx >= 0 ? next[idx] as typeof ev : null;
+    if (row && isOlderLifecycleSnapshot(row, ev, ev.id)) return list;
+    const upd: AgentEvent = { ...ev, ts: stamp(ev), startedAt: ev.startedAt ?? row?.startedAt ?? stamp(row ?? ev) };
+    putHistoryRow(next, row ? idx : next.length, upd, replay);
     return next;
   }
   if (ev.kind === "activity") {
@@ -717,7 +850,7 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
   // fin de tour : les bulles live jamais finalisées (interruption, provider
   // sans bloc final) deviennent définitives — ou disparaissent si vides. Un
   // terminal avec meta ne fige que les bulles de SON turn.
-  if (ev.kind === "done" || ev.kind === "error") {
+  if (isTurnEnd(ev)) {
     const sIdx = findStreamingIdx(next, ev, replay);
     if (sIdx >= 0) {
       const sb = next[sIdx] as Extract<AgentEvent, { kind: "streaming" }>;
@@ -736,9 +869,18 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
     // marker for this turn when its terminal arrives so a late projection or a
     // reconnect cannot expose a stale empty reasoning phase.
     for (const pIdx of findThinkingProgressIndexes(next, ev, replay)) removeHistoryRow(next, pIdx, replay);
+    if (isUnfinished(ev)) closeAbandonedWork(next, ev, replay);
     // error/tool n'ont pas de ts déclaré mais le runtime historique en pose un
     // (affichage de l'heure) — cast local plutôt qu'un élargissement de ws.ts
     putHistoryRow(next, next.length, { ...ev, ts: stamp(ev) } as AgentEvent, replay);
+    return next;
+  }
+
+  // Un titre de Codex arrive au milieu de la pensée qui le contient. Il se
+  // pose devant elle : c'est l'ordre du journal, où la pensée ne s'écrit
+  // qu'une fois finie, et elle reste la rangée qui grandit.
+  if (ev.kind === "tool" && ev.name === "__thinking-step" && lastIsAttachableThinking(next, ev)) {
+    insertHistoryRow(next, next.length - 1, { ...ev, ts: stamp(ev) } as AgentEvent, replay);
     return next;
   }
 
@@ -794,9 +936,9 @@ export function materializeHarnessHistory(events: AgentEvent[]): AgentEvent[] {
  * Fusionne un history tardif dans un fil possiblement déjà peuplé en mémoire :
  *  - fil vide → materialize(incoming) ;
  *  - fil peuplé → seuls les événements de `incoming` IDENTIFIÉS (meta.eventId)
- *    et absents de `current` sont insérés, ordonnés par meta.sequence avant
- *    les événements live de sequence supérieure, puis la timeline complète est
- *    rejouée via le reducer — un état live plus récent (même item, même
+ *    et absents de `current` sont insérés, chacun à la place où il s'est
+ *    produit (`interleave`), puis la timeline complète est rejouée via le
+ *    reducer — un état live plus récent (même item, même
  *    requestId, duplicate eventId) reste gagnant. Les fragments de flux déjà
  *    absorbés par une bulle matérialisée sont aussi écartés grâce à leur
  *    sequence, sinon un history tardif recréerait une seconde bulle. Les
@@ -810,38 +952,89 @@ export function mergeHarnessHistory(current: AgentEvent[], incoming: AgentEvent[
   for (const ev of current) {
     const m = harnessMeta(ev);
     if (m) known.add(m.eventId);
+    // une rangée recollée porte l'identité de son dernier morceau : sans les
+    // autres, l'historique les remettait à côté du texte qui les contient
+    if (ev.kind === "text" || ev.kind === "thinking") for (const id of ev.glued ?? []) known.add(id);
   }
   const history = sanitizeHistory(incoming);
-  const missing = history
-    .filter((ev) => {
-      const m = harnessMeta(ev);
-      if (m === null || known.has(m.eventId)) return false;
-      // A materialized stream/thinking bubble carries only its latest
-      // fragment eventId. Older fragments are consequently absent from
-      // `known`, although their content is already present in `current`.
-      // Do not replay those fragments into a second bubble. A newer fragment
-      // (or any non-stream event) remains eligible for interleaving.
-      if (isStreamEvent(ev) && streamFragmentAlreadyMaterialized(current, ev, history)) return false;
-      return true;
-    })
-    .sort((a, b) => harnessMeta(a)!.sequence - harnessMeta(b)!.sequence);
+  const missing = history.filter((ev) => {
+    const m = harnessMeta(ev);
+    if (m === null || known.has(m.eventId)) return false;
+    // A materialized stream/thinking bubble carries only its latest
+    // fragment eventId. Older fragments are consequently absent from
+    // `known`, although their content is already present in `current`.
+    // Do not replay those fragments into a second bubble. A newer fragment
+    // (or any non-stream event) remains eligible for interleaving.
+    if (isStreamFragment(ev) && streamFragmentAlreadyMaterialized(current, ev, history)) return false;
+    return true;
+  });
   if (!missing.length) return current;
+  return replayHarnessEvents(interleave(current, missing));
+}
 
-  // interclassement par sequence : chaque manquant précède le premier
-  // événement courant de sequence STRICTEMENT supérieure ; les événements
-  // courants sans sequence (bulle optimiste, legacy) gardent leur place
+const FIN_DE = { streaming: "text", thinking_live: "thinking" } as const;
+
+/** Début d'une rangée mise à jour sur place, `null` pour les autres. Elle
+ * garde la place de son premier état mais porte la séquence du dernier : sa
+ * séquence ne dit pas où elle va. */
+function startOf(ev: AgentEvent, around: AgentEvent[]): number | null {
+  if (ev.kind === "tool_update") return ev.startedAt ?? null;
+  if (ev.kind === "text" || ev.kind === "thinking") return ev.glued ? ev.ts ?? null : null;
+  if (ev.kind !== "streaming" && ev.kind !== "thinking_live") return null;
+  // Un flux repris après une coupure s'ajoute à la bulle d'avant, même si
+  // c'est le texte suivant qui s'écrit. La fin de l'ancien le trahit : la
+  // bulle appartient alors à ce qui la suit.
+  const { sequence, turnId } = harnessMeta(ev)!;
+  const repris = around.some((fin) => {
+    const m = fin.kind === FIN_DE[ev.kind] ? harnessMeta(fin) : null;
+    return m != null && m.turnId === turnId && m.sequence < sequence && m.ts >= (ev.ts ?? 0);
+  });
+  return repris ? null : ev.ts ?? null;
+}
+
+/** Qui se lit avant qui, entre deux rangées signées de `around`. */
+function readingOrder(around: AgentEvent[]): (a: AgentEvent, b: AgentEvent) => boolean {
+  const starts = new Map(around.filter(harnessMeta).map((ev) => [ev, startOf(ev, around)]));
+  return (a, b) => {
+    const [ma, mb, sa, sb] = [harnessMeta(a)!, harnessMeta(b)!, starts.get(a), starts.get(b)];
+    const [ta, tb] = [sa ?? ma.ts, sb ?? mb.ts];
+    return (sa != null || sb != null) && ta !== tb ? ta < tb : ma.sequence < mb.sequence;
+  };
+}
+
+/** Où se lit une rangée dans une liste : à la fin si elle n'est pas signée. */
+function placeOf(list: AgentEvent[], row: AgentEvent): number {
+  if (!harnessMeta(row)) return list.length;
+  const precedes = readingOrder([...list, row]);
+  const next = list.findIndex((other) => harnessMeta(other) && precedes(row, other));
+  return next < 0 ? list.length : next;
+}
+
+/** Interclasse des événements signés dans une liste, chacun à sa place : une
+ * commande commencée avant la coupure et finie après garde la sienne, et ce
+ * qui s'est écrit entre les deux se lit dessous. Les rangées de la liste qui
+ * ne sont pas signées (bulle optimiste, ancien journal) ne bougent pas. */
+function interleave(rows: AgentEvent[], added: AgentEvent[]): AgentEvent[] {
+  const precedes = readingOrder([...rows, ...added]);
+  const late = [...added].sort((a, b) => (precedes(a, b) ? -1 : 1));
   const timeline: AgentEvent[] = [];
-  let mi = 0;
-  for (const ev of current) {
-    const seq = harnessMeta(ev)?.sequence;
-    while (mi < missing.length && seq !== undefined && harnessMeta(missing[mi])!.sequence < seq) {
-      timeline.push(missing[mi++]);
-    }
-    timeline.push(ev);
+  let next = 0;
+  for (const row of rows) {
+    if (harnessMeta(row)) while (next < late.length && precedes(late[next], row)) timeline.push(late[next++]);
+    timeline.push(row);
   }
-  while (mi < missing.length) timeline.push(missing[mi++]);
+  return [...timeline, ...late.slice(next)];
+}
 
-  return replayHarnessEvents(timeline);
+/** Sans ce qu'une réponse montrait en direct et que le journal ne garde pas :
+ *  texte et réflexion en cours, états passagers. Une bulle partie que le
+ *  serveur n'a pas encore confirmée reste. Même liste si rien ne change. */
+export function withoutLiveRows(events: AgentEvent[]): AgentEvent[] {
+  const kept = events.filter((event) => {
+    const meta = harnessMeta(event);
+    return meta ? meta.durable !== false : event.kind !== "streaming" && event.kind !== "thinking_live";
+  });
+  return kept.length === events.length ? events : kept;
 }
 
 /**
@@ -881,8 +1074,13 @@ export function replaceHarnessHistory(
     if (requestBaselineKeys.has(key)) return false;
     return meta.sequence > snapshotHead;
   });
-  let out = baseline;
-  for (const event of live) out = reduceHarnessEvent(out, event);
+  if (!live.length) return baseline;
+  // Une bulle en direct reprend sa place dans l'histoire du serveur : sa fin,
+  // si l'histoire la contient, la referme. Ajoutée en dernier, elle restait
+  // ouverte sous son propre texte, ou sous la fin du tour.
+  const signed = live.filter((event) => harnessMeta(event));
+  let out = replayHarnessEvents(interleave(baseline, signed));
+  for (const event of live) if (!harnessMeta(event)) out = reduceHarnessEvent(out, event);
   return out;
 }
 

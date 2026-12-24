@@ -23,8 +23,10 @@ for (const [route, fixture] of [
       } else {
         await expect(status).toHaveCount(1);
         await expect(status).toBeVisible();
-        if (point.statusKind === 'thinking') await expect(status).toContainText('Réflexion en cours');
-        if (point.statusKind === 'action') await expect(status).not.toContainText('Réflexion en cours');
+        // Une pensée en direct se lit elle-même à la place de la phrase.
+        if (point.statusKind === 'thinking') await expect(status).toHaveText('fixture reasoning resumes');
+        if (point.statusKind === 'processing') await expect(status).toContainText('En attente du modèle');
+        if (point.statusKind === 'action') await expect(status).not.toContainText(/Réflexion en cours|En attente/);
         if (point.statusKind === 'writing') await expect(status).toContainText('Rédaction');
         await expect(page.locator('.assistant-message .msg-actions')).toHaveCount(0);
       }

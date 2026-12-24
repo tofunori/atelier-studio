@@ -2,14 +2,14 @@
 // chacune envoie un message au serveur Atelier et, au besoin, prépare l'état
 // local (réponse attendue, fil ouvert après création). Sorties d'App.tsx, où
 // elles vivaient en callbacks inline du rendu ; mêmes lectures au moment de
-// l'appel (refs), même ordre des effets.
-import { showError } from "../components/ui/toast";
+// l'appel (refs), même ordre des effets. Sans connexion, une action qui a
+// besoin du serveur ne change RIEN à l'écran et le dit : une conversation
+// supprimée, bifurquée ou renommée « à moitié » revenait telle quelle à la
+// reconnexion.
 import type { Thread, AgentEvent } from "./ws";
+import type { QueuedTurn } from "./chatDraftStore";
 import type { ThreadEvents } from "./threadEventStore";
-import { composerDraftKey } from "./chatDraftStore";
-import { buildForkThreadPayload } from "./forkThread";
-import { t } from "./i18n";
-import { saveImageRequest } from "./pastedImages";
+import { branchOf, buildForkThreadPayload, type ForkThreadPayload } from "./forkThread";
 import { qaPromotePayload } from "./quickAskModel";
 import { linkedConversations } from "./threadLinks";
 import { checkpointAfterUser } from "./turnCheckpoint";
@@ -19,12 +19,14 @@ type Ref<T> = { current: T };
 /** Édition renvoyée : le revert part d'abord, le nouveau texte suit à sa confirmation. */
 export type PendingResend = {
   threadId: string;
-  prompt: string;
   snapshot: AgentEvent[];
-  clientMessageId: string;
-  ts: number;
   index: number;
+  /** Message corrigé, avec ses réglages, prêt à partir. */
+  turn: QueuedTurn;
 };
+
+/** Réglages du compositeur au moment où un message est corrigé. */
+export type TurnSettings = Pick<QueuedTurn, "provider" | "model" | "effort" | "permissionMode" | "fastMode">;
 
 /** Revert en vol : l'état local est restauré à la confirmation du serveur. */
 export type PendingRevert = {
@@ -35,9 +37,6 @@ export type PendingRevert = {
    * `revertNeedsConfirm` et que Thierry confirme. */
   payload?: Record<string, unknown>;
 };
-
-/** Objectif Codex posé avant que la session existe (premier message). */
-export type PendingGoal = { threadId: string | null; objective: string };
 
 export type ThreadActionsContext = {
   ws: Ref<WebSocket | null>;
@@ -51,12 +50,30 @@ export type ThreadActionsContext = {
   eventsRef: Ref<ThreadEvents>;
   pendingRevert: Ref<PendingRevert | null>;
   pendingResend: Ref<PendingResend | null>;
-  pendingGoal: Ref<PendingGoal | null>;
   setActiveId: (id: string | null) => void;
   setEvents: (update: (previous: ThreadEvents) => ThreadEvents) => void;
   setDraftThreads: (update: (previous: Thread[]) => Thread[]) => void;
   setInjectText: (text: string | null) => void;
   requestHistory: (threadId: string, cursor?: undefined, options?: { force?: boolean }) => unknown;
+  /** Dit que l'action demande la connexion ; rend toujours `false`. */
+  refuseOffline: () => false;
+  /** La conversation est écrite côté serveur (et pas seulement ici). */
+  knownToServer: (threadId: string) => boolean;
+  /** Prépare le renvoi d'un message corrigé. */
+  editedTurn: (threadId: string, original: AgentEvent | undefined, text: string, settings?: TurnSettings) => QueuedTurn;
+  /** Stop demandé sans connexion : il part au retour, pour ce tour-là. */
+  stopLater: (threadId: string) => void;
+  /** Stop : plus aucun message de ce fil ne repart tout seul. */
+  stopResending: (threadId: string) => void;
+  /** Conversation supprimée : rien de ce qui y attendait ne doit repartir. */
+  forget: (threadId: string) => void;
+  /** Ce qui attend dans « À suivre » répondait à ce qu'on retire : retenu
+   *  jusqu'au prochain message de la conversation. */
+  holdQueue: (threadId: string) => void;
+  /** Le retour n'a pas eu lieu : ce qui attendait reprend son cours. */
+  releaseQueue: (threadId: string) => void;
+  /** Montre une branche tout de suite et demande au serveur de la créer. */
+  openBranch: (branch: Thread, events: AgentEvent[], request: ForkThreadPayload) => void;
 };
 
 export function createThreadActions(ctx: ThreadActionsContext) {
@@ -77,7 +94,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   return {
     importSession(provider: string, sessionId: string, title: string, sessionRoot?: string) {
       const newId = crypto.randomUUID();
-      if (!open()) return;
+      if (!open()) { ctx.refuseOffline(); return; }
       send({
         type: "importSession",
         newThreadId: newId,
@@ -102,6 +119,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     },
 
     deleteThread(threadId: string) {
+      if (!open() && ctx.knownToServer(threadId)) { ctx.refuseOffline(); return; }
+      ctx.forget(threadId);
       ctx.setDraftThreads((p) => p.filter((t) => t.id !== threadId));
       ctx.setEvents((p) => {
         const { [threadId]: _, ...rest } = p;
@@ -112,6 +131,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     },
 
     renameThread(threadId: string, title: string) {
+      if (!open() && ctx.knownToServer(threadId)) { ctx.refuseOffline(); return; }
       ctx.setDraftThreads((p) => p.map((t) => (t.id === threadId ? { ...t, title } : t)));
       if (open()) send({ type: "renameThread", threadId, title });
     },
@@ -119,6 +139,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     /** `unlinkThread` vise toujours le côté enfant de la relation stockée. */
     unlinkConversation(childThreadId: string) {
       if (open()) send({ type: "unlinkThread", threadId: childThreadId });
+      else ctx.refuseOffline();
     },
 
     /** Délier depuis l'en-tête du fil actif : `threadId` est l'agent affiché. */
@@ -128,50 +149,54 @@ export function createThreadActions(ctx: ThreadActionsContext) {
             (relation) => relation.thread.id === threadId,
           )?.childThreadId
         : null;
-      if (childId && open()) send({ type: "unlinkThread", threadId: childId });
+      if (!childId) return;
+      if (open()) send({ type: "unlinkThread", threadId: childId });
+      else ctx.refuseOffline();
     },
 
     revert(index: number, text: string, edit?: boolean) {
       if (!ctx.activeId) return;
+      if (!open()) { ctx.refuseOffline(); return; }
       const id = ctx.activeId;
       const snapshot = ctx.eventsRef.current[id] ?? [];
       const eventId = (snapshot[index]?.meta as any)?.eventId;
       const checkpoint = checkpointAfterUser(snapshot, index);
-      if (open()) {
-        const payload = { type: "revert", scope: "thread", threadId: id, text, eventId, ...checkpoint };
-        ctx.pendingRevert.current = { threadId: id, snapshot, index, payload };
-        send(payload);
-      }
+      const payload = { type: "revert", scope: "thread", threadId: id, text, eventId, ...checkpoint };
+      ctx.pendingRevert.current = { threadId: id, snapshot, index, payload };
+      ctx.holdQueue(id);
+      send(payload);
       if (edit) ctx.setInjectText(text);
     },
 
-    editSend(index: number, oldText: string, newText: string) {
-      if (!ctx.activeId) return;
+    /** `false` : rien n'est parti, l'éditeur du message reste ouvert. */
+    editSend(index: number, oldText: string, newText: string, settings?: TurnSettings): boolean {
+      if (!ctx.activeId) return false;
+      if (!open()) return ctx.refuseOffline();
       const id = ctx.activeId;
       const snapshot = ctx.eventsRef.current[id] ?? [];
       const eventId = (snapshot[index]?.meta as any)?.eventId;
       ctx.pendingResend.current = {
-        threadId: id,
-        prompt: newText,
-        snapshot,
-        clientMessageId: crypto.randomUUID(),
-        ts: Date.now(),
-        index,
+        threadId: id, snapshot, index, turn: ctx.editedTurn(id, snapshot[index], newText, settings),
       };
-      if (open()) send({ type: "revert", scope: "thread", threadId: id, text: oldText, eventId });
+      ctx.holdQueue(id);
+      send({ type: "revert", scope: "thread", threadId: id, text: oldText, eventId });
+      return true;
     },
 
     /** Second temps du rembobinage : des fichiers du tour ont changé depuis
      * sa fin (ou on ne peut pas le savoir). Rejoue la demande, confirmée. */
     confirmRevert() {
       const pending = ctx.pendingRevert.current;
-      if (!pending?.payload || !open()) return;
+      if (!pending?.payload) return;
+      if (!open()) { ctx.refuseOffline(); return; }
       send({ ...pending.payload, confirmModified: true });
     },
 
     /** Thierry renonce : rien n'a bougé côté serveur, on oublie la demande. */
     cancelRevert() {
+      const pending = ctx.pendingRevert.current;
       ctx.pendingRevert.current = null;
+      if (pending) ctx.releaseQueue(pending.threadId);
     },
 
     fork(index: number) {
@@ -179,6 +204,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       if (!activeId) return;
       const src = ctx.allThreadsRef.current.find((t) => t.id === activeId);
       if (!src) return;
+      if (!open()) { ctx.refuseOffline(); return; }
       const newId = crypto.randomUUID();
       const { forkEvents, payload } = buildForkThreadPayload(
         activeId,
@@ -186,44 +212,30 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         index,
         ctx.eventsRef.current[activeId] ?? [],
       );
-      // copie locale de l'historique jusqu'au point de fork
-      ctx.setEvents((p) => ({ ...p, [newId]: forkEvents }));
-      if (open()) send(payload);
-      ctx.setActiveId(newId);
-      ctx.activeIdRef.current = newId;
+      ctx.openBranch(branchOf(src, newId), forkEvents, payload);
     },
 
     stop() {
-      if (ctx.activeId && open()) {
-        send({ type: "interrupt", threadId: ctx.activeId });
-        ctx.requestHistory(ctx.activeId, undefined, { force: true });
-      }
+      if (!ctx.activeId) return;
+      ctx.stopResending(ctx.activeId);
+      if (!open()) { ctx.stopLater(ctx.activeId); return; }
+      send({ type: "interrupt", threadId: ctx.activeId });
+      ctx.requestHistory(ctx.activeId, undefined, { force: true });
     },
 
-    pasteImage(dataURL: string) {
-      if (open()) send(saveImageRequest({ dataURL, draft: composerDraftKey(ctx.activeId, ctx.activeProject) }));
-      else void showError(t("context.paste-failed"));
-    },
-
-    goal(action: "set" | "clear", objective?: string, status?: "active" | "paused") {
+    /** Objectif Codex déjà fixé : le corriger, le mettre en pause, le reprendre
+     *  ou l'effacer. En fixer un passe par un message (`/goal …`). `false` :
+     *  rien n'est parti. */
+    goal(action: "set" | "clear", objective?: string, status?: "active" | "paused"): boolean {
       const activeId = ctx.activeId;
-      if (!activeId || !open()) return;
-      const th = ctx.allThreadsRef.current.find((t) => t.id === activeId);
-      if (!th?.sessionId) {
-        // pas encore de session : mémoriser (posé au premier message)
-        // ou oublier — goalSet/goalClear échoueraient côté sidecar
-        ctx.pendingGoal.current =
-          action === "set" && objective ? { threadId: activeId, objective } : null;
-        return;
-      }
-      if (action === "clear") ctx.pendingGoal.current = null;
-      // le router sidecar relaie déjà `status` à thread/goal/set (Codex
-      // app-server) — pause = status:"paused", reprise = "active"
+      if (!activeId || !ctx.allThreadsRef.current.find((t) => t.id === activeId)?.sessionId) return false;
+      if (!open()) return ctx.refuseOffline();
       send(
         action === "set"
           ? { type: "goalSet", threadId: activeId, objective, ...(status ? { status } : {}) }
           : { type: "goalClear", threadId: activeId },
       );
+      return true;
     },
   };
 }

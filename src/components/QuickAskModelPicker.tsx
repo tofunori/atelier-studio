@@ -23,8 +23,9 @@ export function QuickAskModelPicker({ catalog, selection, defaults, onChange }: 
 }) {
   const info = catalog.find((candidate) => candidate.id === selection.provider);
   const modelLabel = (model: string) => modelDisplayLabel(selection.provider, model, info?.modelLabels);
-  const efforts = effortLevelsFor(info, selection.provider, selection.model);
-  const { route, name } = splitModelLabel(modelLabel(selection.model));
+  const efforts = effortLevelsFor(info, selection.model);
+  // Avant la détection, l'agent est connu et pas encore son modèle.
+  const { route, name } = splitModelLabel(modelLabel(selection.model) || providerName(selection.provider));
   const effort = efforts.length > 1 ? effortLabel(selection.effort) : null;
   const summary = [t("qa.model-selector"), route + name, effort].filter(Boolean).join(" · ");
   const list = { compact: true, tooltip: false, portalContainer: null } as const;

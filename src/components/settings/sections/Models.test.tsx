@@ -181,7 +181,7 @@ describe("Section Modèles", () => {
     renderUi(<Models {...props({ ws })} />);
     emit(ws, {
       type: "providerStatus",
-      providers: [{ id: "grok", label: "Grok CLI", ok: false, kind: "cli", models: [] }],
+      providers: [{ id: "opencode", label: "OpenCode", ok: false, kind: "cli", models: [] }],
     });
     emit(ws, {
       type: "setupStatus",
@@ -189,12 +189,12 @@ describe("Section Modèles", () => {
         runtime: { node: "22.0.0", version: "1.0.0", bundled: true },
         sidecar: { pid: 1, startedAt: "", appVersion: "1.0.0", bundleHash: "x", dir: "/x" },
         providers: [{
-          id: "grok", label: "Grok CLI", kind: "cli", installed: false, version: null,
-          binPath: null, auth: "login_needed", models: 0, loginCommand: "grok login",
+          id: "opencode", label: "OpenCode", kind: "cli", installed: false, version: null,
+          binPath: null, auth: "login_needed", models: 0, loginCommand: "opencode auth login",
         }],
       },
     });
-    expect(screen.getByText("Grok CLI")).toBeInTheDocument();
+    expect(screen.getByText("OpenCode")).toBeInTheDocument();
     const bouton = screen.getByRole("button", { name: t("setup.sign-in") });
 
     // Terminal intégré disponible (projet ouvert) : App enregistre ce lanceur
@@ -211,7 +211,7 @@ describe("Section Modèles", () => {
     window.removeEventListener("atelier-terminal-command", onCommand);
 
     expect(capture).not.toBeNull();
-    expect((capture as unknown as CustomEvent).detail).toEqual({ command: "grok login" });
+    expect((capture as unknown as CustomEvent).detail).toEqual({ command: "opencode auth login" });
   });
 
   // --- Premier lancement : Claude Code / Codex à connecter ---
@@ -280,8 +280,8 @@ describe("Section Modèles", () => {
   // --- Correction de revue (2026-08-23) ---
 
   it("C2 : un fournisseur installé mais non authentifié n'affiche pas « Prêt » et garde une action pour se connecter", () => {
-    // send.rs:1541 retombe sur le catalogue statique quand le catalogue
-    // vivant est vide : grok peut arriver avec ok:true ET des modèles tout
+    // Le serveur retombe sur le catalogue statique quand le catalogue
+    // vivant est vide : un agent peut arriver avec ok:true ET des modèles tout
     // en étant login_needed. buildModelRows seul (qui ne connaît pas
     // `setup.providers[].auth`) le marquerait "ready" — Models.tsx doit
     // croiser l'auth pour corriger le statut de la ligne du TABLEAU, pas
@@ -290,7 +290,7 @@ describe("Section Modèles", () => {
     renderUi(<Models {...props({ ws })} />);
     emit(ws, {
       type: "providerStatus",
-      providers: [{ id: "grok", label: "Grok CLI", ok: true, kind: "cli", models: ["grok-4.6"], efforts: ["low", "medium", "high"] }],
+      providers: [{ id: "antigravity", label: "Antigravity", ok: true, kind: "cli", models: ["gemini-4-carbon"], efforts: ["low", "medium", "high"] }],
     });
     emit(ws, {
       type: "setupStatus",
@@ -298,15 +298,15 @@ describe("Section Modèles", () => {
         runtime: { node: "22.0.0", version: "1.0.0", bundled: true },
         sidecar: { pid: 1, startedAt: "", appVersion: "1.0.0", bundleHash: "x", dir: "/x" },
         providers: [{
-          id: "grok", label: "Grok CLI", kind: "cli", installed: true, version: "1.0",
-          binPath: "/usr/local/bin/grok", auth: "login_needed", models: 1, loginCommand: "grok login",
+          id: "antigravity", label: "Antigravity", kind: "cli", installed: true, version: "1.0",
+          binPath: "/usr/local/bin/agy", auth: "login_needed", models: 1, loginCommand: "agy",
         }],
       },
     });
     // Le modèle reste consultable dans le tableau, mais son fournisseur n'y
     // passe pas pour prêt : l'en-tête dit ce qui manque.
     const groupe = within(screen.getByRole("table")).getByRole("radiogroup");
-    expect(within(groupe).getByText("grok-4.6")).toBeInTheDocument();
+    expect(within(groupe).getByText("gemini-4-carbon")).toBeInTheDocument();
     expect(within(groupe).getByText(t("settings.setup-auth-login"))).toBeInTheDocument();
     // Et une action de connexion existe quelque part dans la page (bloc Non
     // disponibles) — ce n'était nulle part avant ce correctif, alors que la
@@ -316,27 +316,43 @@ describe("Section Modèles", () => {
 
   it("respecte providerOrder ET hiddenProviders dans le tableau (même réglage que « Ordre du sélecteur »)", () => {
     const ws = fakeWsOuvert();
-    const s = { ...DEFAULT_SETTINGS, providerOrder: ["codex", "claude"], hiddenProviders: ["grok"] };
+    const s = { ...DEFAULT_SETTINGS, providerOrder: ["codex", "claude"], hiddenProviders: ["antigravity"] };
     renderUi(<Models {...props({ ws, s })} />);
     emit(ws, {
       type: "providerStatus",
       providers: [
         { id: "claude", label: "Claude Code", ok: true, kind: "cli", models: ["claude-opus-5"], efforts: ["low"] },
         { id: "codex", label: "Codex", ok: true, kind: "cli", models: ["gpt-5.6-sol"], efforts: ["medium"] },
-        { id: "grok", label: "Grok CLI", ok: true, kind: "cli", models: ["grok-4.6"], efforts: ["low"] },
+        { id: "antigravity", label: "Antigravity", ok: true, kind: "cli", models: ["gemini-4-carbon"], efforts: ["low"] },
       ],
     });
     const table = screen.getByRole("table");
-    // grok est masqué : absent du tableau (visible seulement depuis Avancé
-    // → Ordre du sélecteur, où on peut le démasquer).
-    expect(within(table).queryByText("grok-4.6")).toBeNull();
+    // Antigravity est masqué : absent du tableau (visible seulement depuis
+    // Avancé → Ordre du sélecteur, où on peut le démasquer).
+    expect(within(table).queryByText("gemini-4-carbon")).toBeNull();
     // codex avant claude, dans l'ordre de providerOrder — pas l'ordre
-    // d'arrivée du catalogue (claude, codex, grok ci-dessus).
+    // d'arrivée du catalogue (claude, codex, Antigravity ci-dessus).
     const fournisseurs = within(table).getAllByText(/Claude Code|Codex/).map((el) => el.textContent);
     const iCodex = fournisseurs.findIndex((t) => t === "Codex");
     const iClaude = fournisseurs.findIndex((t) => t === "Claude Code");
     expect(iCodex).toBeGreaterThanOrEqual(0);
     expect(iClaude).toBeGreaterThan(iCodex);
+  });
+
+  it("un agent retiré qu'un serveur plus ancien annonce encore n'apparaît nulle part", () => {
+    const ws = fakeWsOuvert();
+    renderUi(<Models {...props({ ws })} />);
+    emit(ws, {
+      type: "providerStatus",
+      providers: [
+        { id: "claude", label: "Claude Code", ok: true, kind: "cli", models: ["claude-opus-5"], efforts: ["low"] },
+        { id: "grok", label: "Grok CLI", ok: true, kind: "cli", models: ["grok-4.6"], efforts: ["low"] },
+      ],
+    });
+    expect(screen.queryByText("grok-4.6")).toBeNull();
+    expect(screen.queryByText("Grok CLI")).toBeNull();
+    emit(ws, { type: "providerStatus", providers: [{ id: "grok", label: "Grok CLI", ok: false, kind: "cli", models: [] }] });
+    expect(screen.queryByText("Grok CLI")).toBeNull();
   });
 
   it("une action d'actualisation existe et redemande le catalogue au sidecar", () => {
@@ -353,7 +369,7 @@ describe("Section Modèles", () => {
   it("« Revérifier » (Non disponibles) redemande la détection des CLI et reste en attente jusqu'au providerStatus suivant", () => {
     const ws = fakeWsOuvert();
     renderUi(<Models {...props({ ws })} />);
-    const absent = { type: "providerStatus", providers: [{ id: "grok", label: "Grok", version: null, ok: false, kind: "cli", models: [], efforts: [] }] };
+    const absent = { type: "providerStatus", providers: [{ id: "opencode", label: "OpenCode", version: null, ok: false, kind: "cli", models: [], efforts: [] }] };
     emit(ws, absent);
     const avant = ws.sent.length;
     const bouton = screen.getByRole("button", { name: t("settings.providers-recheck") });
@@ -374,7 +390,7 @@ describe("Section Modèles", () => {
     try {
       const ws = fakeWsOuvert();
       renderUi(<Models {...props({ ws })} />);
-      emit(ws, { type: "providerStatus", providers: [{ id: "grok", label: "Grok", version: null, ok: false, kind: "cli", models: [], efforts: [] }] });
+      emit(ws, { type: "providerStatus", providers: [{ id: "opencode", label: "OpenCode", version: null, ok: false, kind: "cli", models: [], efforts: [] }] });
       fireEvent.click(screen.getByRole("button", { name: t("settings.providers-recheck") }));
       expect(screen.getByRole("button", { name: t("settings.checking") })).toBeDisabled();
       act(() => { vi.advanceTimersByTime(10_000); });

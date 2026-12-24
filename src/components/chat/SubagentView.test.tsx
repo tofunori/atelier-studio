@@ -7,6 +7,7 @@ import { renderUi, resetTestState } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
 import { SubagentView } from "./SubagentView";
 import type { AgentDisplay } from "./AgentActivity";
+import { ToolOutputLine } from "./toolPresentation";
 import type { AgentEvent } from "../../lib/ws";
 
 const agent: AgentDisplay = {
@@ -50,10 +51,51 @@ describe("SubagentView", () => {
     ];
     view({ events });
     const body = screen.getByTestId("agent-transcript");
+    // Comme dans le chat : une ligne par étape, la dernière en direct.
+    expect([...body.querySelectorAll(".ui-activity-label")].map((line) => line.textContent))
+      .toEqual(["chap2.tex consulté", "Cherche « figure »"]);
+    expect(body.querySelectorAll("[role=status]")).toHaveLength(1);
     const text = body.textContent ?? "";
-    expect(text.indexOf("Read")).toBeGreaterThan(-1);
-    expect(text.indexOf("Read")).toBeLessThan(text.indexOf("Trois figures trouvées."));
-    expect(text.indexOf("Trois figures trouvées.")).toBeLessThan(text.indexOf("Grep"));
+    expect(text.indexOf("chap2.tex")).toBeLessThan(text.indexOf("Trois figures trouvées."));
+    expect(text.indexOf("Trois figures trouvées.")).toBeLessThan(text.indexOf("figure »"));
+    for (const line of body.querySelectorAll<HTMLElement>(".ui-activity-trigger")) fireEvent.click(line);
+    expect([...body.querySelectorAll(".tool-line-probe")].map((tool) => tool.textContent)).toEqual(["Read", "Grep"]);
+  });
+
+  it("sa pensée se lit sur la ligne, à sa place dans le travail", () => {
+    const events: AgentEvent[] = [
+      { kind: "tool_update", id: "t1", name: "Read", output: "", status: "completed", detail: "chap2.tex" } as AgentEvent,
+      { kind: "thinking", text: "Je compare les deux légendes." },
+    ];
+    view({ events });
+    const line = document.querySelector(".ui-activity-trigger") as HTMLElement;
+    expect(document.querySelectorAll(".ui-activity")).toHaveLength(1);
+    fireEvent.click(line);
+    expect([...document.querySelectorAll(".activity-action-list > *")].map((row) => row.className.split(" ")[0]))
+      .toEqual(["tool-line-probe", "activity-thought"]);
+  });
+
+  it("suit la vue choisie pour le chat", () => {
+    const events: AgentEvent[] = [
+      { kind: "thinking", text: "Je compare les deux légendes." },
+      { kind: "tool_update", id: "t1", name: "Read", output: "", status: "completed", detail: "chap2.tex" } as AgentEvent,
+    ];
+    view({ events, view: "detaille" });
+    expect(document.querySelector(".ui-activity")).toBeNull();
+    expect(document.querySelector(".activity-thought-body")?.textContent).toBe("Je compare les deux légendes.");
+    expect(document.querySelector(".tool-line-probe")?.textContent).toBe("Read");
+  });
+
+  it("un outil resté « en cours » ne tourne plus quand le sous-agent a fini", () => {
+    const events = [{ kind: "tool_update", id: "t", name: "Bash", output: "", status: "running", input: { command: "make" } } as AgentEvent];
+    const renderToolLine: Parameters<typeof SubagentView>[0]["renderToolLine"] = (action) =>
+      action.kind === "tool_update" ? <ToolOutputLine compact event={action} /> : null;
+    view({ events, renderToolLine });
+    expect(document.querySelector(".tool-run-ring")).toBeTruthy();
+    cleanup();
+    view({ events, renderToolLine, agent: { ...agent, status: "interrupted" } });
+    expect(document.querySelector(".tool-run-ring")).toBeNull();
+    expect(screen.getByText(t("tools.setback.unknown"))).toBeInTheDocument();
   });
 
   it("revient au chat par la flèche, le fil d'Ariane et Échap", () => {

@@ -6,6 +6,7 @@
 // pour un binaire), plutôt que d'afficher un +0/−0 mensonger. Tri par volume
 // décroissant, null en dernier.
 import type { AgentEvent } from "../../lib/ws";
+import type { TurnEnd } from "../../lib/chat/turnEnd";
 
 export type ChangedFile = { path: string; name: string; add: number | null; del: number | null };
 
@@ -19,7 +20,7 @@ function latest(cur: number | null, v: number | null | undefined): number | null
 
 export function deriveChangedFiles(
   turnEvents: AgentEvent[],
-  done: Extract<AgentEvent, { kind: "done" }> | null,
+  done: TurnEnd | null,
 ): ChangedFile[] {
   const byPath = new Map<string, { add: number | null; del: number | null }>();
   for (const e of turnEvents) {

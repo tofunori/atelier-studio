@@ -3,11 +3,30 @@
 use crate::agent_mcp::journal_mcp;
 use crate::state::AppState;
 use atelier_harness::EmitFn;
-use atelier_providers::{provider_status_list, InteractionFn, SendMode, SendRequest, SessionBindingFn};
+use atelier_providers::{
+    provider_status_list, InteractionFn, Provider, SendRequest, SendResult, SessionBindingFn,
+};
 use atelier_store::{request_fingerprint, CommandReceipt, ReceiptReservation};
+use futures_util::FutureExt;
 use serde_json::{json, Value};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
+
+mod cloture;
+mod compose;
+mod coupure;
+pub(crate) mod fin;
+mod flux;
+pub(crate) mod natif;
+mod pendant;
+mod reprise;
+
+pub(crate) use cloture::redire_les_semis;
+pub(crate) use coupure::{finir_la_reponse_coupee, refermer_les_coupures};
+use flux::{provider_event_queue, EventSender, Recu};
+pub(crate) use reprise::{contexte as historique_en_texte, noter_ce_qui_manque};
 
 fn receipt_message(receipt: &CommandReceipt) -> String {
     crate::ws_router::json_msg(json!({
@@ -64,6 +83,25 @@ async fn update_receipt(
         Ok(Some(receipt)) => publish_receipt(state, &receipt),
         Ok(None) => {}
         Err(error) => tracing::warn!(client_message_id = id, %error, "receipt update failed"),
+    }
+}
+
+/// Ce que la personne a tapé. Le message porte devant ce qu'elle y a joint, et une
+/// commande ne se reconnaît qu'à son premier mot.
+fn texte_ecrit<'a>(msg: &Value, prompt: &'a str) -> &'a str {
+    msg.get("typed")
+        .and_then(Value::as_str)
+        .filter(|ecrit| !ecrit.is_empty() && prompt.ends_with(ecrit))
+        .map_or(prompt, |ecrit| &prompt[prompt.len() - ecrit.len()..])
+}
+
+/// Un résumé ou une remise à zéro a pu emporter ce qu'Atelier avait dit à la
+/// session. Codex annonce sa compaction deux fois, au début et à la fin.
+fn refait_le_contexte(ev: &Value) -> bool {
+    match ev.get("name").and_then(Value::as_str) {
+        Some("__compacted") => ev.get("status").and_then(Value::as_str) != Some("inProgress"),
+        Some("__session-cleared") => true,
+        _ => false,
     }
 }
 
@@ -591,55 +629,30 @@ fn upsert_title(
 fn should_auto_title(
     previous: Option<&atelier_store::Thread>,
     explicit_title: Option<&str>,
+    provisional_title: &str,
 ) -> bool {
     if explicit_title.is_some() {
         return false;
     }
     match previous {
         None => true,
-        Some(thread) => thread.session_id.is_none() && is_new_chat_placeholder(&thread.title),
+        // L'app publie une conversation avant son premier message, avec le
+        // début de ce message pour titre : elle attend encore le vrai.
+        Some(thread) => {
+            thread.session_id.is_none()
+                && (is_new_chat_placeholder(&thread.title) || thread.title == provisional_title)
+        }
     }
 }
 
 fn handoff_context(events: &[Value], provider: &str) -> Option<String> {
-    let mut lines = Vec::new();
-    for event in events {
-        let Some(text) = event
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        match event.get("kind").and_then(Value::as_str) {
-            Some("user") => lines.push(format!("Utilisateur : {text}")),
-            Some("text") => lines.push(format!("Agent ({provider}) : {text}")),
-            _ => {}
-        }
-    }
-    let mut transcript = lines.join("\n\n");
-    if transcript.is_empty() {
-        return None;
-    }
-    const MAX_CONTEXT_CHARS: usize = 400_000;
-    if transcript.chars().count() > MAX_CONTEXT_CHARS {
-        let tail = transcript
-            .chars()
-            .rev()
-            .take(MAX_CONTEXT_CHARS)
-            .collect::<String>();
-        transcript = format!(
-            "[…début tronqué…]\n{}",
-            tail.chars().rev().collect::<String>()
-        );
-    }
+    let transcript = reprise::transcrire(events, &format!("Agent ({provider})"))?;
     Some(format!(
         "Tu reprends une conversation commencée avec un autre agent. Voici le fil jusqu'ici — prends-le comme contexte acquis, ne le résume pas, ne le répète pas :\n\n---\n{transcript}\n=== fin du fil transmis — message réel ci-dessous ===\n\n"
     ))
 }
 
-async fn prepare_provider_handoff(
+pub(crate) async fn prepare_provider_handoff(
     state: &AppState,
     msg: &Value,
     thread_id: &str,
@@ -682,7 +695,7 @@ async fn prepare_provider_handoff(
     {
         return Err("handoff: copie atomique du journal impossible".into());
     }
-    let patch = json!({
+    let mut patch = json!({
         "id": thread_id,
         "projectRoot": if source.project_root.is_empty() { project_root } else { &source.project_root },
         "provider": provider,
@@ -696,6 +709,7 @@ async fn prepare_provider_handoff(
             "targetProvider": provider,
         },
     });
+    crate::thread_settings::transmettre(&source, &mut patch);
     state
         .threads()
         .lock()
@@ -896,35 +910,8 @@ fn describe_server_request(method: &str, params: &Value) -> Option<Value> {
     if method == atelier_providers::ANTIGRAVITY_PERMISSION_METHOD {
         return Some(atelier_providers::antigravity_interaction_spec(params));
     }
-    let approval = matches!(
-        method,
-        "execCommandApproval"
-            | "applyPatchApproval"
-            | "item/commandExecution/requestApproval"
-            | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval"
-    );
-    if approval {
-        let detail = params
-            .get("command")
-            .and_then(Value::as_str)
-            .or_else(|| params.get("path").and_then(Value::as_str))
-            .or_else(|| params.get("file").and_then(Value::as_str))
-            .map(str::to_string)
-            .or_else(|| params.get("permissions").map(Value::to_string))
-            .unwrap_or_default();
-        return Some(json!({
-            "interactionType": "approval",
-            "title": if method.contains("fileChange") || method == "applyPatchApproval" {
-                "Modification de fichiers"
-            } else if method == "item/permissions/requestApproval" {
-                "Permissions additionnelles"
-            } else {
-                "Exécution de commande"
-            },
-            "detail": detail.chars().take(2000).collect::<String>(),
-            "itemId": params.get("itemId").cloned().unwrap_or(Value::Null),
-        }));
+    if let Some(spec) = atelier_providers::codex_approval_spec(method, params) {
+        return Some(spec);
     }
     if method == "item/tool/requestUserInput" {
         let fields = params
@@ -1049,105 +1036,6 @@ fn summarize_interaction(spec: &Value, response: &Value) -> String {
     }
 }
 
-// The provider callback is synchronous. A blocking consumer keeps persistence and
-// Git off Tokio's network workers; byte permits live through processing, not just
-// dequeue. One oversized event is admitted alone (it already exists at the API
-// boundary); it cannot multiply the configured queue budget.
-struct EventBudget { bytes: usize, closed: bool, senders: usize, queue: std::collections::VecDeque<(Value,usize)> }
-struct EventQueueBudget { state: std::sync::Mutex<EventBudget>, changed: std::sync::Condvar, max: usize }
-struct EventSender { budget: Arc<EventQueueBudget> }
-impl Clone for EventSender {
-    fn clone(&self) -> Self {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).senders += 1;
-        Self { budget:self.budget.clone() }
-    }
-}
-impl Drop for EventSender {
-    fn drop(&mut self) {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).senders -= 1;
-        self.budget.changed.notify_all();
-    }
-}
-struct QueuedEvent { value: Option<Value>, bytes: usize, budget: Arc<EventQueueBudget> }
-impl Drop for QueuedEvent {
-    fn drop(&mut self) {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).bytes -= self.bytes;
-        self.budget.changed.notify_all();
-    }
-}
-struct EventReceiver { budget: Arc<EventQueueBudget> }
-impl EventReceiver {
-    fn recv(&self) -> Option<QueuedEvent> {
-        let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some((value, bytes)) = state.queue.pop_front() {
-                self.budget.changed.notify_all();
-                return Some(QueuedEvent { value:Some(value), bytes, budget:self.budget.clone() });
-            }
-            if state.closed || state.senders == 0 { return None; }
-            state = self.budget.changed.wait(state).unwrap_or_else(|e| e.into_inner());
-        }
-    }
-}
-impl Drop for EventReceiver {
-    fn drop(&mut self) {
-        let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.closed = true;
-        state.queue.clear();
-        self.budget.changed.notify_all();
-    }
-}
-impl EventSender {
-    fn close(&self) {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
-        self.budget.changed.notify_all();
-    }
-    fn send(&self, value: Value) -> Result<(), ()> {
-        struct Counter(usize);
-        impl std::io::Write for Counter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { self.0 += bytes.len(); Ok(bytes.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
-        let mut counter = Counter(0);
-        let _ = serde_json::to_writer(&mut counter, &value);
-        let bytes = counter.0.max(1);
-        let enqueue = || {
-            let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
-            while !state.closed && (state.queue.len() >= 128 || (state.bytes > 0 && state.bytes.saturating_add(bytes) > self.budget.max)) {
-                state = self.budget.changed.wait(state).unwrap_or_else(|e| e.into_inner());
-            }
-            if state.closed { return Err(()); }
-            state.bytes += bytes;
-            let merged = state.queue.back_mut().is_some_and(|(previous, previous_bytes)| {
-                if coalesce_provider_delta(previous, &value) { *previous_bytes += bytes; true } else { false }
-            });
-            if !merged { state.queue.push_back((value,bytes)); }
-            tracing::trace!(queued_bytes = state.bytes, queued_events = state.queue.len(), event_bytes = bytes, "provider event queue");
-            self.budget.changed.notify_all();
-            Ok(())
-        };
-        if tokio::runtime::Handle::try_current().is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread) {
-            tokio::task::block_in_place(enqueue)
-        } else { enqueue() }
-    }
-}
-fn coalesce_provider_delta(previous: &mut Value, next: &Value) -> bool {
-    let (Some(left), Some(right)) = (previous.as_object_mut(),next.as_object()) else { return false; };
-    if !matches!(left.get("kind").and_then(Value::as_str),Some("delta" | "thinking_delta"))
-        || left.len() != right.len()
-        || left.iter().any(|(key,value)| key != "text" && right.get(key) != Some(value)) { return false; }
-    let Some(tail) = right.get("text").and_then(Value::as_str) else { return false; };
-    let Some(Value::String(text)) = left.get_mut("text") else { return false; };
-    if text.len().saturating_add(tail.len()) > 64 * 1024 { return false; }
-    text.push_str(tail);
-    true
-}
-
-fn provider_event_queue(max_bytes: usize) -> (EventSender, EventReceiver) {
-    let budget = Arc::new(EventQueueBudget { state:std::sync::Mutex::new(EventBudget { bytes:0, closed:false, senders:1, queue:std::collections::VecDeque::new() }), changed:std::sync::Condvar::new(), max:max_bytes });
-    (EventSender { budget:budget.clone() }, EventReceiver { budget })
-}
-
 fn make_interaction_relay(
     state: AppState,
     thread_id: String,
@@ -1158,7 +1046,8 @@ fn make_interaction_relay(
         let thread_id = thread_id.clone();
         let tx = tx.clone();
         Box::pin(async move {
-            let spec = describe_server_request(&method, &params)?;
+            let mut spec = describe_server_request(&method, &params)?;
+            let accord = crate::permissions::Accord::detacher(&mut spec);
             // Le cache « toujours autoriser » d'Atelier ne répond JAMAIS à la
             // place d'une permission à choix dynamiques (Kimi) : seul le choix
             // `approve_always` transmis à Kimi installe la règle de session
@@ -1177,8 +1066,17 @@ fn make_interaction_relay(
                 crate::state::InteractionWaiter {
                     thread_id: thread_id.clone(),
                     tx: answer_tx,
+                    accord: accord.clone(),
                 },
             );
+            // Lu une fois la demande inscrite : un accord donné entre les deux
+            // sur une autre carte y répond aussi.
+            if let Some(accord) = &accord {
+                if let Some(oui) = crate::permissions::repondre_d_avance(&state, &thread_id, accord, &mut spec).await {
+                    state.interaction_waiters().lock().await.remove(&request_id);
+                    return Some(oui);
+                }
+            }
             let mut pending = spec.clone();
             if let Some(obj) = pending.as_object_mut() {
                 obj.insert("kind".into(), json!("interaction"));
@@ -1195,6 +1093,7 @@ fn make_interaction_relay(
             // suspens pour toujours.
             let mut garde = CarteOuverte {
                 state: state.clone(),
+                thread_id: thread_id.clone(),
                 request_id: request_id.clone(),
                 spec: Some(spec.clone()),
                 tx: tx.clone(),
@@ -1225,7 +1124,10 @@ fn make_interaction_relay(
                         crate::delegation::relayer_carte_au_parent(&state, cible, &answered);
                     }
                     let _ = tx.send(answered);
-                    Some(response)
+                    Some(match accord {
+                        Some(accord) => accord.pour_l_agent(response),
+                        None => response,
+                    })
                 }
                 _ => None,
             }
@@ -1238,6 +1140,7 @@ fn make_interaction_relay(
 /// le provider a abandonné la demande (tour conclu, Stop).
 struct CarteOuverte {
     state: AppState,
+    thread_id: String,
     request_id: String,
     spec: Option<Value>,
     tx: EventSender,
@@ -1255,12 +1158,18 @@ impl Drop for CarteOuverte {
         if let Some(cible) = &self.parent {
             crate::delegation::relayer_carte_au_parent(&self.state, cible, &expired);
         }
-        let _ = self.tx.send(expired);
+        // Tâche annulée après la fin du tour : sa file est déjà fermée, la
+        // carte se ferme alors par l'historique.
+        let trop_tard = self.tx.send(expired).is_err();
         let state = self.state.clone();
+        let thread_id = std::mem::take(&mut self.thread_id);
         let request_id = std::mem::take(&mut self.request_id);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
                 state.interaction_waiters().lock().await.remove(&request_id);
+                if trop_tard {
+                    crate::interactions::abandonnee(&state, &thread_id, &request_id).await;
+                }
             });
         }
     }
@@ -1284,7 +1193,7 @@ pub(crate) fn turn_fast_mode(msg: &Value, last_turn: &Value, same_provider: bool
 
 /// `/ref [affirmation]` — gâchette déterministe de la recherche de référence.
 /// Expansion CÔTÉ APP, avant tout provider : le geste est identique dans les
-/// chats Claude, Grok, Codex ou Kimi (un skill Claude Code ne vivrait que
+/// chats Claude, Codex ou OpenCode (un skill Claude Code ne vivrait que
 /// chez Claude, et resterait une suggestion — ici c'est une gâchette).
 /// Sans texte après /ref, l'affirmation vient de la sélection en direct
 /// (< 15 min) ; sans ni l'un ni l'autre → erreur immédiate, aucun tour parti.
@@ -1311,7 +1220,7 @@ pub fn expand_ref_command(
         (sel.text.trim().to_string(), origin)
     } else {
         return Err(
-            "/ref : aucune sélection récente — sélectionne une phrase dans l'éditeur ou tape /ref <affirmation>".into(),
+            "/ref : aucune sélection récente. Sélectionne une phrase dans l'éditeur ou écris /ref <affirmation>.".into(),
         );
     };
     Ok(Some(format!(
@@ -1393,8 +1302,10 @@ fn native_session_binding(
                         "liaison de session périmée: le fil Atelier {thread_id} a déjà changé de session"
                     ));
                 }
+                let mut patch = json!({"id":thread_id,"sessionId":native_id});
+                crate::copie::faite(&mut patch, existing, &native_id);
                 store
-                .upsert_durable(json!({"id":thread_id,"sessionId":native_id}), true)
+                .upsert_durable(patch, true)
                     .map_err(|error| format!("impossible de sauvegarder la session native: {error}"))?;
                 state.threads_snapshot_locked(&store)
             };
@@ -1404,8 +1315,99 @@ fn native_session_binding(
     })
 }
 
+/// Message accepté : ce que disait la requête du client, vérifié et possédé.
+/// Il peut donc attendre la fin d'un tour sans retenir la requête.
+struct Envoi {
+    msg: Value,
+    thread_id: String,
+    /// Identité du message dans le fil, celle du client quand il en donne une.
+    message_id: Option<String>,
+    provider: String,
+    provider_impl: Arc<dyn Provider>,
+    /// Demande après expansion de `/ref`, sans les instructions d'Atelier.
+    prompt: String,
+    project_root: String,
+    client_mid: Option<String>,
+    folder_settings: Value,
+    additional_directories: Vec<String>,
+    title: Option<String>,
+    first_message: String,
+    /// Levé par Stop : l'envoi s'arrête où qu'il en soit.
+    arrete: Arc<AtomicBool>,
+    /// L'agent travaille déjà de lui-même : aucun message à lui remettre ni à
+    /// montrer, seulement une réponse à suivre.
+    natif: bool,
+    /// Un autre mode peut être choisi entre ce moment et son départ.
+    ecrit_le: i64,
+}
+
+impl Envoi {
+    fn vient_d_un_agent(&self) -> bool {
+        self.msg.get("origin").and_then(Value::as_str) == Some("agent_link")
+    }
+
+    /// Objectif que le message fixe en même temps qu'il le demande.
+    fn objectif(&self) -> Option<String> {
+        let objectif = self.msg.get("goal").and_then(Value::as_str)?.trim();
+        (!objectif.is_empty()).then(|| objectif.to_string())
+    }
+
+    fn demande<'a>(&'a self, tour: Option<&'a str>) -> compose::Demande<'a> {
+        compose::Demande {
+            msg: &self.msg,
+            thread_id: &self.thread_id,
+            message_id: self.message_id.as_deref(),
+            tour,
+            provider: &self.provider,
+            prompt: &self.prompt,
+            project_root: &self.project_root,
+            folder_settings: &self.folder_settings,
+        }
+    }
+
+    /// Le message tel que le fil le garde et l'affiche.
+    async fn evenement(&self, state: &AppState, semis: &compose::PromptDuTour) -> Value {
+        // Linked-agent deliveries must not create a second user bubble.
+        if self.vient_d_un_agent() {
+            // L'expéditeur voyage avec la remise : le fil qui la reçoit sait de
+            // qui elle vient (un parent range ainsi le rapport de son
+            // spécialiste dans la rangée de celui-ci au lieu d'une bulle
+            // « Agent »).
+            let from = self.msg.get("agentFromThreadId").and_then(Value::as_str).unwrap_or("");
+            let from_provider = state.threads().lock().await.get(from).map(|t| t.provider.clone()).unwrap_or_default();
+            let mut ev = json!({"kind":"agent_message","text": self.prompt, "status":"delivering", "direction":"received"});
+            if !from.is_empty() {
+                ev["peerThreadId"] = json!(from);
+                ev["peerProvider"] = json!(from_provider);
+            }
+            return ev;
+        }
+        let mut ev = normalize_display_event(&self.msg);
+        // Server-authored snapshot: never accept a client's claim of delivery.
+        ev["context"] = semis.context_receipt.clone();
+        if let Some(trace) = crate::live_context::trace(compose::contexte_vivant(&self.msg)) {
+            ev["liveContext"] = trace;
+        }
+        ev
+    }
+
+    async fn recu(&self, state: &AppState, status: &str, turn_id: Option<&str>, issue: Option<&str>) {
+        update_receipt(state, self.client_mid.as_deref(), status, turn_id, None, issue).await;
+    }
+
+    /// Réponse au client une fois le message placé : la liste des fils et où
+    /// en est son envoi.
+    async fn reponses(state: &AppState, client_mid: Option<&str>) -> Vec<String> {
+        let mut replies = threads_reply(state).await;
+        if let Some(receipt) = client_mid.and_then(|id| state.receipts().get(id)) {
+            replies.insert(0, receipt_message(&receipt));
+        }
+        replies
+    }
+}
+
 pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
-    let preparation_cancelled = crate::ws_dispatch::send_cancel_flag();
+    let arrete = crate::ws_dispatch::send_cancel_flag();
     let thread_id = msg
         .get("threadId")
         .and_then(|v| v.as_str())
@@ -1421,7 +1423,6 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let inputs = msg.get("inputs").and_then(Value::as_array).cloned();
     let project_root = msg
         .get("projectRoot")
         .and_then(|v| v.as_str())
@@ -1443,24 +1444,29 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let first_message = first_message_for_title(msg, &prompt);
-    let wordless = is_wordless(msg);
 
     if thread_id.is_empty() {
         return vec![err_json("threadId requis")];
     }
+    if state.en_fermeture() {
+        // Avant le reçu : le serveur suivant prendra ce message comme un neuf.
+        let message = "Atelier se ferme. Renvoie ce message dans un instant.";
+        return vec![crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", message)];
+    }
+    state.harness().suivre_l_arret(&thread_id, &arrete);
 
     // /ref : expansion après le titre (le fil garde « /ref … » comme titre,
-    // pas le prompt structuré) et avant toute instruction ambiante.
-    let prompt = match expand_ref_command(&prompt, crate::evidence::fig_selection_supports(900)) {
-        Ok(Some(expanded)) => expanded,
+    // pas le prompt structuré) et avant toute instruction ambiante. Ce qui est
+    // joint au message reste devant.
+    let ecrit = texte_ecrit(msg, &prompt);
+    let prompt = match expand_ref_command(ecrit, crate::evidence::fig_selection_supports(900)) {
+        Ok(Some(expanded)) => format!("{}{expanded}", &prompt[..prompt.len() - ecrit.len()]),
         Ok(None) => prompt,
         Err(message) => return vec![err_json(message)],
     };
 
     let Some(provider_impl) = state.provider(&provider) else {
-        return vec![err_json(format!(
-            "provider inconnu ou non branché en Rust: {provider} (fake toujours; claude/codex/grok/opencode si binaires; API via api_providers.json)"
-        ))];
+        return vec![err_json(crate::agent_mcp::provider_absent(&provider))];
     };
 
     // Reserve the id before handoff, thread mutation, or provider execution.
@@ -1555,7 +1561,79 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             "provider immuable pour ce fil ({current}); créer un handoff vers {provider}"
         ))];
     }
-    let auto_title = should_auto_title(previous.as_ref(), title.as_deref());
+    pendant::placer(
+        state,
+        Envoi {
+            msg: msg.clone(),
+            thread_id,
+            message_id: client_mid.clone(),
+            provider,
+            provider_impl,
+            prompt,
+            project_root,
+            client_mid,
+            folder_settings,
+            additional_directories,
+            title,
+            first_message,
+            arrete,
+            natif: false,
+            ecrit_le: crate::permissions::ecrit_le(msg),
+        },
+    )
+    .await
+}
+
+/// Un Stop est tombé avant que ce message parte. S'il attendait la fin d'une
+/// réponse, la conversation le montre déjà : le suivant le redonnera à l'agent.
+async fn annuler_l_envoi(state: &AppState, msg: &Value, thread_id: &str, client_mid: Option<&str>, message_id: Option<&str>) -> String {
+    const RAISON: &str = "Envoi annulé avant son démarrage.";
+    update_receipt(state, client_mid, "cancelled", None, None, Some(RAISON)).await;
+    if let Some(id) = message_id {
+        reprise::jamais_lu(state, thread_id, id.into()).await;
+    }
+    crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", RAISON)
+}
+
+/// Ouvre le tour d'un message. `_entree` : l'entrée du fil, tenue jusqu'à ce
+/// que le tour soit inscrit, pour qu'aucun autre ne s'ouvre à côté.
+async fn ouvrir_un_tour(
+    state: &AppState,
+    envoi: Envoi,
+    _entree: tokio::sync::OwnedMutexGuard<()>,
+) -> Vec<String> {
+    let previous = state.threads().lock().await.get(&envoi.thread_id).cloned();
+    let semis = if envoi.natif {
+        None
+    } else {
+        Some(compose::composer(state, &envoi.demande(None), previous.as_ref(), false).await)
+    };
+    let user_event = match &semis {
+        Some(semis) => Some(envoi.evenement(state, semis).await),
+        None => None,
+    };
+    let origin_agent = envoi.vient_d_un_agent();
+    let objectif = envoi.objectif();
+    let Envoi {
+        msg,
+        thread_id,
+        message_id,
+        provider,
+        provider_impl,
+        prompt,
+        project_root,
+        client_mid,
+        folder_settings,
+        additional_directories,
+        title,
+        first_message,
+        arrete: preparation_cancelled,
+        natif,
+        ecrit_le,
+    } = envoi;
+    let wordless = is_wordless(&msg);
+    let provisional_title = provisional_title(&msg, &first_message);
+    let auto_title = !natif && should_auto_title(previous.as_ref(), title.as_deref(), &provisional_title);
     let last_turn = previous
         .as_ref()
         .and_then(|thread| thread.extra.get("lastTurn"))
@@ -1563,265 +1641,18 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .unwrap_or_else(|| json!({}));
     let same_provider =
         last_turn.get("provider").and_then(Value::as_str) == Some(provider.as_str());
-    let permission_mode = msg
-        .get("permissionMode")
-        .and_then(|v| v.as_str())
-        .or_else(|| last_turn.get("permissionMode").and_then(Value::as_str))
-        .map(str::to_string);
-    let provisional_title = provisional_title(msg, &first_message);
-
-    let provider_prompt = previous
-        .as_ref()
-        .and_then(|thread| thread.extra.get("forkContext"))
-        .and_then(Value::as_str)
-        .filter(|context| !context.is_empty())
-        .map(|context| format!("{context}{prompt}"))
-        .unwrap_or_else(|| prompt.clone());
-    let provider_prompt = format!(
-        "{}{}",
-        provider_prompt,
-        crate::project_folders::context(&project_root, &folder_settings)
-    );
-    let provider_prompt = with_file_scope_instruction(provider_prompt);
-    let provider_prompt = if provider == "claude" {
-        with_command_description_instruction(provider_prompt)
-    } else {
-        provider_prompt
-    };
-    // Consigne changée d'un fil Claude : le prompt système de la session est
-    // figé, elle part donc aussi dans le message. Pas pendant un tour : un
-    // steer ne la porte pas (reçu `consigneDeferred`).
-    let consigne_courante = consigne_du_fil(previous.as_ref());
-    let provider_prompt = match (provider == "claude"
-        && !state.harness().is_running(&thread_id).await)
-        .then(|| consigne_a_annoncer(previous.as_ref(), consigne_courante.as_deref()))
-        .flatten()
-    {
-        Some(bloc) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-    // Noyau Python persistant (chantier 5) : allumé ou coupé en cours de
-    // session, l'agent l'apprend dans le message, une fois par changement.
-    let kernel_announced = (!state.harness().is_running(&thread_id).await)
-        .then(|| crate::kernel::announcement(previous.as_ref(), &provider))
-        .flatten();
-    let provider_prompt = match &kernel_announced {
-        Some((bloc, _)) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-    let kernel_announced = kernel_announced.map(|(_, on)| on);
-    // Cellules modifiées et relancées à la main depuis le panneau : l'agent
-    // les apprend au tour suivant, une fois chacune.
-    let kernel_user_cells = (!state.harness().is_running(&thread_id).await)
-        .then(|| crate::kernel::user_cells_block(state, &thread_id, previous.as_ref(), &provider))
-        .flatten();
-    let provider_prompt = match &kernel_user_cells {
-        Some((bloc, _)) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-    let kernel_user_cells = kernel_user_cells.map(|(_, last)| last);
-    let discussion_document = msg
-        .get("discussionDocument")
-        .and_then(Value::as_str)
-        .or_else(|| previous.as_ref().and_then(|thread| {
-            thread.extra.get("discussionDocument").and_then(Value::as_str)
-        }));
-    let provider_prompt = with_discussion_workspace_instruction(
-        provider_prompt,
-        &project_root,
-        discussion_document,
-    );
-    // Cadence d'injection (2026-07-19) : ces blocs étaient REcollés à chaque
-    // message alors que l'historique natif du provider les conserve tous — une
-    // conversation Kimi à 7 sources a dépassé les 2 Mo de la limite API. Les
-    // instructions statiques (galerie, zotero) ne partent qu'au PREMIER tour de
-    // la session provider ; le bloc KB repart seulement si son hash change.
-    // blocksSeededFor suit la session réellement utilisée : une session neuve
-    // (repli provider) re-sème tout au tour suivant.
-    let prev_session = previous
-        .as_ref()
-        .and_then(|t| t.session_id.clone())
-        .filter(|s| !s.is_empty());
-    let seeded = prev_session.is_some()
-        && previous
-            .as_ref()
-            .and_then(|t| t.extra.get("blocksSeededFor"))
-            .and_then(Value::as_str)
-            == prev_session.as_deref();
-    let provider_prompt = if seeded {
-        provider_prompt
-    } else {
-        let p = with_gallery_tool_instruction(provider_prompt, &project_root, state.server_dir());
-        let p = with_zotero_passage_instruction(p, state.server_dir());
-        let p = with_figure_qc_instruction(p, state.server_dir());
-        let p = with_widget_tool_instruction(p, &provider);
-        let p = with_revision_instruction(p);
-        with_compute_instruction(p, &provider)
-    };
-    let reply_voice = atelier_docx::marks::preferred_reply_voice(std::path::Path::new(&project_root));
-    let provider_prompt = with_docx_instruction(provider_prompt, &provider, reply_voice.as_deref());
-    let provider_prompt = with_pdf_pages_instruction(provider_prompt, &provider);
-    let provider_prompt = with_notebook_instruction(provider_prompt, &provider);
-    let turn_tools_stamp = crate::agent_mcp::should_launch_mcp(&provider)
-        .then(|| crate::agent_mcp::tools_stamp(state.server_dir()))
-        .flatten();
-    let provider_prompt = with_tools_updated_notice(
-        provider_prompt,
-        prev_session.is_some(),
-        previous.as_ref().and_then(|t| t.extra.get("mcpToolsStamp")).and_then(Value::as_str),
-        turn_tools_stamp.as_deref(),
-    );
-    // Spécialistes (plan specialistes-2026-10-18) : l'agent doit savoir ce
-    // que l'utilisateur appelle « spécialiste » et lesquels existent. Même
-    // cadence que le bloc KB : premier tour de la session, puis seulement
-    // quand la liste change (fiche ajoutée, renommée, masquée).
-    let bloc_specialistes = crate::specialists::bloc_contexte(
-        &folder_settings,
-        &provider,
-        previous.as_ref().map_or(true, |t| t.agent_link.is_none()),
-    );
-    let turn_specialists_hash = bloc_specialistes
-        .as_deref()
-        .map(crate::specialists::empreinte_bloc);
-    let provider_prompt = match bloc_specialistes {
-        Some(bloc)
-            if !seeded
-                || previous
-                    .as_ref()
-                    .and_then(|t| t.extra.get("specialistesHash"))
-                    .and_then(Value::as_str)
-                    != turn_specialists_hash.as_deref() =>
-        {
-            format!("{provider_prompt}{bloc}")
-        }
-        _ => provider_prompt,
-    };
-    // Mémoire de projet (chantier 3c) : les souvenirs du projet qui partagent
-    // les mots rares de la demande, jamais deux fois dans la même session.
-    let memoires_avant = if seeded {
-        crate::memory::deja_donnes(previous.as_ref())
-    } else {
-        std::collections::HashSet::new()
-    };
-    let (provider_prompt, turn_memory_ids) = match crate::memory::bloc_du_tour(
-        state,
-        &folder_settings,
-        &project_root,
+    let permission_mode = crate::permissions::mode_du_message(previous.as_ref(), &msg, ecrit_le);
+    let provider_prompt = semis.as_ref().map(|semis| semis.texte.clone()).unwrap_or_default();
+    let slash = semis.as_ref().and_then(|semis| semis.slash.clone());
+    let inputs = enrich_structured_inputs(
+        msg.get("inputs").and_then(Value::as_array).cloned(),
         &prompt,
-        &memoires_avant,
-        &provider,
-    )
-    .await
-    {
-        Some((bloc, ids)) => (format!("{provider_prompt}{bloc}"), ids),
-        None => (provider_prompt, Vec::new()),
-    };
-    // Bloc base de connaissances (plan 049 T4) : sources attachées au thread —
-    // ne bloque jamais un envoi (dégrade en prompt inchangé / fiches).
-    let pre_kb = provider_prompt.clone();
-    let prepared_kb = crate::kb_block::prepare_knowledge(
-        state.app_dir(),
-        state.server_dir(),
-        previous.as_ref().map(|thread| &thread.extra),
+        &provider_prompt,
     );
-    let kb_enriched = format!("{provider_prompt}{}", prepared_kb.block);
-    let mut turn_kb_hash: Option<String> = None;
-    let provider_prompt = if kb_enriched.len() > pre_kb.len() {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        kb_enriched[pre_kb.len()..].hash(&mut hasher);
-        let hash = format!("{:016x}", hasher.finish());
-        let prev_hash = previous
-            .as_ref()
-            .and_then(|t| t.extra.get("kbBlockHash"))
-            .and_then(Value::as_str);
-        let inject = !seeded || prev_hash != Some(hash.as_str());
-        turn_kb_hash = Some(hash);
-        if inject {
-            kb_enriched
-        } else {
-            pre_kb.clone()
-        }
-    } else {
-        kb_enriched
-    };
-    let kb_injected = provider_prompt.len() > pre_kb.len();
-    let consigne_deferred = provider == "claude"
-        && msg.get("mode").and_then(Value::as_str) != Some("queue")
-        && state.harness().is_running(&thread_id).await;
-    let context_receipt = json!({
-        "version":1,
-        "provider":provider,
-        "consigne":if matches!(provider.as_str(), "codex" | "claude") && !consigne_deferred { consigne_du_fil(previous.as_ref()) } else { None },
-        "consigneDeferred":consigne_deferred,
-        "sources":prepared_kb.sources,
-        "delivery":if prepared_kb.block.is_empty() { "none" } else if kb_injected { "this_turn" } else { "session" },
-        "knowledgeText":if kb_injected { prepared_kb.block.trim_start() } else { "" },
-    });
 
-    // Plan 057: first-turn envelope for linked child (not shown in user bubble).
-    let needs_agent_seed = previous
-        .as_ref()
-        .and_then(|t| t.agent_link.as_ref())
-        .is_some()
-        && previous
-            .as_ref()
-            .and_then(|t| t.extra.get("agentContextSeededAt"))
-            .is_none();
-    let provider_prompt = if needs_agent_seed {
-        if let Some(env) = crate::agent_mcp::maybe_child_envelope(state, &thread_id).await {
-            format!("{env}{provider_prompt}")
-        } else {
-            provider_prompt
-        }
-    } else {
-        provider_prompt
-    };
-
-    // Contexte vivant : ce que l'utilisateur regarde en envoyant. Repart à
-    // chaque tour (il change d'un message à l'autre) ; jamais pour un
-    // message d'agent lié.
-    let live_context = (msg.get("origin").and_then(Value::as_str) != Some("agent_link"))
-        .then(|| msg.get("liveContext"))
-        .flatten();
-    let provider_prompt = match crate::live_context::block(live_context, &project_root) {
-        Some(bloc) => format!("{provider_prompt}{bloc}"),
-        None => provider_prompt,
-    };
-
-    let inputs = enrich_structured_inputs(inputs, &prompt, &provider_prompt);
-
-    // Provider change while running: refuse
-    if state.harness().is_running(&thread_id).await {
-        if let Some(running_p) = state.harness().run_provider(&thread_id).await {
-            if running_p != provider {
-                update_receipt(
-                    state,
-                    client_mid.as_deref(),
-                    "failed",
-                    None,
-                    None,
-                    Some("changement de provider pendant un run"),
-                )
-                .await;
-                return vec![err_json(format!(
-                    "changement de provider ({running_p} → {provider}) impossible pendant un run"
-                ))];
-            }
-        }
-    }
-
+    let de_la_personne = message_id.as_deref().filter(|_| !origin_agent);
     if preparation_cancelled.load(Ordering::SeqCst) {
-        update_receipt(
-            state,
-            client_mid.as_deref(),
-            "cancelled",
-            None,
-            None,
-            Some("Envoi annulé avant son démarrage."),
-        )
-        .await;
-        return vec![crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage.")];
+        return vec![annuler_l_envoi(state, &msg, &thread_id, client_mid.as_deref(), de_la_personne).await];
     }
     // Upsert thread — le titre retenu ressort du bloc : la provenance des
     // figures le recopie tel quel (spec 2026-08-27 B, `threadTitle`), et c'est
@@ -1856,212 +1687,17 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .harness_for(&thread_id, &provider, emit)
         .await;
 
-    let mode = msg.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-    let running = state.harness().is_running(&thread_id).await;
-    let origin_agent = msg.get("origin").and_then(|v| v.as_str()) == Some("agent_link");
-    // Linked-agent deliveries must not create a second user bubble.
-    let mut user_event = if origin_agent {
-        // L'expéditeur voyage avec la remise : le fil qui la reçoit sait de
-        // qui elle vient (un parent range ainsi le rapport de son spécialiste
-        // dans la rangée de celui-ci au lieu d'une bulle « Agent »).
-        let from = msg.get("agentFromThreadId").and_then(Value::as_str).unwrap_or("");
-        let from_provider = state.threads().lock().await.get(from).map(|t| t.provider.clone()).unwrap_or_default();
-        let mut ev = json!({"kind":"agent_message","text": prompt, "status":"delivering", "direction":"received"});
-        if !from.is_empty() {
-            ev["peerThreadId"] = json!(from);
-            ev["peerProvider"] = json!(from_provider);
-        }
-        ev
-    } else {
-        normalize_display_event(msg)
-    };
-    // Server-authored snapshot: never accept a client's claim of delivery.
-    if !origin_agent {
-        user_event["context"] = context_receipt;
-        if let Some(trace) = crate::live_context::trace(live_context) {
-            user_event["liveContext"] = trace;
-        }
-    }
     // Channel for provider → harness (async-safe; avoids try_lock races).
     // Bound the dedicated persistence workers and their aggregate queue budget.
     // Controls use separate WS admission and can still interrupt active providers.
     let pump_slot = tokio::select! {
         permit = state.provider_workers().acquire_owned() => permit.expect("provider worker budget"),
         _ = async { while !preparation_cancelled.load(Ordering::SeqCst) { tokio::time::sleep(std::time::Duration::from_millis(25)).await; } } => {
-            if !running { let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}),true); }
-            update_receipt(state, client_mid.as_deref(), "cancelled", None, None, Some("Envoi annulé avant son démarrage.")).await;
-            return vec![crate::ws_dispatch::failure(msg,"REQUEST_CANCELLED","Envoi annulé avant son démarrage.")];
+            let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}),true);
+            return vec![annuler_l_envoi(state, &msg, &thread_id, client_mid.as_deref(), de_la_personne).await];
         },
     };
     let (ev_tx, ev_rx) = provider_event_queue(4 * 1024 * 1024);
-
-    // Steer on active run
-    //
-    // Claude prend désormais le chemin GÉNÉRIQUE, comme codex et grok. Le
-    // détour qui vivait ici (request_cancel + interrupt + attente, puis
-    // départ en tour normal) datait du CLI lancé en one-shot avec stdin
-    // FERMÉ : son seul steer possible était un kill + `--resume`, et l'EOF du
-    // process tué consommait l'unique terminal du tour — « session terminée
-    // sans résultat », chrono infini, file de relances bloquée, Stop
-    // inopérant (Thierry 2026-08-23). Depuis la session vivante (plan phase E),
-    // `claude.rs` garde stdin ouvert pendant le tour : un steer n'y ÉCRIT
-    // qu'une ligne, sans toucher au process — plus de second EOF, donc plus
-    // de terminal volé, et le message est pris dans le tour courant au lieu
-    // d'en démarrer un nouveau. Sans run vivant, le provider retombe
-    // lui-même sur le tour normal avec `--resume`.
-    if running && mode != "queue" {
-        let turn_id = {
-            let mut guard = h.lock().await;
-            guard.steer(client_mid.as_deref(), Some(user_event.clone()))
-        };
-        let turn_id = match turn_id {
-            Ok(turn_id) => turn_id,
-            Err(error) => {
-                update_receipt(state, client_mid.as_deref(), "failed", None, None, Some(&error.to_string())).await;
-                let message = format!("Impossible de sauvegarder le message avant son envoi: {error}");
-                return vec![crate::ws_dispatch::failure(
-                    msg,
-                    "JOURNAL_STORAGE_UNAVAILABLE",
-                    &message,
-                )];
-            }
-        };
-        if let Some(turn_id) = turn_id {
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let cancelled_probe = Arc::clone(&cancelled);
-            let pimpl = Arc::clone(&provider_impl);
-            let session_id = state
-                .threads()
-                .lock()
-                .await
-                .get(&thread_id)
-                .and_then(|t| t.session_id.clone());
-            let tx = ev_tx.clone();
-            let interaction =
-                make_interaction_relay(state.clone(), thread_id.clone(), ev_tx.clone());
-            // Un steer codex qui échoue retombe sur thread/resume DANS le
-            // provider : sans cette capacité, le fil était repris sans les
-            // serveurs MCP d'Atelier (outils disparus en cours de session,
-            // 2026-08-29). Calculée AVANT la requête — `session_id` y est
-            // déplacé.
-            let steer_mcp = atelier_mcp_for_turn(
-                state,
-                &thread_id,
-                &project_root,
-                &provider,
-                session_id.clone(),
-                &turn_id,
-                previous.as_ref(),
-            )
-            .await;
-            let session_binding = native_session_binding(
-                state.clone(),
-                thread_id.clone(),
-                session_id.clone(),
-            );
-            let events_done = ev_tx.clone();
-            let req = SendRequest {
-                additional_directories: additional_directories.clone(),
-                thread_id: thread_id.clone(),
-                turn_id: turn_id.clone(),
-                prompt: provider_prompt.clone(),
-                inputs: inputs.clone(),
-                project_root: project_root.clone(),
-                session_id,
-                model: msg
-                    .get("model")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                effort: msg
-                    .get("effort")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                fast_mode: msg
-                    .get("fastMode")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                permission_mode: msg
-                    .get("permissionMode")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                fork_pending: false,
-                mode: SendMode::Steer,
-                on_event: Arc::new(move |ev| {
-                    let _ = tx.send(ev);
-                }),
-                on_session_opened: Some(session_binding),
-                on_interaction: Some(interaction),
-                is_cancelled: Arc::new(move || cancelled_probe.load(Ordering::SeqCst)),
-                consigne: consigne_du_fil(previous.as_ref()),
-                atelier_mcp: steer_mcp,
-            };
-            // Pump events into harness
-            let h_pump = Arc::clone(&h);
-            let turn_pump = turn_id.clone();
-            let persistence_failure = Arc::new(std::sync::Mutex::new(None::<String>));
-            let persistence_pump = persistence_failure.clone();
-            let persistence_cancel = cancelled.clone();
-            let pump = tokio::task::spawn_blocking(move || {
-                let _slot = pump_slot;
-                while let Some(mut queued) = ev_rx.recv() {
-                    let ev = queued.value.take().expect("queued event");
-                    let mut g = h_pump.blocking_lock();
-                    let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                    let persisted = if kind == "done" || kind == "error" {
-                        g.terminal(&turn_pump, ev)
-                    } else {
-                        g.emit(&turn_pump, ev, None).map(|_| true)
-                    };
-                    if let Err(error) = persisted {
-                        *persistence_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-                        persistence_cancel.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                }
-            });
-            let state_c = state.clone();
-            let tid_c = thread_id.clone();
-            tokio::spawn(async move {
-                // wire cancel flag from harness manager
-                loop {
-                    if state_c.harness().is_cancelled(&tid_c).await {
-                        cancelled.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    if !state_c.harness().is_running(&tid_c).await {
-                        break;
-                    }
-                }
-            });
-            let receipt_state = state.clone();
-            let receipt_id = client_mid.clone();
-            let receipt_turn_id = turn_id.clone();
-            tokio::spawn(async move {
-                let result = pimpl.send(req).await;
-                events_done.close();
-                let _ = pump.await;
-                let persistence_error = persistence_failure
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone();
-                update_receipt(
-                    &receipt_state,
-                    receipt_id.as_deref(),
-                    if result.ok && persistence_error.is_none() { "completed" } else { "failed" },
-                    Some(&receipt_turn_id),
-                    None,
-                    persistence_error.as_deref().or(result.error.as_deref()),
-                )
-                .await;
-            });
-            let mut replies = threads_reply(state).await;
-            if let Some(id) = client_mid.as_deref().and_then(|id| state.receipts().get(id)) {
-                replies.insert(0, receipt_message(&id));
-            }
-            return replies;
-        }
-    }
 
     // Start new turn. Pas de verrou d'écrivain par projet : plusieurs chats
     // tournent en même temps sur le même projet, comme Claude Code (décision
@@ -2078,17 +1714,9 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     };
     if preparation_cancelled.load(Ordering::SeqCst) {
         let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}), true);
-        update_receipt(
-            state,
-            client_mid.as_deref(),
-            "cancelled",
-            None,
-            None,
-            Some("Envoi annulé avant son démarrage."),
-        )
-        .await;
+        let refus = annuler_l_envoi(state, &msg, &thread_id, client_mid.as_deref(), de_la_personne).await;
         let mut replies = threads_reply(state).await;
-        replies.push(crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage."));
+        replies.push(refus);
         return replies;
     }
     if let Some(snapshot) = snapshot_sha.as_ref() {
@@ -2100,15 +1728,18 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     }
     let turn_id = match {
         let mut guard = h.lock().await;
-        guard.start_turn(None, client_mid.as_deref(), Some(user_event))
+        guard.start_turn(None, message_id.as_deref(), user_event)
     } {
         Ok(turn_id) => turn_id,
         Err(error) => {
             let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}), true);
+            if let Some(id) = de_la_personne {
+                reprise::jamais_lu(state, &thread_id, id.into()).await;
+            }
             update_receipt(state, client_mid.as_deref(), "failed", None, None, Some(&error.to_string())).await;
             let message = format!("Impossible de sauvegarder le message avant son envoi: {error}");
             return vec![crate::ws_dispatch::failure(
-                msg,
+                &msg,
                 "JOURNAL_STORAGE_UNAVAILABLE",
                 &message,
             )];
@@ -2127,6 +1758,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         .harness()
         .set_running(&thread_id, &turn_id, &provider)
         .await;
+    cloture::reaffirmer(state, &thread_id).await;
 
     let cancelled = preparation_cancelled;
     let cancelled_probe = Arc::clone(&cancelled);
@@ -2164,22 +1796,26 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
                 .flatten()
         })
         .map(str::to_string);
-    let fast_mode = turn_fast_mode(msg, &last_turn, same_provider);
-    if msg.get("permissionMode").and_then(Value::as_str).is_some() {
-        let _ = state.threads().lock().await.upsert(
-            json!({
-                "id": thread_id,
-                "lastTurn": {
-                    "provider": provider,
-                    "model": msg.get("model").cloned().unwrap_or(Value::Null),
-                    "effort": msg.get("effort").cloned().unwrap_or(Value::Null),
-                    "fastMode": msg.get("fastMode").and_then(Value::as_bool).unwrap_or(false),
-                    "permissionMode": msg.get("permissionMode").cloned().unwrap_or(Value::Null),
-                }
-            }),
-            true,
-        );
+    let fast_mode = turn_fast_mode(&msg, &last_turn, same_provider);
+    if let Some(mode) = permission_mode.as_deref().filter(|_| msg["permissionMode"].is_string()) {
+        let mut patch = json!({
+            "id": thread_id,
+            "lastTurn": {
+                "provider": provider,
+                "model": msg.get("model").cloned().unwrap_or(Value::Null),
+                "effort": msg.get("effort").cloned().unwrap_or(Value::Null),
+                "fastMode": msg.get("fastMode").and_then(Value::as_bool).unwrap_or(false),
+                "permissionMode": mode,
+            }
+        });
+        let montre = msg["permissionModeBeforePlan"].as_str();
+        crate::permissions::retenir_l_avant_plan(&mut patch, previous.as_ref(), mode, montre);
+        let _ = state.threads().lock().await.upsert(patch, true);
     }
+    let fiche = state.threads().lock().await.get(&thread_id).cloned();
+    let mode_before_plan = fiche.as_ref().and_then(crate::permissions::avant_le_plan);
+    let permission_grants =
+        fiche.as_ref().map(|fiche| crate::permissions::accords_de_l_agent(fiche, &provider)).unwrap_or_default();
 
     // Event pump
     let h_pump = Arc::clone(&h2);
@@ -2249,6 +1885,13 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         None
     };
     let linked_reply_state = state.clone();
+    let (thread_pump, provider_pump) = (thread_id.clone(), provider.clone());
+    // Ce que l'agent reçoit avec ce message. Une session perdue le change.
+    let remise = Arc::new(std::sync::Mutex::new(semis.as_ref().map(|semis| semis.remise.clone()).unwrap_or_default()));
+    let remise_pump = Arc::clone(&remise);
+    // Un message que l'agent n'a jamais lu ne lui a rien remis non plus.
+    let lu = Arc::new(AtomicBool::new(true));
+    let lu_pump = Arc::clone(&lu);
     let receipt_id = client_mid.clone();
     let persistence_failure = Arc::new(std::sync::Mutex::new(None::<String>));
     let persistence_pump = persistence_failure.clone();
@@ -2256,11 +1899,43 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     let pump = tokio::task::spawn_blocking(move || {
         let _slot = pump_slot;
         let mut linked_reply_text = String::new();
-        while let Some(mut queued) = ev_rx.recv() {
+        let mut finie = None;
+        let mut a_ecrire = None;
+        let abandonner = |error: atelier_store::JournalError| {
+            *persistence_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
+            persistence_cancel.store(true, Ordering::SeqCst);
+        };
+        loop {
+            let mut queued = match ev_rx.recv(a_ecrire) {
+                Recu::Evenement(queued) => queued,
+                // Une commande a écrit puis s'est tue : l'historique le garde.
+                Recu::Silence => match h_pump.blocking_lock().tracer(&turn_pump, Instant::now()) {
+                    Ok(prochaine) => {
+                        a_ecrire = prochaine;
+                        continue;
+                    }
+                    Err(error) => {
+                        abandonner(error);
+                        break;
+                    }
+                },
+                Recu::Fin => break,
+            };
             let ev = queued.value.take().expect("queued event");
+            if crate::permissions::concerne(&ev) {
+                let en_cours = h_pump.blocking_lock().active_turn_id() == Some(turn_pump.as_str());
+                if en_cours {
+                    crate::permissions::noter(&linked_reply_state, &thread_pump, &provider_pump, &ev);
+                }
+                continue;
+            }
             // Avant normalisation : l'événement outil brut porte encore
             // `input.command`, la seule forme exploitable de la commande.
             prov_pump.note_event(&ev);
+            let (ev, annonce) = lire_la_fin(&linked_reply_state, ev, persistence_cancel.load(Ordering::SeqCst));
+            if annonce.is_some() && finie.is_some() {
+                continue;
+            }
             let ev = normalize_provider_event(
                 ev,
                 &project_root_events,
@@ -2280,6 +1955,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
                         linked_reply_text.push_str(text);
                         linked_reply_text.as_str()
                     }),
+                    _ if annonce == Some(fin::Fin::Arretee) => Some("Réponse arrêtée avant la fin."),
                     "error" => ev.get("message").and_then(Value::as_str),
                     _ => None,
                 };
@@ -2298,7 +1974,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
                         "peerProvider": peer_provider,
                         "messageKind": "report",
                         "text": text,
-                        "status": if kind == "error" { "failed" } else { "delivered" },
+                        "status": if annonce.is_some() { "failed" } else { "delivered" },
                         "meta": {
                             "threadId": source_thread_id,
                             "sequence": sequence,
@@ -2317,10 +1993,15 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
                     })));
                 }
             }
+            if annonce.is_some() {
+                let remise = remise_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                let lu = remise.noter(&linked_reply_state, &thread_pump, &ev, annonce == Some(fin::Fin::Reussie));
+                lu_pump.store(lu, Ordering::SeqCst);
+            }
             let mut g = h_pump.blocking_lock();
-            let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-            let persisted = if kind == "done" || kind == "error" {
-                g.terminal(&turn_pump, ev)
+            let ecrit = if annonce.is_some() {
+                finie = annonce;
+                g.terminal(&turn_pump, ev).map(|_| None)
             } else {
                 // Keep the provider item identity alongside the turn identity
                 // in the durable harness metadata. This matters for image
@@ -2328,31 +2009,17 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
                 // same item across reconnects) must not collapse into one UI
                 // action or one history record.
                 let item_id = ev.get("id").and_then(Value::as_str).map(str::to_owned);
-                g.emit(&turn_pump, ev, item_id.as_deref()).map(|_| true)
+                g.emit(&turn_pump, ev, item_id.as_deref()).and_then(|()| g.tracer(&turn_pump, Instant::now()))
             };
-            if let Err(error) = persisted {
-                *persistence_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-                persistence_cancel.store(true, Ordering::SeqCst);
-                break;
+            match ecrit {
+                Ok(prochaine) => a_ecrire = prochaine,
+                Err(error) => {
+                    abandonner(error);
+                    break;
+                }
             }
         }
-    });
-
-    // Cancel watcher
-    let state_w = state.clone();
-    let tid_w = thread_id.clone();
-    let cancelled_w = Arc::clone(&cancelled);
-    tokio::spawn(async move {
-        loop {
-            if state_w.harness().is_cancelled(&tid_w).await {
-                cancelled_w.store(true, Ordering::SeqCst);
-                break;
-            }
-            if !state_w.harness().is_running(&tid_w).await {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        finie
     });
 
     // Plan 057 : capacité MCP scopée. Jusqu'au 2026-08-28 elle n'était émise
@@ -2374,11 +2041,13 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     )
     .await;
 
-    // Compaction pendant le tour : le résumé ne garantit pas les consignes
-    // Atelier semées au premier tour (galerie, Zotero, figures, widgets, KB).
-    // Le tour suivant les renverra.
+    // Compaction ou remise à zéro pendant le tour : les consignes Atelier semées
+    // au premier tour (galerie, Zotero, figures, widgets, KB) n'y sont peut-être
+    // plus. Le tour suivant les renverra.
     let compacte = Arc::new(AtomicBool::new(false));
     let compacte_vu = Arc::clone(&compacte);
+    // Le message d'origine resservira si la session à reprendre a disparu.
+    let msg_du_tour = (session_id.is_some() && !natif).then_some(msg);
     tokio::spawn(async move {
         let fallback_root = project_root.clone();
         let fallback_snapshot = snapshot_sha.clone();
@@ -2390,79 +2059,144 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         // entrées d'historique pour un seul tour.
         let prov_fallback = prov_turn;
         let interaction = make_interaction_relay(state2.clone(), tid.clone(), ev_tx.clone());
-        let session_binding = native_session_binding(
-            state2.clone(),
-            tid.clone(),
-            session_id.clone(),
-        );
         let events_done = ev_tx.clone();
-        let req = SendRequest {
-            additional_directories: additional_directories.clone(),
-            thread_id: tid.clone(),
-            turn_id: turn_id.clone(),
-            prompt: provider_prompt,
-            inputs,
-            project_root,
-            session_id,
-            model,
-            effort,
-            fast_mode,
-            permission_mode,
-            // Posé par le fork pour les providers sans fork hors tour
-            // (Claude) : le premier envoi reprend la session source avec
-            // `--fork-session` au lieu de l'écraser.
-            fork_pending: previous
-                .as_ref()
-                .and_then(|thread| thread.extra.get("forkPending"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            mode: SendMode::Normal,
-            on_event: Arc::new(move |ev| {
-                if ev.get("kind").and_then(Value::as_str) == Some("tool")
-                    && ev.get("name").and_then(Value::as_str) == Some("__compacted")
-                {
-                    compacte_vu.store(true, Ordering::SeqCst);
-                }
-                let _ = ev_tx.send(ev);
-            }),
-            on_session_opened: Some(session_binding),
-            on_interaction: Some(interaction),
-            is_cancelled: Arc::new(move || cancelled_probe.load(Ordering::SeqCst)),
-            consigne: consigne_du_fil(previous.as_ref()),
-            atelier_mcp,
+        let on_event: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |ev: Value| {
+            if refait_le_contexte(&ev) {
+                compacte_vu.store(true, Ordering::SeqCst);
+            }
+            let _ = ev_tx.send(ev);
+        });
+        let session_liee = Arc::new(std::sync::Mutex::new(None::<String>));
+        let requete = |prompt, slash, inputs, session_id: Option<String>, fork, atelier_mcp| {
+            let lier = native_session_binding(state2.clone(), tid.clone(), session_id.clone());
+            let liee = Arc::clone(&session_liee);
+            let cancelled_probe = Arc::clone(&cancelled_probe);
+            SendRequest {
+                additional_directories: additional_directories.clone(),
+                thread_id: tid.clone(),
+                turn_id: turn_id.clone(),
+                message_id: message_id.clone(),
+                prompt,
+                slash,
+                inputs,
+                project_root: project_root.clone(),
+                session_id,
+                model: model.clone(),
+                effort: effort.clone(),
+                fast_mode,
+                permission_mode: permission_mode.clone(),
+                mode_before_plan: mode_before_plan.clone(),
+                permission_grants: permission_grants.clone(),
+                fork,
+                on_event: Arc::clone(&on_event),
+                on_session_opened: Some(Arc::new(move |sid: String| {
+                    let (attente, liee) = (lier(sid.clone()), Arc::clone(&liee));
+                    Box::pin(async move {
+                        attente.await?;
+                        *liee.lock().unwrap_or_else(|e| e.into_inner()) = Some(sid);
+                        Ok(())
+                    })
+                })),
+                on_interaction: Some(interaction.clone()),
+                is_cancelled: Arc::new(move || cancelled_probe.load(Ordering::SeqCst)),
+                consigne: consigne_du_fil(previous.as_ref()),
+                goal: objectif.clone(),
+                atelier_mcp,
+            }
         };
-        let result = pimpl.send(req).await;
+        // Une branche, ou un retour en arrière : la session se copie d'abord.
+        let copie = crate::copie::a_faire(&state2, previous.as_ref()).await;
+        let mut semis = semis;
+        let mut session_au_depart = session_id.clone();
+        // Une réponse que personne n'a demandée dit d'abord d'où elle vient. Une
+        // compaction se nomme elle-même.
+        if natif && !memoire_prompt.is_empty() {
+            on_event(json!({
+                "kind":"tool", "name":"__notice", "tone":"info", "status":"completed",
+                "detail":"Codex poursuit l'objectif.",
+            }));
+        }
+        let demande = requete(provider_prompt, slash, inputs, session_id, copie, atelier_mcp);
+        let mut result = sans_planter(if natif { pimpl.follow(demande) } else { pimpl.send(demande) }).await;
+        if result.is_session_gone() && cancelled_finish.load(Ordering::SeqCst) {
+            result.error = Some("interrupted".into());
+        } else if let (true, Some(msg)) = (result.is_session_gone(), msg_du_tour.as_ref()) {
+            let perdue = session_au_depart.as_deref();
+            if let Some(fil) = reprise::oublier_la_session(&state2, &tid, perdue).await {
+                on_event(json!({"kind":"tool","name":"__session-restored"}));
+                let demande = compose::Demande {
+                    msg,
+                    thread_id: &tid,
+                    message_id: message_id.as_deref(),
+                    tour: Some(&turn_id),
+                    provider: &provider,
+                    prompt: &memoire_prompt,
+                    project_root: &project_root,
+                    folder_settings: &folder_settings,
+                };
+                let renvoi = compose::composer(&state2, &demande, Some(&fil), false).await;
+                let (texte, slash) = (renvoi.texte.clone(), renvoi.slash.clone());
+                *remise.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = renvoi.remise.clone();
+                semis = Some(renvoi);
+                let inputs = enrich_structured_inputs(
+                    msg.get("inputs").and_then(Value::as_array).cloned(),
+                    &memoire_prompt,
+                    &texte,
+                );
+                let mcp = atelier_mcp_for_turn(
+                    &state2, &tid, &project_root, &provider, None, &turn_id, Some(&fil),
+                )
+                .await;
+                session_au_depart = None;
+                result = sans_planter(pimpl.send(requete(texte, slash, inputs, None, None, mcp))).await;
+            }
+        }
         events_done.close();
         // Close admission after send returns, then drain every accepted event.
         // Retained late callbacks cannot keep this pump alive or beat the fallback.
-        let _ = pump.await;
+        let mut finie = pump.await.unwrap_or_default();
         let mut persistence_error = persistence_failure
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+        // La pompe lève ce même drapeau quand elle ne peut plus écrire.
+        let demande = cancelled_finish.load(Ordering::SeqCst) && persistence_error.is_none();
         // Serialize the fallback after the provider pump; persistence and Git
         // remain off network workers on this less common completion path too.
         let h_fallback = h2.clone();
-        let turn_fallback = turn_id.clone();
+        let etat = state2.clone();
+        let (fil_fallback, turn_fallback) = (tid.clone(), turn_id.clone());
+        let lu_fallback = Arc::clone(&lu);
         let result_ok = result.ok;
         let result_error = result.error.clone();
-        persistence_error = tokio::task::spawn_blocking(move || {
-            let mut g = h_fallback.blocking_lock();
-            if g.turn_status(&turn_fallback) != Some(atelier_harness::TurnStatus::Done) {
+        (persistence_error, finie) = tokio::task::spawn_blocking(move || {
+            let fini = h_fallback.blocking_lock().turn_status(&turn_fallback) == Some(atelier_harness::TurnStatus::Done);
+            if !fini {
                 let event = if result_ok && persistence_error.is_none() {
-                    normalize_provider_event(json!({"kind":"done","ok":true,"result":""}), &fallback_root, None, fallback_snapshot.as_deref(), Some(&prov_fallback))
+                    json!({"kind":"done","ok":true,"result":""})
                 } else {
-                    json!({"kind":"error","message":persistence_error.clone().or(result_error).unwrap_or_else(|| "failed".into())})
+                    json!({"kind":"error","message":persistence_error.clone().or(result_error)})
                 };
-                if let Err(error) = g.terminal(&turn_fallback, event) { persistence_error.get_or_insert_with(|| error.to_string()); }
+                let (event, annonce) = lire_la_fin(&etat, event, demande);
+                finie = annonce;
+                let event = normalize_provider_event(event, &fallback_root, None, fallback_snapshot.as_deref(), Some(&prov_fallback));
+                let remise = remise.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                let lu = remise.noter(&etat, &fil_fallback, &event, annonce == Some(fin::Fin::Reussie));
+                lu_fallback.store(lu, Ordering::SeqCst);
+                if let Err(error) = h_fallback.blocking_lock().terminal(&turn_fallback, event) {
+                    persistence_error.get_or_insert_with(|| error.to_string());
+                }
             }
-            persistence_error
-        }).await.unwrap_or_else(|error| Some(format!("terminal worker: {error}")));
-        let succeeded = result.ok && persistence_error.is_none();
+            (persistence_error, finie)
+        }).await.unwrap_or_else(|error| (Some(format!("terminal worker: {error}")), None));
+        let arrete = finie == Some(fin::Fin::Arretee);
+        let succeeded = result.ok
+            && persistence_error.is_none()
+            && finie.is_none_or(|fin| fin == fin::Fin::Reussie);
         // Journal des tours et recettes (chantier 2) : une fois par tour,
         // après le terminal, sur un fil à part. Les empreintes des données
         // d'entrée ne retardent ni la réponse ni le tour suivant.
-        let end = if cancelled_finish.load(Ordering::SeqCst) && persistence_error.is_none() {
+        let end = if arrete {
             crate::prov::TurnEnd::Interrupted
         } else if succeeded {
             crate::prov::TurnEnd::Done
@@ -2477,11 +2211,7 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             receipt_id.as_deref(),
             if succeeded {
                 "completed"
-            } else if result
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("interrupt"))
-            {
+            } else if arrete {
                 "cancelled"
             } else {
                 "failed"
@@ -2491,73 +2221,26 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
             persistence_error.as_deref().or(result.error.as_deref()),
         )
         .await;
-        if succeeded && needs_agent_seed {
-            crate::agent_mcp::mark_context_seeded(&state2, &tid).await;
-        }
-        if let Some(sid) = result.session_id {
-            let mut store = state2.threads().lock().await;
-            let current_session = store.get(&tid).and_then(|thread| thread.session_id.clone());
-            let codex_binding_is_current = pimpl.id() != "codex" || current_session.as_deref() == Some(sid.as_str());
-            if codex_binding_is_current {
-                let mut patch = json!({"id": tid, "status": "idle",
-                    "blocksSeededFor": sid, "kbBlockHash": turn_kb_hash,
-                    "specialistesHash": turn_specialists_hash});
-                if turn_tools_stamp.is_some() {
-                    patch["mcpToolsStamp"] = json!(turn_tools_stamp);
-                }
-                let avant = if prev_session.as_deref() == Some(sid.as_str()) {
-                    memoires_avant.clone()
-                } else {
-                    std::collections::HashSet::new()
-                };
-                if !avant.is_empty() || !turn_memory_ids.is_empty() {
-                    patch["memoiresDonnees"] =
-                        crate::memory::donnes_apres(&sid, &avant, &turn_memory_ids);
-                }
-                if compacte.load(Ordering::SeqCst) {
-                    patch["blocksSeededFor"] = Value::Null;
-                    patch["kbBlockHash"] = Value::Null;
-                    patch["specialistesHash"] = Value::Null;
-                    patch["memoiresDonnees"] = Value::Null;
-                }
-                if let (true, Some(on)) = (succeeded, kernel_announced.as_ref()) {
-                    patch[crate::kernel::ANNOUNCED_KEY] =
-                        json!({"session": sid.clone(), "on": on});
-                }
-                if let (true, Some(last)) = (succeeded, kernel_user_cells) {
-                    patch[crate::kernel::USER_CELLS_KEY] = json!(last);
-                }
-                if compacte.load(Ordering::SeqCst) {
-                    // Le résumé ne garantit pas la consigne du noyau.
-                    patch[crate::kernel::ANNOUNCED_KEY] = Value::Null;
-                }
-                if succeeded && pimpl.id() == "claude" {
-                    patch["consigneClaude"] =
-                        json!({"session": sid.clone(), "texte": consigne_courante});
-                }
-                patch["sessionId"] = json!(sid.clone());
-                if succeeded {
-                    patch["forkContext"] = Value::Null;
-                    patch["forkPending"] = Value::Bool(false);
-                }
-                let _ = store.upsert(patch, false);
-            }
-        } else {
-            let mut store = state2.threads().lock().await;
-            // A thread deleted while the provider was running must remain
-            // deleted; completion is not an authorization to recreate it.
-            if store.get(&tid).is_some() {
-                let mut patch = json!({"id": tid, "status": "idle"});
-                if succeeded {
-                    patch["forkContext"] = Value::Null;
-                    patch["forkPending"] = Value::Bool(false);
-                }
-                let _ = store.upsert(patch, false);
-            }
-        }
-        // Seulement SON tour : un tour plus récent du même fil a pu démarrer
-        // pendant que celui-ci finissait (son `done` déjà émis).
-        state2.harness().clear_running_turn(&tid, &turn_id).await;
+        let session_connue = session_liee
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .or(session_au_depart);
+        let fil_existe = cloture::cloturer(
+            &state2,
+            cloture::Cloture {
+                provider: &provider,
+                thread_id: &tid,
+                turn_id: &turn_id,
+                session: result.session_id,
+                session_connue,
+                succeeded,
+                compacte: compacte.load(Ordering::SeqCst),
+                semis: semis.as_ref().filter(|_| lu.load(Ordering::SeqCst)),
+            },
+        )
+        .await;
+        let succeeded = succeeded && fil_existe;
         // Plan 057: schedule mailbox drain on a detached task (handle_send is re-entrant).
         let drain_state = state2.clone();
         tokio::spawn(async move {
@@ -2565,8 +2248,8 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         });
         state2.publish(state2.threads_snapshot().await);
         // Extraction de souvenirs (chantier 3d) : coupée par défaut, et ne
-        // pose que des cartes à garder ou écarter.
-        if succeeded {
+        // pose que des cartes à garder ou écarter. Une compaction n'a rien dit.
+        if succeeded && !(natif && memoire_prompt.is_empty()) {
             tokio::spawn(crate::memory::extraire_apres_le_tour(
                 state2.clone(),
                 tid.clone(),
@@ -2607,17 +2290,55 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
         }
     });
 
-    let mut replies = threads_reply(state).await;
-    if let Some(id) = client_mid.as_deref().and_then(|id| state.receipts().get(id)) {
-        replies.insert(0, receipt_message(&id));
+    Envoi::reponses(state, client_mid.as_deref()).await
+}
+
+/// La fin annoncée par l'agent, telle que le fil la garde.
+fn lire_la_fin(state: &AppState, event: Value, demande: bool) -> (Value, Option<fin::Fin>) {
+    let (mut event, fin) = fin::lire(event, demande);
+    if fin == Some(fin::Fin::Echouee) && state.en_fermeture() {
+        coupure::signer(&mut event);
     }
-    replies
+    (event, fin)
+}
+
+/// Un adaptateur qui plante fait échouer SON tour. Sans ce filet, le terminal
+/// ne viendrait jamais : le fil resterait « en cours » et chaque message
+/// suivant attendrait derrière lui jusqu'au redémarrage du serveur.
+async fn sans_planter(envoi: impl Future<Output = SendResult>) -> SendResult {
+    std::panic::AssertUnwindSafe(envoi).catch_unwind().await.unwrap_or_else(|_| {
+        tracing::error!("panique dans l'adaptateur de l'agent");
+        SendResult {
+            session_id: None,
+            ok: false,
+            error: Some("Une erreur interne d'Atelier a interrompu ce tour. Renvoie ton message pour continuer.".into()),
+        }
+    })
+}
+
+/// Le tour qu'un Stop vise, s'il le nomme : un Stop donné hors ligne arrive
+/// au retour de la connexion, quand son tour est peut-être déjà fini.
+pub(crate) fn tour_vise(msg: &Value) -> Option<&str> {
+    msg.get("turnId").and_then(Value::as_str).filter(|id| !id.is_empty())
 }
 
 pub async fn handle_interrupt(state: &AppState, msg: &Value) -> Vec<String> {
     let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
     if thread_id.is_empty() {
         return vec![err_json("threadId requis")];
+    }
+    arreter(state, thread_id, tour_vise(msg)).await
+}
+
+/// Arrête le tour du fil, ses spécialistes et les messages qui attendaient
+/// leur tour. Avec `vise`, seulement si ce tour-là est encore ouvert : le
+/// suivant et ce qui l'attend ne sont pas à lui.
+pub(crate) async fn arreter(state: &AppState, thread_id: &str, vise: Option<&str>) -> Vec<String> {
+    if let Some(vise) = vise {
+        let ouvert = state.harness().tour_ouvert(thread_id).await;
+        if ouvert.as_deref() != Some(vise) {
+            return au_repos(state, thread_id).await;
+        }
     }
     match state.receipts().cancel_thread(thread_id) {
         Ok(receipts) => {
@@ -2627,24 +2348,31 @@ pub async fn handle_interrupt(state: &AppState, msg: &Value) -> Vec<String> {
         }
         Err(error) => tracing::warn!(thread_id, %error, "receipt cancellation failed"),
     }
-    if !crate::ws_dispatch::interruption_admitted() { state.ws_budget().cancel_sends(thread_id); }
-    state.harness().request_cancel(thread_id).await;
+    if vise.is_none() && !crate::ws_dispatch::interruption_admitted() {
+        state.ws_budget().cancel_sends(thread_id);
+    }
+    state.harness().request_cancel(thread_id);
     // Stop arrête aussi les spécialistes que ce fil a mis au travail.
     crate::delegation::arreter_les_delegues(state, thread_id).await;
     let provider = state.threads().lock().await.get(thread_id).map(|t| t.provider.clone());
     if let Some(p) = provider.as_deref().and_then(|id| state.provider(id)) {
         let _ = p.interrupt(thread_id).await;
     }
-    // Aucun tour vivant : aucun terminal ne viendra éteindre l'indicateur de
-    // travail du client. Sans cette réponse, Stop sur un spinner resté
-    // allumé après la fin du tour ne faisait rien (Thierry 2026-09-25).
-    if !state.harness().is_running(thread_id).await {
-        return vec![crate::ws_router::json_msg(json!({
-            "type": "threadIdle",
-            "threadId": thread_id,
-        }))];
+    au_repos(state, thread_id).await
+}
+
+/// Aucun tour vivant : aucun terminal ne viendra éteindre l'indicateur de
+/// travail du client. Sans cette réponse, Stop sur un spinner resté allumé
+/// après la fin du tour ne faisait rien (Thierry 2026-09-25).
+async fn au_repos(state: &AppState, thread_id: &str) -> Vec<String> {
+    let harness = state.harness();
+    if harness.is_running(thread_id).await || harness.tour_ouvert(thread_id).await.is_some() {
+        return vec![];
     }
-    vec![]
+    vec![crate::ws_router::json_msg(json!({
+        "type": "threadIdle",
+        "threadId": thread_id,
+    }))]
 }
 
 fn normalize_provider_event(
@@ -2658,14 +2386,21 @@ fn normalize_provider_event(
 ) -> Value {
     if permission_mode == Some("plan") && event.get("kind").and_then(Value::as_str) == Some("text")
     {
-        return json!({
+        let mut plan = json!({
             "kind":"proposed_plan",
             "planId": format!("plan-{}", uuid::Uuid::new_v4()),
             "markdown": event.get("text").and_then(Value::as_str).unwrap_or(""),
             "source":"plan-mode",
         });
+        // Où en est la session de l'agent.
+        if let Some(session) = event.get("session") {
+            plan["session"] = session.clone();
+        }
+        return plan;
     }
-    if event.get("kind").and_then(Value::as_str) == Some("done") {
+    // Toute fin porte ses fichiers : une réponse arrêtée ou en échec en a changé
+    // aussi, et revenir en arrière doit pouvoir les remettre.
+    if fin::est_une_fin(&event) {
         // Un seul spawn git : les stats portent les chemins ET les ± contre le
         // snapshot du TOUR (remplace l'enrichissement numstat du sidecar Node,
         // perdu au port Rust — il comptait contre HEAD, donc trop large).
@@ -2731,6 +2466,10 @@ fn normalize_provider_event(
     } else {
         Some(format!("{}/", project_root.trim_end_matches('/')))
     };
+    let relative = |path: &str| {
+        let inside = root_prefix.as_deref().and_then(|prefix| path.strip_prefix(prefix));
+        inside.unwrap_or(path).to_string()
+    };
     let files = event
         .get("files")
         .and_then(Value::as_array)
@@ -2742,14 +2481,9 @@ fn normalize_provider_event(
                 Value::Object(obj) => obj.get("path")?.as_str()?.to_string(),
                 _ => return None,
             };
-            let path = root_prefix
-                .as_deref()
-                .and_then(|prefix| original.strip_prefix(prefix))
-                .unwrap_or(&original)
-                .to_string();
             let add = file.get("add").and_then(Value::as_i64);
             let del = file.get("del").and_then(Value::as_i64);
-            let mut entry = json!({"path": path, "add": add, "del": del});
+            let mut entry = json!({"path": relative(&original), "add": add, "del": del});
             // avant/après fournis par le provider (diff immédiat sans git) —
             // clé = chemin ORIGINAL de event.files, porté sur l'entrée normalisée
             if let Some(sn) = event.get("snippets").and_then(|s| s.get(&original)) {
@@ -2760,9 +2494,16 @@ fn normalize_provider_event(
                         obj.insert("oldText".into(), json!(old_text));
                     }
                 }
-                // variante Codex : diff UNIFIÉ (pas d'avant/après séparés)
-                if let Some(unified) = sn.get("unified").and_then(Value::as_str) {
-                    obj.insert("unified".into(), json!(unified));
+                // variante Codex : diff UNIFIÉ (pas d'avant/après séparés) ;
+                // `change` : « add » ou « delete », quand l'agent le sait
+                for key in ["unified", "change"] {
+                    if let Some(text) = sn.get(key).and_then(Value::as_str) {
+                        obj.insert(key.into(), json!(text));
+                    }
+                }
+                // nom d'avant, pour un fichier déplacé
+                if let Some(from) = sn.get("from").and_then(Value::as_str) {
+                    obj.insert("from".into(), json!(relative(from)));
                 }
             }
             Some(entry)
@@ -2818,8 +2559,8 @@ fn provider_status_snapshot(state: &AppState) -> String {
                             .filter(|value| !value.is_empty())
                         {
                             // Un catalogue vivant prime sur le fallback
-                            // statique (Grok/Kimi peuvent changer de défaut
-                            // après une mise à jour ou une configuration CLI).
+                            // statique (Kimi peut changer de défaut après une
+                            // mise à jour ou une configuration CLI).
                             provider.default_model = default.to_string();
                         }
                     }
@@ -2963,36 +2704,6 @@ async fn threads_reply(state: &AppState) -> Vec<String> {
 fn err_json(message: impl Into<String>) -> String {
     serde_json::to_string(&json!({"type":"error","message": message.into()}))
         .unwrap_or_else(|_| r#"{"type":"error","message":"error"}"#.into())
-}
-
-#[cfg(test)]
-mod steer_capacite_tests {
-    /// Contrat de source (même patron que css-contract côté front) : le test
-    /// de comportement vit dans atelier-providers (`thread_opts` déclare bien
-    /// mcp_servers), mais RIEN là-bas ne verrait un retour de `send.rs` à
-    /// `atelier_mcp: None` sur le chemin steer — or c'est exactement la
-    /// régression qui a coûté ses outils à l'agent le 2026-08-29 : un steer
-    /// refusé retombe sur thread/resume DANS le provider, et le fil repartait
-    /// sans les serveurs MCP d'Atelier.
-    #[test]
-    fn le_chemin_steer_transmet_la_capacite_mcp() {
-        let source = include_str!("send.rs");
-        let bloc = source
-            .split("mode: SendMode::Steer,")
-            .nth(1)
-            .expect("le chemin steer doit exister");
-        // On regarde la requête construite juste après le marqueur de mode.
-        let requete = &bloc[..bloc.find("};").unwrap_or(bloc.len())];
-        assert!(
-            !requete.contains("atelier_mcp: None"),
-            "le steer ne doit PAS partir sans capacité MCP : son repli reprend \
-             le fil et l'agent perdrait atelier_widget / atelier_sessions"
-        );
-        assert!(
-            requete.contains("atelier_mcp: steer_mcp"),
-            "le steer doit transmettre la capacité calculée par atelier_mcp_for_turn"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -3666,49 +3377,46 @@ mod tests {
         assert!(carte("answered"), "la carte du parent passe répondue");
     }
 
-    #[test]
-    fn event_queue_only_merges_adjacent_compatible_deltas() {
-        let (sender,receiver) = provider_event_queue(4096);
-        for ev in [json!({"kind":"delta","id":"a","text":"one"}),json!({"kind":"delta","id":"a","text":"two"}),json!({"kind":"delta","id":"b","text":"other"}),json!({"kind":"tool","name":"barrier"}),json!({"kind":"delta","id":"b","text":"last"}),json!({"kind":"done"})] { sender.send(ev).unwrap(); }
-        sender.close();
-        let mut events = Vec::new();
-        while let Some(mut event) = receiver.recv() { events.push(event.value.take().unwrap()); }
-        assert_eq!(events.len(),5);
-        assert_eq!(events[0]["text"],"onetwo");
-        assert_eq!(events[1]["text"],"other");
-        assert_eq!(events[2]["kind"],"tool");
-        assert_eq!(events[3]["text"],"last");
-        assert_eq!(events[4]["kind"],"done");
-    }
-
-    #[test]
-    fn event_queue_backpressures_bytes_until_processing_finishes() {
-        let (sender, receiver) = provider_event_queue(64);
-        let event = json!({"kind":"delta","text":"a".repeat(30)});
-        sender.send(event.clone()).unwrap();
-        let first = receiver.recv().unwrap();
-        let (signal, received) = std::sync::mpsc::channel();
-        let second = sender.clone();
-        let producer = std::thread::spawn(move || { second.send(event).unwrap(); signal.send(()).unwrap(); });
-        assert!(received.recv_timeout(std::time::Duration::from_millis(30)).is_err(), "dequeue alone must not release the byte budget");
-        drop(first);
-        received.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
-        drop(receiver.recv());
-        producer.join().unwrap();
-        sender.send(json!({"kind":"done"})).unwrap();
-        sender.close();
-        assert_eq!(receiver.recv().unwrap().value.as_ref().unwrap()["kind"], "done");
-        assert!(receiver.recv().is_none());
-        assert!(sender.send(json!({"kind":"delta","text":"late"})).is_err());
-    }
-
-    #[test]
-    fn event_queue_consumer_failure_releases_blocked_producer() {
-        let (sender, receiver) = provider_event_queue(1);
-        sender.send(json!({"text":"oversized event admitted alone"})).unwrap();
-        let producer = std::thread::spawn(move || sender.send(json!({"kind":"done"})));
-        drop(receiver);
-        assert!(producer.join().unwrap().is_err());
+    /// Fin de tour pendant qu'une autorisation attend : l'agent annule sa
+    /// demande, souvent après la fermeture de la file du tour. La carte
+    /// restait alors « en attente » pour toujours dans l'historique.
+    #[tokio::test]
+    async fn une_demande_annulee_apres_la_fin_du_tour_expire_quand_meme() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(
+            AppPaths::from_app_dir(dir.path().to_path_buf()),
+            None,
+            "t".into(),
+            "test".into(),
+            "h".into(),
+            "/tmp".into(),
+        );
+        let (tx, rx) = provider_event_queue(1 << 20);
+        let relay = make_interaction_relay(state.clone(), "fil".into(), tx.clone());
+        let demande = tokio::spawn(relay(
+            "item/commandExecution/requestApproval".into(),
+            json!({"command": "make", "itemId": "i1"}),
+        ));
+        while state.interaction_waiters().lock().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+        let Recu::Evenement(mut carte) = rx.recv(None) else { panic!("la carte attend dans la file") };
+        let mut carte = carte.value.take().unwrap();
+        assert_eq!(carte["state"], "pending");
+        carte["meta"] = json!({"threadId":"fil", "turnId":"tour", "sequence":1, "eventId":"e1", "ts":1});
+        state.journal().try_append(&carte).unwrap();
+        tx.close();
+        demande.abort();
+        let etat = || state.journal().materialize("fil")[0]["state"].clone();
+        for _ in 0..200 {
+            if etat() == "expired" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(etat(), "expired");
+        assert!(state.interaction_waiters().lock().await.is_empty());
     }
 
     #[tokio::test]
@@ -3907,8 +3615,9 @@ mod tests {
         let event = normalize_provider_event(
             json!({
                 "kind":"edit",
-                "files":["/repo/src/a.py", "/repo/b.md"],
-                "snippets":{"/repo/src/a.py":{"oldText":"x = 1","newText":"x = 2"}}
+                "files":["/repo/src/a.py", "/repo/b.md", "/repo/gros.csv", "/repo/neuf.md"],
+                "snippets":{"/repo/src/a.py":{"oldText":"x = 1","newText":"x = 2"}, "/repo/gros.csv":{"change":"add"},
+                    "/repo/neuf.md":{"unified":"@@ -1 +1 @@","from":"/repo/vieux.md"}}
             }),
             "/repo",
             None,
@@ -3919,7 +3628,9 @@ mod tests {
             event["files"],
             json!([
                 {"path":"src/a.py","add":null,"del":null,"newText":"x = 2","oldText":"x = 1"},
-                {"path":"b.md","add":null,"del":null}
+                {"path":"b.md","add":null,"del":null},
+                {"path":"gros.csv","add":null,"del":null,"change":"add"},
+                {"path":"neuf.md","add":null,"del":null,"unified":"@@ -1 +1 @@","from":"vieux.md"}
             ])
         );
         assert!(
@@ -4450,9 +4161,28 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
             )
             .unwrap();
         let thread = existing.get("t").unwrap();
-        assert!(!should_auto_title(Some(thread), None));
-        assert!(!should_auto_title(None, Some("Titre explicite")));
-        assert!(should_auto_title(None, None));
+        assert!(!should_auto_title(Some(thread), None, "Bonjour"));
+        assert!(!should_auto_title(None, Some("Titre explicite"), "Bonjour"));
+        assert!(should_auto_title(None, None, "Bonjour"));
+    }
+
+    #[test]
+    fn a_conversation_published_with_the_start_of_its_first_message_still_awaits_its_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = atelier_store::ThreadStore::open(dir.path().join("threads.json"));
+        let debut = "Compare l'albédo des deux saisons de fon";
+        store
+            .upsert(json!({"id":"t", "title":debut, "provider":"codex"}), false)
+            .unwrap();
+        assert!(should_auto_title(store.get("t"), None, debut));
+        // Renommée avant son premier message : le nom choisi reste.
+        store.upsert(json!({"id":"t", "title":"Mon étude"}), true).unwrap();
+        assert!(!should_auto_title(store.get("t"), None, debut));
+        // Le même début dans une conversation déjà commencée ne retitre rien.
+        store
+            .upsert(json!({"id":"t", "title":debut, "sessionId":"s-1"}), true)
+            .unwrap();
+        assert!(!should_auto_title(store.get("t"), None, debut));
     }
 
     #[test]
@@ -4583,38 +4313,51 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
         assert_eq!(ecriture["title"], "Modification de fichiers");
         assert_eq!(ecriture["detail"], "/tmp/x.txt");
 
-        // Outil quelconque (MCP compris) : le nom affiché sert de titre, et
-        // la description tient lieu de détail quand l'entrée n'a ni commande
-        // ni chemin.
+        // Sans commande ni chemin, la description tient lieu de détail.
+        let web = describe_server_request(
+            "claude/can_use_tool",
+            &json!({
+                "tool_name": "WebFetch",
+                "display_name": "WebFetch",
+                "input": {"url": "https://exemple.ca/a", "prompt": "Résume"},
+                "description": "https://exemple.ca/a",
+                "tool_use_id": "toolu_3",
+            }),
+        )
+        .unwrap();
+        assert_eq!(web["title"], "Outil WebFetch");
+        assert_eq!(web["detail"], "https://exemple.ca/a");
+
+        // Un outil MCP n'a pas de description : ses arguments disent tout.
         let mcp = describe_server_request(
             "claude/can_use_tool",
             &json!({
                 "tool_name": "mcp__gbrain__query",
                 "display_name": "gbrain - query",
                 "input": {"question": "albédo"},
-                "description": "Interroge le brain",
-                "tool_use_id": "toolu_3",
+                "tool_use_id": "toolu_4",
             }),
         )
         .unwrap();
-        assert_eq!(mcp["title"], "Outil gbrain - query");
-        assert_eq!(mcp["detail"], "Interroge le brain");
+        assert_eq!(mcp["title"], "Outil gbrain/query");
+        assert_eq!(mcp["detail"], "question : albédo");
     }
 
-    /// Le détail est borné comme les autres approbations : une commande d'un
-    /// mégaoctet ne doit pas traverser le bus d'événements.
+    /// Une commande d'un mégaoctet ne traverse pas le bus d'événements, et la
+    /// carte dit qu'elle est coupée.
     #[test]
     fn claude_can_use_tool_borne_le_detail() {
         let spec = describe_server_request(
             "claude/can_use_tool",
             &json!({
                 "tool_name": "Bash",
-                "input": {"command": "x".repeat(5_000)},
-                "tool_use_id": "toolu_4",
+                "input": {"command": "x".repeat(1_000_000)},
+                "tool_use_id": "toolu_5",
             }),
         )
         .unwrap();
-        assert_eq!(spec["detail"].as_str().unwrap().chars().count(), 2000);
+        let detail = spec["detail"].as_str().unwrap();
+        assert!(detail.len() < 17_000 && detail.ends_with("caractères de plus"));
         assert_eq!(spec["title"], "Exécution de commande");
     }
 
@@ -4685,3 +4428,7 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
         assert!(!s.contains("q0_opt_1"));
     }
 }
+
+#[cfg(test)]
+#[path = "send_turn_tests.rs"]
+mod turn_tests;

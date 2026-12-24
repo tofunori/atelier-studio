@@ -12,7 +12,7 @@ beforeEach(() => setLanguage("fr"));
 function renderTurn(event: Extract<AgentEvent, { kind: "user" }>, editingText: string | null = null) {
   return renderUi(<UserTurn event={event} index={0} timeFormat="24h" pinned={false}
     renderBubbleText={(value) => value} editingText={editingText} onEditingChange={vi.fn()}
-    onEditSend={vi.fn()} onRevert={vi.fn()} onTogglePin={vi.fn()} onOpenPaste={vi.fn()} />);
+    onEditSend={vi.fn()} restoresFiles={() => true} onRevert={vi.fn()} onTogglePin={vi.fn()} onOpenPaste={vi.fn()} />);
 }
 
 it("montre sous la bulle ce qui est parti avec le message", () => {

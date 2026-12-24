@@ -9,6 +9,8 @@ import Chat from "../Chat";
 import { renderUi, resetTestState } from "../../test/render";
 import { FIXED_TS, makeCapabilities, makeProviderInfo } from "../../test/fixtures";
 import { t } from "../../lib/i18n";
+import type { AgentEvent } from "../../lib/ws";
+import { buildAnnotationBlock, type Mark } from "../../lib/annotations";
 import { splitModelLabel } from "../../lib/modelCatalog";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
@@ -72,6 +74,15 @@ describe("composer — caractérisation", () => {
     expect(permissionMode).toBe("bypassPermissions");
     expect(mode).toBe("steer");
     expect(ta().value).toBe(""); // champ vidé après envoi
+  });
+
+  it("un envoi refusé garde le texte dans le champ", () => {
+    const onSubmit = vi.fn(() => false);
+    renderUi(<Chat {...chatProps({ onSubmit })} />);
+    fireEvent.change(ta(), { target: { value: "analyse l'albédo" } });
+    fireEvent.keyDown(ta(), { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(ta().value).toBe("analyse l'albédo");
   });
 
   it("IME : Enter pendant une composition (isComposing) N'ENVOIE PAS", () => {
@@ -159,6 +170,29 @@ describe("composer — caractérisation", () => {
     expect([...document.querySelectorAll(".suggest > li")].map((row) => row.textContent)).toEqual([
       "Commands", "/planPlan before acting", "Project skills", "/figures", "My skills", "/albedo",
     ]);
+  });
+
+  it("« / » demande ses commandes à l'agent, une fois par ouverture, et les range sous son nom", () => {
+    const onSlashMenu = vi.fn();
+    renderUi(<Chat {...chatProps({
+      onSlashMenu, threadProvider: "opencode",
+      defaults: { defaultProvider: "opencode", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      providers: [makeProviderInfo({ id: "opencode", label: "OpenCode", capabilities: makeCapabilities({ compact: false, skills: false }) })],
+      commands: [
+        { name: "clear", source: "builtin" }, { name: "essai", source: "project" },
+        { name: "compact", source: "opencode" }, { name: "essai", source: "opencode", description: "Un essai" },
+      ],
+    })} />);
+    expect(onSlashMenu).not.toHaveBeenCalled();
+    fireEvent.change(ta(), { target: { value: "/" } });
+    expect([...document.querySelectorAll(".suggest > li")].map((row) => row.textContent)).toEqual([
+      "Commands", "/clearStart again with an empty context", "OpenCode", "/compactSummarize the chat to free up context", "/essaiUn essai",
+    ]);
+    fireEvent.change(ta(), { target: { value: "/es" } });
+    expect(onSlashMenu.mock.calls).toEqual([["opencode"]]);
+    fireEvent.change(ta(), { target: { value: "" } });
+    fireEvent.change(ta(), { target: { value: "/" } });
+    expect(onSlashMenu).toHaveBeenCalledTimes(2);
   });
 
   it("@Agent apparaît avant les références et s'insère au clavier", () => {
@@ -267,6 +301,27 @@ describe("composer — caractérisation", () => {
     );
   });
 
+  it("un passage annoté part avec un message, objectif Codex compris, jamais avec une commande", () => {
+    const mark = { text: "seuil hypsométrique", kind: "an", note: "à quelle altitude ?" };
+    localStorage.setItem("atelier-studio.marks.fil-annote", JSON.stringify([mark]));
+    const onSubmit = vi.fn();
+    renderUi(<Chat {...chatProps({
+      onSubmit, threadId: "fil-annote", threadProvider: "codex",
+      defaults: { defaultProvider: "codex", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+    })} />);
+    const submitted = (text: string) => {
+      fireEvent.change(ta(), { target: { value: text } });
+      fireEvent.submit(ta().closest("form")!);
+      return onSubmit.mock.lastCall![0];
+    };
+    for (const command of ["/compact", "/clear", "/goal clear"]) expect(submitted(command)).toBe(command);
+    // elle attend toujours le message suivant
+    expect(document.querySelector(".anno-pill")).toBeTruthy();
+    for (const message of ["Précise.", "/goal Finir le chapitre"]) {
+      expect(submitted(message)).toBe(`${buildAnnotationBlock([mark as Mark])}\n\n${message}`);
+    }
+  });
+
   it("annotation seule pendant un tour : propose Queue et Enter la met en file", () => {
     const onSubmit = vi.fn();
     renderUi(<Chat {...chatProps({
@@ -357,25 +412,28 @@ describe("composer — caractérisation", () => {
     expect(ta().value).toBe("");
   });
 
-  it("collage image : transmet le data URL au contexte", async () => {
+  it("collage image : transmet l'image au contexte", () => {
     const onPasteImage = vi.fn();
-    class TestFileReader {
-      result: string | ArrayBuffer | null = null;
-      onload: null | (() => void) = null;
-      readAsDataURL() {
-        this.result = "data:image/png;base64,atelier";
-        this.onload?.();
-      }
-    }
-    vi.stubGlobal("FileReader", TestFileReader);
+    const image = new File(["png"], "capture.png", { type: "image/png" });
     renderUi(<Chat {...chatProps({ onPasteImage })} />);
     fireEvent.paste(ta(), {
+      clipboardData: { items: [{ type: "image/png", getAsFile: () => image }], getData: () => "" },
+    });
+    expect(onPasteImage.mock.calls).toEqual([[image]]);
+  });
+
+  it("collage d'un tableur : le texte des cellules, pas leur portrait", () => {
+    const onPasteImage = vi.fn();
+    renderUi(<Chat {...chatProps({ onPasteImage })} />);
+    const cells: Record<string, string> = { "text/plain": "2012\t0.41", "text/html": "<table><tr><td>2012</td><td>0.41</td></tr></table>" };
+    const allowed = fireEvent.paste(ta(), {
       clipboardData: {
-        items: [{ type: "image/png", getAsFile: () => new File(["png"], "capture.png", { type: "image/png" }) }],
-        getData: () => "",
+        items: [{ type: "image/png", getAsFile: () => new File(["png"], "image.png", { type: "image/png" }) }],
+        getData: (type: string) => cells[type] ?? "",
       },
     });
-    await waitFor(() => expect(onPasteImage).toHaveBeenCalledWith("data:image/png;base64,atelier"));
+    expect(onPasteImage).not.toHaveBeenCalled();
+    expect(allowed).toBe(true); // le champ colle lui-même le texte
   });
 });
 
@@ -512,9 +570,9 @@ describe("composer — catalogue et capabilities sidecar (plan 025, step 9)", ()
 
   it("provider sans permissionModes : pas de sélecteur de permission", () => {
     renderUi(<Chat {...chatProps({
-      defaults: { defaultProvider: "grok", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      defaults: { defaultProvider: "opencode", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
       providers: [makeProviderInfo({
-        id: "grok", label: "Grok", models: ["grok-4.5"], defaultModel: "grok-4.5",
+        id: "opencode", label: "OpenCode", models: ["opencode/big-pickle"], defaultModel: "opencode/big-pickle",
         efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
         capabilities: makeCapabilities({ permissions: false, permissionModes: [] }),
       })],
@@ -561,10 +619,10 @@ describe("composer — catalogue et capabilities sidecar (plan 025, step 9)", ()
     };
     const view = renderUi(<Chat {...chatProps({
       ...common,
-      threadProvider: "grok",
-      defaults: { defaultProvider: "grok", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      threadProvider: "opencode",
+      defaults: { defaultProvider: "opencode", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
       providers: [makeProviderInfo({
-        id: "grok", label: "Grok", capabilities: makeCapabilities({
+        id: "opencode", label: "OpenCode", capabilities: makeCapabilities({
           permissions: false, permissionModes: [], plugins: false, skills: false,
         }),
       })],
@@ -910,10 +968,12 @@ describe("composer — barre hiérarchisée (plan 020)", () => {
     expect(document.querySelector(".composer-bar .send.stop")).toBeTruthy();
   });
 
-  it("goal : le menu ouvre l’éditeur et Enregistrer transmet l’objectif", () => {
+  it("goal : le menu ouvre l’éditeur, et Définir envoie `/goal …` comme s’il était tapé", () => {
     const onGoal = vi.fn();
+    const onSubmit = vi.fn();
     renderUi(<Chat {...chatProps({
       onGoal,
+      onSubmit,
       threadProvider: "codex",
       defaults: { defaultProvider: "codex", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
       providers: [makeProviderInfo({
@@ -927,7 +987,31 @@ describe("composer — barre hiérarchisée (plan 020)", () => {
     expect(goalInput).toBeTruthy();
     fireEvent.change(goalInput, { target: { value: "Polir le compositeur" } });
     fireEvent.click(screen.getByText(t("goal.set")));
-    expect(onGoal).toHaveBeenCalledWith("set", "Polir le compositeur", undefined);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toBe("/goal Polir le compositeur");
+    expect(onSubmit.mock.calls[0][1]).toBe("codex");
+    expect(onSubmit.mock.calls[0][7]).toEqual([]);
+    expect(onGoal).not.toHaveBeenCalled();
+    expect(document.querySelector(".goal-editor")).toBeNull();
+  });
+
+  it("goal : avec un objectif en place, le menu en déplie les détails au lieu de ne rien faire", () => {
+    const goal = { kind: "goal", goal: { objective: "Polir le compositeur", status: "paused", tokensUsed: 0 }, ts: FIXED_TS } as unknown as AgentEvent;
+    const props = chatProps({
+      onGoal: vi.fn(),
+      events: [goal],
+      threadProvider: "codex",
+      defaults: { defaultProvider: "codex", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      providers: [makeProviderInfo({ id: "codex", label: "Codex", capabilities: makeCapabilities({ goals: true }) })],
+    });
+    const view = renderUi(<Chat {...props} />);
+    fireEvent.click(screen.getByTitle(t("action.add-file-image")));
+    fireEvent.click(screen.getByText(t("goal.menu")));
+    expect(document.querySelector(".goal-bar.open")).toBeTruthy();
+    expect(document.querySelector(".goal-editor")).toBeNull();
+    // l'objectif retiré, aucun éditeur ne surgit à sa place
+    view.rerender(<Chat {...props} events={[{ ...goal, goal: null, cleared: true } as unknown as AgentEvent]} />);
+    expect(document.querySelector(".goal-bar, .goal-editor")).toBeNull();
   });
 
   it("contexte : l’indicateur expose un libellé et les métriques de session", async () => {
@@ -1026,12 +1110,12 @@ describe("composer — grappe de méta", () => {
     // route pèse (`openrouter/z-ai-glm-5.3-flash` pliait la barre en deux).
     renderUi(<Chat {...chatProps({
       defaults: {
-        defaultProvider: "grok",
-        defaultModel: { grok: "openrouter/z-ai-glm-5.3-flash" },
+        defaultProvider: "antigravity",
+        defaultModel: { antigravity: "openrouter/z-ai-glm-5.3-flash" },
         defaultEffort: {}, defaultPermissionMode: "bypassPermissions",
       },
       providers: [makeProviderInfo({
-        id: "grok", label: "Grok",
+        id: "antigravity", label: "Antigravity",
         models: ["openrouter/z-ai-glm-5.3-flash"],
         defaultModel: "openrouter/z-ai-glm-5.3-flash",
       })],

@@ -18,7 +18,7 @@ describe("chatSelection", () => {
       activeProvider: "opencode",
       byProvider: {
         opencode: { model: "glm-5.3-flash", effort: "medium", permissionMode: "ask", fastMode: false },
-        grok: { model: "grok-4.6", effort: "high", permissionMode: "ask", fastMode: false },
+        codex: { model: "gpt-5.5", effort: "high", permissionMode: "ask", fastMode: false },
       },
     });
     expect(chatSelection(raw)).toEqual({ provider: "opencode", model: "glm-5.3-flash", effort: "medium" });
@@ -43,12 +43,12 @@ describe("chatSelection", () => {
   });
 
   it("renvoie null quand le provider actif n'a pas d'entrée", () => {
-    const raw = JSON.stringify({ activeProvider: "grok", byProvider: { claude: { model: "x" } } });
+    const raw = JSON.stringify({ activeProvider: "codex", byProvider: { claude: { model: "x" } } });
     expect(chatSelection(raw)).toBeNull();
   });
 
   it("renvoie null quand le modèle est vide — rien à suivre", () => {
-    const raw = JSON.stringify({ activeProvider: "grok", byProvider: { grok: { model: "" } } });
+    const raw = JSON.stringify({ activeProvider: "codex", byProvider: { codex: { model: "" } } });
     expect(chatSelection(raw)).toBeNull();
   });
 });
@@ -91,9 +91,8 @@ describe("point de départ chez un agent", () => {
     expect(startingSelection(agent("codex"), defaults, "codex-1")).toEqual({ provider: "codex", model: "codex-1", effort: "low" });
   });
 
-  it("sans réglage, laisse l'effort en automatique, ou haut s'il faut en choisir un", () => {
+  it("sans réglage, laisse l'effort en automatique", () => {
     expect(startingSelection(agent("codex")).effort).toBe("");
-    expect(startingSelection(agent("grok")).effort).toBe("high");
   });
 
   it("ignore un modèle préféré qui n'existe plus", () => {
@@ -103,22 +102,27 @@ describe("point de départ chez un agent", () => {
 });
 
 describe("choix ramené à ce qui existe", () => {
-  const catalog = [agent("codex"), agent("grok")];
+  const catalog = [agent("codex"), agent("opencode")];
 
   it("garde un choix encore valable", () => {
-    const wanted = { provider: "grok", model: "grok-2", effort: "low" };
+    const wanted = { provider: "opencode", model: "opencode-2", effort: "low" };
     expect(resolveSelection(wanted, catalog)).toBe(wanted);
   });
 
-  it("laisse la place au premier agent quand le sien n'est plus là", () => {
-    expect(resolveSelection({ provider: "kimi", model: "k2", effort: "" }, catalog).provider).toBe("codex");
+  it("laisse la place à l'agent par défaut quand le sien n'est plus là, sinon au premier qui répond", () => {
+    const gone = { provider: "grok", model: "grok-4.6", effort: "high" };
+    expect(resolveSelection(gone, catalog, { defaultProvider: "opencode", defaultModels: { opencode: "opencode-2" } }))
+      .toEqual({ provider: "opencode", model: "opencode-2", effort: "" });
+    expect(resolveSelection(gone, catalog, { defaultProvider: "claude" }).provider).toBe("codex");
+    expect(resolveSelection(gone, catalog).provider).toBe("codex");
   });
 
   it("remplace un modèle ou un effort disparu, pas le reste", () => {
-    expect(resolveSelection({ provider: "grok", model: "vieux", effort: "low" }, catalog))
-      .toEqual({ provider: "grok", model: "grok-1", effort: "high" });
-    expect(resolveSelection({ provider: "grok", model: "grok-2", effort: "ultra" }, catalog))
-      .toEqual({ provider: "grok", model: "grok-2", effort: "high" });
+    const defaults = { defaultEfforts: { opencode: "high" } };
+    expect(resolveSelection({ provider: "opencode", model: "vieux", effort: "low" }, catalog, defaults))
+      .toEqual({ provider: "opencode", model: "opencode-1", effort: "high" });
+    expect(resolveSelection({ provider: "opencode", model: "opencode-2", effort: "ultra" }, catalog, defaults))
+      .toEqual({ provider: "opencode", model: "opencode-2", effort: "high" });
   });
 
   it("attend la détection sans rien changer", () => {

@@ -64,15 +64,13 @@ describe('groupActivityRows', () => {
     expect(result.type).toBe('actions');
     expect(result.type === 'actions' && result.actions[0]).toMatchObject({ status: 'declined' });
   });
-  it('keeps a terminal error as an attached activity leaf', () => {
-    const failureEvent = { kind: 'error' as const, message: 'Le serveur a refusé la commande.' };
-    const failure = event(failureEvent, 1);
-    const result = groupActivityRows([tools('Bash', 0), failure]);
-    expect(result).toHaveLength(1);
-    expect(result[0].type).toBe('actions');
-    expect(result[0].type === 'actions' && result[0].actions[1]).toMatchObject({
-      name: '__error', detail: 'Le serveur a refusé la commande.', errorEvent: failureEvent,
-    });
+  it('gives the end of a turn its own row, failed or not', () => {
+    const failure = event({ kind: 'error', message: 'Le serveur a refusé la commande.' }, 1);
+    const done = event({ kind: 'done', ok: true, result: '' }, 3);
+    const result = groupActivityRows([tools('Bash', 0), failure, tools('Read', 2), done]);
+    expect(result.map((row) => row.type)).toEqual(['actions', 'event', 'actions', 'event']);
+    expect(result[1]).toBe(failure);
+    expect(result[3]).toBe(done);
   });
   it('keeps the same block when an item receives a new event identity', () => {
     const make = (eventId: string, status: string) => {
@@ -82,5 +80,21 @@ describe('groupActivityRows', () => {
     };
     expect(groupActivityRows([make('first', 'running')])[0].key)
       .toBe(groupActivityRows([make('second', 'completed')])[0].key);
+  });
+  it('says which row a thought being written comes from, and what its leaf already holds', () => {
+    const actionsOf = (rows: ReturnType<typeof groupActivityRows>) => rows.flatMap((row) => (row.type === 'actions' ? row.actions : []));
+    expect(actionsOf(groupActivityRows([
+      tools('Read', 0), event({ kind: 'thinking_live', text: 'Je compare' }, 4),
+    ]))[1]).toMatchObject({ detail: 'Je compare', live: { index: 4, before: '', text: 'Je compare' } });
+    // a complete thought right before it is the same leaf
+    const [joined, ...rest] = actionsOf(groupActivityRows([
+      event({ kind: 'thinking', text: 'Je lis les deux sorties.' }, 3), event({ kind: 'thinking_live', text: 'Je compare' }, 4),
+    ]));
+    expect(rest).toEqual([]);
+    expect(joined).toMatchObject({
+      detail: 'Je lis les deux sorties.\n\nJe compare', live: { index: 4, before: 'Je lis les deux sorties.', text: 'Je compare' },
+    });
+    // a finished one is read from the list
+    expect(actionsOf(groupActivityRows([event({ kind: 'thinking', text: 'Vérifié.' }, 1)]))[0]).not.toHaveProperty('live');
   });
 });

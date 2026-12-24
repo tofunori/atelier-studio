@@ -8,7 +8,7 @@ import { cleanup, fireEvent, screen } from "@testing-library/react";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 
 import Chat from "../Chat";
-import { renderUi, resetTestState } from "../../test/render";
+import { finDuFil, renderUi, resetTestState } from "../../test/render";
 import { events, FIXED_TS } from "../../test/fixtures";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
@@ -93,6 +93,7 @@ describe("la marge annotée", () => {
   // suivi ; le bouton « revenir en bas » devient alors le chemin du retour.
   it("désengage le suivi automatique au clic sur un repère", () => {
     renderUi(<Chat {...chatProps({ events: TOUR })} />);
+    finDuFil().scrollTop = 1000; // le saut vers le message, que jsdom ne fait pas
     const bottomBtn = document.querySelector(".ui-scroll-to-bottom")!;
     expect(bottomBtn.getAttribute("data-active")).toBe("false");
     fireEvent.click(document.querySelector('.tl-mark[data-mark="prompt"]')!);

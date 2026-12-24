@@ -8,34 +8,68 @@ import type { AgentEvent } from "../../lib/ws";
 
 type ToolUpdate = Extract<AgentEvent, { kind: "tool_update" }>;
 
+/** Ce qu'un appel resté « en cours » dans une réponse finie est devenu :
+ * arrêté avec elle, laissé par Codex à tourner derrière elle, ou nul ne sait
+ * (conversation coupée, historique importé). */
+type LeftRunning = "stopped" | "background" | "unknown";
+
+/** Ce que l'utilisateur a permis : une commande, ou une autre demande. */
+type Allowed = "command" | "request";
+
 /** `blocking` : échecs que l'agent n'a PAS rattrapés (le tour s'est arrêté
  * dessus) : les seuls à garder du rouge. `declined` : appels refusés par
- * l'utilisateur à la demande d'autorisation. */
-export type ToolVerdicts = { blocking: ReadonlySet<string>; declined: ReadonlySet<string> };
+ * l'utilisateur à la demande d'autorisation. `allowed` : appels qu'il a permis
+ * d'un simple « Autoriser », dont le reçu vit dans leur ligne. `left` : appels restés « en
+ * cours » dans une réponse finie. `idleAgents` : sous-agents (par fil) dont la
+ * réponse n'attend plus rien. */
+export type ToolVerdicts = {
+  blocking: ReadonlySet<string>;
+  declined: ReadonlySet<string>;
+  allowed?: ReadonlyMap<string, Allowed>;
+  left?: ReadonlyMap<string, LeftRunning>;
+  idleAgents?: ReadonlySet<string>;
+};
 
 const NONE: ToolVerdicts = { blocking: new Set(), declined: new Set() };
 export const ToolVerdictsContext = createContext<ToolVerdicts>(NONE);
 
-const FAILED_STATUS = /^(failed|interrupted|cancelled|canceled|declined|denied|stopped)$/;
+const FAILED_STATUS = /^(failed|error|errored|interrupted|cancelled|canceled|declined|denied|stopped)$/;
 const DECLINED_STATUS = /^(declined|denied)$/;
 const STOPPED_STATUS = /^(interrupted|cancelled|canceled|stopped)$/;
-const normalized = (status: string | undefined) =>
-  status?.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().replace(/_/g, "-") ?? "";
+export const COMPLETED_STATUS = /^(completed|complete|succeeded|success|done)$/;
+
+/** Statut provider normalisé : casse, camelCase et underscores. Les providers
+ * écrivent « completed », « Completed », « in_progress », « inProgress ». */
+export function normalizedStatus(status: string | undefined): string {
+  return status?.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().replace(/_/g, "-") ?? "";
+}
 
 /** Le code de sortie fait foi sur le statut : un provider peut très bien
  * annoncer « completed » sur un exit 2. */
 export function toolFailed(event: ToolUpdate): boolean {
-  return (event.exitCode != null && event.exitCode !== 0) || FAILED_STATUS.test(normalized(event.status));
+  return (event.exitCode != null && event.exitCode !== 0) || FAILED_STATUS.test(normalizedStatus(event.status));
+}
+
+/** Issue d'un appel d'outil. « failed » dit seulement qu'il n'a pas abouti :
+ * c'est `toolSetback` qui dit si c'est grave. */
+export type ToolOutcome = "done" | "failed" | "running";
+
+export function toolOutcome(event: ToolUpdate): ToolOutcome {
+  if (toolFailed(event)) return "failed";
+  return COMPLETED_STATUS.test(normalizedStatus(event.status)) ? "done" : "running";
 }
 
 /** Ton d'un appel qui n'a pas abouti. `soft` : sans succès, l'agent a
- * continué ; `declined` et `stopped` : décisions de l'utilisateur ; aucun des
- * trois n'est une alerte. `blocking` : l'échec a arrêté le travail. */
-export type ToolSetback = "soft" | "declined" | "stopped" | "blocking";
+ * continué ; `declined` et `stopped` : décisions de l'utilisateur ;
+ * `background` et `unknown` : la réponse a fini avant lui ; aucun des cinq
+ * n'est une alerte. `blocking` : l'échec a arrêté le travail. */
+export type ToolSetback = "soft" | "declined" | "blocking" | LeftRunning;
 
 export function toolSetback(event: ToolUpdate, verdicts: ToolVerdicts): ToolSetback | null {
-  if (!toolFailed(event)) return null;
-  const status = normalized(event.status);
+  const outcome = toolOutcome(event);
+  if (outcome === "running") return verdicts.left?.get(event.id) ?? null;
+  if (outcome === "done") return null;
+  const status = normalizedStatus(event.status);
   if (verdicts.declined.has(event.id) || DECLINED_STATUS.test(status)) return "declined";
   if (STOPPED_STATUS.test(status)) return "stopped";
   return verdicts.blocking.has(event.id) ? "blocking" : "soft";
@@ -50,6 +84,8 @@ const NO_MATCH = /no (?:matches|files|results) found|aucun résultat/iu;
 export function setbackReason(event: ToolUpdate, setback: ToolSetback): string {
   if (setback === "declined") return t("tools.setback.declined");
   if (setback === "stopped") return t("tools.setback.stopped");
+  if (setback === "background") return t("tools.setback.background");
+  if (setback === "unknown") return t("tools.setback.unknown");
   const output = (event.output ?? "").slice(-400);
   if (NO_MATCH.test(output)) return t("tools.setback.no-match");
   if (NOT_FOUND.test(output)) return t("tools.setback.not-found");
@@ -88,9 +124,37 @@ const SILENT = new Set<AgentEvent["kind"]>([
   "error", "done", "thinking_progress",
 ]);
 
+/** Un tour est fini quand il porte sa fin, quand le fil est au repos, ou quand
+ * le serveur a ouvert le suivant : il n'en mène jamais deux à la fois. Une
+ * bulle qu'il n'a pas encore prise ne dit rien du tour qui la précède. */
+function leftRunning(turns: readonly ChatTurnViewModel[]) {
+  const left = new Map<string, LeftRunning>();
+  const idleAgents = new Set<string>();
+  const working = turns.some((turn) => turn.lifecycle.active);
+  const lastOpened = turns.reduce((last, turn, position) => (turn.turnId != null ? position : last), -1);
+  turns.forEach((turn, position) => {
+    const over = turn.terminalIndex != null || !working || position < lastOpened;
+    // Seul Codex laisse vivre des commandes et des agents après sa réponse.
+    const background = turn.phase === "completed" && turn.provider === "codex";
+    const verdict = background ? "background" : turn.phase === "failed" || turn.phase === "stopped" ? "stopped" : "unknown";
+    for (const group of turn.actionGroups) {
+      const action = group.actions[group.actions.length - 1];
+      if (action?.kind !== "tool_update") continue;
+      if (over && toolOutcome(action) === "running") left.set(action.id, verdict);
+      else left.delete(action.id);
+      if (!action.agentActivity) continue;
+      const { agentsStates, receiverThreadIds, agentThreadId } = action.agentActivity;
+      for (const id of [...receiverThreadIds, ...Object.keys(agentsStates), ...(agentThreadId ? [agentThreadId] : [])]) {
+        if (over && !background) idleAgents.add(id); else idleAgents.delete(id);
+      }
+    }
+  });
+  return { left, idleAgents };
+}
+
 /**
- * Lit le fil une fois : quels appels ont été refusés, et lesquels ont arrêté
- * le travail. Un échec n'est bloquant que si le tour a fini en erreur ET que
+ * Lit le fil une fois : quels appels ont été refusés, lesquels ont arrêté le
+ * travail, et lesquels sont restés « en cours » dans une réponse finie. Un échec n'est bloquant que si le tour a fini en erreur ET que
  * rien (ni phrase, ni réflexion, ni autre outil) ne l'a suivi. Tout autre
  * échec a été rattrapé : l'agent a continué.
  */
@@ -110,23 +174,35 @@ export function collectToolVerdicts(events: readonly AgentEvent[], turns: readon
       break;
     }
   }
-  return declined.size || blocking.size ? { blocking, declined } : NONE;
+  const { left, idleAgents } = leftRunning(turns);
+  return declined.size || blocking.size || left.size || idleAgents.size ? { blocking, declined, left, idleAgents } : NONE;
 }
 
-const ids = (set: ReadonlySet<string>) => [...set].sort();
+const ids = (set: ReadonlySet<string> | undefined) => [...(set ?? [])].sort();
+type Receipts = ReadonlyMap<string, Extract<AgentEvent, { kind: "interaction" }>>;
+const NO_RECEIPTS: Receipts = new Map();
 
 /** Verdicts du fil, à identité STABLE tant que leur contenu ne change pas :
  * le fil reçoit un événement par bout de texte, et chaque rangée d'outil lit
  * ce contexte — une nouvelle référence les ferait toutes se redessiner. Le
- * contenu passe par une clé texte : le rendu reste pur, sans ref à écrire. */
-export function useToolVerdicts(events: readonly AgentEvent[], turns: readonly ChatTurnViewModel[]): ToolVerdicts {
+ * contenu passe par une clé texte : le rendu reste pur, sans ref à écrire.
+ * `receipts` : les accords simples, par appel (`fuseApprovals`). */
+export function useToolVerdicts(
+  events: readonly AgentEvent[], turns: readonly ChatTurnViewModel[], receipts: Receipts = NO_RECEIPTS,
+): ToolVerdicts {
   const key = useMemo(() => {
     const found = collectToolVerdicts(events, turns);
-    return found === NONE ? "" : JSON.stringify([ids(found.blocking), ids(found.declined)]);
-  }, [events, turns]);
+    const allowed = [...receipts].map(([id, { title }]) => [id, title === "Exécution de commande" ? "command" : "request"]).sort();
+    return found === NONE && !allowed.length ? ""
+      : JSON.stringify([ids(found.blocking), ids(found.declined), [...(found.left ?? [])].sort(), ids(found.idleAgents), allowed]);
+  }, [events, turns, receipts]);
   return useMemo(() => {
     if (!key) return NONE;
-    const [blocking, declined] = JSON.parse(key) as [string[], string[]];
-    return { blocking: new Set(blocking), declined: new Set(declined) };
+    const [blocking, declined, left, idleAgents, allowed] = JSON.parse(key) as
+      [string[], string[], [string, LeftRunning][], string[], [string, Allowed][]];
+    return {
+      blocking: new Set(blocking), declined: new Set(declined), allowed: new Map(allowed),
+      left: new Map(left), idleAgents: new Set(idleAgents),
+    };
   }, [key]);
 }

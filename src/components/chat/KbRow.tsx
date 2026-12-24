@@ -6,7 +6,7 @@ import { EllipsisVerticalIcon, PaperclipIcon } from "lucide-react";
 import { IconButton } from "../ui/IconButton";
 import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownMenu";
 import { RowButton } from "../ui/RowButton";
-import { KindIcon } from "./KbPicker";
+import { KindIcon } from "./KbPickerPanel";
 import { strings, type KbRow } from "./knowledgeModel";
 
 export function KbRowView(p: {

@@ -2,19 +2,15 @@
 // « Plus rapide » (gauche) → « Plus intelligent » (droite), donc la liste DOIT
 // être croissante.
 //
-// Les providers ACP annoncent leur propre ordre et rien ne le contraint : côté
-// Rust, `grok.rs` documente explicitement « L'ordre est celui annoncé par Grok
-// — jamais trié ». Grok liste du plus fort au plus faible, ce qui plaçait
-// `xhigh` en deuxième position : curseur, remplissage et point d'accent se
-// retrouvaient inversés alors que le libellé, lui, était juste.
-//
-// L'ordre d'un provider n'est pas un contrat d'affichage : on le normalise ici,
-// une fois, pour tous les providers.
+// Chaque agent annonce ses paliers dans son propre ordre, et rien ne le
+// contraint : un catalogue rangé du plus fort au plus faible plaçait `xhigh` en
+// deuxième position, et le curseur, le remplissage et le point d'accent se
+// retrouvaient inversés. L'ordre se normalise ici, une fois, pour tous.
 
 import type { ProviderInfo } from "./providers";
 
 // "" = Auto (le CLI décide) — toujours en tête. Les échelles off/on (Kimi) et
-// minimal→max (API, Codex, Grok) ne coexistent jamais ; les ranger dans la même
+// minimal→max (API, Codex) ne coexistent jamais ; les ranger dans la même
 // table garde chacune monotone sans cas particulier à l'appel.
 const EFFORT_RANK: Record<string, number> = {
   "": 0,
@@ -69,32 +65,14 @@ export function sortEffortLevels(levels: string[]): string[] {
     .map((entry) => entry.level);
 }
 
-// Fournisseurs sans option "Auto" (le CLI ne propose pas de laisser le
-// harnais décider) — Grok exige un palier explicite. Source de vérité
-// unique : Chat.tsx et buildModelRows.ts (lot B1) importent tous deux cette
-// liste plutôt que de la redéfinir, pour ne jamais diverger sur QUI a droit
-// à l'option Auto.
-const NO_AUTO_EFFORT = new Set(["grok"]);
-
-/**
- * Paliers d'effort à proposer pour un fournisseur non-API, dérivés du
- * catalogue vivant (`efforts`, jamais préfixé de "" côté backend — voir
- * claude.rs/codex.rs/opencode.rs). "" = Auto (le CLI décide), toujours en
- * tête sauf pour NO_AUTO_EFFORT : sans lui, un modèle sans effort choisi
- * (valeur "" par défaut) n'a aucune option correspondante dans son menu.
- */
-function effortOptionsFor(providerId: string, rawEfforts: string[]): string[] {
-  if (NO_AUTO_EFFORT.has(providerId) && rawEfforts.length) return sortEffortLevels([...rawEfforts]);
-  return sortEffortLevels(["", ...rawEfforts]);
-}
-
 const API_REASONING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Paliers proposés pour un modèle, les mêmes dans le chat et dans la question
- *  rapide. Un seul palier : il n'y a rien à régler, le contrôle s'efface. */
+ *  rapide. « Auto » (la CLI décide) est toujours en tête : c'est la valeur d'un
+ *  modèle dont on n'a pas choisi l'effort. Aucun autre palier : il n'y a rien à
+ *  régler, le contrôle s'efface. */
 export function effortLevelsFor(
   info: Pick<ProviderInfo, "kind" | "efforts" | "modelReasoning"> | undefined,
-  providerId: string,
   modelId: string,
 ): string[] {
   const meta = info?.modelReasoning?.[modelId];
@@ -102,9 +80,8 @@ export function effortLevelsFor(
     // Thinking annoncé PAR MODÈLE par le harnais (Kimi : off/on seulement,
     // uniquement quand le modèle actif le supporte, plan 046). Absent =
     // contrôle masqué (1 seul niveau), jamais de niveaux inventés.
-    if (Array.isArray(meta?.supported_efforts)) return sortEffortLevels(["", ...meta.supported_efforts]);
-    // Catalogue pas encore chargé : [""] dégradé (Auto seul).
-    return effortOptionsFor(providerId, info?.efforts ?? []);
+    // Catalogue pas encore chargé : Auto seul.
+    return sortEffortLevels(["", ...(meta?.supported_efforts ?? info?.efforts ?? [])]);
   }
   const announced = meta?.supported_efforts ?? [];
   const levels = announced.length

@@ -2,7 +2,7 @@
 // écrit ; la même recherche, validée, cherche dans leur texte.
 import { useState, type ReactNode } from "react";
 import { SearchIcon } from "lucide-react";
-import type { ArticleRow, GbrainSectionProps } from "../chat/KbPicker";
+import type { ArticleRow, GbrainSectionProps } from "../chat/KbPickerPanel";
 import { EmptyState } from "../ui/EmptyState";
 import { InlineNotice } from "../ui/InlineNotice";
 import { RowButton } from "../ui/RowButton";
