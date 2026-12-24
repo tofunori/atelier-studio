@@ -32,6 +32,8 @@
     number?: number; whole?: boolean; media?: string; width?: number; height?: number; alt?: string; crop?: number[];
     /** Équation : son LaTeX, et si elle est seule sur sa ligne (display). */
     latex?: string; display?: boolean;
+    /** Son numéro contre la marge (« (1) »), au bout de `text`. */
+    tag?: string;
     /** Citation Zotero : son identifiant (citationID). */
     cite?: string;
     /** Objet qui est un dessin : son rang dans `Para.shapes`. */
@@ -100,10 +102,7 @@
     /** Ajouté ici : marque de paragraphe ajoutée ou barrée par un geste pas encore confirmé. */
     pend_mark?: "ins" | "del";
   };
-  /** Légende d'une figure, d'un tableau, d'une équation : son mot, le numéro
-   *  écrit au caractère `at`, et le caractère où commence ce qu'elle dit.
-   *  `auto` : Word tient le numéro ; sinon il est tapé. */
-  type Legend = { kind: "figure" | "table" | "equation" | "other"; label: string; number: string; at: number; text: number; auto?: boolean };
+  type Legend = import("./docx_captions").DocxLegend;
   /** Apparence résolue par la base (styles de Word), en points. */
   type Look = {
     align?: string; before?: number; after?: number; line?: number; line_exact?: number; line_min?: number;
@@ -157,6 +156,8 @@
     compat?: { mode: number; sums?: boolean };
     /** Tableaux du corps, et styles de tableau que le document propose. */
     tables?: Table[]; table_styles?: { id: string; name: string }[];
+    /** Les mots de ses légendes. */
+    words?: import("./docx_captions").DocxWords;
     /** Ce que serait un tableau neuf : largeur et retrait en points, allure de ses cellules et d'une ligne vide à côté. */
     new_table?: { width: number; indent: number; cell: Look; line: Look };
     /** Ajouté ici : nombre de paragraphes du corps, en tête de `paragraphs`. */
@@ -345,6 +346,10 @@
     image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
     images: '<path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16"/><path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"/><circle cx="13" cy="7" r="1" fill="currentColor"/><rect x="8" y="2" width="14" height="14" rx="2"/>',
     quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
+    // Légende sous une figure, légende au-dessus d'un tableau, renvoi vers l'une d'elles.
+    caption: '<rect x="4" y="3" width="16" height="11" rx="1.5"/><path d="M4 18h16"/><path d="M7.5 21.5h9"/>',
+    captionUp: '<path d="M7 3h10"/><path d="M4 6.5h16"/><rect x="4" y="10" width="16" height="11" rx="1.5"/>',
+    refer: '<path d="M4 6h9"/><path d="M4 12h6"/><path d="M4 18h7"/><path d="m15 15 5-5"/><path d="M16 10h4v4"/>',
     footnote: '<path d="M4 4h16"/><path d="M4 8h16"/><path d="M4 12h9"/><path d="M4 16h5"/><path d="M4 20h1"/><path d="M8 20h12"/>',
     books: '<path d="M10 2v7.751a.25.25 0 0 0 .407.195l2.28-1.834a.5.5 0 0 1 .627 0l2.28 1.834A.25.25 0 0 0 16 9.751V2"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
     eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
@@ -441,7 +446,14 @@
     }
     if (data && Array.isArray(data.paragraphs) && typeof data.revision === "string") serverModel = data;
     else if (data && data.model && Array.isArray(data.model.paragraphs)) serverModel = data.model;
+    if (data?.result) tellNumbered(data.result);
     return data;
+  }
+  /** Des numéros tapés à la main qu'un geste a rendus automatiques : dit une fois, après ce que le geste dit lui-même. */
+  function tellNumbered(result: any) {
+    const sum = { captions: 0, mentions: 0 };
+    for (const { numbered: n } of result.results || [result]) if (n) { sum.captions += n.captions; sum.mentions += n.mentions; }
+    if (sum.captions + sum.mentions) setTimeout(() => toast(AtelierDocxCaptions.told(sum), false, 6000, { label: "Annuler", kbd: keys("⌘Z"), run: () => void undo(false) }));
   }
   const enc = encodeURIComponent;
 
@@ -690,17 +702,28 @@
     || (m.notes || []).some((n) => n.paragraphs.some((p) => p.segments.some((s) => s.latex !== undefined)));
   /** Virgule décimale (0,356) : à l'affichage seulement, sans l'espace de ponctuation de TeX. */
   const decimalComma = (latex: string) => latex.replace(/(\d),(?=\d)/g, "$1{,}");
+  /** Où se dessine l'équation `node` : à côté de son numéro, quand elle en a un. */
+  const eqBox = (node: HTMLElement) => node.querySelector<HTMLElement>(".eq-box") || node;
   /** Dessine une équation dans `node` ; rend faux si KaTeX n'est pas (encore) là. */
   function drawEq(node: HTMLElement, latex: string, display: boolean): boolean {
     node.classList.remove("raw");
     if (!katexLib) return false;
     try {
-      katexLib.render(decimalComma(latex), node, { displayMode: display, throwOnError: true, output: "html", strict: "ignore" });
+      katexLib.render(decimalComma(latex), eqBox(node), { displayMode: display, throwOnError: true, output: "html", strict: "ignore" });
     } catch {
       node.classList.add("raw");
-      node.textContent = latex;
+      eqBox(node).textContent = latex;
     }
     return true;
+  }
+  /** Range une équation et son numéro, posé contre la marge. */
+  function numberEq(node: HTMLElement, tag: string) {
+    const no = document.createElement("span"), box = document.createElement("span");
+    node.classList.add("num");
+    box.className = "eq-box";
+    no.className = "eq-no";
+    no.textContent = tag;
+    node.replaceChildren(box, no);
   }
   /** Corps des équations, en part de celui du texte (`.chip.eq .katex`, docx_studio.css). */
   const MATH = 1.05;
@@ -749,7 +772,7 @@
     const touched = new Set<number>();
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(".chip.eq[data-wait]"))) {
       delete el.dataset.wait;
-      el.textContent = "";
+      eqBox(el).textContent = "";
       drawEq(el, el.dataset.latex || "", el.classList.contains("disp"));
       const p = el.closest(".d-p") as HTMLElement | null;
       if (p) seatEq(el, lays.get(p));
@@ -1141,6 +1164,12 @@
   /** Adresse d'une image : elle nomme l'histoire (corps, note, en-tête), pas
    *  le rang du paragraphe, qu'une Entrée décale. L'image reste la même. */
   const mediaUrl = (p: Para, rel: string, more: string) => `/docx/media?path=${enc(PATH)}&para=${enc(p.story ? `${p.story}.p0` : "p0")}&rel=${enc(rel)}${more}`;
+  /** L'image que montre un morceau : recadrée comme dans Word (le serveur ne rend
+   *  que la zone gardée), et à la taille de son cadre, où se dessine un graphique d'Excel. */
+  function pictureUrl(p: Para, s: { media?: string; crop?: number[]; width?: number; height?: number }): string {
+    const sized = s.width && s.height;
+    return mediaUrl(p, s.media!, (s.crop && sized ? `&crop=${s.crop.join(",")}` : "") + (sized ? `&size=${s.width}x${s.height}` : ""));
+  }
   /** Image vide d'un pixel, le temps que la vraie soit utile. */
   const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
   /** Charge les figures d'un endroit qu'on va voir. */
@@ -1234,20 +1263,17 @@
         if (s.latex !== undefined) {
           // Équation : KaTeX d'après son LaTeX, à la taille et à l'encre de la page.
           if (s.display) node.classList.add("disp");
+          if (s.tag) numberEq(node, s.tag);
           node.dataset.latex = s.latex;
           if (drawEq(node, s.latex, !!s.display)) seatEq(node, lay);
           else {
-            node.textContent = s.text || s.latex;
+            eqBox(node).textContent = (!s.tag && s.text) || s.latex;
             node.dataset.wait = "1";
             void loadKatex().then(upgradeEquations);
           }
         } else if (s.media) {
           const img = document.createElement("img");
-          // Recadrage de Word : le serveur ne renvoie que la zone gardée (sans taille, l'image entière).
-          const crop = s.crop && s.width && s.height ? `&crop=${s.crop.join(",")}` : "";
-          // Taille du cadre : un graphique d'Excel se dessine à ses dimensions.
-          const size = s.width && s.height ? `&size=${s.width}x${s.height}` : "";
-          const src = mediaUrl(p, s.media, crop + size);
+          const src = pictureUrl(p, s);
           img.decoding = "async";
           // Une figure loin de la vue attend son tour : sa place est réservée, `loadFigures` la charge en approchant.
           if (model!.page && s.width && s.height) { img.src = BLANK; img.dataset.src = src; } else img.src = src;
@@ -1289,10 +1315,10 @@
         if (s.latex !== undefined) {
           node.setAttribute("role", "button");
           node.setAttribute("aria-haspopup", "dialog");
-          node.setAttribute("aria-label", `Équation : ${s.latex}`);
+          node.setAttribute("aria-label", `Équation${s.tag ? ` ${s.tag}` : ""} : ${s.latex}`);
         } else if (s.shape !== undefined && shapes[s.shape]) {
           node.title = "Zone de texte ou forme : à modifier dans Word";
-        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
+        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : s.refers ? "" : label === "seq" && p.legend?.label ? "Numéro automatique : clic pour régler la légende" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
       } else {
         node = document.createElement("span");
         node.appendChild(styled(s, p.look));
@@ -1304,6 +1330,10 @@
       node.dataset.len = String(len);
       if (chip) node.dataset.chip = "1";
       if (s.kind === "field") node.dataset.field = s.label || "";
+      if (s.refers) {
+        node.dataset.refers = s.refers.toLowerCase();
+        node.classList.toggle("lost", Captions.lost(s.refers));
+      }
       if (s.link) {
         const tip = linkTip(s.link);
         node.dataset.link = s.link;
@@ -1356,6 +1386,8 @@
       if (p.look?.i || segs.some((s) => s.i)) el.classList.add("d-lean");
     }
     inFlow(segs.length, Infinity);
+    // Une légende qu'on vient de poser attend ses mots.
+    if (p.legend?.auto && peek === null && off <= p.legend.text && !segs.some((s) => s.rev === "del" || s.rev === "moveFrom" || s.gdel) && AtelierDocxCaptions.named(model!, idx)) el.classList.add("d-hint");
     if (!any) {
       el.appendChild(hollow());
       // Vide, sa ligne (et le curseur) ont la police et la taille de sa marque.
@@ -4255,11 +4287,12 @@
     model = next;
     if (waiting && prev && !again) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
+    Captions.after(prev);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
     if (waiting && !again) { if (caret === "keep") glance(); else stay(); }
     TableUi.refresh();
     if (draft) rebaseSeg(draft);
-    if (popOn) { paintHeld(); seatPop(); }
+    if (popOn) { paintHeld(); seatPop(); } else if (menuOn) paintHeld();
     renderCards();
     figSync();
     renderStatus();
@@ -4415,7 +4448,7 @@
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
-  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column", "merge_cells", "split_cell", "table_borders", "table_header", "table_style", "column_widths"]);
+  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column", "merge_cells", "split_cell", "table_borders", "table_header", "table_style", "column_widths", "insert_caption", "caption_label", "caption_side"]);
   /** Rang dans `m` du paragraphe que désigne `r` (forme de `refFor`/`refIn`). */
   function idxOfRef(m: Model, r: string): number {
     const dot = r.lastIndexOf(".");
@@ -4463,6 +4496,12 @@
       return out.every(Boolean) ? { ...op, paragraphs: out } : null;
     }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
+    if (op.op === "insert_ref") {
+      // La légende citée se retrouve à part : elle est ailleurs dans le document.
+      const { to, ...rest } = op, home = foundAgain(base, fresh, idxOfRef(base, String(to)));
+      const put = home < 0 ? null : moveOp({ ...rest, op: "insert" }, base, fresh);
+      return put && { ...put, op: op.op, to: refFor(fresh, home) };
+    }
     if (op.over) {
       // Des images, une équation à la place d'un passage : il se retrouve comme celui qu'on efface.
       const { to, end } = op.over as { to: string; end: number }, cut = moveOp({ op: "delete_range", paragraph: op.paragraph, start: op.at, to, end }, base, fresh);
@@ -5820,7 +5859,18 @@
     if (!t?.closest?.("input, textarea") && !(writes(t) && writes(getSelection()?.focusNode))) e.preventDefault();
   });
 
+  /** Ce que la prochaine copie emporte à la place de la sélection. */
+  let carried: { text: string; html: string } | null = null;
+  // Sans rien de choisi, une copie n'est possible que si la page le dit.
+  paper.addEventListener("beforecopy", (e) => { if (carried) e.preventDefault(); });
   paper.addEventListener("copy", (e: ClipboardEvent) => {
+    if (carried && e.clipboardData) {
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", carried.text);
+      e.clipboardData.setData("text/html", carried.html);
+      carried = null;
+      return;
+    }
     const sel = readSel();
     if (!sel || collapsed(sel) || !model) return;
     e.preventDefault();
@@ -5968,6 +6018,7 @@
     const text = dt.getData("text/plain");
     const images = Pictures.pasted(dt.files, text, html);
     if (images.length) { pastePictures(images); return true; }
+    if (!bare && pasteRef(html)) return true;
     let paras = html ? runsFromHtml(html) : [];
     if (!bare && !rich(paras)) paras = text ? runsFromText(text) : paras;
     const plain = !bare && rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text ?? r.latex).join("")).join("\n");
@@ -6205,6 +6256,8 @@
   }, true);
   /** Ce qui avait le clavier à l'ouverture du menu, et qui le reprend. */
   let menuBack: HTMLElement | null = null;
+  /** Le passage où agit le menu ouvert, teinté tant qu'il l'est. */
+  let menuOn: (() => Sel) | null = null;
   /** Ce que la barre lève pour un menu ouvert : son bouton, ou le couple qu'il forme avec l'action. */
   const anchor = (trigger: HTMLElement): HTMLElement => trigger.closest<HTMLElement>(".duo") || trigger;
   /** `stay` : un clic dans la capsule ferme le menu du clic droit, et elle reste. */
@@ -6215,6 +6268,7 @@
     openTrigger = null;
     menuBack = null;
     if (!m) return;
+    if (menuOn) { menuOn = null; paintHeld(); }
     const inside = m.contains(document.activeElement);
     // Relue ici : le texte a pu changer sous le menu.
     const sel = back === paper ? heldSel() : null;
@@ -7278,6 +7332,7 @@
       { label: "Équation", icon: ic("sigma", 14), key: EQ_KEY, disabled: off, run: insertEquation },
       { label: "", sep: true },
       { label: "Lien…", icon: ic("link", 14), key: "⌘K", disabled: off, run: askLink },
+      { label: "Renvoi…", icon: ic("refer", 14), disabled: off, run: askRef },
       { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
       { label: "", sep: true },
       { label: "Citation Zotero…", icon: ic("quote", 14), key: "⇧⌘C", disabled: off, run: () => openCite(null) },
@@ -7299,12 +7354,14 @@
       return /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u.test(s) ? s : x;
     } catch { return x; }
   });
+  /** Le geste qui suit un lien ou un renvoi. */
+  const FOLLOW = MAC ? "⌘-clic" : "Ctrl+clic";
   /** Ce qu'un lien dit au survol. */
-  const linkTip = (url: string) => (url.startsWith("#") ? "" : readable(url) + (WEB.test(url) ? `\n${MAC ? "⌘-clic" : "Ctrl+clic"} pour l'ouvrir` : ""));
+  const linkTip = (url: string) => (url.startsWith("#") ? `${FOLLOW} pour y aller` : readable(url) + (WEB.test(url) ? `\n${FOLLOW} pour l'ouvrir` : ""));
   /** Une adresse écrite en toutes lettres : site, DOI ou courriel. */
   const ADDRESS = /^(https?:\/\/\S+|www\.\S+|(doi:)?10\.\d{4,9}\/\S+|[^\s@/]+@[^\s@/]+\.\p{L}{2,})$/iu;
   function openLink(url: string) {
-    if (!WEB.test(url)) { status(url.startsWith("#") ? "Ce lien mène ailleurs dans le document : Atelier ne le suit pas encore." : "Atelier ouvre les sites (http, https) et les courriels, rien d'autre.", true); return; }
+    if (!WEB.test(url)) { status("Atelier ouvre les sites (http, https) et les courriels, rien d'autre.", true); return; }
     if (parent !== window) parent.postMessage({ type: "atelier-open-url", nonce: LANE_NONCE, url }, "*");
     else window.open(url, "_blank", "noopener");
   }
@@ -7388,14 +7445,15 @@
     const { idx, off } = sel.a, l = linkAt(virtualSegments(idx), off, sel.b.idx === idx ? sel.b.off : off, true);
     if (l) structural(async () => { await sendOp({ op: "link", paragraph: ref(idx), start: l.s, end: l.e, url: "" }); });
   }
-  /** Le lien sous le pointeur, à suivre avec ⌘ (Ctrl hors du Mac). */
+  /** Le lien ou le renvoi sous le pointeur, à suivre avec ⌘ (Ctrl hors du Mac). */
   const follows = (e: MouseEvent | KeyboardEvent) => (MAC ? e.metaKey : e.ctrlKey);
   paper.addEventListener("click", (e) => {
-    const url = follows(e) && (e.target as Element).closest<HTMLElement>("[data-link]")?.dataset.link;
-    if (!url || !WEB.test(url)) return;
+    if (!follows(e)) return;
+    const cited = Captions.refAt(e), url = (e.target as Element).closest<HTMLElement>("[data-link]")?.dataset.link || "";
+    if (!cited && !WEB.test(url)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    openLink(url);
+    if (cited) Captions.follow(cited); else openLink(url);
   }, true);
   // La main se montre sur un lien dès que la touche est tenue.
   const hand = (e: MouseEvent | KeyboardEvent) => document.body.classList.toggle("d-follow", follows(e));
@@ -9579,8 +9637,9 @@
       const on = now === a || (a === "left" && now === "both");
       return `<button class="mini${on ? " on" : ""}" data-align="${a}" aria-pressed="${on}" aria-label="${label}" data-tooltip="${label}">${ic(a === "left" ? "alLeft" : a === "center" ? "alCenter" : "alRight", 14)}</button>`;
     }).join("")}</span>` : "";
-    const wrap = figWraps(fig.idx) ? `<button class="mini" data-act="wrap" aria-label="Habillage" aria-haspopup="menu" data-tooltip="Habillage : ${WRAPS.find((w) => w.way === (f?.wrap || "inline"))!.label.toLowerCase()}">${ic("wrapSquare", 14)}</button><i class="fg-vs"></i>` : "";
-    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i>${wrap}<button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
+    const wrap = figWraps(fig.idx) ? `<button class="mini" data-act="wrap" aria-label="Habillage" aria-haspopup="menu" data-tooltip="Habillage : ${WRAPS.find((w) => w.way === (f?.wrap || "inline"))!.label.toLowerCase()}">${ic("wrapSquare", 14)}</button>` : "";
+    const name = p.story || AtelierDocxCaptions.captioned(model, fig.idx) ? "" : `<button class="mini" data-act="caption" aria-label="Légende" data-tooltip="Légende">${ic("caption", 14)}</button>`;
+    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i>${wrap}${name}${wrap || name ? '<i class="fg-vs"></i>' : ""}<button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
     if (figCap.dataset.html !== html) { figCap.innerHTML = html; figCap.dataset.html = html; }
   }
   let figRaf = 0;
@@ -10083,7 +10142,7 @@
   });
   figCap.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>("button");
-    if (b?.dataset.align) figAlign(b.dataset.align); else if (b?.dataset.act === "wrap") wrapMenu(b); else if (b) figMenu(b);
+    if (b?.dataset.align) figAlign(b.dataset.align); else if (b?.dataset.act === "wrap") wrapMenu(b); else if (b?.dataset.act === "caption") figName(); else if (b) figMenu(b);
   });
   // Un clic ailleurs dans la page ou la marge la lâche.
   document.addEventListener("mousedown", (e) => {
@@ -10119,6 +10178,130 @@
     figClear();
     placeCaret();
   }, true);
+
+  // ------------------------------------------------- légendes et renvois
+  // Une légende nomme une image, un tableau, une équation ; un renvoi la cite
+  // ailleurs dans le texte (docx_captions.ts). Le moteur écrit leurs numéros et
+  // les tient à jour.
+  type DocxForm = import("./docx_captions").DocxForm;
+  /** La page où commence un paragraphe ; 0 quand le document n'a pas de feuilles. */
+  function pageOfPara(idx: number): number {
+    const pg = model!.page, el = pg && paraNode(seenAt(idx)), r = el && (awake(el) ? el.getBoundingClientRect() : farRect(el, true));
+    return r ? clamp(Math.floor((r.top - paper.getBoundingClientRect().top) / kNow() / (pg!.height * ptPx + GAP)) + 1, 1, pageCount) : 0;
+  }
+  /** Amène à l'écran tout ce qui va du paragraphe `first` au paragraphe `last`, au milieu si tout y tient. */
+  function showSpan(first: number, last: number) {
+    const [a, b] = [first, last].map((k) => paraNode(seenAt(k)));
+    if (!a || !b) return;
+    flushLines();
+    attend(a);
+    attend(b);
+    const { top } = a.getBoundingClientRect(), { bottom } = b.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
+    if (top < sr.top + EDGE || bottom > sr.bottom - EDGE) reveal(a, Math.max(EDGE, (sr.height - bottom + top) / 2));
+  }
+  /** Copie de quoi coller ailleurs un renvoi à cette légende ; hors d'Atelier, son texte. */
+  function copyRef(idx: number) {
+    const { legend, words } = AtelierDocxCaptions.list(model!).find((c) => c.at === idx)!, { full } = legend.cite;
+    paper.focus({ preventScroll: true });
+    carried = { text: full, html: `<span data-atelier-ref="${esc(model!.paragraphs[idx].para_id || "")}" title="${esc(words)}">${esc(full)}</span>` };
+    document.execCommand("copy");
+    status(carried ? "Le renvoi n'a pas pu être copié." : `Renvoi « ${full} » copié`, !!carried);
+    carried = null;
+  }
+  const Captions = AtelierDocxCaptions.mount({
+    paper, rootOf, awake, locked, track, structural, status, esc, plain: plainText,
+    model: () => model,
+    node: (idx) => paraNode(idx),
+    busy: () => !!openMenu || !!citeAt || pop.classList.contains("show"),
+    page: pageOfPara,
+    show: showSpan,
+    html: (idx, from, to) => paraHtml(idx, from, to),
+    image: (idx, s) => pictureUrl(model!.paragraphs[idx], s),
+    math: async (el, latex) => { await loadKatex(); if (!drawEq(el, latex, true)) el.textContent = latex; },
+    ref: (idx) => ref(idx),
+    send: (op) => sendOp(op as Op),
+    copy: copyRef,
+    icon: (name, size) => ic(name, size),
+    follow: FOLLOW,
+  });
+  /** Pose une légende à l'image prise ; le curseur attend la suite. */
+  function figName() {
+    structural(async () => {
+      if (!fig) return;
+      const op = { op: "insert_caption", paragraph: ref(fig.idx), index: fig.index };
+      figClear();
+      await sendOp(op, landed);
+    });
+  }
+  /** Le geste qui pose, à la place de `sel`, un renvoi à la légende du
+   *  paragraphe `to` ; `spaced`, avec l'espace qu'on taperait devant. */
+  function refOp(sel: Sel, to: number, form: DocxForm, spaced: boolean): Op {
+    const { a, b } = wholeSel(sel), before = Array.from(virtualText(a.idx))[a.off - 1];
+    const gap = spaced && before && !/[\s([«“' ]/.test(before) ? 1 : 0, paragraph = ref(a.idx);
+    const over = collapsed(sel) ? {} : { over: { to: ref(b.idx), end: b.off + (a.idx === b.idx ? gap : 0) } };
+    const cite: Op = { op: "insert_ref", paragraph, at: a.off + gap, to: ref(to), form, ...over };
+    return gap ? { op: "batch", ops: [{ op: "insert", paragraph, at: a.off, with: " " }, cite] } : cite;
+  }
+  /** « Renvoi… » : au curseur, la liste de ce qu'on peut citer. */
+  function askRef() {
+    if (waits(askRef)) return;
+    const sel = pageSel();
+    if (!sel || !model) return;
+    const was = model.paragraphs, on = () => selFrom(was, model!.paragraphs, sel);
+    closeMenu();
+    hideSelbar();
+    if (!passBox(sel)?.height) reveal(rangeOf(sel));
+    showPopAt(() => passBox(on()), '<div class="refs"></div>', 320, on);
+    pop.setAttribute("aria-label", "Renvoi");
+    const box = pop.firstElementChild as HTMLElement;
+    let sent = false;
+    Captions.choose(box, sel.a.idx, (idx, form) => {
+      if (sent) return;
+      sent = true;
+      const at = { idx, off: 0 };
+      submitFrom(popSel(), async () => sent = await sendOp(refOp(on(), selFrom(was, model!.paragraphs, { a: at, b: at }).a.idx, form, true), (m, r) => {
+        hidePop(false);
+        return landed(m, r.results?.at(-1) || r);
+      }), () => box.querySelector("input")!.focus());
+    });
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.isComposing) { e.stopPropagation(); hidePop(); } });
+    box.addEventListener("input", seatPop);
+    seatPop();
+    // Au-dessus du curseur, elle garde sa hauteur : la filtrer ne la fait pas sauter dessous.
+    if (pop.offsetTop < (passBox(on())?.top ?? 0)) box.style.minHeight = `${box.offsetHeight}px`;
+  }
+  /** Un renvoi copié d'une légende se colle vivant, si elle est encore là :
+   *  même paraId, sinon mêmes mots. */
+  function pasteRef(html: string): boolean {
+    const el = html.includes("data-atelier-ref") && new DOMParser().parseFromString(html, "text/html").querySelector<HTMLElement>("[data-atelier-ref]");
+    if (!el) return false;
+    const id = el.dataset.atelierRef, hits = AtelierDocxCaptions.list(model!).filter((c) => (id ? model!.paragraphs[c.at].para_id === id : c.words && c.words === el.title));
+    if (hits.length !== 1) return false;
+    putRef(track(hits[0].at));
+    return true;
+  }
+  function putRef(to: () => number) {
+    if (waits(() => putRef(to))) return;
+    const sel = writeSel();
+    if (sel) structural(async () => { await sendOp(refOp(sel, to(), "full", false), landed); });
+  }
+  // Un clic sur « Figure 2. » règle la légende. Dans un passage suivi, seul le
+  // numéro s'ouvre : ailleurs, le clic décide de ce suivi.
+  paper.addEventListener("click", (e) => {
+    const t = e.target as Element, idx = Number(t.closest<HTMLElement>(".d-p")?.dataset.idx ?? -1), p = model?.paragraphs[idx];
+    if (!p?.legend?.label || p.story || e.detail !== 1 || e.shiftKey || e.altKey || follows(e) || secondary(e) || locked() || !getSelection()?.isCollapsed) return;
+    if (t.closest(".ins[data-ch],.del[data-ch]") && !t.closest('[data-field="seq"]')) return;
+    const head = Array.from(p.text).slice(0, p.legend.text).join("").trimEnd(), was = model!.paragraphs;
+    const held: Sel = { a: { idx, off: cp(/^[\s\uFFFC]*/.exec(head)![0]) }, b: { idx, off: cp(head) } };
+    const all = Array.from(rangeOf(held)?.getClientRects() || []), on = all.find((q) => e.clientX >= q.left && e.clientX <= q.right && e.clientY >= q.top && e.clientY <= q.bottom);
+    if (!on) return;
+    const line = all.filter((q) => q.bottom > on.top && q.top < on.bottom), [left, top, bottom] = [Math.min(...line.map((q) => q.left)), Math.min(...line.map((q) => q.top)), Math.max(...line.map((q) => q.bottom))];
+    hideBubble();
+    Captions.hide();
+    showMenu({ x: left, y: bottom, seat: (w, h) => [clamp(left, 8, innerWidth - w - 8), bottom + 4 + h <= innerHeight - 8 ? bottom + 4 : Math.max(8, top - 4 - h)] }, Captions.items(idx), false, 216);
+    menuOn = () => selFrom(was, model!.paragraphs, held);
+    paintHeld();
+  });
 
   // ------------------------------------------------- équations
   // Une équation s'écrit dans la page, à sa place (docx_equation.ts) : on
@@ -10958,7 +11141,7 @@
   let popOn: (() => Sel) | null = null;
   function paintHeld() {
     if (!HL) return;
-    const r = popOn && rangeOf(popOn());
+    const on = popOn || menuOn, r = on && rangeOf(on());
     if (r && !r.collapsed) highlights().set("docx-held", makeHighlight([r])); else highlights().delete("docx-held");
   }
   /** Le cadre sous lequel elle se tient ; celui d'un passage se relit quand la page défile. */
