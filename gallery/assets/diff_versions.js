@@ -43,6 +43,8 @@
 //       l'ouverture de la comparaison passent d'abord par l'hôte ; true =
 //       la vue visible (Lecture) a pris le changement en charge, l'éditeur
 //       masqué ne défile pas.
+//     onShow: (rank) => void, // OPTIONNEL — on va à ce passage : une vue posée
+//       à côté de l'éditeur (le PDF) peut suivre.
 //     shownLines: () => ({from, to}) | null, // OPTIONNEL — lignes que montre
 //       la vue qui remplace l'éditeur (Lecture) ; null quand on voit l'éditeur.
 //     textWithoutAgent: (history) => text, // OPTIONNEL — le texte sans ce que
@@ -50,7 +52,7 @@
 //       cumulée se compare. Sans lui, elle se compare au texte d'avant l'agent,
 //       et refuser reprend aussi les retouches de l'auteur.
 const createDiffVersions = function(opts){
-  const { getCm, path, notify, els, restoreText, onMarks, onNavigate, shownLines } = opts;
+  const { getCm, path, notify, els, restoreText, onMarks, onNavigate, onShow, shownLines } = opts;
   const launchParams = (() => {
     try{ return new URLSearchParams(location.search); }
     catch(e){ return {get: () => null}; }
@@ -1324,6 +1326,7 @@ const createDiffVersions = function(opts){
     if(typeof cm.revealPassage === "function") cm.revealPassage(changeAt, {above: 48, below: (individualReview ? 72 : 48) + (reviewList?.height() ?? 0), part});
     else cm.scrollIntoView(target.pos, 120);
     if(flash) flashAt(target.pos);
+    if(!part) onShow?.(changeAt);
     updateNav();
   }
   function ensureNavUi(){
@@ -2426,6 +2429,7 @@ const createDiffVersions = function(opts){
   // isBusy : vue historique active (buffer temporairement remplacé) — les hôtes
   // doivent suspendre leur rechargement-disque automatique pendant ce temps
   return { push, compareExternal, isEquivalent: equivalent, isShown: () => shown, isBusy: () => !!tt || reviewBusy,
+    showPassage: (rank        ) => { if(shown) gotoChange(rank, true); },
     documentText: () => getCm() ? liveText() : null };
 };
 window.DiffVersions = createDiffVersions;

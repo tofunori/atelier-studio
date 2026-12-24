@@ -211,3 +211,28 @@ test("une feuille est dessinée à sa taille exacte, en pixels entiers : jamais 
   sharp(740 - 6 - 56);
   assert.equal(h.requested.length, 1, "le même PDF, relu une seule fois");
 });
+
+test("amener un passage du PDF : au milieu du volet, et rien ne bouge s'il s'y lit déjà", async (t) => {
+  const h = await open(t), page = 8 * 1020;
+  h.sync.bring(9, 480, 520);
+  assert.equal(h.top(), page + 500 - SCREEN / 2);
+  h.scrollTo(page + 400);
+  h.sync.bring(9, 480, 520);
+  assert.equal(h.top(), page + 400);
+  // Sa première ligne est sortie par le haut.
+  h.scrollTo(page + 490);
+  h.sync.bring(9, 480, 520);
+  assert.equal(h.top(), page + 500 - SCREEN / 2);
+  // Plus haut que l'écran : depuis sa première ligne, puis on le lit sans qu'il y revienne.
+  h.scrollTo(0);
+  h.sync.bring(9, 100, 900);
+  assert.equal(h.top(), page + 100 - .08 * SCREEN);
+  h.scrollTo(page + 300);
+  h.sync.bring(9, 100, 900);
+  assert.equal(h.top(), page + 300);
+  // Volet fermé : rien à montrer, et il rouvre où on l'a laissé.
+  await h.close();
+  h.sync.bring(2, 480, 520);
+  await h.show();
+  assert.equal(h.page(), 9);
+});

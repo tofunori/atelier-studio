@@ -10,6 +10,9 @@ import {
   createLatexOutlineController,
   createLatexPdfControls,
   createLatexPdfSyncController,
+  createPdfReview,
+  pdfOnScreen,
+  type PdfReview,
   createLatexReadingController,
   loadReadingContext,
   createReadingContextReader,
@@ -201,6 +204,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let session: ReturnType<typeof createDocumentSession> | null = null;
   let opened = false; // fichier lu, brouillon de secours remis
   let pdfSync: LatexPdfSyncController | null = null;
+  let pdfReview: PdfReview | null = null;
   let pdfControls: LatexPdfControls | null = null;
   let annotations: LatexAnnotationsController | null = null;
   let noteLayer: PdfNoteLayer | null = null;
@@ -439,7 +443,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       getPdfPath: () => pdfPath,
       getEditor: () => editor,
       reloadPdf: () => { void loadPdf(); },
-      handleResize: (width, back) => ensurePdfSync().handleResize(width, back),
+      handleResize: (width, back) => { ensurePdfSync().handleResize(width, back); pdfReview?.refresh(); },
       onVisibilityChange: () => reader?.syncMode(),
       postMessage: dependencies.postToHost,
       document: doc,
@@ -452,15 +456,17 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // sont suivies pendant qu'on continue d'écrire.
   let compiledLines: StudioLineFollower | null = null;
   // Le PDF qui va s'afficher est celui de notre compilation : ses lignes sont
-  // déjà suivies. Un autre (l'agent a compilé au terminal) repart d'ici.
-  let ownPdfComing = false;
+  // déjà suivies. Un autre (l'agent a compilé au terminal) repart d'ici, sans
+  // qu'on sache de quel texte il vient.
+  let ownPdfComing = false, ownPdf = false;
   const followCompiled = (lines: StudioLineFollower | undefined): void => {
     compiledLines?.stop();
     compiledLines = lines ?? null;
   };
   const ensurePdfSync = (): LatexPdfSyncController => {
     if (pdfSync) return pdfSync;
-    pdfSync = createLatexPdfSyncController({
+    const right = doc.getElementById("right") as HTMLElement;
+    const sync: LatexPdfSyncController = pdfSync = createLatexPdfSyncController({
       path: path || "",
       isPdfMode,
       getPdfPath: () => pdfPath,
@@ -473,7 +479,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         void annotations?.refreshPdfNotes(true);
       },
       getEditor: () => editor,
-      right: doc.getElementById("right") as HTMLElement,
+      right,
       marker: doc.getElementById("marker") as HTMLElement,
       pdfjs: dependencies.pdfjs,
       channel,
@@ -485,9 +491,21 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       openFile: (file, line, ch) => dependencies.postToHost({type: "atelier-open-file", path: file, line, ch}),
       readFile: (file) => readContextFile(file),
       lines: {then: (line) => compiledLines?.then(line) ?? line, now: (line) => compiledLines?.now(line) ?? line},
-      onNewDocument: () => { if (!ownPdfComing) followCompiled(editor?.followLines?.()); },
+      onNewDocument: () => {
+        ownPdf = ownPdfComing;
+        if (!ownPdf) followCompiled(editor?.followLines?.());
+      },
+      onPagePainted: (page) => review.paint(page),
+      onPageClick: (page, x, y) => review.clickAt(page, x, y),
     });
-    return pdfSync;
+    const review: PdfReview = pdfReview = createPdfReview({
+      right, sync, window: win,
+      getEditor: () => editor,
+      isShown: () => pdfOnScreen(right),
+      upToDate: (from, to) => (ownPdf || ownPdfComing) && Boolean(compiledLines?.untouched(from, to)),
+      open: (rank) => diff?.showPassage?.(rank),
+    });
+    return sync;
   };
   const loadPdf = (): Promise<void> => ensurePdfSync().loadPdf();
   let readingContext: ReadingContext = {};
@@ -773,6 +791,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     }) as LatexSurfaceEditor;
     win.cm = editor;
     followCompiled(editor.followLines?.());
+    editor.on("review", () => pdfReview?.refresh());
     if (win.__ENGINE === "cm6") win.CodeMirrorPass = editor.Pass;
     editor.on("cursorActivity", () => {
       const cursor = editor!.getCursor();
@@ -1063,6 +1082,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       if (!reader?.isReading()) return false;
       return reader.revealChange(line, index, total);
     },
+    onShow: (rank) => { void pdfReview?.show(rank); },
     shownLines: () => reader?.shownLines() ?? null,
     restoreText: async (text) => {
       if (!path || !await ensureSession().replace(text)) return false;

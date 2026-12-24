@@ -1,3 +1,5 @@
+import type {TextChange} from "./text_diff";
+
 export interface StudioPosition {
   line: number;
   ch: number;
@@ -39,7 +41,9 @@ export type StudioEvent =
   | "focus"
   | "blur"
   | "gutterClick"
-  | "scroll";
+  | "scroll"
+  /** La révision affichée, ou son passage courant, a changé. */
+  | "review";
 
 export interface StudioOutlineItem {
   level: number;
@@ -66,7 +70,27 @@ export interface StudioLineFollower {
   then(line: number): number;
   /** Ligne qu'a aujourd'hui cette ligne d'alors. */
   now(line: number): number;
+  /** Rien n'y a été retouché depuis, entre ces deux places d'aujourd'hui. */
+  untouched(from: number, to: number): boolean;
   stop(): void;
+}
+
+export interface TextSpan {readonly from: number; readonly to: number}
+
+/** Un passage de la revue d'un .tex : ce qu'une autre vue doit en savoir
+ *  (`cm6/passages.ts`). */
+export interface ReviewedPassage extends TextChange {
+  readonly kind: "changed" | "added" | "removed" | "moved" | "split" | "joined";
+  readonly written: readonly TextSpan[];
+  readonly lines: readonly TextSpan[];
+  readonly retouches: ReadonlyArray<{readonly marks: readonly TextChange[]}>;
+}
+
+/** La révision qu'on relit : `base` est devenu `text`. */
+export interface Revision {
+  readonly text: string;
+  readonly base: string;
+  readonly passages: readonly ReviewedPassage[];
 }
 
 export interface StudioEditor {
@@ -83,6 +107,11 @@ export interface StudioEditor {
   isSelecting?(): boolean;
   /** Suit les lignes à partir du texte de cet instant. */
   followLines?(): StudioLineFollower;
+  /** La révision affichée, le même objet tant qu'elle ne change pas ; null hors
+   *  de la revue d'un .tex. */
+  getReview?(): Revision | null;
+  /** Rang du passage courant ; −1 : aucun. */
+  currentPassage?(): number;
   getSelection(): string;
   getCursor(which?: "from" | "to" | "anchor" | "head"): StudioPosition;
   setCursor(position: StudioPosition): void;

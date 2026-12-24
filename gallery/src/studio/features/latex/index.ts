@@ -6,6 +6,7 @@ export * from "./ghost";
 export * from "./outline";
 export * from "./pdf_controls";
 export * from "./pdf_sync";
+export * from "./pdf_review";
 export * from "./preflight";
 export * from "./reading";
 export * from "./reading_render";

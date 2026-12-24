@@ -76,6 +76,9 @@ const RADIUS_2PX: Record<string, string[]> = {
     ".cm-editor .atelier-review-bracket",
     // carte des changements : marques de 8 × 6 px au bord droit
     ".atelier-review-map i",
+    // la révision sur la page du PDF : mots neufs, filets de 2 px dans la marge
+    ".pdf-review .pdf-new-words",
+    ".pdf-review .pdf-line,.pdf-review .pdf-seam",
   ],
   "assets/pdf_viewer.html": [
     ".pdfsel",

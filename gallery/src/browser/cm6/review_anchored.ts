@@ -48,6 +48,9 @@ export function currentPassage(state: EditorState): number {
   return rank;
 }
 
+/** Rang du passage qu'on a désigné ; -1 quand c'est le curseur qui dit lequel. */
+export const designatedPassage = (state: EditorState): number => state.field(reviewFocus, false) ? currentPassage(state) : -1;
+
 function describe(state: EditorState, rank: number): string {
   const {doc} = state, {from, to} = changedPart(state, rank), passage = passagesOf(state)[rank];
   const first = doc.lineAt(from).number, last = doc.lineAt(Math.max(from, to - 1)).number;
@@ -125,6 +128,27 @@ const activeRow = ViewPlugin.fromClass(class {
     this.view.contentDOM.removeEventListener("mouseleave", this.point);
   }
 });
+
+const currentLine = Decoration.line({class: "atelier-current-passage"});
+
+/** Les lignes à l'écran du passage courant : ses mots neufs y sont plus foncés,
+ *  comme sur la page du PDF. */
+function currentLines({state, viewport}: EditorView): DecorationSet {
+  const passage = passagesOf(state)[currentPassage(state)], lines = [];
+  if (!passage || passage.fromB === passage.toB) return Decoration.none;
+  const to = Math.min(passage.toB, viewport.to);
+  for (let at = Math.max(passage.fromB, viewport.from); at < to;) {
+    const line = state.doc.lineAt(at);
+    lines.push(currentLine.range(line.from));
+    at = line.to + 1;
+  }
+  return Decoration.set(lines);
+}
+const darkerWords = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = currentLines(view); }
+  update(update: ViewUpdate): void { if (refocused(update)) this.decorations = currentLines(update.view); }
+}, {decorations: (plugin) => plugin.decorations});
 
 /** Le passage courant est celui qu'on a sous les yeux : quand il sort de
  *  l'écran, le plus proche de ce qu'on lit prend sa place. Le compteur et les
@@ -221,6 +245,6 @@ function codeReview(config: ReviewConfig): Extension {
 
 /** `tex` : la revue du document pose elle-même ses rangées. */
 export function reviewAnchored(config: ReviewConfig, tex: boolean): Extension {
-  return [reviewFocus, tex ? [] : codeReview(config), activeRow, config.onCurrent ? followScreen(config.onCurrent) : [],
+  return [reviewFocus, tex ? darkerWords : codeReview(config), activeRow, config.onCurrent ? followScreen(config.onCurrent) : [],
     EditorView.editorAttributes.of({class: "atelier-review-anchored"})];
 }

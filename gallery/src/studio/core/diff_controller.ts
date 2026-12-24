@@ -7,6 +7,8 @@ export interface StudioDiffJournal {
   push(before: string, after: string, metadata?: Record<string, unknown>): unknown;
   isShown(): boolean;
   isBusy(): boolean;
+  /** Va à ce passage de la comparaison ouverte, comme ‹ et ›. */
+  showPassage?(rank: number): void;
   /** Le texte du document, même quand l'éditeur en montre une vieille version ;
    *  `null` sans éditeur. */
   documentText(): string | null;
@@ -37,6 +39,8 @@ export interface StudioDiffFactoryOptions {
   /** Navigation entre changements (⌥↓/⌥↑) — true = la vue visible a pris le
    *  changement en charge, l'éditeur masqué ne défile pas. */
   onNavigate?(line: number, index: number, total: number): boolean;
+  /** On va à ce passage : l'éditeur le montre, une autre vue peut suivre. */
+  onShow?(rank: number): void;
   /** Lignes que montre la vue qui remplace l'éditeur ; null quand on le voit. */
   shownLines?(): {from: number; to: number} | null;
   /** Le texte sans ce que l'agent y a fait : la revue s'y compare. */
@@ -56,6 +60,7 @@ export interface StudioDiffControllerOptions {
   /** `at` : place de la marque dans `text`, le texte comparé. */
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   onNavigate?(line: number, index: number, total: number): boolean;
+  onShow?(rank: number): void;
   shownLines?(): {from: number; to: number} | null;
   textWithoutAgent?(history: ReviewHistory): string;
   reviewList?: typeof createReviewList;
@@ -102,6 +107,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     getSaved: options.getSaved,
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
+    onShow: options.onShow,
     shownLines: options.shownLines,
     textWithoutAgent: options.textWithoutAgent,
     reviewList: options.reviewList,
@@ -193,6 +199,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     push: journal.push.bind(journal),
     isShown: journal.isShown.bind(journal),
     isBusy: journal.isBusy.bind(journal),
+    showPassage: rank => journal.showPassage?.(rank),
     documentText: journal.documentText.bind(journal),
     destroy: () => {
       if (bindTimer !== null) win.clearTimeout(bindTimer);

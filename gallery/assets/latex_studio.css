@@ -1,5 +1,9 @@
 @import url("./scrollbars.css");
-:root{--ui-font:-apple-system,'SF Pro Text','Inter Variable',sans-serif;--code-font:ui-monospace,'SF Mono',Menlo,monospace;--bg:#1e2124;--card:#24282d;--card2:#2c2f34;--txt:#dadee3;--muted:#90969d;--accent:#e77f3e;--border:#2a2d31;--border-strong:#43474c;--toolbar-active:#2d3540;--toolbar-active-text:#b9c7d8;--pdf-paper:#fff;--radius-control:6px;--control-height:28px;--elev:0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18);
+:root{--ui-font:-apple-system,'SF Pro Text','Inter Variable',sans-serif;--code-font:ui-monospace,'SF Mono',Menlo,monospace;--bg:#1e2124;--card:#24282d;--card2:#2c2f34;--txt:#dadee3;--muted:#90969d;--accent:#e77f3e;--border:#2a2d31;--border-strong:#43474c;--toolbar-active:#2d3540;--toolbar-active-text:#b9c7d8;--pdf-paper:#fff;
+  /* La révision sur la page (pdf_review.ts) : le papier est clair dans les deux thèmes, ses teintes aussi. */
+  --pdf-new:rgba(47,122,82,.16);--pdf-new-current:rgba(47,122,82,.26);--pdf-new-under:rgba(47,122,82,.5);
+  --pdf-rule-changed:rgb(66,138,98);--pdf-rule-moved:rgba(80,80,76,.6);--pdf-rule-removed:rgb(178,48,88);
+  --radius-control:6px;--control-height:28px;--elev:0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18);
   /* hauteur de la barre d'outils unique : les menus s'ouvrent 4 px dessous */
   --tex-header-h:var(--surface-header-height,44px)}
   button,input,select,textarea{font-family:var(--ui-font)}
@@ -197,7 +201,8 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   .cm-editor.atelier-unified-review.cm-merge-b .atelier-moved-line{box-shadow:inset 2px 0 0 var(--review-move-rule)}
   .cm-editor.atelier-unified-review .cm-deletedChunk{background:transparent;padding:0;box-shadow:inset 2px 0 0 var(--review-del-rule)}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine{padding:0 14px 0 10px;color:var(--text-muted,var(--muted))}
-  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedText{background:var(--review-add-word);box-shadow:inset 0 -1px 0 var(--review-add-under)}
+  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedText{background:var(--review-add-word);box-shadow:inset 0 -1px 0 var(--review-add-under);transition:background-color 120ms ease-out}
+  .cm-editor.atelier-unified-review .atelier-current-passage{--review-add-word:color-mix(in srgb,var(--review-ok) 25%,transparent)}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedText{color:var(--review-del-ink);background:var(--review-del-word)}
   /* Les phrases restées telles quelles ne se répètent pas dans l'ancien texte. */
   .cm-editor .cm-deletedSkip{padding:0 4px;font-family:var(--ui-font);color:var(--text-disabled,var(--muted))}
@@ -219,6 +224,19 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   .pdfpage canvas{display:block;width:100%;height:100%}
   /* Zoom ou redimensionnement en cours : pages étirées en attendant le rendu net. */
   #right.pdf-stretching .pdfpage .textLayer,#right.pdf-stretching #marker{visibility:hidden}
+  /* La révision sur la page : entre son image et son texte à choisir. */
+  .pdf-review{position:absolute;inset:0;z-index:1;pointer-events:none}
+  .pdf-review.is-coming{animation:pdf-review-in 150ms ease-out}
+  .pdf-review i{position:absolute}
+  .pdf-review .pdf-new-words{margin-left:-1px;padding:0 1px 1px;border-radius:2px;background:var(--pdf-new);box-shadow:inset 0 -1px 0 var(--pdf-new-under);transition:background-color 120ms ease-out}
+  .pdf-review .is-current .pdf-new-words{background:var(--pdf-new-current)}
+  .pdf-review .pdf-line,.pdf-review .pdf-seam{border-radius:2px;background:var(--pdf-rule-changed)}
+  .pdf-review .pdf-line{width:2px;margin:-1px 0 0 -1px;padding-bottom:2px}
+  .pdf-review .pdf-seam{width:10px;height:2px;margin:-1px 0 0 -1px}
+  .pdf-review .is-moved{background:var(--pdf-rule-moved)}
+  .pdf-review .is-removed{background:var(--pdf-rule-removed)}
+  @keyframes pdf-review-in{from{opacity:0}}
+  @media (prefers-reduced-motion:reduce){.pdf-review.is-coming{animation:none}.pdf-review .pdf-new-words,.cm-editor.atelier-unified-review.cm-merge-b .cm-changedText{transition:none}}
   /* Repère SyncTeX : voile d'accent et filet de 2 px, apparition et extinction en fondu. */
   #marker{position:absolute;left:0;right:0;height:22px;background:color-mix(in srgb,var(--accent) 10%,transparent);
           border-left:2px solid var(--accent);pointer-events:none;display:none;z-index:5;opacity:0;transition:opacity 150ms ease-out}

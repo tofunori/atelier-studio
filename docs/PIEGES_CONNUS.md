@@ -1244,6 +1244,51 @@ Pour vérifier : `review_authors.test.mts` (histoires à deux, au hasard),
 `latex_review_list.spec.ts`. Quand un cas échoue, écrire d'abord à
 la main ce que le texte devrait être : l'attente se trompe aussi souvent que le code.
 
+## 39. Un changement se retrouve sur la page du PDF par ce qui y est imprimé (2026-12-24)
+
+SyncTeX ne connaît que des lignes de la source, et le PDF date de la dernière
+compilation : ni l'un ni l'autre ne dit où sont les trois mots neufs. On compare donc
+les LETTRES de la source à celles de la page (`printed_letters.ts`, `page_marks.ts`),
+sans accents, espaces ni commandes : ligatures, césures, formules et renvois
+s'impriment autrement qu'ils ne s'écrivent.
+
+**Ce qu'on a le droit de teinter**
+- Une page n'est marquée que si elle imprime la NOUVELLE version du passage. Un PDF
+  d'avant reste nu : mieux vaut rien qu'une teinte à côté.
+- Des lettres seules ne prouvent pas tout (une virgule, un appel de note, un mot
+  retiré). Quand on vient de compiler, `upToDate` dit ce que l'auteur n'a pas touché
+  depuis, et cela suffit.
+- Le même texte s'imprime plusieurs fois : sommaire, en-tête, liste des figures, deux
+  paragraphes presque pareils. Un titre ne prouve rien, une légende se reconnaît au
+  texte qui l'appelle, un paragraphe douteux à ses voisins.
+
+**Comment TeX remplit une page**
+- Dans l'ordre : l'en-tête, les figures du haut, le texte, celles du bas, les notes, le
+  pied ; une colonne après l'autre. Un paragraphe peut finir deux pages plus loin,
+  derrière une page de figures (`REACH`).
+- `lineno` imprime ses numéros après chaque ligne, babel-french le numéro d'une note au
+  pied : ce sont des lettres qui ne viennent pas de la source.
+- pdf.js rend une ligne d'un seul morceau. La place d'un mot vient des largeurs de la
+  police (`fontExtraProperties: true`, puis `page.commonObjs`), connues seulement une
+  fois la page peinte. Dans la page, `toUnicode` est un objet nu : lire `_map`.
+
+**L'écran** (`pdf_review.ts`)
+- Les marques entrent AVEC la feuille : celle qui attend hors du volet passe devant
+  toutes les autres, et `loadPdf` l'attend (300 ms au plus). Sinon chaque compilation
+  montre une page nue un instant.
+- On cherche par tranches de 8 ms, la page qu'on voit d'abord. Une lettre tapée ne
+  relance la recherche qu'à la pause, et une page aux mêmes marques n'est pas réécrite :
+  un volet entier se repeint pour un seul nœud changé.
+- Un geste amène l'autre côté (flèches, liste, carte, décision, clic). Rien d'autre :
+  ni l'ouverture, ni une écriture de l'agent, ni le défilement de la source. Et un clic
+  dans le PDF ne fait jamais bouger le PDF.
+
+Pour vérifier : `page_marks.test.mts` (des pages composées comme pdf.js les rend),
+`latex_pdf_review.test.mts` (l'ordre, l'attente, les pauses), `latex_pdf_review.spec.ts`
+(l'éditeur et la page ensemble). Régler un seuil sur un seul texte trompe : un chapitre
+d'essai aux phrases répétées pousse à refuser, de la vraie prose pousse à accepter. Il
+faut les deux, avec de vraies compilations.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

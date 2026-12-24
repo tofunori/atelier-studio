@@ -35,6 +35,7 @@ export function lineFollowers(): {extension: Extension; follow(view: EditorView)
       return {
         then: line => movedLine(view.state.doc, doc, one.changes.invertedDesc, line),
         now: line => movedLine(doc, view.state.doc, one.changes, line),
+        untouched: (from, to) => !one.changes.invertedDesc.touchesRange(from, to),
         stop: () => { followed.delete(one); },
       };
     },

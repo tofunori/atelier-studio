@@ -1,16 +1,16 @@
 import type { DecorationSet } from "@codemirror/view";
-import type { StudioLineDiagnostic } from "../../studio/core/editor_contract";
+import type { Revision, StudioLineDiagnostic } from "../../studio/core/editor_contract";
 // studio_editor.mjs — CM6 engine wearing a CM5 façade, sized to exactly the
 // API surface latex_studio.html uses (inventoried 2026-07-07). Not a general
 // CM5 shim: methods the page doesn't call don't exist here.
-import {ChangeSet, EditorState, EditorSelection, StateEffect, StateField, Compartment, Prec, Annotation, RangeSet, type Extension, type Transaction} from "@codemirror/state";
+import {ChangeSet, EditorState, EditorSelection, StateEffect, StateField, Compartment, Prec, Annotation, RangeSet, type Extension, type Text, type Transaction} from "@codemirror/state";
 import {EditorView, Decoration, keymap, highlightActiveLine, highlightActiveLineGutter, lineNumbers, gutter, GutterMarker, WidgetType, ViewPlugin, MatchDecorator, drawSelection} from "@codemirror/view";
 import {defaultKeymap, historyKeymap, history, indentWithTab, isolateHistory, selectAll} from "@codemirror/commands";
 import {openSearchPanel, searchKeymap, SearchCursor} from "@codemirror/search";
 import {bracketMatching, foldGutter, foldKeymap, StreamLanguage, indentUnit, HighlightStyle, syntaxHighlighting} from "@codemirror/language";
 import {tags} from "@lezer/highlight";
 import {getChunks, unifiedMergeView, getOriginalDoc, originalDocChangeEffect, type Chunk} from "@codemirror/merge";
-import {currentPassage, focusOn, reviewAnchored, setReviewFocus} from "./review_anchored.ts";
+import {currentPassage, designatedPassage, focusOn, reviewAnchored, setReviewFocus} from "./review_anchored.ts";
 import {reviewMap} from "./review_map.ts";
 import type {ReviewConfig, ReviewDecision} from "./review_row.ts";
 import {decideTexPassage, measureText, openTexReview, sectionsChanged, texOutline, texReview, type TexReviewSetup} from "./tex_review.ts";
@@ -798,7 +798,7 @@ export function createStudioEditor(parent, opts) {
     sections: (text) => readSections(text, bibliographyContext),
     plain: (title) => plainCaption(title, bibliographyContext),
   });
-  const handlers = {change: [], blur: [], cursorActivity: [], gutterClick: []};
+  const handlers = {change: [], blur: [], cursorActivity: [], gutterClick: [], review: []};
   // Éditeur visuel (.tex) : balisage caché hors du curseur. Suspendu pendant
   // la revue des modifications, qui doit montrer la source telle quelle.
   let visualEnabled = false;
@@ -923,6 +923,9 @@ export function createStudioEditor(parent, opts) {
           }
           if (u.selectionSet || u.docChanged) handlers.cursorActivity.forEach((fn) => fn(facade));
           if (u.focusChanged && !u.view.hasFocus) handlers.blur.forEach((fn) => fn(facade));
+          const {startState, state} = u, review = state.field(texReview, false);
+          if (startState !== state && (startState.field(texReview, false) !== review || review && currentPassage(startState) !== currentPassage(state)))
+            handlers.review.forEach((fn) => fn(facade));
         }),
       ],
     }),
@@ -1046,6 +1049,18 @@ export function createStudioEditor(parent, opts) {
   let gatheredMarks: StateEffect<unknown>[] | null = null;
   const applyMark = (effect: StateEffect<unknown>) => { if (gatheredMarks) gatheredMarks.push(effect); else view.dispatch({effects: effect}); };
 
+  let revision: {doc: Text; shown: Revision} | null = null;
+  const getReview = (): Revision | null => {
+    const review = view.state.field(texReview, false), now = doc();
+    if (!review) return revision = null;
+    const {base, passages} = review;
+    if (revision?.doc !== now || revision.shown.base !== base || revision.shown.passages !== passages) {
+      let text: string | undefined;
+      // Une thèse entière ne s'écrit d'un tenant que si quelqu'un la lit.
+      revision = {doc: now, shown: {base, passages, get text() { return text ??= now.toString(); }}};
+    }
+    return revision.shown;
+  };
   const reviewPassages = () => passagesOf(view.state).map((passage) => {
     const offset = Math.min(passage.fromB, doc().length);
     return {pos: toPos(offset), ch: offset};
@@ -1292,8 +1307,14 @@ export function createStudioEditor(parent, opts) {
     hasPassages: opts.ext === "tex" ? (before: string, after: string) => passageReader.between(before, after).length > 0 : undefined,
     /** Les passages entre deux textes, pour qui cherche ce que l'agent a fait. */
     passagesBetween: opts.ext === "tex" ? agentPassages : undefined,
-    /** Rang du passage qu'on a sous les yeux, sinon du plus proche. */
-    nearestPassage: () => { place.settle(); measureNow(view); return nearestPassage(view); },
+    /** Rang du passage qu'on a sous les yeux, sinon du plus proche. Enregistrer ou
+     *  recompiler ne fait pas quitter celui qu'on a désigné. */
+    nearestPassage: () => {
+      place.settle();
+      measureNow(view);
+      const designated = designatedPassage(view.state);
+      return designated >= 0 && isOnScreen(view, designated) ? designated : nearestPassage(view);
+    },
     /** Passage suivant (1) ou précédent (-1) à partir de là où l'on lit ; -1 : aucun. */
     stepPassage: (rank: number, step: -1 | 1) => stepPassage(view, rank, step),
     /** Une partie de ce passage se voit : on ne décide rien sans l'avoir vu. */
@@ -1306,6 +1327,7 @@ export function createStudioEditor(parent, opts) {
     leaveRoom: room.set,
     /** Le passage courant : celui qu'on a désigné, sinon celui sous le curseur. */
     currentPassage: () => currentPassage(view.state),
+    getReview,
     focusPassage: (rank: number) => view.dispatch({effects: setReviewFocus.of(focusOn(view.state, rank))}),
     /** Ce que donnerait cette décision, sans rien changer ; null sans passage. */
     decidePassage,

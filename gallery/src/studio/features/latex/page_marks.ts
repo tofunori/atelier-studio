@@ -5,27 +5,11 @@
  *  un trait entre les deux lignes où il se lisait. Rien n'est supposé : un mot n'est
  *  marqué que si la page le montre. Un PDF d'avant la dernière compilation garde
  *  donc sa page nue là où le texte a changé depuis. Pur : ni page, ni éditeur. */
+import type {ReviewedPassage, Revision, TextSpan as Span} from "../../core/editor_contract";
+import type {TextChange} from "../../core/text_diff";
 import {columnsOf, type Box, type Row} from "./pdf_selection";
 import {flowPart, isAlone, letterFrom, pageLetters, printedOn, RECOGNISED, sourceFlows, withoutNotes, wordAround, type Flow, type Letters, type PageLetters, type Place, type Sought} from "./printed_letters";
 import {placed, sizeOf, turned, type PageItem, type PageText} from "./sync_words";
-
-interface Span {readonly from: number; readonly to: number}
-interface TextChange {readonly fromA: number; readonly toA: number; readonly fromB: number; readonly toB: number}
-
-/** Un passage de la revue : ce que la page doit en savoir (`cm6/passages.ts`). */
-export interface ReviewedPassage extends TextChange {
-  readonly kind: "changed" | "added" | "removed" | "moved" | "split" | "joined";
-  readonly written: readonly Span[];
-  readonly lines: readonly Span[];
-  readonly retouches: ReadonlyArray<{readonly marks: readonly TextChange[]}>;
-}
-
-/** La révision qu'on relit. */
-export interface Revision {
-  readonly text: string;
-  readonly base: string;
-  readonly passages: readonly ReviewedPassage[];
-}
 
 export type Tone = "changed" | "removed" | "moved";
 /** `line` : un filet le long de ces lignes ; `seam` : un trait entre deux lignes. */

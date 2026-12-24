@@ -62,3 +62,14 @@ test("un passage réécrit d'un bloc garde sa hauteur ; hors du texte, la derni�
   assert.equal(lines.now(5000), page.text().lines - 1);
   assert.equal(lines.then(-3), 0);
 });
+
+test("un bout de texte est encore celui d'alors tant qu'on n'y a pas touché, même descendu de dix lignes", () => {
+  const page = editing(Array.from({length: 40}, (_, line) => `ligne ${line} du texte`).join("\n")), lines = page.follow();
+  const isSame = (line: number): boolean => { const {from, to} = page.text().line(line + 1); return lines.untouched(from, to); };
+  page.edit({changes: {from: 0, insert: "en tête\n".repeat(10)}});
+  assert.deepEqual([isSame(4), isSame(9), isSame(20), isSame(30)], [false, false, true, true]);
+  // Un mot de plus, un mot de moins, une ligne retirée juste au-dessus.
+  page.edit({changes: {from: page.text().line(21).from + 3, insert: "neuve "}});
+  page.edit({changes: {from: page.text().line(31).to - 6, to: page.text().line(31).to}});
+  assert.deepEqual([19, 20, 21, 29, 30, 31].map(isSame), [true, false, true, true, false, true]);
+});
