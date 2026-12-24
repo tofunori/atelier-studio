@@ -21,6 +21,7 @@ mod ranged;
 mod suggest;
 mod synctex;
 mod tectonic;
+mod tex_fault;
 mod tex_log;
 mod versions;
 mod workspace;
