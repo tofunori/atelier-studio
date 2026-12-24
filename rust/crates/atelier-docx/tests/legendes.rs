@@ -40,6 +40,26 @@ fn une_figure_deplacee_renumerote_les_legendes_et_les_renvois() {
     assert_eq!(changes(&mut tracked).len(), 4);
 }
 
+/// Word écrit aussi ces champs d'un bloc, dans un `w:fldSimple`, qui n'a pas sa
+/// place dans un suivi.
+#[test]
+fn un_champ_simple_se_deplace_comme_les_autres() {
+    let simple = |code: &str, shown: &str| format!(r#"<w:fldSimple w:instr=" {code} ">{}</w:fldSimple>"#, run(shown));
+    let line = |n: u32, said: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Lgende"/></w:pPr>{}{}</w:p>"#, marked(n, &(run("Figure ") + &simple(r"SEQ Figure \* ARABIC", &n.to_string()))), run(&format!(". {said}")));
+    let body = [para(&(run("Voir ") + &simple(r"REF _Ref2 \h", "Figure 2") + &run("."))), figure(), line(1, "Un."), figure(), line(2, "Deux."), text("Fin.")];
+    let start = with_body_and(&body, &[]);
+    let now = ["Voir Figure 1.", "Figure 1. Deux.", "Figure 2. Un."];
+    let [(mut plain, _), (mut tracked, _)] = both_ways(&start, &json!({"op": "move_figure", "paragraph": "p3", "to": "p1"}));
+    assert_eq!((said(&mut plain)[..3].to_vec(), said(&mut tracked)[..3].to_vec()), (now.map(String::from).to_vec(), now.map(String::from).to_vec()));
+    // Les champs du geste tiennent tout entiers dans ses suivis.
+    let xml = tracked.document_xml();
+    assert!(["ins", "del"].iter().all(|k| !xml.contains(&format!("ARABIC \"><w:{k} "))), "{xml}");
+    // Une légende qu'une version d'avant avait barrée dans son enveloppe ne
+    // compte plus.
+    let struck = format!(r#"<w:p><w:fldSimple w:instr=" SEQ Figure "><w:del w:id="900" w:author="Marie Roy" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>1</w:delText></w:r></w:del></w:fldSimple></w:p>"#);
+    assert_eq!(recounted(&[struck, only("SEQ Figure", "9")], &[]).1, ["", "1"]);
+}
+
 #[test]
 fn une_legende_retiree_laisse_sa_place_aux_suivantes() {
     // p1 et p2 : la première figure et sa légende.

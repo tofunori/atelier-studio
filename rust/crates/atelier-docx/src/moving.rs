@@ -15,7 +15,7 @@ use crate::review::{self, Decision};
 use crate::story::{Scope, local_index, parse_ref};
 use crate::structure::{has_section, is_range_mark, marker, own_mark};
 use crate::walk::{self, ParaRef, RevKind};
-use crate::xml::{self, W, W14, id_of, is_w, open_tag, w_attr, w_child, w_in};
+use crate::xml::{self, W, W14, escape_text, id_of, is_w, open_tag, w_attr, w_child, w_in};
 use crate::{DOCUMENT, Docx, DocxError, Result, Signature, edit, err, figure, recount, table_move};
 use roxmltree::{Node, NodeId};
 use serde_json::{Value, json};
@@ -103,6 +103,23 @@ pub(crate) fn deleted_run(src: &str, r: Node) -> String {
     }
     out.push_str("</w:r>");
     out
+}
+
+/// Les runs que montre un champ simple, s'il ne montre rien d'autre.
+pub(crate) fn field_runs<'a, 'i>(f: Node<'a, 'i>) -> Option<Vec<Node<'a, 'i>>> {
+    let kids: Vec<Node> = f.children().filter(|n| n.is_element() && !is_w(*n, "proofErr")).collect();
+    kids.iter().all(|k| is_w(*k, "r")).then_some(kids)
+}
+
+/// Un champ simple n'a pas sa place dans un `w:del` ni dans un `w:ins` : il y
+/// entre sous sa forme longue (début, code, séparateur, résultat, fin), la même
+/// pour Word. `shown` : ses runs, tels qu'ils s'y écrivent.
+pub(crate) fn long_field(src: &str, f: Node, shown: &str, del: bool) -> String {
+    let rpr = w_child(f, "r").map(|r| walk::plain_rpr(src, r)).unwrap_or_default();
+    let mark = |kind: &str| format!("<w:r>{rpr}<w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code = escape_text(w_attr(f, "instr").unwrap_or_default());
+    let tag = if del { "delInstrText" } else { "instrText" };
+    format!("{}<w:r>{rpr}<w:{tag} xml:space=\"preserve\">{code}</w:{tag}></w:r>{}{shown}{}", mark("begin"), mark("separate"), mark("end"))
 }
 
 /// Propriétés du paragraphe avec un suivi sur sa marque, à la place de ceux
@@ -243,6 +260,13 @@ impl Copier<'_> {
             }
             if is_equation(c) && !added_by(c, &self.sig.author) {
                 wrap.push_str(&self.copy(c)?);
+                continue;
+            }
+            if is_w(c, "fldSimple")
+                && let Some(runs) = field_runs(c)
+            {
+                let shown = runs.into_iter().map(|r| self.run(r)).collect::<Result<String>>()?;
+                wrap.push_str(&long_field(self.src, c, &shown, self.del));
                 continue;
             }
             if is_w(c, "del") {
