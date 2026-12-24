@@ -256,7 +256,7 @@ rend le `requestId` reçu.
 
 | Événement | Claude | Codex | durable | reload |
 |---|---|---|---|---|
-| `delta` | `stream_event`/`text_delta` | — (Codex : `stream_set` cumulatif via `item/agentMessage/delta`) | non | compacté (texte final seul) |
+| `delta` | `stream_event`/`text_delta` | `item/agentMessage/delta` ; `stream_set` et `thinking_set` reprennent le texte en direct depuis son début | non | compacté (texte final seul) |
 | `text` | bloc `text` d'un message `assistant` (N blocs possibles par turn) | `item/completed` `agentMessage` (1 par message) | oui | rejoué |
 | `thinking_delta` | `stream_event`/`thinking_delta` | — | non | compacté |
 | `thinking` | bloc `thinking` d'un `assistant` | `item/completed` `reasoning` | oui | rejoué |
@@ -309,7 +309,7 @@ jamais journalisé.
 | goal | /goal texte natif CLI | `thread/goal/updated`/`cleared` → relais broadcast HORS turn (événement global documenté) | durable |
 | todos | n/a | `turn/plan/updated` → `todos` | dernier état seul |
 | compact | `system/compact_boundary` → chip `__compacted` | `codexCompact` → chip | frontière visible |
-| /clear | n/a (nouvelle session = resume) | session native NEUVE, MÊME thread Atelier : frontière `__session-cleared` dans le journal | transcript conservé |
+| /clear | session native NEUVE, MÊME chat : frontière `__session-cleared` dans le journal, pour tous les agents (voir « commandes / ») | idem | transcript conservé |
 | interrupt | `q.interrupt()` → `result` (ok:false) | `turn/interrupt` → `turn/completed interrupted` → done ok:false | un seul terminal ; interactions pendantes déclinées AVANT |
 | done | message `result` (`subtype==="success"`) | `turn/completed` | terminal unique par turn (harnais) |
 | error | catch/filet `!sawTerminal` | `turn/completed failed` = SEUL terminal ; une notification `error` mid-turn est un diagnostic NON-terminal (classifyCodexError, durcissement post-025) ; filet resetServerState | terminal unique — jamais avant turn/completed |
@@ -323,9 +323,10 @@ affiché de sa conversation, et se redit à une page qui revient
 
 ### interactions (approval, user input, elicitation)
 
-Relais générique (event `interaction`, waiters sidecar) : le waiter survit à
-une déconnexion du client (répondable après reconnexion) ; timeout 120 s par
-défaut, `autoResolutionMs` respecté borné 1 s–10 min ; réponse tardive/double
+Relais générique (event `interaction`, waiters du serveur) : le waiter survit à
+une déconnexion du client (répondable après reconnexion) ; 120 s par défaut,
+3 600 s pour Claude et Antigravity (la demande se ferme avec le turn),
+`autoResolutionMs` respecté borné 1 s–10 min ; réponse tardive/double
 ignorée ; fin/interruption de turn → interactions pendantes `declined` AVANT
 le terminal ; les valeurs `secret` circulent uniquement dans le message WS
 `interactionResponse` — jamais dans les événements, `answerSummary`, journal
@@ -351,9 +352,57 @@ hors read-only. Mode Plan : `collaborationMode` complet (settings.model du
 tour, sinon `collaborationMode/list` mis en cache ; introuvable → tour
 read-only sans plan natif + diagnostic visible `__permission-fallback`).
 
-### usage, goal, todos, compact, interrupt, done, error, heartbeat
+### permissions d'un chat (2026-12-23)
 
-_(à compléter en tranche C)_
+- La carte dit ce que « Autoriser » couvre. Un clic peut valoir pour le chat :
+  l'accord est gardé dans sa fiche (`permissionGrants`, par agent, et
+  `"atelier"` pour les outils d'Atelier), se voit dans le menu du cadenas et s'y
+  retire (`forgetPermission`). Jamais au-delà du chat.
+- Les règles « ask » et « deny » de la personne, ses hooks et `safetyCheck`
+  passent toujours avant un accord.
+- `setPermissionMode` change le mode en pleine réponse chez Claude et
+  Antigravity ; chez Codex, seul « Accès complet » vaut tout de suite.
+  `permissionModeSet` dit ce qui vaut maintenant.
+  `permissionModeAt` départage deux écrans, `permissionModeBeforePlan` est le
+  mode retrouvé en quittant le plan.
+
+### commandes « / » (2026-12-24)
+
+- L'agent doit lire la commande telle qu'elle est tapée. `typed` est cette
+  commande, à la fin de `prompt`, quand le message porte autre chose (fichier
+  joint, sélection). Le serveur garde à part ce qu'il ajoute lui-même
+  (`SlashMessage {typed, added}`).
+- Claude reçoit deux blocs, l'ajout puis la commande. OpenCode reçoit l'ajout
+  par un message silencieux de son serveur local (`noReply`), puis la commande
+  seule.
+- Un « / » qui n'est pas une commande de l'agent (un chemin) part précédé de
+  `User message:` : OpenCode et Antigravity l'avaleraient sans un mot.
+- `listCommands {provider, startAgent}` rend toutes les sources, sans retirer les
+  doublons : l'écran filtre par agent, puis garde le premier de chaque nom.
+  `startAgent` permet de lancer la CLI ; seule l'ouverture du menu le demande.
+- `/clear` (`codexClear`, `ws_router/vider.rs`) ne part jamais comme message. Il
+  refuse pendant une réponse, retire l'objectif, oublie la session, et la marque
+  passe par le harnais. Après lui, comme après une compaction, l'agent reçoit de
+  nouveau ses consignes.
+
+### revenir avant un message, bifurquer (2026-12-24)
+
+- `provider.session_until(session, &Cut)` arrête la session au même endroit que
+  le chat : une copie, l'originale n'est jamais modifiée. `Ok(None)` = l'agent ne
+  sait pas, l'historique repart en texte avec le message suivant ; `Err` = rien
+  ne change.
+- Le point exact vient des timbres `session: {at, read, unread}` des événements.
+  Claude et Codex font leur copie avec le message suivant (`forkPending`,
+  `forkAt`), OpenCode tout de suite.
+- Un message gardé que l'agent n'a jamais lu lui est redonné avec le suivant.
+- Réponse `reverted {setAsideTo}`, puis `historyChanged` à tous les écrans.
+
+### OpenCode : son serveur local (2026-12-24)
+
+`opencode acp --port N` sert aussi une API locale. Atelier y écoute ce que le
+protocole ACP tait : état des outils, nouvel essai, refus du modèle. Jamais de
+`--hostname`, jamais de mot de passe posé par Atelier. Sans cette API, le chat
+marche, avec moins de détails. Une réponse vide est un échec, dit comme tel.
 
 ## Journal canonique
 
@@ -362,9 +411,10 @@ _(à compléter en tranche C)_
 `{schemaVersion, threadId, date, provider}`. Append-only, une ligne JSON par
 état durable, dernière ligne tronquée ignorée avec diagnostic. `materialize`
 compacte les éphémères. Migration : seed `legacy-import` une seule fois au
-premier send post-upgrade. `/clear` Codex = frontière de session native dans le
-MÊME thread Atelier. Fork = copie jusqu'au point de fork ; revert = tombstone
-logique, jamais de réécriture destructive.
+premier send post-upgrade. `/clear` = frontière de session native dans le MÊME
+chat. Fork = copie jusqu'au point de fork ; revert = tombstone logique
+(`truncate_from`), jamais de réécriture destructive. La fiche s'écrit d'abord ; si
+le journal refuse, elle est rétablie et rien ne change.
 
 ## Capabilities provider
 
