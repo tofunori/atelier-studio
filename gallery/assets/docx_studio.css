@@ -243,6 +243,14 @@ body.no-side .side{display:none}
 /* Page à l'échelle du document (format, marges, styles de Word) : --pt = un point. */
 #paper.pg{box-sizing:border-box;max-width:none;flex:none;font-size:calc(var(--pt) * 10);line-height:1.15}
 #paper.pg .d-p.lk{margin:0;min-height:0}
+/* Interligne de Word (docx_spacing.ts), en `--lh`. WebKit tronque ses lignes au pixel, ce qui prenait une ligne par feuille : il se pose en pixels entiers, et le texte, remonté (`--rise`), agrandit sa ligne du reste. Word met les lettres `--sit` plus haut que le milieu de la ligne (`.d-dn` : plus bas) : elles ont leur propre interligne, plus serré (`--row`). `--fall` : ce qui reste sous elles jusqu'au bas de la ligne. `.d-lo` et `.d-hi` : les deux boîtes d'un passage dont la police fait grandir sa ligne (docx_studio.ts, dressFace). */
+:is(#paper.pg,#sheets,#carry) :is(.lk,.d-lo){line-height:var(--lh)}
+@supports (line-height:round(down,1.5px,1px)){
+:is(#paper.pg,#sheets,#carry) :is(.lk,.d-lo){line-height:round(down,var(--lh),1px);--sit:0px;--rest:mod(var(--lh),1px);--sink:max(0px,round(var(--sit) - var(--rest) / 2,1px));--row:calc(round(down,var(--lh),1px) - 2 * var(--sink));--rise:calc(var(--rest) + var(--sink));--fall:calc(var(--rest) + 2 * var(--sink))}
+:is(#paper.pg,#sheets,#carry) .d-dn{--rise:calc(-1 * var(--rest) - var(--sink));--fall:0px}
+:where(:is(#paper.pg,#sheets,#carry) .lk)>:is([data-off],.d-nil),:where(.sh-p.lk)>span,.d-hi{line-height:var(--row);vertical-align:var(--rise)}
+.d-lo{vertical-align:calc(-1 * var(--rise))}
+}
 /* Les lettres se suivent comme chez Word : ni crénage (« AV ») ni ligature (« fi »), sauf là où le document les demande (docx_studio.ts, dressLetters). */
 #paper.pg,#sheets,#lnums{font-kerning:none;font-variant-ligatures:none}
 /* Exposants et indices à la taille de Word ; ils ne font pas grandir leur ligne. */
@@ -265,8 +273,8 @@ body.blanche #sheets .sheet{background:var(--doc-paper);color:var(--doc-ink)}
 #paper.pg div.d-gap{display:block}
 #paper.pg tr.d-gap{display:table-row}
 /* Paragraphe coupé en deux feuilles : la dernière ligne de la première grandit, rien ne s'intercale dans le texte (docx_studio.ts, strutSpot). L'étai est vide : ni signe, ni boîte où poser le curseur, seulement un interligne plus grand de `--h`, descendu de moitié pour ne pousser que vers le bas (2 px de jeu en haut : WebKit arrondit les interlignes). `--m` : le reste à descendre, `--up` : le texte à remonter ou à descendre d'autant (voir prop). */
-#paper.pg .d-gap.d-strut{display:inline;width:auto;line-height:calc(1lh + var(--h) - 2px);vertical-align:calc(var(--h) / -2 - 1px - var(--m,0px));user-select:auto;-webkit-user-select:auto}
-#paper.pg .d-strut.d-up::after{content:"";line-height:0;vertical-align:calc(var(--h) / 2 + var(--m,0px) + var(--up))}
+#paper.pg .d-gap.d-strut{display:inline;width:auto;line-height:calc(1lh + var(--h) - 2px);vertical-align:calc(var(--h) / -2 - 1px - var(--m,0px) - var(--fall,0px));user-select:auto;-webkit-user-select:auto}
+#paper.pg .d-strut.d-up::after{content:"";line-height:0;vertical-align:calc(var(--h) / 2 + var(--m,0px) + var(--up) + var(--fall,0px))}
 #paper .d-held{position:relative}
 body.blanche :is(#paper,#sheets) .d-p.ink{color:var(--ink)}
 /* Un passage, retouché à même le texte ou par son style de caractère. */
@@ -325,7 +333,7 @@ body.fig-drag :is(#figui,#selbar){visibility:hidden}
 #paper .d-trim{--edge:calc(100% - var(--pr,0px) + 1px);clip-path:polygon(-9999px -9999px,var(--edge) -9999px,var(--edge) calc(100% + 9999px),-9999px calc(100% + 9999px))}
 #paper .d-trim.d-lean{--edge:calc(100% - var(--pr,0px) + .15em)}
 /* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
-.d-num::before{content:attr(data-num);display:inline-block;width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-kerning:none;font-variant-ligatures:none;letter-spacing:normal;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
+.d-num::before{content:attr(data-num);display:inline-block;vertical-align:var(--rise,0px);width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-kerning:none;font-variant-ligatures:none;letter-spacing:normal;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
 body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}
 body.v-original .d-num[data-orig]::before{content:attr(data-orig);width:var(--nw-orig);margin-left:var(--nx-orig,0)}
 body.v-revue .d-num:is(.mark-ins,.mark-del)::before{color:var(--rev-color)}
@@ -334,8 +342,8 @@ body.v-revue .d-num.mark-del::before{text-decoration:line-through}
 #paper:not(.pg) .d-p.d-num{padding-left:calc(24px*var(--nl,1));text-indent:-24px}
 #paper:not(.pg) .d-p.d-num::before{width:auto;min-width:24px;margin:0;padding-right:4px}
 /* Sans `pointer-events:none`, WebKit met au début du paragraphe le curseur d'un clic sur ce ¶. */
-.d-p.mark-del::after{content:'¶';color:var(--rev-color);text-decoration:line-through;pointer-events:none}
-.d-p.mark-ins::after{content:'¶';color:var(--rev-color);pointer-events:none}
+.d-p.mark-del::after{content:'¶';line-height:var(--row);vertical-align:var(--rise,0px);color:var(--rev-color);text-decoration:line-through;pointer-events:none}
+.d-p.mark-ins::after{content:'¶';line-height:var(--row);vertical-align:var(--rise,0px);color:var(--rev-color);pointer-events:none}
 /* Hors des feuilles, le trait longe le paragraphe ; sur les feuilles, il est sur #lnums. */
 .d-p.changed:not(.d-num)::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
@@ -403,18 +411,21 @@ body.d-follow #paper [data-link]{cursor:pointer}
 .chip.bibl{cursor:pointer;transition:background-color 120ms ease-out}
 .chip.bibl:hover{background:color-mix(in srgb,currentColor 5%,transparent)}
 .chip.obj{font:400 12px/1.5 var(--ui-font);color:var(--text-muted)}
-.chip.note{font-size:.65em;line-height:0;vertical-align:.51em}
+.chip.note{font-size:.65em;line-height:0;vertical-align:calc(.51em + var(--rise,0px))}
 /* Équations (KaTeX) : police, taille et encre de la page ; les symboles
    seuls gardent les fontes de KaTeX. Un clic ouvre l'équation sur place. */
 .chip.eq{padding:0;border-radius:6px;background:none;color:inherit;cursor:pointer;transition:background-color 120ms ease-out}
-.chip.eq:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
-.chip.eq.disp{display:block;width:fit-content;margin-inline:auto;text-align:center;white-space:normal}
+.chip.eq:where(:not(.disp),.raw):hover,.chip.eq:where(.disp:not(.open)):hover>.katex-display{background:color-mix(in srgb,currentColor 7%,transparent)}
+.chip.eq.disp{display:block;width:fit-content;margin-inline:auto;padding-bottom:var(--under,0px);text-align:center;white-space:normal}
 .chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;font-kerning:auto;font-variant-ligatures:normal;letter-spacing:normal;color:inherit}
 .chip.eq .katex .mathnormal{font-family:inherit;font-style:italic}
 .chip.eq .katex .mathrm{font-family:inherit}
 /* Des lettres qui se suivent sont des variables : ni ligature, ni crénage. */
 .chip.eq .katex :is(.mathnormal,.mathrm){font-kerning:none;font-variant-ligatures:none}
-.chip.eq .katex-display{margin:0}
+.chip.eq .katex-display{margin:0;border-radius:6px;transition:background-color 120ms ease-out}
+/* Dans sa ligne, une équation ne compte que par ses signes (docx_studio.ts, seatEq). Ce que KaTeX empile, ou pose par-dessus, garde l'interligne dont dépend sa place. */
+.lk>.chip.eq .katex{line-height:0}
+.lk>.chip.eq .katex :is(.vlist>span,.vlist-s,.clap,.llap,.rlap){line-height:1.2}
 /* L'équation qu'on écrit (docx_equation.ts) : le cadre, la sélection, les cases vides et le curseur se posent dessous ou dessus sans rien déplacer. */
 .chip.eq.open{position:relative;isolation:isolate;background:none;cursor:text;user-select:none;-webkit-user-select:none}
 .chip.eq.open .rule{border-color:transparent}
@@ -432,14 +443,14 @@ body.blanche .eq-field{color:var(--doc-ink)}
 .chip.eq.raw{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
 /* Ajout et suppression en suivi : le soulignement et le trait ne
    traversent pas les boîtes de KaTeX, on les dessine sur la puce. */
-.chip.eq.ins:not(.open){box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
-.chip.eq.ins:not(.open,:hover){border-radius:0}
+.chip.eq.ins:where(:not(.open,.disp),.raw),.chip.eq.ins:where(.disp:not(.open))>.katex-display{box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
+.chip.eq.ins:not(.open,:hover),.chip.eq.ins:not(.open,:hover)>.katex-display{border-radius:0}
 .chip.eq.del{position:relative;cursor:default}
-.chip.eq.del::after{content:'';position:absolute;left:0;right:0;top:50%;height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
-body.v-final .chip.eq.ins{box-shadow:none}
+.chip.eq.del::after{content:'';position:absolute;left:0;right:0;top:calc((100% - var(--under,0px)) / 2);height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
+body.v-final .chip.eq.ins,body.v-final .chip.eq.ins>.katex-display{box-shadow:none}
 body.v-original .chip.eq.del::after{display:none}
 body.v-original .chip.eq{cursor:default}
-body.v-original .chip.eq:hover{background:none}
+body.v-original .chip.eq:hover,body.v-original .chip.eq:hover>.katex-display{background:none}
 /* Zones de texte et formes dessinées dans Word : posées à leur place, en points du document, en lecture seule.
    Leurs couleurs (fond, trait, texte) sont celles du document, portées par le style de chaque pièce. */
 .d-sh{position:relative;display:inline-block;vertical-align:bottom;box-sizing:border-box;font:400 calc(var(--pt,1.3333px) * 10)/1.15 'Times New Roman',Georgia,'Iowan Old Style',serif;font-kerning:none;font-variant-ligatures:none;text-indent:0;text-align:left;text-transform:none;text-decoration:none;letter-spacing:normal;white-space:normal;cursor:default;user-select:none;-webkit-user-select:none}
@@ -459,17 +470,18 @@ body.v-original .chip.eq:hover{background:none}
 .sh-p.a-center{text-align:center}.sh-p.a-right{text-align:right}.sh-p.a-both{text-align:justify}
 .chip.sh{padding:0;border-radius:0;background:none}
 .chip.fig{display:inline-block;padding:0;border-radius:0;background:none;vertical-align:bottom;max-width:100%}
+.lk>.chip.fig:not(.lone){vertical-align:var(--rise,0px)}
 .chip.fig img{display:block;max-width:100%;height:auto}
 .chip.fig.del img{opacity:.4;outline:2px solid var(--rev-color);outline-offset:2px}
 .chip.fig.ins img{outline:2px solid var(--rev-color);outline-offset:2px}
-/* Hors du fil du texte, les mots autour (docx_wrap.ts). `--y` : la hauteur que dit le document, depuis le haut du paragraphe ; `--h` : ce dont ses lettres y sont plus basses que dans Word ; `--u` : ce que sa vraie place en change, son paragraphe descendu ou le bord du papier ; `--g` : ce que les intervalles entre les feuilles y ajoutent. `.d-fr` : une figure et sa légende, à côté du paragraphe qui les suit ; `.d-ex` : la place qu'un objet garde sur un bord ; `.d-pad` : celle qu'il garde au milieu d'une ligne. */
-.chip.fig.fl{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--u,0px) + var(--g,0px));z-index:1;max-width:none}
+/* Hors du fil du texte, les mots autour (docx_wrap.ts). `--y` : la hauteur que dit le document, depuis le haut du paragraphe ; `--u` : ce que sa vraie place en change, son paragraphe descendu ou le bord du papier ; `--g` : ce que les intervalles entre les feuilles y ajoutent. `.d-fr` : une figure et sa légende, à côté du paragraphe qui les suit ; `.d-ex` : la place qu'un objet garde sur un bord ; `.d-pad` : celle qu'il garde au milieu d'une ligne. */
+.chip.fig.fl{position:absolute;top:calc(var(--y,0px) + var(--u,0px) + var(--g,0px));z-index:1;max-width:none}
 .chip.fig.fl img{max-width:none}
 .chip.fig.fl.bh{z-index:-1}
 .d-fr{position:relative;z-index:1;height:0}
-.d-fb{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--u,0px) + var(--g,0px));width:max-content;max-width:100%}
+.d-fb{position:absolute;top:calc(var(--y,0px) + var(--u,0px) + var(--g,0px));width:max-content;max-width:100%}
 /* La place d'une image tenue au-dessus du texte, avant qu'on la lâche. */
-.d-hole{position:absolute;top:calc(var(--y,0px) + var(--h,0px) + var(--u,0px) + var(--g,0px));z-index:1;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--doc-sel) 80%,transparent);background:color-mix(in srgb,var(--doc-sel) 8%,transparent);pointer-events:none;animation:d-hole 120ms ease-out}
+.d-hole{position:absolute;top:calc(var(--y,0px) + var(--u,0px) + var(--g,0px));z-index:1;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--doc-sel) 80%,transparent);background:color-mix(in srgb,var(--doc-sel) 8%,transparent);pointer-events:none;animation:d-hole 120ms ease-out}
 @keyframes d-hole{from{opacity:0}}
 .d-ex{pointer-events:none;user-select:none;-webkit-user-select:none}
 .d-pad{display:inline-block;height:0;text-indent:0;pointer-events:none;user-select:none;-webkit-user-select:none}
