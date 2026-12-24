@@ -294,10 +294,11 @@ pub fn pdf_signer(doc: &Path, project_root: &Path) -> String {
     preferred_author(doc, project_root).unwrap_or_else(system_user_name)
 }
 
-/// Nom d'un agent (même liste que le panneau).
+/// Nom d'un agent (même liste que le panneau). Grok n'est plus dans Atelier ;
+/// les documents qu'il a annotés, si.
 pub fn is_agent(name: &str) -> bool {
     let n = name.trim().to_lowercase();
-    ["claude", "codex", "kimi", "grok", "opencode", "agent"].iter().any(|a| n == *a || n.strip_prefix(a).is_some_and(|r| r.starts_with(|c: char| !c.is_alphanumeric())))
+    ["claude", "codex", "opencode", "antigravity", "kimi", "grok", "agent"].iter().any(|a| n == *a || n.strip_prefix(a).is_some_and(|r| r.starts_with(|c: char| !c.is_alphanumeric())))
 }
 
 /// Nom complet de l'utilisateur du Mac (celui que Word propose par défaut).
@@ -318,7 +319,7 @@ mod tests {
 
     #[test]
     fn un_agent_se_reconnait_a_son_nom_seulement() {
-        for a in ["Claude", "codex", "Claude (Opus)", "Agent"] {
+        for a in ["Claude", "codex", "Claude (Opus)", "OpenCode", "Antigravity", "Grok", "Agent"] {
             assert!(is_agent(a), "{a}");
         }
         for h in ["Thierry", "Christophe Kinnard", "Claudette", "Agentine"] {
