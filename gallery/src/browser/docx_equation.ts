@@ -32,6 +32,8 @@ export type EquationStart = {
   latex: string;
   /** Seule sur sa ligne. */
   display: boolean;
+  /** Son numéro est contre la marge. */
+  numbered?: boolean;
   /** Elle n'est pas encore dans le document. */
   fresh?: boolean;
   /** Où l'on a cliqué ; sinon le curseur va à la fin. */
@@ -43,7 +45,7 @@ export type EquationStart = {
 };
 /** Une équation finie. */
 export type EquationEnd = {
-  latex: string; display: boolean;
+  latex: string; display: boolean; numbered: boolean;
   /** Comme à l'ouverture : rien à écrire. */
   same: boolean;
   /** Une commande que Word ne sait pas écrire, abandonnée. */
@@ -56,8 +58,11 @@ export type DocxEquationHost = {
   scroller: HTMLElement;
   /** Où l'équation ouverte est dessinée en ce moment ; rien si elle a disparu du document. */
   chip(): HTMLElement | null;
-  /** Dessine le LaTeX numéroté ; faux tant que KaTeX n'est pas là. */
-  draw(node: HTMLElement, marks: string, display: boolean): boolean;
+  /** Dessine le LaTeX dont chaque élément porte son rang, et le numéro de
+   *  l'équation si elle en a un ; faux tant que KaTeX n'est pas là. */
+  draw(node: HTMLElement, marks: string, display: boolean, numbered: boolean): boolean;
+  /** Pourquoi l'équation ouverte ne peut pas être numérotée ; vide : elle le peut. */
+  unnumbered(): string;
   /** Le dessin d'une case de menu. */
   html(latex: string, display: boolean): string;
   /** L'équation a pu changer de taille. */
@@ -126,6 +131,11 @@ function createDocxEquationApi() {
     try { localStorage.setItem(RECENT, [sign, ...recent().filter((s) => s !== sign)].slice(0, 8).join(" ")); } catch { /* rien à retenir */ }
   }
 
+  /** Comment se tient l'équation dans le texte. */
+  type Stand = "line" | "own" | "number";
+  const STANDS: [Stand, string][] = [["line", "Dans la ligne"], ["own", "Centrée"], ["number", "Numérotée"]];
+  const standOf = (m: DocxMath): Stand => (m.numbered ? "number" : m.centred ? "own" : "line");
+
   const HINT = "/ fraction · ^ exposant · _ indice · Tab case suivante · Échap terminer";
   const GAP = 10;
 
@@ -146,16 +156,18 @@ function createDocxEquationApi() {
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-label", "Équation");
     card.innerHTML = `<div class="eq-l1"><span class="eq-tools" role="toolbar" aria-label="Structures et symboles">${TOOLS.map((t, i) =>
-      `<button type="button" class="ib" data-tool="${i}" tabindex="${i ? -1 : 0}" aria-label="${t.name}" aria-haspopup="menu" data-tooltip="${t.name}">${icon(t.icon)}</button>`).join("")}</span><span class="eq-seg" role="radiogroup" aria-label="Place dans le texte"><button type="button" role="radio" data-centred="">Dans la ligne</button><button type="button" role="radio" data-centred="1">Centrée</button></span></div>
+      `<button type="button" class="ib" data-tool="${i}" tabindex="${i ? -1 : 0}" aria-label="${t.name}" aria-haspopup="menu" data-tooltip="${t.name}">${icon(t.icon)}</button>`).join("")}</span><span class="eq-seg" role="radiogroup" aria-label="Place dans le texte">${STANDS.map(([key, name]) => `<button type="button" role="radio" data-stand="${key}">${name}</button>`).join("")}</span></div>
       <div class="eq-l2"><input class="eq-src" id="eqSrc" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="LaTeX" aria-describedby="eqNote"><button type="button" class="ib" id="eqOk" aria-label="Terminer" data-tooltip="Terminer (↩)">${icon("check", 14)}</button></div>
       <div class="eq-note" id="eqNote"></div>`;
     document.body.append(field, card);
     const src = card.querySelector<HTMLInputElement>(".eq-src")!, note = card.querySelector<HTMLElement>(".eq-note")!, ok = card.querySelector<HTMLButtonElement>("#eqOk")!;
-    const tools = Array.from(card.querySelectorAll<HTMLButtonElement>("[data-tool]")), seg = Array.from(card.querySelectorAll<HTMLButtonElement>("[data-centred]"));
+    const tools = Array.from(card.querySelectorAll<HTMLButtonElement>("[data-tool]")), seg = Array.from(card.querySelectorAll<HTMLButtonElement>("[data-stand]"));
 
     // ---- l'équation ouverte
     let math: DocxMath | null = null;
     let node: HTMLElement | null = null;
+    /** Où elle s'y dessine, à côté de son numéro. */
+    const box = () => node!.querySelector<HTMLElement>(".eq-box") || node!;
     /** Telle qu'elle était dans le document. */
     let was = "";
     let fresh = false;
@@ -233,7 +245,7 @@ function createDocxEquationApi() {
       }
       /** Le dernier signe d'une base n'a pas de marque : celle qui l'écrit le tient. */
       function bare(a: MathAtom, on: HTMLElement | null, before?: Box): Box {
-        const all = (on || node!).getBoundingClientRect(), sup = on && Array.from(on.querySelectorAll(".msupsub")).find((x) => x.closest("[data-k]") === on);
+        const all = (on || box()).getBoundingClientRect(), sup = on && Array.from(on.querySelectorAll(".msupsub")).find((x) => x.closest("[data-k]") === on);
         const mine = a.k === "sym" && on ? [...letters(on)].map(boxOf).filter((q) => q.width) : [];
         return {
           left: mine.length ? Math.min(...mine.map((q) => q.left)) : before?.right ?? all.left,
@@ -242,7 +254,7 @@ function createDocxEquationApi() {
       }
       for (const l of math!.lines) row(l, null);
       const bases = Array.from(node!.querySelectorAll(".katex-html > .base"), (b) => b.getBoundingClientRect()).filter((q) => q.width);
-      frame = join(bases.length ? bases : [node!.getBoundingClientRect()]);
+      frame = join(bases.length ? bases : [box().getBoundingClientRect()]);
     }
     /** La place du curseur ; au bout du LaTeX écrit en clair, tant que KaTeX n'est pas là. */
     const here = (): Stop => stops.find((s) => s.row === math!.at.row && s.at === math!.at.at) || stops[0] || { ...math!.at, x: frame.right, top: frame.top, bottom: frame.bottom, twin: false };
@@ -262,8 +274,8 @@ function createDocxEquationApi() {
       const m = math!, tex = m.marks();
       node!.classList.add("open");
       node!.classList.toggle("disp", m.centred);
-      drawn = `${m.centred}${tex}`;
-      if (!host.draw(node!, tex, m.centred)) node!.textContent = m.source() || "\u200b";
+      drawn = `${standOf(m)}${tex}`;
+      if (!host.draw(node!, tex, m.centred, m.numbered)) box().textContent = m.source() || "\u200b";
       node!.append(ink);
     }
     /** Pose le cadre, la sélection, les cases vides et le curseur. */
@@ -286,9 +298,17 @@ function createDocxEquationApi() {
       for (const h of holes) put(!held && (h.left + h.right) / 2 === at.x && h.top === at.top ? "eq-hole here" : "eq-hole", h);
       if (!held) put("eq-caret", { left: at.x, right: at.x + 1, top: at.top, bottom: at.bottom });
       Object.assign(field.style, { left: `${at.x}px`, top: `${at.top}px`, height: `${at.bottom - at.top}px`, fontSize: getComputedStyle(node!).fontSize });
-      for (const b of seg) { const on = !!b.dataset.centred === m.centred; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
-      seg[0].disabled = m.lines.length > 1;
-      seg[0].dataset.tooltip = seg[0].disabled ? "Une équation de plusieurs lignes reste centrée" : "";
+      const now = standOf(m), cannot: Partial<Record<Stand, string>> = {
+        line: m.lines.length > 1 ? "Une équation de plusieurs lignes reste centrée" : "",
+        number: m.numbered ? "" : host.unnumbered(),
+      };
+      for (const b of seg) {
+        const key = b.dataset.stand as Stand, on = key === now;
+        b.setAttribute("aria-checked", String(on));
+        b.tabIndex = on ? 0 : -1;
+        b.dataset.tooltip = cannot[key] || "";
+        b.disabled = !!cannot[key];
+      }
       if (document.activeElement !== src) {
         src.value = m.source();
         const end = m.lines[m.lines.length - 1];
@@ -315,7 +335,7 @@ function createDocxEquationApi() {
     /** Après chaque geste : ce qui a changé se redessine, et la page suit. */
     function show() {
       if (!math || !node) return;
-      if (`${math.centred}${math.marks()}` !== drawn) { draw(); host.resized(); }
+      if (`${standOf(math)}${math.marks()}` !== drawn) { draw(); host.resized(); }
       paint();
       load();
       seat();
@@ -389,11 +409,12 @@ function createDocxEquationApi() {
     }
 
     // ---- ouvrir et terminer
-    const state = (m: DocxMath) => `${m.centred} ${m.latex()}`;
+    const state = (m: DocxMath) => `${standOf(m)} ${m.latex()}`;
     function open(eq: EquationStart) {
       if (math) return;
-      math = eq.math || Maths.open(eq.latex, eq.display);
-      was = state(Maths.open(eq.latex, eq.display));
+      const inside = Maths.open(eq.latex, eq.display, eq.numbered);
+      was = state(inside);
+      math = eq.math || inside;
       fresh = !!eq.fresh;
       told = false;
       goal = null;
@@ -411,10 +432,11 @@ function createDocxEquationApi() {
       load();
       host.follow();
     }
+    /** Ce qu'elle est en ce moment. */
+    const now = (m: DocxMath): EquationEnd => ({ latex: m.latex(), display: m.centred, numbered: m.numbered, same: !fresh && state(m) === was, bad: m.unknown() || "", math: m });
     /** Ce qu'elle est devenue ; la page la redessine. */
     function close(): EquationEnd {
-      const m = math!, bad = m.unknown() || "";
-      const eq = { latex: m.latex(), display: m.centred, same: !fresh && state(m) === was, bad, math: m };
+      const eq = now(math!);
       math = null;
       clearTimeout(leaving);
       leaving = 0;
@@ -561,7 +583,7 @@ function createDocxEquationApi() {
     // ---- la carte, au clavier et à la souris
     card.addEventListener("mousedown", (e) => { if (e.target !== src) e.preventDefault(); });
     tools.forEach((b, i) => b.addEventListener("click", () => tool(i)));
-    seg.forEach((b) => b.addEventListener("click", () => act(() => { math!.centred = !!b.dataset.centred; })));
+    seg.forEach((b) => b.addEventListener("click", () => act(() => { math!.centred = b.dataset.stand !== "line"; math!.numbered = b.dataset.stand === "number"; })));
     ok.addEventListener("click", () => finish("done"));
     src.addEventListener("input", () => {
       if (!math) return;
@@ -645,7 +667,7 @@ function createDocxEquationApi() {
       /** Une équation est ouverte. */
       get busy() { return !!math; },
       /** Ce qu'elle est en ce moment, pour l'écrire quand le document se ferme. */
-      now: () => math && { latex: math.latex(), display: math.centred, same: !fresh && state(math) === was, bad: math.unknown() || "" },
+      now: () => math && now(math),
       /** Le curseur, à l'écran. */
       at(): Box | null { const c = math && here(); return c && { left: c.x, right: c.x, top: c.top, bottom: c.bottom }; },
     };

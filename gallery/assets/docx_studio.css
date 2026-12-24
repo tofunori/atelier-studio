@@ -344,6 +344,12 @@ body.v-revue .d-num.mark-del::before{text-decoration:line-through}
 /* Sans `pointer-events:none`, WebKit met au début du paragraphe le curseur d'un clic sur ce ¶. */
 .d-p.mark-del::after{content:'¶';line-height:var(--row);vertical-align:var(--rise,0px);color:var(--rev-color);text-decoration:line-through;pointer-events:none}
 .d-p.mark-ins::after{content:'¶';line-height:var(--row);vertical-align:var(--rise,0px);color:var(--rev-color);pointer-events:none}
+/* Au bout de l'équation qui finit le paragraphe, sur sa ligne (docx_studio.ts, renderPara). */
+.d-p.d-eqend::after{content:none}
+.eq.end>:is(.katex-display,.eq-no){position:relative}
+.eq.end>:is(.katex-display,.eq-no)::before{content:'¶';position:absolute;left:100%;top:50%;transform:translateY(-50%);line-height:1;color:var(--rev-color);pointer-events:none}
+.mark-del>.eq.end>:is(.katex-display,.eq-no)::before{text-decoration:line-through}
+body:is(.v-final,.v-original) .eq.end>*::before{display:none}
 /* Hors des feuilles, le trait longe le paragraphe ; sur les feuilles, il est sur #lnums. */
 .d-p.changed:not(.d-num)::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
@@ -381,7 +387,7 @@ body.cells-on #caret{visibility:hidden}
 /* Suivis : l'ajout souligné finement à la teinte de son auteur, la
    suppression barrée et fondue dans le papier. */
 .ins{color:var(--rev-color);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,var(--rev-color) 45%,transparent)}
-.del{color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg));text-decoration:line-through;text-decoration-thickness:1px;text-decoration-color:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
+.del,.chip.eq.del,.chip.eq.del>:is(.eq-box,.eq-no),.chip.eq.del .katex :is(.base,.vlist>span>span){color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg));text-decoration:line-through;text-decoration-thickness:1px;text-decoration-color:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
 .ins.sel,.del.sel{background:color-mix(in srgb,var(--rev-color) 14%,transparent)}
 .fmt{text-decoration:underline dotted;text-decoration-color:var(--rev-color);text-underline-offset:3px}
 /* Passages commentés : fond discret et filet dessous ; l'actif s'allume, les réglés s'effacent. */
@@ -396,13 +402,25 @@ body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srg
 ::highlight(docx-draft){background-color:var(--doc-note-on)}
 /* Le passage où agit une petite fenêtre, pendant qu'elle a le clavier. */
 ::highlight(docx-held){background-color:color-mix(in srgb,var(--doc-sel) 30%,transparent)}
-/* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien l'ouvre. */
-body.d-follow #paper [data-link]{cursor:pointer}
+/* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien ou un renvoi le suit. */
+body.d-follow #paper :is([data-link],[data-refers]){cursor:pointer}
 .chip{--tint:color-mix(in srgb,currentColor 7%,transparent);border-radius:6px;padding:0 4px;background:var(--tint);white-space:nowrap}
 .chip.fld{white-space:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 /* Un champ ou un appel de note n'occupe que son texte, comme chez Word : sa pastille déborde sur les blancs voisins sans déplacer une lettre. */
 .chip:is(.fld,.note){padding:0;box-shadow:-3px 0 0 var(--tint),3px 0 0 var(--tint)}
-.chip:is([data-field="page"],[data-field="numpages"],[data-field="sectionpages"]){background:none;padding:0;box-shadow:none}
+.chip:is([data-field="page"],[data-field="numpages"],[data-field="sectionpages"],[data-field="seq"],[data-field="ref"],[data-field="pageref"],[data-field="styleref"]){background:none;padding:0;box-shadow:none}
+/* Le numéro d'une légende et ceux qui la citent (docx_captions.ts) : du texte au repos. Il se teinte sous le pointeur, et un moment quand un geste vient de le changer. */
+.chip[data-field="seq"]{cursor:pointer}
+.chip:is([data-field="seq"],[data-field="ref"],[data-field="pageref"],[data-field="styleref"]),.eq-no{transition:background-color 150ms ease-out,box-shadow 150ms ease-out}
+#paper .chip:is(.fld.on,.fld.renum),#paper .renum>.eq-no{--tint:color-mix(in srgb,var(--doc-sel) 20%,transparent);background:var(--tint);box-shadow:0 0 0 2px var(--tint)}
+#paper .chip.fld.on{--tint:color-mix(in srgb,var(--doc-sel) 14%,transparent)}
+/* Ce qu'il citait n'est plus dans le document. */
+.chip.lost{text-decoration:underline dotted 1px color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:3px}
+/* Une légende qui ne dit encore rien. Le mot est hors de la ligne : rien ne bouge quand on se met à écrire. */
+.d-hint>:last-child::after{content:"Écris la légende";position:absolute;color:color-mix(in srgb,var(--text-primary) 42%,transparent);font-weight:400;font-style:normal;white-space:nowrap;pointer-events:none}
+body.v-original .d-hint>:last-child::after{display:none}
+body.signs .d-hint>:last-child::after{margin-left:.8em}
+body:not(.signs) .d-hint.mark-ins::after{color:transparent}
 .chip.flow{white-space:inherit;padding:0;border-radius:0;background:none}
 /* Citations Zotero vivantes : un clic les modifie ; la bibliographie s'actualise. */
 .chip.cite{cursor:pointer;transition:background-color 120ms ease-out,box-shadow 120ms ease-out}
@@ -414,8 +432,8 @@ body.d-follow #paper [data-link]{cursor:pointer}
 .chip.note{font-size:.65em;line-height:0;vertical-align:calc(.51em + var(--rise,0px))}
 /* Équations (KaTeX) : police, taille et encre de la page ; les symboles
    seuls gardent les fontes de KaTeX. Un clic ouvre l'équation sur place. */
-.chip.eq{padding:0;border-radius:6px;background:none;color:inherit;cursor:pointer;transition:background-color 120ms ease-out}
-.chip.eq:where(:not(.disp),.raw):hover,.chip.eq:where(.disp:not(.open)):hover>.katex-display{background:color-mix(in srgb,currentColor 7%,transparent)}
+.chip.eq{padding:0;border-radius:6px;background:none;color:inherit;text-indent:0;cursor:pointer;transition:background-color 120ms ease-out}
+.chip.eq:where(:not(.disp),.raw:not(.num)):hover,.chip.eq:where(.disp:not(.open)):hover>:is(.katex-display,.eq-box){background:color-mix(in srgb,currentColor 7%,transparent)}
 .chip.eq.disp{display:block;width:fit-content;margin-inline:auto;padding-bottom:var(--under,0px);text-align:center;white-space:normal}
 .chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;font-kerning:auto;font-variant-ligatures:normal;letter-spacing:normal;color:inherit}
 .chip.eq .katex .mathnormal{font-family:inherit;font-style:italic}
@@ -423,9 +441,19 @@ body.d-follow #paper [data-link]{cursor:pointer}
 /* Des lettres qui se suivent sont des variables : ni ligature, ni crénage. */
 .chip.eq .katex :is(.mathnormal,.mathrm){font-kerning:none;font-variant-ligatures:none}
 .chip.eq .katex-display{margin:0;border-radius:6px;transition:background-color 120ms ease-out}
+/* Trop large pour sa colonne, elle passe à la ligne. Le blanc sous la dernière est à la puce, pas à sa boîte. */
+.chip.eq.disp .katex{white-space:normal}
+.lk>.chip.eq.disp .katex-display{display:flow-root}
+.lk>.chip.eq.disp .katex-html{margin-bottom:calc(-1 * var(--under,0px))}
 /* Dans sa ligne, une équation ne compte que par ses signes (docx_studio.ts, seatEq). Ce que KaTeX empile, ou pose par-dessus, garde l'interligne dont dépend sa place. */
 .lk>.chip.eq .katex{line-height:0}
 .lk>.chip.eq .katex :is(.vlist>span,.vlist-s,.clap,.llap,.rlap){line-height:1.2}
+/* Numérotée : au milieu de la ligne, son numéro contre la marge, sur la même ligne de base ; à mi-hauteur de plusieurs lignes, et au bout de la dernière quand elle est trop large. Le numéro ne rend pas la ligne plus haute, et les blancs restent au texte : un clic y pose le curseur. */
+.chip.eq.disp.num{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);align-items:last baseline;width:auto;margin-inline:0;text-decoration:none;pointer-events:none}
+.chip.eq.num.many{align-items:center}
+.eq-box{grid-column:2;border-radius:6px;transition:background-color 120ms ease-out}
+.eq-no{grid-column:3;justify-self:end;margin-block:-1em;border-radius:6px;line-height:1.2;white-space:nowrap}
+.chip.eq.num>*{pointer-events:auto}
 /* L'équation qu'on écrit (docx_equation.ts) : le cadre, la sélection, les cases vides et le curseur se posent dessous ou dessus sans rien déplacer. */
 .chip.eq.open{position:relative;isolation:isolate;background:none;cursor:text;user-select:none;-webkit-user-select:none}
 .chip.eq.open .rule{border-color:transparent}
@@ -440,17 +468,17 @@ body.d-follow #paper [data-link]{cursor:pointer}
 body.blanche .eq-field{color:var(--doc-ink)}
 /* Un accent à composer se voit en attendant sa lettre. */
 .eq-field.live{opacity:1}
-.chip.eq.raw{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
+.chip.eq.raw:not(.num),.chip.eq.raw>.eq-box{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
 /* Ajout et suppression en suivi : le soulignement et le trait ne
-   traversent pas les boîtes de KaTeX, on les dessine sur la puce. */
-.chip.eq.ins:where(:not(.open,.disp),.raw),.chip.eq.ins:where(.disp:not(.open))>.katex-display{box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
-.chip.eq.ins:not(.open,:hover),.chip.eq.ins:not(.open,:hover)>.katex-display{border-radius:0}
-.chip.eq.del{position:relative;cursor:default}
-.chip.eq.del::after{content:'';position:absolute;left:0;right:0;top:calc((100% - var(--under,0px)) / 2);height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
-body.v-final .chip.eq.ins,body.v-final .chip.eq.ins>.katex-display{box-shadow:none}
-body.v-original .chip.eq.del::after{display:none}
+   traversent pas les boîtes de KaTeX. Le premier se dessine sous
+   l'équation ; le trait est à chaque boîte (`.del`), et barre tous les signes. */
+.chip.eq.ins:where(:not(.open,.disp),.raw:not(.num)),.chip.eq.ins:where(.disp:not(.open))>:is(.katex-display,.eq-box,.eq-no){box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
+.chip.eq.ins:not(.open,:hover),.chip.eq.ins:not(.open,:hover)>:is(.katex-display,.eq-box,.eq-no){border-radius:0}
+.chip.eq.del{cursor:default}
+body.v-final .chip.eq.ins,body.v-final .chip.eq.ins>:is(.katex-display,.eq-box,.eq-no){box-shadow:none}
+body.v-original .chip.eq.del,body.v-original .chip.eq.del :is(.eq-box,.eq-no,.base,.vlist>span>span){color:inherit;text-decoration:none}
 body.v-original .chip.eq{cursor:default}
-body.v-original .chip.eq:hover,body.v-original .chip.eq:hover>.katex-display{background:none}
+body.v-original .chip.eq:hover,body.v-original .chip.eq:hover>:is(.katex-display,.eq-box){background:none}
 /* Zones de texte et formes dessinées dans Word : posées à leur place, en points du document, en lecture seule.
    Leurs couleurs (fond, trait, texte) sont celles du document, portées par le style de chaque pièce. */
 .d-sh{position:relative;display:inline-block;vertical-align:bottom;box-sizing:border-box;font:400 calc(var(--pt,1.3333px) * 10)/1.15 'Times New Roman',Georgia,'Iowan Old Style',serif;font-kerning:none;font-variant-ligatures:none;text-indent:0;text-align:left;text-transform:none;text-decoration:none;letter-spacing:normal;white-space:normal;cursor:default;user-select:none;-webkit-user-select:none}
@@ -819,7 +847,7 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .p-count .n td{color:var(--text-primary)}
 .pop input{width:100%;height:28px;margin-top:4px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px var(--ui-font)}
 /* Équation : ses structures, sa place dans le texte et sa ligne LaTeX, sous celle qu'on écrit dans la page. */
-.pop.eqcard{width:452px;max-width:calc(100vw - 16px);padding:8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary)}
+.pop.eqcard{width:520px;max-width:calc(100vw - 16px);padding:8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary)}
 .eqcard.far{visibility:hidden;opacity:0;pointer-events:none}
 .eq-l1,.eq-l2,.eq-tools{display:flex;align-items:center}
 .eq-l1{flex-wrap:wrap;gap:8px 4px;margin-bottom:8px}
@@ -863,6 +891,39 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .cmi .ti{grid-column:1/-1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cmi .j{grid-column:1/-1;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .citepal .cnone{padding:12px 8px;color:var(--text-muted)}
+/* « Renvoi… » (docx_captions.ts) : ce qu'on peut citer, chacun avec son image, et comment l'écrire. */
+.refs{display:flex;flex-direction:column;margin:-8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary);outline:0}
+.pop .rf-q{flex:none;display:flex;align-items:center;gap:8px;height:28px;margin:4px;padding:0 8px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));cursor:text}
+.rf-q>svg{flex:none}
+.pop .rf-q input{flex:1;min-width:0;margin:0;padding:0;background:none}
+.pop .rf-q input:focus-visible{box-shadow:none}
+.rf-q input::placeholder{color:var(--text-muted)}
+.rf-l{max-height:min(320px,50vh);overflow:auto}
+.rf-l[hidden],.rf-f[hidden],.rf-l [hidden],.rf-none[hidden]{display:none}
+.rf-r{display:flex;align-items:center;gap:8px;width:100%;height:44px;padding:0 8px;border:0;border-radius:6px;background:transparent;font:400 12px/1.3 var(--ui-font);color:var(--text-primary);text-align:left;cursor:pointer}
+.rf-r.hl{background:var(--bg-ctl,var(--surface-inset))}
+.rf-w{min-width:0;display:flex;flex-direction:column}
+.rf-w>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rf-w b{font-weight:500;font-variant-numeric:tabular-nums}
+.rf-w span{font-size:11px;color:var(--text-muted)}
+.rf-none{padding:12px 8px;color:var(--text-muted)}
+.rf-f{flex:none;display:flex;align-items:center;padding:4px 4px 4px 8px;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+/* Une figure, un tableau, une équation en petit, sur le papier de la page. */
+.rf-v{flex:none;display:grid;place-items:center;overflow:hidden;border-radius:6px;background:var(--paper-bg);box-shadow:inset 0 0 0 1px var(--border-default,var(--border))}
+body.blanche .rf-v{color:var(--doc-ink)}
+.rf-r .rf-v{width:44px;height:32px}
+.rf-v>svg{color:var(--text-muted)}
+body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
+.rf-v img{display:block;max-width:40px;max-height:28px;object-fit:contain}
+.rf-v .katex-display{margin:0}
+/* Au survol d'un renvoi : ce qu'il cite. */
+.refcard{position:fixed;z-index:var(--z-popover,120);width:264px;max-width:calc(100vw - 16px);padding:8px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font:400 12px/1.5 var(--ui-font);color:var(--text-secondary);visibility:hidden;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 0s 120ms}
+.refcard.show{visibility:visible;opacity:1;transform:none;transition:opacity 120ms ease-out,transform 120ms ease-out}
+.refcard .rf-v{height:132px;margin-bottom:8px}
+.refcard .rf-v img{max-width:240px;max-height:120px}
+.refcard p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden;margin:0 4px}
+.refcard p>b:first-child{font-weight:500;color:var(--text-primary)}
+.rf-p{display:flex;justify-content:space-between;gap:12px;margin:4px 4px 0;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .citepal .cdet{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 12px;padding:12px}
 .citepal .cdet>label{font-size:12px;color:var(--text-muted)}
 .citepal .cdet input[type="text"]{height:28px;margin:0;padding:0 8px;border:0;border-radius:6px;outline:0;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px var(--ui-font);font-variant-numeric:tabular-nums}

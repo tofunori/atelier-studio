@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod legende;
 pub mod pose;
 
 use atelier_docx::{Docx, Signature};

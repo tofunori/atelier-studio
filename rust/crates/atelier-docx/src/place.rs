@@ -5,12 +5,12 @@
 
 use crate::edit::{self, END, fresh_para_id, next_ids, target};
 use crate::erase::neighbour;
-use crate::format::{Child, PPR_ORDER, ParaProps, apply_para, children_of, ordered, rewrite_paragraphs, set_style};
+use crate::format::{Child, PPR_ORDER, ParaProps, apply_para, children_of, ordered, raw, rewrite_paragraphs, set, set_style};
 use crate::math::{View, is_m};
 use crate::model::Sheet;
 use crate::moving::own_runs;
 use crate::story::{Scope, local_index, parse_ref, ranked};
-use crate::structure::{has_section, mark_struck, marker, note_sign, open_at, own_mark, reads};
+use crate::structure::{has_section, mark_struck, marker, note_sign, open_at, own_mark, reads, split};
 use crate::tables::cell_of;
 use crate::walk::{self, Piece, RevKind};
 use crate::xml::{self, is_w, w_attr, w_child, w_in};
@@ -121,22 +121,34 @@ pub(crate) fn lay(docx: &mut Docx, paragraph: &str, at: usize, place: Place, loa
     }
     // Un paragraphe neuf, devant ou derrière celui-ci.
     let sheet = docx.sheet()?;
-    let mut props = apart(load.kind, &sheet, &src, p, story.scope == Scope::Body)?;
-    let mut body = load.own.to_string();
-    let mut changes = Vec::new();
-    if tracked {
-        changes = next_ids(docx, 2)?;
-        props.push(("rPr".into(), format!("<w:rPr>{}</w:rPr>", marker("ins", changes[0], sig)), true));
-        body = format!("<w:ins {}>{body}</w:ins>", edit::rev_attrs(changes[1], sig));
-    }
-    let id = if src.contains(" w14:paraId=\"") { format!(" w14:paraId=\"{}\"", fresh_para_id(docx, &format!("{here}{}{}", src.len(), sig.date))?) } else { String::new() };
-    let props = ordered(props, PPR_ORDER);
-    let props = if props.is_empty() { props } else { format!("<w:pPr>{props}</w:pPr>") };
+    let props = apart(load.kind, &sheet, &src, p, story.scope == Scope::Body)?;
+    let (new, changes) = fresh(docx, &src, &here, props, load.own, tracked, sig)?;
     let (place, k) = if before { (p.range().start, k) } else { (p.range().end, k + 1) };
-    let out = xml::splice(&src, vec![(place..place, format!("<w:p{id}>{props}{body}</w:p>"))])?;
+    let out = xml::splice(&src, vec![(place..place, new)])?;
     drop(doc);
     docx.set_part(&story.part, out);
     Ok(Seat { paragraph: ranked(paragraph, k), index: 0, at: 0, changes, own })
+}
+
+/// Un paragraphe neuf de la partie `src`, à écrire à côté de `beside`, et ses
+/// suivis : en suivi, ce qu'il porte (`body`) et sa marque sont ajoutés, dans
+/// cet ordre. Refusée devant un tableau, une marque qui porte encore du texte
+/// resterait.
+pub(crate) fn fresh(docx: &mut Docx, src: &str, beside: &str, mut props: Vec<Child>, body: &str, tracked: bool, sig: &Signature) -> Result<(String, Vec<u32>)> {
+    let mut body = body.to_string();
+    let mut changes = Vec::new();
+    if tracked {
+        changes = next_ids(docx, 2)?;
+        // Le suivi d'une marque vient devant sa mise en forme.
+        let mark = marker("ins", changes[1], sig);
+        let rpr = raw(&props, "rPr").map_or_else(|| format!("<w:rPr>{mark}</w:rPr>"), |old| old.replacen("<w:rPr>", &format!("<w:rPr>{mark}"), 1));
+        set(&mut props, "rPr", Some(rpr));
+        body = format!("<w:ins {}>{body}</w:ins>", edit::rev_attrs(changes[0], sig));
+    }
+    let id = if src.contains(" w14:paraId=\"") { format!(" w14:paraId=\"{}\"", fresh_para_id(docx, &format!("{beside}{}{}", src.len(), sig.date))?) } else { String::new() };
+    let props = ordered(props, PPR_ORDER);
+    let props = if props.is_empty() { props } else { format!("<w:pPr>{props}</w:pPr>") };
+    Ok((format!("<w:p{id}>{props}{body}</w:p>"), changes))
 }
 
 /// Pose un objet dans un paragraphe vide, qui prend l'allure de ceux où un
@@ -151,24 +163,83 @@ fn into_empty(docx: &mut Docx, paragraph: &str, load: &Load, opened: bool, track
     let chosen = aligned || sheet.styles.numbering(p).is_some() || is_titled(p, &sheet);
     let body = story.scope == Scope::Body;
     let props = if opened || !chosen && body && cell_of(p).is_none() { Some(apart(load.kind, &sheet, &src, p, body)?) } else { None };
-    // Né d'une Entrée de l'auteur, il se fond, si elle est refusée, dans celui
-    // d'avant ou d'après, qui garde son allure : rien à noter de la sienne.
-    let side = |after| neighbour(p, after, &|_| false).filter(|n| is_w(*n, "p"));
-    let born = side(false).is_some_and(|q| own_mark(q, sig)) || own_mark(p, sig) && side(true).is_some_and(|q| reads(q, Some(View::Before)));
     drop(doc);
-    let mut changes = next_ids(docx, 1)?;
-    if let Some(props) = props {
-        rewrite_paragraphs(docx, &[paragraph.to_string()], tracked && !born, sig, |_, kids| {
-            kids.retain(|k| k.2 && (["rPr", "sectPr"].contains(&k.0.as_str()) || !opened && k.0 == "pageBreakBefore"));
-            kids.extend(props.iter().cloned());
-        })?;
-    }
-    if next_ids(docx, 1)? == changes {
-        // Rien à suivre dans sa mise en forme.
-        changes.clear();
-    }
-    changes.extend(edit::insert_raw(docx, paragraph, 0, load.own, tracked, sig)?.changes);
+    let changes = fill(docx, paragraph, props, opened, load.own, tracked, sig)?;
     Ok(Seat { paragraph: paragraph.to_string(), index: 0, at: 0, changes, own: true })
+}
+
+/// Écrit `body` dans un paragraphe vide, qui prend les propriétés `props` s'il
+/// y en a. Il garde un saut de page, sauf s'il vient de s'ouvrir (`opened`).
+pub(crate) fn fill(docx: &mut Docx, paragraph: &str, props: Option<Vec<Child>>, opened: bool, body: &str, tracked: bool, sig: &Signature) -> Result<Vec<u32>> {
+    let look = props.map(|props| dress(docx, paragraph, &props, opened, tracked, sig)).transpose()?.flatten();
+    let text = edit::insert_raw(docx, paragraph, 0, body, tracked, sig)?.changes;
+    Ok(look.into_iter().chain(text).collect())
+}
+
+/// Donne au paragraphe les propriétés `props` à la place des siennes, et rend le
+/// suivi de sa mise en forme.
+fn dress(docx: &mut Docx, paragraph: &str, props: &[Child], opened: bool, tracked: bool, sig: &Signature) -> Result<Option<u32>> {
+    let tracked = tracked && {
+        let (_, src) = docx.story_src(paragraph)?;
+        let doc = xml::parse(&src)?;
+        !melts(target(&src, &doc, paragraph)?.node_in(&doc)?, sig)
+    };
+    let id = next_ids(docx, 1)?[0];
+    rewrite_paragraphs(docx, &[paragraph.to_string()], tracked, sig, |_, kids| {
+        kids.retain(|k| k.2 && (["rPr", "sectPr"].contains(&k.0.as_str()) || !opened && k.0 == "pageBreakBefore"));
+        kids.extend(props.iter().filter(|k| k.0 != "rPr").cloned());
+    })?;
+    // Pareille à l'ancienne, elle ne se suit pas.
+    Ok((next_ids(docx, 1)?[0] != id).then_some(id))
+}
+
+/// Met l'image qui est à la position `at` seule dans son paragraphe, entre les
+/// deux moitiés de son texte ; celles qui la touchent restent avec elle. Rend où
+/// elle est, sans rien changer si elle y était déjà.
+pub(crate) fn isolate(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &Signature) -> Result<Seat> {
+    let (story, src) = docx.story_src(paragraph)?;
+    let doc = xml::parse(&src)?;
+    let t = target(&src, &doc, paragraph)?;
+    let k = local_index(&walk::paragraphs_in(&doc, &story.scope), &story.local).ok_or_else(|| lost(paragraph))?;
+    let here = ranked(paragraph, k);
+    #[derive(Clone, Copy, PartialEq)]
+    enum Is {
+        Image,
+        Blank,
+        Word,
+    }
+    let sorts = t.inline.pieces.iter().zip(&t.spans).filter(|(_, span)| span.is_some()).flat_map(|(p, _)| {
+        p.text.chars().map(|c| match () {
+            _ if p.media.is_some() => Is::Image,
+            _ if !p.page_break && c != '\n' && c.is_whitespace() => Is::Blank,
+            _ => Is::Word,
+        })
+    });
+    let sorts: Vec<Is> = sorts.collect();
+    let from = sorts[..at].iter().rposition(|s| *s == Is::Word).map_or(0, |w| w + 1);
+    let end = sorts[at..].iter().position(|s| *s == Is::Word).map(|w| at + w);
+    // L'espace qui finit le texte d'avant reste avec lui.
+    let start = (from > 0).then(|| from + sorts[from..].iter().take_while(|s| **s == Is::Blank).count());
+    let sheet = docx.sheet()?;
+    let props = apart(Kind::Image, &sheet, &src, t.node_in(&doc)?, story.scope == Scope::Body)?;
+    let mut changes = Vec::new();
+    for at in [end, start].into_iter().flatten() {
+        changes.extend(split(docx, &here, at, tracked, sig)?);
+    }
+    let own = ranked(paragraph, k + usize::from(start.is_some()));
+    if start.or(end).is_some() {
+        changes.extend(dress(docx, &own, &props, true, tracked, sig)?);
+    }
+    Ok(Seat { paragraph: own, index: 0, at: 0, changes, own: true })
+}
+
+/// Né d'une Entrée que l'auteur vient de faire, `p` se fond, si elle est refusée,
+/// dans celui d'avant ou d'après. Quand c'est l'autre qui garde alors son allure,
+/// il n'y a rien à noter de la sienne.
+fn melts(p: Node, sig: &Signature) -> bool {
+    let side = |after| neighbour(p, after, &|_| false).filter(|n| is_w(*n, "p"));
+    let was = |n: Node| reads(n, Some(View::Before));
+    side(false).is_some_and(|q| own_mark(q, sig) && (was(q) || !was(p))) || own_mark(p, sig) && !was(p) && side(true).is_some_and(was)
 }
 
 /// Propriétés du paragraphe d'un objet seul à côté de `p`. Dans le corps :

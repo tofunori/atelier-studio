@@ -32,6 +32,8 @@ export type DocxPara = {
   frame?: object;
   /** Numéro de liste : compté, il change sans que le paragraphe change. */
   num?: { label: string; read?: string; original?: string };
+  /** Signets d'ici que d'autres citent. */
+  anchors?: string[];
 };
 /** Les paragraphes du corps au rang `from` et après ont avancé de `by`, et leurs tableaux de `tables`. */
 export type DocxShift = { from: number; by: number; tables?: number };
@@ -82,14 +84,14 @@ function createDocxModelApi() {
   }
 
   /** Ce qui se dessine d'un paragraphe : tout, sauf son rang, celui de sa
-   *  légende et son numéro de liste, que l'éditeur corrige sur place : un
-   *  élément de plus en tête de liste ne redessine pas les suivants. */
+   *  légende, qui le cite, et son numéro de liste, que l'éditeur corrige sur
+   *  place : un élément de plus en tête de liste ne redessine pas les suivants. */
   const drawn = new WeakMap<object, string>();
   function faceOf(p: DocxPara): string {
     let s = drawn.get(p);
     if (s === undefined) {
       // Le rang du tableau n'est pas dessiné : les blocs disent où il commence.
-      s = JSON.stringify({ ...p, id: "", story: p.story || "", cell: p.cell && p.cell.slice(1), figure: p.figure && {}, num: p.num && { ...p.num, label: "", read: undefined, original: undefined } });
+      s = JSON.stringify({ ...p, id: "", anchors: undefined, story: p.story || "", cell: p.cell && p.cell.slice(1), figure: p.figure && {}, num: p.num && { ...p.num, label: "", read: undefined, original: undefined } });
       drawn.set(p, s);
     }
     return s;
@@ -104,10 +106,10 @@ function createDocxModelApi() {
 
   // ---- delta du serveur
   /** Rejoue un delta (`{base, revision, shift?, paragraphs?: {start, remove,
-   *  insert}, labels?: [rang, numéro, en Lecture, en Original][], changes?,
-   *  comments?, tables?, notes?, headers?, …}`) sur le modèle dont il part ; `null`
-   *  s'il part d'une autre révision. Ce qui n'est pas touché reste partagé
-   *  avec le modèle précédent. */
+   *  insert}, labels?: [rang, numéro, en Lecture, en Original][], renumbered?:
+   *  [rang, paragraphe][], changes?, comments?, tables?, notes?, headers?, …}`)
+   *  sur le modèle dont il part ; `null` s'il part d'une autre révision. Ce qui
+   *  n'est pas touché reste partagé avec le modèle précédent. */
   function applyDelta(prev: any, d: any): any | null {
     if (!prev || !d || prev.revision !== d.base) return null;
     const next: any = { ...prev };
@@ -139,13 +141,21 @@ function createDocxModelApi() {
         next.paragraphs[k] = link({ ...p, num }, p);
       }
     }
+    // Loin du geste, une légende ou un renvoi dont le numéro a changé.
+    if (d.renumbered) {
+      next.paragraphs = next.paragraphs.slice();
+      for (const [k, p] of d.renumbered) {
+        if (!next.paragraphs[k]) return null;
+        next.paragraphs[k] = p;
+      }
+    }
     // La forme des tableaux ne cite aucun paragraphe : rien à décaler.
     if (d.tables) {
       const list: any[] = prev.tables || [], { start, remove, insert } = d.tables;
       if (start + remove > list.length) return null;
       next.tables = [...list.slice(0, start), ...insert, ...list.slice(start + remove)];
     }
-    for (const key of ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles"]) {
+    for (const key of ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles", "words"]) {
       if (key in d) next[key] = d[key];
     }
     next.revision = d.revision;

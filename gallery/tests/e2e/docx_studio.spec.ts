@@ -1468,12 +1468,13 @@ test("docx: une figure se déplace à la main avec sa légende, en suivi, et se 
   await page.locator('.menu.show .mi', {hasText: 'Révision'}).click();
   await expect(page.locator('#paper .d-p.no-read').first()).toBeVisible();
 
-  // Refuser la fiche la remet à sa place, sans trace.
+  // Refuser la fiche la remet à sa place, sans trace. Le numéro de la seule figure
+  // était périmé (« 4 ») : le geste l'a recompté, comme F9 dans Word.
   await page.locator('#cards .ch.mv [data-act="rejectAll"]').click();
   await expect.poll(async () => (await disk(page, project)).changes.length).toBe(0);
   m = await disk(page, project);
   expect(figAt(m)).toBe(from);
-  expect(m.paragraphs.map(p => p.text)).toEqual(m0.paragraphs.map(p => p.text));
+  expect(m.paragraphs.map(p => p.text)).toEqual(m0.paragraphs.map(p => p.text.replace('par zone 4', 'par zone 1')));
 
   // Glisser à la souris : la barre d'atterrissage suit, le lâcher la pose.
   const img = page.locator(`.d-p[data-idx="${from}"] .chip.fig img`);

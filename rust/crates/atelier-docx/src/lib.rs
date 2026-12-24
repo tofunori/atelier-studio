@@ -28,6 +28,8 @@
 //! - [`math`] : équations (OMML) ↔ LaTeX.
 //! - [`equation`] : équations posées dans le texte, corrigées, déplacées.
 //! - `gesture` : les suivis d'une image ou d'une équation, réunis par geste.
+//! - `field` : champs de Word et signets (numéros, renvois, tables) : lus, écrits.
+//! - [`crossref`] : renvois à une figure, un tableau ou une équation.
 //! - [`paste`] : collage riche (mise en forme de base, équations).
 //! - [`story`] : corps, notes, en-têtes et pieds de page, chacun dans sa partie.
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
@@ -46,17 +48,21 @@
 mod batch;
 pub mod bilan;
 mod blend;
+pub mod caption;
+pub mod caption_edit;
 pub mod bookmark;
 pub mod chart;
 pub mod cite;
 pub mod check;
 pub mod comments;
+pub mod crossref;
 pub mod drafts;
 pub mod marks;
 pub mod edit;
 pub mod equation;
 pub mod erase;
 pub mod feedback;
+mod field;
 pub mod figure;
 pub mod float;
 mod gesture;
@@ -66,11 +72,14 @@ pub mod list_edit;
 pub mod lists;
 pub mod math;
 mod math_track;
+mod mention;
 pub mod model;
 mod moving;
 pub mod new;
 pub mod margins;
+mod numbered;
 mod numbering;
+mod recount;
 pub mod objects;
 pub mod picture;
 pub mod place;
@@ -98,6 +107,7 @@ pub mod table_move;
 pub mod table_style;
 pub mod tables;
 pub mod triage;
+pub mod typed;
 pub mod unread;
 mod views;
 mod walk;
@@ -211,6 +221,9 @@ pub struct Docx {
     /// Dans l'extrait où se joue un lot ([`batch`]) : les identifiants pris
     /// dans le reste du paquet.
     census: Option<Box<batch::Census>>,
+    /// La suite des numéros du corps ([`recount::trace`]), et la retouche où
+    /// elle a été lue : une frappe ne relit que ce qu'elle laisse.
+    counted: Option<(u64, Option<u64>)>,
 }
 
 impl Docx {
@@ -239,6 +252,7 @@ impl Docx {
             binaries: BTreeMap::new(),
             sheet: None,
             census: None,
+            counted: None,
         };
         docx.load(DOCUMENT)?;
         Ok(docx)

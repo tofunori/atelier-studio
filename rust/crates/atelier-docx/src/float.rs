@@ -169,7 +169,7 @@ impl Way {
         }
     }
 
-    fn named(name: &str) -> Way {
+    pub(crate) fn named(name: &str) -> Way {
         [Way::Square, Way::TopAndBottom, Way::Behind, Way::Front].into_iter().find(|w| w.name() == name).unwrap_or(Way::Inline)
     }
 }
@@ -216,7 +216,7 @@ pub struct Wrap {
 
 impl Wrap {
     /// La même demande ; sans place dans la colonne, celle que l'image avait.
-    fn held(&self, was: Option<&Float>) -> Wrap {
+    pub(crate) fn held(&self, was: Option<&Float>) -> Wrap {
         let mut ask = self.clone();
         if let (Some(f), None, None) = (was, ask.align, ask.x) {
             (ask.align, ask.x) = (f.align.map(Side::named), f.align.is_none().then_some(f.x));

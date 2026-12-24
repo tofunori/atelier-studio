@@ -15,10 +15,12 @@ use crate::model::{DocModel, Segment};
 use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
-use crate::{Docx, Result, Signature, comments, edit, equation, err, link, structure};
-use std::fmt::Write as _;
+use crate::typed::{self, Automated};
+use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, structure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fmt::Write as _;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -154,16 +156,40 @@ pub enum Op {
     /// au-dessus et au-dessous, devant ou derrière ; et sa place. Une figure
     /// garde sa légende avec elle. Jamais en suivi, comme dans Word.
     WrapImage { paragraph: String, index: usize, #[serde(flatten)] ask: Wrap },
+    /// Légende neuve, « Figure 2. », sous une image ou au-dessus du tableau de
+    /// `paragraph`. Son numéro et ceux d'après suivent.
+    InsertCaption { paragraph: String, #[serde(flatten)] ask: caption_edit::Ask },
+    /// Le mot d'une légende : « Figure 2 » devient « Tableau 1 ».
+    CaptionLabel { paragraph: String, label: String },
+    /// Une légende au-dessus de son image ou de son tableau, ou au-dessous.
+    CaptionSide { paragraph: String, side: caption_edit::Side },
+    /// Renvoi à la légende du paragraphe `to`, à la position `at` : « Figure 2 »,
+    /// « Fig. 2 » ou « 2 », qui reste au bon numéro. `over` : à la place du texte
+    /// qui va de `at` jusque-là.
+    InsertRef { paragraph: String, at: usize, to: String, #[serde(default)] form: crossref::Form, #[serde(default)] over: Option<Until> },
     /// Texte de remplacement de la `index`-ième figure (hors suivi).
     SetImageAlt { paragraph: String, index: usize, alt: String },
     /// Corrige la `index`-ième équation (depuis 0) du paragraphe d'après son
     /// LaTeX ; en suivi, seuls les signes qui changent sont barrés ou ajoutés.
-    /// `display` la centre sur sa ligne, ou la rend au texte.
-    ReplaceMath { paragraph: String, index: usize, latex: String, #[serde(default)] display: Option<bool> },
+    /// `display` la centre sur sa ligne, ou la rend au texte ; `numbered` lui donne
+    /// un numéro contre la marge, ou le lui ôte.
+    ReplaceMath { paragraph: String, index: usize, latex: String, #[serde(flatten)] stand: equation::Stand },
     /// Nouvelle équation, écrite en LaTeX, à la position `at` du paragraphe :
-    /// dans la ligne, ou centrée sur la sienne (`display`). `over` : à la place
-    /// du texte qui va de `at` jusque-là.
-    InsertMath { paragraph: String, #[serde(default)] at: usize, latex: String, #[serde(default)] display: bool, #[serde(default)] over: Option<Until> },
+    /// dans la ligne, centrée sur la sienne (`display`), ou centrée avec un numéro
+    /// contre la marge (`numbered`). `over` : à la place du texte qui va de `at`
+    /// jusque-là.
+    InsertMath {
+        paragraph: String,
+        #[serde(default)]
+        at: usize,
+        latex: String,
+        #[serde(default)]
+        display: bool,
+        #[serde(default)]
+        numbered: bool,
+        #[serde(default)]
+        over: Option<Until>,
+    },
     /// Porte la `index`-ième équation du paragraphe à un autre endroit du texte.
     MoveMath { paragraph: String, index: usize, #[serde(flatten)] to: Shift },
     /// Collage riche : morceaux mis en forme et équations, un paragraphe
@@ -228,6 +254,8 @@ impl Op {
             Op::MoveTable { .. } => "déplacement de tableau",
             Op::ResizeImage { .. } => "taille d'image",
             Op::WrapImage { .. } => "habillage d'image",
+            Op::InsertCaption { .. } | Op::CaptionLabel { .. } | Op::CaptionSide { .. } => "légende",
+            Op::InsertRef { .. } => "renvoi",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
             Op::MoveMath { .. } => "déplacement d'équation",
@@ -314,7 +342,7 @@ fn designates(p: &crate::model::Para, r: &str) -> bool {
 }
 
 /// Où est le passage `find` : son paragraphe, son début et sa fin.
-fn place_of(docx: &mut Docx, paragraph: Option<&str>, find: &str, occurrence: Option<usize>) -> Result<(String, usize, usize)> {
+pub fn place_of(docx: &mut Docx, paragraph: Option<&str>, find: &str, occurrence: Option<usize>) -> Result<(String, usize, usize)> {
     let (p, occ) = locate(docx, paragraph, find, occurrence)?;
     let model = docx.model()?;
     let Some(para) = model.all_paragraphs().find(|x| designates(x, &p)) else {
@@ -331,8 +359,29 @@ pub fn place_after(docx: &mut Docx, paragraph: Option<&str>, find: &str, occurre
     place_of(docx, paragraph, find, occurrence.or(first)).map(|(p, _, end)| (p, end))
 }
 
-/// Applique `op` ; `tracked` = suivi des modifications, signé `sig`.
+/// Applique `op` ; `tracked` = suivi des modifications, signé `sig`. Les numéros
+/// de figures, de tableaux et d'équations qu'elle décale suivent, et leurs
+/// renvois avec eux.
 pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result<Value> {
+    // Un extrait n'a qu'un bloc du document : son lot recompte à la fin.
+    if docx.census.is_some() {
+        return play(docx, op, tracked, sig);
+    }
+    // Ceux qu'on avait tapés à la main aussi.
+    if let Some(done) = typed::through(docx, op, tracked, sig)? {
+        return Ok(done);
+    }
+    let before = recount::trace(docx);
+    let edits = docx.edits();
+    let result = play(docx, op, tracked, sig)?;
+    if docx.edits() != edits && recount::trace(docx) != before {
+        recount::settle(docx)?;
+    }
+    Ok(result)
+}
+
+/// [`apply`], sans recompter : les étapes d'un lot visent le texte d'avant lui.
+pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result<Value> {
     Ok(match op {
         Op::Accept { id } => json!({"decided": review::decide_group(docx, *id, Decision::Accept)?}),
         Op::Reject { id } => json!({"decided": review::decide_group(docx, *id, Decision::Reject)?}),
@@ -436,13 +485,24 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
         Op::MoveTable { paragraph, to, after } => crate::table_move::move_table(docx, paragraph, to, *after, tracked, sig)?,
         Op::ResizeImage { paragraph, index, width } => crate::figure::resize(docx, paragraph, *index, *width)?,
         Op::WrapImage { paragraph, index, ask } => float::wrap(docx, paragraph, *index, ask, tracked, sig)?,
+        Op::InsertCaption { paragraph, ask } => caption_edit::insert(docx, paragraph, ask, tracked, sig)?,
+        Op::CaptionLabel { paragraph, label } => caption_edit::relabel(docx, paragraph, label, tracked, sig)?,
+        Op::CaptionSide { paragraph, side } => caption_edit::turn(docx, paragraph, *side, tracked, sig)?,
+        Op::InsertRef { paragraph, at, to, form, over } => crossref::insert(docx, paragraph, *at, over.as_ref(), to, *form, tracked, sig)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
-        Op::ReplaceMath { paragraph, index, latex, display } => json!(equation::replace(docx, paragraph, *index, latex, *display, tracked, sig)?),
-        Op::InsertMath { paragraph, at, latex, display, over } => {
+        Op::ReplaceMath { paragraph, index, latex, stand } => {
+            let (seat, counted) = equation::replace(docx, paragraph, *index, latex, *stand, tracked, sig)?;
+            counted.tell(json!(seat))
+        }
+        Op::InsertMath { paragraph, at, latex, display, numbered, over } => {
             let from = cleared(docx, paragraph, *at, over.as_ref(), tracked, sig)?;
-            let mut seat = equation::insert(docx, &from.paragraph, from.at, latex, *display, tracked, sig)?;
+            let (mut seat, counted) = if *numbered {
+                equation::insert_numbered(docx, &from.paragraph, from.at, latex, tracked, sig)?
+            } else {
+                (equation::insert(docx, &from.paragraph, from.at, latex, *display, tracked, sig)?, Automated::default())
+            };
             seat.changes.splice(0..0, from.changes);
-            json!(seat)
+            counted.tell(json!(seat))
         }
         Op::MoveMath { paragraph, index, to } => equation::shift(docx, paragraph, *index, to, tracked, sig)?,
         Op::InsertRuns { paragraph, at, paragraphs } => json!(crate::paste::insert_runs(docx, paragraph, *at, paragraphs, tracked, sig)?),
@@ -457,7 +517,7 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
 
 /// Le texte de `at` jusqu'à `over` effacé, pour ce qu'on pose à sa place : où
 /// le poser.
-fn cleared(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>, tracked: bool, sig: &Signature) -> Result<Erased> {
+pub(crate) fn cleared(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>, tracked: bool, sig: &Signature) -> Result<Erased> {
     match over {
         Some(o) => delete_range(docx, paragraph, at, &o.to, o.end, "", &[], tracked, sig),
         None => Ok(Erased { paragraph: paragraph.into(), at, changes: Vec::new() }),
@@ -479,7 +539,8 @@ fn told(url: &str, shown: &[Segment]) -> bool {
     url.starts_with("#_") || shown.iter().map(|s| s.text.as_str()).collect::<String>().to_lowercase().contains(&bare(url))
 }
 
-fn para_line(p: &crate::model::Para) -> String {
+/// `held` : le paragraphe de chaque signet cité, son nom en minuscules.
+fn para_line(p: &crate::model::Para, held: &HashMap<String, &str>) -> String {
     let mut line = String::new();
     let mut open: Vec<u32> = Vec::new();
     // Équations et figures comptées comme `replace_math` et
@@ -527,10 +588,16 @@ fn para_line(p: &crate::model::Para) -> String {
                 }
                 Some("zotero-bibliographie") => format!("{{bibliographie Zotero : {}}}", s.text),
                 Some(l) if l.starts_with("zotero") => format!("{{citation : {}}}", s.text),
+                // Un renvoi, et la légende qu'il cite.
+                _ if s.refers.is_some() => {
+                    let to = s.refers.as_ref().and_then(|name| held.get(&name.to_lowercase())).copied().unwrap_or("perdu");
+                    format!("{{renvoi {to} : {}}}", s.text)
+                }
+                Some("seq") => format!("{{numéro {}}}", s.text),
                 Some(l) => format!("{{champ {l} : {}}}", s.text),
                 None => format!("{{champ : {}}}", s.text),
             },
-            // Équation de Word : son LaTeX, et son numéro dans le paragraphe
+            // Équation de Word : son LaTeX, et son rang dans le paragraphe
             // pour la corriger (action equation).
             "object" if s.latex.is_some() => {
                 let latex = s.latex.as_deref().unwrap_or("");
@@ -538,7 +605,8 @@ fn para_line(p: &crate::model::Para) -> String {
                     format!("{{équation : {latex}}}")
                 } else {
                     equations += 1;
-                    format!("{{équation {equations} : {latex}}}")
+                    let number = s.tag.as_ref().map(|t| format!(", numéro {t}")).unwrap_or_default();
+                    format!("{{équation {equations}{number} : {latex}}}")
                 }
             }
             "object" => match (s.label.as_deref(), s.number) {
@@ -643,11 +711,18 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
     if model.all_paragraphs().any(|p| p.segments.iter().any(|s| s.link.is_some())) {
         let _ = writeln!(out, "Liens : {{lien : adresse}} suit un texte qui mène à cette adresse ; elle n'est pas dans le texte. En poser, en changer, en retirer : action link.");
     }
+    if model.paragraphs.iter().any(|p| p.legend.is_some()) {
+        let _ = writeln!(
+            out,
+            "Légendes : {{numéro 2}} (figure, tableau) et {{renvoi p14 : Figure 2}} (renvoi à la légende p14) sont tenus par le document et suivent tout seuls : ne jamais taper un numéro à la main. Citer une légende ou une équation numérotée : écrire {{renvoi p14 : Figure 2}}, {{renvoi p14 : Fig. 2}} ou {{renvoi p14 : 2}} dans le texte de edit ou insert_paragraph. Légender une figure ou un tableau : action caption."
+        );
+    }
+    let held: HashMap<String, &str> = model.all_paragraphs().flat_map(|p| p.anchors.iter().map(|a| (a.to_lowercase(), p.id.as_str()))).collect();
     let _ = writeln!(out, "Notation : [+ajout+]#id, [-suppression-]#id, ⟦c#id⟧…⟦/c#id⟧ = passage commenté, {{citation <id> : …}} = citation Zotero vivante (la changer avec l'action cite et son id, jamais à la main), {{équation N : LaTeX}} = équation Word (objet OMML), la N-ième du paragraphe, écrite en LaTeX (la corriger avec l'action equation : paragraph, equation=N, latex) ; {{objet : …}} non retouchable ; {{image N : …}} et {{graphique Excel N : …}} = N-ième figure du paragraphe, à voir avec l'action images, à remplacer (replace_figure : paragraph, image=N, figure) ou effacer (delete_figure) ; {{zone de texte : …}} = texte d'un cadre posé sur la page (lignes séparées par /), non retouchable ici.\n");
     let mut shown = 0;
     let mut cut_at = None;
     for p in model.paragraphs.iter().take(to).skip(from) {
-        let entry = para_line(p);
+        let entry = para_line(p, &held);
         if shown + entry.len() > max_chars && shown > 0 {
             cut_at = Some(p.id.clone());
             break;
@@ -664,7 +739,7 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
                 let kind = if note.kind == "endnote" { "note de fin" } else { "note" };
                 let _ = writeln!(out, "[{kind} {num}]");
                 for p in &note.paragraphs {
-                    out.push_str(&para_line(p));
+                    out.push_str(&para_line(p, &held));
                 }
             }
         }
@@ -675,7 +750,7 @@ pub fn outline(model: &DocModel, from: usize, to: Option<usize>, max_chars: usiz
                 let which = match h.which.as_str() { "first" => " (première page)", "even" => " (pages paires)", _ => "" };
                 let _ = writeln!(out, "[{kind}{which}]");
                 for p in &h.paragraphs {
-                    out.push_str(&para_line(p));
+                    out.push_str(&para_line(p, &held));
                 }
             }
         }

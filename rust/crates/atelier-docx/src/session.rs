@@ -723,7 +723,7 @@ fn recount(a: &Para, b: &Para, rank: usize) -> Option<Value> {
 /// ensemble. Leur numéro de liste peut compter autrement ([`recount`]).
 fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
     // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
-    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure, frame } = a;
+    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure, frame, legend, anchors } = a;
     let caption = |p: &Option<crate::figure::FigureBlock>| p.as_ref().map(|f| f.caption.clone());
     *para_id == b.para_id
         && *text == b.text
@@ -739,10 +739,23 @@ fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
         && *look == b.look
         && *shapes == b.shapes
         && *frame == b.frame
+        && *legend == b.legend
+        && *anchors == b.anchors
         && match (caption(figure), caption(&b.figure)) {
             (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by, tables }),
             (x, y) => x == y,
         }
+}
+
+/// Le même paragraphe, où un numéro a pu changer, ou qu'on s'est mis à citer :
+/// un geste sur une figure en touche d'un bout à l'autre du document.
+fn recounted(a: &Para, b: &Para, tables: i64) -> bool {
+    let counts = |p: &Para| p.segments.iter().any(|s| s.series.is_some() || s.refers.is_some());
+    let bare = |p: &Para| p.text.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    a.para_id == b.para_id
+        && a.cell.map(|[t, r, c]| (i64::from(t) + tables, r, c)) == b.cell.map(|[t, r, c]| (i64::from(t), r, c))
+        && (counts(a) || counts(b) || a.anchors != b.anchors)
+        && (a.para_id.is_some() || bare(a) == bare(b))
 }
 
 /// Ce qui remplace `a` par `b` : `[début, retirés, ajoutés]` (préfixe et
@@ -768,14 +781,16 @@ fn splice<T: Serialize>(b: &[T], [start, remove, insert]: [usize; 3]) -> Value {
 /// d'une figure, les suivis et les commentaires ; et ceux des tableaux.
 /// `labels` recompte de même les listes : un titre numéroté de plus change le
 /// numéro de tous les suivants, pas leur texte. Une Entrée au début d'une
-/// thèse tient ainsi en quelques Ko.
+/// thèse tient ainsi en quelques Ko. `renumbered` (`[rang, paragraphe]`) porte
+/// ceux où une légende ou un renvoi a changé de numéro, loin du geste.
 pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, base: &str) -> Value {
     let mut d = json!({"base": base, "revision": b.revision});
     let by = b.paragraphs.len() as isize - a.paragraphs.len() as isize;
     let last_table = |m: &DocModel| m.paragraphs.iter().rev().find_map(|p| p.cell).map_or(0, |[t, ..]| i64::from(t));
     let tables = last_table(b) - last_table(a);
     let mut shift = Shift { from: a.paragraphs.len(), by, tables };
-    let changed = span(&a.paragraphs, &b.paragraphs, |x, y| same_para(x, y, 0, 0), |x, y| same_para(x, y, by, tables));
+    let alike = |x: &Para, y: &Para, by, tables| same_para(x, y, by, tables) || recounted(x, y, tables);
+    let changed = span(&a.paragraphs, &b.paragraphs, |x, y| alike(x, y, 0, 0), |x, y| alike(x, y, by, tables));
     if let Some(s) = changed {
         shift.from = s[0] + s[1];
         d["paragraphs"] = splice(&b.paragraphs, s);
@@ -786,9 +801,21 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     let [start, remove, insert] = changed.unwrap_or([a.paragraphs.len(), 0, 0]);
     let kept = a.paragraphs[..start].iter().chain(&a.paragraphs[start + remove..]);
     let ranks = (0..start).chain(start + insert..b.paragraphs.len());
-    let labels: Vec<Value> = kept.zip(ranks).filter_map(|(x, k)| recount(x, &b.paragraphs[k], k)).collect();
+    let (mut labels, mut renumbered) = (Vec::new(), Vec::new());
+    for (x, k) in kept.zip(ranks) {
+        let y = &b.paragraphs[k];
+        let (by, tables) = if k < start { (0, 0) } else { (by, tables) };
+        if recounted(x, y, tables) && !same_para(x, y, by, tables) {
+            renumbered.push(json!([k, y]));
+        } else {
+            labels.extend(recount(x, y, k));
+        }
+    }
     if !labels.is_empty() {
         d["labels"] = json!(labels);
+    }
+    if !renumbered.is_empty() {
+        d["renumbered"] = json!(renumbered);
     }
     let change = |x: &Change, y: &Change| {
         let Change { id, kind, author, date, paragraph, text, group } = x;
@@ -828,6 +855,9 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     }
     if a.table_styles != b.table_styles {
         d["table_styles"] = json!(b.table_styles);
+    }
+    if a.words != b.words {
+        d["words"] = json!(b.words);
     }
     if styles_a != styles_b {
         d["styles"] = styles_b.clone();
@@ -890,7 +920,10 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
             }
         }
     }
-    for key in ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles"] {
+    for r in d.get("renumbered").and_then(Value::as_array).into_iter().flatten() {
+        *m.get_mut("paragraphs")?.get_mut(r.get(0)?.as_u64()? as usize)? = r.get(1)?.clone();
+    }
+    for key in ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles", "words"] {
         if let Some(v) = d.get(key) {
             m[key] = v.clone();
         }
