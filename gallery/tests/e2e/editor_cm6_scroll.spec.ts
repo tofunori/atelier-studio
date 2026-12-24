@@ -320,6 +320,8 @@ test('external merge keeps a distant selection and viewport while the review ope
         && value.includes('Line 680 externally updated:')
         && /LOCAL\s+BUFFER/.test(value);
     }), {timeout: 7000}).toBe(true);
+    // Assez d'images pour juger, quel que soit le débit de la machine.
+    await expect.poll(() => page.evaluate(() => window.__rowTrace.length), {timeout: 15_000}).toBeGreaterThan(21);
 
     const state = await page.evaluate(() => ({
       selection: cm.getSelection(),

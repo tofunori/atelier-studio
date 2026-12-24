@@ -27,7 +27,8 @@
 
 /* Le texte qui défile s'efface sous la barre d'onglets et au-dessus de la boîte
    d'écriture au lieu d'être coupé net. Un voile du fond du panneau, pas un
-   masque : rien à recomposer pendant une réponse. */
+   masque : rien à recomposer pendant une réponse. Celui du bas tient dans l'air
+   de la fin du fil (MESSAGES_VERTICAL_PADDING) : il n'estompe que ce qui défile. */
 [data-panel-id="chat"] .timeline-scroll-wrap::before,
 [data-panel-id="chat"] .timeline-scroll-wrap::after { content: ""; position: absolute; z-index: 1; pointer-events: none; }
 [data-panel-id="chat"] .timeline-scroll-wrap::before { inset: 0 0 auto; height: 16px; background: linear-gradient(to bottom, var(--bg), transparent); }

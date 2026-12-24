@@ -76,7 +76,11 @@ const WidgetFrame = lazy(() => import("./WidgetFrame").then((m) => ({ default: m
 
 // Échelle 4 px (système) — l'ancien padding vertical de `.messages` dans
 // App.css, déplacé ici pour que LegendList le compte dans son contenu.
-const MESSAGES_VERTICAL_PADDING = { paddingTop: 24, paddingBottom: 8 } as const;
+// En bas, plus que les 28 px du voile (ChatTimeline.css) : à la fin du fil, la
+// dernière étape se lit en entier et respire au-dessus de la boîte d'écriture.
+const MESSAGES_VERTICAL_PADDING = { paddingTop: 24, paddingBottom: 32 } as const;
+// Écran vide : le titre et le champ forment un seul bloc.
+const EMPTY_VERTICAL_PADDING = { paddingTop: 24, paddingBottom: 8 } as const;
 
 type ClosingEvent = { event: TurnEnd; index: number };
 
@@ -771,7 +775,7 @@ export function ChatTimeline(p: {
         // Padding vertical ICI et pas dans App.css : LegendList l'extrait de
         // ce prop pour son modèle de contenu (extractPadding) — sinon chaque
         // scrollToEnd vise (paddingTop+paddingBottom) px au-dessus du vrai bas.
-        style={MESSAGES_VERTICAL_PADDING}
+        style={hasTimelineEvents ? MESSAGES_VERTICAL_PADDING : EMPTY_VERTICAL_PADDING}
         // La liste ne corrige la position que pour une personne qui lit : tant
         // que la vue suit la fin, readerScroll est seul à l'écrire.
         maintainVisibleContentPosition={!autoFollow}
