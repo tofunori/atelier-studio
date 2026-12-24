@@ -452,6 +452,7 @@ function createDocxTableUiApi() {
         { label: "Style du tableau", icon: host.icon("tableLook"), disabled: !host.model() .table_styles?.length, sub: () => looks(p) },
         // Jusqu'à la dernière rangée choisie si le choix part du haut, sinon la première.
         { label: "Répéter l'en-tête", on: head > 0, disabled: table.rows.length < 2, run: () => act({ op: "table_header", paragraph: host.ref(p.at), rows: head ? 0 : picked && !rect.r0 && rect.r1 < table.rows.length ? rect.r1 : 1 }) },
+        ...(table.caption || host.model() .paragraphs[p.at].story ? [] : [{ label: "Légende", icon: host.icon("caption"), run: () => act({ op: "insert_caption", paragraph: host.ref(p.at) }, host.landed) }]),
         { label: "", sep: true },
         { label: "Supprimer", icon: host.icon("trash"), sub: () => [
           // Dans une cellule haute de plusieurs rangées, le curseur est dans la première.

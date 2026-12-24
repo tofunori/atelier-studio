@@ -227,3 +227,23 @@ test("les numéros recomptés arrivent seuls, et rien ne se redessine", () => {
   assert.equal(P[1].num!.label, "1.", "le modèle précédent garde ses numéros");
   assert.equal(applyDelta(m, {base: "a", revision: "b", labels: [[3, "4.", null, null]]}), null, "un numéro pour un paragraphe sans liste ne s'applique pas");
 });
+
+test("loin du geste, seuls les paragraphes renumérotés arrivent et se redessinent", () => {
+  const P = list(["Figure 1. Une.", "La neige.", "Figure 2. Deux.", "La glace.", "Voir Figure 2.", "Fin."]);
+  const m = {revision: "a", paragraphs: P, changes: [], comments: []};
+  const n = applyDelta(m, {base: "a", revision: "b", shift: {from: 1, by: -1}, paragraphs: {start: 0, remove: 1, insert: []}, renumbered: [[1, {id: "p1", text: "Figure 1. Deux."}], [3, {id: "p3", text: "Voir Figure 1."}]]});
+  assert.deepEqual(n.paragraphs, list(["La neige.", "Figure 1. Deux.", "La glace.", "Voir Figure 1.", "Fin."]));
+  assert.deepEqual(hunks(P, n.paragraphs), [{from: 0, to: 1, at: 0, end: 0, shape: false}, {from: 2, to: 3, at: 1, end: 2, shape: true}, {from: 4, to: 5, at: 3, end: 4, shape: true}]);
+  assert.equal(P[2].text, "Figure 2. Deux.", "le modèle précédent garde ses paragraphes");
+  assert.equal(applyDelta(m, {base: "a", revision: "b", renumbered: [[6, {id: "p6", text: "?"}]]}), null, "un rang hors du document ne s'applique pas");
+  // Être cité ne se voit pas : rien à redessiner.
+  const cited = applyDelta(m, {base: "a", revision: "b", renumbered: [[2, {id: "p2", text: "Figure 2. Deux.", anchors: ["_Ref2"]}]]});
+  assert.deepEqual(cited.paragraphs[2].anchors, ["_Ref2"]);
+  assert.deepEqual(hunks(P, cited.paragraphs), []);
+});
+
+test("les mots des légendes arrivent avec le document, et changent avec lui", () => {
+  const m = {revision: "a", paragraphs: list(["Figure 1. Une."]), changes: [], comments: [], words: {figure: "Figure", table: "Tableau", equation: "Équation"}};
+  assert.equal(applyDelta(m, {base: "a", revision: "b"}).words, m.words, "rien de neuf : les mêmes");
+  assert.deepEqual(applyDelta(m, {base: "a", revision: "b", words: {figure: "Fig.", table: "Table", equation: "Equation"}}).words, {figure: "Fig.", table: "Table", equation: "Equation"});
+});

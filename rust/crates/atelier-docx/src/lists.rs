@@ -193,6 +193,20 @@ impl Format {
     }
 }
 
+/// `n` tel qu'un champ le demande, d'après ses formats (`roman`, `ALPHABETIC`…) :
+/// en chiffres arabes si aucun ne dit autre chose.
+pub(crate) fn numeral<'a>(n: u32, formats: impl Iterator<Item = &'a str>) -> String {
+    let named = |v: &str| {
+        let upper = v.starts_with(char::is_uppercase);
+        match v.to_ascii_lowercase().as_str() {
+            "roman" => Some(if upper { Format::UpperRoman } else { Format::LowerRoman }),
+            "alphabetic" => Some(if upper { Format::UpperLetter } else { Format::LowerLetter }),
+            _ => None,
+        }
+    };
+    formats.filter_map(named).next().unwrap_or(Format::Decimal).show(n)
+}
+
 fn roman(mut n: u32) -> String {
     const STEPS: [(u32, &str); 13] =
         [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")];

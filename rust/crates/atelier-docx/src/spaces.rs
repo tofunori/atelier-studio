@@ -138,6 +138,8 @@ mod tests {
             },
             shapes: Vec::new(),
             figure: None,
+            legend: None,
+            anchors: Vec::new(),
             frame: pt("frame").map(|x| Float { x, ..Float::default() }),
         }
     }

@@ -162,6 +162,8 @@ mod tests {
             shapes: vec![],
             figure: None,
             frame: None,
+            legend: None,
+            anchors: vec![],
         }
     }
 

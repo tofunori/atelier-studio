@@ -199,6 +199,12 @@ impl<'a> Appel<'a> {
             "link" => "Lien",
             "insert_note" => "Note de bas de page ajoutée",
             "insert_figure" => "Figure ajoutée",
+            "insert_table" => "Tableau ajouté",
+            "caption" => match self.input["above"].as_bool() {
+                Some(true) => "Légende au-dessus",
+                Some(false) => "Légende au-dessous",
+                None => "Légende",
+            },
             "replace_figure" => "Figure remplacée",
             "delete_figure" => "Figure retirée",
             "move_figure" => "Figure déplacée",
@@ -209,14 +215,20 @@ impl<'a> Appel<'a> {
             "bibliography" => "Bibliographie",
             autre => autre,
         };
-        let ecrit = ["text", "latex", "url", "figure"].iter().map(|cle| self.arg(cle)).find(|texte| !texte.is_empty());
-        let ou = match (self.arg("find"), self.arg("paragraph")) {
-            ("", "") => String::new(),
-            ("", paragraphe) => format!("Paragraphe {paragraphe}"),
-            (passage, _) => format!("Passage : {passage}"),
+        let ecrit = ["text", "latex", "url", "figure", "label"].iter().map(|cle| self.arg(cle)).find(|texte| !texte.is_empty());
+        let ou = match (self.arg("find"), self.arg("paragraph"), self.arg("after")) {
+            ("", "", "") => String::new(),
+            ("", "", paragraphe) => format!("Après le paragraphe {paragraphe}"),
+            ("", paragraphe, _) => format!("Paragraphe {paragraphe}"),
+            (passage, ..) => format!("Passage : {passage}"),
         };
         let quoi = ecrit.map_or(quoi.to_string(), |ecrit| format!("{quoi} : {ecrit}"));
-        vec![self.arg("path").into(), quoi, ou]
+        let legende = Some(self.arg("caption")).filter(|texte| !texte.is_empty()).map(|texte| format!("Légende : {texte}"));
+        let mut lignes = vec![self.arg("path").into(), quoi];
+        lignes.extend(legende);
+        lignes.extend(self.input["rows"].as_array().into_iter().flatten().map(rangee));
+        lignes.push(ou);
+        lignes
     }
 
     /// Le document annoté, et ce que chaque note y dit.
@@ -268,6 +280,12 @@ fn toujours_ici(libelle: &str, description: &str, accords: Value) -> Value {
         "optionId": TOUJOURS_ICI, "label": libelle, "description": description, "kind": "allow_always",
         "grants": accords,
     })
+}
+
+/// Une rangée de tableau, ses cellules à la suite.
+fn rangee(cellules: &Value) -> String {
+    let dit = |cellule: &Value| cellule.as_str().map_or_else(|| cellule.to_string(), str::to_string);
+    cellules.as_array().into_iter().flatten().map(dit).collect::<Vec<_>>().join(" | ")
 }
 
 fn majuscule(texte: &str) -> String {
@@ -330,6 +348,22 @@ mod tests {
         assert_eq!(
             dit("atelier_docx", json!({"action": "delete_row", "path": "a.docx", "paragraph": "p12"})),
             ["Modification d'un document Word", "a.docx\nLigne retirée du tableau\nParagraphe p12", ""]
+        );
+        assert_eq!(
+            dit("atelier_docx", json!({"action": "caption", "path": "a.docx", "paragraph": "p4", "text": "Albédo de juin"})),
+            ["Modification d'un document Word", "a.docx\nLégende : Albédo de juin\nParagraphe p4", ""]
+        );
+        assert_eq!(
+            dit("atelier_docx", json!({"action": "caption", "path": "a.docx", "paragraph": "p5", "label": "Carte", "above": true})),
+            ["Modification d'un document Word", "a.docx\nLégende au-dessus : Carte\nParagraphe p5", ""]
+        );
+        assert_eq!(
+            dit("atelier_docx", json!({
+                "action": "insert_table", "path": "a.docx", "after": "p2", "caption": "Aires en 2014",
+                "rows": [["Glacier", "Aire (km²)"], ["Peyto", 11.8]],
+            })),
+            ["Modification d'un document Word",
+             "a.docx\nTableau ajouté\nLégende : Aires en 2014\nGlacier | Aire (km²)\nPeyto | 11.8\nAprès le paragraphe p2", ""]
         );
         assert_eq!(
             dit("atelier_annotate", json!({"action": "note", "path": "a.tex", "notes": [

@@ -9,6 +9,7 @@
 //! alignées. La mise en forme fine d'une équation (police, couleur) n'est
 //! pas gardée quand on la réécrit.
 
+use crate::field::Codes;
 use crate::xml::{M, escape_text};
 use roxmltree::Node;
 
@@ -137,7 +138,7 @@ fn sym_to_latex(text: &str) -> String {
 /// Le dessin d'un signe : droit ou gras (`m:sty`), ronde ou double
 /// (`m:scr`), ou de la prose (`m:nor`).
 #[derive(Clone, Default, PartialEq)]
-struct Face {
+pub(crate) struct Face {
     sty: String,
     scr: String,
     prose: bool,
@@ -157,8 +158,8 @@ fn face(run: Node) -> Face {
     Face { sty: val(pr, "sty").unwrap_or_default(), scr: val(pr, "scr").unwrap_or_default(), prose: pr.is_some_and(|p| child(p, "nor").is_some()) }
 }
 
-fn text_in(run: Node) -> String {
-    held(run).into_iter().filter(|c| is_m(*c, "t")).filter_map(|c| c.text()).collect()
+fn text_in(run: Node, codes: &mut Codes) -> String {
+    held(run).into_iter().filter(|c| !codes.hide(*c) && is_m(*c, "t")).filter_map(|c| c.text()).collect()
 }
 
 /// Des signes d'un même dessin. Seules les lettres prennent l'alphabet : un
@@ -262,48 +263,154 @@ fn ends_with_command(out: &str) -> bool {
     head.len() < out.len() && head.ends_with('\\')
 }
 
+/// Ce qui se suit dans une équation, ou dans un de ses arguments.
+#[derive(Clone)]
+pub(crate) enum Item<'a, 'i> {
+    /// Les signes d'un run.
+    Signs(Node<'a, 'i>, Face, String),
+    /// Une structure : une fraction, des parenthèses…
+    Elem(Node<'a, 'i>),
+}
+
+/// Ce que tient `n` dans la version lue. Un suivi (Word l'écrit autour des `m:r`) se
+/// lit comme le reste ; le code d'un champ ne se lit pas.
+pub(crate) fn items<'a, 'i>(n: Node<'a, 'i>) -> Vec<Item<'a, 'i>> {
+    fn read<'a, 'i>(n: Node<'a, 'i>, codes: &mut Codes, out: &mut Vec<Item<'a, 'i>>) {
+        for c in n.children().filter(|c| c.is_element() && !gone(*c, view())) {
+            if rev_name(c).is_some() {
+                read(c, codes, out);
+            } else if is_m(c, "r") {
+                // Vide : un saut de ligne, une borne de champ, ou un signe que cette
+                // version n'a pas.
+                let text = text_in(c, codes);
+                if !text.is_empty() {
+                    out.push(Item::Signs(c, face(c), text));
+                }
+            } else if !codes.hide(c) {
+                out.push(Item::Elem(c));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    read(n, &mut Codes::default(), &mut out);
+    out
+}
+
 fn seq(n: Node) -> String {
+    line(&items(n))
+}
+
+fn line(items: &[Item]) -> String {
     let mut out = String::new();
-    // Les signes de même dessin qui se suivent, d'un run à l'autre.
-    let mut row: Option<(Face, String)> = None;
-    let mut push = |s: &str| {
+    let mut items = items.iter().peekable();
+    while let Some(item) = items.next() {
+        let s = match item {
+            Item::Elem(n) => elem(*n),
+            Item::Signs(_, face, text) => {
+                // Les signes de même dessin qui se suivent, d'un run à l'autre.
+                let mut row = text.clone();
+                while let Some(Item::Signs(.., more)) = items.next_if(|x| matches!(x, Item::Signs(_, f, _) if f == face)) {
+                    row.push_str(more);
+                }
+                signs(face, &row)
+            }
+        };
         // Deux commandes collées : garder l'espace qui les sépare.
         if s.starts_with(|c: char| c.is_ascii_alphabetic()) && ends_with_command(&out) {
             out.push(' ');
         }
-        out.push_str(s);
-    };
-    for c in n.children().filter(|c| c.is_element()) {
-        if gone(c, view()) {
-            continue;
-        }
-        if is_m(c, "r") {
-            let (face, text) = (face(c), text_in(c));
-            if text.is_empty() {
-                // Un saut de ligne, ou un signe que cette version n'a pas.
-                continue;
-            }
-            match &mut row {
-                Some((last, texts)) if *last == face => texts.push_str(&text),
-                _ => {
-                    if let Some((face, text)) = row.replace((face, text)) {
-                        push(&signs(&face, &text));
-                    }
-                }
-            }
-            continue;
-        }
-        if let Some((face, text)) = row.take() {
-            push(&signs(&face, &text));
-        }
-        // Suivi dans l'équation (Word l'écrit autour des m:r) : son contenu
-        // se lit comme le reste, selon la version lue.
-        push(&if rev_name(c).is_some() { seq(c) } else { elem(c) });
-    }
-    if let Some((face, text)) = row {
-        push(&signs(&face, &text));
+        out.push_str(&s);
     }
     out
+}
+
+/// Une rangée d'équation numérotée : ce qu'elle dit, et son numéro.
+pub(crate) struct Row<'a, 'i> {
+    pub body: Vec<Item<'a, 'i>>,
+    pub number: Vec<Item<'a, 'i>>,
+}
+
+/// Les rangées d'une équation que Word numérote contre la marge : un tableau étalé
+/// (`m:maxDist`) où un « # » précède le numéro. `None` : ce n'en est pas une.
+pub(crate) fn numbered_rows<'a, 'i>(array: Node<'a, 'i>) -> Option<Vec<Row<'a, 'i>>> {
+    let wide = val(child(array, "eqArrPr"), "maxDist").is_some_and(|v| v != "0" && v != "off" && v != "false");
+    if !is_m(array, "eqArr") || !wide {
+        return None;
+    }
+    let split = |e: Node<'a, 'i>| {
+        let mut body = items(e);
+        let Some((k, cut)) = body.iter().enumerate().rev().find_map(|(k, x)| match x {
+            Item::Signs(.., text) => text.rfind('#').map(|cut| (k, cut)),
+            Item::Elem(_) => None,
+        }) else {
+            return Row { body, number: Vec::new() };
+        };
+        let mut number = body.split_off(k + 1);
+        if let Some(Item::Signs(run, face, text)) = body.pop() {
+            if cut + 1 < text.len() {
+                number.insert(0, Item::Signs(run, face.clone(), text[cut + 1..].to_string()));
+            }
+            if cut > 0 {
+                body.push(Item::Signs(run, face, text[..cut].to_string()));
+            }
+        }
+        Row { body, number }
+    };
+    let rows: Vec<Row> = array.children().filter(|c| is_m(*c, "e")).map(split).collect();
+    rows.iter().any(|r| !r.number.is_empty()).then_some(rows)
+}
+
+/// Les lignes que réunit une équation numérotée d'un seul numéro : sans elles, le
+/// tableau qui les tient n'aurait rien à aligner.
+pub(crate) fn gathered<'a, 'i>(body: &[Item<'a, 'i>]) -> Option<Vec<Node<'a, 'i>>> {
+    let [Item::Elem(array)] = body else { return None };
+    let aligned = |e: Node| items(e).iter().any(|x| matches!(x, Item::Signs(.., t) if t.contains('&')));
+    let rows: Vec<Node> = array.children().filter(|c| is_m(*c, "e")).collect();
+    (is_m(*array, "eqArr") && numbered_rows(*array).is_none() && !rows.iter().any(|e| aligned(*e))).then_some(rows)
+}
+
+/// Une équation numérotée, sans son numéro si elle n'en a qu'un.
+fn rows_to_latex(rows: &[Row]) -> String {
+    let align = |s: String, sign: &str| s.replace("\\&", sign);
+    match rows {
+        [one] => match gathered(&one.body) {
+            Some(lines) => lines.into_iter().map(seq).collect::<Vec<_>>().join(" \\\\ "),
+            None => align(line(&one.body), ""),
+        },
+        _ => {
+            let row = |r: &Row| {
+                let number = said(&r.number);
+                let bare = number.strip_prefix('(').and_then(|n| n.strip_suffix(')'));
+                let tag = match bare {
+                    _ if number.is_empty() => String::new(),
+                    Some(n) => format!("\\tag{{{n}}}"),
+                    None => format!("\\tag*{{{number}}}"),
+                };
+                align(line(&r.body), "&") + &tag
+            };
+            format!("\\begin{{align}}{}\\end{{align}}", rows.iter().map(row).collect::<Vec<_>>().join(" \\\\ "))
+        }
+    }
+}
+
+/// Le texte d'une suite, ses parenthèses comprises : « (2.3) ».
+pub(crate) fn said(items: &[Item]) -> String {
+    let one = |x: &Item| match x {
+        Item::Signs(.., text) => text.clone(),
+        Item::Elem(d) if is_m(*d, "d") => {
+            let (open, close) = delimiters(*d);
+            let inside: Vec<String> = d.children().filter(|c| is_m(*c, "e")).map(|e| said(&self::items(e))).collect();
+            format!("{open}{}{close}", inside.join("|"))
+        }
+        Item::Elem(n) => plain(*n),
+    };
+    items.iter().map(one).collect()
+}
+
+/// Les deux signes d'une paire de parenthèses.
+pub(crate) fn delimiters(d: Node) -> (String, String) {
+    let pr = child(d, "dPr");
+    (val(pr, "begChr").unwrap_or_else(|| "(".into()), val(pr, "endChr").unwrap_or_else(|| ")".into()))
 }
 
 fn elem(n: Node) -> String {
@@ -313,7 +420,7 @@ fn elem(n: Node) -> String {
     }
     let part = |name: &str| arg(child(n, name));
     match n.tag_name().name() {
-        "r" => signs(&face(n), &text_in(n)),
+        "r" => signs(&face(n), &text_in(n, &mut Codes::default())),
         "sSub" => scripted_latex(&part("e"), Some(&part("sub")), None),
         "sSup" => scripted_latex(&part("e"), None, Some(&part("sup"))),
         "sSubSup" => scripted_latex(&part("e"), Some(&part("sub")), Some(&part("sup"))),
@@ -331,10 +438,8 @@ fn elem(n: Node) -> String {
             if hide || deg.is_empty() { format!("\\sqrt{{{}}}", part("e")) } else { format!("\\sqrt[{deg}]{{{}}}", part("e")) }
         }
         "d" => {
-            let pr = child(n, "dPr");
-            let beg = val(pr, "begChr").unwrap_or_else(|| "(".into());
-            let end = val(pr, "endChr").unwrap_or_else(|| ")".into());
-            let sep = val(pr, "sepChr").unwrap_or_else(|| "|".into());
+            let (beg, end) = delimiters(n);
+            let sep = val(child(n, "dPr"), "sepChr").unwrap_or_else(|| "|".into());
             if let Some((over, under)) = choice(n).filter(|_| beg == "(" && end == ")") {
                 return format!("\\binom{{{over}}}{{{under}}}");
             }
@@ -424,6 +529,9 @@ fn elem(n: Node) -> String {
             format!("\\begin{{matrix}}{}\\end{{matrix}}", rows.join(" \\\\ "))
         }
         "eqArr" => {
+            if let Some(rows) = n.parent().and_then(array_of).filter(|a| *a == n).and_then(numbered_rows) {
+                return rows_to_latex(&rows);
+            }
             // « & » marque l'alignement des lignes, comme en LaTeX ; sans lui, elles se centrent.
             let rows: Vec<String> = n.children().filter(|c| is_m(*c, "e")).map(|e| seq(e).replace("\\&", "&")).collect();
             let env = if rows.iter().any(|r| r.contains('&')) { "aligned" } else { "gathered" };
@@ -462,11 +570,13 @@ fn conditions(d: Node) -> Option<Vec<String>> {
 }
 
 /// Version d'une équation qui porte des suivis : telle qu'elle est
-/// maintenant (ajouts compris, suppressions écartées) ou telle qu'elle était.
+/// maintenant (ajouts compris, suppressions écartées), telle qu'elle était, ou avec
+/// tout ce qu'elle porte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Now,
     Before,
+    Both,
 }
 
 thread_local! {
@@ -475,6 +585,14 @@ thread_local! {
 
 fn view() -> View {
     VIEW.with(|v| v.get())
+}
+
+/// Lit dans la version `v`.
+pub(crate) fn seen<T>(v: View, read: impl FnOnce() -> T) -> T {
+    let before = VIEW.with(|c| c.replace(v));
+    let out = read();
+    VIEW.with(|c| c.set(before));
+    out
 }
 
 /// `ins` / `del` (et déplacements) d'un élément de suivi WordprocessingML.
@@ -510,25 +628,47 @@ fn gone(n: Node, v: View) -> bool {
     let hidden = |kind: &str| match v {
         View::Now => kind == "del",
         View::Before => kind == "ins",
+        View::Both => false,
     };
     rev_name(n).is_some_and(hidden) || struct_mark(n).and_then(rev_name).is_some_and(hidden)
 }
 
 /// LaTeX d'une équation dans la version `v` (voir [`View`]).
 pub fn to_latex_view(n: Node, v: View) -> String {
-    let before = VIEW.with(|c| c.replace(v));
-    let s = to_latex(n);
-    VIEW.with(|c| c.set(before));
-    s
+    seen(v, || to_latex(n))
 }
 
-/// Texte affiché (`m:t`) d'une équation dans la version `v`.
+/// Texte affiché d'une équation dans la version `v` : ses signes l'un après l'autre
+/// et, si elle en a un, son numéro : « E=mc2 (1) ».
 pub fn text_view(n: Node, v: View) -> String {
-    n.descendants()
-        .filter(|t| is_m(*t, "t"))
-        .filter(|t| !t.ancestors().skip(1).take_while(|a| *a != n).any(|a| gone(a, v)))
-        .filter_map(|t| t.text())
-        .collect()
+    seen(v, || array_of(n).and_then(numbered_rows).map_or_else(|| plain(n), |rows| spoken(&rows)))
+}
+
+/// Le texte de rangées numérotées : « E=mc2 (1) ».
+fn spoken(rows: &[Row]) -> String {
+    let flat = |x: &Item| match x {
+        Item::Signs(.., text) => text.clone(),
+        Item::Elem(n) => plain(*n),
+    };
+    let parts = rows.iter().flat_map(|row| [row.body.iter().map(flat).collect::<String>(), said(&row.number)]);
+    parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Les signes que tient `n` dans la version lue.
+fn plain(n: Node) -> String {
+    let mut codes = Codes::default();
+    let kept = |t: &Node| !t.ancestors().skip(1).take_while(|a| *a != n).any(|a| gone(a, view()));
+    n.descendants().filter(|t| !codes.hide(*t) && is_m(*t, "t") && kept(t)).filter_map(|t| t.text()).collect()
+}
+
+/// Le tableau qui tient toute une équation.
+pub(crate) fn array_of<'a, 'i>(eq: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    let only = |n: Node<'a, 'i>| {
+        let mut inside = n.children().filter(|c| c.tag_name().namespace() == Some(M) && !c.tag_name().name().ends_with("Pr"));
+        inside.next().filter(|_| inside.next().is_none())
+    };
+    let line = if is_m(eq, "oMathPara") { only(eq)? } else { eq };
+    only(line).filter(|a| is_m(*a, "eqArr"))
 }
 
 /// Un suivi posé à l'intérieur d'une équation (comme Word les note).
@@ -1212,25 +1352,21 @@ pub fn check_latex(latex: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Les lignes d'une équation écrite en LaTeX, chacune en OMML (`m:oMath`) :
-/// refuse plutôt que d'en écrire une fausse.
+/// Ce que dit chaque ligne d'une équation écrite en LaTeX, en OMML : refuse plutôt
+/// que d'en écrire une fausse.
 pub(crate) fn lines_from_latex(latex: &str) -> crate::Result<Vec<String>> {
     let wrong = |e: String| crate::DocxError(format!("LaTeX non converti : {e}"));
     check_latex(latex).map_err(wrong)?;
-    let out: Vec<String> = lines(latex).iter().map(|l| alone(l)).collect();
-    if out.iter().all(|l| text_of(l).is_empty()) {
+    let out = lines(latex);
+    if out.iter().all(|l| text_of(&alone(l)).is_empty()) {
         return Err(wrong("équation vide".into()));
     }
     Ok(out)
 }
 
-/// Texte affiché d'une équation (positions du panneau) : celui des `m:t`.
+/// Texte affiché d'une équation (positions du panneau).
 pub fn text_of(omml: &str) -> String {
-    let doc = match roxmltree::Document::parse(omml) {
-        Ok(d) => d,
-        Err(_) => return String::new(),
-    };
-    doc.descendants().filter(|n| is_m(*n, "t")).filter_map(|n| n.text()).collect()
+    roxmltree::Document::parse(omml).map(|d| text_view(d.root_element(), View::Now)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1347,7 +1483,7 @@ mod tests {
         let ours = NARY.iter().chain(ACCENTS).map(|(_, c)| *c).chain(PROSE.iter().chain(FUNCS).chain(IGNORED).copied()).chain(ALPHABETS.iter().map(|(c, ..)| *c));
         assert_eq!(ours.filter(|c| !commands.contains(c)).collect::<Vec<_>>(), Vec::<&str>::new());
 
-        let read = |latex: &str| lines_from_latex(latex).unwrap().iter().map(|l| latex_of(l)).collect::<Vec<_>>();
+        let read = |latex: &str| lines_from_latex(latex).unwrap().iter().map(|l| latex_of(&alone(l))).collect::<Vec<_>>();
         for pair in shared["formes"].as_array().unwrap() {
             let (typed, page) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
             check_latex(page).unwrap_or_else(|e| panic!("{page} : {e}"));

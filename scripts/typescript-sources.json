@@ -141,6 +141,10 @@
       "output": "gallery/assets/docx_equation.js"
     },
     {
+      "source": "gallery/src/browser/docx_captions.ts",
+      "output": "gallery/assets/docx_captions.js"
+    },
+    {
       "source": "gallery/src/browser/docx_versions.ts",
       "output": "gallery/assets/docx_versions.js"
     },

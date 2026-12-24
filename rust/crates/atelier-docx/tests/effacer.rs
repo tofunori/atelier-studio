@@ -317,17 +317,49 @@ fn un_champ_sur_plusieurs_paragraphes_garde_sa_structure() {
 
 #[test]
 fn un_champ_simple_se_barre_sous_sa_forme_longue() {
-    let seq = format!("<w:fldSimple w:instr=\" SEQ Figure \">{}</w:fldSimple>", t("3"));
+    let seq = format!("<w:fldSimple w:instr=\" SEQ Figure \">{}</w:fldSimple>", t("1"));
     let doc = [p("", &(t("Figure ") + &seq + &t(". Carte"))), para("Fin.")];
     let case = |sel, want: &str, at| (sel, "", want.to_string(), at);
     play(&doc, &[case("0:7 0:8", "Figure . Carte / Fin.", "0:7"), case("0:0 1:0", "Fin.", "0:0"), case("0:3 1:1", "Figin.", "0:3")]);
     // Un `w:del` ne peut pas contenir de `w:fldSimple`.
     let (seen, mut d) = marked(&doc, "0:7 0:8", "");
-    assert_eq!(seen, "Figure -3-. Carte / Fin.");
+    assert_eq!(seen, "Figure -1-. Carte / Fin.");
     let x = d.document_xml();
     assert!(!x.contains("w:fldSimple") && x.contains("<w:delInstrText xml:space=\"preserve\"> SEQ Figure </w:delInstrText>"), "{x}");
     go(&mut d, json!({"op": "reject_all"}), true).unwrap();
     assert!(d.document_xml().contains("<w:instrText xml:space=\"preserve\"> SEQ Figure </w:instrText>"));
+}
+
+#[test]
+fn un_renvoi_qu_on_vient_d_ajouter_s_efface_sans_trace() {
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let cite = [mark("begin"), "<w:r><w:instrText xml:space=\"preserve\"> REF _Ref1 \\h </w:instrText></w:r>".into(), mark("separate"), t("Figure 1"), mark("end")].concat();
+    let page = |who: &str, inner: &str| [p("", &(t("Voir ") + &rev("ins", 90, who, inner) + &t(" ici."))), para("Fin.")];
+    let among = t("la ") + &cite + &t(" belle");
+    for (inner, sel, with, want) in [
+        // Seul dans son ajout, ou entre deux mots du même ajout.
+        (&cite, "0:5 0:13", "", "Voir  ici. / Fin."),
+        (&cite, "0:5 0:13", "x", "Voir +x+ ici. / Fin."),
+        (&cite, "0:2 0:15", "", "Vo-ir  i-ci. / Fin."),
+        (&among, "0:8 0:16", "", "Voir +la  belle+ ici. / Fin."),
+        (&among, "0:2 1:1", "", "Vo-ir  ici.-¶- / -F-in."),
+    ] {
+        let (seen, d) = marked(&page("Thierry", inner), sel, with);
+        assert_eq!(seen, want, "{sel} « {with} »");
+        let x = d.document_xml();
+        assert!(!x.contains("w:fldChar") && !x.contains("nstrText"), "{sel} : {x}");
+    }
+    // Entrée passe devant ou derrière, jamais dedans.
+    for (at, want) in [(5, "Voir ¶+ / +Figure 1+ ici. / Fin."), (13, "Voir +Figure 1+¶+ /  ici. / Fin.")] {
+        let mut d = with_body(&page("Thierry", &cite));
+        go(&mut d, json!({"op": "split", "paragraph": "p0", "at": at}), true).unwrap();
+        assert_eq!(lines(&mut d), want);
+    }
+    let mut d = with_body(&page("Thierry", &cite));
+    assert!(go(&mut d, json!({"op": "split", "paragraph": "p0", "at": 8}), true).unwrap_err().contains("champ"));
+    // Celui d'un autre se refuse, il ne se barre pas.
+    let mut d = with_body(&page("Marie Roy", &cite));
+    assert!(go(&mut d, cut("0:5 0:13", ""), true).unwrap_err().contains("ajouté en suivi par Marie Roy"));
 }
 
 #[test]

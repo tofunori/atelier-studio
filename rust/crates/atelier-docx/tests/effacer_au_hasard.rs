@@ -91,7 +91,7 @@ impl Maker {
                 format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"_S{id}\"/>{body}<w:bookmarkEnd w:id=\"{id}\"/>")
             }
             15 => format!("{}{}{}", FIELD.0, self.run(), FIELD.1),
-            16 => format!("<w:fldSimple w:instr=\" SEQ Figure \">{}</w:fldSimple>", self.run()),
+            16 => format!("<w:fldSimple w:instr=\" TITLE \">{}</w:fldSimple>", self.run()),
             17 => "<m:oMath><m:r><m:t>a=b</m:t></m:r></m:oMath>".into(),
             18 if !self.noted => {
                 self.noted = true;

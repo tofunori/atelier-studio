@@ -53,8 +53,8 @@ pub fn portee(outil: &str, action: &str) -> Option<Portee> {
             "atelier_docx",
             "edit" | "equation" | "insert_equation" | "insert_paragraph" | "join" | "split" | "comment"
             | "edit_comment" | "withdraw_comment" | "reply" | "format" | "link" | "insert_note" | "insert_figure"
-            | "replace_figure" | "delete_figure" | "move_figure" | "insert_row" | "delete_row" | "delete_table"
-            | "cite" | "bibliography",
+            | "insert_table" | "caption" | "replace_figure" | "delete_figure" | "move_figure" | "insert_row"
+            | "delete_row" | "delete_table" | "cite" | "bibliography",
         ) => Modifie,
         (
             "atelier_notebook",

@@ -15,8 +15,8 @@ use crate::review::{self, Decision};
 use crate::story::{Scope, local_index, parse_ref};
 use crate::structure::{has_section, is_range_mark, marker, own_mark};
 use crate::walk::{self, ParaRef, RevKind};
-use crate::xml::{self, W, W14, id_of, is_w, open_tag, w_attr, w_child, w_in};
-use crate::{DOCUMENT, Docx, DocxError, Result, Signature, edit, err, figure, table_move};
+use crate::xml::{self, W, W14, escape_text, id_of, is_w, open_tag, w_attr, w_child, w_in};
+use crate::{DOCUMENT, Docx, DocxError, Result, Signature, edit, err, figure, recount, table_move};
 use roxmltree::{Node, NodeId};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -41,11 +41,12 @@ impl Thing {
     }
 }
 
-/// Les blocs qui partent ensemble, voisins dans leur conteneur, et le rang
-/// parmi eux de celui qui porte l'objet.
+/// Les blocs qui partent ensemble, voisins dans leur conteneur, le rang parmi eux
+/// de celui qui porte l'objet, et le bloc à côté duquel ils vont.
 pub(crate) struct Picked<'a, 'i> {
     pub nodes: Vec<Node<'a, 'i>>,
     pub main: usize,
+    pub target: Node<'a, 'i>,
 }
 
 // ------------------------------------------------------------ écriture
@@ -103,6 +104,23 @@ pub(crate) fn deleted_run(src: &str, r: Node) -> String {
     }
     out.push_str("</w:r>");
     out
+}
+
+/// Les runs que montre un champ simple, s'il ne montre rien d'autre.
+pub(crate) fn field_runs<'a, 'i>(f: Node<'a, 'i>) -> Option<Vec<Node<'a, 'i>>> {
+    let kids: Vec<Node> = f.children().filter(|n| n.is_element() && !is_w(*n, "proofErr")).collect();
+    kids.iter().all(|k| is_w(*k, "r")).then_some(kids)
+}
+
+/// Un champ simple n'a pas sa place dans un `w:del` ni dans un `w:ins` : il y
+/// entre sous sa forme longue (début, code, séparateur, résultat, fin), la même
+/// pour Word. `shown` : ses runs, tels qu'ils s'y écrivent.
+pub(crate) fn long_field(src: &str, f: Node, shown: &str, del: bool) -> String {
+    let rpr = w_child(f, "r").map(|r| walk::plain_rpr(src, r)).unwrap_or_default();
+    let mark = |kind: &str| format!("<w:r>{rpr}<w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let code = escape_text(w_attr(f, "instr").unwrap_or_default());
+    let tag = if del { "delInstrText" } else { "instrText" };
+    format!("{}<w:r>{rpr}<w:{tag} xml:space=\"preserve\">{code}</w:{tag}></w:r>{}{shown}{}", mark("begin"), mark("separate"), mark("end"))
 }
 
 /// Propriétés du paragraphe avec un suivi sur sa marque, à la place de ceux
@@ -192,7 +210,8 @@ impl Copier<'_> {
 
     /// `node` tel que le porte cette copie : les dessins et les paragraphes de
     /// la copie ajoutée ont un numéro à eux ; de la copie barrée partent les
-    /// mises en forme en attente, et ce qu'une équation portait en suivi.
+    /// mises en forme en attente, ce qu'une équation portait en suivi, et le
+    /// signet que citent les renvois à son numéro.
     fn copy(&mut self, node: Node) -> Result<String> {
         let mut edits: Edits = Vec::new();
         let mut done = 0;
@@ -204,6 +223,7 @@ impl Copier<'_> {
                 let plan = match change_kind(n).as_deref() {
                     Some("format") => vec![(n.range(), String::new())],
                     Some("ins" | "del") => review::plan(self.src, n, Decision::Reject)?,
+                    _ if is_w(n, "bookmarkStart") || is_w(n, "bookmarkEnd") => vec![(n.range(), String::new())],
                     _ => continue,
                 };
                 done = plan.iter().map(|(r, _)| r.end).max().unwrap_or(done);
@@ -243,6 +263,13 @@ impl Copier<'_> {
             }
             if is_equation(c) && !added_by(c, &self.sig.author) {
                 wrap.push_str(&self.copy(c)?);
+                continue;
+            }
+            if is_w(c, "fldSimple")
+                && let Some(runs) = field_runs(c)
+            {
+                let shown = runs.into_iter().map(|r| self.run(r)).collect::<Result<String>>()?;
+                wrap.push_str(&long_field(self.src, c, &shown, self.del));
                 continue;
             }
             if is_w(c, "del") {
@@ -363,7 +390,7 @@ pub(crate) fn wholly<'a>(p: Node<'a, '_>, kind: &str, author: &str) -> Option<&'
 
 /// Bloc entièrement ajouté en suivi par `sig` : il se déplace tel quel, sans
 /// nouveau suivi.
-fn own_addition(b: Node, sig: &Signature) -> bool {
+pub(crate) fn own_addition(b: Node, sig: &Signature) -> bool {
     if is_w(b, "tbl") {
         return rows_of(b).iter().all(|tr| own_row(*tr, sig));
     }
@@ -420,9 +447,10 @@ fn check(blocks: &[Node], [_, this, it]: [&str; 3], sig: &Signature) -> Result<(
     Ok(())
 }
 
-/// Déplace les blocs que `pick` trouve autour du paragraphe `paragraph` du
-/// corps, devant le paragraphe `to` (ou juste `after` lui) ; il reçoit le rang
-/// de ces deux paragraphes. Rend le nouveau rang de l'objet et les suivis créés.
+/// Déplace les blocs que `pick` trouve autour du paragraphe `paragraph` du corps,
+/// devant celui qu'il trouve au paragraphe `to` (ou juste `after` lui) ; il reçoit
+/// le rang de ces deux paragraphes. Rend le nouveau rang de l'objet et les suivis
+/// créés.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn move_blocks(docx: &mut Docx, thing: Thing, paragraph: &str, to: &str, after: bool, tracked: bool, sig: &Signature, pick: impl for<'a, 'i> FnOnce(&DocModel, &[ParaRef<'a, 'i>], usize, usize) -> Result<Picked<'a, 'i>>) -> Result<Value> {
     let words @ [the, this, it] = thing.words();
@@ -437,8 +465,7 @@ pub(crate) fn move_blocks(docx: &mut Docx, thing: Thing, paragraph: &str, to: &s
     let paras = walk::paragraphs_in(&doc, &Scope::Body);
     let rank = |local: &str, name: &str| local_index(&paras, local).ok_or_else(|| DocxError(format!("paragraphe {name} introuvable")));
     let (from, dest) = (rank(&from.local, paragraph)?, rank(&dest.local, to)?);
-    let Picked { nodes, main } = pick(&model, &paras, from, dest)?;
-    let target = paras[dest].node;
+    let Picked { nodes, main, target } = pick(&model, &paras, from, dest)?;
     let (first, last) = (nodes[0], nodes[nodes.len() - 1]);
     let span = first.range().start..last.range().end;
     let at = if after { target.range().end } else { target.range().start };
@@ -632,11 +659,14 @@ impl<'a, 'i> Move<'a, 'i> {
         (out.is_empty() || old.len() == new.len()).then_some(out)
     }
 
-    /// Le texte et les images que le geste a barrés, ou ajoutés, case par case.
+    /// Le texte et les images que le geste a barrés, ou ajoutés, case par case,
+    /// sans les numéros qui ont suivi.
     fn said(&self, blocks: &[Node], kind: &str) -> String {
         let mut out = String::new();
+        let numbers: Vec<Range<usize>> = blocks.iter().flat_map(|b| recount::told(*b)).collect();
         for (b, n) in blocks.iter().flat_map(|b| b.descendants().map(move |n| (*b, n))) {
             let text = match n.tag_name().name() {
+                "t" | "delText" if numbers.iter().any(|r| r.contains(&n.range().start)) => continue,
                 "tr" => "\n",
                 "tc" => "\t",
                 "t" | "delText" => n.text().unwrap_or_default(),

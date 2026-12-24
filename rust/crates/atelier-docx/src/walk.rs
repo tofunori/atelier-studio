@@ -4,6 +4,7 @@
 //! référence au run XML qui permettra de le retoucher.
 
 use crate::math::{self, View};
+use crate::numbered::Number;
 use crate::story::Scope;
 use crate::xml::{M, R, W, id_of, inner_range, is_w, start_tag, w_attr, w_child};
 use roxmltree::{Document, Node, NodeId};
@@ -139,8 +140,8 @@ pub struct Piece {
     /// Objet ou champ entier, supprimable d'un bloc (figure, appel de note,
     /// citation, équation) : sa position dans le XML.
     pub unit: Option<Range<usize>>,
-    /// Objet ajouté en suivi : auteur de l'insertion qui l'enveloppe. Son
-    /// auteur l'efface sans trace ; un autre doit refuser l'ajout.
+    /// Objet ou champ ajouté en suivi : auteur de l'insertion qui l'enveloppe.
+    /// Son auteur l'efface sans trace ; un autre doit refuser l'ajout.
     pub unit_ins: Option<String>,
     /// Image : relation vers le fichier, taille affichée.
     pub media: Option<Media>,
@@ -149,6 +150,8 @@ pub struct Piece {
     pub page_break: bool,
     /// Résultat d'une citation Zotero : son `citationID`.
     pub cite: Option<String>,
+    /// Résultat d'un numéro ou d'un renvoi : le code du champ (`SEQ Figure`).
+    pub code: Option<String>,
     /// Équation retouchée en suivi à l'intérieur : les marques de cette
     /// version (identifiant, texte touché), `rev` étant la première.
     pub inner_revs: Vec<(u32, String)>,
@@ -168,6 +171,8 @@ pub struct Formula {
     pub display: bool,
     /// Sa place dans le XML.
     pub at: Range<usize>,
+    /// Son numéro, contre la marge.
+    pub number: Option<Number>,
 }
 
 /// Un lien : un `w:hyperlink`, ou un champ `HYPERLINK` (Word en fait un quand
@@ -378,6 +383,11 @@ fn classify_field(instr: &str) -> String {
     t.split_whitespace().next().unwrap_or("champ").to_lowercase()
 }
 
+/// Un champ qui montre un numéro, ou qui en cite un.
+fn counts(kind: &str) -> bool {
+    ["seq", "styleref", "ref", "pageref"].contains(&kind)
+}
+
 struct Ctx<'s> {
     src: &'s str,
     revs: Vec<(RevKind, u32)>,
@@ -422,7 +432,14 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     let ns = node.tag_name().namespace();
     let name = node.tag_name().name();
     if ns == Some(M) && (name == "oMath" || name == "oMathPara") {
-        let formula = |latex: String| Some(Formula { latex, display: name == "oMathPara", at: node.range() });
+        let src = ctx.src;
+        // Ce qu'elle est dans une version : sa formule, et le code qui compte son numéro.
+        let formula = |view: View| {
+            let number = math::seen(view, || Number::read(src, node));
+            let code = number.as_ref().and_then(|n| n.code.clone());
+            let latex = math::to_latex_view(node, if view == View::Before { view } else { View::Now });
+            (Some(Formula { latex, display: name == "oMathPara", at: node.range(), number }), code)
+        };
         let inner = if ctx.revs.is_empty() { math::inner_revisions(node) } else { Vec::new() };
         if !inner.is_empty() {
             // Retouchée en suivi à l'intérieur (comme Word le note) : l'ancienne
@@ -437,7 +454,7 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                 let mine: Vec<(u32, String)> = inner.iter().filter(|r| !both || r.kind == kind.name()).map(|r| (r.id, r.text.clone())).collect();
                 push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
                 let last = out.pieces.last_mut().expect("morceau poussé");
-                last.math = formula(math::to_latex_view(node, view));
+                (last.math, last.code) = formula(view);
                 // Sans marque de ce genre, la version porte la première de toutes.
                 last.rev = Some((kind, mine.first().map_or(inner[0].id, |(id, _)| *id)));
                 last.inner_revs = mine;
@@ -448,10 +465,9 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             }
             return;
         }
-        let text: String = node.descendants().filter(|n| n.tag_name().namespace() == Some(M) && n.tag_name().name() == "t").filter_map(|n| n.text()).collect();
-        push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
+        push(ctx, state, out, math::text_view(node, View::Both), Kind::Object("équation".into()), Fmt::default(), None);
         if let Some(last) = out.pieces.last_mut() {
-            last.math = formula(math::to_latex(node));
+            (last.math, last.code) = formula(View::Both);
             if ctx.revs.is_empty() && ctx.top == node.range() {
                 last.unit = Some(node.range());
             } else if ctx.revs.len() == 1 && ctx.revs[0].0 == RevKind::Ins {
@@ -510,6 +526,9 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             for c in node.children().filter(|n| n.is_element()) {
                 visit(c, ctx, state, out);
             }
+            if counts(ctx.simple_field.as_deref().unwrap_or_default()) {
+                out.pieces[first..].iter_mut().for_each(|p| p.code = w_attr(node, "instr").map(str::to_string));
+            }
             ctx.simple_field = prev;
             if ctx.revs.is_empty() && ctx.simple_field.is_none() && state.fields.is_empty() {
                 for p in &mut out.pieces[first..] {
@@ -544,7 +563,7 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     let mut whole = false;
     // Élément de la figure dans le run (dessin, image VML, contenu alternatif).
     let mut object: Option<Range<usize>> = None;
-    let mut field_unit: Option<Range<usize>> = None;
+    let mut field_unit: Option<(Range<usize>, Option<String>)> = None;
     // Dessins du run : (nœud, rang du morceau local devant lequel il est ancré, morceau à lui).
     let mut drawn: Vec<(roxmltree::NodeId, usize, bool)> = Vec::new();
     for c in r.children().filter(|n| n.is_element()) {
@@ -601,7 +620,7 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                         begin: r.range().start,
                         parent: r.parent().map(|p| p.id()),
                         first_piece: out.pieces.len(),
-                        clean: ctx.revs.is_empty() && ctx.simple_field.is_none(),
+                        clean: (ctx.revs.is_empty() || in_ins) && ctx.simple_field.is_none(),
                         cite: None,
                         link: None,
                     }),
@@ -614,14 +633,22 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                         }
                     }
                     Some("end") => {
+                        // Son début et sa fin ont le même parent : il est tout
+                        // entier dans le même ajout suivi, ou hors de tous.
                         if let Some(f) = state.fields.pop()
-                            && state.fields.is_empty() && f.clean && ctx.revs.is_empty() && f.parent == r.parent().map(|p| p.id()) && f.first_piece <= out.pieces.len() {
+                            && state.fields.is_empty() && f.clean && f.parent == r.parent().map(|p| p.id()) && f.first_piece <= out.pieces.len() {
+                                let whole = f.begin..r.range().end;
+                                // Seul dans son ajout, il part avec lui.
+                                let ins = r.parent().filter(|w| in_ins && w.first_element_child().is_some_and(|n| n.range().start == whole.start) && w.last_element_child() == Some(r));
+                                let unit = ins.map_or(whole, |w| w.range());
+                                let by = in_ins.then(|| ctx.rev_authors[0].clone());
                                 for p in &mut out.pieces[f.first_piece..] {
-                                    p.unit = Some(f.begin..r.range().end);
+                                    p.unit = Some(unit.clone());
+                                    p.unit_ins.clone_from(&by);
                                     p.lock = None;
                                 }
                                 // Les morceaux du résultat sont poussés après ce run : voir plus bas.
-                                field_unit = Some(f.begin..r.range().end);
+                                field_unit = Some((unit, by));
                             }
                     }
                     _ => {}
@@ -723,6 +750,9 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
         push(ctx, state, out, text, kind, fmt.clone(), run_ref);
         let last = out.pieces.last_mut().unwrap();
         last.cite = cite;
+        if ctx.simple_field.is_none() {
+            last.code = state.fields.first().filter(|f| counts(&f.kind)).map(|f| f.instr.clone());
+        }
         if let Some(link) = state.fields.iter().rev().find_map(|f| f.link.clone()) {
             last.link = Some(link);
         }
@@ -741,8 +771,9 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             last.unit = Some(parent.map_or(r.range(), |w| w.range()));
             last.unit_ins = Some(ctx.rev_authors[0].clone());
         }
-        if let Some(u) = &field_unit {
-            last.unit = Some(u.clone());
+        if let Some((unit, by)) = &field_unit {
+            last.unit = Some(unit.clone());
+            last.unit_ins.clone_from(by);
         }
         if whole && last.unit.is_none() && last.media.is_some() {
             last.lock = Some(if let Some(f) = &ctx.simple_field {
@@ -822,6 +853,7 @@ fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fm
         math: None,
         page_break: false,
         cite: None,
+        code: None,
         inner_revs: Vec::new(),
         lock: None,
         link: ctx.link.clone(),
@@ -837,7 +869,13 @@ pub fn mark_rev<'a, 'i>(p: Node<'a, 'i>) -> Option<(RevKind, u32, Node<'a, 'i>)>
 /// Mise en forme de la marque de paragraphe (`w:pPr/w:rPr`), en XML et sans
 /// ses suivis : Word la donne à la frappe d'un paragraphe vide.
 pub(crate) fn mark_rpr(src: &str, p: Node) -> String {
-    let Some(rpr) = w_child(p, "pPr").and_then(|n| w_child(n, "rPr")) else { return String::new() };
+    w_child(p, "pPr").map(|n| plain_rpr(src, n)).unwrap_or_default()
+}
+
+/// Le `w:rPr` de `n`, un run ou les propriétés d'un paragraphe, sans ses suivis ;
+/// vide s'il n'y reste rien.
+pub(crate) fn plain_rpr(src: &str, n: Node) -> String {
+    let Some(rpr) = w_child(n, "rPr") else { return String::new() };
     let kids: String = rpr.children().filter(|n| n.is_element() && RevKind::of(*n).is_none() && !is_w(*n, "rPrChange")).map(|n| &src[n.range()]).collect();
     if kids.is_empty() { kids } else { format!("<w:rPr>{kids}</w:rPr>") }
 }

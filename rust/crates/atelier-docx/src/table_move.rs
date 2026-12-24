@@ -2,8 +2,8 @@
 //! déplacer d'un bloc (`moving`), et retrouver un déplacement fait en suivi,
 //! dans Atelier ou dans Word, pour le présenter et le décider d'un seul geste.
 
+use crate::caption::{Head, Kind};
 use crate::erase::{neighbour, row_rev, rows_of};
-use crate::figure::numbered;
 use crate::model::change_kind;
 use crate::moving::{Move, Picked, Thing, is_blank, laid, move_blocks, own_runs, wholly};
 use crate::structure::mark_struck;
@@ -17,22 +17,21 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// Ce que montre un tableau déplacé en suivi : le texte de son geste.
 pub(crate) const MOVED: &str = "tableau déplacé";
 
-const TABLE: [&str; 6] = ["tableau", "table", "tab.", "tabelle", "tabla", "tabela"];
-
 /// Déplace le tableau où se trouve le paragraphe `paragraph`, avec sa légende,
 /// devant le paragraphe `to` (ou juste `after` lui). Emboîté dans un autre, il
 /// reste dans sa cellule : `to` dit lequel des deux on déplace.
 pub fn move_table(docx: &mut Docx, paragraph: &str, to: &str, after: bool, tracked: bool, sig: &Signature) -> Result<Value> {
     let sheet = docx.sheet()?;
     move_blocks(docx, Thing::Table, paragraph, to, after, tracked, sig, |_, paras, from, dest| {
+        let target = paras[dest].node;
         let around: Vec<Node> = paras[from].node.ancestors().skip(1).filter(|n| is_w(*n, "tbl")).collect();
-        let Some(&tbl) = around.iter().find(|t| t.parent() == paras[dest].node.parent()).or(around.first()) else {
+        let Some(&tbl) = around.iter().find(|t| t.parent() == target.parent()).or(around.first()) else {
             return err(format!("le paragraphe {paragraph} n'est pas dans un tableau"));
         };
         Ok(match caption_of(tbl, &sheet.captions) {
-            Some(("above", p)) => Picked { nodes: vec![p, tbl], main: 1 },
-            Some((_, p)) => Picked { nodes: vec![tbl, p], main: 0 },
-            None => Picked { nodes: vec![tbl], main: 0 },
+            Some(("above", p)) => Picked { nodes: vec![p, tbl], main: 1, target },
+            Some((_, p)) => Picked { nodes: vec![tbl, p], main: 0, target },
+            None => Picked { nodes: vec![tbl], main: 0, target },
         })
     })
 }
@@ -64,10 +63,11 @@ pub(crate) fn caption_of<'a, 'i>(tbl: Node<'a, 'i>, styles: &HashSet<String>) ->
     beside(tbl, below).filter(|p| is_caption(*p, tbl, styles)).map(|p| (if below { "below" } else { "above" }, p))
 }
 
-/// Le paragraphe `p`, voisin du tableau `tbl`, peut-il être sa légende ?
+/// Le paragraphe `p`, voisin du tableau `tbl`, peut-il être sa légende ? Un tableau
+/// barré n'en a plus.
 fn is_caption(p: Node, tbl: Node, styles: &HashSet<String>) -> bool {
     let drawn = |n: Node| n.descendants().any(|d| is_w(d, "drawing") || is_w(d, "pict"));
-    if !is_w(p, "p") || !is_w(tbl, "tbl") || mark_struck(p) || drawn(p) {
+    if !is_w(p, "p") || !is_w(tbl, "tbl") || mark_struck(p) || drawn(p) || rows_of(tbl).iter().all(|tr| row_rev(*tr, "del").is_some()) {
         return false;
     }
     let styled = w_in(w_child(p, "pPr"), "pStyle").and_then(|n| w_attr(n, "val")).is_some_and(|s| styles.contains(s));
@@ -76,13 +76,13 @@ fn is_caption(p: Node, tbl: Node, styles: &HashSet<String>) -> bool {
     if text.trim().is_empty() {
         return false;
     }
-    if numbered(&text, &TABLE, !styled) {
-        return true;
-    }
-    // Une planche de figures rangées dans un tableau se légende « Figure 3 ».
-    let figure = numbered(&text, &crate::figure::FIGURE, !styled);
     let under = |n: Node| is_w(n, "p") && drawn(n);
-    if figure { drawn(tbl) } else { styled && !beside(p, false).is_some_and(under) }
+    match Head::typed(&text, styled).map(|h| h.kind) {
+        Some(Kind::Table) => true,
+        // Une planche de figures rangées dans un tableau se légende « Figure 3 ».
+        Some(Kind::Figure) => drawn(tbl),
+        _ => styled && !beside(p, false).is_some_and(under),
+    }
 }
 
 // ------------------------------------------------- déplacement en suivi

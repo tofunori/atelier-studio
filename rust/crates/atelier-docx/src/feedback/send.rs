@@ -82,7 +82,7 @@ fn play(docx: &mut Docx, plan: &Plan, sig: &Signature) -> Result<()> {
     let id = |p: usize| format!("p{p}");
     let mut steps: Vec<((usize, usize), Vec<Op>)> = Vec::new();
     for (p, latex) in &plan.equations {
-        steps.push(((sown.old[*p], 0), vec![Op::ReplaceMath { paragraph: id(sown.old[*p]), index: 0, latex: latex.clone(), display: None }]));
+        steps.push(((sown.old[*p], 0), vec![Op::ReplaceMath { paragraph: id(sown.old[*p]), index: 0, latex: latex.clone(), stand: Default::default() }]));
     }
     let write = |(p, at): (usize, usize), paragraphs: &[Vec<RunIn>]| Op::InsertRuns { paragraph: id(p), at, paragraphs: paragraphs.to_vec() };
     for (k, (_, new)) in plan.fresh.iter().enumerate() {

@@ -7,7 +7,10 @@
 - Ce qui en vient : les règles de comptage des listes mesurées dans Word pour
   Windows (`crates/doc/src/numbering.rs`), réécrites dans `src/lists.rs` ;
   le sort des cellules fusionnées quand on ajoute, retire ou fractionne
-  (`crates/doc/src/table.rs`), réécrit dans `src/table_draft.rs`.
+  (`crates/doc/src/table.rs`), réécrit dans `src/table_draft.rs` ; le compte des
+  numéros de figures et de tableaux, mesuré dans Word pour Windows, et la façon
+  dont Word pose une légende (`crates/engine/src/cmd/references/fields.rs`),
+  réécrits dans `src/recount.rs` et `src/caption_edit.rs`.
 
 ```
 MIT License

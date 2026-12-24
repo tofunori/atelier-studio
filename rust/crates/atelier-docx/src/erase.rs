@@ -15,7 +15,7 @@
 //! et les bornes de commentaires et de signets restent.
 
 use crate::edit::{self, Fill, Target, rev_attrs, run_len, run_starts, span_edits, target_at};
-use crate::moving::deleted_run;
+use crate::moving::{deleted_run, field_runs, long_field};
 use crate::math::{View, added_by, is_equation};
 use crate::paste::{self, Ink, RunIn};
 use crate::review::{Kept, kept, kept_but, math_before};
@@ -23,7 +23,7 @@ use crate::story::{local_index, parse_ref, ranked};
 use crate::structure::{has_section, holds, is_anchor, is_idle, is_range_mark, mark_struck, marker, merged_ppr, own_mark, reads, strike_mark};
 use crate::tables;
 use crate::walk::{self, ParaRef, RevKind, content_after_ppr};
-use crate::xml::{self, escape_text, inner_range, is_w, open_tag, w_attr, w_child};
+use crate::xml::{self, inner_range, is_w, open_tag, w_attr, w_child};
 use crate::{Docx, DocxError, Result, Signature, err};
 use roxmltree::{Node, NodeId};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -251,26 +251,12 @@ impl Pen<'_> {
             return (seen && !self.fixed.contains(&c.id())).then(|| deleted_run(self.src, c));
         }
         if is_w(c, "fldSimple") {
-            return self.long_field(c);
+            let shown: String = field_runs(c)?.iter().map(|r| deleted_run(self.src, *r)).collect();
+            return Some(long_field(self.src, c, &shown, true));
         }
         // Barrer une équation qu'il a retouchée barre celle d'avant lui : ses
         // propres signes partent sans trace, comme ceux d'un texte.
         (is_equation(c) && !self.own(c)).then(|| math_before(self.src, c, &self.sig.author).unwrap_or_else(|_| self.src[c.range()].to_string()))
-    }
-
-    /// Un champ simple n'a pas sa place dans un `w:del` : il y entre sous sa
-    /// forme longue (début, code, séparateur, résultat, fin), la même pour
-    /// Word.
-    fn long_field(&self, f: Node) -> Option<String> {
-        let kids: Vec<Node> = f.children().filter(|n| n.is_element() && !is_w(*n, "proofErr")).collect();
-        if !kids.iter().all(|k| is_w(*k, "r")) {
-            return None;
-        }
-        let rpr = kids.first().and_then(|r| w_child(*r, "rPr")).map_or("", |n| &self.src[n.range()]);
-        let mark = |kind: &str| format!("<w:r>{rpr}<w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
-        let code = escape_text(w_attr(f, "instr").unwrap_or_default());
-        let shown: String = kids.iter().map(|r| deleted_run(self.src, *r)).collect();
-        Some(format!("{}<w:r>{rpr}<w:delInstrText xml:space=\"preserve\">{code}</w:delInstrText></w:r>{}{shown}{}", mark("begin"), mark("separate"), mark("end")))
     }
 
     /// Son propre ajout, qui part sans trace : un `w:ins`, ou une équation
