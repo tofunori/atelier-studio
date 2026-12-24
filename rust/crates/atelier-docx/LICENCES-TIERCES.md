@@ -10,7 +10,9 @@
   (`crates/doc/src/table.rs`), réécrit dans `src/table_draft.rs` ; le compte des
   numéros de figures et de tableaux, mesuré dans Word pour Windows, et la façon
   dont Word pose une légende (`crates/engine/src/cmd/references/fields.rs`),
-  réécrits dans `src/recount.rs` et `src/caption_edit.rs`.
+  réécrits dans `src/recount.rs` et `src/caption_edit.rs` ; ce qu'une table des
+  matières retient et comment elle l'écrit
+  (`crates/engine/src/cmd/references/toc.rs`), réécrit dans `src/toc.rs`.
 
 ```
 MIT License

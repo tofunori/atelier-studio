@@ -5,6 +5,7 @@ declare global {
   var __atelierKeys: (text: string) => string;
   var AtelierCsv: import('./csv_table').AtelierCsvApi;
   var AtelierDocxCaret: import('./docx_caret').DocxCaretApi;
+  var AtelierDocxTabs: import('./docx_tabs').DocxTabsApi;
   var AtelierDocxMarks: import('./docx_marks').DocxMarksApi;
   var AtelierDocxSpacing: import('./docx_spacing').DocxSpacingApi;
   var AtelierDocxWrap: import('./docx_wrap').DocxWrapApi;
@@ -21,6 +22,7 @@ declare global {
   var AtelierDocxMath: import('./docx_math').DocxMathApi;
   var AtelierDocxEquation: import('./docx_equation').DocxEquationApi;
   var AtelierDocxCaptions: import('./docx_captions').DocxCaptionsApi;
+  var AtelierDocxToc: import('./docx_toc').DocxTocApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;

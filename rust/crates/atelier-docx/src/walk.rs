@@ -3,6 +3,7 @@
 //! leurs commentaires actifs et, pour le texte simple hors suivi, la
 //! référence au run XML qui permettra de le retoucher.
 
+use crate::layout::Ptab;
 use crate::math::{self, View};
 use crate::numbered::Number;
 use crate::story::Scope;
@@ -148,6 +149,8 @@ pub struct Piece {
     pub math: Option<Formula>,
     /// Saut de page (ou de colonne) forcé : `w:br w:type="page"`.
     pub page_break: bool,
+    /// Tabulation de position : où elle va.
+    pub ptab: Option<Ptab>,
     /// Résultat d'une citation Zotero : son `citationID`.
     pub cite: Option<String>,
     /// Résultat d'un numéro ou d'un renvoi : le code du champ (`SEQ Figure`).
@@ -559,6 +562,7 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     let in_ins = ctx.revs.len() == 1 && ctx.revs[0].0 == RevKind::Ins;
     let mut simple = (ctx.revs.is_empty() || in_ins) && ctx.simple_field.is_none() && state.fields.is_empty() && ctx.editable_parent;
     let mut pieces: Vec<(String, Kind, Option<usize>)> = Vec::new();
+    let mut ptabs: Vec<(usize, Ptab)> = Vec::new();
     let mut media = None;
     let mut whole = false;
     // Élément de la figure dans le run (dessin, image VML, contenu alternatif).
@@ -597,7 +601,10 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             "rPr" => continue,
             "t" | "delText" => Some(Tok::Text(c.text().unwrap_or("").to_string())),
             "tab" => Some(Tok::Tab),
-            "ptab" => Some(Tok::Ptab(ctx.src[c.range()].to_string())),
+            "ptab" => {
+                ptabs.push((pieces.len(), Ptab::read(c)));
+                Some(Tok::Ptab(ctx.src[c.range()].to_string()))
+            }
             "br" => match w_attr(c, "type") {
                 Some("page") | Some("column") => {
                     simple = false;
@@ -757,6 +764,7 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             last.link = Some(link);
         }
         last.page_break = forced;
+        last.ptab = ptabs.iter().find(|(at, _)| *at == local).map(|(_, p)| p.clone());
         last.media = media.clone();
         // Objet seul dans son run, hors suivi et hors champ : supprimable.
         // La marque de saut de page que Word note au rendu (`lastRenderedPageBreak`)
@@ -852,6 +860,7 @@ fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fm
         media: None,
         math: None,
         page_break: false,
+        ptab: None,
         cite: None,
         code: None,
         inner_revs: Vec::new(),

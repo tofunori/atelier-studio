@@ -86,10 +86,57 @@ pub struct Look {
     /// Pas d'espace entre paragraphes du même style.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub contextual: bool,
+    /// Taquets de tabulation, de gauche à droite.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<Tab>,
     /// Souligné par le style : chaque segment le dit lui-même (`Segment::u`),
     /// un trait posé sur tout le bloc ne se retirerait plus par endroits.
     #[serde(skip)]
     pub u: bool,
+}
+
+/// Tabulation de position (`w:ptab`) : elle va au bord ou au milieu de la
+/// colonne, sans regarder les taquets.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Ptab {
+    /// `center` ou `right` ; absent : au bord gauche.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<&'static str>,
+    /// La colonne se compte entre les retraits du paragraphe, et non entre
+    /// les marges.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub indent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leader: Option<&'static str>,
+}
+
+impl Ptab {
+    pub(crate) fn read(n: Node) -> Ptab {
+        Ptab {
+            align: ["center", "right"].into_iter().find(|a| w_attr(n, "alignment") == Some(a)),
+            indent: w_attr(n, "relativeTo") == Some("indent"),
+            leader: leader(n),
+        }
+    }
+}
+
+/// Ce qui remplit le vide avant un taquet (`w:leader`).
+fn leader(n: Node) -> Option<&'static str> {
+    ["dot", "hyphen", "underscore", "heavy", "middleDot"].into_iter().find(|l| w_attr(n, "leader") == Some(l))
+}
+
+/// Taquet de tabulation : où elle s'arrête, et comment le texte s'y tient.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tab {
+    /// En points, depuis la marge et non depuis le retrait.
+    pub pos: f32,
+    /// `center`, `right`, `decimal` ou `bar` ; absent : le texte part de là.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<&'static str>,
+    /// Ce qui remplit le vide avant lui : `dot`, `hyphen`, `underscore`,
+    /// `heavy` ou `middleDot`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leader: Option<&'static str>,
 }
 
 /// Espace automatique, en points, quel que soit le corps du texte.
@@ -114,6 +161,8 @@ pub(crate) struct Partial {
     keep_lines: Option<bool>,
     page_break_before: Option<bool>,
     widow: Option<bool>,
+    /// Taquets, chacun à sa place ; `None` : celui qu'on y recevait est retiré.
+    tabs: Vec<(f32, Option<Tab>)>,
     run: Run,
 }
 
@@ -161,6 +210,9 @@ impl Partial {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
         take!(align, before, after, before_auto, after_auto, line, left, right, first, contextual, no_ln, keep_next, keep_lines, page_break_before, widow);
+        // Les taquets s'ajoutent à ceux qu'on reçoit ; à la même place, le nouveau.
+        self.tabs.retain(|(had, _)| !o.tabs.iter().any(|(pos, _)| (pos - had).abs() < 0.5));
+        self.tabs.extend(o.tabs.iter().cloned());
         self.run.over(&o.run);
     }
 
@@ -181,6 +233,8 @@ impl Partial {
         };
         // L'espace automatique l'emporte sur celui qu'on écrit à côté.
         let (before_auto, after_auto) = (self.before_auto == Some(true), self.after_auto == Some(true));
+        let mut tabs: Vec<Tab> = self.tabs.iter().filter_map(|(_, tab)| tab.clone()).collect();
+        tabs.sort_by(|a, b| a.pos.total_cmp(&b.pos));
         Look {
             align: self.align.clone(),
             before: if before_auto { Some(AUTO) } else { self.before },
@@ -210,6 +264,7 @@ impl Partial {
             // Word contrôle les veuves sauf réglage contraire.
             widow_off: self.widow == Some(false),
             contextual: self.contextual.unwrap_or(false),
+            tabs,
         }
     }
 }
@@ -226,6 +281,24 @@ pub(crate) fn indents(ppr: Node) -> [Option<f32>; 3] {
         twips(i, "right").or_else(|| twips(i, "end")),
         twips(i, "hanging").map(|h| -h).or_else(|| twips(i, "firstLine")),
     ]
+}
+
+/// Taquets d'un `w:pPr` (`w:tabs`), chacun à sa place ; `None` : retiré.
+pub(crate) fn tabs_of(ppr: Node) -> Vec<(f32, Option<Tab>)> {
+    let Some(tabs) = w_child(ppr, "tabs") else { return Vec::new() };
+    let read = |t: Node| {
+        let pos = twips(t, "pos").filter(|p| p.is_finite())?;
+        let align = match w_attr(t, "val") {
+            Some("clear") => return Some((pos, None)),
+            Some("center") => Some("center"),
+            Some("right" | "end") => Some("right"),
+            Some("decimal") => Some("decimal"),
+            Some("bar") => Some("bar"),
+            _ => None,
+        };
+        Some((pos, Some(Tab { pos, align, leader: leader(t) })))
+    };
+    tabs.children().filter(|t| is_w(*t, "tab")).filter_map(read).collect()
 }
 
 /// Une propriété à bascule : mise, retirée (`w:val="0"`), ou absente.
@@ -332,6 +405,7 @@ pub(crate) fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) ->
     p.keep_lines = on(w_child(n, "keepLines"));
     p.page_break_before = on(w_child(n, "pageBreakBefore"));
     p.widow = on(w_child(n, "widowControl"));
+    p.tabs = tabs_of(n);
     p
 }
 
@@ -450,8 +524,11 @@ impl Styles {
         None
     }
 
+    /// Le style d'un paragraphe. Un nom que le document ne définit pas vaut le
+    /// style par défaut, comme chez Word.
     fn style_of<'a>(&'a self, ppr: Option<Node<'a, '_>>) -> Option<&'a str> {
-        ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).or(self.default_para.as_deref())
+        let named = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val"));
+        named.filter(|id| self.by_id.contains_key(*id)).or(self.default_para.as_deref())
     }
 
     /// Liste (`w:numId`) et niveau d'un paragraphe : les siens, sinon ceux de
@@ -608,11 +685,15 @@ pub struct Compat {
     /// lieu que le plus grand l'emporte.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sums: bool,
+    /// Là où le paragraphe n'a pas de taquet, Word en compte un tous les `tab`
+    /// points ; absent : tous les 36.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<f32>,
 }
 
 impl Default for Compat {
     fn default() -> Self {
-        Compat { mode: 12, sums: false }
+        Compat { mode: 12, sums: false, tab: None }
     }
 }
 
@@ -621,14 +702,15 @@ impl Compat {
         Ok(Self::read(&docx.part(SETTINGS)?.unwrap_or_default()))
     }
 
-    /// Deux balises, cherchées sans analyser la partie : elle est relue à
+    /// Trois balises, cherchées sans analyser la partie : elle est relue à
     /// chaque changement du document, et Word y range ses milliers de sessions.
     fn read(settings: &str) -> Self {
         let tags = |name: &'static str| settings.split(name).skip(1).filter_map(|s| s.split_once('>')).map(|(tag, _)| tag);
         let val = |tag: &str| Some(tag.split_once("w:val=\"")?.1.split_once('"')?.0.to_string());
         let mode = tags("<w:compatSetting ").find(|t| t.contains("\"compatibilityMode\"")).and_then(val).and_then(|v| v.parse().ok());
         let sums = tags("<w:doNotUseHTMLParagraphAutoSpacing").next().is_some_and(|t| val(t).is_none_or(|v| !matches!(v.as_str(), "0" | "false" | "off")));
-        Compat { mode: mode.unwrap_or(12), sums }
+        let tab = tags("<w:defaultTabStop ").next().and_then(val).and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 20.0);
+        Compat { mode: mode.unwrap_or(12), sums, tab: tab.filter(|t| *t > 1.0 && t.is_finite() && *t != 36.0) }
     }
 
     /// Word 2013 et suivants posent le bord d'un tableau sur la marge ; avant

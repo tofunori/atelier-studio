@@ -342,7 +342,7 @@ impl Codes {
 }
 
 /// Le texte que porte un élément d'un run.
-fn said<'a>(n: Node<'a, '_>) -> Option<&'a str> {
+pub(crate) fn said<'a>(n: Node<'a, '_>) -> Option<&'a str> {
     match n.tag_name().name() {
         "t" | "delText" => Some(n.text().unwrap_or_default()),
         "tab" | "ptab" => Some("\t"),

@@ -65,6 +65,8 @@
 
 
 
+
+
 /** Ce qu'un objet, ou plusieurs qui se suivent, écarte : `q`, le premier
  *  paragraphe touché, le bas de la place prise depuis son haut, et ce qu'il
  *  manque de texte au-dessus de `q`. */
@@ -691,6 +693,7 @@ function createDocxWrapApi() {
     const was = kept.get(p);
     if (was && was.key === key && !page.worn?.(p) && was.marks.every((m) => m.pad.isConnected && Math.abs(m.pad.getBoundingClientRect().right - box.left - m.x) < 0.6)) return false;
     let hurt = clear(p);
+    page.tabs?.(p);
     const marks         = [];
     let units = words(p);
     const n = units.length;
