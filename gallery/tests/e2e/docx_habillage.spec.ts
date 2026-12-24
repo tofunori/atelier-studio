@@ -1,24 +1,14 @@
 import {expect, type Page} from '@playwright/test';
-import {MOD, apart, beside, float, images, inline, lines, onScreen, para, run, sheets, shown, still, test, words} from './habillage.ts';
+import {apart, asNew, beside, cap, chips, float, images, inline, lines, onScreen, para, run, sheets, shown, still, take, test, toast, undo, words} from './habillage.ts';
 import {png} from './png.ts';
 
 // Panneau .docx, l'image dans le texte : les mots coulent autour d'elle comme
 // dans Word, la page ne dépend que du document, et un geste montre d'avance ce
 // que le document rendra.
 
-const chips = (page: Page) => page.locator('#paper .chip.fig[data-chip]:not(.del) img');
-const cap = (page: Page) => page.locator('body.fig-on #figui.on .fg-cap');
-const toast = (page: Page) => page.locator('#toast.show');
 const hole = (page: Page) => page.locator('#paper .d-hole');
 const wrapButton = (page: Page) => cap(page).getByRole('button', {name: /^Habillage/});
-const undo = (page: Page) => page.keyboard.press(`${MOD}+z`);
 
-async function take(page: Page, nth = 0) {
-  const img = chips(page).nth(nth);
-  await img.scrollIntoViewIfNeeded();
-  await img.click();
-  await expect(cap(page)).toBeVisible();
-}
 async function wrap(page: Page, name: string) {
   await wrapButton(page).click();
   await page.locator('.menu.show').getByRole('menuitem', {name, exact: true}).click();
@@ -31,14 +21,6 @@ async function carry(page: Page, nth: number, x: number, y: number, hold = 350) 
   await page.mouse.move(from[0] + 8, from[1] + 6, {steps: 2});
   await page.mouse.move(...to, {steps: 5});
   await page.waitForTimeout(hold);
-}
-/** Ce que montre la page est ce qu'elle montre en ouvrant le fichier. */
-async function asNew(page: Page, desk: {again: () => Promise<Page>}) {
-  await expect(page.locator('#ftSave')).toContainText('Enregistré');
-  await still(page);
-  const other = await desk.again();
-  expect(apart(await shown(page), await shown(other))).toEqual([]);
-  await other.close();
 }
 const right = (s: {x: number; w: number}) => s.x + s.w;
 const low = (s: {y: number; h: number}) => s.y + s.h;
