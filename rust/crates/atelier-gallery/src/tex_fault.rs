@@ -1675,17 +1675,11 @@ mod tests {
                 let place = fault.place.as_ref().map(|place| {
                     let name = place.file.trim_start_matches("./");
                     let text = files.iter().find(|(file, _)| *file == name).unwrap().1;
-                    let line: Vec<u16> = text
-                        .lines()
-                        .nth(place.line as usize - 1)
-                        .unwrap()
-                        .encode_utf16()
-                        .collect();
-                    format!(
-                        "{name}:{} «{}»",
-                        place.line,
-                        String::from_utf16(&line[place.from as usize..place.to as usize]).unwrap()
-                    )
+                    let line = text.lines().nth(place.line as usize - 1).unwrap();
+                    let line: Vec<u16> = line.encode_utf16().collect();
+                    let after = String::from_utf16(&line[place.from as usize..]).unwrap();
+                    assert!(after.starts_with(&place.word), "{after} : {}", place.word);
+                    format!("{name}:{} «{}»", place.line, place.word)
                 });
                 [
                     said(&fault.text),

@@ -1,5 +1,5 @@
 import type { DecorationSet } from "@codemirror/view";
-import type { Revision, StudioLineDiagnostic, StudioLinks } from "../../studio/core/editor_contract";
+import type { Revision, StudioLinks } from "../../studio/core/editor_contract";
 // studio_editor.mjs — CM6 engine wearing a CM5 façade, sized to exactly the
 // API surface latex_studio.html uses (inventoried 2026-07-07). Not a general
 // CM5 shim: methods the page doesn't call don't exist here.
@@ -60,7 +60,6 @@ import {monokaiInit} from "@uiw/codemirror-theme-monokai";
 import {gruvboxDarkInit} from "@uiw/codemirror-theme-gruvbox-dark";
 import {materialDarkInit} from "@uiw/codemirror-theme-material";
 import {solarizedDarkInit} from "@uiw/codemirror-theme-solarized";
-import {linter, lintGutter, setDiagnostics as setLintDiagnostics} from "@codemirror/lint";
 import {ghostAiExtension} from "./ghost_ai.ts";
 import {fluidText} from "./fluid_text.ts";
 import {endRoom} from "./end_room.ts";
@@ -70,7 +69,8 @@ import {isOnScreen, nearestPassage, passagesOf, reviewIsOpen, showPassage, stepP
 import {linkHover} from "./link_hover.ts";
 import {clickGesture} from "./click_gesture.ts";
 import {latexVisual, plainCaption} from "./latex_visual.ts";
-import {latex, latexOutline, latexStructureDiagnostics} from "./latex_lang/index.ts";
+import {latex, latexOutline} from "./latex_lang/index.ts";
+import {compileFaultsFound, latexFaults} from "./compile_faults.ts";
 import {clampPos, countColumn, cm5KeyToCm6, createOperationBatcher, languageKindFor, normalizeScrollTarget} from "./studio_compat.ts";
 
 export const Pass = Symbol("CodeMirror.Pass");
@@ -196,6 +196,7 @@ function normalizeThemeId(id: string) {
 // d'usine de CodeMirror sont plus spécifiques (&light/&dark) : d'où les
 // !important sur fond, bordure et taille.
 const UI_FONT = "var(--ui-font, -apple-system, BlinkMacSystemFont, sans-serif)";
+const CODE_FONT = "var(--code-font, ui-monospace, 'SF Mono', Menlo, monospace)";
 const CLOSE_ICON = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E\")";
 function chromeTheme(p, overlay: string, muted: string) {
   const hover = `color-mix(in srgb, ${p.fg} 8%, transparent)`;
@@ -224,7 +225,7 @@ function chromeTheme(p, overlay: string, muted: string) {
     ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {background: `${hover} !important`, color: `${p.fg} !important`},
     ".cm-tooltip.cm-tooltip-autocomplete > ul > completion-section": {borderBottom: "0", padding: "4px 8px", fontSize: "11px", color: muted, opacity: "1"},
     ".cm-completionIcon": {display: "none"},
-    ".cm-completionLabel": {fontFamily: "var(--code-font, ui-monospace, 'SF Mono', Menlo, monospace)"},
+    ".cm-completionLabel": {fontFamily: CODE_FONT},
     ".cm-completionMatchedText": {textDecoration: "none", fontWeight: "600"},
     ".cm-completionDetail": {marginLeft: "auto", fontStyle: "normal", color: muted, overflow: "hidden", textOverflow: "ellipsis"},
     ".cm-tooltip.cm-completionInfo": {padding: "8px 12px", maxWidth: "320px", fontFamily: UI_FONT, fontSize: "12px", lineHeight: "1.5"},
@@ -234,16 +235,24 @@ function chromeTheme(p, overlay: string, muted: string) {
     ".cm-diagnostic-error::before": {background: "var(--status-error, #e5534b)"},
     ".cm-diagnostic-warning::before": {background: "var(--status-warning, #e0b74a)"},
     ".cm-diagnostic-info::before": {background: "var(--status-info, #5b9dff)"},
-    ".cm-diagnosticSource": {fontSize: "11px", color: muted, opacity: "1"},
-    ".cm-diagnosticAction": {font: `400 12px/1.5 ${UI_FONT}`, padding: "0 8px", height: "24px", borderRadius: "6px", border: "0", background: hover, color: p.fg, marginLeft: "8px"},
+    ".cm-diagnostic code": {font: `12px ${CODE_FONT}`},
+    ".cm-diagnosticHint": {color: muted},
+    ".cm-diagnosticAction": {display: "block", maxWidth: "100%", font: `400 12px/1.5 ${UI_FONT}`, padding: "0 8px", height: "24px", borderRadius: "6px", border: "0", background: hover, color: p.fg, margin: "4px 0", cursor: "pointer", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"},
+    // Le mot en cause : une ondulation fine, à distance des jambages.
+    ".cm-lintRange": {backgroundImage: "none", paddingBottom: "0", textDecorationLine: "underline", textDecorationStyle: "wavy", textDecorationThickness: "1px", textUnderlineOffset: "4px"},
+    ".cm-lintRange-error": {textDecorationColor: "var(--status-error, #e5534b)"},
+    ".cm-lintRange-warning": {textDecorationColor: "var(--status-warning, #e0b74a)"},
+    // Seule la ligne est connue : sa pastille suffit, dans la gouttière.
+    ".cm-lintPoint::after": {display: "none"},
     // EDIT-26 : la colonne de lint ne réserve rien tant qu'elle est vide ; ses
-    // marqueurs sont des points de 6 px aux couleurs d'état.
+    // marqueurs sont des points de 6 px aux couleurs d'état, à la première
+    // rangée de la ligne comme son numéro. Le bord transparent se survole aussi.
     ".cm-gutter-lint:not(:has(.cm-lint-marker))": {width: "0"},
-    ".cm-gutter-lint .cm-gutterElement": {display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px"},
-    ".cm-lint-marker": {width: "6px", height: "6px", borderRadius: "999px", content: "none !important", background: muted},
-    ".cm-lint-marker-error": {background: "var(--status-error, #e5534b)"},
-    ".cm-lint-marker-warning": {background: "var(--status-warning, #e0b74a)"},
-    ".cm-lint-marker-info": {background: "var(--status-info, #5b9dff)"},
+    ".cm-gutter-lint .cm-gutterElement": {padding: "0", textAlign: "center"},
+    ".cm-lint-marker": {display: "inline-block", verticalAlign: "middle", width: "6px", height: "6px", border: "3px solid transparent", borderRadius: "999px", backgroundClip: "padding-box !important", content: "none !important", backgroundColor: muted},
+    ".cm-lint-marker-error": {backgroundColor: "var(--status-error, #e5534b)"},
+    ".cm-lint-marker-warning": {backgroundColor: "var(--status-warning, #e0b74a)"},
+    ".cm-lint-marker-info": {backgroundColor: "var(--status-info, #5b9dff)"},
     ".cm-foldGutter .cm-gutterElement": {display: "flex", alignItems: "center", justifyContent: "center", color: muted, opacity: "0", transition: "opacity var(--motion-fast, 120ms) ease-out"},
     ".cm-gutters:hover .cm-foldGutter .cm-gutterElement, .cm-foldGutter .cm-gutterElement:has(.cm-fold-closed)": {opacity: "1"},
     ".cm-fold-marker": {display: "block", cursor: "pointer"},
@@ -302,6 +311,10 @@ function manuscriptHighlight(p) {
 // seule remonte d'un cran, sans bandeau.
 const manuscriptGutter = EditorView.theme({
   ".cm-lineNumbers .cm-gutterElement": {padding: "1px 8px 0 12px !important", fontSize: "12px", fontVariantNumeric: "tabular-nums"},
+  // Les points de lint se posent dans la marge des numéros : le texte ne bouge
+  // pas d'un cheveu quand une compilation en trouve.
+  ".cm-gutter-lint": {position: "relative", zIndex: "1", width: "0 !important", overflow: "visible !important"},
+  ".cm-gutter-lint .cm-gutterElement": {width: "12px"},
   ".cm-lineNumbers .cm-gutterElement.cm-activeLineGutter": {color: "var(--text-secondary, var(--fg2, var(--muted))) !important"},
   ".cm-activeLineGutter": {backgroundColor: "transparent !important"},
 });
@@ -618,48 +631,6 @@ const restingSelectionMatches = [
   EditorView.baseTheme({".cm-selectionMatch": {backgroundColor: "rgba(140, 160, 190, .18)"}}),
 ];
 
-// ---- diagnostics : structure (texte) + compilation (log latexmk) ----------
-// @codemirror/lint remplace l'ensemble des diagnostics à chaque passe du
-// linter ; les erreurs de compilation vivent donc dans un champ que la source
-// unique relit, sinon la première frappe après ⌘B les effacerait.
-const setCompileDiagnostics = StateEffect.define<StudioLineDiagnostic[]>();
-const compileDiagnosticsField = StateField.define({
-  create: () => [],
-  update(value, tr) {
-    for (const e of tr.effects) if (e.is(setCompileDiagnostics)) return e.value;
-    if (!tr.docChanged || value.length === 0) return value;
-    return value.map((d) => {
-      const from = tr.changes.mapPos(d.from, 1);
-      const to = Math.max(from, tr.changes.mapPos(d.to, -1));
-      return {...d, from, to};
-    });
-  },
-});
-function latexDiagnosticsExtension() {
-  return [
-    compileDiagnosticsField,
-    lintGutter(),
-    linter((view) => [
-      ...view.state.field(compileDiagnosticsField),
-      ...latexStructureDiagnostics(view.state),
-    ], {delay: 600}),
-  ];
-}
-function compileDiagnosticsToRanges(state: EditorState, list) {
-  const out = [];
-  for (const item of list || []) {
-    const lineNo = Math.max(1, Math.min(state.doc.lines, Number(item.line) || 1));
-    const line = state.doc.line(lineNo);
-    out.push({
-      from: line.from, to: Math.max(line.to, line.from + 1),
-      severity: item.severity === "warning" || item.severity === "info" ? item.severity : "error",
-      source: item.source || "latexmk",
-      message: String(item.message || ""),
-    });
-  }
-  return out;
-}
-
 type GutterEntry = {name: string; line: number; pos: number; node: HTMLElement};
 type GutterUpdate = {kind: "set"; entry: GutterEntry} | {kind: "clear"; name: string};
 const updateGutters = StateEffect.define<GutterUpdate[]>();
@@ -875,7 +846,7 @@ export function createStudioEditor(parent, opts) {
         // Un texte réécrit sous une sélection ne se retrouve pas sélectionné
         // en entier (PIEGES_CONNUS §33).
         selectionKeeper((transaction) => transaction.annotation(setValueAnno) === true),
-        ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexDiagnosticsExtension(), todoKeywords, linkHover(() => links)] : []),
+        ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexFaults, todoKeywords, linkHover(() => links)] : []),
         // Pas de fond de ligne active en .tex : une ligne logique y est un
         // paragraphe entier (texte fluide ou non), donc un clic grisait tout
         // le bloc. Le numéro de ligne actif reste marqué dans la gouttière.
@@ -1081,13 +1052,7 @@ export function createStudioEditor(parent, opts) {
     // --- arbre syntaxique (LaTeX) ---
     getOutline: () => languageKindFor(opts.ext) === "latex" ? latexOutline(view.state) : null,
     setDiagnostics: (list) => {
-      if (opts.ext !== "tex") return;
-      // `forceLinting` ne relance rien quand aucune passe n'est en attente :
-      // poser l'ensemble complet (compilation + structure) dans la même
-      // transaction que le champ, sans attendre le linter.
-      const compiled = compileDiagnosticsToRanges(view.state, list);
-      const spec = setLintDiagnostics(view.state, [...compiled, ...latexStructureDiagnostics(view.state)]);
-      view.dispatch({...spec, effects: [setCompileDiagnostics.of(compiled), ...(Array.isArray(spec.effects) ? spec.effects : [spec.effects])]});
+      if (opts.ext === "tex") view.dispatch(compileFaultsFound(view.state, list));
     },
     hasNativeMergeDiff: true,
     hasNativeSelectionHighlight: true,

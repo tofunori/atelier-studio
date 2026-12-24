@@ -1324,6 +1324,44 @@ sans un mot sur le macOS le plus ancien qu'on accepte.
 Pour vérifier : `reference_keys.test.mts`, `reference_preview.test.mts`,
 `latex_hover.spec.ts` (vraie souris), `latex_suggestions.spec.ts`.
 
+## 41. Une faute de compilation : ce que TeX a dit, et où elle est vraiment (2026-12-24)
+
+`tex_log.rs` lit les journaux ; `tex_fault.rs` relit les sources et dit chaque message en
+français, avec le mot en cause, sa place et sa correction. La page montre la liste
+(`console_panel.ts`), souligne le mot et propose « Remplacer » (`cm6/compile_faults.ts`).
+
+**TeX dit où il s'est arrêté, pas où est la faute**
+- Une accolade ou un `\begin` jamais refermé se signale à la fin du fichier, ou du document
+  entier. `line` est la vraie place ; `log` garde celle du journal quand elle diffère, et
+  les liens de l'onglet Journal s'y fient.
+- Des fautes ne font échouer aucune compilation : `\include` d'un fichier absent
+  (`No file x.tex.`), `{` jamais fermée (`\end occurred inside a group`), `.bib` absent
+  (seul latexmk le dit). Les lire dans le journal d'un succès aussi.
+- Une virgule oubliée dans un `.bib` se signale à la ligne d'après ; un `_` dans un champ,
+  dans le `.bbl`.
+- Un message qu'on ne sait pas expliquer reste tel quel : jamais de place ni de correction
+  devinée. Une règle nouvelle (`RULES`) s'écrit d'après le journal d'un document fautif
+  compilé pour de vrai, recopié dans l'essai : la CI n'a pas TeX.
+
+**Le texte bouge pendant que TeX lit**
+- Les places sont celles du texte enregistré au départ. Un suiveur part avec la requête
+  (`linesRead`) et ne devient celui de la liste (`issueLines`) qu'à la réponse : d'ici là,
+  la liste à l'écran parle encore de la compilation d'avant.
+- Un mot retouché depuis n'est plus en cause : ni souligné, ni corrigé par une vieille fiche.
+
+**@codemirror/lint**
+- Chaque passe (600 ms après une frappe) remplace tout : les fautes vivent dans un champ
+  que la source relit. Cette passe ferme aussi la fiche ouverte entre-temps : `hideOn`.
+- Une place vide devient un petit triangle dans le texte (`cm-lintPoint`) ; ici on le cache,
+  la pastille de la gouttière suffit.
+- Toutes les fiches au survol partagent la même bulle : une clé que la compilation n'a pas
+  trouvée n'a que la fiche de sa faute (`isAtFault` dans `link_hover.ts`).
+- La gouttière des pastilles a une largeur nulle en .tex : elles se posent dans la marge des
+  numéros, pour que le texte ne se décale pas quand une compilation en trouve.
+
+Pour vérifier : `cargo test -p atelier-gallery tex_`, `compile_faults.test.mts`,
+`latex_compile_errors.spec.ts`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

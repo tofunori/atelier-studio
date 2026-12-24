@@ -1,13 +1,26 @@
+import {plainCodeWords, type CodeWords} from "../../core/code_words";
+import type {StudioEditor, StudioLineDiagnostic, StudioLineFollower} from "../../core/editor_contract";
 import {texPreflight, type LatexPreflightIssue} from "./preflight";
 
 /** Un problème de compilation, lu par le serveur dans les journaux de TeX, de
- *  la bibliographie ou de tectonic (`atelier-gallery/src/tex_log.rs`). */
+ *  la bibliographie ou de tectonic (`atelier-gallery/src/tex_log.rs`), puis
+ *  expliqué d'après les sources (`tex_fault.rs`). */
 export interface LatexIssue {
   severity: "error" | "warning";
+  /** Ce que TeX en a dit. */
   message: string;
+  /** Ce que ça veut dire, et quoi faire. */
+  text?: CodeWords;
+  hint?: CodeWords;
   line?: number | null;
+  /** Le mot en cause et sa colonne, puis ce qui le remplacerait (vide : il est en trop). */
+  word?: string;
+  from?: number;
+  fix?: string | null;
   /** Fichier tel que le journal l'écrit (`./chapitres/un.tex`). */
   file?: string | null;
+  /** La place que nomme le journal, quand la faute est ailleurs. */
+  log?: {file?: string | null; line?: number | null};
   /** Le même, à afficher : relatif au document principal. */
   name?: string | null;
   /** Fichier du projet à ouvrir ; `null` hors du projet. */
@@ -64,18 +77,20 @@ export interface LatexCompileLog {
   warnings: number;
 }
 
-export interface LatexLogDiagnostic {
-  line: number;
-  message: string;
-  severity: "error" | "warning";
-  source: "latexmk";
-}
-
-/** Problèmes à souligner dans l'éditeur : ceux du fichier ouvert, pas ceux
- *  d'un autre chapitre à la même ligne. */
-export function editorDiagnostics(issues: readonly LatexIssue[]): LatexLogDiagnostic[] {
-  return issues.flatMap(({sameFile, line, message, severity}) =>
-    sameFile && line ? [{line, message, severity, source: "latexmk" as const}] : []);
+/** Problèmes à montrer dans l'éditeur : ceux du fichier ouvert, pas ceux d'un
+ *  autre chapitre à la même ligne. Le texte a pu changer pendant que TeX lisait
+ *  l'autre (`lines`) : un mot retouché depuis n'est plus en cause. */
+export function editorDiagnostics(
+  issues: readonly LatexIssue[],
+  editor?: Pick<StudioEditor, "getLine"> | null,
+  lines?: Pick<StudioLineFollower, "nowAt"> | null,
+): StudioLineDiagnostic[] {
+  return issues.flatMap(({sameFile, line, from = 0, word, fix, message, severity, text, hint}) => {
+    if (!sameFile || !line) return [];
+    const place = lines?.nowAt({line: line - 1, ch: from}) ?? {line: line - 1, ch: from};
+    if (word && editor && !editor.getLine(place.line).startsWith(word, place.ch)) return [];
+    return [{line: place.line + 1, from: place.ch, word, fix, message, severity, text, hint}];
+  });
 }
 
 /** Vrai si un clic peut y mener : une ligne d'un fichier du projet. */
@@ -83,10 +98,23 @@ export function issueOpens({line, sameFile, source}: LatexIssue): boolean {
   return Boolean(line && (sameFile || source));
 }
 
-/** « l. 5 » dans le fichier ouvert, « chapitres/un.tex · l. 5 » ailleurs. */
-export function issuePlace({line, name, sameFile}: LatexIssue): string {
+const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/** « un.tex · l. 5 », avec son dossier quand un autre problème vient d'un
+ *  fichier du même nom. */
+export function issuePlace({line, name}: LatexIssue, among: readonly LatexIssue[] = []): string {
   if (!line) return "";
-  return sameFile || !name ? `l. ${line}` : `${name} · l. ${line}`;
+  if (!name) return `l. ${line}`;
+  const file = baseName(name), twin = among.some((other) => other.name && other.name !== name && baseName(other.name) === file);
+  return `${twin ? name : file} · l. ${line}`;
+}
+
+/** Un problème en une phrase, pour le chat : expliqué, puis tel que TeX l'a dit. */
+export function issueSentence({line, name, message, text, hint}: LatexIssue): string {
+  const place = line && name ? `${name}, l. ${line} : ` : "";
+  if (!text) return place + message;
+  const told = plainCodeWords(text);
+  return `${place}${told}${hint?.length ? `. ${plainCodeWords(hint)}` : ""}${told === message ? "" : ` (${message})`}`;
 }
 
 export type CompileChipKind = "run" | "ok" | "err";
@@ -103,8 +131,6 @@ export interface LatexCompileCoordinatorOptions {
   setChip(kind: CompileChipKind, message: string): void;
   renderLog(log: LatexCompileLog): void;
   onCompiled(response: LatexCompileResponse): void;
-  /** Problèmes placés dans le fichier ouvert (vide : plus rien à souligner). */
-  onDiagnostics?(list: LatexLogDiagnostic[]): void;
   /** Progression du serveur, interrogée chaque seconde pendant la compilation. */
   requestProgress?(): Promise<LatexCompileProgress | null>;
   /** Progression reçue (`null` à la fin de la compilation). */
@@ -241,10 +267,9 @@ export function createLatexCompileCoordinator(
         const duration = ((now() - startedAt) / 1000).toFixed(1).replace(".", ",");
         const log = analyzeCompileResponse(response);
         options.renderLog(log);
-        options.onDiagnostics?.(editorDiagnostics(log.issues));
         if (!response.ok) {
           // La pastille de la barre d'état porte déjà le résultat, en plus
-          // précis (nombre d'erreurs et de warnings). Le répéter dans la barre
+          // précis (nombre d'erreurs et d'avertissements). Le répéter dans la barre
           // du haut ne disait rien de neuf et occupait la place réservée à
           // l'état du DOCUMENT — sauvegarde, rechargement, baseline.
           const stale = Boolean(response.stale);
@@ -254,7 +279,7 @@ export function createLatexCompileCoordinator(
             : response.reason === "toolchain-download-failed"
               ? "téléchargement de tectonic impossible — voir la console"
               : log.errors
-              ? `${log.errors} ${log.errors > 1 ? "erreurs" : "erreur"}${log.warnings ? ` · ${log.warnings} warning${log.warnings > 1 ? "s" : ""}` : ""}`
+              ? `${log.errors} ${log.errors > 1 ? "erreurs" : "erreur"}${log.warnings ? ` · ${log.warnings} avertissement${log.warnings > 1 ? "s" : ""}` : ""}`
               : "échec — voir la console") + (stale ? " · dernier PDF valide" : ""));
           // Rendre la barre du haut à l'état du document : sans ça elle
           // resterait figée sur « compiling… ».

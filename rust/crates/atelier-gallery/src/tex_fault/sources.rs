@@ -21,14 +21,15 @@ fn pattern(source: &str) -> Regex {
     Regex::new(source).expect("motif LaTeX")
 }
 
-/// Un mot d'un fichier : `from..to` sur la ligne `line`, en unités UTF-16 comme
-/// les compte l'éditeur. Vides quand seule la ligne est connue.
+/// Un mot d'un fichier : `word` commence à la colonne `from` de la ligne `line`,
+/// en unités UTF-16 comme les compte l'éditeur. Vide quand seule la ligne est
+/// connue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub file: String,
     pub line: u32,
     pub from: u32,
-    pub to: u32,
+    pub word: String,
 }
 
 /// Un fichier du document, avec le début de chaque ligne.
@@ -69,12 +70,12 @@ impl Source {
     pub fn place(&self, span: Range<usize>) -> Place {
         let line = self.line_of(span.start);
         let whole = self.line(line).unwrap_or(0..self.text.len());
-        let units = |to: usize| self.text[whole.start..to].encode_utf16().count() as u32;
+        let before = &self.text[whole.start..span.start];
         Place {
             file: self.name.clone(),
             line,
-            from: units(span.start),
-            to: units(span.end.min(whole.end).max(span.start)),
+            from: before.encode_utf16().count() as u32,
+            word: self.text[span.start..span.end.min(whole.end).max(span.start)].to_owned(),
         }
     }
 
@@ -84,7 +85,7 @@ impl Source {
             file: self.name.clone(),
             line,
             from: 0,
-            to: 0,
+            word: String::new(),
         }
     }
 

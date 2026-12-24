@@ -1195,10 +1195,14 @@ body:has(#left .dv-review-bar:not([hidden])) #diffGrp #diffPrev,body:has(#left .
 #texlog .tl-head #tlChat,#texlog .tl-head #tlClose{margin:0}
 #tlIssues,#texlog #tlBody{flex:1;min-height:0;overflow:auto;padding:8px 12px;margin:0}
 #tlIssues[hidden],#texlog #tlBody[hidden]{display:none}
-.tl-issue{display:flex;align-items:baseline;gap:12px;font:11px/1.5 var(--ui-font);padding:4px 0}
-.tl-issue>span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--txt)}
-.tl-issue::before{content:"";flex:none;width:6px;height:6px;border-radius:999px;align-self:center;background:var(--status-error,#e06c75)}.tl-issue.warning::before{background:var(--status-warning,#e0b74a)}
-.tl-issue>button{font-variant-numeric:tabular-nums}
+/* Une rangée par problème : la faute, quoi faire, où. Toute la rangée y mène. */
+#texlog .tl-issue{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:0 12px;box-sizing:border-box;width:100%;height:auto;min-height:32px;padding:4px 24px 4px 12px;font:12px/1.5 var(--ui-font);color:var(--text-primary,var(--txt));text-align:left}
+#texlog button.tl-issue{transition:background-color var(--motion-fast,120ms) ease-out}
+#texlog .tl-issue::before{content:"";width:6px;height:6px;border-radius:999px;background:var(--status-error,#e06c75)}#texlog .tl-issue.warning::before{background:var(--status-warning,#e0b74a)}
+.tl-issue code{font:12px var(--code-font)}
+.tl-told{display:flex;flex-wrap:wrap;column-gap:12px;min-width:0}.tl-told>span{min-width:0;overflow-wrap:anywhere}
+.tl-hint{color:var(--text-muted,var(--muted))}.tl-hint code{color:var(--text-secondary,var(--fg2))}
+.tl-where{color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums;white-space:nowrap}
 .tl-empty{font:11px/1.7 var(--ui-font);color:var(--muted);white-space:pre-wrap}
 #tlResize{position:absolute;top:-4px;left:0;right:0;height:8px;cursor:ns-resize;touch-action:none;z-index:10}
 /* Poignée : filet de 2 px au survol, jamais une bande orange (EDIT-28). */

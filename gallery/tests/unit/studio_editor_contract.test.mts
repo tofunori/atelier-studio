@@ -109,9 +109,7 @@ test("CM6 parses .tex with the Overleaf Lezer grammar and exposes tree-based out
   assert.match(source, /case "latex": return latex\(\);/);
   assert.match(compatSource, /case "tex": case "sty": return "latex";/);
   assert.match(compatSource, /case "bib": return "stex";/);
-  assert.match(source, /from ["']@codemirror\/lint["']/);
-  assert.match(source, /latexDiagnosticsExtension\(\)/);
-  assert.match(source, /compileDiagnosticsField/);
+  assert.match(source, /import \{compileFaultsFound, latexFaults\} from ["']\.\/compile_faults\.ts["']/);
   assert.match(source, /getOutline:/);
   assert.match(source, /setDiagnostics:/);
   assert.match(latexLangSource, /from ["']@overleaf\/lezer-latex["']/);
@@ -125,7 +123,7 @@ test("CM6 parses .tex with the Overleaf Lezer grammar and exposes tree-based out
   assert.equal(languageKindFor("sty"), "latex");
   assert.equal(languageKindFor("bib"), "stex");
   assert.match(outlineSource, /editor\.getOutline\?\.\(\)/);
-  assert.match(latexSurfaceSource, /onDiagnostics: \(list\) => editor\?\.setDiagnostics\?\.\(list\)/);
+  assert.match(latexSurfaceSource, /editor\?\.setDiagnostics\?\.\(editorDiagnostics\(/);
   assert.ok(pkg.dependencies["@overleaf/lezer-latex"] || pkg.devDependencies["@overleaf/lezer-latex"]);
 });
 

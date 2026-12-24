@@ -7,6 +7,7 @@
 import {type EditorState, type Extension, Prec, StateEffect, StateField} from "@codemirror/state";
 import {closeHoverTooltips, Decoration, EditorView, hoverTooltip, keymap, type Tooltip, tooltips, ViewPlugin} from "@codemirror/view";
 import type {StudioLinks, TextSpan} from "../../studio/core/editor_contract.ts";
+import {isAtFault} from "./compile_faults.ts";
 
 /** La souris s'est posée : en deçà, elle ne fait que passer. */
 const REST = 350;
@@ -70,6 +71,8 @@ export function linkHover(getLinks: () => StudioLinks | null): Extension {
     const {link, chip} = under, {from, to} = view.state.selection.main;
     // La clé qu'on est en train d'écrire a déjà sa liste de suggestions.
     if (view.hasFocus && from <= link.to && to >= link.from) return null;
+    // Une clé que la compilation n'a pas trouvée : sa faute le dit, et propose la bonne.
+    if (!chip && isAtFault(view.state, link)) return null;
     const dom = await cardOf(view, link), over = chip ?? link;
     return dom && {pos: over.from, end: over.to, chip, above: false,
       create: () => ({dom, offset: {x: 0, y: 4}, ...chip && {getCoords: () => chip.key.getBoundingClientRect()}})};

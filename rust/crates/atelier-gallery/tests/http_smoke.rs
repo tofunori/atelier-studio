@@ -2756,7 +2756,7 @@ fn compile_publishes_live_progress_and_flags_a_kept_pdf() {
                 "file": "./chapitres/un.tex",
                 "line": 4,
                 "from": 0,
-                "to": 5,
+                "word": "\\oops",
                 "fix": null,
                 "name": "chapitres/un.tex",
                 "source": chapter.to_string_lossy(),

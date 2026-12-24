@@ -73,3 +73,16 @@ test("un bout de texte est encore celui d'alors tant qu'on n'y a pas touché, m�
   page.edit({changes: {from: page.text().line(31).to - 6, to: page.text().line(31).to}});
   assert.deepEqual([19, 20, 21, 29, 30, 31].map(isSame), [true, false, true, true, false, true]);
 });
+
+test("un mot se suit à sa colonne : ce qu'on tape avant lui, sur sa ligne comme au-dessus, le pousse", () => {
+  const page = editing("Première ligne.\nLa pente \\Si{2} suit.\nDernière.\n"), lines = page.follow();
+  const word = () => { const {line, ch} = lines.nowAt({line: 1, ch: 9}); return page.text().line(line + 1).text.slice(ch, ch + 3); };
+  assert.equal(word(), "\\Si");
+  page.edit({changes: {from: 0, insert: "En tête.\n\n"}});
+  page.edit({changes: {from: page.text().line(4).from + 3, insert: "très "}});
+  // Collé à lui : c'est encore lui qu'on cherche, pas ce qui vient d'être tapé.
+  page.edit({changes: {from: page.text().line(4).from + 14, insert: "("}});
+  assert.equal(page.text().line(4).text, "La très pente (\\Si{2} suit.");
+  assert.equal(word(), "\\Si");
+  assert.deepEqual(lines.nowAt({line: 90, ch: 90}), {line: page.text().lines - 1, ch: 0}, "hors du texte, sa fin");
+});

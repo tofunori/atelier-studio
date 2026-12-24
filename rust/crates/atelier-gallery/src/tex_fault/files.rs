@@ -294,9 +294,7 @@ pub fn missing_bibliography(case: &Case, found: &Captures) -> Option<Fault> {
         .find(|(name, _)| *name == file)
         .map(|(_, place)| place);
     // `\bibliography{refs}` et `\addbibresource{refs.bib}`.
-    let bare = place
-        .as_ref()
-        .is_none_or(|place| (place.to - place.from) as usize == asked.encode_utf16().count());
+    let bare = place.as_ref().is_none_or(|place| place.word == asked);
     let known: Vec<String> = case
         .sources
         .listing(&["bib"])

@@ -705,8 +705,8 @@ async fn read_issues(root: &Path, log: &str, latexmk: bool, failed: bool) -> Vec
 /// Un problème pour la page :
 /// - `message` : ce que TeX en dit, `text` et `hint` : ce que ça veut dire et
 ///   quoi faire, en morceaux où texte et code alternent ;
-/// - `file`, `line`, `from`, `to` : le mot en cause, `fix` : ce qui le
-///   remplacerait ;
+/// - `file`, `line`, `from`, `word` : le mot en cause et sa colonne, `fix` : ce
+///   qui le remplacerait ;
 /// - `log` : la place que nomme le journal, quand c'en est une autre.
 fn issue_json(explained: &Explained) -> Value {
     let Explained { issue, fault } = explained;
@@ -731,9 +731,9 @@ fn issue_json(explained: &Explained) -> Value {
     if let Some(place) = place {
         value["file"] = json!(place.file);
         value["line"] = json!(place.line);
-        if place.to > place.from {
+        if !place.word.is_empty() {
             value["from"] = json!(place.from);
-            value["to"] = json!(place.to);
+            value["word"] = json!(place.word);
             value["fix"] = json!(fix);
         }
         if (&value["file"], &value["line"]) != (&logged["file"], &logged["line"]) {
@@ -1895,7 +1895,7 @@ mod tests {
                 file: "./chapitres/deux.tex".into(),
                 line: 12,
                 from: 3,
-                to: 6,
+                word: "\\Si".into(),
             }),
             fix: Some("\\SI".into()),
         };

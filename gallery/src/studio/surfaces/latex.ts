@@ -27,6 +27,8 @@ import {
   createRewrapController,
   createStudioStatusBar,
   createLatexToolbarLayout,
+  editorDiagnostics,
+  issueSentence,
   isAutoCompileEnabled,
   isAutoRewrapEnabled,
   installLegacyLatexGhost,
@@ -466,6 +468,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     compiledLines?.stop();
     compiledLines = lines ?? null;
   };
+  // Les problèmes affichés sont ceux du texte que TeX a lu, même quand il a
+  // échoué et que le PDF d'avant reste à l'écran.
+  let issueLines: StudioLineFollower | null = null, linesRead: StudioLineFollower | null = null;
   const ensurePdfSync = (): LatexPdfSyncController => {
     if (pdfSync) return pdfSync;
     const right = doc.getElementById("right") as HTMLElement;
@@ -962,12 +967,15 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     return ensureSession().save();
   };
 
-  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, ({line, sameFile, source}) => {
+  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, ({line, from = 0, sameFile, source}) => {
     if (!line) return;
     if (sameFile) {
-      if (editor) revealLineRange(editor, {fromLine: line - 1, margin: 120, focus: true});
+      if (!editor) return;
+      if (reader?.isReading()) reader.setRead(false);
+      const place = issueLines?.nowAt({line: line - 1, ch: from}) ?? {line: line - 1, ch: from};
+      revealLineRange(editor, {fromLine: place.line, ch: place.ch, margin: 120, focus: true});
     } else if (source) {
-      dependencies.postToHost({type: "atelier-open-file", path: source, line});
+      dependencies.postToHost({type: "atelier-open-file", path: source, line, ch: from});
     }
   });
   const compileChip = (kind: CompileChipKind, message: string): void => {
@@ -981,7 +989,12 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   const consoleToggle = (force?: boolean): void => { consolePanel.open(force); };
   const renderCompileLog = (log: LatexCompileLog): void => {
     lastCompile = log;
+    issueLines?.stop();
+    // Refusée avant de partir, elle parle du texte à l'écran.
+    issueLines = linesRead ?? editor?.followLines?.() ?? null;
+    linesRead = null;
     consolePanel.render(log);
+    editor?.setDiagnostics?.(editorDiagnostics(log.issues, editor, issueLines));
   };
   const compileUi = isTex
     ? createCompileProgressUi({document: doc, window: win, right: doc.getElementById("right") as HTMLElement})
@@ -993,6 +1006,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     save,
     requestCompile: async (force = false) => {
       const lines = editor?.followLines?.();
+      linesRead = editor?.followLines?.() ?? null;
       let result: LatexCompileResponse | null = null;
       try {
         const response = await win.fetch("/compile", {
@@ -1021,7 +1035,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     setState,
     setChip: compileChip,
     renderLog: renderCompileLog,
-    onDiagnostics: (list) => editor?.setDiagnostics?.(list),
     onCompiled: (response) => {
       if (response.pdf) pdfPath = response.pdf;
       void refreshReadingContext();
@@ -1175,10 +1188,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     }
     // Le journal ne dit pas toujours l'erreur (« Nothing to do » quand rien n'a
     // changé depuis l'échec) ; la liste, si.
-    const problems = lastCompile.issues.slice(0, 20).map((issue) => {
-      const place = issue.line && issue.name ? `${issue.name}, l. ${issue.line} : ` : "";
-      return `- ${place}${issue.message}\n`;
-    });
+    const problems = lastCompile.issues.slice(0, 20).map((issue) => `- ${issueSentence(issue)}\n`);
     dependencies.postToHost({
       type: "atelier-add-to-chat",
       text: `Log de compilation LaTeX (${lastCompile.ok ? "réussie" : "ÉCHEC"}) — ${filename || "document.tex"} :\n${problems.join("")}\`\`\`\n${excerpt}\n\`\`\``,

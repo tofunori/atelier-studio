@@ -146,5 +146,5 @@ const structureIssues = new WeakMap<Text, StructureIssue[]>();
 export function latexStructureDiagnostics(state: EditorState) {
   let issues = structureIssues.get(state.doc);
   if (!issues) structureIssues.set(state.doc, issues = latexStructureIssues(state.doc.toString()));
-  return issues.map((issue) => ({...issue, severity: "warning", source: "structure"}));
+  return issues.map((issue) => ({...issue, severity: "warning" as const}));
 }

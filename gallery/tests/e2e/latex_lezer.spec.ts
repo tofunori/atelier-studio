@@ -77,14 +77,16 @@ test('LaTeX Lezer : coloration par nœuds, pliage, plan par arbre', async ({page
 test('LaTeX Lezer : diagnostics de structure et de compilation', async ({page}) => {
   await withTex(DOC, async ({url}) => {
     await open(page, url);
-    // Compilation : les erreurs `! … l.N` du log deviennent des diagnostics ancrés.
-    await page.evaluate(() => cm.setDiagnostics([
-      {line: 5, message: 'Undefined control sequence.', severity: 'error'},
+    // Compilation : le mot en cause est souligné ; une ligne sans mot a sa pastille.
+    const word = await page.evaluate(() => cm.getLine(4).split(' ')[0]);
+    await page.evaluate((word) => cm.setDiagnostics([
+      {line: 5, from: 0, word, message: 'Undefined control sequence.', severity: 'error'},
       {line: 11, message: 'Overfull \\hbox', severity: 'warning'},
-    ]));
-    await expect(page.locator('.cm-lintRange-error')).toHaveCount(1);
-    await expect(page.locator('.cm-lintRange-warning')).toHaveCount(1);
+    ]), word);
+    await expect(page.locator('.cm-lintRange-error')).toHaveText([word]);
+    await expect(page.locator('.cm-lintRange-warning')).toHaveCount(0);
     await expect(page.locator('.cm-gutter-lint .cm-lint-marker-error')).toHaveCount(1);
+    await expect(page.locator('.cm-gutter-lint .cm-lint-marker-warning')).toHaveCount(1);
     // Une frappe ailleurs ne les efface pas (champ dédié, relu par le linter).
     await page.evaluate(() => cm.replaceRange('x', {line: 0, ch: 0}));
     await page.waitForTimeout(900);

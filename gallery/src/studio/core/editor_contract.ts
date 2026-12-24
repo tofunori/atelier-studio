@@ -1,3 +1,4 @@
+import type {CodeWords} from "./code_words";
 import type {TextChange} from "./text_diff";
 
 export interface StudioPosition {
@@ -51,11 +52,19 @@ export interface StudioOutlineItem {
   line: number;
 }
 
+/** Un problème sur une ligne (à partir de 1). */
 export interface StudioLineDiagnostic {
   line: number;
   message: string;
   severity?: "error" | "warning" | "info";
-  source?: string;
+  /** Le mot en cause et sa colonne ; sans lui, seule la ligne est connue. */
+  word?: string;
+  from?: number;
+  /** Ce qui le remplacerait ; vide, il est en trop. */
+  fix?: string | null;
+  /** `message` expliqué, et quoi faire. */
+  text?: CodeWords;
+  hint?: CodeWords;
 }
 
 /** Une rangée du texte et sa hauteur dans la fenêtre. */
@@ -70,6 +79,8 @@ export interface StudioLineFollower {
   then(line: number): number;
   /** Ligne qu'a aujourd'hui cette ligne d'alors. */
   now(line: number): number;
+  /** Où est aujourd'hui cette place d'alors. */
+  nowAt(place: StudioPosition): StudioPosition;
   /** Rien n'y a été retouché depuis, entre ces deux places d'aujourd'hui. */
   untouched(from: number, to: number): boolean;
   stop(): void;
