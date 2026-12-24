@@ -49,6 +49,11 @@ pub(crate) fn addressed(event: &Value) -> bool {
     (received || event["kind"] == "user") && event["meta"]["turnId"].is_string()
 }
 
+/// Une réponse, ou ce qu'elle fait.
+pub(crate) fn spoken(event: &Value) -> bool {
+    matches!(event["kind"].as_str(), Some("text" | "proposed_plan" | "tool_update" | "edit")) || event["name"] == "__compacted"
+}
+
 /// Les messages adressés à l'agent dans ces événements, une fois chacun.
 pub(crate) fn messages<'a>(events: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
     let mut ids = Vec::new();

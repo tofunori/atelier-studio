@@ -7,17 +7,23 @@
 
 use crate::acp_map::{TurnCtx, RESTART};
 use crate::failure_text::plain;
+use crate::opencode_session::Message;
 use crate::retry_note::{retry_note, status_cause, CUT};
 use crate::sse::data_lines;
 use crate::tool_detail::first_line;
 use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Response};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, Instant};
+
+/// Ce qu'on laisse au serveur pour relire ou copier une longue session.
+const ANSWER: Duration = Duration::from_secs(20);
 
 /// Ce qu'une réponse attend l'ouverture de l'écoute.
 const OPENING: Duration = Duration::from_millis(500);
@@ -40,25 +46,22 @@ pub(crate) fn free_port() -> Option<u16> {
     Some(probe.local_addr().ok()?.port())
 }
 
-/// Le serveur local, pour les sessions d'un dossier.
 pub(crate) struct LocalServer {
     http: Client,
     address: String,
-    directory: String,
 }
 
 impl LocalServer {
-    pub fn at(port: &str, directory: &str) -> Option<Self> {
+    pub fn at(port: &str) -> Option<Self> {
         // Un proxy ne mène pas à cet ordinateur.
         let http = Client::builder().no_proxy().connect_timeout(Duration::from_secs(2)).build().ok()?;
-        Some(Self { http, address: format!("http://127.0.0.1:{port}"), directory: directory.to_string() })
+        Some(Self { http, address: format!("http://127.0.0.1:{port}") })
     }
 
     /// Une personne peut avoir mis un mot de passe à son serveur OpenCode :
     /// l'agent et Atelier le lisent dans le même environnement.
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let request = self.http.request(method, format!("{}{path}", self.address));
-        let request = request.query(&[("directory", &self.directory)]);
         let set = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         match set("OPENCODE_SERVER_PASSWORD") {
             Some(password) => {
@@ -69,11 +72,31 @@ impl LocalServer {
         }
     }
 
+    /// Les messages d'une session, du plus ancien au plus récent.
+    pub async fn messages(&self, sid: &str) -> reqwest::Result<Vec<Message>> {
+        ask(self.request(Method::GET, &format!("/session/{sid}/message"))).await
+    }
+
+    /// Copie une session, jusqu'à un de ses messages exclu ou entière, et rend
+    /// l'identifiant de la copie. L'originale reste intacte.
+    pub async fn copy(&self, sid: &str, before: Option<&str>) -> reqwest::Result<String> {
+        #[derive(Deserialize)]
+        struct Session {
+            id: String,
+            directory: String,
+        }
+        // Une copie appartient au dossier qu'on nomme, pas à celui de l'originale.
+        let Session { directory, .. } = ask(self.request(Method::GET, &format!("/session/{sid}"))).await?;
+        let request = self.request(Method::POST, &format!("/session/{sid}/fork")).query(&[("directory", directory)]);
+        let body = before.map_or(json!({}), |message| json!({"messageID": message}));
+        ask::<Session>(request.json(&body)).await.map(|copy| copy.id)
+    }
+
     /// Écoute ce qui arrive à la session `sid` et à ses sous-agents, jusqu'à ce
     /// que l'écoute soit lâchée. Un serveur absent ne retient pas la réponse.
-    pub async fn listen(&self, sid: &str, heard: impl Fn(Heard) + Send + 'static) -> Listening {
+    pub async fn listen(&self, directory: &str, sid: &str, heard: impl Fn(Heard) + Send + 'static) -> Listening {
         let (ready, opened) = oneshot::channel();
-        let request = self.request(Method::GET, "/event");
+        let request = self.request(Method::GET, "/event").query(&[("directory", directory)]);
         let family = Family::of(sid);
         let task = tokio::spawn(async move {
             if let Some(reply) = request.send().await.ok().filter(|reply| reply.status().is_success()) {
@@ -84,6 +107,10 @@ impl LocalServer {
         let _ = tokio::time::timeout(OPENING, opened).await;
         Listening(task)
     }
+}
+
+async fn ask<T: DeserializeOwned>(request: RequestBuilder) -> reqwest::Result<T> {
+    request.timeout(ANSWER).send().await?.error_for_status()?.json().await
 }
 
 /// Une écoute en cours, qui cesse quand on la lâche.
@@ -255,7 +282,7 @@ fn cause(message: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::acp_map::{map_session_update, TurnEmitter};
     use std::sync::{Arc, Mutex};
@@ -331,11 +358,11 @@ mod tests {
         }
     }
 
-    /// Un serveur d'un seul visiteur, qui dit ce qu'on lui dicte.
-    struct Station(TcpListener);
+    /// Un serveur qui reçoit un visiteur à la fois et dit ce qu'on lui dicte.
+    pub(crate) struct Station(TcpListener);
 
     impl Station {
-        async fn open() -> (Self, String) {
+        pub(crate) async fn open() -> (Self, String) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port().to_string();
             (Self(listener), port)
@@ -350,6 +377,35 @@ mod tests {
             stream.write_all(head.as_bytes()).await.unwrap();
             (String::from_utf8_lossy(&request[..size]).into_owned(), stream)
         }
+
+        pub(crate) async fn answers(&self, body: &Value) -> String {
+            let (request, mut stream) = self.visitor("200 OK").await;
+            stream.write_all(body.to_string().as_bytes()).await.unwrap();
+            request
+        }
+    }
+
+    #[tokio::test]
+    async fn une_copie_reste_dans_le_dossier_de_l_originale() {
+        let (station, port) = Station::open().await;
+        let server = LocalServer::at(&port).unwrap();
+        let session = |id: &str| json!({"id": id, "directory": "/p/névé & Cie", "title": "Albédo"});
+        let copied = async { (station.answers(&session("ses_a")).await, station.answers(&session("ses_b")).await) };
+        let (copy, (read, copied)) = tokio::join!(server.copy("ses_a", Some("msg_3")), copied);
+        assert_eq!(copy.unwrap(), "ses_b");
+        assert!(read.starts_with("GET /session/ses_a "), "{read}");
+        assert!(copied.starts_with("POST /session/ses_a/fork?directory=%2Fp%2Fn%C3%A9v%C3%A9+%26+Cie "), "{copied}");
+        assert!(copied.ends_with(r#"{"messageID":"msg_3"}"#), "{copied}");
+    }
+
+    #[tokio::test]
+    async fn une_session_que_le_serveur_n_a_plus_ne_se_copie_pas() {
+        let (station, port) = Station::open().await;
+        let server = LocalServer::at(&port).unwrap();
+        let lost = async { drop(station.visitor("404 Not Found").await) };
+        assert!(tokio::join!(server.copy("ses_a", None), lost).0.is_err());
+        let lost = async { drop(station.visitor("404 Not Found").await) };
+        assert!(tokio::join!(server.messages("ses_a"), lost).0.is_err());
     }
 
     async fn say(stream: &mut TcpStream, event: &Value) {
@@ -410,8 +466,9 @@ mod tests {
     async fn le_debut_d_un_essai_abandonne_laisse_la_place_au_suivant() {
         let (station, port) = Station::open().await;
         let turn = Turn::new();
-        let server = LocalServer::at(&port, "/p/névé & Cie").unwrap();
-        let (listening, (request, mut voice)) = tokio::join!(server.listen("ses_a", turn.hears()), station.visitor("200 OK"));
+        let server = LocalServer::at(&port).unwrap();
+        let (listening, (request, mut voice)) =
+            tokio::join!(server.listen("/p/névé & Cie", "ses_a", turn.hears()), station.visitor("200 OK"));
         assert!(request.starts_with("GET /event?directory=%2Fp%2Fn%C3%A9v%C3%A9+%26+Cie "), "{request}");
 
         turn.acp(piece("msg_1", "Je com"));
@@ -445,8 +502,8 @@ mod tests {
     async fn le_debut_est_abandonne_avant_la_fin_de_l_attente() {
         let (station, port) = Station::open().await;
         let turn = Turn::new();
-        let server = LocalServer::at(&port, "/p").unwrap();
-        let (_listening, (_, mut voice)) = tokio::join!(server.listen("ses_a", turn.hears()), station.visitor("200 OK"));
+        let server = LocalServer::at(&port).unwrap();
+        let (_listening, (_, mut voice)) = tokio::join!(server.listen("/p", "ses_a", turn.hears()), station.visitor("200 OK"));
         turn.acp(piece("msg_1", "Début"));
         say(&mut voice, &retry("ses_a", "x", now_ms() + 60)).await;
         turn.sees(|event| event["note"].is_string()).await;
@@ -460,8 +517,8 @@ mod tests {
     async fn le_texte_de_la_requete_precedente_reste() {
         let (station, port) = Station::open().await;
         let turn = Turn::new();
-        let server = LocalServer::at(&port, "/p").unwrap();
-        let (_listening, (_, mut voice)) = tokio::join!(server.listen("ses_a", turn.hears()), station.visitor("200 OK"));
+        let server = LocalServer::at(&port).unwrap();
+        let (_listening, (_, mut voice)) = tokio::join!(server.listen("/p", "ses_a", turn.hears()), station.visitor("200 OK"));
         turn.acp(piece("msg_1", "Résumé."));
         for event in [opens("msg_1"), opens("msg_2"), opens("msg_1"), retry("ses_a", "x", now_ms() + 60), busy("ses_a")] {
             say(&mut voice, &event).await;
@@ -483,11 +540,11 @@ mod tests {
         let turn = Turn::new();
         let started = Instant::now();
         let port = free_port().unwrap().to_string();
-        let _absent = LocalServer::at(&port, "/p").unwrap().listen("ses_a", turn.hears()).await;
+        let _absent = LocalServer::at(&port).unwrap().listen("/p", "ses_a", turn.hears()).await;
         let (station, port) = Station::open().await;
-        let server = LocalServer::at(&port, "/p").unwrap();
+        let server = LocalServer::at(&port).unwrap();
         let (_refused, (_, mut voice)) =
-            tokio::join!(server.listen("ses_a", turn.hears()), station.visitor("401 Unauthorized"));
+            tokio::join!(server.listen("/p", "ses_a", turn.hears()), station.visitor("401 Unauthorized"));
         let _ = voice.write_all(format!("data: {}\n\n", retry("ses_a", "x", 0)).as_bytes()).await;
         assert!(started.elapsed() < Duration::from_secs(2));
         tokio::time::sleep(Duration::from_millis(50)).await;

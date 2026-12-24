@@ -4,9 +4,11 @@
 use crate::acp_map::{map_session_update, TurnCtx, TurnEmitter};
 use crate::acp_rpc::{AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler};
 use crate::acp_session::{self, Ouverture};
+use crate::cut::{Cut, Resume};
 use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::opencode_parse::parse_opencode_jsonl;
 use crate::opencode_server::{free_port, Heard, LocalServer};
+use crate::opencode_session;
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, Provider, ProviderCaps, SendRequest, SendResult,
 };
@@ -568,8 +570,8 @@ impl OpenCodeProvider {
     }
 
     /// Le serveur local, si la CLI en vie a accepté le port.
-    async fn local_server(&self, cwd: &str) -> Option<LocalServer> {
-        LocalServer::at(&self.acp.argument("--port").await?, cwd)
+    async fn local_server(&self) -> Option<LocalServer> {
+        LocalServer::at(&self.acp.argument("--port").await?)
     }
 
     /// Chemin ACP complet. `Err` = échec de HANDSHAKE (spawn/initialize/
@@ -622,14 +624,14 @@ impl OpenCodeProvider {
             .lock()
             .await
             .insert(req.thread_id.clone(), sid.clone());
-        let listening = match self.local_server(cwd).await {
+        let listening = match self.local_server().await {
             Some(server) => {
                 let state = Arc::clone(&state);
                 let heard = move |heard: Heard| {
                     let (ctx, emitter) = &mut *state.lock().unwrap();
                     emitter.emit(heard.tell(ctx));
                 };
-                Some(server.listen(&sid, heard).await)
+                Some(server.listen(cwd, &sid, heard).await)
             }
             None => None,
         };
@@ -981,6 +983,20 @@ impl Provider for OpenCodeProvider {
         let Some(mut child) = run else { return false };
         crate::agent_groups::terminate(&mut child).await;
         true
+    }
+
+    /// Sans son serveur local, ou s'il refuse, l'historique repart en texte.
+    async fn session_until(&self, session_id: &str, cut: &Cut<'_>) -> Result<Option<Resume>, String> {
+        let _tour = self.acp.tour();
+        if let Err(error) = self.start().await {
+            eprintln!("[opencode] session à couper hors d'atteinte : {error}");
+            return Ok(None);
+        }
+        let Some(server) = self.local_server().await else { return Ok(None) };
+        Ok(opencode_session::until(&server, session_id, cut).await.unwrap_or_else(|error| {
+            eprintln!("[opencode] session non copiée ({session_id}) : {}", error.without_url());
+            None
+        }))
     }
 }
 
@@ -1595,6 +1611,9 @@ mod tests {
             assert!(res.ok, "{nom} : {res:?} {evs:?}");
             assert_eq!(res.session_id.as_deref(), Some("session_fake_1"), "{nom}");
             assert_eq!(p.acp.argument("--port").await.is_some(), nom == "accepte");
+            // Personne n'écoute au port non plus : l'historique repartira en texte.
+            let copie = p.session_until("session_fake_1", &Cut { kept: &[], removed: &[], branch: true }).await;
+            assert!(matches!(copie, Ok(None)), "{nom} : {copie:?}");
         }
     }
 

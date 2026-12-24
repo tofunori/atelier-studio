@@ -10,7 +10,7 @@
 //! - une copie s'arrête à la fin d'un tour, jamais au milieu (`lastTurnId`). Ses
 //!   serveurs MCP se donnent en la faisant : la reprendre n'en ajoute aucun.
 
-use crate::cut::{addressed, identity, Cut, Fork, Resume};
+use crate::cut::{addressed, identity, spoken, Cut, Fork, Resume};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -74,10 +74,6 @@ struct Session<'a> {
     reponses: HashMap<&'a str, Option<&'a str>>,
 }
 
-fn dit(event: &Value) -> bool {
-    matches!(event["kind"].as_str(), Some("text" | "proposed_plan" | "tool_update" | "edit")) || event["name"] == "__compacted"
-}
-
 impl<'a> Session<'a> {
     fn new(turns: &'a [Value], events: impl Iterator<Item = &'a Value>) -> Self {
         let mut session = Session { tours: HashMap::new(), lus: HashMap::new(), reponses: HashMap::new() };
@@ -95,7 +91,7 @@ impl<'a> Session<'a> {
         for event in events {
             let meta = &event["meta"];
             let natif = meta["nativeTurnId"].as_str();
-            if let Some(reponse) = meta["turnId"].as_str().filter(|_| natif.is_some() || dit(event)) {
+            if let Some(reponse) = meta["turnId"].as_str().filter(|_| natif.is_some() || spoken(event)) {
                 let premier = session.reponses.entry(reponse).or_default();
                 *premier = premier.or(natif);
             }
@@ -128,7 +124,7 @@ impl<'a> Session<'a> {
                 return Some((self.message(&id, reponse, natif), Some(id)));
             }
             let tour = natif.and_then(|natif| self.tours.get(natif));
-            dit(event).then(|| (tour.map_or(Place::Ailleurs, |(rang, _)| Place::Tour(*rang)), None))
+            spoken(event).then(|| (tour.map_or(Place::Ailleurs, |(rang, _)| Place::Tour(*rang)), None))
         };
         let mut places: Vec<_> = events.iter().rev().filter_map(place).collect();
         places.reverse();

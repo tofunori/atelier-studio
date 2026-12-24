@@ -41,6 +41,7 @@ mod kimi_map;
 mod opencode;
 mod opencode_parse;
 mod opencode_server;
+mod opencode_session;
 mod opencode_tools;
 mod outil_mcp;
 mod registry;
