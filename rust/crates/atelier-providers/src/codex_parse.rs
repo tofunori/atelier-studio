@@ -6,12 +6,9 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value};
 
 use crate::codex_approvals::{both_sides, mcp_call, ALLOW_ONCE};
+use crate::file_change::SNIPPET_MAX;
 use crate::retry_note::{retry_note, status_cause};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
-
-/// Plafond du diff unifié embarqué sur l'event `edit` (même valeur que le
-/// SNIPPET_MAX de claude_parse) : au-delà, gitDiff à la demande fait foi.
-const SNIPPET_MAX: usize = 24 * 1024;
 
 #[derive(Debug, Default)]
 pub struct TurnMapState {

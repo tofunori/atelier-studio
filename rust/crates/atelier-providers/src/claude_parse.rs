@@ -4,13 +4,11 @@
 use serde_json::{json, Value};
 
 use crate::failure_text::exited;
+use crate::file_change::{replaced, written};
 use crate::outil_mcp::Appel;
 use crate::retry_note::{retry_note, status_cause};
+use crate::tool_detail::{first_line, short_path};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
-
-/// Avant/après d'un Edit (ou contenu d'un Write de fichier NOUVEAU) porté par
-/// l'événement `edit` pour un diff immédiat côté front — au-delà, fallback git.
-const SNIPPET_MAX: usize = 24 * 1024;
 
 /// Pending tool_use awaiting tool_result.
 #[derive(Debug, Clone)]
@@ -1129,46 +1127,13 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                     } else {
                         None
                     };
-                    // Diff immédiat : l'input porte déjà l'avant/après (Edit) ou le
-                    // contenu d'un fichier NOUVEAU (Write, vérifié sur disque avant
-                    // exécution) — attaché à l'événement `edit` au succès.
-                    let snippet = if name == "Edit" {
-                        let old_text = input
-                            .get("old_string")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let new_text = input
-                            .get("new_string")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if old_text.len() <= SNIPPET_MAX && new_text.len() <= SNIPPET_MAX {
-                            Some(json!({"oldText": old_text, "newText": new_text}))
-                        } else {
-                            None
-                        }
-                    } else if name == "Write" {
-                        // Fichier existant : son contenu est lu MAINTENANT, avant
-                        // l'exécution de l'outil (le bloc `assistant` la précède
-                        // toujours) — l'avant/après s'affiche comme dans le
-                        // terminal, y compris hors dépôt git.
-                        let new_text =
-                            input.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                        match edit_path.as_deref() {
-                            Some(p) if !std::path::Path::new(p).exists() => Some(if new_text.len() > SNIPPET_MAX {
-                                json!({"change": "add"})
-                            } else {
-                                json!({"change": "add", "newText": new_text})
-                            }),
-                            _ if new_text.len() > SNIPPET_MAX => None,
-                            Some(p) => std::fs::metadata(p)
-                                .ok()
-                                .filter(|m| m.is_file() && m.len() as usize <= SNIPPET_MAX)
-                                .and_then(|_| std::fs::read_to_string(p).ok())
-                                .map(|old_text| json!({"oldText": old_text, "newText": new_text})),
-                            None => None,
-                        }
-                    } else {
-                        None
+                    // L'avant et l'après sont dans les arguments (Edit), ou sur le
+                    // disque : le bloc `assistant` précède toujours l'écriture (Write).
+                    let text = |key: &str| input[key].as_str().unwrap_or("");
+                    let snippet = match (name.as_str(), edit_path.as_deref()) {
+                        ("Edit", _) => replaced(text("old_string"), text("new_string")),
+                        ("Write", Some(path)) => written(path, text("content")),
+                        _ => None,
                     };
                     let source = if name.starts_with("mcp__") {
                         Some("mcp".into())
@@ -1838,16 +1803,7 @@ fn format_one_decimal(v: f64) -> String {
 }
 
 pub fn tool_detail(name: &str, input: &Value) -> String {
-    let first = |v: Option<&Value>| {
-        v.and_then(|x| x.as_str())
-            .unwrap_or("")
-            .lines()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(80)
-            .collect::<String>()
-    };
+    let first = |v: Option<&Value>| first_line(v.and_then(|x| x.as_str()).unwrap_or(""));
     match name {
         // même rendu que Claude Code desktop : la description rédigée par le
         // modèle prime sur la commande brute (visible dans l'input déplié)
@@ -1860,15 +1816,8 @@ pub fn tool_detail(name: &str, input: &Value) -> String {
             }
         }
         "Read" | "Edit" | "Write" | "NotebookEdit" => {
-            let p = input
-                .get("file_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if p.len() > 60 {
-                format!("…{}", &p[p.len() - 59..])
-            } else {
-                p.to_string()
-            }
+            let path = input.get("file_path").or_else(|| input.get("notebook_path"));
+            short_path(path.and_then(|v| v.as_str()).unwrap_or(""))
         }
         "Grep" | "Glob" => first(input.get("pattern")),
         "WebFetch" => first(input.get("url")),
@@ -2354,6 +2303,18 @@ mod tests {
             e2[0]["detail"], "ls",
             "description vide → fallback commande"
         );
+    }
+
+    /// Couper un chemin au milieu d'un « é » arrêtait la lecture de la réponse.
+    #[test]
+    fn un_long_chemin_accentue_se_raccourcit() {
+        for (tool, key) in [("Read", "file_path"), ("Write", "file_path"), ("NotebookEdit", "notebook_path")] {
+            for shift in 0..4 {
+                let path = format!("/{}{}/modèle.py", "a".repeat(shift), "é".repeat(60));
+                let detail = tool_detail(tool, &json!({key: path}));
+                assert!(detail.starts_with('…') && detail.ends_with("é/modèle.py"), "{tool} : {detail}");
+            }
+        }
     }
 
     #[test]

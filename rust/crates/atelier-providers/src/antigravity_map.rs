@@ -18,7 +18,7 @@
 //! Invariants partagés avec Kimi : `tool_update.output` toujours string,
 //! `toolCallId` tel quel, aucun usage synthétique.
 
-use crate::acp_map::{dire_la_fin, text_of, todos_event, TurnCtx};
+use crate::acp_map::{text_of, todos_event, TurnCtx};
 use serde_json::{json, Value};
 
 /// Source des events `tool_update` (icône et libellé côté interface).
@@ -66,36 +66,10 @@ pub fn close_orphan_questions(ctx: &mut TurnCtx) -> Vec<Value> {
     ctx.tools.finish_named(ASK_QUESTION, "Question posée dans la réponse.", SOURCE)
 }
 
-/// Réponse de `session/prompt` → event `done`. `end_turn` et `cancelled`
-/// sont des succès. La clé `usage` n'existe que si agy l'a fournie : un
-/// `end_turn` sans usage (premier prompt fusionné) ne fabrique pas de zéros.
-pub fn map_agy_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
-    let stop = result
-        .get("stopReason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let ok = stop == "end_turn" || stop == "cancelled";
-    let mut done = json!({"kind": "done", "ok": ok, "result": ""});
-    if let Some(usage) = result.get("usage").filter(|u| u.is_object()) {
-        let uu = ctx.last_usage_update.as_ref();
-        done["usage"] = json!({
-            "context": usage
-                .get("totalTokens")
-                .and_then(Value::as_u64)
-                .or_else(|| uu.and_then(|u| u.get("used").and_then(Value::as_u64)))
-                .unwrap_or(0),
-            "output": usage.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),
-            "cost": null,
-            "turns": null,
-            "window": uu.and_then(|u| u.get("size").and_then(Value::as_u64)),
-        });
-    }
-    dire_la_fin(done, "Antigravity", stop)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp_map::map_prompt_result;
 
     fn map(ctx: &mut TurnCtx, u: Value) -> Vec<Value> {
         map_agy_session_update(&u, ctx)
@@ -235,25 +209,12 @@ mod tests {
     #[test]
     fn done_avec_et_sans_usage() {
         let mut ctx = TurnCtx::default();
-        map(
-            &mut ctx,
-            json!({"sessionUpdate":"usage_update","used":1200,"size":1048576}),
-        );
-        let d = map_agy_prompt_result(
-            &json!({"stopReason":"end_turn","usage":{
+        map(&mut ctx, json!({"sessionUpdate":"usage_update","used":1200,"size":1048576}));
+        let compte = |result: Value| map_prompt_result(&result, &ctx, "Antigravity")["usage"].clone();
+        let entier = compte(json!({"stopReason":"end_turn","usage":{
             "inputTokens":1000,"outputTokens":40,"cachedReadTokens":0,"cachedWriteTokens":0,
-            "thoughtTokens":12,"totalTokens":1052}}),
-            &ctx,
-        );
-        assert_eq!(d["ok"], true);
-        assert_eq!(d["usage"]["context"], 1052);
-        assert_eq!(d["usage"]["output"], 40);
-        assert_eq!(d["usage"]["window"], 1048576);
-        let d = map_agy_prompt_result(&json!({"stopReason":"end_turn"}), &ctx);
-        assert!(d.get("usage").is_none(), "absence d'usage ≠ zéro");
-        let d = map_agy_prompt_result(&json!({"stopReason":"cancelled"}), &ctx);
-        assert_eq!(d["ok"], true);
-        let d = map_agy_prompt_result(&json!({"stopReason":"refusal"}), &ctx);
-        assert_eq!(d["ok"], false);
+            "thoughtTokens":12,"totalTokens":1052}}));
+        assert_eq!(entier, json!({"context": 1052, "output": 40, "cost": null, "turns": null, "window": 1048576}));
+        assert_eq!(compte(json!({"stopReason":"cancelled"}))["context"], 1200, "le dernier compte annoncé");
     }
 }

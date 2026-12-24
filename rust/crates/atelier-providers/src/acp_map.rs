@@ -27,7 +27,7 @@ pub(crate) fn text_of(update: &Value) -> String {
 /// Le plan de l'agent → la liste de tâches du fil : une seule liste, que
 /// chaque envoi remplace.
 pub(crate) fn todos_event(update: &Value) -> Value {
-    let items: Vec<Value> = ["entries", "plan", "items"]
+    let items: Vec<Value> = ["entries", "plan", "items", "todos"]
         .iter()
         .find_map(|key| update.get(key)?.as_array())
         .into_iter()
@@ -55,74 +55,69 @@ pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
         Some("agent_message_chunk") => {
             vec![json!({"kind": "delta", "text": text_of(update)})]
         }
-        Some("tool_call" | "tool_call_update") => ctx.tools.update(update, "opencode"),
+        Some("tool_call" | "tool_call_update") => {
+            ctx.tools.update(&crate::opencode_tools::plain(update), "opencode")
+        }
         Some("plan") => vec![todos_event(update)],
         Some("usage_update") => {
             // Absorbé dans le ctx, fusionné dans le `done` final — ne JAMAIS
-            // ré-émettre (event fréquent ⇒ gonflement du journal).
-            ctx.last_usage_update = Some(update.clone());
+            // ré-émettre (event fréquent ⇒ gonflement du journal). Un Stop
+            // remet le compte à zéro sans vider la conversation.
+            if update["used"].as_u64() != Some(0) {
+                ctx.last_usage_update = Some(update.clone());
+            }
             vec![]
         }
         _ => vec![],
     }
 }
 
-/// Complète le `done` d'un agent ACP avec ce que dit son `stopReason` : un
-/// tour annulé s'annonce comme tel, une réponse inachevée dit pourquoi. Sans
-/// cela le fil n'affichait qu'un échec muet.
-pub(crate) fn dire_la_fin(mut done: Value, agent: &str, stop: &str) -> Value {
-    if stop == "cancelled" {
-        done["status"] = json!("cancelled");
-    } else if done["ok"] == false {
-        done["result"] = json!(match stop {
-            "refusal" => format!("{agent} a refusé de répondre à cette demande."),
-            "max_tokens" => format!(
-                "{agent} a atteint la longueur maximale d'une réponse. Envoie « continue » pour la suite."
-            ),
-            "max_turn_requests" => format!(
-                "{agent} a atteint le nombre maximal d'étapes d'un tour. Envoie « continue » pour la suite."
-            ),
-            "" => exited(agent, None, ""),
-            autre => format!("{agent} s'est arrêté avant d'avoir fini ({autre})."),
-        });
-    }
-    done
-}
-
-/// Réponse de `session/prompt` → event `done`. `ok` couvre `cancelled`
-/// (interruption utilisateur = succès). Usage fusionné :
-/// tokens de la réponse prompt + window/cost du dernier `usage_update`.
-pub fn map_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
-    let stop = result
-        .get("stopReason")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let ok = stop == "end_turn" || stop == "cancelled";
-    let uu = ctx.last_usage_update.as_ref();
+/// La place prise dans le contexte, d'après la réponse, sinon d'après le dernier
+/// `usage_update`. Inconnue, elle ne se dit pas : un zéro viderait la jauge du
+/// chat, dont la conversation est toujours là.
+fn usage(result: &Value, ctx: &TurnCtx) -> Option<Value> {
+    let last = ctx.last_usage_update.as_ref();
     let context = result
         .pointer("/usage/totalTokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| uu.and_then(|u| u.get("used").and_then(|v| v.as_u64())))
-        .unwrap_or(0);
-    let output = result
-        .pointer("/usage/outputTokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let cost = uu.and_then(|u| u.pointer("/cost/amount").and_then(|v| v.as_f64()));
-    let window = uu.and_then(|u| u.get("size").and_then(|v| v.as_u64()));
-    let done = json!({
-        "kind": "done",
-        "ok": ok,
-        "result": "",
-        "usage": {
-            "context": context,
-            "output": output,
-            "cost": cost,
-            "turns": null,
-            "window": window,
+        .and_then(Value::as_u64)
+        .filter(|tokens| *tokens > 0)
+        .or_else(|| last?.get("used")?.as_u64())?;
+    Some(json!({
+        "context": context,
+        "output": result.pointer("/usage/outputTokens").and_then(Value::as_u64).unwrap_or(0),
+        "cost": last.and_then(|update| update.pointer("/cost/amount")?.as_f64()),
+        "turns": null,
+        "window": last.and_then(|update| update.get("size")?.as_u64()),
+    }))
+}
+
+/// Réponse de `session/prompt` → event `done`, le même pour tous les agents. Un
+/// tour arrêté par l'utilisateur s'annonce comme tel ; une réponse inachevée dit
+/// pourquoi, sans quoi le fil n'affichait qu'un échec muet.
+pub(crate) fn map_prompt_result(result: &Value, ctx: &TurnCtx, agent: &str) -> Value {
+    let mut done = json!({"kind": "done", "ok": true, "result": ""});
+    if let Some(usage) = usage(result, ctx) {
+        done["usage"] = usage;
+    }
+    let why = match result["stopReason"].as_str().unwrap_or("") {
+        "end_turn" => return done,
+        "cancelled" => {
+            done["status"] = json!("cancelled");
+            return done;
         }
-    });
-    dire_la_fin(done, "OpenCode", stop)
+        "refusal" => format!("{agent} a refusé de répondre à cette demande."),
+        "max_tokens" => {
+            format!("{agent} a atteint la longueur maximale d'une réponse. Envoie « continue » pour la suite.")
+        }
+        "max_turn_requests" => {
+            format!("{agent} a atteint le nombre maximal d'étapes d'un tour. Envoie « continue » pour la suite.")
+        }
+        "" => exited(agent, None, ""),
+        other => format!("{agent} s'est arrêté avant d'avoir fini ({other})."),
+    };
+    done["ok"] = json!(false);
+    done["result"] = json!(why);
+    done
 }
 
 /// Signal des traducteurs à l'émetteur, jamais montré : l'agent a perdu le
@@ -333,10 +328,8 @@ mod tests {
         // le canal snippets porte l'avant/après du bloc ACP (diff inline, 2026-08-22)
         assert_eq!(evs[1], json!({"kind":"edit","files":["/a.txt"],
             "snippets":{"/a.txt":{"oldText":"","newText":"x"}}}));
-        // même update rejouée avec le même ctx : plus d'edit
-        let evs2 = map_session_update(&u, &mut ctx);
-        assert_eq!(evs2.len(), 1);
-        assert_eq!(evs2[0]["kind"], "tool_update");
+        // même update rejouée avec le même ctx : rien de neuf à dire
+        assert_eq!(map_session_update(&u, &mut ctx), Vec::<Value>::new());
     }
 
     #[test]
@@ -348,6 +341,9 @@ mod tests {
         let evs = map_session_update(&u, &mut ctx);
         assert!(evs.is_empty());
         assert_eq!(ctx.last_usage_update.as_ref().unwrap()["size"], 200000);
+        // un Stop annonce un compte à zéro : la conversation, elle, est restée
+        map_session_update(&json!({"sessionUpdate":"usage_update","used":0,"size":200000}), &mut ctx);
+        assert_eq!(ctx.last_usage_update.as_ref().unwrap()["used"], 80401);
     }
 
     #[test]
@@ -378,7 +374,7 @@ mod tests {
         // forme wire exacte de la sonde
         let result = json!({"stopReason":"end_turn","usage":{"inputTokens":78609,
             "outputTokens":4,"totalTokens":80437,"thoughtTokens":32,"cachedReadTokens":1792},"_meta":{}});
-        let done = map_prompt_result(&result, &ctx);
+        let done = map_prompt_result(&result, &ctx, "OpenCode");
         assert_eq!(done["kind"], "done");
         assert_eq!(done["ok"], true);
         assert_eq!(done["usage"]["context"], 80437);
@@ -387,15 +383,19 @@ mod tests {
         assert_eq!(done["usage"]["cost"], 0.0125);
     }
 
+    /// Après un Stop, OpenCode renvoie des comptes à zéro : la jauge du chat garde
+    /// le dernier chiffre connu, et ne tombe jamais à zéro.
     #[test]
-    fn prompt_result_cancelled_ok_refusal_ko() {
-        let ctx = TurnCtx::default();
-        let cancelled = map_prompt_result(&json!({"stopReason":"cancelled"}), &ctx);
-        assert_eq!(cancelled["ok"], true);
-        let refusal = map_prompt_result(&json!({"stopReason":"refusal"}), &ctx);
-        assert_eq!(refusal["ok"], false);
-        assert_eq!(refusal["usage"]["context"], 0);
-        assert!(refusal["usage"]["window"].is_null());
+    fn un_compte_inconnu_ne_vide_pas_la_jauge() {
+        let mut ctx = TurnCtx::default();
+        let arret = json!({"stopReason": "cancelled", "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}});
+        assert_eq!(map_prompt_result(&arret, &ctx, "OpenCode").get("usage"), None);
+        assert_eq!(map_prompt_result(&json!({"stopReason": "end_turn"}), &ctx, "Kimi").get("usage"), None);
+        for used in [13_400, 0] {
+            map_session_update(&json!({"sessionUpdate": "usage_update", "used": used, "size": 200_000}), &mut ctx);
+        }
+        let done = map_prompt_result(&arret, &ctx, "OpenCode");
+        assert_eq!((&done["usage"]["context"], &done["usage"]["window"]), (&json!(13_400), &json!(200_000)));
     }
 
     /// Une réponse inachevée ne laisse jamais le fil sans explication, et un
@@ -403,9 +403,9 @@ mod tests {
     #[test]
     fn chaque_fin_inachevee_dit_pourquoi() {
         let ctx = TurnCtx::default();
-        let fin = |stop: &str| map_prompt_result(&json!({ "stopReason": stop }), &ctx);
-        assert_eq!(fin("cancelled")["status"], "cancelled");
-        assert_eq!(fin("end_turn")["result"], "");
+        let fin = |stop: &str| map_prompt_result(&json!({ "stopReason": stop }), &ctx, "OpenCode");
+        assert_eq!((&fin("cancelled")["status"], &fin("cancelled")["ok"]), (&json!("cancelled"), &json!(true)));
+        assert_eq!((&fin("end_turn")["result"], &fin("end_turn")["ok"]), (&json!(""), &json!(true)));
         for (stop, attendu) in [
             ("refusal", "OpenCode a refusé de répondre"),
             ("max_tokens", "OpenCode a atteint la longueur maximale"),
@@ -413,8 +413,9 @@ mod tests {
             ("autre_chose", "(autre_chose)"),
             ("", "OpenCode s'est arrêté avant d'avoir fini."),
         ] {
-            let texte = fin(stop)["result"].as_str().unwrap().to_string();
-            assert!(texte.contains(attendu), "{stop} : {texte}");
+            let done = fin(stop);
+            assert!(done["result"].as_str().unwrap().contains(attendu), "{stop} : {done}");
+            assert_eq!(done["ok"], false);
         }
     }
 

@@ -16,12 +16,11 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{
-    self, arret_non_confirme, find_config_option, has_image_block, iso8601_to_epoch_ms,
-    option_current_value, option_values, remember_config_snapshot, ConfigCache, Ouverture,
-    SessionBook,
+    self, find_config_option, has_image_block, iso8601_to_epoch_ms, option_current_value,
+    option_values, remember_config_snapshot, ConfigCache, Echec, Ouverture, SessionBook,
 };
-use crate::failure_text::{empty, no_images, silent, unknown_protocol, working_dir};
-use crate::kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
+use crate::failure_text::{empty, no_images, unknown_protocol, working_dir};
+use crate::kimi_map::map_kimi_session_update;
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps,
     SendRequest, SendResult,
@@ -624,12 +623,6 @@ impl KimiProvider {
             TurnCtx::default(),
             TurnEmitter::new(req.on_event.clone()),
         )));
-        // Échec silencieux du CLI (vérifié kimi 0.27) : sur une erreur API (ex.
-        // 400 « total message size exceeds limit », contexte > ~2 Mo),
-        // session/prompt répond {stopReason:"end_turn"} SANS aucun chunk ni
-        // notification d'erreur. Un end_turn sans contenu = échec à dénoncer.
-        let saw_content = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let saw_content_handler = Arc::clone(&saw_content);
         let handler_state = Arc::clone(&state);
         let config_cache = Arc::clone(&self.config);
         let commands_cache = Arc::clone(&self.commands);
@@ -638,19 +631,6 @@ impl KimiProvider {
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
             handler_activity.bump();
-            if matches!(
-                update.get("sessionUpdate").and_then(Value::as_str),
-                Some(
-                    "user_message_chunk"
-                        | "agent_message_chunk"
-                        | "agent_thought_chunk"
-                        | "tool_call"
-                        | "tool_call_update"
-                        | "plan"
-                )
-            ) {
-                saw_content_handler.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
             // États éphémères intraçables dans le journal : snapshot config et
             // catalogue de commandes, consommés directement ici.
             match update.get("sessionUpdate").and_then(Value::as_str) {
@@ -710,52 +690,22 @@ impl KimiProvider {
         self.acp.clear_session_server_handler(&sid).await;
         self.active_turns.lock().unwrap().remove(&req.thread_id);
 
-        let (ok, error) = match fin.reponse {
-            Err(()) => {
-                state.lock().unwrap().1.flush();
-                let message = silent(LABEL, self.idle);
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                (false, Some(message))
-            }
-            Ok(Err(e)) => {
-                state.lock().unwrap().1.flush();
-                let message = user_error(&e);
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                (false, Some(message))
-            }
-            Ok(Ok(result)) => {
-                let mut done = {
-                    let mut guard = state.lock().unwrap();
-                    let (ctx, emitter) = &mut *guard;
-                    emitter.flush();
-                    if fin.incertaine {
-                        (req.on_event)(arret_non_confirme(LABEL));
-                    }
-                    map_kimi_prompt_result(&result, ctx)
-                };
-                if result["stopReason"] == "end_turn" && !saw_content.load(std::sync::atomic::Ordering::Relaxed) {
-                    done["ok"] = json!(false);
-                    done["result"] = json!(match kimi_last_cli_error(&sid) {
-                        // La taille de la requête en octets, pas la fenêtre du modèle.
-                        Some(detail) if detail.to_lowercase().contains("exceeds limit") => format!(
-                            "{LABEL} n'a rien répondu : ce chat dépasse la taille qu'il accepte. Lance /compact ou commence un autre chat.\n{detail}"
-                        ),
-                        Some(detail) => format!("{}\n{detail}", empty(LABEL)),
-                        None => empty(LABEL),
-                    });
-                }
-                let ok = done["ok"] == true;
-                let error = done["result"].as_str().filter(|_| !ok).map(str::to_string);
-                (req.on_event)(done);
-                (ok, error)
-            }
+        // Sur une erreur de l'API (400 « total message size exceeds limit »),
+        // Kimi finit son tour sans rien dire (vérifié, 0.27) : la cause est dans
+        // son journal.
+        let cause = |sid: &str| match kimi_last_cli_error(sid) {
+            // La taille de la requête en octets, pas la fenêtre du modèle.
+            Some(detail) if detail.to_lowercase().contains("exceeds limit") => format!(
+                "{LABEL} n'a rien répondu : ce chat dépasse la taille qu'il accepte. Lance /compact ou commence un autre chat.\n{detail}"
+            ),
+            Some(detail) => format!("{}\n{detail}", empty(LABEL)),
+            None => empty(LABEL),
         };
-
-        Ok(SendResult {
-            session_id: Some(sid),
-            ok,
-            error,
-        })
+        Ok(acp_session::conclure(sid.clone(), fin, &state, LABEL, |echec| match echec {
+            Echec::Refus(error) => user_error(error),
+            Echec::Vide => cause(&sid),
+            Echec::Muet(_) => echec.dit_par(LABEL),
+        }))
     }
 }
 

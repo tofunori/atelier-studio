@@ -25,15 +25,13 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{
-    self, arret_non_confirme, find_config_option_by, has_image_block, iso8601_to_epoch_ms,
-    option_values, permission_outcome, remember_config_snapshot, set_session_mode, ConfigCache,
-    Ouverture, SessionBook, SessionModes,
+    self, find_config_option_by, has_image_block, iso8601_to_epoch_ms, option_values,
+    permission_outcome, remember_config_snapshot, set_session_mode, ConfigCache, Echec, Ouverture,
+    SessionBook, SessionModes,
 };
 use crate::acp_tools::{native_name, tool_input};
-use crate::antigravity_map::{
-    close_orphan_questions, map_agy_prompt_result, map_agy_session_update, ASK_QUESTION,
-};
-use crate::failure_text::{empty, no_images, silent, unknown_protocol, working_dir};
+use crate::antigravity_map::{close_orphan_questions, map_agy_session_update, ASK_QUESTION};
+use crate::failure_text::{no_images, unknown_protocol, working_dir};
 use crate::kimi::compare_kimi_versions as compare_versions;
 use crate::outil_mcp::{permettre, Appel, DETAIL_MAX, EDITIONS_AUTO, UNE_FOIS};
 use crate::tool_output::shortened;
@@ -1037,8 +1035,6 @@ impl AntigravityProvider {
             TurnCtx::default(),
             TurnEmitter::new(req.on_event.clone()),
         )));
-        let saw_content = Arc::new(AtomicBool::new(false));
-        let saw_content_handler = Arc::clone(&saw_content);
         let handler_state = Arc::clone(&state);
         let config_cache = Arc::clone(&self.config);
         let modes_cache = Arc::clone(&self.modes);
@@ -1048,19 +1044,7 @@ impl AntigravityProvider {
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
             handler_activity.bump();
-            let kind = update.get("sessionUpdate").and_then(Value::as_str);
-            if matches!(
-                kind,
-                Some(
-                    "agent_message_chunk"
-                        | "agent_thought_chunk"
-                        | "tool_call"
-                        | "tool_call_update"
-                )
-            ) {
-                saw_content_handler.store(true, Ordering::Relaxed);
-            }
-            match kind {
+            match update.get("sessionUpdate").and_then(Value::as_str) {
                 Some("config_option_update") => {
                     if let Some(opts) = update.get("configOptions").filter(|o| o.is_array()) {
                         config_cache
@@ -1132,48 +1116,14 @@ impl AntigravityProvider {
             self.state.lock().unwrap().forget(&sid);
         }
 
-        let (ok, error) = match fin.reponse {
-            Err(()) => {
-                state.lock().unwrap().1.flush();
-                let message = silent(LABEL, self.idle);
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                (false, Some(message))
-            }
-            Ok(Err(e)) => {
-                state.lock().unwrap().1.flush();
-                let message = user_error(&e);
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                (false, Some(message))
-            }
-            Ok(Ok(result)) => {
-                let mut done = {
-                    let mut guard = state.lock().unwrap();
-                    let (ctx, emitter) = &mut *guard;
-                    for ev in close_orphan_questions(ctx) {
-                        emitter.emit(ev);
-                    }
-                    emitter.flush();
-                    if fin.incertaine {
-                        (req.on_event)(arret_non_confirme(LABEL));
-                    }
-                    map_agy_prompt_result(&result, ctx)
-                };
-                if result["stopReason"] == "end_turn" && result.get("usage").is_none() && !saw_content.load(Ordering::Relaxed) {
-                    done["ok"] = json!(false);
-                    done["result"] = json!(empty(LABEL));
-                }
-                let ok = done["ok"] == true;
-                let error = done["result"].as_str().filter(|_| !ok).map(str::to_string);
-                (req.on_event)(done);
-                (ok, error)
-            }
-        };
-
-        Ok(SendResult {
-            session_id: Some(sid),
-            ok,
-            error,
-        })
+        if matches!(fin.reponse, Ok(Ok(_))) {
+            let (ctx, emitter) = &mut *state.lock().unwrap();
+            close_orphan_questions(ctx).into_iter().for_each(|event| emitter.emit(event));
+        }
+        Ok(acp_session::conclure(sid, fin, &state, LABEL, |echec| match echec {
+            Echec::Refus(error) => user_error(error),
+            _ => echec.dit_par(LABEL),
+        }))
     }
 }
 

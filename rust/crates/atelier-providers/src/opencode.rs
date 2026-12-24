@@ -1,9 +1,9 @@
 //! OpenCode provider — ACP d'abord (`opencode acp`, plan 045), repli sur le
 //! CLI JSON stream one-shot (plan 033 Porte 8) en cas d'échec de handshake.
 
-use crate::acp_map::{map_prompt_result, map_session_update, TurnCtx, TurnEmitter};
+use crate::acp_map::{map_session_update, TurnCtx, TurnEmitter};
 use crate::acp_rpc::{AcpServer, ServerRequestHandler, SessionUpdateHandler};
-use crate::acp_session::{self, arret_non_confirme, Ouverture};
+use crate::acp_session::{self, Ouverture};
 use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::opencode_parse::parse_opencode_jsonl;
 
@@ -626,45 +626,7 @@ impl OpenCodeProvider {
         self.acp.clear_session_handler(&sid).await;
         self.active_turns.lock().await.remove(&req.thread_id);
 
-        let (ok, error) = match fin.reponse {
-            Err(()) => {
-                state.lock().unwrap().1.flush();
-                let message = silent(LABEL, self.idle);
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                (false, Some(message))
-            }
-            Ok(Ok(result)) => {
-                let done = {
-                    let mut guard = state.lock().unwrap();
-                    let (ctx, emitter) = &mut *guard;
-                    emitter.flush();
-                    if fin.incertaine {
-                        (req.on_event)(arret_non_confirme(LABEL));
-                    }
-                    map_prompt_result(&result, ctx)
-                };
-                let ok = done.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                let error = if ok {
-                    None
-                } else {
-                    done["result"].as_str().map(str::to_string)
-                };
-                (req.on_event)(done);
-                (ok, error)
-            }
-            Ok(Err(e)) => {
-                state.lock().unwrap().1.flush();
-                let message = e.told_by(LABEL);
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                (false, Some(message))
-            }
-        };
-
-        Ok(SendResult {
-            session_id: Some(sid),
-            ok,
-            error,
-        })
+        Ok(acp_session::conclure(sid, fin, &state, LABEL, |echec| echec.dit_par(LABEL)))
     }
 
     /// session/load si un sessionId existe, sinon session/new. Refusé avec le

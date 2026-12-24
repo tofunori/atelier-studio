@@ -82,9 +82,24 @@ impl AcpRpcError {
     }
 
     /// Ce que la réponse en dit. Un agent absent, mort ou muet se dit déjà
-    /// avec son nom ; une erreur qu'il renvoie est dans ses mots.
+    /// avec son nom ; une erreur qu'il renvoie est dans ses mots, sans ce que le
+    /// protocole met autour (« Internal error: … », le code).
     pub fn told_by(&self, agent: &str) -> String {
-        if self.transport { self.message.clone() } else { format!("{agent} : {self}") }
+        if self.transport {
+            return self.message.clone();
+        }
+        let label = ["Internal error", "Invalid params"].iter().find_map(|label| self.message.strip_prefix(label));
+        let detail = || {
+            ["/details", "/message", "/error"].iter().find_map(|path| self.data.as_ref()?.pointer(path)?.as_str())
+        };
+        let reason = label.and_then(|rest| match rest.trim_start_matches(':').trim() {
+            "" => detail().map(str::trim),
+            reason => Some(reason),
+        });
+        match reason.filter(|reason| !reason.is_empty()) {
+            Some(reason) => format!("{agent} : {reason}"),
+            None => format!("{agent} : {self}"),
+        }
     }
 
     pub fn is_auth_required(&self) -> bool {
@@ -940,6 +955,19 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert!(e(-32002).is_session_gone());
         assert!(!e(-32000).is_session_gone());
         assert!(!e(-32002).is_invalid_params());
+    }
+
+    #[test]
+    fn une_erreur_se_dit_dans_les_mots_de_l_agent() {
+        let dit = |message: &str, data: Value| {
+            AcpRpcError::from_error_value(&json!({"code": -32603, "message": message, "data": data})).told_by("OpenCode")
+        };
+        let session = json!({"service": "session", "errorName": "APIError"});
+        assert_eq!(dit("Internal error: clé refusée", session.clone()), "OpenCode : clé refusée");
+        assert_eq!(dit("Internal error", json!({"details": "clé refusée"})), "OpenCode : clé refusée");
+        assert_eq!(dit("Internal error", session), "OpenCode : Internal error (code -32603)");
+        assert_eq!(dit("quota épuisé", Value::Null), "OpenCode : quota épuisé (code -32603)");
+        assert_eq!(AcpRpcError::transport("OpenCode s'est arrêté.").told_by("OpenCode"), "OpenCode s'est arrêté.");
     }
 
     #[tokio::test]

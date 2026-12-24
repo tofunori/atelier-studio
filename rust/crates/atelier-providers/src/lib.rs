@@ -27,6 +27,7 @@ mod codex_supervision;
 mod codex_turn;
 mod cut;
 mod failure_text;
+mod file_change;
 #[cfg(all(test, unix))]
 mod failure_tests;
 #[cfg(all(test, unix))]
@@ -39,9 +40,11 @@ mod kimi;
 mod kimi_map;
 mod opencode;
 mod opencode_parse;
+mod opencode_tools;
 mod outil_mcp;
 mod registry;
 mod retry_note;
+mod tool_detail;
 mod tool_output;
 mod traits;
 mod turn_idle;
@@ -68,7 +71,7 @@ pub use images::{
     generate_image, resolve_ark_api_key, resolve_ark_model, DEFAULT_MODEL as IMAGE_DEFAULT_MODEL,
 };
 pub use kimi::KimiProvider;
-pub use kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
+pub use kimi_map::map_kimi_session_update;
 pub use opencode::OpenCodeProvider;
 pub use opencode_parse::{normalize_opencode_message, parse_opencode_jsonl};
 pub use registry::{

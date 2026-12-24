@@ -8,17 +8,19 @@
 //! Contrat de l'interface (src/lib/ws.ts) : `tool_update.output` est une
 //! chaîne, jamais absente.
 
+use crate::acp_map::todos_event;
+use crate::file_change::{created, replaced, written};
+use crate::tool_detail::target;
 use crate::tool_output::{bounded_input, ToolOutput, GAP};
 use serde_json::{json, Map, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
 
 /// Natures d'outil que l'interface sait illustrer et dire en mots. Les autres
 /// (`think`, `other`…) n'apprennent rien de plus que le titre.
 const SPOKEN_KINDS: &[&str] = &["execute", "read", "edit", "search", "fetch"];
-
-/// Plus long texte avant/après porté par une modification (même valeur que
-/// pour Claude) : au-delà, l'interface demande le diff à git.
-const SNIPPET_MAX: usize = 24 * 1024;
 
 /// Les outils d'un tour, dans l'ordre où l'agent les a ouverts.
 #[derive(Default)]
@@ -87,8 +89,13 @@ struct ToolCall {
     raw: ToolOutput,
     exit_code: Option<i64>,
     changes: Vec<FileChange>,
+    /// Fichier que l'outil écrit en entier, pour l'agent qui n'en donne pas le
+    /// diff.
+    written: Option<FileChange>,
     /// Fichiers dont la modification est déjà partie.
     told: HashSet<String>,
+    /// Empreinte de la dernière rangée partie.
+    last_row: Option<u64>,
 }
 
 impl ToolCall {
@@ -102,6 +109,9 @@ impl ToolCall {
         }
         if let Some(input) = tool_input(update) {
             self.input = Some(bounded_input(input));
+            if self.kind.as_deref() == Some("edit") && self.written.is_none() {
+                self.written = written_file(input);
+            }
         }
 
         // Un contenu vide veut dire « rien de neuf », comme un contenu absent :
@@ -118,6 +128,9 @@ impl ToolCall {
         if let Some(raw) = raw {
             self.raw = ToolOutput::from(raw_text(raw).as_str());
             self.exit_code = exit_code(raw).or(self.exit_code);
+            if let Some(file) = &mut self.written {
+                file.confirm(&raw["metadata"]);
+            }
         }
 
         let printed = content.is_some() || raw.is_some();
@@ -152,15 +165,28 @@ impl ToolCall {
             .unwrap_or("tool")
     }
 
-    /// Ce que le dernier titre dit de plus que le nom.
-    fn detail(&self) -> Option<&str> {
-        let (name, title) = (self.name(), self.title.as_deref()?);
-        let more = title.strip_prefix(name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(title);
-        Some(more).filter(|more| !more.is_empty() && *more != name)
+    /// Ce que vise l'outil : ses arguments le disent dès l'annonce, le titre
+    /// change en route. À défaut, ce que le dernier titre dit de plus que le nom.
+    fn detail(&self) -> Option<String> {
+        self.input.as_ref().and_then(target).or_else(|| {
+            let (name, title) = (self.name(), self.title.as_deref()?);
+            let more = title.strip_prefix(name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(title);
+            Some(more).filter(|more| !more.is_empty() && *more != name).map(str::to_string)
+        })
     }
 
     fn events(&mut self, source: &str) -> Vec<Value> {
-        let mut events = vec![self.row(source)];
+        // La liste de tâches a sa place dans le chat : elle n'est pas une rangée.
+        if self.name().eq_ignore_ascii_case("todowrite") {
+            let done = self.status == Some("completed");
+            return self.input.as_ref().filter(|_| done).map(todos_event).into_iter().collect();
+        }
+        let row = self.row(source);
+        let mut events = Vec::new();
+        // OpenCode redit le même état plusieurs fois de suite.
+        if self.last_row.replace(fingerprint(&row)) != self.last_row {
+            events.push(row);
+        }
         events.extend(self.edit());
         events
     }
@@ -177,7 +203,7 @@ impl ToolCall {
         if let Some(detail) = self.detail() {
             row["detail"] = json!(detail);
         }
-        if let Some(code) = self.exit_code {
+        if let Some(code) = self.exit_code.filter(|_| !self.is_running()) {
             row["exitCode"] = json!(code);
         }
         self.output().put(&mut row);
@@ -192,11 +218,15 @@ impl ToolCall {
         }
         let mut files = Vec::new();
         let mut snippets = Map::new();
-        for change in std::mem::take(&mut self.changes) {
+        let mut changes = std::mem::take(&mut self.changes);
+        if changes.is_empty() && self.told.is_empty() {
+            changes.extend(self.written.take());
+        }
+        for change in changes {
             if !self.told.insert(change.path.clone()) {
                 continue;
             }
-            if let Some(snippet) = change.snippet() {
+            if let Some(snippet) = change.snippet {
                 snippets.insert(change.path.clone(), snippet);
             }
             files.push(change.path);
@@ -212,45 +242,71 @@ impl ToolCall {
     }
 }
 
-/// Ce qu'un outil change dans un fichier : tout le texte, ou un ou plusieurs
-/// morceaux selon l'agent.
+fn fingerprint(row: &Value) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    row.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Un fichier qu'un outil change, avec son avant et son après s'ils sont connus.
 struct FileChange {
     path: String,
-    old: Vec<String>,
-    new: Vec<String>,
+    snippet: Option<Value>,
 }
 
 impl FileChange {
-    /// Avant et après, pour un diff immédiat sans git. Plusieurs morceaux se
-    /// lisent à la suite, comme les sections d'un diff.
-    fn snippet(&self) -> Option<Value> {
-        let [old, new] = [&self.old, &self.new].map(|parts| {
-            if parts.iter().all(String::is_empty) {
+    /// Ce que l'agent dit du fichier après l'avoir écrit : son vrai chemin, et
+    /// s'il existait. L'avant et l'après pareils veulent dire que l'écriture a
+    /// devancé la lecture.
+    fn confirm(&mut self, told: &Value) {
+        if let Some(path) = first_text(told, &["/filepath", "/filePath"]) {
+            self.path = path.to_string();
+        }
+        let after = self.snippet.as_ref().and_then(|snippet| snippet["newText"].as_str());
+        if told["exists"] == false {
+            self.snippet = Some(after.map_or(json!({"change": "add"}), created));
+        } else if after.is_some() && self.snippet.as_ref().is_some_and(|told| told["oldText"] == told["newText"]) {
+            self.snippet = None;
+        }
+    }
+}
+
+/// Le fichier qu'un outil va écrire en entier. Un chemin relatif ne se lit pas
+/// depuis le dossier du serveur.
+fn written_file(input: &Value) -> Option<FileChange> {
+    let path = first_text(input, &["/filePath", "/file_path", "/path"])?;
+    let text = input["content"].as_str()?;
+    let snippet = Path::new(path).is_absolute().then(|| written(path, text)).flatten();
+    Some(FileChange { path: path.to_string(), snippet })
+}
+
+/// Les fichiers changés que dit un message. Plusieurs morceaux d'un fichier se
+/// lisent à la suite, comme les sections d'un diff.
+fn file_changes(items: &[Value]) -> Vec<FileChange> {
+    let mut paths: Vec<&str> = Vec::new();
+    let diffs: Vec<&Value> = items.iter().filter(|item| item["type"] == "diff").collect();
+    for path in diffs.iter().filter_map(|item| first_text(item, &["/path"])) {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    let change = |path: &str| {
+        let pieces: Vec<&&Value> = diffs.iter().filter(|item| item["path"] == path).collect();
+        let side = |key: &str| {
+            let parts: Vec<&str> = pieces.iter().map(|item| item[key].as_str().unwrap_or("")).collect();
+            if parts.iter().all(|part| part.is_empty()) {
                 String::new()
             } else {
                 parts.join(&format!("\n{GAP}\n"))
             }
-        });
-        let readable = old.len() <= SNIPPET_MAX && new.len() <= SNIPPET_MAX;
-        (readable && old != new).then(|| json!({"oldText": old, "newText": new}))
-    }
-}
-
-fn file_changes(items: &[Value]) -> Vec<FileChange> {
-    let mut changes: Vec<FileChange> = Vec::new();
-    for item in items.iter().filter(|item| item["type"] == "diff") {
-        let Some(path) = first_text(item, &["/path"]) else {
-            continue;
         };
-        let place = changes.iter().position(|change| change.path == path).unwrap_or_else(|| {
-            changes.push(FileChange { path: path.to_string(), old: vec![], new: vec![] });
-            changes.len() - 1
-        });
-        let text = |key: &str| item[key].as_str().unwrap_or("").to_string();
-        changes[place].old.push(text("oldText"));
-        changes[place].new.push(text("newText"));
-    }
-    changes
+        let (old, new) = (side("oldText"), side("newText"));
+        // `snippet` : l'agent a donné le diff tout prêt.
+        let ready = pieces.iter().find_map(|item| item.get("snippet")).cloned();
+        let snippet = ready.or_else(|| replaced(&old, &new).filter(|_| old != new));
+        FileChange { path: path.to_string(), snippet }
+    };
+    paths.into_iter().map(change).collect()
 }
 
 /// Nom natif d'un outil, quand l'agent le donne à part du titre : champ `name`
@@ -289,23 +345,14 @@ fn status_of(said: &str) -> &'static str {
         .map_or("running", |(status, _)| status)
 }
 
-/// Ce qu'une personne peut lire du contenu d'un outil.
+/// Ce qu'une personne peut lire du contenu d'un outil. Un diff n'en est pas :
+/// il part avec la modification du fichier.
 fn content_text(items: &[Value]) -> String {
-    let parts: Vec<String> = items
-        .iter()
-        .filter_map(|item| {
-            if item["type"] == "diff" {
-                let path = first_text(item, &["/path"]).unwrap_or("fichier");
-                return Some(format!("# {path}\n{}", item["newText"].as_str().unwrap_or("")));
-            }
-            first_text(
-                item,
-                &["/content/text", "/text", "/content/resource/text", "/content/resource/uri", "/content/uri"],
-            )
-            .map(str::to_string)
-        })
-        .collect();
-    parts.join("\n\n")
+    let readable = |item: &Value| {
+        let paths = ["/content/text", "/text", "/content/resource/text", "/content/resource/uri", "/content/uri"];
+        first_text(item, &paths).map(str::to_string)
+    };
+    items.iter().filter_map(readable).collect::<Vec<_>>().join("\n\n")
 }
 
 /// Ce qu'une personne peut lire d'une sortie brute : jamais son JSON, qui peut
@@ -380,6 +427,10 @@ mod tests {
         events.iter().find(|e| e["kind"] == "tool_update").expect("une rangée d'outil")
     }
 
+    fn last_row(steps: &[Vec<Value>]) -> &Value {
+        steps.iter().flatten().rev().find(|e| e["kind"] == "tool_update").expect("une rangée d'outil")
+    }
+
     fn edits(steps: &[Vec<Value>]) -> Vec<Value> {
         steps.iter().flatten().filter(|e| e["kind"] == "edit").cloned().collect()
     }
@@ -395,11 +446,71 @@ mod tests {
                 json!({"status":"in_progress","content":[]}),
                 json!({"status":"completed"}),
             ]);
-            for step in &steps[2..] {
-                assert_eq!(row(step)["output"], "époque 1\n", "{agent} : la sortie s'efface");
-            }
+            // rien de neuf à dire : la même rangée ne repart pas
+            assert_eq!((steps[2].len(), steps[3].len()), (0, 0), "{agent}");
+            assert_eq!(row(&steps[4])["output"], "époque 1\n", "{agent} : la sortie s'efface");
             assert_eq!(row(&steps[4])["status"], "completed", "{agent}");
             assert_eq!(row(&steps[4])["input"]["command"], "python fit.py", "{agent}");
+        }
+    }
+
+    /// Le titre change en route (la commande, puis sa description, puis un
+    /// chemin) ; les arguments, eux, disent toujours la même chose.
+    #[test]
+    fn le_detail_dit_ce_que_vise_l_outil() {
+        for (agent, map) in AGENTS {
+            for (kind, input, detail) in [
+                ("search", json!({"pattern":"albédo","path":"/p/src"}), "albédo"),
+                ("read", json!({"filePath":"/p/src/main.rs"}), "/p/src/main.rs"),
+                ("execute", json!({"command":"python fit.py","description":"Ajuster le modèle"}), "Ajuster le modèle"),
+                ("execute", json!({"command":"cd /p\npython fit.py"}), "cd /p"),
+                ("fetch", json!({"url":"https://exemple.org/a","format":"text"}), "https://exemple.org/a"),
+            ] {
+                let mut ctx = TurnCtx::default();
+                let steps = play(map, &mut ctx, &[
+                    json!({"title":"outil","kind":kind,"status":"pending"}),
+                    json!({"title":"/p/src","status":"in_progress","rawInput":input}),
+                    json!({"title":"3 résultats","status":"completed","content":text("a")}),
+                ]);
+                for step in &steps[1..] {
+                    assert_eq!(row(step)["detail"], detail, "{agent} : {input}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn un_diff_n_est_pas_la_sortie_de_l_outil() {
+        for (agent, map) in AGENTS {
+            let mut ctx = TurnCtx::default();
+            let mut content = diff("neuf");
+            content.as_array_mut().unwrap().extend(text("Fichier modifié.").as_array().unwrap().clone());
+            let steps = play(map, &mut ctx, &[json!({"title":"edit","kind":"edit","status":"completed","content":content})]);
+            assert_eq!(row(&steps[0])["output"], "Fichier modifié.", "{agent}");
+            assert_eq!(edits(&steps).len(), 1, "{agent}");
+        }
+    }
+
+    /// Un agent qui n'en donne pas le diff : le fichier écrit se compare à
+    /// celui du disque, lu avant que l'outil n'écrive.
+    #[test]
+    fn un_fichier_ecrit_sans_diff_reste_une_modification() {
+        for (agent, map) in AGENTS {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("note.md").to_str().unwrap().to_string();
+            std::fs::write(&path, "vieux\n").unwrap();
+            let mut ctx = TurnCtx::default();
+            let input = json!({"path":path,"content":"neuf\n"});
+            let mut steps = play(map, &mut ctx, &[
+                json!({"title":"write","kind":"edit","status":"in_progress","rawInput":input}),
+            ]);
+            std::fs::write(&path, "neuf\n").unwrap();
+            steps.push(map(
+                &json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawInput":input}),
+                &mut ctx,
+            ));
+            assert_eq!(edits(&steps), vec![json!({"kind":"edit","files":[path],
+                "snippets":{path.clone():{"oldText":"vieux\n","newText":"neuf\n"}}})], "{agent}");
         }
     }
 
@@ -507,6 +618,11 @@ mod tests {
                 assert_eq!(row(&steps[1])["output"], output, "{agent} : {raw}");
                 assert_eq!(row(&steps[1])["exitCode"], code, "{agent} : {raw}");
             }
+            // une commande qui tourne encore n'a pas de code de sortie
+            let raw = json!({"output":"a\n","metadata":{"exit":0}});
+            let update = json!({"title":"bash","kind":"execute","status":"in_progress","rawOutput":raw});
+            let steps = play(map, &mut TurnCtx::default(), &[update]);
+            assert_eq!(row(&steps[0]).get("exitCode"), None, "{agent}");
         }
     }
 
@@ -520,7 +636,7 @@ mod tests {
             ] {
                 let mut ctx = TurnCtx::default();
                 let steps = play(map, &mut ctx, &[json!({"title":"bash"}), json!({"status":said})]);
-                assert_eq!(row(&steps[1])["status"], status, "{agent} : {said}");
+                assert_eq!(last_row(&steps)["status"], status, "{agent} : {said}");
             }
         }
     }

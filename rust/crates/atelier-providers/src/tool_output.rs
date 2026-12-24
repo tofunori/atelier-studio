@@ -119,7 +119,7 @@ pub(crate) fn shortened(text: &str, max: usize) -> String {
 }
 
 /// Les derniers caractères entiers d'un texte, en `max` octets au plus.
-fn last_bytes(text: &str, max: usize) -> &str {
+pub(crate) fn last_bytes(text: &str, max: usize) -> &str {
     let mut start = text.len().saturating_sub(max);
     while !text.is_char_boundary(start) {
         start += 1;

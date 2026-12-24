@@ -13,7 +13,7 @@
 //!   clé `usage` (différence absence ≠ zéro) ;
 //! - update inconnue ⇒ ignorée avec une trace debug bornée (jamais d'erreur).
 
-use crate::acp_map::{dire_la_fin, text_of, todos_event, TurnCtx};
+use crate::acp_map::{text_of, todos_event, TurnCtx};
 use serde_json::{json, Value};
 
 /// Updates connues et volontairement absentes du transcript : replay
@@ -62,41 +62,10 @@ pub fn map_kimi_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> 
     }
 }
 
-/// Réponse de `session/prompt` → event `done`.
-///
-/// `ok` couvre `end_turn` ET `cancelled` (interruption utilisateur = succès,
-/// même règle qu'opencode). `refusal` et le reste ⇒ `ok:false` — le
-/// provider en dérive un résultat explicite, jamais un second prompt.
-///
-/// La clé `usage` n'existe que si Kimi a fourni un usage réel dans la
-/// réponse (`usage.totalTokens`/`outputTokens`, contrat zUsage : champs
-/// requis ensemble). Kimi 0.26 n'en envoie jamais ⇒ pas de clé, aucun
-/// compteur synthétique (décision 12 du plan 046).
-pub fn map_kimi_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
-    let stop = result
-        .get("stopReason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let ok = stop == "end_turn" || stop == "cancelled";
-    let mut done = json!({"kind": "done", "ok": ok, "result": ""});
-
-    if let Some(usage) = result.get("usage").filter(|u| !u.is_null()) {
-        let uu = ctx.last_usage_update.as_ref();
-        done["usage"] = json!({
-            "context": usage.get("totalTokens").and_then(Value::as_u64).unwrap_or(0),
-            "output": usage.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),
-            "cost": uu.and_then(|u| u.pointer("/cost/amount").and_then(Value::as_f64)),
-            "turns": null,
-            "window": uu.and_then(|u| u.get("size").and_then(Value::as_u64)),
-        });
-    }
-    dire_la_fin(done, crate::kimi::LABEL, stop)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp_map::TurnEmitter;
+    use crate::acp_map::{map_prompt_result, TurnEmitter};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -153,13 +122,13 @@ mod tests {
         assert_eq!(evs[0]["kind"], "tool_update");
         assert_eq!(evs[0]["status"], "completed");
         assert_eq!(evs[0]["name"], "Write", "méta reprise du tool_call");
-        assert!(evs[0]["output"].as_str().unwrap().contains("/tmp/a.txt"));
-        // le canal snippets porte l'avant/après du bloc ACP (diff inline, 2026-08-22)
+        // le canal snippets porte l'avant/après du bloc ACP (diff inline, 2026-08-22),
+        // la sortie de l'outil ne le recopie pas
+        assert_eq!(evs[0]["output"], "");
         assert_eq!(evs[1], json!({"kind":"edit","files":["/tmp/a.txt"],
             "snippets":{"/tmp/a.txt":{"oldText":"","newText":"neuf"}}}));
-        // Rejouée : le diff est dédupliqué, plus d'event edit.
-        let evs2 = map_kimi_session_update(&u, &mut ctx);
-        assert_eq!(evs2.len(), 1);
+        // Rejouée : rien de neuf à dire.
+        assert_eq!(map_kimi_session_update(&u, &mut ctx), Vec::<Value>::new());
     }
 
     #[test]
@@ -231,19 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn done_sans_usage_kimi_aucune_cle_usage() {
-        let ctx = TurnCtx::default();
-        // Contrat Kimi 0.26 réel : {stopReason} seul.
-        let done = map_kimi_prompt_result(&json!({"stopReason":"end_turn"}), &ctx);
-        assert_eq!(done["kind"], "done");
-        assert_eq!(done["ok"], true);
-        assert!(
-            done.get("usage").is_none(),
-            "absence d'usage ≠ usage nul — aucun compteur synthétique"
-        );
-    }
-
-    #[test]
     fn done_usage_reel_mappe_et_enrichi() {
         let mut ctx = TurnCtx::default();
         map_kimi_session_update(
@@ -251,27 +207,16 @@ mod tests {
                 "cost":{"amount":0.005,"currency":"USD"}}),
             &mut ctx,
         );
-        let done = map_kimi_prompt_result(
+        let done = map_prompt_result(
             &json!({"stopReason":"end_turn","usage":{
                 "inputTokens":100,"outputTokens":7,"totalTokens":107}}),
             &ctx,
+            "Kimi",
         );
         assert_eq!(done["usage"]["context"], 107);
         assert_eq!(done["usage"]["output"], 7);
         assert_eq!(done["usage"]["cost"], 0.005);
         assert_eq!(done["usage"]["window"], 200000);
-    }
-
-    #[test]
-    fn cancelled_ok_refusal_ko() {
-        let ctx = TurnCtx::default();
-        assert_eq!(
-            map_kimi_prompt_result(&json!({"stopReason":"cancelled"}), &ctx)["ok"],
-            true
-        );
-        let refusal = map_kimi_prompt_result(&json!({"stopReason":"refusal"}), &ctx);
-        assert_eq!(refusal["ok"], false);
-        assert!(refusal.get("usage").is_none());
     }
 
     #[test]
