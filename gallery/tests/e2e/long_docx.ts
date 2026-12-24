@@ -1,4 +1,4 @@
-import {crc32, deflateSync} from 'node:zlib';
+import {png} from './png.ts';
 import {zip} from './zip.ts';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -13,27 +13,6 @@ const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const WORDS = ('la neige fraîche couvre encore le haut du bassin quand le premier relevé de juin montre une surface plus sombre '
   + 'près du front où les poussières et les cendres se déposent chaque été après les feux du nord tandis que la glace '
   + 'mesurée au radiomètre garde un albédo faible pendant tout le mois').split(' ');
-
-/** Une image unie de 640 × 360, d'une couleur propre à la figure `k`. */
-function png(k: number): Buffer {
-  const chunk = (type: string, data: Buffer) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const out = Buffer.alloc(8 + body.length);
-    out.writeUInt32BE(data.length, 0);
-    body.copy(out, 4);
-    out.writeUInt32BE(crc32(body), 4 + body.length);
-    return out;
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(640, 0); header.writeUInt32BE(360, 4);
-  header[8] = 8; header[9] = 2;
-  const row = Buffer.alloc(1 + 640 * 3);
-  for (let x = 0; x < 640; x++) { row[1 + 3 * x] = 60 + (k * 37) % 160; row[2 + 3 * x] = 90 + (k * 59) % 140; row[3 + 3 * x] = 120 + (k * 83) % 120; }
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(Array(360).fill(row)))), chunk('IEND', Buffer.alloc(0)),
-  ]);
-}
 
 /**
  * Manuscrit inventé, à double interligne : `sections` fois un titre, sept
@@ -65,7 +44,7 @@ export function longDocx(sections: number): Buffer {
       const edits = k % 2 ? '' : `<w:del ${by(id++)}><w:r><w:delText xml:space="preserve">environ </w:delText></w:r></w:del><w:ins ${by(id++)}>${run('exactement ')}</w:ins>`;
       body.push(para(`${a}${run(`${say(12)} `)}${b}${run(`${say(30)} `)}${edits}${run(say(50 + rnd(20)))}`));
     }
-    media.push([`word/media/figure${s}.png`, png(s)]);
+    media.push([`word/media/figure${s}.png`, png(640, 360, [60 + (s * 37) % 160, 90 + (s * 59) % 140, 120 + (s * 83) % 120])]);
     const cx = 5486400, cy = 3086100;
     body.push(para(`<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${s}" name="Figure ${s}"/>`
       + `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${s}" name="figure${s}.png"/><pic:cNvPicPr/></pic:nvPicPr>`

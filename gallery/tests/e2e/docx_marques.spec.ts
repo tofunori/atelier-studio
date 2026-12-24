@@ -228,15 +228,21 @@ test("docx: les marques suivent ce qu'on écrit, une Entrée, un effacement et u
   await right(page, "après l'annulation");
 });
 
-test("docx: une lettre dans un tableau élargit sa colonne, et les marques des autres rangées suivent", async ({page, project}) => {
+test("docx: une ligne de plus dans une cellule descend les autres rangées, et leurs marques suivent", async ({page, project}) => {
   await open(page, project);
   await page.click('#btnMarks');
   await right(page, "à l'ouverture");
-  const edge = () => page.evaluate((i) => document.querySelector(`#paper .d-p[data-idx="${i}"]`)!.closest('td')!.getBoundingClientRect().right, MARKS.below);
-  const before = await edge();
+  const below = () => page.evaluate((i) => {
+    const td = document.querySelector(`#paper .d-p[data-idx="${i}"]`)!.closest('td')!, r = td.getBoundingClientRect();
+    return {top: Math.round(r.top - td.closest('table')!.getBoundingClientRect().top), right: Math.round(r.right)};
+  }, MARKS.below);
+  const before = await below();
   await caret(page, MARKS.cell, 'Neige fraîche'.length);
-  await page.keyboard.type(' de la nuit et du matin');
-  expect(await edge()).not.toBeCloseTo(before, 0);
+  await page.keyboard.type(' de la nuit et du matin, puis encore un peu le soir');
+  // Les colonnes gardent leur largeur, comme dans Word : c'est la rangée qui grandit.
+  const now = await below();
+  expect(now.right).toBe(before.right);
+  expect(now.top).toBeGreaterThan(before.top + 10);
   await right(page, 'après la frappe');
 });
 
@@ -251,8 +257,9 @@ test('docx: les marques suivent le zoom, la vue et un long défilement', async (
     await page.locator('.menu.show .mi').filter({hasText: view}).first().click();
     await right(page, view);
   }
-  const scroll = (to: number) => page.evaluate((y) => { document.getElementById('scroll')!.scrollTop = y; }, to);
-  for (const to of [2500, 6000, 1e6, 1200]) {
+  // Négatif : compté du bas, assez haut pour y voir la fin du texte.
+  const scroll = (to: number) => page.evaluate((y) => { const s = document.getElementById('scroll')!; s.scrollTop = y < 0 ? s.scrollHeight - s.clientHeight + y : y; }, to);
+  for (const to of [2500, 6000, -500, 1200]) {
     await scroll(to);
     await right(page, `à ${to} px`);
   }

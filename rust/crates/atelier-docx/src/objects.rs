@@ -1,13 +1,15 @@
-//! Objets insérés : appels de note (la note naît dans footnotes.xml ou
-//! endnotes.xml) et figures (l'image entre dans word/media/). L'appel ou la
-//! figure est un run écrit d'avance, épissé à la position voulue comme une
-//! frappe : en suivi, il est enveloppé d'un `w:ins` signé.
+//! Objets du texte : appels de note (la note naît dans footnotes.xml ou
+//! endnotes.xml) et images (elles entrent dans word/media/ ; leur place dans la
+//! page est dans [`crate::picture`]). L'appel ou l'image est un run écrit
+//! d'avance, épissé à la position voulue comme une frappe : en suivi, il est
+//! enveloppé d'un `w:ins` signé.
 
 use crate::edit::{self, EditResult};
 use crate::story::{ENDNOTES, FOOTNOTES, Scope, is_real_note, parse_ref};
 use crate::xml::{self, escape_attr, escape_text, is_w, w_attr};
-use crate::{DOCUMENT, Docx, Result, STYLES, Signature, err};
+use crate::{Docx, Result, STYLES, Signature, err};
 use serde::Serialize;
+use std::sync::Arc;
 
 const CT_FOOTNOTES: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml";
 const CT_ENDNOTES: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml";
@@ -16,10 +18,14 @@ const REL_ENDNOTES: &str = "http://schemas.openxmlformats.org/officeDocument/200
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 /// Pixels → EMU (96 ppp).
 pub(crate) const EMU_PX: u64 = 9525;
+/// EMU → pixels, au plus proche : un PNG de 288 ppp dit 11339 points par mètre, soit un cheveu de moins que 240 px.
+pub(crate) fn px(emu: u64) -> u32 {
+    ((emu + EMU_PX / 2) / EMU_PX) as u32
+}
 
 #[derive(Debug, Serialize)]
 pub struct Inserted {
-    /// Note : `n3` / `e3` (ses paragraphes : `n3.p0`…) ; figure : sa relation.
+    /// `n3` / `e3` ; ses paragraphes : `n3.p0`…
     pub id: String,
     pub changes: Vec<u32>,
 }
@@ -347,7 +353,7 @@ fn content_type(ext: &str) -> &'static str {
 }
 
 /// Format et taille en pixels d'une image PNG, JPEG ou GIF.
-fn sniff(b: &[u8]) -> Option<(&'static str, u32, u32)> {
+pub(crate) fn sniff(b: &[u8]) -> Option<(&'static str, u32, u32)> {
     let be32 = |i: usize| b.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]));
     let be16 = |i: usize| b.get(i..i + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u32);
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -376,18 +382,6 @@ fn sniff(b: &[u8]) -> Option<(&'static str, u32, u32)> {
     None
 }
 
-/// Largeur du texte (EMU) : page moins marges de la dernière section.
-pub(crate) fn text_width(docx: &mut Docx) -> Result<u64> {
-    let src = docx.part(DOCUMENT)?.unwrap_or_default();
-    let doc = xml::parse(&src)?;
-    let twips = |n: Option<roxmltree::Node>, a: &str| n.and_then(|n| w_attr(n, a)).and_then(|v| v.parse::<u64>().ok());
-    let sect = doc.descendants().rfind(|n| is_w(*n, "sectPr"));
-    let pg = sect.and_then(|s| xml::w_child(s, "pgSz"));
-    let mar = sect.and_then(|s| xml::w_child(s, "pgMar"));
-    let w = twips(pg, "w").unwrap_or(12240).saturating_sub(twips(mar, "left").unwrap_or(1440) + twips(mar, "right").unwrap_or(1440));
-    Ok(w.max(1440) * 635)
-}
-
 /// Plus grand `wp:docPr/@id` du document : chaque dessin a le sien.
 pub(crate) fn max_docpr(docx: &mut Docx) -> Result<u64> {
     let mut max = 0;
@@ -401,18 +395,9 @@ pub(crate) fn max_docpr(docx: &mut Docx) -> Result<u64> {
     Ok(max)
 }
 
-/// Insère l'image `bytes` (PNG, JPEG ou GIF) à la position `at`, à sa taille
-/// réelle à 96 ppp, réduite à la largeur du texte si besoin.
-#[allow(clippy::too_many_arguments)]
-pub fn insert_image(docx: &mut Docx, paragraph: &str, at: usize, bytes: Vec<u8>, name: &str, alt: &str, tracked: bool, sig: &Signature) -> Result<Inserted> {
-    let (run, rel) = picture_run(docx, paragraph, bytes, name, alt, None)?;
-    let EditResult { changes } = edit::insert_raw(docx, paragraph, at, &run, tracked, sig)?;
-    Ok(Inserted { id: rel, changes })
-}
-
 /// La `index`-ième figure (depuis 0, celles qui ne sont pas barrées) du
 /// paragraphe : sa position dans le texte courant et son image.
-fn nth_figure(docx: &mut Docx, paragraph: &str, index: usize) -> Result<(usize, crate::walk::Media)> {
+pub(crate) fn nth_figure(docx: &mut Docx, paragraph: &str, index: usize) -> Result<(usize, crate::walk::Media)> {
     use crate::walk::{Lock, RevKind};
     // Deux passes au plus : une figure qui partage son run (Word y glisse
     // la marque de saut de page, un appel de commentaire, une tabulation)
@@ -485,21 +470,6 @@ fn isolate(src: &str, doc: &roxmltree::Document, run: std::ops::Range<usize>, ob
     Ok(format!("{}{before}{alone}{after}{}", &src[..run.start], &src[run.end..]))
 }
 
-/// Remplace la `index`-ième figure du paragraphe par l'image `bytes`, à la
-/// même place et à la même largeur (hauteur d'après ses proportions) : en
-/// suivi, l'ancienne barrée et la nouvelle ajoutée juste après, comme Word
-/// quand on colle une figure par-dessus une autre. Le paragraphe garde son
-/// style. `alt` vide : la nouvelle reprend le texte de remplacement de l'ancienne.
-#[allow(clippy::too_many_arguments)]
-pub fn replace_image(docx: &mut Docx, paragraph: &str, index: usize, bytes: Vec<u8>, name: &str, alt: &str, tracked: bool, sig: &Signature) -> Result<Inserted> {
-    let (at, old) = nth_figure(docx, paragraph, index)?;
-    let alt = if alt.is_empty() { old.descr.as_str() } else { alt };
-    let width = (old.cx > 0).then_some(old.cx);
-    let (run, rel) = picture_run(docx, paragraph, bytes, name, alt, width)?;
-    let EditResult { changes } = edit::replace_raw(docx, paragraph, at, at + 1, &run, tracked, sig)?;
-    Ok(Inserted { id: rel, changes })
-}
-
 /// Efface la `index`-ième figure du paragraphe d'un bloc (en suivi : barrée,
 /// comme Suppr sur une figure dans Word).
 pub fn delete_image(docx: &mut Docx, paragraph: &str, index: usize, tracked: bool, sig: &Signature) -> Result<EditResult> {
@@ -507,26 +477,10 @@ pub fn delete_image(docx: &mut Docx, paragraph: &str, index: usize, tracked: boo
     edit::replace_range(docx, paragraph, at, at + 1, "", tracked, sig)
 }
 
-/// Run d'une figure en ligne : l'image entre dans word/media/ avec sa
-/// relation. Largeur `width` (EMU) imposée, sinon sa taille réelle à 96 ppp ;
-/// jamais plus large que le texte.
-fn picture_run(docx: &mut Docx, paragraph: &str, bytes: Vec<u8>, name: &str, alt: &str, width: Option<u64>) -> Result<(String, String)> {
-    let Some((ext, w, h)) = sniff(&bytes) else {
-        return err("format d'image non pris en charge : PNG, JPEG ou GIF");
-    };
-    if w == 0 || h == 0 {
-        return err("image vide");
-    }
-    let part = parse_ref(paragraph)?.part;
-    let (mut cx, mut cy) = match width {
-        Some(cx) => (cx, (cx as u128 * h as u128 / w as u128) as u64),
-        None => (w as u64 * EMU_PX, h as u64 * EMU_PX),
-    };
-    let max = text_width(docx)?;
-    if cx > max {
-        cy = cy * max / cx;
-        cx = max;
-    }
+/// Run d'une image dans la ligne, de cette taille (EMU) : ses octets entrent
+/// dans word/media/, avec une relation depuis la partie `part`.
+pub(crate) fn picture_run(docx: &mut Docx, part: &str, bytes: Arc<Vec<u8>>, descr: &str, (cx, cy): (u64, u64)) -> Result<(String, String)> {
+    let Some((ext, _, _)) = sniff(&bytes) else { return err("format d'image non pris en charge : PNG, JPEG ou GIF") };
     let names = docx.entry_names();
     let mut k = 1;
     while names.iter().any(|n| *n == format!("word/media/atelier{k}.{ext}")) {
@@ -536,9 +490,8 @@ fn picture_run(docx: &mut Docx, paragraph: &str, bytes: Vec<u8>, name: &str, alt
     docx.add_binary(&file, bytes);
     docx.ensure_default_type(ext, content_type(ext))?;
     // Cible relative au dossier de la partie (word/).
-    let rel = docx.add_rel(&part, REL_IMAGE, &format!("media/atelier{k}.{ext}"))?;
+    let rel = docx.add_rel(part, REL_IMAGE, &format!("media/atelier{k}.{ext}"))?;
     let pr = max_docpr(docx)? + 1;
-    let title = if alt.is_empty() { name } else { alt };
     let run = format!(
         concat!(
             r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">"#,
@@ -553,7 +506,7 @@ fn picture_run(docx: &mut Docx, paragraph: &str, bytes: Vec<u8>, name: &str, alt
         cy = cy,
         pr = pr,
         name = escape_attr(&format!("Figure {pr}")),
-        descr = escape_attr(title),
+        descr = escape_attr(descr),
         file = escape_attr(&format!("atelier{k}.{ext}")),
         rel = rel,
         r = xml::R,

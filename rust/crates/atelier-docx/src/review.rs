@@ -3,7 +3,8 @@
 use crate::erase::{drop_empty_tables, neighbour, row_rev};
 use crate::math::View;
 use crate::model::change_kind;
-use crate::structure::{has_section, head_edit, holds, is_range_mark, merged_ppr, reads};
+use crate::structure::{has_section, head_edit, holds, is_range_mark, mark_revs, merged_ppr, reads};
+use crate::tables;
 use crate::walk::{RevKind, content_after_ppr};
 use crate::xml::{self, W, id_of, inner_range, is_w, open_tag, w_attr, w_child};
 use crate::{DOCUMENT, Docx, DocxError, Result, err};
@@ -43,17 +44,24 @@ pub fn decide_group(docx: &mut Docx, id: u32, decision: Decision) -> Result<Vec<
         let doc = xml::parse(&src)?;
         let marks = marks_of(&doc, id);
         let Some(&node) = marks.first() else { continue };
-        // Figure déplacée : l'ancienne place et la nouvelle se décident ensemble.
+        // Figure ou tableau déplacé : l'ancienne place et la nouvelle se
+        // décident ensemble.
         if part == DOCUMENT
-            && crate::figure::near_drawing(node)
-            && let Some(ids) = crate::figure::settle(docx, id, decision)?
+            && let Some(ids) = crate::moving::decide(docx, &src, node, id, decision)?
         {
             return Ok(ids);
         }
         // Des rangées entières, avec ce qu'elles contiennent.
-        if let Some(rows) = crate::table::row_gesture_of(node) {
+        if let Some(rows) = crate::table::row_gesture_of(node, &docx.sheet()?.captions) {
             decide_set(docx, &rows.ids, decision)?;
             return Ok(rows.ids);
+        }
+        // Une image ou une équation passée d'une ligne à une autre, ou ajoutée
+        // avec sa ligne.
+        let mates = crate::gesture::mates(docx, node, id)?;
+        if !mates.is_empty() {
+            decide_set(docx, &mates, decision)?;
+            return Ok(mates);
         }
         let mut group = math_group(node);
         let out = settle_marks(&src, &marks, decision)?;
@@ -79,10 +87,11 @@ fn marks_of<'a, 'i>(doc: &'a Document<'i>, id: u32) -> Vec<Node<'a, 'i>> {
     doc.descendants().filter(|n| n.is_element() && id_of(*n) == Some(id) && change_kind(*n).is_some()).collect()
 }
 
-/// Marques du même geste que `node` dans son équation (vide hors équation).
+/// Marques du même geste que `node` dans son équation (vide hors équation) :
+/// celles de son auteur. Word date chaque signe, qui ne se décide pas à part.
 fn math_group(node: Node) -> Vec<u32> {
-    let Some(eq) = node.ancestors().find(|a| a.tag_name().namespace() == Some(xml::M) && matches!(a.tag_name().name(), "oMath" | "oMathPara")) else { return Vec::new() };
-    let same = |n: Node| w_attr(n, "author") == w_attr(node, "author") && w_attr(n, "date") == w_attr(node, "date");
+    let Some(eq) = node.ancestors().filter(|a| crate::math::is_equation(*a)).last() else { return Vec::new() };
+    let same = |n: Node| w_attr(n, "author") == w_attr(node, "author");
     eq.descendants().filter(|n| n.is_element() && n.tag_name().namespace() == Some(W) && change_kind(*n).is_some() && same(*n)).filter_map(id_of).collect()
 }
 
@@ -162,6 +171,22 @@ fn settle_in_turn(src: &str, first: Node, decision: Decision) -> Result<String> 
     drop_empty_tables(crate::edit::drop_empty_revisions(&out)?, &|_| false)
 }
 
+/// L'équation `eq` telle qu'elle était avant ce que `author` y a changé en
+/// suivi. Ce qu'un autre y a noté reste en attente.
+pub(crate) fn math_before(src: &str, eq: Node, author: &str) -> Result<String> {
+    let root = xml::open_tag(src, eq.document().root_element());
+    let mut whole = xml::under_root(&root, &src[eq.range()]);
+    for _ in 0..10_000 {
+        let doc = xml::parse(&whole)?;
+        let Some(mark) = doc.descendants().find(|n| n.is_element() && change_kind(*n).is_some() && w_attr(*n, "author") == Some(author)) else { break };
+        let next = xml::splice(&whole, plan(&whole, mark, Decision::Reject)?)?;
+        drop(doc);
+        whole = next;
+    }
+    let doc = xml::parse(&whole)?;
+    Ok(doc.root_element().first_element_child().map_or_else(String::new, |n| whole[n.range()].to_string()))
+}
+
 /// Tous les suivis (d'un auteur, si précisé).
 ///
 /// En quelques passes sur le XML, pas une par suivi : chaque passe relit la
@@ -171,9 +196,9 @@ fn settle_in_turn(src: &str, first: Node, decision: Decision) -> Result<String> 
 /// passe suivante, qui les voit dans le XML déjà retouché, comme un
 /// traitement un par un.
 pub fn decide_all(docx: &mut Docx, decision: Decision, author: Option<&str>) -> Result<Batch> {
-    // Les figures déplacées d'abord, chacune d'un bloc : refusée, elle
-    // retrouve sa place avec ses signets et ses commentaires.
-    let moved = crate::figure::settle_all(docx, decision, author)?;
+    // Les figures et les tableaux déplacés d'abord, chacun d'un bloc : refusé,
+    // il retrouve sa place avec ses signets et ses commentaires.
+    let moved = crate::moving::decide_all(docx, decision, author)?;
     let mut batch = decide_where(docx, decision, &|n: Node| author.is_none_or(|a| w_attr(n, "author") == Some(a)))?;
     batch.done += moved;
     Ok(batch)
@@ -330,7 +355,7 @@ pub fn decide_all_one_by_one(docx: &mut Docx, decision: Decision, author: Option
     Ok(batch)
 }
 
-fn plan(src: &str, node: Node, decision: Decision) -> Result<Vec<(Range<usize>, String)>> {
+pub(crate) fn plan(src: &str, node: Node, decision: Decision) -> Result<Vec<(Range<usize>, String)>> {
     let kind = change_kind(node).unwrap_or_default();
     use Decision::*;
     // Marque d'une structure d'équation (m:fPr/m:ctrlPr/w:ins|w:del) : la
@@ -391,11 +416,20 @@ pub(crate) struct Kept {
 /// Les bornes et les appels de commentaire que contient `node`, et les runs
 /// que `hold` désigne, entiers et dans leur suivi.
 pub(crate) fn kept(src: &str, node: Node, hold: &dyn Fn(Node) -> bool) -> Kept {
+    kept_but(src, node, hold, &[])
+}
+
+/// [`kept`], sans regarder dans les cellules `spared` : elles restent.
+pub(crate) fn kept_but(src: &str, node: Node, hold: &dyn Fn(Node) -> bool, spared: &[Node]) -> Kept {
     let mut out = Kept { all: String::new(), marks: String::new(), runs: String::new() };
     let mut skip_until = 0;
     for d in node.descendants().filter(|n| n.is_element()) {
         let r = d.range();
         if r.start < skip_until {
+            continue;
+        }
+        if spared.contains(&d) {
+            skip_until = r.end;
             continue;
         }
         if is_range_mark(d) && !is_w(d, "proofErr") {
@@ -449,7 +483,12 @@ fn drops_mark(node: Node, decision: Decision) -> bool {
 /// Une marque de paragraphe qui part devant un tableau attend son tour : ce
 /// que deviennent son texte et les tableaux qui l'entourent (`open` : les
 /// suivis à décider) dit s'il reste un paragraphe, et lequel vient ensuite.
+/// L'ancien état d'un paragraphe attend que parte l'Entrée qui le précède.
 fn waits(node: Node, decision: Decision, open: &dyn Fn(Node) -> bool) -> bool {
+    let after_break = |p| neighbour(p, false, &|_| false).is_some_and(|q| is_w(q, "p") && mark_revs(q).any(|(_, n)| drops_mark(n, decision) && open(n)));
+    if is_w(node, "pPrChange") {
+        return decision == Decision::Reject && node.ancestors().find(|n| is_w(*n, "p")).is_some_and(after_break);
+    }
     if !drops_mark(node, decision) {
         return false;
     }
@@ -461,15 +500,20 @@ fn waits(node: Node, decision: Decision, open: &dyn Fn(Node) -> bool) -> bool {
 
 /// Retire une ligne de tableau ou un paragraphe. Ses bornes restent à sa
 /// place ; ses appels de commentaire, qui vivent dans un paragraphe, passent
-/// au suivant, sauf s'il est dans une ligne qui part aussi.
+/// au suivant, sauf s'il est dans une ligne qui part aussi. Une cellule
+/// fusionnée qui continue dans la ligne suivante y garde son contenu.
 fn take_away(src: &str, b: Node, decision: Decision) -> Vec<(Range<usize>, String)> {
-    let Kept { marks, runs, .. } = kept(src, b, &|_| false);
+    let tbl = b.ancestors().skip(1).find(|a| is_w(*a, "tbl")).filter(|_| is_w(b, "tr"));
+    let heirs = tbl.map_or(Vec::new(), |t| tables::heirs(t, &|tr| tr.id() == b.id()));
+    let spared: Vec<Node> = heirs.iter().map(|(from, _)| *from).collect();
+    let Kept { marks, runs, .. } = kept_but(src, b, &|_| false, &spared);
     let mut edits = vec![(b.range(), marks)];
+    edits.extend(heirs.iter().flat_map(|(from, to)| tables::hand_over(src, *from, *to)));
     if runs.is_empty() {
         return edits;
     }
     let going = if decision == Decision::Accept { "del" } else { "ins" };
-    let stays = |p: &Node| !p.ancestors().any(|a| is_w(a, "tr") && row_rev(a, going).is_some());
+    let stays = |p: &Node| !p.ancestors().any(|a| is_w(a, "tr") && row_rev(a, going).is_some() || heirs.iter().any(|(_, to)| to.id() == a.id()));
     let story = b.ancestors().skip(1).find(|a| ["body", "footnote", "endnote", "hdr", "ftr", "txbxContent"].iter().any(|k| is_w(*a, k)));
     let paras: Vec<Node> = story.into_iter().flat_map(|s| s.descendants()).filter(|n| is_w(*n, "p")).filter(stays).collect();
     let after = paras.iter().find(|p| p.range().start >= b.range().end);
@@ -483,7 +527,8 @@ fn take_away(src: &str, b: Node, decision: Decision) -> Vec<(Range<usize>, Strin
 /// suivant, dont il prend la marque. Comme dans Word, il garde sa mise en
 /// forme (un titre reste un titre) s'il lui reste du texte une fois tout
 /// décidé, sinon celle du suivant. Vides tous les deux, une Entrée refusée
-/// rend au paragraphe celle d'avant.
+/// rend au paragraphe celle d'avant. Une Entrée n'a rien changé à la mise en
+/// forme : refusée, celle du suivant garde l'ancien état qu'elle note.
 fn merge_with_next(src: &str, marker: Node, decision: Decision) -> Result<Vec<(Range<usize>, String)>> {
     let p = marker.ancestors().find(|n| is_w(*n, "p")).ok_or_else(|| DocxError("paragraphe introuvable".into()))?;
     let next = neighbour(p, true, &|_| false);
@@ -502,7 +547,12 @@ fn merge_with_next(src: &str, marker: Node, decision: Decision) -> Result<Vec<(R
         return err("cette marque porte un saut de section : à traiter dans Word");
     }
     let view = Some(if decision == Decision::Accept { View::Now } else { View::Before });
-    let look = if reads(p, view) || decision == Decision::Reject && !reads(next, view) { p } else { next };
+    let own = |n: Node| w_child(n, "pPr").into_iter().flat_map(|x| x.children()).filter(|c| c.is_element() && !["rPr", "sectPr", "pPrChange"].iter().any(|k| is_w(*c, k))).map(|c| &src[c.range()]).collect::<String>();
+    let mine = match decision {
+        Decision::Accept => reads(p, view),
+        Decision::Reject => (reads(p, view) || !reads(next, view)) && own(p) != own(next),
+    };
+    let look = if mine { p } else { next };
     let mut out = open_tag(src, next);
     out.push_str(&merged_ppr(src, look, next, None));
     if let Some(r) = content_after_ppr(p) {

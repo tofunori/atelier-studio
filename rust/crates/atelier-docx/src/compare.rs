@@ -10,11 +10,14 @@
 //! Un changement est un endroit du texte, pas une marque : un mot remplacé,
 //! cinq paragraphes collés d'un coup comptent pour un.
 
+use crate::blend::{Source, blend, restyled};
 use crate::feedback::align;
 use crate::figure::FigureBlock;
+use crate::float::Float;
 use crate::model::{Author, Change, Comment, DocModel, HeaderFooter, Note, Para, Segment};
 use crate::shapes::Shape;
 use crate::story::{ENDNOTES, FOOTNOTES};
+use crate::tables::Table;
 use crate::{DOCUMENT, Docx, Result};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -134,7 +137,7 @@ pub fn between(old: &Side, new: &Side, voice: Voice) -> DocModel {
     let (order, notes) = pair_notes(a, b);
     let mut cx = Cx { who: voice.who, writers, dressers, talk, notes, changes: Vec::new(), open: false, homes: HashMap::new() };
 
-    let mut body = Story::new("", [DOCUMENT; 2].map(String::from), old, new);
+    let mut body = Story::new("", [DOCUMENT; 2].map(String::from), [&a.tables, &b.tables], [old, new]);
     cx.blocks(&mut body, &a.paragraphs, &b.paragraphs);
 
     let mut notes = Vec::new();
@@ -142,17 +145,19 @@ pub fn between(old: &Side, new: &Side, voice: Voice) -> DocModel {
         let (was, now) = (was.map(|i| &a.notes[i]), now.map(|j| &b.notes[j]));
         let Some(n) = now.or(was) else { continue };
         let id = if now.is_some() { n.id.clone() } else { cx.notes.get(&n.id).cloned().unwrap_or_default() };
-        let mut story = Story::new(&id, [part_of_note(n.kind); 2].map(String::from), old, new);
+        let tables = [was, now].map(|n| n.map_or(&[][..], |n| &n.tables));
+        let mut story = Story::new(&id, [part_of_note(n.kind); 2].map(String::from), tables, [old, new]);
         cx.blocks(&mut story, was.map_or(&[], |n| &n.paragraphs), now.map_or(&[], |n| &n.paragraphs));
-        notes.push(Note { id, kind: n.kind, number: n.number, paragraphs: story.out });
+        notes.push(Note { id, kind: n.kind, number: n.number, paragraphs: story.out, tables: story.tables });
     }
 
     let mut headers = Vec::new();
     for h in &b.headers {
         let was = a.headers.iter().find(|x| x.kind == h.kind && x.which == h.which);
-        let mut story = Story::new(&h.id, [&was.unwrap_or(h).id, &h.id].map(|id| part_of_header(id)), old, new);
+        let tables = [was.map_or(&[][..], |w| &w.tables), &h.tables];
+        let mut story = Story::new(&h.id, [&was.unwrap_or(h).id, &h.id].map(|id| part_of_header(id)), tables, [old, new]);
         cx.blocks(&mut story, was.map_or(&[], |w| &w.paragraphs), &h.paragraphs);
-        headers.push(HeaderFooter { id: h.id.clone(), kind: h.kind, which: h.which.clone(), paragraphs: story.out });
+        headers.push(HeaderFooter { id: h.id.clone(), kind: h.kind, which: h.which.clone(), paragraphs: story.out, tables: story.tables });
     }
 
     let comments: Vec<Comment> = threads.into_iter().map(|c| Comment { paragraph: c.paragraph.as_ref().and_then(|p| cx.homes.get(p)).cloned(), ..c.clone() }).collect();
@@ -161,7 +166,21 @@ pub fn between(old: &Side, new: &Side, voice: Voice) -> DocModel {
     changes.iter().for_each(|c| by.entry(&c.author).or_default().0 += 1);
     comments.iter().for_each(|c| by.entry(&c.author).or_default().1 += 1);
     let authors = by.into_iter().map(|(name, (changes, comments))| Author { name: name.to_string(), changes, comments }).collect();
-    DocModel { revision: b.revision.clone(), page: b.page.clone(), paragraphs: body.out, notes, headers, changes, comments, authors, other_parts: Vec::new() }
+    DocModel {
+        revision: b.revision.clone(),
+        page: b.page.clone(),
+        paragraphs: body.out,
+        tables: body.tables,
+        // On n'écrit pas dans une version : pas de style à y proposer.
+        table_styles: Vec::new(),
+        new_table: b.new_table.clone(),
+        notes,
+        headers,
+        changes,
+        comments,
+        authors,
+        other_parts: Vec::new(),
+    }
 }
 
 /// Les fils venus ou touchés depuis `old`, et les identifiants de leurs
@@ -501,6 +520,7 @@ struct Face<'a> {
     link: Option<&'a str>,
     /// Taille d'une image, et son recadrage.
     frame: (Option<u32>, Option<u32>, Option<[u64; 4]>),
+    float: Option<&'a Float>,
     display: bool,
 }
 
@@ -514,6 +534,7 @@ fn face<'a>(p: &'a Para, s: &'a Segment) -> Face<'a> {
         color: s.color.as_deref().or(l.color.as_deref()).filter(|c| *c != "auto"),
         link: s.link.as_deref(),
         frame: (s.width, s.height, s.crop.map(|c| c.map(f64::to_bits))),
+        float: s.float.as_ref(),
         display: s.display,
     }
 }
@@ -531,7 +552,8 @@ fn faces<'a>(p: &'a Para, runs: impl Iterator<Item = (usize, usize)>) -> Vec<(Fa
     out
 }
 
-/// La forme d'un paragraphe : style, alignement, retraits, interligne, liste.
+/// La forme d'un paragraphe : style, alignement, retraits, interligne, liste,
+/// cadre.
 fn same_build(p: &Para, q: &Para) -> bool {
     let build = |p: &Para| {
         let l = &p.look;
@@ -539,7 +561,7 @@ fn same_build(p: &Para, q: &Para) -> bool {
         (p.num.as_ref().map(|n| (n.bullet, n.level, n.format)), lengths, l.page_break_before)
     };
     let side = |p: &Para| p.look.align.clone().or_else(|| p.align.clone()).filter(|a| a != "left");
-    p.style == q.style && side(p) == side(q) && build(p) == build(q)
+    p.style == q.style && side(p) == side(q) && build(p) == build(q) && p.frame == q.frame
 }
 
 // -------------------------------------------------------------- le résultat
@@ -551,13 +573,15 @@ struct Story<'a> {
     new: &'a Side<'a>,
     /// Sa partie du paquet, avant et après.
     parts: [String; 2],
+    /// La forme de ses tableaux, avant et après.
+    shapes: [&'a [Table]; 2],
     out: Vec<Para>,
-    tables: u32,
+    tables: Vec<Table>,
 }
 
 impl<'a> Story<'a> {
-    fn new(id: &str, parts: [String; 2], old: &'a Side<'a>, new: &'a Side<'a>) -> Self {
-        Story { prefix: if id.is_empty() { String::new() } else { format!("{id}.") }, old, new, parts, out: Vec::new(), tables: 0 }
+    fn new(id: &str, parts: [String; 2], shapes: [&'a [Table]; 2], [old, new]: [&'a Side<'a>; 2]) -> Self {
+        Story { prefix: if id.is_empty() { String::new() } else { format!("{id}.") }, old, new, parts, shapes, out: Vec::new(), tables: Vec::new() }
     }
 
     fn next_id(&self) -> String {
@@ -744,6 +768,7 @@ impl Cx<'_> {
             look: p.look.clone(),
             shapes,
             figure: p.figure.as_ref().map(|_| FigureBlock::default()),
+            frame: p.frame.clone(),
         });
     }
 
@@ -858,12 +883,21 @@ impl Cx<'_> {
     }
 
     fn table(&mut self, st: &mut Story, a: &[Line], b: &[Line], barred: &Barred) {
-        let t = st.tables;
-        st.tables += 1;
-        let row = |l: &Line| l.para.cell.map(|c| c[1]);
-        for (r, (was, now)) in matched(a, b, row, |_| Sort::Row).into_iter().enumerate() {
-            self.row(st, [t, r as u32], was.unwrap_or(&[]), now.unwrap_or(&[]), barred);
+        let t = st.tables.len();
+        let shape = |side: usize, lines: &[Line]| lines.first().and_then(|l| st.shapes[side].get(l.para.cell?[0] as usize)).cloned().unwrap_or_default();
+        let (old, new) = (shape(0, a), shape(1, b));
+        st.tables.push(Table::default());
+        // Bordures, trames, largeurs : rien ne le dit dans le texte des cellules.
+        if let Some(first) = b.first().filter(|_| restyled(&old, &new)) {
+            self.dress(st, first.para, st.next_id(), String::new(), false);
         }
+        let mut rows = Vec::new();
+        for (r, (was, now)) in matched(a, b, |l| l.para.cell.map(|c| c[1]), |_| Sort::Row).into_iter().enumerate() {
+            self.row(st, [t as u32, r as u32], was.unwrap_or(&[]), now.unwrap_or(&[]), barred);
+            let rev = st.out.last().filter(|_| was.is_none() || now.is_none()).and_then(|p| p.mark_change);
+            rows.extend(now.or(was).and_then(|l| l[0].para.cell).map(|[_, row, _]| Source { old: now.is_none(), row: row as usize, rev }));
+        }
+        st.tables[t] = blend(&old, &new, &rows);
     }
 
     /// Une rangée. La grille est celle d'après : ce que disait une cellule
@@ -873,13 +907,10 @@ impl Cx<'_> {
         let (x, y) = (slices(a, cell), slices(b, cell));
         // Autant de cellules : chacune à sa place, quoi qu'elle dise.
         let pairs = if x.len() == y.len() || b.is_empty() { x.iter().copied().map(Some).zip(y.iter().copied().map(Some).chain(std::iter::repeat(None))).collect() } else { matched(a, b, cell, |_| Sort::Cell) };
-        let mut c = 0;
-        let mut first = true;
+        let rank = |l: &[Line]| l.first().and_then(|l| l.para.cell).map_or(0, |c| c[2]);
+        let mut c = y.first().map_or(0, |l| rank(l));
         for (was, now) in pairs {
-            if !first && (now.is_some() || b.is_empty()) {
-                c += 1;
-            }
-            first &= now.is_none() && !b.is_empty();
+            c = now.or(was.filter(|_| b.is_empty())).map_or(c, rank);
             let (was, now) = (was.unwrap_or(&[]), now.unwrap_or(&[]));
             for (was, now) in matched(was, now, |_| None, |_| Sort::Para) {
                 self.para(st, was.map(|l| &l[0]), now.map(|l| &l[0]), Some([t, r, c]), barred);

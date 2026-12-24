@@ -5,7 +5,9 @@
 - Dépôt : https://github.com/storytold/wordcraft (commit `5243244b99a03ee5f272c6ccd2af26f602dc9131`)
 - Licence : MIT ou Apache 2.0, au choix ; reprise ici sous licence MIT.
 - Ce qui en vient : les règles de comptage des listes mesurées dans Word pour
-  Windows (`crates/doc/src/numbering.rs`), réécrites dans `src/lists.rs`.
+  Windows (`crates/doc/src/numbering.rs`), réécrites dans `src/lists.rs` ;
+  le sort des cellules fusionnées quand on ajoute, retire ou fractionne
+  (`crates/doc/src/table.rs`), réécrit dans `src/table_draft.rs`.
 
 ```
 MIT License

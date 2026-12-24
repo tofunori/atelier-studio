@@ -190,6 +190,100 @@ fn un_tableau_entier_vient_ou_part() {
     assert_eq!(kinds(&m), ["ins"], "le tableau d'avant est resté : {}", body(&m));
 }
 
+/// Les cellules d'une rangée, en colonnes et en rangées : `"2 1/3 1/0"`.
+fn grid(m: &DocModel, t: usize) -> Vec<String> {
+    let cell = |c: &atelier_docx::tables::Cell| if c.rows == 1 { c.cols.to_string() } else { format!("{}/{}", c.cols, c.rows) };
+    m.tables[t].rows.iter().map(|r| r.cells.iter().map(cell).collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// Chaque paragraphe a sa cellule, chaque rangée tient dans la grille, et une
+/// cellule qui en couvre d'autres les trouve dessous.
+fn sound(m: &DocModel) {
+    for p in &m.paragraphs {
+        let Some([t, r, c]) = p.cell.map(|c| c.map(|v| v as usize)) else { continue };
+        assert!(m.tables.get(t).and_then(|t| t.rows.get(r)).is_some_and(|r| c < r.cells.len()), "{} dans {t}.{r}.{c}", p.id);
+    }
+    for t in &m.tables {
+        let places = |r: usize| {
+            let row = &t.rows[r];
+            row.cells.iter().scan(row.before, |at, c| { *at += c.cols; Some((*at - c.cols, c.cols, c.rows)) }).collect::<Vec<_>>()
+        };
+        for r in 0..t.rows.len() {
+            assert!(places(r).last().is_none_or(|(at, cols, _)| at + cols <= t.grid.len()), "{t:?}");
+            for (at, cols, rows) in places(r).into_iter().filter(|c| c.2 > 1) {
+                assert!((r + 1..r + rows).all(|k| places(k).contains(&(at, cols, 0))), "{t:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn un_tableau_compare_garde_sa_forme_et_ses_rangees_parties_la_leur() {
+    let old = table(&["Zone|Année|Albédo", "Z1|2019|0,41", "Z2|2020|0,52"]);
+    let run = |d: &mut Docx, op: Value| apply(d, &serde_json::from_value::<Op>(op).unwrap(), false, &sig("Thierry")).map(|_| ()).unwrap();
+    let mut now = doc(std::slice::from_ref(&old));
+    run(&mut now, json!({"op": "merge_cells", "paragraph": "p0", "to": "p3"}));
+    let m = compared(&mut doc(std::slice::from_ref(&old)), &mut reopen(&now));
+    sound(&m);
+    assert_eq!(grid(&m, 0), ["1/2 1 1", "1/0 1 1", "1 1 1"], "{}", show(&m));
+    // Une rangée partie revient à sa place : la fusion qui passait par là s'ouvre.
+    let m = compared(&mut reopen(&now), &mut doc(&[table(&["Zone|Année|Albédo", "Z2|2020|0,52"])]));
+    sound(&m);
+    assert_eq!(grid(&m, 0), ["1 1 1"; 3], "{}", show(&m));
+    assert_eq!(m.tables[0].rows.iter().map(|r| r.rev.is_some()).collect::<Vec<_>>(), [false, true, false]);
+    // Moins de colonnes, et une rangée d'avant qui en avait trois.
+    let m = compared(&mut doc(std::slice::from_ref(&old)), &mut doc(&[table(&["Zone|Albédo", "Z1|0,41"])]));
+    sound(&m);
+    assert_eq!(m.tables[0].rows[2].cells.len(), 3, "{}", show(&m));
+    assert_eq!(m.tables[0].rows[0].cells.len(), 2);
+}
+
+#[test]
+fn des_bordures_ou_des_largeurs_changees_se_signalent() {
+    let old = table(&["Zone|Albédo", "Z1|0,41"]);
+    for op in [
+        json!({"op": "table_borders", "paragraph": "p0", "preset": "all"}),
+        json!({"op": "column_widths", "paragraph": "p0", "widths": [90.0, 200.0]}),
+    ] {
+        let mut now = doc(std::slice::from_ref(&old));
+        apply(&mut now, &serde_json::from_value::<Op>(op.clone()).unwrap(), false, &sig("Thierry")).unwrap();
+        let m = compared(&mut doc(std::slice::from_ref(&old)), &mut reopen(&now));
+        assert_eq!(kinds(&m), ["format"], "{op}");
+        assert_eq!(m.changes[0].paragraph.as_deref(), Some("p0"));
+    }
+}
+
+#[test]
+fn des_gestes_au_hasard_sur_un_tableau_se_comparent_toujours() {
+    for seed in 1..=80u64 {
+        let mut rng = Rng(seed * 0x9E37_79B9);
+        let old = doc(&[p("Avant."), table(&["Zone|Année|Albédo", "Z1|2019|0,41", "Z2|2020|0,52", "Z3|2021|0,38"]), p("Après.")]);
+        let mut new = old.clone();
+        for _ in 0..rng.below(8) + 1 {
+            let m = new.model().unwrap();
+            let cells: Vec<&Para> = m.paragraphs.iter().filter(|p| p.cell.is_some()).collect();
+            if cells.is_empty() {
+                break;
+            }
+            let (a, b) = (cells[rng.below(cells.len())].id.clone(), cells[rng.below(cells.len())].id.clone());
+            let v = match rng.below(6) {
+                0 => json!({"op": "delete_row", "paragraph": a}),
+                1 => json!({"op": "insert_row", "paragraph": a, "above": rng.below(2) == 0}),
+                2 => json!({"op": "delete_column", "paragraph": a}),
+                3 => json!({"op": "insert_column", "paragraph": a, "left": rng.below(2) == 0}),
+                4 => json!({"op": "merge_cells", "paragraph": a, "to": b}),
+                _ => json!({"op": "insert", "paragraph": a, "at": 0, "with": "glace "}),
+            };
+            let mut tried = new.clone();
+            if apply(&mut tried, &serde_json::from_value::<Op>(v).unwrap(), rng.below(2) == 0, &sig("Thierry")).is_ok() {
+                new = reopen(&tried);
+            }
+        }
+        sound(&compared(&mut old.clone(), &mut new));
+        sound(&compared(&mut new, &mut old.clone()));
+    }
+}
+
 // ---------------------------------------------------- suivis, auteurs, textes finis
 
 #[test]

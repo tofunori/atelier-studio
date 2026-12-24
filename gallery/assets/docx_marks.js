@@ -78,8 +78,8 @@ function createDocxMarksApi() {
           }
           if (!(x instanceof HTMLElement)) continue;
           const k = x.classList;
-          // Intervalle entre deux feuilles, dessin posé hors du fil.
-          if (k.contains("d-gap") || k.contains("shf")) continue;
+          // Intervalle entre deux feuilles, objet posé hors du fil, blanc à côté de lui.
+          if (["d-gap", "shf", "fl", "d-pad"].some((name) => k.contains(name))) continue;
           if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") seen.push(x);
           else walk(x, page || k.contains("pbr"));
         }

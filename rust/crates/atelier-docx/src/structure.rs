@@ -8,6 +8,7 @@
 use crate::edit::{END, Target, cut, rev_attrs, run_len, run_starts, run_xml, target};
 use crate::erase::{is_struck_table, neighbour};
 use crate::math::{self, View};
+use crate::story::{parse_ref, ranked};
 use crate::walk::{Piece, RevKind, content_after_ppr};
 use crate::xml::{self, W, W14, inner_range, is_w, open_tag, w_attr, w_child};
 use crate::{Docx, DocxError, Result, Signature, err};
@@ -123,7 +124,8 @@ pub(crate) fn cut_point(src: &str, p: Node, t: &Target, at: usize) -> Result<Cut
             }
         };
         let content = content_after_ppr(p);
-        let pos = pos.or_else(|| content.as_ref().map(|r| r.start)).unwrap_or_else(|| t.ppr_end.or(t.p_inner_end).unwrap_or(t.p_range.end));
+        let start = || note_sign(p).map(|r| r.range().end).or_else(|| content.as_ref().map(|r| r.start));
+        let pos = pos.or_else(start).unwrap_or_else(|| t.ppr_end.or(t.p_inner_end).unwrap_or(t.p_range.end));
         cut_at = Some((pos, None));
     }
     let (mut pos, run) = cut_at.unwrap();
@@ -153,6 +155,16 @@ pub(crate) fn cut_point(src: &str, p: Node, t: &Target, at: usize) -> Result<Cut
     }
     let wraps = open.iter().filter_map(|n| Some(Wrap { name: kind(n)?, open: open_tag(src, *n), id: w_attr(*n, "id").filter(|_| is_w(*n, "ins")).map(str::to_string) })).collect();
     Ok(CutPoint { pos, run, wraps })
+}
+
+/// [`split`], pour qu'un bloc neuf (un tableau, une image seule) se pose entre
+/// les deux moitiés : rend la référence de la seconde, devant laquelle il va,
+/// et le suivi de la coupe.
+pub(crate) fn open_at(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &Signature) -> Result<(String, Option<u32>)> {
+    let mark = split(docx, paragraph, at, tracked, sig)?;
+    // Le rang reste à la première moitié, l'identité passe à la seconde.
+    let rank = parse_ref(paragraph)?.local.strip_prefix('p').and_then(|k| k.parse::<usize>().ok());
+    Ok((rank.map_or_else(|| paragraph.to_string(), |k| ranked(paragraph, k + 1)), mark))
 }
 
 /// Coupe le paragraphe à la position `at` (en caractères du texte courant),
@@ -436,6 +448,13 @@ pub(crate) fn is_idle(n: Node) -> bool {
 /// on efface le texte autour de lui.
 pub(crate) fn is_anchor(n: Node) -> bool {
     n.tag_name().namespace() == Some(W) && matches!(n.tag_name().name(), "commentReference" | "annotationRef" | "footnoteRef" | "endnoteRef" | "separator" | "continuationSeparator")
+}
+
+/// Le run qui porte le numéro d'une note, devant sa première ligne : il y reste,
+/// quoi qu'on pose au début du texte.
+pub(crate) fn note_sign<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    let sign = |c: Node| is_w(c, "footnoteRef") || is_w(c, "endnoteRef");
+    p.children().find(|r| is_w(*r, "r") && r.children().any(sign) && r.children().filter(|c| c.is_element()).all(is_idle))
 }
 
 /// Balise de plage permise entre deux paragraphes comme dans un paragraphe :

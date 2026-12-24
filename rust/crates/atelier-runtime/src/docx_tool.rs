@@ -8,10 +8,13 @@
 //! panneau .docx ou dans Word.
 
 use atelier_docx::ops::{self, Op};
+use atelier_docx::picture::Picture;
+use atelier_docx::place::Place;
 use atelier_docx::unread::Mark;
 use atelier_docx::{Docx, Signature};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::state::AppState;
 use atelier_protocol::agent_mcp_limits as lim;
@@ -173,6 +176,7 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
             paragraph: paragraph.ok_or("paragraph manquant : le paragraphe de l'équation (p65)")?,
             index: usize_arg(req, "equation").unwrap_or(1).checked_sub(1).ok_or("equation : numéro à partir de 1 ({équation 1 : …} dans read)")?,
             latex: need("latex")?,
+            display: req.get("display").and_then(Value::as_bool),
         },
         // Figure ({image N : …} dans read) effacée d'un bloc, en suivi.
         "delete_figure" => Op::DeleteImage {
@@ -193,8 +197,8 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
         // Réunit `paragraph` au paragraphe qui le précède (sa marque de fin
         // est supprimée en suivi), comme Suppr en fin du paragraphe d'avant.
         "join" => Op::Join { paragraph: paragraph.ok_or("paragraph manquant : le second des deux paragraphes à réunir (p8 pour réunir p7 et p8)")? },
-        "insert_row" => Op::InsertRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")?, above: req.get("above").and_then(Value::as_bool).unwrap_or(false) },
-        "delete_row" => Op::DeleteRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")? },
+        "insert_row" => Op::InsertRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")?, above: req.get("above").and_then(Value::as_bool).unwrap_or(false), count: 1 },
+        "delete_row" => Op::DeleteRow { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")?, to: None },
         "delete_table" => Op::DeleteTable { paragraph: paragraph.ok_or("paragraph manquant : une cellule du tableau (p7)")? },
         "comment" => Op::Comment { paragraph, find: need("find")?, occurrence, text: need("text")? },
         // Ses propres commentaires seulement (contrôlé dans `run`) : corriger
@@ -820,12 +824,11 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let paragraph = str_arg(req, "paragraph").ok_or("paragraph manquant : le paragraphe de la figure à remplacer (p65)")?.to_string();
         let index = figure_index(req)?;
         let fig = str_arg(req, "figure").ok_or("figure manquant : chemin de la nouvelle image dans le projet")?;
-        let bytes = figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?;
-        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: "figure" };
+        let bytes = Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?);
+        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: "image" };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
-            let mut op = Op::ReplaceImage { paragraph: paragraph.clone(), index, path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: None };
-            op.load_images(&mut |_| Ok(bytes.clone()))?;
-            let mut r = ops::apply(d, &op, true, &sig)?;
+            let picture = Picture { path: fig.to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: Some(bytes.clone()), ..Picture::default() };
+            let mut r = ops::apply(d, &Op::ReplaceImage { paragraph: paragraph.clone(), index, picture }, true, &sig)?;
             r["paragraph"] = json!(paragraph);
             Ok(r)
         })
@@ -836,18 +839,18 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         let mut bytes = None;
         if action == "insert_figure" {
             let fig = str_arg(req, "figure").ok_or("figure manquant : chemin de l'image dans le projet")?;
-            bytes = Some(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?);
+            bytes = Some(Arc::new(figure_bytes(project_root, fig, atelier_pdf::tool::locate_tool().as_deref())?));
         }
         let (paragraph, occurrence) = (str_arg(req, "paragraph").map(str::to_string), usize_arg(req, "occurrence"));
-        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: if action == "insert_note" { "note" } else { "figure" } };
+        let origin = atelier_docx::history::Origin { source: "agent", author: author_for(provider), label: if action == "insert_note" { "note" } else { "image" } };
         atelier_docx::edit_file_as(&path, expected, &origin, |d| {
             let (p, at) = ops::place_after(d, paragraph.as_deref(), &find, occurrence)?;
-            let mut op = if action == "insert_note" {
+            let op = if action == "insert_note" {
                 Op::InsertNote { paragraph: p.clone(), at, text: str_arg(req, "text").unwrap_or("").to_string(), endnote: false }
             } else {
-                Op::InsertImage { paragraph: p.clone(), at, path: str_arg(req, "figure").unwrap_or("").to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: None }
+                let picture = Picture { path: str_arg(req, "figure").unwrap_or("").to_string(), alt: str_arg(req, "text").unwrap_or("").to_string(), bytes: bytes.clone(), ..Picture::default() };
+                Op::InsertImage { paragraph: p.clone(), at, place: Place::Line, picture }
             };
-            op.load_images(&mut |_| Ok(bytes.clone().unwrap_or_default()))?;
             let mut r = ops::apply(d, &op, true, &sig)?;
             r["paragraph"] = json!(p);
             Ok(r)
@@ -869,7 +872,8 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
                 Some(f) => ops::place_after(d, paragraph.as_deref(), f, occurrence)?,
                 None => (paragraph.clone().unwrap_or_default(), 0),
             };
-            ops::apply(d, &Op::InsertMath { paragraph: p, at, latex: latex.clone(), display }, true, &sig)
+            let at = if display { usize::MAX } else { at };
+            ops::apply(d, &Op::InsertMath { paragraph: p, at, latex: latex.clone(), display, over: None }, true, &sig)
         })
         .map_err(|e| e.0)?
     } else {
@@ -1095,7 +1099,7 @@ mod tests {
         // Seul le symbole changé est en suivi, et Atelier sait que c'est l'agent.
         let m = Docx::open(&path).unwrap().model().unwrap();
         let mine: Vec<_> = m.changes.iter().filter(|c| c.author == "Thierry").map(|c| (c.kind.as_str(), c.text.as_str())).collect();
-        assert_eq!(mine, [("del", "α"), ("ins", "β")]);
+        assert_eq!(mine, [("del", "α"), ("ins", "équation modifiée")]);
         let marks = atelier_docx::marks::list(&path, &m).unwrap();
         assert!(m.changes.iter().filter(|c| c.author == "Thierry").all(|c| marks.get(&c.id).map(String::as_str) == Some("Claude")), "{marks:?}");
 
@@ -1127,7 +1131,9 @@ mod tests {
         let m = Docx::open(&path).unwrap().model().unwrap();
         let s = m.paragraphs[1].segments.iter().find(|s| s.latex.is_some()).unwrap();
         assert!(s.display && s.rev == Some("ins"), "{s:?}");
-        assert!(m.changes.iter().filter(|c| c.author == "Thierry").count() >= 4);
+        // Deux gestes : la seconde se décide avec sa ligne.
+        let told: Vec<_> = m.changes.iter().filter(|c| c.author == "Thierry" && c.group == Some(c.id)).map(|c| c.text.as_str()).collect();
+        assert_eq!(told, ["équation", "équation"]);
         let e = run(root, "claude", "insert_equation", &json!({"path": "article.docx", "latex": "x"})).unwrap_err();
         assert!(e.contains("find manquant"), "{e}");
     }
@@ -1638,15 +1644,15 @@ mod tests {
         assert!(later.get(lim::BRIDGE_IMAGES_KEY).is_none(), "{later}");
 
         // Un graphique d'Excel : dessiné comme sur la surface, puis en PNG au
-        // double de son cadre (624 × 345), le côté long borné à 1200 px.
+        // double de son cadre (624 × 346), le côté long borné à 1200 px.
         with_chart(&path);
         let out = run(root, "claude", "images", &json!({"path": "article.docx", "paragraph": "p10"})).unwrap();
         assert_eq!(out["images"][0]["kind"], "graphique Excel", "{out}");
-        assert_eq!(out["images"][0]["frame"], "624×345 px");
+        assert_eq!(out["images"][0]["frame"], "624×346 px");
         let att = &out[lim::BRIDGE_IMAGES_KEY][0];
         assert_eq!(att["mimeType"], "image/png");
         let png = base64::engine::general_purpose::STANDARD.decode(att["data"].as_str().unwrap()).unwrap();
-        assert_eq!(png_size(&png), (1200, 663));
+        assert_eq!(png_size(&png), (1200, 665));
         // Du dessin, pas une page blanche : la courbe bleue est là.
         let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
         dec.set_transformations(png::Transformations::EXPAND);

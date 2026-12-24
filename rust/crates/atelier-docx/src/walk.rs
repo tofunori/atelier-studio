@@ -3,6 +3,7 @@
 //! leurs commentaires actifs et, pour le texte simple hors suivi, la
 //! référence au run XML qui permettra de le retoucher.
 
+use crate::math::{self, View};
 use crate::story::Scope;
 use crate::xml::{M, R, W, id_of, inner_range, is_w, start_tag, w_attr, w_child};
 use roxmltree::{Document, Node, NodeId};
@@ -138,10 +139,7 @@ pub struct Piece {
     pub unit_ins: Option<String>,
     /// Image : relation vers le fichier, taille affichée.
     pub media: Option<Media>,
-    /// Équation : son LaTeX.
-    pub math: Option<String>,
-    /// Équation en display (`m:oMathPara`) : centrée sur sa ligne.
-    pub math_display: bool,
+    pub math: Option<Formula>,
     /// Saut de page (ou de colonne) forcé : `w:br w:type="page"`.
     pub page_break: bool,
     /// Résultat d'une citation Zotero : son `citationID`.
@@ -154,6 +152,17 @@ pub struct Piece {
     pub lock: Option<Lock>,
     /// Le lien qui l'enveloppe.
     pub link: Option<Link>,
+}
+
+/// Une équation du texte. Retouchée en suivi à l'intérieur, elle donne deux
+/// morceaux, l'ancienne version barrée puis la nouvelle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Formula {
+    pub latex: String,
+    /// Centrée sur sa ligne (`m:oMathPara`).
+    pub display: bool,
+    /// Sa place dans le XML.
+    pub at: Range<usize>,
 }
 
 /// Un lien : un `w:hyperlink`, ou un champ `HYPERLINK` (Word en fait un quand
@@ -195,7 +204,12 @@ pub struct Media {
     pub crop: Option<[f64; 4]>,
     /// Graphique d'Excel (`c:chart`) plutôt qu'une image.
     pub chart: bool,
-    /// Position dans le XML du `w:drawing`, `w:pict` ou `w:object` qui la porte.
+    /// Hors du fil du texte ([`crate::float`]) : sa place parmi les mots ne dit
+    /// plus que le paragraphe où elle s'ancre.
+    pub floats: bool,
+    /// Le `w:drawing`, `w:pict` ou `w:object` qui la porte, et sa position dans
+    /// le XML.
+    pub node: NodeId,
     pub at: Range<usize>,
 }
 
@@ -264,22 +278,28 @@ pub struct ParaRef<'a, 'i> {
 /// Paragraphes d'une histoire (corps, note, en-tête…) dans l'ordre de
 /// lecture (cellules comprises, zones de texte des dessins exclues).
 pub(crate) fn paragraphs_in<'a, 'i>(doc: &'a Document<'i>, scope: &Scope) -> Vec<ParaRef<'a, 'i>> {
-    let mut out = Vec::new();
-    let mut tables = 0;
-    if let Some(c) = crate::story::container(doc, scope) {
-        blocks(c, None, &mut tables, &mut out);
-    }
-    out
+    blocks_in(doc, scope).0
 }
 
-fn blocks<'a, 'i>(parent: Node<'a, 'i>, cell: Option<(u32, u32, u32)>, tables: &mut u32, out: &mut Vec<ParaRef<'a, 'i>>) {
+/// Les paragraphes d'une histoire, et ses tableaux au rang que leur donne
+/// [`ParaRef::cell`] ; ceux d'une cellule comptent aussi.
+#[allow(clippy::type_complexity)]
+pub(crate) fn blocks_in<'a, 'i>(doc: &'a Document<'i>, scope: &Scope) -> (Vec<ParaRef<'a, 'i>>, Vec<Node<'a, 'i>>) {
+    let (mut paras, mut tables) = (Vec::new(), Vec::new());
+    if let Some(c) = crate::story::container(doc, scope) {
+        blocks(c, None, &mut tables, &mut paras);
+    }
+    (paras, tables)
+}
+
+fn blocks<'a, 'i>(parent: Node<'a, 'i>, cell: Option<(u32, u32, u32)>, tables: &mut Vec<Node<'a, 'i>>, out: &mut Vec<ParaRef<'a, 'i>>) {
     for child in parent.children().filter(|n| n.is_element()) {
         if is_w(child, "p") {
             out.push(ParaRef { node: child, cell });
         } else if is_w(child, "tbl") {
-            let t = *tables;
-            *tables += 1;
-            for (r, tr) in child.children().filter(|n| is_w(*n, "tr")).enumerate() {
+            let t = tables.len() as u32;
+            tables.push(child);
+            for (r, tr) in rows(child).into_iter().enumerate() {
                 for (c, tc) in cells(tr).into_iter().enumerate() {
                     let here = cell.unwrap_or((t, r as u32, c as u32));
                     blocks(tc, Some(here), tables, out);
@@ -295,16 +315,25 @@ fn blocks<'a, 'i>(parent: Node<'a, 'i>, cell: Option<(u32, u32, u32)>, tables: &
     }
 }
 
-fn cells<'a, 'i>(tr: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+/// Rangées d'un tableau, celles d'un contrôle de contenu comprises.
+pub(crate) fn rows<'a, 'i>(tbl: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    held(tbl, "tr")
+}
+
+/// Cellules d'une rangée, celles d'un contrôle de contenu comprises.
+pub(crate) fn cells<'a, 'i>(tr: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    held(tr, "tc")
+}
+
+fn held<'a, 'i>(parent: Node<'a, 'i>, name: &str) -> Vec<Node<'a, 'i>> {
     let mut out = Vec::new();
-    for child in tr.children().filter(|n| n.is_element()) {
-        if is_w(child, "tc") {
+    for child in parent.children().filter(|n| n.is_element()) {
+        if is_w(child, name) {
             out.push(child);
-        } else if is_w(child, "sdt") || is_w(child, "customXml") {
-            let inner = if is_w(child, "sdt") { w_child(child, "sdtContent") } else { Some(child) };
-            if let Some(inner) = inner {
-                out.extend(inner.children().filter(|n| is_w(*n, "tc")));
-            }
+        } else if is_w(child, "customXml") {
+            out.extend(held(child, name));
+        } else if let Some(content) = w_child(child, "sdtContent").filter(|_| is_w(child, "sdt")) {
+            out.extend(held(content, name));
         }
     }
     out
@@ -384,27 +413,25 @@ fn marks_before<'a, 'i>(p: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
 fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     let ns = node.tag_name().namespace();
     let name = node.tag_name().name();
-    if ns == Some(M) && (name == "oMath" || name == "oMathPara") && ctx.revs.is_empty() {
-        // Retouchée en suivi à l'intérieur (comme Word le note) : l'ancienne
-        // version barrée, puis la nouvelle ajoutée, chacune avec ses marques.
-        let inner = crate::math::inner_revisions(node);
+    if ns == Some(M) && (name == "oMath" || name == "oMathPara") {
+        let formula = |latex: String| Some(Formula { latex, display: name == "oMathPara", at: node.range() });
+        let inner = if ctx.revs.is_empty() { math::inner_revisions(node) } else { Vec::new() };
         if !inner.is_empty() {
-            use crate::math::View;
-            for (view, kind, rk) in [(View::Before, "del", RevKind::Del), (View::Now, "ins", RevKind::Ins)] {
-                let mine: Vec<(u32, String)> = inner.iter().filter(|r| r.kind == kind).map(|r| (r.id, r.text.clone())).collect();
-                // Accepter ou refuser l'une décide tout le geste (`review::decide`) :
-                // sans marque de ce genre, la version porte la première du geste.
-                let rid = mine.first().map(|(id, _)| *id).unwrap_or(inner[0].id);
-                // Équation neuve : rien avant elle à montrer barré. Équation
-                // effacée symbole par symbole : rien après elle.
-                if mine.is_empty() && crate::math::text_view(node, view).is_empty() {
-                    continue;
-                }
-                push(ctx, state, out, crate::math::text_view(node, view), Kind::Object("équation".into()), Fmt::default(), None);
+            // Retouchée en suivi à l'intérieur (comme Word le note) : l'ancienne
+            // version barrée, puis la nouvelle ajoutée, chacune avec ses marques.
+            // Neuve, ou effacée en entier, elle n'en a qu'une, qui les porte toutes.
+            let mut shown = [(View::Before, RevKind::Del), (View::Now, RevKind::Ins)].map(|(v, kind)| (v, kind, math::text_view(node, v))).to_vec();
+            if let Some(empty) = shown.iter().position(|(_, _, text)| text.is_empty()) {
+                shown.remove(empty);
+            }
+            let both = shown.len() == 2;
+            for (view, kind, text) in shown {
+                let mine: Vec<(u32, String)> = inner.iter().filter(|r| !both || r.kind == kind.name()).map(|r| (r.id, r.text.clone())).collect();
+                push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
                 let last = out.pieces.last_mut().expect("morceau poussé");
-                last.math = Some(crate::math::to_latex_view(node, view));
-                last.math_display = name == "oMathPara";
-                last.rev = Some((rk, rid));
+                last.math = formula(math::to_latex_view(node, view));
+                // Sans marque de ce genre, la version porte la première de toutes.
+                last.rev = Some((kind, mine.first().map_or(inner[0].id, |(id, _)| *id)));
                 last.inner_revs = mine;
                 // Elle s'efface d'un bloc comme une autre, ses suivis avec elle.
                 if view == View::Now && ctx.top == node.range() {
@@ -413,13 +440,10 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             }
             return;
         }
-    }
-    if ns == Some(M) && (name == "oMath" || name == "oMathPara") {
         let text: String = node.descendants().filter(|n| n.tag_name().namespace() == Some(M) && n.tag_name().name() == "t").filter_map(|n| n.text()).collect();
         push(ctx, state, out, text, Kind::Object("équation".into()), Fmt::default(), None);
         if let Some(last) = out.pieces.last_mut() {
-            last.math = Some(crate::math::to_latex(node));
-            last.math_display = name == "oMathPara";
+            last.math = formula(math::to_latex(node));
             if ctx.revs.is_empty() && ctx.top == node.range() {
                 last.unit = Some(node.range());
             } else if ctx.revs.len() == 1 && ctx.revs[0].0 == RevKind::Ins {
@@ -770,7 +794,8 @@ fn media_of(node: Node) -> Option<Media> {
         let c = [frac("l"), frac("t"), frac("r"), frac("b")].map(|v| v.unwrap_or(0.0));
         c.iter().any(|v| *v != 0.0).then_some(c)
     });
-    Some(Media { rel, cx, cy, descr, crop, chart: is_chart, at: node.range() })
+    let floats = crate::shapes::Anchor::of(node).is_some();
+    Some(Media { rel, cx, cy, descr, crop, chart: is_chart, floats, node: node.id(), at: node.range() })
 }
 
 fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fmt: Fmt, run: Option<(usize, usize)>) {
@@ -787,7 +812,6 @@ fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fm
         unit_ins: None,
         media: None,
         math: None,
-        math_display: false,
         page_break: false,
         cite: None,
         inner_revs: Vec::new(),

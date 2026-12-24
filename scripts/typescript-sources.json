@@ -89,6 +89,10 @@
       "output": "gallery/assets/docx_marks.js"
     },
     {
+      "source": "gallery/src/browser/docx_wrap.ts",
+      "output": "gallery/assets/docx_wrap.js"
+    },
+    {
       "source": "gallery/src/browser/docx_model.ts",
       "output": "gallery/assets/docx_model.js"
     },
@@ -97,8 +101,40 @@
       "output": "gallery/assets/docx_pages.js"
     },
     {
+      "source": "gallery/src/browser/docx_tables.ts",
+      "output": "gallery/assets/docx_tables.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_table_ui.ts",
+      "output": "gallery/assets/docx_table_ui.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_carry.ts",
+      "output": "gallery/assets/docx_carry.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_nest.ts",
+      "output": "gallery/assets/docx_nest.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_table_mouse.ts",
+      "output": "gallery/assets/docx_table_mouse.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_pictures.ts",
+      "output": "gallery/assets/docx_pictures.js"
+    },
+    {
       "source": "gallery/src/browser/docx_ruler.ts",
       "output": "gallery/assets/docx_ruler.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_math.ts",
+      "output": "gallery/assets/docx_math.js"
+    },
+    {
+      "source": "gallery/src/browser/docx_equation.ts",
+      "output": "gallery/assets/docx_equation.js"
     },
     {
       "source": "gallery/src/browser/docx_versions.ts",

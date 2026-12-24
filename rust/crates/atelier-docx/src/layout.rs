@@ -80,8 +80,10 @@ pub struct Look {
     pub u: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-struct Partial {
+/// Ce que dit un style, ou un paragraphe, de sa mise en page : le reste vient
+/// de ce qu'il recouvre.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Partial {
     align: Option<String>,
     before: Option<f32>,
     after: Option<f32>,
@@ -98,7 +100,7 @@ struct Partial {
     run: Run,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Line {
     Auto(f32),
     Exact(f32),
@@ -106,7 +108,7 @@ enum Line {
 }
 
 /// Propriétés de caractère héritables.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Run {
     pub b: Option<bool>,
     pub i: Option<bool>,
@@ -133,7 +135,7 @@ impl Run {
 }
 
 impl Partial {
-    fn over(&mut self, o: &Partial) {
+    pub(crate) fn over(&mut self, o: &Partial) {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
@@ -213,9 +215,24 @@ pub(crate) fn color_of(rpr: Node) -> Option<String> {
 
 /// Polices du thème (`minorHAnsi`, `majorHAnsi`).
 #[derive(Default)]
-struct Theme {
+pub(crate) struct Theme {
     major: Option<String>,
     minor: Option<String>,
+}
+
+impl Theme {
+    pub(crate) fn read(theme_xml: Option<&str>) -> Theme {
+        let Some(t) = theme_xml.and_then(|t| xml::parse(t).ok()) else { return Theme::default() };
+        let face = |tag: &str| {
+            t.descendants()
+                .find(|n| n.tag_name().name() == tag)
+                .and_then(|f| f.children().find(|c| c.tag_name().name() == "latin"))
+                .and_then(|l| l.attribute("typeface"))
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Theme { major: face("majorFont"), minor: face("minorFont") }
+    }
 }
 
 fn run_of(rpr: Option<Node>, theme: &Theme) -> Run {
@@ -237,7 +254,7 @@ fn run_of(rpr: Option<Node>, theme: &Theme) -> Run {
     }
 }
 
-fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) -> Partial {
+pub(crate) fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) -> Partial {
     let mut p = Partial { run: run_of(rpr, theme), ..Default::default() };
     let Some(n) = ppr else { return p };
     p.align = w_child(n, "jc").and_then(|j| w_attr(j, "val")).map(|v| {
@@ -293,19 +310,7 @@ pub struct Styles {
 
 impl Styles {
     pub fn parse(styles_xml: Option<&str>, theme_xml: Option<&str>, numbering_xml: Option<&str>) -> Styles {
-        let mut theme = Theme::default();
-        if let Some(t) = theme_xml.and_then(|t| xml::parse(t).ok()) {
-            let face = |tag: &str| {
-                t.descendants()
-                    .find(|n| n.tag_name().name() == tag)
-                    .and_then(|f| f.children().find(|c| c.tag_name().name() == "latin"))
-                    .and_then(|l| l.attribute("typeface"))
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-            theme.major = face("majorFont");
-            theme.minor = face("minorFont");
-        }
+        let theme = Theme::read(theme_xml);
         let mut out = Styles { lists: Lists::parse(numbering_xml, &|rpr| run_of(rpr, &theme)), ..Styles::default() };
         let Some(doc) = styles_xml.and_then(|s| xml::parse(s).ok()) else {
             out.theme_fonts(theme);
@@ -454,8 +459,15 @@ impl Styles {
 
     /// Apparence d'un paragraphe (`w:p`).
     pub fn paragraph(&self, p: Node) -> Look {
+        self.paragraph_in(p, None)
+    }
+
+    /// Comme [`Styles::paragraph`], dans une cellule dont le style de tableau
+    /// règle le texte (`cell`) : il passe devant les valeurs par défaut du
+    /// document, et derrière le style du paragraphe.
+    pub(crate) fn paragraph_in(&self, p: Node, cell: Option<&Partial>) -> Look {
         let ppr = w_child(p, "pPr");
-        let mut acc = self.base(self.style_of(ppr), NumPr::read(ppr).unwrap_or_default());
+        let mut acc = self.base(self.style_of(ppr), NumPr::read(ppr).unwrap_or_default(), cell);
         // Propriétés directes ; le `w:rPr` de `w:pPr` ne vaut que pour la marque ¶.
         acc.over(&partial_of(ppr, None, &Theme::default()));
         acc.look()
@@ -463,8 +475,11 @@ impl Styles {
 
     /// Ce qu'un paragraphe reçoit de son style et de sa liste (`direct` : le
     /// `w:numPr` qu'il porte), avant ses propres réglages.
-    fn base(&self, style: Option<&str>, direct: NumPr) -> Partial {
+    fn base(&self, style: Option<&str>, direct: NumPr, cell: Option<&Partial>) -> Partial {
         let mut acc = self.defaults.clone();
+        if let Some(c) = cell {
+            acc.over(c);
+        }
         if let Some(s) = style {
             // Une liste retirée à la main emporte ses retraits.
             acc.over(&self.chain(s, direct.id != Some(0)));
@@ -477,10 +492,15 @@ impl Styles {
         acc
     }
 
-    /// L'apparence qu'aurait un paragraphe de ce style et de cette liste sans
-    /// aucun réglage à lui.
-    pub(crate) fn received(&self, style: Option<&str>, direct: NumPr) -> Look {
-        self.base(style.or(self.default_para.as_deref()), direct).look()
+    /// L'apparence qu'aurait un paragraphe de ce style et de cette liste, dans
+    /// cette cellule, sans aucun réglage à lui.
+    pub(crate) fn received(&self, style: Option<&str>, direct: NumPr, cell: Option<&Partial>) -> Look {
+        self.base(style.or(self.default_para.as_deref()), direct, cell).look()
+    }
+
+    /// Apparence du texte courant : un paragraphe sans style ni retouche.
+    pub(crate) fn text(&self) -> Look {
+        self.received(None, NumPr::default(), None)
     }
 
     /// Mise en forme de la marque ¶ (`w:pPr/w:rPr`), style de caractère compris.
@@ -570,7 +590,11 @@ pub fn page(document_xml: &str, styles: &Styles) -> Option<Page> {
 /// Comme [`page`], sur le corps déjà analysé.
 pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page> {
     let body = w_child(doc.root_element(), "body")?;
-    let sect = body.children().rfind(|n| is_w(*n, "sectPr"))?;
+    body.children().rfind(|n| is_w(*n, "sectPr")).map(|sect| page_of(sect, styles))
+}
+
+/// La page que décrit une section (`w:sectPr`).
+pub(crate) fn page_of(sect: Node, styles: &Styles) -> Page {
     // Lettre US par défaut, marges de 1 po, comme Word.
     let size = w_child(sect, "pgSz");
     let mar = w_child(sect, "pgMar");
@@ -587,7 +611,7 @@ pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page
             size: run.size,
         }
     });
-    Some(Page {
+    Page {
         width: get(size, "w", 612.0),
         height: get(size, "h", 792.0),
         top: get(mar, "top", 72.0).abs(),
@@ -597,5 +621,5 @@ pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page
         header: get(mar, "header", 36.0),
         footer: get(mar, "footer", 36.0),
         line_numbers,
-    })
+    }
 }

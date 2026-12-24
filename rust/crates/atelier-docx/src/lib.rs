@@ -20,9 +20,14 @@
 //! - [`format`] : police, taille, gras…, style et alignement.
 //! - [`ops`] : une retouche en JSON (panneau et agent), et le texte pour l'agent.
 //! - `batch` : un lot de retouches, sans relire tout le document à chacune.
-//! - [`objects`] : appels de note et figures insérés.
+//! - [`objects`] : appels de note insérés, images lues, remplacées, effacées.
+//! - [`picture`] : images posées dans le texte, ou déplacées dans une ligne.
+//! - [`place`] : où se pose un objet, image ou équation, et comment il se déplace.
 //! - [`table`] : lignes (en suivi) et colonnes de tableau.
-//! - [`math`] : équations (OMML) ↔ LaTeX, et leur correction dans le document.
+//! - [`tables`] : forme des tableaux (fusions, bordures, largeurs) pour le panneau.
+//! - [`math`] : équations (OMML) ↔ LaTeX.
+//! - [`equation`] : équations posées dans le texte, corrigées, déplacées.
+//! - `gesture` : les suivis d'une image ou d'une équation, réunis par geste.
 //! - [`paste`] : collage riche (mise en forme de base, équations).
 //! - [`story`] : corps, notes, en-têtes et pieds de page, chacun dans sa partie.
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
@@ -39,6 +44,7 @@
 
 mod batch;
 pub mod bilan;
+mod blend;
 pub mod bookmark;
 pub mod chart;
 pub mod cite;
@@ -47,9 +53,12 @@ pub mod comments;
 pub mod drafts;
 pub mod marks;
 pub mod edit;
+pub mod equation;
 pub mod erase;
 pub mod feedback;
 pub mod figure;
+pub mod float;
+mod gesture;
 pub mod layout;
 pub mod link;
 pub mod list_edit;
@@ -57,10 +66,13 @@ pub mod lists;
 pub mod math;
 mod math_track;
 pub mod model;
+mod moving;
 pub mod new;
 pub mod margins;
 mod numbering;
 pub mod objects;
+pub mod picture;
+pub mod place;
 pub mod review;
 pub mod session;
 pub mod shapes;
@@ -78,6 +90,11 @@ pub mod paste;
 pub mod preview;
 pub mod story;
 pub mod table;
+mod table_draft;
+pub mod table_edit;
+pub mod table_move;
+pub mod table_style;
+pub mod tables;
 pub mod triage;
 pub mod unread;
 mod views;
@@ -185,8 +202,8 @@ pub struct Docx {
     names: Vec<String>,
     parts: BTreeMap<String, String>,
     dirty: BTreeSet<String>,
-    /// Parties binaires ajoutées (figures insérées).
-    binaries: BTreeMap<String, Vec<u8>>,
+    /// Parties binaires ajoutées (images insérées), partagées entre les copies.
+    binaries: BTreeMap<String, Arc<Vec<u8>>>,
     /// Styles, thème et listes déjà lus ; oubliés quand l'un d'eux change.
     sheet: Option<Arc<model::Sheet>>,
     /// Dans l'extrait où se joue un lot ([`batch`]) : les identifiants pris
@@ -243,7 +260,7 @@ impl Docx {
     /// Octets d'une partie (image…), ou `None` si elle n'existe pas.
     pub fn binary(&self, name: &str) -> Result<Option<Vec<u8>>> {
         if let Some(b) = self.binaries.get(name) {
-            return Ok(Some(b.clone()));
+            return Ok(Some(b.to_vec()));
         }
         if !self.names.iter().any(|n| n == name) {
             return Ok(None);
@@ -255,7 +272,7 @@ impl Docx {
         Ok(Some(raw))
     }
 
-    pub(crate) fn add_binary(&mut self, name: &str, bytes: Vec<u8>) {
+    pub(crate) fn add_binary(&mut self, name: &str, bytes: Arc<Vec<u8>>) {
         self.edits += 1;
         self.binaries.insert(name.to_string(), bytes);
     }

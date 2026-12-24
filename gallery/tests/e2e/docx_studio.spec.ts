@@ -1487,7 +1487,7 @@ test("docx: une figure se déplace à la main avec sa légende, en suivi, et se 
   await page.mouse.move(dest.x + 80, dest.y + 4, {steps: 8});
   await expect(page.locator('body')).toHaveClass(/fig-drag/);
   await expect(page.locator('.fg-ghost')).toHaveClass(/on/);
-  await expect(page.locator('#figui .fg-bar')).toBeVisible();
+  await expect(page.locator('.fg-bar')).toBeVisible();
   await page.mouse.up();
   await expect.poll(async () => figAt(await disk(page, project))).toBe(1);
   await expect(page.locator('body')).not.toHaveClass(/fig-drag/);
@@ -1540,7 +1540,7 @@ test("docx: une figure prise à la main : taille par un coin, texte de remplacem
 
   // Menu de la figure : texte de remplacement.
   await page.locator('#figui .fg-cap [data-act="more"]').click();
-  await expect(page.locator('.menu.show .mi')).toHaveCount(6);
+  await expect(page.locator('.menu.show .mi')).toHaveCount(4);
   await page.locator('.menu.show .mi', {hasText: 'Texte de remplacement'}).click();
   await page.getByRole('textbox', {name: /Texte de remplacement/}).fill('Fraction de glace par zone, 2019');
   await page.keyboard.press('Enter');
@@ -1549,14 +1549,11 @@ test("docx: une figure prise à la main : taille par un coin, texte de remplacem
   // Entrée valide le champ, sans s'écrire dans la page qui reprend le clavier.
   expect((await disk(page, project)).paragraphs.length).toBe(m0.paragraphs.length);
 
-  // Alignement : la coche suit.
-  await page.locator('#figui .fg-cap [data-act="more"]').click();
-  await page.locator('.menu.show .mi', {hasText: 'Aligner à droite'}).click();
+  // Alignement : trois boutons dans la capsule, celui qui vaut est enfoncé.
+  const pressed = page.locator('#figui .fg-cap [data-align][aria-pressed="true"]');
+  await page.locator('#figui .fg-cap').getByRole('button', {name: 'Aligner à droite'}).click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[idx].align).toBe('right');
-  await page.locator('#figui .fg-cap [data-act="more"]').click();
-  await expect(page.locator('.menu.show .mi', {has: page.locator('svg')})).toHaveText('Aligner à droite');
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.menu.show')).toHaveCount(0);
+  await expect(pressed).toHaveAttribute('data-align', 'right');
   await expect(page.locator('body')).toHaveClass(/fig-on/);
 
   // Retour arrière : supprimée en suivi, plus rien de pris.
@@ -1571,8 +1568,11 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await open(page, project);
   const cells = async () => (await disk(page, project)).paragraphs.filter(p => (p as {cell?: number[]}).cell).length;
   await caretAfter(page, 6, 'Zone');
-  await page.locator('#ddTable').click();
-  await page.locator('.menu.show .mi', {hasText: 'Insérer une ligne en dessous'}).click();
+  const tableMenu = async (...names: string[]) => {
+    await page.locator('#ddTable').click();
+    for (const name of names) await page.locator('.menu.show .mi', {hasText: name}).click();
+  };
+  await tableMenu('Ligne au-dessous');
   await expect.poll(cells).toBe(6);
   // Le curseur est dans la nouvelle ligne : on y écrit, en suivi.
   await page.keyboard.type('Z4');
@@ -1583,12 +1583,10 @@ test('docx: lignes et colonnes de tableau depuis la barre', async ({page, projec
   await expect(page.locator(`#cards .it.grp[data-ids~="${row.id}"]`)).toHaveCount(1);
 
   await caretAfter(page, 8, 'Z4');
-  await page.locator('#ddTable').click();
-  await page.locator('.menu.show .mi', {hasText: 'Insérer une colonne à droite'}).click();
+  await tableMenu('Colonne à droite');
   await expect.poll(cells).toBe(9);
   await expect(page.locator('#toast')).toContainText('Word ne suit pas les colonnes');
-  await page.locator('#ddTable').click();
-  await page.locator('.menu.show .mi', {hasText: 'Supprimer la colonne'}).click();
+  await tableMenu('Supprimer', 'Supprimer la colonne');
   await expect.poll(cells).toBe(6);
 });
 
@@ -2866,44 +2864,30 @@ test('docx: une équation se lit en KaTeX et se corrige en LaTeX, en suivi sign�
   const latex0 = await chip.getAttribute('data-latex');
   expect(latex0).toContain('0,356');
 
-  // Le clic ouvre la fenêtre : titre court, étiquette « en suivi », source au focus.
+  // Le clic l'ouvre dans la page ; la carte en donne le LaTeX.
   await chip.click();
-  const pop = page.locator('#eqpop');
-  await expect(pop).toHaveClass(/\bshow\b/);
-  await expect(page.locator('#eqH')).toHaveText('Équation 1');
-  await expect(page.locator('#eqTag')).toBeVisible();
-  await expect(page.locator('#eqSrc')).toHaveValue(latex0!);
-  await expect(page.locator('#eqSrc')).toBeFocused();
-  await expect(page.locator('#eqPrev .katex')).toBeVisible();
-  // Rien d'autre que l'aperçu, le champ et la coche (variante « Ligne »).
-  await expect(pop.locator('button')).toHaveCount(1);
-  await expect(page.locator('#eqOk')).toHaveAttribute('aria-label', 'Remplacer');
+  const panel = page.locator('.eqcard.show'), source = page.locator('#eqSrc');
+  await expect(panel).toBeVisible();
+  await expect(source).toHaveValue('\\alpha=0,356\\rho_{1}');
 
-  // Un LaTeX sans équivalent Word est refusé, message dans la fenêtre.
-  await page.locator('#eqSrc').fill('\\foo{L}');
-  await page.keyboard.press('Control+Enter');
-  await expect(page.locator('#eqErr')).toContainText('commande inconnue');
-  await expect(pop).toHaveClass(/\bshow\b/);
+  // Un LaTeX sans équivalent Word est refusé, message dans la carte.
+  await source.fill('\\foo{L}');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#eqNote')).toHaveText('Commande inconnue : \\foo');
+  await expect(panel).toBeVisible();
   let m = await disk(page, project);
   expect(m.changes.filter(c => c.author === 'Thierry')).toEqual([]);
 
-  // Échap ferme sans rien changer ; un nouveau clic rouvre.
-  await page.keyboard.press('Escape');
-  await expect(pop).not.toHaveClass(/\bshow\b/);
-  await chip.click();
-  await expect(pop).toHaveClass(/\bshow\b/);
+  // Une écriture inachevée se montre déjà, avec sa case vide.
+  await source.fill('\\frac{1}{');
+  await expect(chip.locator('.mfrac')).toBeVisible();
+  await expect(page.locator('.eq-ink .eq-hole')).toHaveCount(1);
 
-  // Frappe inachevée : le dernier aperçu valide reste, estompé (katex.render
-  // vidait la cible avant de lever).
-  await page.locator('#eqSrc').fill('\\frac{1}{');
-  await expect(page.locator('#eqPrev')).toHaveClass(/\bbad\b/);
-  await expect(page.locator('#eqPrev .katex')).toBeVisible();
-
-  // L'aperçu suit la frappe, Ctrl+Entrée remplace.
-  await page.locator('#eqSrc').fill('\\alpha = 0,36\\,\\rho_{1}');
-  await expect(page.locator('#eqPrev')).toContainText('0,36');
-  await page.keyboard.press('Control+Enter');
-  await expect(pop).not.toHaveClass(/\bshow\b/);
+  // La page suit la ligne LaTeX, Entrée remplace.
+  await source.fill('\\alpha = 0,36\\,\\rho_{1}');
+  await expect(chip).toContainText('0,36');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.eqcard.show')).toHaveCount(0);
   const p = page.locator(`.d-p[data-idx="${idx}"]`);
   await expect(p.locator('.chip.eq.del')).toHaveCount(1);
   await expect(p.locator('.chip.eq.ins .katex')).toBeVisible();

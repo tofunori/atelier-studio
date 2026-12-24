@@ -2,15 +2,18 @@
 //! suivis acceptés) et l'Original (tous refusés). Une ligne de tableau barrée
 //! n'est pas dans la Lecture, ni un paragraphe barré en entier, marque
 //! comprise. Un paragraphe vidé, lui, garde sa ligne vide, sauf quand la
-//! marque du précédent est barrée : il ne fait alors que finir son texte.
+//! marque du précédent est barrée : il ne fait alors que finir son texte. Une
+//! cellule fusionnée qui continue sous une ligne barrée reste : la ligne
+//! suivante la reprend.
 
 use crate::erase::{neighbour, row_rev, rows_of};
 use crate::math::View;
 use crate::structure::{holds, mark_revs, reads};
+use crate::tables;
 use crate::walk::ParaRef;
 use crate::xml::is_w;
 use roxmltree::{Node, NodeId};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Paragraphes d'une histoire que `view` ne montre pas, à leur rang.
 pub(crate) fn hidden(paragraphs: &[ParaRef], view: View) -> Vec<bool> {
@@ -22,11 +25,18 @@ pub(crate) fn hidden(paragraphs: &[ParaRef], view: View) -> Vec<bool> {
     // champ qui finit là, sans rien montrer.
     let mut open: HashSet<Option<NodeId>> = HashSet::new();
     let mut ends: HashSet<Option<NodeId>> = HashSet::new();
+    // Par tableau, les cellules d'une ligne absente que la suivante reprend.
+    let mut kept: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
+    let mut goes_on = |tbl: Node, tc: NodeId| {
+        let cells = kept.entry(tbl.id()).or_insert_with(|| tables::heirs(tbl, &no_row_in).into_iter().map(|(from, _)| from.id()).collect());
+        cells.contains(&tc)
+    };
     for (k, p) in paragraphs.iter().map(|p| p.node).enumerate() {
         let mut no_row = false;
-        for row in p.ancestors().filter(|n| is_w(*n, "tr")) {
+        for tc in p.ancestors().filter(|n| is_w(*n, "tc")) {
+            let Some(row) = tc.ancestors().find(|n| is_w(*n, "tr")) else { continue };
             if no_row_in(row) {
-                no_row = true;
+                no_row |= !row.ancestors().find(|n| is_w(*n, "tbl")).is_some_and(|tbl| goes_on(tbl, tc.id()));
             } else {
                 // Une ligne que la vue montre coupe le texte autour du tableau.
                 open.remove(&cell_of(row));
