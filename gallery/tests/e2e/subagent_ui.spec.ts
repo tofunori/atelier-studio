@@ -52,7 +52,10 @@ test('Atelier subagents keep one group, open reports and settle without duplicat
  // noms alignés, puis durée, état et chevron à la suite du nom, sans trou.
  const lines=await page.locator('.agent-row').evaluateAll(rows=>rows.map(row=>{
   const boxes=[...row.children].map(part=>part.getBoundingClientRect()).filter(box=>box.width>0);
-  return {height:row.getBoundingClientRect().height,icon:boxes[0].left,name:boxes[1].left,gaps:boxes.slice(1).map((box,i)=>Math.round(box.left-boxes[i].right))};
+  // Le groupe glisse en s'ouvrant : pendant ce temps une ligne de 28 px se
+  // mesure 28,000015. On compare au centième.
+  const px=value=>Math.round(value*100)/100;
+  return {height:px(row.getBoundingClientRect().height),icon:px(boxes[0].left),name:px(boxes[1].left),gaps:boxes.slice(1).map((box,i)=>Math.round(box.left-boxes[i].right))};
  }));
  expect(new Set(lines.map(line=>`${line.height} ${line.icon} ${line.name}`)).size).toBe(1);
  expect(lines[0].height).toBe(28);
