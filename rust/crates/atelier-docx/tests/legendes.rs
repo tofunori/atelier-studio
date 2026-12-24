@@ -7,68 +7,10 @@ mod common;
 use atelier_docx::Docx;
 use atelier_docx::check::problems;
 use atelier_docx::session::{Session, apply_delta};
+use common::legende::{NS, caption, cite, field, figure, marked, para, run, said, three};
 use common::pose::{both_ways, changes, play, styled, text, texts};
-use common::{build, entries, package_with, sig, with_body_and};
+use common::{package_with, sig, with_body_and};
 use serde_json::{Value, json};
-
-const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
-
-fn run(t: &str) -> String {
-    format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#)
-}
-
-/// Un champ comme Word l'écrit, qui montre `shown`.
-fn field(code: &str, shown: &str) -> String {
-    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
-    format!(r#"{}<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>{}{}{}"#, mark("begin"), mark("separate"), run(shown), mark("end"))
-}
-
-/// `inner` tenu par le signet `_Ref{n}`.
-fn marked(n: u32, inner: &str) -> String {
-    format!(r#"<w:bookmarkStart w:id="{}" w:name="_Ref{n}"/>{inner}<w:bookmarkEnd w:id="{}"/>"#, 500 + n, 500 + n)
-}
-
-fn para(inner: &str) -> String {
-    format!("<w:p>{inner}</w:p>")
-}
-
-/// « Figure `shown`. `said` », le signet `_Ref{n}` autour de « Figure n ».
-fn caption(n: u32, shown: &str, said: &str) -> String {
-    let head = marked(n, &(run("Figure ") + &field(r"SEQ Figure \* ARABIC", shown)));
-    format!(r#"<w:p><w:pPr><w:pStyle w:val="Lgende"/></w:pPr>{head}{}</w:p>"#, run(&format!(". {said}")))
-}
-
-/// Un renvoi à `_Ref{n}`, qui montre `shown`.
-fn cite(n: u32, shown: &str) -> String {
-    field(&format!(r"REF _Ref{n} \h"), shown)
-}
-
-/// L'image de la fixture, seule dans son paragraphe.
-fn figure() -> String {
-    let (_, data) = entries(&build("christophe")).into_iter().find(|(n, _)| n == "word/document.xml").unwrap();
-    let d = String::from_utf8(data).unwrap();
-    let at = d.find("<w:drawing").unwrap();
-    let from = d[..at].rfind("<w:r>").unwrap();
-    para(&d[from..at + d[at..].find("</w:r>").unwrap() + 6])
-}
-
-/// Trois figures légendées, citées dans le texte et dans une note : p0 le texte,
-/// puis chaque figure et sa légende, puis « Fin. » et l'appel de la note.
-fn three() -> Docx {
-    let note = format!(r#"<w:footnotes {NS}><w:footnote w:id="1"><w:p>{}{}{}</w:p></w:footnote></w:footnotes>"#, run("Comme la "), cite(3, "Figure 3"), run("."));
-    let mut body = vec![para(&[run("Voir "), cite(1, "Figure 1"), run(", "), cite(2, "Figure 2"), run(" et "), cite(3, "Figure 3"), run(".")].concat())];
-    for (n, said) in [(1, "Un."), (2, "Deux."), (3, "Trois.")] {
-        body.extend([figure(), caption(n, &n.to_string(), said)]);
-    }
-    body.push(para(&(run("Fin.") + r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#)));
-    with_body_and(&body, &[("word/footnotes.xml", &note)])
-}
-
-/// Les textes du corps sans les images, puis celui de la note.
-fn said(d: &mut Docx) -> Vec<String> {
-    let note = d.model().unwrap().notes.iter().map(|n| n.paragraphs[0].text.clone()).collect::<Vec<_>>();
-    texts(d).into_iter().filter(|t| t != "▣").chain(note).collect()
-}
 
 /// Ce que montre chaque paragraphe de `rest` une fois retirée une première
 /// « Figure 1 » : tout est recompté.
@@ -181,7 +123,7 @@ fn une_zone_de_texte_compte_la_ou_elle_est_ancree() {
         r#"<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor><wp:extent cx="900000" cy="300000"/><wp:docPr id="7" name="Zone"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:txbx><w:txbxContent>{inside}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect><v:textbox><w:txbxContent>{inside}</w:txbxContent></v:textbox></v:rect></w:pict></mc:Fallback></mc:AlternateContent></w:r>{}</w:p>"#,
         field("SEQ Figure", "9"),
     );
-    let (mut d, now) = recounted(&[only("SEQ Figure", "9"), zone, only("SEQ Figure", "9")], &[]);
+    let (d, now) = recounted(&[only("SEQ Figure", "9"), zone, only("SEQ Figure", "9")], &[]);
     assert_eq!((now[0].as_str(), now[1].trim_start_matches('▣'), now[2].as_str()), ("1", "3", "4"));
     // La copie de secours ne compte pas une seconde fois, et dit la même chose.
     assert_eq!(d.document_xml().matches(r#"<w:t xml:space="preserve">2</w:t>"#).count(), 2);
@@ -260,7 +202,7 @@ fn un_geste_ne_renvoie_que_les_numeros_qui_changent() {
     for n in 1..=60 {
         body.extend([figure(), caption(n, &n.to_string(), "Vue."), text(&long), para(&(run("Voir ") + &cite(n, &format!("Figure {n}")) + &run(".")))]);
     }
-    let mut named = with_body_and(&body, &[]);
+    let named = with_body_and(&body, &[]);
     // Sans `w14:paraId`, les paragraphes se reconnaissent à leur texte.
     let bare: String = named.document_xml().split(r#" w14:paraId=""#).enumerate().map(|(i, x)| if i == 0 { x } else { x.split_once('"').unwrap().1 }).collect();
     let bare = package_with("christophe", &[("word/document.xml", &bare)]);
