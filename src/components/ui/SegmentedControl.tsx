@@ -1,7 +1,7 @@
-// SegmentedControl (plan 016) — choix exclusif compact (pilote : sélecteur de
-// layout Chat/Split/Atelier de la TopBar). Sémantique radiogroup : un seul
-// arrêt de tabulation (roving tabindex), flèches = déplacement + sélection,
-// chaque option a un nom accessible.
+// SegmentedControl (plan 016) — choix exclusif compact (portées, vues,
+// filtres). Sémantique radiogroup : un seul arrêt de tabulation (roving
+// tabindex), flèches = déplacement + sélection, chaque option a un nom
+// accessible.
 import React, { useRef } from "react";
 import { ToggleGroup, ToggleGroupItem } from "../shadcn/toggle-group";
 import { cx } from "./internal";

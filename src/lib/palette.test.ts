@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { best } from "./fileSearch";
+import { setLanguage, t } from "./i18n";
 import { buildItems, searchItems, type PaletteContext, type PaletteItem } from "./palette";
 
 const item = (id: string, label: string, more: Partial<PaletteItem> = {}): PaletteItem =>
@@ -37,6 +38,21 @@ describe("palette : ce qu'elle propose avant toute frappe", () => {
     ]);
     recent[0].run();
     expect(ctx.actions.openFile).toHaveBeenCalledWith("notes/a.md");
+  });
+
+  it.each([
+    ["fr", "Agrandir le panneau", "Chat et panneau côte à côte", "Masquer le panneau", "plein écran"],
+    ["en", "Expand panel", "Chat and panel side by side", "Hide panel", "full screen"],
+  ] as const)("nomme les dispositions comme les boutons du coin, et « plein écran » les retrouve (%s)", (language, expand, split, hide, words) => {
+    setLanguage(language);
+    const ctx = context({ t });
+    const layouts = buildItems(ctx).filter(({ section }) => section === "layout");
+    expect(layouts.map(({ label, shortcut }) => [label, shortcut])).toEqual([[hide, "mod+1"], [split, "mod+0"], [expand, "mod+2"]]);
+    expect(names(words, layouts)).toEqual(expect.arrayContaining([expand, hide]));
+    expect(names(words, layouts)).not.toContain(split);
+    expect(names(expand, layouts)[0]).toBe(expand);
+    layouts[2].run();
+    expect(ctx.actions.setLayout).toHaveBeenCalledWith("atelier");
   });
 
   it("ne dit le projet d'une conversation que s'il y en a plusieurs", () => {

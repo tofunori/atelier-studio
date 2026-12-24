@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  BookTextIcon, Columns2Icon, CompassIcon, HistoryIcon, MessageSquarePlusIcon, PaletteIcon,
-  PanelLeftIcon, PanelRightIcon, SettingsIcon, TypeIcon,
+  BookTextIcon, Columns2Icon, CompassIcon, HistoryIcon, Maximize2Icon, MessageSquarePlusIcon, PaletteIcon,
+  PanelRightIcon, SettingsIcon, TypeIcon,
 } from "lucide-react";
 import { best, type Scored } from "../lib/fileSearch";
 import { searchItems, type PaletteItem, type PaletteSection } from "../lib/palette";
@@ -33,9 +33,10 @@ const COMMAND_ICONS: Record<string, ReactNode> = {
   "action:next-theme": <PaletteIcon />,
   "action:retitle": <TypeIcon />,
   "action:guided-tour": <CompassIcon />,
-  "layout:chat": <PanelLeftIcon />,
+  // les mêmes dessins que les deux boutons du coin, pour les mêmes gestes
+  "layout:chat": <PanelRightIcon />,
   "layout:split": <Columns2Icon />,
-  "layout:atelier": <PanelRightIcon />,
+  "layout:atelier": <Maximize2Icon />,
 };
 
 /** L'icône dit de quoi il s'agit : le type du fichier, le fournisseur de la

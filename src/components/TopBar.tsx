@@ -6,16 +6,14 @@ import "../styles/local-headers.css";
 import { t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import type { QuickAskSign } from "../lib/quickAskTurn";
-import { IconButton, SegmentedControl, Spinner } from "./ui";
+import { IconButton, Spinner } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import TopBarSurfaces, { SurfacesMenu, buildTargets } from "./TopBarSurfaces";
 import TopBarTabs, { isDocumentTab, type PaneTab } from "./TopBarTabs";
 import { WorkspacePaneMenuSlot } from "./WorkspacePaneMenuSlot";
 import type { Surface } from "./surfaces";
-import { MoreIcon, ZapIcon } from "./icons";
-
-
-import { Columns2Icon, MinusIcon, PanelRightIcon, SquareIcon, XIcon } from "lucide-react";
+import { CollapseIcon, ExpandIcon, MoreIcon, PanelIcon, ZapIcon } from "./icons";
+import { MinusIcon, SquareIcon, XIcon } from "lucide-react";
 
 function isNonMacTauriWindow(): boolean {
   return typeof window !== "undefined"
@@ -58,23 +56,31 @@ function LinuxWindowControls() {
     </div>
   );
 }
-function LayoutChatIcon() {
-  return (
-    <SquareIcon size={14} />
-  );
-}
-function LayoutSplitIcon() {
-  return (
-    <Columns2Icon size={14} />
-  );
-}
-function LayoutAtelierIcon() {
-  return (
-    <PanelRightIcon size={14} />
-  );
-}
 
 type Layout = "chat" | "split" | "atelier";
+
+/**
+ * Le panneau de droite en deux boutons (demande de Thierry, 2026-12-23) :
+ * l'un l'agrandit puis le remet à côté du chat, l'autre le masque puis le
+ * remontre. Les deux restent là dans les trois dispositions : rien ne bouge
+ * dans la barre, et chaque disposition est à un clic des deux autres.
+ */
+function panelActions(layout: Layout, onSetLayout: (layout: Layout) => void) {
+  const full = layout === "atelier";
+  const hidden = layout === "chat";
+  return {
+    size: {
+      label: t(full ? "layout.panel-restore" : "layout.panel-expand"),
+      shortcut: shortcutLabel(full ? "mod+0" : "mod+2"),
+      onSelect: () => onSetLayout(full ? "split" : "atelier"),
+    },
+    show: {
+      label: t(hidden ? "layout.panel-show" : "layout.panel-hide"),
+      shortcut: shortcutLabel(hidden ? "mod+0" : "mod+1"),
+      onSelect: () => onSetLayout(hidden ? "split" : "chat"),
+    },
+  };
+}
 
 /**
  * Barre du haut « onglets posés » (variante B + S2, choisie par Thierry le
@@ -162,6 +168,7 @@ export default function TopBar({
   const surfaces = { activeSurface, showAtelier, ideActive, showExplorer, onSelectSurface, onSelectIde, onToggleExplorer, onToggleAnnots };
   const documentActive = showAtelier && tabs.some((tab) => tab.id === activeTab && isDocumentTab(tab));
   const chatVisible = layout !== "atelier";
+  const panel = panelActions(layout, onSetLayout);
   // Tout ce que l'atelier ouvre commence par une barre (--surface-header) :
   // l'onglet actif en prend le ton pour s'y fondre (Graphite, 2026-11-15).
   // Seuls l'accueil de l'éditeur et les Preuves, des pages sans barre, gardent
@@ -210,16 +217,14 @@ export default function TopBar({
         <SurfacesMenu {...surfaces} />
         <span className="topbar-div" />
         <div className="topbar-layout-controls" data-tour="layout">
-        <SegmentedControl
-          label={t("layout.split")}
-          value={layout}
-          onChange={(v) => onSetLayout(v as Layout)}
-          options={[
-            { value: "chat", label: <LayoutChatIcon />, ariaLabel: t("layout.chat"), title: `${t("layout.chat")} (${shortcutLabel("mod+1")})` },
-            { value: "split", label: <LayoutSplitIcon />, ariaLabel: t("layout.split"), title: `${t("layout.split")} (${shortcutLabel("mod+0")})` },
-            { value: "atelier", label: <LayoutAtelierIcon />, ariaLabel: t("layout.atelier"), title: `${t("layout.atelier")} (${shortcutLabel("mod+2")})` },
-          ]}
-        />
+          <IconButton size="s" className={layout === "atelier" ? "is-on" : undefined} label={panel.size.label}
+            title={`${panel.size.label} (${panel.size.shortcut})`} onClick={panel.size.onSelect}>
+            {layout === "atelier" ? <CollapseIcon /> : <ExpandIcon />}
+          </IconButton>
+          <IconButton size="s" label={panel.show.label}
+            title={`${panel.show.label} (${panel.show.shortcut})`} onClick={panel.show.onSelect}>
+            <PanelIcon />
+          </IconButton>
         </div>
         <div className="topbar-window-overflow">
           <LazyDropdownMenu open={windowMenu} onOpenChange={setWindowMenu} align="end"
@@ -228,9 +233,8 @@ export default function TopBar({
             items={[
               {key:"surfaces", label:t("topbar.surfaces"), children:buildTargets(surfaces).map(target => ({key:target.id,label:target.label,onSelect:target.onSelect}))},
               {key:"search", label:t("topbar.search"), onSelect:onOpenPalette},
-              {key:"chat", label:t("layout.chat"), onSelect:() => onSetLayout("chat")},
-              {key:"split", label:t("layout.split"), onSelect:() => onSetLayout("split")},
-              {key:"atelier", label:t("layout.atelier"), onSelect:() => onSetLayout("atelier")},
+              {key:"panel-size", label:panel.size.label, onSelect:panel.size.onSelect},
+              {key:"panel-show", label:panel.show.label, onSelect:panel.show.onSelect},
               {key:"quick", label:t("qa.open"), onSelect:onQuickAsk},
             ]} />
         </div>

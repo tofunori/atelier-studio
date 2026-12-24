@@ -1,5 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 
+// le panneau de droite : agrandir ou remettre, puis masquer ou remontrer
+const corner = (page: Page) => page.locator('.topbar-layout-controls').getByRole('button');
+
 async function expectAligned(page: Page, split = true) {
   // onglets posés (2026-11-09) : la moitié atelier commence sur l'axe du
   // séparateur ; en chat seul, elle garde une largeur fixe au bord droit.
@@ -10,8 +13,8 @@ async function expectAligned(page: Page, split = true) {
     return Math.abs(right.x - (divider.x + divider.width / 2));
   })).toBeLessThan(1);
   await expect(page.locator('.topbar')).toHaveCSS('height', '38px');
-  await expect(page.locator('.topbar-layout-controls [role=radio]')).toHaveCount(3);
-  for (const control of await page.locator('.topbar-layout-controls [role=radio]').all()) await expect(control).toBeVisible();
+  await expect(corner(page)).toHaveCount(2);
+  for (const control of await corner(page).all()) await expect(control).toBeVisible();
   await expect(page.locator('.chat-header-in-topbar .titles')).toBeHidden();
 }
 
@@ -35,21 +38,12 @@ test('toolbar follows divider, sidebar and layout changes without an extra chat 
   await expectAligned(page);
   await page.locator('.topbar-window-overflow button').click();
   const windowMenu = page.getByRole('menu');
-  await expect(windowMenu.getByRole('menuitem')).toHaveCount(6);
-  // DIAG-CI (temporaire) : ce que voit la CI macOS au moment du clic.
-  console.log('DIAG menu', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('[role^=menuitem]')].map(e => `${e.getAttribute('role')}:${e.textContent}:${e.closest('[role=menu]')?.getAttribute('data-open') ?? ''}`))));
-  // Same label in both languages (layout.chat), scoped to the open menu.
-  await windowMenu.getByRole('menuitem', { name: 'Chat', exact: true }).click();
-  console.log('DIAG radios', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('.topbar-layout-controls [role=radio]')].map(e => `${e.getAttribute('aria-label')}=${e.getAttribute('aria-checked')}`))));
-  await expect(page.locator('.topbar-layout-controls').getByRole('radio', { name: 'Chat', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(windowMenu.getByRole('menuitem')).toHaveCount(5);
+  await windowMenu.getByRole('menuitem', { name: /^(Hide panel|Masquer le panneau)$/ }).click();
+  await expect(corner(page).nth(1)).toHaveAccessibleName(/^(Show panel|Afficher le panneau)$/);
   await expectAligned(page, false);
   await expect(divider).toHaveCount(0);
-  const split = page.getByRole('radio').nth(1);
-  if (await split.isVisible()) await split.click();
-  else {
-    await page.locator('.topbar-window-overflow button').click();
-    await page.getByRole('menuitem').nth(3).click();
-  }
+  await corner(page).nth(1).click();
   await expectAligned(page);
   await page.setViewportSize({ width: 600, height: 850 });
   await expectAligned(page);
@@ -125,7 +119,7 @@ test('document tabs take the width of their name, give way when room is short, t
   await expect(async () => { split = await check(); }).toPass({ timeout: 5000 });
   expect(split).toBeLessThan(7);
   // atelier seul : la place revient, les onglets aussi
-  await page.locator('.topbar-layout-controls [role=radio]').nth(2).click();
+  await corner(page).nth(0).click();
   await expect.poll(() => tabs.count()).toBeGreaterThan(split);
   // l'ajustement (nombre d'onglets, puis troncs abrégés) se fait en plusieurs
   // rendus : on vérifie l'état final, pas un rendu intermédiaire
