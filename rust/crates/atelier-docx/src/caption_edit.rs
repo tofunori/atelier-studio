@@ -15,13 +15,13 @@ use crate::format::{Child, ParaProps, apply_para, children_of, rewrite_paragraph
 use crate::model::{DocModel, Para, Segment};
 use crate::objects::{nth_figure, style_id};
 use crate::place::{self, Place, Shift, fill, fresh, lost};
-use crate::story::{Scope, local_index, ranked};
+use crate::story::ranked;
 use crate::structure::{has_section, split};
 use crate::table_move::caption_of;
 use crate::tables::cell_of;
 use crate::walk::{self, mark_rpr, plain_rpr};
 use crate::xml::{self, is_w, w_attr, w_child};
-use crate::{Docx, Result, STYLES, Signature, err, recount, typed};
+use crate::{Docx, Result, STYLES, Signature, crossref, err, recount, typed};
 use roxmltree::Node;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -85,12 +85,10 @@ fn write(docx: &mut Docx, paragraph: &str, k: usize, ask: &Ask, tracked: bool, s
 
 /// Le rang du paragraphe dans le corps du texte.
 fn rank(docx: &mut Docx, paragraph: &str) -> Result<usize> {
-    let (story, src) = docx.story_src(paragraph)?;
-    if story.scope != Scope::Body {
-        return err("une légende se pose dans le corps du texte, pas dans une note, un en-tête ou un pied de page");
+    match crossref::rank(docx, paragraph)? {
+        Some(k) => Ok(k),
+        None => err("une légende se pose dans le corps du texte, pas dans une note, un en-tête ou un pied de page"),
     }
-    let doc = xml::parse(&src)?;
-    local_index(&walk::paragraphs_in(&doc, &story.scope), &story.local).ok_or_else(|| lost(paragraph))
 }
 
 fn images(p: &Para) -> impl Iterator<Item = &Segment> {
@@ -444,7 +442,7 @@ fn word(docx: &mut Docx, model: &DocModel, kind: Kind, like: Option<&str>) -> Re
 
 /// Le texte est-il en français ? Trop court pour le dire, on s'en tient à la
 /// langue que Word lui donne.
-fn is_french(docx: &mut Docx, model: &DocModel) -> Result<bool> {
+pub(crate) fn is_french(docx: &mut Docx, model: &DocModel) -> Result<bool> {
     const HERE: [&str; 12] = ["le", "la", "les", "des", "du", "une", "dans", "est", "que", "pour", "sur", "et"];
     const THERE: [&str; 12] = ["the", "of", "and", "in", "to", "is", "that", "for", "with", "from", "are", "by"];
     let mut balance = 0;

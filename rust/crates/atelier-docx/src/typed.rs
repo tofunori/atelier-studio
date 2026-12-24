@@ -9,8 +9,9 @@
 
 use crate::caption::{Head, Kind, series};
 use crate::caption_edit::{anew, held};
+use crate::crossref::{citing, enclose, holding};
 use crate::edit::{Target, cut, next_ids, run_len, run_starts, run_xml, target, target_at};
-use crate::field::{Bookmark, Code, Field, bookmarks, close, fields, fresh_names, open};
+use crate::field::{Code, close, fields, fresh_names, open};
 use crate::mention::{Book, Cited, Mention, family};
 use crate::model::{DocModel, Para};
 use crate::ops::{self, Op};
@@ -134,6 +135,11 @@ impl Caption {
         })
     }
 
+    /// Ce qu'un renvoi en répète, dans son texte.
+    fn told(&self) -> Range<usize> {
+        self.from..self.digits.end
+    }
+
     /// Ce que répète un renvoi, dans le texte de `m`.
     fn covers(&self, m: &Mention) -> Range<usize> {
         if self.from < self.digits.start { m.number.clone() } else { m.digits.clone() }
@@ -193,16 +199,16 @@ fn captions(model: &DocModel) -> Vec<Caption> {
 
 /// Un champ à poser sur des chiffres, qui restent ce qu'il montre ; et le signet
 /// neuf qui l'entoure.
-struct Cover {
-    at: Range<usize>,
-    code: String,
-    mark: Option<(u32, String)>,
+pub(crate) struct Cover {
+    pub at: Range<usize>,
+    pub code: String,
+    pub mark: Option<(u32, String)>,
 }
 
 impl Cover {
     /// Un renvoi à la légende `c`, sur le numéro `m`.
     fn citing(c: &Caption, name: &str, m: &Mention) -> Cover {
-        Cover { at: c.covers(m), code: format!(r"REF {name} \h \* MERGEFORMAT"), mark: None }
+        Cover { at: c.covers(m), code: citing(name), mark: None }
     }
 }
 
@@ -245,7 +251,7 @@ pub(crate) fn automate(docx: &mut Docx) -> Result<Automated> {
     }
     // Celle dont le numéro ne peut pas tenir dans un champ, ou dans un signet,
     // reste comme elle est, et ce qui la cite aussi.
-    let spots: Vec<Option<Spot>> = captions.iter().map(|c| Spot::find(paras[c.at].node, &targets[&c.at], c)).collect();
+    let spots: Vec<Option<Option<String>>> = captions.iter().map(|c| spot(paras[c.at].node, &targets[&c.at], c)).collect();
     let seated = |k: usize, m: &Mention| spots[m.to].is_some() && seats(paras[k].node, &targets[&k], &captions[m.to].covers(m));
     for (k, list) in &mut body {
         list.retain(|m| seated(*k, m));
@@ -268,7 +274,7 @@ pub(crate) fn automate(docx: &mut Docx) -> Result<Automated> {
     let mut to: Vec<usize> = body.values().chain(notes.iter().map(|(_, list)| list)).flatten().map(|m| m.to).collect();
     to.sort_unstable();
     to.dedup();
-    let mut names: HashMap<usize, String> = to.iter().filter_map(|i| Some((*i, spots[*i].as_ref()?.name.clone()?))).collect();
+    let mut names: HashMap<usize, String> = to.iter().filter_map(|i| Some((*i, spots[*i].clone()??))).collect();
     to.retain(|i| !names.contains_key(i));
     let ids = next_ids(docx, to.len() as u32)?;
     let seed: String = to.iter().map(|i| format!("{}{}", captions[*i].cited.family, captions[*i].cited.value)).collect();
@@ -292,9 +298,8 @@ pub(crate) fn automate(docx: &mut Docx) -> Result<Automated> {
     }
     // Un numéro que Word tenait déjà n'a besoin que de son signet.
     for (i, mark) in marks.iter().filter(|(i, _)| captions[**i].auto) {
-        if let Some(Spot { at: Some(at), .. }) = &spots[*i] {
-            edits.extend([(at.start..at.start, opened(mark)), (at.end..at.end, shut(mark))]);
-        }
+        let c = &captions[*i];
+        edits.extend(enclose(&targets[&c.at], &c.told(), &opened(mark), &shut(mark)).unwrap_or_default());
     }
     // Une suite qui commence à 5 le doit au début du document, et non à sa
     // première figure, qui peut partir.
@@ -319,35 +324,13 @@ pub(crate) fn automate(docx: &mut Docx) -> Result<Automated> {
     Ok(Automated { captions: codes.len(), mentions })
 }
 
-/// Où est le numéro d'une légende, pour un renvoi.
-struct Spot {
-    /// Du champ qui le commence à celui qui le finit ; `None` : il est tapé.
-    at: Option<Range<usize>>,
-    /// Un signet qui n'entoure déjà que lui.
-    name: Option<String>,
-}
-
-impl Spot {
-    fn find(p: Node, t: &Target, c: &Caption) -> Option<Spot> {
-        if !c.auto {
-            return seats(p, t, &c.digits).then_some(Spot { at: None, name: None });
-        }
-        let all = fields(p);
-        let named = |f: &&Field, name: &str| !f.struck && !f.text.is_empty() && Code::read(&f.code).name() == name;
-        let seq = all.iter().find(|f| named(f, "SEQ"))?;
-        let first = if c.from < c.digits.start { all.iter().rfind(|f| named(f, "STYLEREF") && f.at.end <= seq.at.start)? } else { seq };
-        let at = first.at.start..seq.at.end;
-        // Un run qui porte aussi du texte le ferait entrer dans le signet.
-        let bare = |n: Node| !n.children().any(|x| ["t", "tab", "br"].iter().any(|k| is_w(x, k)));
-        let edge = |n: &Node| is_w(*n, "r") && (n.range().start == at.start || n.range().end == at.end);
-        if !p.descendants().filter(edge).all(bare) {
-            return None;
-        }
-        let said: String = t.text.chars().skip(c.from).take(c.digits.end - c.from).collect();
-        let around = |b: &Bookmark| b.start.range().start <= at.start && at.end <= b.end.range().end && b.text() == said;
-        let name = bookmarks(p).into_iter().find(around).map(|b| b.name.to_string());
-        Some(Spot { at: Some(at), name })
+/// Le signet qui tient déjà le numéro de la légende `c`, et lui seul. `None` : rien
+/// ne peut le tenir.
+fn spot(p: Node, t: &Target, c: &Caption) -> Option<Option<String>> {
+    if !c.auto {
+        return seats(p, t, &c.digits).then_some(None);
     }
+    enclose(t, &c.told(), "", "").map(|_| holding(p, t, &c.told()))
 }
 
 /// Ces caractères sont-ils du texte qu'on retouche, d'un seul tenant ?
@@ -359,17 +342,17 @@ fn seats(p: Node, t: &Target, at: &Range<usize>) -> bool {
     home.is_some() && homes.all(|x| Some(x) == home)
 }
 
-fn opened((id, name): &(u32, String)) -> String {
+pub(crate) fn opened((id, name): &(u32, String)) -> String {
     format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{}\"/>", escape_attr(name))
 }
 
-fn shut((id, _): &(u32, String)) -> String {
+pub(crate) fn shut((id, _): &(u32, String)) -> String {
     format!("<w:bookmarkEnd w:id=\"{id}\"/>")
 }
 
 /// Les retouches qui posent `covers`, dans l'ordre du texte, dans le paragraphe
 /// `p` : ses runs se coupent autour des chiffres, qui gardent leur allure.
-fn dress(src: &str, p: Node, t: &Target, covers: &[Cover]) -> Vec<(Range<usize>, String)> {
+pub(crate) fn dress(src: &str, p: Node, t: &Target, covers: &[Cover]) -> Vec<(Range<usize>, String)> {
     let looks: HashMap<usize, Node> = p.descendants().filter(|n| is_w(*n, "r")).map(|n| (n.range().start, n)).collect();
     let mut edits = Vec::new();
     for (ri, (run, start)) in t.inline.runs.iter().zip(run_starts(t)).enumerate() {

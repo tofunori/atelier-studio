@@ -257,12 +257,14 @@ pub(crate) fn legend_of(p: &Para, styled: bool) -> Option<Legend> {
     });
     let counted = spans.find_map(|(span, s)| s.series.as_ref().filter(|_| !span.is_empty()).map(|x| (span, x)));
     let equation = p.segments.iter().any(|s| live(s) && s.latex.is_some());
-    let (head, auto) = match counted {
-        Some((span, series)) => (Head::counted(&p.text, span, series)?, true),
+    let auto = counted.is_some();
+    let head = match counted {
+        // Ce qu'écrit l'équation n'est pas le mot de sa légende.
+        Some((span, series)) => numbered_equation(p).filter(|_| equation).or_else(|| Head::counted(&p.text, span, series))?,
         // Une entrée de table des figures finit par une page.
         None if listed(&p.text) => return None,
-        None if equation => (numbered_equation(p)?, false),
-        None => (Head::typed(&p.text, styled)?, false),
+        None if equation => numbered_equation(p)?,
+        None => Head::typed(&p.text, styled)?,
     };
     // Le numéro d'une équation se lit au bout de sa ligne.
     let kind = if equation && head.label.is_empty() { Kind::Equation } else { head.kind };

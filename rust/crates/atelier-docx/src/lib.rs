@@ -29,6 +29,7 @@
 //! - [`equation`] : équations posées dans le texte, corrigées, déplacées.
 //! - `gesture` : les suivis d'une image ou d'une équation, réunis par geste.
 //! - `field` : champs de Word et signets (numéros, renvois, tables) : lus, écrits.
+//! - [`crossref`] : renvois à une figure, un tableau ou une équation.
 //! - [`paste`] : collage riche (mise en forme de base, équations).
 //! - [`story`] : corps, notes, en-têtes et pieds de page, chacun dans sa partie.
 //! - [`check`] : contrôle à chaque écriture (ce que Word refuserait).
@@ -54,6 +55,7 @@ pub mod chart;
 pub mod cite;
 pub mod check;
 pub mod comments;
+pub mod crossref;
 pub mod drafts;
 pub mod marks;
 pub mod edit;
