@@ -770,6 +770,8 @@ impl Cx<'_> {
             shapes,
             figure: p.figure.as_ref().map(|_| FigureBlock::default()),
             frame: p.frame.clone(),
+            legend: p.legend.clone().filter(|_| !gone),
+            anchors: p.anchors.clone(),
         });
     }
 

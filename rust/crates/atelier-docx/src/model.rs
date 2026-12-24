@@ -2,6 +2,8 @@
 
 use crate::math::View;
 use crate::objects::px;
+use crate::caption::{self, Legend};
+use crate::field::Code;
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
 use crate::float::Float;
@@ -125,6 +127,13 @@ pub struct Para {
     /// le même : une figure et sa légende.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<Float>,
+    /// La légende qu'il porte (corps du document seulement).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend: Option<Legend>,
+    /// Les signets qui commencent ici et que le document cite, par un renvoi
+    /// ou par un lien.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<String>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -193,6 +202,12 @@ pub struct Segment {
     /// Citation Zotero : son `citationID` (à passer à `edit_citation`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cite: Option<String>,
+    /// Numéro que Word tient (« Figure 2 ») : l'étiquette de sa suite.
+    #[serde(skip)]
+    pub series: Option<String>,
+    /// Renvoi : le signet qu'il cite ([`Para::anchors`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refers: Option<String>,
     /// Lien : son adresse, ou `#signet` dans le document.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -388,6 +403,8 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
     if matches!(&p.kind, Kind::Field(k) if k != "hyperlink") && fmt.style.as_deref().is_some_and(|id| styles.is_link(id)) {
         fmt.style = None;
     }
+    let code = p.code.as_deref().map(Code::read);
+    let named = |names: &[&str]| code.as_ref().filter(|c| names.contains(&c.name())).and_then(|c| c.arg(0)).map(str::to_string);
     Segment {
         text: p.text.clone(),
         kind,
@@ -400,6 +417,8 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         comments: p.comments.clone(),
         whole: p.unit.is_some(),
         cite: p.cite.clone(),
+        series: named(&["SEQ"]),
+        refers: named(&["REF", "PAGEREF"]),
         link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
         media: p.media.as_ref().map(|m| m.rel.clone()),
         width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| px(m.cx)),
@@ -505,7 +524,11 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
     // Le corps compte aussi les suivis de sections (sectPr hors de body).
     let scan = if *scope == Scope::Body { doc.root_element() } else { root };
     let mut rows = false;
+    let mut marks: Vec<(usize, &str)> = Vec::new();
     for node in scan.descendants().filter(|n| n.is_element()) {
+        if is_w(node, "bookmarkStart") {
+            marks.extend(w_attr(node, "name").map(|name| (node.range().start, name)));
+        }
         if let Some(kind) = change_kind(node) {
             rows |= kind.starts_with("row-");
             let id = id_of(node).unwrap_or(0);
@@ -568,6 +591,13 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
 
     // Le style d'un tableau règle aussi le texte de ses cellules.
     let texts: HashMap<roxmltree::NodeId, Partial> = table_nodes.iter().flat_map(|t| tables::texts(*t, &sheet.tables)).collect();
+    // Les signets, au paragraphe où ils commencent, ou devant lequel ils sont.
+    let mut anchors: Vec<Vec<String>> = vec![Vec::new(); para_nodes.len()];
+    for (at, name) in marks {
+        if let Some(home) = anchors.get_mut(para_nodes.partition_point(|p| p.node.range().end <= at)) {
+            home.push(name.to_string());
+        }
+    }
     let mut paragraphs = Vec::new();
     let mut marked = Vec::new();
     // Conteneur de chaque paragraphe : une figure et sa légende partagent le leur.
@@ -676,9 +706,15 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             shapes,
             figure: None,
             frame: ppr.filter(|_| *scope == Scope::Body && pref.cell.is_none()).and_then(|n| Float::frame(n, draw.page)),
+            legend: None,
+            anchors: std::mem::take(&mut anchors[index]),
         });
     }
     if *scope == Scope::Body {
+        for p in &mut paragraphs {
+            let styled = p.style.as_ref().is_some_and(|s| sheet.captions.contains(s));
+            p.legend = caption::legend_of(p, styled);
+        }
         crate::figure::blocks(&mut paragraphs, &parents, &sheet.captions, &acc.changes);
         crate::figure::pair(&paragraphs, &mut acc.changes);
     }
@@ -792,6 +828,12 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let (paragraphs, tables) = story(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &links, flush, &mut acc)?;
         headers.push(HeaderFooter { id: name, kind, which, paragraphs, tables });
     }
+
+    // Des signets, seuls ceux que le document cite sont à suivre.
+    let stories = || std::iter::once(&paragraphs).chain(notes.iter().map(|n: &Note| &n.paragraphs)).chain(headers.iter().map(|h: &HeaderFooter| &h.paragraphs)).flatten();
+    let cited: HashSet<String> = stories().flat_map(|p| &p.segments).flat_map(|s| s.refers.as_deref().into_iter().chain(s.link.as_deref().and_then(|l| l.strip_prefix('#')))).map(str::to_lowercase).collect();
+    let all = paragraphs.iter_mut().chain(notes.iter_mut().flat_map(|n| &mut n.paragraphs)).chain(headers.iter_mut().flat_map(|h| &mut h.paragraphs));
+    all.for_each(|p| p.anchors.retain(|name| cited.contains(&name.to_lowercase())));
 
     let Acc { changes, quotes, anchors, .. } = acc;
     let comments = read_comments(comments_xml.as_deref(), ext_xml.as_deref(), &quotes, &anchors)?;
