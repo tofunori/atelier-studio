@@ -251,7 +251,7 @@
    haut (onglet de 30 px posé en bas d'une barre de 38). Tout le reste s'y
    centre, quelle que soit sa hauteur, attaché ou non : ⌄, compteur « +N »,
    séparateur, disposition. Les feux de macOS visent le même axe
-   (trafficLightPosition dans tauri.conf.json). */
+   (src-tauri/src/traffic_lights.rs). */
 .topbar { --tb-line: 30px; }
 /* En clair, la barre est plus foncée que le papier : un fond de contrôle plein
    y paraissait plus pâle que la barre. Voile du texte, comme en sombre. */
