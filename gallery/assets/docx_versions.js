@@ -156,7 +156,7 @@ function createDocxVersionsApi() {
     "paragraphe": ["paragraphe", "paragraphes"], "collage": ["collage", "collages"], "liste": ["liste", "listes"],
     "figure": ["figure", "figures"], "déplacement de figure": ["figure déplacée", "figures déplacées"], "taille de figure": ["figure redimensionnée", "figures redimensionnées"],
     "image": ["image", "images"], "déplacement d'image": ["image déplacée", "images déplacées"], "taille d'image": ["image redimensionnée", "images redimensionnées"],
-    "habillage d'image": ["image habillée", "images habillées"],
+    "habillage d'image": ["image habillée", "images habillées"], "légende": ["légende", "légendes"], "renvoi": ["renvoi", "renvois"],
     "texte de remplacement": ["description de figure", "descriptions de figure"],
     "tableau": ["retouche de tableau", "retouches de tableau"], "déplacement de tableau": ["tableau déplacé", "tableaux déplacés"],
     "équation": ["équation", "équations"], "déplacement d'équation": ["équation déplacée", "équations déplacées"], "note": ["note", "notes"],
