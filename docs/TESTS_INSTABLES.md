@@ -489,9 +489,9 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Cause** : dans l'essai. Le banc `#chatbench-livestream` joue un tour à
   l'heure réelle, et la pensée remplace la phrase animée après 260 ms. Sur une
   machine chargée, l'essai regarde trop tard.
-- **Statut** : cause identifiée. À corriger en laissant l'essai lancer lui-même
-  l'horloge du banc.
-- **Propriétaire** : le fil du chat (proposé). **Échéance** : à sa reprise.
+- **Statut** : corrigé le 2026-12-24. Le banc `#chatbench-livestream-attente`
+  reste sur l'attente jusqu'à ce que l'essai lance l'horloge
+  (`chatbench-play`).
 
 ### `src/components/BrowserTab.test.tsx` — « importe les favoris de Vivaldi sans doublon et dit combien » (Vitest)
 

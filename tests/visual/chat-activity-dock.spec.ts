@@ -8,7 +8,8 @@ test('live activity stays in the transcript tail and shows above the composer at
   test.setTimeout(45000);
   await page.setViewportSize({ width: 700, height: 560 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.goto('/#chatbench-livestream');
+  // Le banc attend : la première phrase ne dure que 260 ms une fois lancé.
+  await page.goto('/#chatbench-livestream-attente');
   const status = page.locator('.messages .active-turn-tail [role=status]');
   await expect(status).toBeVisible();
   await expect(page.locator('.chat-activity-dock')).toHaveCount(0);
@@ -32,6 +33,7 @@ test('live activity stays in the transcript tail and shows above the composer at
   await expect(glyph.locator('.tg-layer').first()).toHaveCSS('animation-duration', '16s');
   await expect(glyph.locator('.tg-wave .tg-dot').first()).toHaveCSS('animation-duration', '1.6s');
   await expect(glyph.locator('.tg-still')).toBeHidden();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('chatbench-play')));
 
   const messages = page.locator('.messages');
   const distanceToEnd = () => messages.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
