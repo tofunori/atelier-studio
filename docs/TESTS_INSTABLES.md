@@ -435,3 +435,16 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   défilements et garde le repère.
 - **Mesures** : la même ouverture filmée dans WebKitGTK, 15 films sur 15 glissent
   de plus d'un pixel avant (1,11 px), 0 sur 15 après (0,44 px au plus).
+
+### `gallery/tests/e2e/latex_diff_place.spec.ts` — « Reading mode starts from what it shows, and the key decides that passage » (projet `chromium`)
+
+- **Vu** : run 51498914513 (PR #295, e2e 2/2), le 2026-12-24.
+- **Symptôme** : le fichier garde l'ancien texte du passage 2 pendant 5 s : le
+  dernier ⌥⌫ n'a rien décidé.
+- **Cause** : un défaut de l'app. En Lecture, la première touche amène le passage
+  par un défilement doux. Une deuxième, avant la fin, trouvait le passage encore
+  hors de l'écran et y retournait au lieu de le décider.
+- **Statut** : corrigé le 2026-12-24. En route vers un passage, la Lecture le
+  compte comme vu ; la main sur la page, ou un défilement qui s'en éloigne,
+  reprend ce que montre l'écran. L'essai appuie pendant le défilement.
+- **Mesures** : essai livré, 12 passages, 3 à la fois : 12 échecs avant, 0 après.

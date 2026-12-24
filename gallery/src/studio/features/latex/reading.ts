@@ -334,8 +334,20 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let lineIndex: Array<{line: number; node: HTMLElement}> = [];
   let lastSource: string | null = null;
   let lastContext = "";
-  /** Ligne vers laquelle la Lecture défile en ce moment. */
-  let heading: {line: number} | null = null;
+  /** Ligne vers laquelle la Lecture défile en ce moment, et ce qui l'en sépare.
+   *  La main sur la page l'arrête. */
+  let heading: {line: number; block: HTMLElement; left: number; strayed: boolean} | null = null;
+  for (const gesture of ["wheel", "pointerdown"]) options.right.addEventListener(gesture, () => { heading = null; }, {passive: true});
+  const leftTo = (block: HTMLElement): number => Math.abs(block.getBoundingClientRect().top - options.right.getBoundingClientRect().top);
+  /** En route, on ne fait que s'approcher : sinon, autre chose a déplacé la page. */
+  const isHeading = (): boolean => {
+    if (!heading) return false;
+    const left = leftTo(heading.block);
+    heading.strayed ||= left > heading.left + 1;
+    heading.left = left;
+    return !heading.strayed;
+  };
+  options.right.addEventListener("scroll", isHeading, {passive: true});
   const place = createReadingPlace({prose: reading, pane: options.right, getEditor: options.getEditor, blocks: () => lineIndex, attend: (block) => rest.around(block)});
   /** Les blocs qui ont une place dans la page, dans l'ordre. */
   let page: HTMLElement[] = [];
@@ -934,7 +946,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       // Entre des blocs qui se réveillent, un défilement doux manquerait son but.
       target.scrollIntoView({block: "start", behavior: rest.waiting() || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
     target.classList.add("tr-jump");
-    const trip = heading = {line};
+    const trip = heading = {line, block: target, left: leftTo(target), strayed: false};
     win.setTimeout(() => { target.classList.remove("tr-jump"); if (heading === trip) heading = null; }, 900);
     return true;
   };
@@ -971,7 +983,10 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       return lo;
     };
     const first = lineIndex[Math.min(below("bottom", screen.top + 4), lineIndex.length - 1)]!, next = lineIndex[below("top", screen.bottom - 4)];
-    return {from: first.line - 1, to: next ? next.line - 2 : (options.getEditor()?.lineCount() ?? first.line) - 1};
+    const from = first.line - 1, to = next ? next.line - 2 : (options.getEditor()?.lineCount() ?? first.line) - 1;
+    // En route vers un passage, c'est lui qu'on regarde : une deuxième touche,
+    // avant la fin du défilement, le décide au lieu d'y retourner.
+    return isHeading() && (heading!.line < from || heading!.line > to) ? {from: heading!.line, to: heading!.line} : {from, to};
   };
 
   return {bind, render, setRead, syncMode, isReading: () => enabled,

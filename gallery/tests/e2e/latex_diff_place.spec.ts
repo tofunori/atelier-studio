@@ -227,10 +227,12 @@ test('latex diff place: Reading mode starts from what it shows, and the key deci
     expect(await place()).toBe(before);
     await page.keyboard.press('Alt+Backspace');
     await expect.poll(() => readFileSync(file, 'utf8')).toBe(agentText([2, 55]));
-    // Hors de vue, le passage vient d'abord.
+    // Hors de vue, le passage vient d'abord ; la touche suivante le décide, même
+    // pendant que la page y va encore.
     await paragraph(12).evaluate((element) => element.scrollIntoView({block: 'center'}));
     await page.keyboard.press('Alt+Backspace');
-    await expect(paragraph(2)).toBeInViewport();
+    await expect(paragraph(2)).toHaveClass(/tr-jump/);
+    await expect(count).toHaveText('1 / 2');
     expect(readFileSync(file, 'utf8')).toBe(agentText([2, 55]));
     await page.keyboard.press('Alt+Backspace');
     await expect.poll(() => readFileSync(file, 'utf8')).toBe(agentText([55]));
