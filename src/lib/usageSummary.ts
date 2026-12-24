@@ -17,8 +17,8 @@ export type Usage = {
 };
 
 /** Une fenêtre de quota. `percent` est nul quand elle s'est remise à zéro
- *  depuis le relevé : Codex et Grok ne disent leur quota que pendant un tour,
- *  l'ancien pourcentage ne vaut plus rien passé `resetsAt`. */
+ *  depuis le relevé : Codex ne dit son quota que pendant un tour, l'ancien
+ *  pourcentage ne vaut plus rien passé `resetsAt`. */
 export type QuotaWindow = { minutes: number; percent: number | null; resetsAt: number | null };
 
 const FIVE_HOURS = 300;

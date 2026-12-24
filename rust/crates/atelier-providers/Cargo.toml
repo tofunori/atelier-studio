@@ -7,6 +7,7 @@ description = "Provider engine + registry (plan 033 Portes 5–8)"
 
 [dependencies]
 atelier-store = { workspace = true }
+atelier-logs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = "0.1"
@@ -15,6 +16,7 @@ atelier-harness = { path = "../atelier-harness" }
 atelier-protocol = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
+shell-words = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 futures-util = { workspace = true }
 base64 = "0.22"

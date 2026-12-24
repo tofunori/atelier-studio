@@ -1,6 +1,6 @@
 //! Filet anti-CLI-figé : une échéance d'INACTIVITÉ, pas une durée maximale.
 //!
-//! Les trois providers ACP/app-server (codex, grok, kimi) posaient un
+//! Les providers ACP/app-server posaient un
 //! `tokio::time::timeout` sec sur le tour entier. Le commentaire d'origine
 //! disait pourtant l'intention exacte — « un tour long reste légitime, seul le
 //! CLI FIGÉ est visé » — mais une échéance sèche ne sait pas distinguer les
@@ -14,11 +14,13 @@
 //!
 //! Le compteur d'activité est incrémenté par le handler d'événements du
 //! provider ; tant qu'il bouge, l'attente se prolonge. Le tour n'est
-//! interrompu que sur un silence complet de `idle`.
+//! interrompu que sur un silence complet de `idle`. Une question posée à la
+//! personne et une commande en cours ne sont pas des silences de l'agent.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Granularité du réveil. Assez fin pour que le silence mesuré colle à la
@@ -29,7 +31,7 @@ const TICK: Duration = Duration::from_secs(5);
 /// Fenêtre de SILENCE tolérée avant d'interrompre un tour (le filet ne vise
 /// que le CLI figé — vivant mais muet ; un tour long reste légitime, quelle
 /// que soit sa durée). Commune à tous les providers app-server/CLI (codex,
-/// claude, grok, kimi, opencode : tous lisent cette fenêtre).
+/// claude, kimi, opencode : tous lisent cette fenêtre).
 const TURN_IDLE_SECS_DEFAULT: u64 = 600;
 
 /// Lit la fenêtre d'inactivité depuis `ATELIER_TURN_TIMEOUT_SECS` (défaut
@@ -63,14 +65,21 @@ pub fn describe(idle: Duration) -> String {
 /// Compteur d'événements d'un tour : le handler du provider l'incrémente à
 /// chaque notification reçue, l'attente le lit pour savoir si le CLI parle.
 #[derive(Clone, Default)]
-pub struct TurnActivity(Arc<AtomicU64>, Arc<AtomicU64>);
+pub struct TurnActivity(Arc<Signs>);
+
+#[derive(Default)]
+struct Signs {
+    events: AtomicU64,
+    questions: AtomicU64,
+    tools: Mutex<HashSet<String>>,
+}
 
 pub struct HumanWait(TurnActivity);
 
 impl Drop for HumanWait {
     fn drop(&mut self) {
         self.0.bump();
-        self.0.1.fetch_sub(1, Ordering::SeqCst);
+        self.0 .0.questions.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -83,21 +92,36 @@ impl TurnActivity {
     /// de sortie et de raisonnement : un modèle qui réfléchit longuement est
     /// vivant).
     pub fn bump(&self) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.0.events.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn ticks(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+        self.0.events.load(Ordering::Relaxed)
     }
 
     pub fn awaiting_human(&self) -> bool {
-        self.1.load(Ordering::SeqCst) > 0
+        self.0.questions.load(Ordering::SeqCst) > 0
+    }
+
+    /// Les outils ouverts à cet instant. Un calcul travaille parfois des
+    /// heures sans un mot : tant qu'il est ouvert, le silence ne dit rien de
+    /// l'agent, et la personne garde le Stop.
+    pub fn follow_tools(&self, open: Vec<&str>) {
+        *self.tools() = open.into_iter().map(str::to_string).collect();
+    }
+
+    fn tools(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.0.tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn silence_expected(&self) -> bool {
+        self.awaiting_human() || !self.tools().is_empty()
     }
 
     /// Scoped so cancellation, a dropped request or a normal reply all resume
     /// the clock. A counter handles simultaneous questions on one turn.
     pub fn wait_for_human(&self) -> HumanWait {
-        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.questions.fetch_add(1, Ordering::SeqCst);
         self.bump();
         HumanWait(self.clone())
     }
@@ -127,7 +151,7 @@ where
             out = &mut fut => return Ok(out),
             _ = tokio::time::sleep(tick) => {
                 let now = activity.ticks();
-                if now != last || activity.awaiting_human() {
+                if now != last || activity.silence_expected() {
                     // Le CLI a parlé : le compte à rebours repart de zéro.
                     last = now;
                     silence = Duration::ZERO;
@@ -197,6 +221,25 @@ mod tests {
         // 24 s d'activité, puis 10 s de silence : la coupure ne peut pas
         // tomber avant. Sans le redémarrage du compte, elle serait à 10 s.
         assert!(debut.elapsed() >= Duration::from_secs(30));
+    }
+
+    /// Une commande silencieuse n'est pas un agent muet ; une fois finie, si.
+    #[tokio::test(start_paused = true)]
+    async fn le_silence_d_un_outil_ouvert_ne_compte_pas() {
+        let (_tx, rx) = oneshot::channel::<u8>();
+        let activity = TurnActivity::new();
+        activity.follow_tools(vec!["calcul", "rapport"]);
+        activity.follow_tools(vec!["calcul"]);
+        let calcul = activity.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3_600)).await;
+            calcul.follow_tools(vec![]);
+            calcul.bump();
+        });
+        let debut = tokio::time::Instant::now();
+        assert!(with_idle_timeout(rx, Duration::from_secs(10), &activity).await.is_err());
+        let duree = debut.elapsed().as_secs();
+        assert!((3_610..3_625).contains(&duree), "{duree} s");
     }
 
     /// Le future qui se résout tout de suite n'attend pas un tick.

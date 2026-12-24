@@ -410,12 +410,7 @@ async fn change_packages(
 }
 
 fn read_only(thread: &atelier_store::Thread) -> bool {
-    thread
-        .extra
-        .get("lastTurn")
-        .and_then(|t| t.get("permissionMode"))
-        .and_then(Value::as_str)
-        == Some("plan")
+    crate::thread_settings::permission_mode(thread) == Some("plan")
 }
 
 /// Garde l'env du noyau vivant sur le fil : un noyau arrêté pour inactivité

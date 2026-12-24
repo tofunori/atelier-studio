@@ -1,6 +1,6 @@
 // La revue d'un .tex sans écran : les titres et leur numéro, l'ancien texte tel
 // qu'il se montre, la place de chaque décision, ce qu'elle fait du texte.
-// PIEGES_CONNUS §38.
+// PIEGES_CONNUS §39.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {fileURLToPath} from "node:url";

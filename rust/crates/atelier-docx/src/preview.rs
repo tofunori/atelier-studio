@@ -7,6 +7,7 @@
 //! supprimés, sans commentaires ni identifiants de révision.
 
 use crate::DocModel;
+use crate::spaces;
 use crate::layout::Page;
 use crate::model::{Para, Segment};
 use serde::Serialize;
@@ -43,16 +44,26 @@ pub fn first_page(model: &DocModel) -> Preview {
     let room = (page.height - page.top - page.bottom).max(72.0) * 1.25;
     let width = (page.width - page.left - page.right).max(72.0);
     let mut used = 0.0f32;
-    let mut paragraphs = Vec::new();
-    for para in &model.paragraphs {
+    let mut paragraphs: Vec<Para> = Vec::new();
+    for (para, [before, after]) in model.paragraphs.iter().zip(spaces::shown(&model.paragraphs, model.compat.sums)) {
+        if para.no_read {
+            continue;
+        }
         if paragraphs.len() >= MAX_PARAGRAPHS || used > room {
             break;
         }
         if para.look.page_break_before && !paragraphs.is_empty() {
             break;
         }
-        let (kept, page_break) = light(para);
-        used += estimate(&kept, width);
+        let (mut kept, page_break) = light(para);
+        used += before + estimate(&kept, width) + after;
+        (kept.look.before, kept.look.after) = (Some(before), Some(after));
+        if let Some(above) = paragraphs.last_mut().filter(|p| p.cell == kept.cell) {
+            // La vignette pose ces espaces en marges, et deux marges voisines
+            // n'en font qu'une : le blanc entre deux tient tout sous le premier.
+            above.look.after = above.look.after.map(|v| v + before);
+            kept.look.before = None;
+        }
         paragraphs.push(kept);
         if page_break {
             break;
@@ -95,8 +106,8 @@ fn light(para: &Para) -> (Para, bool) {
     (out, page_break)
 }
 
-/// Hauteur approximative en points : lignes de texte (un caractère moyen
-/// vaut un demi-corps), images, espaces avant et après.
+/// Hauteur approximative en points, sans les espaces avant et après : lignes
+/// de texte (un caractère moyen vaut un demi-corps) et images.
 fn estimate(para: &Para, width: f32) -> f32 {
     let size = para.look.size.unwrap_or(11.0).max(4.0);
     let line = para
@@ -120,7 +131,7 @@ fn estimate(para: &Para, width: f32) -> f32 {
         .filter_map(|s| s.media.as_ref().and(s.height))
         .map(|h| h as f32 * 0.75)
         .sum();
-    para.look.before.unwrap_or(0.0) + lines * line + images + para.look.after.unwrap_or(0.0)
+    lines * line + images
 }
 
 #[cfg(test)]
@@ -206,5 +217,22 @@ mod tests {
         second.look.page_break_before = true;
         let p = first_page(&model(vec![para(0, vec![seg("Chapitre 1")]), second]));
         assert_eq!(p.paragraphs.len(), 1);
+    }
+
+    #[test]
+    fn l_espace_entre_deux_voisins_tient_sous_le_premier() {
+        let spaced = |id: usize, before: f32, after: f32| {
+            let mut p = para(id, vec![seg("Texte")]);
+            (p.look.before, p.look.after) = (Some(before), Some(after));
+            p
+        };
+        // Barré en entier : la Lecture ne le montre plus, la vignette non plus.
+        let mut gone = spaced(1, 40.0, 40.0);
+        gone.no_read = true;
+        let mut cell = spaced(3, 3.0, 5.0);
+        cell.cell = Some([0, 0, 0]);
+        let p = first_page(&model(vec![spaced(0, 6.0, 10.0), gone, spaced(2, 24.0, 4.0), cell]));
+        let got: Vec<_> = p.paragraphs.iter().map(|p| (p.id.as_str(), p.look.before, p.look.after)).collect();
+        assert_eq!(got, [("p0", Some(6.0), Some(24.0)), ("p2", None, Some(4.0)), ("p3", Some(3.0), Some(5.0))]);
     }
 }

@@ -183,6 +183,55 @@ test('docx: dans un long manuscrit, une frappe ou une Entrée ne redessinent que
   expect(await sheets(page)).toBe(pages);
 });
 
+test('docx: dans un long manuscrit, une lettre ne relit que son paragraphe, même coupé par une fin de feuille', async ({page, project}) => {
+  await open(page, project);
+  await bring(page, Math.floor(PARAS / 2));
+  // Un long paragraphe d'un seul tenant, un autre à cheval sur deux feuilles, tous deux éveillés.
+  const [whole, cut] = await page.evaluate(() => {
+    const awake = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k:not(.off) .d-p')).filter((p) => p.textContent!.length > 300 && !p.querySelector('[data-chip]'));
+    return [false, true].map((is) => Number(awake.find((p) => !!p.querySelector('.d-strut') === is)!.dataset.idx));
+  });
+  await page.evaluate(() => {
+    const w = window as unknown as {__reads: number};
+    for (const on of [Range.prototype, Element.prototype] as Element[]) for (const name of ['getClientRects', 'getBoundingClientRect'] as const) {
+      const read = on[name];
+      on[name] = function (this: Element) { w.__reads++; return read.call(this); } as never;
+    }
+  });
+  /** Haut de chaque ligne du paragraphe, et du suivant, dans la page. */
+  const tops = (idx: number) => page.evaluate((idx) => {
+    const p = (k: number) => document.querySelector(`#paper .d-p[data-idx="${k}"]`)!, range = document.createRange();
+    range.selectNodeContents(p(idx));
+    const base = document.getElementById('paper')!.getBoundingClientRect().top;
+    const all = [...Array.from(range.getClientRects(), (q) => q.top), p(idx + 1).getBoundingClientRect().top].map((y) => y - base).sort((a, b) => a - b);
+    return all.filter((y, k) => !k || y - all[k - 1] > 1);
+  }, idx);
+  /** Celles qui ne sont plus à leur place, à un dixième de pixel près. */
+  const moved = async (idx: number, had: number[]) => { const now = await tops(idx); return now.length === had.length ? now.filter((y, k) => Math.abs(y - had[k]) > .1) : now; };
+  /** Combien de places la page relit d'elle-même pour une lettre tapée là, jusqu'à ce qu'elle s'affiche. */
+  const reads = async (idx: number) => {
+    await caretIn(page, idx, 6);
+    // La première ouvre une modification et sa fiche dans la marge ; les suivantes ne font qu'écrire.
+    await page.keyboard.type('n');
+    await calm(page);
+    const had = await tops(idx);
+    // Pas plus d'une image : la page se relit ensuite en fond, bien vite sur une machine lente.
+    await page.evaluate(() => {
+      const w = window as unknown as {__reads: number; __letter: Promise<number>};
+      w.__letter = new Promise((done) => addEventListener('beforeinput', () => { w.__reads = 0; requestAnimationFrame(() => setTimeout(() => done(w.__reads))); }, {capture: true, once: true}));
+    });
+    await page.keyboard.type('n');
+    const n = await page.evaluate(() => (window as unknown as {__letter: Promise<number>}).__letter);
+    expect(await moved(idx, had), 'aucune ligne ne bouge').toEqual([]);
+    await calm(page);
+    expect(await moved(idx, had), 'ni quand la page se relit en fond').toEqual([]);
+    return n;
+  };
+  expect(await reads(whole)).toBeLessThan(60);
+  // Recouper la page en demandait plus de sept cents.
+  expect(await reads(cut)).toBeLessThan(200);
+});
+
 test('docx: dans un long manuscrit, accepter une modification ou zoomer ne redessine que la vue', async ({page, project}) => {
   const media = await open(page, project);
   const pages = await sheets(page);
@@ -324,6 +373,8 @@ test('docx: dans un long manuscrit, un tableau s\'essaie, se survole et se règl
 
 test('docx: dans un long manuscrit, déposer une image ou en glisser une ne redessine que son passage', async ({page, project}) => {
   await open(page, project);
+  // Une feuille peut finir entre l'image et l'endroit où elle va : la fenêtre montre les deux.
+  await page.setViewportSize({width: 1500, height: 1100});
   const at = Math.floor(PARAS / 2) + 2;
   await bring(page, at);
   const data = png(300, 160, [70, 110, 160]).toString('base64');
@@ -353,7 +404,7 @@ test('docx: dans un long manuscrit, déposer une image ou en glisser une ne rede
   await page.locator('#scroll').evaluate((s, d) => { s.scrollTop += d; }, (await added.boundingBox())!.y - 220);
   await calm(page);
   const from = (await added.boundingBox())!, to = await row(at + 2);
-  expect(to.y).toBeLessThan(800);
+  expect(to.y).toBeLessThan(1000);
   expect(await touched(page, async () => {
     await page.mouse.move(from.x + 60, from.y + 60);
     await page.mouse.down();

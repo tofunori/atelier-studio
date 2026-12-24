@@ -46,7 +46,7 @@ describe("réduction par lots — parité séquentielle", () => {
       for (let i = 0; i < 200; i++) {
         const meta = random(5) === 0 ? undefined : makeMeta({ eventId: `e${random(40)}`, turnId: `t${random(3)}`, itemId: `i${random(2)}` });
         const text = ["a", " 🧊", " code\n", "", "é"][random(5)];
-        const kind = ["delta", "delta", "thinking_delta", "stream_set", "text", "thinking", "done", "tool_update"][random(8)];
+        const kind = ["delta", "delta", "thinking_delta", "stream_set", "thinking_set", "text", "thinking", "done", "tool_update"][random(9)];
         trace.push(kind === "done" ? { kind, ok: true, result: "", meta }
           : kind === "tool_update" ? { kind, id: "tool", name: "read", output: "", status: "running", meta }
           : { kind, text, meta } as AgentEvent);

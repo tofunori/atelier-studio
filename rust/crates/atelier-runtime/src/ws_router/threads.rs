@@ -1,5 +1,5 @@
 //! Opérations sur les fils du routeur WebSocket : plan (sauver/exporter),
-//! export, fork, revert et retitrage en lot. Extrait de `ws_router.rs`.
+//! export, points de retour et retitrage en lot. Extrait de `ws_router.rs`.
 
 use super::*;
 
@@ -153,172 +153,13 @@ pub(super) async fn handle_export_thread(state: &AppState, msg: &Value) -> Vec<S
     }))]
 }
 
-pub(super) async fn handle_fork_thread(state: &AppState, msg: &Value) -> Vec<String> {
-    let from = msg
-        .get("fromThreadId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let new_id = msg
-        .get("newThreadId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if from.is_empty() || new_id.is_empty() {
-        return vec![err("fork: fromThreadId et newThreadId requis")];
-    }
-    let src = state.threads().lock().await.get(from).cloned();
-    let Some(src) = src else {
-        return vec![err("fork indisponible pour ce chat")];
-    };
-    let lines = msg
-        .get("contextEvents")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|event| {
-            let text = event.get("text")?.as_str()?.trim();
-            if text.is_empty() {
-                return None;
-            }
-            match event.get("kind").and_then(Value::as_str) {
-                Some("user") => Some(format!("Utilisateur : {text}")),
-                Some("text") => Some(format!("Agent ({}) : {text}", src.provider)),
-                _ => None,
-            }
-        })
-        .collect::<Vec<_>>();
-    let mut transcript = lines.join("\n\n");
-    const MAX_CONTEXT_CHARS: usize = 400_000;
-    if transcript.chars().count() > MAX_CONTEXT_CHARS {
-        transcript = format!(
-            "[…début tronqué…]\n{}",
-            transcript
-                .chars()
-                .rev()
-                .take(MAX_CONTEXT_CHARS)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
-        );
-    }
-    let fork_context = if transcript.is_empty() {
-        Value::Null
-    } else {
-        Value::String(format!(
-            "Tu reprends une conversation commencée avec un autre agent. Voici le fil jusqu'ici — prends-le comme contexte acquis, ne le résume pas, ne le répète pas :\n\n---\n{transcript}\n=== fin du fil transmis — message réel ci-dessous ===\n\n"
-        ))
-    };
-    // La bifurcation est une donnée du fil, pas un caractère dans son nom :
-    // préfixer le titre l'accumulait à chaque fork de fork (« ⑂ ⑂ ⑂ … ») et
-    // rognait la largeur utile de la barre latérale. La branche reprend donc
-    // le titre de la source tel quel, et porte sa profondeur dans `fork`.
-    let title = if src.title.is_empty() {
-        "fork".to_string()
-    } else {
-        src.title.clone()
-    };
-    let fork_depth = src
-        .extra
-        .get("fork")
-        .and_then(|fork| fork.get("depth"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        + 1;
-    // Fork NATIF quand le provider sait dupliquer sa session : la branche
-    // hérite de l'historique réel (outils, plan) au lieu d'un transcript
-    // recollé, et le fil source n'est pas touché. Le repli contextuel reste
-    // pour les providers qui ne savent pas faire.
-    // Claude Code n'a pas d'appel de fork : il le fait par `--fork-session`
-    // au moment de la reprise. On marque donc la branche au lieu d'appeler.
-    let fork_by_resume = src.provider == "claude";
-    let native_session = match (&src.session_id, state.provider(&src.provider)) {
-        (Some(session), Some(provider)) if !session.is_empty() => {
-            let prompt_index = msg.get("eventId").and_then(Value::as_str).map(|eid| {
-                state
-                    .journal()
-                    .materialize(from)
-                    .iter()
-                    .take_while(|event| {
-                        event.pointer("/meta/eventId").and_then(Value::as_str) != Some(eid)
-                    })
-                    .filter(|event| event.get("kind").and_then(Value::as_str) == Some("user"))
-                    .count()
-            });
-            match provider
-                .fork_session(from, session, &src.project_root, prompt_index)
-                .await
-            {
-                Ok(new_session) => Some(new_session),
-                Err(error) => {
-                    tracing::info!(
-                        provider = %src.provider,
-                        error = %error,
-                        "fork natif indisponible : repli sur le fork contextuel"
-                    );
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
-    let patch = json!({
-        "id": new_id,
-        "projectRoot": src.project_root,
-        "provider": src.provider,
-        "title": title,
-        // Sans fork natif, la branche reprend quand même la session source :
-        // le premier envoi ajoutera `--fork-session` (Claude) pour la
-        // dupliquer au lieu de l'écraser. Le transcript recollé ne sert donc
-        // plus que pour les providers qui ne savent faire ni l'un ni l'autre.
-        "sessionId": native_session.clone().or_else(|| {
-            src.session_id
-                .clone()
-                .filter(|session| !session.is_empty() && fork_by_resume)
-        }),
-        "forkPending": native_session.is_none() && fork_by_resume,
-        // Marqueur de branche pour l'UI : parent + profondeur, jamais le titre.
-        "fork": {
-            "parentThreadId": from,
-            "depth": fork_depth,
-            "forkedAt": iso_now(),
-        },
-        // Un fork natif porte déjà l'historique : lui ajouter le transcript
-        // le ferait relire deux fois.
-        "forkContext": if native_session.is_some() || fork_by_resume {
-            Value::Null
-        } else {
-            fork_context
-        },
-        "status": "idle",
-    });
-    {
-        let mut store = state.threads().lock().await;
-        if let Err(e) = store.upsert(patch, false) {
-            return vec![err(e)];
-        }
-    }
-    let event_id = msg.get("eventId").and_then(|v| v.as_str());
-    if state.journal().has_journal(from)
-        && !state.journal().copy_thread(from, new_id, event_id)
-    {
-        let rollback = state.threads().lock().await.delete(new_id);
-        let detail = match rollback {
-            Ok(_) => "la branche Atelier a été annulée",
-            Err(_) => "la branche Atelier n'a pas pu être annulée proprement",
-        };
-        return vec![err(format!(
-            "fork: copie durable de l'historique impossible; {detail}"
-        ))];
-    }
-    broadcast_threads(state).await
-}
-
-/// Le `done` porteur du checkpoint `sha` (et du tour `turn_id` s'il est donné).
-fn checkpoint_event(events: &[Value], sha: &str, turn_id: Option<&str>) -> Option<Value> {
+/// La fin de tour porteuse du checkpoint `sha` (et du tour `turn_id` s'il est
+/// donné) : une réponse arrêtée ou en échec en a un aussi.
+pub(super) fn checkpoint_event(events: &[Value], sha: &str, turn_id: Option<&str>) -> Option<Value> {
     events
         .iter()
         .find(|event| {
-            event.get("kind").and_then(Value::as_str) == Some("done")
+            crate::send::fin::est_une_fin(event)
                 && event
                     .pointer("/checkpoint/snapshotSha")
                     .and_then(Value::as_str)
@@ -331,7 +172,7 @@ fn checkpoint_event(events: &[Value], sha: &str, turn_id: Option<&str>) -> Optio
 }
 
 /// Périmètre du checkpoint : ne restaurer QUE les fichiers du tour.
-fn checkpoint_scope(event: &Value) -> Option<Vec<String>> {
+pub(super) fn checkpoint_scope(event: &Value) -> Option<Vec<String>> {
     event
         .pointer("/checkpoint/filesChanged")
         .and_then(Value::as_array)
@@ -349,7 +190,7 @@ fn checkpoint_scope(event: &Value) -> Option<Vec<String>> {
 /// donc avant toute action et on renvoie `revertNeedsConfirm` avec la liste
 /// (`reason:"modified"`), ou `reason:"unknown"` quand l'état de fin de tour
 /// n'est pas connu (checkpoint antérieur à `endTree`, arbre élagué).
-async fn revert_needs_confirm(
+pub(super) async fn revert_needs_confirm(
     state: &AppState,
     msg: &Value,
     thread_id: &str,
@@ -402,7 +243,7 @@ async fn revert_needs_confirm(
 /// fichiers du tour, copie dans la Corbeille ceux qui diffèrent du snapshot
 /// (relecture de l'audit 2026-10-18, problème 3 : un clic confirmé restait
 /// irréversible). `Err` = réponse d'erreur, rien n'a été touché.
-async fn set_aside_if_confirmed(
+pub(super) async fn set_aside_if_confirmed(
     state: &AppState,
     msg: &Value,
     thread_id: &str,
@@ -430,200 +271,6 @@ async fn set_aside_if_confirmed(
         Ok(Err(error)) => Err(vec![err_thread(thread_id, error.to_string())]),
         Err(error) => Err(vec![err_thread(thread_id, error.to_string())]),
     }
-}
-
-pub(super) async fn handle_revert(state: &AppState, msg: &Value) -> Vec<String> {
-    let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
-    if thread_id.is_empty() {
-        return vec![err_thread("", "revert indisponible")];
-    }
-    let thread = state.threads().lock().await.get(thread_id).cloned();
-    let Some(thread) = thread else {
-        return vec![err_thread(thread_id, "revert indisponible")];
-    };
-    let scope = if msg.get("scope").and_then(Value::as_str) == Some("files") {
-        "files"
-    } else {
-        "thread"
-    };
-    // AVANT toute action (y compris l'arrêt d'un tour Codex en cours) : un
-    // refus doit laisser le fil et les fichiers exactement comme ils sont.
-    if let Some(reply) = revert_needs_confirm(state, msg, thread_id, &thread.project_root, scope).await {
-        return reply;
-    }
-    let set_aside_to = match set_aside_if_confirmed(state, msg, thread_id, &thread.project_root).await {
-        Ok(kept) => kept,
-        Err(reply) => return reply,
-    };
-    // Let the old run finish its event pump and persist its session before
-    // touching either history. Otherwise resend is treated as a steer.
-    if scope == "thread" && thread.provider == "codex"
-        && state.harness().is_running(thread_id).await
-    {
-        crate::send::handle_interrupt(state, msg).await;
-        let stopped = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            while state.harness().is_running(thread_id).await {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            }
-        }).await;
-        if stopped.is_err() {
-            return vec![err_thread(thread_id, "Codex ne s'est pas arrêté : historique conservé")];
-        }
-    }
-    if let Some(sha) = msg.get("snapshotSha").and_then(Value::as_str) {
-        let turn_id = msg.get("turnId").and_then(Value::as_str);
-        let events = state.journal().materialize(thread_id);
-        let Some(checkpoint_event) = checkpoint_event(&events, sha, turn_id) else {
-            return vec![err_thread(thread_id, "checkpoint introuvable")];
-        };
-        if thread.project_root.is_empty() {
-            return vec![err_thread(thread_id, "checkpoint introuvable")];
-        }
-        // périmètre du checkpoint : ne restaurer QUE les fichiers du tour —
-        // les fichiers créés ailleurs par d'autres sessions ne bloquent plus
-        let scope_paths: Option<Vec<String>> = checkpoint_scope(&checkpoint_event);
-        let root = thread.project_root.clone();
-        let sha_owned = sha.to_string();
-        match crate::ws_dispatch::blocking(move || {
-            git_restore(&root, &sha_owned, scope_paths.as_deref())
-        })
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return vec![err_thread(thread_id, error.to_string())],
-            Err(error) => return vec![err_thread(thread_id, error.to_string())],
-        }
-        let git_changed = json_msg(json!({
-            "type":"gitChanged","threadId":thread_id,"projectRoot":thread.project_root,
-        }));
-        state.publish(git_changed);
-        if scope == "files" {
-            return vec![json_msg(json!({
-                "type":"reverted","threadId":thread_id,"scope":"files","snapshotSha":sha,
-                "setAsideTo":set_aside_to,
-            }))];
-        }
-    } else if scope == "files" {
-        return vec![err_thread(thread_id, "checkpoint introuvable")];
-    }
-    let mut truncated = false;
-    if state.journal().has_journal(thread_id) {
-        let mut event_id = msg
-            .get("eventId")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        if event_id.is_none() {
-            if let Some(text) = msg.get("text").and_then(|v| v.as_str()) {
-                let events = state.journal().materialize(thread_id);
-                event_id = events.iter().find_map(|e| {
-                    if e.get("kind").and_then(|v| v.as_str()) == Some("user")
-                        && e.get("text").and_then(|v| v.as_str()).map(str::trim)
-                            == Some(text.trim())
-                    {
-                        e.pointer("/meta/eventId")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                    } else {
-                        None
-                    }
-                });
-            }
-        }
-        if let Some(eid) = event_id {
-            // Index du prompt CHEZ LE PROVIDER : le rang du message utilisateur
-            // annulé parmi les messages utilisateur du fil. Calculé AVANT la
-            // troncature, sinon l'événement a déjà disparu.
-            let prompt_index = state
-                .journal()
-                .materialize(thread_id)
-                .iter()
-                .take_while(|event| {
-                    event.pointer("/meta/eventId").and_then(Value::as_str) != Some(eid.as_str())
-                })
-                .filter(|event| event.get("kind").and_then(Value::as_str) == Some("user"))
-                .count();
-            if thread.provider == "codex" {
-                let events = state.journal().materialize(thread_id);
-                let Some(target) = events.iter().position(|event|
-                    event.pointer("/meta/eventId").and_then(Value::as_str) == Some(&eid)
-                        && event["kind"] == "user") else {
-                    return vec![err_thread(thread_id, "Message introuvable : historique conservé")];
-                };
-                let turn_id = events[target].pointer("/meta/turnId").and_then(Value::as_str);
-                // Codex rolls back whole turns. Editing a steer halfway
-                // through a turn must not silently erase its initial prompt.
-                if turn_id.is_some() && events[..target].iter().any(|event|
-                    event["kind"] == "user"
-                        && event.pointer("/meta/turnId").and_then(Value::as_str) == turn_id)
-                {
-                    return vec![err_thread(thread_id,
-                        "Ce message a été ajouté pendant une réponse. Modifie le premier message de ce tour.")];
-                }
-                let native_id = turn_id.and_then(|turn| events.iter().find_map(|event| {
-                    (event.pointer("/meta/turnId").and_then(Value::as_str) == Some(turn))
-                        .then(|| event.pointer("/meta/nativeTurnId").and_then(Value::as_str))
-                        .flatten()
-                }));
-                let session_id = state.threads().lock().await.get(thread_id)
-                    .and_then(|thread| thread.session_id.clone());
-                let Some(provider) = state.provider("codex") else {
-                    return vec![err_thread(thread_id, "Provider Codex indisponible")];
-                };
-                let prepared = match provider.rewind_session(
-                    thread_id, session_id.as_deref(), prompt_index, native_id,
-                ).await {
-                    Ok(prepared) => prepared,
-                    Err(error) => return vec![err_thread(thread_id, error)],
-                };
-                let Some(new_session) = prepared["sessionId"].as_str() else {
-                    return vec![err_thread(thread_id, "Session corrigée absente")];
-                };
-                let mut store = state.threads().lock().await;
-                let original = store.get(thread_id).cloned();
-                let restore = original.as_ref().map(|original| json!({"id":thread_id,
-                    "sessionId":original.session_id,
-                    "blocksSeededFor":original.extra.get("blocksSeededFor"),
-                    "forkPending":original.extra.get("forkPending")}));
-                let patch = json!({"id":thread_id,"sessionId":new_session,
-                    "blocksSeededFor": if prepared["preservesContext"] == true { json!(new_session) } else { Value::Null },
-                    "forkPending":false});
-                if let Err(error) = store.upsert(patch, false) {
-                    // upsert updates memory before persistence; restore it even
-                    // when the underlying disk remains unavailable.
-                    if let Some(restore) = restore { let _ = store.upsert(restore, false); }
-                    return vec![err_thread(thread_id, error.to_string())];
-                }
-                truncated = state.journal().truncate_from(thread_id, &eid);
-                if !truncated {
-                    if let Some(restore) = restore {
-                        if let Err(error) = store.upsert(restore, false)
-                        {
-                            return vec![err_thread(thread_id, format!("Échec de synchronisation de la session : {error}"))];
-                        }
-                    }
-                }
-            } else {
-                truncated = state.journal().truncate_from(thread_id, &eid);
-            }
-            if truncated && thread.provider != "codex" {
-                if let Some(provider) = state.provider(&thread.provider) {
-                    if let Err(error) = provider.rewind(thread_id, prompt_index).await {
-                        tracing::info!(provider = %thread.provider, error = %error,
-                            "rewind natif indisponible : seul le journal Atelier est tronqué");
-                    }
-                }
-            }
-        }
-    }
-    if thread.provider == "codex" && !truncated {
-        return vec![err_thread(thread_id, "Message introuvable : historique conservé")];
-    }
-    let out = json_msg(json!({
-        "type":"reverted","threadId": thread_id,"scope":"thread","setAsideTo":set_aside_to,
-    }));
-    let mut replies = broadcast_threads(state).await;
-    replies.insert(0, out);
-    replies
 }
 
 pub(super) async fn handle_retitle_all(state: &AppState) -> Vec<String> {

@@ -44,7 +44,12 @@
 /** Bord que suit un flottant : `[haut, bas, largeur]` depuis le haut du
  *  paragraphe qu'il précède, dans une colonne large de `wide` (px). */
 
+/** Une ligne ordinaire d'un paragraphe (px) : sa hauteur, ce que le texte en
+ *  prend depuis son haut, et sa ligne de base. `up` : la part des lettres qui est
+ *  au-dessus de celle-ci. */
+
 /** Ce que le panneau dit de la page. */
+
 
 
 
@@ -235,6 +240,8 @@ function createDocxWrapApi() {
 
 
 
+
+
   const has = (el                , name        ) => !!el && el.classList.contains(name);
   const isPara = (el                ) => has(el, "d-p");
   /** Ce que la mise en page ajoute entre les paragraphes, et qui n'en est pas un. */
@@ -248,39 +255,21 @@ function createDocxWrapApi() {
     return isPara(x) ? (x               ) : null;
   }
 
-  /** Les objets que le texte contourne dans `root`, là où ils se voient.
-   *  L'interligne agrandi se met sous les lettres dans Word, moitié dessus et
-   *  moitié dessous dans la page : le texte y est donc plus bas de cette moitié,
-   *  `air`. Tous les objets descendent d'autant (`--h`), et une ligne en touche
-   *  un par ses lettres, pas par son blanc. */
+  /** Les objets que le texte contourne dans `root`, là où ils se voient. */
   function seats(root             , page          )         {
     const pt = page.pt, out         = [];
-
-    const looks = new Map                   ();
-    const list                                                    = [];
-    for (const el of Array.from(root.querySelectorAll             (".fl,.d-fb"))) {
+    const looks = new Map                                                             ();
+    for (const el of Array.from(root.querySelectorAll             (".fl.d-wr,.d-fb.d-wr"))) {
       // Une figure avec sa légende se tient à côté du paragraphe qui la suit.
-      const p = has(el, "d-fb") ? next(el.parentElement ) : el.closest             (".d-p");
-      if (!p) continue;
+      const p = has(el, "d-fb") ? next(el.parentElement ) : el.closest             (".d-p"), q = el.getBoundingClientRect();
+      if (!p || !q.width || !q.height) continue;
       let look = looks.get(p);
       if (!look) {
-        const cs = getComputedStyle(p);
-        looks.set(p, (look = {
-          air: Math.max(0, ((parseFloat(cs.lineHeight) || 0) - 1.15 * parseFloat(cs.fontSize)) / 2),
-          left: parseFloat(cs.paddingLeft) || 0, right: p.getBoundingClientRect().width - (parseFloat(cs.paddingRight) || 0),
-        }));
+        const cs = getComputedStyle(p), { high, need } = page.line(p);
+        looks.set(p, (look = { blank: high - need, left: parseFloat(cs.paddingLeft) || 0, right: p.getBoundingClientRect().width - (parseFloat(cs.paddingRight) || 0) }));
       }
-      list.push({ el, p, look });
-    }
-    for (const { el, look: { air } } of list) {
-      const h = air ? calc(air, pt) : "";
-      if (el.style.getPropertyValue("--h") !== h) el.style.setProperty("--h", h);
-    }
-    for (const { el, p, look } of list) {
-      const { air } = look, q = has(el, "d-wr") && el.getBoundingClientRect();
-      if (!q || !q.width || !q.height) continue;
       out.push({
-        el, p, box: p.parentElement , w: q.width, h: q.height, x: q.left - p.getBoundingClientRect().left, y: Number(el.dataset.y) * pt + air, pinned: el.dataset.py !== undefined, ...look,
+        el, p, box: p.parentElement , w: q.width, h: q.height, x: q.left - p.getBoundingClientRect().left, y: Number(el.dataset.y) * pt, pinned: el.dataset.py !== undefined, ...look,
         gap: (el.dataset.gap || "0 0 0 0").split(" ").map((v) => Number(v) * pt), side: el.dataset.side                        , whole: el.dataset.wrap === "topAndBottom",
         sheet: page.sheet ? page.sheet(el, p) : null,
       });
@@ -306,8 +295,8 @@ function createDocxWrapApi() {
       return y;
     };
   }
-  /** Du haut d'un objet à celui de la place qu'il prend. */
-  const brink = (s      ) => Math.max(SLACK, s.air) - s.gap[0];
+  /** Du haut d'un objet à celui de la place qu'il prend : une ligne le touche par ses lettres, pas par son blanc. */
+  const brink = (s      ) => Math.max(SLACK, s.blank) - s.gap[0];
   /** Dépasse-t-il au-dessus de son paragraphe, dont le haut est en `y`, là où sa feuille a encore du texte ? */
   const rises = (s      , y        ) => s.sheet !== undefined && !s.pinned && s.y + brink(s) < -TOUCH && (!s.sheet || y > s.sheet.from + 1);
   /** Où le document veut le haut d'un objet ; `rest` : d'où il se compte s'il dépasse de son paragraphe. */
@@ -322,7 +311,7 @@ function createDocxWrapApi() {
    *  côté : la ligne d'après est alors sous l'objet, et c'est lui qui l'y met. */
   function takes(list        , tops          , pt        )                      {
     const all = list.map((s, k)           => {
-      const t = tops[k] + brink(s), b = Math.max(t + 1, tops[k] + s.h + s.gap[2] - Math.max(SLACK, s.air));
+      const t = tops[k] + brink(s), b = Math.max(t + 1, tops[k] + s.h + s.gap[2] - SLACK);
       return s.whole ? { l: -Infinity, r: Infinity, t, b } : { l: s.x - s.gap[3], r: s.x + s.w + s.gap[1], t, b, side: s.side };
     });
     return list.map(({ sheet, left, right }, k) => {
@@ -453,8 +442,8 @@ function createDocxWrapApi() {
     p.classList.toggle("d-in", !!to);
     return true;
   }
-  /** Un paragraphe sans rien à lire : le `<br>` qui tient sa ligne, et le curseur. */
-  const bare = (p             ) => Array.from(p.children).some((x) => x.tagName === "BR");
+  /** Un paragraphe sans rien à lire. */
+  const bare = (p             ) => !!p.querySelector(":scope>.d-nil");
 
   /** Écarte le texte des objets de `root`. Rien ne change si tout est déjà à sa place. */
   function around(root             , page          )          {
@@ -508,7 +497,7 @@ function createDocxWrapApi() {
         if (!owned.has(p)) owned.set(p, (parseFloat(cs.textIndent) || 0) / pt);
         const num = has(p, "d-num"), back = num ? Math.min(0, parseFloat(getComputedStyle(p, "::before").marginLeft) || 0) : 0;
         const own = owned.get(p)  * pt + back, top = y + (parseFloat(cs.paddingTop) || 0);
-        const free = slots(all, Math.min(pad, pad + own), right, top, top + (parseFloat(cs.lineHeight) || 0), least);
+        const free = slots(all, Math.min(pad, pad + own), right, top, top + page.line(p).high, least);
         if (!free.length) { if (floated && bare(p)) sunk.add(p); return; }
         const to = indent(free[0][0], pad, own, floated) - back;
         if ((own || back) && (floated || num) && Math.abs(to - own + back) > TOUCH) leads.set(p, to);
@@ -707,7 +696,7 @@ function createDocxWrapApi() {
     const n = units.length;
     const cs = getComputedStyle(p), range = document.createRange();
     const left = parseFloat(cs.paddingLeft) || 0, right = box.width - (parseFloat(cs.paddingRight) || 0);
-    const lh = parseFloat(cs.lineHeight) || 1.15 * parseFloat(cs.fontSize);
+    const line = page.line(p), lh = line.high;
     const align = cs.textAlign;
     /** Haut de la ligne où commence un mot, depuis le haut du paragraphe, et la gauche du mot. */
     const head = (k        ) => {
@@ -715,7 +704,7 @@ function createDocxWrapApi() {
       if (node.nodeType === 3) { range.setStart(node, at); range.setEnd(node, Math.min(at + 1, (node        ).length)); } else { range.setStartBefore(node); range.setEndAfter(node); }
       const rs = range.getClientRects(), q = rs[rs.length - 1] || range.getBoundingClientRect();
       const tall = q.height > 1.05 * lh;
-      return { y: (tall ? q.bottom - lh : q.top - (lh - q.height) / 2) - box.top, x: q.left - box.left };
+      return { y: (tall ? q.bottom - lh : q.top + line.up * q.height - line.drop) - box.top, x: q.left - box.left };
     };
     const first = Math.min(...holes.map((h) => h.t));
     // Le premier mot de la première ligne touchée : au-dessus, le navigateur a fait les lignes.
@@ -741,7 +730,7 @@ function createDocxWrapApi() {
         marks.length = 0;
         if (!rows.length) break;
         hurt = true;
-        write(p, units, wide, rows, { col, align, pt, from, lh, lifts }, marks);
+        write(p, units, wide, rows, { col, align, pt, from, drop: line.drop, lifts }, marks);
         trim(marks, p.getBoundingClientRect().left, pt);
         // La ligne d'un objet haut, ou celle qu'on a descendue, se relit.
         let off = false;
@@ -764,7 +753,7 @@ function createDocxWrapApi() {
 
   /** Pose les cales, et dans un texte justifié l'espacement qui mène chaque morceau au bord de sa place. */
   function write(p             , units        , wide            , rows           , how         , marks        ) {
-    const { col, align, pt, from, lh, lifts } = how, n = units.length;
+    const { col, align, pt, from, drop, lifts } = how, n = units.length;
     const justify = align === "justify", shifts = align !== "left" && align !== "start" && !justify;
     /** Devant un mot, ou juste après lui (`past`). */
     const puts                                                     = [];
@@ -792,8 +781,9 @@ function createDocxWrapApi() {
         if (start - x > 0.3 || (!j && push > 1)) {
           const el = span(q.from, false);
           put(k, el, start - x, Math.max(x, start));
-          // Une marge, pas une hauteur : le curseur s'arrête dans une boîte qui en a une.
-          if (!j && push > 1) el.style.marginTop = `${(push + 0.8 * lh + (lifts[k] || 0)).toFixed(2)}px`;
+          // Une marge, pas une hauteur : le curseur s'arrête dans une boîte qui en
+          // a une. La cale se tient sur la ligne de base.
+          if (!j && push > 1) el.style.marginTop = `${(push + drop + (lifts[k] || 0)).toFixed(2)}px`;
         }
         x = Math.max(x, start) + z.end - a.l;
         if (justify && !ends) {

@@ -3,12 +3,15 @@
 // par l'envoi direct du composer et par le vidage de la file d'attente, pour
 // que les deux chemins produisent le même tour.
 import { annotationCards } from "./annotationCards";
-import { isPicture, resolveFromProject } from "./chatAttachments";
-import type { DraftAttachment } from "./chatDraftStore";
+import { isPicture, localImagePathsForAttachments, resolveFromProject } from "./chatAttachments";
+import type { DraftAttachment, QueuedTurn } from "./chatDraftStore";
 import { pictureName } from "./pictures";
 import type { ProviderCapabilities } from "./providers";
 import type { PluginSkill } from "./plugins";
-import { skillAttachInstruction, type CatalogSkill } from "./skills";
+import { annotationDisplayText } from "./annotationDisplayText";
+import { parseAnnotationBlock } from "./annotations";
+import { liveContextTrace } from "./liveContext";
+import { catalogSkillForPrompt, skillAttachInstruction, type CatalogSkill } from "./skills";
 import { docxReplyAsk } from "./docxReplyAsk";
 import type { AgentEvent, ChatFileRef, SendOptions, SentImage, UserDisplayEvent } from "./ws";
 
@@ -37,6 +40,8 @@ export function messageSubject(attachments: Attachment[]): string {
   return [...new Set(attachments.map((a) => attachmentSubject(a).trim()).filter(Boolean))].join(", ");
 }
 
+const subjectOf = (typed: string, attachments: Attachment[]) => typed.trim() ? "" : messageSubject(attachments);
+
 /** Libellé d'une pièce jointe dans `label` (« nom (lines X) ») : la carte
  *  d'un message envoyé se filtre sur ce même texte. */
 export function chatFileLabel(file: { name: string; lines?: string | null }): string {
@@ -46,6 +51,7 @@ export function chatFileLabel(file: { name: string; lines?: string | null }): st
 /** Carte « article » d'une pièce jointe (2026-11-02) : le chemin, pour que
  *  la carte lise taille, pages et titre ; la notice d'une référence Zotero. */
 function chatFileRef(a: Attachment): ChatFileRef {
+  if (a.card) return a.card;
   if (a.kind === "zotero") {
     const rows = a.preview?.rows ?? [];
     const row = (label: string) => rows.find((r) => r.label === label)?.value;
@@ -149,19 +155,109 @@ export function providerTurnOptions(turn: {
   model?: string;
   effort?: string;
   permissionMode?: string;
+  permissionModeBeforePlan?: string;
   fastMode?: boolean;
   webSearch?: boolean;
   additionalDirectories: string[];
-}): Pick<SendOptions, "model" | "effort" | "permissionMode" | "fastMode" | "webSearch" | "additionalDirectories"> {
+}): Pick<SendOptions, "model" | "effort" | "permissionMode" | "permissionModeBeforePlan" | "fastMode" | "webSearch" | "additionalDirectories"> {
   const codex = turn.provider === "codex";
   return {
     ...(turn.model ? { model: turn.model } : {}),
     ...(turn.effort ? { effort: turn.effort } : {}),
     ...(turn.permissionMode ? { permissionMode: turn.permissionMode } : {}),
+    ...(turn.permissionModeBeforePlan ? { permissionModeBeforePlan: turn.permissionModeBeforePlan } : {}),
     ...(codex && turn.fastMode ? { fastMode: true } : {}),
     ...(codex && turn.webSearch ? { webSearch: true } : {}),
     ...(codex && turn.additionalDirectories.length ? { additionalDirectories: turn.additionalDirectories } : {}),
   };
+}
+
+/** Ce qui a été tapé, sans le bloc des passages annotés. */
+const typedPart = (text: string) => parseAnnotationBlock(text)?.tail ?? text;
+
+/** « /essai alpha », quand le message porte aussi une pièce jointe ou un passage
+ *  annoté : l'agent ne reconnaît une commande que seule. */
+function typedCommand(prompt: string, sent: string): string | null {
+  const typed = typedPart(prompt.trimStart());
+  return typed.startsWith("/") && typed !== sent && sent.endsWith(typed) ? typed : null;
+}
+
+/** Un message prêt à partir, tapé à l'instant ou sorti de la file : la bulle
+ *  montrée et la charge utile qui lui correspond, construites ensemble. */
+export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabilities, pluginSkills, commands, kb }: {
+  turn: QueuedTurn;
+  /** Conversation qui reçoit le message (la nouvelle, si l'agent a changé). */
+  target: { id: string; projectRoot: string; discussionDocument?: string };
+  mode: "steer" | "queue";
+  handoffFromThreadId?: string;
+  capabilities: ProviderCapabilities | undefined;
+  pluginSkills: Pick<PluginSkill, "name" | "path" | "type">[];
+  commands: Parameters<typeof catalogSkillForPrompt>[1];
+  /** Sources de connaissances attachées au moment où le message part. */
+  kb: { count: number; titles: string[] } | null;
+}) {
+  const { attachments, liveContext } = turn;
+  const shown = turn.display ?? turn.prompt;
+  const subject = subjectOf(shown, attachments);
+  const goal = turn.provider === "codex" ? goalInPrompt(turn.prompt) : null;
+  const fullPrompt = promptWithAttachments(goal?.prompt ?? turn.prompt, attachments);
+  const typed = typedCommand(turn.prompt, fullPrompt);
+  const imagePaths = localImagePathsForAttachments(attachments, target.projectRoot);
+  // skillsAttach (kimi) : /nom du catalogue ⇒ SKILL.md joint + consigne
+  const catalogSkill = capabilities?.skillsAttach === true ? catalogSkillForPrompt(shown, commands) : null;
+  const inputs = structuredTurnInputs(
+    supportsStructuredInputs(capabilities, turn.provider), fullPrompt, imagePaths, pluginSkills, catalogSkill,
+  );
+  const trace = liveContext ? { liveContext: liveContextTrace(liveContext) } : {};
+  const bubble = {
+    kind: "user" as const,
+    text: annotationDisplayText(shown, attachments),
+    ts: Date.now(),
+    meta: { provisional: true as const, messageId: turn.id },
+    ...userBubbleAttachmentFields(attachments, target.projectRoot),
+    ...trace,
+    ...(kb ? { kb } : {}),
+  };
+  const payload: SendOptions = {
+    ...(turn.autoReview ? { autoReview: turn.autoReview } : {}),
+    threadId: target.id,
+    projectRoot: target.projectRoot,
+    ...(target.discussionDocument ? { discussionDocument: target.discussionDocument } : {}),
+    provider: turn.provider,
+    prompt: fullPrompt,
+    ...(typed ? { typed } : {}),
+    ...(goal ? { goal: goal.objective } : {}),
+    clientMessageId: turn.id,
+    writtenAt: turn.createdAt,
+    displayEvent: { ...archivedUserEvent(bubble, imagePaths), ...trace },
+    ...(subject ? { subject } : {}),
+    ...(inputs ? { inputs } : {}),
+    ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
+    ...providerTurnOptions(turn),
+    mode,
+    ...(handoffFromThreadId ? { handoffFromThreadId } : {}),
+    ...(liveContext ? { liveContext } : {}),
+  };
+  return { bubble, payload };
+}
+
+/** Titre d'un chat qui n'en a pas encore : ce dont parle le premier message, ou
+ *  son début, coupé comme le serveur le coupe (`send.rs`). C'est à cette égalité
+ *  qu'il reconnaît un titre provisoire, qu'il remplacera par un vrai. */
+export function provisionalTitle(turn: Pick<QueuedTurn, "prompt" | "display" | "attachments">): string {
+  const shown = turn.display ?? turn.prompt;
+  const title = subjectOf(shown, turn.attachments)
+    || annotationDisplayText(shown, turn.attachments).trim()
+    || promptWithAttachments(turn.prompt, turn.attachments).trim();
+  return [...title].slice(0, 40).join("");
+}
+
+/** La bulle d'un message que le serveur n'a pas pris quitte la conversation :
+ *  son texte retourne au champ. Une bulle déjà confirmée par le serveur reste. */
+export function withoutBubble(events: AgentEvent[], messageId: string): AgentEvent[] {
+  const at = events.findIndex((e) =>
+    e.kind === "user" && e.meta !== undefined && "provisional" in e.meta && e.meta.messageId === messageId);
+  return at < 0 ? events : [...events.slice(0, at), ...events.slice(at + 1)];
 }
 
 const GOAL_CLEAR_WORDS = ["clear", "stop", "off", "reset", "none", "cancel"];
@@ -172,4 +268,14 @@ export function parseGoalCommand(prompt: string): { arg: string; isClear: boolea
   if (!match) return null;
   const arg = (match[1] ?? "").trim();
   return { arg, isClear: GOAL_CLEAR_WORDS.includes(arg.toLowerCase()) };
+}
+
+/** Message qui fixe un objectif Codex (`/goal <objectif>`) : l'objectif, et ce
+ *  que l'agent lit, passages annotés compris. `null` : tout autre message. */
+export function goalInPrompt(prompt: string): { objective: string; prompt: string } | null {
+  const text = prompt.trim();
+  const typed = typedPart(text);
+  const goal = parseGoalCommand(typed);
+  if (!goal?.arg || goal.isClear) return null;
+  return { objective: goal.arg, prompt: `${text.slice(0, text.length - typed.length)}${goal.arg}` };
 }

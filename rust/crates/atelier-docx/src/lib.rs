@@ -41,6 +41,7 @@
 //!   document, sans l'ouvrir en entier.
 //! - [`triage`] : tri des suivis par nature (fond, nombres, ponctuation, espaces).
 //! - `views` : ce que la Lecture et l'Original ne montrent pas.
+//! - [`spaces`] : l'espace que Word montre entre deux paragraphes.
 
 mod batch;
 pub mod bilan;
@@ -76,6 +77,7 @@ pub mod place;
 pub mod review;
 pub mod session;
 pub mod shapes;
+pub mod spaces;
 pub mod structure;
 pub mod format;
 pub mod history;

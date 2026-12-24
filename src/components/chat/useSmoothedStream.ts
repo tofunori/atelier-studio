@@ -1,7 +1,6 @@
 // Typewriter du streaming : moteur pur de débit + hook React.
-// Extrait de turns.tsx (phase 2, 2026-08-24) pour être partagé avec
-// LiveThinking (turnParts.tsx) sans cycle d'imports turns ↔ turnParts.
-import { useEffect, useRef, useState } from "react";
+// Partagé par la réponse (turns.tsx) et la pensée (ActivityBatch.tsx).
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** Moteur pur du typewriter (2026-08-24) : révélation à DÉBIT CONSTANT
  * ADAPTATIF au lieu du drainage proportionnel. Le 12 %/tick accélérait
@@ -84,6 +83,12 @@ export function takeStreamHandoff(key: string): number | null {
 
 export function newStreamPace(initialLen: number): StreamPace {
   return { revealed: initialLen, fractional: 0, rate: 0, lastGrowthAt: -1, lastLen: initialLen, lastTickAt: 0 };
+}
+
+/** Ce qu'on montre d'emblée d'un texte qu'on n'a pas vu arriver : tout, sauf la
+ * queue qui « se tape » quand la bulle est celle d'une réponse. */
+function shownAtOnce(text: string, working: boolean, handoffKey?: string): number {
+  return working && handoffKey != null ? Math.max(0, text.length - MOUNT_TAIL_CHARS) : text.length;
 }
 
 /** Note l'arrivée de texte et met à jour l'estimation de débit. */
@@ -173,10 +178,8 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
     // Read without consuming during render: StrictMode can render twice,
     // and virtualization can remount a live row with the same identity.
     const previous = handoffKey != null ? handoffs.get(handoffKey) : undefined;
-    const initial = previous != null ? Math.min(previous, text.length) : working
-      ? (handoffKey != null ? Math.max(0, text.length - MOUNT_TAIL_CHARS) : text.length)
-      : text.length;
-    pace.current = newStreamPace(initial);
+    pace.current = newStreamPace(
+      previous != null ? Math.min(previous, text.length) : shownAtOnce(text, working, handoffKey));
   }
   const target = useRef(text);
   const active = useRef(working);
@@ -188,6 +191,20 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
   // continue jusqu'à la publication, sans attendre le prochain delta
   const pendingPublish = useRef(false);
   target.current = text;
+
+  // Ouverte en pleine réponse, une conversation reçoit d'abord les derniers
+  // mots, puis tout ce qui les précède : ce texte réécrit n'est pas une arrivée
+  // à taper. Avant l'affichage, pour qu'il ne rétrécisse pas le temps d'une image.
+  const seen = useRef(text);
+  useLayoutEffect(() => {
+    const rewritten = !text.startsWith(seen.current);
+    seen.current = text;
+    if (!rewritten || !working) return;
+    const p = pace.current!;
+    p.revealed = Math.max(p.revealed, shownAtOnce(text, working, handoffKey));
+    p.lastLen = text.length;
+    setPublished(p.revealed);
+  }, [text, working, handoffKey]);
 
   useEffect(() => () => {
     if (frame.current != null) { streamTickTimer.cancel(frame.current); frame.current = null; }

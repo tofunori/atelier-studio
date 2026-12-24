@@ -16,12 +16,11 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{
-    find_config_option, option_current_value, option_values, remember_config_snapshot,
-    spawn_cancel_watcher, ConfigCache, SessionBook,
+    self, find_config_option, has_image_block, iso8601_to_epoch_ms, option_current_value,
+    option_values, remember_config_snapshot, ConfigCache, Echec, Ouverture, SessionBook,
 };
-use crate::acp_session::{has_image_block, iso8601_to_epoch_ms};
-use crate::kimi_map::{map_kimi_prompt_result, map_kimi_session_update};
-
+use crate::failure_text::{empty, no_images, unknown_protocol, working_dir};
+use crate::kimi_map::map_kimi_session_update;
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, InteractionFn, Provider, ProviderCaps,
     SendRequest, SendResult,
@@ -33,6 +32,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
+
+pub(crate) const LABEL: &str = "Kimi Code";
 
 // Filet anti-CLI-figé : le même que claude.rs et codex.rs (`turn_idle`).
 // Un CLI kimi-code figé (vivant, muet) ne doit jamais laisser un tour sans
@@ -73,11 +74,11 @@ impl KimiProvider {
     }
 
     /// Constructeur direct (tests : `node fake_kimi_acp.mts <mode>`).
-    fn with_bin(bin: PathBuf, acp_args: Vec<String>) -> Self {
+    pub(crate) fn with_bin(bin: PathBuf, acp_args: Vec<String>) -> Self {
         Self {
             bin,
             acp_args,
-            acp: AcpServer::new("kimi"),
+            acp: AcpServer::new(LABEL),
             state: StdMutex::new(SessionBook::default()),
             config: Arc::new(StdMutex::new(HashMap::new())),
             commands: Arc::new(StdMutex::new(HashMap::new())),
@@ -318,13 +319,9 @@ pub(crate) fn replay_to_history(updates: &[Value]) -> Vec<Value> {
 /// Message utilisateur actionnable pour une erreur ACP — jamais de repli.
 fn user_error(e: &AcpRpcError) -> String {
     if e.is_auth_required() {
-        "Connexion Kimi requise — exécute `kimi login` dans un terminal, puis renvoie ton message \
-         (Réglages → Providers → Kimi Code)."
-            .into()
-    } else if e.transport {
-        format!("Kimi ACP injoignable : {e}")
+        "Connexion à Kimi requise : lance `kimi login` dans un terminal, puis renvoie ton message.".into()
     } else {
-        format!("Kimi ACP : {e}")
+        e.told_by(LABEL)
     }
 }
 
@@ -429,26 +426,18 @@ impl KimiProvider {
 
     /// Ouvre la session du tour : `session/new` sans sessionId ; `session/
     /// resume` pour un thread Atelier qui a déjà son transcript (décision 11 —
-    /// jamais de replay ici). `-32602` ⇒ erreur actionnable et le PROCHAIN
-    /// tour créera une session neuve.
-    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<String, String> {
+    /// jamais de replay ici).
+    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<Ouverture, String> {
         let servers = atelier_mcp_servers(req.atelier_mcp.as_ref());
         let empreinte = atelier_mcp_fingerprint(&servers);
-        let requested = req
-            .session_id
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .filter(|sid| !self.state.lock().unwrap().is_invalid(sid));
-
-        if let Some(sid) = requested {
+        if let Some(sid) = req.session_id.clone().filter(|s| !s.is_empty()) {
             // Voie rapide : session déjà ouverte AVEC la même déclaration MCP.
             // La condition portait sur `req.atelier_mcp.is_none()`, morte
             // depuis que le serveur atelier part sur tout fil — un
             // `session/resume` par envoi, dont l'échec FAIT ÉCHOUER le tour là
             // où le cache répondait.
             if self.state.lock().unwrap().is_open_with(&sid, empreinte) {
-                return Ok(sid);
+                return Ok(Ouverture::Prete(sid));
             }
             match self
                 .acp
@@ -462,15 +451,9 @@ impl KimiProvider {
                 Ok(result) => {
                     self.state.lock().unwrap().mark_open(&sid, empreinte);
                     self.remember_snapshot(&sid, &result);
-                    return Ok(sid);
+                    return Ok(Ouverture::Prete(sid));
                 }
-                Err(e) if e.is_session_gone() => {
-                    self.state.lock().unwrap().mark_invalid(&sid);
-                    return Err(format!(
-                        "La session Kimi {sid} n'existe plus côté CLI — renvoie ton message \
-                         pour démarrer une nouvelle session Kimi."
-                    ));
-                }
+                Err(e) if e.is_session_gone() => return Ok(Ouverture::Perdue(sid)),
                 Err(e) => return Err(user_error(&e)),
             }
         }
@@ -491,7 +474,7 @@ impl KimiProvider {
             .to_string();
         self.state.lock().unwrap().mark_open(&sid, empreinte);
         self.remember_snapshot(&sid, &result);
-        Ok(sid)
+        Ok(Ouverture::Prete(sid))
     }
 
     /// Aligne UN axe via `session/set_config_option`. Un refus N'EST PAS
@@ -596,19 +579,12 @@ impl KimiProvider {
     }
 
     async fn send_acp(&self, req: &SendRequest) -> Result<SendResult, String> {
-        let cwd = if req.project_root.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-        } else {
-            req.project_root.clone()
-        };
+        let cwd = working_dir(&req.project_root).await?;
 
+        let _tour = self.acp.tour();
         let init = self.ensure_acp().await.map_err(|e| user_error(&e))?;
         if init.protocol_version != 1 {
-            return Err(format!(
-                "Kimi ACP annonce protocolVersion {} (attendu 1) — intégration à mettre à jour \
-                 avant tout envoi.",
-                init.protocol_version
-            ));
+            return Err(unknown_protocol(LABEL, init.protocol_version));
         }
         if let Some(name) = init
             .agent_info
@@ -633,22 +609,20 @@ impl KimiProvider {
                 .and_then(Value::as_bool)
                 != Some(true)
         {
-            return Err("Kimi n'annonce pas la capacité image (promptCapabilities.image).".into());
+            return Err(no_images(LABEL));
         }
 
-        let sid = self.open_session(req, &cwd).await?;
+        let sid = match self.open_session(req, &cwd).await? {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(sid) => return Ok(SendResult::session_gone(sid)),
+        };
+        req.lier_session(&sid).await?;
         self.align_config(&sid, req).await?;
 
         let state = Arc::new(StdMutex::new((
             TurnCtx::default(),
             TurnEmitter::new(req.on_event.clone()),
         )));
-        // Échec silencieux du CLI (vérifié kimi 0.27) : sur une erreur API (ex.
-        // 400 « total message size exceeds limit », contexte > ~2 Mo),
-        // session/prompt répond {stopReason:"end_turn"} SANS aucun chunk ni
-        // notification d'erreur. Un end_turn sans contenu = échec à dénoncer.
-        let saw_content = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let saw_content_handler = Arc::clone(&saw_content);
         let handler_state = Arc::clone(&state);
         let config_cache = Arc::clone(&self.config);
         let commands_cache = Arc::clone(&self.commands);
@@ -657,19 +631,6 @@ impl KimiProvider {
         let handler_activity = activity.clone();
         let handler: SessionUpdateHandler = Arc::new(move |update: &Value| {
             handler_activity.bump();
-            if matches!(
-                update.get("sessionUpdate").and_then(Value::as_str),
-                Some(
-                    "user_message_chunk"
-                        | "agent_message_chunk"
-                        | "agent_thought_chunk"
-                        | "tool_call"
-                        | "tool_call_update"
-                        | "plan"
-                )
-            ) {
-                saw_content_handler.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
             // États éphémères intraçables dans le journal : snapshot config et
             // catalogue de commandes, consommés directement ici.
             match update.get("sessionUpdate").and_then(Value::as_str) {
@@ -693,7 +654,9 @@ impl KimiProvider {
             }
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
-            for ev in map_kimi_session_update(update, ctx) {
+            let events = map_kimi_session_update(update, ctx);
+            handler_activity.follow_tools(ctx.tools.open());
+            for ev in events {
                 emitter.emit(ev);
             }
         });
@@ -706,117 +669,43 @@ impl KimiProvider {
             .unwrap()
             .insert(req.thread_id.clone(), sid.clone());
 
-        // Sonde d'annulation : UNE notification session/cancel, le prompt en
-        // cours se résout ensuite avec stopReason:"cancelled".
-        let watcher = spawn_cancel_watcher(
-            self.acp.clone(),
-            sid.clone(),
-            Arc::clone(&req.is_cancelled),
-            None,
-        );
-
         // Même filet que Claude/Codex : seul un SILENCE complet de `idle`
         // (aucune notification, aucune requête serveur, personne n'attend
         // Thierry) interrompt le tour ; un tour long qui parle continue.
-        let prompt_res = crate::turn_idle::with_idle_timeout(
-            self.acp.request(
-                "session/prompt",
-                json!({"sessionId": sid, "prompt": prompt_blocks}),
-                None,
-            ),
+        let fin = acp_session::prompt(
+            &self.acp,
+            &sid,
+            json!(prompt_blocks),
             self.idle,
             &activity,
+            &*req.is_cancelled,
         )
         .await;
-        if prompt_res.is_err() {
-            // Le CLI reste vivant : lui demander d'abandonner le tour pour
-            // qu'il ne continue pas à écrire après qu'on l'a déclaré figé.
-            self.acp
-                .notify("session/cancel", json!({"sessionId": sid}))
-                .await;
+        if fin.fermee {
+            self.state.lock().unwrap().forget(&sid);
         }
 
-        // Finalisation systématique : sonde, handlers, tour actif.
-        watcher.abort();
+        // Finalisation systématique : handlers, tour actif.
         self.acp.clear_session_handler(&sid).await;
         self.acp.clear_session_server_handler(&sid).await;
         self.active_turns.lock().unwrap().remove(&req.thread_id);
 
-        let (ok, error) = match prompt_res {
-            Err(()) => {
-                state.lock().unwrap().1.flush();
-                let message = format!(
-                    "timeout Kimi — CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                    crate::turn_idle::describe(self.idle)
-                );
-                (req.on_event)(json!({"kind": "error", "message": message.clone()}));
-                (false, Some(message))
-            }
-            Ok(Err(e)) => {
-                state.lock().unwrap().1.flush();
-                (req.on_event)(json!({"kind": "error", "message": user_error(&e)}));
-                (false, Some(e.to_string()))
-            }
-            Ok(Ok(result)) => {
-                let mut done = {
-                    let mut guard = state.lock().unwrap();
-                    let (ctx, emitter) = &mut *guard;
-                    emitter.flush();
-                    map_kimi_prompt_result(&result, ctx)
-                };
-                let mut ok = done.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let stop = result
-                    .get("stopReason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stopReason inconnu");
-                let silent_failure = ok
-                    && stop == "end_turn"
-                    && !saw_content.load(std::sync::atomic::Ordering::Relaxed);
-                if silent_failure {
-                    done["ok"] = json!(false);
-                    ok = false;
-                    let message = match kimi_last_cli_error(&sid) {
-                        Some(detail) if detail.to_lowercase().contains("exceeds limit") => format!(
-                            "Kimi a terminé le tour sans répondre — erreur avalée par le CLI : \
-                             « {detail} ». C'est la limite de TAILLE DE REQUÊTE du serveur kimi-code \
-                             (octets), pas ta fenêtre de contexte du modèle. Lance la commande \
-                             « compact » de Kimi ou démarre une nouvelle conversation."
-                        ),
-                        Some(detail) => format!(
-                            "Kimi a terminé le tour sans répondre — erreur avalée par le CLI : \
-                             « {detail} ». Réessaie, lance « compact », ou démarre une nouvelle \
-                             conversation."
-                        ),
-                        None => "Kimi a terminé le tour sans produire de réponse — échec silencieux \
-                             du CLI. Réessaie, lance la commande « compact » de Kimi, ou démarre une \
-                             nouvelle conversation (détail : ~/.kimi-code/sessions/<session>/logs/kimi-code.log)."
-                            .to_string(),
-                    };
-                    (req.on_event)(json!({"kind": "error", "message": message}));
-                }
-                (req.on_event)(done);
-                let error = if ok {
-                    None
-                } else if silent_failure {
-                    Some(
-                        "tour Kimi vide (end_turn sans contenu) — échec silencieux du CLI"
-                            .to_string(),
-                    )
-                } else {
-                    Some(match stop {
-                        "refusal" => "Kimi a refusé la requête (refusal).".to_string(),
-                        other => format!("tour Kimi terminé: {other}"),
-                    })
-                };
-                (ok, error)
-            }
+        // Sur une erreur de l'API (400 « total message size exceeds limit »),
+        // Kimi finit son tour sans rien dire (vérifié, 0.27) : la cause est dans
+        // son journal.
+        let cause = |sid: &str| match kimi_last_cli_error(sid) {
+            // La taille de la requête en octets, pas la fenêtre du modèle.
+            Some(detail) if detail.to_lowercase().contains("exceeds limit") => format!(
+                "{LABEL} n'a rien répondu : ce chat dépasse la taille qu'il accepte. Lance /compact ou commence un autre chat.\n{detail}"
+            ),
+            Some(detail) => format!("{}\n{detail}", empty(LABEL)),
+            None => empty(LABEL),
         };
-
-        Ok(SendResult {
-            session_id: Some(sid),
-            ok,
-            error,
-        })
+        Ok(acp_session::conclure(sid.clone(), fin, &state, LABEL, |echec| match echec {
+            Echec::Refus(error) => user_error(error),
+            Echec::Vide => cause(&sid),
+            Echec::Muet(..) => echec.dit_par(LABEL),
+        }))
     }
 }
 
@@ -826,7 +715,7 @@ impl Provider for KimiProvider {
         "kimi"
     }
     fn label(&self) -> &str {
-        "Kimi Code"
+        LABEL
     }
     fn caps(&self) -> ProviderCaps {
         ProviderCaps {
@@ -851,15 +740,8 @@ impl Provider for KimiProvider {
     async fn send(&self, req: SendRequest) -> SendResult {
         match self.send_acp(&req).await {
             Ok(r) => r,
-            Err(message) => {
-                // Jamais de repli vers un autre harnais (décision 1).
-                (req.on_event)(json!({"kind": "error", "message": message}));
-                SendResult {
-                    session_id: req.session_id.clone(),
-                    ok: false,
-                    error: Some(message),
-                }
-            }
+            // Jamais de repli vers un autre harnais (décision 1).
+            Err(message) => req.refuse(message),
         }
     }
 
@@ -1101,7 +983,6 @@ impl Provider for KimiProvider {
 mod tests {
     use super::*;
     use base64::Engine as _;
-    use crate::traits::SendMode;
 
     #[test]
     fn replay_sanitizes_injected_blocks_and_drops_pure_reminders() {
@@ -1191,6 +1072,31 @@ mod tests {
         }
     }
 
+    fn requete(prompt: &str, events: &Arc<StdMutex<Vec<Value>>>) -> SendRequest {
+        let sink = Arc::clone(events);
+        SendRequest {
+            additional_directories: Vec::new(),
+            thread_id: "t-kimi-test".into(),
+            turn_id: "turn-1".into(),
+            prompt: prompt.into(),
+            inputs: None,
+            project_root: "/tmp".into(),
+            session_id: None,
+            model: None,
+            effort: None,
+            fast_mode: false,
+            permission_mode: None,
+            on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
+            on_session_opened: None,
+            on_interaction: None,
+            is_cancelled: Arc::new(|| false),
+            consigne: None,
+            goal: None,
+            atelier_mcp: None,
+            ..Default::default()
+        }
+    }
+
     async fn run_turn(
         p: &KimiProvider,
         prompt: &str,
@@ -1201,27 +1107,13 @@ mod tests {
         on_interaction: Option<InteractionFn>,
     ) -> TurnOutput {
         let events: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(vec![]));
-        let sink = Arc::clone(&events);
         let req = SendRequest {
-            additional_directories: Vec::new(),
-            thread_id: "t-kimi-test".into(),
-            turn_id: "turn-1".into(),
-            prompt: prompt.into(),
-            inputs: None,
-            project_root: "/tmp/fake-kimi-proj".into(),
             session_id,
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
-            fast_mode: false,
             permission_mode: permission_mode.map(str::to_string),
-            fork_pending: false,
-            mode: SendMode::Normal,
-            on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
-            on_session_opened: None,
             on_interaction,
-            is_cancelled: Arc::new(|| false),
-            consigne: None,
-            atelier_mcp: None,
+            ..requete(prompt, &events)
         };
         let result = p.send(req).await;
         let events = events.lock().unwrap().clone();
@@ -1237,11 +1129,13 @@ mod tests {
         assert!(!out.result.ok);
         let errs = out.errors();
         assert!(
-            errs.iter().any(|m| m.contains("compact")),
-            "erreur actionnable attendue, reçu: {errs:?}"
+            errs.is_empty(),
+            "une seule fin attendue, reçu: {errs:?}"
         );
         let done = out.done().expect("done");
         assert_eq!(done["ok"], false);
+        assert!(done["result"].as_str().unwrap().starts_with("Kimi Code n'a rien répondu."), "{done}");
+        assert_eq!(out.result.error.as_deref(), done["result"].as_str());
     }
 
     /// Régression (filet Codex répliqué) : un CLI kimi-code FIGÉ — vivant,
@@ -1259,7 +1153,7 @@ mod tests {
         let out = run_turn(&p, "[hang] question", None, None, None, None, None).await;
         assert!(!out.result.ok, "le tour figé doit échouer: {:?}", out.result);
         assert!(
-            out.errors().iter().any(|m| m.contains("timeout Kimi")),
+            out.errors().iter().any(|m| m.contains("aucun signe de vie pendant 1 s")),
             "erreur de timeout attendue, reçu: {:?}",
             out.errors()
         );
@@ -1274,17 +1168,19 @@ mod tests {
     /// Audit 2026-10-18, problème 31 : le filet est une échéance
     /// d'INACTIVITÉ, plus un plafond sec. Un tour qui dure 2,4 s mais parle
     /// toutes les 200 ms survit à une fenêtre de 1 s (l'ancien
-    /// `tokio::time::timeout(1 s)` le coupait).
+    /// `tokio::time::timeout(1 s)` le coupait). Une commande muette aussi.
     #[tokio::test]
-    async fn un_tour_long_qui_parle_n_est_pas_coupe() {
+    async fn un_tour_long_qui_parle_ou_qui_calcule_n_est_pas_coupe() {
         let Some(p) = fixture_provider("nominal").map(|p| p.with_idle(Duration::from_secs(1))) else {
             return;
         };
-        let debut = std::time::Instant::now();
-        let out = run_turn(&p, "[chatty] question", None, None, None, None, None).await;
-        assert!(out.result.ok, "tour bavard coupé: {:?} / {:?}", out.result, out.errors());
-        assert!(out.text().contains("fin bavarde"), "texte: {}", out.text());
-        assert!(debut.elapsed() >= Duration::from_secs(2), "le tour doit bien dépasser la fenêtre");
+        for (demande, fin) in [("[chatty]", "fin bavarde"), ("[calcul]", "fin calculée")] {
+            let debut = std::time::Instant::now();
+            let out = run_turn(&p, demande, None, None, None, None, None).await;
+            assert!(out.result.ok, "{demande} coupé: {:?} / {:?}", out.result, out.errors());
+            assert!(out.text().contains(fin), "texte: {}", out.text());
+            assert!(debut.elapsed() >= Duration::from_secs(2), "le tour doit bien dépasser la fenêtre");
+        }
     }
 
     /// Une question à Thierry n'est pas un silence du CLI : une réponse qui
@@ -1487,47 +1383,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_inconnue_differe_la_nouvelle_session() {
+    async fn session_inconnue_signalee_sans_echec_affiche() {
         let Some(p) = fixture_provider("nominal") else {
             return;
         };
-        // Tour 1 avec une session inexistante : erreur actionnable, pas de
-        // création silencieuse dans le même tour.
-        let out1 = run_turn(
-            &p,
-            "a",
-            Some("session_disparue".into()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-        assert!(!out1.result.ok);
-        assert!(
-            out1.errors().join(" ").contains("n'existe plus"),
-            "erreurs: {:?}",
-            out1.errors()
-        );
-        assert!(out1.done().is_none());
-        // Tour 2 avec le MÊME sessionId : nouvelle session créée.
-        let out2 = run_turn(
-            &p,
-            "b",
-            Some("session_disparue".into()),
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-        assert!(out2.result.ok, "erreurs: {:?}", out2.errors());
-        assert!(out2
-            .result
-            .session_id
-            .as_deref()
-            .unwrap()
-            .starts_with("session_fake_"));
+        let perdue = Some("session_disparue".to_string());
+        let out = run_turn(&p, "a", perdue, None, None, None, None).await;
+        assert!(out.result.is_session_gone(), "{:?}", out.result);
+        assert!(out.errors().is_empty() && out.done().is_none(), "{:?}", out.errors());
     }
 
     fn launch_atelier(jeton: &str) -> crate::traits::AtelierMcpLaunch {
@@ -1555,20 +1418,20 @@ mod tests {
             turn_id: "turn-1".into(),
             prompt: prompt.into(),
             inputs: None,
-            project_root: "/tmp/fake-kimi-proj".into(),
+            project_root: "/tmp".into(),
             session_id,
             model: None,
             effort: None,
             fast_mode: false,
             permission_mode: None,
-            fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: Some(launch),
+            ..Default::default()
         };
         let result = p.send(req).await;
         let events = events.lock().unwrap().clone();
@@ -1632,29 +1495,11 @@ mod tests {
             return;
         };
         let events: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(vec![]));
-        let sink = Arc::clone(&events);
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancelled2 = Arc::clone(&cancelled);
         let req = SendRequest {
-            additional_directories: Vec::new(),
-            thread_id: "t-cancel".into(),
-            turn_id: "turn-1".into(),
-            prompt: "[cancel]".into(),
-            inputs: None,
-            project_root: "/tmp/fake-kimi-proj".into(),
-            session_id: None,
-            model: None,
-            effort: None,
-            fast_mode: false,
-            permission_mode: None,
-            fork_pending: false,
-            mode: SendMode::Normal,
-            on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
-            on_session_opened: None,
-            on_interaction: None,
             is_cancelled: Arc::new(move || cancelled2.load(std::sync::atomic::Ordering::SeqCst)),
-            consigne: None,
-            atelier_mcp: None,
+            ..requete("[cancel]", &events)
         };
         let flip = Arc::clone(&cancelled);
         tokio::spawn(async move {
@@ -1667,6 +1512,22 @@ mod tests {
         let evs = events.lock().unwrap();
         let done = evs.iter().find(|e| e["kind"] == "done").expect("done");
         assert_eq!(done["ok"], true);
+    }
+
+    /// Un agent qui n'obéit pas au Stop est arrêté ; le message suivant en
+    /// relance un.
+    #[tokio::test]
+    async fn un_stop_ignore_ferme_le_tour() {
+        let Some(mut p) = fixture_provider("nominal") else {
+            return;
+        };
+        p.acp.set_stop_patience(Duration::from_millis(100));
+        let events = Arc::default();
+        let req = SendRequest { is_cancelled: Arc::new(|| true), ..requete("[hang]", &events) };
+        let out = tokio::time::timeout(Duration::from_secs(8), p.send(req)).await.expect("tour clos");
+        assert!(out.ok, "{out:?}");
+        assert!(!p.acp.is_alive().await);
+        assert!(p.send(requete("bonjour", &events)).await.ok);
     }
 
     // ------------------------------------------------------------------
@@ -1848,20 +1709,20 @@ mod tests {
                 json!({"type":"text","text":"regarde [image]"}),
                 json!({"type":"local_image","path": png.to_str().unwrap()}),
             ]),
-            project_root: "/tmp/fake-kimi-proj".into(),
+            project_root: "/tmp".into(),
             session_id: None,
             model: None,
             effort: None,
             fast_mode: false,
             permission_mode: None,
-            fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let result = p.send(req).await;
         assert!(result.ok, "erreur: {:?}", result.error);
@@ -1945,10 +1806,11 @@ mod tests {
             .iter()
             .map(|e| e["kind"].as_str().unwrap_or(""))
             .collect();
-        assert_eq!(kinds, vec!["user", "text", "tool_update", "tool_update"]);
+        assert_eq!(kinds, vec!["user", "text", "tool_update"], "un outil, une rangée");
         assert_eq!(events[0]["text"], "question historique");
         assert_eq!(events[1]["text"], "réponse historique");
         assert_eq!(events[2]["id"], "1:call_hist");
+        assert_eq!(events[2]["status"], "completed");
 
         // Second import : la session est ouverte, plus de replay (pas de doublon).
         assert!(p

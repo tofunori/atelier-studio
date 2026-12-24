@@ -32,12 +32,15 @@ mod api_providers;
 mod environment;
 mod integrations;
 mod quick_ask;
+mod retour;
+mod vider;
 use kb::*;
 use threads::*;
 use api_providers::*;
 use environment::*;
 use integrations::*;
 use quick_ask::*;
+use retour::*;
 
 /// Exhaustive list of handled WS types (must cover Node `router.mjs` cases).
 pub const ALL_MESSAGE_TYPES: &[&str] = &[
@@ -184,6 +187,8 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "clientHello",
     "permissionResponse",
     "interactionResponse",
+    "setPermissionMode",
+    "forgetPermission",
     "retitleAll",
     "requestReview",
     "getReviews",
@@ -339,7 +344,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "moveThread" => {
             let id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
             let target = msg.get("projectRoot").and_then(|v| v.as_str());
-            let provider_id = {
+            {
                 let mut store = state.threads().lock().await;
                 let Some(t) = store.get(id).cloned() else {
                     return vec![err_thread(id, "thread introuvable")];
@@ -347,7 +352,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 if t.status == "running" {
                     return vec![err_thread(
                         id,
-                        "chat en cours d'exécution — attendre la fin du tour",
+                        "Ce chat répond encore : attends la fin de sa réponse, puis déplace-le.",
                     )];
                 }
                 if let Some(reason) = crate::agent_links::move_blocked_reason(&store, id) {
@@ -360,24 +365,23 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                     return vec![];
                 }
                 let _ = store.upsert(json!({"id": id, "projectRoot": target}), false);
-                t.provider
-            };
-            if let Some(provider) = state.provider(&provider_id) {
-                provider.stop_session(id).await;
             }
             broadcast_threads(state).await
         }
         "deleteThread" => {
             let id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
-            let provider_id = state
-                .threads()
-                .lock()
-                .await
-                .get(id)
-                .map(|thread| thread.provider.clone());
-            if let Some(provider) = provider_id.as_deref().and_then(|id| state.provider(id)) {
-                provider.stop_session(id).await;
+            // Un chat supprimé ne travaille plus : sans arrêt, l'agent
+            // continuait de modifier le projet sans que rien ne le montre. Le
+            // fournisseur a une seconde pour l'entendre, la suppression
+            // n'attend pas plus.
+            if state.harness().is_running(id).await {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    crate::send::arreter(state, id, None),
+                )
+                .await;
             }
+            state.harness().close_thread(id).await;
             crate::agent_links::on_delete_thread(state, id).await;
             let _ = state.threads().lock().await.delete(id);
             let _ = state.journal().delete_thread(id);
@@ -438,7 +442,8 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             let mut native_history_used = false;
             let events = match thread {
                 Some(t) if t.provider == "codex" => {
-                    if can_use_native {
+                    // Une copie à faire : la session est encore celle d'origine.
+                    if can_use_native && crate::copie::en_attente(&t).is_none() {
                         if let Some(session_id) = t.session_id {
                             native_history_used = true;
                             let native =
@@ -1097,35 +1102,19 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             // de la recherche de référence (expansion dans send.rs), donc
             // proposée dans tous les chats quel que soit le provider.
             commands.insert(0, json!({"name": "ref", "source": "atelier"}));
-            // Commandes internes du CLI actif (Grok : compact, context,
-            // hooks-list…). Elles ne vivent sur aucun disque, et restent
-            // portées par le provider du fil courant — jamais mélangées à
-            // celles d'un autre.
-            if let Some(provider) = msg
-                .get("provider")
-                .and_then(Value::as_str)
-                .and_then(|id| state.provider(id).map(|p| (id.to_string(), p)))
-            {
-                let (id, implementation) = provider;
-                let known: std::collections::HashSet<String> = commands
-                    .iter()
-                    .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_string))
-                    .collect();
-                for command in implementation.native_commands() {
-                    let Some(name) = command.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if known.contains(name) {
-                        continue;
-                    }
-                    commands.push(json!({
-                        "name": name,
-                        "source": id,
-                        "description": command.get("description").and_then(Value::as_str),
-                    }));
+            // Les commandes que l'agent du chat comprend de lui-même. Il n'est
+            // mis en route pour les dire que si la personne regarde le menu. Un
+            // même nom peut venir de deux endroits : l'interface garde celui qui
+            // vaut pour cet agent.
+            let agent = msg.get("provider").and_then(Value::as_str);
+            if let Some(agent) = agent.and_then(|id| state.provider(id)) {
+                let en_route = msg["startAgent"] == true;
+                for mut command in agent.native_commands(root.unwrap_or(""), en_route).await {
+                    command["source"] = json!(agent.id());
+                    commands.push(command);
                 }
             }
-            let mut response = json!({"type":"commands","commands": commands,"projectRoot":root});
+            let mut response = json!({"type":"commands","commands": commands,"projectRoot":root,"provider":agent});
             if let Some(request_id) = msg.get("requestId") {
                 response["requestId"] = request_id.clone();
             }
@@ -2003,11 +1992,19 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             state.publish(out.clone());
             vec![out]
         }
-        // Accepté pour compatibilité, sans effet : une demande d'accord ne se
-        // rattache plus au « dernier client qui a dit bonjour » (un seul
-        // emplacement pour tout Atelier : l'iPhone qui lisait un fil volait
-        // les accords du bureau, et inversement).
-        "clientHello" => vec![],
+        // Un client ouvre ce fil, ou retrouve sa connexion : si une réponse s'y
+        // écrit, il lui manque ce qui est déjà écrit. Le harnais le redit sur
+        // le bus, seul canal où rien ne double les morceaux suivants.
+        //
+        // Une demande d'accord, elle, ne se rattache pas au « dernier client
+        // qui a dit bonjour » (un seul emplacement pour tout Atelier : l'iPhone
+        // qui lisait un fil volait les accords du bureau, et inversement).
+        "clientHello" => {
+            if let Some(thread_id) = msg.get("threadId").and_then(Value::as_str) {
+                state.harness().redire(thread_id).await;
+            }
+            vec![]
+        }
         "permissionResponse" => vec![],
         "interactionResponse" => {
             let request_id = msg.get("requestId").and_then(Value::as_str).unwrap_or("");
@@ -2026,20 +2023,27 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                     None
                 }
             };
-            if let Some(waiter) = waiter {
-                if response.get("allow").and_then(Value::as_bool) == Some(true)
-                    && response.get("scope").and_then(Value::as_str) == Some("session")
-                {
-                    state
-                        .approval_sessions()
-                        .lock()
-                        .await
-                        .insert(thread_id.to_string());
-                }
-                let _ = waiter.tx.send(response);
+            let Some(waiter) = waiter else {
+                return crate::interactions::reponse_tardive(state, thread_id, request_id).await;
+            };
+            if response.get("allow").and_then(Value::as_bool) == Some(true)
+                && response.get("scope").and_then(Value::as_str) == Some("session")
+            {
+                state
+                    .approval_sessions()
+                    .lock()
+                    .await
+                    .insert(thread_id.to_string());
             }
-            vec![]
+            let echecs = match &waiter.accord {
+                Some(accord) => crate::permissions::apres_la_reponse(state, thread_id, accord, &response).await,
+                None => vec![],
+            };
+            let _ = waiter.tx.send(response);
+            echecs
         }
+        "setPermissionMode" => crate::permissions::choisir_le_mode(state, &msg).await,
+        "forgetPermission" => crate::permissions::retirer_un_accord(state, &msg).await,
         "retitleAll" => handle_retitle_all(state).await,
         "requestReview" => crate::review::handle_request_review(state, &msg).await,
         "getReviews" => crate::review::handle_get_reviews(state, &msg).await,
@@ -2050,16 +2054,18 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "codexCompact" => {
             let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
             let thread = state.threads().lock().await.get(thread_id).cloned();
+            let refus = |raison: &str| vec![err_thread(thread_id, format!("La compaction n'a pas commencé : {raison}"))];
             let Some(thread) = thread else {
-                return vec![err_thread(thread_id, "compact: chat absent")];
+                return refus("cette conversation n'existe plus.");
             };
             let Some(provider) = state.provider(&thread.provider) else {
-                return vec![err_thread(
-                    thread_id,
-                    format!("compact: provider {} absent", thread.provider),
-                )];
+                return refus(&crate::agent_mcp::provider_absent(&thread.provider));
             };
             let mcp = atelier_mcp_param(state, &thread).await;
+            let thread = match crate::copie::faire(state, provider.as_ref(), thread, mcp.as_ref()).await {
+                Ok(thread) => thread,
+                Err(raison) => return refus(&raison),
+            };
             match provider
                 .native_command(
                     "compact",
@@ -2067,6 +2073,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                         "threadId": thread_id,
                         "sessionId": thread.session_id,
                         "projectRoot": thread.project_root,
+                        "permissionMode": crate::thread_settings::permission_mode(&thread),
                         "atelierMcp": mcp,
                     }),
                 )
@@ -2076,41 +2083,67 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 // termine pas — c'est un tour à part entière (d'où le refus
                 // « cannot steer a compact turn » côté serveur). Émettre
                 // `__compacted` sur l'accusé annonçait la fin au démarrage, et
-                // faisait DOUBLON : les deux providers signalent eux-mêmes leur
-                // compaction — codex par l'item `contextCompaction`
-                // (inProgress puis completed, codex_parse.rs), grok par son
-                // flux ACP (grok_parse.rs). On laisse donc le flux faire foi,
-                // exactement comme pour une compaction automatique.
+                // faisait DOUBLON : Codex signale lui-même sa compaction par
+                // l'item `contextCompaction` (inProgress puis completed,
+                // codex_parse.rs). On laisse donc le flux faire foi, exactement
+                // comme pour une compaction automatique.
                 Ok(_) => vec![],
-                Err(error) => vec![err_thread(thread_id, format!("compact: {error}"))],
+                Err(error) => refus(&error),
             }
         }
-        "codexClear" => handle_codex_clear(state, &msg).await,
+        // Le nom date du temps où seul Codex l'avait ; elle vaut pour tout chat.
+        "codexClear" => vider::handle_clear(state, &msg).await,
         "goalSet" | "goalGet" | "goalClear" => {
             let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
             let thread = state.threads().lock().await.get(thread_id).cloned();
-            let Some(thread) = thread else {
-                return vec![err_thread(thread_id, "goal: chat absent")];
-            };
-            if thread.provider != "codex" {
-                return vec![err_thread(
-                    thread_id,
-                    "goals disponibles seulement pour un chat Codex",
-                )];
-            }
-            let Some(provider) = state.provider("codex") else {
-                return vec![err_thread(thread_id, "goal: provider Codex absent")];
-            };
             let command = match msg.get("type").and_then(Value::as_str) {
                 Some("goalSet") => "goalSet",
                 Some("goalClear") => "goalClear",
                 _ => "goalGet",
             };
+            // `goalGet` part tout seul à l'ouverture d'une conversation : s'il
+            // échoue (Codex absent ou trop ancien), personne n'a rien demandé.
+            let refus = |raison: &str| {
+                let geste = match command {
+                    "goalSet" => "changé",
+                    "goalClear" => "été retiré",
+                    _ => {
+                        tracing::warn!(thread_id, raison, "objectif de Codex illisible");
+                        return vec![];
+                    }
+                };
+                vec![err_thread(thread_id, format!("L'objectif n'a pas {geste} : {raison}"))]
+            };
+            let Some(thread) = thread else {
+                return refus("cette conversation n'existe plus.");
+            };
+            if thread.provider != "codex" {
+                return refus("seul Codex sait poursuivre un objectif.");
+            }
+            let Some(provider) = state.provider("codex") else {
+                return refus(&crate::agent_mcp::provider_absent("codex"));
+            };
+            let mcp = atelier_mcp_param(state, &thread).await;
+            // Tant que la copie n'est pas faite, l'objectif de la session est celui
+            // d'un autre chat : ce que montre celui-ci fait foi.
+            let thread = match (command, crate::copie::en_attente(&thread)) {
+                (_, None) => thread,
+                ("goalSet", _) => match crate::copie::faire(state, provider.as_ref(), thread, mcp.as_ref()).await {
+                    Ok(thread) => thread,
+                    Err(raison) => return refus(&raison),
+                },
+                ("goalClear", _) => {
+                    crate::goals::retirer(state, thread_id).await;
+                    return vec![];
+                }
+                _ => return vec![],
+            };
             let mut params = json!({
                 "threadId": thread_id,
                 "sessionId": thread.session_id,
                 "projectRoot": thread.project_root,
-                "atelierMcp": atelier_mcp_param(state, &thread).await,
+                "permissionMode": crate::thread_settings::permission_mode(&thread),
+                "atelierMcp": mcp,
             });
             if command == "goalSet" {
                 params["objective"] = msg.get("objective").cloned().unwrap_or(Value::Null);
@@ -2120,7 +2153,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             match provider.native_command(command, params).await {
                 // Native responses and notifications share the ordered RPC event pump.
                 Ok(_) => vec![],
-                Err(error) => vec![err_thread(thread_id, format!("goal: {error}"))],
+                Err(error) => refus(&error),
             }
         }
         "generateCommitMsg" => {
@@ -2311,7 +2344,7 @@ fn term_events(state: &AppState) -> Vec<String> {
         .collect()
 }
 
-/// Capacité MCP pour une COMMANDE NATIVE codex (compact, goal, review).
+/// Capacité MCP pour une COMMANDE NATIVE codex (compact, goal).
 /// L'app-server n'applique `config.mcp_servers` qu'à la PREMIÈRE ouverture
 /// d'une session (sondes 2026-08-31) — or ces commandes partent dès
 /// l'ouverture d'un fil, AVANT le premier tour : sans capacité ici, la
@@ -2546,37 +2579,6 @@ async fn handle_get_usage(state: &AppState) -> Vec<String> {
     }))]
 }
 
-async fn handle_codex_clear(state: &AppState, msg: &Value) -> Vec<String> {
-    let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
-    if thread_id.is_empty() {
-        return vec![err("threadId requis")];
-    }
-    {
-        let mut store = state.threads().lock().await;
-        if store.get(thread_id).is_some() {
-            let _ = store.upsert(json!({"id": thread_id, "sessionId": Value::Null}), false);
-        }
-    }
-    // Journal frontier marker (best-effort).
-    // Allocateur atomique : ce site collisionnait aussi avec les autres
-    // écrivains de séquences pour le même fil (inventaire complété suite au
-    // ruling contrôleur du 2026-08-28 — le brief initial n'en listait que
-    // trois, incomplet).
-    let _ = state.journal().append(&json!({
-        "kind": "tool",
-        "name": "__session-cleared",
-        "meta": {
-            "threadId": thread_id,
-            "provider": "codex",
-            "eventId": uuid_v4(),
-            "sequence": state.journal().next_sequence(thread_id),
-            "durable": true,
-            "origin": "atelier",
-        }
-    }));
-    broadcast_threads(state).await
-}
-
 fn uuid_v4() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -2775,9 +2777,8 @@ mod compaction_contrat_tests {
     /// Contrat de source : `codexCompact` ne doit RIEN annoncer sur l'accusé
     /// de `thread/compact/start`. La méthode démarre une compaction (c'est un
     /// tour, cf. « cannot steer a compact turn ») ; annoncer `__compacted` là
-    /// revenait à dire « fini » au démarrage, et doublonnait le signal que les
-    /// providers émettent déjà eux-mêmes (item `contextCompaction` pour codex,
-    /// flux ACP pour grok).
+    /// revenait à dire « fini » au démarrage, et doublonnait le signal que
+    /// Codex émet déjà lui-même (item `contextCompaction`).
     #[test]
     fn la_compaction_manuelle_nannonce_pas_la_fin_au_demarrage() {
         let source = include_str!("ws_router.rs");
@@ -4048,8 +4049,37 @@ mod tests {
         assert_eq!(v2["pins"][0]["gbrainSlug"], "papers/acp-19-1393-2019");
     }
 
+    /// Un agent retiré : ses chats gardent son nom et se relisent, aucun
+    /// message ne lui part, et le refus dit quoi faire.
     #[tokio::test]
-    async fn fork_grok_creates_an_independent_contextual_thread() {
+    async fn an_old_chat_of_a_retired_agent_stays_readable() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        s.threads().lock().await.upsert(json!({"id":"ancien","title":"Ancien","provider":"grok"}), false).unwrap();
+        for (sequence, kind, text) in [(1, "user", "question"), (2, "text", "réponse")] {
+            assert!(s.journal().append(&json!({"kind":kind,"text":text,"meta":{
+                "eventId":format!("e{sequence}"),"threadId":"ancien","turnId":"t1","sequence":sequence,"durable":true}})));
+        }
+        let ask = |msg: Value| {
+            let s = s.clone();
+            async move { serde_json::from_str::<Value>(&route_ws(&s, &msg.to_string()).await[0]).unwrap() }
+        };
+        for refused in [
+            json!({"type":"send","threadId":"ancien","provider":"grok","prompt":"encore","clientMessageId":"m1"}),
+            json!({"type":"createLinkedThread","sourceThreadId":"x","targetThreadId":"y","targetProvider":"grok"}),
+        ] {
+            let reply = ask(refused).await;
+            assert_eq!(reply["type"], "error", "{reply}");
+            assert_eq!(reply["message"], "Grok n'est plus dans Atelier. Choisis un autre agent.");
+        }
+        let history = ask(json!({"type":"getHistory","threadId":"ancien"})).await;
+        assert_eq!(history["events"].as_array().unwrap().len(), 2, "{history}");
+        let chat = s.threads().lock().await.get("ancien").cloned().unwrap();
+        assert_eq!((chat.provider.as_str(), chat.status.as_str()), ("grok", "idle"));
+    }
+
+    #[tokio::test]
+    async fn a_branch_without_native_copy_carries_the_history_as_text() {
         let dir = tempdir().unwrap();
         let s = state(dir.path());
         s.threads()
@@ -4057,9 +4087,9 @@ mod tests {
             .await
             .upsert(
                 json!({
-                    "id":"grok-source",
-                    "title":"Source Grok",
-                    "provider":"grok",
+                    "id":"source",
+                    "title":"Source",
+                    "provider":"opencode",
                     "sessionId":"native-source"
                 }),
                 false,
@@ -4070,8 +4100,8 @@ mod tests {
             &s,
             &json!({
                 "type":"forkThread",
-                "fromThreadId":"grok-source",
-                "newThreadId":"grok-fork",
+                "fromThreadId":"source",
+                "newThreadId":"branche",
                 "contextEvents":[
                     {"kind":"user","text":"question source"},
                     {"kind":"text","text":"réponse source"}
@@ -4081,17 +4111,17 @@ mod tests {
         )
         .await;
 
-        assert!(out[0].contains("grok-fork"), "{out:?}");
-        let fork = s.threads().lock().await.get("grok-fork").cloned().unwrap();
-        assert_eq!(fork.provider, "grok");
+        assert!(out[0].contains("branche"), "{out:?}");
+        let fork = s.threads().lock().await.get("branche").cloned().unwrap();
+        assert_eq!(fork.provider, "opencode");
         assert!(fork.session_id.is_none());
         assert!(fork.extra["forkContext"]
             .as_str()
             .unwrap()
             .contains("réponse source"));
         // le titre de la branche n'est plus préfixé : la bifurcation vit dans `fork`
-        assert_eq!(fork.title, "Source Grok");
-        assert_eq!(fork.extra["fork"]["parentThreadId"], "grok-source");
+        assert_eq!(fork.title, "Source");
+        assert_eq!(fork.extra["fork"]["parentThreadId"], "source");
         assert_eq!(fork.extra["fork"]["depth"], 1);
     }
 
@@ -4103,7 +4133,7 @@ mod tests {
             .lock()
             .await
             .upsert(
-                json!({"id":"src","title":"Rendu des vignettes","provider":"grok"}),
+                json!({"id":"src","title":"Rendu des vignettes","provider":"opencode"}),
                 false,
             )
             .unwrap();
@@ -4396,6 +4426,7 @@ mod tests {
             InteractionWaiter {
                 thread_id: "thread-1".into(),
                 tx,
+                accord: None,
             },
         );
 
@@ -4425,6 +4456,7 @@ mod tests {
             InteractionWaiter {
                 thread_id: "thread-2".into(),
                 tx,
+                accord: None,
             },
         );
         route_ws(&s, r#"{"type":"clientHello","clientInstanceId":"33333333-3333-4333-8333-333333333333"}"#).await;
@@ -4480,18 +4512,21 @@ mod tests {
     /// donc pas de « restauration refusée » à cause d'un fichier créé
     /// ailleurs dans le dépôt entre-temps.
     #[tokio::test]
-    async fn codex_revert_failure_preserves_journal_and_never_acks_success() {
+    async fn an_unknown_message_changes_nothing_and_an_unsent_one_can_go() {
         let dir = tempdir().unwrap();
         let s = state(dir.path());
         s.threads().lock().await.upsert(json!({"id":"edit", "provider":"codex"}), false).unwrap();
         s.journal().append(&json!({"kind":"user", "text":"original",
             "meta":{"eventId":"user", "threadId":"edit", "turnId":"turn", "sequence":1, "durable":true}}));
         let before = s.journal().materialize("edit");
-        for event_id in ["user", "missing"] {
-            let replies = handle_revert(&s, &json!({"threadId":"edit", "eventId":event_id})).await;
-            assert_eq!(serde_json::from_str::<Value>(&replies[0]).unwrap()["type"], "error");
-            assert_eq!(s.journal().materialize("edit"), before);
-        }
+        let revert = |event_id: &str| json!({"threadId":"edit", "eventId":event_id, "text":"original"});
+        let replies = handle_revert(&s, &revert("missing")).await;
+        assert_eq!(serde_json::from_str::<Value>(&replies[0]).unwrap()["type"], "error");
+        assert_eq!(s.journal().materialize("edit"), before);
+        // No session yet: the agent has nothing to forget.
+        let replies = handle_revert(&s, &revert("user")).await;
+        assert_eq!(serde_json::from_str::<Value>(&replies[0]).unwrap()["type"], "reverted");
+        assert!(s.journal().materialize("edit").is_empty());
     }
 
     #[tokio::test]

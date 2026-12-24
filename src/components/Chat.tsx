@@ -1,34 +1,40 @@
 import { createPortal } from "react-dom";
 import { useChatHeaderHost } from "./ChatHeaderSlot";
-import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {groupAgentRows} from './chat/groupAgentRows';
 import type { LinkedAgentSummary } from "../lib/threadLinks";
-import { groupActivityRows } from './chat/groupActivityRows';
+import { groupActivityRows, type ActivityAction } from './chat/groupActivityRows';
 import { fuseApprovals } from './chat/approvalFusion';
 import { ToolVerdictsContext, useToolVerdicts } from './chat/toolVerdicts';
 import { open } from "@tauri-apps/plugin-dialog";
-import { AgentEvent } from "../lib/ws";
+import { AgentEvent, type GrantId, type PermissionGrants } from "../lib/ws";
 import { wsSend } from "../lib/wsBus";
 import type { ClockFormat } from "../lib/dateText";
 import { eventLabel, t } from "../lib/i18n";
 import { shortcutLabel } from "../lib/shortcutLabel";
 import { fileSearch } from "../lib/fileSearch";
-import { slashCommandHint } from "../lib/slashCommands";
+import { parseNativeSlashCommand, slashCommandHint } from "../lib/slashCommands";
+import { goalInPrompt } from "../lib/turnPayload";
 import type { Pin } from "../lib/pins";
 import { buildHighlightContext } from "../lib/highlightContext";
-import { buildAnnotationBlock, migrateMarks, snapSelectionToWords, type Mark } from "../lib/annotations";
+import { annotationCarried, buildAnnotationBlock, snapSelectionToWords, undeliveredMarks } from "../lib/annotations";
+import { changeThreadMarks, subscribeThreadMarks, threadMarks } from "../lib/threadMarks";
+import { useThreadOverlay, useThreadState } from "../hooks/useThreadState";
 import { findTextRanges } from "../lib/markRanges";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
 import { RowButton } from "./ui";
-import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
+import { providerName } from "../lib/providerName";
+import { ProviderInfo, agentIsGone, answeringAgent, commandsFor } from "../lib/providers";
 import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
 import { PictureThumbs } from "./Pictures";
 import { pictureAt } from "../lib/pictures";
-import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick, toolCategory } from "./chat/toolPresentation";
+import { ToolOutputLine, distinctToolActions, imagePathsForActions, isSummarizableTool, Tick } from "./chat/toolPresentation";
+import { placeEdits } from "./chat/editRows";
 import { fmtClock } from "../lib/duration";
-import { ChatTimeline } from "./chat/ChatTimeline";
+import { ChatTimeline, type OpenToolGroups } from "./chat/ChatTimeline";
+import { useWorkFolds } from "./chat/useWorkFolds";
 import { useReviews } from "./chat/useReviews";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ChatNotice, type ChatNoticeData } from './chat/ChatNotice';
@@ -37,16 +43,21 @@ import { ChatComposer } from "./chat/ChatComposer";
 import { useReviewSession } from "../lib/reviewSession";
 import { QueuedTurns } from "./chat/QueuedTurns";
 import {
-  agentsFromActions, agentWithTranscriptState, isAgentActivityAction,
+  agentsFromActions, agentWithTranscriptState, agentWithTurnState, isAgentActivityAction,
   type AgentDisplay,
 } from "./chat/AgentActivity";
 import { SubagentView } from "./chat/SubagentView";
 import { mentionLabel, TYPED_MENTION } from "./chat/mentions";
-import { modelDisplayLabel, replaceRetiredModel } from "../lib/modelCatalog";
+import { codexSupportsFastMode, modelDisplayLabel, replaceRetiredModel } from "../lib/modelCatalog";
+import type { TurnSettings } from "../lib/threadActions";
 import { pluginCanAttach, type PluginCatalogEntry } from "../lib/plugins";
 import { sendMotion } from "../lib/chat/sendMotion";
+import { currentGoal } from "../lib/chat/currentGoal";
+import type { ReaderScroll } from "../lib/chat/readerScroll";
+import { titresRepris } from "../lib/chat/thinkingDedup";
 import { modePourFournisseur } from "./chat/modeApresPlan";
-import { usePromptText, type DraftAttachment, type FollowUpMode, type PromptSource, type QueuedTurn } from "../lib/chatDraftStore";
+import { composerDraftKey, usePromptText, type DraftAttachment, type FollowUpMode, type PromptSource, type QueuedTurn } from "../lib/chatDraftStore";
+import { modeBeforePlan, noteMode } from "../lib/modeBeforePlan";
 import type { Consigne, ConsigneDuFil } from "../lib/consignes";
 import type { LiveContextBinding } from "./chat/LiveContextEye";
 import { nomCourtDe, type Specialiste } from "../lib/specialistes";
@@ -91,7 +102,7 @@ type ChatZoteroItem = {
 
 
 // ---- résumés d'outils façon Codex : « Recherche de code, commande exécutée » ----
-// « permission » = bruit (demandes d'autorisation Grok) : absorbé, hors phrase
+// « permission » = bruit (anciens chats Grok) : absorbé, hors phrase
 
 // `Chat` reste le composant PUBLIC (ChatWorkspace) : point d'entrée stable
 // importé par App. Il ne rend plus la timeline directement — il détient l'état
@@ -109,11 +120,9 @@ export default function Chat(p: {
   /** Research Home (plan 017) — rendu par la timeline quand threadId est null */
   home?: ResearchHomeBundle | null;
   workingSince: number | null;
-  /** tokens de sortie du tour en cours (heartbeat provider) — ticker Working */
-  liveTokens?: number | null;
-  /** note d'avancement du tour (démarrage MCP) — affichée sous le spinner */
-  liveNote?: string | null;
-  commands: { name: string; source: string }[];
+  commands: { name: string; source: string; description?: string | null }[];
+  /** Le menu « / » s'ouvre chez cet agent. */
+  onSlashMenu?: (provider: string) => void;
   files: string[];
   recentFiles: string[];
   zoteroItems: ChatZoteroItem[];
@@ -128,6 +137,8 @@ export default function Chat(p: {
   followUpMode?: FollowUpMode;
   onFollowUpModeChange?: (mode: FollowUpMode) => void;
   queuedTurns?: QueuedTurn[];
+  /** Faux quand cette relance ne peut pas partir tout de suite. */
+  canSteerQueued?: (turn: QueuedTurn) => boolean;
   onSteerQueued?: (id: string) => void;
   onEditQueued?: (id: string) => void;
   onRemoveQueued?: (id: string) => void;
@@ -138,7 +149,7 @@ export default function Chat(p: {
   liveContext?: LiveContextBinding;
   onQuote: (text: string) => void;
   threadId: string | null;
-  onPasteImage: (dataURL: string) => void;
+  onPasteImage: (image: File) => void;
   onPasteText: (text: string) => void;
   onStop: () => void;
   onAttachPath?: (path: string) => void;
@@ -160,7 +171,8 @@ export default function Chat(p: {
   usage: { context: number; output: number; cost: number | null; turns: number | null; window?: number | null } | null;
   onRevert: (index: number, text: string, edit: boolean) => void;
   onFork: (index: number) => void;
-  onEditSend: (index: number, oldText: string, newText: string) => void;
+  /** `false` : rien n'est parti, l'éditeur de la bulle reste ouvert. */
+  onEditSend: (index: number, oldText: string, newText: string, settings: TurnSettings) => boolean | void;
   onNewChat: () => void;
   onOpenProject: () => void;
   projectRoot?: string | null;
@@ -170,6 +182,12 @@ export default function Chat(p: {
   headerInTopBar?: boolean;
   threadTitle?: string;
   threadProvider?: string;
+  /** Mode gardé dans la fiche du chat, et quand il a été choisi (ms). */
+  chosenMode?: string;
+  chosenModeAt?: number;
+  /** Ce que la personne a permis pour tout le chat (fiche du chat). */
+  permissionGrants?: PermissionGrants;
+  onForgetGrant?: (grant: GrantId) => void;
   highlights: HighlightEntry[];
   defaults: {
     defaultProvider: string;
@@ -207,11 +225,13 @@ export default function Chat(p: {
   onStylePin: (index: number, patch: { color?: string; style?: string; label?: string }) => void;
   onTogglePin: (index: number, label: string) => void;
   disabled: boolean;
-  onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => void;
+  /** `false` : rien n'est parti. */
+  onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => boolean | void;
   onFavoriteModelsChange?: (favorites: Record<string, string[]>) => void;
   onOpenModelSettings?: () => void;
   /** L'application hôte peut ouvrir l'agent dans son panneau secondaire. */
   onOpenAgent?: (agent: AgentDisplay) => void;
+  /** `false` : rien n'a été pris, le texte et les fichiers restent au champ. */
   onSubmit: (
     prompt: string,
     provider: string,
@@ -221,15 +241,14 @@ export default function Chat(p: {
     mode: "steer" | "queue",
     fastMode: boolean,
     isolatedAttachments?: DraftAttachment[],
-  ) => void;
+  ) => boolean | void;
 }) {
   const headerHost = useChatHeaderHost();
   // Sous-agent lu à la place du chat (fil d'Ariane, Échap pour revenir) ; le
-  // fil reste monté dessous et garde sa position de défilement. L'agent ouvert
-  // est lié à son fil : changer de fil referme la vue sans effet de rattrapage.
-  const [viewed, setViewed] = useState<{ threadId: string | null; agentId: string } | null>(null);
-  const viewedAgentId = viewed && viewed.threadId === (p.threadId ?? null) ? viewed.agentId : null;
-  const openAgent = p.onOpenAgent ?? ((agent: AgentDisplay) => setViewed({ threadId: p.threadId ?? null, agentId: agent.threadId }));
+  // fil reste monté dessous et garde sa position de défilement. Changer de fil
+  // referme la vue.
+  const [viewedAgentId, setViewedAgentId] = useThreadOverlay<string>(p.threadId);
+  const openAgent = p.onOpenAgent ?? ((agent: AgentDisplay) => setViewedAgentId(agent.threadId));
   const [localText, setLocalText] = useState("");
   const sourcedText = usePromptText(p.draftSource);
   const text = p.draftSource ? sourcedText : (p.draftText ?? localText);
@@ -316,7 +335,7 @@ export default function Chat(p: {
   }
 
   function levelsFor(pv: string, modelId: string) {
-    return effortLevelsFor(providerInfo(pv), pv, modelId);
+    return effortLevelsFor(providerInfo(pv), modelId);
   }
 
   function effortFor(pv: string, modelId: string): string {
@@ -330,7 +349,8 @@ export default function Chat(p: {
   type ModelSelection = { provider: string; model: string; effort: string; permissionMode: string; fastMode: boolean };
   type StoredModelSelections = {
     activeProvider: string;
-    byProvider: Record<string, Omit<ModelSelection, "provider">>;
+    /** `permissionModeAt` : dernier choix de la fiche que ce champ a suivi. */
+    byProvider: Record<string, Omit<ModelSelection, "provider"> & { permissionModeAt?: number }>;
   };
   // Le provider et le choix modèle/effort appartiennent au chat. La clé projet
   // historique reste uniquement un repli de migration pour les fils qui n'ont
@@ -343,6 +363,7 @@ export default function Chat(p: {
   // Sélection en cours d'hydratation : empêche l'effet de sauvegarde d'écrire
   // momentanément le choix du fil précédent sous la clé du nouveau fil.
   const hydratedSelectionRef = useRef<{ key: string; value: ModelSelection; ready: boolean } | null>(null);
+  const composerKey = composerDraftKey(p.threadId, p.projectRoot ?? null);
   useEffect(() => {
     let saved: StoredModelSelections | null = null;
     const readSelections = (key: string): StoredModelSelections | null => {
@@ -377,7 +398,7 @@ export default function Chat(p: {
     if (!saved && p.threadId && p.projectRoot) {
       saved = readSelections(legacyProjectModelSelKey(p.projectRoot));
     }
-    const pv = p.threadProvider || saved?.activeProvider || p.defaults.defaultProvider;
+    const pv = answeringAgent(p.providers ?? [], p.threadProvider, saved?.activeProvider, p.defaults.defaultProvider);
     const providerSelection = saved?.byProvider[pv];
     // Le choix par défaut est un réglage, pas une pseudo-option du picker.
     // Matérialiser l'id résolu rend le modèle réel visible/coché dans le chat.
@@ -388,12 +409,15 @@ export default function Chat(p: {
       || p.defaults.defaultModel[pv]
       || providerInfo(pv)?.defaultModel
       || "";
+    // Un mode choisi sur une carte, par l'agent ou dans une autre fenêtre
+    // remplace celui que ce champ montrait.
+    const chosen = (p.chosenModeAt ?? 0) > (providerSelection?.permissionModeAt ?? 0) ? p.chosenMode : null;
     const next: ModelSelection = {
       provider: pv,
       model: m,
       effort: providerSelection?.effort ?? effortFor(pv, m),
       permissionMode: modePourFournisseur(
-        providerSelection?.permissionMode || p.defaults.defaultPermissionMode,
+        chosen || providerSelection?.permissionMode || p.defaults.defaultPermissionMode,
         providerInfo(pv)?.capabilities?.permissionModes,
       ),
       // Standard par défaut : seule une sélection Fast explicitement mémorisée
@@ -412,7 +436,7 @@ export default function Chat(p: {
     setEffort(next.effort);
     setFastMode(next.fastMode);
     setPermissionMode(next.permissionMode);
-  }, [p.defaults, p.projectRoot, p.providers, p.threadId, p.threadProvider, selectionKey]);
+  }, [p.defaults, p.projectRoot, p.providers, p.threadId, p.threadProvider, p.chosenMode, p.chosenModeAt, selectionKey]);
   // Mémoriser la sélection uniquement une fois l'hydratation du fil terminée.
   useEffect(() => {
     const hydrated = hydratedSelectionRef.current;
@@ -422,6 +446,7 @@ export default function Chat(p: {
       if (Object.keys(current).some((key) => current[key as keyof ModelSelection] !== hydrated.value[key as keyof ModelSelection])) return;
       hydrated.ready = true;
     }
+    noteMode(composerKey, permissionMode);
     try {
       const parsed = JSON.parse(localStorage.getItem(hydrated.key) ?? "null") as Partial<StoredModelSelections> | null;
       const byProvider = parsed?.byProvider && typeof parsed.byProvider === "object" ? parsed.byProvider : {};
@@ -429,41 +454,49 @@ export default function Chat(p: {
         activeProvider: provider,
         byProvider: {
           ...byProvider,
-          [provider]: { model, effort, permissionMode, fastMode },
+          [provider]: { model, effort, permissionMode, fastMode, permissionModeAt: p.chosenModeAt },
         },
       } satisfies StoredModelSelections));
     } catch {}
-  }, [selectionKey, provider, model, effort, fastMode, permissionMode]);
+  }, [selectionKey, composerKey, provider, model, effort, fastMode, permissionMode, p.chosenModeAt]);
+  /** Un mode choisi au cadenas vaut tout de suite : le serveur le garde dans la
+   *  fiche du chat et le dit à l'agent, même au milieu d'une réponse. */
+  function choosePermissionMode(mode: string) {
+    setPermissionMode(mode);
+    if (p.threadId) wsSend({
+      type: "setPermissionMode", threadId: p.threadId, permissionMode: mode,
+      permissionModeBeforePlan: modeBeforePlan(composerKey),
+    });
+  }
   const [selIdx, setSelIdx] = useState(0);
-  const [quote, setQuote] = useState<{ x: number; y: number; text: string; messageIndex: number | null } | null>(null);
+  const [quote, setQuote] = useThreadOverlay<{ x: number; y: number; text: string; messageIndex: number | null }>(p.threadId);
   const rev = useReviews(p.threadId);
   const [pasteView, setPasteView] = useState<{ name: string; text: string } | null>(null);
-  const [pinMenu, setPinMenu] = useState<{ index: number; x: number; y: number } | null>(null);
+  const [pinMenu, setPinMenu] = useThreadOverlay<{ index: number; x: number; y: number }>(p.threadId);
 
   // ---- annotations persistantes sur les réponses ----
   // Remplacent les anciennes marques Highlight / Underline : une annotation
   // sans commentaire fait le même travail (migrateMarks relit les deux).
-  const [marks, setMarks] = useState<Mark[]>([]);
-  const messagesRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<HTMLFormElement>(null);
+  // Celle qu'un message écrit a emportée quitte la liste.
+  const posedMarks = useSyncExternalStore(subscribeThreadMarks, () => threadMarks(p.threadId));
+  const marks = useMemo(() => undeliveredMarks(posedMarks, p.events), [posedMarks, p.events]);
   useEffect(() => {
-    if (!p.threadId) { setMarks([]); return; }
-    try {
-      setMarks(migrateMarks(JSON.parse(localStorage.getItem("atelier-studio.marks." + p.threadId) ?? "[]")));
-    } catch { setMarks([]); }
-  }, [p.threadId]);
-  function saveMarks(next: Mark[]) {
-    setMarks(next);
-    if (p.threadId) localStorage.setItem("atelier-studio.marks." + p.threadId, JSON.stringify(next));
-  }
-  const pendingAnnotations = useRef<Array<{threadId:string|null; block:string; marks:Mark[]; seen:number}>>([]);
-  useEffect(()=>{
-    const accepted=(block:string)=>p.events.filter(e=>e.kind==="user" && !(e.meta && "provisional" in e.meta && e.meta.provisional) && e.text?.includes(block)).length;
-    const delivered=pendingAnnotations.current.filter(item=>item.threadId===p.threadId && accepted(item.block)>item.seen);
-    if(!delivered.length)return;
-    pendingAnnotations.current=pendingAnnotations.current.filter(item=>!delivered.includes(item));
-    saveMarks(marks.filter(mark=>mark.color || !delivered.some(item=>item.marks.some(sent=>sent.text===mark.text && sent.note===mark.note))));
-  },[p.events,p.threadId]);
+    if (marks !== posedMarks) changeThreadMarks(p.threadId, (current) => undeliveredMarks(current, p.events));
+  }, [marks, posedMarks, p.events, p.threadId]);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const readerRef = useRef<ReaderScroll | null>(null);
+  const composerRef = useRef<HTMLFormElement>(null);
+  // Une annotation déjà partie avec un message que le serveur n'a pas encore
+  // écrit, ou qui attend dans « À suivre », ne repart pas avec le suivant. Elle
+  // reste posée dans la conversation : si le message revient, elle revient aussi.
+  const offeredMarks = useMemo(() => {
+    if (!marks.some((mark) => !mark.color)) return marks;
+    const leaving = [
+      ...(p.queuedTurns ?? []).map((turn) => turn.prompt),
+      ...p.events.flatMap((e) => e.kind === "user" && e.meta && "provisional" in e.meta ? [e.text] : []),
+    ];
+    return leaving.length ? marks.filter((mark) => mark.color || !annotationCarried(mark, leaving)) : marks;
+  }, [marks, p.events, p.queuedTurns]);
   // texte du message (user ou agent) qui contient le passage — sert à
   // photographier le contexte ~280 caractères de la fiche durable
   function findEventTextContaining(needle: string): string {
@@ -478,7 +511,10 @@ export default function Chat(p: {
     const txt = text.trim();
     if (!txt) return;
     const clean = note.trim();
-    saveMarks([...marks.filter((m) => m.text !== txt), clean ? { text: txt, kind: "an", note: clean } : { text: txt, kind: "an" }]);
+    changeThreadMarks(p.threadId, (current) => [
+      ...current.filter((m) => m.text !== txt),
+      { text: txt, kind: "an", ...(clean ? { note: clean } : {}), at: Date.now() },
+    ]);
     wsSend({
       type: "addHighlight",
       highlight: {
@@ -499,36 +535,21 @@ export default function Chat(p: {
   }
   function addTextHighlight(text:string,color:string){
     const txt=text.trim();if(!txt)return;
-    saveMarks([...marks.filter(m=>m.text!==txt),{text:txt,kind:"an",color}]);
-  }
-  // « Annoter et envoyer » : le ✓ range le commentaire et attend le prochain
-  // message ; ce geste-ci le pose à l'agent tout de suite. On ne rejoue PAS
-  // l'envoi ici — le composer est le seul à savoir résoudre le mode de suivi
-  // (steer/queue selon les capacités du provider) et le niveau de service
-  // Fast. On lui demande donc de se soumettre lui-même.
-  //
-  // Le rAF n'est pas cosmétique : `addAnnotation` passe par setMarks, donc
-  // `marks` — la liste que buildAnnotationBlock relit dans onSubmit — n'est à
-  // jour qu'APRÈS le rendu. Envoyer dans le même tour ferait partir le message
-  // avec l'annotation précédente et sans celle qu'on vient d'écrire.
-  function annotateAndSend(text: string, note: string) {
-    if (!text.trim()) return;
-    addAnnotation(text, note);
-    requestAnimationFrame(() => composerRef.current?.requestSubmit());
+    changeThreadMarks(p.threadId, (current) => [...current.filter((m) => m.text !== txt), { text: txt, kind: "an", color }]);
   }
   // retrait EXPLICITE (action nommée dans le popover, jamais silencieux) :
   // retire le mark local ET la fiche correspondante (match threadId+text+kind)
   function removeAnnotation(text: string) {
     const txt = text.trim();
     if (!txt) return;
-    saveMarks(marks.filter((m) => m.text !== txt));
+    changeThreadMarks(p.threadId, (current) => current.filter((m) => m.text !== txt));
     const match = p.highlights.find((h) => h.threadId === p.threadId && h.text === txt);
     if (match) wsSend({ type: "removeHighlight", id: match.id });
   }
   // « Tout retirer » de la liste du composer : même retrait explicite, en bloc
   function clearAnnotations() {
     const texts = new Set(marks.map((m) => m.text));
-    saveMarks([]);
+    changeThreadMarks(p.threadId, () => []);
     for (const h of p.highlights) {
       if (h.threadId === p.threadId && texts.has(h.text)) wsSend({ type: "removeHighlight", id: h.id });
     }
@@ -565,12 +586,11 @@ export default function Chat(p: {
   const [menuOpen, setMenuOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
-  const [goalOpen, setGoalOpen] = useState(false);
-  const [goalText, setGoalText] = useState("");
+  const [goalOpen, setGoalOpen] = useThreadState(p.threadId, false);
+  const [goalText, setGoalText] = useThreadState(p.threadId, "");
   // pastille goal fermée localement (clic corbeille) — un NOUVEAU goal
   // (clé objective|ts différente) la fait réapparaître
-  const [goalDismissed, setGoalDismissed] = useState<string | null>(null);
-  useEffect(() => { setGoalDismissed(null); }, [p.threadId]);
+  const [goalDismissed, setGoalDismissed] = useThreadState<string | null>(p.threadId, null);
 
   const [fallbackFavoriteModels, setFallbackFavoriteModels] = useState<Record<string, string[]>>({});
   const favoriteModels = p.defaults.favoriteModels ?? fallbackFavoriteModels;
@@ -629,12 +649,12 @@ export default function Chat(p: {
 
   // dismiss (clic extérieur, Escape, retour focus) : géré par Base UI dans
   // les Popover/DropdownMenu du composer — plus aucun listener window ici
-  const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
+  // Par rangée, pas par index : un historique tardif décale les index.
+  const [editing, setEditing] = useThreadState<{ key: string; text: string } | null>(p.threadId, null);
   const review = useReviewSession();
   const [toolDetails, setToolDetails] = useState<Record<string, boolean>>({});
-  const [openToolGroups, setOpenToolGroups] = useState<Set<string>>(new Set());
-  // plis « A travaillé Xm Ys » : tours terminés dont le détail est déplié
-  const [openFolds, setOpenFolds] = useState<Set<string>>(new Set());
+  const [openToolGroups, setOpenToolGroups] = useThreadState<OpenToolGroups>(p.threadId, {});
+  const folds = useWorkFolds(p.threadId);
 
   // « Add to chat » sur sélection de texte dans les messages
   function onMessagesMouseUp() {
@@ -690,24 +710,30 @@ export default function Chat(p: {
   // "/" accepté aussi en plein milieu du message (après un espace), comme "@"
   const slashMatch = /(^|\s)\/([\w:-]*)$/.exec(text);
   const atMatch = TYPED_MENTION.exec(text);
+  const slashOpen = slashMatch !== null;
+  useEffect(() => {
+    if (slashOpen) p.onSlashMenu?.(provider);
+  }, [slashOpen, provider]);
   if (slashMatch) {
     const q = slashMatch[2].toLowerCase();
     const slashBase = text.slice(0, slashMatch.index) + slashMatch[1];
-    const found = p.commands
-      .filter((command) => providerAllowsCommand(providerInfo(), command))
-      .filter((c) => c.name.toLowerCase().includes(q));
-    // Les commandes d'Atelier d'abord, qui disent ce qu'elles font, puis les
-    // compétences : la portée est un titre de groupe, pas un mot par rangée.
-    const groups = ([["atelier", "slash.section-atelier"], ["project", "slash.section-project"], ["user", "slash.section-user"]] as const)
-      .map(([scope, title]) => ({
-        section: t(title),
-        commands: found.filter((c) => (c.source === "project" || c.source === "user" ? c.source : "atelier") === scope),
-      }))
+    const agent = providerInfo();
+    const found = commandsFor(agent, p.commands).filter((c) => c.name.toLowerCase().includes(q));
+    // Les commandes d'Atelier d'abord, celles de l'agent, puis les compétences :
+    // la portée est un titre de groupe, pas un mot par rangée.
+    const titles: Record<string, string> = {
+      atelier: t("slash.section-atelier"),
+      ...(agent ? { [agent.id]: agent.label } : {}),
+      project: t("slash.section-project"),
+      user: t("slash.section-user"),
+    };
+    const groups = Object.entries(titles)
+      .map(([scope, section]) => ({ section, commands: found.filter((c) => (c.source in titles ? c.source : "atelier") === scope) }))
       .filter((group) => group.commands.length > 0);
     suggestions = groups.flatMap(({ section, commands }) => commands.map((c) => ({
       insert: `${slashBase}/${c.name} `,
       label: `/${c.name}`,
-      hint: slashCommandHint(c.name),
+      hint: slashCommandHint(c.name) ?? c.description ?? undefined,
       section: groups.length > 1 ? section : undefined,
     })));
   } else if (atMatch) {
@@ -865,15 +891,19 @@ export default function Chat(p: {
     for (const path of paths) p.onAttachPath?.(path as string);
   }
 
-  type EditEvent = Extract<AgentEvent, { kind: "edit" }>;
-
   const turnViewModels = React.useMemo(
     () => buildChatTurnViewModels(p.events, p.workingSince),
     [p.events, p.workingSince],
   );
-  // Appels refusés par l'utilisateur, et échecs qui ont arrêté le travail :
-  // les rangées d'outil s'en servent pour ne garder du rouge que là.
-  const toolVerdicts = useToolVerdicts(p.events, turnViewModels);
+  const projectedTimeline = React.useMemo(
+    () => projectChatTimeline(p.events, turnViewModels, folds.open, folds.held),
+    [folds.open, folds.held, p.events, turnViewModels],
+  );
+  // Reçus d'autorisation simples : fondus en bouclier dans la ligne de l'action.
+  const fused = React.useMemo(() => fuseApprovals(projectedTimeline), [projectedTimeline]);
+  // Appels refusés ou permis par l'utilisateur, et échecs qui ont arrêté le
+  // travail : les rangées d'outil s'en servent pour ne garder du rouge que là.
+  const toolVerdicts = useToolVerdicts(p.events, turnViewModels, fused.shields);
 
   // Tous les sous-agents du fil, du plus récent au plus ancien : le menu de
   // l'en-tête et la vue d'un agent lisent la même liste. Un agent revu à un
@@ -890,61 +920,12 @@ export default function Chat(p: {
       }
     }
     return agentsFromActions(actions).map((agent) => ({
-      agent: agentWithTranscriptState(agent, p.eventsByThreadId?.get(agent.threadId) ?? []),
+      agent: agentWithTurnState(agentWithTranscriptState(agent, p.eventsByThreadId?.get(agent.threadId) ?? []), toolVerdicts.idleAgents),
       latestTurn: inLatestTurn.has(agent.threadId),
     })).sort((a, b) => Number(b.latestTurn) - Number(a.latestTurn)
       || (b.agent.startTs ?? 0) - (a.agent.startTs ?? 0));
-  }, [p.events, p.eventsByThreadId, turnViewModels]);
+  }, [p.events, p.eventsByThreadId, turnViewModels, toolVerdicts]);
   const viewedAgent = viewedAgentId ? threadSubagents.find((entry) => entry.agent.threadId === viewedAgentId)?.agent ?? null : null;
-
-  const { mergedEdits, editTurns } = React.useMemo(() => {
-    const merged = new Map<number, EditEvent>();
-    const turnsWithEdits = new Set<number>();
-    for (const turn of turnViewModels) {
-      const files = new Map<string, { path: string; add: number | null; del: number | null; oldText?: string; newText?: string; unified?: string }>();
-      let lastEdit = -1;
-      let projectRoot: string | null | undefined;
-      let baseSha: string | null | undefined;
-      for (let index = turn.startIndex; index < turn.endIndex; index += 1) {
-        const event = p.events[index];
-        if (event.kind !== "edit") continue;
-        lastEdit = index;
-        projectRoot = event.projectRoot;
-        baseSha = event.baseSha ?? baseSha;
-        for (const file of event.files ?? []) {
-          const previous = files.get(file.path);
-          files.set(file.path, {
-            path: file.path,
-            add: file.add == null && previous?.add == null ? null : (previous?.add ?? 0) + (file.add ?? 0),
-            del: file.del == null && previous?.del == null ? null : (previous?.del ?? 0) + (file.del ?? 0),
-            // avant/après du provider (diff inline sans git). Ce sont des
-            // FRAGMENTS (old_string/new_string d'UNE édition) : croiser le
-            // vieux d'une édition avec le neuf d'une autre raconterait un
-            // faux diff — deux éditions du même fichier ⇒ pas de snippet,
-            // le clic retombe sur gitDiff qui dit vrai.
-            ...(previous == null
-              ? { oldText: file.oldText, newText: file.newText, unified: file.unified }
-              : {}),
-          });
-        }
-      }
-      if (lastEdit < 0) continue;
-      for (let index = turn.startIndex; index < turn.endIndex; index += 1) turnsWithEdits.add(index);
-      merged.set(lastEdit, {
-        kind: "edit",
-        projectRoot,
-        baseSha,
-        files: [...files.values()],
-        ts: (p.events[lastEdit] as EditEvent).ts,
-      });
-    }
-    return { mergedEdits: merged, editTurns: turnsWithEdits };
-  }, [p.events, turnViewModels]);
-
-  const projectedTimeline = React.useMemo(
-    () => projectChatTimeline(p.events, turnViewModels, openFolds),
-    [openFolds, p.events, turnViewModels],
-  );
 
   // Un seul format de durée dans tout le fil (« 44 s », « 3 min 47 s »).
   const fmtWorkDur = fmtClock;
@@ -956,16 +937,21 @@ export default function Chat(p: {
     return "id" in action && action.id ? String(action.id) : `event:${at}`;
   };
 
-  // Reçus d'autorisation simples : fondus en bouclier dans la rangée de l'action.
-  const fused = React.useMemo(() => fuseApprovals(projectedTimeline), [projectedTimeline]);
+  const edits = React.useMemo(() => placeEdits(p.events, turnViewModels), [p.events, turnViewModels]);
+  const repeatedTitles = React.useMemo(() => titresRepris(p.events), [p.events]);
   const renderedEvents = React.useMemo(() => {
     const rows: Array<
       ProjectedTimelineItem |
-      { type: "actions"; actions: ToolAction[]; index: number; key: string }
+      { type: "actions"; actions: ActivityAction[]; index: number; key: string }
     > = [];
-    const suppressDuplicateEditTool = (row: Extract<ProjectedTimelineItem, { type: "event" }>) =>
-      isSummarizableTool(row.event) && editTurns.has(row.index) &&
-      toolCategory(row.event.name, "detail" in row.event ? row.event.detail : undefined) === "edit";
+    // Déjà dit par une autre rangée : l'appel qui a fait cette modification, ou
+    // la pensée qui contient ce titre.
+    const isRepeated = (row: Extract<ProjectedTimelineItem, { type: "event" }>) =>
+      repeatedTitles.has(row.index) || edits.told.has(row.index);
+    const withEdit = (action: ToolAction, index: number): ActivityAction => {
+      const editEvent = edits.byCall.get(index);
+      return editEvent ? { ...action, editEvent } : action;
+    };
     // Les outils gardent leur position chronologique pendant le tour.
     // Le regroupement terminal est déjà porté par projectChatTimeline.
     const visibleTimeline = fused.rows;
@@ -976,12 +962,7 @@ export default function Chat(p: {
         continue;
       }
       const event = row.event;
-      if (suppressDuplicateEditTool(row)) {
-        continue;
-      }
-      if (event.kind === "edit") {
-        const merged = mergedEdits.get(row.index);
-        if (merged) rows.push({ ...row, event: merged });
+      if (isRepeated(row)) {
         continue;
       }
       if (!isSummarizableTool(event)) {
@@ -995,16 +976,18 @@ export default function Chat(p: {
         rows.push(row);
         continue;
       }
-      const actionRows = [{ action: event, index: row.index }];
+      const actionRows = [{ action: withEdit(event, row.index), index: row.index }];
       let nextOffset = offset + 1;
       while (nextOffset < visibleTimeline.length) {
         const next = visibleTimeline[nextOffset];
-        if (next.type !== "event" || !isSummarizableTool(next.event)) break;
-        if (isImageGenerationAction(next.event)) break;
-        if (!suppressDuplicateEditTool(next)) actionRows.push({ action: next.event, index: next.index });
+        if (next.type !== "event") break;
+        if (!isRepeated(next)) {
+          if (!isSummarizableTool(next.event) || isImageGenerationAction(next.event)) break;
+          actionRows.push({ action: withEdit(next.event, next.index), index: next.index });
+        }
         nextOffset += 1;
       }
-      const actions = distinctToolActions(actionRows.map(({ action }) => action));
+      const actions = distinctToolActions(actionRows.map(({ action }) => action)) as ActivityAction[];
       const firstIdentity = actionId(actionRows[0].action, actionRows[0].index);
       rows.push({
         type: "actions",
@@ -1015,24 +998,32 @@ export default function Chat(p: {
       offset = nextOffset - 1;
     }
     return groupAgentRows(groupActivityRows(rows), turnViewModels, p.events);
-  }, [editTurns, mergedEdits, p.events, fused, turnViewModels]);
+  }, [edits, p.events, fused, repeatedTitles, turnViewModels]);
+
+  // Le pli d'un tour attend si ce qu'il va avaler est sous les yeux : jusque-là
+  // le travail reste tel quel, sans même l'en-tête du pli, qui pousserait le
+  // texte lu. Décidé pendant le rendu : rien n'est démonté puis remonté.
+  const lastFold = turnViewModels[turnViewModels.length - 1]?.fold?.key ?? null;
+  const [settled, setSettled] = useState({ threadId: p.threadId, fold: lastFold });
+  if (settled.threadId !== p.threadId || settled.fold !== lastFold) {
+    setSettled({ threadId: p.threadId, fold: lastFold });
+    if (lastFold && settled.threadId === p.threadId) {
+      const kept = new Set(renderedEvents.map((row) => row.key));
+      const watched = readerRef.current?.onScreen() ?? [];
+      if (watched.some(({ dataset }) => dataset.rowKey && !kept.has(dataset.rowKey))) folds.hold(lastFold);
+    }
+  }
 
   // À la fin du tour, le pli se ferme TOUJOURS : le travail intermédiaire
   // (outils, narrations d'étape) se regroupe sous « A travaillé pendant… »,
-  // seule la réponse reste visible. Un détail d'outil ouvert pendant le tour
-  // garde son état (toolDetails) et réapparaît ouvert si l'on redéplie ;
-  // l'ancien transfert actif→terminal laissait tout déplié dès qu'on avait
-  // regardé une sortie en cours de route (Thierry 2026-09-10).
+  // seule la réponse reste visible (useWorkFolds). Un détail d'outil ouvert
+  // pendant le tour garde son état (toolDetails) et réapparaît ouvert si l'on
+  // redéplie ; l'ancien transfert actif→terminal laissait tout déplié dès qu'on
+  // avait regardé une sortie en cours de route (Thierry 2026-09-10).
 
-  // Copie + reverse O(n) du fil : mémoïsé, sinon chaque delta du stream
-  // re-parcourt tout l'historique pour retrouver le dernier goal.
-  const latestGoal = React.useMemo(
-    () => [...p.events].reverse().find((e): e is Extract<AgentEvent, { kind: "goal" }> => e.kind === "goal"),
-    [p.events],
-  );
+  const latestGoal = React.useMemo(() => currentGoal(p.events), [p.events]);
   const goalKey = latestGoal ? `${latestGoal.goal?.objective ?? ""}|${latestGoal.ts ?? ""}` : null;
-  const activeGoal = latestGoal && !latestGoal.cleared && goalKey !== goalDismissed
-    ? latestGoal.goal : null;
+  const activeGoal = goalKey !== goalDismissed ? latestGoal?.goal ?? null : null;
   const activeModelId = resolvedModelId(provider);
   const modelButtonLabel = activeModelId ? modelIdLabel(provider, activeModelId) : "";
   // popover de sélection : la sélection courante correspond-elle à un mark
@@ -1042,17 +1033,16 @@ export default function Chat(p: {
   const quoteAnnotated = !!quoteText && marks.some((m) => m.text === quoteText);
   const quoteCtx = quoteContext(quote, p.events, p.threadTitle ?? "");
 
-  function renderToolLine(e: Extract<AgentEvent, { kind: "tool" | "tool_update" }>, key: React.Key) {
+  // `bare` : le détail seul, quand la ligne juste au-dessus nomme déjà l'outil.
+  function renderToolLine(e: Extract<AgentEvent, { kind: "tool" | "tool_update" }>, key: React.Key, bare = false) {
     const pictures = imagePathsForActions([e]).map(pictureAt);
-    const receipt = e.kind === "tool_update" ? fused.shields.get(e.id) : undefined;
-    const authorized = receipt && t(receipt.title === "Exécution de commande" ? "interaction.cmd-allowed" : "interaction.req-allowed");
     const detailKey = `${p.threadId}:${actionId(e, Number(key) || 0)}`;
     if (pictures.length > 0 && e.kind === "tool_update") {
       if (isImageGenerationAction(e)) {
         return <div key={key} className="tool-image-deliverable"><PictureThumbs pictures={pictures} whole /></div>;
       }
       return <ToolOutputLine key={detailKey} event={e} expanded={toolDetails[detailKey]}
-        compact={p.defaults.transcriptView !== 'detaille'} authorized={authorized}
+        compact={p.defaults.transcriptView !== 'detaille'} bare={bare}
         preview={<PictureThumbs pictures={pictures} />}
         onExpandedChange={(expanded) => {
           setToolDetails(prev => ({ ...prev, [detailKey]: expanded }));
@@ -1089,7 +1079,7 @@ export default function Chat(p: {
       );
     }
     return <ToolOutputLine key={detailKey} event={e} expanded={toolDetails[detailKey]}
-      compact={p.defaults.transcriptView !== 'detaille'} authorized={authorized}
+      compact={p.defaults.transcriptView !== 'detaille'} bare={bare}
       onExpandedChange={(expanded) => {
         setToolDetails(prev => ({ ...prev, [detailKey]: expanded }));
       }} />;
@@ -1134,6 +1124,15 @@ export default function Chat(p: {
     videTop.current = null;
   });
 
+  // Un chat dont l'agent a quitté Atelier continue avec celui du composeur : la
+  // ligne d'avis le dit, et le prochain message ouvre la suite.
+  const notice = p.notice ?? (agentIsGone(p.threadProvider ?? "", p.providers ?? []) ? {
+    text: t("chat.agent-gone", {
+      next: providerInfo()?.label ?? providerName(provider),
+      agent: providerName(p.threadProvider ?? ""),
+    }),
+  } : null);
+
   return (
     <MdThreadContext.Provider value={p.threadId ?? null}>
     <ToolVerdictsContext.Provider value={toolVerdicts}>
@@ -1157,29 +1156,32 @@ export default function Chat(p: {
           events: p.events,
           workingSince: p.workingSince,
           latestTurnSettled: turnViewModels[turnViewModels.length - 1]?.lifecycle.state.kind === "terminal",
-          liveTokens: p.liveTokens ?? null,
-          liveNote: p.liveNote ?? null,
-          phase: turnViewModels[turnViewModels.length - 1]?.phase ?? "idle",
         }}
         rev={rev}
         list={{
-          renderedEvents, eventsByThreadId: p.eventsByThreadId, toolDetails, openFolds, setOpenFolds, openToolGroups, setOpenToolGroups,
+          renderedEvents, eventsByThreadId: p.eventsByThreadId, toolDetails, openFolds: folds.open, onToggleFold: folds.toggle,
+          openToolGroups, setOpenToolGroups,
           renderToolLine, fmtWorkDur, plugins: p.plugins ?? [], onOpenAgent: openAgent,
           delegates: p.linkedAgents, onOpenDelegate: p.onOpenLinkedAgent,
         }}
         msg={{
           editing, setEditing, pins: p.pins, onTogglePin: p.onTogglePin, onRevert: p.onRevert,
-          onEditSend: p.onEditSend, onFork: p.onFork, setPasteView, commands: p.commands,
+          onEditSend: (index, oldText, newText) => p.onEditSend(index, oldText, newText, {
+            provider, model, effort, permissionMode,
+            fastMode: provider === "codex" && fastMode && codexSupportsFastMode(resolvedModelId()),
+          }),
+          onFork: p.onFork, setPasteView, commands: p.commands,
           defaults: p.defaults, onQuote: p.onQuote,
         }}
-        scroll={{ messagesRef, onMessagesMouseUp }}
+        scroll={{ messagesRef, readerRef, onFollow: folds.letGo, onMessagesMouseUp }}
         working={{ onStop: p.onStop }}
         chapters={{ pinMenu, setPinMenu, onStylePin: p.onStylePin }}
         empty={{ onNewChat: p.onNewChat, onOpenProject: p.onOpenProject, home: p.home ?? null }}
-        selection={{ quote, setQuote, quoteAnnotated, quoteCtx, addAnnotation, addTextHighlight, annotateAndSend, removeAnnotation, marks }}
+        selection={{ quote, setQuote, quoteAnnotated, quoteCtx, addAnnotation, addTextHighlight, removeAnnotation, marks }}
       />
       <QueuedTurns
         turns={p.queuedTurns ?? []}
+        canSteer={p.canSteerQueued}
         onSteer={p.onSteerQueued ?? (() => {})}
         onEdit={p.onEditQueued ?? (() => {})}
         onRemove={p.onRemoveQueued ?? (() => {})}
@@ -1192,9 +1194,9 @@ export default function Chat(p: {
       {review && review.threadId === p.threadId && (
         <Suspense fallback={null}><ReviewStrip session={review} /></Suspense>
       )}
-      {p.notice && <ChatNotice key={p.notice.clientMessageId || p.notice.requestType || p.notice.kind || 'notice'} notice={p.notice} />}
+      {notice && <ChatNotice key={notice.clientMessageId || notice.requestType || notice.kind || 'notice'} notice={notice} />}
       <ChatComposer
-        scopeKey={`${p.projectRoot ?? ""}:${p.threadId ?? "home"}`}
+        scopeKey={composerKey}
         input={{
           text, setText, taRef, formRef: composerRef,
           suggestions, selIdx, setSelIdx, applySuggestion,
@@ -1203,7 +1205,8 @@ export default function Chat(p: {
         model={{
           provider, setProvider, model, setModel, effort, setEffort,
           fastMode, setFastMode,
-          permissionMode, setPermissionMode,
+          permissionMode, setPermissionMode, choosePermissionMode,
+          permissionGrants: p.permissionGrants, forgetGrant: p.onForgetGrant,
         }}
         menus={{
           plusOpen, setPlusOpen, menuOpen, setMenuOpen, effortOpen, setEffortOpen,
@@ -1219,7 +1222,7 @@ export default function Chat(p: {
           liveContext: p.liveContext,
           onOpenPaste: setPasteView,
           projectRoot: p.imageProjectRoot,
-          annotations: marks, onRemoveAnnotation: removeAnnotation, onClearAnnotations: clearAnnotations,
+          annotations: offeredMarks, onRemoveAnnotation: removeAnnotation, onClearAnnotations: clearAnnotations,
         }}
         kb={p.onKbChange ? {
           // sans thread actif (boot, accueil) : liaison « en attente » portée
@@ -1232,24 +1235,26 @@ export default function Chat(p: {
           usage: p.usage, disabled: p.disabled, workingSince: p.workingSince,
           onStop: p.onStop,
           // les annotations partent en tête du message PUIS sont consommées :
-          // la conversation garde la trace, le fil se nettoie (spec 2026-08-22)
-          onSubmit: (prompt, ...rest) => {
-            const block = buildAnnotationBlock(marks);
-            if(block) pendingAnnotations.current.push({threadId:p.threadId,block,marks:marks.filter(mark=>!mark.color),seen:p.events.filter(e=>e.kind==="user" && !(e.meta && "provisional" in e.meta && e.meta.provisional) && e.text?.includes(block)).length});
-            p.onSubmit(block ? `${block}\n\n${prompt}` : prompt, ...rest);
-
+          // la conversation garde la trace, le fil se nettoie (spec 2026-08-22).
+          // Une commande n'est pas un message, sauf l'objectif donné à Codex :
+          // elles attendent le suivant.
+          onSubmit: (prompt, provider, ...options) => {
+            const isolated = options[5];
+            const carries = !isolated
+              && (!parseNativeSlashCommand(prompt) || (provider === "codex" && goalInPrompt(prompt) !== null));
+            const block = carries ? buildAnnotationBlock(offeredMarks) : "";
+            return p.onSubmit(block ? `${block}\n\n${prompt}` : prompt, provider, ...options);
           },
           onOpenModelSettings: p.onOpenModelSettings,
           followUpMode: p.followUpMode ?? "queue",
           onFollowUpModeChange: p.onFollowUpModeChange,
-          // interception clear : fermeture optimiste de la pastille avant
-          // (et indépendamment de) l'écho goal/cleared du sidecar
-          onGoal: p.onGoal
-            ? (action, objective, status) => {
-                if (action === "clear") setGoalDismissed(goalKey);
-                p.onGoal!(action, objective, status);
-              }
-            : undefined,
+          // effacer ferme la barre sans attendre l'écho de Codex, si la
+          // demande est partie
+          onGoal: p.onGoal && ((action, objective, status) => {
+            const sent = p.onGoal!(action, objective, status);
+            if (action === "clear" && sent !== false) setGoalDismissed(goalKey);
+            return sent;
+          }),
           activeGoal,
           defaults: p.defaults,
           consigneDuFil: p.consigneDuFil ?? null,
@@ -1275,10 +1280,9 @@ export default function Chat(p: {
       {viewedAgent ? <SubagentView agent={viewedAgent}
         events={p.eventsByThreadId?.get(viewedAgent.threadId) ?? []}
         threadTitle={p.threadTitle || t("app.new-chat-title")}
-        onClose={() => setViewed(null)}
+        onClose={() => setViewedAgentId(null)}
         renderToolLine={renderToolLine} plugins={p.plugins ?? []} threadId={p.threadId}
-        hideThinking={p.defaults.transcriptView === "resume"}
-        thinkingCollapsed={p.defaults.transcriptView !== "reflexion" && p.defaults.transcriptView !== "detaille"} /> : null}
+        view={p.defaults.transcriptView} /> : null}
       </div>
     </div>
     </ToolVerdictsContext.Provider>

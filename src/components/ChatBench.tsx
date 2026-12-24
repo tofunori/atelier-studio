@@ -274,8 +274,7 @@ const ERROR: AgentEvent[] = [
   { kind: "user", text: "Relance l'extraction GEE MOD10A1 pour 2024.", ts: ts(500) } as AgentEvent,
   tool("e1", "Bash", "python extraction_gee_albedo.py --year 2024", "…", 4000, 490),
   tool("e2", "WebFetch", "earthengine.googleapis.com", "429 Too Many Requests", 1200, 480),
-  { kind: "error", message: "Quota Earth Engine dépassé (429) — reprise possible après 60 min." } as AgentEvent,
-  { kind: "done", ok: false, result: "Interrompu.", projectRoot: "/tmp/bench", filesChanged: [], usage: { context: 21000, output: 900, cost: 0.04, turns: 1 }, ts: ts(470) } as AgentEvent,
+  { kind: "error", message: "Quota Earth Engine dépassé (429) — reprise possible après 60 min.", stopped: false, projectRoot: "/tmp/bench", filesChanged: [], usage: { context: 21000, output: 900, cost: 0.04, turns: 1 }, ts: ts(470) } as AgentEvent,
 ];
 
 const MARKDOWN: AgentEvent[] = [

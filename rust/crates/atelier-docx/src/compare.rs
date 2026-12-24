@@ -169,6 +169,7 @@ pub fn between(old: &Side, new: &Side, voice: Voice) -> DocModel {
     DocModel {
         revision: b.revision.clone(),
         page: b.page.clone(),
+        compat: b.compat,
         paragraphs: body.out,
         tables: body.tables,
         // On n'écrit pas dans une version : pas de style à y proposer.

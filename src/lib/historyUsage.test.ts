@@ -24,6 +24,12 @@ describe("usageFromHistory", () => {
     expect(out).toEqual(expect.objectContaining({ context: 120, window: 200_000 }));
   });
 
+  it("un contexte vidé n'a plus rien dedans", () => {
+    const cleared = { kind: "tool", name: "__session-cleared" } as AgentEvent;
+    expect(usageFromHistory([usage(100, 200_000, "t1"), done(120, "t1"), cleared])).toBeNull();
+    expect(usageFromHistory([done(120, "t1"), cleared, done(30, "t2")])).toEqual(expect.objectContaining({ context: 30 }));
+  });
+
   it("n'attribue jamais la fenêtre d'un tour précédent au done suivant", () => {
     const out = usageFromHistory([usage(100, 200_000, "t1"), done(120, "t2")]);
     expect(out).toEqual(expect.objectContaining({ context: 120 }));

@@ -146,7 +146,7 @@ function createDocxModelApi() {
       if (start + remove > list.length) return null;
       next.tables = [...list.slice(0, start), ...insert, ...list.slice(start + remove)];
     }
-    for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles", "table_styles"]) {
+    for (const key of ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles"]) {
       if (key in d) next[key] = d[key];
     }
     next.revision = d.revision;
@@ -156,12 +156,12 @@ function createDocxModelApi() {
   // ---- ce qui a changé
   /** Le cadre d'une figure posée à côté du texte ; vide : le paragraphe suit les autres. */
   const frameOf = (p          ) => (p.frame && !p.cell ? JSON.stringify(p.frame) : "");
-  /** Rang où commence chaque bloc : un paragraphe, un tableau entier, ou une
-   *  figure et sa légende à côté du texte ; puis la fin. */
-  function blockStarts(list                     , end        )           {
+  /** Rang où commence chaque bloc, de `at` à `end` : un paragraphe, un tableau
+   *  entier, ou une figure et sa légende à côté du texte ; puis la fin. */
+  function blockStarts(list                     , at        , end        )           {
     const out           = [];
     let table = -1, frame = "";
-    for (let k = 0; k < end; k++) {
+    for (let k = at; k < end; k++) {
       const c = list[k].cell, f = frameOf(list[k]);
       if (c ? c[0] !== table : !f || f !== frame) out.push(k);
       table = c ? c[0] : -1;
@@ -169,6 +169,27 @@ function createDocxModelApi() {
     }
     out.push(end);
     return out;
+  }
+  /** Combien de paragraphes, en tête puis en queue, sont restés les mêmes
+   *  objets : presque tous, après une lettre. Chaque bout s'arrête entre deux
+   *  blocs, et avant un tableau qui a changé de forme. */
+  function untouched(P                     , N                     , pn        , nn        , sameTable                                        )                   {
+    const most = Math.min(pn, nn);
+    let table = -1, head = 0, tail = 0;
+    const still = (p          , n          ) => {
+      if (p !== n) return false;
+      const t = p.cell ? p.cell[0] : table;
+      if (t !== table && sameTable && !sameTable(t, t)) return false;
+      table = t;
+      return true;
+    };
+    while (head < most && still(P[head], N[head])) head++;
+    table = -1;
+    while (tail < most - head && still(P[pn - 1 - tail], N[nn - 1 - tail])) tail++;
+    const alone = (p          ) => !p.cell && !p.frame;
+    while (head && !alone(P[head - 1])) head--;
+    while (tail && !alone(P[pn - tail])) tail--;
+    return [head, tail];
   }
   /** Rangs de la plus longue suite croissante de `a` (les négatifs ne comptent pas). */
   function rising(a                   )              {
@@ -190,7 +211,8 @@ function createDocxModelApi() {
    *  `sameTable` : le tableau du rang donné, avant puis après, a-t-il gardé sa
    *  forme (largeurs, fusions, bordures) ? Sinon il se redessine en entier. */
   function hunks(P                     , N                     , pn = P.length, nn = N.length, sameTable                                        )             {
-    const a = blockStarts(P, pn), b = blockStarts(N, nn);
+    const [head, tail] = untouched(P, N, pn, nn, sameTable);
+    const a = blockStarts(P, head, pn - tail), b = blockStarts(N, head, nn - tail);
     const A = a.length - 1, B = b.length - 1;
     const shape = (x        , y        ) => {
       const p = a[x], n = b[y], len = a[x + 1] - p;

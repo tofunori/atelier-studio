@@ -605,6 +605,6 @@ mod tests {
         assert_eq!(absents, ["zotero"]);
 
         assert!(restriction_mcp("claude", &[], home.path(), codex.path(), None).is_none());
-        assert!(restriction_mcp("grok", &voulus, home.path(), codex.path(), None).is_none());
+        assert!(restriction_mcp("opencode", &voulus, home.path(), codex.path(), None).is_none());
     }
 }

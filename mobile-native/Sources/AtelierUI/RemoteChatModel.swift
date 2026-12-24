@@ -155,6 +155,8 @@ import SwiftUI
         NativeNotifications.received(thread: thread.id, title: thread.title, approval: true)
     }
     private var liveRows: [String: String] = [:]
+    /// Quand ce qui s'écrit a commencé, par rangée.
+    @ObservationIgnored private var liveStarts: [String: Int] = [:]
     private var completedTurns: Set<String> = []
     private var cachedTranscript: ChatTranscriptSnapshot?
     private var drafts: [String: String] = [:]
@@ -244,7 +246,7 @@ import SwiftUI
     var provider: Provider? { providers.first { $0.id == selected?.provider } }
     // The gateway currently accepts these provider IDs when creating a thread.
     var creationProviders: [Provider] {
-        providers.filter { $0.ok && ["claude", "codex", "grok", "opencode", "gemini"].contains($0.id) }
+        providers.filter { $0.ok && ["claude", "codex", "opencode", "antigravity"].contains($0.id) }
     }
     var title: String { selected?.title ?? "Conversations" }
 
@@ -508,10 +510,14 @@ import SwiftUI
         defer { if !["heartbeat", "usage"].contains(kind) { scheduleSave() } }
         let text = event["text"] as? String ?? event["message"] as? String ?? event["result"] as? String ?? ""
         if kind == "started" { if !completedTurns.contains(turn) { activeTurns.insert(turn); running = true }; return }
-        if kind == "done" {
+        let stopped = event["stopped"] as? Bool == true
+        if kind == "done" || (kind == "error" && stopped) {
             let wasRunning = running
             if meta["turnId"] == nil { completedTurns.formUnion(activeTurns); activeTurns.removeAll() }
             completedTurns.insert(turn); activeTurns.remove(turn); running = !activeTurns.isEmpty
+            // Une réponse arrêtée à la demande n’a pas échoué : ni erreur ni
+            // alerte. La file attend un geste, comme après « Arrêter » ici.
+            if stopped, wasRunning, let selected { pausedQueues.insert(selected.id) }
             // A completion can arrive while the socket is reconnecting or while
             // a send response is replayed. Publish the revision in both cases;
             // the document view uses it to refresh the remote file. Suppress
@@ -519,10 +525,10 @@ import SwiftUI
             // response.
             if wasRunning, !failedTurns.contains(turn) {
                 if replayingHistory {
-                    replayCompletionPending = true
+                    replayCompletionPending = replayCompletionPending || !stopped
                 } else {
                     completedResponse = UUID()
-                    if live, !isPreview, let selected {
+                    if live, !isPreview, !stopped, let selected {
                         NativeNotifications.received(thread: selected.id, title: selected.title)
                     }
                 }
@@ -543,20 +549,43 @@ import SwiftUI
             self.error = text.isEmpty ? "Le travail s’est interrompu. La file est en pause." : text
         }
         if ["heartbeat", "usage"].contains(kind) { return }
-        if ["delta", "stream_set", "streaming", "thinking_delta", "thinking_live"].contains(kind) {
+        if ["delta", "stream_set", "streaming", "thinking_delta", "thinking_set", "thinking_live"].contains(kind) {
             guard !completedTurns.contains(turn) else { return }
             activeTurns.insert(turn); running = true
             let thinking = kind.hasPrefix("thinking")
             let key = "\(turn):\(thinking ? "thinking" : "text")"
+            if text.isEmpty && kind.hasSuffix("_set") {
+                // Un début que l'agent abandonne sans le récrire se retire.
+                guard let id = liveRows.removeValue(forKey: key) else { return }
+                liveStarts[id] = nil
+                rows.removeAll { $0.id == id }
+                replayIndex?.synchronize(rows)
+                return
+            }
             let id = liveRows[key] ?? "stream:\(UUID().uuidString)"
             liveRows[key] = id
             if let index = replayRowIndex(id) {
                 if kind == "delta" || kind == "thinking_delta" { rows[index].text += text }
                 else { rows[index].text = text }
-            } else { rows.append(Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true)) }
+            } else {
+                // Arrivé en pleine réponse, on en reçoit les derniers mots, puis
+                // le Mac redit tout : ce qui a commencé avant se lit avant.
+                let row = Row(id: id, kind: thinking ? "thinking" : "text", text: text, turn: turn, isStreaming: true)
+                let start = event["ts"] as? Int ?? meta["ts"] as? Int
+                liveStarts[id] = start
+                if let start, let other = liveRows["\(turn):\(thinking ? "text" : "thinking")"],
+                   let otherStart = liveStarts[other], start < otherStart, let index = replayRowIndex(other) {
+                    rows.insert(row, at: index)
+                } else { rows.append(row) }
+            }
             return
         }
-        if kind == "user", let message = meta["messageId"] as? String { rows.removeAll { $0.id == "pending:\(message)" }; replayIndex?.synchronize(rows) }
+        if kind == "user", let message = meta["messageId"] as? String {
+            // Resté en attente pendant une réponse, un message est réinscrit
+            // dans le tour qui le prend : une seule bulle, à sa dernière place.
+            rows.removeAll { $0.id == "pending:\(message)" || ($0.kind == "user" && $0.messageID == message) }
+            replayIndex?.synchronize(rows)
+        }
         let label = text.isEmpty ? (event["name"] as? String ?? event["title"] as? String ?? kind) : text
         guard ["user", "text", "thinking", "error", "tool", "tool_update", "interaction", "edit"].contains(kind) else { return }
         let id = kind == "interaction", requestID = event["requestId"] as? String

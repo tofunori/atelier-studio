@@ -21,12 +21,14 @@ import { Dialog, DialogDescription, DialogFooter, DialogOverlay, DialogPortal, D
 import { Textarea } from "./shadcn/textarea";
 import { Button, CloseButton, CloseIcon, IconButton, InlineNotice, RowButton } from "./ui";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
+import { useAwaitedImages } from "../hooks/useAwaitedImages";
 import { useQuickAskBox } from "../hooks/useQuickAskBox";
 import { parseAnnotationBlock } from "../lib/annotations";
 import { agoText } from "../lib/dateText";
 import { t } from "../lib/i18n";
+import type { SavedImage } from "../lib/imageSaves";
 import { normalizeMathDelimiters } from "../lib/markdown";
-import { readPastedImages } from "../lib/pastedImages";
+import { pastedImages } from "../lib/pastedImages";
 import type { Picture } from "../lib/pictures";
 import { orderedVisibleProviders, type ProviderInfo } from "../lib/providers";
 import type { ResizeEdge } from "../lib/quickAskBox";
@@ -39,27 +41,25 @@ import { wsSend } from "../lib/wsBus";
 import "./QuickAsk.css";
 
 /** Capture collée : la vignette est immédiate, le chemin arrive du serveur. */
-type QaImage = { dataURL: string; path: string | null };
+type QaImage = { imageUrl: string; path?: string; saving?: boolean };
 type Quote = { x: number; y: number; text: string; msgIndex: number | null };
 
 const RESIZE_EDGES: ResizeEdge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 const INPUT_MAX = 220;
 const PROMOTE_TIMEOUT = 10_000;
 const SELECTION_KEY = "atelier-studio.qaSelection";
-const FIRST_SELECTION: QaSelection = { provider: "grok", model: "grok-4.6", effort: "high" };
 
 /** Le modèle du chat ouvert prime sur le dernier choix fait ici : une question
  *  sur une réponse ne change pas de cerveau en route. */
-function openingSelection(threadId: string | null | undefined): QaSelection {
+function openingSelection(threadId: string | null | undefined, defaultProvider = "claude"): QaSelection {
   const key = threadModelKey(threadId ?? null);
   const followed = key ? chatSelection(localStorage.getItem(key)) : null;
   if (followed) return followed;
   try {
     const saved = JSON.parse(localStorage.getItem(SELECTION_KEY) ?? "null");
-    return saved?.provider && saved?.model ? saved : FIRST_SELECTION;
-  } catch {
-    return FIRST_SELECTION;
-  }
+    if (saved?.provider && saved.model) return saved;
+  } catch { /* choix illisible : on repart de l'agent par défaut */ }
+  return { provider: defaultProvider, model: "", effort: "" };
 }
 
 /** D'où vient le passage cité : le fichier, sinon le chat, sinon l'auteur. */
@@ -85,6 +85,7 @@ export default function QuickAsk({
   providerOrder = [],
   hiddenProviders = [],
   customModels = [],
+  defaultProvider,
   defaultModels,
   defaultEfforts,
   modelEfforts,
@@ -93,6 +94,7 @@ export default function QuickAsk({
   onInject,
   onPromote,
   onPromoted,
+  saveImage,
   onSign,
 }: {
   minimized: boolean;
@@ -113,6 +115,7 @@ export default function QuickAsk({
   onPromote: (qaId: string, title: string) => boolean;
   /** le chat existe : l'ouvrir et refermer la fenêtre */
   onPromoted: (threadId: string) => void;
+  saveImage: (image: File) => Promise<SavedImage>;
   onSign?: (sign: QuickAskSign) => void;
 } & QaDefaults) {
   const mdPlugins = useMdPlugins();
@@ -121,6 +124,8 @@ export default function QuickAsk({
   const [text, setText] = useState(draft);
   const [ctx, setCtx] = useState<QaContext | null>(context ?? null);
   const [images, setImages] = useState<QaImage[]>([]);
+  const previews = useRef<string[]>([]);
+  useEffect(() => () => previews.current.forEach((url) => URL.revokeObjectURL(url)), []);
   // Scellé à chaque ouverture : une fenêtre qu'on invoque au clavier et qu'on
   // referme aussitôt ne garde pas une permission accordée la veille.
   const [search, setSearch] = useState(false);
@@ -129,7 +134,7 @@ export default function QuickAsk({
   const busy = askedAt != null;
   /** une réponse est arrivée pendant que la fenêtre était repliée */
   const [unseen, setUnseen] = useState(false);
-  const [wanted, setWanted] = useState(() => openingSelection(activeThreadId));
+  const [wanted, setWanted] = useState(() => openingSelection(activeThreadId, defaultProvider));
   const [recentsOpen, setRecentsOpen] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -143,7 +148,7 @@ export default function QuickAsk({
   const atBottom = useRef(true);
   const { box, startDrag, startResize } = useQuickAskBox(frameRef);
 
-  const defaults: QaDefaults = { defaultModels, defaultEfforts, modelEfforts };
+  const defaults: QaDefaults = { defaultProvider, defaultModels, defaultEfforts, modelEfforts };
   const catalog = orderedVisibleProviders(providers, { providerOrder, hiddenProviders }, wanted.provider)
     .filter((info) => info.ok)
     .map((info) => {
@@ -167,11 +172,13 @@ export default function QuickAsk({
     setUnseen(minimized);
   }
 
+  // Une capture sans chemin n'est pas encore écrite : la réponse passerait à
+  // côté. La question part d'elle-même quand elle l'est.
+  const awaitsImages = useAwaitedImages(qaId, images, ask);
+
   function ask() {
     const question = text.trim();
-    // Une capture sans chemin n'est pas encore écrite : la réponse passerait
-    // à côté.
-    if (!question || busy || promoting || images.some((image) => !image.path)) return;
+    if (!question || busy || promoting || awaitsImages(undefined)) return;
     const sent = wsSend({
       type: "quickAsk",
       qaId,
@@ -188,7 +195,7 @@ export default function QuickAsk({
     atBottom.current = true;
     setMsgs((prev) => [...prev, {
       role: "user", text: question, context: ctx ?? undefined,
-      images: images.length ? images.map((image) => image.dataURL) : undefined,
+      images: images.length ? images.map((image) => image.imageUrl) : undefined,
     }]);
     setText("");
     setCtx(null);
@@ -292,20 +299,8 @@ export default function QuickAsk({
       if (typed) setText((prev) => prev.trim() ? `${prev.trimEnd()}\n${typed}` : typed);
       focusInput();
     };
-    const onSaved = (e: Event) => {
-      const { path, dataURL } = (e as CustomEvent<{ path?: string; dataURL: string }>).detail;
-      const waiting = (image: QaImage) => image.path === null && image.dataURL === dataURL;
-      setImages((prev) => path
-        ? prev.map((image) => (waiting(image) ? { ...image, path } : image))
-        : prev.filter((image) => !waiting(image)));
-      if (!path) setFailure(t("context.paste-failed"));
-    };
     window.addEventListener("qa-add-context", onAdd);
-    window.addEventListener("qa-image-saved", onSaved);
-    return () => {
-      window.removeEventListener("qa-add-context", onAdd);
-      window.removeEventListener("qa-image-saved", onSaved);
-    };
+    return () => window.removeEventListener("qa-add-context", onAdd);
   }, []);
 
   // Un lien de la réponse ouvre son fichier sous la fenêtre : au centre, elle
@@ -359,13 +354,24 @@ export default function QuickAsk({
     focusInput();
   }
 
-  function pasteImages(event: ClipboardEvent) {
-    const found = readPastedImages(event.clipboardData, (dataURL) => {
-      setFailure(null);
-      setImages((prev) => [...prev, { dataURL, path: null }]);
-      window.dispatchEvent(new CustomEvent("qa-paste-image", { detail: { dataURL } }));
+  function attach(file: File) {
+    const pending: QaImage = { imageUrl: URL.createObjectURL(file), saving: true };
+    previews.current.push(pending.imageUrl);
+    const replace = (saved?: QaImage) =>
+      setImages((prev) => prev.flatMap((image) => image !== pending ? [image] : saved ? [saved] : []));
+    setImages((prev) => [...prev, pending]);
+    saveImage(file).then(({ path }) => replace({ imageUrl: pending.imageUrl, path }), (reason: Error) => {
+      replace();
+      setFailure(t("app.image-refused", { reason: reason.message }));
     });
-    if (found) event.preventDefault();
+  }
+
+  function pasteImages(event: ClipboardEvent) {
+    const found = pastedImages(event.clipboardData);
+    if (!found.length) return;
+    event.preventDefault();
+    setFailure(null);
+    found.forEach(attach);
   }
 
   function onInputKey(event: KeyboardEvent) {
@@ -496,8 +502,8 @@ export default function QuickAsk({
             )}
             {images.length > 0 && (
               <div className="chips-row context-pills" data-pictures="">
-                {images.map((image, index) => (
-                  <PicturePill key={index} picture={pastedPicture(image.dataURL)} data-pending={image.path ? undefined : ""}
+                {images.map((image) => (
+                  <PicturePill key={image.imageUrl} picture={pastedPicture(image.imageUrl)} aria-busy={image.saving}
                     onRemove={() => setImages((prev) => prev.filter((other) => other !== image))} />
                 ))}
               </div>
@@ -541,7 +547,7 @@ export default function QuickAsk({
               ) : (
                 <Button type="submit" variant="secondary" className="send"
                   aria-label={t("action.send")} title={t("action.send")}
-                  disabled={!text.trim() || images.some((image) => !image.path)}>
+                  disabled={!text.trim()}>
                   <ArrowUpIcon aria-hidden="true" />
                 </Button>
               )}

@@ -4,10 +4,10 @@
 import React, { useEffect, useRef, type MutableRefObject } from "react";
 import { BotIcon, ChartSplineIcon, PlugIcon } from "lucide-react";
 import { t } from "../../lib/i18n";
-import { readPastedImages } from "../../lib/pastedImages";
 import { ProviderIcon } from "../icons";
 import { FileTypeIcon } from "./toolPresentation";
 import { ANY_MENTION, isValidSkill, MENTION_PILL, mentionLabel, PILLS } from "./mentions";
+import { pastedImages } from "../../lib/pastedImages";
 import { InputGroupTextarea } from "../shadcn/input-group";
 
 export type Suggestion = {
@@ -84,7 +84,7 @@ export function PromptTextarea(p: {
   disabled: boolean;
   onStop: () => void;
   onAlternateSubmit?: () => void;
-  onPasteImage: (dataURL: string) => void;
+  onPasteImage: (image: File) => void;
   onPasteText: (text: string) => void;
 }) {
   const { text, setText, taRef, suggestions, selIdx, setSelIdx, applySuggestion } = p;
@@ -130,8 +130,10 @@ export function PromptTextarea(p: {
             if (bd) bd.scrollTop = e.currentTarget.scrollTop;
           }}
           onPaste={(e) => {
-            if (readPastedImages(e.clipboardData, p.onPasteImage)) {
+            const images = pastedImages(e.clipboardData);
+            if (images.length) {
               e.preventDefault();
+              images.forEach((image) => p.onPasteImage(image));
               return;
             }
             // long collage de texte → chip compact au lieu de gonfler le champ

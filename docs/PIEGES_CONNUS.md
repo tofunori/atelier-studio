@@ -929,7 +929,7 @@ Causes : deux alignements différents, l'un pour l'écran, l'autre pour savoir q
 écrit quoi ; un écart calculé en caractères, alors que deux figures commencent et
 finissent par les mêmes lignes ; tout le texte relu à chaque décision.
 
-**Règles** (réécrites le 2026-12-24 ; le détail de la revue d'un .tex est au §38)
+**Règles** (réécrites le 2026-12-24 ; le détail de la revue d'un .tex est au §39)
 - L'écran et le refus partent du même écart (`text_diff.ts`) : les lignes d'abord,
   les paragraphes ensuite, les mots seulement à l'intérieur d'un paragraphe
   (`passages.ts`). Deux alignements finissent toujours par se contredire.
@@ -1184,7 +1184,44 @@ Règles relevées dans LibreOffice sur des documents d'essai, pas vérifiées da
 Verrouillé par `docx_habillage.spec.ts` (dont soixante pages pleines d'images, et des
 gestes au hasard comparés à une page neuve), `docx_wrap.test.mts` et `docx_pages.test.mts`.
 
-## 38. La revue compare ton texte au même texte sans l'agent (2026-12-24)
+## 38. La page du Word est celle de Word : largeur, hauteur et espaces ne se devinent pas
+
+Vécu en comparant le Word d'Atelier à LibreOffice, ligne par ligne, sur quatorze documents
+d'essai : de 34 à 90 % des lignes y finissaient au même mot, de 93 à 100 % aujourd'hui (sauf
+en texte justifié). Les règles viennent de mesures faites dans Word par wordcraft (MIT ou
+Apache 2.0) ; elles n'ont pas été revérifiées ici dans Word lui-même.
+
+- **La hauteur d'une ligne vient de la police, pas du navigateur.** Elle se calcule dans
+  `docx_spacing.ts` à partir des mesures de la police (`layOf`), même quand cette police
+  manque sur la machine. `line-height:normal` donnerait un autre nombre dans chaque moteur.
+- **WebKit tronque la hauteur de chaque ligne au pixel entier.** À 100 %, une ligne de
+  Times 12 fait 18,4 px et en perd 0,4 : une ligne par feuille. La parade est dans
+  `docx_studio.css` (`--lh`, `--rest`, `--row`, `--rise`) : la ligne a une hauteur entière, et
+  le reste est rendu en soulevant ses lettres. Une règle `line-height` de plus dans la page
+  la casse.
+- **Un élément posé dans la ligne avec sa propre hauteur ouvre cette ligne**, même vide.
+  Exposant, appel de note, pastille d'une citation, équation : `line-height:0`.
+- **Le blanc d'un interligne multiple va sous les lettres**, celui d'un interligne fixe
+  au-dessus. La dernière ligne d'une feuille n'a besoin que de ses lettres, pas du blanc.
+- **`look.before` et `look.after` disent ce que le document écrit ; `spaceOf()` dit ce que
+  la page montre.** Entre deux paragraphes, Word garde le plus grand des deux espaces, aucun
+  entre deux du même style qui le demandent, et un paragraphe que la vue cache ne compte pas.
+  Le moteur (`spaces.rs`) et le panneau (`spacesOf`) rejouent les mêmes cas, dans
+  `tests/fixtures/espaces.json` : une règle qui change, change des deux côtés.
+- **En haut d'une feuille, l'espace avant disparaît**, sauf si le paragraphe commence par un
+  saut de page, ou s'il porte « saut de page avant » dans un document d'avant Word 2013
+  (`compat.mode` sous 15).
+- **Word ne rapproche deux lettres (AV) que si le document le demande.** Les navigateurs le
+  font toujours : `font-kerning:none`, puis `normal` là où `w:kern` le dit.
+- **WebKitGTK arrondit la largeur de chaque lettre au pixel** (relevé en 2.52.6, aucun réglage
+  n'y change rien). Sous Linux, une ligne peut donc finir à un autre mot, et le même document
+  compter 326 feuilles à un zoom et 331 au suivant. Aucun essai ne doit compter les feuilles
+  de deux zooms dans un texte qui se replie seul.
+
+Verrouillé par `docx_fidele.spec.ts` (hauteurs en points, dans les deux moteurs),
+`docx_spacing.test.mts` et `spaces.rs`.
+
+## 39. La revue compare ton texte au même texte sans l'agent (2026-12-24)
 
 Symptômes : trois paragraphes retouchés de suite ne faisaient qu'un passage, à
 prendre ou à refuser en bloc. Ce que Thierry tapait pendant une revue s'y montrait
@@ -1244,7 +1281,7 @@ Pour vérifier : `review_authors.test.mts` (histoires à deux, au hasard),
 `latex_review_list.spec.ts`. Quand un cas échoue, écrire d'abord à
 la main ce que le texte devrait être : l'attente se trompe aussi souvent que le code.
 
-## 39. Un changement se retrouve sur la page du PDF par ce qui y est imprimé (2026-12-24)
+## 40. Un changement se retrouve sur la page du PDF par ce qui y est imprimé (2026-12-24)
 
 SyncTeX ne connaît que des lignes de la source, et le PDF date de la dernière
 compilation : ni l'un ni l'autre ne dit où sont les trois mots neufs. On compare donc
@@ -1289,7 +1326,7 @@ Pour vérifier : `page_marks.test.mts` (des pages composées comme pdf.js les re
 d'essai aux phrases répétées pousse à refuser, de la vraie prose pousse à accepter. Il
 faut les deux, avec de vraies compilations.
 
-## 40. L'aperçu au survol : une clé, sa fiche, et l'infobulle de CodeMirror (2026-12-24)
+## 41. L'aperçu au survol : une clé, sa fiche, et l'infobulle de CodeMirror (2026-12-24)
 
 La souris posée sur une citation ou un renvoi ouvre une fiche (`cm6/link_hover.ts`) ; ce
 qu'elle dit vient de la page (`StudioLinks`, `reference_preview.ts`). La clé se lit dans le
@@ -1324,7 +1361,7 @@ sans un mot sur le macOS le plus ancien qu'on accepte.
 Pour vérifier : `reference_keys.test.mts`, `reference_preview.test.mts`,
 `latex_hover.spec.ts` (vraie souris), `latex_suggestions.spec.ts`.
 
-## 41. Une faute de compilation : ce que TeX a dit, et où elle est vraiment (2026-12-24)
+## 42. Une faute de compilation : ce que TeX a dit, et où elle est vraiment (2026-12-24)
 
 `tex_log.rs` lit les journaux ; `tex_fault.rs` relit les sources et dit chaque message en
 français, avec le mot en cause, sa place et sa correction. La page montre la liste

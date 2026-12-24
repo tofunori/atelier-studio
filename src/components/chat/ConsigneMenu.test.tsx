@@ -82,7 +82,7 @@ describe("ConsigneMenu", () => {
   });
 
   it("est éteint sur un CLI sans mécanisme prévu", () => {
-    render(<ConsigneMenu {...base} provider="grok" actif={null} />);
+    render(<ConsigneMenu {...base} provider="mon-modele" actif={null} />);
     expect(screen.getByLabelText("Spécialiste du chat")).toHaveAttribute("disabled");
   });
 

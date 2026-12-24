@@ -57,7 +57,26 @@
 
 
 
-/** Feuille, en px : hauteur, intervalle entre deux feuilles, marges du haut et du bas. */
+
+
+
+
+
+
+
+/** Ce que Word donne à une ligne ordinaire d'un paragraphe, en px : `high`, sa hauteur ;
+ *  `need`, ce qui doit en tenir au bas d'une feuille (d'un interligne double, le
+ *  texte seul) ; `ink`, la hauteur que le navigateur donne à ses lettres, posées
+ *  à `due` px sous le haut de la ligne. Et les espaces du paragraphe. */
+
+/** Lignes d'un paragraphe, depuis son haut. `tops` : leur haut, à l'écran ;
+ *  `ink` : celui de leurs lettres ordinaires, NaN sans lettres. Sans les
+ *  arrondis du navigateur, `fit` : [haut, bas de ce qui doit tenir, haut…], et
+ *  `lost` : ce que ces arrondis ont pris au paragraphe. */
+
+/** Feuille, en px : hauteur, intervalle entre deux feuilles, marges du haut et du
+ *  bas. `old` : la mise en page de Word d'avant 2013, où un « saut de page
+ *  avant » garde l'espace avant de son paragraphe. */
 
 /** Coupure : avant le bloc `b` (`line` 0) ou avant une de ses lignes ; `h` :
  *  hauteur de l'intervalle, dont `head`, au bas, pour l'en-tête de tableau répété. */
@@ -96,7 +115,11 @@ function createDocxPagesApi() {
     /** En-tête de tableau répété en haut de la feuille courante (px). */
     let over = 0;
     let force = false;
-    const topAt = (b        ) => blocks[b].y + shift[b];
+    // Haut de chaque bloc si rien n'était arrondi au-dessus de lui.
+    const ys = new Float64Array(n);
+    let lost = 0;
+    for (let b = 0; b < n; b++) { ys[b] = blocks[b].y + lost; lost += blocks[b].lost || 0; }
+    const topAt = (b        ) => ys[b] + shift[b];
     const airOf = (b        , line        ) => blocks[b].air?.find((x) => x[0] === line)?.[1] || 0;
     const turn = (to        ) => { if (to > page) { page = to; over = 0; } };
     // Le bloc ouvre-t-il la feuille courante ?
@@ -105,12 +128,12 @@ function createDocxPagesApi() {
     // ne sépare pas un titre du texte qu'il garde avec lui.
     const hidden = (b        ) => !blocks[b].h && !blocks[b].lines.length;
     // Pousse le bloc `b`, et ce qui part avec lui, en haut de la feuille
-    // suivante. Comme dans Word, un saut naturel (`free`) y fait disparaître
-    // l'espace avant et y répète l'en-tête du tableau.
-    const push = (b        , free         ) => {
+    // suivante. L'espace avant n'y paraît pas, sauf si `keeps` ; un saut naturel
+    // (`free`) y répète l'en-tête du tableau.
+    const push = (b        , free         , keeps = false) => {
       const bl = blocks[b];
       over = free && bl.head && bl.head + bl.h <= room ? bl.head : 0;
-      const h = snap(topOf(page + 1) + over - (free ? bl.before : 0) - (bl.y - bl.lead - airOf(b, 0) + shift[b]));
+      const h = snap(topOf(page + 1) + over - (keeps ? 0 : bl.before) - (ys[b] - bl.lead - airOf(b, 0) + shift[b]));
       cuts.push(over ? { b, line: 0, h, head: over } : { b, line: 0, h });
       sum = shift[b] + h;
       shift[b] = sum;
@@ -126,7 +149,7 @@ function createDocxPagesApi() {
       while (tail + 1 < n && chained(tail, box) && (hidden(tail + 1) || blocks[tail + 1].box === box)) tail++;
       const t = blocks[tail], lines = t.lines;
       const reach = lines.length ? lines[Math.min(lines.length - 1, 3)] : t.h;
-      return t.y + reach - blocks[head].y > room;
+      return ys[tail] + reach - ys[head] > room;
     };
     /** Premier bloc à changer de feuille avec `b` : ceux qu'on garde avec le suivant. */
     const chainOf = (b        ) => {
@@ -155,12 +178,14 @@ function createDocxPagesApi() {
         force = false;
         continue;
       }
-      const lines = bl.lines, m = lines.length >> 1;
+      const lines = bl.fit || bl.lines, m = lines.length >> 1;
       if (!m) continue;
+      // Mesurées à l'écran, les lettres ne sont justes qu'à un demi-pixel près.
+      const play = bl.fit ? 0.05 : 0.5;
       // Du haut du bloc, pas de sa première ligne : un grand espace avant la
       // posait sur la feuille d'après sans que rien ne l'y ait poussée.
       turn(pageAt(topAt(b)));
-      if ((force || (bl.fresh && b > 0)) && !opens(b)) push(b, false);
+      if ((force || (bl.fresh && b > 0)) && !opens(b)) push(b, false, !force && sheet.old);
       force = false;
       if (bl.sent === 0 && !gone.has(b) && !opens(b)) {
         gone.add(b);
@@ -170,6 +195,8 @@ function createDocxPagesApi() {
           if (k !== b) { b = k - 1; continue; }
         }
       }
+      /** Espace avant qui attend le texte, après un saut en tête. */
+      const late = bl.late ? bl.before : 0;
       let i = 0;
       // Première ligne du bloc posée sur la feuille courante.
       let head = 0;
@@ -177,14 +204,14 @@ function createDocxPagesApi() {
       // Mieux habillé sur la feuille suivante, le texte peut tenir en moins de lignes.
       let sent = Math.min(bl.sent || 0, m - 1);
       while (i < m) {
-        const top = bl.y + sum + lines[2 * i], bottom = bl.y + sum + lines[2 * i + 1];
+        const top = ys[b] + sum + lines[2 * i], bottom = ys[b] + sum + lines[2 * i + 1] - (i ? 0 : late);
         // On ne passe à la feuille suivante sans coupure qu'après une ligne plus
         // haute que la feuille, jamais par la seule grandeur d'un interligne.
-        const on = i && bl.y + sum + lines[2 * i - 1] > bottomOf(page) + 0.5 ? pageAt(top) : page;
+        const on = i && ys[b] + sum + lines[2 * i - 1] > bottomOf(page) + 0.5 ? pageAt(top) : page;
         if (on > page) { turn(on); head = i; }
         const must = i > 0 && !!bl.forced && bl.forced.includes(i), out = i > 0 && i === sent;
         if (out) sent = 0;
-        if (!must && !out && bottom <= bottomOf(page) + 0.5) { i++; continue; }
+        if (!must && !out && bottom <= bottomOf(page) + play) { i++; continue; }
         let at = i;
         if (!must) {
           if (bl.whole) at = 0;
@@ -209,8 +236,8 @@ function createDocxPagesApi() {
         if (at <= head && !must) at = i;
         if (at <= head && !must) { i++; continue; }
         const lt = lines[2 * at], lb = lines[2 * at + 1];
-        const lead = Math.max(0, ((bl.lh || lb - lt) - (lb - lt)) / 2);
-        const h = snap(topOf(page + 1) - (bl.y + sum + lt - lead - airOf(b, at)));
+        const lead = bl.fit ? 0 : Math.max(0, ((bl.lh || lb - lt) - (lb - lt)) / 2);
+        const h = snap(topOf(page + 1) + (at === 1 ? late : 0) - (ys[b] + sum + lt - lead - airOf(b, at)));
         cuts.push({ b, line: at, h });
         sum += h;
         page++;
@@ -220,7 +247,25 @@ function createDocxPagesApi() {
       }
       if (!again && bl.tail) force = true;
     }
-    return { cuts, shift, total: sum, pages: pageAt(Math.max(0, end + sum - 1)) + 1 };
+    const pages = pageAt(Math.max(0, end + lost + sum - 1)) + 1;
+    // À l'écran, un intervalle rend aussi ce que les arrondis ont pris depuis la
+    // coupure d'avant : chaque feuille commence juste à sa place.
+    let ideal = 0, real = 0, k = 0;
+    const set = (c         , gone        ) => {
+      ideal += c.h;
+      c.h = snap(gone + ideal - real);
+      real += c.h;
+    };
+    for (let b = 0; b < n; b++) {
+      const { y, fit, tops } = blocks[b], gone = ys[b] - y;
+      while (cuts[k]?.b === b && !cuts[k].line) set(cuts[k++], gone);
+      shift[b] = real;
+      for (; cuts[k]?.b === b; k++) {
+        const { line } = cuts[k];
+        set(cuts[k], gone + (fit && tops ? fit[2 * line] - tops[line] : 0));
+      }
+    }
+    return { cuts, shift, total: real, pages };
   }
 
   /** Lignes affichées, depuis les morceaux de texte relevés dans l'ordre :
@@ -236,6 +281,61 @@ function createDocxPagesApi() {
       } else out.push(frags[k], frags[k + 1]);
     }
     return out;
+  }
+
+  /** Lignes d'un paragraphe haut de `h`, sans les arrondis du navigateur.
+   *  `lines` : celles de `linesFrom(frags)`. La page tient au dixième de point :
+   *  une feuille de 648 points porte 46 lignes simples de Times 12, la 47e
+   *  dépasse d'un demi-point ; des lettres relevées au pixel près l'acceptaient. */
+  function trueLines(frags                   , lines                   , h        , pitch           )            {
+    const { high, need, due, ink, before, after } = pitch;
+    const m = lines.length >> 1, room = h - before - after;
+    const tops           = [], fit           = [];
+    if (!m) return { tops, ink: [], fit, lost: 0 };
+    // Rien que des lignes ordinaires : elles se comptent.
+    if (Math.abs(room - m * high) < m / 60 + 0.1) {
+      const step = room / m;
+      // Un exposant dépasse un peu : la ligne qui n'en a pas dit où sont les lettres.
+      let rise = -Infinity;
+      for (let i = 0; i < m; i++) rise = Math.max(rise, lines[2 * i] - i * step);
+      for (let i = 0; i < m; i++) {
+        tops.push(before + i * step);
+        fit.push(before + i * high, before + i * high + need);
+      }
+      return { tops, ink: tops.map((_, i) => rise + i * step), fit, lost: m * high - room };
+    }
+    // Une équation, un dessin, un mot d'un autre corps : chaque ligne se
+    // retrouve d'après ses lettres ordinaires.
+    const base = new Array        (m).fill(NaN);
+    for (let k = 0, i = -1, low = 0; k + 1 < frags.length; k += 2) {
+      const a = frags[k], b = frags[k + 1];
+      if (i >= 0 && (a + b) / 2 < low) low = Math.max(low, b); else { i++; low = b; }
+      if (Number.isNaN(base[i]) && Math.abs(b - a - ink) < 1.01) base[i] = a;
+    }
+    const near = (v        ) => Math.abs(v - due) < 1.5;
+    const first = base[0] - before, last = base[m - 1] - (before + room - high);
+    const rise = near(first) ? first : near(last) ? last : due;
+    const slack = Math.max(1.5, ink / 8);
+    /** Rien n'y dépasse des lettres ordinaires. */
+    const plain = (i        ) => lines[2 * i] > base[i] - slack && lines[2 * i + 1] < base[i] + ink + slack;
+    for (let i = 0; i < m; i++) {
+      const y = !i ? before
+        : plain(i) ? base[i] - rise
+        : plain(i - 1) ? tops[i - 1] + high
+        : Number.isNaN(base[i]) ? lines[2 * i] : Math.min(lines[2 * i], base[i] - rise);
+      tops.push(i ? Math.max(tops[i - 1], y) : y);
+    }
+    let y = before;
+    for (let i = 0; i < m; i++) {
+      const real = (i + 1 < m ? tops[i + 1] : before + room) - tops[i];
+      const full = Math.abs(real - high) < 1.01 ? high : real;
+      // Une ligne de texte n'a que lui à faire tenir, quoi qu'un objet écarte sous
+      // elle. Une autre, tout ce qui s'y trouve, à la hauteur où Word le pose.
+      const low = lines[2 * i + 1] - tops[i] + (Number.isNaN(base[i]) ? 0 : due - rise);
+      fit.push(y, y + Math.min(full, plain(i) ? need : Math.max(need, low)));
+      y += full;
+    }
+    return { tops, ink: base, fit, lost: y - before - room };
   }
 
   /** Sauts forcés d'un bloc, aux hauteurs `ys` : les lignes qu'ils envoient à
@@ -269,5 +369,5 @@ function createDocxPagesApi() {
     return { back, room: text - start + back };
   }
 
-  return { cut, linesFrom, forcedLines, snap, numSpot };
+  return { cut, linesFrom, trueLines, forcedLines, snap, numSpot };
 }

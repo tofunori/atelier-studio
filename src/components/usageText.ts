@@ -17,7 +17,7 @@ const FR = french({
   models: "Modèles, aujourd’hui",
   output: "tokens écrits",
   silent: (names: string): string => `Quota non communiqué : ${names}`,
-  empty: "Aucun quota pour l’instant. Il apparaît après un premier échange avec Claude, Codex ou Grok.",
+  empty: "Aucun quota pour l’instant. Il apparaît après un premier échange avec Claude ou Codex.",
 });
 
 const EN: typeof FR = {
@@ -34,7 +34,7 @@ const EN: typeof FR = {
   models: "Models, today",
   output: "tokens written",
   silent: (names) => `Quota not reported: ${names}`,
-  empty: "No quota yet. It shows up after a first exchange with Claude, Codex or Grok.",
+  empty: "No quota yet. It shows up after a first exchange with Claude or Codex.",
 };
 
 export const usageText = () => (getResolvedLanguage() === "en" ? EN : FR);

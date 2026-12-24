@@ -393,11 +393,12 @@ fn la_seance_annule_une_liste_et_rend_les_numeros_qui_changent() {
     let mut s = Session::open(&path).unwrap();
     let me = sig("Thierry");
     s.apply(None, &json!({"op": "list", "paragraphs": ["p0", "p1", "p2"], "set": "number"}), false, &me).unwrap();
-    // Un élément retiré au milieu : le suivant change aussi de numéro.
+    // Un élément retiré au milieu part seul ; le suivant change de numéro.
     let a = s.apply(None, &json!({"op": "list", "paragraphs": ["p1"], "set": "off"}), false, &me).unwrap();
     let sent = a.delta["paragraphs"]["insert"].as_array().unwrap();
-    assert_eq!(sent.last().unwrap()["num"]["label"], "2.");
-    assert!(sent[sent.len() - 2].get("num").is_none_or(|n| n.is_null()));
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].get("num").is_none_or(|n| n.is_null()));
+    assert_eq!(a.delta["labels"][0].as_array().unwrap()[..2], [json!(2), json!("2.")]);
     s.flush().unwrap();
     let mut d = Docx::from_bytes(std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(labels(&mut d), ["1.", "-", "2."]);

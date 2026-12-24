@@ -74,6 +74,7 @@ struct ChatActivityPresentation {
     var inProgress: Bool { turnRunning && (row.isStreaming || ["inprogress", "in_progress", "running", "pending"].contains(row.toolStatus.lowercased())) }
     var category: (title: String, symbol: String) {
         if row.toolName == "__steered" || row.text == "__steered" { return ("Réorienté", "arrow.turn.up.right") }
+        if row.toolName == "__session-restored" { return ("Conversation reprise", "arrow.counterclockwise") }
         if row.kind == "interaction" { return (row.resolved ? "Confirmation traitée" : "Votre accord est nécessaire", "hand.raised") }
         if row.kind == "thinking" || row.toolName.hasPrefix("__thinking") { return ("Réflexion", "sparkle") }
         let name = (row.toolName.isEmpty ? row.text : row.toolName).lowercased()
@@ -95,6 +96,7 @@ struct ChatActivityPresentation {
     }
     var summary: String {
         if row.toolName == "__steered" || row.text == "__steered" { return "Réorienté" }
+        if row.toolName == "__session-restored" { return "Conversation reprise avec son historique" }
         if row.kind == "thinking" { return row.text }
         if let path = row.changes.first?.path { return "Modification de " + path + (row.changes.count > 1 ? " (+\(row.changes.count - 1))" : "") }
         let fields = row.toolFields ?? [:]

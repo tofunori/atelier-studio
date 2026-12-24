@@ -11,6 +11,7 @@ mod journal;
 mod ledger;
 mod memories;
 pub mod pdf_annots;
+pub mod process;
 pub mod tex_revisions;
 mod receipts;
 mod reviews;
@@ -23,7 +24,7 @@ pub use agent_mailbox::{AgentMailboxStore, MailboxMessage};
 pub use automations::{Automation, AutomationRun, AutomationStore};
 pub use context_projection::{build_child_envelope, project_events};
 pub use highlights::{Highlight, HighlightStore};
-pub use journal::{HarnessJournal, JournalError};
+pub use journal::{CutAt, HarnessJournal, JournalError};
 pub use ledger::{append_ledger, get_all_ledgers, get_ledger, project_id, slug_for};
 pub use memories::{
     fold as fold_memory_text, ImportReport, ImportedMemory, Memory, MemoryOrigin, MemoryQuery,

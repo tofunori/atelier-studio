@@ -97,6 +97,10 @@
       "output": "gallery/assets/docx_model.js"
     },
     {
+      "source": "gallery/src/browser/docx_spacing.ts",
+      "output": "gallery/assets/docx_spacing.js"
+    },
+    {
       "source": "gallery/src/browser/docx_pages.ts",
       "output": "gallery/assets/docx_pages.js"
     },

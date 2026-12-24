@@ -156,7 +156,7 @@ async fn serve(
                 let local = match method {
                     "initialize" => Some(json!({"jsonrpc":"2.0", "id":id, "result":{
                         "protocolVersion":params.get("protocolVersion").cloned().unwrap_or(json!("2024-11-05")),
-                        "capabilities":{"tools":{}}, "serverInfo":{"name":"atelier-sessions","version":env!("CARGO_PKG_VERSION")}}})),
+                        "capabilities":{"tools":{}}, "serverInfo":{"name":atelier_protocol::outils_atelier::SERVEUR,"version":env!("CARGO_PKG_VERSION")}}})),
                     "ping" => Some(json!({"jsonrpc":"2.0","id":id,"result":{}})),
                     "tools/list" => Some(json!({"jsonrpc":"2.0","id":id,"result":{"tools":all_tool_definitions()}})),
                     "tools/call" => None,

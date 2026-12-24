@@ -41,14 +41,14 @@ export const float = ({x = 0, y, w, h, way = 'square', align}: {x?: number; y: n
 };
 export {run};
 
-/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. */
-export function pack(body: string[], notes: string[] = []): Buffer {
+/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. `mode` : 15 depuis Word 2013. */
+export function pack(body: string[], notes: string[] = [], mode = 15): Buffer {
   let ids = 0;
   const own = (xml: string) => xml.replace(/<w:p>/g, () => `<w:p w14:paraId="${(++ids).toString(16).padStart(8, '0').toUpperCase()}">`).replace(/<wp:docPr id="0"/g, () => `<wp:docPr id="${++ids}"`);
   const parts: [string, string][] = [
     ['word/document.xml', `<w:document ${NS}><w:body>${own(body.join(''))}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`],
     ['word/styles.xml', `<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`],
-    ['word/settings.xml', `<w:settings ${NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`],
+    ['word/settings.xml', `<w:settings ${NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`],
   ];
   if (notes.length) parts.push(['word/footnotes.xml', `<w:footnotes ${NS}>${own(notes.map((n, k) => `<w:footnote w:id="${k + 1}">${n}</w:footnote>`).join(''))}</w:footnotes>`]);
   const rels = [['rId1', 'styles', 'styles.xml'], ['rId2', 'settings', 'settings.xml'], ['rId9', 'image', 'media/i.png'], ...(notes.length ? [['rId3', 'footnotes', 'footnotes.xml']] : [])]
@@ -68,7 +68,7 @@ export function pack(body: string[], notes: string[] = []): Buffer {
 
 export type Desk = {
   /** Écrit ce document dans le projet et l'ouvre, toujours au même zoom. */
-  open: (body: string[], notes?: string[]) => Promise<void>;
+  open: (body: string[], notes?: string[], mode?: number) => Promise<void>;
   /** La même page, dessinée d'un coup d'après le fichier. */
   again: () => Promise<Page>;
   /** Les opérations parties vers le document depuis le dernier appel. */
@@ -93,8 +93,8 @@ export const test = base.extend<{desk: Desk}>({
       await waitForServer(port, {child: server});
       await page.request.post(`${url}/docx/prefs`, {data: {author: 'Thierry'}});
       await use({
-        open: async (body, notes) => {
-          await writeFile(name, pack(body, notes));
+        open: async (body, notes, mode) => {
+          await writeFile(name, pack(body, notes, mode));
           last = body.join('').split('<w:p>').length - 2;
           await show(page, last);
         },

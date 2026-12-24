@@ -18,7 +18,7 @@
 //! Invariants partagés avec Kimi : `tool_update.output` toujours string,
 //! `toolCallId` tel quel, aucun usage synthétique.
 
-use crate::acp_map::{edit_events, text_of, tool_call_event, tool_call_update_event, TurnCtx};
+use crate::acp_map::{text_of, todos_event, TurnCtx};
 use serde_json::{json, Value};
 
 /// Source des events `tool_update` (icône et libellé côté interface).
@@ -35,100 +35,6 @@ const KNOWN_SILENT: &[&str] = &[
     "current_mode_update",
 ];
 
-fn non_empty(v: Option<&Value>) -> Option<&str> {
-    v.and_then(Value::as_str).filter(|s| !s.is_empty())
-}
-
-/// Nom natif d'un outil : champ `name` de l'update (ou de son `toolCall`).
-pub(crate) fn native_tool_name(update: &Value) -> Option<&str> {
-    non_empty(update.get("name")).or_else(|| non_empty(update.pointer("/toolCall/name")))
-}
-
-/// Arguments d'un outil : `rawInput`, sinon `args` (forme agy).
-pub(crate) fn tool_input(update: &Value) -> Option<&Value> {
-    update
-        .get("rawInput")
-        .filter(|v| !v.is_null())
-        .or_else(|| update.get("args").filter(|v| !v.is_null()))
-}
-
-/// Copie de l'update où `args` comble un `rawInput` absent : les helpers ACP
-/// génériques ne lisent que `rawInput`.
-fn with_input(update: &Value) -> Value {
-    let mut u = update.clone();
-    if u.get("rawInput").map_or(true, Value::is_null) {
-        if let Some(args) = update.get("args").filter(|v| !v.is_null()) {
-            u["rawInput"] = args.clone();
-        }
-    }
-    u
-}
-
-/// Pose le nom natif sur l'event et garde le titre lisible en `detail`.
-fn apply_native_name(ev: &mut Value, update: &Value, ctx: &mut TurnCtx) {
-    let id = update
-        .get("toolCallId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if let Some(name) = native_tool_name(update) {
-        ctx.tool_names.insert(id.to_string(), name.to_string());
-    }
-    let Some(name) = ctx.tool_names.get(id).cloned() else {
-        return;
-    };
-    let title = non_empty(update.get("title"))
-        .map(str::to_string)
-        .or_else(|| ctx.tool_meta.get(id).and_then(|m| m.name.clone()))
-        .filter(|t| t != &name);
-    ev["name"] = json!(name);
-    match title {
-        Some(t) => ev["detail"] = json!(t),
-        None => {
-            if let Some(obj) = ev.as_object_mut() {
-                obj.remove("detail");
-            }
-        }
-    }
-}
-
-/// Sortie d'une commande : `rawOutput {output, exit_code}` quand l'update n'a
-/// pas de bloc texte.
-fn apply_raw_output(ev: &mut Value, update: &Value) {
-    if ev["output"].as_str().is_some_and(|o| !o.is_empty()) {
-        return;
-    }
-    let Some(raw) = update.get("rawOutput").filter(|r| r.is_object()) else {
-        return;
-    };
-    let mut out = raw
-        .get("output")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if let Some(code) = raw
-        .get("exit_code")
-        .and_then(Value::as_i64)
-        .filter(|c| *c != 0)
-    {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&format!("(code de sortie {code})"));
-    }
-    ev["output"] = json!(out);
-}
-
-fn track_open(ctx: &mut TurnCtx, ev: &Value) {
-    let Some(id) = ev["id"].as_str().filter(|i| !i.is_empty()) else {
-        return;
-    };
-    let closed = matches!(ev["status"].as_str(), Some("completed" | "failed"));
-    ctx.open_tools.retain(|o| o != id);
-    if !closed {
-        ctx.open_tools.push(id.to_string());
-    }
-}
-
 /// `params.update` agy → 0..n events Atelier destinés au transcript.
 pub fn map_agy_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
     match update.get("sessionUpdate").and_then(Value::as_str) {
@@ -138,32 +44,8 @@ pub fn map_agy_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
         Some("agent_message_chunk") => {
             vec![json!({"kind": "delta", "text": text_of(update)})]
         }
-        Some("tool_call") => {
-            let u = with_input(update);
-            let mut ev = tool_call_event(&u, ctx, SOURCE);
-            // Un tool_call peut arriver déjà terminé (rejeu de session/load).
-            if let Some(status) = non_empty(update.get("status")) {
-                if status == "completed" || status == "failed" {
-                    ev = tool_call_update_event(&u, ctx, SOURCE);
-                }
-            }
-            apply_native_name(&mut ev, update, ctx);
-            apply_raw_output(&mut ev, update);
-            track_open(ctx, &ev);
-            let mut evs = vec![ev];
-            evs.extend(edit_events(&u, ctx));
-            evs
-        }
-        Some("tool_call_update") => {
-            let u = with_input(update);
-            let mut ev = tool_call_update_event(&u, ctx, SOURCE);
-            apply_native_name(&mut ev, update, ctx);
-            apply_raw_output(&mut ev, update);
-            track_open(ctx, &ev);
-            let mut evs = vec![ev];
-            evs.extend(edit_events(&u, ctx));
-            evs
-        }
+        Some("tool_call" | "tool_call_update") => ctx.tools.update(update, SOURCE),
+        Some("plan") => vec![todos_event(update)],
         Some("usage_update") => {
             ctx.last_usage_update = Some(update.clone());
             vec![]
@@ -181,61 +63,13 @@ pub fn map_agy_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
 /// Fin de tour : un `ask_question` resté ouvert a posé sa question dans le
 /// texte de la réponse. Il passe `completed` au lieu de tourner à vide.
 pub fn close_orphan_questions(ctx: &mut TurnCtx) -> Vec<Value> {
-    let open = std::mem::take(&mut ctx.open_tools);
-    let mut evs = Vec::new();
-    for id in open {
-        if ctx.tool_names.get(&id).map(String::as_str) != Some(ASK_QUESTION) {
-            ctx.open_tools.push(id);
-            continue;
-        }
-        let meta = ctx.tool_meta.get(&id).cloned().unwrap_or_default();
-        let mut ev = json!({
-            "kind": "tool_update",
-            "id": id,
-            "name": ASK_QUESTION,
-            "status": "completed",
-            "output": "Question posée dans la réponse.",
-            "input": meta.input.unwrap_or(Value::Null),
-            "source": SOURCE,
-        });
-        if let Some(title) = meta.name.filter(|t| t != ASK_QUESTION) {
-            ev["detail"] = json!(title);
-        }
-        evs.push(ev);
-    }
-    evs
-}
-
-/// Réponse de `session/prompt` → event `done`. `end_turn` et `cancelled`
-/// sont des succès. La clé `usage` n'existe que si agy l'a fournie : un
-/// `end_turn` sans usage (premier prompt fusionné) ne fabrique pas de zéros.
-pub fn map_agy_prompt_result(result: &Value, ctx: &TurnCtx) -> Value {
-    let stop = result
-        .get("stopReason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let ok = stop == "end_turn" || stop == "cancelled";
-    let mut done = json!({"kind": "done", "ok": ok, "result": ""});
-    if let Some(usage) = result.get("usage").filter(|u| u.is_object()) {
-        let uu = ctx.last_usage_update.as_ref();
-        done["usage"] = json!({
-            "context": usage
-                .get("totalTokens")
-                .and_then(Value::as_u64)
-                .or_else(|| uu.and_then(|u| u.get("used").and_then(Value::as_u64)))
-                .unwrap_or(0),
-            "output": usage.get("outputTokens").and_then(Value::as_u64).unwrap_or(0),
-            "cost": null,
-            "turns": null,
-            "window": uu.and_then(|u| u.get("size").and_then(Value::as_u64)),
-        });
-    }
-    done
+    ctx.tools.finish_named(ASK_QUESTION, "Question posée dans la réponse.", SOURCE)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp_map::map_prompt_result;
 
     fn map(ctx: &mut TurnCtx, u: Value) -> Vec<Value> {
         map_agy_session_update(&u, ctx)
@@ -274,7 +108,7 @@ mod tests {
         assert_eq!(evs[0]["detail"], "ls -la");
         assert_eq!(evs[0]["input"]["CommandLine"], "ls -la");
         assert_eq!(evs[0]["source"], "antigravity");
-        assert_eq!(ctx.open_tools, vec!["tc1"]);
+        assert_eq!(ctx.tools.open(), vec!["tc1"]);
 
         let evs = map(
             &mut ctx,
@@ -285,7 +119,7 @@ mod tests {
         assert_eq!(evs[0]["status"], "completed");
         assert_eq!(evs[0]["output"], "a\nb\n");
         assert_eq!(evs[0]["input"]["CommandLine"], "ls -la");
-        assert!(ctx.open_tools.is_empty());
+        assert!(ctx.tools.open().is_empty());
     }
 
     #[test]
@@ -297,7 +131,8 @@ mod tests {
             "status":"failed","name":"run_command","rawOutput":{"output":"boom","exit_code":2}}),
         );
         assert_eq!(evs[0]["status"], "failed");
-        assert_eq!(evs[0]["output"], "boom\n(code de sortie 2)");
+        assert_eq!(evs[0]["output"], "boom");
+        assert_eq!(evs[0]["exitCode"], 2, "l'interface dit elle-même le code de sortie");
     }
 
     #[test]
@@ -333,7 +168,7 @@ mod tests {
         );
         assert_eq!(evs[0]["status"], "completed");
         assert_eq!(evs[1]["kind"], "edit");
-        assert!(ctx.open_tools.is_empty());
+        assert!(ctx.tools.open().is_empty());
     }
 
     #[test]
@@ -354,11 +189,7 @@ mod tests {
         assert_eq!(evs[0]["id"], "q1");
         assert_eq!(evs[0]["status"], "completed");
         assert_eq!(evs[0]["detail"], "Ask user");
-        assert_eq!(
-            ctx.open_tools,
-            vec!["r1"],
-            "les autres outils restent ouverts"
-        );
+        assert_eq!(ctx.tools.open(), vec!["r1"], "les autres outils restent ouverts");
     }
 
     #[test]
@@ -378,25 +209,12 @@ mod tests {
     #[test]
     fn done_avec_et_sans_usage() {
         let mut ctx = TurnCtx::default();
-        map(
-            &mut ctx,
-            json!({"sessionUpdate":"usage_update","used":1200,"size":1048576}),
-        );
-        let d = map_agy_prompt_result(
-            &json!({"stopReason":"end_turn","usage":{
+        map(&mut ctx, json!({"sessionUpdate":"usage_update","used":1200,"size":1048576}));
+        let compte = |result: Value| map_prompt_result(&result, &ctx, "Antigravity")["usage"].clone();
+        let entier = compte(json!({"stopReason":"end_turn","usage":{
             "inputTokens":1000,"outputTokens":40,"cachedReadTokens":0,"cachedWriteTokens":0,
-            "thoughtTokens":12,"totalTokens":1052}}),
-            &ctx,
-        );
-        assert_eq!(d["ok"], true);
-        assert_eq!(d["usage"]["context"], 1052);
-        assert_eq!(d["usage"]["output"], 40);
-        assert_eq!(d["usage"]["window"], 1048576);
-        let d = map_agy_prompt_result(&json!({"stopReason":"end_turn"}), &ctx);
-        assert!(d.get("usage").is_none(), "absence d'usage ≠ zéro");
-        let d = map_agy_prompt_result(&json!({"stopReason":"cancelled"}), &ctx);
-        assert_eq!(d["ok"], true);
-        let d = map_agy_prompt_result(&json!({"stopReason":"refusal"}), &ctx);
-        assert_eq!(d["ok"], false);
+            "thoughtTokens":12,"totalTokens":1052}}));
+        assert_eq!(entier, json!({"context": 1052, "output": 40, "cost": null, "turns": null, "window": 1048576}));
+        assert_eq!(compte(json!({"stopReason":"cancelled"}))["context"], 1200, "le dernier compte annoncé");
     }
 }

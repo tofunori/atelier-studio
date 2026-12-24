@@ -26,11 +26,11 @@ describe("modelDisplayLabel", () => {
     expect(modelDisplayLabel("claude", "claude-sonnet-5", live)).toBe("Sonnet 5");
   });
 
-  it("affiche les modèles Grok via les libellés annoncés par le CLI", () => {
-    // Aucun libellé Grok n'est codé en dur : sans catalogue vivant, l'id brut
-    // s'affiche, et c'est `session/new` qui fournit le nom officiel.
-    expect(modelDisplayLabel("grok", "grok-4.6")).toBe("grok-4.6");
-    expect(modelDisplayLabel("grok", "grok-4.6", { "grok-4.6": "Grok 4.6" })).toBe("Grok 4.6");
+  it("affiche les modèles d'Antigravity sous le nom que l'agent annonce", () => {
+    // Aucun de ses libellés n'est codé en dur : sans catalogue vivant, l'id
+    // brut s'affiche, et c'est l'agent qui fournit le nom officiel.
+    expect(modelDisplayLabel("antigravity", "gemini-4-carbon")).toBe("gemini-4-carbon");
+    expect(modelDisplayLabel("antigravity", "gemini-4-carbon", { "gemini-4-carbon": "Gemini 4 Carbon" })).toBe("Gemini 4 Carbon");
   });
 });
 

@@ -13,18 +13,12 @@ function shallowEqual(a: Record<string, unknown>, b: Record<string, unknown>): b
 
 export function sameVirtualRow(a: TimelineVirtualItem, b: TimelineVirtualItem): boolean {
   if (a.type !== b.type) return false;
-  // beforeActiveTail (marge du tour actif, ex :has() App.css) vit sur la
-  // RANGÉE, pas dans `item` : shallowEqual(ia, ib) ne le verrait donc jamais.
-  // Un flip doit invalider le cache au même titre qu'un item changé, sinon
-  // LegendList réutilise l'ancienne rangée et la classe avant/après le slot
-  // actif reste figée.
-  const fa = (a as { beforeActiveTail?: boolean }).beforeActiveTail;
-  const fb = (b as { beforeActiveTail?: boolean }).beforeActiveTail;
-  if (fa !== fb) return false;
-  // Fin de tour portée par la rangée de sa réponse : même règle.
+  // `done` et `flat` vivent sur la RANGÉE, pas dans `item` : shallowEqual(ia,
+  // ib) ne les verrait jamais, et LegendList garderait l'ancienne rangée.
   const da = (a as { done?: { event: unknown; index: number } }).done;
   const db = (b as { done?: { event: unknown; index: number } }).done;
   if (da?.event !== db?.event || da?.index !== db?.index) return false;
+  if ((a as { flat?: boolean }).flat !== (b as { flat?: boolean }).flat) return false;
   const ia = (a as { item?: Record<string, unknown> }).item;
   const ib = (b as { item?: Record<string, unknown> }).item;
   if (!ia || !ib) return ia === ib;
@@ -41,6 +35,29 @@ export function stabilizeVirtualRows(
   });
 }
 
+/** Le pli d'une réponse finie dit déjà les comptes de son travail. S'il s'ouvre
+ * sur une seule étape, elle se montre action par action : sa ligne redirait la
+ * même phrase et coûterait un second clic. */
+export function flattenLoneSteps(rows: TimelineVirtualItem[]): TimelineVirtualItem[] {
+  const next = [...rows];
+  let foldEnd = -1;
+  let steps: number[] = [];
+  const closeFold = () => {
+    const row = steps.length === 1 ? next[steps[0]] : undefined;
+    if (row?.type === "rendered") next[steps[0]] = { ...row, flat: true };
+    steps = [];
+  };
+  rows.forEach((row, position) => {
+    if (row.type !== "rendered") return;
+    const { item } = row;
+    if (item.type === "fold") {
+      closeFold();
+      foldEnd = item.open ? item.fold.end : -1;
+    } else if (item.type === "actions" && item.index < foldEnd) steps.push(position);
+  });
+  closeFold();
+  return next;
+}
 
 // LegendList apprend une hauteur moyenne par type. Une commande compacte
 // ne doit pas hériter de la moyenne des longues réponses Markdown.

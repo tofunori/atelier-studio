@@ -22,6 +22,7 @@
 //   [cancel]      flux sans fin jusqu'à session/cancel → cancelled
 //   [stuck]       ignore session/cancel ; session/close termine le tour
 //   [chatty]      une pensée toutes les 200 ms pendant ~2,4 s
+//   [calcul]      une commande muette de ~2,4 s
 //   [mute]        ne dit plus rien et ne répond jamais
 //   [image]       exige un bloc image
 //   [refusal]     stopReason refusal
@@ -164,6 +165,12 @@ async function handlePrompt(id, params) {
   const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
   const consigne = blocks[0]?.type === "text" && blocks[0].text.startsWith("<consigne-atelier>");
 
+  if (MODE === "jette" && text.startsWith("/")) {
+    if (/^\/(compact|usage)\b/.test(text)) {
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `commande : ${text}` } });
+    }
+    return reply(id, { stopReason: "end_turn" });
+  }
   if (text.includes("[silent]")) return reply(id, { stopReason: "end_turn" });
   if (text.includes("[mute]")) return; // jamais de réponse
 
@@ -179,17 +186,14 @@ async function handlePrompt(id, params) {
   }
 
   const outcomes = [];
-  if (text.includes("[command]")) {
-    outcomes.push(
-      await runTool(sid, st, {
-        toolCallId: `tc_cmd_${Date.now()}`,
-        title: "ls -la",
-        kind: "execute",
-        name: "run_command",
-        args: { CommandLine: "ls -la" },
-      }),
-    );
-  }
+  const command = () => runTool(sid, st, {
+    toolCallId: `tc_cmd_${outcomes.length}_${Date.now()}`,
+    title: "ls -la",
+    kind: "execute",
+    name: "run_command",
+    args: { CommandLine: "ls -la" },
+  });
+  if (text.includes("[command]")) outcomes.push(await command());
   if (text.includes("[edit]")) {
     outcomes.push(
       await runTool(
@@ -213,6 +217,7 @@ async function handlePrompt(id, params) {
       ),
     );
   }
+  if (text.includes("[encore]")) outcomes.push(await command());
   if (text.includes("[question]")) {
     update(sid, { sessionUpdate: "tool_call", toolCallId: "tc_q", title: "Ask user", kind: "other",
       name: "ask_question", status: "in_progress", args: { question: "Laquelle ?" } });
@@ -223,6 +228,12 @@ async function handlePrompt(id, params) {
       await sleep(200);
       update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `étape ${i}` } });
     }
+  }
+  if (text.includes("[calcul]")) {
+    update(sid, { sessionUpdate: "tool_call", toolCallId: "tc_calcul", title: "python fit.py", kind: "execute",
+      name: "run_command", status: "in_progress", args: { CommandLine: "python fit.py" } });
+    await sleep(2_400);
+    update(sid, { sessionUpdate: "tool_call_update", toolCallId: "tc_calcul", status: "completed" });
   }
   if (text.includes("[cancel]") || text.includes("[stuck]")) {
     update(sid, { sessionUpdate: "tool_call", toolCallId: "tc_long", title: "sleep 600", kind: "execute",

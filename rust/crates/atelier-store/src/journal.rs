@@ -15,6 +15,7 @@ const EPHEMERAL: &[&str] = &[
     "thinking_progress",
     "thinking_live",
     "stream_set",
+    "thinking_set",
     "streaming",
     "started",
     "heartbeat",
@@ -92,6 +93,45 @@ impl JournalRevision {
             boundary:hash.finalize().into(),
         })
     }
+}
+
+/// Où couper un fil, par rapport à un événement.
+#[derive(Clone, Copy, Debug)]
+pub enum CutAt<'a> {
+    Before(&'a str),
+    After(&'a str),
+}
+
+impl CutAt<'_> {
+    /// Première séquence qui part. `None` : cet événement n'est pas dans le fil.
+    fn sequence(self, events: &[Value]) -> Option<i64> {
+        let (Self::Before(id) | Self::After(id)) = self;
+        let found = events
+            .iter()
+            .filter(|_| !id.is_empty())
+            .find(|event| event.pointer("/meta/eventId").and_then(Value::as_str) == Some(id))?;
+        let sequence = found.pointer("/meta/sequence").and_then(Value::as_i64)?;
+        Some(if matches!(self, Self::After(_)) { sequence + 1 } else { sequence })
+    }
+}
+
+/// Retire ce qui commence à `limit`, et le rend. Un message qui a attendu la
+/// fin d'un tour est écrit dans les deux et ne se voit qu'à sa dernière place :
+/// coupé là, il part en entier.
+fn drain_from(events: &mut Vec<Value>, limit: i64) -> Vec<Value> {
+    fn message(event: &Value) -> Option<&str> {
+        event.pointer("/meta/messageId").and_then(Value::as_str)
+    }
+    let after = |event: &Value| {
+        event.pointer("/meta/sequence").and_then(Value::as_i64).is_some_and(|sequence| sequence >= limit)
+    };
+    let gone: HashSet<String> =
+        events.iter().filter(|event| after(event)).filter_map(message).map(str::to_string).collect();
+    let (removed, kept) = std::mem::take(events)
+        .into_iter()
+        .partition(|event| after(event) || message(event).is_some_and(|id| gone.contains(id)));
+    *events = kept;
+    removed
 }
 
 /// One captured journal read. Cursor validation and snapshot fallback share
@@ -300,28 +340,9 @@ impl HarnessJournal {
                 continue;
             }
             if obj.get("tombstone") == Some(&Value::Bool(true)) {
-                let from = obj
-                    .get("fromEventId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let cutoff = events.iter().find_map(|e| {
-                    let eid = e
-                        .pointer("/meta/eventId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if eid == from {
-                        e.pointer("/meta/sequence").and_then(|v| v.as_i64())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(cutoff) = cutoff {
-                    events.retain(|e| {
-                        e.pointer("/meta/sequence")
-                            .and_then(|v| v.as_i64())
-                            .map(|s| s < cutoff)
-                            .unwrap_or(true)
-                    });
+                let from = obj.get("fromEventId").and_then(Value::as_str).unwrap_or("");
+                if let Some(limit) = CutAt::Before(from).sequence(&events) {
+                    drain_from(&mut events, limit);
                 }
                 continue;
             }
@@ -654,6 +675,16 @@ impl HarnessJournal {
         *seq
     }
 
+    /// Laisse un écart avant le prochain numéro : une app restée ouverte a pu
+    /// en montrer que le journal n'a jamais eus.
+    pub fn skip_sequences(&self, thread_id: &str, count: u64) {
+        self.next_sequence(thread_id);
+        let mut counters = self.sequence_counters.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(seq) = counters.get_mut(thread_id) {
+            *seq += count.saturating_sub(1);
+        }
+    }
+
     /// Semantic replay — Node `materialize`.
     pub fn materialize(&self, thread_id: &str) -> Vec<Value> {
         let (_, events) = self.read_thread(thread_id);
@@ -693,6 +724,16 @@ impl HarnessJournal {
                     .unwrap_or("");
                 let key = format!("item:{turn}:{item}");
                 if let Some(&idx) = slots.get(&key) {
+                    // Le dernier état remplace les autres, sans perdre l'heure
+                    // du premier : le chrono d'un outil part de là.
+                    let debut = out[idx]
+                        .as_ref()
+                        .and_then(|row| row.get("startedAt").or_else(|| row.pointer("/meta/ts")))
+                        .cloned();
+                    let mut e = e;
+                    if let (Some(debut), Some(row)) = (debut, e.as_object_mut()) {
+                        row.entry("startedAt").or_insert(debut);
+                    }
                     out[idx] = Some(e);
                 } else {
                     slots.insert(key, out.len());
@@ -716,6 +757,17 @@ impl HarnessJournal {
                 }
                 continue;
             }
+            // Un message qui a attendu la fin d'un tour s'est inscrit dans les
+            // deux : il n'est qu'à sa dernière place.
+            if kind == "user" {
+                if let Some(id) = e.pointer("/meta/messageId").and_then(|v| v.as_str()) {
+                    if let Some(idx) = slots.insert(format!("message:{id}"), out.len()) {
+                        out[idx] = None;
+                    }
+                }
+                out.push(Some(e));
+                continue;
+            }
             if SINGLETON.contains(&kind) {
                 let key = format!("single:{kind}");
                 if let Some(&idx) = slots.get(&key) {
@@ -730,6 +782,16 @@ impl HarnessJournal {
         out.into_iter().flatten().collect()
     }
 
+    /// Le fil coupé là : ce qui reste, puis ce qui part. Tout ce qui a eu lieu,
+    /// dans l'ordre, chaque état d'un outil compris. Rien n'est écrit.
+    pub fn split(&self, thread_id: &str, at: CutAt<'_>) -> Option<(Vec<Value>, Vec<Value>)> {
+        let mut kept = self.read_history(thread_id).events;
+        kept.sort_by_key(|event| event.pointer("/meta/sequence").and_then(Value::as_i64));
+        let limit = at.sequence(&kept)?;
+        let removed = drain_from(&mut kept, limit);
+        Some((kept, removed))
+    }
+
     /// Tombstone truncate (Node `truncateFrom`) — non-destructive.
     pub fn truncate_from(&self, thread_id: &str, event_id: &str) -> bool {
         let write_lock = self.write_lock(thread_id);
@@ -738,13 +800,7 @@ impl HarnessJournal {
             return false;
         }
         let (_, events) = self.read_thread(thread_id);
-        let found = events.iter().any(|e| {
-            e.pointer("/meta/eventId")
-                .and_then(|v| v.as_str())
-                .map(|s| s == event_id)
-                .unwrap_or(false)
-        });
-        if !found {
+        if CutAt::Before(event_id).sequence(&events).is_none() {
             return false;
         }
         let path = self.path_of(thread_id);
@@ -798,30 +854,11 @@ impl HarnessJournal {
         if !self.has_journal(src_thread_id) || self.has_journal(dst_thread_id) {
             return false;
         }
-        let (header, events) = self.read_thread(src_thread_id);
-        let slice: Vec<Value> = if let Some(upto) = upto_event_id {
-            let Some(target_seq) = events.iter().find_map(|e| {
-                let eid = e.pointer("/meta/eventId").and_then(|v| v.as_str())?;
-                if eid == upto {
-                    e.pointer("/meta/sequence").and_then(|v| v.as_i64())
-                } else {
-                    None
-                }
-            }) else {
-                return false;
-            };
-            events
-                .into_iter()
-                .filter(|e| {
-                    e.pointer("/meta/sequence")
-                        .and_then(|v| v.as_i64())
-                        .map(|s| s <= target_seq)
-                        .unwrap_or(true)
-                })
-                .collect()
-        } else {
-            events
-        };
+        let (header, mut slice) = self.read_thread(src_thread_id);
+        if let Some(upto) = upto_event_id {
+            let Some(limit) = CutAt::After(upto).sequence(&slice) else { return false };
+            drain_from(&mut slice, limit);
+        }
         let provider = header
             .as_ref()
             .and_then(|h| h.get("provider"))
@@ -1066,6 +1103,36 @@ mod tests {
         );
     }
 
+    /// Le message a attendu la fin du premier tour : écrit dans les deux, il ne
+    /// se voit que dans le second.
+    #[test]
+    fn un_message_qui_a_attendu_se_coupe_en_entier() {
+        let dir = tempdir().unwrap();
+        let j = HarnessJournal::new(dir.path());
+        let mut attend = ev("user", 2, "e2");
+        let mut repris = ev("user", 5, "e5");
+        for place in [&mut attend, &mut repris] {
+            place["meta"]["messageId"] = json!("m2");
+        }
+        for event in [ev("user", 1, "e1"), attend, ev("text", 3, "e3"), ev("done", 4, "e4"), repris, ev("text", 6, "e6")] {
+            j.append(&event);
+        }
+        let ids = |events: &[Value]| events.iter().map(|e| e["meta"]["eventId"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&j.materialize("t1")), ["e1", "e3", "e4", "e5", "e6"]);
+
+        let (reste, part) = j.split("t1", CutAt::Before("e5")).unwrap();
+        assert_eq!((ids(&reste), ids(&part)), (vec!["e1".into(), "e3".into(), "e4".into()], vec!["e2".into(), "e5".into(), "e6".into()]));
+        assert!(j.split("t1", CutAt::Before("absent")).is_none() && j.split("t1", CutAt::After("")).is_none());
+
+        assert!(j.copy_thread("t1", "branche", Some("e4")));
+        assert_eq!(ids(&j.materialize("branche")), ["e1", "e3", "e4"], "jamais répondu ici : il n'y est pas");
+        assert!(j.copy_thread("t1", "copie", Some("e5")));
+        assert_eq!(ids(&j.materialize("copie")), ["e1", "e3", "e4", "e5"]);
+
+        assert!(j.truncate_from("t1", "e5"));
+        assert_eq!(ids(&j.materialize("t1")), ["e1", "e3", "e4"], "et il ne revient pas au rechargement");
+    }
+
     #[test]
     fn tool_update_compacts() {
         let dir = tempdir().unwrap();
@@ -1092,11 +1159,14 @@ mod tests {
         b.as_object_mut()
             .unwrap()
             .insert("output".into(), json!("final"));
+        a["meta"]["ts"] = json!(1_000);
+        b["meta"]["ts"] = json!(61_000);
         j.append(&a);
         j.append(&b);
         let mat = j.materialize("t1");
         assert_eq!(mat.len(), 1);
         assert_eq!(mat[0]["output"], "final");
+        assert_eq!(mat[0]["startedAt"], 1_000, "le chrono part du premier état");
     }
 
     #[test]
@@ -1165,6 +1235,15 @@ mod tests {
         assert_eq!(j.last_sequence("t1"), 2);
         assert_eq!(j.next_sequence("t1"), 3);
         assert_eq!(j.next_sequence("t1"), 4);
+    }
+
+    #[test]
+    fn un_ecart_laisse_la_place_aux_numeros_deja_montres() {
+        let dir = tempdir().unwrap();
+        let j = HarnessJournal::new(dir.path());
+        j.append(&ev("user", 7, "e7"));
+        j.skip_sequences("t1", 100);
+        assert_eq!([j.next_sequence("t1"), j.next_sequence("t1")], [108, 109]);
     }
 
     #[test]

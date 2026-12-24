@@ -43,7 +43,7 @@ describe("connectSidecar", () => {
     expect(getSidecarInfo()).toEqual({ port: 1234, token: "tok" });
     const initial = sock.sent.map((s) => JSON.parse(s));
     expect(initial.map((m) => m.type)).toEqual(["clientHello", "listThreads", "providerStatus", "integrations", "setupStatus", "environmentStatus"]);
-    // seuls Claude, Codex et OpenCode sont sondés à la connexion (Kimi/Grok : Réglages)
+    // seuls Claude, Codex et OpenCode sont sondés à la connexion (Kimi et Antigravity : Réglages)
     expect(initial[4]).toEqual({ type: "setupStatus", probe: ["claude", "codex", "opencode"] });
     expect(initial[0].clientInstanceId).toMatch(/^[0-9a-f-]{20,}$/i);
   });
@@ -154,7 +154,7 @@ describe("connectSidecar", () => {
 // je recommence, ça marche », quel que soit le provider.
 describe("sendPrompt", () => {
   const base = {
-    threadId: "t1", projectRoot: "/p", provider: "grok", prompt: "allo",
+    threadId: "t1", projectRoot: "/p", provider: "codex", prompt: "allo",
   };
   const fausseSocket = (readyState: number) => {
     const envoyes: string[] = [];

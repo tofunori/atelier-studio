@@ -127,14 +127,17 @@ test('docx: on écrit de part et d\'autre d\'une fin de feuille, et la page se c
     const o = document.getElementById('paper')!.getBoundingClientRect(), range = document.createRange();
     return Array.from(document.querySelectorAll('#paper .d-p'), (p) => {
       range.selectNodeContents(p);
-      return `${(p as HTMLElement).dataset.idx} ${Array.from(range.getClientRects(), (q) => `${Math.round(q.left - o.left)},${Math.round(q.top - o.top)}`).filter((s, k, all) => all.indexOf(s) === k).sort().join(' ')}`;
+      return Array.from(range.getClientRects(), (q) => [q.left - o.left, q.top - o.top]);
     });
   });
+  type Places = Awaited<ReturnType<typeof places>>;
+  /** Ce qui est dans `a` et n'est pas dans `b`, à un demi-pixel près. */
+  const lost = (a: Places, b: Places) => a.flatMap((list, idx) => list.filter(([x, y]) => !b[idx]?.some(([u, v]) => Math.abs(u - x) < .5 && Math.abs(v - y) < .5)).map((q) => `${idx} : ${q.map(Math.round)}`));
   await page.waitForTimeout(300);
   const typed = await places();
   await page.reload();
   await expect.poll(() => page.locator('#sheets .sheet').count()).toBe(14);
-  await expect.poll(places).toEqual(typed);
+  await expect.poll(async () => { const fresh = await places(); return [...lost(typed, fresh), ...lost(fresh, typed)]; }).toEqual([]);
 });
 
 test('docx: un clic dans le blanc d\'une feuille va à la ligne la plus proche de cette feuille', async ({page, project}) => {

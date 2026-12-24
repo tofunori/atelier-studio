@@ -252,7 +252,8 @@ fn project_one(ev: &Value, project_root: &str) -> Option<Value> {
     Some(out)
 }
 
-fn redact_text(s: &str) -> String {
+/// Un texte qui semble porter un secret ne se montre pas du tout.
+pub fn redact_text(s: &str) -> String {
     let mut out = s.to_string();
     // strip data URLs
     if out.contains("data:") {

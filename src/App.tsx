@@ -11,7 +11,6 @@ import {
   isLegacyDiscussionThread,
 } from "./lib/discussions";
 import { installGalleryFullscreen, showGalleryGrid } from "./lib/galleryFullscreen";
-import { annotationDisplayText } from "./lib/annotationDisplayText";
 import { normalizeProjectFolders, projectWritableDirectories, resolveAssociatedFile } from "./lib/projectFolders";
 import { lazy } from "react";
 const ProjectFoldersDialog = lazy(() => import("./components/ProjectFoldersDialog"));
@@ -23,13 +22,16 @@ import { answerWord } from "./lib/wordHost";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  greetThread,
   sendPrompt,
   getClientInstanceId,
   Thread,
   AgentEvent,
   Command,
 } from "./lib/ws";
-import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale } from "./lib/harnessEvents";
+import { wsSend } from "./lib/wsBus";
+import { failureText, isStoppedTerminal, isTurnEnd, needsLogin, type TurnEnd } from "./lib/chat/turnEnd";
+import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale, withoutLiveRows } from "./lib/harnessEvents";
 import { rebuildReplayQuotePastes } from "./lib/replayQuotes";
 import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
@@ -49,6 +51,7 @@ import { useDeliveryReceipts } from "./hooks/useDeliveryReceipts";
 import { usePluginCatalog } from "./hooks/usePluginCatalog";
 import { useContextInspector } from "./hooks/useContextInspector";
 import { useAppSnapPreviews } from "./hooks/useAppSnapPreviews";
+import { usePastedImages } from "./hooks/usePastedImages";
 import { useStoredJson } from "./hooks/useStoredJson";
 import { customProjectName, migrateProjectNames, projectName, recentProjects, takeLaunchProjectsHome } from "./lib/projectsHome";
 import { relaySidecarMessage } from "./lib/sidecarRelays";
@@ -64,17 +67,16 @@ import { SetupWelcomeHost } from "./components/setup/SetupWelcomeHost";
 import { launchGuidedTour, provideTourContext, useGuidedTourActive } from "./lib/guidedTour";
 import type { TourAppContext } from "./lib/tourDriver";
 import { usageFromHistory } from "./lib/historyUsage";
-import { resentMessage } from "./lib/sentMessage";
+import { resentAttachments } from "./lib/sentMessage";
 import {
-  archivedUserEvent,
-  messageSubject,
+  outgoingTurn,
   parseGoalCommand,
   promptWithAttachments,
-  providerTurnOptions,
-  structuredTurnInputs,
-  supportsStructuredInputs,
-  userBubbleAttachmentFields,
+  provisionalTitle,
+  withoutBubble,
 } from "./lib/turnPayload";
+import type { OutgoingMessage } from "./lib/outgoingMessages";
+import { loadUnpublishedThreads, saveUnpublishedThreads } from "./lib/unpublishedThreads";
 import { useRecoverableReads, type HistoryCursor, type RecoverableReadType } from "./hooks/useRecoverableReads";
 import type { AppBanner } from "./lib/appBanner";
 import { useAtelierServer } from "./hooks/useAtelierServer";
@@ -88,9 +90,9 @@ import TopBar from "./components/TopBar";
 import type { Surface } from "./components/surfaces";
 import ThreadChat from "./components/ThreadChat";
 import { createThreadEventStore } from "./lib/threadEventStore";
-import { createLiveTokenStore } from "./lib/liveTokenStore";
 import { useHomeThreadEvents } from "./hooks/useThreadEvents";
 import { type AgentDisplay } from "./components/chat/AgentActivity";
+import { draftingLabel } from "./components/chat/toolPresentation";
 import AtelierPane from "./components/AtelierPane";
 import { LazyBoundary, lazyWithRetry } from "./components/LazyBoundary";
 import { RenderBoundary } from "./components/RenderBoundary";
@@ -124,14 +126,13 @@ const ProjectsHome = lazyWithRetry(() => import("./components/ProjectsHome"));
 import { pluginSkillsForPrompt, revalidateQueuedPluginSkills } from "./lib/plugins";
 import { parseLinkedAgentMention } from "./lib/linkedAgents";
 import { linkedAgentSummaries, linkedConversationForProvider, nestingParentId } from "./lib/threadLinks";
-import { catalogSkillForPrompt } from "./lib/skills";
 import { notifyRunDone, notifyReview } from "./lib/notify";
 import { followNotificationClicks } from "./lib/notificationClicks";
 import { requestTitle } from "./lib/requestText";
 import { railViewStore } from "./lib/railViewStore";
 import { CloseIcon } from "./components/icons";
-import { loadSettings, saveSettings, withBootPromotions, migrateRetiredModels, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
-import { ProviderInfo, linkableAgentProviders, newChatAgents } from "./lib/providers";
+import { loadSettings, saveSettings, withBootPromotions, migrateRetired, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
+import { ProviderInfo, agentIsGone, answeringAgent, linkableAgentProviders, newChatAgents, offeredProviders } from "./lib/providers";
 import type { ConsigneDuFil } from "./lib/consignes";
 import { garderProposition, mentionSpecialiste, ouvrirFicheSpecialiste, specialisteAJour, type PropositionSpecialiste } from "./lib/specialistes";
 import { demanderMemoire, messageErreur } from "./lib/memoire";
@@ -142,6 +143,7 @@ import { setLanguage, t } from "./lib/i18n";
 import { effortName } from "./lib/effortOrder";
 import { compactNumber } from "./lib/formatNumber";
 import { permissionName } from "./lib/permissionModes";
+import { modeBeforePlan } from "./lib/modeBeforePlan";
 import { providerName } from "./lib/providerName";
 import { OPEN_SETTINGS, openSettingsAt } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
@@ -173,7 +175,6 @@ import {
   type DraftAttachment,
   type QueuedTurn,
 } from "./lib/chatDraftStore";
-import { localImagePathsForAttachments } from "./lib/chatAttachments";
 import { PdfAnnotationDelivery, removeDeliveredAnnotation } from "./lib/pdfAnnotationDelivery";
 import { createStreamCoalescer, STREAM_COALESCE_KINDS } from "./lib/streamCoalesce";
 import {
@@ -187,13 +188,16 @@ import {
 import { type ZoteroPaletteItem, buildZoteroReferenceText } from "./lib/zoteroReference";
 import {
   addAttachment, fileAttachment, folderAttachment, galleryFileContext, parseAttachment, pastedTextAttachment,
-  quoteAttachment, savedImageAttachment, webExcerptAttachment, withZoteroDigest, zoteroAttachment, zoteroLabel, pdfChatTarget,
+  quoteAttachment, webExcerptAttachment, withZoteroDigest, zoteroAttachment, zoteroLabel, pdfChatTarget,
 } from "./lib/composerAttachments";
-import { saveImageRequest, takeSavedImage } from "./lib/pastedImages";
 import type { NotebookFigureToChat } from "./components/notebook/figureMarks";
 import { playAppSnapSound } from "./lib/appSnapSound";
 import { arrivalAttachments, arrivalFilesToOpen, drainInbox, onInboxArrival, type InboxArrival } from "./lib/inbox";
-import { type PendingGoal, type PendingResend, type PendingRevert, createThreadActions } from "./lib/threadActions";
+import {
+  type PendingResend, type PendingRevert, type TurnSettings, createThreadActions,
+} from "./lib/threadActions";
+import type { ForkThreadPayload } from "./lib/forkThread";
+import { copyThreadSelection } from "./lib/quickAskModel";
 import { RevertConfirmDialog } from "./components/chat/RevertConfirmDialog";
 import { whenGalleryFrameReady } from "./lib/galleryFrameReady";
 import {
@@ -215,7 +219,7 @@ import { pruneUnsavedDocuments } from "./lib/unsavedDocuments";
 // spécificité — App.css garde le dernier mot pendant la migration).
 import "./styles/tokens.css";
 import {
-  LIVE_CONTEXT_EVENT, liveContextTrace, parseLiveContext, readLiveContextOn, writeLiveContextOn, type LiveContext,
+  LIVE_CONTEXT_EVENT, parseLiveContext, readLiveContextOn, writeLiveContextOn, type LiveContext,
 } from "./lib/liveContext";
 import "./styles/shadcn.css";
 import "./styles/typeset.css";
@@ -263,15 +267,29 @@ export default function App() {
       if (sock) {
         requestGlobalRead("getSettings");
         requestGlobalRead("listHighlights");
+        requestGlobalRead("listAutomations");
+        // Stop demandé pendant la coupure : il part en premier, pour le tour
+        // qu'on voyait tourner et pas pour celui qui aurait commencé depuis.
+        for (const [threadId, turnId] of pendingStops.current) {
+          sock.send(JSON.stringify({ type: "interrupt", threadId, ...(turnId ? { turnId } : {}) }));
+        }
+        pendingStops.current.clear();
+        for (const [threadId, why] of heldQueues.current) if (why === "refused") heldQueues.current.delete(threadId);
+        reconcilePendingReceipts(sock);
       }
-      if (sock) requestGlobalRead("listAutomations");
-      if (sock) reconcilePendingReceipts(sock);
     } else {
       cancelRecoverableReadsForSocket();
-      setAppBanner({ kind: "connection", text: t("app.sidecar-disconnected") });
+      // Correction coupée avant la réponse du serveur : on ne saura pas si le
+      // message d'origine a été retiré. Le texte corrigé revient au champ.
+      const resend = pendingResend.current;
+      pendingResend.current = null;
+      pendingRevert.current = null;
+      if (resend) returnToComposer(resend.threadId, resend.turn);
+      // Un avis de coupure plus précis (« votre message attend ») reste affiché.
+      setAppBanner((b) => b?.kind === "connection" ? b : { kind: "connection", text: t("app.sidecar-disconnected") });
     }
   };
-  const { wsRef: ws, wsReady, mock } = useSidecarConnection(handleMessage, onSidecarStatus);
+  const { wsRef: ws, wsReady } = useSidecarConnection(handleMessage, onSidecarStatus);
   // distingue le démarrage à froid (connecting) d'une connexion perdue
   // (disconnected) pour le Research Home — plan 017 § Chargement
   const sidecarEverConnected = useRef(false);
@@ -297,12 +315,21 @@ export default function App() {
   const historyCursorsRef = useRef(new Map<string, HistoryCursor>());
   const threadsSnapshotRef = useRef<{ epoch: string; revision: number } | null>(null);
   const allThreadsRef = useRef<Thread[]>([]);
-  // threads locaux (pas encore connus du sidecar) — nouveaux chats vides
-  const [draftThreads, setDraftThreads] = useState<Thread[]>([]);
-  // Brouillons dont l'upsertThread a déjà été ÉMIS sur cette connexion : le
-  // filet de persistance (voir effet près d'allThreads) ne republie que les
-  // autres — un fil créé WS fermée n'était jamais écrit dans threads.json.
-  const publishedDraftsRef = useRef<Set<string>>(new Set());
+  // threads locaux (pas encore connus du sidecar) — nouveaux chats vides. Ceux
+  // qu'une coupure a retenus survivent à la fermeture de l'app.
+  const [draftThreads, setDraftThreads] = useState<Thread[]>(loadUnpublishedThreads);
+  // Connexion sur laquelle chaque fil local a été publié (`null` : relu du
+  // disque, on ne sait pas). Le filet de persistance (effet près d'allThreads)
+  // publie les autres : un fil créé WS fermée n'était jamais écrit dans
+  // threads.json.
+  const [publishedOn] = useState(() => new Map<string, WebSocket | null>(draftThreads.map((thread) => [thread.id, null])));
+  // Connexion dont la première liste des fils est arrivée : avant elle, on ne
+  // sait ni quels fils le serveur connaît, ni lesquels travaillent.
+  const [listedSocket, setListedSocket] = useState<WebSocket | null>(null);
+  const listedSocketRef = useRef<WebSocket | null>(null);
+  // Connexion prête à reprendre les messages perdus : liste arrivée et fils
+  // nés hors ligne publiés.
+  const resendReadyRef = useRef<WebSocket | null>(null);
   // fiches « Surlignés » (lot 2) : source de vérité = sidecar (highlights.json),
   // synchronisée par broadcast — jamais recalculée depuis les chats en mémoire
   const [highlights, setHighlights] = useState<HighlightEntry[]>([]);
@@ -359,8 +386,27 @@ export default function App() {
   const lastEventAtRef = useRef<Record<string, number>>({});
   const lastQuietReadRef = useRef<Record<string, number>>({});
   const workingSinceRef = useRef<Record<string, number | null>>({});
-  const confirmedRunsRef = useRef(new Set<string>());
+  // Tours que le serveur dit vivants : par un événement du tour, dont la fin
+  // viendra, ou par la seule liste des fils, qui dira aussi quand il s'arrête.
+  const confirmedRunsRef = useRef(new Map<string, "event" | "list">());
   workingSinceRef.current = workingSince;
+  // Tour vivant de chaque fil, et Stop demandés pendant une coupure.
+  const liveTurns = useRef<Record<string, string>>({});
+  // Étape native en cours dans la réponse de chaque fil : Codex en ouvre une
+  // autre, dans la même réponse, tant qu'il poursuit un objectif.
+  const nativeSteps = useRef<Record<string, { turnId: string; nativeTurnId: string }>>({});
+  const pendingStops = useRef(new Map<string, string | undefined>());
+  // Dernier message parti de chaque fil : son accusé dit si le chrono tourne encore.
+  const lastSentRef = useRef<Record<string, string>>({});
+  // Files retenues après un refus ou un retour en arrière : la suite n'a pas de
+  // sens sans le message rendu, ou répondait à ce qui vient d'être retiré. Le
+  // prochain envoi de la conversation les libère.
+  const heldQueues = useRef(new Map<string, "refused" | "reverted">());
+  const [queueReleases, setQueueReleases] = useState(0);
+  // Branches que le serveur n'a pas encore : la demande qui les fait naître.
+  const branchRequests = useRef(new Map<string, ForkThreadPayload>());
+  // Chats raccourcis dont la jauge vient encore d'une réponse retirée.
+  const staleUsage = useRef(new Set<string>());
   // Éviction mémoire (perf, session ouverte plusieurs jours, cf. lib/threadEviction) :
   // `mruThreadsRef` retient les 3 derniers fils actifs (nouveau inclus) —
   // simple ref, jamais un state, pour ne provoquer aucun rendu de plus.
@@ -372,11 +418,6 @@ export default function App() {
   // révision serveur du dernier agentHistory appliqué par fil
   // d'agent — évite de rematérialiser un transcript inchangé (voir handler)
   const agentHistoryFps = useRef<Map<string, string>>(new Map());
-  // tokens de sortie du tour en cours (heartbeat provider) — ticker Working.
-  // Store externe lu par ThreadChat : un heartbeat ne redessine plus App.
-  const [liveTokenStore] = useState(createLiveTokenStore);
-  // note d'avancement du tour (démarrage MCP Grok) — affichée sous le spinner
-  const [liveNotes, setLiveNotes] = useState<Record<string, string | null>>({});
   const [usageByThread, setUsageByThread] = useState<
     Record<string, { context: number; output: number; cost: number | null; turns: number | null; window?: number | null }>
   >({});
@@ -397,12 +438,23 @@ export default function App() {
     ...appBanner,
     onDismiss: appBanner.closable ? () => setAppBanner(current => current === appBanner ? null : current) : undefined,
   } : null, [appBanner]);
-  const { deliveryStates, trackReceipt, handleSendReceipt, reconcilePendingReceipts } = useDeliveryReceipts(ws, setAppBanner);
+  const {
+    deliveryStates, trackReceipt, handleSendReceipt, handleSendError, reconcilePendingReceipts,
+    confirmTaken, resendLost, stopResending, forgetOutgoing, awaiting,
+  } = useDeliveryReceipts(ws, setAppBanner, {
+    canResend: () => resendReadyRef.current !== null && resendReadyRef.current === ws.current,
+    onRefused: onSendRefused,
+    onResent: ({ threadId, turn }) => {
+      lastSentRef.current[threadId] = turn.id;
+      setWorkingSince((current) => (current[threadId] != null ? current : { ...current, [threadId]: Date.now() }));
+    },
+  });
   const lastInjected = useRef<string | null>(null);
   const pdfAnnotationDelivery = useRef(new PdfAnnotationDelivery());
   const cliBannerText = useRef<string | null>(null); // bandeau « CLI manquant » actif
   const pendingZoteroDigest = useRef(new Map<string, ZoteroPaletteItem>()); // clé Zotero -> item en attente du digest
-  const pendingAgentMentions = useRef(new Map<string, { threadId: string; provider: string }>());
+  // @mentions sans réponse du serveur : ce qui a été tapé, et la connexion prise
+  const pendingAgentMentions = useRef(new Map<string, { threadId: string; prompt: string; attachments: Attachment[]; sock: WebSocket }>());
   const pendingLinkedCreations = useRef(new Map<string, {
     sourceThreadId: string;
     projectRoot: string;
@@ -846,8 +898,13 @@ export default function App() {
     updateDraft: updateComposerDraft,
     enqueueTurn,
     removeQueuedTurn,
+    steerNextQueuedTurn,
     reorderQueuedTurn,
     restoreQueuedTurn,
+    moveQueuedTurns,
+    giveBack,
+    forgetDraft,
+    moveDraft,
   } = useChatDraftStore(activeComposerKey);
   const attachments = activeComposerDraft.attachments;
   // Passages Word en attente dans la boîte du chat (2026-11-12) : l'éditeur
@@ -885,6 +942,10 @@ export default function App() {
 
   const { sweepAppSnapPreviewUrls, adoptAppSnapPreviewUrl } =
     useAppSnapPreviews(composerDrafts, updateComposerDraft, eventsRef);
+  const pastedImages = usePastedImages({
+    ws, ready: wsReady, updateDraft: updateComposerDraft, adoptPreview: adoptAppSnapPreviewUrl,
+    onRefused: (reason) => setAppBanner({ text: t("app.image-refused", { reason }), closable: true }),
+  });
 
   /** Dépose des pièces dans le compositeur du fil ouvert (un nouveau fil s'il
    * n'y en a pas), ramène le chat et donne le focus au compositeur. Partagé
@@ -1166,10 +1227,6 @@ export default function App() {
 
   // à l'ouverture d'un chat Codex avec session : recharge le goal actif (s'il existe)
   const goalFetched = useRef<Set<string>>(new Set());
-  // goal en attente : /goal (ou Goal…) tapé AVANT que la session Codex existe
-  // (chat neuf) — l'objectif part comme premier message, et le goal est posé
-  // automatiquement au premier threads-update qui apporte le sessionId
-  const pendingGoal = useRef<PendingGoal | null>(null);
   useEffect(() => {
     if (!activeId || goalFetched.current.has(activeId)) return;
     const t = threads.find((th) => th.id === activeId);
@@ -1572,6 +1629,7 @@ export default function App() {
 
   const {
     requestCatalogWithRecovery,
+    requestAgentCommands,
     requestFileCatalogWithRecovery,
     requestGlobalRead,
     requestHistory,
@@ -1582,14 +1640,72 @@ export default function App() {
     cancelRecoverableReadsForSocket,
   } = useRecoverableReads(ws, eventsRef, activeIdRef, activeProjectRef);
 
+  /** Ce que l'agent attend ou écrit en ce moment, sur la ligne vivante du tour.
+   *  Le texte en route se pose d'abord : appliqué après, il effacerait la note. */
+  function showNote(threadId: string, note: string) {
+    flushStreamEvent(threadId);
+    eventStore.setNote(threadId, note);
+  }
+
+  /** Plus rien ne tourne dans ces conversations : chrono et note d'attente
+   *  s'effacent. */
+  function settleRuns(threadIds: string[]) {
+    if (!threadIds.length) return;
+    for (const id of threadIds) {
+      confirmedRunsRef.current.delete(id);
+      delete liveTurns.current[id];
+      eventStore.setNote(id, null);
+    }
+    setWorkingSince((current) => threadIds.some((id) => current[id] != null)
+      ? { ...current, ...Object.fromEntries(threadIds.map((id) => [id, null])) }
+      : current);
+  }
+
+  /** Première liste des fils sur une connexion : elle dit quels tours vivent
+   *  encore. Un tour fini pendant la coupure n'enverra plus sa fin ; sans ce
+   *  rappel, son chrono tournait pour toujours dans une conversation fermée.
+   *  À l'inverse, un tour qui attend une longue commande ne dit rien avant sa
+   *  fin : l'app rouverte pendant ce temps le montrait au repos, sans Stop. */
+  function onFirstThreadList(list: Thread[]) {
+    listedSocketRef.current = ws.current;
+    setListedSocket(ws.current);
+    const running = new Set(list.filter((thread) => thread.status === "running").map((thread) => thread.id));
+    for (const id of confirmedRunsRef.current.keys()) if (!running.has(id)) confirmedRunsRef.current.delete(id);
+    const found = list.filter((thread) => running.has(thread.id) && workingSinceRef.current[thread.id] == null);
+    if (found.length) {
+      for (const { id } of found) confirmedRunsRef.current.set(id, "list");
+      setWorkingSince((current) => {
+        const next = { ...current };
+        // La fiche d'un fil qui travaille est datée du départ de son tour.
+        for (const thread of found) next[thread.id] ??= Math.min(Date.parse(thread.updatedAt) || Infinity, Date.now());
+        return next;
+      });
+    }
+    const over = Object.entries(workingSinceRef.current)
+      .filter(([id, since]) => since != null && !running.has(id) && !awaiting(id))
+      .map(([id]) => id);
+    settleRuns(over);
+    // Le tour a fini sans qu'on le voie : il y a du nouveau à lire.
+    const unseen = over.filter((id) => id !== activeIdRef.current);
+    if (unseen.length) setUnread((current) => new Set([...current, ...unseen]));
+  }
+
   // Dispatcher des messages sidecar — corps inchangé (slice 2.1), branché via
   // useSidecarConnection. Function hissée : le hook est appelé plus haut.
   function handleMessage(msg: any) {
+    if (pastedImages.answer(msg)) return;
     if (msg.type === "sendReceipt") {
       handleSendReceipt(msg);
+      // Le dernier message de la conversation est clos et aucun tour ne tourne :
+      // son chrono n'a plus d'objet.
+      if (["completed", "failed", "cancelled", "uncertain"].includes(msg.status)
+        && lastSentRef.current[msg.threadId] === msg.clientMessageId && !confirmedRunsRef.current.has(msg.threadId)) {
+        settleRuns([msg.threadId]);
+      }
       return;
     }
     if (msg.type === "error" && msg.code === "SEND_ID_COLLISION") {
+      if (handleSendError(msg)) return;
       const id = typeof msg.clientMessageId === "string" ? msg.clientMessageId : "";
       setAppBanner({
         requestType: "sendReceipt",
@@ -1659,7 +1775,7 @@ export default function App() {
           // fichier (favoris historiques de l'ancien picker de modèles).
           // Modèles Claude retirés : le miroir disque, antérieur à la
           // migration, ramènerait sinon les anciens ids (défaut, favoris).
-          setSettings((current) => migrateRetiredModels({
+          setSettings((current) => migrateRetired({
             // Les promotions de CE boot gagnent sur un miroir disque qui les
             // précède — sinon elles sont perdues à jamais (marquées appliquées).
             ...withBootPromotions({ ...DEFAULT_SETTINGS, ...diskSettings }),
@@ -1673,7 +1789,7 @@ export default function App() {
           // réglages simples aussi, mais sans piétiner la vue actuellement
           // affichée (activeView reste local) NI les promotions de ce boot —
           // le miroir, antérieur à elles, les écraserait définitivement.
-          setSettings((current) => migrateRetiredModels(withBootPromotions({ ...current, ...diskSettings, activeView: current.activeView })));
+          setSettings((current) => migrateRetired(withBootPromotions({ ...current, ...diskSettings, activeView: current.activeView })));
         }
         // Remplacement (pas fusion) pour chaque clé miroitée présente sur
         // disque : une fusion additive/union ne peut jamais représenter une
@@ -1718,17 +1834,24 @@ export default function App() {
         }
       }
       if (msg.type === "threads") {
+        if (listedSocketRef.current !== ws.current) onFirstThreadList(msg.threads);
         if (typeof msg.threadsEpoch === "string" && typeof msg.threadsRevision === "number") {
           const previous = threadsSnapshotRef.current;
           if (previous && previous.epoch === msg.threadsEpoch && msg.threadsRevision <= previous.revision) return;
           threadsSnapshotRef.current = { epoch: msg.threadsEpoch, revision: msg.threadsRevision };
         }
+        // Un tour connu par la liste seule s'arrête avec elle : il finissait
+        // quand l'app s'est ouverte, et sa fin est passée avant nous.
+        settleRuns((msg.threads as Thread[])
+          .filter((thread) => thread.status !== "running" && confirmedRunsRef.current.get(thread.id) === "list" && !awaiting(thread.id))
+          .map((thread) => thread.id));
         const prevThreads = threadsRef.current;
         setThreads(msg.threads);
         threadsRef.current = msg.threads;
         // A successful ws.send only queues bytes. Keep locally created chats
         // visible until the server actually includes them in its thread list.
         const acknowledgedIds = new Set<string>(msg.threads.map((thread: Thread) => thread.id));
+        for (const id of acknowledgedIds) branchRequests.current.delete(id);
         setDraftThreads((current) => {
           const pending = current.filter((thread) => !acknowledgedIds.has(thread.id));
           return pending.length === current.length ? current : pending;
@@ -1737,15 +1860,6 @@ export default function App() {
         if (linkedSelection && msg.threads.some((thread: Thread) => thread.id === linkedSelection.threadId)) {
           pendingLinkedSelection.current = null;
           selectThread(linkedSelection.threadId, linkedSelection.projectRoot);
-        }
-        // goal en attente : la session Codex vient d'apparaître → le poser
-        const pg = pendingGoal.current;
-        if (pg?.threadId) {
-          const th = msg.threads.find((t: Thread) => t.id === pg.threadId);
-          if (th?.sessionId && th.provider === "codex" && ws.current?.readyState === 1) {
-            pendingGoal.current = null;
-            ws.current.send(JSON.stringify({ type: "goalSet", threadId: pg.threadId, objective: pg.objective }));
-          }
         }
         // thread déplacé vers un autre projet (moveThread) : s'il est actif, le
         // suivre — le chat "voyage" avec l'utilisateur (spec déplacer-chat-projet)
@@ -1776,13 +1890,7 @@ export default function App() {
       // Réponse du serveur à un Stop quand aucun tour ne tourne : aucun
       // terminal ne viendra, le spinner s'éteint ici (Stop inopérant sur un
       // tour déjà fini, 2026-09-25). Un envoi qui démarre ensuite le rallume.
-      if (msg.type === "threadIdle" && typeof msg.threadId === "string") {
-        const idle = msg.threadId;
-        confirmedRunsRef.current.delete(idle);
-        liveTokenStore.set(idle, null);
-        setLiveNotes((p) => (p[idle] == null ? p : { ...p, [idle]: null }));
-        setWorkingSince((p) => (p[idle] == null ? p : { ...p, [idle]: null }));
-      }
+      if (msg.type === "threadIdle" && typeof msg.threadId === "string") settleRuns([msg.threadId]);
       if (msg.type === "event") {
         const receivedAt = Date.now();
         if (!["heartbeat", "usage"].includes(msg.event.kind)) {
@@ -1800,9 +1908,24 @@ export default function App() {
             });
           }
         }
-        if (["started", "user", "heartbeat"].includes(msg.event.kind)) confirmedRunsRef.current.add(msg.threadId);
-        if (["done", "error"].includes(msg.event.kind)) confirmedRunsRef.current.delete(msg.threadId);
+        if (msg.event.usage) staleUsage.current.delete(msg.threadId);
+        if (["started", "user", "heartbeat"].includes(msg.event.kind)) {
+          confirmedRunsRef.current.set(msg.threadId, "event");
+          if (typeof eventMeta?.turnId === "string") liveTurns.current[msg.threadId] = eventMeta.turnId;
+        }
+        if (["done", "error"].includes(msg.event.kind)) {
+          confirmedRunsRef.current.delete(msg.threadId);
+          delete liveTurns.current[msg.threadId];
+        }
         if (msg.event.kind === "started") {
+          const { turnId, nativeTurnId } = eventMeta ?? {};
+          if (turnId && nativeTurnId) {
+            const step = nativeSteps.current[msg.threadId];
+            if (step?.turnId === turnId && step.nativeTurnId !== nativeTurnId) {
+              steerNextQueuedTurn(`thread:${msg.threadId}`);
+            }
+            nativeSteps.current[msg.threadId] = { turnId, nativeTurnId };
+          }
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
           return;
         }
@@ -1812,6 +1935,7 @@ export default function App() {
             (banner?.requestType === "send" && banner.threadId === msg.threadId) ||
             (banner?.requestType === "sendReceipt" && deliveredId && banner.clientMessageId === deliveredId)
           ) ? null : banner);
+          if (deliveredId) confirmTaken(deliveredId);
           if (deliveredId) void pdfAnnotationDelivery.current.acknowledge(deliveredId, async annotation => {
             await removeDeliveredAnnotation(annotation, galleryTokenRef.current);
             document.querySelectorAll("iframe").forEach(frame => frame.contentWindow?.postMessage({
@@ -1854,18 +1978,10 @@ export default function App() {
           notifyThread(msg.threadId, t("signal.paused", { who: name }), t("notify.budget"));
         }
         if (msg.event.kind === "heartbeat") {
-          // signal de vie : maintient l'indicateur "Working" ; tokens = sortie
-          // cumulée du tour quand le provider la fournit (ticker Working)
-          // même objet si l'horloge est déjà posée : pas de rendu d'App
+          // signal de vie : le chrono du tour tourne ; même objet si l'horloge
+          // est déjà posée : pas de rendu d'App
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
-          const tokens = msg.event.tokens;
-          if (typeof tokens === "number") liveTokenStore.set(msg.threadId, tokens);
-          // note d'avancement (démarrage MCP Grok) : occupe l'attente avant
-          // le premier jeton, comme la TUI du provider
-          if (typeof msg.event.note === "string") {
-            const note = msg.event.note;
-            setLiveNotes((p) => (p[msg.threadId] === note ? p : { ...p, [msg.threadId]: note }));
-          }
+          if (typeof msg.event.note === "string") showNote(msg.threadId, msg.event.note);
           return;
         }
         if (msg.event.kind === "thinking_progress") {
@@ -1880,13 +1996,10 @@ export default function App() {
           }
         }
         if (msg.event.kind === "drafting") {
-          // Verbe de rédaction (Claude content_block_start, spike 2026-08-21) :
-          // « Édite… » pendant le stream des arguments. Passe par le canal
-          // liveNotes (note d'avancement du tour actif) : révélé après 200 ms
-          // côté UI, remplacé par le tool_update running, effacé au terminal.
+          // L'agent écrit les arguments d'un outil, parfois longtemps (un
+          // fichier entier) : l'outil lui-même n'arrive qu'après.
           setWorkingSince((p) => (p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() }));
-          const note = t("chat.activity-drafting", { tool: msg.event.tool });
-          setLiveNotes((p) => (p[msg.threadId] === note ? p : { ...p, [msg.threadId]: note }));
+          showNote(msg.threadId, draftingLabel(msg.event));
           return;
         }
         if (msg.event.kind === "usage") {
@@ -1908,40 +2021,40 @@ export default function App() {
           flushStreamEvent(msg.threadId);
           applyThreadEvent(msg.threadId, msg.event);
         }
-        if (msg.event.kind === "done" && msg.event.usage) {
-          setUsageByThread((p) => ({ ...p, [msg.threadId]: msg.event.usage }));
-        }
-        if (msg.event.kind === "done" || msg.event.kind === "error") {
-          // le ticker du tour ne survit pas au tour
-          liveTokenStore.set(msg.threadId, null);
-          setLiveNotes((p) => (p[msg.threadId] == null ? p : { ...p, [msg.threadId]: null }));
-        }
         // tour AUTONOME (goal poursuivi par le serveur, aucun submit local) :
         // le spinner démarre sur le started du provider — sans écraser un
         // workingSince déjà posé par submit
         if (msg.event.kind === "started") {
           setWorkingSince((p) => p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() });
         }
-        if (msg.event.kind === "done" && msg.event.ok === false &&
-            /login|auth|credentials/i.test(msg.event.result ?? "")) {
-          setAppBanner({
-            text: t("app.login-banner"),
-            closable: true,
-          });
+        if (msg.event.kind === "tool" && msg.event.name === "__session-cleared") {
+          setUsageByThread(({ [msg.threadId]: _cleared, ...rest }) => rest);
         }
-        if (msg.event.kind === "done" || msg.event.kind === "error") {
+        if (isTurnEnd(msg.event)) {
+          const end: TurnEnd = msg.event;
+          const failure = failureText(end);
+          if (end.usage) setUsageByThread((p) => ({ ...p, [msg.threadId]: end.usage }));
           setWorkingSince((p) => ({ ...p, [msg.threadId]: null }));
-          const th = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
-          notifyThread(msg.threadId, th?.title ?? "Agent", String(msg.event.result ?? "").slice(0, 120),
-            msg.event.kind === "done" && msg.event.ok !== false);
-          if (msg.threadId !== activeIdRef.current || document.hidden || !document.hasFocus()) {
-            setUnread((u) => new Set(u).add(msg.threadId));
+          if (failure != null && needsLogin(failure)) {
+            setAppBanner({
+              text: t("app.login-banner"),
+              closable: true,
+            });
+          }
+          // Un arrêt demandé n'est une nouvelle pour personne.
+          if (!isStoppedTerminal(end)) {
+            const th = allThreadsRef.current?.find?.((x: any) => x.id === msg.threadId);
+            const summary = failure?.split("\n")[0] ?? (end.kind === "done" ? end.result : "");
+            notifyThread(msg.threadId, th?.title ?? "Agent", String(summary ?? "").slice(0, 120), failure == null);
+            if (msg.threadId !== activeIdRef.current || document.hidden || !document.hasFocus()) {
+              setUnread((u) => new Set(u).add(msg.threadId));
+            }
           }
           // Gallery surveille sa propre révision et remplace ses données en
           // place. Ne jamais remonter son iframe ici : cela efface le scroll,
           // les filtres et produit un faux « reload de l'app » à chaque done.
           // l'agent a peut-être créé des fichiers → rafraîchir le catalogue (résolution des chips)
-          if (msg.event.kind === "done" && activeProjectRef.current && ws.current?.readyState === 1) {
+          if (activeProjectRef.current && ws.current?.readyState === 1) {
             requestCatalogWithRecovery(activeProjectRef.current);
           }
         }
@@ -1994,10 +2107,21 @@ export default function App() {
             : mergeHarnessHistory(cur, replayed);
           return next === cur ? prev : { ...prev, [msg.threadId]: next };
         });
+        // Une @mention partie juste avant une coupure : l'historique la porte,
+        // ou elle n'est jamais arrivée et revient au champ.
+        for (const [requestId, mention] of [...pendingAgentMentions.current]) {
+          if (mention.threadId !== msg.threadId || mention.sock === ws.current) continue;
+          if (returnMention(requestId)) {
+            setAppBanner({ threadId: msg.threadId, text: t("app.send-refused", { reason: t("notice.lost") }), closable: true });
+          }
+        }
         const histEvents = (msg.events ?? []) as AgentEvent[];
         const hydrated = usageFromHistory(histEvents);
+        const stale = staleUsage.current.delete(msg.threadId);
         if (hydrated) {
-          setUsageByThread((p) => (p[msg.threadId] ? p : { ...p, [msg.threadId]: hydrated }));
+          setUsageByThread((p) => (p[msg.threadId] && !stale ? p : { ...p, [msg.threadId]: hydrated }));
+        } else if (stale) {
+          setUsageByThread(({ [msg.threadId]: _removed, ...rest }) => rest);
         }
         // Le serveur a terminé le tour, mais le done a pu être manqué en direct
         // (socket coupée) : le compteur tournerait alors pour toujours. On ne
@@ -2010,6 +2134,9 @@ export default function App() {
           if (next == null) confirmedRunsRef.current.delete(msg.threadId);
           return next === since ? p : { ...p, [msg.threadId]: next };
         });
+        // Après l'historique, jamais avant : le texte en cours se montrait
+        // seul le temps que le reste arrive.
+        greetThread(ws.current, msg.threadId);
       }
       if (msg.type === "agentHistory" && typeof msg.agentThreadId === "string") {
         // Les rollouts natifs ne portent pas tous la meta durable des events
@@ -2072,49 +2199,20 @@ export default function App() {
         const pr = pendingResend.current;
         if (pr && pr.threadId === msg.threadId) {
           pendingResend.current = null;
-          const { bubble, attachments } = resentMessage(pr.snapshot[pr.index], pr.prompt, pr.ts);
-          setEvents((p) => ({
-            ...p,
-            [pr.threadId]: [...pr.snapshot.slice(0, pr.index), {
-              ...bubble,
-              meta: { provisional: true, messageId: pr.clientMessageId },
-            }],
-          }));
-          setWorkingSince((p) => ({ ...p, [pr.threadId]: Date.now() }));
-          const th = threadsRef.current.find((t) => t.id === pr.threadId);
-          if (ws.current?.readyState === 1) {
-            const projectRoot = th?.projectRoot ?? "";
-            const provider = th?.provider ?? "claude";
-            const prompt = promptWithAttachments(pr.prompt, attachments);
-            const imagePaths = localImagePathsForAttachments(attachments, projectRoot);
-            const inputs = structuredTurnInputs(
-              supportsStructuredInputs(providerList.find((entry) => entry.id === provider)?.capabilities, provider),
-              prompt, imagePaths, [], null,
-            );
-            sendPrompt(ws.current, {
-              autoReview: settingsRef.current.autoReview,
-              threadId: pr.threadId,
-              projectRoot,
-              provider,
-              prompt,
-              clientMessageId: pr.clientMessageId,
-              displayEvent: archivedUserEvent(bubble, imagePaths),
-              ...(inputs ? { inputs } : {}),
-              ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
-            });
+          setEvents((p) => ({ ...p, [pr.threadId]: pr.snapshot.slice(0, pr.index) }));
+          const th = allThreadsRef.current.find((t) => t.id === pr.threadId);
+          if (th && !sendTurn(th, pr.turn, "steer")) {
+            // Devant ce qui attendait déjà : la suite répond à ce message.
+            updateComposerDraft(`thread:${pr.threadId}`, (draft) => ({ ...draft, queuedTurns: [pr.turn, ...draft.queuedTurns] }));
+            releaseQueue(pr.threadId);
+            sayOffline(t("app.send-waiting"));
           }
         }
+        // Une lecture partie à l'annonce du retour peut dater d'avant lui, et un
+        // ancien serveur n'annonce rien : on relit toujours après la réponse.
+        rereadHistory(msg.threadId);
       }
-      if (msg.type === "imageSaved") {
-        const image = takeSavedImage(msg.requestId);
-        if (image?.draft === null) {
-          window.dispatchEvent(new CustomEvent("qa-image-saved", { detail: { path: msg.path, dataURL: image.dataURL } }));
-        } else if (image && msg.path) {
-          updateComposerDraft(image.draft, (draft) => ({
-            ...draft, attachments: addAttachment(draft.attachments, savedImageAttachment(image, msg.path)),
-          }));
-        } else if (image) void showError(t("context.paste-failed"));
-      }
+      if (msg.type === "historyChanged" && typeof msg.threadId === "string") rereadHistory(msg.threadId);
       if (msg.type === "zoteroItems") {
         setZoteroItems(msg.items ?? []);
         window.dispatchEvent(new CustomEvent("zotero-items", { detail: msg }));
@@ -2140,17 +2238,18 @@ export default function App() {
         writeUsageSnapshot(msg as unknown as Usage);
       }
       if (msg.type === "providerStatus") {
-        setProviderList(msg.providers ?? []);
+        const agents = offeredProviders<ProviderInfo>(msg.providers ?? []);
+        setProviderList(agents);
         // lancé depuis le Finder, un CLI peut manquer malgré l'installation ;
         // le sidecar résout PATH+dossiers standards — s'il dit non, c'est réel
         // (les providers API sans clé ne sont pas des CLI manquants)
-        const missing = (msg.providers ?? []).filter((p: any) => !p.ok && p.kind !== "api");
+        const missing = agents.filter((p) => !p.ok && p.kind !== "api");
         // Ni Claude Code ni Codex : c'est un premier lancement. La fenêtre de
         // bienvenue sait installer l'un ou l'autre ; les commandes npm
         // ci-dessous supposeraient Node, absent d'un Mac neuf.
-        const missingDefault = missing.find((p: any) => p.id === settingsRef.current.defaultProvider);
-        const noPrimaryAgent = missing.length > 0 && !(msg.providers ?? [])
-          .some((p: any) => (p.id === "claude" || p.id === "codex") && p.ok);
+        const missingDefault = missing.find((p) => p.id === settingsRef.current.defaultProvider);
+        const noPrimaryAgent = missing.length > 0
+          && !agents.some((p) => (p.id === "claude" || p.id === "codex") && p.ok);
         if (noPrimaryAgent) {
           cliBannerText.current = t("setup.needed-home");
           setAppBanner({
@@ -2160,7 +2259,7 @@ export default function App() {
             closable: true,
           });
         } else if (missingDefault) {
-          // Un agent facultatif absent (Kimi, Grok, OpenCode…) ne mérite pas
+          // Un agent facultatif absent (OpenCode, Antigravity…) ne mérite pas
           // de bandeau : Réglages > Modèles le liste avec « Revérifier ». Seul
           // le fournisseur par défaut, s'il manque, bloque vraiment.
           cliBannerText.current = t("app.cli-missing", { list: missingDefault.label });
@@ -2201,19 +2300,17 @@ export default function App() {
         pendingAgentMentions.current.delete(msg.requestId);
       }
       if (msg.type === "agentMentionFailed" && typeof msg.requestId === "string") {
-        const pending = pendingAgentMentions.current.get(msg.requestId);
-        pendingAgentMentions.current.delete(msg.requestId);
-        const threadId = pending?.threadId ?? msg.threadId;
-        if (threadId) {
+        const reason = String(msg.message ?? t("linkedAgent.mentionFailed"));
+        const threadId = pendingAgentMentions.current.get(msg.requestId)?.threadId ?? msg.threadId;
+        // Rien n'est parti : le message revient au champ. S'il est déjà écrit
+        // dans la conversation, l'échec s'y lit à la suite.
+        if (!returnMention(msg.requestId) && threadId) {
           setEvents((current) => ({
             ...current,
-            [threadId]: [
-              ...(current[threadId] ?? []),
-              { kind: "error", message: String(msg.message ?? t("linkedAgent.mentionFailed")) },
-            ],
+            [threadId]: [...(current[threadId] ?? []), { kind: "error", message: reason }],
           }));
         }
-        setAppBanner({ text: String(msg.message ?? t("linkedAgent.mentionFailed")), closable: true });
+        setAppBanner({ text: reason, closable: true });
       }
       if (msg.type === "linkedThreadCreated" && typeof msg.targetThreadId === "string") {
         const requestedId = typeof msg.requestedTargetThreadId === "string"
@@ -2236,7 +2333,16 @@ export default function App() {
       if (msg.type === "requestDelayed") {
         setAppBanner({ text: String(msg.message), closable: true });
       }
+      if (msg.type === "permissionModeSet" && !msg.now && msg.threadId === activeIdRef.current) {
+        const agent = providerName(threadsRef.current.find((thread) => thread.id === msg.threadId)?.provider ?? "");
+        setAppBanner({ threadId: msg.threadId, closable: true,
+          text: t("permission.next-message", { agent, mode: permissionName(msg.permissionMode) }) });
+      }
       if (msg.type === "error") {
+        // Un message suivi par ses accusés : rendu au champ, ou reparti seul.
+        if (msg.requestType === "send" && handleSendError(msg)) return;
+        // Un serveur plus ancien que l'app : le mode part avec le message suivant.
+        if (msg.requestType === "setPermissionMode" && String(msg.message).startsWith("type inconnu")) return;
         // Correlated read failures must not stop a run or roll back an edit.
         const actionError = !msg.requestType || ["send", "prepareMessageEdit", "revert", "createLinkedThread"].includes(msg.requestType);
         scheduleRecoverableReadRetry(msg);
@@ -2254,10 +2360,14 @@ export default function App() {
         // tourne à vide sur un tour que le serveur a refusé d'ouvrir.
         if (actionError && typeof msg.threadId === "string" && msg.threadId) {
           const refusedId = msg.threadId;
-          const previousRunContinues = msg.requestType === "send" && ["REQUEST_BUSY", "REQUEST_CANCELLED"].includes(msg.code) &&
-            (confirmedRunsRef.current.has(refusedId) || (msg.code === "REQUEST_BUSY" && threadsRef.current.some((thread) => thread.id === refusedId && thread.status === "running")));
-          if (!previousRunContinues) setWorkingSince((p) => (p[refusedId] == null ? p : { ...p, [refusedId]: null }));
-          setAppBanner({ text: String(msg.message ?? t("app.send-not-connected")), closable: true,
+          // Seul un message refusé peut laisser un chrono sans objet : un retour
+          // ou un chat lié refusés n'ont rien arrêté.
+          const chronoGoesOn = msg.requestType ? msg.requestType !== "send"
+            || (["REQUEST_BUSY", "REQUEST_CANCELLED"].includes(msg.code) &&
+              (confirmedRunsRef.current.has(refusedId) || (msg.code === "REQUEST_BUSY" && threadsRef.current.some((thread) => thread.id === refusedId && thread.status === "running"))))
+            : false;
+          if (!chronoGoesOn) setWorkingSince((p) => (p[refusedId] == null ? p : { ...p, [refusedId]: null }));
+          setAppBanner({ text: String(msg.message ?? t("notice.no-reason")), closable: true,
             requestType: msg.requestType, threadId: refusedId, projectRoot: msg.projectRoot || undefined });
         }
         const failedLink = actionError && [...pendingLinkedCreations.current.entries()].find(
@@ -2272,21 +2382,42 @@ export default function App() {
         }
         const pr = pendingResend.current;
         if (actionError && pr && pr.threadId === msg.threadId) {
-          // Le rewind a échoué : restaurer le fil original, mais ne jamais
-          // envoyer le texte corrigé comme un nouveau message (cela créait le
-          // doublon que l'action « Modifier et renvoyer » promet précisément
-          // d'éviter). On remet plutôt le brouillon dans le composer.
+          // Le retour n'a pas eu lieu : la conversation n'a pas bougé, et le
+          // texte corrigé ne part jamais comme un message de plus (le doublon
+          // que « Modifier et renvoyer » promet d'éviter). Il revient au champ.
           pendingResend.current = null;
-          setEvents((p) => ({ ...p, [pr.threadId]: pr.snapshot }));
-          if (activeIdRef.current === pr.threadId) setInjectText(pr.prompt);
+          releaseQueue(pr.threadId);
+          returnToComposer(pr.threadId, pr.turn);
           setAppBanner({ text: String(msg.message ?? t("notice.edit-failed")), closable: true });
         }
         const revert = pendingRevert.current;
         if (actionError && revert && revert.threadId === msg.threadId) {
           pendingRevert.current = null;
+          releaseQueue(revert.threadId);
           setAppBanner({ text: String(msg.message ?? t("notice.revert-failed")), closable: true });
         }
+        const branch = msg.requestType === "forkThread" ? branchRequests.current.get(msg.requestId) : undefined;
+        if (branch) {
+          dropUnborn(branch.newThreadId, branch.fromThreadId);
+          setAppBanner({ requestType: "forkThread", threadId: branch.fromThreadId, text: String(msg.message), closable: true });
+        }
       }
+  }
+
+  /** Le serveur a raccourci l'histoire d'un chat, son agent au repos : ce qui
+   *  s'écrivait ici n'existe plus, et le reste se relit en entier. Un chat
+   *  jamais ouvert dans cette fenêtre se lira à son ouverture. */
+  function rereadHistory(threadId: string) {
+    historyCursorsRef.current.delete(threadId);
+    staleUsage.current.add(threadId);
+    streamCoalescer.flush(threadId);
+    setEvents((current) => {
+      const kept = withoutLiveRows(current[threadId] ?? []);
+      return !current[threadId] || kept === current[threadId] ? current : { ...current, [threadId]: kept };
+    });
+    if (eventsRef.current[threadId] && threadsRef.current.some((thread) => thread.id === threadId)) {
+      requestHistory(threadId, undefined, { force: true });
+    }
   }
 
   useEffect(() => {
@@ -2354,32 +2485,49 @@ export default function App() {
       if (!threadId || !Array.isArray(issues) || !issues.length) return;
       const th = threadsRef.current.find((t) => t.id === threadId);
       ws.current?.send(JSON.stringify({ type: "clientLog", note: `guards: th=${!!th} wsReady=${ws.current?.readyState}` }));
-      if (!th || ws.current?.readyState !== 1) return;
+      if (!th) return;
       const lines = issues.map((i: any, k: number) =>
         `${k + 1}. « ${i.claim} » → ${i.problem}${i.fix ? ` (correction : ${i.fix})` : ""}`).join("\n");
       const prompt = `Un vérificateur indépendant a relevé ces problèmes dans ton dernier travail :\n${lines}\n\nCorrige-les CONCRÈTEMENT dans les fichiers concernés (ne te contente pas d'expliquer). Confirme brièvement chaque correction appliquée.`;
-      setEvents((p) => ({
-        ...p,
-        [threadId]: [...(p[threadId] ?? []), { kind: "user", text: t("review.fix-message"), ts: Date.now() }],
-      }));
-      setWorkingSince((p) => ({ ...p, [threadId]: Date.now() }));
-      sendPrompt(ws.current, {
+      const turn: QueuedTurn = {
+        id: crypto.randomUUID(),
+        prompt,
+        display: t("review.fix-message"),
+        provider: th.provider,
+        model: "",
+        effort: "",
+        permissionMode: "",
+        fastMode: false,
+        webSearch: false,
+        attachments: [],
+        additionalDirectories: [],
+        pluginSkills: [],
         // re-vérifier TOUJOURS le tour de correction, même si l'auto-review est
         // off ou que le trigger ne matche pas — sinon le spinner tourne à l'infini
         autoReview: { ...settingsRef.current.autoReview, enabled: true, trigger: "always" },
-        threadId,
-        projectRoot: th.projectRoot ?? "",
-        provider: th.provider ?? "claude",
-        prompt,
-      });
+        createdAt: Date.now(),
+      };
+      if (!sendTurn(th, turn, "queue")) {
+        enqueueTurn(`thread:${threadId}`, turn);
+        sayOffline(t("app.send-waiting"));
+      }
+    };
+    // Une réponse ne compte que si elle est partie : la carte reste ouverte
+    // sinon. Elle n'est jamais gardée pour plus tard, la demande peut avoir
+    // changé d'ici au retour de la connexion.
+    const refuseAnswer = (detail: { accepted?: boolean }) => {
+      detail.accepted = false;
+      sayOffline(t("app.answer-not-sent"));
     };
     const onInteractionAnswer = (e: Event) => {
       // réponse à un événement interaction (plan 025, step 5) : la réponse —
       // y compris toute valeur secrète — part UNIQUEMENT dans ce message WS ;
       // l'event local est marqué answered de façon optimiste (sans copier la
       // réponse), le sidecar ré-émettra l'état final autoritaire
-      const { threadId, requestId, response } = (e as CustomEvent).detail ?? {};
-      ws.current?.send(JSON.stringify({
+      const detail = (e as CustomEvent).detail ?? {};
+      const { threadId, requestId, response } = detail;
+      if (ws.current?.readyState !== 1) return refuseAnswer(detail);
+      ws.current.send(JSON.stringify({
         type: "interactionResponse",
         threadId,
         requestId,
@@ -2387,7 +2535,7 @@ export default function App() {
         response,
       }));
       if (response?.cancelTurn && threadId) {
-        ws.current?.send(JSON.stringify({ type: "interrupt", threadId }));
+        ws.current.send(JSON.stringify({ type: "interrupt", threadId }));
         requestHistory(threadId, undefined, { force: true });
       }
       setEvents((p) => ({
@@ -2399,15 +2547,18 @@ export default function App() {
     };
     const onRequestReview = (e: Event) => {
       const threadId = (e as CustomEvent).detail?.threadId;
-      if (threadId && ws.current?.readyState === 1) {
-        ws.current.send(JSON.stringify({
-          type: "requestReview",
-          requestId: crypto.randomUUID(),
-          threadId,
-          mode: "claims",
-          autoReview: settingsRef.current.autoReview,
-        }));
+      if (!threadId) return;
+      if (ws.current?.readyState !== 1) {
+        refuseOffline();
+        return;
       }
+      ws.current.send(JSON.stringify({
+        type: "requestReview",
+        requestId: crypto.randomUUID(),
+        threadId,
+        mode: "claims",
+        autoReview: settingsRef.current.autoReview,
+      }));
     };
     const onQaToggle = () => {
       const mode = qaModeRef.current;
@@ -2417,20 +2568,11 @@ export default function App() {
       setQaContext(null);
       setQaMode("open");
     };
-    const onQaPasteImage = (e: Event) => {
-      const { dataURL } = (e as CustomEvent<{ dataURL: string }>).detail;
-      if (ws.current?.readyState === 1) ws.current.send(JSON.stringify(saveImageRequest({ dataURL, draft: null })));
-      else window.dispatchEvent(new CustomEvent("qa-image-saved", { detail: { dataURL } }));
-    };
     const onNotebookFigure = (e: Event) => {
       const detail = (e as CustomEvent<NotebookFigureToChat>).detail;
       if (ws.current?.readyState !== 1) return;
       const { dataURL, name, text, notes } = detail;
-      ws.current.send(JSON.stringify(saveImageRequest({
-        dataURL,
-        draft: composerDraftKey(activeIdRef.current, activeProjectRef.current),
-        figure: { name, text, notes },
-      })));
+      pastedImages.attach(composerDraftKey(activeIdRef.current, activeProjectRef.current), dataURL, { name, text, notes });
       detail.accepted = true;
     };
     const onOpenPalette = () => setPaletteOpen(true);
@@ -2477,7 +2619,6 @@ export default function App() {
       "request-review": onRequestReview,
       "open-palette": onOpenPalette,
       "quick-ask-toggle": onQaToggle,
-      "qa-paste-image": onQaPasteImage,
       "notebook-figure-to-chat": onNotebookFigure,
       "usage-toggle": onUsageToggle,
       [OPEN_SETTINGS]: onOpenSettings,
@@ -2513,9 +2654,8 @@ export default function App() {
   // avec lui, donc le catalogue se redemande aussi quand il change.
   // `allThreads` est mémoïsé plus bas : on lit la ref, entretenue à chaque
   // rendu, et l'effet se redéclenche sur l'id du fil actif.
-  const activeProviderId = activeId
-    ? (allThreadsRef.current.find((thread) => thread.id === activeId)?.provider ?? null)
-    : null;
+  const activeProvider = activeId ? allThreadsRef.current.find((thread) => thread.id === activeId)?.provider : null;
+  const activeProviderId = activeProvider ? answeringAgent(providerList, activeProvider, settings.defaultProvider) : null;
   useEffect(() => {
     if (activeProject && wsReady && ws.current?.readyState === 1) {
       requestCatalogWithRecovery(activeProject, activeProviderId);
@@ -2531,15 +2671,18 @@ export default function App() {
   // plein tour garde donc ses événements partiels À VIE, et le rouvrir ne le
   // recharge pas. À chaque (re)connexion, le fil ACTIF est relu sans condition
   // — l'historique du serveur fait foi sur ce que le direct a pu manquer.
+  // Un chat que le serveur est en train de créer (branche, changement d'agent)
+  // se lit une fois listé : plus tôt, sa réponse vide effaçait la copie montrée.
+  const activeUnborn = draftThreads.some((draft) => draft.id === activeId && Boolean(draft.fork || draft.handoff));
   useEffect(() => {
-    if (activeId && wsReady && ws.current?.readyState === 1) {
+    if (activeId && !activeUnborn && wsReady && ws.current?.readyState === 1) {
       const historyCursor = historyCursorsRef.current.get(activeId);
       requestHistory(activeId, historyCursor);
       // le fil vient d'être relu en entier : la garde des autres sites
       // getHistory (cf. plus bas) n'a plus besoin d'être contournée pour lui.
       evictedThreadsRef.current.delete(activeId);
     }
-  }, [activeId, wsReady]);
+  }, [activeId, wsReady, activeUnborn]);
 
   // A read belonging to a chat/project left by navigation has no useful
   // consumer. Cancel its delayed retry and remove only its scoped banner;
@@ -3315,59 +3458,9 @@ export default function App() {
         return;
       } finally { creatingDiscussion.current = false; }
     }
-    const managedDiscussion = isDiscussionRoot(projectRoot);
-    // A free discussion is an isolated workspace. Pending project selections
-    // (KB/consigne) belong to the previous context and must not be copied into
-    // this new thread; the thread keeps only its own future attachments.
-    if (managedDiscussion) {
-      setPendingKb({ kbSourceIds: [], kbFullContent: [] });
-      setPendingConsigne(null);
-    }
-    // consigne choisie avant toute conversation (plan 2026-09-01) : consommée
-    // AVANT consumePendingKb pour pouvoir la lui transmettre — un id encore
-    // inconnu du backend ne doit jamais recevoir de patch partiel (ThreadStore
-    // normalise provider→claude et projectRoot→"" pour un id absent du store,
-    // cf. commentaire consumePendingKb ci-dessous : même piège que le KB).
-    const consigneAttente = managedDiscussion ? null : consumePendingConsigne();
-    // sélection KB faite avant toute conversation : adoptée par le fil créé
-    const kbInit = managedDiscussion ? {} : consumePendingKb({
-      id, provider, projectRoot, title: t("app.new-chat-title"),
-      ...(consigneAttente ? { consigne: consigneAttente } : {}),
-    });
-    const created = {
-      id,
-      projectRoot,
-      title: t("app.new-chat-title"),
-      provider,
-      sessionId: null,
-      status: "idle" as const,
-      updatedAt: new Date().toISOString(),
-      ...(managedDiscussion ? { discussionWorkspaceId: discussionWorkspaceId(projectRoot) ?? undefined } : {}),
-      ...kbInit,
-      ...(consigneAttente ? { consigne: consigneAttente } : {}),
-    };
-    setDraftThreads((p) => [created, ...p]);
-    // un chat vide doit survivre a la relance : on l'ecrit tout de suite dans
-    // threads.json au lieu d'attendre le premier message (consumePendingKb a
-    // deja fait l'upsert — consigne comprise — quand une selection KB etait
-    // en attente). WS fermée (reconnexion) : le filet sur wsReady republiera
-    // ce brouillon (consigne comprise, `created` la porte déjà).
-    if (!("kbSourceIds" in kbInit) && ws.current?.readyState === 1) {
-      publishedDraftsRef.current.add(id);
-      ws.current.send(JSON.stringify({
-        type: "upsertThread",
-        thread: {
-          id, projectRoot, provider, title: created.title,
-          ...(managedDiscussion ? { discussionWorkspaceId: discussionWorkspaceId(projectRoot) ?? undefined } : {}),
-          ...(consigneAttente ? { consigne: consigneAttente } : {}),
-        },
-      }));
-    }
-    // (cas KB : consumePendingKb a fait — ou raté, WS fermée — son upsert
-    // complet, consigne comprise ; le filet ne double que d'une fusion
-    // inoffensive, on ne marque donc rien ici)
-    setActiveId(id);
-    activeIdRef.current = id;
+    // Un chat vide doit survivre à la relance : il est écrit tout de suite dans
+    // threads.json au lieu d'attendre le premier message.
+    startThread({ id, projectRoot, provider, title: t("app.new-chat-title") });
     setEvents((p) => ({ ...p, [id]: [] }));
     discussionNavigation.current = isDiscussionRoot(projectRoot);
     if (projectRoot) setActiveProject(projectRoot);
@@ -3461,8 +3554,432 @@ export default function App() {
   // Migration retries must invoke the newest submit closure after React has
   // committed the managed root. Calling the closure that started the async
   // migration would still see the legacy empty projectRoot.
-  const submitRef = useRef<((...args: Parameters<typeof submit>) => void) | null>(null);
+  const submitRef = useRef<typeof submit | null>(null);
 
+  function sayOffline(text: string) {
+    setAppBanner({ kind: "connection", text, closable: true });
+  }
+
+  /** Action impossible sans le serveur local : rien ne bouge, et on le dit. */
+  function refuseOffline(): false {
+    sayOffline(t("app.offline-action"));
+    return false;
+  }
+
+  function openThread(threadId: string) {
+    setActiveId(threadId);
+    activeIdRef.current = threadId;
+  }
+
+  /** Conversation que seule la fenêtre connaît encore, retrouvable tout de
+   *  suite, avant même le prochain rendu. */
+  function addLocalThread(thread: Thread) {
+    setDraftThreads((current) => [thread, ...current]);
+    allThreadsRef.current = [thread, ...allThreadsRef.current];
+  }
+
+  /** Écrit une conversation dans threads.json, en UN message complet : sur un
+   *  identifiant inconnu, le serveur remplirait seul ce qui manque
+   *  (provider→claude, projectRoot→"") et perdrait l'agent et le projet. */
+  function publishThread(thread: Thread): boolean {
+    const sock = ws.current;
+    if (sock?.readyState !== 1) return false;
+    const {
+      id, projectRoot, provider, title, discussionDocument, discussionWorkspaceId,
+      consigne, kbSourceIds, kbFullContent, kernelEnabled,
+    } = thread;
+    // Une branche naît de sa demande : écrite comme un chat neuf, elle perdrait
+    // l'histoire et la mémoire de sa source.
+    sock.send(JSON.stringify(branchRequests.current.get(id) ?? {
+      type: "upsertThread",
+      thread: {
+        id, projectRoot, provider, title, discussionDocument, discussionWorkspaceId,
+        consigne: consigne ?? undefined, kbSourceIds, kbFullContent, kernelEnabled,
+      },
+    }));
+    publishedOn.set(id, sock);
+    return true;
+  }
+
+  /** Montre une branche tout de suite, réglée comme sa source, et demande au
+   *  serveur de la créer. Perdue dans une coupure, la demande repart. */
+  function openBranch(branch: Thread, events: AgentEvent[], request: ForkThreadPayload) {
+    branchRequests.current.set(branch.id, request);
+    copyThreadSelection(request.fromThreadId, branch.id);
+    setEvents((current) => ({ ...current, [branch.id]: events }));
+    addLocalThread(branch);
+    publishThread(branch);
+    openThread(branch.id);
+  }
+
+  /** Conversation que le serveur a refusé de créer : elle n'existe nulle part
+   *  ailleurs qu'ici. On revient à celle d'où elle venait, avec ce qui y a été
+   *  tapé et ce qui y attendait. */
+  function dropUnborn(threadId: string, home: string) {
+    branchRequests.current.delete(threadId);
+    setDraftThreads((current) => current.filter((thread) => thread.id !== threadId));
+    setEvents((current) => {
+      const { [threadId]: _refused, ...rest } = current;
+      return rest;
+    });
+    moveDraft(`thread:${threadId}`, `thread:${home}`);
+    if (activeIdRef.current === threadId) openThread(home);
+  }
+
+  /** Ce qui attendait dans « À suivre » peut repartir. */
+  function releaseQueue(threadId: string) {
+    if (heldQueues.current.delete(threadId)) setQueueReleases((count) => count + 1);
+  }
+
+  /** Ouvre une conversation neuve, par le bouton « + » ou par un premier
+   *  message. Hors ligne, elle vit dans la fenêtre et sera publiée au retour
+   *  de la connexion (filet de persistance). */
+  function startThread({ id = crypto.randomUUID(), projectRoot, provider, title }: {
+    id?: string; projectRoot: string; provider: string; title: string;
+  }): Thread {
+    // Une discussion libre est un espace isolé : la consigne et les sources
+    // choisies dans un projet n'y entrent pas.
+    const managed = isDiscussionRoot(projectRoot);
+    const consigne = consumePendingConsigne();
+    const kb = consumePendingKb();
+    const thread: Thread = {
+      id, projectRoot, title, provider,
+      sessionId: null,
+      status: "idle",
+      updatedAt: new Date().toISOString(),
+      ...(managed
+        ? { discussionWorkspaceId: discussionWorkspaceId(projectRoot) ?? undefined }
+        : { ...kb, ...(consigne ? { consigne } : {}) }),
+    };
+    addLocalThread(thread);
+    openThread(thread.id);
+    publishThread(thread);
+    return thread;
+  }
+
+  /** Instantané d'un message au moment où il est envoyé : réglages, fichiers et
+   *  contexte. Il peut attendre son tour, ou le retour de la connexion, sans
+   *  rien prendre de ce qui change à l'écran entre-temps. */
+  function newTurn(
+    prompt: string,
+    choice: Pick<QueuedTurn, "provider" | "model" | "effort" | "permissionMode"> & { fastMode?: boolean },
+    attachments: Attachment[],
+  ): QueuedTurn {
+    const codex = choice.provider === "codex";
+    const capabilities = providerList.find((entry) => entry.id === choice.provider)?.capabilities;
+    const liveContext = offeredLiveContextRef.current;
+    return {
+      id: crypto.randomUUID(),
+      prompt,
+      provider: choice.provider,
+      model: choice.model,
+      effort: choice.effort,
+      permissionMode: choice.permissionMode,
+      permissionModeBeforePlan: choice.permissionMode === "plan" ? modeBeforePlan(activeComposerKey) : undefined,
+      fastMode: codex && choice.fastMode === true,
+      webSearch: codex && settingsRef.current.webSearch,
+      attachments: [...attachments],
+      additionalDirectories: projectWritableDirectories(activeProject, settingsRef.current),
+      pluginSkills: (capabilities?.plugins ?? codex)
+        ? pluginSkillsForPrompt(prompt, plugins).map(({ name, path, type }) => ({ name, path, ...(type ? { type } : {}) }))
+        : [],
+      autoReview: { ...settingsRef.current.autoReview },
+      createdAt: Date.now(),
+      ...(liveContext ? { liveContext } : {}),
+    };
+  }
+
+  /** Sources de connaissances montrées sur la bulle (plan 049) : celles qui
+   *  sont attachées au moment où le message part. */
+  function kbTrace(thread: Thread): { count: number; titles: string[] } | null {
+    const ids = Array.isArray(thread.kbSourceIds) ? thread.kbSourceIds : [];
+    if (!ids.length) return null;
+    const known = kbSourcesSnapshot();
+    return {
+      count: ids.length,
+      titles: ids.slice(0, 6).map((id) =>
+        id === "gbrain" || id === "ragdoc" ? t("kb.gbrain-title") : known.find((source) => source.id === id)?.title ?? id),
+    };
+  }
+
+  /** Consigne (plan 2026-09-01) : rafraîchir la copie du fil AVANT le tour, sur
+   *  la même connexion. C'est ce patch qui fait qu'une consigne éditée dans les
+   *  réglages s'applique dès le tour suivant : le serveur lit la copie du fil. */
+  function refreshConsigne(thread: Thread) {
+    const refresh = consigneAJour(thread.consigne);
+    if (!thread.consigne || !refresh) return;
+    // Les connecteurs et les skills du spécialiste décident de ce qui est
+    // branché côté Rust : une copie qui ne les porte pas encore part aussi.
+    const outils = (c: ConsigneDuFil) => JSON.stringify([c.specialiste?.connecteurs ?? [], c.specialiste?.skills ?? null]);
+    if (refresh.texte !== thread.consigne.texte || outils(refresh) !== outils(thread.consigne)) {
+      patchThread(thread.id, { consigne: refresh });
+    }
+  }
+
+  /** Un message destiné à un agent qui a quitté Atelier part chez l'agent par
+   *  défaut, avec les réglages de celui-ci. */
+  function withLivingAgent(turn: QueuedTurn): QueuedTurn {
+    if (!agentIsGone(turn.provider, providerList)) return turn;
+    const { defaultProvider, defaultModel, defaultEffort } = settingsRef.current;
+    const provider = answeringAgent(providerList, defaultProvider);
+    return { ...turn, provider, model: defaultModel[provider] ?? "", effort: defaultEffort[provider] ?? "" };
+  }
+
+  /** Met un message sur la connexion : le SEUL chemin, pour ce qui vient d'être
+   *  tapé comme pour ce qui sort de la file. `false` : rien n'est parti et rien
+   *  n'a changé à l'écran. */
+  function sendTurn(source: Thread, asked: QueuedTurn, mode: "steer" | "queue"): boolean {
+    const sock = ws.current;
+    if (sock?.readyState !== 1) return false;
+    const turn = withLivingAgent(asked);
+    // Synara : un provider est immuable dès que le fil possède un historique.
+    // Le changement crée une destination distincte ; le backend copie le journal
+    // et injecte le contexte dans la même transaction que le premier send.
+    const priorEvents = eventsRef.current[source.id] ?? [];
+    const handoff = source.provider !== turn.provider && (Boolean(source.sessionId) || priorEvents.length > 0);
+    const target: Thread = handoff ? {
+      id: crypto.randomUUID(),
+      projectRoot: source.projectRoot ?? "",
+      title: `↪ ${source.title || turn.prompt.slice(0, 40)}`,
+      provider: turn.provider,
+      sessionId: null,
+      status: "idle",
+      updatedAt: new Date().toISOString(),
+      consigne: source.consigne,
+      kbSourceIds: source.kbSourceIds,
+      kbFullContent: source.kbFullContent,
+      kernelEnabled: source.kernelEnabled,
+      handoff: { sourceThreadId: source.id, sourceProvider: source.provider, targetProvider: turn.provider },
+    } : source;
+    refreshConsigne(source);
+    const { bubble, payload } = outgoingTurn({
+      turn,
+      target: {
+        id: target.id,
+        projectRoot: source.projectRoot ?? "",
+        ...(handoff ? {} : { discussionDocument: source.discussionDocument }),
+      },
+      mode,
+      ...(handoff ? { handoffFromThreadId: source.id } : {}),
+      capabilities: providerList.find((entry) => entry.id === turn.provider)?.capabilities,
+      pluginSkills: revalidateQueuedPluginSkills(turn.pluginSkills, pluginCatalogFor(source.projectRoot ?? "")),
+      commands,
+      kb: kbTrace(source),
+    });
+    if (!sendPrompt(sock, payload)) return false;
+    heldQueues.current.delete(source.id);
+    if (handoff) {
+      addLocalThread(target);
+      if (activeIdRef.current === source.id) openThread(target.id);
+      // Ce qui attendait pour ce nouvel agent le suit, dans le même ordre.
+      moveQueuedTurns(`thread:${source.id}`, `thread:${target.id}`,
+        (entry) => withLivingAgent(entry).provider === turn.provider && entry.id !== turn.id);
+    }
+    setEvents((current) => ({ ...current, [target.id]: [...(current[source.id] ?? priorEvents), bubble] }));
+    // Le chrono d'un tour en cours ne repart pas de zéro quand on lui parle.
+    setWorkingSince((current) => ({ ...current, [target.id]: current[target.id] ?? Date.now() }));
+    lastSentRef.current[target.id] = turn.id;
+    pdfAnnotationDelivery.current.track(turn.id, turn.attachments);
+    trackReceipt(turn.id, { threadId: target.id, payload, turn });
+    return true;
+  }
+
+  /** Message que le serveur n'a pas pris : la bulle quitte la conversation, son
+   *  texte et ses fichiers reviennent au champ, et un seul avis dit pourquoi. */
+  function onSendRefused({ threadId, payload, turn }: OutgoingMessage, reason: string | null) {
+    const why = reason ?? t("notice.lost");
+    const running = confirmedRunsRef.current.has(threadId)
+      || threadsRef.current.some((thread) => thread.id === threadId && thread.status === "running");
+    if (!running) settleRuns([threadId]);
+    const events = eventsRef.current[threadId] ?? [];
+    const taken = events.some((event) => event.kind === "user" && event.meta !== undefined
+      && !("provisional" in event.meta) && event.meta.messageId === turn.id);
+    if (taken) {
+      // Déjà écrit dans la conversation : il s'y lit, il n'y a rien à rendre.
+      setAppBanner({ requestType: "send", threadId, title: t("delivery.failed"), text: why, closable: true });
+      return;
+    }
+    // Changement d'agent refusé : la nouvelle conversation n'existe nulle part
+    // ailleurs qu'ici. On revient à celle d'où venait le message.
+    const source = payload.handoffFromThreadId;
+    const undone = Boolean(source) && !threadsRef.current.some((thread) => thread.id === threadId);
+    const home = undone ? source! : threadId;
+    if (undone) {
+      dropUnborn(threadId, home);
+    } else {
+      setEvents((current) => {
+        const kept = withoutBubble(current[threadId] ?? [], turn.id);
+        return kept === current[threadId] ? current : { ...current, [threadId]: kept };
+      });
+      if (!threadsRef.current.some((thread) => thread.id === threadId)) publishedOn.delete(threadId);
+    }
+    // La suite de la file répondait à ce message : elle attend le prochain envoi.
+    heldQueues.current.set(home, "refused");
+    returnToComposer(home, turn);
+    setAppBanner({ requestType: "send", threadId: home, text: t("app.send-refused", { reason: why }), closable: true });
+  }
+
+  /** Rend un message au champ de sa conversation. */
+  function returnToComposer(threadId: string, turn: Pick<QueuedTurn, "prompt" | "attachments">) {
+    giveBack(`thread:${threadId}`, turn);
+  }
+
+  /** Message corrigé dans sa bulle : il repart avec les fichiers du message
+   *  d'origine et les réglages du composeur, chez l'agent de la conversation
+   *  ou, s'il a quitté Atelier, chez celui du composeur. */
+  function editedTurn(
+    threadId: string, original: AgentEvent | undefined, text: string, settings?: TurnSettings,
+  ): QueuedTurn {
+    const provider = answeringAgent(providerList, allThreadsRef.current.find((entry) => entry.id === threadId)?.provider,
+      settings?.provider, settingsRef.current.defaultProvider);
+    const choice = settings?.provider === provider ? settings : {
+      provider, model: "", effort: "",
+      permissionMode: settings?.permissionMode ?? settingsRef.current.defaultPermissionMode,
+    };
+    const { liveContext, ...turn } = newTurn(text, choice, resentAttachments(original));
+    // Le contexte vivant ne s'invite pas dans un message qui n'en avait pas.
+    return liveContext && original?.kind === "user" && original.liveContext ? { ...turn, liveContext } : turn;
+  }
+
+  /** Commande exécutée par Atelier ou par l'agent sans ouvrir de message. `waits` :
+   *  elle attend la fin de la réponse en cours. `null` : message ordinaire. */
+  function threadCommand(
+    thread: Thread | undefined, provider: string, prompt: string,
+  ): { waits: boolean; run: () => boolean } | null {
+    const command = prompt.trim();
+    const send = (message: Record<string, unknown>) => {
+      if (!thread || ws.current?.readyState !== 1) return false;
+      ws.current.send(JSON.stringify({ ...message, threadId: thread.id }));
+      return true;
+    };
+    // Codex : `/goal <objectif>` est un message, il porte son objectif
+    // (outgoingTurn). Côté Claude, /goal passe tel quel : la CLI a le sien.
+    if (provider === "codex" && parseGoalCommand(prompt)?.isClear) {
+      const set = thread?.provider === "codex" && thread.sessionId;
+      return { waits: false, run: () => !set || send({ type: "goalClear" }) };
+    }
+    // Un chat pas encore commencé n'a rien à vider.
+    if (command === "/clear") return { waits: true, run: () => !thread || send({ type: "codexClear" }) };
+    if (!thread) return null;
+    // archive locale (pas d'appel agent)
+    if (command === "/export") {
+      return {
+        waits: false,
+        run: () => send({
+          type: "exportThread",
+          events: (eventsRef.current[thread.id] ?? []).filter((event) => event.kind === "user" || event.kind === "text"),
+        }),
+      };
+    }
+    // /compact suit la capability du provider du fil.
+    const codex = thread.provider === "codex";
+    const capabilities = providerList.find((entry) => entry.id === thread.provider)?.capabilities;
+    if (command === "/compact" && (capabilities?.compact ?? codex)) {
+      return { waits: true, run: () => send({ type: "codexCompact" }) };
+    }
+    if (parseNativeSlashCommand(prompt)?.name === "review" && codex && (capabilities?.review ?? true)) {
+      return {
+        waits: true,
+        run: () => {
+          if (ws.current?.readyState !== 1) return false;
+          window.dispatchEvent(new CustomEvent("review-result", {
+            detail: { type: "reviewResult", threadId: thread.id, status: "running", mode: "git" },
+          }));
+          return send({
+            type: "requestReview",
+            requestId: crypto.randomUUID(),
+            mode: "git",
+            autoReview: settingsRef.current.autoReview,
+          });
+        },
+      };
+    }
+    return null;
+  }
+
+  /** `@Agent tâche` ou `@Spécialiste tâche` : la tâche part dans un fil lié que
+   *  le serveur crée ou réutilise. `null` : le message ne s'adresse à personne
+   *  d'autre. */
+  function submitMention(
+    prompt: string,
+    choice: Pick<QueuedTurn, "model" | "effort" | "permissionMode">,
+    attachments: Attachment[],
+  ): boolean | null {
+    const agent = parseLinkedAgentMention(prompt);
+    const specialist = agent ? null : mentionSpecialiste(prompt, settingsRef.current.specialistes ?? []);
+    const mention = agent ?? specialist;
+    if (!mention) return null;
+    const thread = allThreadsRef.current.find((entry) => entry.id === activeId);
+    if (!activeId || !thread) {
+      void showInfo(t("linkedAgent.mentionNeedsThread"));
+      return false;
+    }
+    let target: Record<string, unknown>;
+    if (agent) {
+      const info = providerList.find((entry) => entry.id === agent.provider);
+      if (!info?.ok || info.kind === "api" || info.capabilities?.atelierSessionsMcp !== true) {
+        setAppBanner({ text: t("linkedAgent.mentionUnavailable", { provider: agent.label }), closable: true });
+        return false;
+      }
+      target = {
+        targetProvider: agent.provider,
+        targetThreadId: crypto.randomUUID(),
+        model: settingsRef.current.defaultModel[agent.provider] ?? info.defaultModel ?? "",
+        effort: settingsRef.current.defaultEffort[agent.provider] ?? "",
+        permissionMode: settingsRef.current.defaultPermissionMode,
+      };
+    } else {
+      if (thread.provider !== "claude" && thread.provider !== "codex") {
+        setAppBanner({ text: t("specialistes.mention-provider"), closable: true });
+        return false;
+      }
+      // Le spécialiste travaille avec les réglages de ce message, comme un tour
+      // ordinaire du fil.
+      target = { specialistId: specialist!.specialiste.id, targetProvider: thread.provider, ...choice };
+    }
+    if (!mention.task && !attachments.length) {
+      void showInfo(t("linkedAgent.mentionNeedsPrompt"));
+      return false;
+    }
+    const sock = ws.current;
+    if (sock?.readyState !== 1) return refuseOffline();
+    const requestId = crypto.randomUUID();
+    sock.send(JSON.stringify({
+      type: "mentionAgent",
+      sourceThreadId: activeId,
+      text: promptWithAttachments(mention.task, attachments),
+      displayText: prompt,
+      requestId,
+      ...target,
+    }));
+    pendingAgentMentions.current.set(requestId, { threadId: activeId, prompt, attachments: [...attachments], sock });
+    pdfAnnotationDelivery.current.track(requestId, attachments);
+    setEvents((current) => ({
+      ...current,
+      [activeId]: [
+        ...(current[activeId] ?? []),
+        { kind: "user", text: prompt, ts: Date.now(), meta: { provisional: true, messageId: requestId } },
+      ],
+    }));
+    return true;
+  }
+
+  /** Une mention que le serveur a refusée, ou qu'une coupure a emportée, revient
+   *  au champ. `false` : elle est déjà écrite dans la conversation. */
+  function returnMention(requestId: string): boolean {
+    const mention = pendingAgentMentions.current.get(requestId);
+    if (!mention) return false;
+    pendingAgentMentions.current.delete(requestId);
+    const events = eventsRef.current[mention.threadId] ?? [];
+    const kept = withoutBubble(events, requestId);
+    if (kept === events) return false;
+    setEvents((current) => ({ ...current, [mention.threadId]: withoutBubble(current[mention.threadId] ?? [], requestId) }));
+    returnToComposer(mention.threadId, mention);
+    return true;
+  }
+
+  /** Tout ce qui part du composeur. `false` : rien n'a été pris, le texte et les
+   *  fichiers restent dans le champ. */
   function submit(
     prompt: string,
     provider: ProviderId,
@@ -3472,55 +3989,46 @@ export default function App() {
     mode: "steer" | "queue" = "steer",
     fastMode = false,
     isolatedAttachments?: Attachment[],
-    onAccepted?: () => void,
-  ) {
+  ): boolean {
+    const composerKey = activeComposerKey;
     const attachments = isolatedAttachments ?? activeComposerDraft.attachments;
-    // Contexte vivant capturé À L'ENVOI (rien si l'œil est coupé).
-    const liveContext = offeredLiveContextRef.current;
-    const clearSubmittedAttachments = () => {
-      updateComposerDraft(activeComposerKey, draft => ({
-      ...draft,
-      attachments: isolatedAttachments
-        ? draft.attachments.filter(attachment => !isolatedAttachments.includes(attachment)) : [],
+    const accept = () => {
+      updateComposerDraft(composerKey, (draft) => ({
+        ...draft, attachments: draft.attachments.filter((attachment) => !attachments.includes(attachment)),
       }));
-      onAccepted?.();
+      return true;
     };
-    const displayPrompt = prompt;
-    const transcriptText = annotationDisplayText(displayPrompt, attachments);
-    const subject = displayPrompt.trim() ? "" : messageSubject(attachments);
-    const provisionalTitle = (subject || displayPrompt).slice(0, 40);
-    let optimisticGoal: AgentEvent | null = null;
-    const activeThread = allThreadsRef.current.find((t) => t.id === activeId);
+    const activeThread = allThreadsRef.current.find((entry) => entry.id === activeId);
     const threadRoot = activeThread ? activeThread.projectRoot : (activeProject ?? "");
-    const selectedCapabilities = providerList.find((entry) => entry.id === provider)?.capabilities;
-    const supportsPlugins = selectedCapabilities?.plugins ?? provider === "codex";
     const nativeCommand = parseNativeSlashCommand(prompt);
     if (nativeCommand?.name === "resume") {
       window.dispatchEvent(new CustomEvent("atelier-open-resume", { detail: { provider: "codex" } }));
-      return;
+      return true;
     }
     if (nativeCommand?.name === "usage") {
       setUsageOpen(true);
-      return;
+      return true;
     }
     // /relire : relecture du contenu du dernier tour, dans n'importe quel fil
     // (onRequestReview, mode `claims`). /review reste la revue Git de Codex.
     if (nativeCommand?.name === "relire") {
+      if (ws.current?.readyState !== 1) return refuseOffline();
       if (activeId) window.dispatchEvent(new CustomEvent("request-review", { detail: { threadId: activeId } }));
-      return;
+      return true;
     }
     if (nativeCommand?.name === "plugins") {
-      if (!supportsPlugins) {
+      const capabilities = providerList.find((entry) => entry.id === provider)?.capabilities;
+      if (!(capabilities?.plugins ?? provider === "codex")) {
         void showInfo(t("chat.no-plugins", { agent: providerName(provider) }));
-        return;
+        return true;
       }
       setPluginsOpen(true);
       requestPlugins(threadRoot);
-      return;
+      return true;
     }
     if (nativeCommand?.name === "diff") {
       switchToSurface("git");
-      return;
+      return true;
     }
     if (nativeCommand?.name === "status") {
       const currentUsage = activeId ? usageByThread[activeId] : null;
@@ -3530,555 +4038,63 @@ export default function App() {
       void showInfo(
         `${providerName(activeThread?.provider ?? provider)} · ${model || t("chat.default-model")} · ${effort ? effortName(effort) : t("chat.auto-effort")} · ${permissionName(permissionMode)}${context}`,
       );
-      return;
+      return true;
     }
     // Legacy free chats must acquire their managed cwd before a new provider
     // turn. The migration is deferred while a native run is active; once it
     // resolves, retry this exact composer submission against the persisted
-    // root so the prompt and attachments are not lost.
+    // root. If it cannot go, the message goes back to its composer.
     if (activeThread && isLegacyDiscussionThread(activeThread) && !discussionThreadIsRunning(activeThread)) {
+      const threadId = activeThread.id;
       void migrateLegacyDiscussion(activeThread).then((root) => {
-        if (!root || activeIdRef.current !== activeThread.id) return;
         window.setTimeout(() => {
-          const current = allThreadsRef.current.find((entry) => entry.id === activeThread.id);
-          if (!current || current.projectRoot !== root) return;
-          submitRef.current?.(prompt, provider, model, effort, permissionMode, mode, fastMode, isolatedAttachments, onAccepted);
+          const current = allThreadsRef.current.find((entry) => entry.id === threadId);
+          const sent = root && activeIdRef.current === threadId && current?.projectRoot === root
+            && submitRef.current?.(prompt, provider, model, effort, permissionMode, mode, fastMode, attachments);
+          if (!sent) returnToComposer(threadId, { prompt, attachments: [] });
         }, 0);
       });
-      return;
+      return true;
     }
-    if (!activeId && !activeProject) return;
-    const agentMention = parseLinkedAgentMention(prompt);
-    const specialisteMention = agentMention ? null : mentionSpecialiste(prompt, settingsRef.current.specialistes ?? []);
-    if (specialisteMention) {
-      // Délégation (lot 2 des spécialistes) : la tâche part dans un fil lié
-      // qui porte la fiche ; le backend crée ou réutilise ce fil.
-      if (!activeId || !activeThread) {
-        void showInfo(t("linkedAgent.mentionNeedsThread"));
-        return;
-      }
-      if (activeThread.provider !== "claude" && activeThread.provider !== "codex") {
-        setAppBanner({ text: t("specialistes.mention-provider"), closable: true });
-        return;
-      }
-      if (ws.current?.readyState !== 1) {
-        setAppBanner({ kind: "connection", text: t("app.sidecar-disconnected"), closable: true });
-        return;
-      }
-      if (!specialisteMention.task && attachments.length === 0) {
-        void showInfo(t("linkedAgent.mentionNeedsPrompt"));
-        return;
-      }
-      const requestId = crypto.randomUUID();
-      pendingAgentMentions.current.set(requestId, { threadId: activeId, provider: activeThread.provider });
-      setEvents((current) => ({
-        ...current,
-        [activeId]: [
-          ...(current[activeId] ?? []),
-          { kind: "user", text: displayPrompt, ts: Date.now(), meta: { provisional: true, messageId: requestId } },
-        ],
-      }));
-      pdfAnnotationDelivery.current.track(requestId, attachments);
-      try {
-        ws.current.send(JSON.stringify({
-          type: "mentionAgent",
-          sourceThreadId: activeId,
-          specialistId: specialisteMention.specialiste.id,
-          targetProvider: activeThread.provider,
-          text: promptWithAttachments(specialisteMention.task, attachments),
-          displayText: displayPrompt,
-          requestId,
-          // Le spécialiste travaille avec les réglages de ce message, comme
-          // un tour ordinaire du fil.
-          model,
-          effort,
-          permissionMode,
-        }));
-        clearSubmittedAttachments();
-      } catch {
-        pendingAgentMentions.current.delete(requestId);
-        setAppBanner({ kind: "connection", text: t("app.sidecar-disconnected"), closable: true });
-      }
-      return;
+    // Une image qui n'a pas encore de fichier : l'agent ne la verrait pas.
+    if (attachments.some((attachment) => attachment.saving)) return false;
+    if (!activeId && !activeProject) return false;
+    const mentioned = submitMention(prompt, { model, effort, permissionMode }, attachments);
+    if (mentioned !== null) return mentioned && accept();
+
+    const choice = { provider, model, effort, permissionMode, fastMode };
+    const running = Boolean(activeId) && (workingSinceRef.current[activeId!] != null || activeThread?.status === "running");
+    const command = threadCommand(activeThread, provider, prompt);
+    if (command) {
+      if (!command.waits || !running) return command.run() || refuseOffline();
+      enqueueTurn(`thread:${activeId}`, newTurn(prompt, choice, []));
+      return true;
     }
-    if (agentMention) {
-      const targetProvider = agentMention.provider;
-      const targetInfo = providerList.find((entry) => entry.id === targetProvider);
-      if (!activeId || !activeThread) {
-        void showInfo(t("linkedAgent.mentionNeedsThread"));
-        return;
-      }
-      if (!targetInfo?.ok || targetInfo.kind === "api" || targetInfo.capabilities?.atelierSessionsMcp !== true) {
-        setAppBanner({ text: t("linkedAgent.mentionUnavailable", { provider: agentMention.label }), closable: true });
-        return;
-      }
-      if (ws.current?.readyState !== 1) {
-        setAppBanner({ kind: "connection", text: t("app.sidecar-disconnected"), closable: true });
-        return;
-      }
-      const targetText = agentMention.task;
-      if (!targetText && attachments.length === 0) {
-        void showInfo(t("linkedAgent.mentionNeedsPrompt"));
-        return;
-      }
-      const requestId = crypto.randomUUID();
-      const linkedPrompt = promptWithAttachments(targetText, attachments);
-      pendingAgentMentions.current.set(requestId, { threadId: activeId, provider: targetProvider });
-      setEvents((current) => ({
-        ...current,
-        [activeId]: [
-          ...(current[activeId] ?? []),
-          {
-            kind: "user",
-            text: displayPrompt,
-            ts: Date.now(),
-            meta: { provisional: true, messageId: requestId },
-          },
-        ],
-      }));
-      pdfAnnotationDelivery.current.track(requestId, attachments);
-      try {
-        ws.current.send(JSON.stringify({
-          type: "mentionAgent",
-          sourceThreadId: activeId,
-          targetProvider,
-          targetThreadId: crypto.randomUUID(),
-          text: linkedPrompt,
-          displayText: displayPrompt,
-          requestId,
-          model: settingsRef.current.defaultModel[targetProvider] ?? targetInfo.defaultModel ?? "",
-          effort: settingsRef.current.defaultEffort[targetProvider] ?? "",
-          permissionMode: settingsRef.current.defaultPermissionMode,
-        }));
-        clearSubmittedAttachments();
-      } catch {
-        pendingAgentMentions.current.delete(requestId);
-        setAppBanner({ kind: "connection", text: t("app.sidecar-disconnected"), closable: true });
-      }
-      return;
+    const turn = newTurn(prompt, choice, attachments);
+    // Une relance mise en file reste dans le composer tant qu'elle n'est pas
+    // réellement partie : modifiable, supprimable, et sans bulle dans le fil.
+    // Changer d'agent pendant une réponse attend aussi : le serveur ne copie
+    // l'historique que d'une conversation au repos.
+    const otherAgent = activeThread && activeThread.provider !== provider
+      && (Boolean(activeThread.sessionId) || (eventsRef.current[activeThread.id] ?? []).length > 0);
+    if (running && (mode === "queue" || otherAgent)) {
+      enqueueTurn(`thread:${activeId}`, turn);
+      if (ws.current?.readyState !== 1) sayOffline(t("app.send-waiting"));
+      return accept();
     }
-    // Comme Synara, une relance explicitement mise en file reste dans le
-    // composer tant qu'elle n'est pas réellement exécutée. Elle conserve son
-    // contexte et ses paramètres, reste modifiable/supprimable et ne crée pas
-    // encore de bulle dans la timeline.
-    if (mode === "queue" && activeId && workingSinceRef.current[activeId] != null) {
-      const additionalDirectories = projectWritableDirectories(activeProject, settingsRef.current);
-      enqueueTurn(composerDraftKey(activeId, activeProject), {
-        id: crypto.randomUUID(),
-        prompt: displayPrompt,
-        provider,
-        model,
-        effort,
-        permissionMode,
-        fastMode: provider === "codex" && fastMode,
-        attachments: [...attachments],
-        webSearch: provider === "codex" && settingsRef.current.webSearch,
-        additionalDirectories,
-        pluginSkills: provider === "codex"
-          ? pluginSkillsForPrompt(displayPrompt, plugins).map(({ name, path, type }) => ({ name, path, ...(type ? { type } : {}) }))
-          : [],
-        autoReview: { ...settingsRef.current.autoReview },
-        createdAt: Date.now(),
-        ...(liveContext ? { liveContext } : {}),
-      });
-      clearSubmittedAttachments();
-      return;
+    const thread: Thread = activeThread ?? (activeId
+      ? { id: activeId, projectRoot: threadRoot, provider, title: "", sessionId: null, status: "idle", updatedAt: "" }
+      : startThread({ projectRoot: threadRoot, provider, title: provisionalTitle(turn) }));
+    if (!sendTurn(thread, turn, mode)) {
+      // Pas de connexion : le message attend dans « À suivre », gardé sur le
+      // disque, et part tout seul au retour du serveur.
+      enqueueTurn(`thread:${thread.id}`, running && mode === "steer" ? { ...turn, steer: true } : turn);
+      sayOffline(t("app.send-waiting"));
     }
-    // /clear reste natif Codex ; /compact suit la capability du provider
-    // (Codex app-server ou Grok ACP).
-    const codexActive = activeId && (activeThread?.provider ?? provider) === "codex";
-    const compactSupported = selectedCapabilities?.compact ?? Boolean(codexActive);
-    const nativeClear = prompt.trim() === "/clear" && codexActive;
-    const nativeCompact = prompt.trim() === "/compact" && Boolean(activeId) && compactSupported;
-    if ((nativeClear || nativeCompact) && ws.current?.readyState === 1) {
-      ws.current.send(JSON.stringify({
-        type: nativeClear ? "codexClear" : "codexCompact",
-        threadId: activeId,
-      }));
-      return;
-    }
-    const reviewSupported = selectedCapabilities?.review ?? Boolean(codexActive);
-    if (nativeCommand?.name === "review" && codexActive && reviewSupported && activeId && ws.current?.readyState === 1) {
-      window.dispatchEvent(new CustomEvent("review-result", {
-        detail: { type: "reviewResult", threadId: activeId, status: "running", mode: "git" },
-      }));
-      ws.current.send(JSON.stringify({
-        type: "requestReview",
-        requestId: crypto.randomUUID(),
-        threadId: activeId,
-        mode: "git",
-        autoReview: settingsRef.current.autoReview,
-      }));
-      return;
-    }
-    // /goal sur un thread CODEX : goal natif app-server (set/clear/status),
-    // pas un message texte (codex exec n'interprète pas /goal). Côté Claude,
-    // /goal passe tel quel : la CLI a son goal natif (v2.1.139+).
-    const goalCommand = parseGoalCommand(prompt);
-    if (goalCommand && provider === "codex") {
-      const { arg, isClear } = goalCommand;
-      // Une session d'un autre provider ne peut pas recevoir thread/goal/set.
-      // Si l'utilisateur vient de passer Claude → Codex, on amorce d'abord la
-      // session Codex puis pendingGoal pose l'objectif au threads-update.
-      const hasCodexSession = Boolean(activeThread?.provider === "codex" && activeThread.sessionId);
-      if (activeId && hasCodexSession) {
-        if (ws.current?.readyState === 1) {
-          const msg =
-            !arg ? { type: "goalGet", threadId: activeId, explicit: true } :
-            isClear
-              ? { type: "goalClear", threadId: activeId }
-              : { type: "goalSet", threadId: activeId, objective: arg };
-          ws.current.send(JSON.stringify(msg));
-          // trace visible dans le fil : la commande tapée, comme un message
-          setEvents((p) => ({
-            ...p,
-            [activeId]: [
-              ...(p[activeId] ?? []),
-              { kind: "user", text: prompt.trim(), ts: Date.now() } as AgentEvent,
-              ...(arg && !isClear ? [{
-                kind: "goal" as const,
-                goal: { objective: arg, status: "active" as const, tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 },
-                ts: Date.now(),
-              }] : []),
-            ],
-          }));
-        }
-        return;
-      }
-      // Pas de session Codex à interroger/nettoyer : ne surtout pas router la
-      // commande vers la session Claude encore attachée au fil.
-      if (!arg || isClear) return;
-      if (arg && !isClear) {
-        // pas encore de session Codex (chat neuf) : l'objectif part comme
-        // premier message — le goal sera posé par pendingGoal dès que la
-        // session existe (threads-update avec sessionId)
-        pendingGoal.current = { threadId: activeId, objective: arg };
-        optimisticGoal = {
-          kind: "goal",
-          goal: { objective: arg, status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0 },
-          ts: Date.now(),
-        };
-        prompt = arg;
-      }
-    }
-    // /export : archive locale (pas d'appel agent)
-    if (prompt.trim() === "/export" && activeId) {
-      if (ws.current?.readyState === 1) {
-        ws.current.send(JSON.stringify({
-          type: "exportThread",
-          threadId: activeId,
-          events: (eventsRef.current[activeId] ?? []).filter((ev) => ev.kind === "user" || ev.kind === "text"),
-        }));
-      }
-      return;
-    }
-    // Synara : un provider est immuable dès que le fil possède un historique.
-    // Le changement crée une destination distincte; le backend copie le journal
-    // et injecte le contexte dans la même transaction que le premier send.
-    const priorEvents = activeId ? (eventsRef.current[activeId] ?? []) : [];
-    let id = activeId;
-    let handoffFromThreadId: string | undefined;
-    if (
-      id && activeThread && activeThread.provider !== provider &&
-      (Boolean(activeThread.sessionId) || priorEvents.length > 0)
-    ) {
-      const sourceThreadId = id;
-      handoffFromThreadId = sourceThreadId;
-      id = crypto.randomUUID();
-      const targetId = id;
-      setDraftThreads((current) => [{
-        id: targetId,
-        projectRoot: activeThread.projectRoot ?? threadRoot,
-        title: `↪ ${activeThread.title || provisionalTitle}`,
-        provider,
-        sessionId: null,
-        status: "idle",
-        updatedAt: new Date().toISOString(),
-        handoff: {
-          sourceThreadId,
-          sourceProvider: activeThread.provider,
-          targetProvider: provider,
-        },
-      }, ...current]);
-      setActiveId(targetId);
-      activeIdRef.current = targetId;
-      if (pendingGoal.current) pendingGoal.current.threadId = targetId;
-    }
-    const fullPrompt = promptWithAttachments(prompt, attachments);
-    // identité du message : générée ici, dédupliquée à l'ack sidecar (plan 025)
-    const clientMessageId = crypto.randomUUID();
-    const liveTrace = liveContext ? liveContextTrace(liveContext) : null;
-    const userEvent = {
-      kind: "user" as const,
-      text: transcriptText,
-      ts: Date.now(),
-      meta: { provisional: true as const, messageId: clientMessageId },
-      ...userBubbleAttachmentFields(attachments, threadRoot),
-      ...(liveTrace ? { liveContext: liveTrace } : {}),
-      // méta KB fidèle à l'envoi (plan 049) : sources attachées à CE moment,
-      // titres depuis le cache kbSources (repli sur l'id si pas encore chargé)
-      ...(() => {
-        // premier message d'un chat neuf : la sélection encore « en attente »
-        // compte aussi (elle sera transférée au fil créé dans ce même envoi)
-        const kbIds = Array.isArray(activeThread?.kbSourceIds) && activeThread.kbSourceIds.length
-          ? activeThread.kbSourceIds
-          : (!activeIdRef.current && !isDiscussionRoot(activeProject) ? pendingKbRef.current.kbSourceIds : []);
-        if (!kbIds.length) return {};
-        const known = kbSourcesSnapshot();
-        return {
-          kb: {
-            count: kbIds.length,
-            titles: kbIds.slice(0, 6).map((id) =>
-              (id === "gbrain" || id === "ragdoc") ? t("kb.gbrain-title") : known.find((s) => s.id === id)?.title ?? id,
-            ),
-          },
-        };
-      })(),
-    };
-    const imagePaths = localImagePathsForAttachments(attachments, threadRoot);
-    const pluginSkills = supportsPlugins ? pluginSkillsForPrompt(displayPrompt, plugins) : [];
-    // skillsAttach (kimi) : /nom du catalogue ⇒ SKILL.md joint + consigne
-    const catalogSkill = selectedCapabilities?.skillsAttach === true
-      ? catalogSkillForPrompt(displayPrompt, commands)
-      : null;
-    const codexInputs = structuredTurnInputs(
-      supportsStructuredInputs(selectedCapabilities, provider), fullPrompt, imagePaths, pluginSkills, catalogSkill,
-    );
-    const additionalDirectories = projectWritableDirectories(activeProject, settingsRef.current);
-    // pas de thread sélectionné → en créer un à la volée
-    if (!id) {
-      id = crypto.randomUUID();
-      const managedDiscussion = isDiscussionRoot(activeProject);
-      // consigne « en attente » (accueil/boot) : consommée AVANT
-      // consumePendingKb pour lui être transmise — même patch complet,
-      // jamais un second message partiel (plan 2026-09-01).
-      const consigneAttente = managedDiscussion ? null : consumePendingConsigne();
-      // sélection KB « en attente » (accueil/boot) adoptée par ce fil
-      const kbInit = managedDiscussion ? {} : consumePendingKb({
-        id, provider, projectRoot: activeProject ?? "", title: provisionalTitle,
-        ...(consigneAttente ? { consigne: consigneAttente } : {}),
-      });
-      setDraftThreads((p) => [
-        {
-          id: id as string,
-          projectRoot: activeProject ?? "",
-          title: provisionalTitle,
-          provider,
-          sessionId: null,
-          status: "idle" as const,
-          updatedAt: new Date().toISOString(),
-          ...(managedDiscussion ? { discussionWorkspaceId: discussionWorkspaceId(activeProject) ?? undefined } : {}),
-          ...kbInit,
-          ...(consigneAttente ? { consigne: consigneAttente } : {}),
-        },
-        ...p,
-      ]);
-      setActiveId(id);
-      activeIdRef.current = id;
-      // /goal tapé sans thread : le goal en attente adopte le thread créé
-      if (pendingGoal.current && !pendingGoal.current.threadId) pendingGoal.current.threadId = id;
-    }
-    setEvents((p) => ({
-      ...p,
-      [id]: [
-        ...(handoffFromThreadId ? (p[handoffFromThreadId] ?? priorEvents) : (p[id] ?? [])),
-        userEvent,
-        ...(optimisticGoal ? [optimisticGoal] : []),
-      ],
-    }));
-    setWorkingSince((p) => ({ ...p, [id as string]: Date.now() }));
-    if (mock) {
-      setDraftThreads((p) =>
-        p.map((t) =>
-          t.id === id ? { ...t, title: provisionalTitle, status: "running" } : t,
-        ),
-      );
-      setTimeout(() => {
-        setDraftThreads((p) =>
-          p.map((t) => (t.id === id ? { ...t, status: "done" } : t)),
-        );
-        setEvents((p) => ({
-          ...p,
-          [id]: [
-            ...(p[id] ?? []),
-            { kind: "tool", name: t("app.mock-tool") },
-            {
-              kind: "text",
-              text: t("app.mock-response", { provider }),
-            },
-            { kind: "done", ok: true, result: "" },
-          ],
-        }));
-      }, 800);
-      // Le mode mock accepte le tour localement : le brouillon peut être
-      // retiré seulement après cette acceptation, comme pour le transport WS.
-      clearSubmittedAttachments();
-      return;
-    }
-    // Envoi refusé (socket pas encore ouverte) ou absente : le spinner a déjà
-    // été allumé plus haut — il faut l'éteindre, sinon il tourne sur un message
-    // jamais parti. La bulle user reste : le texte n'est pas perdu, il suffit
-    // de renvoyer.
-    const signalerEnvoiImpossible = () => {
-      setWorkingSince((p) => ({ ...p, [id as string]: null }));
-      setAppBanner({ text: t("app.send-not-connected"), closable: true });
-    };
-    if (!ws.current) {
-      signalerEnvoiImpossible();
-      return;
-    }
-    if (ws.current) {
-      const displayEvent = {
-        ...archivedUserEvent(userEvent, imagePaths),
-        ...(liveTrace ? { liveContext: liveTrace } : {}),
-      };
-      // Consigne (plan 2026-09-01) : rafraîchir la copie AVANT le tour, sur le
-      // MÊME fil (pas un handoff ni un fil neuf, qui n'ont encore aucune
-      // consigne enregistrée côté store) — c'est ce patch qui fait qu'une
-      // consigne éditée dans les réglages s'applique dès le tour suivant. Le
-      // send (ci-dessous) lit sa copie de thread.extra.consigne côté Rust :
-      // ce message doit donc partir AVANT, sur la même connexion.
-      if (id === activeThread?.id && activeThread.consigne) {
-        const refresh = consigneAJour(activeThread.consigne);
-        // Les connecteurs et les skills du spécialiste décident de ce qui est
-        // branché côté Rust : une copie qui ne les porte pas encore part aussi.
-        const outils = (c: ConsigneDuFil | null | undefined) => JSON.stringify([c?.specialiste?.connecteurs ?? [], c?.specialiste?.skills ?? null]);
-        const connecteursChanges = outils(refresh) !== outils(activeThread.consigne);
-        if (refresh && (refresh.texte !== activeThread.consigne.texte || connecteursChanges)) {
-          patchConsigneDuFil(id, refresh);
-        }
-      }
-      const envoye = sendPrompt(ws.current, {
-        autoReview: settingsRef.current.autoReview,
-        threadId: id,
-        projectRoot: threadRoot,
-        ...(activeThread?.id === id && activeThread.discussionDocument
-          ? { discussionDocument: activeThread.discussionDocument }
-          : {}),
-        provider,
-        prompt: fullPrompt,
-        clientMessageId,
-        displayEvent,
-        ...(subject ? { subject } : {}),
-        ...(codexInputs ? { inputs: codexInputs } : {}),
-        ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
-        ...providerTurnOptions({
-          provider, model, effort, permissionMode, fastMode,
-          webSearch: settingsRef.current.webSearch, additionalDirectories,
-        }),
-        mode,
-        ...(handoffFromThreadId ? { handoffFromThreadId } : {}),
-        ...(liveContext ? { liveContext } : {}),
-      });
-      if (envoye) pdfAnnotationDelivery.current.track(clientMessageId, attachments);
-      if (!envoye) {
-        // Rien n'est parti : le brouillon local DOIT survivre, le sidecar n'a
-        // pas pris le relais.
-        signalerEnvoiImpossible();
-        return;
-      }
-      trackReceipt(clientMessageId, id, provider);
-      // Le transport a accepté le message. Avant ce point, notamment quand la
-      // socket est fermée ou refuse l'envoi, le draft et ses fichiers doivent
-      // rester réessayables.
-      clearSubmittedAttachments();
-    }
+    return accept();
   }
 
   submitRef.current = submit;
-
-  /** Envoie un snapshot déjà placé dans la file, sans dépendre du chat actif.
-   * Le tour possède sa bulle et son messageId seulement à cet instant. */
-  function dispatchQueuedTurn(threadId: string, queued: QueuedTurn, mode: "steer" | "queue"): boolean {
-    if (ws.current?.readyState !== 1) return false;
-    const thread = allThreadsRef.current.find((entry) => entry.id === threadId);
-    if (!thread) return false;
-    const queuedAttachments = queued.attachments;
-    const priorEvents = eventsRef.current[threadId] ?? [];
-    let targetThreadId = threadId;
-    let handoffFromThreadId: string | undefined;
-    if (thread.provider !== queued.provider && (Boolean(thread.sessionId) || priorEvents.length > 0)) {
-      handoffFromThreadId = threadId;
-      targetThreadId = crypto.randomUUID();
-      const targetId = targetThreadId;
-      setDraftThreads((current) => [{
-        id: targetId,
-        projectRoot: thread.projectRoot ?? "",
-        title: `↪ ${thread.title || queued.prompt.slice(0, 40)}`,
-        provider: queued.provider,
-        sessionId: null,
-        status: "idle",
-        updatedAt: new Date().toISOString(),
-        handoff: {
-          sourceThreadId: threadId,
-          sourceProvider: thread.provider,
-          targetProvider: queued.provider,
-        },
-      }, ...current]);
-      setActiveId(targetId);
-      activeIdRef.current = targetId;
-    }
-    const fullPrompt = promptWithAttachments(queued.prompt, queuedAttachments);
-    const subject = queued.prompt.trim() ? "" : messageSubject(queuedAttachments);
-    const clientMessageId = crypto.randomUUID();
-    const imagePaths = localImagePathsForAttachments(queuedAttachments, thread.projectRoot ?? "");
-    const pluginSkills = revalidateQueuedPluginSkills(queued.pluginSkills,
-      pluginCatalogFor(thread.projectRoot ?? ""));
-    const queuedCapabilities = providerList.find((entry) => entry.id === queued.provider)?.capabilities;
-    // skillsAttach recalculé au flush (le catalogue est stable, pas besoin de
-    // le persister dans la file comme pluginSkills)
-    const catalogSkill = queuedCapabilities?.skillsAttach === true
-      ? catalogSkillForPrompt(queued.prompt, commands)
-      : null;
-    const codexInputs = structuredTurnInputs(
-      supportsStructuredInputs(queuedCapabilities, queued.provider), fullPrompt, imagePaths, pluginSkills, catalogSkill,
-    );
-    // contexte vivant capturé à la mise en file, pas celui d'aujourd'hui
-    const queuedTrace = queued.liveContext ? liveContextTrace(queued.liveContext) : null;
-    const userEvent = {
-      kind: "user" as const,
-      text: annotationDisplayText(queued.prompt, queuedAttachments),
-      ts: Date.now(),
-      meta: { provisional: true as const, messageId: clientMessageId },
-      ...userBubbleAttachmentFields(queuedAttachments, thread.projectRoot ?? ""),
-      ...(queuedTrace ? { liveContext: queuedTrace } : {}),
-    };
-    setEvents((current) => ({
-      ...current,
-      [targetThreadId]: [
-        ...(handoffFromThreadId ? (current[handoffFromThreadId] ?? priorEvents) : (current[targetThreadId] ?? [])),
-        userEvent,
-      ],
-    }));
-    setWorkingSince((current) => ({
-      ...current,
-      [targetThreadId]: current[targetThreadId] ?? Date.now(),
-    }));
-    const envoye = sendPrompt(ws.current, {
-      ...(queued.autoReview ? { autoReview: queued.autoReview } : {}),
-      threadId: targetThreadId,
-      projectRoot: thread.projectRoot ?? "",
-      ...(thread.discussionDocument ? { discussionDocument: thread.discussionDocument } : {}),
-      provider: queued.provider,
-      prompt: fullPrompt,
-      clientMessageId,
-      displayEvent: {
-        ...archivedUserEvent(userEvent, imagePaths),
-        ...(queuedTrace ? { liveContext: queuedTrace } : {}),
-      },
-      ...(subject ? { subject } : {}),
-      ...(codexInputs ? { inputs: codexInputs } : {}),
-      ...(imagePaths.length ? { attachments: imagePaths.map((path) => ({ path })) } : {}),
-      ...providerTurnOptions(queued),
-      mode,
-      ...(handoffFromThreadId ? { handoffFromThreadId } : {}),
-      ...(queued.liveContext ? { liveContext: queued.liveContext } : {}),
-    });
-    if (!envoye) return false;
-    pdfAnnotationDelivery.current.track(clientMessageId, queuedAttachments);
-    trackReceipt(clientMessageId, targetThreadId, queued.provider);
-    return true;
-  }
 
   const allThreads = useMemo(() => {
     const knownIds = new Set(threads.map((t) => t.id));
@@ -4129,9 +4145,10 @@ export default function App() {
   // Filet de persistance : un fil créé pendant que la WS était fermée
   // (reconnexion, redémarrage serveur) n'avait envoyé aucun upsertThread — et
   // rien ne le rejouait au retour de la connexion : le fil vivait en mémoire
-  // seulement et mourait avec la fenêtre. Dès que la WS est prête, on
-  // republie tout brouillon inconnu du serveur (upsert idempotent, fusion
-  // côté store — un doublon transitoire est sans effet).
+  // seulement et mourait avec la fenêtre. Dès que la WS est prête, on publie
+  // tout brouillon jamais envoyé. Un fil publié sur une connexion tombée
+  // depuis, ou relu du disque, attend la première liste : le serveur le connaît
+  // peut-être déjà, sous un titre qu'il a trouvé lui-même.
   useEffect(() => {
     if (!wsReady || ws.current?.readyState !== 1) return;
     // A legacy discussion may be migrated while the socket is reconnecting.
@@ -4166,25 +4183,26 @@ export default function App() {
     }
     const known = new Set(threads.map((t) => t.id));
     for (const draft of draftThreads) {
-      if (known.has(draft.id) || publishedDraftsRef.current.has(draft.id)) continue;
-      publishedDraftsRef.current.add(draft.id);
-      ws.current.send(JSON.stringify({
-        type: "upsertThread",
-        thread: {
-          id: draft.id, projectRoot: draft.projectRoot, provider: draft.provider, title: draft.title,
-          ...(draft.discussionDocument ? { discussionDocument: draft.discussionDocument } : {}),
-          ...(draft.discussionWorkspaceId ? { discussionWorkspaceId: draft.discussionWorkspaceId } : {}),
-          // La consigne voyage AVEC le fil : elle n'existait que localement
-          // tant que la WS était fermée, et le rafraîchissement d'avant-tour
-          // (submit) ne la republie pas — il ne patche QUE si le catalogue a
-          // changé depuis. Sans elle ici, `send.rs::consigne_du_fil` ne
-          // trouverait aucun `extra.consigne` et le tout premier tour du fil
-          // partirait sans consigne, en silence.
-          ...(draft.consigne ? { consigne: draft.consigne } : {}),
-        },
-      }));
+      // un changement d'agent crée sa conversation côté serveur, historique copié
+      if (known.has(draft.id) || draft.handoff) continue;
+      const sentOn = publishedOn.get(draft.id);
+      if (sentOn === ws.current || (sentOn !== undefined && listedSocket !== ws.current)) continue;
+      publishThread(draft);
     }
-  }, [wsReady, draftThreads, threads]);
+  }, [wsReady, draftThreads, threads, listedSocket]);
+  // Tant que le serveur ne les connaît pas, ces fils survivent aussi à la
+  // fermeture de l'app.
+  useEffect(() => {
+    const known = new Set(threads.map((thread) => thread.id));
+    saveUnpublishedThreads(draftThreads.filter((draft) => !draft.handoff && !draft.fork && !known.has(draft.id)));
+  }, [draftThreads, threads]);
+  // Un message perdu avec l'ancienne connexion repart ici, donc APRÈS le filet :
+  // la conversation née hors ligne à laquelle il appartient existe déjà.
+  useEffect(() => {
+    if (!wsReady || !listedSocket || listedSocket !== ws.current || resendReadyRef.current === listedSocket) return;
+    resendReadyRef.current = listedSocket;
+    resendLost();
+  }, [wsReady, listedSocket]);
   // Attache KB de la conversation active (plan 049/050) — partagé entre le
   // picker du composer et la surface Connaissances. Optimiste sur threads ET
   // brouillons ; upsert COMPLET (un patch minimal sur un brouillon inconnu du
@@ -4196,41 +4214,43 @@ export default function App() {
   );
   const pendingKbRef = useRef(pendingKb);
   pendingKbRef.current = pendingKb;
-  // `thread` peut porter une `consigne` en attente (plan 2026-09-01) : elle
-  // n'est jamais lue ni modifiée ici, seulement transportée — le spread
-  // `{...thread, ...pending}` la fait atterrir dans CE MÊME message complet
-  // au lieu d'un second patch partiel sur un id encore inconnu du backend.
-  function consumePendingKb(thread: { id: string; provider: string; projectRoot: string; title: string; consigne?: ConsigneDuFil }) {
+  /** Sélection faite avant toute conversation : le fil qu'on crée l'adopte. */
+  function consumePendingKb() {
     const pending = pendingKbRef.current;
     if (!pending.kbSourceIds.length && !pending.kbFullContent.length) return {};
     setPendingKb({ kbSourceIds: [], kbFullContent: [] });
-    if (ws.current?.readyState === 1) {
-      ws.current.send(JSON.stringify({ type: "upsertThread", thread: { ...thread, ...pending } }));
-    }
     return pending;
+  }
+  /** Réglage d'une conversation (sources, consigne, noyau) : visible tout de
+   *  suite, écrit côté serveur avec l'identité du fil. Sur un id qu'il ne
+   *  connaît pas, `ThreadStore::upsert` fusionne sur un objet VIDE et remplit
+   *  provider→claude, projectRoot→"". Hors ligne, seul un fil encore local
+   *  change (il sera publié entier) : ailleurs le réglage serait perdu. */
+  function patchThread(id: string, patch: Partial<Pick<Thread, "kbSourceIds" | "kbFullContent" | "consigne" | "kernelEnabled">>): boolean {
+    const online = ws.current?.readyState === 1;
+    if (!online && threadsRef.current.some((thread) => thread.id === id)) return refuseOffline();
+    const apply = (list: Thread[]) => list.map((thread) => (thread.id === id ? { ...thread, ...patch } : thread));
+    setThreads(apply);
+    setDraftThreads(apply);
+    if (online) {
+      const known = allThreadsRef.current.find((thread) => thread.id === id);
+      ws.current!.send(JSON.stringify({
+        type: "upsertThread",
+        thread: {
+          id,
+          ...(known ? { provider: known.provider, projectRoot: known.projectRoot, title: known.title } : {}),
+          ...patch,
+        },
+      }));
+    }
+    return true;
   }
   function handleKbChangeForSource(
     sourceThreadId: string | null,
     next: { kbSourceIds: string[]; kbFullContent: string[] },
   ) {
-    const id = sourceThreadId;
-    if (!id) {
-      setPendingKb(next);
-      return;
-    }
-    setThreads((current) => current.map((th) => (th.id === id ? { ...th, ...next } : th)));
-    setDraftThreads((current) => current.map((th) => (th.id === id ? { ...th, ...next } : th)));
-    if (ws.current?.readyState === 1) {
-      const th = allThreadsRef.current.find((x) => x.id === id);
-      ws.current.send(JSON.stringify({
-        type: "upsertThread",
-        thread: {
-          id,
-          ...(th ? { provider: th.provider, projectRoot: th.projectRoot, title: th.title } : {}),
-          ...next,
-        },
-      }));
-    }
+    if (sourceThreadId) patchThread(sourceThreadId, next);
+    else setPendingKb(next);
   }
   // Consigne de réponse (plan 2026-09-01) : le fil garde une COPIE {id, texte}
   // — modifier ou supprimer la consigne du catalogue ne doit pas réécrire le
@@ -4238,50 +4258,15 @@ export default function App() {
   // send.rs::consigne_du_fil). Sans fil actif (accueil, avant le premier
   // message), le choix n'a pas encore de fil où se poser : il vit « en
   // attente » — même repli que pendingKb ci-dessus — et se transfère au fil
-  // dès sa création (createChat, et la création à la volée dans submit()).
+  // dès sa création (startThread).
   const [pendingConsigne, setPendingConsigne] = useState<ConsigneDuFil | null>(null);
   const pendingConsigneRef = useRef(pendingConsigne);
   pendingConsigneRef.current = pendingConsigne;
-  /** Patch commun à un choix explicite (onChoisirConsigne) et au
-   *  rafraîchissement fait juste avant l'envoi d'un tour (submit()) : reflète
-   *  la consigne dans les deux listes de fils locales et envoie le patch
-   *  `upsertThread` correspondant. */
-  function patchConsigneDuFil(id: string, consigne: ConsigneDuFil | null) {
-    setThreads((current) => current.map((th) => (th.id === id ? { ...th, consigne } : th)));
-    setDraftThreads((current) => current.map((th) => (th.id === id ? { ...th, consigne } : th)));
-    if (ws.current?.readyState === 1) {
-      // Même garde que handleKbChange : `ThreadStore::upsert` fusionne sur un
-      // objet VIDE pour un id qu'il ne connaît pas, et `normalize` remplit
-      // ensuite provider→claude et projectRoot→"". On réémet donc les champs
-      // d'identité du fil dès qu'on les a.
-      const th = allThreadsRef.current.find((x) => x.id === id);
-      ws.current.send(JSON.stringify({
-        type: "upsertThread",
-        thread: {
-          id,
-          ...(th ? { provider: th.provider, projectRoot: th.projectRoot, title: th.title } : {}),
-          consigne,
-        },
-      }));
-    }
-  }
-  /** Interrupteur du noyau Python persistant (chantier 5), par fil. Même
-   *  patch que la consigne : identité du fil réémise. Couper arrête aussi le
-   *  noyau, et ses variables avec. */
+  /** Interrupteur du noyau Python persistant (chantier 5), par fil. Couper
+   *  arrête aussi le noyau, et ses variables avec. */
   function patchKernelDuFil(id: string, kernelEnabled: boolean) {
-    setThreads((current) => current.map((th) => (th.id === id ? { ...th, kernelEnabled } : th)));
-    setDraftThreads((current) => current.map((th) => (th.id === id ? { ...th, kernelEnabled } : th)));
-    if (ws.current?.readyState === 1) {
-      const th = allThreadsRef.current.find((x) => x.id === id);
-      ws.current.send(JSON.stringify({
-        type: "upsertThread",
-        thread: {
-          id,
-          ...(th ? { provider: th.provider, projectRoot: th.projectRoot, title: th.title } : {}),
-          kernelEnabled,
-        },
-      }));
-      if (!kernelEnabled) ws.current.send(JSON.stringify({ type: "kernelStop", threadId: id }));
+    if (patchThread(id, { kernelEnabled }) && !kernelEnabled && ws.current?.readyState === 1) {
+      ws.current.send(JSON.stringify({ type: "kernelStop", threadId: id }));
     }
   }
   function onChoisirConsigne(choix: ConsigneDuFil | null) {
@@ -4290,17 +4275,9 @@ export default function App() {
       setPendingConsigne(choix);
       return;
     }
-    patchConsigneDuFil(id, choix);
+    patchThread(id, { consigne: choix });
   }
-  // Consomme la consigne en attente (repli créé au-dessus) pour le fil qu'on
-  // vient de créer. PUR — n'envoie RIEN sur la WS : contrairement à un fil
-  // déjà connu du backend (patchConsigneDuFil, patch minimal correct), un id
-  // encore inconnu ne doit recevoir qu'UN SEUL message complet. L'appelant
-  // (createChat / création à la volée de submit()) plie la valeur retournée
-  // dans le même patch complet que consumePendingKb envoie déjà — jamais un
-  // second message partiel qui ferait normaliser provider→claude et perdre
-  // le projet (piège documenté sur consumePendingKb ci-dessus, vécu ici en
-  // fix round 2 : le patch séparé arrivait AVANT le patch complet).
+  /** Consigne en attente, adoptée par le fil qu'on crée. */
   function consumePendingConsigne(): ConsigneDuFil | null {
     const pending = pendingConsigneRef.current;
     if (pending) setPendingConsigne(null);
@@ -4320,21 +4297,34 @@ export default function App() {
     const c = settingsRef.current.consignes.find((x) => x.id === actif.id);
     return c ? { id: c.id, texte: c.texte } : actif;
   }
-  const drainingQueuedRef = useRef(new Set<string>());
+  // Vide « À suivre » : un message par conversation au repos, dans l'ordre. Rien
+  // ne part avant la première liste de la connexion (on ne sait pas encore qui
+  // travaille), ni avant un message perdu avec la connexion précédente.
   useEffect(() => {
-    if (!wsReady) return;
+    if (!wsReady || !listedSocket || listedSocket !== ws.current) return;
     for (const [key, draft] of Object.entries(composerDrafts)) {
       if (!key.startsWith("thread:") || !draft.queuedTurns.length) continue;
       const threadId = key.slice("thread:".length);
       const thread = allThreads.find((entry) => entry.id === threadId);
-      if (!thread || thread.status === "running" || workingSince[threadId] != null || drainingQueuedRef.current.has(threadId)) continue;
-      drainingQueuedRef.current.add(threadId);
-      const first = draft.queuedTurns[0];
-      const sent = dispatchQueuedTurn(threadId, first, "queue");
-      if (sent) removeQueuedTurn(key, first.id);
-      drainingQueuedRef.current.delete(threadId);
+      if (!thread || heldQueues.current.has(threadId) || awaiting(threadId, true)) continue;
+      const running = thread.status === "running" || workingSince[threadId] != null;
+      const next = running
+        ? draft.queuedTurns.find((turn) => turn.steer && turn.provider === thread.provider)
+        : draft.queuedTurns[0];
+      if (!next) continue;
+      // Déjà parti, puis resté dans la file parce que l'app s'est fermée avant
+      // de l'écrire : l'accusé fait foi.
+      if (deliveryStates[next.id]) {
+        removeQueuedTurn(key, next.id);
+        continue;
+      }
+      const command = threadCommand(thread, next.provider, next.prompt);
+      const left = command
+        ? (!running || !command.waits) && command.run()
+        : sendTurn(thread, next, running ? "steer" : "queue");
+      if (left) removeQueuedTurn(key, next.id);
     }
-  }, [allThreads, composerDrafts, removeQueuedTurn, workingSince, wsReady]);
+  }, [allThreads, composerDrafts, deliveryStates, listedSocket, queueReleases, removeQueuedTurn, workingSince, wsReady]);
   useEffect(() => {
     if (!wsReady) return;
     const send = () => { requestGlobalRead("getUsage"); };
@@ -4509,8 +4499,26 @@ export default function App() {
   const threadActions = createThreadActions({
     ws, activeId, activeProject, allThreads,
     activeIdRef, activeProjectRef, allThreadsRef, eventsRef,
-    pendingRevert, pendingResend, pendingGoal,
+    pendingRevert, pendingResend,
     setActiveId, setEvents, setDraftThreads, setInjectText, requestHistory,
+    refuseOffline, editedTurn, stopResending,
+    knownToServer: (id) => threadsRef.current.some((thread) => thread.id === id) || Boolean(publishedOn.get(id)),
+    stopLater: (id) => {
+      pendingStops.current.set(id, liveTurns.current[id]);
+      sayOffline(t("app.stop-waiting"));
+    },
+    forget: (id) => {
+      forgetOutgoing(id);
+      forgetDraft(`thread:${id}`);
+      publishedOn.delete(id);
+      pendingStops.current.delete(id);
+      heldQueues.current.delete(id);
+      branchRequests.current.delete(id);
+      staleUsage.current.delete(id);
+    },
+    holdQueue: (id) => { heldQueues.current.set(id, "reverted"); },
+    releaseQueue,
+    openBranch,
   });
 
   // Slots du WorkspaceShell (slice 3) — contenus et props inchangés, seule la
@@ -4530,8 +4538,7 @@ export default function App() {
     if (!prompt && !selected.length) return;
     document.querySelector<HTMLFormElement>("form.composer")?.dispatchEvent(new CustomEvent("atelier-submit-context", {detail: {
       send: (provider: ProviderId, model: string, effort: string, permission: string, mode: "steer" | "queue", fast: boolean) => {
-        submit(prompt, provider, model, effort, permission, mode, fast, selected,
-          () => { if (!annotationsOnly) setComposerPrompt(""); });
+        if (submit(prompt, provider, model, effort, permission, mode, fast, selected) && !annotationsOnly) setComposerPrompt("");
       },
     }}));
   };
@@ -4987,6 +4994,7 @@ export default function App() {
             providerOrder={settings.providerOrder}
             hiddenProviders={settings.hiddenProviders}
             customModels={settings.customModels}
+            defaultProvider={settings.defaultProvider}
             defaultModels={settings.defaultModel}
             defaultEfforts={settings.defaultEffort}
             modelEfforts={settings.modelEfforts}
@@ -4997,6 +5005,7 @@ export default function App() {
             }}
             onSign={setQaSign}
             onPromote={threadActions.promoteQuickAsk}
+            saveImage={pastedImages.save}
             onPromoted={(threadId) => {
               const thread = allThreadsRef.current.find((entry) => entry.id === threadId);
               setQaMode("closed");
@@ -5078,10 +5087,9 @@ export default function App() {
           eventStore={eventStore}
           ws={ws.current}
           workingSince={activeId ? (workingSince[activeId] ?? null) : null}
-          liveTokenStore={liveTokenStore}
-          liveNote={activeId ? (liveNotes[activeId] ?? null) : null}
           usage={activeId ? (usageByThread[activeId] ?? null) : null}
           commands={commands}
+          onSlashMenu={(agent) => { if (activeProject) requestAgentCommands(activeProject, agent); }}
           files={files}
           recentFiles={(diskRecents.length ? diskRecents : recentFiles.filter((file) => files.includes(file))).slice(0, 12)}
           zoteroItems={zoteroItems}
@@ -5091,6 +5099,12 @@ export default function App() {
           projectName={displayProjectName}
           threadTitle={activeThreadEntry?.title ?? ""}
           threadProvider={activeThreadEntry?.provider ?? ""}
+          chosenMode={activeThreadEntry?.lastTurn?.permissionMode}
+          chosenModeAt={activeThreadEntry?.permissionModeAt}
+          permissionGrants={activeThreadEntry?.permissionGrants}
+          onForgetGrant={(grant) => {
+            if (!wsSend({ type: "forgetPermission", threadId: activeId, ...grant })) refuseOffline();
+          }}
           kbSourceIds={activeId ? (activeThreadEntry?.kbSourceIds ?? []) : pendingKb.kbSourceIds}
           kbFullContent={activeId ? (activeThreadEntry?.kbFullContent ?? []) : pendingKb.kbFullContent}
           // Le picker peut recevoir `kb-source-added` après un changement de
@@ -5130,13 +5144,22 @@ export default function App() {
           followUpMode={activeComposerDraft.followUpMode}
           onFollowUpModeChange={setFollowUpMode}
           queuedTurns={activeComposerDraft.queuedTurns}
+          canSteerQueued={(queued) => {
+            const thread = allThreads.find((entry) => entry.id === activeId);
+            if (!wsReady || !thread) return false;
+            const running = thread.status === "running" || workingSince[thread.id] != null;
+            const waits = threadCommand(thread, queued.provider, queued.prompt)?.waits ?? queued.provider !== thread.provider;
+            return !running || !waits;
+          }}
           onSteerQueued={(queuedId) => {
             if (!activeId) return;
             const queued = activeComposerDraft.queuedTurns.find((turn) => turn.id === queuedId);
             if (!queued) return;
-            if (dispatchQueuedTurn(activeId, queued, "steer")) {
-              removeQueuedTurn(activeComposerKey, queuedId);
-            }
+            const thread = allThreadsRef.current.find((entry) => entry.id === activeId);
+            if (!thread) return;
+            const command = threadCommand(thread, queued.provider, queued.prompt);
+            if (command ? command.run() : sendTurn(thread, queued, "steer")) removeQueuedTurn(activeComposerKey, queuedId);
+            else refuseOffline();
           }}
           onEditQueued={(queuedId) => {
             const queued = activeComposerDraft.queuedTurns.find((turn) => turn.id === queuedId);
@@ -5179,7 +5202,10 @@ export default function App() {
             if (item) attachZoteroItem(item);
           }}
           onStop={threadActions.stop}
-          onPasteImage={threadActions.pasteImage}
+          onPasteImage={(image) => {
+            if (ws.current?.readyState === 1) pastedImages.attach(activeComposerKey, image);
+            else refuseOffline();
+          }}
           onPasteText={(text) => setAttachments((l) => addAttachment(l, pastedTextAttachment(t("chat.pasted-text"), text)))}
           onQuote={(text) => setAttachments((l) => addAttachment(l, quoteAttachment(text)))}
           disabled={!activeProject && !activeId}

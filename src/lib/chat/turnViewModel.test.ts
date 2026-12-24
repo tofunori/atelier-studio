@@ -154,6 +154,50 @@ describe("chat turn view model", () => {
     expect(afterAnswer?.key).toBe(beforeAnswer?.key);
   });
 
+  it("la réponse garde sa clé quand le pli du tour se ferme, puis quand on l'ouvre", () => {
+    const work: AgentEvent[] = [
+      { kind: "user", text: "Question", meta: meta("user-1", "turn-1", 1) },
+      { kind: "text", text: "Je regarde.", meta: meta("say-1", "turn-1", 2) },
+      { kind: "tool_update", id: "read-1", name: "Bash", output: "ok", status: "completed", meta: meta("tool-1", "turn-1", 3) },
+      { kind: "thinking", text: "Tout concorde.", meta: meta("think-1", "turn-1", 4) },
+      { kind: "text", text: "Voici la réponse.", meta: meta("answer-1", "turn-1", 5) },
+    ];
+    const answerKey = (events: AgentEvent[], workingSince: number | null, open: ReadonlySet<string> = new Set()) =>
+      projectChatTimeline(events, buildChatTurnViewModels(events, workingSince), open)
+        .find((row) => row.type === "event" && row.event.kind === "text" && row.event.text === "Voici la réponse.")?.key;
+    const live = answerKey(work, T0);
+    const ended: AgentEvent[] = [...work, { kind: "done", ok: true, result: "", meta: meta("done-1", "turn-1", 6) }];
+    const folds = buildChatTurnViewModels(ended, null).flatMap((turn) => (turn.fold ? [turn.fold.key] : []));
+
+    expect(live).toBeTruthy();
+    expect(folds).toHaveLength(1);
+    expect(answerKey(ended, null)).toBe(live);
+    expect(answerKey(ended, null, new Set(folds))).toBe(live);
+  });
+
+  it("le travail qu'on est en train de lire garde ses rangées à la fin du tour, sans même l'en-tête du pli", () => {
+    const work: AgentEvent[] = [
+      { kind: "user", text: "Question", meta: meta("user-1", "turn-1", 1) },
+      { kind: "tool", name: "__thinking-step", detail: "Je cherche", meta: meta("step-1", "turn-1", 2) },
+      { kind: "text", text: "Je regarde.", meta: meta("say-1", "turn-1", 3) },
+      { kind: "tool_update", id: "read-1", name: "Bash", output: "ok", status: "completed", meta: meta("tool-1", "turn-1", 4) },
+      { kind: "text", text: "Voici la réponse.", meta: meta("answer-1", "turn-1", 5) },
+    ];
+    const ended: AgentEvent[] = [...work, { kind: "done", ok: true, result: "", meta: meta("done-1", "turn-1", 6) }];
+    const turns = buildChatTurnViewModels(ended, null);
+    const fold = new Set([turns[0].fold!.key]);
+    const read = (rows: ReturnType<typeof projectChatTimeline>) =>
+      rows.flatMap((row) => (row.type === "event" && row.event.kind !== "done" ? [row.key] : []));
+    const live = read(projectChatTimeline(work, buildChatTurnViewModels(work, T0), new Set()));
+    const held = projectChatTimeline(ended, turns, new Set(), fold);
+
+    expect(live).toHaveLength(4);
+    expect(read(held)).toEqual(live);
+    expect(held.some((row) => row.type === "fold")).toBe(false);
+    // une fois lâché, le pli revient, fermé
+    expect(projectChatTimeline(ended, turns, new Set()).some((row) => row.type === "fold" && !row.open)).toBe(true);
+  });
+
   it("priorise attente, activité running, reasoning live puis Thinking", () => {
     const user: AgentEvent = { kind: "user", text: "Travaille", ts: T0 };
     const pending: AgentEvent[] = [
@@ -185,7 +229,7 @@ describe("chat turn view model", () => {
     // Progression (parti pris Hermes) : l'action RÉGLÉE devient tout de suite
     // une ligne durable du transcript, en plus du slot vivant.
     expect(projectChatTimeline([user, completed], [afterFastTool], new Set()).map((row) => row.type)).toEqual([
-      "event", "active-turn-header", "event", "active-turn-tail",
+      "event", "event", "active-turn-tail",
     ]);
 
     const backToThinking = buildChatTurnViewModels([
@@ -224,7 +268,7 @@ describe("chat turn view model", () => {
     const rows = projectChatTimeline(events, [turn], new Set());
 
     expect(rows.filter((row) => row.type === "event").map((row) => row.event.kind)).toEqual(["user"]);
-    expect(rows.map((row) => row.type)).toEqual(["event", "active-turn-header", "active-turn-tail"]);
+    expect(rows.map((row) => row.type)).toEqual(["event", "active-turn-tail"]);
   });
 
   it("conserve un outil running explicite après une narration plus récente", () => {
@@ -238,7 +282,7 @@ describe("chat turn view model", () => {
     expect(turn.activeState).toMatchObject({ kind: "activity", eventIndex: 1, live: true });
     expect(turn.activeActionGroups).toHaveLength(1);
     expect(projectChatTimeline(events, [turn], new Set()).map((row) => row.type)).toEqual([
-      "event", "active-turn-header", "event", "event", "active-turn-tail",
+      "event", "event", "event", "active-turn-tail",
     ]);
   });
 
@@ -255,7 +299,6 @@ describe("chat turn view model", () => {
     // lisait « réflexion… » alors que rien n'était dit.
     expect(projectChatTimeline(events, [turn], new Set()).map((row) => row.type)).toEqual([
       "event",
-      "active-turn-header",
       "event",
       "active-turn-tail",
     ]);
@@ -271,7 +314,6 @@ describe("chat turn view model", () => {
     const turn = buildChatTurnViewModels(events, T0)[0];
     expect(turn.reasoningTexts).toEqual(["Premier point", "Deuxième point"]);
     const rows = projectChatTimeline(events, [turn], new Set());
-    expect(rows.filter((row) => row.type === "active-turn-header")).toHaveLength(1);
     expect(rows.filter((row) => row.type === "active-turn-tail")).toHaveLength(1);
     // Le raisonnement reste à sa place chronologique dans le fil (il précède
     // la réponse et se lit au-dessus d'elle) ; seule l'action EN COURS est
@@ -557,6 +599,22 @@ describe("chat turn view model", () => {
     expect(openKinds.filter((kind) => kind === "todos")).toHaveLength(1);
   });
 
+  // Les historiques Codex importés avant décembre 2026 fermaient un tour
+  // deux fois : l'erreur, puis un `done` en échec. Le pli s'arrête à la
+  // seconde fin et avalait la première, seule à dire pourquoi.
+  it("la raison d'un échec survit au pli fermé, même suivie d'une seconde fin", () => {
+    const turn = (stopped: boolean): AgentEvent[] => [
+      { kind: "user", text: "Q", meta: meta("u", "a", 1) },
+      { kind: "tool_update", id: "t", name: "Bash", output: "", status: "completed", meta: meta("t", "a", 2) },
+      { kind: "error", message: "Quota épuisé.", stopped, meta: meta("e", "a", 3) },
+      { kind: "done", ok: false, result: "", stopped, meta: meta("d", "a", 4) },
+    ];
+    const kinds = (events: AgentEvent[]) => projectChatTimeline(events, buildChatTurnViewModels(events, null), new Set())
+      .map((row) => (row.type === "event" ? row.event.kind : row.type));
+    expect(kinds(turn(false))).toEqual(["user", "fold", "error", "done"]);
+    expect(kinds(turn(true))).toEqual(["user", "fold", "done"]);
+  });
+
   it("une annotation d'attente après le texte ne l'avale pas dans le repli", () => {
     // Régression vécue (2026-08-15) : le marqueur « tour bloqué, attend une
     // précision » émis APRÈS le texte final le déclassait en texte
@@ -579,6 +637,45 @@ describe("chat turn view model", () => {
     }
   });
 
+  it("un tour que l'utilisateur n'a pas ouvert se replie comme les autres, sous son annonce", () => {
+    const work = (turnId: string, first: AgentEvent): AgentEvent[] => [
+      { kind: "started", meta: { ...meta(`${turnId}-s`, turnId, 1), durable: false } },
+      first,
+      { kind: "tool_update", id: "c", name: "Bash", output: "ok", status: "completed", meta: meta(`${turnId}-c`, turnId, 3) },
+      { kind: "text", text: "La figure 2 est finie.", meta: meta(`${turnId}-r`, turnId, 4) },
+      { kind: "done", ok: true, result: "", meta: meta(`${turnId}-d`, turnId, 5) },
+    ];
+    const notice: AgentEvent = { kind: "tool", name: "__notice", detail: "Codex poursuit l'objectif.", meta: meta("n", "a", 2) };
+    const delivery: AgentEvent = {
+      kind: "agent_message", text: "Voici le tableau.", deliveryId: "d", agentLinkId: "l", handle: "codex",
+      sourceThreadId: "x", sourceProvider: "codex", targetThreadId: "thread-A", targetProvider: "codex",
+      status: "delivering", direction: "received", ts: T0, meta: meta("m", "b", 2),
+    } as unknown as AgentEvent;
+    for (const events of [work("a", notice), work("b", delivery)]) {
+      const turns = buildChatTurnViewModels(events, null);
+      expect(turns[0].fold).toMatchObject({ start: 2, end: 3, hasDetail: true, status: "worked" });
+      expect(projectChatTimeline(events, turns, new Set()).map((row) => row.type === "event" ? row.event.kind : row.type))
+        .toEqual([events[1].kind, "fold", "text", "done"]);
+    }
+  });
+
+  it("une compaction se lit : seule dans son tour, ou après la réponse", () => {
+    const compacted = (id: string, sequence: number): AgentEvent =>
+      ({ kind: "tool", name: "__compacted", meta: meta(id, "a", sequence) });
+    const alone: AgentEvent[] = [compacted("c", 1), { kind: "done", ok: true, result: "", meta: meta("d", "a", 2) }];
+    expect(buildChatTurnViewModels(alone, null)[0].fold).toBeNull();
+    const after: AgentEvent[] = [
+      { kind: "user", text: "Fais-le", meta: meta("u", "a", 1) },
+      { kind: "tool_update", id: "t", name: "Bash", output: "ok", status: "completed", meta: meta("t", "a", 2) },
+      { kind: "text", text: "Terminé.", meta: meta("r", "a", 3) },
+      compacted("c", 4),
+      { kind: "done", ok: true, result: "", meta: meta("d", "a", 5) },
+    ];
+    const turns = buildChatTurnViewModels(after, null);
+    expect(turns[0].finalAssistantIndex).toBe(2);
+    expect(turns[0].fold).toMatchObject({ start: 1, end: 2 });
+  });
+
   it("produit Worked/Stopped/Failed depuis le terminal et sa durée", () => {
     const completed = buildChatTurnViewModels([
       { kind: "user", text: "Q", ts: T0 },
@@ -595,19 +692,15 @@ describe("chat turn view model", () => {
       { kind: "done", ok: false, result: "interrupted by user", ts: T0 + 500 },
     ], null)[0];
     expect(stopped.phase).toBe("stopped");
-    expect(stopped.fold).toMatchObject({
-      start: 1, end: 1, hasDetail: false, ms: 500, status: "stopped",
-    });
-    expect(projectChatTimeline([
-      { kind: "user", text: "Q", ts: T0 },
-      { kind: "done", ok: false, result: "interrupted by user", ts: T0 + 500 },
-    ], [stopped], new Set()).map((row) => row.type)).toEqual(["event", "fold", "event"]);
+    // rien à replier : un arrêt demandé ne laisse aucune ligne
+    expect(stopped.fold).toBeNull();
 
     const failed = buildChatTurnViewModels([
       { kind: "user", text: "Q", ts: T0 },
-      { kind: "error", message: "provider unavailable" },
+      { kind: "error", message: "provider unavailable", ts: T0 + 500 },
     ], null)[0];
     expect(failed.phase).toBe("failed");
+    expect(failed.fold).toMatchObject({ start: 1, end: 1, hasDetail: false, ms: 500, status: "failed" });
   });
 
   it("la projection ferme le pli sans supprimer la réponse finale", () => {
@@ -816,9 +909,8 @@ describe("widget dans la projection de timeline", () => {
     ];
     const turns = buildChatTurnViewModels(events, T0 + 50);
     expect(turns.map((turn) => turn.key), "un tour fantôme a été créé").toEqual(["turn:turn-1"]);
-    // le VRAI tour reste le dernier : spinner, jetons et pensée live y restent
-    expect(turns[0].activeState, "l'en-tête actif s'est détaché du tour").not.toBeNull();
-    expect(turns[0].activeHeaderIndex).toBe(1);
+    // le VRAI tour reste le dernier : la ligne vivante et la pensée y restent
+    expect(turns[0].activeState, "la ligne vivante s'est détachée du tour").not.toBeNull();
 
     const rows = projectChatTimeline(events, turns, new Set());
     expect(rows.filter((r) => r.type === "event" && r.event.kind === "widget")).toHaveLength(1);
@@ -826,15 +918,11 @@ describe("widget dans la projection de timeline", () => {
     // un splice en amont ne doit pas remonter l'iframe.
     const widgetRow = rows.find((r) => r.type === "event" && r.event.kind === "widget")!;
     expect(timelineRowKey(widgetRow)).toBe("event:turn:turn-1:w1");
-    // l'en-tête actif précède le widget, la queue active le suit
-    const types = rows.map((r) => r.type);
-    expect(types.indexOf("active-turn-header")).toBeLessThan(
-      rows.findIndex((r) => r.type === "event" && r.event.kind === "widget"),
-    );
-    expect(types[types.length - 1]).toBe("active-turn-tail");
+    // la ligne vivante reste au bout du tour, après le widget
+    expect(rows[rows.length - 1].type).toBe("active-turn-tail");
   });
 
-  it("un widget SANS turnId ne détache pas l'en-tête actif du vrai tour", () => {
+  it("un widget SANS turnId ne détache pas la ligne vivante du vrai tour", () => {
     // Filet de rejeu : les events journalisés avant que le grant ne porte le
     // turnId n'en ont pas. Ils adoptent celui de l'event précédent du fil.
     const events: AgentEvent[] = [

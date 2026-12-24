@@ -794,7 +794,7 @@ pub fn auto_review_for_turn(
     Some(config_and_policy(Some(auto), &trigger))
 }
 
-/// Le tour a-t-il modifié des fichiers ? `filesChanged` du `done` (calculé
+/// Le tour a-t-il modifié des fichiers ? `filesChanged` de sa fin (calculé
 /// contre l'instantané du tour) ou un événement d'édition.
 pub fn turn_changed_files(events: &[Value], turn_id: &str) -> bool {
     crate::review::events_for_turn(events, turn_id).iter().any(|event| {
@@ -805,7 +805,7 @@ pub fn turn_changed_files(events: &[Value], turn_id: &str) -> bool {
                 .is_some_and(|files| !files.is_empty())
         };
         match event.get("kind").and_then(Value::as_str) {
-            Some("done") => non_empty("filesChanged"),
+            Some("done" | "error") => non_empty("filesChanged"),
             Some("edit") => non_empty("files"),
             _ => false,
         }

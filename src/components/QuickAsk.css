@@ -87,8 +87,6 @@ body.dragging .qa-head { cursor: grabbing; }
   color: var(--text-muted); font-size: var(--fs-label); line-height: 16px; }
 
 .qa-composer .context-pills { margin-left: 2px; }
-/* Pas encore enregistrée : la question l'attend. */
-.qa-composer .context-pill[data-pending] { opacity: .6; }
 
 .qa-input {
   width: calc(100% - 4px);

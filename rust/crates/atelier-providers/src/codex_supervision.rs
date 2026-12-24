@@ -1,14 +1,10 @@
 //! Read-only convergence and legacy completion recovery, scoped to one send.
-use crate::codex_parse::TurnMapState;
 use crate::codex_rpc::ThreadConnection;
-use crate::turn_idle::TurnActivity;
+use crate::codex_turn::Turn;
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::watch;
 use tokio::time::Instant;
 
-pub type Handler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 pub type CompletionHint = Option<(String, Instant, Option<String>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,13 +32,8 @@ pub fn legacy_completion_turn<'a>(params: &'a Value, thread_id: &str, turn_id: O
     (Some(id) == turn_id).then_some(id)
 }
 
-pub async fn recover_legacy_completion(
-    mut hints: watch::Receiver<CompletionHint>,
-    connection: &ThreadConnection,
-    thread_id: &str,
-    map: &Arc<Mutex<TurnMapState>>,
-    handler: Handler,
-) {
+pub async fn recover_legacy_completion(turn: &Turn, connection: &ThreadConnection) {
+    let mut hints = turn.hints();
     loop {
         let hint = hints.borrow_and_update().clone();
         if let Some((id, deadline, final_text)) = hint {
@@ -53,19 +44,18 @@ pub async fn recover_legacy_completion(
                     // been lost. Recover them before closing the harness stream.
                     loop {
                         if let Ok(Ok(snapshot)) = tokio::time::timeout(Duration::from_secs(2), connection.request(
-                            "thread/read", json!({"threadId":thread_id,"includeTurns":true}),
+                            "thread/read", json!({"threadId":turn.codex_id,"includeTurns":true}),
                         )).await {
-                            if let Some(turn) = terminal_snapshot(&snapshot, thread_id, &id) {
-                                deliver_snapshot(turn, &id, &handler);
+                            if let Some(native) = terminal_snapshot(&snapshot, &turn.codex_id, &id) {
+                                deliver_snapshot(native, &id, turn);
                                 return;
                             }
                         }
                         if let Some(text) = final_text.as_deref() {
-                            let already_received = map.lock().ok().is_some_and(|state| state.last_agent_text.as_deref() == Some(text));
-                            if !already_received && !text.is_empty() {
-                                handler("item/completed", &json!({"turnId":id,"item":{"id":format!("legacy-final:{id}"),"type":"agentMessage","text":text}}));
+                            if !text.is_empty() {
+                                deliver_missing(&json!({"id":format!("legacy-final:{id}"),"type":"agentMessage","text":text}), &id, turn);
                             }
-                            handler("turn/completed", &json!({"turn":{"id":id,"status":"completed"},"recoveredFrom":"task_complete"}));
+                            turn.receive("turn/completed", &json!({"turn":{"id":id,"status":"completed"},"recoveredFrom":"task_complete"}));
                             return;
                         }
                         // No final payload and no readable terminal snapshot:
@@ -78,13 +68,17 @@ pub async fn recover_legacy_completion(
     }
 }
 
-fn deliver_snapshot(turn: &Value, id: &str, handler: &Handler) {
-    if let Some(items) = turn["items"].as_array() {
-        for item in items {
-            handler("item/completed", &json!({"turnId":id,"item":item}));
-        }
+fn deliver_missing(item: &Value, id: &str, turn: &Turn) {
+    if !turn.already_said(item) {
+        turn.receive("item/completed", &json!({"turnId":id,"item":item}));
     }
-    handler("turn/completed", &json!({"turn":turn,"recoveredFrom":"thread/read"}));
+}
+
+fn deliver_snapshot(native: &Value, id: &str, turn: &Turn) {
+    for item in native["items"].as_array().into_iter().flatten() {
+        deliver_missing(item, id, turn);
+    }
+    turn.receive("turn/completed", &json!({"turn":native,"recoveredFrom":"thread/read"}));
 }
 
 pub fn terminal_snapshot<'a>(snapshot: &'a Value, thread_id: &str, turn_id: &str) -> Option<&'a Value> {
@@ -94,15 +88,8 @@ pub fn terminal_snapshot<'a>(snapshot: &'a Value, thread_id: &str, turn_id: &str
     })
 }
 
-pub async fn reconcile_native_turn(
-    connection: &ThreadConnection,
-    thread_id: &str,
-    map: &Arc<Mutex<TurnMapState>>,
-    activity: &TurnActivity,
-    silence_threshold: Duration,
-    handler: Handler,
-    on_event: Arc<dyn Fn(Value) + Send + Sync>,
-) {
+pub async fn reconcile_native_turn(turn: &Turn, connection: &ThreadConnection, silence_threshold: Duration) {
+    let Turn { codex_id: thread_id, activity, on_event, .. } = turn;
     let mut observed = activity.ticks();
     let mut last_activity = Instant::now();
     let mut state = ObservedState::RecentActivity;
@@ -142,7 +129,7 @@ pub async fn reconcile_native_turn(
             continue;
         }
         if Instant::now() < next_probe || last_activity.elapsed() < silence_threshold { continue; }
-        let Some(id) = map.lock().ok().and_then(|state| state.native_turn_id.clone()) else { continue; };
+        let Some(id) = turn.native_id() else { continue; };
         // A failed/stalled read proves nothing about the running turn. Bounded,
         // one in flight, dropped together with the parent send future.
         let snapshot = tokio::time::timeout(Duration::from_secs(2), connection.request(
@@ -168,11 +155,11 @@ pub async fn reconcile_native_turn(
             }
         };
         if activity.ticks() != current || activity.awaiting_human() { continue; }
-        if let Some(turn) = terminal_snapshot(&snapshot, thread_id, &id) {
-            deliver_snapshot(turn, &id, &handler);
+        if let Some(native) = terminal_snapshot(&snapshot, thread_id, &id) {
+            deliver_snapshot(native, &id, turn);
             return;
         }
-        let in_progress = snapshot.pointer("/thread/id").and_then(Value::as_str) == Some(thread_id)
+        let in_progress = snapshot.pointer("/thread/id").and_then(Value::as_str) == Some(thread_id.as_str())
             && snapshot.pointer("/thread/turns").and_then(Value::as_array).is_some_and(|turns| {
                 turns.iter().any(|turn| turn["id"] == id && turn["status"] == "inProgress")
             });

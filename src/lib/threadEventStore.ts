@@ -9,8 +9,15 @@ type Listener = () => void;
  * queue », pas un changement de liste. */
 const LIVE_TAIL_KINDS = new Set<string>(["streaming", "thinking_live"]);
 
+/** Une note d'attente ne se montre qu'après ce temps sans changer : un appel dont
+ * les arguments arrivent en quelques images ne fait pas clignoter la ligne. */
+const NOTE_REVEAL_MS = 200;
+
+const textOf = (event: AgentEvent): string => (event as { text?: string }).text ?? "";
+
 /** Vrai si `next` ne diffère de `committed` que par ses 1-2 dernières bulles
- * vivantes (même kind, mêmes places) : la liste publiée peut rester la même. */
+ * vivantes (même kind, mêmes places) : la liste publiée peut rester la même.
+ * Une bulle restée blanche ne s'affiche pas : son premier mot change la liste. */
 function tailOnly(committed: AgentEvent[] | undefined, next: AgentEvent[] | undefined): boolean {
   if (!committed || !next || committed.length !== next.length || !next.length) return false;
   const n = next.length;
@@ -20,6 +27,7 @@ function tailOnly(committed: AgentEvent[] | undefined, next: AgentEvent[] | unde
   for (let i = from; i < n; i += 1) {
     if (committed[i] === next[i]) continue;
     if (committed[i].kind !== next[i].kind || !LIVE_TAIL_KINDS.has(next[i].kind)) return false;
+    if (!textOf(committed[i]).trim() && textOf(next[i]).trim()) return false;
     differing += 1;
   }
   return differing > 0;
@@ -43,6 +51,14 @@ export function createThreadEventStore(initial: ThreadEvents = {}) {
   const listeners = new Map<string, Set<Listener>>();
   const liveListeners = new Map<string, Set<Listener>>();
   const all = new Set<Listener>();
+  /** Notes affichées, et celles qui attendent d'avoir assez duré. */
+  const notes = new Map<string, string>();
+  const arriving = new Map<string, { note: string; timer: ReturnType<typeof setTimeout> }>();
+  const dropArriving = (id: string) => {
+    clearTimeout(arriving.get(id)?.timer);
+    arriving.delete(id);
+  };
+  const notifyLive = (id: string) => { for (const listener of [...liveListeners.get(id) ?? []]) listener(); };
   const subscribeTo = (map: Map<string, Set<Listener>>) => (id: string | null, listener: Listener) => {
     if (id == null) return () => {};
     let group = map.get(id);
@@ -58,16 +74,35 @@ export function createThreadEventStore(initial: ThreadEvents = {}) {
     /** Instantané de la timeline : stable pendant le streaming. */
     getCommitted: (id: string | null) => id ? committedRef.current[id] ?? EMPTY_EVENTS : EMPTY_EVENTS,
     getCommittedSnapshot: () => committedRef.current,
-    /** Texte courant de la dernière bulle vivante d'un kind — lu par la bulle
-     * elle-même sur le canal live ; null sans bulle de ce kind en queue. */
-    liveText: (id: string | null, kind: "streaming" | "thinking_live"): string | null => {
+    /** Texte courant d'une bulle vivante, lu par la bulle elle-même sur le
+     * canal live : celle de la place donnée, sinon la dernière du kind en
+     * queue ; null s'il n'y en a pas. Les places sont celles de `getCommitted`
+     * tant que seul du texte arrive. */
+    liveText: (id: string | null, kind: "streaming" | "thinking_live", index?: number): string | null => {
       const events = id ? ref.current[id] : undefined;
       if (!events) return null;
+      if (index != null) return events[index]?.kind === kind ? textOf(events[index]) : null;
       for (let i = events.length - 1; i >= Math.max(0, events.length - 2); i -= 1) {
-        const event = events[i];
-        if (event.kind === kind) return (event as { text?: string }).text ?? "";
+        if (events[i].kind === kind) return textOf(events[i]);
       }
       return null;
+    },
+    /** Ce que l'agent dit attendre (« nouvel essai 2/10 »), ou rien. Une note vaut
+     * jusqu'au prochain événement affiché de sa conversation : le travail repris
+     * l'efface sans que personne ait à y penser. */
+    note: (id: string | null): string | null => (id ? notes.get(id) ?? null : null),
+    setNote: (id: string, note: string | null) => {
+      if (note && note === arriving.get(id)?.note) return;
+      dropArriving(id);
+      if (!note) {
+        if (notes.delete(id)) notifyLive(id);
+      } else if (note !== notes.get(id)) {
+        arriving.set(id, { note, timer: setTimeout(() => {
+          arriving.delete(id);
+          notes.set(id, note);
+          notifyLive(id);
+        }, NOTE_REVEAL_MS) });
+      }
     },
     subscribe: subscribeTo(listeners),
     subscribeLive: subscribeTo(liveListeners),
@@ -82,6 +117,7 @@ export function createThreadEventStore(initial: ThreadEvents = {}) {
       }
       if (!changed.size) return;
       ref.current = next;
+      for (const id of changed) { dropArriving(id); notes.delete(id); }
       const structural: string[] = [];
       for (const id of changed) if (!tailOnly(committedRef.current[id], next[id])) structural.push(id);
       if (structural.length) {

@@ -177,6 +177,16 @@ async function boot() {
     );
     return;
   }
+  // fil piloté par un essai de défilement, sans serveur
+  if (visualBench && window.location.hash.startsWith("#chatlive")) {
+    const { ChatLiveBench } = await import("./components/ChatLiveBench");
+    ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+      <BootBoundary>
+        <ChatLiveBench />
+      </BootBoundary>,
+    );
+    return;
+  }
   // banc de captures du fil de chat et du composer (plan 020)
   if (visualBench && window.location.hash.startsWith("#chatbench")) {
     const { ChatBench } = await import("./components/ChatBench");

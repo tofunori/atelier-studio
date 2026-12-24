@@ -22,7 +22,7 @@ function renderTurn(event: Record<string, unknown>, editingText: string | null =
   const onTogglePin = vi.fn();
   renderUi(<UserTurn event={{kind:'user', ...event} as never} index={0} timeFormat="24h" pinned={false}
     renderBubbleText={value=>value} editingText={editingText} onEditingChange={onEditingChange}
-    onEditSend={onEditSend} onRevert={vi.fn()} onTogglePin={onTogglePin} onOpenPaste={vi.fn()} />);
+    onEditSend={onEditSend} restoresFiles={() => true} onRevert={vi.fn()} onTogglePin={onTogglePin} onOpenPaste={vi.fn()} />);
   return { onEditingChange, onEditSend, onTogglePin };
 }
 

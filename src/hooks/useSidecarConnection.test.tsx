@@ -40,7 +40,6 @@ describe("useSidecarConnection", () => {
   it("se connecte, publie wsReady et notifie 'connected'", async () => {
     const { result, statuses } = await mountHook();
     expect(result.current.wsReady).toBe(true);
-    expect(result.current.mock).toBe(false);
     expect(result.current.wsRef.current).toBe(FakeWS.last() as unknown as WebSocket);
     expect(statuses).toEqual(["connected"]);
   });
@@ -79,7 +78,7 @@ describe("useSidecarConnection", () => {
     expect(result.current.wsRef.current).toBe(sock2 as unknown as WebSocket);
   });
 
-  it("échec de connexion → mock + 'failed', retry 3 s, puis succès", async () => {
+  it("échec de connexion → 'failed', retry 3 s, puis succès", async () => {
     invokeMock.mockRejectedValueOnce(new Error("sidecar absent"));
     const statuses: SidecarStatus[] = [];
     const { result } = renderHook(() =>
@@ -89,13 +88,32 @@ describe("useSidecarConnection", () => {
       await vi.advanceTimersByTimeAsync(0);
       await flushMicrotasks(8);
     });
-    expect(result.current.mock).toBe(true);
+    expect(result.current.wsReady).toBe(false);
     expect(statuses).toEqual(["failed"]);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); await flushMicrotasks(8); });
     await act(async () => { FakeWS.last().open(); await flushMicrotasks(8); });
-    expect(result.current.mock).toBe(false);
+    expect(result.current.wsReady).toBe(true);
     expect(statuses).toEqual(["failed", "connected"]);
+  });
+
+  it("serveur figé : une connexion qui ne s'ouvre jamais est abandonnée, puis une autre part", async () => {
+    const statuses: SidecarStatus[] = [];
+    const { result } = renderHook(() => useSidecarConnection(() => {}, (s) => statuses.push(s)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); await flushMicrotasks(8); });
+    const stuck = FakeWS.last();
+    expect(FakeWS.instances).toHaveLength(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); await flushMicrotasks(8); });
+    expect(stuck.closed).toBe(true);
+    expect(statuses).toEqual(["failed"]);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); await flushMicrotasks(8); });
+    const next = FakeWS.last();
+    expect(next).not.toBe(stuck);
+    await act(async () => { next.open(); await flushMicrotasks(8); });
+    expect(statuses).toEqual(["failed", "connected"]);
+    expect(result.current.wsReady).toBe(true);
   });
 
   it("les messages vont toujours au handler LE PLUS RÉCENT (pas de closure périmée)", async () => {

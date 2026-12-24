@@ -2,8 +2,8 @@
 //
 // Une sélection seule ne suffit pas : « Contribution » arraché à un message
 // ne dit rien au modèle, qui part alors fouiller le disque pour deviner de
-// quoi on parle (session grok du 2026-08-26, ~20 appels d'outils dans $HOME
-// pour un mot). On envoie donc le message ENTIER d'où vient la sélection —
+// quoi on parle (vu le 2026-08-26, ~20 appels d'outils dans $HOME pour un
+// mot). On envoie donc le message ENTIER d'où vient la sélection —
 // c'est là que le sens du mot se trouve — plus le fil auquel il appartient.
 import { buildAnnotationBlock } from "./annotations";
 

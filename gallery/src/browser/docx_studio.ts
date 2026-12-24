@@ -21,6 +21,8 @@
     font?: string; size?: number; highlight?: string; comments?: number[]; ghost?: boolean;
     /** Couleur `RRGGBB` ; `auto` : l'encre ordinaire dans un paragraphe en couleur. */
     color?: string;
+    /** Crénage (à partir de cette taille ; 0 : retiré), ligatures, espacement des caractères : là où ils ne sont pas ceux du paragraphe. */
+    kern?: number; liga?: boolean; spacing?: number;
     /** Lien : son adresse, ou `#signet` dans le document. */
     link?: string;
     /** Effacement en suivi montré d'avance (barré), pas encore confirmé. */
@@ -48,7 +50,7 @@
   /** Texte d'une zone de texte : paragraphes et leurs passages mis en forme. */
   type ShapeRun = {
     text: string; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; sup?: boolean; sub?: boolean;
-    font?: string; size?: number; color?: string; highlight?: string;
+    font?: string; size?: number; color?: string; highlight?: string; kern?: number; liga?: boolean; spacing?: number;
   };
   type ShapeText = { look: Look; num?: Num; runs: ShapeRun[] };
   /** Numéro ou puce, compté par la base comme Word le ferait. */
@@ -98,9 +100,12 @@
     align?: string; before?: number; after?: number; line?: number; line_exact?: number; line_min?: number;
     left?: number; right?: number; first?: number; b?: boolean; i?: boolean; caps?: boolean;
     size?: number; font?: string; color?: string; no_ln?: boolean;
+    /** Crénage à partir de cette taille, ligatures : absents, le document n'en veut pas. Espace ajouté après chaque caractère. */
+    kern?: number; liga?: boolean; spacing?: number;
     keep_next?: boolean; keep_lines?: boolean; page_break_before?: boolean; widow_off?: boolean;
-    /** Pas d'espace entre paragraphes du même style, et ce qu'il retient : `before` et `after` disent ce qui se voit. */
-    contextual?: boolean; held_before?: number; held_after?: number;
+    /** `before` et `after` sont ceux que le document écrit, ou que Word choisit pour lui (`_auto`) ; pas
+     *  d'espace entre paragraphes du même style. Ce qui se voit dépend des voisins : `spaces`. */
+    before_auto?: boolean; after_auto?: boolean; contextual?: boolean;
   };
   type Page = {
     width: number; height: number; top: number; right: number; bottom: number; left: number; header: number; footer: number;
@@ -139,6 +144,8 @@
     steps?: { undo: string | null; redo: string | null };
     mtime: number; openInWord: boolean;
     notes?: Note[]; headers?: HeaderFooter[]; page?: Page;
+    /** Version de Word dont le document suit la mise en page (15 : 2013 et après) ; `sums` : il additionne les espaces entre paragraphes. */
+    compat?: { mode: number; sums?: boolean };
     /** Tableaux du corps, et styles de tableau que le document propose. */
     tables?: Table[]; table_styles?: { id: string; name: string }[];
     /** Ce que serait un tableau neuf : largeur et retrait en points, allure de ses cellules et d'une ligne vide à côté. */
@@ -178,7 +185,7 @@
   const Q = new URLSearchParams(location.search);
   const PATH = Q.get("path") || Q.get("file") || "";
   const NAME = PATH.split("/").pop() || "document.docx";
-  const AGENT = /^(claude|codex|kimi|grok|opencode|agent)\b/i;
+  const AGENT = /^(claude|codex|opencode|antigravity|kimi|grok|agent)\b/i;
   const IDLE_MS = 450;
   const POLL_MS = 1500;
 
@@ -393,6 +400,7 @@
   const PEEK_URLS = new Set(["/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
   const Tables = AtelierDocxTables;
+  const Spacing = AtelierDocxSpacing;
   /** Une tâche neuve, hors de la mise en page en cours. WebKit peut livrer la
    *  réponse du serveur pendant que la page annonce ses tailles : ce qu'elle
    *  changerait alors arriverait en retard (docs/PIEGES_CONNUS.md, §24). Pas
@@ -685,6 +693,34 @@
     }
     return true;
   }
+  /** Corps des équations, en part de celui du texte (`.chip.eq .katex`, docx_studio.css). */
+  const MATH = 1.05;
+  /** Donne à une équation dessinée la place que Word lui fait dans sa ligne
+   *  (docx_spacing.ts). KaTeX la range en morceaux, là où une ligne peut se
+   *  couper, et dit la hauteur et la profondeur de chacun. */
+  function seatEq(node: HTMLElement, lay: Lay | undefined) {
+    node.style.removeProperty("--under");
+    if (!lay) return;
+    const em = MATH * lay.base.size, alone = node.classList.contains("disp");
+    const parts = Array.from(node.querySelectorAll<HTMLElement>(".katex-html>.base"), (el) => {
+      const { height, verticalAlign } = (el.firstElementChild as HTMLElement).style, fall = -(parseFloat(verticalAlign) || 0) * em;
+      return { el, rise: (parseFloat(height) || 0) * em - fall, fall };
+    });
+    if (!parts.length) return;
+    if (alone) {
+      // Seule sur sa ligne, qui ne se coupe pas : son premier morceau la porte.
+      const { el, rise, fall } = parts[0];
+      const to = Spacing.mathOf(lay, Math.max(...parts.map((p) => p.rise)), Math.max(...parts.map((p) => p.fall)));
+      el.style.margin = `${finely(to.up - rise)} 0 ${finely(to.down - fall)}`;
+      node.style.setProperty("--under", finely(to.blank));
+      return;
+    }
+    // Au fil du texte, la ligne a déjà la place d'une équation simple.
+    for (const { el, rise, fall } of parts) {
+      const to = Spacing.mathOf(lay, rise, fall);
+      if (to.up === rise || to.down === fall) el.style.margin = `${finely(to.up - rise)} 0 ${finely(to.down - fall + to.blank)}`;
+    }
+  }
   /** Dessine l'équation qu'on écrit : les numéros de son LaTeX disent à
    *  docx_equation.ts où est chaque signe. Rien d'autre n'y est permis. */
   function drawOpen(node: HTMLElement, marks: string, display: boolean): boolean {
@@ -693,6 +729,7 @@
       displayMode: display, throwOnError: false, errorColor: "currentColor", output: "html", strict: "ignore",
       trust: (c: { command: string }) => c.command === "\\htmlData" || c.command === "\\htmlClass",
     });
+    seatEq(node, lays.get(node.closest(".d-p")!));
     return !!katexLib;
   }
   /** Les équations dessinées avant l'arrivée de KaTeX, redessinées ; leur
@@ -706,6 +743,7 @@
       el.textContent = "";
       drawEq(el, el.dataset.latex || "", el.classList.contains("disp"));
       const p = el.closest(".d-p") as HTMLElement | null;
+      if (p) seatEq(el, lays.get(p));
       if (p && p.dataset.idx !== undefined) touched.add(Number(p.dataset.idx));
     }
     for (const idx of touched) scheduleLines(idx);
@@ -714,10 +752,10 @@
   }
 
   // ------------------------------------------------------------------ rendu
-  /** Texte d'un segment avec sa mise en forme (gras, italique…). */
-  function styled(s: Seg): Node {
+  /** Texte d'un segment avec sa mise en forme (gras, italique…) ; `look` : ce que donne son paragraphe. */
+  function styled(s: Seg, look: Look = {}): Node {
     let inner: Node = document.createTextNode(s.text);
-    const wrap = (tag: string, cls = "") => { const w = document.createElement(tag); if (cls) w.className = cls; w.appendChild(inner); inner = w; };
+    const wrap = (tag: string, cls = "") => { const w = document.createElement(tag); if (cls) w.className = cls; w.appendChild(inner); inner = w; return w; };
     if (s.b) wrap("b");
     if (s.i) wrap("i");
     // Retirés là où le style du paragraphe les donne.
@@ -725,9 +763,29 @@
     if (s.i === false) wrap("span", "d-ni");
     if (s.u) wrap("u");
     if (s.strike) wrap("s");
-    if (s.sup) wrap("sup");
-    if (s.sub) wrap("sub");
+    if (s.sup) raise(wrap("sup"), s, look);
+    if (s.sub) raise(wrap("sub"), s, look, -0.14);
     return inner;
+  }
+  /** Exposant ou indice : 0,65 fois le corps, au demi-point près, comme Word le dessine. Sa ligne n'en grandit pas (docx_studio.css).
+   *  `bare` : hors d'un passage, il remonte de lui-même du reste de l'interligne (`--rise`). */
+  function raise(el: HTMLElement, s: Seg, look: Look = {}, by = 0.33, bare = false) {
+    const size = s.size || look.size;
+    if (!size || !model!.page) return;
+    const up = `calc(var(--pt) * ${Math.round(size * by * 100) / 100}`;
+    el.style.fontSize = shU(Math.round(size * 1.3) / 2);
+    el.style.verticalAlign = bare ? `${up} + var(--rise, 0px))` : `${up})`;
+  }
+  /** Le document demande-t-il le crénage à cette taille ? */
+  const kerned = (from: number | undefined, size: number | undefined) => !!from && (size ?? 10) >= from;
+  /** Les lettres se suivent comme chez Word : ni crénage ni ligature (docx_studio.css), sauf là où
+   *  le document les demande. `given` : ce que reçoit déjà le passage de son paragraphe. */
+  function dressLetters(st: CSSStyleDeclaration, l: { kern?: number; liga?: boolean; spacing?: number; size?: number }, given: Look = {}) {
+    if (!model!.page) return;
+    const kern = kerned(l.kern ?? given.kern, l.size ?? given.size);
+    if (kern !== kerned(given.kern, given.size)) st.fontKerning = kern ? "normal" : "none";
+    if (l.liga !== undefined && l.liga !== !!given.liga) st.fontVariantLigatures = l.liga ? "normal" : "none";
+    if (l.spacing !== undefined && l.spacing !== (given.spacing || 0)) st.letterSpacing = shU(l.spacing);
   }
   // ------------------------------------------------ numéros et puces
   // Le numéro d'un élément de liste (`Para.num`, compté par la base) se
@@ -735,13 +793,14 @@
   // curseur, ni la sélection, ni la lecture du texte ne rencontrent.
   const pen = document.createElement("canvas").getContext("2d")!;
   const inkWidths = new Map<string, number>();
-  /** Largeur de `text` dans cette police (au sens de `canvas`), pour un corps de 1. */
+  /** Largeur de `text` dans cette police (au sens de `canvas`), pour un corps de 1, lettre à lettre : sans crénage. */
   function inkWidth(text: string, face: string): number {
     const key = `${face}|${text}`;
     let w = inkWidths.get(key);
     if (w === undefined) {
       pen.font = face;
-      w = pen.measureText(text).width / 100;
+      w = 0;
+      for (const [c] of text.matchAll(/.\uFE0E?/gsu)) w += pen.measureText(c).width / 100;
       if (inkWidths.size > 4000) inkWidths.clear();
       inkWidths.set(key, w);
     }
@@ -756,7 +815,7 @@
     for (const k of ["num", "read", "orig"]) delete el.dataset[k];
     for (const k of ["--nw", "--nx", "--nw-read", "--nx-read", "--nw-orig", "--nx-orig", "--n-font", "--n-size", "--n-b", "--n-i", "--n-caps", "--n-ink"]) st.removeProperty(k);
     if (num) {
-      const font = num.font || look.font, size = num.size || look.size || 10;
+      const font = num.font || look.font || "", size = num.size || look.size || 10, base = lays.get(el)?.base;
       const face = `${num.i ?? look.i ? "italic " : ""}${num.b ?? look.b ? "bold " : ""}100px ${font ? `"${font}", ` : ""}"Times New Roman", serif`;
       const put = (key: "num" | "read" | "orig", label: string, end: string) => {
         // Un symbole reste à l'encre du texte, jamais un émoji en couleur.
@@ -769,8 +828,8 @@
       put("num", num.label, "");
       if (num.read !== undefined) put("read", num.read, "-read");
       if (num.original !== undefined) put("orig", num.original, "-orig");
-      if (num.font) st.setProperty("--n-font", `"${num.font}", "Times New Roman", serif`);
-      if (num.size) st.setProperty("--n-size", shU(num.size));
+      if (base ? font !== base.font : num.font) st.setProperty("--n-font", Spacing.stack(font));
+      if (base ? size !== base.size : num.size) st.setProperty("--n-size", shU(size));
       if (num.b !== undefined) st.setProperty("--n-b", num.b ? "bold" : "normal");
       if (num.i !== undefined) st.setProperty("--n-i", num.i ? "italic" : "normal");
       if (num.caps !== undefined) st.setProperty("--n-caps", num.caps ? "uppercase" : "none");
@@ -796,15 +855,17 @@
     el.className = "sh-p";
     const l = t.look || {};
     const st = el.style;
-    if (l.font) st.fontFamily = `"${l.font}", "Times New Roman", serif`;
-    if (l.size) st.fontSize = shU(l.size);
+    const lay = model!.page ? Spacing.layOf(t.runs, l) : undefined;
+    if (lay) dressLines(el, lay);
+    else {
+      if (l.font) st.fontFamily = Spacing.stack(l.font);
+      if (l.size) st.fontSize = shU(l.size);
+    }
     if (l.b) st.fontWeight = "bold";
     if (l.i) st.fontStyle = "italic";
     if (l.caps) st.textTransform = "uppercase";
     if (l.color && l.color !== "000000") st.color = `#${l.color}`;
-    if (l.line_exact) st.lineHeight = shU(l.line_exact);
-    else if (l.line_min) st.lineHeight = `max(1.15em, ${shU(l.line_min)})`;
-    else if (l.line) st.lineHeight = String(1.15 * l.line);
+    dressLetters(st, l);
     if (l.before) st.paddingTop = shU(l.before);
     // L'espace après le dernier paragraphe ne compte pas dans la zone.
     if (l.after && !last) st.paddingBottom = shU(l.after);
@@ -815,14 +876,13 @@
     dressNum(el, t.num, l);
     for (const r of t.runs) {
       const span = document.createElement("span");
-      span.appendChild(styled(r as Seg));
-      if (r.font) span.style.fontFamily = `"${r.font}", "Times New Roman", serif`;
-      if (r.size) span.style.fontSize = shU(r.size);
+      span.appendChild(styled(r as Seg, l));
+      dressFace(span, r as Seg, l, lay);
       if (r.color) span.style.color = `#${r.color}`;
       if (r.highlight && r.highlight !== "white" && r.highlight !== "black") span.style.backgroundColor = HIGHLIGHT[r.highlight] || `color-mix(in srgb, ${r.highlight} 40%, transparent)`;
       el.appendChild(span);
     }
-    if (!t.runs.length) el.appendChild(document.createElement("br"));
+    if (!t.runs.length) el.appendChild(hollow());
     return el;
   }
   /** Une pièce d'un dessin : son fond, son trait, son tracé, son texte. */
@@ -971,11 +1031,88 @@
     return el;
   }
 
-  /** Police et taille posées sur un passage, par-dessus celles du style. */
-  let paperFace = "";
-  function dressFace(el: HTMLElement, s: Seg) {
-    if (s.font) el.style.fontFamily = `"${s.font}", ${(paperFace ||= getComputedStyle(paper).fontFamily)}`;
-    if (s.size) el.style.fontSize = model!.page ? `calc(var(--pt) * ${s.size})` : `${s.size}pt`;
+  // ------------------------------------------------ hauteur des lignes
+  type Lay = import("./docx_spacing").DocxLay;
+  /** Lignes de chaque paragraphe dessiné à l'échelle de la page (docx_spacing.ts), en points. */
+  const lays = new WeakMap<Element, Lay>();
+  const finely = (v: number) => shU(Math.round(v * 10000) / 10000);
+  /** Pose un interligne, et la place des lettres dedans (docx_studio.css). */
+  function pitch(el: HTMLElement, { lh, sit }: import("./docx_spacing").DocxLead) {
+    el.style.setProperty("--lh", finely(lh));
+    if (sit) el.style.setProperty("--sit", finely(Math.abs(sit)));
+    if (sit < 0) el.classList.add("d-dn");
+  }
+  /** Pose sur un paragraphe sa police et son interligne. */
+  function dressLines(el: HTMLElement, lay: Lay) {
+    lays.set(el, lay);
+    el.classList.add("lk");
+    el.style.fontFamily = Spacing.stack(lay.base.font);
+    el.style.fontSize = shU(lay.base.size);
+    pitch(el, lay);
+  }
+  /** Espaces que montrent les paragraphes dans la vue courante, en points :
+   *  avant et après chacun, à la suite (docx_spacing.ts). */
+  let spaces: Float64Array = new Float64Array(0);
+  /** Recompte les espaces de `m`, en entier ou autour d'une retouche ; rend ceux d'avant. */
+  function countSpaces(m: Model, edit?: { at: number; to: number; end: number }): Float64Array {
+    const had = spaces, hidden = (k: number) => veiled(k, m);
+    spaces = edit ? Spacing.spacesNear(had, m.paragraphs, hidden, m.compat?.sums, edit) : Spacing.spacesOf(m.paragraphs, hidden, m.compat?.sums);
+    return had;
+  }
+  /** Pose sur un paragraphe ses espaces, en remplissage : ils se mesurent avec lui. */
+  function dressSpace(el: HTMLElement, idx: number) {
+    const [before, after] = [spaces[2 * idx], spaces[2 * idx + 1]];
+    el.style.paddingTop = before ? finely(before) : "";
+    el.style.paddingBottom = after ? finely(after) : "";
+  }
+  /** Les paragraphes dessinés dont un voisin a changé : leur espace seul se
+   *  refait. `from` : leur rang quand `had` a été compté, s'il a changé ; −1 : dessinés depuis. */
+  function respace(had: Float64Array, from?: readonly number[]): number[] {
+    const out: number[] = [];
+    if (had !== spaces) for (let k = 0; k < byRank.length; k++) {
+      const q = from ? from[k] : k;
+      if (!(q >= 0) || (had[2 * q] === spaces[2 * k] && had[2 * q + 1] === spaces[2 * k + 1]) || !lays.has(byRank[k])) continue;
+      dressSpace(byRank[k], k);
+      out.push(k);
+    }
+    return out;
+  }
+  /** Ce qui tient la ligne d'un paragraphe sans rien à lire, et le curseur. */
+  function hollow(): HTMLElement {
+    const el = document.createElement("span");
+    el.className = "d-nil";
+    el.appendChild(document.createElement("br"));
+    return el;
+  }
+  /** Police, taille et lettres d'un passage, là où elles ne sont pas celles du
+   *  paragraphe (`look`, et `lay` à l'échelle de la page). Une autre police a
+   *  son propre interligne. */
+  function dressFace(el: HTMLElement, s: Seg, look: Look = {}, lay?: Lay) {
+    const st = el.style;
+    if (lay) {
+      const body = Spacing.bodyOf(s, look), { base } = lay;
+      if (body.font !== base.font) st.fontFamily = Spacing.stack(body.font);
+      if (body.size !== base.size) st.fontSize = shU(body.size);
+      if (!Spacing.sameBody(body, base)) {
+        st.lineHeight = "0";
+        const tall = s.kind === "object" ? null : Spacing.tallOf(body, base, look, s.text);
+        if (tall) {
+          // Ses lettres restent sur la ligne de base des autres, avec leur fond
+          // et leur trait ; dedans, une boîte fait la hauteur, une autre y remet le texte.
+          const low = document.createElement("span"), high = document.createElement("span");
+          low.className = "d-lo";
+          high.className = "d-hi";
+          pitch(low, tall);
+          high.append(...Array.from(el.childNodes));
+          low.appendChild(high);
+          el.appendChild(low);
+        }
+      }
+    } else {
+      if (s.font) st.fontFamily = Spacing.stack(s.font);
+      if (s.size) st.fontSize = `${s.size}pt`;
+    }
+    dressLetters(st, s, look);
   }
   const rgb = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
   /** Couleur franche : ni noir, ni gris, ni presque. */
@@ -1017,12 +1154,22 @@
       img.replaceWith(old);
     }
   }
+  /** Rien à lire à côté de l'image `k`, jusqu'aux deux bouts de sa ligne : du blanc, d'autres images. */
+  function lonely(segs: Seg[], k: number): boolean {
+    for (const way of [-1, 1]) for (let i = k + way; segs[i]; i += way) {
+      const { kind, media, text } = segs[i], near = way > 0 ? text.split("\n")[0] : text.slice(text.lastIndexOf("\n") + 1);
+      if (kind === "object" ? !media : /\S/.test(near)) return false;
+      if (text.includes("\n")) break;
+    }
+    return true;
+  }
   function renderPara(idx: number): HTMLElement {
-    const p = model!.paragraphs[idx];
+    const p = model!.paragraphs[idx], segs = virtualSegments(idx);
     const el = document.createElement("p");
     el.className = "d-p";
     el.dataset.idx = String(idx);
-    if (p.look && model!.page) applyLook(el, p.look);
+    const lay = p.look && model!.page ? Spacing.layOf(segs, p.look, p.mark) : undefined;
+    if (lay) { dressLines(el, lay); applyLook(el, p.look!); dressSpace(el, idx); }
     else if (p.heading !== undefined && p.heading !== null) el.classList.add(`h${Math.min(p.heading, 3)}`);
     if (p.align && p.align !== "left") el.classList.add(`a-${p.align}`);
     if (p.num) dressNum(el, p.num, p.look || {});
@@ -1050,7 +1197,6 @@
     // Dessins sans objet à eux dans le texte : flottants (posés en fin de
     // paragraphe, hors du fil) ou dans le fil, devant le segment d'ancrage.
     const shapes = p.shapes || [];
-    const segs = virtualSegments(idx);
     const owned = new Set(segs.map((s) => s.shape).filter((k) => k !== undefined));
     const inFlow = (from: number, to: number) => {
       shapes.forEach((sh, k) => {
@@ -1080,7 +1226,8 @@
           // Équation : KaTeX d'après son LaTeX, à la taille et à l'encre de la page.
           if (s.display) node.classList.add("disp");
           node.dataset.latex = s.latex;
-          if (!drawEq(node, s.latex, !!s.display)) {
+          if (drawEq(node, s.latex, !!s.display)) seatEq(node, lay);
+          else {
             node.textContent = s.text || s.latex;
             node.dataset.wait = "1";
             void loadKatex().then(upgradeEquations);
@@ -1101,6 +1248,12 @@
           // Hauteur réservée avant le chargement : sans elle, la coupure en pages se ferait sur une image vide.
           if (s.width && s.height) img.style.aspectRatio = `${s.width} / ${s.height}`;
           node.appendChild(img);
+          // Seule sur sa ligne, elle en touche le bas, au blanc de l'interligne
+          // près ; dans du texte, elle se pose sur la ligne de base, comme une lettre.
+          if (lay && !s.float && lonely(segs, si)) {
+            node.classList.add("lone");
+            if (lay.high > lay.need) node.style.marginBottom = finely(lay.high - lay.need);
+          }
           node.dataset.fig = String(figs++);
           if (s.float && model!.page) { node.classList.add("fl"); seatFloat(node, s.float, (s.width || 0) * 0.75); late.push([node, s.float.z || 0]); }
         } else if (s.shape !== undefined && shapes[s.shape]) {
@@ -1116,9 +1269,11 @@
           node.classList.add(label === "zotero-bibliographie" ? "flow" : "fld");
           if (s.cite) { node.classList.add("cite"); node.dataset.cite = s.cite; }
           if (label === "zotero-bibliographie") node.classList.add("bibl");
-          node.appendChild(styled(s));
+          node.appendChild(styled(s, p.look));
+          dressFace(node, s, p.look, lay);
           dressInk(node, s);
         } else {
+          if (isNote) { dressFace(node, s, p.look, lay); raise(node, s, p.look, 0.33, true); }
           node.textContent = isNote && s.number ? String(s.number) : s.text || (label === "image" ? "[figure]" : label === "équation" ? "[équation]" : `[${label || "objet"}]`);
         }
         node.contentEditable = "false";
@@ -1131,8 +1286,8 @@
         } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
       } else {
         node = document.createElement("span");
-        node.appendChild(styled(s));
-        dressFace(node, s);
+        node.appendChild(styled(s, p.look));
+        dressFace(node, s, p.look, lay);
         dressInk(node, s);
         if (s.highlight && s.highlight !== "white" && s.highlight !== "black") node.style.backgroundColor = HIGHLIGHT[s.highlight] || `color-mix(in srgb, ${s.highlight} 40%, transparent)`;
       }
@@ -1193,9 +1348,9 @@
     }
     inFlow(segs.length, Infinity);
     if (!any) {
-      el.appendChild(document.createElement("br"));
+      el.appendChild(hollow());
       // Vide, sa ligne (et le curseur) ont la police et la taille de sa marque.
-      if (p.mark) dressFace(el, p.mark);
+      if (p.mark && !lay) dressFace(el, p.mark, p.look);
     }
     // Images et dessins flottants : après le texte, dans l'ordre d'empilement de Word.
     for (const [node] of late.sort((a, b) => a[1] - b[1])) el.appendChild(node);
@@ -1338,6 +1493,7 @@
   }
   function renderAll() {
     if (!model) return;
+    countSpaces(model);
     byRank = new Array(model.paragraphs.length);
     chunks = pack(drawBody(0, model.body ?? model.paragraphs.length, byRank));
     extra.clear();
@@ -1363,11 +1519,15 @@
     const next = model!;
     const P = prev?.paragraphs || [], N = next.paragraphs;
     const pn = prev?.body ?? P.length, nn = next.body ?? N.length;
-    if (!prev || !pn || !nn || !byRank.length || !chunks.length || JSON.stringify(prev.page) !== JSON.stringify(next.page)) { renderAll(); return; }
+    const format = (m: Model) => JSON.stringify([m.page, m.compat]);
+    if (!prev || !pn || !nn || !byRank.length || !chunks.length || format(prev) !== format(next)) { renderAll(); return; }
     const list = hunks(P, N, pn, nn, (a, b) => Tables.faceOf(prev.tables?.[a]) === Tables.faceOf(next.tables?.[b]));
     // Presque tout est neuf : repartir de zéro coûte moins.
     const fresh = list.reduce((n, h) => n + (h.shape ? 0 : h.end - h.at), 0);
     if (fresh > 400 && fresh > nn / 2) { renderAll(); return; }
+    // Ce qui a changé, d'un seul tenant : du premier bloc retouché au dernier, ou à la fin des notes.
+    const last = list[list.length - 1], calm = P.length - pn === N.length - nn && P.slice(pn).every((q, k) => alike(q, N[nn + k]));
+    const had = last || !calm ? countSpaces(next, { at: list.length ? list[0].at : nn, to: calm ? last.to : P.length, end: calm ? last.end : N.length }) : spaces;
     const old = byRank, now: HTMLElement[] = [];
     /** Rang d'avant de chaque paragraphe gardé ; −1 : dessiné ici. */
     const from: number[] = [];
@@ -1433,6 +1593,8 @@
       if (num === was || !num || !was || drawn.has(k) || (num.label === was.label && num.read === was.read && num.original === was.original)) continue;
       if (dressNum(now[k], num, N[k].look || {})) scheduleLines(k);
     }
+    for (const k of todo) from[k] = -1;
+    for (const k of respace(had, from)) scheduleLines(k);
     for (const c of hit) {
       c.exact = false;
       c.tries = 0;
@@ -2129,23 +2291,15 @@
     // La surface Documents masque sa liste : le raccourci part du panneau aussi.
     else if (e.key === "\\" && parent !== window) { e.preventDefault(); parent.postMessage({ type: "atelier-docs-toggle-list" }, "*"); }
   });
+  /** Ce que le style et le paragraphe donnent, hors sa police, son interligne (`dressLines`) et ses espaces (`dressSpace`). */
   function applyLook(el: HTMLElement, l: Look) {
     const u = (v: number) => `calc(var(--pt) * ${v})`;
-    el.classList.add("lk");
     const st = el.style;
-    if (l.font) st.fontFamily = `"${l.font}", "Times New Roman", serif`;
-    if (l.size) st.fontSize = u(l.size);
     if (l.b) st.fontWeight = "bold";
     if (l.i) st.fontStyle = "italic";
     if (l.caps) st.textTransform = "uppercase";
     if (l.color && l.color !== "000000") { el.classList.add("ink"); st.setProperty("--ink", `#${l.color}`); }
-    // Word compte une ligne simple à environ 1,15 fois la taille du corps.
-    if (l.line_exact) st.lineHeight = u(l.line_exact);
-    else if (l.line_min) st.lineHeight = `max(1.15em, ${u(l.line_min)})`;
-    else st.lineHeight = String(1.15 * (l.line ?? 1));
-    // Espacements en remplissage : Word les additionne, la marge CSS les fusionnerait.
-    if (l.before) st.paddingTop = u(l.before);
-    if (l.after) st.paddingBottom = u(l.after);
+    dressLetters(st, l);
     if (l.left) st.paddingLeft = u(l.left);
     if (l.right) { st.paddingRight = u(l.right); st.setProperty("--pr", u(l.right)); }
     if (l.first) st.textIndent = u(l.first);
@@ -2178,6 +2332,8 @@
     /** Où tombe son texte, de gauche à droite et de haut en bas : ce qu'on a
      *  dessiné dessus reste juste tant que c'est pareil. */
     trace?: string;
+    /** Haut des lettres ordinaires de chaque ligne, depuis le haut du bloc ; NaN sans lettres. */
+    ink?: number[];
   };
   /** Place dans le texte d'un paragraphe : un caractère, ou un objet entier.
    *  `y` : sa hauteur dans le paragraphe sans intervalles. */
@@ -2313,11 +2469,13 @@
   // ---- mesurer
   const NO_LOOK: Look = {};
   const lookOf = (el: HTMLElement): Look => model!.paragraphs[Number(el.dataset.idx)]?.look || NO_LOOK;
-  /** Interligne d'un paragraphe, en px (voir `applyLook`). */
-  const lineOf = (l: Look) => {
-    const em = (l.size || 10) * ptPx;
-    return l.line_exact ? l.line_exact * ptPx : l.line_min ? Math.max(1.15 * em, l.line_min * ptPx) : 1.15 * (l.line ?? 1) * em;
+  /** Lignes d'un paragraphe (docx_spacing.ts), en px. */
+  const lineOf = (el: Element) => {
+    const { high, need, due, ink, drop, up } = lays.get(el) || Spacing.layOf([], NO_LOOK), px = ptPx;
+    return { high: high * px, need: need * px, due: due * px, ink: ink * px, drop: drop * px, up };
   };
+  /** Espace que montre un paragraphe avant (0) ou après lui (1), en px. */
+  const spaceOf = (el: HTMLElement, side: 0 | 1 = 0) => (spaces[2 * Number(el.dataset.idx) + side] || 0) * ptPx;
   /** Les blocs d'un morceau, dans l'ordre : paragraphes, rangées de tableau, notes, en-têtes particuliers. */
   function eachBlock(c: Chunk, on: { para(el: HTMLElement, host: HTMLElement, box: number): void; row(tr: HTMLElement): void; gap?(g: HTMLElement): void; aside?(el: HTMLElement): void }) {
     const run = (root: Element, first: HTMLElement | null, box: number) => {
@@ -2342,7 +2500,7 @@
   const paraBlock = (c: Chunk, el: HTMLElement, host: HTMLElement, box: number, at: number, lead: number, lines: number[], h: number): Block => {
     const l = lookOf(el);
     return {
-      y: 0, at, lead, lines, h, lh: lineOf(l), before: (l.before || 0) * ptPx, box, el, host,
+      y: 0, at, lead, lines, h, lh: lineOf(el).high, before: spaceOf(el), box, el, host,
       num: el.parentElement === c.el && !l.no_ln,
       next: l.keep_next, whole: l.keep_lines, loose: l.widow_off, fresh: l.page_break_before,
     };
@@ -2394,14 +2552,14 @@
     const tall = (el: HTMLElement, width: number) => {
       const idx = Number(el.dataset.idx), p = model!.paragraphs[idx];
       if (veiled(idx)) return { lines: [], h: 0 };
-      const l = p.look || NO_LOOK, lh = lineOf(l);
+      const l = p.look || NO_LOOK, lh = lineOf(el).high, size = lays.get(el)?.base.size || 10;
       const room = Math.max(24, width - (l.left || 0) - (l.right || 0));
       const lines: number[] = [];
-      let at = (l.before || 0) * px;
+      let at = spaceOf(el);
       for (const s of p.segments) if (s.media && s.height && !s.float) { const h = s.height * 0.75 * px; lines.push(at, at + h); at += h; }
       const chars = Number(el.dataset.len);
-      for (let n = Math.ceil(chars * (l.size || 10) * 0.46 / room) || (lines.length ? 0 : 1); n > 0; n--) { lines.push(at, at + lh); at += lh; }
-      return { lines, h: at + (l.after || 0) * px };
+      for (let n = Math.ceil(chars * size * 0.46 / room) || (lines.length ? 0 : 1); n > 0; n--) { lines.push(at, at + lh); at += lh; }
+      return { lines, h: at + spaceOf(el, 1) };
     };
     eachBlock(c, {
       para: (el, host, box) => {
@@ -2439,6 +2597,7 @@
     sheet: (el: HTMLElement, p: HTMLElement) => c && sheetBy(c, el, p),
     gap: (g: HTMLElement) => struts.get(g)?.h ?? g.getBoundingClientRect().height,
     held: composing ? byRank[composing.idx] : null,
+    line: lineOf,
     worn: (p: HTMLElement) => !!c?.loose || touched.has(p),
     hurt,
   });
@@ -2496,10 +2655,12 @@
   /** Hauteur d'une coupure dans le morceau, sans ses intervalles : le haut de
    *  la ligne qui la suit, ou le bas de celle qui la précède (`foot`). */
   function edgeOf(c: Chunk, g: { b: number; line: number }, foot = false): number {
-    const bl = c.blocks[g.b];
-    if (!g.line) return bl.at - bl.lead;
-    const k = 2 * (foot ? g.line - 1 : g.line), tall = bl.lines[k + 1] - bl.lines[k], air = Math.max(0, ((bl.lh || tall) - tall) / 2);
-    return bl.at + (foot ? bl.lines[k + 1] + air : bl.lines[k] - air);
+    const bl = c.blocks[g.b], { lines, tops } = bl, k = g.line;
+    if (!k) return bl.at - bl.lead;
+    // Jamais mesuré, un paragraphe n'a que des lignes bout à bout.
+    if (!tops) return bl.at + lines[foot ? 2 * k - 1 : 2 * k];
+    // Ce que le texte contourne peut écarter une ligne de celle d'avant.
+    return bl.at + (foot ? Math.min(tops[k], Math.max(tops[k - 1] + bl.lh, lines[2 * k - 1])) : tops[k]);
   }
   /** La feuille où la dernière coupe pose la ligne `line` du bloc `b`, en hauteurs du morceau sans ses intervalles, et son rang. */
   function sheetOf(c: Chunk, b: number, line: number): WrapSheet & { nth: number } {
@@ -2698,7 +2859,7 @@
   /** Mesure un morceau éveillé, page non étirée, sans compter les intervalles
    *  qu'il porte. Rend vrai si une hauteur, une ligne ou une règle a changé. */
   function measure(c: Chunk): boolean {
-    const { linesFrom, forcedLines } = AtelierDocxPages;
+    const { linesFrom, trueLines, forcedLines } = AtelierDocxPages;
     // Hauteur gardée d'un étirement : le texte reprend la sienne.
     if (c.el.style.height) c.el.style.removeProperty("height");
     prop(c);
@@ -2737,7 +2898,7 @@
       if (!r.height && !el.getClientRects().length) { blocks.push(paraBlock(c, el, host, box, low, 0, [], 0)); return; }
       const at = r.top - top - from;
       const frags: number[] = [], forced: number[] = [];
-      let trace = 0;
+      let trace = 0, late = false;
       const add = (q: DOMRect) => {
         if (!(q.height > 0)) return;
         const y = q.top - (r.top + above(q.top) - from);
@@ -2758,16 +2919,26 @@
           if (k.contains("shf") || k.contains("d-pad")) continue;
           if (x.dataset.ch || x.dataset.c) mark(x);
           if (k.contains("fl")) continue;
-          if (k.contains("pbr")) { const y = x.getBoundingClientRect().top; forced.push(y - r.top - (above(y) - from)); }
-          if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") add(x.getBoundingClientRect());
-          else walk(x);
+          if (k.contains("pbr")) {
+            const y = x.getBoundingClientRect().top;
+            late ||= !frags.length;
+            forced.push(y - r.top - (above(y) - from));
+          }
+          if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") {
+            // Seule sur sa ligne, une équation y a sa boîte, sans le blanc dessous.
+            add((k.contains("disp") && x.querySelector(".katex-display") || x).getBoundingClientRect());
+            // La boîte d'un passage ne dit que ses lettres : une équation, un dessin la dépassent.
+            if (k.contains("eq")) for (const q of Array.from(x.querySelectorAll(".katex .base"))) add(q.getBoundingClientRect());
+            else if (k.contains("sh") && x.firstElementChild) add(x.firstElementChild.getBoundingClientRect());
+          } else walk(x);
         }
       };
       walk(el);
       above(Infinity);
       const lead = host === el ? 0 : r.top - host.getBoundingClientRect().top;
       const bl = paraBlock(c, el, host, box, at, lead, linesFrom(frags), r.height - (acc - from));
-      if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced));
+      if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced), { late });
+      if (lays.has(el)) Object.assign(bl, trueLines(frags, bl.lines, bl.h, { ...lineOf(el), before: bl.before, after: spaceOf(el, 1) }));
       bl.trace = `${trace}|`;
       blocks.push(bl);
       low = at + bl.h;
@@ -2796,11 +2967,11 @@
     const was = c.blocks;
     const near = (x: number, y: number) => Math.abs(x - y) < 0.02;
     const same = near(h, c.h) && was.length === blocks.length && blocks.every((bl, i) => {
-      const o = was[i], A = bl.lines, B = o.lines;
+      const o = was[i], A = bl.lines, B = o.lines, fit = bl.fit || [], had = o.fit || [];
       if (!near(bl.at, o.at) || !near(bl.h, o.h) || !near(bl.lead, o.lead) || A.length !== B.length || bl.num !== o.num || bl.next !== o.next || bl.whole !== o.whole
-        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.tail !== o.tail || !near(bl.head || 0, o.head || 0) || String(bl.forced || "") !== String(o.forced || "")
-        || bl.sent !== o.sent) return false;
-      for (let k = 0; k < A.length; k++) if (!near(A[k], B[k])) return false;
+        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.late !== o.late || bl.tail !== o.tail || !near(bl.before, o.before) || !near(bl.head || 0, o.head || 0) || String(bl.forced || "") !== String(o.forced || "")
+        || bl.sent !== o.sent || fit.length !== had.length || !near(bl.lost || 0, o.lost || 0)) return false;
+      for (let k = 0; k < A.length; k++) if (!near(A[k], B[k]) || (fit.length && !near(fit[k], had[k]))) return false;
       return true;
     });
     c.h = h;
@@ -2827,8 +2998,8 @@
         bl.at *= k; bl.lead *= k; bl.h *= k; bl.lh *= k; bl.before *= k;
         if (bl.head) bl.head *= k;
         for (const x of bl.air || []) x[1] *= k;
-        const L = bl.lines as number[];
-        for (let i = 0; i < L.length; i++) L[i] *= k;
+        if (bl.lost) bl.lost *= k;
+        for (const L of [bl.lines as number[], bl.fit, bl.tops, bl.ink]) if (L) for (let i = 0; i < L.length; i++) L[i] *= k;
       }
       for (const s of c.hung) if (s.top !== undefined) { s.top *= k; s.h! *= k; s.slip = (s.slip || 0) * k; }
       if (!on.has(c)) doze(c);
@@ -2871,7 +3042,7 @@
       for (const bl of c.blocks) { bl.y = y + bl.at; flow.push(bl); }
       y += c.h;
     }
-    const got = AtelierDocxPages.cut(flow, { height: pg.height * px, gap: GAP, top: pg.top * px, bottom: pg.bottom * px }, y);
+    const got = AtelierDocxPages.cut(flow, { height: pg.height * px, gap: GAP, top: pg.top * px, bottom: pg.bottom * px, old: (model!.compat?.mode ?? 15) < 15 }, y);
     let i = 0, sum = 0;
     for (const c of chunks) {
       const end = c.from + c.blocks.length;
@@ -2958,8 +3129,7 @@
           own = el;
           // En tête d'une feuille, l'espace avant ne compte plus.
           const head = Math.floor(top / stride) * stride + pg.top * ptPx;
-          out.push(bl.row ? { idx: -1, top, lines: [], air: 0, wall: true }
-            : { idx, top: Math.max(head, pageY(c, bl.at)), lines: [], air: Math.max(0, bl.lh - 1.15 * (lookOf(bl.el).size || 10) * ptPx) / 2, dead: figGone(idx) });
+          out.push(bl.row ? { idx: -1, top, lines: [], wall: true } : { idx, top: Math.max(head, pageY(c, bl.at)), lines: [], dead: figGone(idx) });
         }
         out[out.length - 1].lines.push(top, bottom);
       });
@@ -3093,7 +3263,8 @@
       const art = k?.contains("fig") || k?.contains("d-sh") ? x : k?.contains("sh") ? x.querySelector<HTMLElement>(".d-sh") : null;
       if (art && !art.classList.contains("shf")) {
         if (/\b(wl|wr|blk)\b/.test(art.className)) return null;
-        held.push(art);
+        // Posée sur la ligne de base, une figure ne descend pas avec le bas de la ligne.
+        if (!k.contains("fig") || k.contains("lone") || !lays.has(el)) held.push(art);
       }
       const whole = art || k?.contains("d-gap") || k?.contains("anc") || (x.dataset?.chip && !k.contains("fld") && !k.contains("flow"));
       if (whole && !k.contains("d-gap") && !k.contains("anc") && x.getClientRects().length) {
@@ -3800,7 +3971,9 @@
     const copied = !!table && !!at && headCopies.has(table) && at.rows.slice(0, Tables.headRows(at.shape)).some((tr) => tr.contains(old));
     // À côté d'une image, une lettre peut changer de ligne sans que la hauteur change.
     const beside = !!old.querySelector(".d-pad,.fl");
-    const same = !quick && !copied && !beside && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
+    /** La fin d'une feuille le coupe : ses étais sont partis avec son ancien texte. */
+    const cut = !!c && !!bl && c.cuts.some((g) => g.line && c.blocks[g.b] === bl);
+    const same = !quick && !copied && !beside && c && !c.off && c.exact && !(cut && isBare(c)) ? old.getBoundingClientRect().height : -1;
     const tr = same < 0 ? null : old.closest("tr"), cols = tr && colsOf(tr, 0);
     const next = renderPara(idx);
     keepFigures([old], next);
@@ -3817,6 +3990,11 @@
       blockAt.set(next, bl);
       const sent = c.sent.get(old);
       if (sent !== undefined) { c.sent.delete(old); c.sent.set(next, sent); }
+    }
+    if (c && cut && same >= 0) {
+      c.gaps = c.gaps.filter((g) => g.el.isConnected);
+      dress(c, () => undefined);
+      prop(c);
     }
     if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02 && (!tr || colsOf(tr, 0) === cols)) {
       const bar = (el: HTMLElement) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
@@ -4363,10 +4541,12 @@
   const segLen = (g: Seg) => (removedSeg(g) ? 0 : cp(g.text));
   const segsText = (segs: Seg[]) => segs.filter((g) => !removedSeg(g)).map((g) => g.text).join("");
   const FMT = ["b", "i", "u", "strike", "sup", "sub", "font", "size", "highlight", "color"] as const;
+  /** Ce qui serre ou écarte les lettres : la barre n'en parle pas, la frappe le prolonge. */
+  const LETTERS = ["kern", "liga", "spacing"] as const;
   /** Mise en forme d'un segment, pour la frappe qui le prolonge. */
   function fmtOf(g?: Seg | null): Seg {
     const o: Seg = { text: "", kind: "text" };
-    if (g) for (const k of FMT) if (g[k] !== undefined) (o as Props)[k] = g[k];
+    if (g) for (const k of [...FMT, ...LETTERS]) if (g[k] !== undefined) (o as Props)[k] = g[k];
     return o;
   }
   /** Le segment avec ces propriétés, dites comme la base les dira : gras,
@@ -4376,7 +4556,7 @@
   function dressed(g: Seg, props?: Props, look: Look = {}): Seg {
     const n: Seg = { ...g }, to = n as Props;
     if (!props) return n;
-    if (props.plain) for (const k of FMT) if (!g.link || (k !== "u" && k !== "color")) delete to[k];
+    if (props.plain) for (const k of [...FMT, ...LETTERS]) if (!g.link || (k !== "u" && k !== "color")) delete to[k];
     for (const [k, v] of Object.entries(props)) {
       const said = k === "b" || k === "i" ? !!look[k] : k === "color" ? look.color || "auto" : false;
       const want = k === "b" || k === "i" ? !!v : k === "color" ? (v && v !== "auto" ? String(v).toUpperCase() : "auto") : v && v !== "none" ? v : false;
@@ -5530,7 +5710,7 @@
     // WebKit retire l'accent avant d'écrire la lettre faite, et avec lui un
     // paragraphe qui n'avait que cela : « Ê » allait au début du suivant
     // (2026-12-23). Un blanc sans largeur l'y retient ; la fin redessine tout.
-    const hole = p.querySelector(":scope>br");
+    const hole = p.querySelector("br");
     if (!hole) return;
     const blank = document.createTextNode("\u200B");
     hole.replaceWith(blank);
@@ -6607,7 +6787,7 @@
     const l = p.look || {}, first = l.first ?? 0, rule = l.line_exact ? "line_exact" : l.line_min ? "line_min" : "line";
     return {
       left: (l.left ?? 0) + Math.min(0, first), right: l.right ?? 0, kind: first > 0 ? "first" : first < 0 ? "hang" : "none", by: Math.abs(first),
-      before: l.held_before ?? l.before ?? 0, after: l.held_after ?? l.after ?? 0, rule, gap: l[rule] ?? 1,
+      before: l.before ?? 0, after: l.after ?? 0, rule, gap: l[rule] ?? 1,
       contextual: !!l.contextual, keep_next: !!l.keep_next, keep_lines: !!l.keep_lines, page_break_before: !!l.page_break_before, widow: !l.widow_off,
     };
   }
@@ -7223,8 +7403,9 @@
     view = next;
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
-    // Une fusion se compte en rangées montrées.
+    // Une fusion se compte en rangées montrées, un espace entre voisins montrés.
     for (const t of Array.from(paper.querySelectorAll("table.d-w"))) Tables.respan(t, hides());
+    if (model) respace(countSpaces(model));
     const label = VIEW_LABEL[view];
     const dv = $("ddView").children[1] as HTMLElement;
     if (dv.textContent !== label) dv.textContent = label;
@@ -7450,10 +7631,15 @@
   }
   /** Ce que les paragraphes choisis ont en commun ; `null` : ils diffèrent. */
   type Common = { style: string | null; align: string | null; line: number | null; before: number | null; after: number | null; left: number | null; first: number | null; right: number | null };
-  const commonOf = (p: Para): Common => {
+  const commonOf = (p: Para, k: number): Common => {
     const l = p.look || {};
+    /** L'espace de ce côté, sauf si son style le retient entre lui et son voisin. */
+    const shown = (step: -1 | 1, v = 0) => {
+      const q = l.contextual ? model!.paragraphs[beside(k, step)] : null;
+      return q && (q.style || "Normal") === (p.style || "Normal") && String(q.cell) === String(p.cell) ? 0 : v;
+    };
     // Un interligne en points (« exactement », « au moins ») n'est pas un multiple.
-    return { style: p.style || "Normal", align: p.align || l.align || "left", line: l.line_exact || l.line_min ? null : l.line ?? 1, before: l.before ?? 0, after: l.after ?? 0, left: l.left ?? 0, first: l.first ?? 0, right: l.right ?? 0 };
+    return { style: p.style || "Normal", align: p.align || l.align || "left", line: l.line_exact || l.line_min ? null : l.line ?? 1, before: shown(-1, l.before), after: shown(1, l.after), left: l.left ?? 0, first: l.first ?? 0, right: l.right ?? 0 };
   };
   function common(sel = readSel()): Common | null {
     if (!sel || !model) return null;
@@ -7461,7 +7647,7 @@
     for (const k of parasOf(sel)) {
       const p = model.paragraphs[k];
       if (!p) continue;
-      const c = commonOf(p);
+      const c = commonOf(p, k);
       if (!out) out = c;
       else for (const key of Object.keys(c) as (keyof Common)[]) if (out[key] !== c[key]) (out as Record<string, unknown>)[key] = null;
     }
@@ -8207,8 +8393,8 @@
     const r = anchorRect(it, true);
     if (!r) return null;
     if (model!.page) {
-      const l = lookOf(it.anchor!);
-      return r.top + ((l.before || 0) * ptPx + lineOf(l) / 2) * kNow() - base - 16;
+      const { due, ink } = lineOf(it.anchor!);
+      return r.top + (spaceOf(it.anchor!) + due + ink / 2) * kNow() - base - 16;
     }
     const cs = getComputedStyle(it.anchor!);
     return r.top + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.lineHeight) || 20) / 2 - base - 16;

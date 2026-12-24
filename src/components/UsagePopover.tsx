@@ -12,7 +12,7 @@ import { Spinner } from "./ui";
 import { usageText } from "./usageText";
 import "./UsagePopover.css";
 
-const ORDER = ["claude", "codex", "grok", "kimi", "opencode"];
+const ORDER = ["claude", "codex", "kimi", "opencode"];
 
 function windowName(minutes: number): string {
   const s = usageText();
@@ -71,8 +71,8 @@ function ProviderCard({ id, usage }: { id: string; usage: ProviderUsage }) {
     );
   }
   if (usage?.kind !== "limits") return null;
-  // Codex et Grok ne disent leur quota que pendant un tour : l'âge du relevé
-  // compte dès qu'il dépasse le quart d'heure.
+  // Codex ne dit son quota que pendant un tour : l'âge du relevé compte dès
+  // qu'il dépasse le quart d'heure.
   const note = [usage.label, (usage.stale_s ?? 0) > 900 ? s.updated(agoText(Date.now() - usage.stale_s! * 1000)) : null];
   return (
     <section className="ur-card" aria-label={name}>

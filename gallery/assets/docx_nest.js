@@ -21,8 +21,7 @@
 /** La feuille et sa colonne, en px. `top` et `bottom` : ce que le texte occupe
  *  de sa hauteur ; `stride` : d'une feuille à la suivante. */
 
-/** Un paragraphe du corps à sa place dans la page (px) : ses lignes par paires,
- *  haut et bas. `air` : de combien un objet y descend, comme ses lettres. */
+/** Un paragraphe du corps à sa place dans la page (px) : ses lignes par paires, haut et bas. */
 
 
 
@@ -198,7 +197,7 @@ function createDocxNestApi() {
       side = slide(Math.max(-page.left, Math.min(page.wide - page.left - w, left)), w, page.width, free ? 0 : NEAR);
     }
     const at = top === null ? null : anchor(rows, sheet, top);
-    return at && { ...side, top: top , idx: at.row.idx, x: side.x / pt, y: (at.y - at.row.air) / pt, told: (at.told - at.row.air) / pt };
+    return at && { ...side, top: top , idx: at.row.idx, x: side.x / pt, y: at.y / pt, told: at.told / pt };
   }
 
   // ------------------------------------------------ dans la page

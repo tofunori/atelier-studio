@@ -83,8 +83,7 @@ function InteractionCard({ event: e, threadId }: CardProps) {
   const last = step >= fields.length - 1;
 
   const answer = (response: InteractionResponse, state: "answered" | "declined" = "answered") => {
-    sendInteractionAnswer(e, threadId, response);
-    setSent(state);
+    if (sendInteractionAnswer(e, threadId, response)) setSent(state);
   };
   const collect = (): Record<string, string> => {
     const out: Record<string, string> = {};

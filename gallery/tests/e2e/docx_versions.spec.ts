@@ -355,8 +355,14 @@ test('docx: devant une version, le clic droit ne propose que de copier', async (
   await menu.locator('.mi').click();
   await expect(menu).toHaveCount(0);
   await expect(page.locator('body')).toHaveClass(past);
-  // Rien de choisi, rien à proposer.
-  const at = (await word.boundingBox())!, spot = [at.x + 2, at.y + at.height * 2.5] as const;
+  // Au bout d'un paragraphe, après son point : aucun mot sous la main, rien à proposer.
+  const spot = await page.locator('#paper .d-p', {hasText: 'vraiment'}).evaluate((p) => {
+    p.scrollIntoView({block: 'center'});
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const r = Array.from(range.getClientRects()).at(-1)!;
+    return [r.right + 40, (r.top + r.bottom) / 2] as const;
+  });
   await page.mouse.click(...spot);
   await page.mouse.click(...spot, {button: 'right'});
   await calm(page);
@@ -432,9 +438,11 @@ test('docx: au clavier, on va de la page à la liste et on revient au même endr
   await page.keyboard.press('Enter');
   await expect(row(page, FIRST)).toBeVisible();
   await expect(row(page, NOW)).toBeFocused();
-  // On traverse la liste sans ouvrir chaque version ; on s'arrête, elle se montre.
-  await page.keyboard.press('End');
-  await page.keyboard.press('ArrowUp');
+  // On traverse la liste sans ouvrir chaque version ; on s'arrête, elle se montre. Les deux touches arrivent
+  // d'un seul geste : entre deux `press`, une machine chargée laisse à la première le temps de s'ouvrir.
+  await page.evaluate(() => {
+    for (const key of ['End', 'ArrowUp']) document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
+  });
   await expect(row(page, CLAUDE)).toBeFocused();
   await expect(page.locator('#verbar .qui')).toHaveText('Claude, 3 retouches');
   await expect(count(page)).toHaveText(/ \/ 3$/);

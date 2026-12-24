@@ -5,7 +5,7 @@
 import { render, screen, fireEvent, cleanup, within } from "@testing-library/react";
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { HarnessInteraction, type InteractionEvent } from "./HarnessInteraction";
-import { approvalWords } from "./approvalWords";
+import { approvalReasons, approvalWords } from "./approvalWords";
 import { commandLines } from "./commandLines";
 import { setLanguage, t } from "../../lib/i18n";
 
@@ -45,10 +45,40 @@ const claudeEvent = (over: Partial<InteractionEvent> = {}) => makeEvent({
   reason: "Commande hors des règles du projet", feedback: true, choices: claudeChoices, ...over,
 });
 
+/** Les choix d'un outil d'Atelier qui lit ou affiche, tels que le serveur les
+ *  écrit (outil_mcp.rs, claude_permissions.rs) : tout le chat d'abord. */
+const autoChoice = { optionId: "mode_auto", label: "Oui, et passer en mode Auto",
+  description: "Claude agit seul, un contrôle arrête le risqué", kind: "allow_always" as const };
+const readChoices = [
+  { optionId: "atelier_always", label: "Oui, et laisser les outils d'Atelier lire et afficher", kind: "allow_always" as const,
+    description: "Dans ce chat : lire, afficher, te proposer, rendre compte au chat qui l'a lancé. Rien ne change dans tes fichiers" },
+  { optionId: "allow_once", label: "Autoriser", description: "Cette fois seulement", kind: "allow_once" as const },
+  { optionId: "deny", label: "Refuser", kind: "reject_once" as const },
+  { optionId: "deny_stop", label: "Refuser et arrêter", kind: "reject_always" as const, cancelTurn: true },
+  autoChoice,
+];
+const readEvent = (over: Partial<InteractionEvent> = {}) => makeEvent({
+  requestId: "req-lire", title: "Outil d'Atelier", detail: "Documents Word · TP2/a.docx",
+  reason: "Lit ou affiche, sans rien changer", feedback: true, choices: readChoices, ...over,
+});
+/** Une commande que Claude garde pour le projet. */
+const gitEvent = (over: Partial<InteractionEvent> = {}) => claudeEvent({
+  detail: "git commit -m essai",
+  choices: [
+    { ...claudeChoices[0], description: "Cette fois seulement" },
+    { ...claudeChoices[1], label: "Oui, et ne plus demander pour « git commit * »", description: "Règle retenue dans ce projet" },
+    claudeChoices[2], claudeChoices[3], autoChoice,
+  ],
+  ...over,
+});
+
 /** Ouvre un menu (déclencheur nommé) et choisit la rangée qui commence par `item`. */
-async function pick(trigger: string, item: string) {
+async function openMenu(trigger: string) {
   fireEvent.click(await screen.findByRole("button", { name: trigger }));
-  const rows = await screen.findAllByRole("menuitem");
+  return screen.findAllByRole("menuitem");
+}
+async function pick(trigger: string, item: string) {
+  const rows = await openMenu(trigger);
   const row = rows.find((r) => r.textContent?.startsWith(item));
   if (!row) throw new Error(`rangée absente : ${item} (${rows.map((r) => r.textContent).join(" | ")})`);
   fireEvent.click(row);
@@ -67,9 +97,90 @@ describe("ApprovalCard — en attente", () => {
 
   it("le chevron déplie la commande, une instruction par ligne", async () => {
     const { container } = render(<HarnessInteraction event={claudeEvent()} threadId={THREAD} />);
-    fireEvent.click(await screen.findByRole("button", { name: t("interaction.show-command") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("interaction.show-all") }));
     const lines = [...container.querySelectorAll(".appr-code-line")].map((l) => l.textContent);
     expect(lines).toEqual(["cd ~/projet", "npm test"]);
+  });
+
+  it("une modification de plusieurs fichiers les nomme tous et montre chacun", async () => {
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={makeEvent({
+      title: "Modification de fichiers",
+      detail: "/Users/camille/these/Mes notes.md\nneuf.py",
+      preview: [
+        { path: "/Users/camille/these/Mes notes.md", oldText: "un\n", newText: "deux\n" },
+        { path: "neuf.py", oldText: "", newText: "x = 1\n" },
+      ],
+    })} />);
+    fireEvent.click(await screen.findByRole("button", { name: t("interaction.show-all") }));
+    const names = ["~/these/Mes notes.md", "neuf.py"];
+    expect([...container.querySelectorAll(".appr-code-line")].map((line) => line.textContent)).toEqual(names);
+    await screen.findByLabelText("Diff neuf.py");
+    expect([...container.querySelectorAll(".int-preview-file")].map((name) => name.textContent)).toEqual(names);
+    expect(container.querySelectorAll(".atelier-diff-view")).toHaveLength(2);
+  });
+
+  it("un seul fichier : son nom est déjà sur la carte", async () => {
+    // Claude, et un serveur plus ancien, envoient l'aperçu seul
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={makeEvent({
+      title: "Modification de fichiers", detail: "a.py", preview: { path: "a.py", oldText: "x = 1\n", newText: "x = 2\n" },
+    })} />);
+    await screen.findByLabelText("Diff a.py");
+    expect(container.querySelector(".int-preview-file")).toBeNull();
+  });
+
+  it("les droits demandés se lisent dans la langue de l'app, jamais la commande", async () => {
+    setLanguage("en");
+    const asked = "Accès au réseau\nÉcrire dans /Volumes/NAS";
+    const { rerender } = render(<HarnessInteraction threadId={THREAD} event={makeEvent({
+      title: "Permissions additionnelles", detail: asked,
+      reason: "Écrire dans /Volumes/NAS jusqu’à la fin de la session · Lire les données du NAS ?",
+    })} />);
+    expect(await screen.findByText("Network access, Write to /Volumes/NAS")).toBeInTheDocument();
+    expect(screen.getByText("Write to /Volumes/NAS until the end of the session · Lire les données du NAS ?")).toBeInTheDocument();
+    rerender(<HarnessInteraction threadId={THREAD} event={makeEvent({ detail: "echo a ; echo b", reason: "Demandé par un sous-agent" })} />);
+    expect(screen.getByText("echo a ; echo b")).toBeInTheDocument();
+    expect(screen.getByText("Asked by a subagent")).toBeInTheDocument();
+  });
+
+  it("du code Python : une ligne sans ses commentaires, puis tel qu'il sera exécuté", async () => {
+    const code = "# lire\nfor nom in noms:\n    print('/home/camille/' + nom)\n\nfini = True";
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Exécution de Python", detail: code, reason: "Lister les fichiers",
+    })} />);
+    expect(await screen.findByText("Exécuter en Python")).toBeInTheDocument();
+    expect(screen.getByText("for nom in noms:; print('/home/camille/' + nom); fini = True")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: t("interaction.show-all") }));
+    expect([...container.querySelectorAll(".appr-code-line")].map((line) => line.textContent)).toEqual(code.split("\n"));
+    expect(container.querySelector(".appr-prog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Autoriser" }));
+    expect(screen.getByText(t("interaction.req-allowed"))).toBeInTheDocument();
+  });
+
+  it("un passage de document Word montre l'avant et l'après, et se relit une fois répondu", async () => {
+    const { container } = render(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Modification d'un document Word", detail: "a.docx", preview: { path: "a.docx", oldText: "un", newText: "deux" },
+    })} />);
+    await screen.findByLabelText("Diff a.docx");
+    fireEvent.click(await screen.findByRole("button", { name: "Autoriser" }));
+    fireEvent.click(await screen.findByRole("button", { name: t("interaction.edit-allowed") }));
+    await screen.findByLabelText("Diff a.docx");
+    expect(container.querySelectorAll(".atelier-diff-view")).toHaveLength(1);
+  });
+
+  it("un outil d'Atelier parle la langue de l'app, jamais le texte à écrire", async () => {
+    setLanguage("en");
+    const { rerender } = render(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Modification d'un document Word", detail: "a.docx\nCommentaire ajouté : Lien : voir Passage\nParagraphe p12", reason: undefined,
+    })} />);
+    expect(await screen.findByText("Edit a Word document")).toBeInTheDocument();
+    expect(screen.getByText("a.docx · Comment added: Lien : voir Passage · Paragraph p12")).toBeInTheDocument();
+    rerender(<HarnessInteraction threadId={THREAD} event={claudeEvent({
+      title: "Outil d'Atelier", detail: "Documents Word · TP2/a.docx", reason: "Lit ou affiche, sans rien changer",
+    })} />);
+    expect(screen.getByText("Word documents · TP2/a.docx")).toBeInTheDocument();
+    expect(screen.getByText("Reads or displays, changes nothing")).toBeInTheDocument();
+    rerender(<HarnessInteraction threadId={THREAD} event={claudeEvent({ detail: "Lien\n… 12 caractères de plus" })} />);
+    expect(screen.getByText("Lien … 12 more characters")).toBeInTheDocument();
   });
 
   it("Codex (sans choix) : Autoriser émet {allow:true, scope:'once'} et replie la carte", async () => {
@@ -84,6 +195,27 @@ describe("ApprovalCard — en attente", () => {
       expect(screen.queryByRole("button", { name: t("interaction.allow-once") })).toBeNull();
     } finally {
       cap.dispose();
+    }
+  });
+
+  it("une réponse qui ne peut pas partir laisse la carte ouverte, prête à répondre", async () => {
+    let online = false;
+    const refuse = (e: Event) => { if (!online) (e as CustomEvent<{ accepted?: boolean }>).detail.accepted = false; };
+    window.addEventListener("interaction-answer", refuse);
+    const cap = captureAnswers();
+    try {
+      render(<HarnessInteraction event={makeEvent()} threadId={THREAD} />);
+      const allow = () => screen.findByRole("button", { name: t("interaction.allow-once") });
+      fireEvent.click(await allow());
+      expect(await allow()).toBeEnabled();
+      expect(screen.queryByText(t("interaction.cmd-allowed"))).toBeNull();
+      online = true;
+      fireEvent.click(await allow());
+      expect(screen.getByText(t("interaction.cmd-allowed"))).toBeInTheDocument();
+      expect(cap.details).toHaveLength(2);
+    } finally {
+      cap.dispose();
+      window.removeEventListener("interaction-answer", refuse);
     }
   });
 
@@ -237,6 +369,98 @@ describe("ApprovalCard — en attente", () => {
   });
 });
 
+describe("ApprovalCard — un clic par chat", () => {
+  /** Le verdict d'une carte répondue et ce qu'elle en garde. */
+  const line = (container: HTMLElement) =>
+    [".appr-verdict", ".appr-sub"].map((part) => container.querySelector(part)?.textContent ?? null);
+
+  it("lire et afficher : le bouton dit qu'il vaut pour tout le chat, la touche 1 le choisit", async () => {
+    const cap = captureAnswers();
+    try {
+      const { container } = render(<HarnessInteraction event={readEvent()} threadId={THREAD} />);
+      const allow = await screen.findByRole("button", { name: "Autoriser dans ce chat" });
+      expect(allow).toHaveAttribute("title",
+        "Dans ce chat : lire, afficher, te proposer, rendre compte au chat qui l’a lancé. Rien ne change dans tes fichiers");
+      fireEvent.keyDown(window, { key: "1" });
+      expect(cap.details[0].response).toEqual({ optionId: "atelier_always" });
+      expect(line(container)).toEqual(["Demande autorisée", "laisser les outils d’Atelier lire et afficher dans ce chat"]);
+    } finally {
+      cap.dispose();
+    }
+  });
+
+  it("le menu dit jusqu'où va chaque choix ; « Cette fois seulement » reste à portée", async () => {
+    const cap = captureAnswers();
+    try {
+      const { container } = render(<HarnessInteraction event={readEvent()} threadId={THREAD} />);
+      const rows = await openMenu("Autres autorisations");
+      expect(rows.map((row) => row.textContent)).toEqual([
+        "Laisser les outils d’Atelier lire et afficher"
+          + "Dans ce chat : lire, afficher, te proposer, rendre compte au chat qui l’a lancé. Rien ne change dans tes fichiers1",
+        "Cette fois seulement2",
+        "Passer en mode AutoClaude agit seul, un contrôle arrête le risqué5",
+      ]);
+      fireEvent.click(rows[1]);
+      expect(cap.details[0].response).toEqual({ optionId: "allow_once" });
+      expect(line(container)).toEqual(["Demande autorisée", null]);
+    } finally {
+      cap.dispose();
+    }
+  });
+
+  it("une commande s'autorise toujours une seule fois du premier clic", async () => {
+    const cap = captureAnswers();
+    try {
+      const { container } = render(<HarnessInteraction event={gitEvent()} threadId={THREAD} />);
+      expect(await screen.findByRole("button", { name: "Autoriser" })).toBeInTheDocument();
+      const rows = await openMenu("Autres autorisations");
+      expect(rows.map((row) => row.textContent)).toEqual([
+        "Ne plus demander pour « git commit * »Règle retenue dans ce projet2",
+        "Passer en mode AutoClaude agit seul, un contrôle arrête le risqué5",
+      ]);
+      fireEvent.click(rows[0]);
+      expect(cap.details[0].response).toEqual({ optionId: "allow_always" });
+      expect(line(container)).toEqual(["Commande autorisée", "ne plus demander pour « git commit * » dans ce projet"]);
+    } finally {
+      cap.dispose();
+    }
+  });
+
+  it("le « toujours » de Codex dit sa portée", async () => {
+    render(<HarnessInteraction event={makeEvent()} threadId={THREAD} />);
+    expect((await openMenu("Autres autorisations")).map((row) => row.textContent)).toEqual([
+      "Toujours autoriser cette sessionNe plus demander pour ce chat pendant cette session2",
+    ]);
+  });
+
+  it.each([
+    [readEvent, "Oui, et laisser les outils d'Atelier lire et afficher", "laisser les outils d’Atelier lire et afficher dans ce chat"],
+    [readEvent, "Autoriser", null],
+    [readEvent, "autorisé une fois", null],
+    [readEvent, "Oui, et passer en mode Auto", "passer en mode Auto"],
+    [gitEvent, "Autoriser", null],
+    [gitEvent, "Oui, et ne plus demander pour « git commit * »", "ne plus demander pour « git commit * » dans ce projet"],
+  ] as const)("relue plus tard, elle garde la règle et où elle vaut (%#)", async (event, answerSummary, sub) => {
+    const { container } = render(<HarnessInteraction event={event({ state: "answered", answerSummary })} threadId={THREAD} />);
+    await screen.findByText(/autorisée$/);
+    expect(line(container)[1]).toBe(sub);
+  });
+
+  it("en anglais, d'un bout à l'autre", async () => {
+    setLanguage("en");
+    const { container } = render(<HarnessInteraction event={readEvent()} threadId={THREAD} />);
+    expect((await openMenu("More allow options")).map((row) => row.textContent)).toEqual([
+      "Let Atelier’s tools read and display"
+        + "In this chat: read, display, suggest, report to the chat that started it. Nothing changes in your files1",
+      "This time only2",
+      "Switch to Auto modeClaude acts on its own, a check stops risky steps5",
+    ]);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Allow in this chat" }));
+    expect(line(container)).toEqual(["Request allowed", "let Atelier’s tools read and display in this chat"]);
+  });
+});
+
 describe("ApprovalCard — répondue (historique)", () => {
   it.each([
     ["answered", "Oui, et ne plus demander pour « npm test:* »", t("interaction.cmd-allowed"), "ne plus demander pour « npm test:* »"],
@@ -306,6 +530,33 @@ describe("approvalWords", () => {
     expect(approvalWords("Toujours dans ce chat")).toBe("Always in this chat");
     expect(approvalWords("Oui, et accepter toutes les modifications ; autoriser ~/figures")).toBe(
       "Yes, and accept all edits; allow ~/figures");
+    expect(approvalWords("Oui, et continuer en accès complet")).toBe("Yes, and keep full access");
+    expect(approvalWords("Oui, et continuer en mode Auto")).toBe("Yes, and stay in Auto mode");
+    expect(approvalWords("Oui, et passer en mode Auto")).toBe("Yes, and switch to Auto mode");
+    expect(approvalWords("Oui, et ne plus demander pour les documents Word")).toBe("Yes, and don’t ask again for Word documents");
+    expect(approvalWords("Oui, et ne plus demander pour github/create_issue")).toBe("Yes, and don’t ask again for github/create_issue");
+    expect(approvalWords("Oui, et laisser les outils d'Atelier lire et afficher")).toBe("Yes, and let Atelier’s tools read and display");
+  });
+
+  it.each([
+    ["Règle retenue dans ce chat", "Rule kept in this chat"],
+    ["Règle retenue dans ce projet, pour tous tes projets", "Rule kept in this project, in all your projects"],
+    ["Règle retenue dans ce projet · Le chat passe en « Éditions auto »", "Rule kept in this project · The chat switches to “Accept edits”"],
+    ["Cette commande exacte ne redemande plus dans ce chat", "This exact command won’t ask again in this chat"],
+    ["Le chat passe en « Éditions auto »", "The chat switches to “Accept edits”"],
+    ["Claude exécute le plan sans redemander pour chaque fichier", "Claude carries out the plan without asking for each file"],
+    ["Claude demande avant chaque modification de fichier", "Claude asks before every file edit"],
+    ["Claude modifie et lance des commandes librement", "Claude edits and runs commands freely"],
+    ["Antigravity passe à l'exécution", "Antigravity starts carrying it out"],
+  ])("la portée « %s » se lit en anglais", (french, english) => {
+    setLanguage("en");
+    expect(approvalReasons(french)).toBe(english);
+  });
+
+  it("en français, seule l'apostrophe des phrases du serveur change", () => {
+    expect(approvalWords("Antigravity passe à l'exécution")).toBe("Antigravity passe à l’exécution");
+    const quoted = "Oui, et ne plus demander pour « echo l'exécution d'Atelier »";
+    expect(approvalWords(quoted)).toBe(quoted);
   });
 });
 

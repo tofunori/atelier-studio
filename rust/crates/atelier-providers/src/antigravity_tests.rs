@@ -1,7 +1,9 @@
 //! Tests du provider Antigravity contre `tests/fixtures/fake_agy_acp.mts`.
 
 use super::*;
-use crate::traits::SendMode;
+
+/// Un vrai dossier, et pas celui où le programme de l'agent se lance.
+const PROJET: &str = env!("CARGO_MANIFEST_DIR");
 
 fn node_bin() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ATELIER_TEST_NODE") {
@@ -74,6 +76,7 @@ struct Turn {
     mode: Option<&'static str>,
     consigne: Option<&'static str>,
     inputs: Option<Vec<Value>>,
+    accords: PermissionGrants,
 }
 
 async fn run(
@@ -95,20 +98,21 @@ async fn run(
         turn_id: "turn-1".into(),
         prompt: prompt.into(),
         inputs: t.inputs,
-        project_root: "/tmp/fake-agy-proj".into(),
+        project_root: PROJET.into(),
         session_id: t.session_id,
         model: t.model.map(str::to_string),
         effort: t.effort.map(str::to_string),
         fast_mode: false,
         permission_mode: t.mode.map(str::to_string),
-        fork_pending: false,
-        mode: SendMode::Normal,
         on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
         on_session_opened: None,
         on_interaction,
         is_cancelled: is_cancelled.unwrap_or_else(|| Arc::new(|| false)),
         consigne: t.consigne.map(str::to_string),
+        goal: None,
         atelier_mcp: None,
+        permission_grants: t.accords,
+        ..Default::default()
     };
     let result = p.send(req).await;
     let events = events.lock().unwrap().clone();
@@ -162,6 +166,18 @@ async fn tour_nominal_flux_usage_et_mode_pose() {
     assert_eq!(counters(&p).await["set_mode"], json!(["default"]));
 }
 
+/// Un agent qui prendrait tout « / » pour une commande ne jette plus un chemin.
+#[tokio::test]
+async fn un_chemin_ne_passe_pas_pour_une_commande() {
+    let Some(p) = fixture_provider("jette") else {
+        return;
+    };
+    let out = run(&p, "/Users/moi/figure.py que fait-il ?", Turn::default(), None, None).await;
+    assert!(out.text().contains("model="), "{:?}", out.events);
+    let out = run(&p, "/compact garde les chiffres", Turn::default(), None, None).await;
+    assert_eq!(out.text(), "commande : /compact garde les chiffres");
+}
+
 #[tokio::test]
 async fn le_process_vit_dans_un_dossier_neutre() {
     let Some(p) = fixture_provider("nominal") else {
@@ -180,7 +196,7 @@ async fn le_process_vit_dans_un_dossier_neutre() {
         canonical(pcwd),
         canonical(&std::env::temp_dir().to_string_lossy())
     );
-    assert_ne!(canonical(pcwd), canonical("/tmp/fake-agy-proj"));
+    assert_ne!(canonical(pcwd), canonical(PROJET));
 }
 
 #[tokio::test]
@@ -304,7 +320,10 @@ async fn tour_muet_denonce() {
     };
     let out = run(&p, "[silent]", Turn::default(), None, None).await;
     assert!(!out.result.ok);
-    assert!(out.errors()[0].contains("sans répondre"));
+    assert!(out.errors().is_empty(), "{:?}", out.errors());
+    let done = out.done().expect("done");
+    assert_eq!(done["ok"], false);
+    assert!(done["result"].as_str().unwrap().starts_with("Antigravity n'a rien répondu."), "{done}");
 }
 
 #[tokio::test]
@@ -314,7 +333,10 @@ async fn refus_du_modele() {
     };
     let out = run(&p, "[refusal]", Turn::default(), None, None).await;
     assert!(!out.result.ok);
-    assert!(out.result.error.unwrap().contains("refusal"));
+    assert_eq!(
+        out.result.error.as_deref(),
+        Some("Antigravity a refusé de répondre à cette demande.")
+    );
 }
 
 #[tokio::test]
@@ -399,45 +421,58 @@ async fn refuser() {
 }
 
 #[tokio::test]
-async fn toujours_pour_ce_fil_ne_redemande_plus() {
+async fn toujours_dans_ce_chat_ne_redemande_plus() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
     let (f, seen) = relay(json!({"optionId": OPT_ALWAYS_THREAD}));
-    let t = Turn {
-        thread: "t-regle",
-        ..Default::default()
-    };
-    let out1 = run(&p, "[command]", t.clone(), Some(f.clone()), None).await;
-    assert!(out1.text().contains("permission=allow"), "{}", out1.text());
-    let sid = out1.result.session_id.clone();
-    let out2 = run(
-        &p,
-        "[command]",
-        Turn {
-            session_id: sid,
-            ..t
-        },
-        Some(f.clone()),
-        None,
-    )
-    .await;
+    // Deux fois la même commande dans une réponse : une seule carte, et un
+    // accord que la fiche du chat garde.
+    let out1 = run(&p, "[command][encore]", Turn::default(), Some(f.clone()), None).await;
+    assert!(out1.text().contains("permission=allow+allow"), "{}", out1.text());
+    assert_eq!(seen.lock().unwrap().len(), 1, "l'accord répond sans carte");
+    let gardes: Vec<_> = out1.events.iter().filter(|e| e["kind"] == "permission_grants").collect();
+    assert_eq!(gardes, [&json!({"kind": "permission_grants", "rules": ["cmd:ls -la"]})]);
+    // Au message suivant, la fiche le rend.
+    let accords = serde_json::from_value(gardes[0].clone()).unwrap();
+    let t = Turn { session_id: out1.result.session_id.clone(), accords, ..Default::default() };
+    let out2 = run(&p, "[command]", t, Some(f.clone()), None).await;
     assert!(out2.text().contains("permission=allow"));
-    assert_eq!(seen.lock().unwrap().len(), 1, "la règle répond sans carte");
-    // Un autre fil n'hérite pas de la règle.
-    let out3 = run(
-        &p,
-        "[command]",
-        Turn {
-            thread: "t-autre",
-            ..Default::default()
-        },
-        Some(f),
-        None,
-    )
-    .await;
-    assert!(out3.text().contains("permission=allow"));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    // Un autre chat n'en hérite pas.
+    run(&p, "[command]", Turn { thread: "t-autre", ..Default::default() }, Some(f), None).await;
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+/// Le cadenas passe en « Accès complet » pendant qu'une carte attend : la suite
+/// de la réponse ne demande plus rien, et y revenir redemande.
+#[tokio::test]
+async fn le_cadenas_vaut_pour_la_reponse_en_cours() {
+    let Some(p) = fixture_provider("nominal").map(Arc::new) else {
+        return;
+    };
+    assert!(!p.set_permission_mode("t-agy", "bypassPermissions").await, "aucune réponse en cours");
+    let cartes = Arc::new(StdMutex::new(Vec::new()));
+    let (agent, vues) = (p.clone(), cartes.clone());
+    let f: InteractionFn = Arc::new(move |_, params: Value| {
+        let (agent, vues) = (agent.clone(), vues.clone());
+        Box::pin(async move {
+            let rang = {
+                let mut vues = vues.lock().unwrap();
+                vues.push(params["toolCall"]["name"].as_str().unwrap().to_string());
+                vues.len()
+            };
+            if rang == 1 {
+                assert!(agent.set_permission_mode("t-agy", "bypassPermissions").await);
+            }
+            Some(json!({"optionId": "allow"}))
+        })
+    });
+    let t = Turn { mode: Some("acceptEdits"), ..Default::default() };
+    let out = run(&p, "[command][edit][encore]", t, Some(f), None).await;
+    assert!(out.text().contains("permission=allow+allow+allow"), "{}", out.text());
+    assert!(out.text().contains("mode=default"), "{}", out.text());
+    assert_eq!(*cartes.lock().unwrap(), ["run_command"]);
 }
 
 #[tokio::test]
@@ -446,30 +481,16 @@ async fn toujours_les_modifications_passe_en_accept_edits() {
         return;
     };
     let (f, seen) = relay(json!({"optionId": OPT_ALWAYS_EDITS}));
-    let t = Turn {
-        thread: "t-edits",
-        ..Default::default()
-    };
-    let out1 = run(&p, "[edit]", t.clone(), Some(f.clone()), None).await;
-    assert!(out1.text().contains("permission=allow"), "{}", out1.text());
-    assert!(out1.events.iter().any(|e| e["kind"] == "edit"));
+    let out = run(&p, "[edit]", Turn::default(), Some(f.clone()), None).await;
+    assert!(out.text().contains("permission=allow"), "{}", out.text());
+    assert!(out.events.iter().any(|e| e["kind"] == "edit"));
     let spec = interaction_spec(&seen.lock().unwrap()[0].1);
     assert_eq!(spec["title"], "Modification de fichiers");
     assert_eq!(spec["detail"], "/tmp/fake-agy-proj/notes.md");
-    // Le tour suivant, en mode Atelier `default`, garde `accept-edits`.
-    let sid = out1.result.session_id.clone();
-    let out2 = run(
-        &p,
-        "bonjour",
-        Turn {
-            session_id: sid,
-            ..t
-        },
-        None,
-        None,
-    )
-    .await;
-    assert!(out2.text().contains("mode=accept-edits"), "{}", out2.text());
+    // Le chat passe en « Éditions auto » : le cadenas le montre, le message
+    // suivant partira ainsi.
+    assert!(out.events.contains(&json!({"kind": "permission_mode", "mode": "acceptEdits"})));
+    assert_eq!(counters(&p).await["set_mode"], json!(["default", "accept-edits"]));
 }
 
 #[tokio::test]
@@ -563,7 +584,7 @@ async fn version_trop_ancienne() {
 }
 
 #[tokio::test]
-async fn session_disparue_puis_nouvelle_session() {
+async fn session_disparue_signalee_sans_echec_affiche() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
@@ -571,12 +592,9 @@ async fn session_disparue_puis_nouvelle_session() {
         session_id: Some("agy_inconnue".into()),
         ..Default::default()
     };
-    let out = run(&p, "bonjour", t.clone(), None, None).await;
-    assert!(!out.result.ok);
-    assert!(out.errors()[0].contains("n'existe plus"));
     let out = run(&p, "bonjour", t, None, None).await;
-    assert!(out.result.ok, "{:?}", out.errors());
-    assert_ne!(out.result.session_id.as_deref(), Some("agy_inconnue"));
+    assert!(out.result.is_session_gone(), "{:?}", out.result);
+    assert!(out.errors().is_empty(), "{:?}", out.errors());
 }
 
 #[tokio::test]
@@ -623,7 +641,7 @@ async fn stop_sans_effet_ferme_la_session_puis_la_rouvre() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
-    let p = p.with_stop_close_after(Duration::from_millis(300));
+    let p = p.with_stop_patience(Duration::from_millis(300));
     let started = std::time::Instant::now();
     let flag: Arc<dyn Fn() -> bool + Send + Sync> =
         Arc::new(move || started.elapsed() > Duration::from_millis(300));
@@ -658,17 +676,19 @@ async fn cli_fige_coupe_par_le_filet() {
     let p = p.with_idle(Duration::from_millis(800));
     let out = run(&p, "[mute]", Turn::default(), None, None).await;
     assert!(!out.result.ok);
-    assert!(out.errors()[0].contains("timeout Antigravity"));
+    assert!(out.errors()[0].starts_with("Antigravity n'a donné aucun signe de vie pendant"), "{:?}", out.errors());
 }
 
 #[tokio::test]
-async fn tour_long_qui_parle_pas_coupe() {
+async fn tour_long_qui_parle_ou_qui_calcule_pas_coupe() {
     let Some(p) = fixture_provider("nominal") else {
         return;
     };
     let p = p.with_idle(Duration::from_millis(800));
-    let out = run(&p, "[chatty]", Turn::default(), None, None).await;
-    assert!(out.result.ok, "{:?}", out.errors());
+    for demande in ["[chatty]", "[calcul]"] {
+        let out = run(&p, demande, Turn::default(), None, None).await;
+        assert!(out.result.ok, "{demande} {:?}", out.errors());
+    }
 }
 
 #[tokio::test]
@@ -781,38 +801,78 @@ fn toujours_lu_avant_l_outcome() {
 
 #[test]
 fn reponse_automatique_regles_et_bypass() {
+    let aucune = HashSet::new();
     let cmd = perm(json!({"name":"run_command","args":{"CommandLine":"ls"}}));
-    assert!(auto_answer(&cmd, false, None).is_none());
+    assert!(auto_answer(&cmd, false, &aucune).is_none());
     let rules: HashSet<String> = ["cmd:ls".to_string()].into();
-    assert!(auto_answer(&cmd, false, Some(&rules)).is_some());
+    assert!(auto_answer(&cmd, false, &rules).is_some());
     let other = perm(json!({"name":"run_command","args":{"CommandLine":"ls -la"}}));
     assert!(
-        auto_answer(&other, false, Some(&rules)).is_none(),
+        auto_answer(&other, false, &rules).is_none(),
         "commande exacte seulement"
     );
-    assert!(auto_answer(&other, true, None).is_some());
+    assert!(auto_answer(&other, true, &aucune).is_some());
     let plan =
         perm(json!({"name":"write_file","args":{"ArtifactMetadata":{"RequestFeedback":true}}}));
-    assert!(auto_answer(&plan, true, None).is_none());
+    assert!(auto_answer(&plan, true, &aucune).is_none());
     let q = perm(json!({"name":"ask_question"}));
-    assert!(auto_answer(&q, true, None).is_none());
+    assert!(auto_answer(&q, true, &aucune).is_none());
+}
+
+/// Ce qu'une carte porte pour le serveur : les modes du cadenas qui l'auraient
+/// évitée, et ce que « toujours » accorde.
+#[test]
+fn la_carte_dit_ce_qui_l_aurait_evitee() {
+    let carte = |tool_call: Value| {
+        let spec = interaction_spec(&perm(tool_call));
+        let toujours = spec["choices"].as_array().unwrap().iter().find_map(|c| c.get("grants").cloned());
+        (spec["freeIn"].clone(), toujours)
+    };
+    assert_eq!(carte(json!({"name":"run_command","args":{"CommandLine":"ls"}})),
+        (json!(["bypassPermissions"]), Some(json!({"rules":["cmd:ls"]}))));
+    assert_eq!(carte(json!({"name":"write_file","kind":"edit"})),
+        (json!(["bypassPermissions", "acceptEdits"]), Some(json!({"mode":"acceptEdits"}))));
+    assert_eq!(carte(json!({"name":"ask_question"})), (json!([]), None));
+}
+
+/// Un outil MCP dit ce qu'il va faire, et les outils d'Atelier s'accordent
+/// comme chez les autres agents.
+#[test]
+fn la_carte_d_un_outil_mcp_dit_ce_qu_il_va_faire() {
+    let carte = |nom: &str, args: Value| {
+        let spec = interaction_spec(&perm(json!({"name":nom, "kind":"other", "args":args})));
+        let toujours = spec["choices"].as_array().unwrap().iter().find(|c| c["kind"] == "allow_always").unwrap();
+        [&spec["title"], &spec["detail"], &toujours["optionId"], &toujours["grants"], &spec["freeIn"]].map(Value::clone)
+    };
+    assert_eq!(carte("mcp_zotero_search", json!({"query":"albédo"})), [
+        json!("Outil zotero_search"), json!("query : albédo"),
+        json!(OPT_ALWAYS_THREAD), json!({"rules":["mcp:mcp_zotero_search"]}), json!(["bypassPermissions"]),
+    ]);
+    assert_eq!(carte("mcp_atelier-sessions_atelier_docx", json!({"action":"read", "path":"a.docx"})), [
+        json!("Outil d'Atelier"), json!("Documents Word · a.docx"),
+        json!("atelier_always"), json!({"rules":["Atelier(lire)"]}), json!(["bypassPermissions"]),
+    ]);
+    assert_eq!(carte("mcp_atelier-sessions_atelier_docx", json!({"action":"delete_table", "path":"a.docx"})), [
+        json!("Modification d'un document Word"), json!("a.docx\nTableau retiré"),
+        json!("atelier_always"), json!({"mode":"acceptEdits"}), json!(["bypassPermissions", "acceptEdits"]),
+    ]);
+    // Ce qui lit se permet d'abord pour tout le chat, ce qui retouche une fois.
+    let premier = |action: &str| {
+        let outil = json!({"name":"mcp_atelier-sessions_atelier_docx", "kind":"other", "args":{"action":action, "path":"a.docx"}});
+        interaction_spec(&perm(outil))["choices"][0]["kind"].clone()
+    };
+    assert_eq!((premier("read"), premier("edit")), (json!("allow_always"), json!("allow_once")));
 }
 
 #[test]
 fn modes_atelier_vers_agy() {
-    assert_eq!(map_permission_mode("", false), Some("default"));
-    assert_eq!(map_permission_mode("default", true), Some("accept-edits"));
-    assert_eq!(
-        map_permission_mode("acceptEdits", false),
-        Some("accept-edits")
-    );
-    assert_eq!(map_permission_mode("plan", true), Some("plan"));
-    assert_eq!(
-        map_permission_mode("bypassPermissions", false),
-        Some("default")
-    );
-    assert_eq!(map_permission_mode("auto", false), Some("auto"));
-    assert_eq!(map_permission_mode("yolo", false), None);
+    assert_eq!(map_permission_mode(""), Some("default"));
+    assert_eq!(map_permission_mode("default"), Some("default"));
+    assert_eq!(map_permission_mode("acceptEdits"), Some("accept-edits"));
+    assert_eq!(map_permission_mode("plan"), Some("plan"));
+    assert_eq!(map_permission_mode("bypassPermissions"), Some("default"));
+    assert_eq!(map_permission_mode("auto"), Some("auto"));
+    assert_eq!(map_permission_mode("yolo"), None);
 }
 
 #[test]

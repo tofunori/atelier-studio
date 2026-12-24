@@ -82,12 +82,20 @@ pub struct GatewayInner {
     pub gallery_snapshots: HashMap<String, (String, std::time::Instant, Arc<Vec<Value>>)>,
 }
 
+/// Le direct d'un fil : une seule connexion au moteur pour tous les téléphones
+/// qui l'écoutent.
+pub(crate) struct LiveChannel {
+    pub events: tokio::sync::broadcast::Sender<Option<axum::body::Bytes>>,
+    /// Un téléphone de plus : il lui manque ce qui est déjà écrit.
+    pub arrivals: tokio::sync::Notify,
+}
+
 #[derive(Clone)]
 pub struct GatewayState {
     pub inner: Arc<Mutex<GatewayInner>>,
     pub(crate) catalog_flight: Arc<Mutex<()>>,
     catalog_revision: Arc<Mutex<Option<String>>>,
-    pub(crate) live_channels: Arc<Mutex<HashMap<String, std::sync::Weak<tokio::sync::broadcast::Sender<Option<axum::body::Bytes>>>>>>,
+    pub(crate) live_channels: Arc<Mutex<HashMap<String, std::sync::Weak<LiveChannel>>>>,
     pub(crate) live_flights: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     pub(crate) scans: Arc<tokio::sync::Semaphore>,
     pub(crate) read_calls: Arc<tokio::sync::Semaphore>,

@@ -107,20 +107,9 @@ async fn prepare_inner(state: &AppState, msg: &Value) -> Result<Value, String> {
     }
     let mut patch = json!({"id":to, "title":source.title, "provider":source.provider,
         "projectRoot":source.project_root, "sessionId":null, "status":"idle",
-        "forkPending":false, "forkContext":context, "messageRevision":revision,
+        "forkPending":false, "forkAt":null, "forkContext":context, "messageRevision":revision,
         "messageRevisionLineage":lineage, "messageEditFingerprint":field("fingerprint")});
-    for key in [
-        "model",
-        "effort",
-        "consigne",
-        "consigneId",
-        "consigneIds",
-        "lastTurn",
-    ] {
-        if let Some(value) = source.extra.get(key) {
-            patch[key] = value.clone();
-        }
-    }
+    crate::thread_settings::transmettre(&source, &mut patch);
     match store.upsert(patch, false) {
         Ok(thread) => Ok(json!({"thread":thread,"sent":false})),
         Err(error) => {
@@ -219,7 +208,7 @@ mod tests {
     }
     #[tokio::test]
     async fn revision_preserves_source_and_excludes_replaced_suffix_for_every_provider() {
-        for provider in ["claude", "codex", "grok"] {
+        for provider in ["claude", "codex", "opencode"] {
             let dir = tempfile::tempdir().unwrap();
             let state = AppState::new(
                 AppPaths::from_app_dir(dir.path().to_owned()),

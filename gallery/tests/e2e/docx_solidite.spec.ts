@@ -49,8 +49,9 @@ async function settled(page: Page) {
 }
 
 type Mark = {idx: number; at: number; y: number; text: string};
-/** Repère : la première lettre (hors suivi) de la ligne à `part` de la hauteur
- *  de la vue. `free` : dans un texte où l'on écrit, pas dans une bibliographie. */
+/** Repère : la première lettre ou le premier chiffre (hors suivi) de la ligne à
+ *  `part` de la hauteur de la vue. `free` : dans un texte où l'on écrit, pas dans
+ *  une bibliographie. */
 const mark = (page: Page, part = 0.5, free = false): Promise<Mark> => page.evaluate(([f, only]) => {
   const host = document.getElementById('scroll')!.getBoundingClientRect();
   const want = host.top + host.height * f;
@@ -63,7 +64,7 @@ const mark = (page: Page, part = 0.5, free = false): Promise<Mark> => page.evalu
     for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
       const r = document.createRange();
       for (let k = t.parentElement!.closest(only ? '.ins,.del,.chip' : '.ins,.del') ? t.length : 0; k < t.length; k++) {
-        if (!/\p{L}/u.test(t.data[k])) continue;
+        if (!/[\p{L}\p{N}]/u.test(t.data[k])) continue;
         r.setStart(t, k);
         r.setEnd(t, k + 1);
         const q = r.getClientRects()[0];

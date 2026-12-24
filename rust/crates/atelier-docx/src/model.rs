@@ -6,7 +6,7 @@ use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
 use crate::float::Float;
 use crate::format::StyleInfo;
-use crate::layout::{Look, Page, Partial, Styles};
+use crate::layout::{Compat, Look, Page, Partial, Styles};
 use crate::link::Links;
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
@@ -26,6 +26,7 @@ pub struct DocModel {
     /// Format de la page et numéros de ligne de la dernière section.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
+    pub compat: Compat,
     pub paragraphs: Vec<Para>,
     /// Tableaux du corps, au rang que cite [`Para::cell`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -173,6 +174,14 @@ pub struct Segment {
     /// paragraphe en couleur. Absent : celle du paragraphe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Crénage, ligatures et espacement des caractères, là où ils ne sont pas
+    /// ceux du paragraphe (`Look`) ; un crénage de 0 est retiré.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kern: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liga: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<f32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<u32>,
     /// Appel de note : numéro affiché.
@@ -323,7 +332,7 @@ pub(crate) fn heading_levels(styles_xml: Option<&str>) -> HashMap<String, u8> {
 /// Un segment sans texte dans cette mise en forme, style de caractère
 /// compris, dans un paragraphe qui a l'apparence `look`.
 pub(crate) fn plain_seg(fmt: Fmt, look: &Look, styles: &Styles) -> Segment {
-    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, color, style } = fmt;
+    let Fmt { b, i, u, strike, sup, sub, font, size, highlight, color, kern, liga, spacing, style } = fmt;
     let own = style.as_deref().map(|id| styles.character(id)).unwrap_or_default();
     let given = styles.given(look, &own);
     // Dit par le passage lui-même, ou retiré à ce que donne le paragraphe.
@@ -343,6 +352,9 @@ pub(crate) fn plain_seg(fmt: Fmt, look: &Look, styles: &Styles) -> Segment {
         size: size.map(|s| s as f32 / 2.0).or(own.size),
         highlight,
         color: color.or(own.color).filter(|c| c != "auto" || look.color.is_some()),
+        kern: kern.map(|k| k as f32 / 2.0).or(own.kern).filter(|k| *k != look.kern.unwrap_or(0.0)),
+        liga: liga.or(own.liga).filter(|on| *on != look.liga),
+        spacing: spacing.map(|s| s as f32 / 20.0).or(own.spacing).filter(|s| *s != look.spacing.unwrap_or(0.0)),
         ..Segment::default()
     }
 }
@@ -688,29 +700,8 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             }
         }
     }
-    // Espacement contextuel : rien entre deux paragraphes du même style.
-    for k in 1..paragraphs.len() {
-        let (a, b) = paragraphs.split_at_mut(k);
-        let (prev, cur) = (a.last_mut().unwrap(), &mut b[0]);
-        if prev.style == cur.style && prev.cell.is_none() == cur.cell.is_none() {
-            let held = |v: &mut Option<f32>| v.replace(0.0).filter(|v| *v > 0.0);
-            if prev.look.contextual { prev.look.held_after = held(&mut prev.look.after); }
-            if cur.look.contextual { cur.look.held_before = held(&mut cur.look.before); }
-        }
-    }
     let frame = tables::Frame { styles: &sheet.tables, captions: &sheet.captions, text: draw.page.map_or(468.0, |p| p.width - p.left - p.right), flush };
     Ok((paragraphs, table_nodes.into_iter().map(|t| tables::read(t, &frame)).collect()))
-}
-
-/// Word 2013 et suivants (mode de compatibilité 15) posent le bord d'un
-/// tableau sur la marge ; avant eux, c'était le texte de ses cellules.
-pub(crate) fn flush_tables(docx: &mut Docx) -> Result<bool> {
-    let settings = docx.part("word/settings.xml")?.unwrap_or_default();
-    let mode = settings.split("<w:compatSetting ").find(|s| s.contains("\"compatibilityMode\"")).and_then(|s| {
-        let v = &s[s.find("w:val=\"")? + 7..];
-        v[..v.find('"')?].parse::<u32>().ok()
-    });
-    Ok(mode.is_some_and(|m| m >= 15))
 }
 
 pub fn build(docx: &mut Docx) -> Result<DocModel> {
@@ -722,9 +713,10 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let body_doc = xml::parse(&src)?;
     let mut acc = Acc::default();
     let page = crate::layout::page_in(&body_doc, &sheet.styles);
-    let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: page.as_ref(), numbers: Default::default() };
+    let compat = Compat::of(docx)?;
+    let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: page.as_ref(), sums: compat.sums, numbers: Default::default() };
     let links = Links::read(docx, crate::DOCUMENT, &src)?;
-    let flush = flush_tables(docx)?;
+    let flush = compat.flush_tables();
     let (mut paragraphs, tables) = story(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, flush, &mut acc)?;
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
@@ -822,6 +814,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         revision: docx.revision(),
         new_table: NewTable::read(&sheet.styles, page.as_ref(), flush),
         page,
+        compat,
         paragraphs,
         tables,
         table_styles: table_edit::offered(&sheet.tables),

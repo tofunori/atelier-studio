@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeThread } from "../test/fixtures";
 import type { AgentEvent, Thread } from "./ws";
 import type { ThreadEvents } from "./threadEventStore";
-import { takeSavedImage } from "./pastedImages";
+import type { QueuedTurn } from "./chatDraftStore";
 import { createThreadActions, type ThreadActionsContext } from "./threadActions";
+
+const refuseOffline = () => vi.fn((): false => false);
 
 function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
   const sent: any[] = [];
@@ -21,12 +23,20 @@ function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
     eventsRef: { current: {} },
     pendingRevert: { current: null },
     pendingResend: { current: null },
-    pendingGoal: { current: null },
     setActiveId: vi.fn(),
     setEvents: (update) => { events = update(events); },
     setDraftThreads: (update) => { drafts = update(drafts); },
     setInjectText: vi.fn(),
     requestHistory: vi.fn(),
+    refuseOffline: refuseOffline(),
+    knownToServer: () => false,
+    editedTurn: (_threadId, _original, prompt) => ({ id: "m-1", prompt } as QueuedTurn),
+    stopLater: vi.fn(),
+    stopResending: vi.fn(),
+    forget: vi.fn(),
+    holdQueue: vi.fn(),
+    releaseQueue: vi.fn(),
+    openBranch: vi.fn(),
     ...over,
   };
   return { ctx, sent, actions: createThreadActions(ctx), events: () => events, drafts: () => drafts, setDrafts: (d: Thread[]) => { drafts = d; }, setEventsValue: (e: ThreadEvents) => { events = e; } };
@@ -57,6 +67,7 @@ describe("fils créés côté serveur", () => {
     vi.advanceTimersByTime(500);
     expect(sent).toEqual([]);
     expect(ctx.setActiveId).not.toHaveBeenCalled();
+    expect(ctx.refuseOffline).toHaveBeenCalledTimes(1);
   });
 
   it("promeut une question rapide dans le projet courant, et attend le serveur pour l'ouvrir", () => {
@@ -70,7 +81,7 @@ describe("fils créés côté serveur", () => {
 });
 
 describe("gestion des fils", () => {
-  it("supprime localement même hors connexion, et ferme le fil actif", () => {
+  it("supprime hors connexion une conversation que le serveur n'a jamais vue, et ferme le fil actif", () => {
     const h = setup({}, false);
     h.setDrafts([makeThread({ id: "t1" }), makeThread({ id: "t2" })]);
     h.setEventsValue({ t1: [], t2: [] });
@@ -78,7 +89,29 @@ describe("gestion des fils", () => {
     expect(h.drafts().map((t) => t.id)).toEqual(["t2"]);
     expect(Object.keys(h.events())).toEqual(["t2"]);
     expect(h.ctx.setActiveId).toHaveBeenCalledWith(null);
+    expect(h.ctx.forget).toHaveBeenCalledWith("t1");
     expect(h.sent).toEqual([]);
+  });
+
+  it("hors connexion, une conversation du serveur ne se supprime pas et ne se renomme pas", () => {
+    const h = setup({ knownToServer: () => true }, false);
+    h.setDrafts([makeThread({ id: "t1", title: "Ancien" })]);
+    h.setEventsValue({ t1: [] });
+    h.actions.deleteThread("t1");
+    h.actions.renameThread("t1", "Nouveau");
+    expect(h.drafts().map((t) => t.title)).toEqual(["Ancien"]);
+    expect(Object.keys(h.events())).toEqual(["t1"]);
+    expect(h.ctx.setActiveId).not.toHaveBeenCalled();
+    expect(h.ctx.forget).not.toHaveBeenCalled();
+    expect(h.ctx.refuseOffline).toHaveBeenCalledTimes(2);
+  });
+
+  it("renomme hors connexion une conversation que le serveur n'a jamais vue", () => {
+    const h = setup({}, false);
+    h.setDrafts([makeThread({ id: "t1", title: "Ancien" })]);
+    h.actions.renameThread("t1", "Nouveau");
+    expect(h.drafts()[0].title).toBe("Nouveau");
+    expect(h.ctx.refuseOffline).not.toHaveBeenCalled();
   });
 
   it("renomme le brouillon et le fil serveur", () => {
@@ -130,22 +163,64 @@ describe("révisions du fil actif", () => {
     expect(h.sent).toHaveLength(1);
   });
 
+  it("ce qui attend dans « À suivre » est retenu avant que la demande parte, et rendu si on renonce", () => {
+    const h = setup({ eventsRef: { current: { t1: [user("a", "e0")] } } });
+    vi.mocked(h.ctx.holdQueue).mockImplementation(() => { expect(h.sent).toEqual([]); });
+    h.actions.revert(0, "a");
+    expect(h.ctx.holdQueue).toHaveBeenCalledWith("t1");
+    expect(h.ctx.releaseQueue).not.toHaveBeenCalled();
+    h.actions.cancelRevert();
+    expect(h.ctx.releaseQueue).toHaveBeenCalledWith("t1");
+    // rien en vol : rien à rendre
+    h.actions.cancelRevert();
+    expect(h.ctx.releaseQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("édition : ce qui attend dans « À suivre » est retenu avant que la demande parte", () => {
+    const h = setup({ eventsRef: { current: { t1: [user("vieux", "e0")] } } });
+    vi.mocked(h.ctx.holdQueue).mockImplementation(() => { expect(h.sent).toEqual([]); });
+    h.actions.editSend(0, "vieux", "neuf");
+    expect(h.ctx.holdQueue).toHaveBeenCalledWith("t1");
+  });
+
   it("édition : prépare le renvoi puis demande le revert de l'ancien texte", () => {
     const h = setup({ eventsRef: { current: { t1: [user("vieux", "e0")] } } });
-    h.actions.editSend(0, "vieux", "neuf");
-    expect(h.ctx.pendingResend.current).toMatchObject({ threadId: "t1", prompt: "neuf", index: 0 });
+    expect(h.actions.editSend(0, "vieux", "neuf")).toBe(true);
+    expect(h.ctx.pendingResend.current).toMatchObject({ threadId: "t1", turn: { prompt: "neuf" }, index: 0 });
     expect(h.sent).toEqual([{ type: "revert", scope: "thread", threadId: "t1", text: "vieux", eventId: "e0" }]);
   });
 
-  it("fork : copie l'historique jusqu'au point choisi et ouvre la copie", () => {
-    const events = [user("a"), user("b"), user("c")];
-    const h = setup({ allThreadsRef: { current: [makeThread({ id: "t1" })] }, eventsRef: { current: { t1: events } } });
+  it("hors connexion : éditer, rembobiner ou bifurquer ne change rien et le dit", () => {
+    const events = [user("a", "e0"), user("b", "e1")];
+    const h = setup({
+      allThreadsRef: { current: [makeThread({ id: "t1" })] },
+      eventsRef: { current: { t1: events } },
+    }, false);
+    expect(h.actions.editSend(0, "a", "neuf")).toBe(false);
+    h.actions.revert(1, "b", true);
     h.actions.fork(1);
-    const newId = h.ctx.activeIdRef.current!;
-    expect(newId).not.toBe("t1");
-    expect(h.events()[newId]).toEqual(events.slice(0, 2));
-    expect(h.sent[0]).toMatchObject({ newThreadId: newId });
-    expect(h.ctx.setActiveId).toHaveBeenCalledWith(newId);
+    expect(h.ctx.pendingResend.current).toBeNull();
+    expect(h.ctx.pendingRevert.current).toBeNull();
+    expect(h.ctx.setInjectText).not.toHaveBeenCalled();
+    expect(h.ctx.setActiveId).not.toHaveBeenCalled();
+    expect(h.ctx.holdQueue).not.toHaveBeenCalled();
+    expect(h.ctx.openBranch).not.toHaveBeenCalled();
+    expect(h.events()).toEqual({});
+    expect(h.ctx.refuseOffline).toHaveBeenCalledTimes(3);
+  });
+
+  it("fork : ouvre la branche avec l'agent de sa source et l'historique jusqu'au point choisi", () => {
+    const events = [user("a"), user("b", "e1"), user("c")];
+    const source = makeThread({ id: "t1", title: "Albédo", provider: "codex" });
+    const h = setup({ allThreadsRef: { current: [source] }, eventsRef: { current: { t1: events } } });
+    h.actions.fork(1);
+    const [branch, copied, request] = vi.mocked(h.ctx.openBranch).mock.calls[0];
+    expect(branch).toMatchObject({ title: "Albédo", provider: "codex", sessionId: null, fork: { parentThreadId: "t1", depth: 1 } });
+    expect(branch.id).not.toBe("t1");
+    expect(copied).toEqual(events.slice(0, 2));
+    expect(request).toMatchObject({ type: "forkThread", newThreadId: branch.id, requestId: branch.id, fromThreadId: "t1", eventId: "e1" });
+    // l'ouvrir, l'envoyer et la renvoyer après une coupure : un seul chemin
+    expect(h.sent).toEqual([]);
   });
 
   it("stop : interrompt et force le rechargement de l'historique", () => {
@@ -153,33 +228,37 @@ describe("révisions du fil actif", () => {
     h.actions.stop();
     expect(h.sent).toEqual([{ type: "interrupt", threadId: "t1" }]);
     expect(h.ctx.requestHistory).toHaveBeenCalledWith("t1", undefined, { force: true });
+    expect(h.ctx.stopResending).toHaveBeenCalledWith("t1");
+    expect(h.ctx.stopLater).not.toHaveBeenCalled();
   });
 
-  it("image collée : la demande porte un numéro, qui rend l'image et le chat qui l'attend", () => {
-    const h = setup();
-    h.actions.pasteImage("data:image/png;base64,AA");
-    expect(h.sent).toEqual([{ type: "saveImage", requestId: expect.any(String), dataURL: "data:image/png;base64,AA" }]);
-    expect(takeSavedImage(h.sent[0].requestId)).toEqual({ dataURL: "data:image/png;base64,AA", draft: "thread:t1" });
+  it("stop hors connexion : l'arrêt attend le retour, et plus rien ne repart tout seul", () => {
+    const h = setup({}, false);
+    h.actions.stop();
+    expect(h.ctx.stopLater).toHaveBeenCalledWith("t1");
+    expect(h.ctx.stopResending).toHaveBeenCalledWith("t1");
+    expect(h.sent).toEqual([]);
   });
 });
 
 describe("objectif Codex", () => {
-  it("sans session : mémorise l'objectif pour le premier message", () => {
-    const h = setup({ allThreadsRef: { current: [makeThread({ id: "t1", provider: "codex", sessionId: undefined })] } });
-    h.actions.goal("set", "Réduire l'erreur");
-    expect(h.ctx.pendingGoal.current).toEqual({ threadId: "t1", objective: "Réduire l'erreur" });
-    expect(h.sent).toEqual([]);
-  });
+  const conversation = (sessionId?: string) => ({ allThreadsRef: { current: [makeThread({ id: "t1", provider: "codex", sessionId })] } });
 
-  it("avec session : pose, met en pause ou efface l'objectif", () => {
-    const h = setup({ allThreadsRef: { current: [makeThread({ id: "t1", provider: "codex", sessionId: "s" })] } });
-    h.ctx.pendingGoal.current = { threadId: "t1", objective: "x" };
-    h.actions.goal("set", "Obj", "paused");
-    h.actions.goal("clear");
+  it("change, met en pause ou efface l'objectif en place", () => {
+    const h = setup(conversation("s"));
+    expect(h.actions.goal("set", "Obj", "paused")).toBe(true);
+    expect(h.actions.goal("clear")).toBe(true);
     expect(h.sent).toEqual([
       { type: "goalSet", threadId: "t1", objective: "Obj", status: "paused" },
       { type: "goalClear", threadId: "t1" },
     ]);
-    expect(h.ctx.pendingGoal.current).toBeNull();
+  });
+
+  it("dit que rien n'est parti : sans session, ou hors connexion", () => {
+    expect(setup(conversation()).actions.goal("clear")).toBe(false);
+    const h = setup(conversation("s"), false);
+    expect(h.actions.goal("clear")).toBe(false);
+    expect(h.ctx.refuseOffline).toHaveBeenCalledOnce();
+    expect(h.sent).toEqual([]);
   });
 });

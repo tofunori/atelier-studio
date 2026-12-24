@@ -214,7 +214,7 @@ export function UiBench() {
               options={[
                 { value: "codex", label: "Codex · GPT-5.5" },
                 { value: "claude", label: "Claude · Fable 5" },
-                { value: "grok", label: "Grok · 4.6", disabled: true },
+                { value: "opencode", label: "OpenCode · GLM 5.3", disabled: true },
               ]}
             />
             <Select

@@ -358,7 +358,9 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    ici : la liste intègre ce padding à son modèle de contenu (extractPadding) —
    défini en CSS seul, tous ses scrollToEnd visaient 24+8 px trop haut et la
    ligne « esc Interrompre » restait sous le composer (2026-08-23). */
-.messages { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 40px; }
+/* 40 px de marge, dont 8 dans la rangée : la liste coupe ce qui dépasse d'une
+   rangée, et le fond d'une ligne survolée ou ouverte dépasse de 8 px. */
+.messages { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 32px; }
 /* Sous la barre d'onglets (languette d'un seul tenant, 2026-11-09) : le texte
    qui défile s'efface sur 16 px au lieu d'être coupé net sous l'onglet actif.
    Un voile du fond du panneau, pas un masque : rien à recomposer pendant le
@@ -369,37 +371,26 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 [data-panel-id="chat"] .timeline-scroll-wrap::after { content: ""; position: absolute; inset: auto 0 0; height: 16px;
   z-index: 1; pointer-events: none; background: linear-gradient(to top, var(--bg), transparent); }
 .messages.is-first-turn-settling { visibility: hidden; }
-.timeline-virtual-row { position: relative; max-width: var(--chat-col, 760px); width: 100%; margin: 0 auto; padding-bottom: 12px; }
+.timeline-virtual-row { position: relative; max-width: var(--chat-col, 760px); width: calc(100% - 16px); margin: 0 auto; padding-bottom: 12px; }
 /* Rythme des tours (2026-12-22) : 40 px AVANT le message qui ouvre un tour,
    24 px entre lui et sa réponse. Un tour se lit alors comme un seul bloc. Les
    actions du message (heure, copier, modifier…) paraissent dans ces 24 px au
    survol : elles ne réservent plus de rangée vide. */
 .timeline-virtual-row.opens-turn { padding-top: 28px; padding-bottom: 24px; }
 .timeline-virtual-row.opens-turn.is-first { padding-top: 0; }
-/* Le slot actif prolonge le dernier segment du tour : il doit rester proche du
-   texte/de l'action qui le précède, sans compacter le reste du transcript.
-   Ex :has() + combinateur frère (coûteux : réévalué à chaque mutation du fil,
-   donc à chaque frappe du stream, sur des rangées virtualisées) — l'adjacence
-   à .active-turn-tail est maintenant calculée dans ChatTimeline (virtualItems)
-   et posée comme classe sur la rangée elle-même (perf lot 2, tâche 4). */
-.timeline-virtual-row.before-active-tail {
-  padding-bottom: 2px;
-}
+/* Le statut vivant garde le rythme des autres rangées : la phrase d'attente se
+   tient déjà où l'étape écrira sa ligne, et rien ne descend quand le premier
+   outil arrive (2026-12-23). */
 /* Géométrie verrouillée du fil (plan 066, L3). LegendList positionne déjà
    chaque ligne en `position: absolute` avec `contain: paint layout style`
-   (@legendapp/list/react.js) et gère lui-même l'ancrage au bas
-   (maintainScrollAtEnd/maintainVisibleContentPosition) : content-visibility
+   (@legendapp/list/react.js) et mesure chacune : content-visibility
    n'est PAS ajouté ici — il masquerait à son propre ResizeObserver la
    hauteur réelle d'une ligne hors-écran (positionnée en absolute, donc hors
    flux) et pourrait corrompre son calcul de scroll ; ni ce harnais ni les
    tests jsdom ne peuvent vérifier un scroll réel en toute sécurité (repli
-   documenté, cf. plan 066 note (3)). overflow-anchor reste un geste sûr et
-   bon marché : `auto` sur le scroller (comportement natif), `none`
-   uniquement sur la bulle en streaming (.is-live-stream, posée par
-   ChatTimeline — jamais un sélecteur de position type :last-child, cf.
-   commentaire ci-dessus). */
-.messages { overflow-anchor: auto; }
-.timeline-virtual-row.is-live-stream { overflow-anchor: none; }
+   documenté, cf. plan 066 note (3)). La position du fil a un seul maître,
+   lib/chat/readerScroll.ts : l'ancrage natif du navigateur s'y ajouterait. */
+.messages { overflow-anchor: none; }
 /* Sous-agents : une grappe comme celles des actions (maquette 2026-10-18,
    piste A) — rangée de synthèse .ui-activity, puis une rangée par agent sur
    la grille du fil : icône · mission · durée (56 px) · état (12 px) · chevron. */
@@ -793,8 +784,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .tool-output { max-width: 100%; min-width: 0; }
 .tool-output-body { display: grid; gap: 6px; margin: 4px 0 6px 18px; min-width: 0; }
 .tool-output-preview { min-width: 0; }
-.activity-batch-error { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0; color: var(--status-error); font-size: var(--chat-activity-font-size, 13px); line-height: 1.45; }
-.activity-batch-error svg { flex: 0 0 auto; margin-top: 2px; }
 .tool-payload { min-width: 0; }
 .tool-payload-label { color: var(--text-muted); font-size: var(--eyebrow-size);
   letter-spacing: var(--eyebrow-tracking); margin-bottom: 4px; }
@@ -832,8 +821,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .chat-error-detail pre { margin: 4px 0 0; padding: 8px 12px; border-radius: var(--radius-control); background: var(--surface-inset);
   font: var(--fs-s)/1.5 var(--code-font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-error-copy { flex: none; }
-/* Interruption volontaire (stop, steer) : constat neutre, pas une alerte. */
-.turn-interrupted { color: var(--text-muted); font-size: var(--fs-m); }
 .atelier-wrap { position: relative; width: 100%; height: 100%; min-height: 0; }
 .atelier { position: absolute; inset: 0; display: block; width: 100%; height: 100%;
   border: none; background: var(--surface-app); color-scheme: dark; }
@@ -1162,28 +1149,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .send:hover:not(:disabled) { background: var(--border2); color: var(--text-primary); }
 .send:active:not(:disabled) { transform: scale(.98); }
 .send:disabled { opacity: 0.4; cursor: default; }
-.working { width: 100%; color: var(--text-muted); font-size: var(--fs-l); padding: 4px 0; display: block; }
-.working-header { margin: 1px 0 4px; }
-.working-label { color: var(--text-muted); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 8px;
-  /* flex bloc + hauteur figée : en inline-flex, la ligne de base se recalculait
-     à chaque apparition/disparition des spans tokens/note pendant le stream,
-     et le séparateur en dessous « respirait » de 1-2 px. */
-  min-height: 20px; line-height: 20px; }
-/* Carré façon Hermes (StatusPulse), désormais FIXE : la seule boucle d'un
-   tour est le reflet de la ligne vivante (CHAT-04 / TRANS-07). */
-.working-label::before { content: ""; width: 9px; height: 9px; flex: 0 0 9px;
-  background: var(--accent); opacity: .6; }
-.working-tokens { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-/* Bilan cumulatif du tour actif : périphérie (gris éteint), la catégorie qui
-   vient de bouger un cran plus claire. Indenté sous le libellé du chrono
-   (anneau 12px + gap 10px). */
-.turn-cumulative { color: var(--text-muted); font-size: var(--fs-m);
-  margin: 2px 0 0 22px; font-variant-numeric: tabular-nums;
-  display: flex; align-items: center; gap: 2px; min-width: 0;
-  overflow: hidden; white-space: nowrap; cursor: pointer; text-align: left;
-  align-self: flex-start; max-width: 100%; }
-.turn-cumulative:hover { color: var(--text-secondary); }
-.turn-cumulative .tool-tick { flex: none; margin-left: 4px; }
 /* Persistent turn status: animation does not depend on incoming events. */
 .turn-quiet { color: var(--text-muted); font-size: max(12px, calc(var(--chat-fs, 13.5px) - .5px)); font-weight: 400; line-height: 24px; }
 /* Trois grains en enchaînement (2026-11-16, choix de Thierry) : le signe de
@@ -1276,21 +1241,18 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   78% { transform: translateX(14.04px) scale(1); opacity: .55; }
   100% { transform: translateX(18px) scale(.4); opacity: 0; }
 }
-.turn-tail-row .turn-activity-glyph .tg-layer,
-.turn-tail-row .turn-activity-glyph .tg-dot { animation-iteration-count: infinite; }
-/* Figé avec le reflet : grains fixes (une animation masquée ne tourne pas) */
+.turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot,
+.ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot { animation-iteration-count: infinite; }
+/* Figé avec le reflet : grains fixes (une animation masquée ne tourne pas).
+   Ceux d'une ligne d'étape, eux, vont avec le reflet de son libellé. */
 .turn-tail-row.is-settled .turn-activity-glyph .tg-moving,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-activity-glyph .tg-moving { display: none; }
+.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-moving { display: none; }
 .turn-tail-row.is-settled .turn-activity-glyph .tg-still,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-activity-glyph .tg-still { display: inline; }
+.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-still { display: inline; }
 @media (prefers-reduced-motion: reduce) {
   .turn-activity-glyph .tg-moving { display: none; }
   .turn-activity-glyph .tg-still { display: inline; }
 }
-/* avancement du provider pendant l'attente (démarrage MCP) — même discrétion
-   que le compteur de jetons, jamais concurrent du contenu */
-.working-note { color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: 8px; }
-.working-divider { width: 100%; height: 1px; margin-top: 8px; background: var(--border); }
 @keyframes pulse { 0%,100% { opacity: 0.5; } 50% { opacity: 1; } }
 /* Menus / et @ : le modèle commun des menus (fond, ombre, rayon 10/6, rangées
    de --menu-row-height en 12 px / 400), posé AU-DESSUS du composeur. Rangé dans
@@ -1616,7 +1578,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .proj-dot { width: 8px; height: 8px; border-radius: var(--r-pill); flex-shrink: 0; }
 .working-stack { display: flex; flex-direction: column; align-items: stretch;
   gap: 4px; min-width: 0; color: var(--text-muted); }
-.working-row { display: flex; align-items: center; gap: 12px; min-width: 0; width: 100%; }
 .working-stack > .ui-activity { width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
 /* Envoi « B · Envol » (2026-11-09) : le statut du tour qui vient de partir
    arrive en fondu une fois la bulle posée (délai ≈ durée du vol). `is-sending`
@@ -1638,7 +1599,10 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 /* rappel d'interruption + attente chronométrée sur UNE ligne : le silence
    s'écrit à droite d'un contrôle déjà présent, donc rien ne se réagence
    quand il apparaît ou s'efface. */
-.turn-tail-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.turn-tail-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding-block: 4px; }
+/* Mêmes cotes qu'une ligne d'étape (ActivityBatch.css) : la phrase ne bouge pas
+   quand le premier outil arrive. */
+.turn-tail-row .turn-quiet { line-height: 1.6; }
 .turn-tail-row .stop-hint { align-self: center; }
 .stop-hint:hover { color: var(--text-secondary); }
 .follow-up-submit { border-radius: var(--r-pill); }
@@ -1673,7 +1637,8 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .queued-turn-actions button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--control-height-s);
   height: var(--control-height-s); padding: 0 6px; border: 0; border-radius: var(--r-s); background: transparent;
   color: var(--text-muted); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
-.queued-turn-actions button:hover { color: var(--text-primary); background: var(--bg-ctl); }
+.queued-turn-actions button:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-ctl); }
+.queued-turn-actions button:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .queued-turn-actions .queued-turn-steer { gap: 4px; padding: 0 8px; color: var(--text-muted); }
 .queued-turn-actions svg { width: 14px; height: 14px; }
 .queued-turns + .composer { margin-top: 4px; }
@@ -1783,7 +1748,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   align-self: center; justify-self: center; }
 /* une étape en cours se lit à sa COULEUR : N étapes running = N boucles
    concurrentes, interdit par §9 */
-.activity-step.running .activity-step-dot { background: var(--status-running); }
+.activity-step.running.is-live .activity-step-dot { background: var(--status-running); }
 .activity-step.completed .activity-step-dot { background: var(--status-success); }
 .activity-step.failed .activity-step-dot { background: var(--status-error); }
 .activity-step-title { color: var(--text-secondary); font-weight: 500; white-space: nowrap; }
@@ -1852,17 +1817,10 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .file-diff-fold:hover { color: var(--text-secondary); background: var(--surface-hover); }
 .file-diff-more { padding: 4px 12px; color: var(--text-muted); font-family: var(--ui-font); }
 .turn-diff-body.is-file-diff { padding: 0; white-space: normal; }
-/* capsule résultat (plan 020, retouche 2026-07-10) : LIGNE discrète cardless
-   — glyphe + méta muted, actions révélées au hover/focus (pattern msg-actions).
-   Les erreurs/warnings restent visibles en permanence via le glyphe warn. */
+/* capsule résultat (plan 020) : les fichiers changés par le tour, sans carte.
+   La raison d'un échec a sa propre ligne, juste au-dessus (.chat-error). */
 .result-capsule { position: relative; display: flex; flex-direction: column; gap: 4px;
   max-width: min(var(--chat-col, 760px), 100%); }
-.capsule-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.capsule-head.is-success-minimal { height: 0; min-height: 0; }
-.capsule-status { color: var(--text-muted); white-space: nowrap; }
-.capsule-status.warn { color: var(--u-warn); }
-.capsule-meta { color: var(--text-muted); font-variant-numeric: tabular-nums;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-diff-toggle:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset); border-radius: var(--r-s); }
@@ -2752,10 +2710,10 @@ body.dragging iframe { pointer-events: none; }
    « une seule boucle par surface » — seule subsiste l'entrée d'un libellé
    d'activité (transform, à neutraliser ici). */
 @media (prefers-reduced-motion: reduce) {
-  .ui-activity-detail, .tool-output-body, .thinking-body, .turn-diff-body,
-  .turn-diff-files, .reasoning-trace-body, .passage-card.open,
+  .ui-activity-detail, .tool-output-body, .activity-thought-body, .turn-diff-body,
+  .turn-diff-files, .passage-card.open,
   .msg.is-streaming > *,
-  .msg.is-streaming .sw, .thinking-live-stream .sw { animation: none; }
+  .msg.is-streaming .sw, .activity-thought-body .sw { animation: none; }
 }
 
 /* actions révélées au hover : visibles aussi au focus clavier (audit §4) */
@@ -3111,22 +3069,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .set-row-ctl input[type="checkbox"]:checked::after, .mp-menu input[type="checkbox"]:checked::after {
   transform: translateX(14px); background: #fff; }
 /* ===== thinking (raisonnement du modèle) ===== */
-.thinking { margin: 2px 0; }
-.thinking-head { appearance: none; background: transparent; border: none; display: flex;
-  align-items: center; gap: 8px; padding: 2px 0; cursor: pointer; font: inherit;
-  font-size: var(--fs-m); color: var(--text-muted); max-width: 100%; text-align: left; }
-.thinking-icon { display: inline-flex; width: 12px; height: 12px; flex: none; color: currentColor; }
-.thinking-icon > svg { width: 100%; height: 100%; }
-/* réflexion en cours : différenciée par la COULEUR et le LIBELLÉ, jamais par
-   le mouvement (§9 — la seule boucle du chat est l'anneau de .working-label) */
-.thinking.live .thinking-icon, .thinking-live-indicator .thinking-icon {
-  color: var(--status-running); }
-/* Le raisonnement se lit en ROMAIN (comparaison Hermes 2026-08-21) : l'italique
-   sur des dizaines de lignes fatigue et le fait passer pour une citation. */
-.thinking-label { flex: none; }
-.thinking-head .tool-tick { flex: none; margin-left: 1px; }
-.thinking-body { margin: 4px 0 6px 18px; padding: 8px 12px; border-left: 2px solid var(--border2);
-  color: var(--text-muted); font-size: var(--fs-l); line-height: 1.55; }
 /* Mise en forme du raisonnement : marqueur en colonne, retrait pendu, une
    respiration à chaque ligne vide. */
 .thinking-prose { display: flex; flex-direction: column; min-width: 0; }
@@ -3145,65 +3087,9 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
   background: var(--bg-ctl); border: 1px solid var(--border); border-radius: var(--r-s);
   padding: 0.1em 0.35em; }
 .thinking-prose strong { font-weight: 500; color: var(--text-secondary); }
-/* En direct, la pensée est déroulée : elle doit défiler chez elle plutôt que
-   pousser la réponse et le composer hors de l'écran. Repliée en fin de tour,
-   elle retrouve sa hauteur libre. */
-.thinking.live.open .thinking-body { max-height: 190px; overflow-y: auto;
-  scrollbar-width: var(--atelier-scrollbar-width, thin); overscroll-behavior: contain; }
-/* Une pensée déposée dans le fil n'a plus de corps quand elle est repliée
-   (2026-08-22) : elle se réduit à sa ligne d'en-tête. La fenêtre bornée ne
-   survit donc que pour la pensée VIVANTE (.thinking-live-stream.windowed). */
-.reasoning-trace { margin: 1px 0; min-width: 0; }
-.reasoning-trace-head { width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px;
-  padding: 2px 0; border: 0; background: transparent; color: var(--text-muted); font: inherit;
-  font-size: var(--fs-m); text-align: left; cursor: pointer; }
-.reasoning-trace-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reasoning-trace-head .tool-tick { flex: none; opacity: .65; }
-.reasoning-trace-head:hover { color: var(--text-secondary); }
-.reasoning-trace-body { margin: 4px 0 6px; padding: 8px 12px; border-left: 1px solid var(--border2);
-  color: var(--text-muted); font-size: var(--fs-m); white-space: pre-wrap; line-height: 1.5; }
-.thinking-live-indicator { margin: 2px 0 6px; padding: 2px 0; color: var(--text-muted);
-  display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-l); font-style: normal;
-  min-width: 0; }
-.thinking-live-indicator .thinking-icon { margin-top: 4px; }
-/* déroulé en cours : quatre lignes au plus, collées à la fin. La hauteur est
-   bornée pour que le raisonnement ne pousse jamais la réponse hors de l'écran. */
-.thinking-live-stream { flex: 1; min-width: 0; max-height: 6em; overflow-y: auto;
-  color: var(--text-muted); line-height: 1.55;
-  overflow-wrap: anywhere; scrollbar-width: none; }
-/* Variante repliable (façon Hermes « Thought › ») : en-tête cliquable au-dessus
-   du flux ; replié = une ligne d'aperçu éteinte. */
-.thinking-live-indicator.has-text { flex-direction: column; align-items: stretch; gap: 2px; }
-.thinking-live-head { appearance: none; background: transparent; border: none; padding: 0;
-  display: flex; align-items: center; gap: 8px; color: var(--text-muted);
-  font: inherit; cursor: pointer; text-align: left; min-width: 0; width: 100%; }
-.thinking-live-head .tool-tick { flex: none; }
-.thinking-elapsed { color: var(--text-muted); font-size: var(--fs-s);
-  font-variant-numeric: tabular-nums; font-style: normal; }
-.thinking-live-indicator.has-text .thinking-live-stream { margin-left: 22px; }
-.thinking-live-indicator.has-text .thinking-icon { margin-top: 0; }
-/* Déplié = flux complet façon Hermes ; réduit = fenêtre de ~3 lignes calée
-   sur la fin (le défilement suit le texte, pas de scrollbar visible). */
-.thinking-live-stream.plein { max-height: none; overflow-y: visible; }
-/* Réduit = 4 lignes (demande Thierry 2026-08-21, « 3-4 lignes max ») : une
-   seule ligne ne donnait pas de quoi suivre le raisonnement, six en prenaient
-   trop. `em` en repli pour les moteurs sans `lh`. */
-.thinking-live-stream.windowed { max-height: 6.2em; max-height: 4lh; }
-.thinking-live-stream::-webkit-scrollbar { width: 0; height: 0; display: none; }
-/* fin de la pensée en cours : une ligne, éteinte, jamais concurrente du
-   contenu — même discrétion que l'aperçu du bloc replié */
-/* libellé « Réflexion » : STATIQUE. Le balayage (650 ms toutes les 4 s, piloté
-   en JS) battait contre l'anneau .working-label affiché juste au-dessus — deux
-   boucles dans la même surface, interdit par §9. La teinte est celle du repos
-   du balayage : rien ne change à l'œil, seule la boucle disparaît. */
-.thinking-shimmer {
-  display: inline-block; white-space: nowrap;
-  color: color-mix(in srgb, var(--text-primary) 58%, transparent); }
-
 /* Balayage du libellé ACTIF (façon Grok/Codex — décision Thierry 2026-08-26).
-   La lumière court sur l'action en cours : c'est la SECONDE boucle du fil,
-   assumée, à côté du pulse de .working-label — voir la justification amendée
-   du §9 dans css-contract.test.ts. Un seul libellé la porte à la fois :
+   La lumière court sur l'action en cours : c'est l'une des rares boucles du
+   fil, listées au §9 de css-contract.test.ts. Un seul libellé la porte à la fois :
    `shimmer` suit la dernière étape du tour, même entre deux appels courts.
 
    Le dégradé est FONCTIONNEL — il encode « ça tourne », il ne décore pas.
@@ -3284,8 +3170,8 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
    Une seule passe au MONTAGE du contenu (les corps sont démontés repliés) :
    aucune boucle, donc compatible §9. La fermeture reste immédiate — c'est
    l'ouverture qui porte la sensation de réponse. */
-.ui-activity-detail, .tool-output-body, .thinking-body, .turn-diff-body,
-.turn-diff-files, .reasoning-trace-body, .passage-card.open {
+.ui-activity-detail, .tool-output-body, .activity-thought-body, .turn-diff-body,
+.turn-diff-files, .passage-card.open {
   animation: disclose-in var(--motion-standard) var(--ease-out);
 }
 @keyframes disclose-in {
@@ -3311,8 +3197,8 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 /* Même fade pour la pensée EN DIRECT (ThinkingProse fade) : le typewriter y
    révèle plusieurs mots par image quand le CLI livre par blocs — sans fondu,
    ils apparaissaient d'un coup, secs. Un seul jeu par mot, pas de boucle (§9). */
-.thinking-live-stream .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
-.no-stream-fade .thinking-live-stream .sw { animation: none; }
+.activity-thought-body .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
+.no-stream-fade .activity-thought-body .sw { animation: none; }
 /* détail d'outil (Bash(git status)) */
 .tool-detail { color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-s);
   margin-left: 6px; }
@@ -3662,6 +3548,10 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
    gris, et une entrée douce à l'arrivée (lib/inbox, Atelier partout lot 1). */
 .context-pill .context-pill-origin { white-space: nowrap; }
 .context-pill.is-arrived { animation: paste-in var(--motion-standard) var(--ease-out); }
+/* image en cours d'enregistrement : le voile ne paraît que si l'écriture dure */
+.context-pill { transition: opacity var(--motion-standard) var(--ease-out); }
+.context-pill[aria-busy="true"] { opacity: 0.6; transition-delay: 200ms; }
+@starting-style { .context-pill[aria-busy="true"] { opacity: 1; } }
 @keyframes paste-in { from { opacity: 0; transform: translateY(var(--enter-offset)); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .context-pill.is-arrived { animation: none; } }
 /* Œil du contexte vivant (2026-11-09, variante C) : bouton du rail, sans
@@ -3797,20 +3687,6 @@ mark.reader-search { background:rgba(232,154,56,.35);color:inherit; }
 ::highlight(chat-highlight-green){background:rgba(120,220,140,.40)}
 ::highlight(chat-highlight-blue){background:rgba(120,170,255,.40)}
 ::highlight(chat-highlight-red){background:rgba(255,140,160,.40)}
-
-/* Entrée brève des événements actifs, sans animer la hauteur mesurée par
-   LegendList. Les mises à jour d’un outil existant gardent le même nœud :
-   ce fondu ne redémarre pas à chaque delta ou changement de statut. */
-.thinking-live-indicator.is-arriving {
-  animation: chat-event-arrive var(--motion-standard) var(--ease-out) both;
-}
-@keyframes chat-event-arrive {
-  from { opacity: 0.35; transform: translateY(2px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .thinking-live-indicator.is-arriving { animation: none; }
-}
 
 /* Top-layer iframe preserves its browsing context while escaping every split pane. */
 iframe.atelier.atelier-gallery-fullscreen[popover] {
@@ -4104,7 +3980,7 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 .composer-menu.cm-panel .consigne-pastille[aria-checked="true"] { background: var(--bg-ctl); }
 
 /* mode de permission : tuiles 2 × 2 qui disent ce que chaque mode autorise */
-.composer-menu.cm-panel.composer-permission-menu { width: 320px; }
+.composer-menu.cm-panel.composer-permission-menu { width: 320px; max-height: min(640px, var(--available-height)); }
 .composer-permission-menu.cm-panel [data-slot="select-group"] { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .composer-permission-menu.cm-panel .custom-select-menu-label { grid-column: 1 / -1; }
 /* nombre impair de modes (Claude : Auto en tête) : la première tuile prend
@@ -4286,38 +4162,9 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
   .tool-output.is-compact .tool-output-head, .activity-thought-head,
   .tool-output.is-compact .tool-output-icon, .activity-thought-head > svg:not(.tool-tick),
   .tool-output.is-compact .tool-output-head > .tool-tick, .activity-thought-head > .tool-tick { transition: none; } }
-/* Ligne vivante : verbe au plein contraste, commande en mono, puis les trois
-   dernières lignes de sortie (Codex seulement : Claude n'envoie la sortie
-   qu'à la fin de la commande), alignées sur le texte, sans cadre. */
-.activity-live-label { color: var(--text-primary); }
-/* Compte des actions devant le chrono de la grappe vivante (variante B) :
-   même corps que le chrono, collé à lui. */
-.activity-cluster-count, .activity-cluster-count + .activity-cluster-sep { font-size: var(--fs-m); }
-.activity-cluster-sep + .turn-activity-elapsed { padding-left: 0; }
-.activity-live-target { margin-left: 8px; padding: 0; background: none; border-radius: 0;
-  color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-m); }
-.activity-live-tail { margin: -4px 0 4px 23px; min-width: 0; color: var(--text-muted);
-  font: var(--fs-s)/1.6 var(--code-font); font-variant-numeric: tabular-nums; }
-.activity-live-tail > div { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.activity-live-tail > div:first-child:not(:last-child) { opacity: .55; }
-.activity-live-tail > div:last-child { color: var(--text-muted); }
 /* Temps du tour, à côté du bouton Arrêter. */
 .composer-turn-clock { align-self: center; padding: 0 4px; color: var(--text-muted);
   font-size: var(--fs-m); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* Une ÉTAPE : la ligne de synthèse, ses erreurs (toujours visibles) puis
-   l'unique ligne de statut vivant du fil. */
-/* Grappe d'une étape : le déclencheur .ui-activity (max-width + marges auto,
-   pensé pour flotter au centre de la colonne) doit ici occuper toute la
-   largeur, comme dans .working-stack — sinon la ligne de synthèse se centre. */
-.activity-cluster { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.activity-cluster > .ui-activity { width: 100%; max-width: none; margin: 0; }
-/* Les durées d'un groupe ouvert se calent au même bord droit que la sienne. */
-.activity-cluster .ui-activity-detail { padding-right: 0; }
-.activity-cluster-live { width: 100%; max-width: none; margin: 0; }
-.activity-cluster-live .turn-quiet { min-width: 0; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.activity-batch-thought { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 8px 4px; color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); line-height: 1.6; white-space: pre-wrap; }
-.activity-batch-thought svg { flex: 0 0 auto; margin-top: 2px; }
 .activity-thought { min-width: 0; color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
 .activity-thought-head { display: grid; min-height: 28px; align-items: center; gap: 8px; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; }
 .activity-thought-preview code { font-family: var(--code-font); font-size: var(--fs-m); color: inherit; background: none; padding: 0; }
@@ -4576,4 +4423,3 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
   border-color: color-mix(in srgb, var(--text-primary) 10%, var(--surface-rail)); }
 :root:not([data-theme="light"]) .rail .rail-inbox-btn.on .rail-count {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-primary) 10%, var(--surface-rail)); }
-

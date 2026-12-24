@@ -28,6 +28,8 @@ export type HarnessEventMeta = {
 /** Metadata provisoire d'un événement optimiste local — remplacée par l'ack sidecar. */
 export type ProvisionalEventMeta = { provisional: true; messageId: string };
 
+type FilePreview = { path: string; oldText: string; newText: string };
+
 // meta par intersection : une seule déclaration pour toutes les branches de l'union
 type AgentEventBody =
   | { kind: "user"; text: string; label?: string;
@@ -46,13 +48,15 @@ type AgentEventBody =
       files?: ChatFileRef[];
       /* contexte vivant parti avec le message (trace serveur, sans le texte) */
       liveContext?: LiveContextTrace; ts?: number }
-  | { kind: "text"; text: string; ts?: number }
+  /* `glued` : identités des morceaux recollés dans cette rangée. Posé par le
+     réducteur, jamais par le serveur : un historique relu ne les remet pas. */
+  | { kind: "text"; text: string; glued?: string[]; ts?: number }
   | { kind: "delta"; text: string; ts?: number }
   | { kind: "thinking_delta"; text: string; ts?: number }
   /** progression de réflexion quand le CLI caviarde le texte (headless ≥2.1.8) :
    * seul le COMPTE de segments avance — éphémère, jamais journalisé */
   | { kind: "thinking_progress"; count: number; ts?: number }
-  | { kind: "thinking"; text: string; ts?: number }
+  | { kind: "thinking"; text: string; glued?: string[]; ts?: number }
   | { kind: "thinking_live"; text: string; ts?: number }
   | {
       // événement interactif générique (plan 025, step 5) : approvals Codex,
@@ -85,8 +89,11 @@ type AgentEventBody =
       feedback?: boolean;
       /** Pourquoi l'agent demande (decision_reason du CLI, nettoyé). */
       reason?: string;
-      /** Avant/après d'une modification de fichier, montré avant d'autoriser. */
-      preview?: { path: string; oldText: string; newText: string };
+      /** Demande d'un sous-agent : son action n'a pas de rangée dans le chat. */
+      subAgent?: boolean;
+      /** Avant/après d'une modification, montré avant d'autoriser. Codex en
+       * demande plusieurs à la fois. */
+      preview?: FilePreview | FilePreview[];
       state: "pending" | "answered" | "declined" | "expired";
       answerSummary?: string;
       /** Appel d'outil que la demande concerne (tool_use_id de Claude, itemId de Codex). */
@@ -96,18 +103,21 @@ type AgentEventBody =
       forTitle?: string;
       ts?: number;
     }
-  | { kind: "stream_set"; text: string; ts?: number }
+  /** Le texte ou la pensée qui s'écrit, redits en entier à qui ouvre la
+   * conversation au milieu d'une réponse. `ts` : l'heure du premier morceau. */
+  | { kind: "stream_set" | "thinking_set"; text: string; ts?: number }
   | { kind: "streaming"; text: string; ts?: number }
   | { kind: "started"; ts?: number }
-  /** tokens : sortie cumulée du tour (ticker « Ns · Nk tokens ») — éphémère, jamais journalisé */
-  | { kind: "heartbeat"; elapsedMs?: number; tokens?: number; ts?: number }
+  /** Signal de vie. `note` : ce que l'agent dit attendre (« nouvel essai 2/10 »),
+   * sur la ligne vivante du tour ; vide, elle l'efface. `tokens` : sortie cumulée
+   * du tour. Éphémère, jamais journalisé. */
+  | { kind: "heartbeat"; note?: string; elapsedMs?: number; tokens?: number; ts?: number }
   /**
-   * Verbe de rédaction (Claude content_block_start tool_use, input vide) :
-   * « Édite… / Exécute… » pendant que le modèle streame les arguments, AVANT
-   * le tool_update running (~780 ms mesurés). Éphémère — remplacé par le vrai
-   * outil, jamais journalisé ni rendu comme ligne du fil.
+   * L'agent écrit les arguments d'un outil, AVANT le tool_update running : 0,8 s
+   * pour une commande, une minute pour un fichier entier. `path` : ce fichier,
+   * dès que son nom est écrit. Éphémère — remplacé par le vrai outil.
    */
-  | { kind: "drafting"; tool: string; ts?: number }
+  | { kind: "drafting"; tool: string; path?: string; ts?: number }
   | {
       kind: "activity";
       id: string;
@@ -152,6 +162,10 @@ type AgentEventBody =
         oldText?: string; newText?: string;
         /** diff unifié (Codex — le protocole ne sépare pas avant/après) */
         unified?: string;
+        /** Fichier créé ou supprimé, quand l'agent le dit. */
+        change?: "add" | "delete";
+        /** Nom d'avant, pour un fichier déplacé. */
+        from?: string;
       }[];
       ts?: number;
     }
@@ -165,10 +179,14 @@ type AgentEventBody =
       detail?: string;
       input?: unknown;
       source?: string | null;
-      /** sortie tronquée à 64 KiB par le provider (longueur originale dans outputLength) */
+      /** Le serveur n'a gardé que le début et la fin d'une longue sortie. Sa
+       * taille entière, en octets et en lignes, est alors dite ici. */
       truncated?: boolean;
       outputLength?: number;
+      outputLines?: number;
       durationMs?: number;
+      /** Premier signe de cet appel (ms epoch) : `ts` suit, lui, le dernier. */
+      startedAt?: number;
       /** Activité multi-agent native Codex. Ces champs restent structurés afin
        * que le transcript puisse grouper les agents et suivre leur état. */
       agentActivity?: {
@@ -215,30 +233,9 @@ type AgentEventBody =
       } | null;
       ts?: number;
     }
-  | {
-      kind: "done";
-      ok: boolean;
-      result: string;
-      projectRoot?: string;
-      filesChanged?: string[];
-      /** ± par fichier contre le snapshot du tour (git numstat côté Rust) —
-       * même ensemble de chemins que filesChanged ; null = binaire. */
-      fileStats?: { path: string; add: number | null; del: number | null }[];
-      checkpoint?: { snapshotSha: string; filesChanged: string[]; endTree?: string | null };
-      /** durationMs : temps API préféré au temps mur (Claude, plan phase A) ;
-       * permissionDenials : nombre de refus du tour (détail déjà visible
-       * par outil via les notes de refus, pas ici). */
-      usage?: {
-        context: number;
-        output: number;
-        cost: number | null;
-        turns: number | null;
-        durationMs?: number;
-        permissionDenials?: number;
-      };
-      ts?: number;
-    }
-  | { kind: "error"; message: string }
+  | ({ kind: "done"; ok: boolean; result: string; status?: string } & TurnEndTrace)
+  /** `cause` : l'échec vient d'Atelier, son texte se traduit. */
+  | ({ kind: "error"; message: string; cause?: "app_closed" } & TurnEndTrace)
   /** Plan 057 — message inter-agents (jamais rendu comme bulle utilisateur). */
   | {
       kind: "agent_message";
@@ -287,6 +284,31 @@ export type ComputeJobEventBody = {
 };
 
 export type AgentEvent = AgentEventBody & { meta?: HarnessEventMeta | ProvisionalEventMeta };
+
+/** Ce que laisse un tour en finissant : réussi, arrêté ou en échec, l'agent a
+ * pu changer des fichiers. Voir `lib/chat/turnEnd.ts`. */
+export type TurnEndTrace = {
+  /** `true` : l'arrêt a été demandé. Absent : journal d'avant ce champ. */
+  stopped?: boolean;
+  projectRoot?: string;
+  filesChanged?: string[];
+  /** ± par fichier contre le snapshot du tour (git numstat côté Rust) —
+   * même ensemble de chemins que filesChanged ; null = binaire. */
+  fileStats?: { path: string; add: number | null; del: number | null }[];
+  checkpoint?: { snapshotSha: string; filesChanged: string[]; endTree?: string | null };
+  /** durationMs : temps API préféré au temps mur (Claude, plan phase A) ;
+   * permissionDenials : nombre de refus du tour (détail déjà visible
+   * par outil via les notes de refus, pas ici). */
+  usage?: {
+    context: number;
+    output: number;
+    cost: number | null;
+    turns: number | null;
+    durationMs?: number;
+    permissionDenials?: number;
+  };
+  ts?: number;
+};
 
 /** Choix d'approbation dynamique (Kimi, plan 046) : l'optionId fait
  * l'aller-retour OPAQUE — l'UI affiche `label`, renvoie `optionId` tel quel. */
@@ -352,6 +374,13 @@ export type ChatFileRef = {
   reply?: import("./docxReplyAsk").DocxReplyAsk;
 };
 
+/** Ce qu'une personne a permis pour tout un chat, sur une carte : sous
+ *  `atelier`, ce qu'Atelier garde pour tout agent ; sous le nom d'un agent, ses
+ *  règles à lui, écrites à sa façon. */
+export type PermissionGrants = Record<string, { rules?: string[]; directories?: string[] } | undefined>;
+/** L'accord que `forgetPermission` retire. */
+export type GrantId = { rule: string } | { directory: string };
+
 export type Thread = {
   id: string;
   projectRoot: string;
@@ -386,6 +415,11 @@ export type Thread = {
   delegue?: { specialisteId?: string; fil?: boolean; par?: string } | null;
   /** Quand ce fil enfant a rendu compte à son parent ; effacé à la suite. */
   rapportA?: string | null;
+  /** Réglages du chat, dont le mode choisi depuis son dernier message. */
+  lastTurn?: { permissionMode?: string };
+  /** Quand ce mode a été choisi, au cadenas, sur une carte ou par l'agent (ms). */
+  permissionModeAt?: number;
+  permissionGrants?: PermissionGrants;
   /** Bifurcation : portée par le fil, jamais par son titre. */
   fork?: {
     parentThreadId: string;
@@ -448,6 +482,10 @@ export async function connectSidecar(
   return connectSidecarAttempt(onMessage, onReconnect, onDisconnect, signal, false);
 }
 
+/** Au-delà, la tentative est abandonnée : un serveur figé accepte la connexion
+ *  sans jamais l'ouvrir, et aucune autre tentative ne partait. */
+const OPEN_TIMEOUT_MS = 10_000;
+
 async function connectSidecarAttempt(
   onMessage: Handler,
   onReconnect: ((ws: WebSocket) => void) | undefined,
@@ -481,9 +519,11 @@ async function connectSidecarAttempt(
   // flappe empilait sinon une closure (retenant la socket morte) par
   // reconnexion, pour toute la vie de l'app.
   let openAbort: (() => void) | null = null;
+  let openTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     await new Promise((res, rej) => {
       openAbort = () => rej(abortError());
+      openTimer = setTimeout(() => rej(new Error("connexion sidecar jamais ouverte")), OPEN_TIMEOUT_MS);
       ws.onopen = res;
       ws.onerror = rej;
       signal?.addEventListener("abort", openAbort, { once: true });
@@ -491,7 +531,10 @@ async function connectSidecarAttempt(
   } catch (error) {
     if (openAbort) signal?.removeEventListener("abort", openAbort);
     signal?.removeEventListener("abort", onAbort);
+    ws.close();
     throw error;
+  } finally {
+    clearTimeout(openTimer);
   }
   if (openAbort) signal?.removeEventListener("abort", openAbort);
   if (signal?.aborted) throw abortError();
@@ -506,8 +549,8 @@ async function connectSidecarAttempt(
   // présents ou non. Seules demandes automatiques — ensuite, uniquement sur
   // « Revérifier ». Redemandées à chaque reconnexion comme les autres.
   // `probe` : seuls Claude et Codex sont sondés ici (deux sous-commandes
-  // locales rapides) ; Kimi et Grok ouvrent un serveur ACP pour leur sonde,
-  // réservée aux Réglages et à « Revérifier ».
+  // locales rapides) ; la sonde de Kimi ouvre un serveur ACP, réservée aux
+  // Réglages et à « Revérifier ».
   ws.send(JSON.stringify({ type: "setupStatus", probe: ["claude", "codex", "opencode"] }));
   ws.send(JSON.stringify({ type: "environmentStatus" }));
   markBootMetric("wsReady");
@@ -548,6 +591,10 @@ export type SendOptions = {
   discussionDocument?: string;
   provider: string;
   prompt: string;
+  /** La commande tapée, à la fin de `prompt`, quand il porte autre chose qu'elle. */
+  typed?: string;
+  /** Objectif Codex que ce message fixe : posé quand l'agent a pris le message. */
+  goal?: string;
   inputs?: (
     | { type: "text"; text: string }
     | { type: "local_image"; path: string }
@@ -563,7 +610,11 @@ export type SendOptions = {
    * Indépendant du modèle et de l'effort. */
   fastMode?: boolean;
   permissionMode?: string;
+  /** Mode que reprendra le plan demandé. */
+  permissionModeBeforePlan?: string;
   mode?: "steer" | "queue";
+  /** Quand le message a été écrit (ms) : un mode choisi depuis l'emporte. */
+  writtenAt?: number;
   clientMessageId?: string;
   displayEvent?: UserDisplayEvent;
   /** Ce dont parle un message sans un mot : le titre provisoire du chat. */
@@ -605,6 +656,20 @@ export function sendPrompt(ws: WebSocket, t: SendOptions): boolean {
   }
 }
 
+const greetedThreads = new WeakMap<WebSocket, Set<string>>();
+
+/** L'historique d'un fil s'arrête à ce qui est fini : ce qui s'écrit en ce
+ * moment n'y est pas. Le serveur, prié de le redire, le fait sur le canal du
+ * direct, où rien ne le double. Une fois par fil et par connexion : ensuite,
+ * on a tout reçu. Un serveur plus ancien ne dit rien, comme avant. */
+export function greetThread(ws: WebSocket | null, threadId: string): void {
+  if (ws?.readyState !== SOCKET_OPEN) return;
+  const greeted = greetedThreads.get(ws) ?? new Set<string>();
+  if (greeted.has(threadId)) return;
+  greetedThreads.set(ws, greeted.add(threadId));
+  ws.send(JSON.stringify({ type: "clientHello", clientInstanceId: getClientInstanceId(), threadId }));
+}
+
 /** Reconcile a durable send receipt after reconnect without replaying the
  * provider request. Unknown ids are an explicit server answer, never an
  * instruction to resend an uncertain external effect. */
@@ -619,8 +684,8 @@ export function requestReceiptStatus(ws: WebSocket, clientMessageId: string): bo
 }
 
 export function requestCatalog(ws: WebSocket, projectRoot: string, provider?: string | null) {
-  // `provider` ajoute les commandes internes du CLI actif (Grok : compact,
-  // context, hooks-list…), absentes du disque et donc introuvables au scan.
+  // `provider` ajoute les commandes internes de l'agent actif, absentes du
+  // disque et donc introuvables au scan.
   ws.send(JSON.stringify({ type: "listCommands", projectRoot, provider: provider ?? undefined }));
   ws.send(JSON.stringify({ type: "listFiles", projectRoot }));
   // App.requestPlugins owns the Codex catalog and correlates its replies.
@@ -632,4 +697,4 @@ export function requestFileCatalog(ws: WebSocket, projectRoot: string) {
   ws.send(JSON.stringify({ type: "listFiles", projectRoot }));
 }
 
-export type Command = { name: string; source: string; path?: string };
+export type Command = { name: string; source: string; path?: string; description?: string | null };

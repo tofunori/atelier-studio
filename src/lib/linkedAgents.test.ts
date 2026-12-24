@@ -13,11 +13,17 @@ describe("parseLinkedAgentMention", () => {
       label: "OpenCode",
       task: "relis ceci",
     });
+    expect(parseLinkedAgentMention("Demande à @Antigravity, la figure 3")).toEqual({
+      provider: "antigravity",
+      label: "Antigravity",
+      task: "Demande à la figure 3",
+    });
   });
 
   it("does not confuse files, plugins or unknown mentions with agents", () => {
     expect(parseLinkedAgentMention("regarde @src/App.tsx")).toBeNull();
     expect(parseLinkedAgentMention("utilise @visualize")).toBeNull();
     expect(parseLinkedAgentMention("@Gemini réponds")).toBeNull();
+    expect(parseLinkedAgentMention("@Grok réponds")).toBeNull();
   });
 });

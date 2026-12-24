@@ -20,130 +20,10 @@ impl FakeCodex {
     pub fn new(mode: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("mode"), mode).unwrap();
-        let script = dir.path().join("codex");
-        crate::faux_programme::ecrire(&script, r#"#!/usr/bin/env python3
-import sys, os, json, time, threading
-root = os.path.dirname(__file__)
-mode = open(root + '/mode').read()
-with open(root + '/boots', 'a') as f: f.write(str(os.getpid()) + '\n')
-boots = len(open(root + '/boots').readlines())
-active_turn = False
-goal_reads = 0
-resumes = 0
-rewind_started_empty = False
-lock = threading.Lock()
-log = open(root + '/requests', 'a', buffering=1)
-def emit(value):
-    with lock: print(json.dumps(value), flush=True)
-def reply(req, result): emit({'id': req['id'], 'result': result})
-def note(method, tid='native', **params): emit({'method': method, 'params': {'threadId': tid, **params}})
-for line in sys.stdin:
-    req = json.loads(line)
-    log.write(json.dumps({'pid': os.getpid(), **req}) + '\n')
-    method = req.get('method')
-    p = req.get('params', {})
-    if method is None:
-        if mode == 'human-wait' and req.get('id') == 77:
-            note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
-        continue
-    if method == 'initialize':
-        if mode == 'init-hang': continue
-        if mode == 'slow-init': time.sleep(.12)
-        if mode == 'init-fail-first' and boots == 1:
-            emit({'id': req['id'], 'error': {'message': 'initialization failed'}})
-        else: reply(req, {})
-    elif method == 'initialized': pass
-    elif method == 'thread/goal/get':
-        goal_reads += 1
-        if mode == 'goal-store-error' or mode == 'goal-empty-always' or (mode == 'goal-empty-once' and goal_reads == 1):
-            message = 'failed to read thread: rollout /tmp/session.jsonl is empty' if mode != 'goal-store-error' else 'failed to read thread: permission denied'
-            emit({'id': req['id'], 'error': {'message': message}})
-            continue
-        reply(req, {'goal': {'objective':'snapshot','status':'active','timeUsedSeconds':10}})
-        note('thread/goal/updated', goal={'objective':'newer','status':'paused','timeUsedSeconds':11})
-    elif method == 'thread/goal/clear':
-        note('thread/goal/cleared')
-        reply(req, {})
-    elif method == 'never': pass
-    elif method == 'late':
-        threading.Timer(2.2, lambda req=req: reply(req, 'late')).start()
-    elif method == 'exit': sys.exit(1)
-    elif method == 'finish-then-exit':
-        reply(req, {})
-        note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
-        sys.exit(0)
-    elif method == 'thread/start' and mode.startswith('rewind'):
-        rewind_started_empty = True
-        reply(req, {'thread': {'id': 'new', 'turns': []}})
-    elif method == 'thread/fork' and mode == 'rewind-fail':
-        emit({'id': req['id'], 'error': {'message': 'fork refused'}})
-    elif method == 'thread/fork' and mode.startswith('rewind'):
-        before = req['params'].get('beforeTurnId')
-        turns = [] if before == 'first' else [{'id': 'first'}]
-        if mode == 'rewind-wrong-prefix': turns = []
-        reply(req, {'thread': {'id': 'new', 'turns': turns}})
-    elif method in ['thread/start', 'thread/resume']:
-        if method == 'thread/resume':
-            resumes += 1
-            if mode == 'rewind-race' and rewind_started_empty:
-                emit({'id': req['id'], 'error': {'message': 'no rollout found for thread id new'}})
-                continue
-            if mode == 'resume-empty-once' and resumes == 1:
-                emit({'id': req['id'], 'error': {'message': 'failed to read session metadata: rollout /tmp/session.jsonl is empty'}})
-                continue
-        thread_id = p.get('threadId', 'native') if mode == 'rewind-race' else 'native'
-        reply(req, {'thread': {'id': thread_id}, 'sandbox': {'type': 'readOnly'}})
-    elif method == 'thread/read' and mode.startswith('rewind'):
-        reply(req, {'thread': {'id': 'native', 'turns': [
-            {'id': 'first', 'status': 'completed', 'items': [{'type': 'userMessage'}, {'type': 'userMessage'}]},
-            {'id': 'second', 'status': 'inProgress' if mode == 'rewind-active' else 'completed', 'items': [{'type': 'userMessage'}]}]}})
-    elif method == 'thread/read' and mode == 'silent-completed':
-        reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'completed', 'items': [{'id':'m','type':'agentMessage','text':'OK'},{'id':'final','type':'agentMessage','text':'Recovered final'}]}]}})
-    elif method == 'thread/read' and mode == 'turn-hang-read-unavailable':
-        continue
-    elif method == 'thread/read':
-        reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'inProgress'}] if active_turn else []}})
-    elif method == 'turn/start':
-        turn_thread_id = 'new' if mode == 'rewind-race' else 'native'
-        if mode == 'start-delayed':
-            def start_later():
-                global active_turn
-                active_turn = True
-                note('turn/started', turn_thread_id, turn={'id': 'turn', 'status': 'inProgress'})
-            threading.Timer(.25, start_later).start()
-            continue
-        active_turn = True
-        note('turn/started', turn_thread_id, turn={'id': 'turn', 'status': 'inProgress'})
-        if mode == 'start-rpc-hang': continue
-        reply(req, {'turn': {'id': 'turn', 'status': 'inProgress'}})
-        if mode == 'goal-first-turn': note('thread/goal/updated', goal={'objective':'first turn','status':'active'})
-        if mode.startswith('turn-hang'): continue
-        if mode == 'turn-failed':
-            note('turn/completed', turn_thread_id, turn={'id': 'turn', 'status': 'failed', 'error': {'message': 'quota atteint'}})
-            continue
-        if mode == 'human-wait':
-            emit({'id':77,'method':'item/tool/requestUserInput','params':{'threadId':'native','turnId':'turn','questions':[]}})
-            continue
-        if mode == 'child-complete':
-            emit({'method':'codex/event/task_complete','params':{'msg':{'turn_id':'child'}}})
-            continue
-        note('item/agentMessage/delta', turn_thread_id, delta='OK')
-        note('item/completed', turn_thread_id, item={'id': 'm', 'type': 'agentMessage', 'text': 'OK'})
-        if mode == 'silent-completed': continue
-        if mode == 'legacy-final-missing':
-            emit({'method':'codex/event/task_complete','params':{'msg':{'turn_id':'turn','last_agent_message':'Recovered legacy final'}}})
-            continue
-        if mode in ['legacy-complete', 'legacy-and-native']:
-            emit({'method':'codex/event/task_complete','params':{'msg':{'turn_id':'turn','last_agent_message':'OK'}}})
-            if mode == 'legacy-complete': continue
-        note('turn/completed', turn_thread_id, turn={'id': 'turn', 'status': 'completed'})
-    elif method == 'turn/interrupt':
-        if mode == 'turn-hang-no-ack': continue
-        reply(req, {})
-        if mode == 'turn-hang-ack-only': continue
-        note('turn/completed', turn={'id': 'turn', 'status': 'interrupted'})
-    elif 'id' in req: reply(req, {'pid': os.getpid(), 'method': method})
-"#);
+        // Un lien, pas une copie : un `fork` d'un autre essai pendant l'écriture
+        // garderait le fichier ouvert, et il ne se lancerait pas (« Text file busy »).
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_codex.py");
+        std::os::unix::fs::symlink(script, dir.path().join("codex")).unwrap();
         Self { dir }
     }
     pub fn server(&self) -> CodexAppServer {
@@ -191,6 +71,23 @@ async fn simultaneous_requests_share_one_ready_initialization() {
     assert_eq!(requests[1]["method"], "initialized");
 }
 
+/// L'app-server ferme ses commandes quand son entrée se ferme. Tué, ou prévenu
+/// par un signal, il les laisse tourner seules (macOS).
+#[tokio::test]
+async fn a_closed_client_lets_codex_end_its_commands() {
+    for close in [true, false] {
+        let fake = FakeCodex::new("commande");
+        let server = fake.server();
+        server.request("ping", json!({})).await.unwrap();
+        if close {
+            server.close().await;
+        } else {
+            drop(server);
+        }
+        assert!(crate::agent_groups::commande_finie(&fake.dir.path().join("commande")).await);
+    }
+}
+
 #[tokio::test]
 async fn failed_initialization_can_retry_with_a_fresh_process() {
     let fake = FakeCodex::new("init-fail-first");
@@ -211,7 +108,7 @@ async fn failed_initialization_can_retry_with_a_fresh_process() {
 async fn initialization_timeout_closes_unready_connection_and_recovers() {
     let fake = FakeCodex::new("init-hang");
     let server = fake.server();
-    assert!(server.ensure().await.unwrap_err().contains("délai dépassé"));
+    assert!(server.ensure().await.unwrap_err().contains("n'a pas répondu à temps"));
     let old = server.current().unwrap();
     assert!(old.is_closed());
     assert!(old.state.lock().unwrap().pending.is_empty());
@@ -234,7 +131,7 @@ async fn expired_request_is_removed_and_late_reply_cannot_complete_another_reque
         .request("late", json!({}))
         .await
         .unwrap_err()
-        .contains("délai dépassé"));
+        .contains("n'a pas répondu à temps (late)"));
     assert!(server
         .current()
         .unwrap()
@@ -294,7 +191,7 @@ async fn process_exit_fails_pending_requests_then_allows_recovery() {
     let fake = FakeCodex::new("normal");
     let server = fake.server();
     let error = server.request("exit", json!({})).await.unwrap_err();
-    assert!(error.contains("terminé"), "{error}");
+    assert!(error.starts_with("Codex s'est arrêté avant d'avoir fini"), "{error}");
     assert_eq!(
         server.request("ping", json!({})).await.unwrap()["method"],
         "ping"
@@ -317,6 +214,7 @@ async fn terminal_notification_is_dispatched_before_eof_failure() {
                     .lock()
                     .unwrap()
                     .push(params["turn"]["status"].clone());
+                true
             }),
         )
         .await;
@@ -346,6 +244,7 @@ async fn bound_thread_requests_and_cleanup_never_migrate_to_replacement_process(
             "native",
             Arc::new(move |_, _| {
                 flag.store(true, Ordering::SeqCst);
+                true
             }),
         )
         .await;
@@ -367,12 +266,13 @@ async fn goal_observer_keeps_rpc_order_without_a_turn_handler() {
     let fake = FakeCodex::new("normal");
     let server = fake.server();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    server.set_goal_observer(Arc::new(move |method, params| { tx.send((method.to_string(), params.clone())).unwrap(); }));
+    server.set_observer(Arc::new(move |method, params| tx.send((method.to_string(), params.clone())).is_ok()));
     server.request("thread/goal/get", json!({"threadId":"native"})).await.unwrap();
     let first = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
     let second = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
-    assert_eq!(first.1["goal"]["objective"], "snapshot");
-    assert_eq!(second.1["goal"]["objective"], "newer");
+    // Une relecture se reconnaît : elle ne dit souvent rien de neuf.
+    assert_eq!((&first.1["goal"]["objective"], &first.1["relu"]), (&json!("snapshot"), &json!(true)));
+    assert_eq!((&second.1["goal"]["objective"], &second.1["relu"]), (&json!("newer"), &Value::Null));
     server.clear_handler("native").await;
     server.request("thread/goal/clear", json!({"threadId":"native"})).await.unwrap();
     let cleared = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();

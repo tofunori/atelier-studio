@@ -823,6 +823,9 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     if a.page != b.page {
         d["page"] = json!(b.page);
     }
+    if a.compat != b.compat {
+        d["compat"] = json!(b.compat);
+    }
     if a.table_styles != b.table_styles {
         d["table_styles"] = json!(b.table_styles);
     }
@@ -887,7 +890,7 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
             }
         }
     }
-    for key in ["notes", "headers", "authors", "other_parts", "page", "styles", "table_styles"] {
+    for key in ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles"] {
         if let Some(v) = d.get(key) {
             m[key] = v.clone();
         }

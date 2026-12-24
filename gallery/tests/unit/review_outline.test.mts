@@ -1,5 +1,5 @@
 // La liste de la revue : ce que dit chaque ligne, sous quel titre, et ce que
-// « Accepter la section » fait du texte. PIEGES_CONNUS §38.
+// « Accepter la section » fait du texte. PIEGES_CONNUS §39.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {fileURLToPath} from "node:url";

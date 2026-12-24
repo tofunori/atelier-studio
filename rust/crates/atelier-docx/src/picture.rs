@@ -4,8 +4,8 @@
 
 use crate::edit;
 use crate::float::{flat, like, settle, unframe};
-use crate::layout::{page_of, twips};
-use crate::model::{Sheet, flush_tables};
+use crate::layout::{Compat, page_of, twips};
+use crate::model::Sheet;
 use crate::moving::attr_edit;
 use crate::objects::{EMU_PX, max_docpr, nth_figure, picture_run, sniff};
 use crate::place::{Held, Kind, Load, Place, Seat, Shift, lay, lost};
@@ -143,7 +143,7 @@ fn emu(size: (f32, f32)) -> (u64, u64) {
 /// celle d'une légende.
 pub(crate) fn room(docx: &mut Docx, paragraph: &str) -> Result<(f32, f32)> {
     let sheet = docx.sheet()?;
-    let flush = flush_tables(docx)?;
+    let flush = Compat::of(docx)?.flush_tables();
     let (story, src) = docx.story_src(paragraph)?;
     let doc = xml::parse(&src)?;
     let paras = walk::paragraphs_in(&doc, &story.scope);

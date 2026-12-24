@@ -79,6 +79,13 @@ describe("setupEnvironment — relais WS", () => {
     expect(tools).toHaveLength(1);
     expect(tools[0].installUrl).toBeNull();
   });
+
+  it("un agent retiré qu'un ancien serveur annonce encore ne compte pas, même prêt", () => {
+    relaySidecarMessage(setupStatus([{ ...CLAUDE_READY, id: "grok", label: "Grok" }, CODEX_LOGGED_OUT]));
+    const s = setupEnvironmentSnapshot();
+    expect(s.providers?.map((p) => p.id)).toEqual(["codex"]);
+    expect(s.welcomeOpen).toBe(true);
+  });
 });
 
 describe("agentReady", () => {
@@ -209,8 +216,8 @@ describe("commandes : Homebrew d'abord, binaires résolus", () => {
     expect(withResolvedBinary("codex login", "/Applications/My Tools/codex"))
       .toBe("'/Applications/My Tools/codex' login");
     // autre binaire, ou chemin inconnu : inchangée
-    expect(withResolvedBinary("grok login", "/usr/local/bin/kimi")).toBe("grok login");
-    expect(withResolvedBinary("grok login", null)).toBe("grok login");
+    expect(withResolvedBinary("codex login", "/usr/local/bin/kimi")).toBe("codex login");
+    expect(withResolvedBinary("codex login", null)).toBe("codex login");
   });
 
   it("shellQuote n'entoure que ce qui doit l'être", () => {

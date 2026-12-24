@@ -283,6 +283,7 @@ dependencies = [
  "flate2",
  "fs2",
  "hex",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

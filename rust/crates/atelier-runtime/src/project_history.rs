@@ -166,7 +166,7 @@ fn valid_hex(value: &str, min: usize, max: usize) -> bool {
 }
 
 /// Arbre de fin d'un tour ancien (antérieur à `endTree` dans le journal des
-/// tours) : relu dans le `done` du fil qui porte son point de reprise.
+/// tours) : relu dans la fin de tour du fil qui porte son point de reprise.
 async fn turn_end_tree(state: &AppState, reference: &Value) -> Option<String> {
     let turn = reference.get("turn")?;
     if let Some(end) = turn.get("end").and_then(Value::as_str).filter(|s| valid_hex(s, 4, 64)) {
@@ -182,7 +182,7 @@ async fn turn_end_tree(state: &AppState, reference: &Value) -> Option<String> {
     events
         .iter()
         .find(|event| {
-            event.get("kind").and_then(Value::as_str) == Some("done")
+            crate::send::fin::est_une_fin(event)
                 && event.pointer("/checkpoint/snapshotSha").and_then(Value::as_str) == Some(sha)
                 && turn_id.is_none_or(|turn| {
                     event.pointer("/meta/turnId").and_then(Value::as_str).is_none_or(|t| t == turn)

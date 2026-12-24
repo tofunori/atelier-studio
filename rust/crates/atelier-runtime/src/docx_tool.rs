@@ -350,9 +350,10 @@ enum Shown<'a> {
 /// Figures et dessins d'un paragraphe, dans l'ordre de la page. Les zones de
 /// texte qui flottent sur un paragraphe fait d'une seule figure se dessinent
 /// sur elle ; les autres dessins suivent, à part (`drawings` : hors en-têtes
-/// et pieds, dont les filets et logos ne sont pas des figures).
-fn shown_in<'a>(p: &'a atelier_docx::model::Para, page: Option<&atelier_docx::layout::Page>, drawings: bool) -> Vec<Shown<'a>> {
-    let lone = atelier_docx::shapes::lone_figure(p, page);
+/// et pieds, dont les filets et logos ne sont pas des figures). `before` :
+/// l'espace avant que montre le paragraphe.
+fn shown_in<'a>(p: &'a atelier_docx::model::Para, before: f32, page: Option<&atelier_docx::layout::Page>, drawings: bool) -> Vec<Shown<'a>> {
+    let lone = atelier_docx::shapes::lone_figure(p, before, page);
     let on_figure = |s: &atelier_docx::shapes::Shape| lone.is_some() && s.floats() && !s.page_y;
     let mut out: Vec<Shown> = Vec::new();
     for (i, seg) in p.segments.iter().enumerate().filter(|(_, s)| s.media.is_some()) {
@@ -423,13 +424,16 @@ fn images(path: &Path, req: &Value, pdf_tool: Option<&Path>) -> Result<Value, St
     let (from, to) = (usize_arg(req, "from").unwrap_or(0), usize_arg(req, "to").unwrap_or(usize::MAX));
     let start = usize_arg(req, "start").unwrap_or(1).max(1);
     let page = model.page.as_ref();
-    let body = model.paragraphs.iter().map(|p| (p, true));
-    let notes = model.notes.iter().flat_map(|n| n.paragraphs.iter()).map(|p| (p, true));
-    let heads = model.headers.iter().flat_map(|h| h.paragraphs.iter()).map(|p| (p, false));
+    let body = std::iter::once((&model.paragraphs, true));
+    let notes = model.notes.iter().map(|n| (&n.paragraphs, true));
+    let heads = model.headers.iter().map(|h| (&h.paragraphs, false));
     let all: Vec<(usize, &atelier_docx::model::Para, Shown)> = body
         .chain(notes)
         .chain(heads)
-        .flat_map(|(p, drawings)| shown_in(p, page, drawings).into_iter().map(move |s| (p, s)))
+        .flat_map(|(list, drawings)| {
+            let spaces = atelier_docx::spaces::shown(list, model.compat.sums);
+            list.iter().zip(spaces).flat_map(move |(p, [before, _])| shown_in(p, before, page, drawings).into_iter().map(move |s| (p, s)))
+        })
         .enumerate()
         .map(|(i, (p, s))| (i + 1, p, s))
         .collect();
