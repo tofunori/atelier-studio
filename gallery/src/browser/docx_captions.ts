@@ -188,13 +188,18 @@ function createDocxCaptionsApi() {
   const COUNTED = new Set(["seq", "ref", "styleref"]);
   const counted = (s: Seg) => live(s) && (s.tag !== undefined || (s.kind === "field" && COUNTED.has(s.label || "")));
   /** Un numéro ne va pas plus loin (« Extended Data Fig. 12 »). */
-  const LONG = 60;
-  /** Les morceaux de `now` dont le numéro n'est plus celui qu'on lisait dans
-   *  `was`, le même paragraphe avant le geste, où il pouvait être tapé à la
-   *  main. Autour des numéros rien n'a changé ; si le texte aussi a changé,
-   *  aucun. Un renvoi qu'on vient d'ajouter n'en est pas un. */
-  function recounted(was: string, now: Para): number[] {
-    const pieces: { text: string; seg?: number }[] = [];
+  const LONG = 40;
+  /** Les numéros que Word tient dans ce paragraphe, et leur morceau. */
+  const tally = (p: Para) => p.segments.flatMap((s, seg) => (counted(s) ? [{ seg, n: s.tag ?? s.text }] : []));
+  /** Les morceaux de `now` dont le numéro n'est plus celui qu'il avait dans
+   *  `was`, le même paragraphe avant le geste. S'il a gagné ou perdu des
+   *  numéros, ils se lisent dans son texte d'alors, où ils pouvaient être tapés
+   *  à la main : autour d'eux rien n'a changé, sinon aucun. Un renvoi qu'on
+   *  vient d'ajouter n'en est pas un. */
+  function recounted(was: Para, now: Para): number[] {
+    const had = tally(was), has = tally(now);
+    if (had.length === has.length) return has.filter((x, k) => x.n !== had[k].n).map((x) => x.seg);
+    const pieces: { text: string; seg?: number }[] = [], said = was.text;
     const words = (text: string) => {
       const last = pieces[pieces.length - 1];
       if (last && last.seg === undefined) last.text += text; else if (text) pieces.push({ text });
@@ -205,16 +210,16 @@ function createDocxCaptionsApi() {
       words(s.text.slice(0, s.text.length - n.length));
       if (n) pieces.push({ text: n, seg });
     });
-    const dead = new Set<string>();
-    /** Lit la pièce `k` et les suivantes au caractère `at` de `was` ; `null` : elles n'y sont pas. */
+    const dead = new Set<number>();
+    /** Lit la pièce `k` et les suivantes au caractère `at` de `said` ; `null` : elles n'y sont pas. */
     const read = (k: number, at: number): number[] | null => {
-      if (k === pieces.length) return at === was.length ? [] : null;
-      const { text, seg } = pieces[k], here = `${k}:${at}`;
+      if (k === pieces.length) return at === said.length ? [] : null;
+      const { text, seg } = pieces[k], here = k * (said.length + 1) + at;
       if (dead.has(here)) return null;
-      let out = was.startsWith(text, at) ? read(k + 1, at + text.length) : null;
+      let out = said.startsWith(text, at) ? read(k + 1, at + text.length) : null;
       // Un autre numéro : tout ce qui précède les mots qui le suivent.
-      for (let to = at; !out && seg !== undefined && to <= Math.min(was.length, at + LONG); to++) {
-        if (pieces[k + 1] ? !was.startsWith(pieces[k + 1].text, to) : to < was.length) continue;
+      for (let to = at; !out && seg !== undefined && to <= Math.min(said.length, at + LONG); to++) {
+        if (pieces[k + 1] ? !said.startsWith(pieces[k + 1].text, to) : to < said.length) continue;
         const rest = read(k + 1, to);
         out = rest && (to > at ? [seg, ...rest] : rest);
       }
@@ -519,7 +524,7 @@ function createDocxCaptionsApi() {
       const old = older(prev.paragraphs, m.paragraphs, host.rootOf);
       for (const k of fresh) {
         const p = old(k);
-        if (p) for (const seg of recounted(p.text, m.paragraphs[k])) flash(k, seg);
+        if (p) for (const seg of recounted(p, m.paragraphs[k])) flash(k, seg);
       }
     }
 

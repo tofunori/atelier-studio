@@ -243,6 +243,26 @@ fn ce_qui_ne_se_cite_pas() {
 }
 
 #[test]
+fn une_legende_effacee_ne_se_cite_plus() {
+    // Le texte s'en va, et le signet, vide, reste dans son paragraphe.
+    let erase = json!({"op": "delete_range", "paragraph": "p2", "start": 0, "to": "p2", "end": 13});
+    let known = |d: &Docx| d.clone().model().unwrap().paragraphs[2].anchors.clone();
+    let start = three();
+    assert_eq!(known(&start), ["_Ref1"]);
+    let mut now = done(&start, &erase).0;
+    assert!(now.document_xml().contains(r#"w:name="_Ref1""#));
+    assert_eq!(known(&now), [""; 0]);
+    play(&mut now, json!({"op": "insert", "paragraph": "p2", "at": 0, "with": "Neuf."}), false, "Thierry");
+    assert_eq!(known(&now), [""; 0]);
+    // Barrée, elle est encore là.
+    let mut now = start.clone();
+    play(&mut now, erase, true, "Thierry");
+    assert_eq!(known(&now), ["_Ref1"]);
+    play(&mut now, json!({"op": "accept_all"}), false, "Thierry");
+    assert_eq!(known(&now), [""; 0]);
+}
+
+#[test]
 fn le_journal_rejoue_le_meme_renvoi() {
     history::set_root(std::env::temp_dir().join(format!("atelier-docx-renvoyer-{}", std::process::id())));
     let dir = tempfile::tempdir().unwrap();
