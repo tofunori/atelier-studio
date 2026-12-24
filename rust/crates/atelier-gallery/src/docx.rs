@@ -57,6 +57,10 @@ pub struct OpBody {
     delta: bool,
 }
 
+/// Une retouche peut porter des images déposées ou collées, en base64 : 48 Mo
+/// d'images par geste (`docx_studio.ts` prévient au-delà).
+pub const OP_MAX_BYTES: usize = 64 * 1024 * 1024 + 64 * 1024;
+
 // ------------------------------------------------------------ séances
 
 pub(crate) type Shared = Arc<Mutex<Session>>;
@@ -654,10 +658,12 @@ pub async fn stat(State(state): State<AppState>, headers: HeaderMap, Query(q): Q
 pub struct DraftBody {
     path: String,
     comment: u32,
+    /// L'instant du brouillon que la page montrait.
+    at: Option<u64>,
 }
 
-/// `POST /docx/draft/clear` — `{path, comment}` : le brouillon de l'agent a
-/// été envoyé (sous le nom de l'utilisateur) ou écarté.
+/// `POST /docx/draft/clear` — `{path, comment, at}` : le brouillon de l'agent a
+/// été envoyé (sous le nom de l'utilisateur) ou écarté. Un plus récent reste.
 pub async fn clear_draft(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<DraftBody>) -> impl IntoResponse {
     if !request_allowed(&headers, &state) {
         return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
@@ -666,7 +672,7 @@ pub async fn clear_draft(State(state): State<AppState>, headers: HeaderMap, Json
         Ok(p) => p,
         Err(r) => return r,
     };
-    match tokio::task::spawn_blocking(move || atelier_docx::drafts::clear(&path, body.comment)).await {
+    match tokio::task::spawn_blocking(move || atelier_docx::drafts::clear_until(&path, body.comment, body.at.unwrap_or(u64::MAX))).await {
         Ok(Ok(had)) => (StatusCode::OK, Json(json!({"ok": true, "cleared": had}))).into_response(),
         Ok(Err(e)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.0),
         Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -698,10 +704,10 @@ pub async fn op(State(state): State<AppState>, headers: HeaderMap, Json(body): J
             let found = crate::zotero::notices(&zotero, &keys).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
             atelier_docx::cite::fill(&mut body.op, &found).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.0))?;
         }
-        // Les figures se lisent dans le projet : chemin d'origine.
-        let raw = body.op.to_string();
-        let images = raw.contains("\"insert_image\"") || raw.contains("\"replace_image\"");
-        if body.delta && sessions_enabled() && !images {
+        // De même, une figure du projet est lue ici ; une image déposée ou
+        // collée arrive avec ses octets.
+        atelier_docx::picture::fill(&mut body.op, &mut |rel| read_figure(&root, rel)).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.0))?;
+        if body.delta && sessions_enabled() {
             let s = session_for(&path).map_err(|e| (refusal(&e), e.0))?;
             let mut g = lock_session(&s);
             let a = g.apply(body.revision.as_deref(), &body.op, body.tracked, &sig).map_err(|e| (refusal(&e), e.0))?;
@@ -712,8 +718,7 @@ pub async fn op(State(state): State<AppState>, headers: HeaderMap, Json(body): J
             return Ok(json!({"ok": true, "result": a.result, "revision": a.revision, "delta": delta}));
         }
         let revision = disk_revision(&path, body.revision.clone());
-        let mut op: Op = serde_json::from_value(body.op.clone()).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("retouche illisible : {e}")))?;
-        op.load_images(&mut |rel| read_figure(&root, rel)).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.0))?;
+        let op: Op = serde_json::from_value(body.op.clone()).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("retouche illisible : {e}")))?;
         let origin = Origin { source: "panneau", author: &sig.author, label: op.label() };
         // Une retouche qui vise un commentaire ou un suivi par son
         // identifiant passe sur une révision plus récente si sa cible n'a

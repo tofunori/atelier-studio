@@ -131,14 +131,20 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   .pdfmode #left{display:none}
   #split{flex:1;display:flex;min-height:0;position:relative}
   #left{position:relative;width:50%;display:flex;flex-direction:column;border-right:1px solid var(--border);min-width:0;background:var(--surface-app,var(--bg))}
-  #right{flex:1;overflow:auto;background:var(--surface-canvas,var(--card2));position:relative;scrollbar-gutter:stable}
+  /* `overflow-anchor:none` : la Lecture et le PDF tiennent eux-mêmes leur place
+     (reading_place.ts, pdf_sync.ts), de la même façon dans WebKit, qui ne le
+     fait pas, et dans Chromium. */
+  #right{flex:1;overflow:auto;overflow-anchor:none;background:var(--surface-canvas,var(--card2));position:relative;scrollbar-gutter:stable}
+  #right.pdf-paged:not(.reading){overflow-y:scroll}
   /* défaut éditeur seul (pas de split) — appliqué avant le rendu, sans flash */
   html.tex-editor-only #right{display:none}
   html.tex-editor-only #left{width:100%;border-right:none}
   /* Lecture seule : la prose prend tout le cadre. Le segment de vues promet
      trois états — celui-ci doit être une vraie vue, pas une moitié d'écran. */
   html.tex-read-only #left{display:none}
-  html.tex-read-only #right{width:100%}
+  /* `!important` : le volet du PDF fermé porte `display:none` sur lui. La
+     Lecture s'y montre quand même, et le PDF le reste ensuite. */
+  html.tex-read-only #right{display:block!important;width:100%}
   /* La barre d'état est un instrument d'ÉDITION (Ln/Col, wrap, compile) : en
      Lecture elle ne décrit plus rien de visible — elle sort avec l'éditeur. */
   html.tex-read-only #statusbar{display:none}
@@ -187,7 +193,9 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
     --review-add-word:color-mix(in srgb,var(--review-ok) 15%,transparent);--review-add-under:color-mix(in srgb,var(--review-ok) 45%,transparent);
     --review-del-word:color-mix(in srgb,var(--review-cut) 11%,transparent);--review-del-ink:color-mix(in srgb,var(--review-cut) 70%,var(--txt,#d8d3c8))}
   .cm-editor.atelier-unified-review.cm-merge-b .cm-changedLine{background:transparent;box-shadow:inset 2px 0 0 var(--review-add-rule)}
+  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedLine.atelier-blank-edge{box-shadow:none}
   .cm-editor.atelier-unified-review .cm-deletedChunk{background:transparent;padding:0;box-shadow:inset 2px 0 0 var(--review-del-rule)}
+  .cm-editor.atelier-unified-review .cm-deletedLine:last-child:not(:first-child)>del>br:only-child{display:none}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine{padding:0 14px 0 10px;color:var(--text-muted,var(--muted))}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine *{color:inherit!important;font-weight:inherit!important}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine>del{opacity:1}
@@ -216,7 +224,7 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
            box-shadow:0 0 0 .5px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.10)}
   :root:not([data-scheme="light"]) .pdfpage{box-shadow:0 0 0 .5px rgba(255,255,255,.05),0 2px 4px rgba(0,0,0,.30),0 12px 32px rgba(0,0,0,.45)}
   :root:not([data-scheme="light"]) .pdfpage canvas{filter:brightness(.93) contrast(.98)}
-  .pdfpage canvas{display:block}
+  .pdfpage canvas{display:block;width:100%;height:100%}
   /* Zoom ou redimensionnement en cours : pages étirées en attendant le rendu net. */
   #right.pdf-stretching .pdfpage .textLayer,#right.pdf-stretching #marker{visibility:hidden}
   /* Repère SyncTeX : voile d'accent et filet de 2 px, apparition et extinction en fondu. */
@@ -619,8 +627,8 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
       transition:none}
   }
 
-  /* barre de coupe : bouton (zone de clic élargie, barre visible en ::before) —
-     un clic déplie le texte supprimé en barré au début du bloc */
+  /* barre de coupe : bouton (zone de clic élargie, barre visible en ::before),
+     une par bloc ; un clic déplie, barrés et à leur place, les textes supprimés */
   .tr-cut{position:absolute;left:-19px;top:.14em;width:13px;height:1.4em;
     cursor:pointer;opacity:.85;background:none;border:0;padding:0}
   .tr-cut::before{content:"";position:absolute;left:5px;top:.14em;bottom:.11em;width:3px;
@@ -686,22 +694,38 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
    page web. Colonne de 72 caractères, justifiée avec césure, alinéas,
    sections numérotées, citations résolues avec fiche au clic, notes en marge,
    vraies figures, équations numérotées. Aucune couleur d'accent dans la prose. */
-#texread{max-width:72ch;position:relative;counter-reset:tex-sec tex-sub tex-subsub}
+#texread{max-width:72ch;position:relative}
 #texread p,#texread li{text-align:justify;hyphens:auto;-webkit-hyphens:auto;text-wrap:pretty}
 #texread p{margin:0 0 6px}
 #texread p + p{text-indent:1.5em}
-#texread h2:not([data-nonum]){counter-increment:tex-sec;counter-reset:tex-sub tex-subsub}
-#texread h3:not([data-nonum]){counter-increment:tex-sub;counter-reset:tex-subsub}
-#texread h4:not([data-nonum]){counter-increment:tex-subsub}
-#texread h2:not([data-nonum])::before{content:counter(tex-sec);display:inline-block;min-width:1.8em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
-#texread h3:not([data-nonum])::before{content:counter(tex-sec) "." counter(tex-sub);display:inline-block;min-width:2.6em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
-#texread h4:not([data-nonum])::before{content:counter(tex-sec) "." counter(tex-sub) "." counter(tex-subsub);display:inline-block;min-width:3.4em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
-#texread .tex-nonum-doc ~ :is(h2,h3,h4)::before{content:none}
+/* Le numéro d'un titre vient du lecteur (reading_render.ts), qui connaît les
+   chapitres, les annexes et ce que dit le .aux ; un titre étoilé n'en a pas. */
+#texread :is(h1,h2,h3,h4)[data-num]::before{content:attr(data-num);display:inline-block;box-sizing:border-box;padding-right:.5em;font-weight:400;color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
+#texread h1[data-num]::before{min-width:1.3em}
+#texread h2[data-num]::before{min-width:1.8em}
+#texread h3[data-num]::before{min-width:2.6em}
+#texread h4[data-num]::before{min-width:3.4em}
+#texread h1.tex-chapter{text-align:left}
+#texread h1.tex-chapter:not(:first-child){margin-top:56px}
+/* Le reste du texte garde la forme du PDF : listes l'une dans l'autre, puces
+   écrites à la main, citations, code. */
+#texread li > :is(ul,ol){margin:4px 0 0}
+#texread li > p{margin:4px 0 0}
+#texread ol ol:not([type]){list-style-type:lower-alpha}
+#texread ol ol ol:not([type]){list-style-type:lower-roman}
+#texread li.tex-labelled{list-style:none}
+#texread .tex-flush{text-indent:0}
+#texread .tex-quote{padding-inline:2em}
+#texread .tex-center{text-align:center;text-indent:0}
+#texread .tex-verb{margin:12px 0;padding:12px 16px;border-radius:6px;background:var(--tr-code,rgba(255,255,255,.06));text-align:left;text-indent:0;hyphens:none;-webkit-hyphens:none}
+#texread .tex-verb code{padding:0;background:none;white-space:pre-wrap;overflow-wrap:anywhere}
+#texread .tex-sc{font-variant-caps:small-caps}
+#texread :is(sup,sub){line-height:0}
 #texread .tex-cite{color:inherit;font-variant:normal;font-size:1em;text-decoration:none;cursor:pointer;
   border-bottom:1px solid color-mix(in srgb,var(--tr-fg,var(--txt)) 18%,transparent);transition:background-color 120ms ease-out,border-color 120ms ease-out}
 #texread .tex-cite:hover,#texread .tex-cite:focus-visible,#texread .tex-cite.open{background:var(--tr-code);border-bottom-color:color-mix(in srgb,var(--tr-fg,var(--txt)) 45%,transparent);outline:none}
 #texread .tex-cite.unresolved{color:var(--tr-muted,var(--muted));border-bottom-style:dashed}
-#texread .tex-ref{display:inline;padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;border-bottom:1px solid color-mix(in srgb,var(--tr-fg,var(--txt)) 18%,transparent)}
+#texread .tex-ref{display:inline;padding:0;border:0;background:none;font:inherit;line-height:1.2;color:inherit;cursor:pointer;border-bottom:1px solid color-mix(in srgb,var(--tr-fg,var(--txt)) 18%,transparent)}
 #texread .tex-ref:hover,#texread .tex-ref:focus-visible{border-bottom-color:color-mix(in srgb,var(--tr-fg,var(--txt)) 45%,transparent);outline:none}
 #texread sup.tex-fn{font-family:var(--ui-font);font-size:.68em;font-weight:500;line-height:0;margin-left:1px;color:var(--tr-head2,var(--muted));cursor:default;font-variant-numeric:tabular-nums}
 #texread .tex-unsupported{white-space:normal;overflow-wrap:anywhere;color:var(--tr-fg,#e6e8ec);font-size:.85em}
@@ -720,7 +744,29 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 #texread .tex-eq{display:block;position:relative}
 #texread .tex-eq .katex-display{padding-right:48px}
 #texread .tex-eqno{position:absolute;right:0;top:50%;transform:translateY(-50%);font:400 12px/1 var(--ui-font);color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
+/* Un align porte un numéro par ligne, que KaTeX pose : au même bord, du même trait. */
+#texread .tex-eqrows .katex-html{width:max-content;min-width:100%}
+#texread .tex-eqrows .katex-html > .tag{right:-48px}
+#texread .tex-eqrows .tag .mord{font:400 12px/1 var(--ui-font);color:var(--tr-muted,var(--muted));font-variant-numeric:tabular-nums}
 #texread .katex-display{overflow-x:auto;overflow-y:hidden;padding:5px 0}
+/* Chaque bloc est indépendant de ses voisins : quand l'un d'eux raccourcit (un
+   paragraphe réécrit, une image introuvable), WebKit remettait en page presque
+   tous les suivants (PIEGES_CONNUS §35). Les blancs qui sortaient d'un bloc, une
+   puce ou une équation au bord, sont donc portés par lui (reading.ts). */
+#texread > :is(p,ul,ol,figure):not(:empty){display:flow-root;width:100%;box-sizing:border-box}
+#texread > :is(ul,ol){margin-top:4px}
+#texread > :is(ul,ol) > li:first-child{margin-top:0}
+#texread > :is(ul,ol) > li:last-child{margin-bottom:0}
+#texread > .eq-first{margin-top:14px}
+#texread > p.eq-last{margin-bottom:14px}
+#texread .katex-display.eq-first{margin-top:0}
+#texread .katex-display.eq-last{margin-bottom:0}
+/* Loin de l'écran, un bloc attend son tour : sa hauteur est écrite, et le
+   navigateur ne fait rien de son contenu (reading_rest.ts). WebKit donne quand
+   même un style à ce qu'il ne met pas en page : les formules, très découpées,
+   sortent tout à fait. */
+#texread > .tr-rest{content-visibility:auto}
+#texread > .tr-rest .katex{display:none}
 /* Notes : en marge quand la place le permet (reading.ts), sinon en fin de document. */
 #texread .tex-notes{margin-top:36px;padding-top:12px;border-top:1px solid var(--tr-line,var(--border));font:400 12px/1.5 var(--ui-font);color:var(--tr-muted,var(--muted))}
 #texread .tex-notes ol{margin:0;padding-left:20px}
@@ -756,7 +802,12 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
    pose --font-height et --scale-x sur chaque span, pdf_sync.ts pose
    --total-scale-factor sur la couche. Sans ces règles la sélection du volet PDF
    ne couvrait pas les mots sélectionnés. */
-.pdfpage .textLayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
+.pdfpage .textLayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size));--scale-round-x:.01px;--scale-round-y:.01px}
+/* Une page en paysage (pdflscape) est une page droite qu'on affiche tournée : sa
+   couche de texte tourne avec elle. */
+.pdfpage .textLayer[data-main-rotation="90"]{transform:rotate(90deg) translateY(-100%)}
+.pdfpage .textLayer[data-main-rotation="180"]{transform:rotate(180deg) translate(-100%,-100%)}
+.pdfpage .textLayer[data-main-rotation="270"]{transform:rotate(270deg) translateX(-100%)}
 .pdfpage .textLayer > :not(.markedContent),
 .pdfpage .textLayer .markedContent span:not(.markedContent){--font-height:0;font-size:calc(var(--text-scale-factor) * var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .pdfpage .textLayer .markedContent{display:contents}
@@ -842,6 +893,10 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 @keyframes texr-turn{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.atelier-annotation-number.is-busy,.texr-spin,.texr-block{animation:none}}
 .texread-annotation-number{position:absolute;z-index:6}
+/* Pendant qu'on choisit du texte, ce qui flotte dessus ou à côté laisse passer
+   la souris (prose_selection.ts) : sinon la sélection file au bout du document,
+   et le plan se déplie sur la ligne visée. */
+html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.texread-annotation-number,.tex-sidenote:not(.choosing)){pointer-events:none}
 /* Notes de l'agent (agent_notes.ts) : pastille pleine grise, ses mots et
    ceux de Thierry en fil sous la note, aucune couleur de plus. */
 .atelier-annotation-number.is-agent{--annotation-number-bg:var(--fill-primary,var(--card2));--annotation-number-ink:var(--text-secondary,var(--txt));box-shadow:none}
@@ -1335,7 +1390,8 @@ html.tex-read-only #msBar{display:none}
 
 /* Couche des annotations sur le PDF de la vue scindée (pdf_note_layer.ts) :
    cachée pendant l'étirement du zoom, comme la couche texte. */
-.pdfpage .atelier-note-layer{position:absolute;inset:0;z-index:3;pointer-events:none}
+/* Le numéro d'une pastille ne se copie pas avec le texte qui passe d'une page à l'autre. */
+.pdfpage .atelier-note-layer{position:absolute;inset:0;z-index:3;pointer-events:none;-webkit-user-select:none;user-select:none}
 .pdfpage .atelier-note-layer .atelier-note-pin{pointer-events:auto}
 .pdfpage .atelier-note-veil.is-under{background:transparent}
 .pdfpage .atelier-note-veil.is-strike{background:linear-gradient(transparent 46%,rgb(var(--note-ink)) 46%,rgb(var(--note-ink)) 58%,transparent 58%);box-shadow:none}

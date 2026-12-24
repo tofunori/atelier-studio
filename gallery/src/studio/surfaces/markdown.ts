@@ -6,6 +6,7 @@ import {
 } from "../features/markdown";
 import {
   attachEditorSelection,
+  createDocumentDisk,
   createDocumentSession,
   createDraftKeeper,
   formatDraftTime,
@@ -13,6 +14,7 @@ import {
   keys,
   type StudioEditor,
   type StudioEditorFactory,
+  watchDisk,
 } from "../core";
 
 export interface MarkdownSurfaceDependencies {
@@ -27,12 +29,6 @@ export interface MarkdownSurface {
   getEditor(): StudioEditor | null;
   load(): Promise<void>;
   save(): Promise<boolean>;
-}
-
-interface MarkdownCodeResponse {
-  text?: string;
-  mtime?: number;
-  error?: string;
 }
 
 export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependencies): MarkdownSurface {
@@ -92,26 +88,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     if (session) return session;
     if (!path) throw new Error("No editable Markdown path");
     session = createDocumentSession({
-      read: async () => {
-        const response = await win.fetch(`/code?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as MarkdownCodeResponse;
-        if (result.error || typeof result.text !== "string") throw new Error(result.error || "Invalid Markdown response");
-        return {text: result.text, mtime: Number(result.mtime)};
-      },
-      stat: async () => {
-        const response = await win.fetch(`/statfile?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as {mtime?: number};
-        const mtime = Number(result.mtime);
-        return Number.isFinite(mtime) ? mtime : null;
-      },
-      write: async (text, mtime) => {
-        const response = await win.fetch("/codesave", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path, text, mtime}),
-        });
-        return response.json();
-      },
+      ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
       getText: () => editor?.getValue() || preview.source(),
       applyText: (text) => {
         preview.render(text);
@@ -123,9 +100,14 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
         // GAL-27 : au repos rien ne s'affiche ; l'heure d'enregistrement reste discrète
         const at = () => new Date().toLocaleTimeString("fr-CA", {hour: "2-digit", minute: "2-digit"});
         if (event.kind === "loaded") setState("saved", "");
-        else if (event.kind === "saved") setState("saved", `Enregistré à ${at()}`);
+        else if (event.kind === "saved") {
+          // Des mots tapés pendant l'écriture restent à enregistrer.
+          if (session!.state.dirty) setState("dirty", "Modifié");
+          else setState("saved", `Enregistré à ${at()}`);
+        }
         else if (event.kind === "external-reload") setState("saved", `Rechargé depuis le disque à ${at()}`);
-        else if (event.kind === "conflict") setState("conflict", "Conflit : le fichier a changé sur le disque — recharger, ou réenregistrer pour l’écraser");
+        else if (event.kind === "conflict") setState("conflict", event.mtime === 0 ? event.message
+          : "Conflit : le fichier a changé sur le disque — recharger, ou réenregistrer pour l’écraser");
         else if (event.kind === "error") setState("conflict", event.message);
       },
     });
@@ -177,10 +159,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     toggleMode: () => preview.setMode(preview.mode() === "prev" ? "split" : "prev"),
     escape: () => preview.clearSelection(),
   });
-  win.setInterval(() => {
-    if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (path) void ensureSession().pollOnce();
-  }, 2000);
+  watchDisk(win, () => { if (path) void ensureSession().pollOnce(); });
   const load = async (): Promise<void> => {
     if (!path) {
       try {

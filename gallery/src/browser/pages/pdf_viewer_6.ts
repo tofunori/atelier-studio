@@ -523,7 +523,16 @@ async function main(){
       const base = (await textCache.page(n)).getViewport({scale: 1});
       return {width: base.width, height: base.height};
     },
+    // renvoi vers le .tex : le texte et la place de chaque morceau sur la page affichée
+    pageText:async (n) => {
+      if (n < 1 || n > pdf.numPages) return null;
+      const [{tc}, page] = await Promise.all([textCache.text(n), textCache.page(n)]);
+      return {page: n, items: tc.items, view: page.getViewport({scale: 1}).transform};
+    },
   };
+  // En pixels entiers : sinon le navigateur étire d'une rangée la page qui tombe
+  // entre deux pixels, et tout son texte en sort flou.
+  function sizePage(div, vp){ div.style.width = Math.round(vp.width) + "px"; div.style.height = Math.round(vp.height) + "px"; }
   async function renderAll(onVisibleReady?: { (): void; (): void; (): void; }){
     clearHl(); selHide();
     const gen = ++_renderGen, cache = textCache;
@@ -545,9 +554,8 @@ async function main(){
       div.dataset.vscale = vp1.scale;
       // zones de texte et tampons encreurs : tailles en points PDF (suivent le zoom)
       div.style.setProperty("--vscale", String(vp1.scale));
-      div.style.width = vp1.width + "px"; div.style.height = vp1.height + "px";
       const known = cache.peekPage(n), vp = known ? known.getViewport({scale}) : vp1;
-      div.style.width = vp.width + "px"; div.style.height = vp.height + "px";
+      sizePage(div, vp);
       wrap.appendChild(div);
       slots.push({n, page:known, vp, div, visible:false, want:false, task:null});
     }
@@ -586,13 +594,12 @@ async function main(){
       const page = slot.page = await cache.page(slot.n);
       if (!alive()) return false;
       const vp = slot.vp = page.getViewport({scale});
-      slot.div.style.width = vp.width + "px"; slot.div.style.height = vp.height + "px";
+      sizePage(slot.div, vp);
       slot.div.dataset.vscale = vp.scale;
       slot.div.style.setProperty("--vscale", String(vp.scale));
       if (!slot.div.querySelector("canvas")) {
         const cv = document.createElement("canvas");
-        cv.width = Math.round(vp.width * DPR); cv.height = Math.round(vp.height * DPR);
-        cv.style.width = vp.width + "px"; cv.style.height = vp.height + "px";
+        cv.width = Math.round(vp.width) * DPR; cv.height = Math.round(vp.height) * DPR;
         const ctx = cv.getContext("2d"); ctx.scale(DPR, DPR);
         const task = page.render({canvas: cv, canvasContext: ctx, viewport: vp, intent: "display", ...pdfAnnotationParams()});
         slot.task = task;
@@ -4906,8 +4913,10 @@ if (window.self !== window.top) {
     marker.style.top = (y0 * sc - 14) + "px";
     marker.style.display = "block";
     const el = document.scrollingElement || document.documentElement;
-    const top = pg.getBoundingClientRect().top + el.scrollTop;
-    el.scrollTo({top: top + y0 * sc - window.innerHeight / 2, behavior: pdfScrollBehavior()});
+    const place = pg.getBoundingClientRect().top + y0 * sc;
+    // Un passage qu'on a déjà sous les yeux ne bouge pas : le repère suffit.
+    if(place < window.innerHeight * .12 || place > window.innerHeight * .92)
+      el.scrollTo({top: el.scrollTop + place - window.innerHeight / 2, behavior: pdfScrollBehavior()});
     clearTimeout(mkT);
     mkT = setTimeout(() => marker.style.display = "none", 2500);
     return true;
@@ -4938,14 +4947,21 @@ if (window.self !== window.top) {
     if(!pg) return;
     const sc = parseFloat(pg.dataset.vscale || "0");
     if(!sc) return;
-    const r = pg.getBoundingClientRect();
+    const r = pg.getBoundingClientRect(), page = +pg.dataset.page;
+    const x = (e.clientX - r.left) / sc, y = (e.clientY - r.top) / sc;
     const st = (document.getElementById("status") as HTMLSpanElement);
     try{
-      const res = await fetch("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({dir: "edit", tex: texPath, pdf: texPdf, page: +pg.dataset.page,
-          x: (e.clientX - r.left) / sc, y: (e.clientY - r.top) / sc})});
+      const [res, text] = await Promise.all([
+        fetch("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({dir: "edit", tex: texPath, pdf: texPdf, page, x, y})}),
+        window.__pdfTextSearch?.pageText?.(page).catch(() => null)]);
       const j = await res.json();
-      if(j.line){ bc.postMessage({t: "jump", line: j.line}); st.textContent = "→ ligne " + j.line + " (éditeur)"; }
+      if(j.line){
+        // L'éditeur a le texte d'aujourd'hui : lui seul sait où ce mot est rendu.
+        bc.postMessage({t: "jump", line: j.line, sameFile: j.sameFile, source: j.source,
+          passage: text && window.AtelierAnnotationUI.passageAt(text, x, y)});
+        st.textContent = "→ dans l'éditeur";
+      }
       else st.textContent = "synctex : pas de correspondance ici";
     }catch(err){ st.textContent = "synctex : erreur serveur"; }
     setTimeout(() => { st.textContent = ""; }, 3000);

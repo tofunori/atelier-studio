@@ -6,10 +6,19 @@ declare global {
   var AtelierCsv: import('./csv_table').AtelierCsvApi;
   var AtelierDocxCaret: import('./docx_caret').DocxCaretApi;
   var AtelierDocxMarks: import('./docx_marks').DocxMarksApi;
+  var AtelierDocxWrap: import('./docx_wrap').DocxWrapApi;
   var AtelierDocxModel: import('./docx_model').DocxModelApi;
   var AtelierDocxPages: import('./docx_pages').DocxPagesApi;
+  var AtelierDocxTables: import('./docx_tables').DocxTablesApi;
+  var AtelierDocxTableUi: import('./docx_table_ui').DocxTableUiApi;
+  var AtelierDocxCarry: import('./docx_carry').DocxCarryApi;
+  var AtelierDocxNest: import('./docx_nest').DocxNestApi;
+  var AtelierDocxTableMouse: import('./docx_table_mouse').DocxTableMouseApi;
+  var AtelierDocxPictures: import('./docx_pictures').DocxPicturesApi;
   var AtelierDocxVersions: import('./docx_versions').DocxVersionsApi;
   var AtelierDocxRuler: import('./docx_ruler').DocxRulerApi;
+  var AtelierDocxMath: import('./docx_math').DocxMathApi;
+  var AtelierDocxEquation: import('./docx_equation').DocxEquationApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;
@@ -128,7 +137,7 @@ declare global {
   interface Window {
     __readingMode?: import('./pages/pdf_viewer_6').ReadingMode;
     __pdfTextSearch?: {scan(query:string, onPage:(page:number,matches:ReturnType<typeof AtelierPdfPassage.findAllInIndex>)=>void, cancelled:()=>boolean):Promise<boolean>;ensurePage(page:number):Promise<unknown>;releaseSelection():void;numPages():number;pageIndex(page:number):Promise<ReturnType<typeof AtelierPdfPassage.createIndex>|null>;
-      pageItems?(page:number):Promise<Array<{str?:string;transform?:number[];width?:number;height?:number}>|null>;pageSize?(page:number):Promise<{width:number;height:number}|null>};
+      pageItems?(page:number):Promise<Array<{str?:string;transform?:number[];width?:number;height?:number}>|null>;pageSize?(page:number):Promise<{width:number;height:number}|null>;pageText?(page:number):Promise<{page:number;items:Array<{str?:string;transform?:number[];width?:number;height?:number}>;view:number[]}|null>};
     /** Onglet PDF d'un studio LaTeX : numéros des notes dans l'ordre du document (id → n°). */
     __noteNumbers?: Map<string, number>;
     /** Ligne source (base 1) des notes du PDF compilé, par id (SyncTeX). */

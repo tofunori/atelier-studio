@@ -84,62 +84,10 @@ test("LaTeX reading renderer preserves prose structure, source lines, and math",
     "\\end{itemize}",
     "\\end{document}",
   ].join("\n"), {renderToString: (source) => `<math>${source}</math>`});
-  assert.match(html, /<h2 data-line="2">Results<\/h2>/);
+  assert.match(html, /<h2 data-line="2" data-num="1">Results<\/h2>/);
   assert.match(html, /<strong>strong<\/strong>/);
   assert.match(html, /<math>x\^2<\/math>/);
   assert.match(html, /<li data-line="5">First<\/li>/);
-});
-
-test("« 500 m » retrouve « 500~m » : recherche via les substitutions du rendu", () => {
-  // Piège vécu : sélectionner « 500 m » (rendu de « 500~m ») ne faisait rien —
-  // ni le littéral ni le repli blancs ne traversent un tilde. La vue
-  // transformée du source (mêmes substitutions que le rendu, offsets
-  // conservés) doit retrouver la plage réelle.
-  const tex = "old polygons. At 500~m these surfaces cannot be separated.";
-  const editor = {indexFromPos: (p) => p.ch, posFromIndex: (i) => ({line: 0, ch: i})};
-  assert.equal(latex.findAnnotationRange(tex, {text: "500 m", from: {line: 0, ch: 0}}, editor), null);
-  const range = latex.findRenderedText(tex, "500 m", 0, editor);
-  assert.ok(range);
-  assert.equal(tex.slice(range.from.ch, range.to.ch), "500~m");
-  // Plusieurs occurrences : la plus proche de l'indice de départ gagne.
-  const deux = "At 500~m first. Later again at 500~m second.";
-  const loin = latex.findRenderedText(deux, "500 m", deux.length, editor);
-  assert.equal(loin.from.ch, deux.lastIndexOf("500~m"));
-});
-
-test("ancrage par préfixe/suffixe : la prose rendue diffère du source (« \\% » → « % »)", () => {
-  // Cas vécu (methods_en.tex) : la sélection commençait sur « with more than
-  // 80\,% cloud cover » — rendu de « 80\,\% ». Exiger le fragment entier
-  // échouait sur ce seul caractère ; l'ancrage raccourcit mot à mot.
-  const tex = "Scenes with more than 80\\,\\% cloud cover are discarded, and the SCL and QA60 masks of the Level-2A product \\cite{mainknorn2017sen2cor} exclude pixels.";
-  const editor = {indexFromPos: (p) => p.ch, posFromIndex: (i) => ({line: 0, ch: i})};
-  // Le fragment tel que la vue Lecture le voit (vérifié via le rendu réel).
-  const fragment = "with more than 80\\,% cloud cover are discarded, and the SCL and QA60 masks of the Level-2A product";
-  assert.equal(latex.findAnnotationRange(tex, {text: fragment, from: {line: 0, ch: 0}}, editor), null);
-  const range = latex.anchorProseFragments(tex, [fragment], 0, editor);
-  assert.ok(range, "le préfixe raccourci doit s'ancrer malgré « \\% » rendu « % »");
-  const extrait = tex.slice(range.from.ch, range.to.ch);
-  assert.match(extrait, /^with more than/);
-  assert.match(extrait, /Level-2A product$/);
-  assert.match(extrait, /80\\,\\%/, "la plage couvre le passage transformé");
-});
-
-test("le texte RENDU d'une citation n'existe pas dans le source — d'où l'ancrage par fragments", () => {
-  // Piège vécu : en vue Lecture, sélectionner un passage contenant une citation
-  // ne faisait apparaître aucune pastille, alors qu'un passage de prose pure
-  // fonctionnait. `\cite{clé}` est rendu « [clé] » : la sélection brute n'a
-  // aucun équivalent littéral dans le fichier.
-  const src = "The study area covers western North America \\cite{rgi7consortium2023} over 22 melt seasons.";
-  const editor = {indexFromPos: (p) => p.ch, posFromIndex: (i) => ({line: 0, ch: i})};
-  const rendu = "western North America [rgi7consortium2023] over 22 melt";
-  assert.equal(latex.findAnnotationRange(src, {text: rendu, from: {line: 0, ch: 0}}, editor), null);
-  // Les fragments de prose qui l'encadrent, eux, s'ancrent : c'est sur eux que
-  // la vue Lecture borne la sélection.
-  const head = latex.findAnnotationRange(src, {text: "western North America", from: {line: 0, ch: 0}}, editor);
-  const tail = latex.findAnnotationRange(src, {text: "over 22 melt", from: {line: 0, ch: 0}}, editor);
-  assert.ok(head && tail);
-  assert.ok(tail.to.ch > head.from.ch);
-  assert.match(src.slice(head.from.ch, tail.to.ch), /\\cite\{rgi7consortium2023\}/);
 });
 
 test("LaTeX reading renderer drops the loader plumbing of an included fragment", () => {
@@ -164,17 +112,82 @@ test("LaTeX reading renderer drops the loader plumbing of an included fragment",
   assert.match(html, /The study area covers western North America\./);
 });
 
-test("compile log analysis escapes HTML, counts diagnostics, and creates line jumps", () => {
-  const result = latex.analyzeCompileResponse({
-    ok: false,
-    log: "! Fatal <tag> at l.12\nLaTeX Warning: lines 8--9\nOverfull box",
-  });
-  assert.equal(result.errors, 1);
-  assert.equal(result.warnings, 2);
-  assert.match(result.html, /&lt;tag>/);
-  assert.match(result.html, /data-l="12"/);
-  assert.match(result.html, /data-l="8"/);
-  assert.doesNotMatch(result.html, /<tag>/);
+// Deux chapitres, comme le serveur les rend à un panneau ouvert sur « un.tex ».
+const COMPILE_ISSUES = [
+  {severity: "error", message: "Undefined control sequence: \\alb", line: 5, file: "./chapitres/deux.tex", name: "chapitres/deux.tex", source: "/these/chapitres/deux.tex", sameFile: false},
+  {severity: "error", message: "Too many }'s.", line: 9, file: "./chapitres/un.tex", name: "chapitres/un.tex", source: "/these/chapitres/un.tex", sameFile: true},
+  {severity: "error", message: "Unknown option <x>", line: 40, file: "/usr/share/texlive/babel.sty", name: "babel.sty", source: null, sameFile: false},
+  {severity: "warning", message: "Reference `a' on page 1 undefined", line: 5, file: "./chapitres/un.tex", name: "chapitres/un.tex", source: "/these/chapitres/un.tex", sameFile: true},
+  {severity: "warning", message: "There were multiply-defined labels.", line: null, file: null},
+];
+
+test("a failed compile always lists an error, and only the open file gets underlined", () => {
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const log = latex.analyzeCompileResponse({ok: false, log: "journal", issues: COMPILE_ISSUES});
+  assert.deepEqual([log.errors, log.warnings, log.log], [3, 2, "journal"]);
+  assert.deepEqual(plain(latex.editorDiagnostics(log.issues)), [
+    {line: 9, message: "Too many }'s.", severity: "error", source: "latexmk"},
+    {line: 5, message: "Reference `a' on page 1 undefined", severity: "warning", source: "latexmk"},
+  ], "la ligne 5 de « deux.tex » n'est pas soulignée dans « un.tex »");
+  const place = (index: number) => latex.issuePlace(COMPILE_ISSUES[index]);
+  assert.deepEqual([place(0), place(1), place(4)], ["chapitres/deux.tex · l. 5", "l. 9", ""]);
+
+  assert.deepEqual(plain(latex.analyzeCompileResponse({ok: false, error: "compilation > 180 s"})),
+    {ok: false, log: "compilation > 180 s", errors: 1, warnings: 0, issues: [{severity: "error", message: "compilation > 180 s"}]});
+  assert.equal(latex.analyzeCompileResponse({ok: true, log: "ok"}).issues.length, 0);
+});
+
+test("the journal escapes HTML and links only the lines of a listed problem", () => {
+  const dom = new JSDOM("<pre></pre>");
+  const pre = dom.window.document.querySelector("pre") as HTMLElement;
+  pre.innerHTML = latex.journalHtml({ok: false, errors: 3, warnings: 2, issues: COMPILE_ISSUES, log: [
+    "LaTeX Warning: Reference `a' on page 1 undefined on input line 5.",
+    "LaTeX Warning: Reference `trouvé-ensuite' on page 1 undefined on input line 12.",
+    "./chapitres/deux.tex:5: Undefined control sequence.",
+    "l.5 Les glaciers \\alb",
+    "/usr/share/texlive/babel.sty:40: Unknown option <x>",
+    "l.40 autre fichier",
+    "Output written on l.5 lines 5--6 <pages>",
+  ].join("\n")});
+  assert.equal(pre.querySelector("x, pages"), null);
+  assert.match(pre.textContent || "", /Unknown option <x>/);
+  assert.deepEqual([...pre.querySelectorAll<HTMLElement>(".tl-jump")].map((link) => [link.textContent, link.dataset.issue]), [
+    ["on input line 5", "3"],
+    ["./chapitres/deux.tex:5", "0"],
+    ["l.5", "0"],
+  ]);
+  assert.equal(pre.querySelectorAll(".tl-err").length, 1);
+  assert.equal(pre.querySelectorAll(".tl-warn").length, 2);
+  dom.window.close();
+});
+
+test("the console opens a problem where it is, in this file or in another one", () => {
+  const dom = new JSDOM(`<button id="build"><svg></svg></button><section id="texlog"><div id="tlResize"></div><b id="tlStatus"></b>
+    <button id="tlProblemsTab"><span id="tlIssueCount"></span></button><button id="tlLogTab"></button><button id="tlCopy"></button>
+    <button id="tlRetry"></button><button id="tlChat"></button><div id="tlIssues"></div><pre id="tlBody"></pre></section>`);
+  const doc = dom.window.document, opened: any[] = [];
+  const byId = (id: string) => doc.getElementById(id) as HTMLElement;
+  const panel = latex.createLatexConsolePanel(doc, dom.window, () => {}, (issue) => opened.push([issue.source, issue.line]));
+  panel.render(latex.analyzeCompileResponse({ok: false, log: "./chapitres/un.tex:9: Too many }'s.", issues: COMPILE_ISSUES}));
+  assert.equal(byId("tlIssueCount").textContent, "5");
+  assert.ok(byId("texlog").classList.contains("open"));
+  const rows = [...byId("tlIssues").children];
+  assert.deepEqual(rows.map((row) => row.querySelector("button")?.textContent ?? null),
+    ["chapitres/deux.tex · l. 5", "l. 9", null, "l. 5", null]);
+  assert.equal(rows[2]?.textContent, "Unknown option <x> (babel.sty · l. 40)");
+  rows[0]?.querySelector("button")?.click();
+  assert.deepEqual(opened, [["/these/chapitres/deux.tex", 5]]);
+
+  // Le journal ne se dessine qu'à l'ouverture de son onglet.
+  assert.equal(byId("tlBody").textContent, "");
+  byId("tlLogTab").click();
+  byId("tlBody").querySelector<HTMLElement>(".tl-jump")?.click();
+  assert.deepEqual(opened.at(-1), ["/these/chapitres/un.tex", 9]);
+  panel.render(latex.analyzeCompileResponse({ok: true, log: "Output written."}));
+  assert.equal(byId("tlBody").textContent, "Output written.");
+  assert.equal(byId("tlIssues").textContent, "Aucun problème.");
+  panel.dispose();
+  dom.window.close();
 });
 
 test("compile coordinator blocks once on preflight then permits an immediate forced compile", async () => {
@@ -213,7 +226,8 @@ test("compile coordinator blocks once on preflight then permits an immediate for
   assert.equal(requests, 1);
   assert.equal(logs.length, 2);
   assert.equal(logs[0].ok, false);
-  assert.match(logs[0].log, /l\.1/);
+  assert.match(logs[0].log, /^l\. 1 : /);
+  assert.deepEqual([logs[0].issues[0].line, logs[0].issues[0].sameFile], [1, true]);
   assert.equal(logs[1].ok, true);
   assert.deepEqual(compiled, ["/tmp/main.pdf"]);
   assert.deepEqual(chips.at(-1), ["ok", "compilé en 0,0 s · 12:34"]);
@@ -260,7 +274,7 @@ test("compile coordinator shows the live pass and page, then flags a kept PDF", 
   assert.deepEqual(chips.at(-1), ["run", "compilation · passe 2 · page 7"]);
   assert.deepEqual(progress.at(-1), {running: true, pass: 2, page: 7, stage: "tex"});
   fail = true;
-  finish({ok: false, stale: true, pdfMtime: 1_700_000_000, log: "! Undefined control sequence.\nl.4 \\oops"});
+  finish({ok: false, stale: true, pdfMtime: 1_700_000_000, log: "", issues: [{severity: "error", message: "Undefined control sequence: \\oops", line: 4}]});
   await running;
   assert.ok(fail);
   assert.equal(progress.at(-1), null);
@@ -461,28 +475,6 @@ test("LaTeX selection pill is centred on the panel, not on the caret", () => {
   ), null);
 });
 
-test("proseRunRanges maps each findable prose run to its own rendered segment", () => {
-  // Texte SOURCE avec une commande au milieu : deux suites de prose.
-  const source = "carbon is the sum of \\citep{Chen2019} secondary organic matter";
-  // Prose RENDUE : la citation devient « [Chen2019] » — introuvable telle quelle.
-  const rendered = "Fire carbon is the sum of [Chen2019] secondary organic matter (POM).";
-  const segments = latex.proseRunRanges(rendered, latex.proseRuns(source));
-  assert.equal(segments.length, 2);
-  assert.equal(rendered.slice(segments[0].start, segments[0].end), "carbon is the sum of");
-  assert.equal(rendered.slice(segments[1].start, segments[1].end), "secondary organic matter");
-  // Les segments progressent strictement (jamais de retour en arrière).
-  assert.ok(segments[1].start >= segments[0].end);
-});
-
-test("proseRunRanges skips runs missing from the rendered block without giving up", () => {
-  const rendered = "alpha beta gamma delta";
-  const segments = latex.proseRunRanges(rendered, ["alpha beta", "absent entirely", "delta long"]);
-  // Array.from LOCAL : segments vient du realm VM (prototype d'Array différent)
-  assert.deepEqual(Array.from(segments, (s: {start:number;end:number}) => rendered.slice(s.start, s.end)), ["alpha beta"]);
-  // tableau issu du realm VM : comparer la longueur, pas le prototype
-  assert.equal(latex.proseRunRanges("rien ici", ["introuvable totalement"]).length, 0);
-});
-
 test("rail : les sections du fichier, tous niveaux confondus", () => {
   const tex = [
     "\\section{Methodes}",
@@ -566,7 +558,7 @@ The paragraph to edit.
   const html = latex.renderLatexReadingHtml(text, katex);
   assert.match(html, /<p data-line="4" data-line-end="4">Before/);
   assert.match(html, /data-line="6" data-line-end="9"/);
-  assert.match(html, /<h2 data-line="11">After/);
+  assert.match(html, /<h2 data-line="11" data-num="1">After/);
   assert.match(html, /<p data-line="12" data-line-end="12">The paragraph to edit/);
   assert.doesNotMatch(html, /katex-error/);
 });
@@ -606,8 +598,8 @@ test("reading keeps sections and equations after the same-line figure in twocol"
   const tex = await readFile(new URL("../../../rust/crates/atelier-gallery/tests/fixtures/reflow/twocol.tex", import.meta.url), "utf8");
   const html = latex.renderLatexReadingHtml(tex, katex);
   assert.match(html, /<figure class="tex-env" data-line="13">/);
-  assert.match(html, /<h2 data-line="14">Methods<\/h2>/);
-  assert.match(html, /<h3 data-line="18">Data<\/h3>/);
+  assert.match(html, /<h2 data-line="14" data-num="2">Methods<\/h2>/);
+  assert.match(html, /<h3 data-line="18" data-num="2.1">Data<\/h3>/);
   const doc = new JSDOM(html).window.document;
   assert.ok(doc.querySelector('[data-line="15"] .katex'));
   assert.equal(doc.querySelector('[data-line="15"]').dataset.lineEnd, "17");
@@ -755,7 +747,7 @@ test("reading annotation opens the shared editor and deletes without switching t
 constructor(...ranges){this.ranges=ranges;}};
   const rect={left:40,right:400,top:100,bottom:125,width:360,height:25};
   win.Range.prototype.getBoundingClientRect=()=>rect;win.Range.prototype.getClientRects=()=>[rect];
-  const editor={getValue:()=>text,getRange:()=>text,refresh(..._args){},charCoords(){throw new Error('hidden source coordinates used');},markText:()=>({clear(){cleared.push(true);},find:()=>({from:annotation.from,to:annotation.to})})};
+  const editor={getValue:()=>text,getRange:()=>text,indexFromPos:({ch}: {ch: number})=>ch,posFromIndex:(ch: number)=>({line:0,ch}),refresh(..._args){},charCoords(){throw new Error('hidden source coordinates used');},markText:()=>({clear(){cleared.push(true);},find:()=>({from:annotation.from,to:annotation.to})})};
   let reader;
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('annotations'),postToHost(..._args){},onMutated:()=>reader?.render(),document:doc,window:win});
   reader=latex.createLatexReadingController({getEditor:()=>editor,right:doc.getElementById('right'),splitButton:doc.getElementById('togglePdf'),setPdfVisible(..._args){},revealLine(..._args){},katex,document:doc,window:win,getAnnotations:()=>notes.annotations(),onAnnotationClick:(id,anchor)=>notes.focus(id,anchor)});
@@ -775,7 +767,7 @@ test("LaTeX notes persist exact passages, keep their mark until authenticated de
   // GET : liste du serveur (vide) ; seule base d'écriture admise
   win.fetch=async(_url,options?: { body: string; })=>{if(!options)return {ok:true,json:async()=>({annots:[]})};writes.push(JSON.parse(options.body));return {ok:!fail,json:async()=>fail?{error:'disk'}:{ok:true}};};
   const passage='Un passage très long '.repeat(40), from={line:4,ch:2},to={line:8,ch:5};
-  const editor={charCoords:()=>({left:40,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
+  const editor={getValue:()=>passage,getRange:()=>passage,charCoords:()=>({left:40,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('notes'),postToHost:(p)=>sends.push(p),document:doc,window:win});
   notes.open({text:passage,from,to});
   const input=doc.querySelector('textarea');input.value='Pourquoi ce seuil?\nAvec sa référence.';
@@ -805,7 +797,7 @@ test("LaTeX: the chat icon waits for persistence and preserves draft actions", a
   let finish;
   win.fetch=(_url,options?)=>options?new Promise(resolve=>{finish=(ok)=>resolve({ok,json:async()=>ok?{ok:true}:{error:'disk'}});}):Promise.resolve({ok:true,json:async()=>({annots:[]})});
   const from={line:0,ch:0},to={line:0,ch:7};
-  const editor={charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
+  const editor={getValue:()=>'Passage',getRange:()=>'Passage',charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('notes'),postToHost:(p)=>sends.push(p),document:doc,window:win});
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   await notes.load();
@@ -839,7 +831,7 @@ test("LaTeX: a fresh Annoter left empty and closed via Escape leaves no mark, no
   win.fetch = async (_url, options?: { body: string; }) => { if (!options) return {ok: true, json: async () => ({annots: []})}; writes.push(JSON.parse(options.body)); return {ok: true, json: async () => ({ok: true})}; };
   const passage = 'Un passage à annoter puis abandonner.', from = {line: 2, ch: 0}, to = {line: 2, ch: passage.length};
   let marked = 0;
-  const editor = {charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => { marked += 1; return {clear(..._args){ marked -= 1; }, find: () => ({from, to})}; }};
+  const editor = {getValue: () => passage, getRange: () => passage, charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => { marked += 1; return {clear(..._args){ marked -= 1; }, find: () => ({from, to})}; }};
   const notes = latex.createLatexAnnotationsController({path: 'paper.tex', getEditor: () => editor, popover: doc.getElementById('pop'), panel: doc.getElementById('panel'), button: doc.getElementById('notes'), postToHost(..._args){}, document: doc, window: win});
   notes.open({text: passage, from, to});
   assert.equal(doc.getElementById('pop').style.display, 'block');
@@ -860,7 +852,7 @@ test("LaTeX: an explicit Enter on an empty fresh comment keeps it (deliberate bl
   const win = dom.window, doc = win.document, writes = [];
   win.fetch = async (_url, options?: { body: string; }) => { if (!options) return {ok: true, json: async () => ({annots: []})}; writes.push(JSON.parse(options.body)); return {ok: true, json: async () => ({ok: true})}; };
   const passage = 'Un passage marqué sans commentaire.', from = {line: 5, ch: 0}, to = {line: 5, ch: passage.length};
-  const editor = {charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => ({clear(..._args){}, find: () => ({from, to})})};
+  const editor = {getValue: () => passage, getRange: () => passage, charCoords: () => ({left: 40, top: 80, bottom: 100}), markText: () => ({clear(..._args){}, find: () => ({from, to})})};
   const notes = latex.createLatexAnnotationsController({path: 'paper.tex', getEditor: () => editor, popover: doc.getElementById('pop'), panel: doc.getElementById('panel'), button: doc.getElementById('notes'), postToHost(..._args){}, document: doc, window: win});
   notes.open({text: passage, from, to});
   const input = doc.querySelector('textarea');
@@ -932,47 +924,16 @@ test("studio controls expose automatic states and return focus after closing lin
   }
 });
 
-test("parseLatexLogDiagnostics anchors errors on l.N and warnings on 'on input line N'", () => {
-  const log = [
-    "This is pdfTeX, Version 3.141592653",
-    "! Undefined control sequence.",
-    "l.12 \\foo",
-    "         bar",
-    "! Missing $ inserted.",
-    "<inserted text>",
-    "l.30 x_1",
-    "LaTeX Warning: Reference `fig:x' on page 2 undefined on input line 45.",
-    "Package hyperref Warning: Token not allowed in a PDF string (Unicode):",
-    "(hyperref)                removing `\\emph' on input line 60.",
-    "LaTeX Warning: There were undefined references.",
-    "! Emergency stop.",
-    "l.12 \\foo",
-  ].join("\n");
-  // Le bundle tourne dans un contexte vm : ses tableaux n'ont pas le prototype
-  // Array de ce module, d'où le passage par JSON avant deepEqual.
-  const plain = (value) => JSON.parse(JSON.stringify(value));
-  const diagnostics = plain(latex.parseLatexLogDiagnostics(log));
-  assert.deepEqual(diagnostics.map((d) => [d.severity, d.line, d.message]), [
-    ["error", 12, "Undefined control sequence."],
-    ["error", 30, "Missing $ inserted."],
-    ["warning", 45, "Reference `fig:x' on page 2 undefined"],
-    ["warning", 60, "Token not allowed in a PDF string (Unicode): (hyperref) removing `\\emph'"],
-    ["error", 12, "Emergency stop."],
-  ]);
-  assert.deepEqual(plain(latex.parseLatexLogDiagnostics("")), []);
-  assert.deepEqual(plain(latex.parseLatexLogDiagnostics("Output written on main.pdf (3 pages).")), []);
-});
-
 test("compile coordinator publishes log diagnostics after every compile, empty when clean", async () => {
   const published = [];
-  const make = (response: { ok: boolean; log: string; }) => latex.createLatexCompileCoordinator({
+  const make = (response) => latex.createLatexCompileCoordinator({
     isTex: true, getText: () => "\\section{A}", isDirty: () => false, save: async () => true,
     requestCompile: async () => response,
     revealIssue: (..._args) => {}, setState: (..._args) => {}, setChip: (..._args) => {}, renderLog: (..._args) => {}, onCompiled: (..._args) => {},
     onDiagnostics: (list) => published.push(list),
     now: () => 0, startInterval: () => 0, stopInterval: (..._args) => {},
   });
-  await make({ok: false, log: "! Undefined control sequence.\nl.3 \\foo"}).compile();
+  await make({ok: false, issues: [{severity: "error", message: "Undefined control sequence: \\foo", line: 3, sameFile: true}]}).compile();
   await make({ok: true, log: "Output written on main.pdf (1 page)."}).compile();
   assert.deepEqual(JSON.parse(JSON.stringify(published.map((list) => list.map((d) => [d.severity, d.line])))), [[["error", 3]], []]);
 });
@@ -1017,6 +978,161 @@ test("reading keeps unchanged DOM and source anchors after insertion", () => {
   assert.equal(document.querySelectorAll('#texread p')[2], paragraphs[1]);
   assert.equal(document.querySelectorAll('#texread p')[3], paragraphs[2]);
   dom.window.close();
+});
+
+// Le mode Lecture tient sa sélection par les nœuds de la page : la redessiner
+// sous elle, c'était choisir la moitié du chapitre.
+function openProse(paragraphs: string[]) {
+  const dom = new JSDOM('<header class="doc-bar"><span id="who">Agent</span><button id="split"></button></header><div id="host"><div class="tr-marge"><button id="mark"></button></div><div id="right"></div></div>', {url: "http://localhost"});
+  const {window: win} = dom, {document: doc} = win;
+  win.fetch = async () => ({json: async () => ({})});
+  let source = paragraphs.join("\n\n"), open = false;
+  const pills: string[] = [];
+  const reader = latex.createLatexReadingController({getEditor: () => ({getValue: () => source, refresh() {}, posFromIndex: () => ({line: 0, ch: 0}), indexFromPos: () => 0}),
+    right: doc.getElementById("right"), splitButton: doc.getElementById("split"), setPdfVisible() {}, revealLine() {}, katex, document: doc, window: win,
+    hasProsePill: () => open, onProseSelection() { open = true; pills.push("posée"); }, onProseSelectionCleared() { open = false; pills.push("retirée"); }});
+  reader.setRead(true);
+  // jsdom ne mesure rien : une sélection y a la taille qu'on lui donne.
+  win.Range.prototype.getBoundingClientRect = () => ({left: 0, right: 40, top: 0, bottom: 20, width: 40, height: 20});
+  const prose = doc.getElementById("texread"), blocks = (): any[] => [...prose.querySelectorAll("p")];
+  const text = (block: any): any => doc.createTreeWalker(block, 4).nextNode();
+  return {win, doc, reader, prose, blocks, pills,
+    chosen: (): string => String(win.getSelection()),
+    /** Choisir ces mots, à l'endroit ou à l'envers. */
+    pick(words: string, backwards = false) {
+      const node = blocks().map(text).find(one => one?.data.includes(words)), from = node.data.indexOf(words), to = from + words.length;
+      win.getSelection().setBaseAndExtent(node, backwards ? to : from, node, backwards ? from : to);
+    },
+    /** L'agent remplace ces mots dans le fichier ; la page se redessine. */
+    write(was: string, is: string) { assert.ok(source.includes(was), was); source = source.replace(was, is); reader.render(); },
+    press: (at: any, type: string, init = {}) => at.dispatchEvent(new win.MouseEvent(type, {bubbles: true, cancelable: true, button: 0, ...init})),
+    settled: () => new Promise(resolve => win.setTimeout(resolve, 5)),
+  };
+}
+const PROSE = Array.from({length: 30}, (_, k) => `Paragraph ${k} says that smoke darkens the snow of glacier ${k} every single summer.`);
+
+test("reading: un paragraphe réécrit change sur place, et ses voisins ne bougent pas", async () => {
+  const {win, chosen, pick, write, blocks, prose} = openProse(PROSE);
+  pick("snow of glacier 20");
+  const moved: any[] = [], watcher = new win.MutationObserver(list => list.forEach(({removedNodes, addedNodes}) => moved.push(...removedNodes, ...addedNodes)));
+  watcher.observe(prose, {childList: true});
+  const before = blocks();
+  write("Paragraph 3 says", "Paragraph 3 no longer says");
+  write("Paragraph 5 says that smoke darkens the snow of glacier 5 every single summer.", "Every word of this one is new,\non two lines.");
+  await Promise.resolve();
+  assert.deepEqual(moved, [], "aucun bloc n'entre ni ne sort");
+  assert.deepEqual(blocks(), before);
+  assert.match(before[3].textContent, /^Paragraph 3 no longer says/);
+  assert.deepEqual([before[5].textContent.replace(/\s+/g, " "), before[5].dataset.line, before[5].dataset.lineEnd, before[6].dataset.line], ["Every word of this one is new, on two lines.", "11", "12", "14"]);
+  assert.equal(chosen(), "snow of glacier 20");
+  // Un paragraphe ajouté au-dessus, un autre retiré : lui seul entre, lui seul sort.
+  write("Paragraph 8 says", "A paragraph more.\n\nParagraph 8 says");
+  write(`${PROSE[12]}\n\n`, "");
+  await Promise.resolve();
+  assert.deepEqual(moved.map(node => node.textContent), ["A paragraph more.", PROSE[12]]);
+  assert.equal(chosen(), "snow of glacier 20");
+  win.close();
+});
+
+test("reading: rien de ce qui se pose à côté de la prose ne passe entre ses blocs, et sa langue ne se réécrit pas", async () => {
+  const {win, doc, write, prose} = openProse([...PROSE.slice(0, 6), "A note here\\footnote{Its text.}, and more words."]);
+  const seen: string[] = [], watcher = new win.MutationObserver(list => list.forEach(({type, attributeName, addedNodes, removedNodes}) =>
+    seen.push(type === "attributes" ? attributeName! : [...addedNodes, ...removedNodes].map((node: any) => node.tagName).join())));
+  // Une prose plus étroite que son panneau : la note se pose dans la marge.
+  win.Element.prototype.getBoundingClientRect = function (this: any) { const width = this.id === "right" ? 1200 : 600; return {left: 0, top: 0, right: width, bottom: 20, width, height: 20}; };
+  write("Paragraph 2 says", "Paragraph 2 now says");
+  const [notes, badges] = [...prose.children].slice(-2);
+  assert.equal(notes.querySelectorAll(".tex-sidenote").length, 1);
+  assert.equal(badges.childElementCount, 0);
+  watcher.observe(prose, {childList: true, attributes: true, attributeFilter: ["lang"]});
+  write("Paragraph 4 says", "Paragraph 4 now says");
+  await Promise.resolve();
+  assert.deepEqual(seen, []);
+  assert.equal(doc.querySelectorAll(".tex-sidenote").length, 1);
+  win.close();
+});
+
+test("reading: une équation au bord d'un paragraphe lui donne ses blancs, et les lui reprend", () => {
+  const {win, blocks, write} = openProse(["Before.", "\\[ a = 1 \\] then words.", "Words, then \\[ b = 2 \\]", "  \\label{seul}  "]);
+  const edges = (block: any): string[] => ["eq-first", "eq-last"].filter(name => block.classList.contains(name));
+  assert.deepEqual(blocks().slice(0, 3).map(edges), [[], ["eq-first"], ["eq-last"]]);
+  assert.equal(blocks()[1].querySelectorAll(".katex-display.eq-first").length, 1);
+  const [, first] = blocks();
+  write("\\[ a = 1 \\] then words.", "Words, \\[ a = 1 \\] then words.");
+  assert.equal(blocks()[1], first);
+  assert.deepEqual(edges(first), []);
+  win.close();
+});
+
+test("reading: un « $ » échappé ou resté seul n'emporte pas la suite du texte", () => {
+  const {win, blocks} = openProse(["It costs 5\\$ or 6\\$ a day, and $x = 5\\$$ holds.", "A lone $ here.", "The value $y$ is fine."]);
+  const words = blocks().map((block: any) => block.textContent);
+  assert.match(words[0], /^It costs 5\$ or 6\$ a day, and /);
+  assert.equal(blocks()[0].querySelectorAll(".katex").length, 1);
+  assert.equal(words[1], "A lone $ here.");
+  assert.equal(blocks()[2].querySelectorAll(".katex").length, 1);
+  assert.match(words[2], /^The value .* is fine\.$/s);
+  win.close();
+});
+
+test("reading: la sélection suit une retouche de son paragraphe, et disparaît s'il est réécrit", () => {
+  for (const backwards of [false, true]) {
+    const {win, chosen, pick, write, pills} = openProse(PROSE);
+    pick("darkens the snow of glacier 7", backwards);
+    write("Paragraph 7 says that smoke darkens the snow", "Paragraph 7 says, again, that smoke darkens the old snow");
+    assert.equal(chosen(), "darkens the old snow of glacier 7");
+    const {anchorOffset, focusOffset} = win.getSelection();
+    assert.equal(anchorOffset > focusOffset, backwards, "dans le même sens");
+    write("Paragraph 7 says, again, that smoke darkens the old snow of glacier 7 every single summer.", "Nothing here is what it was, not even one word.");
+    assert.equal(chosen(), "");
+    assert.deepEqual(pills, [], "une pastille refermée ne revient pas toute seule");
+    win.close();
+  }
+});
+
+test("reading: la pastille suit la sélection quand la page se redessine dessous", async () => {
+  const {win, chosen, pick, write, press, prose, pills, settled} = openProse(PROSE);
+  pick("smoke darkens the snow of glacier 7");
+  press(prose, "mouseup");
+  await settled();
+  assert.deepEqual(pills, ["posée"]);
+  write("Paragraph 7 says", "Paragraph 7 now says");
+  assert.equal(chosen(), "smoke darkens the snow of glacier 7");
+  assert.deepEqual(pills, ["posée", "posée"]);
+  write("Paragraph 7 now says that smoke darkens the snow of glacier 7 every single summer.", "Gone.");
+  assert.deepEqual(pills, ["posée", "posée", "retirée"]);
+  win.close();
+});
+
+test("reading: bouton enfoncé, le texte neuf attend la fin du geste", async () => {
+  const {win, doc, chosen, pick, write, press, blocks, settled} = openProse(PROSE);
+  const [, , held] = blocks(), root = doc.documentElement.classList;
+  press(held, "pointerdown", {buttons: 1});
+  assert.ok(root.contains("tex-choosing"));
+  pick("smoke darkens the snow of glacier 2");
+  write("Paragraph 2 says", "Paragraph 2 now says");
+  press(held, "pointermove", {buttons: 1});
+  assert.equal(blocks()[2], held);
+  assert.equal(held.textContent, PROSE[2]);
+  press(win, "pointerup");
+  assert.ok(!root.contains("tex-choosing"));
+  await settled();
+  assert.match(blocks()[2].textContent, /^Paragraph 2 now says/);
+  assert.equal(chosen(), "smoke darkens the snow of glacier 2");
+  // Relâché hors de la fenêtre : le premier mouvement sans bouton finit le geste.
+  press(blocks()[2], "pointerdown", {buttons: 1});
+  press(blocks()[2], "pointermove", {buttons: 0});
+  assert.ok(!root.contains("tex-choosing"));
+  win.close();
+});
+
+test("reading: la barre et le plan ne sont pas du texte, leurs commandes répondent toujours", () => {
+  const {win, doc, reader, prose, press} = openProse(PROSE);
+  const [who, split, mark] = ["who", "split", "mark"].map(id => doc.getElementById(id));
+  assert.deepEqual([who, mark, split, prose.firstChild].map(at => press(at, "mousedown")), [false, false, true, true]);
+  reader.setRead(false);
+  assert.deepEqual([who, mark].map(at => press(at, "mousedown")), [true, true]);
+  win.close();
 });
 
 test("reading context bounds concurrent reads and preserves label/macro order", async () => {
@@ -1181,8 +1297,8 @@ c = d
 \end{document}`, katex, {...context, imageBases: ["/proj"]});
   const doc = new JSDOM(html).window.document;
   assert.equal(doc.querySelector("h2").textContent, "Intro");
-  assert.equal(doc.querySelector("h2").hasAttribute("data-nonum"), false);
-  assert.equal(doc.querySelectorAll("h2")[1].hasAttribute("data-nonum"), true);
+  assert.equal(doc.querySelector("h2").dataset.num, "1");
+  assert.equal(doc.querySelectorAll("h2")[1].hasAttribute("data-num"), false);
   const cites = doc.querySelectorAll(".tex-cite");
   assert.equal(cites[0].textContent, "Liang (2001)");
   assert.equal(cites[1].textContent, "Liang, 2001");
@@ -1191,15 +1307,15 @@ c = d
   const numbers = [...doc.querySelectorAll(".tex-eqno")].map(n => n.textContent);
   assert.deepEqual(numbers, ["(7)"]);
   const figures = [...doc.querySelectorAll(".tex-fignum")].map(n => n.textContent);
-  assert.deepEqual(figures, ["Figure 3", "Figure 2"]);
+  // Le .aux dit « 3 » pour la première : la suivante est la 4.
+  assert.deepEqual(figures, ["Figure 3", "Figure 4"]);
   const image = doc.querySelector("img.tex-figimg");
   assert.deepEqual(JSON.parse(image.dataset.candidates)[0], "/thumb?path=%2Fproj%2Ffigures%2Fmap.pdf&w=1600");
-  assert.equal(doc.querySelector(".tex-nonum-doc"), null);
 });
 
 test("Lecture typographique : un fragment inclus n'invente pas de numéros de section", () => {
   const html = latex.renderLatexReadingHtml("\\section{Study area}\nText.", katex);
-  assert.match(html, /^<div class="tex-nonum-doc" hidden><\/div>/);
+  assert.match(html, /^<h2 data-line="1">Study area<\/h2>/);
 });
 
 test("LaTeX : Échap et un clic à côté gardent la note sans rien mettre dans le chat", async () => {
@@ -1207,7 +1323,7 @@ test("LaTeX : Échap et un clic à côté gardent la note sans rien mettre dans 
   const win=dom.window, doc=win.document, sends=[], writes=[];
   win.fetch=async(_url,options?: {body: string})=>{ if(!options) return {ok:true,json:async()=>({annots:[]})}; writes.push(JSON.parse(options.body)); return {ok:true,json:async()=>({ok:true})}; };
   const from={line:4,ch:0},to={line:4,ch:7};
-  const editor={charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
+  const editor={getValue:()=>'Passage',getRange:()=>'Passage',charCoords:()=>({left:100,top:80,bottom:100}),markText:()=>({clear(..._args){},find:()=>({from,to})})};
   const notes=latex.createLatexAnnotationsController({path:'paper.tex',getEditor:()=>editor,popover:doc.getElementById('pop'),panel:doc.getElementById('panel'),button:doc.getElementById('notes'),postToHost:(p)=>sends.push(p),document:doc,window:win});
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   await notes.load();

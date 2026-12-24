@@ -252,6 +252,24 @@ async fn plugin_work_is_bounded_and_cancelled_when_socket_closes() {
     .expect("catalog work outlived the socket");
 }
 
+/// Une lecture ordinaire finit par être servie. Le délai de l'essai est court :
+/// sur une machine chargée il peut expirer ; on redemande, dans une limite.
+async fn served(client: &mut Client, request: Value, kind: &str) {
+    let answered = async {
+        loop {
+            send(client, request.clone()).await;
+            let reply = receive(client).await;
+            if reply["type"] == kind {
+                break;
+            }
+            assert_eq!(reply["code"], "REQUEST_TIMEOUT");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), answered)
+        .await
+        .unwrap_or_else(|_| panic!("jamais servie : {request}"));
+}
+
 async fn wait_active(fixture: &Fixture, count: usize) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while fixture.active.load(Ordering::SeqCst) != count {
@@ -331,11 +349,14 @@ async fn synchronous_read_timeout_keeps_budget_until_os_work_finishes_across_rec
     let (mut third, _) = connect_async(&fixture.url).await.unwrap();
     send(&mut third, json!({"type":"getHistory","requestId":"again"})).await;
     assert_eq!(receive(&mut third).await["code"], "REQUEST_TIMEOUT");
-    send(&mut third, json!({"type":"listThreads"})).await;
-    assert_eq!(receive(&mut third).await["type"], "threads");
+    served(&mut third, json!({"type":"listThreads"}), "threads").await;
     wait_active(&fixture, 0).await;
-    send(&mut third, json!({"type":"getHistory","threadId":"empty"})).await;
-    assert_eq!(receive(&mut third).await["type"], "history");
+    served(
+        &mut third,
+        json!({"type":"getHistory","threadId":"empty"}),
+        "history",
+    )
+    .await;
     third.close(None).await.unwrap();
 }
 

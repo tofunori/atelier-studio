@@ -330,7 +330,7 @@ function macroCandidate(state: EditorState, node: SyntaxNode, context: VisualCon
   if (!control || !context.macros || !PROSE_PARENTS.has(node.parent?.parent?.name || "")) return null;
   const name = state.sliceDoc(control.from, control.to);
   const value = context.macros[name];
-  if (value === undefined) return null;
+  if (value === undefined || value.includes("#")) return null;
   const text = plainCaption(value, context);
   if (!text) return null;
   // \modis{} : les accolades vides font partie de l'appel.
@@ -585,7 +585,10 @@ export function expandMacros(source: string, macros: Record<string, string> | un
   if (!macros || !source.includes("\\")) return source;
   let text = source;
   for (let pass = 0; pass < 3; pass++) {
-    const next = text.replace(/\\[a-zA-Z]+(?![a-zA-Z])(?:\{\})?/g, whole => macros[whole.replace(/\{\}$/, "")] ?? whole);
+    const next = text.replace(/\\[a-zA-Z]+(?![a-zA-Z])(?:\{\})?/g, whole => {
+      const value = macros[whole.replace(/\{\}$/, "")];
+      return value === undefined || value.includes("#") ? whole : value;
+    });
     if (next === text) break;
     text = next;
   }
@@ -621,8 +624,11 @@ const escapeHtml = (text: string) => text.replace(/[&<>"]/g, char => ({"&": "&am
 export function richInline(source: string, context: VisualContext, math: VisualMath | null, macroKey = ""): string {
   let html = "";
   let last = 0;
-  const pattern = /(?<!\\)\$([^$]+)\$|\\\(([\s\S]*?)\\\)/g;
+  // « \$ » n'ouvre pas une formule. Sans regard en arrière : WebKit ne le connaît
+  // que depuis Safari 16.4.
+  const pattern = /\\\(([\s\S]*?)\\\)|\\[\s\S]|\$([^$]+)\$/g;
   for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
+    if (match[1] === undefined && match[2] === undefined) continue;
     const tex = (match[1] ?? match[2] ?? "").trim();
     const rendered = math && tex ? renderMath(math, tex, context.macros || {}, macroKey) : null;
     html += escapeHtml(plainInline(source.slice(last, match.index), context));
@@ -673,7 +679,7 @@ const RULE = /\\(?:toprule|midrule|bottomrule|hline|specialrule\{[^}]*\}\{[^}]*\
 
 /** Cellules d'un tabular : lignes coupées sur \\, cellules sur & (hors accolades). */
 export function parseTabular(body: string, spec: string, context: VisualContext, math: VisualMath | null = null, macroKey = ""): TableRow[] {
-  const source = body.split("\n").map(line => line.replace(/(?<!\\)%.*$/, "")).join("\n");
+  const source = body.split("\n").map(line => line.replace(/\\.|%.*/g, part => part[0] === "%" ? "" : part)).join("\n");
   const aligns = columnAligns(spec);
   const rawRows: string[][] = [[]];
   let cell = "";

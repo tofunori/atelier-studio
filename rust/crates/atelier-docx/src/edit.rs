@@ -5,8 +5,9 @@
 //! autre auteur est refusé avec une explication.
 
 use crate::format::{Ground, RunProps, beside_link, typed_rpr};
+use crate::math::is_m;
 use crate::walk::{self, Inline, Kind, Piece, Tok};
-use crate::xml::{self, escape_attr, escape_text};
+use crate::xml::{self, escape_attr, escape_text, is_w};
 use crate::{Docx, DocxError, Result, Signature, err};
 use roxmltree::{Document, Node};
 use std::ops::Range;
@@ -311,6 +312,12 @@ pub(crate) fn next_ids(docx: &mut Docx, n: u32) -> Result<Vec<u32>> {
 /// deux paragraphes coupés dans le même geste (même texte, même date)
 /// auraient sinon reçu le même, ce que Word répare à l'ouverture.
 pub(crate) fn fresh_para_id(docx: &mut Docx, seed: &str) -> Result<String> {
+    Ok(fresh_para_ids(docx, seed, 1)?.remove(0))
+}
+
+/// `n` identifiants neufs d'un coup (les cellules d'un tableau) : les
+/// histoires ne sont relues qu'une fois.
+pub(crate) fn fresh_para_ids(docx: &mut Docx, seed: &str, n: usize) -> Result<Vec<String>> {
     let mut taken = std::collections::BTreeSet::new();
     if docx.census.is_some() {
         taken.extend(xml::para_ids(docx.document_xml()));
@@ -319,14 +326,16 @@ pub(crate) fn fresh_para_id(docx: &mut Docx, seed: &str) -> Result<String> {
             taken.extend(xml::para_ids(&docx.part(&part)?.unwrap_or_default()));
         }
     }
+    let mut out = Vec::with_capacity(n);
     let mut salt = 0;
-    loop {
+    while out.len() < n {
         let pid = xml::new_para_id(seed, salt);
-        if !taken.contains(&pid) && !docx.census.as_ref().is_some_and(|c| c.has_para(&pid)) {
-            return Ok(pid);
-        }
         salt += 1;
+        if !docx.census.as_ref().is_some_and(|c| c.has_para(&pid)) && taken.insert(pid.clone()) {
+            out.push(pid);
+        }
     }
+    Ok(out)
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -659,24 +668,24 @@ pub(crate) fn drop_empty_revisions(text: &str) -> Result<String> {
     xml::splice(text, edits)
 }
 
-/// Suivi vide (dans un paragraphe, un lien ou une équation), ou lien ou
-/// équation que les décisions ont vidés (un ajout refusé) : le plus haut.
-fn droppable(n: roxmltree::Node) -> bool {
-    let math = |n: roxmltree::Node, name: &str| n.is_element() && n.tag_name().namespace() == Some(xml::M) && n.tag_name().name() == name;
-    let empty_rev = |n: roxmltree::Node| (xml::is_w(n, "ins") || xml::is_w(n, "del")) && !n.children().any(|c| c.is_element());
-    let blank_link = |n: roxmltree::Node| xml::is_w(n, "hyperlink") && n.children().filter(|c| c.is_element()).all(empty_rev);
-    let blank_eq = |n: roxmltree::Node| math(n, "oMath") && n.children().filter(|c| c.is_element()).all(empty_rev);
-    let blank_para = |n: roxmltree::Node| math(n, "oMathPara") && n.children().filter(|c| c.is_element()).all(|c| math(c, "oMathParaPr") || blank_eq(c)) && n.children().any(blank_eq);
-    if blank_para(n) || blank_link(n) {
-        return true;
+/// Ce qu'une décision ou une retouche a vidé : le plus haut.
+fn droppable(n: Node) -> bool {
+    hollow(n) && !n.parent().is_some_and(hollow)
+}
+
+/// Un suivi vide (pas la marque d'un paragraphe, d'une ligne ou d'une structure
+/// d'équation, vide par nature), et ce qui n'avait que lui : un lien, un signe,
+/// une équation.
+fn hollow(n: Node) -> bool {
+    let mut kids = n.children().filter(|c| c.is_element());
+    if is_w(n, "ins") || is_w(n, "del") {
+        let holder = |p: Node| is_w(p, "p") || is_w(p, "hyperlink") || p.tag_name().namespace() == Some(xml::M) && !is_m(p, "ctrlPr");
+        return kids.next().is_none() && n.parent().is_some_and(holder);
     }
-    if blank_eq(n) {
-        return !n.parent().is_some_and(blank_para);
+    if is_m(n, "oMathPara") {
+        return n.children().any(|c| is_m(c, "oMath")) && kids.all(|c| is_m(c, "oMathParaPr") || hollow(c));
     }
-    empty_rev(n)
-        && n.parent().is_some_and(|p| {
-            xml::is_w(p, "p") || xml::is_w(p, "hyperlink") && !blank_link(p) || (p.tag_name().namespace() == Some(xml::M) && !(blank_eq(p) || p.parent().is_some_and(blank_para)) && !math(p, "ctrlPr"))
-        })
+    (is_w(n, "hyperlink") || is_m(n, "oMath") || is_m(n, "r")) && kids.all(hollow)
 }
 
 /// Comme [`drop_empty_revisions`], en ne relisant que `range` (un

@@ -15,6 +15,7 @@
 // clic — même règle que la marge du chat.
 
 import type {StudioEditor} from "../../core/editor_contract";
+import {argumentsAt} from "./reading_source";
 
 /** Les cinq teintes des commentaires : à toi de décider ce qu'elles veulent
  *  dire. « none » rend la section à sa demi-teinte. */
@@ -58,15 +59,29 @@ export function margeColor(value: unknown): string {
   return MARGE_COLORS.includes(name) ? name : MARGE_NO_COLOR;
 }
 
-/** Sections du fichier — tous les niveaux, comme le plan. */
+/** Sections du fichier — tous les niveaux, comme le plan. Un titre peut citer un
+ *  article, contenir une formule ou tenir sur deux lignes. */
 export function readingSections(source: string): ReadingSection[] {
-  const pattern = /^\s*\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\{([^{}]*)\}/;
+  const heading = /^[ \t]*\\(?:part|chapter|(?:sub){0,2}section|(?:sub)?paragraph)\*?(?![a-zA-Z@])/gm;
   const out: ReadingSection[] = [];
-  String(source ?? "").split("\n").forEach((line, index) => {
-    const match = pattern.exec(line);
-    if (match) out.push({line: index, title: margeLabel(match[2] || "")});
-  });
+  let line = 0, seen = 0;
+  for (let hit = heading.exec(source); hit; hit = heading.exec(source)) {
+    const args = argumentsAt(source, heading.lastIndex);
+    args.option();
+    const title = args.group();
+    if (title === undefined) continue;
+    for (let next = source.indexOf("\n", seen); next >= 0 && next < hit.index; next = source.indexOf("\n", seen)) { line += 1; seen = next + 1; }
+    out.push({line, title: margeLabel(title.replace(/\\label\s*\{[^{}]*\}/g, ""))});
+    heading.lastIndex = args.at;
+  }
   return out;
+}
+
+/** Un titre tel que la page le montre : « 500 m », là où le fichier dit « 500~m ». */
+function shownTitle(heading: HTMLElement): string {
+  const copy = heading.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll(".katex-mathml, .tex-fn, .tr-cut-text").forEach((node) => node.remove());
+  return margeLabel(copy.textContent ?? "");
 }
 
 /** La couleur de chaque section, dans l'ordre du document.
@@ -286,7 +301,8 @@ export function createLatexReadingMarge(
   let herePending = false;
   const sectionTops = (): number[] => {
     const key = `${options.scroller.scrollHeight}:${options.reading.clientWidth}`;
-    if (!tops || key !== topsKey) {
+    // Tant que des blocs se réveillent au loin, les sections bougent entre elles.
+    if (!tops || key !== topsKey || options.reading.hasAttribute("data-resting")) {
       const list = blocks();
       tops = rows.map(({line}) => blockForLine(list, line + 1)?.offsetTop ?? 0);
       topsKey = key;
@@ -322,19 +338,21 @@ export function createLatexReadingMarge(
     const sections = readingSections(editor.getValue());
     const colors = resolveSectionColors(sections, all);
     const mode = showAll ? "all" : margeMode(sections.length);
+    const headings = new Map([...options.reading.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5")].map((heading) => [Number(heading.dataset.line), heading]));
 
     for (const {section, color} of visibleSections(sections, colors, {mode})) {
+      const heading = headings.get(section.line + 1), shown = (heading && shownTitle(heading)) || section.title;
       const button = doc.createElement("button");
       button.type = "button";
       button.className = "tr-mark";
       button.dataset.color = color;
-      button.title = `${section.title} — clic droit : couleur`;
+      button.title = `${shown} — clic droit : couleur`;
       const sign = doc.createElement("span");
       sign.className = "tr-mark-sign";
       sign.setAttribute("aria-hidden", "true");
       const label = doc.createElement("span");
       label.className = "tr-mark-label";
-      label.textContent = section.title;
+      label.textContent = shown;
       button.append(sign, label);
       button.addEventListener("click", () => {
         closeMenu();
@@ -353,7 +371,7 @@ export function createLatexReadingMarge(
       handle.setAttribute("role", "button");
       handle.tabIndex = 0;
       handle.title = "Couleur de la section";
-      handle.setAttribute("aria-label", `Couleur de la section ${section.title}`);
+      handle.setAttribute("aria-label", `Couleur de la section ${shown}`);
       handle.textContent = "···";
       handle.addEventListener("click", open);
       handle.addEventListener("keydown", (event) => {

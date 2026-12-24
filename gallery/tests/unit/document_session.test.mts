@@ -262,21 +262,6 @@ test("stat failure retries next tick and never falls through to a full read", as
   assert.equal(reads, 1, "a failed stat must not fall through to read");
 });
 
-test("acceptSaved adopts a restored snapshot without a network roundtrip", async () => {
-  let text = "base";
-  const session = createDocumentSession({
-    read: async () => ({text: "base", mtime: 1}),
-    write: async () => ({mtime: 2}),
-    getText: () => text,
-    applyText: (next: string) => { text = next; },
-  });
-  await session.load();
-  session.acceptSaved({text: "restored", mtime: 8}, true);
-  assert.equal(text, "restored");
-  assert.equal(session.state.mtime, 8);
-  assert.equal(session.state.baseline, "restored");
-});
-
 // Fusion à trois voies (2026-09-11) : « when-clean » ignorait les modifs de
 // l'agent sur disque tant que le buffer était sale — et la sauvegarde
 // (conflictPolicy reload) écrasait ensuite les retouches locales. Avec
@@ -437,4 +422,253 @@ test("adoptDraft in conflict keeps the stale base so the next save cannot overwr
   assert.equal(disk.text, "agent");
   assert.equal(text, "local");
   assert.ok(events.some((event) => event.kind === "conflict" && event.snapshot?.text === "agent"));
+});
+
+// Un disque lent (réseau, iCloud, disque endormi) fait se croiser ⌘S, sonde et
+// agent (2026-12-23). Le hasard complet : document_session_simulation.test.mts.
+
+/** Fichier dont chaque réponse attend `answer()`. */
+function slowDisk(start: string) {
+  const disk = {text: start, mtime: 1};
+  const held: (() => void)[] = [];
+  const writes: string[] = [];
+  let slow = false, lost = false;
+  const reply = async <T,>(value: T): Promise<T> => {
+    if (slow) await new Promise<void>((resolve) => held.push(resolve));
+    if (lost) throw new Error("coupure");
+    return value;
+  };
+  return {
+    disk, writes,
+    slow(on: boolean) { slow = on; },
+    lost(on: boolean) { lost = on; },
+    async answer() { held.shift()?.(); await settle(); },
+    agent(text: string) { disk.text = text; disk.mtime++; },
+    read: () => reply({...disk}),
+    write: (text: string, mtime: number) => {
+      if (mtime !== disk.mtime) return reply({error: "conflit", mtime: disk.mtime});
+      writes.push(text);
+      disk.text = text; disk.mtime++;
+      return reply({mtime: disk.mtime});
+    },
+  };
+}
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Éditeur ouvert sur ce fichier ; la fusion rejoue une ligne changée. */
+async function opened(file: ReturnType<typeof slowDisk>, more: Record<string, unknown> = {}) {
+  const view = {text: "", busy: false};
+  const events: any[] = [];
+  const session = createDocumentSession({
+    read: file.read, write: file.write,
+    getText: () => view.text,
+    applyText: (next: string) => { view.text = next; },
+    busy: () => view.busy,
+    merge: (base: string, local: string, remote: string) => {
+      const [b, l, r] = [base, local, remote].map((text) => text.split("\n")) as [string[], string[], string[]];
+      if (b.length !== r.length || b.length !== l.length) return null;
+      if (b.some((line, i) => line !== r[i] && line !== l[i])) return null;
+      return l.map((line, i) => b[i] === r[i] ? line : r[i]).join("\n");
+    },
+    conflictPolicy: "merge",
+    onEvent: (event: any) => { events.push(event); },
+    ...more,
+  });
+  await session.load();
+  events.length = 0;
+  return {
+    view, session,
+    type(text: string) { view.text = text; session.markDirty(); },
+    kinds: () => events.map((event) => event.kind),
+    events,
+  };
+}
+
+test("two quick saves: the second waits, carries the latest text, and meets no conflict", async () => {
+  const file = slowDisk("a\nb"), {session, type, kinds} = await opened(file);
+  file.slow(true);
+  type("A\nb");
+  const first = session.save();
+  type("A\nB");
+  const second = session.save(), third = session.save();
+  await file.answer();
+  assert.equal(session.state.dirty, true, "ce qui s'est tapé pendant l'écriture reste à enregistrer");
+  await file.answer();
+  assert.deepEqual(await Promise.all([first, second, third]), [true, true, true]);
+  assert.deepEqual(file.writes, ["A\nb", "A\nB"], "le troisième ⌘S partage la deuxième écriture");
+  assert.deepEqual(kinds(), ["saved", "saved"]);
+  assert.equal(session.state.dirty, false);
+});
+
+test("a second save with nothing new does not write the file again", async () => {
+  const file = slowDisk("a"), {session, type} = await opened(file);
+  file.slow(true);
+  type("A");
+  const saves = [session.save(), session.save()];
+  await file.answer();
+  assert.deepEqual(await Promise.all(saves), [true, true]);
+  assert.deepEqual(file.writes, ["A"]);
+});
+
+test("the probe never mistakes our own save for the agent's", async () => {
+  const file = slowDisk("a\nb"), {session, type, kinds, view} = await opened(file);
+  file.slow(true);
+  type("A\nb");
+  const saving = session.save();
+  type("A\nB");
+  assert.equal(await session.pollOnce(), false, "le fichier porte déjà notre texte, sa réponse voyage encore");
+  await file.answer();
+  await saving;
+  assert.deepEqual(kinds(), ["saved"]);
+  assert.equal(view.text, "A\nB");
+});
+
+test("what a probe read before a save is dropped", async () => {
+  const file = slowDisk("a\nb"), {session, type, kinds, view} = await opened(file);
+  file.agent("a\nagent");
+  file.slow(true);
+  const probe = session.pollOnce();
+  file.slow(false);
+  type("A\nb");
+  assert.equal(await session.save(), true);
+  assert.equal(file.disk.text, "A\nagent");
+  await file.answer();
+  assert.equal(await probe, false);
+  assert.equal(view.text, "A\nagent", "la vieille lecture n'efface pas « A »");
+  assert.deepEqual(kinds(), ["external-merge", "saved"]);
+});
+
+test("nothing is compared before the file is read for the first time", async () => {
+  const file = slowDisk("a"), events: any[] = [];
+  let text = "";
+  const session = createDocumentSession({
+    read: file.read, write: file.write, getText: () => text,
+    applyText: (next: string) => { text = next; }, onEvent: (event: any) => events.push(event.kind),
+  });
+  file.slow(true);
+  const loading = session.load();
+  assert.equal(await session.pollOnce(), false);
+  assert.equal(await session.save(), false, "rien n'est ouvert, rien n'est à enregistrer");
+  await file.answer();
+  await loading;
+  assert.deepEqual(events, ["loaded"]);
+});
+
+test("a save whose answer is lost is recognized on the disk", async () => {
+  const file = slowDisk("a\nb"), {session, type, kinds, view} = await opened(file);
+  file.lost(true);
+  type("A\nb");
+  assert.equal(await session.save(), false);
+  assert.equal(session.state.dirty, true);
+  file.lost(false);
+  type("A\nB");
+  assert.equal(await session.pollOnce(), false);
+  assert.deepEqual(kinds(), ["error", "saved"]);
+  assert.equal(view.text, "A\nB");
+  assert.equal(session.state.dirty, true);
+  assert.equal(await session.save(), true);
+  assert.equal(file.disk.text, "A\nB");
+});
+
+test("a lost save the agent has written over is still ours", async () => {
+  const file = slowDisk("un\ndeux\ntrois"), {session, type, events, view} = await opened(file);
+  file.lost(true);
+  type("un auteur\ndeux\ntrois");
+  assert.equal(await session.save(), false);
+  file.lost(false);
+  file.agent("un auteur\ndeux\ntrois agent");
+  type("un auteur\ndeux auteur\ntrois");
+  assert.equal(await session.pollOnce(), true);
+  assert.equal(view.text, "un auteur\ndeux auteur\ntrois agent");
+  assert.deepEqual(events.map((event) => event.kind), ["error", "saved", "external-merge"]);
+  assert.equal(session.state.baseline, file.disk.text);
+});
+
+test("replace writes the given text through the same queue, then shows it", async () => {
+  const file = slowDisk("a\nb"), {session, type, kinds, view} = await opened(file);
+  file.slow(true);
+  type("A\nb");
+  const saving = session.save(), replacing = session.replace("A\nrefusé");
+  assert.equal(view.text, "A\nb");
+  await file.answer();
+  await file.answer();
+  assert.deepEqual(await Promise.all([saving, replacing]), [true, true]);
+  assert.equal(view.text, "A\nrefusé");
+  assert.equal(file.disk.text, "A\nrefusé");
+  assert.equal(session.state.dirty, false);
+  assert.deepEqual(kinds(), ["saved"], "le diff journalise lui-même un refus");
+});
+
+test("replace changes nothing when the file has moved meanwhile", async () => {
+  const file = slowDisk("a\nb"), {session, view} = await opened(file);
+  file.agent("a\nagent");
+  assert.equal(await session.replace("autre"), false);
+  assert.equal(view.text, "a\nb");
+  assert.equal(file.disk.text, "a\nagent");
+});
+
+test("a file deleted from the disk is said, and the next save creates it again", async () => {
+  const file = slowDisk("a"), {session, type, events} = await opened(file);
+  file.disk.mtime = 0;
+  type("A");
+  assert.equal(await session.save(), false);
+  assert.match(events.at(-1).message, /n'existe plus/);
+  assert.equal(await session.save(), true);
+  assert.equal(file.disk.text, "A");
+});
+
+test("a Windows file keeps its line endings and still merges", async () => {
+  const file = slowDisk("a\r\nb\r\nc"), {session, type, view} = await opened(file);
+  assert.equal(view.text, "a\nb\nc");
+  type("A\nb\nc");
+  file.agent("a\r\nb\r\nagent");
+  assert.equal(await session.save(), true);
+  assert.equal(file.disk.text, "A\r\nb\r\nagent");
+  assert.equal(session.state.dirty, false);
+});
+
+test("a file written again with the same text is not a change", async () => {
+  const file = slowDisk("a\nb"), {session, type, events} = await opened(file);
+  type("A\nb");
+  file.agent("a\nb");
+  assert.equal(await session.pollOnce(), false);
+  assert.deepEqual(events, []);
+  assert.equal(session.state.dirty, true);
+  assert.equal(await session.save(), true, "la garde de la sauvegarde connaît la nouvelle date");
+});
+
+test("a change from the disk waits while the screen cannot move", async () => {
+  const file = slowDisk("a\nb"), {session, view} = await opened(file);
+  file.agent("a\nagent");
+  file.slow(true);
+  const probe = session.pollOnce();
+  view.busy = true;
+  await file.answer();
+  assert.equal(await probe, false, "la vieille version s'est affichée pendant la lecture");
+  assert.equal(view.text, "a\nb");
+  file.slow(false);
+  assert.equal(await session.pollOnce(), false);
+  view.busy = false;
+  assert.equal(await session.pollOnce(), true);
+  assert.equal(view.text, "a\nagent");
+});
+
+test("a conflict found by the probe enters the history once", async () => {
+  const file = slowDisk("a"), {session, type, events} = await opened(file);
+  type("auteur");
+  file.agent("agent");
+  await session.pollOnce();
+  await session.pollOnce();
+  assert.equal(await session.save(), false);
+  assert.deepEqual(events.map((event) => [event.kind, event.snapshot?.text]), [["conflict", "agent"], ["conflict", undefined]]);
+  assert.equal(await session.save(), true, "un second ⌘S garde le texte de l'auteur");
+  assert.equal(file.disk.text, "auteur");
+});
+
+test("words typed before the draft arrives join it", async () => {
+  const file = slowDisk("un\ndeux"), {session, type, view} = await opened(file);
+  type("un tapé\ndeux");
+  assert.equal(session.adoptDraft({text: "un\ndeux brouillon", base: "un\ndeux", baseMtime: 1}), "restored");
+  assert.equal(view.text, "un tapé\ndeux brouillon");
+  assert.equal(session.state.dirty, true);
 });

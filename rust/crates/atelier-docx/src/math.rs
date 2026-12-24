@@ -14,10 +14,10 @@ use roxmltree::Node;
 
 /// Lettres grecques et symboles : Unicode (OMML) ↔ commande LaTeX.
 const SYMBOLS: &[(&str, &str)] = &[
-    ("α", "alpha"), ("β", "beta"), ("γ", "gamma"), ("δ", "delta"), ("ε", "epsilon"), ("ϵ", "varepsilon"),
+    ("α", "alpha"), ("β", "beta"), ("γ", "gamma"), ("δ", "delta"), ("ε", "varepsilon"), ("ϵ", "epsilon"),
     ("ζ", "zeta"), ("η", "eta"), ("θ", "theta"), ("ϑ", "vartheta"), ("ι", "iota"), ("κ", "kappa"),
     ("λ", "lambda"), ("μ", "mu"), ("ν", "nu"), ("ξ", "xi"), ("π", "pi"), ("ρ", "rho"), ("σ", "sigma"),
-    ("τ", "tau"), ("υ", "upsilon"), ("φ", "phi"), ("ϕ", "varphi"), ("χ", "chi"), ("ψ", "psi"), ("ω", "omega"),
+    ("τ", "tau"), ("υ", "upsilon"), ("φ", "varphi"), ("ϕ", "phi"), ("χ", "chi"), ("ψ", "psi"), ("ω", "omega"),
     ("Γ", "Gamma"), ("Δ", "Delta"), ("Θ", "Theta"), ("Λ", "Lambda"), ("Ξ", "Xi"), ("Π", "Pi"), ("Σ", "Sigma"),
     ("Υ", "Upsilon"), ("Φ", "Phi"), ("Ψ", "Psi"), ("Ω", "Omega"),
     ("∞", "infty"), ("∂", "partial"), ("∇", "nabla"), ("±", "pm"), ("∓", "mp"), ("×", "times"), ("÷", "div"),
@@ -47,7 +47,7 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 /// Commandes de mise en page sans équivalent dans l'OMML : ignorées.
 const IGNORED: &[&str] = &[
-    "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "limits", "nolimits", "mathstrut", "middle",
+    "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "mathstrut", "middle",
     "big", "Big", "bigg", "Bigg", "bigl", "Bigl", "biggl", "Biggl", "bigr", "Bigr", "biggr", "Biggr", "bigm", "Bigm", "biggm", "Biggm",
 ];
 /// Commandes dont l'argument est de la prose : ses blancs comptent.
@@ -61,7 +61,7 @@ const ALPHABETS: &[(&str, &str, &str)] = &[
 const COMMANDS: &[(&str, usize)] = &[
     ("frac", 2), ("dfrac", 2), ("tfrac", 2), ("binom", 2), ("underset", 2), ("overset", 2), ("stackrel", 2), ("sqrt", 1),
     ("boldsymbol", 1), ("bm", 1), ("mathit", 1), ("operatorname*", 1), ("overline", 1), ("underline", 1), ("overbrace", 1), ("underbrace", 1),
-    ("left", 0), ("right", 0), ("quad", 0), ("qquad", 0), ("begin", 0), ("end", 0),
+    ("left", 0), ("right", 0), ("quad", 0), ("qquad", 0), ("begin", 0), ("end", 0), ("limits", 0), ("nolimits", 0),
 ];
 const ENVS: &[&str] = &["matrix", "pmatrix", "bmatrix", "vmatrix", "smallmatrix", "aligned", "align", "split", "gathered", "gather", "cases"];
 const FUNCS: &[&str] = &["sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "det", "arg"];
@@ -118,7 +118,9 @@ fn sign_to_latex(c: char) -> String {
         '°' => "^{\\circ}".into(),
         'µ' => "\\mu ".into(),
         '∆' => "\\Delta ".into(),
-        '\u{2009}' => "\\,".into(),
+        '\u{2006}' | '\u{2009}' => "\\,".into(),
+        '\u{205F}' => "\\:".into(),
+        '\u{2004}' | '\u{2005}' => "\\;".into(),
         '\u{2001}' | '\u{2003}' => "\\quad ".into(),
         '\u{a0}' => "~".into(),
         // Tient la place d'une base absente (« m⁻² »).
@@ -141,13 +143,22 @@ struct Face {
     prose: bool,
 }
 
+/// Ce que tient un run dans la version lue. Word 365 pose ses marques entre le
+/// run et son contenu (`m:r > w:ins > m:rPr, m:t`) : on regarde au travers.
+fn held<'a, 'i>(run: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    run.children()
+        .filter(|c| c.is_element() && !gone(*c, view()))
+        .flat_map(|c| if rev_name(c).is_some() { held(c) } else { vec![c] })
+        .collect()
+}
+
 fn face(run: Node) -> Face {
-    let pr = child(run, "rPr");
+    let pr = held(run).into_iter().find(|c| is_m(*c, "rPr"));
     Face { sty: val(pr, "sty").unwrap_or_default(), scr: val(pr, "scr").unwrap_or_default(), prose: pr.is_some_and(|p| child(p, "nor").is_some()) }
 }
 
 fn text_in(run: Node) -> String {
-    run.children().filter(|c| is_m(*c, "t")).filter_map(|c| c.text()).collect()
+    held(run).into_iter().filter(|c| is_m(*c, "t")).filter_map(|c| c.text()).collect()
 }
 
 /// Des signes d'un même dessin. Seules les lettres prennent l'alphabet : un
@@ -226,20 +237,19 @@ fn one_group(s: &str) -> bool {
     false
 }
 
-/// Une base, son indice, son exposant ; des primes se collent à la base.
+/// Une base, son indice, son exposant ; des primes se collent à la base, ou à
+/// l'exposant qui les suit : `T'_{s}`, `T_{s}'^{2}`.
 fn scripted_latex(base: &str, sub: Option<&str>, sup: Option<&str>) -> String {
-    let mut out = atom(base);
-    let primes = sup.filter(|s| !s.is_empty() && s.chars().all(|c| c == '\''));
-    out.push_str(primes.unwrap_or(""));
-    if let Some(sub) = sub {
-        out.push_str(&format!("_{{{sub}}}"));
+    let base = atom(base);
+    let sub = sub.map(|sub| format!("_{{{sub}}}")).unwrap_or_default();
+    let Some(sup) = sup else { return base + &sub };
+    let (primes, sup) = sup.split_at(sup.len() - sup.trim_start_matches('\'').len());
+    if sup.is_empty() && !primes.is_empty() {
+        return base + primes + &sub;
     }
-    if let Some(sup) = sup.filter(|_| primes.is_none()) {
-        // Un « ° » mis en exposant n'y monte qu'une fois.
-        let sup = if sup == "^{\\circ}" { "\\circ" } else { sup };
-        out.push_str(&format!("^{{{sup}}}"));
-    }
-    out
+    // Un « ° » mis en exposant n'y monte qu'une fois.
+    let sup = if sup == "^{\\circ}" { "\\circ" } else { sup };
+    format!("{base}{sub}{primes}^{{{sup}}}")
 }
 
 fn arg(n: Option<Node>) -> String {
@@ -269,6 +279,10 @@ fn seq(n: Node) -> String {
         }
         if is_m(c, "r") {
             let (face, text) = (face(c), text_in(c));
+            if text.is_empty() {
+                // Un saut de ligne, ou un signe que cette version n'a pas.
+                continue;
+            }
             match &mut row {
                 Some((last, texts)) if *last == face => texts.push_str(&text),
                 _ => {
@@ -324,6 +338,9 @@ fn elem(n: Node) -> String {
             if let Some((over, under)) = choice(n).filter(|_| beg == "(" && end == ")") {
                 return format!("\\binom{{{over}}}{{{under}}}");
             }
+            if let Some(lines) = conditions(n).filter(|_| beg == "{" && end.is_empty()) {
+                return format!("\\begin{{cases}}{}\\end{{cases}}", lines.join(" \\\\ "));
+            }
             let parts: Vec<String> = n.children().filter(|c| is_m(*c, "e")).map(seq).collect();
             let delim = |c: &str| match c {
                 "" => ".".to_string(),
@@ -342,6 +359,12 @@ fn elem(n: Node) -> String {
             let chr = val(pr, "chr").unwrap_or_else(|| "∫".into());
             let cmd = NARY.iter().find(|(u, _)| *u == chr).map(|(_, c)| format!("\\{c}")).unwrap_or_else(|| sym_to_latex(&chr));
             let mut s = cmd;
+            // Leur place, quand ce n'est pas celle que LaTeX leur donne.
+            match val(pr, "limLoc").as_deref() {
+                Some("undOvr") if s.ends_with("int") => s.push_str("\\limits"),
+                Some("subSup") if !s.ends_with("int") => s.push_str("\\nolimits"),
+                _ => {}
+            }
             let hidden = |k: &str| val(pr, k).is_some_and(|v| v == "1" || v == "on" || v == "true");
             let sub = part("sub");
             let sup = part("sup");
@@ -355,7 +378,11 @@ fn elem(n: Node) -> String {
         }
         "func" => {
             let name = part("fName");
-            let name = if name.starts_with('\\') { name.replacen("\\mathrm{", "\\operatorname{", 1) } else { format!("\\operatorname{{{name}}}") };
+            let name = match name.strip_prefix("\\mathrm{") {
+                Some(rest) => format!("\\operatorname{{{rest}"),
+                None if name.starts_with('\\') => name,
+                None => format!("\\operatorname{{{name}}}"),
+            };
             let e = part("e");
             // D'un seul tenant, l'argument se passe d'accolades : `\log x_{i}`.
             let mut parser = Parser { toks: tokenize(&e), i: 0 };
@@ -386,6 +413,8 @@ fn elem(n: Node) -> String {
                 format!("\\{brace}{{{e}}}")
             } else if e.starts_with(&format!("\\{brace}{{")) || under && e.strip_prefix('\\').is_some_and(|f| LIMITS.contains(&f)) {
                 format!("{e}{mark}{{{lim}}}")
+            } else if let Some(name) = e.strip_prefix("\\mathrm{").and_then(|e| e.strip_suffix('}')).filter(|n| under && n.chars().all(char::is_alphabetic)) {
+                format!("\\operatorname*{{{name}}}_{{{lim}}}")
             } else {
                 format!("\\{}{{{lim}}}{{{e}}}", if under { "underset" } else { "overset" })
             }
@@ -395,9 +424,10 @@ fn elem(n: Node) -> String {
             format!("\\begin{{matrix}}{}\\end{{matrix}}", rows.join(" \\\\ "))
         }
         "eqArr" => {
-            // « & » marque l'alignement des lignes, comme en LaTeX.
+            // « & » marque l'alignement des lignes, comme en LaTeX ; sans lui, elles se centrent.
             let rows: Vec<String> = n.children().filter(|c| is_m(*c, "e")).map(|e| seq(e).replace("\\&", "&")).collect();
-            format!("\\begin{{aligned}}{}\\end{{aligned}}", rows.join(" \\\\ "))
+            let env = if rows.iter().any(|r| r.contains('&')) { "aligned" } else { "gathered" };
+            format!("\\begin{{{env}}}{}\\end{{{env}}}", rows.join(" \\\\ "))
         }
         "oMath" | "e" | "box" | "borderBox" | "phant" | "num" | "den" | "sub" | "sup" | "deg" | "lim" | "fName" => seq(n),
         "oMathPara" => n.children().filter(|c| is_m(*c, "oMath")).map(seq).collect::<Vec<_>>().join(" \\\\ "),
@@ -406,14 +436,29 @@ fn elem(n: Node) -> String {
     }
 }
 
-/// Le dessus et le dessous d'une fraction sans barre, seule entre ses
-/// parenthèses : un coefficient binomial.
-fn choice(d: Node) -> Option<(String, String)> {
+/// Ce qui est seul entre des parenthèses, si c'est un `m:name`.
+fn alone_in<'a, 'i>(d: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     let mut parts = d.children().filter(|c| is_m(*c, "e"));
     let (e, None) = (parts.next()?, parts.next()) else { return None };
     let mut inside = e.children().filter(|c| c.is_element() && !is_m(*c, "ctrlPr"));
-    let (f, None) = (inside.next()?, inside.next()) else { return None };
-    (is_m(f, "f") && val(child(f, "fPr"), "type").as_deref() == Some("noBar")).then(|| (arg(child(f, "num")), arg(child(f, "den"))))
+    let (only, None) = (inside.next()?, inside.next()) else { return None };
+    is_m(only, name).then_some(only)
+}
+
+/// Le dessus et le dessous d'une fraction sans barre, seule entre ses
+/// parenthèses : un coefficient binomial.
+fn choice(d: Node) -> Option<(String, String)> {
+    let f = alone_in(d, "f").filter(|f| val(child(*f, "fPr"), "type").as_deref() == Some("noBar"))?;
+    Some((arg(child(f, "num")), arg(child(f, "den"))))
+}
+
+/// Les lignes que tient une accolade ouvrante seule : une valeur, sa condition.
+fn conditions(d: Node) -> Option<Vec<String>> {
+    alone_in(d, "eqArr")?.children().filter(|c| is_m(*c, "e")).map(|e| {
+        let line = seq(e);
+        let cells: Vec<&str> = line.split("\\&").map(|c| c.trim().trim_end_matches("\\quad").trim_end()).collect();
+        (cells.len() < 3).then(|| cells.join(" & "))
+    }).collect()
 }
 
 /// Version d'une équation qui porte des suivis : telle qu'elle est
@@ -518,6 +563,17 @@ pub fn inner_revisions(n: Node) -> Vec<InnerRev> {
         .collect()
 }
 
+pub(crate) fn is_equation(n: Node) -> bool {
+    is_m(n, "oMath") || is_m(n, "oMathPara")
+}
+
+/// Une équation que `author` a ajoutée, encore en suivi : tous ses signes
+/// portent sa marque, et il n'y avait rien avant elle.
+pub(crate) fn added_by(eq: Node, author: &str) -> bool {
+    let revs = inner_revisions(eq);
+    !revs.is_empty() && revs.iter().all(|r| r.author == author) && text_view(eq, View::Before).is_empty()
+}
+
 /// Clé de comparaison d'un élément d'équation : son LaTeX.
 pub(crate) fn elem_key(n: Node) -> String {
     elem(n)
@@ -585,7 +641,9 @@ fn tokenize(s: &str) -> Vec<Tok> {
                         Tok::Row
                     }
                     Some(',') => Tok::Ch('\u{2009}'),
-                    Some(';' | ':' | ' ') => Tok::Ch(' '),
+                    Some(':') => Tok::Ch('\u{205F}'),
+                    Some(';') => Tok::Ch('\u{2005}'),
+                    Some(' ') => Tok::Ch(if prose > 0 { ' ' } else { '\u{a0}' }),
                     Some('|') => Tok::Ch('‖'),
                     Some('!') | None => continue,
                     Some(o) => Tok::Ch(o),
@@ -745,9 +803,20 @@ impl Parser {
                 found.sup = Some(self.group());
             } else if self.next_if(&Tok::Ch('\'')) {
                 found.primes.push('′');
+            } else if self.bounds().is_some() {
+                self.i += 1;
             } else {
                 return found;
             }
+        }
+    }
+
+    /// Où `\limits` et `\nolimits` mettent les bornes d'une somme.
+    fn bounds(&self) -> Option<&'static str> {
+        match self.peek() {
+            Some(Tok::Cmd(c)) if c == "limits" => Some("undOvr"),
+            Some(Tok::Cmd(c)) if c == "nolimits" => Some("subSup"),
+            _ => None,
         }
     }
 
@@ -863,11 +932,12 @@ impl Parser {
             return r(u);
         }
         if let Some((u, _)) = NARY.iter().find(|(_, cmd)| *cmd == c) {
+            let bounds = self.bounds().map(|at| format!(r#"<m:limLoc m:val="{at}"/>"#)).unwrap_or_default();
             let (sub, sup) = self.scripts().split();
             let e = self.operand();
             let hide = |v: &Option<String>, k: &str| if v.is_none() { format!(r#"<m:{k} m:val="1"/>"#) } else { String::new() };
             return format!(
-                r#"<m:nary><m:naryPr><m:chr m:val="{u}"/>{}{}</m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{e}</m:e></m:nary>"#,
+                r#"<m:nary><m:naryPr><m:chr m:val="{u}"/>{bounds}{}{}</m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{e}</m:e></m:nary>"#,
                 hide(&sub, "subHide"),
                 hide(&sup, "supHide"),
                 sub.clone().unwrap_or_default(),
@@ -878,10 +948,11 @@ impl Parser {
             let e = self.group();
             return format!(r#"<m:acc><m:accPr><m:chr m:val="{u}"/></m:accPr><m:e>{e}</m:e></m:acc>"#);
         }
-        if FUNCS.contains(&c) {
-            let name = dress(&r(c), "", "p");
+        let named = c.starts_with("operatorname");
+        if named || FUNCS.contains(&c) {
+            let name = dress(&if named { self.group() } else { r(c) }, "", "p");
             let Scripts { primes, mut sub, sup } = self.scripts();
-            let name = match sub.take_if(|_| LIMITS.contains(&c)) {
+            let name = match sub.take_if(|_| c.ends_with('*') || LIMITS.contains(&c)) {
                 Some(lim) => format!("<m:limLow><m:e>{name}</m:e><m:lim>{lim}</m:lim></m:limLow>"),
                 None => name,
             };
@@ -900,10 +971,6 @@ impl Parser {
         match c {
             "mathit" => self.group(),
             "boldsymbol" | "bm" => bold(&self.group()),
-            "operatorname*" => {
-                let name = dress(&self.group(), "", "p");
-                if self.next_if(&Tok::Sub) { format!("<m:limLow><m:e>{name}</m:e><m:lim>{}</m:lim></m:limLow>", self.group()) } else { name }
-            }
             "frac" | "dfrac" | "tfrac" => {
                 let num = self.group();
                 let den = self.group();
@@ -952,6 +1019,7 @@ impl Parser {
             "quad" => r("\u{2003}"),
             "qquad" => r("\u{2003}\u{2003}"),
             "begin" => self.environment(),
+            "limits" | "nolimits" => String::new(),
             other => r(&format!("\\{other}")),
         }
     }
@@ -1006,14 +1074,27 @@ impl Parser {
 
 /// OMML d'une équation écrite en LaTeX (`m:oMath`, espace de noms déclaré).
 pub fn from_latex(latex: &str) -> String {
-    let mut p = Parser { toks: tokenize(latex), i: 0 };
-    let mut body = String::new();
-    while p.peek().is_some() {
-        body.push_str(&p.seq(false));
-        // Accolade fermante ou séparateur orphelin : on le passe.
-        p.next();
-    }
+    alone(&lines(latex).concat())
+}
+
+fn alone(body: &str) -> String {
     format!(r#"<m:oMath xmlns:m="{M}">{body}</m:oMath>"#)
+}
+
+/// L'intérieur de chacune des lignes d'une équation, que sépare un `\\` hors
+/// de tout environnement.
+fn lines(latex: &str) -> Vec<String> {
+    let mut p = Parser { toks: tokenize(latex), i: 0 };
+    let mut out = vec![String::new()];
+    while p.peek().is_some() {
+        out.last_mut().expect("une ligne").push_str(&p.seq(false));
+        // Accolade fermante ou séparateur orphelin : on le passe.
+        if p.next() == Some(Tok::Row) {
+            out.push(String::new());
+        }
+    }
+    out.retain(|l| !l.is_empty());
+    out
 }
 
 /// Combien d'arguments prend une commande ; `None` : elle n'a pas
@@ -1131,187 +1212,16 @@ pub fn check_latex(latex: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// [`from_latex`] après [`check_latex`] : refuse plutôt que d'écrire une
-/// équation fausse.
-pub fn try_from_latex(latex: &str) -> crate::Result<String> {
-    check_latex(latex).map_err(|e| crate::DocxError(format!("LaTeX non converti : {e}")))?;
-    Ok(from_latex(latex))
-}
-
-// ------------------------------------------------- retouche dans le document
-
-/// Équations de premier niveau d'un paragraphe, dans l'ordre de lecture du
-/// panneau : celles d'une suppression en suivi ne comptent pas (on ne les
-/// retouche plus), ni celles des zones de texte (hors du flux lu).
-fn equations_of<'a, 'i>(p: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
-    p.descendants()
-        .filter(|n| is_m(*n, "oMath") || is_m(*n, "oMathPara"))
-        .filter(|n| {
-            let mut up = n.ancestors().skip(1).take_while(|a| *a != p);
-            !up.any(|a| {
-                is_m(a, "oMath")
-                    || is_m(a, "oMathPara")
-                    || crate::xml::is_w(a, "del")
-                    || crate::xml::is_w(a, "moveFrom")
-                    || a.tag_name().name() == "txbxContent"
-                    || a.tag_name().name() == "AlternateContent"
-            })
-        })
-        .collect()
-}
-
-/// Remplace la `index`-ième équation (depuis 0) du paragraphe par celle
-/// écrite en `latex`. En suivi : l'ancienne passe dans un `w:del`, la
-/// nouvelle dans un `w:ins`, signés `sig` ; une équation que l'auteur a
-/// lui-même ajoutée se réécrit sans nouvelle trace. Rend les suivis créés.
-pub fn replace_math(docx: &mut crate::Docx, paragraph: &str, index: usize, latex: &str, tracked: bool, sig: &crate::Signature) -> crate::Result<Vec<u32>> {
-    use crate::xml::{escape_attr, is_w, w_attr};
-    let omml = try_from_latex(latex)?;
-    let (story, src) = docx.story_src(paragraph)?;
-    let doc = crate::xml::parse(&src)?;
-    crate::xml::require_w_prefix(&doc)?;
-    let t = crate::edit::target(&src, &doc, paragraph)?;
-    let p = doc.descendants().find(|n| is_w(*n, "p") && n.range() == t.p_range).unwrap();
-    let eqs = equations_of(p);
-    let Some(node) = eqs.get(index).copied() else {
-        return crate::err(format!("équation {} introuvable dans {paragraph} ({} équation(s))", index + 1, eqs.len()));
-    };
-    let old = &src[node.range()];
-    if !old.starts_with("<m:") {
-        return crate::err("équation écrite avec un préfixe inhabituel : à corriger dans Word");
+/// Les lignes d'une équation écrite en LaTeX, chacune en OMML (`m:oMath`) :
+/// refuse plutôt que d'en écrire une fausse.
+pub(crate) fn lines_from_latex(latex: &str) -> crate::Result<Vec<String>> {
+    let wrong = |e: String| crate::DocxError(format!("LaTeX non converti : {e}"));
+    check_latex(latex).map_err(wrong)?;
+    let out: Vec<String> = lines(latex).iter().map(|l| alone(l)).collect();
+    if out.iter().all(|l| text_of(l).is_empty()) {
+        return Err(wrong("équation vide".into()));
     }
-    // Équation en display : la nouvelle garde son cadre et ses réglages (alignement).
-    let new = if is_m(node, "oMathPara") {
-        let pr = child(node, "oMathParaPr").map(|n| &src[n.range()]).unwrap_or("");
-        format!(r#"<m:oMathPara xmlns:m="{M}">{pr}{omml}</m:oMathPara>"#)
-    } else {
-        omml.clone()
-    };
-    let rev = node.ancestors().skip(1).take_while(|a| *a != p).find(|a| is_w(*a, "ins") || is_w(*a, "moveTo"));
-    let attrs = |id: u32| format!(r#"w:id="{id}" w:author="{}" w:date="{}""#, escape_attr(&sig.author), escape_attr(&sig.date));
-    let mut changes = Vec::new();
-    // En suivi, hors d'un ajout : noté dans l'équation, comme Word (seuls
-    // les symboles qui changent sont barrés ou ajoutés).
-    if tracked && rev.is_none() {
-        let inner = inner_revisions(node);
-        if let Some(other) = inner.iter().find(|r| r.author != sig.author) {
-            return crate::err(format!("équation déjà retouchée en suivi par {} : accepter ou refuser ce suivi d'abord", other.author));
-        }
-        if !inner.is_empty() {
-            // Sa propre correction se reprend depuis l'équation d'origine :
-            // un seul suivi, de l'ancienne à la nouvelle.
-            let ids: Vec<u32> = inner.iter().map(|r| r.id).collect();
-            drop(doc);
-            let mut work = docx.clone();
-            crate::review::decide_set(&mut work, &ids, crate::review::Decision::Reject)?;
-            let changes = replace_math(&mut work, paragraph, index, latex, tracked, sig)?;
-            *docx = work;
-            return Ok(changes);
-        }
-        let target = if is_m(node, "oMathPara") {
-            let lines: Vec<_> = node.children().filter(|c| is_m(*c, "oMath")).collect();
-            (lines.len() == 1).then(|| lines[0])
-        } else {
-            Some(node)
-        };
-        let new_doc = roxmltree::Document::parse(&omml).map_err(|e| crate::DocxError(format!("équation illisible : {e}")))?;
-        if let Some(target) = target {
-            let start = crate::edit::next_ids(docx, 1)?[0];
-            let mut marks = crate::math_track::Marks { author: sig.author.clone(), date: sig.date.clone(), next: start, ids: Vec::new() };
-            if let Some(body) = crate::math_track::merge(&src, target, &omml, new_doc.root_element(), &mut marks) {
-                // Le préfixe m: peut n'être déclaré que sur l'équation elle-même.
-                let text = crate::xml::splice(&src, vec![(target.range(), format!(r#"<m:oMath xmlns:m="{M}">{body}</m:oMath>"#))])?;
-                drop(doc);
-                docx.set_part(&story.part, text);
-                return Ok(marks.ids);
-            }
-        }
-    }
-    let out = match rev {
-        // Son propre ajout : se réécrit sur place.
-        Some(r) if is_w(r, "ins") && w_attr(r, "author") == Some(sig.author.as_str()) => new,
-        Some(r) if tracked => {
-            let who = w_attr(r, "author").unwrap_or("un autre auteur");
-            return crate::err(format!("équation ajoutée ou déplacée en suivi par {who} : accepter ou refuser ce suivi d'abord"));
-        }
-        _ if !tracked => new,
-        _ => {
-            let parent = node.parent().filter(|a| is_w(*a, "p") || is_w(*a, "hyperlink") || is_w(*a, "smartTag") || is_w(*a, "customXml"));
-            if parent.is_none() {
-                return crate::err("équation dans un champ ou un contrôle de contenu : à corriger dans Word, ou sans suivi");
-            }
-            let ids = crate::edit::next_ids(docx, 2)?;
-            changes = ids.clone();
-            let gone = old
-                .replace("<w:t>", "<w:delText>")
-                .replace("<w:t ", "<w:delText ")
-                .replace("</w:t>", "</w:delText>")
-                .replace("<w:instrText", "<w:delInstrText")
-                .replace("</w:instrText>", "</w:delInstrText>");
-            format!("<w:del {}>{gone}</w:del><w:ins {}>{new}</w:ins>", attrs(ids[0]), attrs(ids[1]))
-        }
-    };
-    let text = crate::xml::splice(&src, vec![(node.range(), out)])?;
-    drop(doc);
-    docx.set_part(&story.part, text);
-    Ok(changes)
-}
-
-/// Une équation insérée : son paragraphe et les suivis posés.
-#[derive(Debug, serde::Serialize)]
-pub struct Inserted {
-    pub paragraph: String,
-    pub changes: Vec<u32>,
-}
-
-/// Nouvelle équation écrite en `latex`, à la position `at` de `paragraph`
-/// ou, `display`, seule et centrée dans un paragraphe neuf qui le suit
-/// (`m:oMathPara`, comme Word). En suivi, chaque symbole et chaque
-/// structure porte sa marque d'ajout, comme Word les note.
-pub fn insert_math(docx: &mut crate::Docx, paragraph: &str, at: usize, latex: &str, display: bool, tracked: bool, sig: &crate::Signature) -> crate::Result<Inserted> {
-    let omml = try_from_latex(latex)?;
-    let (target, pos) = if display {
-        // Comme Entrée en fin de paragraphe : un paragraphe neuf, puis l'équation.
-        let model = docx.model()?;
-        let Some(p) = model.all_paragraphs().find(|p| p.id == paragraph || p.para_id.as_deref() == Some(paragraph)) else {
-            return crate::err(format!("paragraphe {paragraph} introuvable"));
-        };
-        let (id, end) = (p.id.clone(), p.text.chars().count());
-        crate::structure::split(docx, &id, end, tracked, sig)?;
-        let local = id.rsplit('.').next().unwrap_or(&id);
-        let n: usize = local.trim_start_matches('p').parse().map_err(|_| crate::DocxError(format!("paragraphe {id} : rang illisible")))?;
-        (format!("{}p{}", &id[..id.len() - local.len()], n + 1), 0)
-    } else {
-        (paragraph.to_string(), at)
-    };
-    let mut changes = write_math(docx, &target, pos, &omml, display, tracked, sig)?;
-    if tracked && display {
-        let m = docx.model()?;
-        changes.extend(m.changes.iter().filter(|c| c.author == sig.author && c.date == sig.date && c.kind == "paragraph-ins").map(|c| c.id));
-        changes.sort_unstable();
-        changes.dedup();
-    }
-    Ok(Inserted { paragraph: target, changes })
-}
-
-/// Pose l'équation `omml` à la position `at` d'un paragraphe ; `display` :
-/// centrée sur sa ligne, dans un paragraphe qui n'a qu'elle.
-pub(crate) fn write_math(docx: &mut crate::Docx, paragraph: &str, at: usize, omml: &str, display: bool, tracked: bool, sig: &crate::Signature) -> crate::Result<Vec<u32>> {
-    let mut changes = Vec::new();
-    let body = if tracked {
-        let doc = roxmltree::Document::parse(omml).map_err(|e| crate::DocxError(format!("équation illisible : {e}")))?;
-        let start = crate::edit::next_ids(docx, 1)?[0];
-        let mut marks = crate::math_track::Marks { author: sig.author.clone(), date: sig.date.clone(), next: start, ids: Vec::new() };
-        let inner = crate::math_track::inserted(omml, doc.root_element(), &mut marks);
-        changes = marks.ids;
-        format!(r#"<m:oMath xmlns:m="{M}">{inner}</m:oMath>"#)
-    } else {
-        omml.to_string()
-    };
-    let raw = if display { format!(r#"<m:oMathPara xmlns:m="{M}"><m:oMathParaPr><m:jc m:val="centerGroup"/></m:oMathParaPr>{body}</m:oMathPara>"#) } else { body };
-    // Les marques sont dans l'équation : l'insertion elle-même n'en ajoute pas.
-    crate::edit::insert_raw(docx, paragraph, at, &raw, false, sig)?;
-    Ok(changes)
+    Ok(out)
 }
 
 /// Texte affiché d'une équation (positions du panneau) : celui des `m:t`.
@@ -1403,8 +1313,45 @@ mod tests {
             (r"10^{-3}", r"10^{-3}"),
             (r"20^\circ", r"20^{\circ}"),
             (r"\begin{aligned} a &= b \\[2pt] c &= d \end{aligned}", r"\begin{aligned}a&=b \\ c&=d\end{aligned}"),
+            (r"\begin{gathered} a \\ b \end{gathered}", r"\begin{gathered}a \\ b\end{gathered}"),
+            (r"\begin{cases} 0 & x<0 \\ 1 & x \ge 0 \end{cases}", r"\begin{cases}0 & x<0 \\ 1 & x\geq 0\end{cases}"),
+            (r"T'_s^2", r"T_{s}'^{2}"),
+            (r"a\,b\:c\;d\ e", r"a\,b\:c\;d~e"),
+            (r"\operatorname*{argmin}_\theta f", r"\operatorname*{argmin}_{\theta} f"),
+            // Des bornes ne disent leur place que si ce n'est pas celle de LaTeX.
+            (r"\sum\limits_{i} x", r"\sum_{i} x"),
+            (r"\sum\nolimits_{i} x", r"\sum\nolimits_{i} x"),
+            (r"\int\limits_0^1 f", r"\int\limits_{0}^{1} f"),
+            // Les lettres grecques sont celles que LaTeX imprime.
+            (r"\varepsilon\phi", r"\varepsilon \phi"),
         ] {
             assert_eq!(latex_of(&from_latex(src)), read, "{src}");
+        }
+    }
+
+    /// Le panneau écrit les équations avec les mêmes tables (docx_math.ts) : une
+    /// seule fixture les tient toutes deux.
+    #[test]
+    fn le_panneau_ecrit_le_latex_que_la_base_lit() {
+        let shared: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/equations.json")).unwrap();
+        let signs = shared["signes"].as_object().unwrap();
+        for (name, sign) in signs {
+            assert_eq!(symbol(name), sign.as_str(), "\\{name}");
+        }
+        // « \circ » seul se lit de deux façons, un degré ou un rond.
+        let known: Vec<&str> = SYMBOLS.iter().chain(ALIASES).map(|(_, c)| *c).filter(|c| *c != "circ" && !c.contains('{')).collect();
+        assert_eq!(known.iter().filter(|c| !signs.contains_key(**c)).collect::<Vec<_>>(), Vec::<&&str>::new());
+
+        let commands: Vec<&str> = shared["commandes"].as_array().unwrap().iter().filter_map(|c| c.as_str()).collect();
+        assert_eq!(commands.iter().filter(|c| arity(c).is_none() && !IGNORED.contains(c)).collect::<Vec<_>>(), Vec::<&&str>::new());
+        let ours = NARY.iter().chain(ACCENTS).map(|(_, c)| *c).chain(PROSE.iter().chain(FUNCS).chain(IGNORED).copied()).chain(ALPHABETS.iter().map(|(c, ..)| *c));
+        assert_eq!(ours.filter(|c| !commands.contains(c)).collect::<Vec<_>>(), Vec::<&str>::new());
+
+        let read = |latex: &str| lines_from_latex(latex).unwrap().iter().map(|l| latex_of(l)).collect::<Vec<_>>();
+        for pair in shared["formes"].as_array().unwrap() {
+            let (typed, page) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+            check_latex(page).unwrap_or_else(|e| panic!("{page} : {e}"));
+            assert_eq!(read(page), read(typed), "{typed}");
         }
     }
 
@@ -1431,6 +1378,8 @@ mod tests {
         assert!(from_latex(r"\sum\limits_{i} x").contains(r#"<m:sub><m:r><m:t>i</m:t></m:r></m:sub>"#));
         assert!(from_latex(r"\log_{10} x").contains("<m:sub><m:r><m:t>10</m:t></m:r></m:sub></m:sSub></m:fName>"));
         assert!(from_latex(r"\max_{i} x").contains("<m:fName><m:limLow>"));
+        assert!(from_latex(r"\operatorname*{argmin}_{i} x").contains("<m:fName><m:limLow>"));
+        assert_eq!(text_of(&from_latex(r"\varepsilon\epsilon\varphi\phi")), "εϵφϕ");
         assert!(from_latex(r"2 \times 10^{-3}").contains("<m:sSup><m:e><m:r><m:t>10</m:t></m:r></m:e><m:sup><m:r><m:t>−3</m:t></m:r></m:sup></m:sSup>"));
     }
 

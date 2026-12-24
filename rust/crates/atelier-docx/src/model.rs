@@ -1,26 +1,39 @@
 //! Vue du document pour l'interface et pour l'agent.
 
 use crate::math::View;
+use crate::objects::px;
 use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
+use crate::float::Float;
 use crate::format::StyleInfo;
-use crate::layout::{Look, Page, Styles};
+use crate::layout::{Look, Page, Partial, Styles};
 use crate::link::Links;
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
+use crate::table_edit::{self, NewTable, TableLook};
+use crate::table_move::MOVED;
+use crate::table_style::TableStyles;
+use crate::tables::{self, Table};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
-use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, views};
+use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, gesture, views};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, Default)]
 pub struct DocModel {
     pub revision: String,
     /// Format de la page et numéros de ligne de la dernière section.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
     pub paragraphs: Vec<Para>,
+    /// Tableaux du corps, au rang que cite [`Para::cell`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<Table>,
+    /// Styles de tableau à proposer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub table_styles: Vec<TableLook>,
+    pub new_table: NewTable,
     /// Notes de bas de page et de fin, dans l'ordre de leurs appels.
     pub notes: Vec<Note>,
     /// En-têtes et pieds de page.
@@ -43,6 +56,8 @@ pub struct Note {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<usize>,
     pub paragraphs: Vec<Para>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<Table>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -54,6 +69,8 @@ pub struct HeaderFooter {
     /// default, first (première page), even (pages paires)
     pub which: String,
     pub paragraphs: Vec<Para>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<Table>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -103,6 +120,10 @@ pub struct Para {
     /// sa légende (corps du document seulement).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub figure: Option<crate::figure::FigureBlock>,
+    /// Le cadre qui le tient à côté du texte, seul ou avec ses voisins qui ont
+    /// le même : une figure et sa légende.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Float>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -181,6 +202,9 @@ pub struct Segment {
     /// Figure qui est un graphique d'Excel (rendu par `crate::chart`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chart: bool,
+    /// Image hors du fil du texte : sa place, et ce que font les mots autour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float: Option<Float>,
     /// Équation en LaTeX (affichée avec KaTeX, corrigée comme un .tex).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latex: Option<String>,
@@ -208,7 +232,8 @@ pub struct Change {
     /// l'identifiant de l'un d'eux. Une figure déplacée (ancienne place
     /// barrée, nouvelle ajoutée) : le premier de la nouvelle place. Des
     /// rangées de tableau ajoutées ou barrées, avec leur contenu : celui de
-    /// la première rangée, dont `text` dit combien il y en a.
+    /// la première rangée, dont `text` dit combien il y en a. Une image
+    /// ajoutée seule sur sa ligne : le sien, et `text` est « image ».
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
 }
@@ -365,28 +390,38 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         cite: p.cite.clone(),
         link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
         media: p.media.as_ref().map(|m| m.rel.clone()),
-        width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| (m.cx / 9525) as u32),
-        height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| (m.cy / 9525) as u32),
+        width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| px(m.cx)),
+        height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| px(m.cy)),
         alt: p.media.as_ref().map(|m| m.descr.clone()).filter(|d| !d.is_empty()),
         crop: p.media.as_ref().and_then(|m| m.crop),
         chart: p.media.as_ref().is_some_and(|m| m.chart),
-        latex: p.math.clone(),
-        display: p.math_display,
+        latex: p.math.as_ref().map(|f| f.latex.clone()),
+        display: p.math.as_ref().is_some_and(|f| f.display),
         ..plain_seg(fmt, look, styles)
     }
 }
 
 /// Ce que le modèle tire des styles, du thème et des listes du document.
 pub(crate) struct Sheet {
-    styles: Styles,
+    pub(crate) styles: Styles,
     palette: shapes::Palette,
     /// Niveau de titre de chaque style.
     levels: HashMap<String, u8>,
     /// Styles de légende (identifiants).
-    captions: HashSet<String>,
+    pub(crate) captions: HashSet<String>,
     /// Styles de paragraphe à proposer, et celui qui suit chaque style.
     offered: Vec<StyleInfo>,
     next: HashMap<String, String>,
+    pub(crate) tables: TableStyles,
+}
+
+impl Change {
+    /// Parle-t-il pour tout un geste : des rangées de tableau ajoutées ou
+    /// barrées ensemble, un tableau déplacé, une image ajoutée avec sa ligne,
+    /// une équation ? Tous ses suivis n'en font alors qu'un pour qui les lit.
+    pub(crate) fn leads_gesture(&self) -> bool {
+        self.kind.starts_with("row-") || gesture::speaks(self)
+    }
 }
 
 impl Sheet {
@@ -394,7 +429,7 @@ impl Sheet {
         let (mut offered, next) = crate::format::offered(styles);
         let resolved = Styles::parse(styles, theme, numbering);
         for s in &mut offered {
-            s.look = resolved.received(Some(&s.id), Default::default());
+            s.look = resolved.received(Some(&s.id), Default::default(), None);
             s.num = resolved.numbering_of_style(&s.id).and_then(|(num, level)| resolved.lists.first_label(num, level as usize));
         }
         Sheet {
@@ -404,11 +439,22 @@ impl Sheet {
             captions: crate::figure::caption_styles(styles),
             offered,
             next,
+            tables: TableStyles::read(styles, &crate::layout::Theme::read(theme)),
         }
     }
 
     pub(crate) fn styles(&self) -> &Styles {
         &self.styles
+    }
+
+    /// Ce que le style de son tableau donne au texte d'un paragraphe.
+    pub(crate) fn around(&self, p: roxmltree::Node) -> Option<Partial> {
+        tables::around(p, &self.tables)
+    }
+
+    /// Apparence d'un paragraphe, style de son tableau compris.
+    pub(crate) fn paragraph(&self, p: roxmltree::Node) -> Look {
+        self.styles.paragraph_in(p, self.around(p).as_ref())
     }
 
     pub(crate) fn offered(&self) -> &[StyleInfo] {
@@ -430,11 +476,12 @@ struct Acc {
     anchors: HashMap<u32, String>,
 }
 
-/// Paragraphes d'une histoire (corps, note, en-tête), suivis compris.
+/// Paragraphes d'une histoire (corps, note, en-tête), suivis compris, et ses
+/// tableaux.
 #[allow(clippy::too_many_arguments)]
-fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, links: &Links, acc: &mut Acc) -> Result<Vec<Para>> {
+fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, links: &Links, flush: bool, acc: &mut Acc) -> Result<(Vec<Para>, Vec<Table>)> {
     let styles = &sheet.styles;
-    let Some(root) = crate::story::container(doc, scope) else { return Ok(Vec::new()) };
+    let Some(root) = crate::story::container(doc, scope) else { return Ok(Default::default()) };
     // Le corps compte aussi les suivis de sections (sectPr hors de body).
     let scan = if *scope == Scope::Body { doc.root_element() } else { root };
     let mut rows = false;
@@ -465,7 +512,7 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         }
     }
 
-    let para_nodes = walk::paragraphs_in(doc, scope);
+    let (para_nodes, table_nodes) = walk::blocks_in(doc, scope);
     let para_index: HashMap<roxmltree::NodeId, usize> = para_nodes.iter().enumerate().map(|(i, p)| (p.node.id(), i)).collect();
     // Mises en forme : rattachées à leur paragraphe, avec le texte touché.
     for node in root.descendants().filter(|n| is_w(*n, "rPrChange") || is_w(*n, "pPrChange")) {
@@ -499,7 +546,10 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         }
     }
 
+    // Le style d'un tableau règle aussi le texte de ses cellules.
+    let texts: HashMap<roxmltree::NodeId, Partial> = table_nodes.iter().flat_map(|t| tables::texts(*t, &sheet.tables)).collect();
     let mut paragraphs = Vec::new();
+    let mut marked = Vec::new();
     // Conteneur de chaque paragraphe : une figure et sa légende partagent le leur.
     let mut parents: Vec<Option<roxmltree::NodeId>> = Vec::new();
     let mut state = walk::State::default();
@@ -511,7 +561,8 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
         // Avant ses zones de texte : elles comptent après lui.
         let num = draw.number(p);
         let inline = walk::inline(src, p, &mut state);
-        let look = styles.paragraph(p);
+        marked.extend(gesture::marked(&inline.pieces));
+        let look = styles.paragraph_in(p, if texts.is_empty() { None } else { tables::cell_of(p).and_then(|tc| texts.get(&tc.id())) });
         let ppr = w_child(p, "pPr");
         let style = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")).map(str::to_string);
         let heading = style.as_ref().and_then(|s| sheet.levels.get(s).copied()).or_else(|| {
@@ -545,7 +596,11 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
                 }
             } else if let Some((_, rid)) = piece.rev
                 && let Some(&i) = acc.by_id.get(&rid) {
-                    acc.changes[i].text.push_str(&piece.text);
+                    match &piece.kind {
+                        // Pas de lettres à lire : on dit ce que c'est.
+                        Kind::Object(what) if matches!(piece.text.as_str(), "\u{FFFC}" | "\u{FFFD}") => acc.changes[i].text.push_str(&format!("[{what}]")),
+                        _ => acc.changes[i].text.push_str(&piece.text),
+                    }
                     acc.changes[i].paragraph.get_or_insert_with(|| id.clone());
                 }
             let removed = piece.rev.is_some_and(|(k, _)| k.removes());
@@ -555,7 +610,10 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
                     acc.quotes.entry(*c).or_default().push_str(&piece.text);
                 }
             }
-            let seg = seg_of(piece, &look, styles, links);
+            let mut seg = seg_of(piece, &look, styles, links);
+            if let Some(m) = piece.media.as_ref().filter(|m| m.floats) {
+                seg.float = doc.get_node(m.node).and_then(|n| Float::of(n, draw, pref.cell.is_some()));
+            }
             let cut = drawn.iter().any(|(s, at, own)| *at == pi && !own && !s.floats());
             match segments.last_mut() {
                 Some(last) if !cut && last.kind == "text" && seg.kind == "text" && Segment { text: String::new(), ..last.clone() } == Segment { text: String::new(), ..seg.clone() } => {
@@ -599,14 +657,26 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
             look,
             shapes,
             figure: None,
+            frame: ppr.filter(|_| *scope == Scope::Body && pref.cell.is_none()).and_then(|n| Float::frame(n, draw.page)),
         });
     }
     if *scope == Scope::Body {
         crate::figure::blocks(&mut paragraphs, &parents, &sheet.captions, &acc.changes);
         crate::figure::pair(&paragraphs, &mut acc.changes);
     }
+    gesture::pair(&paragraphs, &marked, &acc.by_id, &mut acc.changes);
     if rows {
-        for g in crate::table::row_gestures(root) {
+        // Un tableau déplacé : son ancienne place et la nouvelle, d'un geste.
+        let moved = crate::table_move::moves(root, &sheet.captions);
+        for m in &moved {
+            for i in m.ids.iter().filter_map(|id| acc.by_id.get(id).copied()) {
+                acc.changes[i].group = Some(m.lead);
+                if acc.changes[i].id == m.lead {
+                    acc.changes[i].text = MOVED.into();
+                }
+            }
+        }
+        for g in crate::table::row_gestures(root, &moved) {
             let at: Vec<usize> = g.ids.iter().filter_map(|id| acc.by_id.get(id).copied()).collect();
             // Une figure déplacée depuis une rangée barrée garde son geste.
             if at.iter().any(|i| acc.changes[*i].group.is_some()) {
@@ -628,7 +698,19 @@ fn story_paragraphs(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix:
             if cur.look.contextual { cur.look.held_before = held(&mut cur.look.before); }
         }
     }
-    Ok(paragraphs)
+    let frame = tables::Frame { styles: &sheet.tables, captions: &sheet.captions, text: draw.page.map_or(468.0, |p| p.width - p.left - p.right), flush };
+    Ok((paragraphs, table_nodes.into_iter().map(|t| tables::read(t, &frame)).collect()))
+}
+
+/// Word 2013 et suivants (mode de compatibilité 15) posent le bord d'un
+/// tableau sur la marge ; avant eux, c'était le texte de ses cellules.
+pub(crate) fn flush_tables(docx: &mut Docx) -> Result<bool> {
+    let settings = docx.part("word/settings.xml")?.unwrap_or_default();
+    let mode = settings.split("<w:compatSetting ").find(|s| s.contains("\"compatibilityMode\"")).and_then(|s| {
+        let v = &s[s.find("w:val=\"")? + 7..];
+        v[..v.find('"')?].parse::<u32>().ok()
+    });
+    Ok(mode.is_some_and(|m| m >= 15))
 }
 
 pub fn build(docx: &mut Docx) -> Result<DocModel> {
@@ -642,7 +724,8 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let page = crate::layout::page_in(&body_doc, &sheet.styles);
     let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: page.as_ref(), numbers: Default::default() };
     let links = Links::read(docx, crate::DOCUMENT, &src)?;
-    let mut paragraphs = story_paragraphs(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, &mut acc)?;
+    let flush = flush_tables(docx)?;
+    let (mut paragraphs, tables) = story(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, flush, &mut acc)?;
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
     let mut notes = Vec::new();
@@ -672,9 +755,9 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         for id in ids {
             let prefix = format!("{letter}{id}.");
-            let paras = story_paragraphs(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &links, &mut acc)?;
+            let (paragraphs, tables) = story(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &links, flush, &mut acc)?;
             let number = order.iter().position(|x| *x == id).map(|i| i + 1);
-            notes.push(Note { id: format!("{letter}{id}"), kind: tag, number, paragraphs: paras });
+            notes.push(Note { id: format!("{letter}{id}"), kind: tag, number, paragraphs, tables });
         }
     }
 
@@ -708,8 +791,8 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let hdoc = xml::parse(&hsrc)?;
         draw.numbers.replace(Numbers::default());
         let links = Links::read(docx, &part, &hsrc)?;
-        let paras = story_paragraphs(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &links, &mut acc)?;
-        headers.push(HeaderFooter { id: name, kind, which, paragraphs: paras });
+        let (paragraphs, tables) = story(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &links, flush, &mut acc)?;
+        headers.push(HeaderFooter { id: name, kind, which, paragraphs, tables });
     }
 
     let Acc { changes, quotes, anchors, .. } = acc;
@@ -737,8 +820,11 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
 
     Ok(DocModel {
         revision: docx.revision(),
+        new_table: NewTable::read(&sheet.styles, page.as_ref(), flush),
         page,
         paragraphs,
+        tables,
+        table_styles: table_edit::offered(&sheet.tables),
         notes,
         headers,
         changes,

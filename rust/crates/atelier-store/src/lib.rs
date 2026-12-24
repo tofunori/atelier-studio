@@ -18,6 +18,7 @@ mod reviews;
 mod reverse_lines;
 mod settings;
 mod threads;
+pub mod versions_journal;
 
 pub use agent_mailbox::{AgentMailboxStore, MailboxMessage};
 pub use automations::{Automation, AutomationRun, AutomationStore};

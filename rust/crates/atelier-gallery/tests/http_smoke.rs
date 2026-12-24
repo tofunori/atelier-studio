@@ -1367,8 +1367,10 @@ fn une_decision_de_revue_persiste_dans_le_journal() {
         "décision absente — {body}"
     );
     assert_eq!(state["review"]["i-1"]["textHash"], h_after, "{body}");
+    let journal = atelier_core::versions_journal::Journal::from_slice(body.as_bytes()).unwrap();
     assert_eq!(
-        state["texts"][&h_adjusted], "avant ajuste\n",
+        journal.text(&h_adjusted).as_deref(),
+        Some("avant ajuste\n"),
         "texte de la base ajustée collecté — {body}"
     );
 
@@ -1409,6 +1411,78 @@ fn une_decision_de_revue_persiste_dans_le_journal() {
     assert!(body.contains("invalid op"), "{body}");
     let (_, body) = http(srv.port, "GET", &format!("/versions?path={path}"), None);
     assert!(body.contains("\"revision\":4"), "{body}");
+}
+
+/// Une thèse d'un seul fichier : l'ancien journal gardait le document entier à
+/// chaque fois et refusait tout, sans fin, à partir de la 9e sauvegarde
+/// (« versions texts too large », 2026-12-23).
+#[test]
+fn une_these_d_un_seul_fichier_s_enregistre_sans_fin() {
+    use atelier_core::versions_journal::{Journal, text_hash};
+    use serde_json::{Value, json};
+    let srv = start_server();
+    let file = srv.root.join("these.tex");
+    let paragraph = |n: usize| format!("Paragraphe {n} : \\textit{{albédo}} de la neige, mesuré à midi.\n\n").repeat(3);
+    let mut parts: Vec<String> = (0..4_500).map(paragraph).collect();
+    let mut text = parts.concat();
+    assert!(text.len() > 850_000);
+    fs::write(&file, &text).unwrap();
+    let path = file.display().to_string();
+    let mut hash = text_hash(&text);
+    let init = json!({"path": path, "expectedRevision": 0, "ops": [{"type": "init", "texts": {&hash: &text},
+        "base": {"hash": &hash, "kind": "session", "sha": "", "ts": 0}, "current": {"hash": &hash, "ts": 0}}]});
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&init.to_string()));
+    assert_eq!(st, 200, "init — {body}");
+    let first = text.clone();
+    for n in 1..=14 {
+        parts[n * 300] = format!("Retouche {n}.\n\n");
+        text = parts.concat();
+        let next = text_hash(&text);
+        let post = json!({"path": path, "expectedRevision": n, "ops": [{"type": "append", "texts": {&next: &text},
+            "intervention": {"id": format!("s{n}"), "fromHash": &hash, "toHash": &next, "ts": n,
+                "source": "user-save", "status": "applied"},
+            "current": {"hash": &next, "ts": n}}]});
+        let (st, body) = http(srv.port, "POST", "/versions", Some(&post.to_string()));
+        assert_eq!(st, 200, "sauvegarde {n} — {body}");
+        hash = next;
+    }
+    let (_, body) = http(srv.port, "GET", &format!("/versions?path={path}"), None);
+    assert!(body.len() < 1_200_000, "{} octets servis", body.len());
+    let state: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((&state["ok"], &state["v"], &state["revision"]), (&json!(true), &json!(3), &json!(15)));
+    let journal = Journal::from_slice(body.as_bytes()).unwrap();
+    assert_eq!(journal.steps.len(), 14);
+    assert_eq!(journal.text(&journal.steps[0].from), Some(first));
+    assert_eq!(journal.text(&hash), Some(text));
+}
+
+/// L'éditeur ne renvoie pas un texte qu'il croit gardé. S'il est parti (un
+/// vieux pas replié), le serveur le redemande au lieu de refuser sans fin.
+#[test]
+fn un_texte_parti_du_journal_est_redemande() {
+    use serde_json::{Value, json};
+    let srv = start_server();
+    let file = srv.root.join("a.tex");
+    fs::write(&file, "deux\n").unwrap();
+    let path = file.display().to_string();
+    let (one, two, gone) = (sha256_hex("un\n"), sha256_hex("deux\n"), sha256_hex("parti\n"));
+    let init = json!({"path": path, "expectedRevision": 0, "ops": [
+        {"type": "init", "texts": {&one: "un\n"}, "base": {"hash": &one, "kind": "session", "sha": "", "ts": 1},
+            "current": {"hash": &one, "ts": 1}},
+        {"type": "append", "texts": {&two: "deux\n"}, "intervention": {"id": "i-1", "fromHash": &one, "toHash": &two,
+            "ts": 2, "source": "external-reload", "status": "applied"}, "current": {"hash": &two, "ts": 2}}]});
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&init.to_string()));
+    assert_eq!(st, 200, "{body}");
+    let decide = |texts: Value| {
+        json!({"path": path, "expectedRevision": 1, "ops": [{"type": "review", "id": "i-1", "texts": texts,
+            "review": {"baseHash": &gone, "textHash": &two}}]}).to_string()
+    };
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&decide(json!({}))));
+    assert_eq!(st, 422, "{body}");
+    let reply: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((&reply["error"], &reply["hashes"]), (&json!("missing-texts"), &json!([gone])));
+    let (st, body) = http(srv.port, "POST", "/versions", Some(&decide(json!({&gone: "parti\n"}))));
+    assert_eq!((st, body.contains("\"revision\":2")), (200, true), "{body}");
 }
 
 /// Deux vues du même `.tex` (ou plus) enregistrent en même temps : le contrôle
@@ -2567,7 +2641,8 @@ fn compile_downloads_tectonic_once_when_no_tex_is_installed() {
 }
 
 /// latexmk factice : annonce une passe, expédie trois pages, attend, puis
-/// écrit le PDF (ou échoue sans le toucher si `fail` existe).
+/// écrit le PDF (ou échoue sans le toucher si `fail` existe). Comme le vrai,
+/// il ne recompile pas un document déjà en échec : il le redit en une ligne.
 #[cfg(unix)]
 fn fake_latexmk(bin: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -2575,10 +2650,21 @@ fn fake_latexmk(bin: &std::path::Path) {
     fs::write(
         &script,
         "#!/bin/sh\n\
+         if [ -e fail ] && [ -e main.log ]; then\n\
+           echo \"Latexmk: Nothing to do for './main.tex'.\"\n\
+           echo 'Collected error summary (may duplicate other messages):'\n\
+           echo '  pdflatex: gave an error in previous invocation of latexmk.'\n\
+           exit 12\n\
+         fi\n\
+         echo \"$max_print_line $*\" > latexmk-args.txt\n\
          echo \"Run number 1 of rule 'pdflatex'\"\n\
          echo '(./main.aux) [1] [2] [3]'\n\
          /bin/sleep 1.5\n\
-         if [ -e fail ]; then echo '! Undefined control sequence.'; echo 'l.4 \\oops'; exit 12; fi\n\
+         if [ -e fail ]; then\n\
+           log='(./main.tex (./chapitres/un.tex\\n./chapitres/un.tex:4: Undefined control sequence.\\nl.4 \\134oops\\n'\n\
+           printf \"$log\" > main.log; printf \"$log\"\n\
+           echo 'Transcript written on main.log.'; exit 12\n\
+         fi\n\
          printf '%%PDF-1.4' > main.pdf\n",
     )
     .unwrap();
@@ -2640,6 +2726,49 @@ fn compile_publishes_live_progress_and_flags_a_kept_pdf() {
         "{body}"
     );
     assert!(got["pdfMtime"].as_f64().is_some(), "{body}");
+
+    // L'erreur est rendue dans son chapitre, et y reste quand on recompile
+    // sans rien changer, ici depuis le chapitre lui-même.
+    let chapter = srv.root.join("chapitres/un.tex");
+    fs::create_dir_all(chapter.parent().unwrap()).unwrap();
+    fs::write(
+        &chapter,
+        "% !TEX root = ../main.tex\n\\chapter{Un}\n\n\\oops\n",
+    )
+    .unwrap();
+    fs::remove_file(srv.root.join("main.log")).unwrap();
+    // Le serveur connaît sa racine sans lien symbolique (`/private/var` sur Mac).
+    let chapter = fs::canonicalize(&chapter).unwrap();
+    for (request, same) in [
+        (r#"{"path":"main.tex"}"#, false),
+        (r#"{"path":"chapitres/un.tex"}"#, true),
+    ] {
+        let (st, body) = http(srv.port, "POST", "/compile", Some(request));
+        assert_eq!(st, 200, "{body}");
+        let got = json(&body);
+        assert_eq!(
+            got["issues"],
+            serde_json::json!([{
+                "severity": "error",
+                "message": "Undefined control sequence: \\oops",
+                "file": "./chapitres/un.tex",
+                "line": 4,
+                "name": "chapitres/un.tex",
+                "source": chapter.to_string_lossy(),
+                "sameFile": same,
+            }]),
+            "{body}"
+        );
+        assert_eq!(
+            got["error"],
+            serde_json::json!("chapitres/un.tex, l. 4 : Undefined control sequence: \\oops"),
+        );
+    }
+    // Une ligne de journal entière, et le fichier de chaque erreur.
+    let asked = fs::read_to_string(srv.root.join("latexmk-args.txt")).unwrap();
+    assert!(asked.starts_with("1000 "), "{asked}");
+    assert!(asked.contains(" -file-line-error "), "{asked}");
+
     let (st, _) = http(
         srv.port,
         "GET",
@@ -2962,6 +3091,11 @@ fn le_panneau_docx_lit_retouche_et_refuse_une_version_perimee() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["drafts"]["1"]["text"], "Le seuil est justifié en 2.3.");
     assert_eq!(v["drafts"]["1"]["author"], "Claude");
+    // Effacer un brouillon plus ancien laisse celui-ci.
+    let before = serde_json::json!({"path": "Chapitre 2 corrigé CK.docx", "comment": 1, "at": 1}).to_string();
+    let (st, body) = http(srv.port, "POST", "/docx/draft/clear", Some(&before));
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("\"cleared\":false"), "{body}");
     let clear = serde_json::json!({"path": "Chapitre 2 corrigé CK.docx", "comment": 1}).to_string();
     let (st, body) = http(srv.port, "POST", "/docx/draft/clear", Some(&clear));
     assert_eq!(st, 200, "{body}");

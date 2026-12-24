@@ -1,9 +1,10 @@
-import {test as base, expect, type Page} from '@playwright/test';
+import {test as base, expect, type Page, type Request} from '@playwright/test';
 import {mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {longDocx} from './long_docx.ts';
+import {png} from './png.ts';
 import {removeTempRoot} from './temp-root.ts';
 
 // Panneau .docx, fluidité : dans un manuscrit de plusieurs centaines de pages
@@ -252,4 +253,160 @@ test('docx: une feuille ne se coupe jamais au milieu d\'un mot', async ({page, p
     expect(seen.filter(([a, b]) => /[^\s-]$/.test(a) && /^\S/.test(b)), `à ${part}`).toEqual([]);
   }
   expect(cuts).toBeGreaterThan(8);
+});
+
+test('docx: dans un long manuscrit, un tableau s\'essaie, se survole et se règle sans rien redessiner d\'autre', async ({page, project}) => {
+  await open(page, project);
+  const at = Math.floor(PARAS / 2) + 2, pages = await sheets(page);
+  await caretIn(page, at, 0);
+  // La grille d'insertion : chaque taille essayée se dessine dans la page, sans rien demander au moteur.
+  await page.click('#btnInsert');
+  const size = (cols: number, rows: number) => page.locator('.menu.show').getByRole('menuitem', {name: `${cols} colonnes, ${rows} lignes`, exact: true});
+  let asked = 0;
+  const count = (r: Request) => { if (r.url().includes('/docx/op')) asked++; };
+  page.on('request', count);
+  await size(2, 2).hover();
+  const tries = await touched(page, async () => { for (const [c, r] of [[3, 2], [4, 3], [4, 6], [6, 6], [4, 5]]) await size(c, r).hover(); });
+  page.off('request', count);
+  expect(asked).toBe(0);
+  expect(tries).toBeLessThan(150);
+  let reply = answer(page);
+  expect(await touched(page, async () => { await size(4, 5).click(); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(30);
+  expect((await drawn(page)).paras).toBe(PARAS + 20);
+
+  // La souris tout autour : la poignée, le « + », la marge, le bord d'une colonne. La page ne le sait pas.
+  const cell = async (k: number) => (await page.locator(`#paper td:has(> .d-p[data-idx="${k}"])`).boundingBox())!;
+  const a = await cell(at), b = await cell(at + 5);
+  expect(await touched(page, async () => {
+    for (const [x, y] of [[a.x + 40, a.y + 8], [a.x - 10, b.y], [a.x - 24, b.y + 8], [b.x, a.y - 3], [b.x + 30, a.y - 3], [b.x, b.y + 8]]) {
+      await page.mouse.move(x, y, {steps: 6});
+      await page.waitForTimeout(170);
+    }
+    // Tirer un bord : un trait suit la souris, le tableau attend.
+    await page.mouse.down();
+    await page.mouse.move(b.x + 40, b.y + 10, {steps: 12});
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+  })).toBe(0);
+
+  // Lâché, le bord ne refait que le tableau ; annuler aussi.
+  reply = answer(page);
+  expect(await touched(page, async () => {
+    await page.mouse.move(b.x, b.y + 8, {steps: 4});
+    await page.mouse.down();
+    await page.mouse.move(b.x + 40, b.y + 8, {steps: 6});
+    await page.mouse.up();
+    expect((await (await reply).body()).length).toBeLessThan(20_000);
+  })).toBeLessThan(30);
+  expect(Math.abs((await cell(at + 1)).x - b.x - 40)).toBeLessThan(2);
+  // Le porter un paragraphe plus bas, loin des bords où la page défile : en
+  // chemin, rien ; lâché, lui seul. Ajouté en suivi par l'auteur, il ne laisse
+  // rien de barré derrière lui.
+  await page.locator('#scroll').evaluate((s, d) => { s.scrollTop += d; }, a.y - 220);
+  await calm(page);
+  const from = await cell(at), next = (await page.locator(`.d-p[data-idx="${at + 21}"]`).boundingBox())!;
+  expect(next.y).toBeLessThan(800);
+  expect(await touched(page, async () => {
+    await page.mouse.move(from.x + 40, from.y + 8, {steps: 3});
+    const grip = (await page.locator('#tableui .tu-grip.on').boundingBox())!;
+    await page.mouse.move(grip.x + 9, grip.y + 9, {steps: 3});
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 60, grip.y + 60, {steps: 6});
+    await page.mouse.move(next.x + 80, next.y + 2, {steps: 10});
+    await expect(page.locator('#carry .fg-bar.on')).toHaveCount(1);
+  })).toBe(0);
+  reply = answer(page);
+  expect(await touched(page, async () => { await page.mouse.up(); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(60);
+  expect((await drawn(page)).paras).toBe(PARAS + 20);
+  await expect(page.locator(`#paper td > .d-p[data-idx="${at + 1}"]`)).toHaveCount(1);
+  expect(await sheets(page)).toBeGreaterThanOrEqual(pages);
+});
+
+test('docx: dans un long manuscrit, déposer une image ou en glisser une ne redessine que son passage', async ({page, project}) => {
+  await open(page, project);
+  const at = Math.floor(PARAS / 2) + 2;
+  await bring(page, at);
+  const data = png(300, 160, [70, 110, 160]).toString('base64');
+  const send = (kinds: string[], x: number, y: number) => page.evaluate(([kinds, data, x, y]) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], 'serie.png', {type: 'image/png'}));
+    for (const kind of kinds) document.elementFromPoint(x, y)!.dispatchEvent(new DragEvent(kind, {dataTransfer: dt, bubbles: true, cancelable: true, clientX: x, clientY: y}));
+  }, [kinds, data, x, y] as const);
+  const row = async (idx: number) => (await page.locator(`.d-p[data-idx="${idx}"]`).boundingBox())!;
+  const a = await row(at);
+  // Le fichier passe au-dessus de la page : un trait le suit, la page ne le sait pas.
+  expect(await touched(page, async () => {
+    for (let k = 0; k < 12; k++) await send(['dragover'], a.x + 40 + k * 20, a.y - 60 + k * 10);
+    await send(['dragover'], a.x + 40, a.y + 2);
+  })).toBe(0);
+  // Tenu au milieu d'un paragraphe, il y fait sa place : ce passage seul se recompose, et revient quand le fichier s'en va.
+  const hole = page.locator('#paper .d-hole');
+  expect(await touched(page, async () => { await send(['dragover'], a.x + 240, a.y + a.height / 2); await expect(hole).toHaveCount(1); })).toBeLessThan(12);
+  expect(await touched(page, async () => { await send(['dragover'], a.x + 40, a.y + 2); await expect(hole).toHaveCount(0); })).toBeLessThan(12);
+  let reply = answer(page);
+  expect(await touched(page, async () => { await send(['dragover', 'drop'], a.x + 40, a.y + 2); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(30);
+  const added = page.locator(`.d-p[data-idx="${at}"] img`);
+  await expect(added).toBeVisible();
+  expect((await drawn(page)).paras).toBe(PARAS + 1);
+
+  // La porter un paragraphe plus bas, loin des bords où la page défile.
+  await page.locator('#scroll').evaluate((s, d) => { s.scrollTop += d; }, (await added.boundingBox())!.y - 220);
+  await calm(page);
+  const from = (await added.boundingBox())!, to = await row(at + 2);
+  expect(to.y).toBeLessThan(800);
+  expect(await touched(page, async () => {
+    await page.mouse.move(from.x + 60, from.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 80, from.y + 90, {steps: 6});
+    await page.mouse.move(to.x + 80, to.y + 2, {steps: 10});
+    await expect(page.locator('#carry .fg-bar.on')).toHaveCount(1);
+  })).toBeLessThan(3);
+  reply = answer(page);
+  expect(await touched(page, async () => { await page.mouse.up(); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(40);
+  expect((await drawn(page)).paras).toBe(PARAS + 1);
+  await expect(page.locator(`.d-p[data-idx="${at + 1}"] img`)).toBeVisible();
+});
+
+test('docx: dans un long manuscrit, une équation s\'écrit et se corrige sans redessiner que son passage', async ({page, project}) => {
+  await open(page, project);
+  const at = Math.floor(PARAS / 2) + 2, pages = await sheets(page), was = await text(page, at);
+  let asked = 0;
+  page.on('request', (r) => { if (r.url().includes('/docx/op')) asked++; });
+  const eq = page.locator(`.d-p[data-idx="${at}"] .chip.eq:not(.del)`), source = page.locator('#eqSrc');
+  await caretIn(page, at, 6);
+  // Chaque lettre se compose dans la page, et n'y touche que ce paragraphe.
+  expect(await touched(page, async () => {
+    await page.keyboard.press(process.platform === 'darwin' ? 'Control+=' : 'Alt+=');
+    await expect(page.locator('.eqcard.show')).toBeVisible();
+    await page.keyboard.type('Q=Sa/2 ');
+    await expect(source).toHaveValue('Q=\\frac{Sa}{2}');
+  })).toBeLessThan(40);
+  expect(asked).toBe(0);
+  let reply = answer(page);
+  expect(await touched(page, async () => { await page.keyboard.press('Escape'); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(40);
+  await expect(eq).toHaveCount(1);
+  expect(asked).toBe(1);
+
+  // On regarde ailleurs pendant qu'elle est ouverte : elle reste éveillée, et rien ne bouge au retour.
+  await eq.click();
+  await expect(page.locator('.eqcard.show')).toBeVisible();
+  const top = await eq.evaluate((e) => e.getBoundingClientRect().top), home = await page.locator('#scroll').evaluate((s) => s.scrollTop);
+  await page.locator('#scroll').evaluate((s) => { s.scrollTop = 0; });
+  await calm(page);
+  expect(await eq.evaluate((e) => !!e.closest('.d-k.off'))).toBe(false);
+  await page.locator('#scroll').evaluate((s, y) => { s.scrollTop = y; }, home);
+  await calm(page);
+  expect(Math.abs(await eq.evaluate((e) => e.getBoundingClientRect().top) - top)).toBeLessThan(1);
+  await page.keyboard.press('End');
+  reply = answer(page);
+  expect(await touched(page, async () => { await page.keyboard.type('+T'); await page.keyboard.press('Enter'); expect((await (await reply).body()).length).toBeLessThan(20_000); })).toBeLessThan(40);
+  await expect(eq).toHaveAttribute('data-latex', /T$/);
+  expect(asked).toBe(2);
+
+  for (let k = 0; k < 2; k++) {
+    reply = answer(page);
+    expect(await touched(page, async () => { await page.keyboard.press('ControlOrMeta+z'); await reply; })).toBeLessThan(40);
+  }
+  expect(await text(page, at)).toBe(was);
+  expect(await sheets(page)).toBe(pages);
 });

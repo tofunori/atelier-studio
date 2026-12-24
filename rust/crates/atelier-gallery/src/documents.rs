@@ -21,7 +21,10 @@ use std::{
 };
 use tokio::process::Command;
 
-use crate::{AppState, request_allowed};
+use crate::{
+    AppState, request_allowed,
+    tex_log::{self, Issue, Severity},
+};
 
 // ---------------------------------------------------------------------------
 // Tool discovery
@@ -167,6 +170,16 @@ struct CompileProgress {
 }
 
 impl CompileProgress {
+    /// Ligne que le compilateur n'a pas finie : TeX y ajoute ses pages une à
+    /// une (`[12] [13]`), et ne passe à la suivante qu'après un millier de
+    /// caractères.
+    fn glimpse(&mut self, unfinished: &str) {
+        if let Some(page) = last_shipped_page(unfinished) {
+            self.pass = self.pass.max(1);
+            self.page = self.page.max(page);
+        }
+    }
+
     /// Une ligne du terminal de latexmk ou de tectonic. Les passes viennent des
     /// annonces de règle ; les pages, des marqueurs `[N` que TeX imprime à
     /// chaque page expédiée (et vide aussitôt sur le terminal).
@@ -203,10 +216,7 @@ impl CompileProgress {
                 if self.stage.is_empty() {
                     self.stage = "tex";
                 }
-                if let Some(page) = last_shipped_page(line) {
-                    self.pass = self.pass.max(1);
-                    self.page = self.page.max(page);
-                }
+                self.glimpse(line);
             }
         }
     }
@@ -284,34 +294,30 @@ pub fn compiling(root: &Path) -> bool {
         .contains_key(root)
 }
 
-/// Lit un flux du compilateur ligne à ligne : tout est gardé pour le journal,
-/// et chaque ligne fait avancer la progression de `root`. Les octets restent
-/// bruts (un journal TeX n'est pas toujours de l'UTF-8).
+/// Lit un flux du compilateur : tout est gardé pour le journal, et ce qui
+/// arrive fait avancer la progression de `root`. Les octets restent bruts (un
+/// journal TeX n'est pas toujours de l'UTF-8).
 async fn pump_compiler_stream<R>(stream: Option<R>, root: PathBuf) -> Vec<u8>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    use tokio::io::AsyncBufReadExt;
+    use tokio::io::AsyncReadExt;
     let mut out = Vec::new();
-    let Some(stream) = stream else { return out };
-    let mut reader = tokio::io::BufReader::new(stream);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                out.extend_from_slice(&line);
-                let text = String::from_utf8_lossy(&line);
-                if let Some((progress, _)) = compile_progress_map()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get_mut(&root)
-                {
-                    progress.advance(text.trim_end_matches('\n'));
-                }
-            }
+    let Some(mut stream) = stream else { return out };
+    // Début, dans `out`, de la ligne que le compilateur n'a pas finie.
+    let mut unfinished = 0;
+    while let Ok(1..) = stream.read_buf(&mut out).await {
+        let mut map = compile_progress_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some((progress, _)) = map.get_mut(&root) else {
+            continue;
+        };
+        while let Some(end) = out[unfinished..].iter().position(|b| *b == b'\n') {
+            progress.advance(&String::from_utf8_lossy(&out[unfinished..unfinished + end]));
+            unfinished += end + 1;
         }
+        progress.glimpse(&String::from_utf8_lossy(&out[unfinished..]));
     }
     out
 }
@@ -441,11 +447,54 @@ pub async fn compile(
     let Ok(root) = safe_project_path(&state.root, &root.to_string_lossy()) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
-    (
-        StatusCode::OK,
-        Json(coordinated_compile(root, body.force).await),
-    )
-        .into_response()
+    let mut response = coordinated_compile(root.clone(), body.force).await;
+    link_issues(&mut response, &root, &p, &state.root);
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+/// Relie chaque problème au fichier du projet à ouvrir. Fait par requête, car
+/// une même compilation répond à plusieurs panneaux ouverts sur des fichiers
+/// différents :
+/// - `name` : ce qu'on affiche, relatif au document principal ;
+/// - `source` : le fichier à ouvrir, `null` hors du projet ;
+/// - `sameFile` : c'est `asked`, le fichier de ce panneau.
+///
+/// `root` et `asked` sortent de `safe_project_path` : ils sont canoniques.
+fn link_issues(response: &mut Value, root: &Path, asked: &Path, project_root: &Path) {
+    let Some(issues) = response["issues"].as_array_mut() else {
+        return;
+    };
+    let dir = root.parent().unwrap_or_else(|| Path::new("."));
+    let project = fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let mut places = std::collections::HashMap::new();
+    for issue in issues {
+        let Some(file) = issue["file"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let (name, source, same) = places.entry(file).or_insert_with_key(|file| {
+            let real = fs::canonicalize(dir.join(file)).unwrap_or_else(|_| dir.join(file));
+            let inside = real.strip_prefix(&project).ok();
+            let name = match real.strip_prefix(dir).ok().or(inside) {
+                Some(name) => name.to_string_lossy().into_owned(),
+                // `.sty` de la distribution TeX : son dossier n'apprend rien.
+                None => real
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+            // Le chemin s'écrit sous la racine telle que l'app la connaît
+            // (`/var/…` et non `/private/var/…` sur Mac) : c'est lui que
+            // l'éditeur compare à ses onglets.
+            let source = inside
+                .filter(|_| real.is_file())
+                .map(|inside| project_root.join(inside).to_string_lossy().into_owned());
+            (name, source, real == asked)
+        });
+        issue["name"] = json!(name);
+        issue["source"] = json!(source);
+        issue["sameFile"] = json!(same);
+    }
 }
 
 fn latexmk_args(basename: &str, force: bool) -> Vec<String> {
@@ -454,6 +503,8 @@ fn latexmk_args(basename: &str, force: bool) -> Vec<String> {
         "-synctex=1",
         "-interaction=nonstopmode",
         "-halt-on-error",
+        // Chaque erreur dit son fichier : `./chapitres/un.tex:5: …`.
+        "-file-line-error",
     ];
     if force {
         args.push("-g");
@@ -528,6 +579,11 @@ async fn compile_document(root: &Path, force: bool) -> Value {
     let mut cmd = Command::new(&compiler);
     if latexmk {
         cmd.args(latexmk_args(&basename, force));
+        // TeX coupe ses lignes à 79 caractères, au milieu des noms de fichiers
+        // et des messages.
+        cmd.env("max_print_line", "1000")
+            .env("error_line", "254")
+            .env("half_error_line", "238");
         if let Some(dir) = compiler.parent() {
             cmd.env("PATH", path_with(dir));
         }
@@ -587,9 +643,11 @@ async fn compile_document(root: &Path, force: bool) -> Value {
             if ok {
                 prewarm_synctex(pdf.clone());
             }
+            let issues = read_issues(root, &log, latexmk, !ok).await;
             let mut response = json!({"ok": ok, "pdf": if ok {json!(pdf.to_string_lossy())} else {Value::Null},
                 "root": root.to_string_lossy(), "log": log,
-                "error": if ok {String::new()} else {compile_error_excerpt(&log)}});
+                "issues": issues.iter().map(issue_json).collect::<Vec<_>>(),
+                "error": errors_text(&issues)});
             if !ok {
                 mark_stale_pdf(&mut response, &pdf, pdf_mtime_before);
             }
@@ -631,17 +689,43 @@ fn prewarm_synctex(pdf: PathBuf) {
     });
 }
 
-fn compile_error_excerpt(log: &str) -> String {
-    let lines: Vec<&str> = log
-        .lines()
-        .filter(|l| l.starts_with('!') || l.contains("Error"))
+/// Problèmes lus dans les journaux de la compilation, hors du runtime async :
+/// celui d'une thèse pèse plusieurs centaines de Ko.
+async fn read_issues(root: &Path, log: &str, latexmk: bool, failed: bool) -> Vec<Issue> {
+    let (root, log) = (root.to_path_buf(), log.to_owned());
+    tokio::task::spawn_blocking(move || tex_log::read_compile(&root, &log, latexmk, failed))
+        .await
+        .unwrap_or_default()
+}
+
+fn issue_json(issue: &Issue) -> Value {
+    json!({
+        "severity": match issue.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        },
+        "message": issue.message,
+        "file": issue.file,
+        "line": issue.line,
+    })
+}
+
+/// Erreurs en clair, pour ce qui n'affiche pas la liste (onglet PDF) :
+/// `chapitres/un.tex, l. 5 : Undefined control sequence: \foo`.
+fn errors_text(issues: &[Issue]) -> String {
+    let errors: Vec<String> = issues
+        .iter()
+        .filter(|issue| issue.severity == Severity::Error)
         .take(8)
+        .map(|issue| match (&issue.file, issue.line) {
+            (Some(file), Some(line)) => {
+                let file = file.trim_start_matches("./");
+                format!("{file}, l. {line} : {}", issue.message)
+            }
+            _ => issue.message.clone(),
+        })
         .collect();
-    if !lines.is_empty() {
-        return lines.join("\n");
-    }
-    let count = log.chars().count();
-    log.chars().skip(count.saturating_sub(1500)).collect()
+    errors.join("\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -1676,6 +1760,11 @@ mod tests {
             (live["pass"].clone(), live["page"].clone()),
             (json!(1), json!(2))
         );
+        // TeX aligne ses pages sur une même ligne, longue d'un millier de
+        // caractères : le compte avance sans attendre qu'elle finisse.
+        let stream: &[u8] = b"[3] [4] [5";
+        assert_eq!(pump_compiler_stream(Some(stream), root.clone()).await, stream);
+        assert_eq!(progress_json(&root)["page"], json!(5));
         drop(guard);
         assert_eq!(progress_json(&root)["running"], json!(false));
     }
@@ -1697,11 +1786,72 @@ mod tests {
         assert!(fresh.get("stale").is_none());
     }
 
+    /// Deux panneaux partagent une compilation : chacun reçoit les liens de
+    /// son point de vue, écrits sous la racine que l'app connaît.
+    #[cfg(unix)]
     #[test]
-    fn compile_error_prefers_bang_lines() {
-        let log = "normal\n! Undefined control sequence\nmore\nError: foo\n";
-        let err = compile_error_excerpt(log);
-        assert!(err.contains('!'));
+    fn issues_link_to_the_project_file_for_the_pane_that_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = fs::canonicalize(dir.path()).unwrap();
+        let these = real.join("projet/these");
+        fs::create_dir_all(these.join("chapitres")).unwrap();
+        fs::create_dir_all(real.join("texlive")).unwrap();
+        for file in ["projet/these/main.tex", "projet/these/chapitres/un.tex", "projet/refs.bib", "texlive/babel.sty"] {
+            fs::write(real.join(file), "x").unwrap();
+        }
+        // L'app a ouvert le projet par un lien symbolique.
+        let known = real.join("lien");
+        std::os::unix::fs::symlink(real.join("projet"), &known).unwrap();
+        let sty = real.join("texlive/babel.sty");
+        let shared = json!({"ok": false, "issues": [
+            {"message": "a", "file": "./chapitres/un.tex", "line": 5},
+            {"message": "b", "file": "../refs.bib", "line": 3},
+            {"message": "c", "file": sty.to_string_lossy(), "line": 9},
+            {"message": "d", "file": null, "line": null},
+            {"message": "e", "file": "./main.out", "line": 1},
+        ]});
+        let main = these.join("main.tex");
+        let from_main = {
+            let mut response = shared.clone();
+            link_issues(&mut response, &main, &main, &known);
+            response
+        };
+        let place = |response: &Value, index: usize| {
+            let issue = &response["issues"][index];
+            (issue["name"].clone(), issue["source"].clone(), issue["sameFile"].clone())
+        };
+        let under = |file: &str| json!(known.join(file).to_string_lossy());
+        assert_eq!(
+            place(&from_main, 0),
+            (json!("chapitres/un.tex"), under("these/chapitres/un.tex"), json!(false))
+        );
+        assert_eq!(place(&from_main, 1), (json!("refs.bib"), under("refs.bib"), json!(false)));
+        assert_eq!(place(&from_main, 2), (json!("babel.sty"), json!(null), json!(false)));
+        assert_eq!(place(&from_main, 3), (json!(null), json!(null), json!(null)));
+        // Fichier disparu : rien à ouvrir.
+        assert_eq!(place(&from_main, 4), (json!("main.out"), json!(null), json!(false)));
+
+        let mut from_chapter = shared.clone();
+        link_issues(&mut from_chapter, &main, &these.join("chapitres/un.tex"), &known);
+        assert_eq!(from_chapter["issues"][0]["sameFile"], json!(true));
+    }
+
+    #[test]
+    fn errors_without_a_list_still_say_where() {
+        let issue = |severity, message: &str, file: Option<&str>| Issue {
+            severity,
+            message: message.into(),
+            file: file.map(str::to_owned),
+            line: file.map(|_| 5),
+        };
+        assert_eq!(
+            errors_text(&[
+                issue(Severity::Error, "Too many }'s.", Some("./chapitres/un.tex")),
+                issue(Severity::Error, "pdfTeX error", None),
+                issue(Severity::Warning, "Overfull", Some("./main.tex")),
+            ]),
+            "chapitres/un.tex, l. 5 : Too many }'s.\npdfTeX error"
+        );
     }
 
     #[test]

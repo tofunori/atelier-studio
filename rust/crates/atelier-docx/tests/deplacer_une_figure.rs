@@ -322,6 +322,7 @@ fn un_commentaire_qui_deborde_reste_a_sa_place() {
         "<w:commentRangeStart w:id=\"2\"/><w:r><w:t>. Albédo par zone.</w:t></w:r><w:commentRangeEnd w:id=\"2\"/><w:r><w:commentReference w:id=\"2\"/></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:commentReference w:id=\"1\"/></w:r>",
     );
     let make = || with_body(&[first.clone(), figure(), cap.clone(), text("Deux."), text("Trois.")]);
+    let quotes = |d: &mut Docx| d.model().unwrap().comments.into_iter().map(|c| (c.id, c.paragraph, c.quote)).collect::<Vec<_>>();
     let before = problems(&mut make()).unwrap();
     let mut d = make();
     mv(&mut d, "p1", "p4", true, true);
@@ -334,13 +335,14 @@ fn un_commentaire_qui_deborde_reste_a_sa_place() {
     let xml = d.document_xml();
     assert_eq!(xml.matches("<w:commentReference w:id=\"1\"").count(), 1);
     assert_eq!(xml.matches("<w:commentReference w:id=\"2\"").count(), 1);
-    // Refusé : tout revient (traitement général, le commentaire 1 n'ayant pas bougé).
+    // Refusé : tout revient, celui qui avait suivi et celui qui était resté.
     let lead = m.changes.iter().find_map(|c| c.group).unwrap();
     apply(&mut d, &op(json!({"op": "reject", "id": lead})), true, &sig("Thierry")).unwrap();
     let mut d = reopen(&d);
     assert_eq!(problems(&mut d).unwrap(), before);
     assert_eq!(texts(&mut d)[..3], ["Un.", "▣", "Figure 1. Albédo par zone."]);
     assert!(changes(&mut d).is_empty());
+    assert_eq!(quotes(&mut d), quotes(&mut make()));
 
     // Hors suivi : le commentaire à cheval empêche le déplacement, avec une piste.
     let e = apply(&mut make(), &op(json!({"op": "move_figure", "paragraph": "p1", "to": "p4", "after": true})), false, &sig("Thierry")).unwrap_err();

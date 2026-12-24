@@ -12,20 +12,22 @@ import {tags} from "@lezer/highlight";
 import {diff as computeTextDiff, getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView, getOriginalDoc, Chunk, Change} from "@codemirror/merge";
 import {reviewAnchored, setReviewFocus, currentReviewOffset} from "./review_anchored.ts";
 import {reviewUnified} from "./review_unified.ts";
-import {reviewDiffByLine} from "./review_tokens.ts";
+import {ReviewDiff, pinned, reviewDiffByLine, type ReviewChange} from "./review_tokens.ts";
+import {lineFollowers} from "./line_follower.ts";
+import {valueChanges} from "./value_changes.ts";
+import {diffLines} from "../../studio/core/text_diff.ts";
 
 const REVIEW_DIFF = {scanLimit: 1000, timeout: 250};
 // LaTeX : le diff de revue aligne d'abord les lignes, puis les mots dans les
 // lignes remplacées (diff raffiné v2, 2026-11-09) ; il ne coupe ni un mot ni
 // une commande (maquette A, 2026-09-30) : `\bar{` et `}` s'ajoutent autour de
 // `\alpha`, intact.
-const texReviewDiff = {...REVIEW_DIFF, override: (a: string, b: string) =>
-  reviewDiffByLine(a, b, (x, y) => computeTextDiff(x, y, REVIEW_DIFF))
-    .map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB))};
+const wordDiff = (a: string, b: string) => computeTextDiff(a, b, REVIEW_DIFF);
+const toChanges = (list: readonly ReviewChange[]) => list.map((c) => new Change(c.fromA, c.toA, c.fromB, c.toB));
 
-// Décision sur un bloc du diff unifié : le texte résultant (`text`) et la
-// base ajustée (`base`) — partagé par les boutons dans le texte (gouttière)
-// et par ceux de la barre (variante C, `decideMergeChunk`).
+// Décision sur un bloc du diff unifié : le texte résultant (`text`), la base
+// ajustée (`base`) et l'endroit (`range`) — partagé par les boutons dans le
+// texte (gouttière) et par ceux de la barre (variante C, `decideMergeChunk`).
 function decideMergeChunkIn(view: EditorView, kind: string, chunk: Chunk){
   const state = view.state;
   const orig = getOriginalDoc(state), current = state.doc.toString();
@@ -39,7 +41,11 @@ function decideMergeChunkIn(view: EditorView, kind: string, chunk: Chunk){
     if(chunk.fromB !== chunk.toB && chunk.toA <= orig.length) insert += state.lineBreak;
     base = base.slice(0, chunk.fromA) + insert + base.slice(Math.min(orig.length, chunk.toA));
   }
-  return {kind, current, text, base};
+  const range = {
+    fromA: Math.min(orig.length, chunk.fromA), toA: Math.min(orig.length, chunk.toA),
+    fromB: Math.min(state.doc.length, chunk.fromB), toB: Math.min(state.doc.length, chunk.toB),
+  };
+  return {kind, current, text, base, range};
 }
 import {autocompletion, startCompletion, closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete";
 import {python} from "@codemirror/lang-python";
@@ -61,6 +67,9 @@ import {solarizedDarkInit} from "@uiw/codemirror-theme-solarized";
 import {linter, lintGutter, setDiagnostics as setLintDiagnostics} from "@codemirror/lint";
 import {ghostAiExtension} from "./ghost_ai.ts";
 import {fluidText} from "./fluid_text.ts";
+import {heldPlace, measureNow, readingPlace} from "./held_place.ts";
+import {selectionKeeper} from "./kept_selection.ts";
+import {isOnScreen, nearestPassage, passagesOf, showPassage, stepPassage} from "./review_place.ts";
 import {clickGesture} from "./click_gesture.ts";
 import {latexVisual} from "./latex_visual.ts";
 import {reviewGutter} from "./review_gutter.ts";
@@ -461,7 +470,8 @@ type MarkInput = {id: number; from: number; to: number; spec: Parameters<typeof 
 const addMark = StateEffect.define<MarkInput>();     // {id, from, to, spec}
 const clearMark = StateEffect.define<number>();   // id
 const addLineCls = StateEffect.define<{line: number; cls: string}>();  // {line, cls}  (0-based)
-const clearLineCls = StateEffect.define<{line: number; cls: string}>();// {line, cls}
+// `line` null : partout. Une ligne marquée a pu descendre depuis.
+const clearLineCls = StateEffect.define<{line: number | null; cls: string}>();
 const setValueAnno = Annotation.define();
 class NodeWidget extends WidgetType {
   declare node: HTMLElement;
@@ -598,7 +608,7 @@ const restingSelectionMatches = [
   EditorView.baseTheme({".cm-selectionMatch": {backgroundColor: "rgba(140, 160, 190, .18)"}}),
 ];
 
-// ---- diagnostics : structure (arbre) + compilation (log latexmk) ----------
+// ---- diagnostics : structure (texte) + compilation (log latexmk) ----------
 // @codemirror/lint remplace l'ensemble des diagnostics à chaque passe du
 // linter ; les erreurs de compilation vivent donc dans un champ que la source
 // unique relit, sinon la première frappe après ⌘B les effacerait.
@@ -638,78 +648,6 @@ function compileDiagnosticsToRanges(state: EditorState, list) {
     });
   }
   return out;
-}
-
-function captureScrollableState(view: EditorView) {
-  const elements = [];
-  const seen = new Set();
-  const add = (element: HTMLElement) => {
-    if (!element || seen.has(element)) return;
-    seen.add(element as HTMLElement);
-    if (element === view.scrollDOM || element.scrollHeight > element.clientHeight ||
-        element.scrollWidth > element.clientWidth || element.scrollTop || element.scrollLeft) {
-      elements.push({element, top: element.scrollTop, left: element.scrollLeft});
-    }
-  };
-  add(view.scrollDOM);
-  for (let element = view.dom.parentElement; element; element = element.parentElement) add(element as HTMLElement);
-  add(view.dom.ownerDocument.scrollingElement as HTMLElement);
-  return elements;
-}
-
-function restoreScrollableState(snapshot) {
-  for (const {element, top, left} of snapshot) {
-    if (!element.isConnected) continue;
-    element.scrollTop = top;
-    element.scrollLeft = left;
-  }
-}
-
-function setValueChanges(oldStr: string, newStr: string) {
-  // `diff` renvoie des intervalles dans les deux textes. Les appliquer comme
-  // une liste de changements CM6 conserve les positions qui vivent ENTRE
-  // deux retouches éloignées (une seule plage préfixe/suffixe les remappait
-  // vers sa frontière et transformait une sélection en grand bloc).
-  try {
-    const changes = computeTextDiff(oldStr, newStr, {scanLimit: 100000, timeout: 250})
-      .filter((change) => change.fromA !== change.toA || change.fromB !== change.toB)
-      .map((change) => ({
-        from: change.fromA,
-        to: change.toA,
-        insert: newStr.slice(change.fromB, change.toB),
-      }));
-    let cursor = 0;
-    let rebuilt = "";
-    for (const change of changes) {
-      if (!Number.isInteger(change.from) || !Number.isInteger(change.to)
-          || change.from < cursor || change.to < change.from) throw new Error("invalid diff range");
-      rebuilt += oldStr.slice(cursor, change.from) + change.insert;
-      cursor = change.to;
-    }
-    rebuilt += oldStr.slice(cursor);
-    if (rebuilt === newStr) return changes;
-  } catch (error) {
-    // The bounded diff is an optimization for external reloads, not a reason
-    // to lose the update. Fall through to the exact common-prefix/suffix
-    // replacement below when the dependency rejects an input.
-  }
-
-  let prefix = 0;
-  const prefixMax = Math.min(oldStr.length, newStr.length);
-  while (prefix < prefixMax && oldStr.charCodeAt(prefix) === newStr.charCodeAt(prefix)) prefix += 1;
-  // Ne jamais couper une paire de substitution UTF-16.
-  while (prefix > 0 && (oldStr.charCodeAt(prefix) & 0xFC00) === 0xDC00) prefix -= 1;
-  let oldEnd = oldStr.length;
-  let newEnd = newStr.length;
-  while (oldEnd > prefix && newEnd > prefix && oldStr.charCodeAt(oldEnd - 1) === newStr.charCodeAt(newEnd - 1)) {
-    oldEnd -= 1;
-    newEnd -= 1;
-  }
-  while (oldEnd < oldStr.length && (oldStr.charCodeAt(oldEnd) & 0xFC00) === 0xDC00) {
-    oldEnd += 1;
-    newEnd += 1;
-  }
-  return [{from: prefix, to: oldEnd, insert: newStr.slice(prefix, newEnd)}];
 }
 
 type GutterEntry = {name: string; line: number; pos: number; node: HTMLElement};
@@ -812,13 +750,12 @@ const lineClsField = StateField.define({
           decos = decos.update({add: [Decoration.line({class: e.value.cls}).range(l.from)]});
         }
       } else if (e.is(clearLineCls)) {
-        const lineNo = e.value.line + 1;
-        if (lineNo >= 1 && lineNo <= tr.state.doc.lines) {
-          const from = tr.state.doc.line(lineNo).from;
-          const cls = e.value.cls;
+        const {line, cls} = e.value;
+        if (line === null || line >= 0 && line < tr.state.doc.lines) {
+          const from = line === null ? null : tr.state.doc.line(line + 1).from;
           decos = decos.update({filter: (f, t, d) => {
             const decorationClass = d.spec.class || d.spec.attributes?.class;
-            return !(f === from && decorationClass === cls);
+            return !((from === null || f === from) && decorationClass === cls);
           }});
         }
       }
@@ -837,6 +774,24 @@ export function createStudioEditor(parent, opts) {
   const editableComp = new Compartment();
   const themeComp = new Compartment();
   const mergeDiffComp = new Compartment();
+  const lock = (readOnly: boolean, editable: boolean) => {
+    if (view.state.readOnly === readOnly && view.state.facet(EditorView.editable) === editable) return;
+    view.dispatch({effects: [
+      readOnlyComp.reconfigure(EditorState.readOnly.of(readOnly)),
+      editableComp.reconfigure(EditorView.editable.of(editable)),
+    ]});
+  };
+  // Revue d'un .tex : le document entier à l'ouverture et à chaque décision ;
+  // pendant la frappe, l'éditeur ne redemande que ce qui entoure la retouche.
+  const reviewDiff = new ReviewDiff(wordDiff);
+  const texReviewDiff = () => {
+    let whole = true;
+    return {...REVIEW_DIFF, override: (a: string, b: string) => {
+      const changes = whole ? reviewDiff.between(a, b) : reviewDiffByLine(a, b, wordDiff);
+      whole = false;
+      return toChanges(pinned(changes, a, b));
+    }};
+  };
   const handlers = {change: [], blur: [], cursorActivity: [], gutterClick: []};
   // Éditeur visuel (.tex) : balisage caché hors du curseur. Suspendu pendant
   // la revue des modifications, qui doit montrer la source telle quelle.
@@ -895,12 +850,16 @@ export function createStudioEditor(parent, opts) {
   };
   window.addEventListener("atelier-theme-applied", onHostTheme);
 
+  const followers = lineFollowers(), place = heldPlace(() => view);
   view = new EditorView({
     parent,
     state: EditorState.create({
       doc: opts.value || "",
       extensions: [
-        FRENCH_PHRASES,
+        FRENCH_PHRASES, followers.extension, place.extension,
+        // Un texte réécrit sous une sélection ne se retrouve pas sélectionné
+        // en entier (PIEGES_CONNUS §33).
+        selectionKeeper((transaction) => transaction.annotation(setValueAnno) === true),
         ...(opts.ext === "tex" ? [autocompletion({override: [bibliographyCompletion]}), keymap.of([{key:"Ctrl-Space", run:startCompletion}]), latexDiagnosticsExtension(), todoKeywords] : []),
         // Pas de fond de ligne active en .tex : une ligne logique y est un
         // paragraphe entier (texte fluide ou non), donc un clic grisait tout
@@ -970,7 +929,6 @@ export function createStudioEditor(parent, opts) {
   };
   let selectionGestureActive = false;
   let pendingDocumentValue: string = null;
-  let pendingScrollableState = null;
   let pendingDocumentFrame: string|number|NodeJS.Timeout = null;
   const pendingGestureCallbacks = [];
   const editorDocument = view.dom.ownerDocument;
@@ -980,11 +938,9 @@ export function createStudioEditor(parent, opts) {
     if (selectionGestureActive) return;
     if (pendingDocumentValue == null && pendingGestureCallbacks.length === 0) return;
     const nextValue = pendingDocumentValue;
-    const scrollState = pendingScrollableState;
     pendingDocumentValue = null;
-    pendingScrollableState = null;
     // Le buffer d'abord : la revue ouverte ensuite compare le texte à jour.
-    if (nextValue != null) applyDocumentValue(nextValue, scrollState);
+    if (nextValue != null) applyDocumentValue(nextValue);
     while (pendingGestureCallbacks.length) pendingGestureCallbacks.shift()();
   };
   const schedulePendingGestureWork = () => {
@@ -1014,8 +970,19 @@ export function createStudioEditor(parent, opts) {
   editorDocument.addEventListener("pointerup", onSelectionGestureEnd, true);
   editorDocument.addEventListener("mouseup", onSelectionGestureEnd, true);
   editorDocument.addEventListener("pointercancel", onSelectionGestureEnd, true);
+  editorDocument.addEventListener("contextmenu", onSelectionGestureEnd, true);
+  // Le clavier ne trouve jamais un texte en attente. Quand la fin du geste se
+  // perd (bouton relâché hors de la page), ce qui se tapait ensuite partait
+  // d'un vieux document, puis le remplacement l'effaçait.
+  const settleBeforeInput = (event: Event) => {
+    if (/^(Shift|Control|Alt|Meta)$/.test((event as KeyboardEvent).key)) return;
+    selectionGestureActive = false;
+    flushPendingGestureWork();
+  };
+  editorDocument.addEventListener("keydown", settleBeforeInput, true);
+  editorDocument.addEventListener("beforeinput", settleBeforeInput, true);
 
-  const applyDocumentValue = (text: string, preservedScrollState = null) => {
+  const applyDocumentValue = (text: string) => {
     const nextText = view.state.toText(String(text ?? ""));
     if (nextText.eq(doc())) return;
     // On ne remplace QUE la portion réellement modifiée (préfixe et suffixe
@@ -1028,25 +995,16 @@ export function createStudioEditor(parent, opts) {
     // terminait en sélection de tout un pan du document (ou en défilement vers
     // cette extrémité). Avec des changements bornés, tout ce qui vit hors des
     // zones modifiées — ancre de souris comprise — reste exactement en place.
-    const oldStr = doc().toString();
-    const newStr = nextText.toString();
-    const changes = setValueChanges(oldStr, newStr);
-    const scrollState = preservedScrollState || captureScrollableState(view);
-    // Pas de sélection explicite : le remappage naturel de CM6 fait le bon
-    // travail dès lors que le changement est borné. Une sélection hors zone
-    // couvre toujours le même texte ; une sélection dans la zone se replie
-    // localement, jamais aux extrémités du document. Une liste de changements
-    // conserve aussi les zones inchangées entre deux retouches éloignées.
-    view.dispatch({
-      changes,
-      annotations: setValueAnno.of(true),
-    });
-    // EditorView.scrollSnapshot is intentionally not used here: its contract
-    // requires an identical document. Restore the own scroller and every
-    // scrollable ancestor immediately, then once more in CM6's next measured
-    // write phase for Tauri/WKWebView layout convergence.
-    restoreScrollableState(scrollState);
-    view.requestMeasure({read: () => undefined, write: () => restoreScrollableState(scrollState)});
+    const before = doc().toString(), after = nextText.toString();
+    const lines = {a: before, b: after, changes: diffLines(before, after)};
+    if (opts.ext === "tex") reviewDiff.hear(lines);
+    const changes = valueChanges(lines);
+    // Pas de sélection explicite : hors des retouches elle couvre toujours le
+    // même texte, dedans `selectionKeeper` la garde ou la replie sur place. Une
+    // liste de changements conserve aussi ce qui sépare deux retouches éloignées.
+    // La ligne qu'on lit reste à sa hauteur, où que l'agent ait écrit. Remettre
+    // le même `scrollTop` la laissait partir avec le texte ajouté au-dessus.
+    place.hold(() => view.dispatch({changes, annotations: setValueAnno.of(true)}));
   };
   const replaceDocumentPreservingView = (text) => {
     const nextValue = String(text ?? "");
@@ -1055,12 +1013,10 @@ export function createStudioEditor(parent, opts) {
       // native drag anchor. Keep only the latest value and apply it after the
       // gesture, so the transaction cannot turn a short drag into a document
       // selection or ask the browser to scroll to a remapped endpoint.
-      if (pendingDocumentValue == null) pendingScrollableState = captureScrollableState(view);
       pendingDocumentValue = nextValue;
       return;
     }
     pendingDocumentValue = null;
-    pendingScrollableState = null;
     applyDocumentValue(nextValue);
   };
   // Diffère une reconfiguration (ouverture de la revue, remplacement du
@@ -1073,6 +1029,14 @@ export function createStudioEditor(parent, opts) {
   };
   const operationBatcher = createOperationBatcher((updates) => {
     view.dispatch({effects: updateGutters.of(updates)});
+  });
+
+  let gatheredMarks: StateEffect<unknown>[] | null = null;
+  const applyMark = (effect: StateEffect<unknown>) => { if (gatheredMarks) gatheredMarks.push(effect); else view.dispatch({effects: effect}); };
+
+  const reviewPassages = () => passagesOf(view.state).map((chunk) => {
+    const offset = Math.min(chunk.fromB, doc().length);
+    return {pos: toPos(offset), ch: offset};
   });
 
   const facade = {
@@ -1096,6 +1060,9 @@ export function createStudioEditor(parent, opts) {
     getValue: () => doc().toString(),
     setValue: replaceDocumentPreservingView,
     deferWhileSelecting,
+    /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */
+    isSelecting: () => selectionGestureActive || pendingDocumentValue != null,
+    followLines: () => followers.follow(view),
     getLine: (n: number) => (n >= 0 && n < doc().lines ? doc().line(n + 1).text : ""),
     lineCount: () => doc().lines,
     lastLine: () => doc().lines - 1,
@@ -1125,7 +1092,7 @@ export function createStudioEditor(parent, opts) {
         : toOffset(normalized.from);
       const requestedMargin = Number.isFinite(Number(margin)) ? Number(margin) : 5;
       const yMargin = Math.max(0, Math.min(requestedMargin, Math.max(0, view.scrollDOM.clientHeight - 1)));
-      view.dispatch({effects: EditorView.scrollIntoView(scrollTarget, {y: "nearest", yMargin})});
+      place.go(() => view.dispatch({effects: EditorView.scrollIntoView(scrollTarget, {y: "nearest", yMargin})}));
     },
     charCoords: (pos, _mode?:string) => {
       const offset = toOffset(pos);
@@ -1161,37 +1128,49 @@ export function createStudioEditor(parent, opts) {
       const block = view.lineBlockAtHeight(Math.max(0, viewportCenter - view.documentTop));
       return toPos(Math.min(block.from, doc().length));
     },
-    // Reconfigure l'éditeur (ouverture/fermeture de la revue, wrap, thème) en
-    // conservant la position de lecture. CodeMirror RÉESTIME la hauteur du
-    // document pendant la reconfiguration : une position profonde exprimée en
-    // pixels ne représente alors plus la même ligne (mesuré sur un .tex de
-    // 700 lignes : 5850 px avant, plafond à 3395 px après), et un simple
-    // `scrollTop` est borné par la nouvelle géométrie. `scrollSnapshot` décrit
-    // la position en TEXTE (ligne + décalage) et la restaure après mesure.
-    reconfigurePreservingViewport: (fn: () => void) => {
-      const snapshot = view.scrollSnapshot();
-      fn();
-      const restore = () => view.dispatch({effects: snapshot});
-      const raf = editorDocument.defaultView?.requestAnimationFrame;
-      // Deux frames : la hauteur réestimée n'est connue qu'après le cycle de
-      // mesure déclenché par la reconfiguration.
-      if (typeof raf === "function") raf(() => raf(restore));
-      else setTimeout(restore, 0);
+    /** Change la page (texte, revue, largeur…) sans déplacer la ligne qu'on
+     *  lit : elle est remise à sa hauteur avant que l'écran ne soit repeint. */
+    holdPlace: (change: () => void) => place.hold(change),
+    getPlace: () => {
+      place.settle();
+      if (!view.scrollDOM.clientHeight) return null;
+      measureNow(view);
+      const here = readingPlace(view);
+      return here && {position: toPos(here.position), top: here.top};
+    },
+    showPlace: ({position, top}) => place.bring(toOffset(position), top),
+    /** Pendant qu'on décide ce passage, le texte autour ne bouge pas. */
+    holdPassage: (from: number, to: number) => {
+      const clamp = (ch: number) => Math.max(0, Math.min(doc().length, ch));
+      return place.pin(clamp(from), clamp(to));
     },
     scrollTo: (left: number, top: number) => {
+      place.settle();
       if (left != null) view.scrollDOM.scrollLeft = left;
       if (top != null) view.scrollDOM.scrollTop = top;
     },
     // --- decorations ---
+    /** Poser et retirer cent marques d'un geste : l'écran se met à jour une
+     *  fois. Une par une, cent vingt notes le figeaient plus d'une seconde. */
+    marksTogether: (work) => {
+      if (gatheredMarks) return work();
+      const effects = gatheredMarks = [];
+      try { return work(); } finally {
+        gatheredMarks = null;
+        if (effects.length) view.dispatch({effects});
+      }
+    },
     markText: (from, to, spec) => {
-      const id = ++markId;
-      view.dispatch({effects: addMark.of({id, from: toOffset(from), to: toOffset(to), spec: {class: spec.className, attributes: spec.attributes}})});
+      const id = ++markId, start = toOffset(from), end = toOffset(to);
+      // Refusée ici : dans un lot, elle emporterait toutes les autres.
+      if (start >= end) throw new RangeError("Marque sans texte");
+      applyMark(addMark.of({id, from: start, to: end, spec: {class: spec.className, attributes: spec.attributes}}));
       let cleared = false;
       return {
         clear: () => {
           if (cleared) return;
           cleared = true;
-          view.dispatch({effects: clearMark.of(id)});
+          applyMark(clearMark.of(id));
         },
         find: () => {
           if (cleared) return undefined;
@@ -1207,14 +1186,13 @@ export function createStudioEditor(parent, opts) {
     },
     setBookmark: (pos, spec) => {
       const id = ++markId;
-      view.dispatch({effects: addMark.of({id, from: toOffset(pos), to: toOffset(pos), spec,
-        widget: spec.widget})});
+      applyMark(addMark.of({id, from: toOffset(pos), to: toOffset(pos), spec, widget: spec.widget}));
       let cleared = false;
       return {
         clear: () => {
           if (cleared) return;
           cleared = true;
-          view.dispatch({effects: clearMark.of(id)});
+          applyMark(clearMark.of(id));
         },
         find: () => {
           if (cleared) return undefined;
@@ -1240,16 +1218,17 @@ export function createStudioEditor(parent, opts) {
     clearGutter: (name) => operationBatcher.push({kind: "clear", name}),
     // --- options ---
     setOption: (name: string, v) => {
-      if (name === "lineWrapping") view.dispatch({effects: wrapComp.reconfigure(v ? EditorView.lineWrapping : [])});
-      if (name === "fluidText" && opts.ext === "tex") view.dispatch({effects: fluidComp.reconfigure(v ? fluidText : [])});
+      if (name === "lineWrapping" && Boolean(v) !== view.lineWrapping) place.hold(() => view.dispatch({effects: wrapComp.reconfigure(v ? EditorView.lineWrapping : [])}));
+      if (name === "fluidText" && opts.ext === "tex" && Boolean(v) !== Boolean(view.state.field(fluidText, false)))
+        place.hold(() => view.dispatch({effects: fluidComp.reconfigure(v ? fluidText : [])}));
       if (name === "latexVisual" && opts.ext === "tex" && Boolean(v) !== visualEnabled) {
         visualEnabled = Boolean(v);
-        view.dispatch({effects: visualComp.reconfigure(visualEnabled ? visualExtension : [])});
+        place.hold(() => view.dispatch({effects: visualComp.reconfigure(visualEnabled ? visualExtension : [])}));
       }
-      if (name === "readOnly") view.dispatch({effects: [
-        readOnlyComp.reconfigure(EditorState.readOnly.of(Boolean(v))),
-        editableComp.reconfigure(EditorView.editable.of(!v)),
-      ]});
+      if (name === "readOnly") lock(Boolean(v), !v);
+      // Le temps que le disque réponde : rien ne se tape, mais l'éditeur garde le
+      // clavier. Non éditable, il le perdait, et la suite n'arrivait nulle part.
+      if (name === "locked") lock(Boolean(v), true);
     },
     getOption: (name: string) => name === "tabSize" ? view.state.tabSize
       : name === "fluidText" ? Boolean(view.state.field(fluidText, false))
@@ -1271,7 +1250,7 @@ export function createStudioEditor(parent, opts) {
       // version au-dessus, non modifiable, la nouvelle dessous, mots changés
       // surlignés des deux côtés. Jamais d'affichage en ligne.
       const texUnified = opts.ext === "tex" && !inText;
-      view.dispatch({effects: mergeDiffComp.reconfigure([
+      place.hold(() => view.dispatch({effects: mergeDiffComp.reconfigure([
         // WebKit native selection can paint recycled deletion widgets on scroll.
         // Draw only the editor state selection while the merge view is active.
         drawSelection(), EditorView.editorAttributes.of({class: "cm-review-selection"}),
@@ -1282,6 +1261,7 @@ export function createStudioEditor(parent, opts) {
           decide: (kind, chunk) => decideMergeChunkIn(view, kind, chunk),
           readOnly: !review.onDecision,
           onLatest: review.onLatest || null,
+          onCurrent: review.onCurrent || null,
         })] : []),
         unifiedMergeView({
         original: String(original ?? ""),
@@ -1314,13 +1294,22 @@ export function createStudioEditor(parent, opts) {
           return button;
         } : false,
         collapseUnchanged: review?.individual ? undefined : {margin: 3, minSize: 8},
-        diffConfig: opts.ext === "tex" ? texReviewDiff : REVIEW_DIFF,
-      }), texUnified ? reviewUnified : []])});
-      const chunks = getChunks(view.state)?.chunks || [];
-      return chunks.map((chunk) => {
-        const offset = Math.min(chunk.fromB, doc().length);
-        return {pos: toPos(offset), ch: offset};
-      });
+        diffConfig: opts.ext === "tex" ? texReviewDiff() : REVIEW_DIFF,
+      }), texUnified ? reviewUnified : []])}));
+      return reviewPassages();
+    },
+    /** Les passages tels qu'ils sont à présent : ce qu'on tape les déplace. */
+    reviewPassages,
+    /** Rang du passage qu'on a sous les yeux, sinon du plus proche. */
+    nearestPassage: () => { place.settle(); measureNow(view); return nearestPassage(view); },
+    /** Passage suivant (1) ou précédent (-1) à partir de là où l'on lit ; -1 : aucun. */
+    stepPassage: (k: number, step: -1 | 1) => stepPassage(view, k, step),
+    /** Une partie de ce passage se voit : on ne décide rien sans l'avoir vu. */
+    passageOnScreen: (k: number) => { const chunk = passagesOf(view.state)[k]; return !!chunk && isOnScreen(view, chunk); },
+    /** Amène ce passage sous les yeux ; rien ne bouge s'il s'y trouve déjà. */
+    revealPassage: (k: number, room?: {above?: number; below?: number; part?: boolean}) => {
+      const chunk = passagesOf(view.state)[k];
+      if (chunk) place.go(() => showPassage(view, chunk, room));
     },
     /** Variante C : décide le bloc qui contient (ou suit) l'offset `ch` du
      * document courant, sans bouton dans le texte. Renvoie la décision
@@ -1332,7 +1321,7 @@ export function createStudioEditor(parent, opts) {
       const chunk = chunks.find(c => c.fromB <= at && c.endB >= at) || chunks.find(c => c.fromB >= at) || chunks[chunks.length - 1];
       return decideMergeChunkIn(view, kind, chunk);
     },
-    hideMergeDiff: () => view.dispatch({effects: mergeDiffComp.reconfigure([])}),
+    hideMergeDiff: () => place.hold(() => view.dispatch({effects: mergeDiffComp.reconfigure([])})),
     /** Revue ancrée : désigne le changement courant (offset du document B). */
     setReviewFocus: (ch: number | null) => { try { view.dispatch({effects: setReviewFocus.of(ch)}); } catch (e) { /* revue fermée */ } },
     /** Passage courant de la revue ancrée (focus ‹ › ou curseur) — pour ⌥↩ / ⌥⌫. */
@@ -1365,6 +1354,9 @@ export function createStudioEditor(parent, opts) {
       editorDocument.removeEventListener("pointerup", onSelectionGestureEnd, true);
       editorDocument.removeEventListener("mouseup", onSelectionGestureEnd, true);
       editorDocument.removeEventListener("pointercancel", onSelectionGestureEnd, true);
+      editorDocument.removeEventListener("contextmenu", onSelectionGestureEnd, true);
+      editorDocument.removeEventListener("keydown", settleBeforeInput, true);
+      editorDocument.removeEventListener("beforeinput", settleBeforeInput, true);
       if (pendingDocumentFrame != null) {
         const cancel = editorDocument.defaultView?.cancelAnimationFrame;
         if (typeof cancel === "function") cancel(pendingDocumentFrame as number);
@@ -1372,7 +1364,6 @@ export function createStudioEditor(parent, opts) {
       }
       pendingDocumentFrame = null;
       pendingDocumentValue = null;
-      pendingScrollableState = null;
       pendingGestureCallbacks.length = 0;
       view.destroy();
     },

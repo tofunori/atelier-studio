@@ -13,13 +13,12 @@
 
 use crate::state::AppState;
 use crate::ws_router::json_msg;
+use atelier_store::versions_journal::{journal_keys, Journal, JournalFiles, SESSION_GAP_MS, VERSIONS_DIR};
 use atelier_workspace::HistoryText;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Deux sauvegardes séparées de plus de 30 min ouvrent une nouvelle séance.
-const SESSION_GAP_MS: i64 = 30 * 60 * 1000;
 const MAX_ENTRIES: usize = 400;
 const MAX_VERSION_FILES: usize = 400;
 
@@ -227,36 +226,14 @@ fn resolve(root: &str, path: &str, reference: &Value, turn_end: Option<&str>) ->
             return Err("ref invalide".into());
         }
         let (base, _) = atelier_workspace::history_base(root).map_err(err)?;
-        let file = versions_dir(&base).join(format!("{key}.json"));
-        let state = read_versions(&file).ok_or_else(|| "versions illisibles".to_string())?;
-        return Ok(match state.pointer(&format!("/texts/{hash}")).and_then(Value::as_str) {
+        let journal = JournalFiles::new(&base.join(VERSIONS_DIR), key).read(path);
+        return Ok(match journal.text(hash) {
             Some(text) if text.len() > atelier_workspace::HISTORY_TEXT_LIMIT => HistoryText::TooLarge,
-            Some(text) => HistoryText::Text(text.to_string()),
+            Some(text) => HistoryText::Text(text),
             None => HistoryText::Missing,
         });
     }
     Err("ref inconnue".into())
-}
-
-fn versions_dir(base: &Path) -> PathBuf {
-    base.join(".fig_thumbs").join("dv_versions")
-}
-
-/// Journal de versions d'un éditeur de la galerie : gzip (actuel) ou JSON
-/// brut (ancien), même lecture que `atelier-gallery`.
-fn read_versions(file: &Path) -> Option<Value> {
-    use std::io::Read;
-    let raw = std::fs::read(file).ok()?;
-    let text = if raw.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = flate2::read::GzDecoder::new(&raw[..]);
-        let mut s = String::new();
-        decoder.read_to_string(&mut s).ok()?;
-        s
-    } else {
-        String::from_utf8(raw).ok()?
-    };
-    let value: Value = serde_json::from_str(&text).ok()?;
-    (value.get("v").and_then(Value::as_i64) == Some(2)).then_some(value)
 }
 
 fn iso_ms(value: Option<&Value>) -> Option<i64> {
@@ -410,6 +387,8 @@ pub fn build_history(root: &str, ledger: &[Value]) -> Result<(Vec<Value>, bool),
 
 struct Save {
     ts: i64,
+    /// Enregistrements que ce pas résume (un long journal replie les vieux).
+    saves: u32,
     key: String,
     path: String,
     from: String,
@@ -419,60 +398,42 @@ struct Save {
 /// Tes sauvegardes dans les éditeurs, regroupées en séances : une entrée par
 /// séance, un fichier par document touché, du premier état au dernier.
 fn edit_sessions(base: &Path, root: &str) -> Vec<(i64, Value)> {
-    let dir = versions_dir(base);
-    let Ok(read) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let dir = base.join(VERSIONS_DIR);
     let canon_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
     let mut saves: Vec<Save> = Vec::new();
-    let mut texts: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for item in read.flatten() {
-        let file = item.path();
-        let Some(key) = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".json"))
-            .filter(|k| valid_hex(k, 32, 32))
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        let Some(state) = read_versions(&file) else { continue };
-        let Some(abs) = state.get("path").and_then(Value::as_str) else { continue };
-        let abs = PathBuf::from(abs);
-        let abs = if abs.is_absolute() { abs } else { canon_root.join(abs) };
+    let mut journals: HashMap<String, Journal> = HashMap::new();
+    for key in journal_keys(&dir) {
+        let journal = JournalFiles::new(&dir, &key).read("");
+        // `join` garde un chemin déjà absolu tel quel.
+        let abs = canon_root.join(&journal.path);
         let abs = std::fs::canonicalize(&abs).unwrap_or(abs);
         let Ok(rel) = abs.strip_prefix(&canon_base) else { continue };
         let rel = rel.to_string_lossy().replace('\\', "/");
-        let mut used = false;
-        for item in state.get("interventions").and_then(Value::as_array).into_iter().flatten() {
-            let source = item.get("source").and_then(Value::as_str).unwrap_or("");
-            if source != "user-save" && source != "restore" {
+        let before = saves.len();
+        for step in &journal.steps {
+            if step.source != "user-save" && step.source != "restore" {
                 continue;
             }
-            let (Some(from), Some(to), Some(ts)) = (
-                item.get("fromHash").and_then(Value::as_str),
-                item.get("toHash").and_then(Value::as_str),
-                num_ms(item.get("ts")),
-            ) else {
-                continue;
-            };
-            used = true;
-            saves.push(Save { ts, key: key.clone(), path: rel.clone(), from: from.into(), to: to.into() });
+            let Some(ts) = num_ms(Some(&step.ts)) else { continue };
+            saves.push(Save {
+                ts,
+                saves: step.saves,
+                key: key.clone(),
+                path: rel.clone(),
+                from: step.from.clone(),
+                to: step.to.clone(),
+            });
         }
-        if used {
-            let map = state
-                .get("texts")
-                .and_then(Value::as_object)
-                .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
-                .unwrap_or_default();
-            texts.insert(key, map);
+        if saves.len() > before {
+            journals.insert(key, journal);
         }
     }
     saves.sort_by_key(|s| s.ts);
     let mut sessions: Vec<Vec<Save>> = Vec::new();
     for save in saves {
         match sessions.last_mut() {
-            Some(current) if save.ts - current.last().map(|s| s.ts).unwrap_or(0) <= SESSION_GAP_MS => current.push(save),
+            Some(current) if (save.ts - current.last().map_or(0, |s| s.ts)) as f64 <= SESSION_GAP_MS => current.push(save),
             _ => sessions.push(vec![save]),
         }
     }
@@ -482,24 +443,24 @@ fn edit_sessions(base: &Path, root: &str) -> Vec<(i64, Value)> {
             let start = session.first()?.ts;
             let end = session.last()?.ts;
             // Par fichier : premier état d'origine, dernier état écrit.
-            let mut per_file: Vec<(String, String, String, String, usize)> = Vec::new();
+            let mut per_file: Vec<(&str, &str, &str, &str, u32)> = Vec::new();
             for save in &session {
                 match per_file.iter_mut().find(|f| f.0 == save.path) {
                     Some(f) => {
-                        f.3 = save.to.clone();
-                        f.4 += 1;
+                        f.3 = &save.to;
+                        f.4 += save.saves;
                     }
-                    None => per_file.push((save.path.clone(), save.key.clone(), save.from.clone(), save.to.clone(), 1)),
+                    None => per_file.push((&save.path, &save.key, &save.from, &save.to, save.saves)),
                 }
             }
-            per_file.sort_by(|a, b| a.0.cmp(&b.0));
+            per_file.sort_by_key(|f| f.0);
             let files: Vec<Value> = per_file
                 .iter()
                 .filter(|(_, _, from, to, _)| from != to)
                 .map(|(path, key, from, to, count)| {
-                    let file_texts = texts.get(key);
-                    let (add, del) = match (file_texts.and_then(|t| t.get(from)), file_texts.and_then(|t| t.get(to))) {
-                        (Some(a), Some(b)) => line_churn(a, b).map(|(x, y)| (json!(x), json!(y))).unwrap_or((Value::Null, Value::Null)),
+                    let text = |hash: &str| journals.get(*key).and_then(|journal| journal.text(hash));
+                    let (add, del) = match (text(from), text(to)) {
+                        (Some(a), Some(b)) => line_churn(&a, &b).map(|(x, y)| (json!(x), json!(y))).unwrap_or((Value::Null, Value::Null)),
                         _ => (Value::Null, Value::Null),
                     };
                     json!({"path": path, "add": add, "del": del, "saves": count,
@@ -512,7 +473,7 @@ fn edit_sessions(base: &Path, root: &str) -> Vec<(i64, Value)> {
             }
             Some((end, json!({
                 "id": format!("edit:{start}"), "kind": "edit", "ts": end, "start": start,
-                "saves": session.len(), "title": "", "files": files,
+                "saves": session.iter().map(|save| save.saves).sum::<u32>(), "title": "", "files": files,
             })))
         })
         .collect()
@@ -597,6 +558,45 @@ mod tests {
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(state.to_string().as_bytes()).unwrap();
         std::fs::write(dir.join(format!("{key}.json")), enc.finish().unwrap()).unwrap();
+    }
+
+    /// Le journal que la galerie écrit aujourd'hui (v3) se lit comme l'ancien.
+    #[test]
+    fn les_seances_se_lisent_dans_le_journal_actuel() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let r = root.to_string_lossy().to_string();
+        let path = root.join("chapitres/methods.tex").to_string_lossy().to_string();
+        let texts = ["un\n", "un\ndeux\n", "un\ndeux\ntrois\n", "tout autre\n"];
+        let h = 3_600_000i64;
+        let step = |n: usize, ts: i64, source: &str| {
+            json!({"type": "append", "texts": {sha(texts[n - 1]): texts[n - 1], sha(texts[n]): texts[n]},
+                "intervention": {"id": format!("i{n}"), "fromHash": sha(texts[n - 1]), "toHash": sha(texts[n]),
+                    "ts": ts, "source": source, "status": "applied"}})
+        };
+        let key = "0123456789abcdef0123456789abcdef";
+        let ops = json!([step(1, 10 * h, "user-save"), step(2, 10 * h + 60_000, "restore"), step(3, 12 * h, "external-reload")]);
+        JournalFiles::new(&root.join(VERSIONS_DIR), key)
+            .update(&path, |journal| {
+                journal.path = path.clone();
+                journal.apply(&ops)?;
+                // Trois petites sauvegardes repliées en un pas.
+                journal.steps[0].saves = 3;
+                Ok::<_, atelier_store::versions_journal::OpError>(())
+            })
+            .unwrap()
+            .unwrap();
+        let (entries, _) = build_history(&r, &[]).unwrap();
+        let edits: Vec<&Value> = entries.iter().filter(|e| e["kind"] == "edit").collect();
+        assert_eq!(edits.len(), 1, "l'écriture de l'agent n'est pas une séance : {entries:?}");
+        assert_eq!(edits[0]["saves"], 4);
+        let file = &edits[0]["files"][0];
+        assert_eq!((&file["path"], &file["add"], &file["del"]), (&json!("chapitres/methods.tex"), &json!(2), &json!(0)));
+        assert_eq!(file["saves"], 4);
+        let read = |reference: &Value| resolve(&r, "chapitres/methods.tex", reference, None).unwrap();
+        assert_eq!(read(&file["before"]), HistoryText::Text(texts[0].into()));
+        assert_eq!(read(&file["after"]), HistoryText::Text(texts[2].into()));
+        assert_eq!(read(&json!({"saved": {"key": key, "hash": sha("jamais vu")}})), HistoryText::Missing);
     }
 
     #[test]

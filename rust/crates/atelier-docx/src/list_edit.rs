@@ -111,7 +111,8 @@ pub fn indent(docx: &mut Docx, refs: &[String], by: i8, tracked: bool, sig: &Sig
         if styles.numbering(p).is_some() {
             return step(styles, p, by).apply(kids);
         }
-        let look = styles.paragraph(p);
+        let cell = sheet.around(p);
+        let look = styles.paragraph_in(p, cell.as_ref());
         let twips = |v: Option<f32>| (v.unwrap_or(0.0) * 20.0).round() as i32;
         let left = twips(look.left);
         let to = if by > 0 {
@@ -120,7 +121,7 @@ pub fn indent(docx: &mut Docx, refs: &[String], by: i8, tracked: bool, sig: &Sig
             // Ni au-delà de la marge, ni une première ligne suspendue dehors.
             ((left + tab - 1).div_euclid(tab) - 1).max(0).saturating_mul(tab).max(-twips(look.first)).min(left)
         };
-        apply_para(kids, &ParaProps { left: Some(to as f32 / 20.0), ..Default::default() }, styles);
+        apply_para(kids, &ParaProps { left: Some(to as f32 / 20.0), ..Default::default() }, styles, cell.as_ref());
     })
 }
 
@@ -248,7 +249,7 @@ fn repoint(styles: &Styles, after: &Styles, p: Node, kids: &mut Vec<Child>, num:
     let look = styles.paragraph(p);
     Plan { num: Some(num), ..Plan::default() }.apply(kids);
     let same = |v: Option<f32>| Some(v.unwrap_or(0.0));
-    apply_para(kids, &ParaProps { left: same(look.left), right: same(look.right), first: same(look.first), ..Default::default() }, after);
+    apply_para(kids, &ParaProps { left: same(look.left), right: same(look.right), first: same(look.first), ..Default::default() }, after, None);
 }
 
 /// Un paragraphe d'une histoire qui a un numéro ou une puce.

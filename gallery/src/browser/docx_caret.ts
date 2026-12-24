@@ -29,8 +29,8 @@ function createDocxCaretApi() {
   "use strict";
   const mid = (q: { top: number; bottom: number }) => (q.top + q.bottom) / 2;
   const rank = (x: Node) => Array.prototype.indexOf.call(x.parentNode!.childNodes, x);
-  /** Ce qui n'est pas dans le fil : l'intervalle entre deux feuilles, un dessin flottant et son ancre, ce que le texte contourne. */
-  const out = (x: HTMLElement) => ["d-gap", "shf", "anc"].some((k) => x.classList.contains(k)) || getComputedStyle(x).float !== "none";
+  /** Ce qui n'est pas dans le fil : l'intervalle entre deux feuilles, un objet flottant et son ancre, ce que le texte contourne et ce qui l'en écarte. */
+  const out = (x: HTMLElement) => ["d-gap", "shf", "fl", "d-pad", "anc"].some((k) => x.classList.contains(k)) || getComputedStyle(x).float !== "none";
   /** Ce qui se prend d'un bloc : citation, note, équation, figure, dessin, et le `<br>` d'un paragraphe vide. */
   const whole = (x: HTMLElement) => !!x.dataset.chip || x.tagName === "BR" || x.tagName === "IMG";
   /** Un objet qui a ses lignes à lui. */

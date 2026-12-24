@@ -36,6 +36,11 @@ pub fn w_child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|c| is_w(*c, name))
 }
 
+/// Comme [`w_child`], d'un élément qui peut manquer.
+pub fn w_in<'a, 'i>(node: Option<Node<'a, 'i>>, name: &str) -> Option<Node<'a, 'i>> {
+    w_child(node?, name)
+}
+
 pub fn id_of(node: Node) -> Option<u32> {
     w_attr(node, "id").and_then(|v| v.trim().parse().ok())
 }

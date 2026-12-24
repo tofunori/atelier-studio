@@ -710,7 +710,7 @@ test("docx: le clic droit sur un objet le choisit et l'offre en premier", async 
   }
   await page.locator('#paper .chip.eq').first().click({button: 'right'});
   await row(page, "Modifier l'équation").click();
-  await expect(page.locator('.eqpop')).toBeVisible();
+  await expect(page.locator('.eqcard.show')).toBeVisible();
   await page.keyboard.press('Escape');
   await page.locator('#paper .chip.fig img').first().click({button: 'right'});
   await expect(row(page, 'Texte de remplacement')).toBeVisible();
@@ -719,7 +719,7 @@ test("docx: le clic droit sur un objet le choisit et l'offre en premier", async 
   await page.keyboard.press('Escape');
   await page.locator('#paper td .d-p').first().click({button: 'right'});
   await row(page, 'Tableau').click();
-  await expect(row(page, 'Insérer une ligne en dessous')).toBeVisible();
+  await expect(row(page, 'Ligne au-dessous')).toBeVisible();
   // Un double clic sur « Tableau » ne vaut pas un clic sur la rangée qui prend sa place.
   await page.keyboard.press('Escape');
   await page.locator('#paper td .d-p').first().click({button: 'right'});

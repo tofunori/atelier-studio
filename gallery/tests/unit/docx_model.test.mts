@@ -54,6 +54,27 @@ test("un tableau de moins au début décale les suivants sans rien redessiner", 
   assert.deepEqual(k.paragraphs.map((p: Para) => p.cell?.[0]), [undefined, 0, 1, undefined, 2, undefined, 3]);
 });
 
+test("la forme des tableaux suit le delta, et seul le tableau qui change se redessine", () => {
+  const cell = (table: number, r: number, t: string): Partial<Para> => ({text: t, cell: [table, r, 0]});
+  const shape = (wide: number, caption?: string) => ({grid: [wide], rows: [{cells: [{}]}, {cells: [{}]}], looks: [], caption});
+  const P = list(["Un.", cell(0, 0, "a"), cell(0, 1, "b"), "Deux.", cell(1, 0, "c"), cell(1, 1, "d"), "Trois."]);
+  const m = {revision: "a", paragraphs: P, changes: [], comments: [], tables: [shape(100), shape(200)], table_styles: [{id: "A", name: "A"}]};
+  // Une colonne élargie : aucun paragraphe ne change, le tableau si.
+  const n = applyDelta(m, {base: "a", revision: "b", tables: {start: 1, remove: 1, insert: [shape(240)]}});
+  assert.deepEqual(n.tables, [shape(100), shape(240)]);
+  assert.equal(n.tables[0], m.tables[0], "le tableau intact reste le même");
+  assert.deepEqual(n.table_styles, m.table_styles);
+  const alike = (a: number, b: number) => JSON.stringify(m.tables[a]) === JSON.stringify(n.tables[b]);
+  assert.deepEqual(hunks(P, n.paragraphs, P.length, P.length, alike), [{from: 4, to: 6, at: 4, end: 6, shape: false}]);
+  assert.deepEqual(hunks(P, n.paragraphs, P.length, P.length, () => true), []);
+  // Une rangée retouchée et le tableau dont la forme change ailleurs ne se mêlent pas.
+  const k = applyDelta(m, {base: "a", revision: "b", paragraphs: {start: 2, remove: 1, insert: [{...P[2], text: "bb"}]}, tables: {start: 1, remove: 1, insert: [shape(240)]}});
+  const list2 = hunks(P, k.paragraphs, P.length, P.length, (a: number, b: number) => JSON.stringify(m.tables[a]) === JSON.stringify(k.tables[b]));
+  assert.deepEqual(text(replay(P, k.paragraphs, list2).out), text(k.paragraphs));
+  assert.ok(list2.some((h) => !h.shape && h.from <= 4 && h.to >= 6), "le second tableau se redessine");
+  assert.equal(applyDelta(m, {base: "a", revision: "b", tables: {start: 1, remove: 2, insert: []}}), null, "un delta qui déborde ne s'applique pas");
+});
+
 test("un delta d'une autre révision, ou qui déborde, ne s'applique pas", () => {
   const m = {revision: "a", paragraphs: list(["Un."]), changes: [], comments: []};
   assert.equal(applyDelta(m, {base: "z", revision: "b"}), null);
@@ -100,6 +121,23 @@ test("une figure déplacée part d'un endroit et arrive à l'autre, sans toucher
   const N = reread(list(["A", "B", "C", "D", "E", "FIG", "F"]));
   const h = hunks(P, N);
   assert.deepEqual(h, [{from: 1, to: 2, at: 1, end: 1, shape: false}, {from: 6, to: 6, at: 5, end: 6, shape: false}]);
+});
+
+test("une figure et sa légende à côté du texte ne font qu'un bloc", () => {
+  const frame = {wrap: "square", x: 0, y: 12, align: "left"};
+  const P = list(["Un.", {text: "FIG", frame}, {text: "Figure 1.", frame}, "Deux.", "Trois."]);
+  const typed = reread(P);
+  typed[2].text = "Figure 1. Un lac.";
+  assert.deepEqual(hunks(P, typed), [{from: 1, to: 3, at: 1, end: 3, shape: true}]);
+  // Changée de côté, elle se redessine entière ; le texte autour, non.
+  const moved = reread(P);
+  moved[1].frame = moved[2].frame = {...frame, align: "right"};
+  assert.deepEqual(hunks(P, moved), [{from: 1, to: 3, at: 1, end: 3, shape: false}]);
+  // Deux figures qui se suivent restent deux.
+  const two = list(["Un.", {text: "FIG", frame}, {text: "FIG", frame: {...frame, y: 40}}, "Deux."]);
+  const one = reread(two);
+  one[2].text = "AUTRE";
+  assert.deepEqual(hunks(two, one), [{from: 2, to: 3, at: 2, end: 3, shape: true}]);
 });
 
 test("des paragraphes vides en nombre ne ralentissent ni ne trompent", () => {

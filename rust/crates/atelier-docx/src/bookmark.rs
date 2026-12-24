@@ -191,7 +191,7 @@ mod tests {
     }
 
     fn model(comments: Vec<Comment>) -> DocModel {
-        DocModel { revision: "r".into(), page: None, paragraphs: vec![], notes: vec![], headers: vec![], changes: vec![], comments, authors: vec![], other_parts: vec![] }
+        DocModel { revision: "r".into(), comments, ..Default::default() }
     }
 
     fn doc() -> (tempfile::TempDir, PathBuf) {

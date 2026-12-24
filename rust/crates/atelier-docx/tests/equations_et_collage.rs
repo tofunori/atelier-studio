@@ -277,7 +277,7 @@ fn une_equation_de_word_corrigee_comme_dans_word() {
     assert_eq!(eqs.iter().map(|s| (s.rev, s.latex.clone().unwrap())).collect::<Vec<_>>(), [(Some("del"), r"y_{rzt}\sim Student".to_string()), (Some("ins"), r"\alpha_{rzt}\sim Student".to_string())]);
     let m = d.model().unwrap();
     let mine: Vec<_> = m.changes.iter().filter(|c| ids.contains(&c.id)).map(|c| (c.kind.as_str(), c.text.as_str(), c.paragraph.as_deref())).collect();
-    assert_eq!(mine, [("del", "y", Some(p.id.as_str())), ("ins", "α", Some(p.id.as_str()))]);
+    assert_eq!(mine, [("del", "y", Some(p.id.as_str())), ("ins", "équation modifiée", Some(p.id.as_str()))], "un seul geste, que dit l'un des deux");
     assert!(m.paragraphs.iter().find(|x| x.id == p.id).unwrap().text.contains("αrzt∼Student"));
     let line = atelier_docx::ops::outline(&m, 5, Some(6), 10_000);
     assert!(line.contains(r"[-{équation : y_{rzt}\sim Student}-]") && line.contains(r"[+{équation 1 : \alpha_{rzt}\sim Student}+]"), "{line}");
@@ -354,17 +354,16 @@ fn l_equation_d_un_autre_auteur_en_suivi_attend_sa_decision() {
 }
 
 #[test]
-fn ajouter_une_equation_en_suivi_comme_word() {
+fn ajouter_une_equation_en_suivi() {
     let me = sig("Thierry");
     let mut d = open("christophe");
     // En ligne, à une position du p13 (« Un texte … »).
     let r = apply(&mut d, &op(json!({"op": "insert_math", "paragraph": "p13", "at": 9, "latex": r"a_{z}+\tau^{a}_{z}"})), true, &me).unwrap();
     let ids: Vec<u32> = serde_json::from_value(r["changes"].clone()).unwrap();
-    assert!(ids.len() >= 4, "{r}");
     let x = d.part("word/document.xml").unwrap().unwrap();
-    let eq = &x[x.rfind("<m:oMath").unwrap()..];
-    let eq = &eq[..eq.find("</m:oMath>").unwrap()];
-    assert!(eq.contains("<m:sSubPr><m:ctrlPr><w:ins ") && eq.matches("<m:r>").count() == eq.matches("Z\"><m:r>").count(), "chaque symbole et structure marqués : {eq}");
+    let (before, eq) = x.split_at(x.rfind("<m:oMath").unwrap());
+    assert!(ids.len() == 1 && before[before.rfind('<').unwrap()..].starts_with(&format!("<w:ins w:id=\"{}\" w:author=\"Thierry\"", ids[0])), "un seul ajout, l'équation entière : {r}");
+    assert!(!eq[..eq.find("</m:oMath>").unwrap()].contains("w:author"), "{eq}");
     let mut d2 = reopen(&d);
     let m = d2.model().unwrap();
     let p = &m.paragraphs[13];
@@ -378,14 +377,15 @@ fn ajouter_une_equation_en_suivi_comme_word() {
     let x = rejected.part("word/document.xml").unwrap().unwrap();
     assert_eq!(x.matches("<m:oMath").count(), 1, "seule celle du p5 reste");
     // Accepter : une équation ordinaire.
-    apply(&mut d2, &op(json!({"op": "accept", "id": ids[2]})), true, &me).unwrap();
+    apply(&mut d2, &op(json!({"op": "accept", "id": ids[0]})), true, &me).unwrap();
     let mut d2 = reopen(&d2);
     let m = d2.model().unwrap();
     let eqs: Vec<_> = m.paragraphs[13].segments.iter().filter(|s| s.latex.is_some()).collect();
     assert_eq!(eqs.iter().map(|s| (s.rev, s.latex.clone().unwrap())).collect::<Vec<_>>(), [(None, r"a_{z}+\tau_{z}^{a}".to_string())]);
 
     // Seule sur sa ligne, centrée, dans un paragraphe neuf après le p13.
-    let r = apply(&mut d2, &op(json!({"op": "insert_math", "paragraph": "p13", "latex": r"\frac{a}{b}", "display": true})), true, &me).unwrap();
+    let end = m.paragraphs[13].text.chars().count();
+    let r = apply(&mut d2, &op(json!({"op": "insert_math", "paragraph": "p13", "at": end, "latex": r"\frac{a}{b}", "display": true})), true, &me).unwrap();
     assert_eq!(r["paragraph"], "p14", "{r}");
     let mut d3 = reopen(&d2);
     let m = d3.model().unwrap();

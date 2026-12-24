@@ -536,6 +536,7 @@ dependencies = [
 name = "atelier-store"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "fs2",
  "hex",
  "libc",

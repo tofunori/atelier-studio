@@ -54,6 +54,21 @@ export interface StudioLineDiagnostic {
   source?: string;
 }
 
+/** Une rangée du texte et sa hauteur dans la fenêtre. */
+export interface StudioPlace {
+  position: StudioPosition;
+  top: number;
+}
+
+/** Un texte tel qu'il était à un instant, suivi au fil des retouches. */
+export interface StudioLineFollower {
+  /** Ligne qu'avait alors cette ligne d'aujourd'hui. */
+  then(line: number): number;
+  /** Ligne qu'a aujourd'hui cette ligne d'alors. */
+  now(line: number): number;
+  stop(): void;
+}
+
 export interface StudioEditor {
   readonly hasNativeGhost: boolean;
   /** Moteur cm6 + grammaire LaTeX : plan et diagnostics par arbre syntaxique. */
@@ -64,6 +79,10 @@ export interface StudioEditor {
   readonly hasNativeMergeDiff?: boolean;
   getValue(): string;
   setValue(value: string): void;
+  /** Une sélection est en cours à la souris : le texte ne doit pas bouger. */
+  isSelecting?(): boolean;
+  /** Suit les lignes à partir du texte de cet instant. */
+  followLines?(): StudioLineFollower;
   getSelection(): string;
   getCursor(which?: "from" | "to" | "anchor" | "head"): StudioPosition;
   setCursor(position: StudioPosition): void;
@@ -76,11 +95,20 @@ export interface StudioEditor {
   indexFromPos(position: StudioPosition): number;
   markText(from: StudioPosition, to: StudioPosition, options?: Record<string, unknown>): StudioTextMarker;
   setBookmark(position: StudioPosition, options?: Record<string, unknown>): StudioBookmark;
+  /** Marques posées et retirées pendant `work` : une seule mise à jour de l'écran. */
+  marksTogether?<T>(work: () => T): T;
   operation<T>(callback: () => T): T;
   scrollIntoView(target: StudioPosition | StudioRange, margin?: number): void;
   scrollTo(left: number | null, top: number | null): void;
   getScrollInfo(): StudioScrollInfo;
   getViewportAnchor(): StudioPosition;
+  /** Change la page (largeur, habillage…) sans déplacer la ligne qu'on lit. */
+  holdPlace?(change: () => void): void;
+  /** Où l'on lit : la rangée du curseur si elle se voit, sinon celle du milieu.
+   *  Rien quand l'éditeur n'est pas à l'écran. */
+  getPlace?(): StudioPlace | null;
+  /** Met cette rangée à cette hauteur, sans toucher au curseur. */
+  showPlace?(place: StudioPlace): void;
   getWrapperElement(): HTMLElement;
   focus(): void;
   refresh(): void;

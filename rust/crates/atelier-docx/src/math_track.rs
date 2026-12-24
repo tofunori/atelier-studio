@@ -86,11 +86,12 @@ fn plain_run(n: Node) -> bool {
     is_m(n, "r") && n.children().filter(|c| c.is_element()).all(|c| is_m(c, "rPr") || is_m(c, "t") || crate::xml::is_w(c, "rPr"))
 }
 
-/// Propriétés, marques de fin d'argument, signets : recopiés tels quels.
+/// Propriétés, marques de fin d'argument, saut de ligne, signets : recopiés tels
+/// quels.
 fn passthrough(n: Node) -> bool {
     let name = n.tag_name().name();
     if n.tag_name().namespace() == Some(M) {
-        return name.ends_with("Pr");
+        return name.ends_with("Pr") || name == "r" && !n.descendants().any(|t| is_m(t, "t"));
     }
     crate::math::rev_name(n).is_none() && !crate::xml::is_w(n, "r")
 }
@@ -431,13 +432,6 @@ fn merge_struct<'a, 'i>(old: Node<'a, 'i>, new: Node<'a, 'i>, e: &mut Emit<'_, '
     }
     e.raw(&format!("</m:{tag}>"));
     Some(())
-}
-
-/// Contenu d'une équation neuve (`m:oMath` de [`crate::math::from_latex`]),
-/// chaque symbole et chaque structure marqués ajoutés.
-pub(crate) fn inserted(src: &str, root: Node, marks: &mut Marks) -> String {
-    let side = Side { src, wrpr: "" };
-    root.children().filter(|c| c.is_element()).map(|c| marked(side, c, "ins", marks)).collect()
 }
 
 /// Contenu de l'équation `old` (du document `old_src`) devenue `new` (une

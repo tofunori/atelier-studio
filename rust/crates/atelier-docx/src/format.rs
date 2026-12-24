@@ -8,7 +8,7 @@
 //! ou `w:pPrChange`.
 
 use crate::edit::{cut, find_in, run_len, run_starts, run_xml, target};
-use crate::layout::{Look, Run, Styles};
+use crate::layout::{Look, Partial, Run, Styles};
 use crate::lists::{LEVELS, NumPr};
 use crate::story::{self, Scope};
 use crate::walk::{self, ParaRef, RevKind};
@@ -209,7 +209,7 @@ pub(crate) struct Ground {
 impl Ground {
     pub(crate) fn of(docx: &mut Docx, p: Node) -> Result<Ground> {
         let sheet = docx.sheet()?;
-        let look = sheet.styles().paragraph(p);
+        let look = sheet.paragraph(p);
         Ok(Ground { sheet, look })
     }
 
@@ -460,7 +460,7 @@ pub fn format_paragraph(docx: &mut Docx, paragraph: &str, props: &ParaProps, tra
             }
             edits = restyle(here, kids);
         }
-        apply_para(kids, props, styles);
+        apply_para(kids, props, styles, sheet.around(here.p).as_ref());
         Ok(edits)
     })?;
     Ok(())
@@ -477,9 +477,10 @@ fn twentieths(pt: f32) -> i32 {
 }
 
 /// Pose les réglages `p`, style à part, sur les propriétés d'un paragraphe :
-/// seul s'écrit ce que son style et sa liste ne donnent pas déjà.
-pub(crate) fn apply_para(kids: &mut Vec<Child>, p: &ParaProps, styles: &Styles) {
-    let base = styles.received(val(kids, "pStyle").as_deref(), num_pr(kids));
+/// seul s'écrit ce que son style, sa liste et sa cellule (`cell`) ne donnent
+/// pas déjà.
+pub(crate) fn apply_para(kids: &mut Vec<Child>, p: &ParaProps, styles: &Styles, cell: Option<&Partial>) {
+    let base = styles.received(val(kids, "pStyle").as_deref(), num_pr(kids), cell);
     if let Some(a) = &p.align {
         let same = base.align.as_deref().unwrap_or("left") == a;
         set(kids, "jc", (!same).then(|| format!("<w:jc w:val=\"{a}\"/>")));

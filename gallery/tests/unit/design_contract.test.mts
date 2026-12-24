@@ -259,9 +259,9 @@ test("l'infobulle commune est chargée partout où le pont de thème l'est, et d
 // jamais à l'encre (--text-primary / --txt = blanc en sombre).
 test("aucun bouton des éditeurs ne prend l'encre comme fond : jetons --fill-*", () => {
   const inkFill = /background(?:-color)?:\s*var\(--(?:text-primary|txt|fg)\b/;
-  // marques non cliquables : caret du .docx, trait de lecture LaTeX, barre
+  // marques non cliquables : carets du .docx, trait de lecture LaTeX, barre
   // d'atterrissage d'une figure qu'on glisse (.docx)
-  const allowed = new Set(["#caret", ".tr-mark[data-here] .tr-mark-sign", ".fg-bar", ".fg-bar::before,.fg-bar::after"]);
+  const allowed = new Set(["#caret", ".eq-ink>.eq-caret", ".tr-mark[data-here] .tr-mark-sign", ".fg-bar", ".fg-bar::before,.fg-bar::after", ".fg-cur"]);
   const files = ["assets/latex_studio.css", "assets/pdf_viewer.html", "assets/docx_studio.css",
     "assets/docx_versions.css", "assets/annotation_ui.css", "assets/studio_bar.css", "src/browser/diff_versions.ts", "react-ui/styles.css"];
   const offenders: string[] = [];

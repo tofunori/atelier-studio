@@ -36,6 +36,16 @@
 
 
 
+
+
+  /** Place d'un objet hors du fil du texte, en points : `x` depuis le bord
+   *  gauche de la colonne, `y` depuis le haut du paragraphe, espace avant
+   *  compris (ou de la feuille, `page_y`). `gap` : le blanc gardé autour (haut,
+   *  droite, bas, gauche) ; `side` : le seul côté où le texte passe. */
+
+
+
+
   /** Texte d'une zone de texte : paragraphes et leurs passages mis en forme. */
 
 
@@ -59,8 +69,10 @@
 
 
   /** Zone de texte ou forme dessinée dans Word, ancrée à un paragraphe : `x`
-   *  depuis le bord gauche de sa colonne, `y` depuis le haut de son texte
-   *  (ou de la feuille si `page_y`), en points. Lecture seule. */
+   *  depuis le bord gauche de sa colonne, `y` depuis son haut, espace avant
+   *  compris (ou de la feuille si `page_y`), en points. Lecture seule. */
+
+
 
 
 
@@ -95,6 +107,18 @@
 
 
 
+  /** Forme d'un tableau : `Para.cell` en cite le rang, la rangée et la cellule. */
+
+
+
+
+
+
+
+
+
+
+
 
 
   /** `group` : meneur d'un geste fait de plusieurs suivis (figure déplacée :
@@ -106,6 +130,10 @@
 
   /** `next` : style du paragraphe qui suit après Entrée, s'il change ; `look` et
    *  `num` : l'allure d'un paragraphe de ce style, et son premier numéro. */
+
+
+
+
 
 
 
@@ -263,6 +291,12 @@
     alLeft: '<path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/>',
     alCenter: '<path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/>',
     alRight: '<path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/>',
+    // Habillage d'une image : où passent les mots autour d'elle.
+    wrapLine: '<path d="M3 5h18M3 19h18M3 13h4M17 13h4"/><rect x="9.5" y="9" width="5" height="5" rx="1"/>',
+    wrapSquare: '<path d="M3 4h18M15 9h6M15 14.5h6M3 20h18"/><rect x="3" y="8" width="8.5" height="8" rx="1.2"/>',
+    wrapTop: '<path d="M3 4h18M3 20h18"/><rect x="7" y="8" width="10" height="8" rx="1.2"/>',
+    wrapBehind: '<rect x="6.5" y="5.5" width="11" height="13" rx="1.2" fill="currentColor" fill-opacity=".16" stroke="none"/><path d="M3 5h18M3 9.7h18M3 14.3h18M3 19h18"/>',
+    wrapFront: '<path d="M3 5h18M3 9.7h2.5M18.5 9.7H21M3 14.3h2.5M18.5 14.3H21M3 19h18"/><rect x="8" y="8" width="8" height="8" rx="1.2"/>',
     alBoth: '<path d="M3 5h18"/><path d="M3 12h18"/><path d="M3 19h18"/>',
     // La lettre au-dessus de sa couleur (dessin à nous : Lucide n'en a pas de si simple).
     ink: '<path d="m6 17 6-14 6 14"/><path d="M8.2 12h7.6"/>',
@@ -279,7 +313,22 @@
     table: '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>',
     rowMore: '<rect width="13" height="7" x="3" y="3" rx="1"/><path d="m22 15-3-3 3-3"/><rect width="13" height="7" x="3" y="14" rx="1"/>',
     colMore: '<rect width="7" height="13" x="3" y="3" rx="1"/><path d="m9 22 3-3 3 3"/><rect width="7" height="13" x="14" y="3" rx="1"/>',
+    merge: '<path d="M12 21v-6"/><path d="M12 9V3"/><path d="M3 15h18"/><path d="M3 9h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
+    split: '<path d="M12 15V9"/><path d="M3 15h18"/><path d="M3 9h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
+    borders: '<path d="M12 3v18"/><path d="M3 12h18"/><rect width="18" height="18" x="3" y="3" rx="2"/>',
+    tableLook: '<path d="M15 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>',
+    // Équation (Lucide : radical, sigma, parentheses, omega ; les autres sont à nous).
+    fraction: '<rect x="9" y="3" width="6" height="6" rx="1"/><path d="M4 12h16"/><rect x="9" y="15" width="6" height="6" rx="1"/>',
+    puissance: '<rect x="4" y="9" width="10" height="10" rx="1.5"/><rect x="16" y="4" width="5" height="5" rx="1"/>',
+    radical: '<path d="M3 12h3.28a1 1 0 0 1 .948.684l2.298 7.934a.5.5 0 0 0 .96-.044L13.82 4.771A1 1 0 0 1 14.792 4H21"/>',
+    sigma: '<path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/>',
+    integrale: '<path d="M16.5 5.2C14.6 3 12.5 4 12.2 7l-.4 10c-.3 3-2.4 4-4.3 1.8"/>',
+    parentheses: '<path d="M8 21s-4-3-4-9 4-9 4-9"/><path d="M16 3s4 3 4 9-4 9-4 9"/>',
+    accent: '<path d="m8 6 4-3 4 3"/><path d="M16 11v9"/><circle cx="12" cy="15.5" r="4.3"/>',
+    matrice: '<path d="M6 4H4v16h2M18 4h2v16h-2"/><path d="M9 9h.01M15 9h.01M9 15h.01M15 15h.01" stroke-width="2.4"/>',
+    omega: '<path d="M3 20h4.5a.5.5 0 0 0 .5-.5v-.282a.52.52 0 0 0-.247-.437 8 8 0 1 1 8.494-.001.52.52 0 0 0-.247.438v.282a.5.5 0 0 0 .5.5H21"/>',
     image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    images: '<path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16"/><path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"/><circle cx="13" cy="7" r="1" fill="currentColor"/><rect x="8" y="2" width="14" height="14" rx="2"/>',
     quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
     footnote: '<path d="M4 4h16"/><path d="M4 8h16"/><path d="M4 12h9"/><path d="M4 16h5"/><path d="M4 20h1"/><path d="M8 20h12"/>',
     books: '<path d="M10 2v7.751a.25.25 0 0 0 .407.195l2.28-1.834a.5.5 0 0 1 .627 0l2.28 1.834A.25.25 0 0 0 16 9.751V2"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
@@ -344,6 +393,7 @@
    *  dans le document, des paragraphes et des commentaires qu'on ne voit pas. */
   const PEEK_URLS = new Set(["/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
+  const Tables = AtelierDocxTables;
   /** Une tâche neuve, hors de la mise en page en cours. WebKit peut livrer la
    *  réponse du serveur pendant que la page annonce ses tailles : ce qu'elle
    *  changerait alors arriverait en retard (docs/PIEGES_CONNUS.md, §24). Pas
@@ -442,8 +492,18 @@
     while (b + 1 < model .paragraphs.length && storyAt(b + 1) === st) b++;
     return [a, b];
   }
+  /** Tableaux de l'histoire `story` : `Para.cell` en cite le rang. */
+  function tablesOf(story        , m = model )          {
+    return (story ? [...(m.notes || []), ...(m.headers || [])].find((x) => x.id === story)?.tables : m.tables) || [];
+  }
+  /** Paragraphe d'une cellule couverte par une fusion : rien n'en paraît. */
+  function covered(p      , m = model )          {
+    return !!p.cell && tablesOf(p.story || "", m)[p.cell[0]]?.rows[p.cell[1]]?.cells[p.cell[2]]?.rows === 0;
+  }
   /** Paragraphe que la vue ne montre pas. */
-  const veiled = (idx        , m = model ) => (view === "final" ? !!m.paragraphs[idx].no_read : view === "original" && !!m.paragraphs[idx].no_original);
+  const veiled = (idx        , m = model ) => (view === "final" ? !!m.paragraphs[idx].no_read : view === "original" && !!m.paragraphs[idx].no_original) || covered(m.paragraphs[idx], m);
+  /** Classe des rangées que la vue cache. */
+  const hides = () => (view === "final" ? "no-read" : view === "original" ? "no-original" : "");
   /** Le paragraphe montré qui précède (−1) ou suit (1) dans la même histoire ; −1 : aucun. */
   function beside(idx        , step        , m = model )         {
     const P = m.paragraphs, story = P[idx].story || "";
@@ -510,25 +570,59 @@
   }
   // Un geste fait de plusieurs suivis se lit et se décide d'un coup ; le
   // moteur nomme son meneur (`group`) et décide les autres avec lui.
+  /** Le nom du geste d'un suivi : « tableau », « image », « équation modifiée »… */
+  const gestureName = (c        ) => (c.group === undefined || c.kind === "format" ? "" : changeById().get(c.group)?.text || "");
   /** Rangées de tableau ajoutées ou barrées d'un geste, avec leur contenu. */
   const isRows = (c        ) => c.group !== undefined && !!changeById().get(c.group)?.kind.startsWith("row-");
-  /** Figure déplacée : l'ancienne place et la nouvelle. */
-  const isMove = (c        ) => c.group !== undefined && c.kind !== "format" && !isRows(c);
+  /** Image ou équation posée, corrigée ou retirée, avec la ligne ouverte pour elle. */
+  const isObject = (c        ) => /^(image|équation( (modifi|supprim)ée)?)$/.test(gestureName(c));
+  /** Figure, équation ou tableau déplacé : l'ancienne place et la nouvelle. */
+  const isMove = (c        ) => c.group !== undefined && c.kind !== "format" && !isRows(c) && !isObject(c);
+  const isTableMove = (c        ) => gestureName(c) === "tableau déplacé";
   /** Le suivi qui représente le geste de `id` : le sien, s'il est seul. */
   const headOf = (id        ) => changeById().get(id)?.group ?? id;
   /** Ce qu'un suivi apporte au dessin de ses paragraphes sans être dans leur
-   *  texte : qui l'a proposé, et s'il déplace une figure. */
+   *  texte : qui l'a proposé, s'il déplace une figure ou ouvre sa ligne. */
   let changesDrawn = new Map                ();
   /** Note ce qui se dessine maintenant ; rend les suivis qui ne se dessinent plus pareil. */
   function changesRedrawn()              {
+    tintRows();
     const now = new Map                (), odd = new Set        ();
     for (const c of model?.changes || []) {
-      const face = `${c.kind} ${isMove(c)} ${shownAuthor(c)}`, had = changesDrawn.get(c.id);
+      const face = `${c.kind} ${isMove(c)} ${isObject(c)} ${shownAuthor(c)}`, had = changesDrawn.get(c.id);
       if (had !== undefined && had !== face) odd.add(c.id);
       now.set(c.id, face);
     }
     changesDrawn = now;
     return odd;
+  }
+
+  /** Rangées de tableau ajoutées ou barrées, à la teinte de leur auteur. Une
+   *  cellule fusionnée qui continue dans une rangée gardée reste nette. */
+  let tinted                = [];
+  function tintRows() {
+    for (const td of tinted) td.classList.remove("d-rev");
+    tinted = [];
+    // Une version comparée a ses rangées venues ou parties sans suivi à elles.
+    if (!model || !(peek || model.changes.some((c) => c.kind.startsWith("row-")))) return;
+    // Un suivi peut en couvrir plusieurs : c'est la rangée qui dit le sien.
+    const marks = new Map                 ();
+    model.paragraphs.forEach((p, k) => {
+      const rev = p.cell && tablesOf(p.story || "")[p.cell[0]]?.rows[p.cell[1]]?.rev;
+      const c = rev === undefined ? undefined : changeById().get(rev), tr = c && byRank[k]?.closest("tr");
+      if (tr) marks.set(tr, c);
+    });
+    for (const [tr, c] of marks) {
+      const at = Tables.drawnOf(tr.closest("table")), r = at ? at.rows.indexOf(tr                       ) : -1;
+      if (!at || r < 0) continue;
+      (tr               ).style.setProperty("--rev-color", authorColor(shownAuthor(c)));
+      at.cells[r].forEach((td, k) => {
+        const { r0, r1 } = Tables.areaOf(at.shape, r, k);
+        if (at.rows.slice(r0, r1).some((x) => x && !marks.has(x))) return;
+        td.classList.add("d-rev");
+        tinted.push(td);
+      });
+    }
   }
 
   // ------------------------------------------------- paragraphe « virtuel »
@@ -592,9 +686,20 @@
     }
     return true;
   }
+  /** Dessine l'équation qu'on écrit : les numéros de son LaTeX disent à
+   *  docx_equation.ts où est chaque signe. Rien d'autre n'y est permis. */
+  function drawOpen(node             , marks        , display         )          {
+    node.classList.remove("raw");
+    katexLib?.render(marks, node, {
+      displayMode: display, throwOnError: false, errorColor: "currentColor", output: "html", strict: "ignore",
+      trust: (c                     ) => c.command === "\\htmlData" || c.command === "\\htmlClass",
+    });
+    return !!katexLib;
+  }
   /** Les équations dessinées avant l'arrivée de KaTeX, redessinées ; leur
    *  paragraphe repasse à la mise en page (hauteur mesurée après rendu). */
   function upgradeEquations() {
+    if (!katexLib) return;
     holdPlace(true);
     const touched = new Set        ();
     for (const el of Array.from(document.querySelectorAll             (".chip.eq[data-wait]"))) {
@@ -605,6 +710,7 @@
       if (p && p.dataset.idx !== undefined) touched.add(Number(p.dataset.idx));
     }
     for (const idx of touched) scheduleLines(idx);
+    Equation.refresh();
     if (!linesFrame) restorePlace();
   }
 
@@ -802,8 +908,8 @@
       else if (sh.align === "right") st.right = "0";
       else st.left = shU(sh.x);
       if (sh.page_y) el.dataset.py = String(sh.y);
-      // Mesuré depuis le haut du texte du paragraphe, sous son espace avant.
-      st.top = shU((p.look?.before || 0) + (sh.page_y ? 0 : sh.y));
+      // Mesuré depuis le haut du paragraphe, comme Word : son espace avant compte.
+      st.top = shU(sh.page_y ? 0 : sh.y);
     } else {
       el.title = "Zone de texte ou forme : à modifier dans Word";
       const colW = model .page ? model .page.width - model .page.left - model .page.right : 0;
@@ -818,15 +924,52 @@
   function placePageShapes(pg      , roots                       ) {
     const stride = pg.height * ptPx + GAP;
     const found                          = [];
-    for (const root of roots) for (const el of Array.from(root.querySelectorAll             (".d-sh[data-py]"))) {
+    for (const root of roots) for (const el of Array.from(root.querySelectorAll             (".d-zone.pinned .fl[data-py],.d-sh[data-py]"))) {
       const host = el.parentElement;
       if (host) found.push([el, (host.getBoundingClientRect().top - paper.getBoundingClientRect().top) / kNow()]);
     }
     for (const [el, top] of found) {
       const sheet = Math.max(0, Math.floor(top / stride)) * stride;
       const y = `${sheet + Number(el.dataset.py) * ptPx - top}px`;
-      if (el.style.top !== y) el.style.top = y;
+      if (el.classList.contains("fl")) lower(el, sheet - top);
+      else if (el.style.top !== y) el.style.top = y;
     }
+  }
+
+  /** Le texte contourne-t-il cet objet, d'un côté ou des deux, ou au-dessus et au-dessous ? */
+  const wraps = (f                   ) => f?.wrap === "square" || f?.wrap === "topAndBottom";
+  /** Pose un objet à sa place, hors du fil du texte ; `wide` : sa largeur, en
+   *  points. Ce qui l'entoure s'écarte à la mise en page (docx_wrap.ts). */
+  function seatFloat(el             , f       , wide        ) {
+    const st = el.style;
+    st.right = f.align === "right" ? "0" : "";
+    st.left = f.align === "center" ? `calc(50% - ${shU(wide / 2)})` : f.align === "right" ? "" : shU(f.align ? 0 : f.x);
+    st.setProperty("--y", shU(f.y));
+    el.dataset.y = String(f.y);
+    if (f.page_y) el.dataset.py = String(f.y); else delete el.dataset.py;
+    el.classList.toggle("bh", f.wrap === "behind");
+    if (!wraps(f)) return;
+    el.classList.add("d-wr");
+    el.dataset.wrap = f.wrap;
+    el.dataset.gap = f.gap.join(" ");
+    if (f.side) el.dataset.side = f.side;
+  }
+  /** Descend un objet, ou ce qui lui garde sa place, de `g` px sous ce que dit le document. Vrai s'il a bougé. */
+  function lower(el             , g        )          {
+    const now = parseFloat(el.style.getPropertyValue("--g")) || 0;
+    if (Math.abs(now - g) < 0.004) return false;
+    if (g) el.style.setProperty("--g", `${g.toFixed(3)}px`); else el.style.removeProperty("--g");
+    return true;
+  }
+  /** Figure et sa légende, à côté du texte : une boîte sans hauteur, devant le paragraphe qu'elles longent. */
+  function renderFrame(f       )              {
+    const el = document.createElement("div"), box = document.createElement("div");
+    el.className = "d-fr";
+    box.className = "d-fb";
+    if (f.w) box.style.width = shU(f.w);
+    seatFloat(box, f, f.w || 0);
+    el.appendChild(box);
+    return el;
   }
 
   /** Police et taille posées sur un passage, par-dessus celles du style. */
@@ -887,7 +1030,8 @@
     const changes = changeById();
     const mark = p.mark_change !== undefined ? changes.get(p.mark_change) : undefined;
     let changed = mark;
-    if (mark) {
+    // Un objet ajouté ou barré se voit lui-même : pas de ¶ pour sa ligne.
+    if (mark && !isObject(mark)) {
       // Entre deux versions, un paragraphe parti en entier porte sa marque aussi.
       el.classList.add(mark.kind === "paragraph-del" || (p.no_read && /^(del|edit)$/.test(mark.kind)) ? "mark-del" : "mark-ins");
       el.dataset.ch = String(mark.id);
@@ -901,6 +1045,9 @@
     }
     let off = 0;
     let any = false;
+    /** Images hors du fil du texte, et le rang de chaque image du paragraphe. */
+    const late                          = [];
+    let figs = 0;
     // Dessins sans objet à eux dans le texte : flottants (posés en fin de
     // paragraphe, hors du fil) ou dans le fil, devant le segment d'ancrage.
     const shapes = p.shapes || [];
@@ -955,6 +1102,8 @@
           // Hauteur réservée avant le chargement : sans elle, la coupure en pages se ferait sur une image vide.
           if (s.width && s.height) img.style.aspectRatio = `${s.width} / ${s.height}`;
           node.appendChild(img);
+          node.dataset.fig = String(figs++);
+          if (s.float && model .page) { node.classList.add("fl"); seatFloat(node, s.float, (s.width || 0) * 0.75); late.push([node, s.float.z || 0]); }
         } else if (s.shape !== undefined && shapes[s.shape]) {
           // Dessin d'un vieux Word (VML) : l'objet garde sa place dans le
           // texte ; flottant, il n'y laisse qu'une ancre sans largeur.
@@ -1013,7 +1162,7 @@
         node.dataset.ch = String(s.change);
         node.style.setProperty("--rev-color", authorColor(c ? shownAuthor(c) : ""));
         // Ancienne place d'une figure déplacée : réduite, la nouvelle se lit d'abord.
-        if (removed && s.media && c && isMove(c)) el.classList.add("fg-old");
+        if (removed && s.media && c && isMove(c) && !isTableMove(c)) el.classList.add("fg-old");
         changed = changed || c;
       }
       if (s.kind === "break" && s.label === "page") node.classList.add("pbr");
@@ -1022,8 +1171,9 @@
         node.classList.add("cmt");
         node.dataset.c = s.comments.join(" ");
       }
-      el.appendChild(node);
       off += len;
+      if (node.classList.contains("fl")) continue;
+      el.appendChild(node);
       if (s.text) any = true;
     }
     // Mise en forme suivie : liseré seulement, pas de carte par segment.
@@ -1048,39 +1198,65 @@
       // Vide, sa ligne (et le curseur) ont la police et la taille de sa marque.
       if (p.mark) dressFace(el, p.mark);
     }
-    // Dessins flottants : après le texte, dans l'ordre d'empilement de Word.
+    // Images et dessins flottants : après le texte, dans l'ordre d'empilement de Word.
+    for (const [node] of late.sort((a, b) => a[1] - b[1])) el.appendChild(node);
     const floating = shapes.filter(shFloats).sort((a, b) => a.z - b.z);
     for (const sh of floating) el.appendChild(renderShape(p, sh));
     el.dataset.len = String(off);
     return el;
   }
 
-  /** Bloc du corps (paragraphe, ou tableau entier), et la place qu'il prend à
-   *  peu près, en lignes. `calm` : un dessin que le texte contourne. */
+  /** Un bloc dessiné, prêt à ranger, et ce qu'il compte de lignes à peu près.
+   *  `reach` : de son haut, combien de lignes tient un objet que le texte
+   *  contourne ; `rises`, il monte à côté du bloc d'avant. */
 
-  /** Lignes que prendra un paragraphe, à peu près. */
-  const roughLines = (p      ) => p.segments.reduce((n, g) => n + (g.media ? (g.height || 200) / 20 : g.text.length / 90), 1);
+  const roughLines = (p      ) => p.segments.reduce((n, g) => n + (g.float ? 0 : g.media ? (g.height || 200) / 20 : g.text.length / 90), 1);
+  /** Objets que contourne le texte de `p` : du haut du paragraphe, leur haut et leur bas (points). */
+  const roughBands = (p      ) => [
+    ...p.segments.flatMap((g) => (wraps(g.float) ? [[g.float .y, g.float .y + (g.height || 200) * 0.75 + g.float .gap[2]]] : [])),
+    ...(p.shapes || []).flatMap((sh) => (sh.wrap === "square" && !shFloats(sh) ? [[sh.y, sh.y + sh.h]] : [])),
+  ];
   /** Dessine les paragraphes [from, to) du corps ; chacun se range dans `into`, à son rang. */
   function drawBody(from        , to        , into               )          {
     const out          = [];
+    const shapes = from < to ? tablesOf(storyAt(from)) : [];
     let table                          = null, row                             = null, cell                              = null;
+    let rows                        = [], cells                           = [];
     let tIdx = -1, rIdx = -1, cIdx = -1;
+    let frame                     = null, framed = "";
+    /** Le tableau dessiné prend la forme que lui donne le document. */
+    const close = () => {
+      if (table && shapes[tIdx]) { Tables.dress(table, shapes[tIdx], rows, cells); Tables.respan(table, hides()); }
+      table = null;
+    };
     for (let idx = from; idx < to; idx++) {
       const p = model .paragraphs[idx], el = (into[idx] = renderPara(idx));
+      const f = model .page ? AtelierDocxModel.frameOf(p) : "";
+      if (f) {
+        close();
+        if (f !== framed) { frame = renderFrame(p.frame ); out.push({ el: frame, lines: 0, reach: Math.max(0, p.frame .y) / 13, rises: p.frame .y < 0 }); }
+        frame .firstElementChild .appendChild(el);
+        out[out.length - 1].reach += 1 + roughLines(p);
+        framed = f;
+        continue;
+      }
+      framed = "";
       if (!p.cell) {
-        table = null;
-        out.push({ el, lines: roughLines(p), calm: !!p.shapes?.some((sh) => sh.wrap === "square" && !shFloats(sh)) });
+        close();
+        const bands = roughBands(p);
+        out.push({ el, lines: roughLines(p), reach: Math.max(0, ...bands.map(([, low]) => low / 13)), rises: bands.some(([y]) => y < 0) });
         continue;
       }
       const [t, r, c] = p.cell;
       if (!table || t !== tIdx) {
+        close();
         table = document.createElement("table");
         table.className = "d-t no-read no-original";
-        out.push({ el: table, lines: 0, calm: false });
-        tIdx = t; rIdx = -1;
+        out.push({ el: table, lines: 0, reach: 0, rises: false });
+        tIdx = t; rIdx = -1; rows = []; cells = [];
       }
-      if (r !== rIdx) { row = table.insertRow(); row.className = "no-read no-original"; rIdx = r; cIdx = -1; out[out.length - 1].lines += 2; }
-      if (c !== cIdx) { cell = row .insertCell(); cIdx = c; }
+      if (r !== rIdx) { rows[r] = row = table.insertRow(); cells[r] = []; row.className = "no-read no-original"; rIdx = r; cIdx = -1; out[out.length - 1].lines += 2; }
+      if (c !== cIdx) { cells[r][c] = cell = row .insertCell(); cIdx = c; }
       // Une vue cache une rangée, ou un tableau, dont elle ne montre aucun paragraphe.
       for (const x of [table, row ]) {
         if (!p.no_read) x.classList.remove("no-read");
@@ -1088,20 +1264,22 @@
       }
       cell .appendChild(el);
     }
+    close();
     return out;
   }
   /** Range des blocs par morceaux de deux ou trois feuilles (voir « mise en
    *  page par morceaux »). Un tableau n'est jamais coupé entre deux, ni un
-   *  dessin que le texte contourne séparé de ce qui l'entoure. */
+   *  dessin que le texte contourne séparé de ce qui l'entoure (`gather` y
+   *  revient si le compte des lignes était trop court). */
   function pack(blocks         )          {
     const out          = [];
-    let lines = 0, count = 0, calm = 0;
+    let lines = 0, count = 0, low = 0;
     for (const b of blocks) {
-      if (!out.length || ((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && calm <= 0)) { out.push(newChunk()); lines = count = 0; }
+      if (!out.length || ((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && low <= 0 && !b.rises)) { out.push(newChunk()); lines = count = 0; }
       out[out.length - 1].el.appendChild(b.el);
       lines += b.lines;
       count++;
-      calm = b.calm ? 12 : calm - 1;
+      low = Math.max(low, b.reach) - b.lines;
     }
     return out;
   }
@@ -1149,10 +1327,11 @@
       zones.set(story, z);
       return z;
     };
-    for (let idx = m.body ?? m.paragraphs.length; idx < m.paragraphs.length; idx++) {
-      const p = m.paragraphs[idx];
-      zone(p.story || "").appendChild((into[idx] = renderPara(idx)));
-      lines += roughLines(p);
+    for (let idx = m.body ?? m.paragraphs.length; idx < m.paragraphs.length;) {
+      const to = storySpan(idx)[1] + 1;
+      const z = zone(storyAt(idx));
+      for (const b of drawBody(idx, to, into)) { z.appendChild(b.el); lines += b.lines; }
+      idx = to;
     }
     chunks = chunks.filter((c) => !c.end).concat(ends);
     paper.prepend(headers);
@@ -1174,7 +1353,8 @@
   }
   /** Ce qui, hors du texte des paragraphes, décide de la forme de la fin :
    *  les histoires dans l'ordre, et le genre de chaque en-tête. */
-  const endShape = (m       ) => JSON.stringify([m.paragraphs.slice(m.body ?? m.paragraphs.length).map((p) => p.story), (m.headers || []).map((h) => [h.id, h.kind, h.which])]);
+  const endShape = (m       ) => JSON.stringify([m.paragraphs.slice(m.body ?? m.paragraphs.length).map((p) => [p.story, p.cell]),
+    (m.headers || []).map((h) => [h.id, h.kind, h.which]), [...(m.notes || []), ...(m.headers || [])].map((x) => (x.tables || []).map(Tables.faceOf))]);
 
   /** Passe de l'état affiché (`prev`) à `model`, en ne touchant qu'à ce qui a
    *  changé : les paragraphes retouchés sur place, les blocs ajoutés ou
@@ -1185,7 +1365,7 @@
     const P = prev?.paragraphs || [], N = next.paragraphs;
     const pn = prev?.body ?? P.length, nn = next.body ?? N.length;
     if (!prev || !pn || !nn || !byRank.length || !chunks.length || JSON.stringify(prev.page) !== JSON.stringify(next.page)) { renderAll(); return; }
-    const list = hunks(P, N, pn, nn);
+    const list = hunks(P, N, pn, nn, (a, b) => Tables.faceOf(prev.tables?.[a]) === Tables.faceOf(next.tables?.[b]));
     // Presque tout est neuf : repartir de zéro coûte moins.
     const fresh = list.reduce((n, h) => n + (h.shape ? 0 : h.end - h.at), 0);
     if (fresh > 400 && fresh > nn / 2) { renderAll(); return; }
@@ -1286,6 +1466,7 @@
     paper.style.width = u(pg.width);
     paper.style.padding = `${u(pg.top)} ${u(pg.right)} ${u(pg.bottom)} ${u(pg.left)}`;
     document.documentElement.style.setProperty("--ml", u(pg.left));
+    document.documentElement.style.setProperty("--mt", u(pg.top));
     document.documentElement.style.setProperty("--mr", u(pg.right));
     fitPage(true);
   }
@@ -1731,6 +1912,14 @@
     if (aim && performance.now() < aimUntil) place = aim;
     else place = own ? markLine(scroller.getBoundingClientRect().top) : gaze();
   }
+  /** À appeler avant de dessiner notre propre retouche, de `prev` à `next`.
+   *  Rien ne bouge de ce qui la précède ; mais si elle commence au-dessus de la
+   *  vue, des hauteurs y changent : la première ligne visible garde sa place. */
+  function holdFor(prev       , next       ) {
+    const N = next.paragraphs, k = prev.paragraphs.findIndex((p, i) => p !== N[i] && !(N[i] && alike(p, N[i])));
+    const el = k >= 0 ? paraNode(k) : null;
+    if (el && (!awake(el) || el.getBoundingClientRect().top < scroller.getBoundingClientRect().top)) holdPlace(true);
+  }
   /** Hauteur que doit avoir le repère `w` à l'échelle `pt`. */
   const dueY = (w       , pt        ) => w.fix + (w.y - w.fix) * (pt / w.pt);
   /** De combien le repère `w`, relevé en `now`, s'est écarté. Une retouche fait
@@ -1998,6 +2187,30 @@
    *  de ses lignes. `see` : le début de cette ligne, et un mot de celle d'avant
    *  si elle tient un dessin, tant qu'on n'a pas vu où ils tombent. */
 
+  /** Objet du corps hors du fil du texte : le bloc et la ligne où il s'ancre,
+   *  qui disent sa feuille ; `nth`, son rang dans ce paragraphe (-1 : un cadre).
+   *  Si le texte ne le contourne pas : `top` et `h`, sa place depuis le haut du
+   *  bloc, et `slip`, de combien le bord du papier l'a retenu. */
+
+  /** Recherche des feuilles où les objets d'un morceau se tiennent (`restless`) :
+   *  combien le texte en contourne, dans l'ordre, sur quelle feuille chacun s'est
+   *  posé, ceux qu'on a déjà essayés sans les suivants, où était le morceau, le
+   *  nombre de tours, et les coupures vues depuis que ces feuilles tiennent. */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -2062,7 +2275,7 @@
     // Un morceau neuf dort : ouvrir un manuscrit ne met en page que ce qu'on voit.
     const off = !!model?.page;
     el.className = off ? "d-k off" : "d-k";
-    const c        = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
+    const c        = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], hung: [], lap: false, seek: null, sent: new Map(), calm: "", form: "", plain: null, css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
     chunkAt.set(el, c);
     return c;
   }
@@ -2107,14 +2320,17 @@
     return l.line_exact ? l.line_exact * ptPx : l.line_min ? Math.max(1.15 * em, l.line_min * ptPx) : 1.15 * (l.line ?? 1) * em;
   };
   /** Les blocs d'un morceau, dans l'ordre : paragraphes, rangées de tableau, notes, en-têtes particuliers. */
-  function eachBlock(c       , on                                                                                                                         ) {
+  function eachBlock(c       , on                                                                                                                                                        ) {
     const run = (root         , first                    , box        ) => {
       let host = first;
       for (const x of Array.from(root.children)                 ) {
         const k = x.classList;
         if (k.contains("d-p")) { on.para(x, host || x, box); host = null; }
         else if (k.contains("d-gap")) on.gap?.(x);
+        // Ce que le texte contourne part avec le paragraphe qui le suit.
+        else if (k.contains("d-ex") || k.contains("d-fr")) { host ||= x; if (k.contains("d-fr")) on.aside?.(x); }
         else if (x.tagName === "TABLE") {
+          host = null;
           for (const tr of Array.from((x                    ).rows)) if (tr.classList.contains("d-gap")) on.gap?.(tr); else on.row(tr);
         } else if (k.contains("d-notes")) run(x, null, 0);
         // Une note emporte son numéro, un en-tête particulier son étiquette.
@@ -2132,6 +2348,29 @@
       next: l.keep_next, whole: l.keep_lines, loose: l.widow_off, fresh: l.page_break_before,
     };
   };
+  const rowBlock = (tr             , at        , h        , trace         )        => {
+    // Comme Word, le premier paragraphe d'une rangée dit si elle reste avec la suivante.
+    const first = tr.querySelector             (".d-p");
+    return { y: 0, at, lead: 0, lines: [], h, lh: 0, before: 0, box: 0, row: true, next: !!first && lookOf(first).keep_next, el: tr, host: tr, num: false, trace };
+  };
+  /** Hauteur de l'en-tête que chaque rangée d'un tableau du corps retrouve
+   *  au-dessus d'elle quand elle ouvre une feuille. */
+  function repeatHeads(c       , blocks         ) {
+    if (c.end) return;
+    let table                 = null, head = 0, r = 0, tall = 0;
+    for (const bl of blocks) {
+      if (!bl.row) continue;
+      const own = bl.el.closest("table");
+      if (own !== table) {
+        table = own;
+        const at = Tables.drawnOf(own);
+        head = at ? Tables.headRows(at.shape) : 0;
+        r = at && head ? at.rows.indexOf(bl.el                       ) : 0;
+        tall = 0;
+      }
+      if (r++ < head) tall += bl.h; else if (tall) bl.head = tall;
+    }
+  }
   /** Place des cellules d'une rangée. Les colonnes se règlent sur leur texte :
    *  une lettre dans une rangée peut déplacer toutes les autres. */
   const colsOf = (tr                     , left        ) => Array.from(tr.cells, (td) => {
@@ -2140,7 +2379,7 @@
   }).join(" ");
   function keepBlocks(c       , blocks         ) {
     c.blocks = blocks;
-    for (const bl of blocks) blockAt.set(bl.el, bl);
+    for (const bl of blocks) { blockAt.set(bl.el, bl); if (bl.host.classList.contains("d-fr")) blockAt.set(bl.host, bl); }
     due = true;
   }
 
@@ -2160,7 +2399,7 @@
       const room = Math.max(24, width - (l.left || 0) - (l.right || 0));
       const lines           = [];
       let at = (l.before || 0) * px;
-      for (const s of p.segments) if (s.media && s.height) { const h = s.height * 0.75 * px; lines.push(at, at + h); at += h; }
+      for (const s of p.segments) if (s.media && s.height && !s.float) { const h = s.height * 0.75 * px; lines.push(at, at + h); at += h; }
       const chars = Number(el.dataset.len);
       for (let n = Math.ceil(chars * (l.size || 10) * 0.46 / room) || (lines.length ? 0 : 1); n > 0; n--) { lines.push(at, at + lh); at += lh; }
       return { lines, h: at + (l.after || 0) * px };
@@ -2172,19 +2411,271 @@
         y += h;
       },
       row: (tr) => {
-        const cells = Array.from((tr                       ).cells);
+        const at = Tables.drawnOf(tr.parentElement?.parentElement), r = at ? at.rows.indexOf(tr                       ) : -1;
+        const cells = at?.cells[r] || Array.from((tr                       ).cells);
+        const row = at?.shape.rows[r];
         let h = 0;
-        for (const td of cells) {
-          let s = 9;
-          for (const el of Array.from(td.children)                 ) if (el.classList.contains("d-p")) s += tall(el, wide / cells.length - 12).h;
-          if (s > 9) h = Math.max(h, s);
-        }
-        blocks.push({ y: 0, at: y, lead: 0, lines: [], h, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false });
+        cells.forEach((td, k) => {
+          // Une cellule fusionnée s'étale sur plusieurs rangées : elle n'en grandit aucune.
+          if ((row?.cells[k]?.rows ?? 1) !== 1) return;
+          const pad = at && row ? at.shape.looks[row.cells[k]?.look || 0]?.pad : null;
+          let s = 0;
+          for (const el of Array.from(td.querySelectorAll             (".d-p"))) s += tall(el, at ? Tables.roomOf(at.shape, r, k) : wide / cells.length - 12).h;
+          if (s) h = Math.max(h, s + (pad ? (pad[0] + pad[2]) * px : 9));
+        });
+        if (h && row?.height) h = row.exact ? row.height * px : Math.max(h, row.height * px);
+        blocks.push(rowBlock(tr, y, h));
         y += h;
       },
     });
     c.h = AtelierDocxPages.snap(y);
+    repeatHeads(c, blocks);
     keepBlocks(c, blocks);
+  }
+
+  // ---- ce que le texte contourne
+  const Wrap = AtelierDocxWrap;
+  const wrapPage = (c              , hurt                       ) => ({
+    pt: ptPx,
+    sheet: (el             , p             ) => c && sheetBy(c, el, p),
+    gap: (g             ) => struts.get(g)?.h ?? g.getBoundingClientRect().height,
+    held: composing ? byRank[composing.idx] : null,
+    worn: (p             ) => !!c?.loose || touched.has(p),
+    hurt,
+  });
+  /** Ligne du paragraphe `p` où s'ancre `el`, posé hors du fil du texte. */
+  function anchorLine(p             , el             , lines                   )         {
+    const off = Number(el.dataset.off) || 0, at = off ? domOf({ idx: Number(p.dataset.idx), off }) : null;
+    if (!at) return 0;
+    const t = at.node        ;
+    const q = t.nodeType === 3 ? glyphRect(document.createRange(), t, Math.max(0, Math.min(at.offset, t.length - 1)))
+      : (at.node.childNodes[at.offset]                           )?.getBoundingClientRect?.();
+    if (!q?.height) return 0;
+    const y = (q.top + q.bottom) / 2 - p.getBoundingClientRect().top;
+    let i = 0;
+    while (2 * i + 2 < lines.length && lines[2 * i + 2] < y) i++;
+    return i;
+  }
+  /** Les objets du corps hors du fil du texte, dans l'ordre. */
+  function hang(c       , blocks         )         {
+    const all = Array.from(c.el.querySelectorAll             (".fl,.d-fb")), out         = [];
+    if (!all.length) return out;
+    const rank = new Map                 (blocks.map((bl, b) => [bl.el, b]));
+    let n = 0;
+    for (const el of all) {
+      const frame = el.classList.contains("d-fb"), p = frame ? Wrap.next(el.parentElement ) : el.parentElement ;
+      const b = p && p.parentElement === c.el ? rank.get(p) : undefined;
+      if (!p || b === undefined || !el.getClientRects().length) continue;
+      const s       = { el, b, line: frame ? 0 : anchorLine(p, el, blocks[b].lines), nth: frame ? -1 : Number(el.dataset.fig) };
+      if (el.classList.contains("d-wr")) s.k = n++;
+      else {
+        const q = el.getBoundingClientRect();
+        s.top = q.top - p.getBoundingClientRect().top;
+        s.h = q.height;
+      }
+      out.push(s);
+    }
+    return out;
+  }
+  /** Relève les lignes que rien ne sépare de la précédente, sinon un objet ancré
+   *  à elles ou plus bas : il va sur leur feuille, et elles restent dessous. */
+  function airs(c       ) {
+    const holes = Wrap.stays(c.el).flatMap(({ el, hole }) => { const s = hole && c.hung.find((x) => x.el === el); return s ? [{ s, t: hole .t, b: hole .b }] : []; });
+    for (const { b: low } of holes) {
+      const b = c.blocks.findIndex((bl) => (bl.row ? bl.at : bl.at + (bl.lines[bl.lines.length - 2] ?? -Infinity)) >= low - 1), bl = c.blocks[b];
+      if (!bl) continue;
+      let line = 0;
+      while (!bl.row && bl.at + bl.lines[2 * line] < low - 1) line++;
+      const up = c.blocks[b - 1];
+      if (bl.row ? !up || bl.air : !line || bl.air?.some((x) => x[0] === line)) continue;
+      const top = bl.row ? bl.at : edgeOf(c, { b, line });
+      let foot = bl.row ? up.at + up.h : edgeOf(c, { b, line }, true);
+      for (const h of holes) if (h.t < top && (h.s.b < b || (h.s.b === b && h.s.line < line))) foot = Math.max(foot, h.b);
+      if (top - foot > 1) (bl.air ||= []).push([line, top - foot]);
+    }
+  }
+  /** Hauteur d'une coupure dans le morceau, sans ses intervalles : le haut de
+   *  la ligne qui la suit, ou le bas de celle qui la précède (`foot`). */
+  function edgeOf(c       , g                             , foot = false)         {
+    const bl = c.blocks[g.b];
+    if (!g.line) return bl.at - bl.lead;
+    const k = 2 * (foot ? g.line - 1 : g.line), tall = bl.lines[k + 1] - bl.lines[k], air = Math.max(0, ((bl.lh || tall) - tall) / 2);
+    return bl.at + (foot ? bl.lines[k + 1] + air : bl.lines[k] - air);
+  }
+  /** La feuille où la dernière coupe pose la ligne `line` du bloc `b`, en hauteurs du morceau sans ses intervalles, et son rang. */
+  function sheetOf(c       , b        , line        )                              {
+    const pg = model .page , tall = pg.height * ptPx, stride = tall + GAP, bl = c.blocks[b];
+    let over = c.top, to = Infinity;
+    for (const g of c.cuts) {
+      if (g.b > b || (g.b === b && g.line > line)) { to = edgeOf(c, g) - (c.blocks[g.b].air?.find((x) => x[0] === g.line)?.[1] || 0); break; }
+      over += g.h;
+    }
+    if (to === Infinity) { const g = chunks[chunks.indexOf(c) + 1]?.cuts[0]; if (g && !g.b && !g.line) to = c.h; }
+    const nth = Math.max(0, Math.floor((over + bl.at + (bl.lines[2 * line] ?? bl.before) + 0.5) / stride)), up = nth * stride - over;
+    return { nth, up, down: up + tall, from: up + pg.top * ptPx, to };
+  }
+  /** La feuille d'un objet qui compte sa hauteur depuis `p` ; `null` : il n'est
+   *  pas dans le corps ; `undefined` : il n'y était pas à la dernière coupe, ou
+   *  le texte se coupe d'abord sans lui. */
+  function sheetBy(c       , el             , p             )                               {
+    if (p.parentElement !== c.el) return null;
+    // Redessiné depuis, son paragraphe garde son bloc, et lui son rang.
+    const b = c.blocks.indexOf(blockAt.get(p) ), nth = el.classList.contains("d-fb") ? -1 : Number(el.dataset.fig);
+    const s = c.hung.find((x) => x.el === el) || c.hung.find((x) => x.b === b && x.nth === nth);
+    return s && !(c.seek && s.k  >= c.seek.known) ? sheetOf(c, s.b, s.line) : undefined;
+  }
+  /** Met les objets hors du fil du texte, et ce qui garde leur place, à leur
+   *  hauteur sous les intervalles posés. Vrai si l'un a bougé. */
+  function seat(c       )          {
+    if (!c.hung.length) return Wrap.sink(c.el);
+    let moved = false;
+    /** Ce que les intervalles ajoutent entre le haut de `p` et `y` px plus bas ;
+     *  ce qui finit là (`low`) s'arrête avant celui qui s'y ouvre. La dernière
+     *  ligne d'une feuille s'étire jusqu'à la suivante : ce qui commence entre
+     *  les deux descend dessous, 2 px plus bas (le jeu des étais). */
+    const by = (p             , y        , low         ) => {
+      const b = c.blocks.indexOf(blockAt.get(p) );
+      let sum = 0;
+      if (b >= 0) for (const g of c.gaps) {
+        if (g.b < b || (g.b === b && !g.line)) continue;
+        const foot = edgeOf(c, g, true) - c.blocks[b].at;
+        if (foot > y + (low ? -0.5 : 0.5)) break;
+        sum += g.h;
+        if (!low && g.line && y < edgeOf(c, g) - c.blocks[b].at - 0.5) return sum + foot + 2 - y;
+      }
+      return sum;
+    };
+    for (const s of c.hung) {
+      if (s.top === undefined) continue;
+      const bl = c.blocks[s.b], on = sheetOf(c, s.b, s.line);
+      const y = (s.el.dataset.py === undefined ? Math.max(bl.at, on.from) : on.up) + s.top, top = Wrap.stand(y, s.h , on);
+      s.slip = top - y;
+      if (lower(s.el, top - bl.at - s.top + by(bl.el, on.from - bl.at, false))) moved = true;
+    }
+    for (const { el, p, from } of Wrap.stays(c.el)) if (lower(el, by(p, from - (blockAt.get(p)?.at || 0), false))) moved = true;
+    return Wrap.sink(c.el, by) || moved;
+  }
+  /** Objets que le texte de ce morceau contourne. */
+  const hugged = (c       ) => c.hung.filter((s) => s.k !== undefined);
+  /** Ce qui décide de leur feuille : la place du morceau dans la sienne et ses
+   *  coupes, puis ses lignes et ce que les objets y prennent. */
+  function keyOf(c       )         {
+    c.form ||= [...Wrap.stays(c.el).map((x) => x.mark), "", ...c.blocks.map((bl) => `${bl.at.toFixed(1)},${bl.lines.length}`)].join(" ");
+    return [(c.top % (model .page .height * ptPx + GAP)).toFixed(1), ...c.cuts.map((g) => `${g.b},${g.line}`), "", c.form].join(" ");
+  }
+  /** Les objets de ce morceau sont-ils à leur place, là où il est ? */
+  const isCalm = (c       ) => !c.hung.some((s) => s.k !== undefined) || (c.exact && !c.seek && keyOf(c) === c.calm);
+  /** Le temps de `run`, le document se coupe sans que l'écran le sache. */
+  function unseen   (run         )    {
+    const shown = chunks.map((c) => ({ c, top: c.top, cuts: c.cuts, add: c.add })), was = due;
+    try { return run(); } finally {
+      for (const { c, ...at } of shown) Object.assign(c, at);
+      due = was;
+    }
+  }
+  /** Un morceau n'a fait que changer de place : la recherche refaite par le
+   *  calcul lui redonne-t-elle ce qu'il montre ? Son texte sans ses objets, coupé
+   *  là où il est, dit leurs feuilles ; elles les laissent où ils sont. */
+  function replay(c       , on          )          {
+    const plain = c.plain, pg = model .page ;
+    if (!plain || c.stale || c.sent.size) return false;
+    const now = { blocks: c.blocks, hung: c.hung, h: c.h };
+    const first = unseen(() => {
+      Object.assign(c, plain);
+      cutAll(pg, true);
+      const got = hugged(c).map((s) => ({ el: s.el, at: sheetOf(c, s.b, s.line) }));
+      Object.assign(c, now);
+      return got;
+    });
+    const from = Math.floor(c.top / (pg.height * ptPx + GAP)), top = (p             ) => blockAt.get(p)?.at || 0;
+    return first.length === on.length && first.every(({ at }, i) => at.nth - from === on[i])
+      && !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => first.find((x) => x.el === el)?.at || sheetBy(c, el, p), top })
+      && !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => sheetBy(c, el, p), top });
+  }
+  /** Un objet se tient sur la feuille de sa ligne, et les autres lignes s'en
+   *  écartent : il dépend des coupures, et elles de lui. Le texte se coupe donc
+   *  d'abord sans ses objets, puis avec, un tour après l'autre. Celui dont la
+   *  ligne change alors de feuille l'en a chassée lui-même, si ceux d'avant n'y
+   *  sont pour rien : son paragraphe part entier avec lui, comme dans Word. Une
+   *  coupe qui hésite entre deux lignes garde la première. On repart toujours de
+   *  rien : la page ne dépend pas du chemin (gestes au hasard, comparés à un
+   *  dessin complet, 2026-12-23). Vrai quand la recherche est finie. */
+  function restless(c       )          {
+    const own = hugged(c);
+    if (!own.length) return true;
+    if (!c.exact) return false;
+    const laid = Wrap.stays(c.el), key = keyOf(c);
+    const rest = () => { c.seek = null; c.calm = key; return true; };
+    if (!laid.length) return rest();
+    const stride = model .page .height * ptPx + GAP, first = Math.floor(c.top / stride);
+    const on = own.map((s) => sheetOf(c, s.b, s.line).nth - first), cuts = c.cuts.map((g)                   => [g.b, g.line]);
+    const again = () => { c.exact = false; c.lap = true; return false; };
+    const over = (s      ) => { c.sent.clear(); for (const bl of c.blocks) delete bl.sent; s.tried.clear(); s.past = []; s.known = 0; s.top = c.top; return again(); };
+    let s = c.seek;
+    if (!s) {
+      if (key === c.calm || replay(c, on)) return rest();
+      s = c.seek = { known: 0, want: on, tried: new Set(), top: c.top, laps: 0, past: [] };
+      // Un morceau neuf vient justement d'être coupé sans eux.
+      if (c.sent.size || laid.some((x) => x.known)) return over(s);
+    }
+    if (s.known < Infinity) {
+      if (!s.known && !c.sent.size) c.plain = { blocks: c.blocks, hung: c.hung, h: c.h };
+      s.want = on;
+      s.known = Infinity;
+      return again();
+    }
+    const k = on.findIndex((n, i) => n !== s .want [i]);
+    // Une image plus haute que ce que sa feuille peut lui donner tournerait sans fin.
+    const done = ++s.laps > 8 + 4 * own.length;
+    if (k >= 0 && !done) {
+      if (Math.abs(c.top - s.top) > 0.5) return over(s);
+      const bl = c.blocks[own[k].b];
+      if (k && !s.tried.has(k)) s.tried.add(k);
+      else if (c.sent.get(bl.el) !== 0) { c.sent.set(bl.el, 0); bl.sent = 0; }
+      else { s.want = on; return again(); }
+      s.known = k;
+      s.past = [];
+      return again();
+    }
+    if (done || !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => sheetBy(c, el, p), top: (p) => blockAt.get(p)?.at || 0 })) return rest();
+    const was = s.past.findIndex((x) => x.key === key), ring = was < 0 ? [] : s.past.slice(was);
+    s.past.push({ key, cuts });
+    if (ring.length) {
+      const all = [cuts, ...ring.map((x) => x.cuts)];
+      let i = 0;
+      while (all.every((g) => g[i] && String(g[i]) === String(cuts[i]))) i++;
+      const [b, line] = all.map((g) => g[i]).filter((g) => !!g).sort((x, y) => x[0] - y[0] || x[1] - y[1])[0] || [-1, 0];
+      const bl = c.blocks[b], m = bl && c.sent.get(bl.el);
+      if (bl && !bl.row && (m === undefined || line < m)) { c.sent.set(bl.el, line); bl.sent = line; s.past = []; due = true; return false; }
+      if (ring.every((x) => key <= x.key)) return rest();
+    }
+    return again();
+  }
+  /** Hauteur mesurée d'un enfant de morceau. */
+  const tall = (x         )         => (x.tagName === "TABLE" ? Array.from((x                    ).rows).reduce((h, tr) => h + (blockAt.get(tr)?.h || 0), 0) : blockAt.get(x)?.h || 0);
+  /** Un flottant ne sort pas de son morceau : les blocs voisins qu'un objet
+   *  touche encore viennent dans le sien. Vrai s'il en est venu. */
+  function gather(c       )          {
+    let moved = false;
+    const take = (from       , want        , first         ) => {
+      for (let got = 0; got < want && from.el.childElementCount; ) {
+        const x = (first ? from.el.firstElementChild : from.el.lastElementChild) ;
+        got += tall(x);
+        if (first) c.el.append(x); else c.el.prepend(x);
+      }
+      for (const k of [c, from]) { k.exact = false; soon(k); }
+      if (!from.el.querySelector(".d-p")) { unlay(from); from.el.remove(); chunks.splice(chunks.indexOf(from), 1); }
+      due = moved = true;
+    };
+    for (const band of Wrap.bands(c.el)) {
+      const bl = blockAt.get(band.q), last = c.blocks[c.blocks.length - 1];
+      if (!bl || !last || moved || c.end) continue;
+      const k = chunks.indexOf(c), next = chunks[k + 1], prev = chunks[k - 1];
+      const under = bl.at + band.b - (last.at + last.h);
+      if (under > 1 && next && !next.end) take(next, under, true);
+      else if (band.over > 1 && prev && bl === c.blocks[0]) take(prev, band.over, false);
+    }
+    return moved;
   }
 
   /** Une police d'équation est arrivée après la mesure : les lignes qui en portent se remesurent. */
@@ -2265,8 +2756,9 @@
           if (!(x instanceof HTMLElement)) continue;
           const k = x.classList;
           if (k.contains("d-gap")) { passed(x, frags, r.top - from); continue; }
-          if (k.contains("shf")) continue;
+          if (k.contains("shf") || k.contains("d-pad")) continue;
           if (x.dataset.ch || x.dataset.c) mark(x);
+          if (k.contains("fl")) continue;
           if (k.contains("pbr")) { const y = x.getBoundingClientRect().top; forced.push(y - r.top - (above(y) - from)); }
           if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") add(x.getBoundingClientRect());
           else walk(x);
@@ -2288,22 +2780,27 @@
         for (const x of Array.from(tr.querySelectorAll             (".d-p,[data-ch],[data-c]"))) mark(x);
         // Masquée par la vue, elle non plus ne prend aucune place.
         const at = r.height ? r.top - top - acc : low;
-        blocks.push({ y: 0, at, lead: 0, lines: [], h: r.height, lh: 0, before: 0, box: 0, row: true, el: tr, host: tr, num: false, trace: colsOf(tr                       , all.left) });
+        blocks.push(rowBlock(tr, at, r.height, colsOf(tr                       , all.left)));
         low = at + r.height;
       },
       gap: (g) => passed(g),
+      aside: (fr) => { for (const x of Array.from(fr.querySelectorAll             (".d-p,[data-ch],[data-c]"))) mark(x); },
     });
+    c.hung = hang(c, blocks);
+    if (c.sent.size) for (const bl of blocks) bl.sent = c.sent.get(bl.el);
     if (katexLib) for (const q of Array.from(c.el.querySelectorAll(".katex .base"))) {
       if (!eqWidth.has(q)) eqWatch.observe(q);
       eqWidth.set(q, q.getBoundingClientRect().width);
     }
     const h = AtelierDocxPages.snap(all.height - acc);
+    repeatHeads(c, blocks);
     const was = c.blocks;
     const near = (x        , y        ) => Math.abs(x - y) < 0.02;
     const same = near(h, c.h) && was.length === blocks.length && blocks.every((bl, i) => {
       const o = was[i], A = bl.lines, B = o.lines;
       if (!near(bl.at, o.at) || !near(bl.h, o.h) || !near(bl.lead, o.lead) || A.length !== B.length || bl.num !== o.num || bl.next !== o.next || bl.whole !== o.whole
-        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.tail !== o.tail || String(bl.forced || "") !== String(o.forced || "")) return false;
+        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.tail !== o.tail || !near(bl.head || 0, o.head || 0) || String(bl.forced || "") !== String(o.forced || "")
+        || bl.sent !== o.sent) return false;
       for (let k = 0; k < A.length; k++) if (!near(A[k], B[k])) return false;
       return true;
     });
@@ -2314,7 +2811,9 @@
     for (const el of Array.from(touched)) if (!el.isConnected || c.el.contains(el)) touched.delete(el);
     const fresh = due;
     keepBlocks(c, blocks);
-    if (same) due = fresh;
+    if (c.hung.length) airs(c);
+    // Un objet déplacé peut changer de feuille sans qu'une ligne bouge.
+    else if (same) due = fresh;
     return !same;
   }
 
@@ -2327,9 +2826,12 @@
       c.h = AtelierDocxPages.snap(c.h * k);
       for (const bl of c.blocks) {
         bl.at *= k; bl.lead *= k; bl.h *= k; bl.lh *= k; bl.before *= k;
+        if (bl.head) bl.head *= k;
+        for (const x of bl.air || []) x[1] *= k;
         const L = bl.lines            ;
         for (let i = 0; i < L.length; i++) L[i] *= k;
       }
+      for (const s of c.hung) if (s.top !== undefined) { s.top *= k; s.h  *= k; s.slip = (s.slip || 0) * k; }
       if (!on.has(c)) doze(c);
     }
     due = true;
@@ -2337,9 +2839,18 @@
   /** Coupe en deux un morceau que des Entrées ont trop grossi. */
   function halve(c       ) {
     if (c.end || c.el.childElementCount <= 2.5 * CHUNK_BLOCKS) return;
-    const n = newChunk();
     const kids = Array.from(c.el.children);
-    n.el.append(...kids.slice(kids.length >> 1));
+    // Jamais entre un objet et le texte qui le contourne.
+    const held = new Set        ();
+    for (const { q, b } of Wrap.bands(c.el)) {
+      const at = kids.indexOf(q);
+      for (let k = at, low = b; k >= 0 && k < kids.length && (low -= tall(kids[k])) > -20 * ptPx; k++) held.add(k + 1);
+    }
+    let half = kids.length >> 1;
+    while (half < kids.length && (/\bd-(ex|fr|gap)\b/.test(kids[half - 1].className) || held.has(half))) half++;
+    if (half >= kids.length) return;
+    const n = newChunk();
+    n.el.append(...kids.slice(half));
     c.el.after(n.el);
     chunks.splice(chunks.indexOf(c) + 1, 0, n);
     soon(n);
@@ -2348,8 +2859,9 @@
   }
 
   // ---- couper
-  /** Recoupe tout le document, par le calcul : la place de chaque morceau et ses coupures. */
-  function cutAll(pg      ) {
+  /** Recoupe tout le document, par le calcul : la place de chaque morceau et ses
+   *  coupures. `quiet` : pour voir, sans rien écrire dans la page. */
+  function cutAll(pg      , quiet = false) {
     due = false;
     const px = ptPx;
     const flow          = [];
@@ -2369,12 +2881,13 @@
       c.add = 0;
       for (; i < got.cuts.length && got.cuts[i].b < end; i++) {
         const g = got.cuts[i];
-        c.cuts.push({ b: g.b - c.from, line: g.line, h: g.h });
+        c.cuts.push({ ...g, b: g.b - c.from });
         c.add += g.h;
       }
       sum += c.add;
-      if (c.off) doze(c);
+      if (c.off && !quiet) doze(c);
     }
+    if (quiet) return;
     pageCount = got.pages;
     const ln = pg.line_numbers;
     if (!ln) return;
@@ -2392,7 +2905,16 @@
       });
     }
   }
-  /** Lignes d'un morceau à leur place dans la page ; un paragraphe sans texte en compte une. */
+  /** Coupe le document, et cherche la feuille des objets éveillés, du haut vers
+   *  le bas : plus bas, la réponse dépend de celles d'au-dessus. Ceux qui dorment
+   *  attendent `hunt`. */
+  function recut(pg      ) {
+    for (let k = 0; k < 4 && (due || !k); k++) {
+      if (due) cutAll(pg);
+      for (const c of chunks) if (!c.off && !restless(c)) break;
+    }
+  }
+  /** Lignes d'un morceau à leur place dans la page ; un paragraphe sans texte en compte une, une rangée de tableau aussi. */
   function eachLine(c       , run                                                  ) {
     let y = c.top, g = 0;
     const cuts = c.cuts;
@@ -2403,7 +2925,8 @@
         if (g < cuts.length && cuts[g].b === b && cuts[g].line === i) y += cuts[g++].h;
         run(bl, y + bl.at + L[2 * i], y + bl.at + L[2 * i + 1]);
       }
-      if (!m && bl.h && !bl.row) run(bl, y + bl.at + bl.before, y + bl.at + bl.before + bl.lh);
+      if (bl.row) run(bl, y + bl.at, y + bl.at + bl.h);
+      else if (!m && bl.h) run(bl, y + bl.at + bl.before, y + bl.at + bl.before + bl.lh);
     });
   }
   /** Hauteur dans la page d'un point du morceau relevé sans ses intervalles. */
@@ -2420,21 +2943,51 @@
   function topOf(el                            )                {
     const c = chunkOf(el);
     if (!c || !el) return null;
-    const bl = blockAt.get(el) || blockAt.get(el.closest("tr") || el);
+    const bl = blockAt.get(el) || blockAt.get(el.closest("tr,.d-fr") || el);
     return bl ? pageY(c, bl.at) : c.top;
   }
 
+  /** Les paragraphes du corps entre deux hauteurs de la page, avec leurs lignes. Un tableau y fait un mur. */
+  function bodyRows(from        , to        )            {
+    const pg = model .page , stride = pg.height * ptPx + GAP, out            = [];
+    for (const c of chunks) {
+      if (c.end || c.top > to || c.top + c.h + c.add < from) continue;
+      let own                 = null;
+      eachLine(c, (bl, top, bottom) => {
+        const el = bl.row ? bl.el.closest("table") : bl.el, idx = Number(bl.el.dataset.idx);
+        if (el !== own) {
+          own = el;
+          // En tête d'une feuille, l'espace avant ne compte plus.
+          const head = Math.floor(top / stride) * stride + pg.top * ptPx;
+          out.push(bl.row ? { idx: -1, top, lines: [], air: 0, wall: true }
+            : { idx, top: Math.max(head, pageY(c, bl.at)), lines: [], air: Math.max(0, bl.lh - 1.15 * (lookOf(bl.el).size || 10) * ptPx) / 2, dead: figGone(idx) });
+        }
+        out[out.length - 1].lines.push(top, bottom);
+      });
+    }
+    return out;
+  }
+
   // ---- habiller
+  /** Un objet se tient dans ce morceau, hors du fil du texte. */
+  const isBare = (c       ) => !!c.el.querySelector(".fl,.d-fr,.d-ex,.d-pad");
   /** Retire les intervalles glissés dans un texte dont les lignes ont pu
-   *  changer. `hurt` : paragraphe dont les nœuds de texte se recollent. */
+   *  changer. `hurt` : paragraphe dont les nœuds de texte se recollent. Où un
+   *  objet se tient, tous s'en vont : sa place et celle des mots autour se
+   *  comptent comme si rien ne coupait la page. */
   function strip(c       , hurt                      ) {
-    if (!c.loose && !touched.size) return;
-    for (const g of Array.from(c.el.querySelectorAll             ("span.d-gap"))) {
+    const bare = isBare(c);
+    if (!c.loose && !touched.size && !bare) return;
+    for (const g of Array.from(c.el.querySelectorAll             (bare ? ".d-gap:not(tr)" : "span.d-gap"))) {
       const p = g.closest(".d-p")                      ;
-      if (!p || (!c.loose && !touched.has(p)) || (composing && p === byRank[composing.idx])) continue;
+      if (!p) { if (bare) g.remove(); continue; }
+      if ((!c.loose && !touched.has(p) && !bare) || (composing && p === byRank[composing.idx])) continue;
       pull(g, p);
       hurt(p);
     }
+    if (!bare) return;
+    for (const el of Array.from(c.el.querySelectorAll             (".fl,.d-fb"))) lower(el, 0);
+    Wrap.sink(c.el);
   }
   /** Retire l'intervalle `g` du texte du paragraphe `p`, et ce qui allait avec. */
   function pull(g             , p             ) {
@@ -2478,7 +3031,7 @@
         }
         if (!(x instanceof HTMLElement)) continue;
         const k = x.classList;
-        if (k.contains("d-gap") || k.contains("shf")) continue;
+        if (k.contains("d-gap") || k.contains("shf") || k.contains("fl") || k.contains("d-pad")) continue;
         if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") {
           if (opens(x.getBoundingClientRect())) { out = { node: x, at: 0 }; return true; }
         } else if (walk(x)) return true;
@@ -2536,6 +3089,8 @@
         continue;
       }
       const x = n               , k = x.classList;
+      // Hors du fil du texte : ni sur cette ligne, ni sur une autre.
+      if (k?.contains("fl") || k?.contains("d-pad")) { n = after(x); continue; }
       const art = k?.contains("fig") || k?.contains("d-sh") ? x : k?.contains("sh") ? x.querySelector             (".d-sh") : null;
       if (art && !art.classList.contains("shf")) {
         if (/\b(wl|wr|blk)\b/.test(art.className)) return null;
@@ -2613,7 +3168,7 @@
       const top = lines[2 * g.line - 1] + sum + 3;
       sum += g.h;
       const low = lines[2 * g.line] + sum - 1;
-      if (el !== skip && top < low && !el.querySelector(":scope > .shf")) bands.set(el, `${bands.get(el) || ""}var(--edge,calc(100% + 9999px)) ${top.toFixed(2)}px,-9998px ${top.toFixed(2)}px,-9998px ${low.toFixed(2)}px,var(--edge,calc(100% + 9999px)) ${low.toFixed(2)}px,`);
+      if (el !== skip && top < low && !el.querySelector(":scope > :is(.shf,.fl)")) bands.set(el, `${bands.get(el) || ""}var(--edge,calc(100% + 9999px)) ${top.toFixed(2)}px,-9998px ${top.toFixed(2)}px,-9998px ${low.toFixed(2)}px,var(--edge,calc(100% + 9999px)) ${low.toFixed(2)}px,`);
     }
     for (const [el, band] of bands) el.style.clipPath = `polygon(-9999px -9999px,var(--edge,calc(100% + 9999px)) -9999px,${band}var(--edge,calc(100% + 9999px)) calc(100% + 9999px),-9999px calc(100% + 9999px))`;
   }
@@ -2638,9 +3193,13 @@
       } else add.push(w);
     }
     drop.push(...c.gaps.slice(j));
-    if (!drop.length && !add.length) { if (moved) blank(c, held); return moved; }
+    if (!drop.length && !add.length) { if (moved) blank(c, held); return seat(c) || moved; }
+    // Tableaux où un saut de feuille arrive ou s'en va : leurs fusions s'y coupent.
+    const split = new Set         ();
+    const splits = (row             ) => { const t = row.tagName === "TR" && row.closest("table"); if (t) split.add(t); };
     for (const g of drop) {
       const p = c.blocks[g.b]?.el;
+      splits(g.el);
       if (g.line && p && g.el.parentNode) { pull(g.el, p); hurt(p); } else g.el.remove();
     }
     // Lectures d'abord, puis les insertions, de la fin vers le début : une
@@ -2666,10 +3225,12 @@
         const now = (m      ) => (m.node === node && m.at >= from ? { ...m, node: rest, at: m.at - from } : m);
         if (at.spot) gap.see = { head: now(at.head), word: at.spot.word && now(at.spot.word) };
         hurt(bl.el);
-      } else bl.host.before(el);
+      } else { bl.host.before(el); splits(el); }
       keep.push(gap);
     }
+    for (const t of split) Tables.respan(t, hides());
     c.gaps = keep.sort((x, y) => x.b - y.b || x.line - y.line);
+    seat(c);
     blank(c, held);
     return true;
   }
@@ -2685,6 +3246,7 @@
     if (Math.abs(c.el.getBoundingClientRect().height - c.h - c.add) <= 0.3 || c.tries >= 3) return true;
     c.tries++;
     c.exact = false;
+    c.lap = true;
     return false;
   }
 
@@ -2721,7 +3283,7 @@
     }
     const now = performance.now();
     const going = aim && aim.idx !== null && now < aimUntil ? byRank[rankOf(aim)] : null;
-    for (const el of [home, going, fig ? byRank[fig.idx] : null]) { const c = chunkOf(el); if (c) out.add(c); }
+    for (const el of [home, going, fig ? byRank[fig.idx] : null, Equation.busy ? byRank[eqSpot() .a.idx] : null]) { const c = chunkOf(el); if (c) out.add(c); }
     for (const [c, until] of extra) if (c.el.isConnected && until > now) out.add(c); else extra.delete(c);
     return out;
   }
@@ -2736,6 +3298,18 @@
     regrip(w, dy);
     return Math.abs(scroller.scrollTop - was) >= 0.5;
   }
+  /** Écarte le texte d'un morceau de ses objets, et le mesure. S'il se refait
+   *  parce que son texte a changé, la recherche de leurs feuilles recommence. */
+  function runLap(all         , hurt                      ) {
+    for (const c of all) {
+      if (c.lap) due = true; else c.seek = c.plain = null;
+      c.lap = false;
+      c.form = "";
+      strip(c, hurt);
+    }
+    for (const c of all) Wrap.around(c.el, wrapPage(c, hurt));
+    for (const c of all) measure(c);
+  }
   /** Mesure, coupe et habille ce dont la vue a besoin, jusqu'à ce que plus rien ne bouge. */
   function settle(pg      , far = reach()) {
     const s = getSelection();
@@ -2745,19 +3319,23 @@
     const hurt = (p         ) => { if (ends.includes(p               )) jolt = true; };
     const home = place && place.idx !== null ? byRank[rankOf(place)] : null;
     for (let turn = 0; turn < 12; turn++) {
-      if (due) cutAll(pg);
+      recut(pg);
       const near = wanted(far, home), on = Array.from(near);
       let more = false;
       // Éveillé mais pas remesuré, un morceau n'a plus sa hauteur calculée : au-dessus
       // de la vue, il décalait tout ce qu'on voit jusqu'à la fin des mesures de fond.
-      for (const c of chunks) if (!c.off && !c.exact && !near.has(c)) doze(c);
+      for (const c of chunks) if (!c.off && !c.exact && !near.has(c)) { doze(c); more = true; }
       for (const c of on) if (c.off) { wake(c); more = true; }
-      const raw = on.filter((c) => !c.exact);
-      for (const c of raw) strip(c, hurt);
-      for (const c of raw) measure(c);
-      if (due) cutAll(pg);
+      for (let lap = 0, came = false; lap < 40 && !came; lap++) {
+        const raw = on.filter((c) => !c.exact);
+        if (!raw.length) break;
+        runLap(raw, hurt);
+        for (const c of raw) if (gather(c)) more = came = true;
+        recut(pg);
+      }
       const worn = on.filter((c) => dress(c, hurt) || c.gaps.some((g) => g.see));
       for (const c of worn) if (!fits(c)) more = true;
+      if (on.some((c) => !c.exact)) more = true;
       if (steady()) more = true;
       if (!more && !due) break;
     }
@@ -2777,9 +3355,9 @@
     const size = (ln?.size || 10) * ptPx;
     const x = ln ? ((pg.left - ln.distance) * ptPx).toFixed(2) : "";
     let n = c.line, sheet = c.sheet, html = "";
-    let bar                                                                   = null;
+    let bar                                                                                = null;
     const close = () => {
-      if (bar) html += `<i style="top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.bl.el.style.getPropertyValue("--rev-color"))}"></i>`;
+      if (bar) html += `<i style="top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.ink)}"></i>`;
       bar = null;
     };
     eachLine(c, (bl, top, bottom) => {
@@ -2787,7 +3365,9 @@
       if (bar && bar.bl === bl && bar.sheet === p) bar.bottom = bottom;
       else {
         close();
-        if (bl.el.classList.contains("changed")) bar = { bl, sheet: p, top, bottom };
+        // Une rangée de tableau porte le trait de ses cellules retouchées.
+        const mark = bl.row ? bl.el.querySelector             (".d-p.changed") : bl.el.classList.contains("changed") ? bl.el : null;
+        if (mark) bar = { bl, sheet: p, top, bottom, ink: mark.style.getPropertyValue("--rev-color") };
       }
       if (!ln || !bl.num) return;
       if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
@@ -2921,6 +3501,7 @@
     if (typeof idx === "number") {
       const el = byRank[idx], c = chunkOf(el);
       if (c) { c.exact = false; c.tries = 0; touched.add(el); spoil(el); soon(c); }
+      editedAt = performance.now();
     } else { signEra++; for (const c of chunks) { c.exact = false; c.loose = true; c.tries = 0; } }
     askLines();
   }
@@ -2976,6 +3557,8 @@
     spy();
     rest();
     later();
+    TableMouse.refresh();
+    Equation.refresh();
   }
   /** Rendort ce que la vue a quitté depuis longtemps : rien ne bouge, sa hauteur est connue. */
   function rest(on = wanted(reach())) {
@@ -3027,7 +3610,7 @@
     // Dans un tableau, le bloc est la rangée : la place du paragraphe est notée à part.
     const own = p && blockAt.get(p);
     const s = !whole ? spots.get(el) : p && !own ? spots.get(p) : undefined;
-    const bl = own || (p && blockAt.get(p.closest("tr") || p));
+    const bl = own || (p && blockAt.get(p.closest("tr,.d-fr") || p));
     const at = s ? s[0] * ptPx / s[2] : bl?.at, h = s ? s[1] * ptPx / s[2] : bl?.h;
     if (at === undefined || !h) return null;
     const o = paper.getBoundingClientRect(), k = kNow();
@@ -3037,8 +3620,39 @@
   // ---- mesurer en fond
   let backTimer = 0;
   let scrolledAt = -1e9;
+  /** Dernière retouche d'un paragraphe sur place. */
+  let editedAt = -1e9;
   function later(ms = 30) {
-    if (!backTimer && (tight || chunks.some((c) => !c.exact || c.stale))) backTimer = window.setTimeout(backfill, ms);
+    if (!backTimer && (tight || chunks.some((c) => !c.exact || c.stale || !isCalm(c)))) backTimer = window.setTimeout(backfill, ms);
+  }
+  /** Trouve la feuille des objets endormis, un morceau après l'autre, du haut
+   *  vers le bas : une réponse déplace tout ce qui la suit. Le document s'y coupe
+   *  à part, et l'écran n'en voit que la fin. Vrai s'il en reste. */
+  function hunt(pg      , t0        )          {
+    let moved = due, more = false;
+    unseen(() => {
+      cutAll(pg, true);
+      for (let done = 0, came = false, k = 0; k < chunks.length && !came; k++) {
+        const c = chunks[k];
+        if (isCalm(c)) continue;
+        // Éveillé, il se cherche dans la passe ; les suivants attendent sa hauteur.
+        if (!c.off) { moved = true; break; }
+        if (done++ && performance.now() - t0 > 6) { more = true; break; }
+        const h = c.css;
+        wake(c);
+        while (!came && !restless(c)) {
+          if (!c.exact) {
+            runLap([c], () => undefined);
+            moved = true;
+            came = gather(c);
+          }
+          cutAll(pg, true);
+        }
+        doze(c, h);
+      }
+    });
+    due = moved;
+    return more;
   }
   /** Mesure ce qui ne l'est pas encore, par tranches courtes, du plus près au
    *  plus loin. Rien ne bouge à l'écran avant la fin : une seule passe pose
@@ -3052,17 +3666,23 @@
     const [a, b] = viewSpan(), mid = (a + b) / 2;
     const left = chunks.filter((c) => !c.exact || c.stale).sort((x, y) => Math.abs(x.top - mid) - Math.abs(y.top - mid));
     const at = scroller.scrollTop;
-    let n = 0;
+    let n = 0, did = 0, wait = 0;
     for (; n < left.length && (!n || performance.now() - t0 < 6); n++) {
       const c = left[n];
       const slept = c.off, h = c.css;
+      // À l'écran, un morceau où se tient un objet perd ses intervalles le temps
+      // d'être mesuré : il attend la passe, qui les repose dans la même image.
+      if (!slept && isBare(c)) { c.exact = false; c.tries = 0; due = true; continue; }
       wake(c);
-      strip(c, () => undefined);
-      measure(c);
+      runLap([c], () => undefined);
       if (slept) doze(c, h);
+      did++;
     }
+    if (n < left.length) wait = 16;
+    // Chercher la feuille des objets prend plus longtemps : une pause dans la frappe l'attend.
+    else if (chunks.some((c) => !isCalm(c))) wait = did ? 16 : t0 - editedAt < 300 ? 120 : hunt(model.page, t0) ? 16 : 0;
     if (scroller.scrollTop !== at) scroller.scrollTop = at;
-    if (n < left.length) later(16);
+    if (wait) later(wait);
     // Les vraies hauteurs déplacent des sauts de page : ce qu'on regarde reste
     // en place, pas la ligne du haut, qu'un saut peut en séparer (860 px).
     else if (due) { holdPlace(); askLines(); }
@@ -3077,7 +3697,39 @@
       if (text !== null && f.textContent !== text) f.textContent = text;
     }
   }
-  /** Feuilles remplies (en-tête et pied répétés), et ce qu'elles montrent. */
+  /** Copie à montrer sur une feuille : rien ne s'y modifie, rien ne s'y retrouve. */
+  function copyOf                   (el   )    {
+    const c = el.cloneNode(true)     ;
+    for (const x of [c, ...Array.from(c.querySelectorAll("[contenteditable],[data-idx],.d-cs"))]) { for (const a of ["contenteditable", "data-idx", "data-cs"]) x.removeAttribute(a); x.classList.remove("d-cs"); }
+    return c;
+  }
+  /** En-tête d'un tableau, prêt à répéter en haut d'une feuille ; refait à chaque mise en page. */
+  const headCopies = new WeakMap                                                         ();
+  function headCopy(table                  ) {
+    const had = headCopies.get(table);
+    if (had?.pass === passes) return had;
+    const at = Tables.drawnOf(table) ;
+    const t = table.cloneNode(false)                    ;
+    const group = table.querySelector(":scope > colgroup");
+    if (group) t.append(group.cloneNode(true));
+    t.append(...at.rows.slice(0, Tables.headRows(at.shape)).map((tr) => copyOf(tr)));
+    const el = document.createElement("div");
+    el.className = "d-head";
+    el.append(t);
+    const out = { pass: passes, el, sig: el.outerHTML };
+    headCopies.set(table, out);
+    return out;
+  }
+  /** Tableaux dont l'en-tête se répète, par feuille, parmi les morceaux éveillés. */
+  function headsBySheet(stride        )                                {
+    const out = new Map                          ();
+    for (const c of chunks) if (!c.off) for (const g of c.cuts) if (g.head) {
+      const bl = c.blocks[g.b];
+      out.set(Math.floor((pageY(c, bl.at) - g.head + 1) / stride), bl.el.closest("table") );
+    }
+    return out;
+  }
+  /** Feuilles remplies (en-tête et pied de page, en-tête de tableau), et ce qu'elles montrent. */
   const filled = new Map                     ();
   let pinned                = [];
   let zoneSig = "", sheetSig = "";
@@ -3089,6 +3741,7 @@
     pinned = Array.from(paper.querySelectorAll             (":scope > .d-zone.pinned"));
     for (const z of pinned) {
       loadFigures(z);
+      Wrap.around(z, wrapPage(null));
       const top = z.classList.contains("d-ftr") ? `${pageH - pg.footer * pt - z.offsetHeight}px` : `${pg.header * pt}px`;
       if (z.style.top !== top) z.style.top = top;
     }
@@ -3111,22 +3764,27 @@
     const [a, b] = viewSpan();
     const from = far === Infinity ? 0 : Math.max(0, Math.floor((a - far) / stride));
     const to = far === Infinity ? sheets.childElementCount - 1 : Math.min(sheets.childElementCount - 1, Math.floor((b + far) / stride));
-    const near = new Set         ();
+    const near = new Set         (), fresh                = [];
+    const heads = headsBySheet(stride);
     // La première feuille porte les vrais, qu'on peut modifier.
-    for (let k = Math.max(1, from); pinned.length && k <= to; k++) {
+    for (let k = Math.max(1, from); (pinned.length || heads.size) && k <= to; k++) {
       const sh = sheets.children[k]               ;
       near.add(sh);
-      if (filled.get(sh) === zoneSig) continue;
-      filled.set(sh, zoneSig);
+      const table = heads.get(k), head = table && headCopy(table);
+      const sig = head ? `${zoneSig}|${ptPx}|${head.sig}` : zoneSig;
+      if (filled.get(sh) === sig) continue;
+      filled.set(sh, sig);
       sh.replaceChildren(...pinned.map((z) => {
-        const c = z.cloneNode(true)               ;
-        c.removeAttribute("contenteditable");
-        c.querySelectorAll("[contenteditable]").forEach((x) => x.removeAttribute("contenteditable"));
-        c.querySelectorAll("[data-idx]").forEach((x) => x.removeAttribute("data-idx"));
+        const c = copyOf(z);
         pageFields(c, k + 1, pageCount);
         return c;
       }));
+      if (head) fresh.push(sh.appendChild(head.el.cloneNode(true)               ));
     }
+    // Un tableau commence un demi-filet au-dessus de sa première rangée : sans
+    // lui, le bas de l'en-tête tombe juste sur le haut de la rangée qui suit.
+    const over = fresh.map((el) => el.querySelector("tr") .getBoundingClientRect().top - el.getBoundingClientRect().top);
+    fresh.forEach((el, k) => { if (over[k]) (el.firstElementChild               ).style.marginTop = `${-over[k]}px`; });
     for (const sh of Array.from(filled.keys())) if (!near.has(sh)) { sh.replaceChildren(); filled.delete(sh); }
   }
 
@@ -3138,7 +3796,12 @@
     const old = byRank[idx];
     if (!old || !old.isConnected) { scheduleLines(); return; }
     const c = chunkOf(old), bl = blockAt.get(old);
-    const same = !quick && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
+    // Une rangée d'en-tête a des copies sur les feuilles suivantes : une passe les refait.
+    const table = old.closest("table"), at = Tables.drawnOf(table);
+    const copied = !!table && !!at && headCopies.has(table) && at.rows.slice(0, Tables.headRows(at.shape)).some((tr) => tr.contains(old));
+    // À côté d'une image, une lettre peut changer de ligne sans que la hauteur change.
+    const beside = !!old.querySelector(".d-pad,.fl");
+    const same = !quick && !copied && !beside && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
     const tr = same < 0 ? null : old.closest("tr"), cols = tr && colsOf(tr, 0);
     const next = renderPara(idx);
     keepFigures([old], next);
@@ -3153,6 +3816,8 @@
       bl.el = next;
       if (bl.host === old) bl.host = next;
       blockAt.set(next, bl);
+      const sent = c.sent.get(old);
+      if (sent !== undefined) { c.sent.delete(old); c.sent.set(next, sent); }
     }
     if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02 && (!tr || colsOf(tr, 0) === cols)) {
       const bar = (el             ) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
@@ -3192,7 +3857,9 @@
     const ink = composing?.idx === idx ? composing : null;
     if (node === p) {
       let child = p.childNodes[offset]                                  ;
-      if (child?.classList?.contains("d-gap")) child = child.nextSibling                      ;
+      while (child?.classList?.contains("d-gap") || child?.classList?.contains("d-pad")) child = child.nextSibling                      ;
+      // Les objets hors du fil du texte sont rangés après lui.
+      if (child?.classList?.contains("fl")) child = null;
       return { idx, off: child && child.dataset && child.dataset.off !== undefined ? Number(child.dataset.off) : ink && child?.nodeType === 3 ? ink.off : Number(p.dataset.len) };
     }
     const el = node.nodeType === 3 ? node.parentElement  : (node               );
@@ -3214,7 +3881,13 @@
   function domOf(pos     )                                        {
     const p = paraNode(pos.idx);
     if (!p) return null;
-    const spans = Array.from(p.querySelectorAll(":scope > [data-off]"))                 ;
+    const all = Array.from(p.querySelectorAll(":scope > [data-off]"))                 ;
+    const spans = all.filter((s) => !s.classList.contains("fl"));
+    // Devant un objet hors du fil du texte, en tête du paragraphe : là où le texte commence.
+    if (spans.length < all.length && !spans.some((s) => !s.dataset.del && Number(s.dataset.off) <= pos.off)) {
+      const first = spans.find((s) => !s.dataset.del);
+      if (first) return domOf({ idx: pos.idx, off: Number(first.dataset.off) });
+    }
     for (const s of spans) {
       if (s.dataset.del) continue;
       const so = Number(s.dataset.off);
@@ -3323,6 +3996,8 @@
   }
 
   function setCaret(pos     , end      ) {
+    // Tant qu'une équation ouverte a le clavier, la page n'a pas de curseur à poser.
+    if (Equation.busy && document.activeElement !== paper) return;
     const a = domOf(onView(pos));
     if (!a) return;
     const r = document.createRange();
@@ -3339,7 +4014,20 @@
     if (!b && s?.isCollapsed && s.focusNode === a.node && s.focusOffset === a.offset && document.activeElement === paper) return;
     s?.removeAllRanges();
     s?.addRange(r);
+    TableUi.paint();
   }
+  /** Ce qu'une sélection prend de chaque paragraphe (`e` infini : jusqu'à sa
+   *  fin) ; entre deux cellules d'un tableau, le texte entier de celles qu'elle choisit. */
+  function* spansOf(sel     )                                                   {
+    const cells = TableUi.paras(sel);
+    for (const idx of cells || rowOf(sel.a.idx, sel.b.idx)) {
+      yield { idx, s: cells || idx !== sel.a.idx ? 0 : sel.a.off, e: cells || idx !== sel.b.idx ? Infinity : sel.b.off };
+    }
+  }
+  /** Les passages d'une sélection, sans ceux qui sont vides. */
+  const runRanges = (sel     ) => [...spansOf(sel)].map((x) => (x.e === Infinity ? { ...x, e: cp(virtualText(x.idx)) } : x)).filter((x) => x.e > x.s);
+  /** Les rangs de `a` à `b`. */
+  function* rowOf(a        , b        ) { for (let k = a; k <= b; k++) yield k; }
 
   // --------------------------------------------------------- application
   /** Paragraphe par rang : dans un lot, les jointures (du dernier au
@@ -3365,19 +4053,25 @@
   }
   /** Passe la page à `next`, déjà normalisé : seul ce qui change se redessine. */
   function drawModel(next       , caret                      , outside = false) {
-    const prev = model, waiting = structBusy || backlog.length > 0;
+    const prev = model, plan = sketch, waiting = structBusy || backlog.length > 0;
     if (waiting && caret === "keep") observe();
-    const sel = caret === "keep" ? selIn(next) : caret;
+    // Rien à voir avec l'objet en projet : il se redessinera sur le document à
+    // jour, et le curseur restera où on l'a mis entre-temps.
+    const again = plan && !plan.done ? plan : null, kept = again && selFrom(again.base.paragraphs, next.paragraphs, again.sel);
+    const held = again && !again.loose ? readSel() : null;
+    const sel = caret !== "keep" ? caret : !again ? selIn(next) : again.loose ? kept : null;
     // Un geste ramène le clavier à la page, sauf d'un menu qu'on a ouvert depuis ; une réponse, jamais.
     const had = caret === "keep" || openMenu ? holder() : null;
-    holdPlace(!outside);
+    endSketch();
+    if (prev && !outside) holdFor(prev, next); else holdPlace(!outside);
     changeById();
     const bars = formatsBy;
     model = next;
-    if (waiting && prev) carry(prev.paragraphs, next.paragraphs);
+    if (waiting && prev && !again) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
     if (sel) setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
-    if (waiting) { if (caret === "keep") glance(); else stay(); }
+    if (waiting && !again) { if (caret === "keep") glance(); else stay(); }
+    TableUi.refresh();
     if (draft) rebaseSeg(draft);
     if (popOn) { paintHeld(); seatPop(); }
     renderCards();
@@ -3392,8 +4086,15 @@
       notice.innerHTML = `${ICON.warn}<span>Ce document est aussi ouvert dans Word. Ferme-le dans Word avant de le retoucher ici : Word écraserait ces retouches à son prochain enregistrement.</span>`;
     }
     triSync();
-    yieldTo(had);
     if (!linesFrame) restorePlace();
+    if (again) {
+      showSketch(again.make, again.loose, kept);
+      const to = held && (sketch ? selFrom(prev .paragraphs, model .paragraphs, held) : kept);
+      if (to) setCaret(to.a, collapsed(to) ? undefined : to.b);
+      if (waiting) { carry(prev .paragraphs, model .paragraphs); glance(); }
+    }
+    yieldTo(had);
+    Equation.refresh();
   }
 
   /** État d'enregistrement dans le pied ; tout autre message passe en toast. */
@@ -3481,17 +4182,18 @@
   }
 
   /** Envoie une retouche ; faux : refusée. Un refus se dit aussitôt : la
-   *  relecture qui le suit ne retient que les gestes d'après. */
-  function sendOp(op    , caret                                        )                   {
+   *  relecture qui le suit ne retient que les gestes d'après. `trace` : le
+   *  suivi, tel qu'il était au moment du geste. */
+  function sendOp(op    , caret                                        , trace = tracked)                   {
     if (peek) { refuse(); return Promise.resolve(false); }
     op = withExpect(op);
     return new Promise((answer) => void enqueue(async () => {
       saving(1);
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
-          const base = model ;
+          const base = real();
           try {
-            const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op });
+            const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked: trace, op });
             land(modelFromResponse(r, model) , caret && ((m) => caret(m, r.result)));
             answer(true);
             return;
@@ -3523,11 +4225,11 @@
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF                           = {
-    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], split: ["at"],
+    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"],
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
-  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column"]);
+  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column", "merge_cells", "split_cell", "table_borders", "table_header", "table_style", "column_widths"]);
   /** Rang dans `m` du paragraphe que désigne `r` (forme de `refFor`/`refIn`). */
   function idxOfRef(m       , r        )         {
     const dot = r.lastIndexOf(".");
@@ -3575,8 +4277,13 @@
       return out.every(Boolean) ? { ...op, paragraphs: out } : null;
     }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
+    if (op.over) {
+      // Des images, une équation à la place d'un passage : il se retrouve comme celui qu'on efface.
+      const { to, end } = op.over                               , cut = moveOp({ op: "delete_range", paragraph: op.paragraph, start: op.at, to, end }, base, fresh);
+      return cut && { ...op, paragraph: cut.paragraph, at: cut.start, over: { to: cut.to, end: cut.end } };
+    }
     const keys = POS_OF[op.op          ];
-    if (!keys && !WHOLE_PARA.has(op.op          ) && op.op !== "join" && op.op !== "delete_range") return null;
+    if (!keys && !WHOLE_PARA.has(op.op          ) && !["join", "delete_range", "replace_math"].includes(op.op          )) return null;
     const i = idxOfRef(base, String(op.paragraph || "")), j = foundAgain(base, fresh, i);
     if (j < 0) return null;
     const p = base.paragraphs[i], f = fresh.paragraphs[j];
@@ -3590,11 +4297,23 @@
       const head = movedIn(base, fresh, i, j, s, n ? cp(p.text) : e), tail = n ? movedIn(base, fresh, to, end, 0, e) : head;
       return head && tail && { ...out, start: head[0], to: refFor(fresh, end), end: tail[1] };
     }
+    if (op.op === "replace_math") {
+      // La même équation, seule de son espèce si l'autre a changé ses voisines.
+      const [was, now] = [p, f].map((q) => q.segments.filter((g) => g.latex !== undefined && !removedSeg(g)).map((g) => g.latex));
+      if (was.length === now.length && was.every((tex, k) => tex === now[k])) return out;
+      const k = now.indexOf(was[Number(op.index)]);
+      return k >= 0 && now.lastIndexOf(now[k]) === k ? { ...out, index: k } : null;
+    }
     if (op.op === "join") {
       const a = base.paragraphs[i - 1], b = fresh.paragraphs[j - 1];
       return f.text === p.text && a && b && a.text === b.text ? out : null;
     }
-    if (!keys) return out;
+    if (!keys) {
+      // D'une cellule à l'autre : l'autre bout se retrouve aussi, aussi loin qu'avant.
+      if (op.to === undefined) return out;
+      const to = idxOfRef(base, String(op.to)), end = foundAgain(base, fresh, to);
+      return end >= 0 && end - j === to - i ? { ...out, to: refFor(fresh, end) } : null;
+    }
     const s = Number(op[keys[0]]);
     const at = movedIn(base, fresh, i, j, s, keys[1] ? Number(op[keys[1]]) : s);
     if (!at) return null;
@@ -3739,10 +4458,11 @@
   }
   /** `p3` → `p4` (décalage d'un rang) ; autre forme inchangée. */
   const bumpId = (id        , d        ) => id.replace(/p(\d+)$/, (_, n) => `p${Number(n) + d}`);
-  /** `m` avec ces paragraphes, dont la suite (dès `from`) a avancé de `d` :
-   *  les rangs que citent suivis et commentaires avancent avec elle. */
-  function withParas(m       , paragraphs        , from        , d        , story        )        {
-    for (let k = from; k < paragraphs.length; k++) if ((paragraphs[k].story || "") === story) paragraphs[k] = movedPara(paragraphs[k], d);
+  /** `m` avec ces paragraphes, dont la suite (dès `from`) a avancé de `d`, et
+   *  ses tableaux de `tables` : les rangs que citent suivis et commentaires
+   *  avancent avec elle. */
+  function withParas(m       , paragraphs        , from        , d        , story        , tables = 0)        {
+    for (let k = from; k < paragraphs.length; k++) if ((paragraphs[k].story || "") === story) paragraphs[k] = movedPara(paragraphs[k], d, tables);
     if (story) return { ...m, paragraphs };
     const move =                                   (c   )    => {
       const to = c.paragraph && movedRef(c.paragraph, { from: from - d, by: d });
@@ -3869,17 +4589,88 @@
   /** Dessine un état local : seuls les paragraphes qui ont changé. */
   function paint(next       ) {
     const prev = model ;
-    // Un paragraphe qui commence au-dessus de la vue va changer de hauteur :
-    // la première ligne visible garde sa place.
-    const k = prev.paragraphs.findIndex((p, i) => p !== next.paragraphs[i]);
-    const el = k >= 0 ? paraNode(k) : null;
-    if (el && (!awake(el) || el.getBoundingClientRect().top < scroller.getBoundingClientRect().top)) holdPlace(true);
+    holdFor(prev, next);
     changeById();
     const bars = formatsBy;
     model = next;
     if (turning) carry(prev.paragraphs, next.paragraphs);
     redraw(prev, bars);
     if (!linesFrame) restorePlace();
+  }
+
+  // ---- un objet montré avant d'être posé
+  /** Un document avec un objet de plus, et où cet objet commence. */
+
+  /** `m` avec un tableau vide là où la base le poserait (table_edit.rs) :
+   *  devant le paragraphe, après lui, ou entre ses deux moitiés. `null` : dans
+   *  une cellule ou une note, on n'en montre pas d'avance. */
+  function withTable(m       , { idx, off }     , { rows, cols }           )              {
+    const neu = m.new_table, p = m.paragraphs[idx];
+    if (!neu || !p || p.cell || p.story) return null;
+    const len = cp(p.text), inside = off > 0 && off < len;
+    if (inside) m = applySplit(m, { k: "split", idx: idx++, s: off, e: off, w: "", expect: p.text, tracked });
+    const P = m.paragraphs, before = inside || (len ? !off : !P[idx - 1]?.cell), at = before ? idx : idx + 1;
+    // Une ligne vide sépare deux tableaux, et finit le texte.
+    const gap = before ? !!P[at - 1]?.cell : at >= (m.body ?? P.length) || !!P[at].cell;
+    const first = at + Number(before && gap), end = first + rows * cols, t = P.reduce((n, q, k) => (k < at && q.cell ? Math.max(n, q.cell[0] + 1) : n), 0);
+    const paragraphs = P.slice(0, at), empty = { text: "", segments: [] };
+    for (let k = first; k < end; k++) paragraphs[k] = { ...empty, id: `p${k}`, cell: [t, Math.floor((k - first) / cols), (k - first) % cols], look: neu.cell };
+    if (gap) { const k = before ? at : end; paragraphs[k] = { ...empty, id: `p${k}`, look: neu.line }; }
+    const from = paragraphs.length, line = { size: 0.5 }, tables = (m.tables || []).slice();
+    tables.splice(t, 0, {
+      grid: Array(cols).fill(neu.width / cols), indent: neu.indent || undefined, looks: [{ top: line, right: line, bottom: line, left: line, pad: [0, 5.4, 0, 5.4] }],
+      rows: Array.from({ length: rows }, () => ({ cells: Array.from({ length: cols }, () => ({})) })),
+    });
+    return { next: { ...withParas(m, paragraphs.concat(P.slice(at)), from, from - at, "", 1), tables }, at: { idx: first, off: 0 }, table: true };
+  }
+  /** `m` avec cette équation à la place d'un passage d'un seul paragraphe. */
+  function withEquation(m       , { a, b }     , latex        , display         )              {
+    const p = m.paragraphs[a.idx], OBJ = "\uFFFC";
+    if (!p || a.idx !== b.idx) return null;
+    const next = applyText(m, { k: "text", idx: a.idx, s: a.off, e: b.off, w: OBJ, expect: p.text, tracked }), q = next.paragraphs[a.idx];
+    next.paragraphs[a.idx] = { ...q, segments: q.segments.map((g)      => (g.ghost && g.text === OBJ
+      ? { text: OBJ, kind: "object", label: "équation", whole: true, latex, display: display || undefined, rev: g.rev, change: g.change, ghost: true } : g)) };
+    return { next, at: a };
+  }
+  /** L'objet qu'on ajoute, dans la page avant que la base l'ait écrit :
+   *  `model` le contient, `base` est le vrai document. Un tableau dont on
+   *  choisit la taille n'y est que le temps du menu (`loose`) ; choisi, il
+   *  reste jusqu'à ce que la base donne le vrai (`done`), qui prend sa place
+   *  trait pour trait. Une équation y est dès qu'on l'écrit. */
+
+  let sketch                = null;
+  /** Le document tel que la base le connaît. */
+  const real = ()        => sketch?.base || model ;
+  /** Montre un objet là où est le curseur, ou à la place de celui qu'on montrait. */
+  function showSketch(make                , loose         , sel = sketch ? sketch.sel : readSel()) {
+    const base = real(), made = sel && make(base, sel);
+    if (!made) return;
+    sketch = { base, sel, make, at: made.at, loose };
+    document.body.classList.toggle("ghosting", loose);
+    paint(made.next);
+    if (made.table) paraNode(made.at.idx)?.closest("table")?.classList.add("d-ghost");
+  }
+  /** Le tableau en projet est choisi : le curseur est déjà dans sa première case. */
+  function keepSketch() {
+    if (!sketch) return;
+    sketch.loose = false;
+    document.body.classList.remove("ghosting");
+    setCaret(sketch.at);
+  }
+  /** L'objet en projet n'en est plus un : le document qu'on va dessiner dit ce qu'il devient. */
+  function endSketch() {
+    if (!sketch) return;
+    sketch = null;
+    document.body.classList.remove("ghosting");
+    paper.querySelector("table.d-ghost")?.classList.remove("d-ghost");
+  }
+  /** Renonce à l'objet en projet : la page et le curseur reviennent à ce qu'ils étaient. */
+  function dropSketch() {
+    if (!sketch) return;
+    const { base, sel } = sketch;
+    endSketch();
+    paint(base);
+    setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
   }
 
   /** Référence de paragraphes pour la base, dans l'état `m` : leur paraId
@@ -4198,10 +4989,15 @@
     if (Object.keys(props).length) wish = { at, props };
   }
 
-  function typeText(text        ) {
-    if (waits(() => typeText(text))) return;
-    if (opened()) { document.execCommand("insertText", false, text); return; }
+  /** La sélection, là où ce qu'on tape ou colle s'écrit. */
+  function writeSel()             {
     const sel = readSel();
+    return sel && TableUi.first(sel);
+  }
+  function typeText(text        ) {
+    if (opened()) { document.execCommand("insertText", false, text); return; }
+    if (waits(() => typeText(text))) return;
+    const sel = writeSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) {
       if (sel.a.idx === sel.b.idx) {
@@ -4228,7 +5024,7 @@
    *  déchargement de la page. */
   function flushOnExit() {
     clearTimeout(idleTimer);
-    if (!model || !pend.length) return;
+    if (!model) return;
     const ops       = [];
     pend.forEach((x, k) => {
       if (x.flying || x.gone) return;
@@ -4236,11 +5032,15 @@
       const op = opOf(x, k ? stages[k - 1] : confirmed );
       if (op) ops.push(op);
     });
+    // L'équation qu'on écrivait part avec, si Word sait l'écrire.
+    const eq = Equation.now(), at = eq && eq.latex && !eq.same && !eq.bad ? (eqAt ? eqSpot() : sketch?.sel) : null;
+    if (at) ops.push(eqOp(real(), at, eq , eqAt));
+    if (pushed) ops.push({ op: "wrap_image", paragraph: ref(pushed.at()), index: pushed.index, x: pushed.x, y: pushed.y });
     if (!ops.length) return;
     const op = ops.length === 1 ? ops[0] : { op: "batch", ops };
     // Une retouche est encore en vol : sa révision n'est pas connue ici, on
     // laisse alors le serveur appliquer à la suite sans contrôle.
-    const body = JSON.stringify({ path: PATH, revision: inflight ? undefined : confirmed .revision, author, tracked, op });
+    const body = JSON.stringify({ path: PATH, revision: inflight ? undefined : (pend.length ? confirmed  : real()).revision, author, tracked, op });
     try {
       void fetch("/docx/op", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: body.length < 60000 }).catch(() => undefined);
     } catch { /* page déjà déchargée */ }
@@ -4304,8 +5104,12 @@
     user.sel = readSel();
   }
   /** Un geste attend-il sa réponse ? `run` se fera alors à son tour. Tout ce
-   *  qui part de la sélection le demande d'abord : la réponse la change. */
+   *  qui part de la sélection le demande d'abord : la réponse la change. Une
+   *  équation qu'on écrivait se termine avant ; si elle ne peut pas, elle garde
+   *  la page, et le geste n'a pas lieu. */
   function waits(run            )          {
+    pushEnd();
+    if (!Equation.finish("away")) return true;
     if (!structBusy && !composing) return false;
     if (turning) backlog.splice(nested++, 0, { run, at: null });
     else backlog.push({ run, at: whence() });
@@ -4382,14 +5186,20 @@
     structural(async () => { if (!(await send()) && !observe() && !backlog.length) back(); });
   }
 
+  /** La sélection, élargie aux objets « d'un bloc » qu'elle entame. */
+  function wholeSel({ a, b }     )      {
+    const one = a.idx === b.idx;
+    return {
+      a: { idx: a.idx, off: expandWhole(a.idx, a.off, one ? b.off : cp(virtualText(a.idx)))[0] },
+      b: { idx: b.idx, off: expandWhole(b.idx, one ? a.off : 0, b.off)[1] },
+    };
+  }
   /** Met `text` (une fin de ligne : un paragraphe de plus), ou le collage
    *  `paragraphs`, à la place de la sélection. D'un seul geste : la base sait,
    *  comme Word, ce que deviennent les paragraphes et les tableaux traversés. */
-  async function replaceSel({ a, b }     , text        , paragraphs            ) {
-    const one = a.idx === b.idx;
-    const start = expandWhole(a.idx, a.off, one ? b.off : cp(virtualText(a.idx)))[0];
-    const end = expandWhole(b.idx, one ? a.off : 0, b.off)[1];
-    await sendOp({ op: "delete_range", paragraph: ref(a.idx), start, to: ref(b.idx), end, with: text.replace(/\r\n?/g, "\n"), ...(paragraphs ? { paragraphs } : {}) }, landed);
+  async function replaceSel(sel     , text        , paragraphs            ) {
+    const { a, b } = wholeSel(sel);
+    await sendOp({ op: "delete_range", paragraph: ref(a.idx), start: a.off, to: ref(b.idx), end: b.off, with: text.replace(/\r\n?/g, "\n"), ...(paragraphs ? { paragraphs } : {}) }, landed);
   }
   /** Efface la sélection ; dans un seul paragraphe, à l'écran tout de suite. */
   function eraseSel(sel     ) {
@@ -4410,7 +5220,7 @@
   function cutSel() {
     if (waits(cutSel)) return;
     const sel = readSel();
-    if (sel && !collapsed(sel)) eraseSel(sel);
+    if (sel && !TableUi.erase(sel, "cut") && !collapsed(sel)) eraseSel(sel);
   }
 
   function wordBounds(text        , off        )                   {
@@ -4472,20 +5282,25 @@
   }
 
   function deleteKey(kind        ) {
-    if (waits(() => deleteKey(kind))) return;
     if (opened()) { document.execCommand(kind.endsWith("Forward") ? "forwardDelete" : "delete"); return; }
+    if (waits(() => deleteKey(kind))) return;
     const sel = readSel();
     if (!sel || !model) return;
+    if (TableUi.erase(sel, kind.endsWith("Backward") ? "back" : "clear")) return;
     if (!collapsed(sel)) {
       const over = kind === "deleteByComposition" ? spared(sel) : sel;
       if (collapsed(over)) setCaret(over.a);
       else eraseSel(over);
       return;
     }
-    const { idx, off } = sel.a;
+    const { idx } = sel.a;
     const text = Array.from(virtualText(idx));
     const len = text.length;
     const back = kind.endsWith("Backward");
+    // L'ancre d'une image hors du fil du texte ne se voit pas : la touche
+    // passe à côté, vers la lettre d'avant ou d'après.
+    let off = sel.a.off;
+    while (back ? off > 0 && floatAt(idx, off - 1) : off < len && floatAt(idx, off)) off += back ? -1 : 1;
     if (back && off === 0) {
       // Comme Word : le numéro s'en va et le texte reste en place, puis le
       // retrait de la liste, et le paragraphe rejoint enfin le précédent.
@@ -4518,6 +5333,8 @@
     setCaret({ idx, off: s2 });
     followCaret();
   }
+  /** Le signe `at` de ce paragraphe est-il une image hors du fil du texte ? */
+  const floatAt = (idx        , at        ) => !!model .page && segsIn(idx, at, at + 1).some((g) => g.float);
   /** Segments (non effacés) qui touchent [s, e) du paragraphe affiché. */
   function segsIn(idx        , s        , e        )        {
     let off = 0;
@@ -4531,10 +5348,10 @@
   }
 
   function enterKey() {
-    if (waits(enterKey)) return;
     const into = opened();
     if (into) { into.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); return; }
-    const sel = readSel();
+    if (waits(enterKey)) return;
+    const sel = writeSel();
     if (!sel || !model) return;
     if (!collapsed(sel)) {
       structural(() => replaceSel(sel, "\n"));
@@ -4559,6 +5376,8 @@
   /** Paragraphes que touche une sélection ; finie au tout début d'un
    *  paragraphe (triple clic), elle ne le prend pas. */
   function parasOf(sel     )           {
+    const cells = TableUi.paras(sel);
+    if (cells) return cells;
     const last = sel.b.off === 0 && sel.b.idx > sel.a.idx ? sel.b.idx - 1 : sel.b.idx;
     return Array.from({ length: last - sel.a.idx + 1 }, (_, k) => sel.a.idx + k);
   }
@@ -4752,6 +5571,13 @@
   paper.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     ahead = e.key === "Delete";
+    // Insérer une équation : ⌃= sur le Mac, Alt+= ailleurs, comme dans Word.
+    if (e.key === "=" && !e.metaKey && !e.shiftKey && (MAC ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey) && !locked()) {
+      e.preventDefault();
+      e.stopPropagation();
+      insertEquation();
+      return;
+    }
     if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey && !locked()) {
       const eq = selectedEq();
       if (eq) { e.preventDefault(); openEq(eq); return; }
@@ -4853,6 +5679,8 @@
       const dt = new DataTransfer();
       for (const item of await navigator.clipboard.read()) {
         for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) dt.setData(type, await (await item.getType(type)).text());
+        const image = item.types.find((t) => t.startsWith("image/"));
+        if (image) dt.items.add(new File([await item.getType(image)], `image.${image.slice(6)}`, { type: image }));
       }
       if (!pasteFrom(dt, bare)) status(NOTHING);
     })().catch(() => status(`Le navigateur refuse le presse-papiers : colle avec ${keys("⌘V")}`, true));
@@ -4943,13 +5771,15 @@
   }
   const runsFromText = (text        )            => text.replace(/\r\n?/g, "\n").split("\n").map((l) => splitMath(l, PLAIN).filter((r) => r.latex !== undefined || r.text));
   const rich = (paras           ) => paras.some((p) => p.some((r) => r.latex !== undefined || r.b || r.i || r.u || r.sup || r.sub));
-  /** Colle le contenu de `dt` à la place de la sélection : avec sa mise en
-   *  forme et ses équations, sinon comme de la frappe ; `bare` : le texte seul,
-   *  lettre pour lettre. Faux s'il n'y a rien à coller. */
+  /** Colle le contenu de `dt` à la place de la sélection : ses images, ou son
+   *  texte avec sa mise en forme et ses équations, sinon comme de la frappe ;
+   *  `bare` : le texte seul, lettre pour lettre. Faux s'il n'y a rien à coller. */
   function pasteFrom(dt              , bare = false)          {
     // Lu tout de suite : le presse-papiers se referme avec l'événement.
     const html = dt.getData("text/html");
     const text = dt.getData("text/plain");
+    const images = Pictures.pasted(dt.files, text, html);
+    if (images.length) { pastePictures(images); return true; }
     let paras = html ? runsFromHtml(html) : [];
     if (!bare && !rich(paras)) paras = text ? runsFromText(text) : paras;
     const plain = !bare && rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text ?? r.latex).join("")).join("\n");
@@ -4960,7 +5790,7 @@
   /** Pose un collage à la place de la sélection : `plain`, ou `paras` s'il a sa mise en forme. */
   function putRuns(paras           , plain               ) {
     if (waits(() => putRuns(paras, plain))) return;
-    const sel = readSel();
+    const sel = writeSel();
     if (!sel) return;
     if (plain) { structural(() => replaceSel(sel, plain)); return; }
     structural(async () => {
@@ -4976,48 +5806,43 @@
     }
     return esc(display ? `\\[${latex}\\]` : `\\(${latex}\\)`);
   }
-  function selectionHtml(sel     )         {
-    const out           = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const s0 = k === sel.a.idx ? sel.a.off : 0;
-      const e0 = k === sel.b.idx ? sel.b.off : Infinity;
-      let off = 0;
-      let html = "";
-      for (const g of virtualSegments(k)) {
-        if (g.rev === "del" || g.rev === "moveFrom") continue;
-        const chars = Array.from(g.text);
-        const s = Math.max(s0, off), e = Math.min(e0, off + chars.length);
-        if (e > s) {
-          if (g.latex !== undefined) html += eqHtml(g.latex, !!g.display);
-          else {
-            let t = esc(chars.slice(s - off, e - off).join(""));
-            if (g.sub) t = `<sub>${t}</sub>`;
-            if (g.sup) t = `<sup>${t}</sup>`;
-            if (g.strike) t = `<s>${t}</s>`;
-            if (g.u) t = `<u>${t}</u>`;
-            if (g.i) t = `<i>${t}</i>`;
-            if (g.b) t = `<b>${t}</b>`;
-            html += t;
-          }
+  /** Le passage [s0, e0) d'un paragraphe en HTML. */
+  function paraHtml(idx        , s0 = 0, e0 = Infinity)         {
+    let off = 0;
+    let html = "";
+    for (const g of virtualSegments(idx)) {
+      if (g.rev === "del" || g.rev === "moveFrom") continue;
+      const chars = Array.from(g.text);
+      const s = Math.max(s0, off), e = Math.min(e0, off + chars.length);
+      if (e > s) {
+        if (g.latex !== undefined) html += eqHtml(g.latex, !!g.display);
+        else {
+          let t = esc(chars.slice(s - off, e - off).join(""));
+          if (g.sub) t = `<sub>${t}</sub>`;
+          if (g.sup) t = `<sup>${t}</sup>`;
+          if (g.strike) t = `<s>${t}</s>`;
+          if (g.u) t = `<u>${t}</u>`;
+          if (g.i) t = `<i>${t}</i>`;
+          if (g.b) t = `<b>${t}</b>`;
+          html += t;
         }
-        off += chars.length;
       }
-      out.push(html);
+      off += chars.length;
     }
+    return html;
+  }
+  function selectionHtml(sel     )         {
+    const cells = TableUi.html(sel, paraHtml);
+    if (cells !== null) return cells;
+    const out = [...spansOf(sel)].map((x) => paraHtml(x.idx, x.s, x.e));
     return out.length === 1 ? out[0] : out.map((h) => `<p>${h}</p>`).join("");
   }
   // Pas de glisser-déposer du texte (un dépôt accidentel déplace la thèse).
   paper.addEventListener("dragstart", (e) => e.preventDefault());
   paper.addEventListener("drop", (e) => e.preventDefault());
 
-  function selectionText(sel     )         {
-    const out           = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const chars = Array.from(virtualText(k));
-      out.push(chars.slice(k === sel.a.idx ? sel.a.off : 0, k === sel.b.idx ? sel.b.off : chars.length).join(""));
-    }
-    return out.join("\n");
-  }
+  const selectionText = (sel     )         => TableUi.text(sel)
+    ?? [...spansOf(sel)].map((x) => Array.from(virtualText(x.idx)).slice(x.s, x.e).join("")).join("\n");
 
   async function undo(redo         ) {
     structural(async () => {
@@ -5119,7 +5944,7 @@
     if (!sel || !model || !model.paragraphs[sel.b.idx]) return null;
     const P = model.paragraphs;
     let out              = null;
-    if (!collapsed(sel)) for (let k = sel.a.idx; k <= sel.b.idx; k++) out = shared(out, faceIn(P[k], k === sel.a.idx ? sel.a.off : 0, k === sel.b.idx ? sel.b.off : Infinity));
+    if (!collapsed(sel)) for (const { idx, s, e } of spansOf(sel)) out = shared(out, faceIn(P[idx], s, e));
     return out || faceOf(typedFmt(sel.b), P[sel.b.idx].look);
   }
 
@@ -5148,13 +5973,7 @@
       keep = { a: { idx, off: s }, b: { idx, off: e } };
     }
     // À l'écran tout de suite, puis envoyé (positions inchangées).
-    const ranges                                                     = [];
-    for (let k = keep.a.idx; k <= keep.b.idx; k++) {
-      const t = model.paragraphs[k].text;
-      const s = k === keep.a.idx ? keep.a.off : 0;
-      const e = k === keep.b.idx ? keep.b.off : cp(t);
-      if (e > s) ranges.push({ idx: k, s, e, t });
-    }
+    const ranges = runRanges(keep).map((r) => ({ ...r, t: model .paragraphs[r.idx].text }));
     if (!ranges.length) return;
     pushPend({ k: "fmt", idx: ranges[0].idx, s: 0, e: 0, w: "", expect: ranges[0].t, ranges, props, tracked });
     setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
@@ -5174,6 +5993,8 @@
   }
   function applyPara(props                         ) {
     if (waits(() => applyPara(props))) return;
+    // Hors du fil du texte, une image s'aligne elle-même, pas son paragraphe.
+    if (props.align && props.align !== "both" && figFloat()) { figAlign(String(props.align)); return; }
     const sel = pageSel();
     if (sel) structural(async () => { await sendOp(paraOp(parasOf(sel), () => props) , () => sel); });
   }
@@ -5200,6 +6021,7 @@
   const anchor = (trigger             )              => trigger.closest             (".duo") || trigger;
   /** `stay` : un clic dans la capsule ferme le menu du clic droit, et elle reste. */
   function closeMenu(refocus = false, stay = false) {
+    if (sketch?.loose) dropSketch();
     const m = openMenu, trigger = openTrigger, back = menuBack;
     openMenu = null;
     openTrigger = null;
@@ -5219,6 +6041,8 @@
     if (!trigger && !stay) unstack();
   }
   /** D'où part un menu : un bouton, un point, ou la place que `seat` calcule de sa taille. */
+
+
 
 
 
@@ -5283,12 +6107,14 @@
           for (const x of it.row) {
             if (x.sep) { const v = document.createElement("i"); v.className = "mi-vsep"; r.appendChild(v); continue; }
             const b = button(x, ` mi-cell${x.on ? " cur" : ""}`, x.html || "", () => { closeMenu(); x.run?.(); });
-            if (!x.danger) { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(!!x.on)); }
+            // Une case se choisit (une couleur) ou pose quelque chose (une structure d'équation).
+            if (x.on !== undefined) { b.setAttribute("role", "menuitemradio"); b.setAttribute("aria-checked", String(x.on)); }
             b.setAttribute("aria-label", x.label);
             b.title = x.label;
             r.appendChild(b);
           }
           m.appendChild(r);
+          it.make?.(r);
           continue;
         }
         const text = it.html || `<span>${esc(it.label)}</span>`;
@@ -5488,8 +6314,9 @@
     <span class="vs cp-f cp-w"></span><span class="cp-g cp-f">${GIS}</span><span class="cp-g cp-f cp-w">${colors("cp", "")}</span><span class="vs cp-f cp-p"></span>
     <button class="ib cp-p" id="cpNote" aria-label="Annoter" data-tooltip="Annoter">${ic("note")}</button>
     <button class="ib cp-p" id="cpMore" aria-label="Autres actions" aria-haspopup="menu" data-tooltip="Question rapide, joindre au chat">${ic("more")}</button>`;
-  /** `go` reçoit le bouton, sous lequel s'ouvre son menu. */
-  const tool = (id        , go                           ) => $(id).addEventListener("click", () => go($(id)));
+  /** `go` reçoit le bouton, sous lequel s'ouvre son menu. Une équation
+   *  ouverte se termine d'abord : le menu parle du curseur de la page. */
+  const tool = (id        , go                           ) => $(id).addEventListener("click", () => { if (Equation.finish("away")) go($(id)); });
   for (const el of [fmtbar, selbar]) {
     // Ni l'une ni l'autre ne prend le clavier : la sélection reste dans la page.
     el.addEventListener("mousedown", (e) => e.preventDefault());
@@ -5747,7 +6574,7 @@
   }
   const ALIGN                                     = [["left", "Aligner à gauche", ic("alLeft"), "⌘L"], ["center", "Centrer", ic("alCenter"), "⌘E"], ["right", "Aligner à droite", ic("alRight"), "⌘R"], ["both", "Justifier", ic("alBoth"), "⌘J"]];
   function alignItems()         {
-    const cur = common()?.align;
+    const f = figFloat(), cur = f ? f.align : common()?.align;
     return ALIGN.map(([a, label, icon, key]) => ({ label, icon, key, on: a === cur, run: () => applyPara({ align: a }) }));
   }
   /** Interligne et espacement, avec les valeurs de wordcraft. */
@@ -5954,57 +6781,322 @@
       });
     });
   }
-  /** Lignes et colonnes du tableau sous le curseur (vide hors tableau). */
-  function tableItems()         {
-    const sel = readSel();
-    const p = sel && model ? model.paragraphs[sel.a.idx] : null;
-    if (!sel || !p || !p.cell || locked()) return [];
-    const [t, r, c] = p.cell;
-    // Curseur dans la première cellule de la ligne voulue, après le geste.
-    const toCell = (row        , col        ) => (m       ) => cellAt(m, p.story || "", t, row, col);
-    const run = (op    , caret                                  , note         ) => structural(async () => {
-      const ok = await sendOp(op, caret);
-      if (ok && note) status(note);
+  /** Choisir des cellules et agir dessus (docx_table_ui.ts). */
+  const TableUi = AtelierDocxTableUi.mount({
+    Tables, paper, readSel, setCaret, followCaret, landed, cellAt, structural, status,
+    model: () => model,
+    tables: (story, m) => tablesOf(story, m         ),
+    veiled: (idx, m) => veiled(idx, m         ),
+    node: (idx) => paraNode(idx),
+    awake: (el) => awake(el),
+    locked,
+    tracked: () => tracked,
+    backward: () => {
+      const s = getSelection(), r = s && s.rangeCount ? s.getRangeAt(0) : null;
+      return !!r && !r.collapsed && s .focusNode === r.startContainer && s .focusOffset === r.startOffset;
+    },
+    quiet: (sel) => { tabbed = spanKey(sel); },
+    menuOpen: () => !!openMenu,
+    ref: (idx) => refFor(model , idx),
+    send: sendOp,
+    icon: (name, size = 14) => ic(name, size),
+  });
+  // ---- porter un bloc ailleurs (docx_carry.ts)
+  // Une figure ou un tableau se pose entre deux blocs de son conteneur, le
+  // corps du texte ou sa cellule, et jamais entre un autre et sa légende.
+  const Carry = AtelierDocxCarry.mount({ scroller, pass: () => passes, begin: () => { hideBubble(); closeMenu(); } });
+
+  // Une image tenue dans le texte (docx_nest.ts) : les mots s'écartent pendant
+  // le geste, et montrent sa place.
+  const Nest = AtelierDocxNest.mount({
+    scroller, layer: Carry.layer, pass: () => passes, rows: bodyRows,
+    page: () => {
+      const pg = model .page , k = ptPx;
+      return {
+        pt: k, left: pg.left * k, width: (pg.width - pg.left - pg.right) * k, top: pg.top * k, bottom: (pg.height - pg.bottom) * k,
+        high: pg.height * k, wide: pg.width * k, stride: pg.height * k + GAP,
+      };
+    },
+    origin: () => paper.getBoundingClientRect(),
+    lay: (idxs) => { for (const k of idxs) scheduleLines(k); flushLines(); if (figFree) figPlace(); },
+    rolls: (y) => Carry.rolls(y),
+  });
+  /** Le blanc que la base laisse autour d'une image (float.rs), en points. */
+  const AIR = [3.6, 9, 3.6, 9];
+  const topIn = (el             ) => el.getBoundingClientRect().top - paper.getBoundingClientRect().top;
+  /** Garde la place d'une image de `w` points sur `h`, neuve ou encore dans le
+   *  fil du texte : un cadre vide. `gone` : les paragraphes qui partent avec elle. */
+  function nestHole(w        , h        , drop                  , gone       ) {
+    const el = document.createElement("div");
+    el.className = "fl d-hole";
+    el.setAttribute("aria-hidden", "true");
+    Object.assign(el.style, { width: shU(w), height: shU(h) });
+    return Nest.carry({
+      w, h, gap: AIR, wraps: true, gone, drop,
+      show: (at) => {
+        if (!at) { el.remove(); return; }
+        seatFloat(el, { wrap: "square", x: at.x, y: at.y, align: at.align, gap: AIR }, w);
+        const p = byRank[at.idx];
+        if (el.parentNode !== p) p.appendChild(el);
+      },
+      top: () => topIn(el),
     });
-    const direct = tracked ? "sans suivi : Word ne suit pas les colonnes" : "";
-    return [
-      { label: "Insérer une ligne en dessous", icon: ic("rowMore", 14), run: () => run({ op: "insert_row", paragraph: ref(sel.a.idx) }, toCell(r + 1, 0)) },
-      { label: "Insérer une ligne au-dessus", run: () => run({ op: "insert_row", paragraph: ref(sel.a.idx), above: true }, toCell(r, 0)) },
-      { label: "Insérer une colonne à droite", icon: ic("colMore", 14), run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx) }, toCell(r, c + 1), direct && `Colonne ajoutée ${direct}`) },
-      { label: "Insérer une colonne à gauche", run: () => run({ op: "insert_column", paragraph: ref(sel.a.idx), left: true }, toCell(r, c), direct && `Colonne ajoutée ${direct}`) },
-      { label: "", sep: true },
-      { label: "Supprimer la ligne", icon: ic("trash", 14), danger: true, run: () => run({ op: "delete_row", paragraph: ref(sel.a.idx) }, landed) },
-      { label: "Supprimer la colonne", danger: true, run: () => run({ op: "delete_column", paragraph: ref(sel.a.idx) }, (m) => toCell(r, c)(m) || toCell(r, c - 1)(m), direct && `Colonne supprimée ${direct}`) },
-      { label: "Supprimer le tableau", danger: true, run: () => run({ op: "delete_table", paragraph: ref(sel.a.idx) }, landed) },
-    ];
   }
-  /** Les images du projet, sous le bouton d'où l'on vient. */
-  async function figureMenu() {
-    const at = lastTrigger || $("btnInsert"), sel = pageSel();
+  /** Les blocs voisins du paragraphe `k` ; un objet et sa légende n'en font qu'un. */
+  function unitsAround(k        )         {
+    const P = model .paragraphs, tables = tablesOf(P[k].story || ""), out         = [];
+    for (const b of AtelierDocxCarry.blocksAround(P, k)) {
+      const side = b.table && tables[P[b.first].cell [0]]?.caption, own = b.table ? null : figBlock(b.first);
+      const first = own?.first ?? b.first - (side === "above" ? 1 : 0), last = own?.last ?? b.last + (side === "below" ? 1 : 0);
+      const prev = out[out.length - 1];
+      if (prev && first <= prev.last) prev.last = Math.max(prev.last, last); else out.push({ first, last });
+    }
+    return out;
+  }
+  const sameCell = (a        , b        ) => String(model .paragraphs[a].cell || "") === String(model .paragraphs[b].cell || "");
+  /** La place entre deux de ces blocs, dite par un paragraphe du conteneur de `near` ; aucune entre deux tableaux. */
+  function between(a                  , b                  , near        )                                        {
+    return b && sameCell(b.first, near) ? { to: b.first, after: false } : a && sameCell(a.last, near) ? { to: a.last, after: true } : null;
+  }
+  /** Où poser les paragraphes [first, last], dans le conteneur de `near` ; `noop` : là où ils sont. */
+  function places(near        , first        , last        )              {
+    const host = scroller.getBoundingClientRect(), dx = scroller.scrollLeft - host.left, dy = scroller.scrollTop - host.top;
+    const boxOf = (k        ) => {
+      const el = byRank[k], q = awake(el) ? (sameCell(k, near) ? el : el.closest("table.d-t") || el).getBoundingClientRect() : farRect(el, true);
+      return q?.height ? q : null;
+    };
+    const seen = unitsAround(near).flatMap((u) => {
+      const a = boxOf(u.first), b = boxOf(u.last);
+      return a || b ? [{ ...u, head: (a || b) , foot: (b || a) , mine: u.first >= first && u.last <= last }] : [];
+    });
+    const out              = [];
+    for (let i = 0; i <= seen.length; i++) {
+      const a = seen[i - 1], b = seen[i], at = between(a, b, near);
+      if (!at || (a && b && figGone(a.last) && figGone(b.first))) continue;
+      const q = at.after ? a.foot : b.head, gap = a && b ? b.head.top - a.foot.bottom : -1;
+      const y = gap >= 0 && gap < 48 ? b.head.top - gap / 2 : b ? b.head.top - 6 : a.foot.bottom + 6;
+      out.push({ x: q.left + dx, y: y + dy, w: q.width, ...at, noop: !!a?.mine || !!b?.mine });
+    }
+    return out;
+  }
+  /** Suit un paragraphe d'un document à l'autre : son rang du moment. */
+  function track(idx        ) {
+    const was = model .paragraphs, at = { idx, off: 0 };
+    return () => selFrom(was, model .paragraphs, { a: at, b: at }).a.idx;
+  }
+  /** Ce que la souris trouve autour d'un tableau (docx_table_mouse.ts). */
+  const TableMouse = AtelierDocxTableMouse.mount({
+    Tables, ui: TableUi, Carry: AtelierDocxCarry, carry: Carry, scroller, paper, readSel, landed, structural, waits, track, places, status,
+    model: () => model,
+    tables: (story, m) => tablesOf(story, m         ),
+    awake: (el) => awake(el),
+    above: (el) => !!el.closest("#cards,#figui"),
+    quiet: (sel) => { tabbed = spanKey(sel); },
+    free: () => !locked() && !openMenu && !sketch && !stretch && !Equation.busy,
+    node: (idx) => paraNode(idx),
+    copy: copyOf,
+    pt: () => ptPx,
+    room: (table) => {
+      const neu = model .new_table, box = table.parentElement , cs = getComputedStyle(box);
+      return neu && box.classList.contains("d-k") ? [neu.indent, neu.indent + neu.width]
+        : [0, (box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / ptPx];
+    },
+    reveal: (idx) => reveal(paraNode(idx)),
+    ref: (idx) => refFor(model , idx),
+    send: sendOp,
+    icon: (name, size) => ic(name, size),
+  });
+  /** Lignes, colonnes, cellules et bordures du tableau sous le curseur (vide hors tableau). */
+  const tableItems = ()         => TableUi.items();
+  // ---- images qu'on ajoute
+  // Choisies dans un fichier ou dans le projet, collées, ou déposées dans la
+  // page ; docx_pictures.ts les prépare. Elles arrivent d'un seul geste, et la
+  // dernière reste prise, prête à régler.
+  const Pictures = AtelierDocxPictures;
+
+  /** Où la base a mis une image : son paragraphe, et son rang parmi les siennes. */
+
+  /** Pose des images là où dit `spot`, lu juste avant d'écrire. */
+  function addPictures(load        , spot          ) {
+    structural(async () => {
+      const images = await load();
+      if (typeof images === "string") { status(images, true); return; }
+      let last                  ;
+      await sendOp({ op: "insert_images", ...spot(), images }, (_m, r) => { last = r.images.at(-1); return null; });
+      figSeat(last);
+      if (last && fig) fig.fresh = true;
+    });
+  }
+  /** Au bout de la sélection, ou à sa place (`over`) ; elle suit son texte si le document change d'ici là. */
+  function atSel(sel     , over = false)           {
+    const was = model .paragraphs;
+    return () => {
+      const now = selFrom(was, model .paragraphs, sel);
+      if (!over || collapsed(now)) return { paragraph: ref(now.b.idx), at: now.b.off, place: "auto" };
+      const { a, b } = wholeSel(now);
+      return { paragraph: ref(a.idx), at: a.off, place: "auto", over: { to: ref(b.idx), end: b.off } };
+    };
+  }
+  /** Pose dans le texte l'image qu'on y a tenue, les mots autour ; plus large que `most` points, elle s'y ramène. */
+  function nestPictures(load        , at           , most        , done                         ) {
+    const to = track(at.idx);
+    structural(async () => {
+      const images = await load();
+      if (typeof images === "string") { done(true); status(images, true); return; }
+      const paragraph = ref(to());
+      let seat                  ;
+      const ok = await sendOp({ op: "batch", ops: [
+        { op: "insert_images", paragraph, at: 0, place: "line", images: images.map((x) => ({ ...x, max_width: Math.round(most / 0.75) })) },
+        { op: "wrap_image", paragraph, index: 0, wrap: "square", align: at.align, y: at.told },
+      ] }, (_m, r) => { done(); seat = r.results[1]; return null; });
+      if (!ok) { done(true); return; }
+      figSeat(seat);
+      if (fig) fig.fresh = true;
+    });
+  }
+  /** Entre deux blocs, là où le trait le montrait. */
+  function atPlace(at           )           {
+    const to = track(at.to);
+    return () => ({ paragraph: ref(to()), at: at.after ? cp(virtualText(to())) : 0, place: "own" });
+  }
+  // WebKit ne garde son choix qu'à un champ qui est dans la page.
+  const picker = document.createElement("input");
+  Object.assign(picker, { type: "file", accept: "image/*", hidden: true });
+  document.body.append(picker);
+  /** Demande des fichiers d'images, `many` : plusieurs à la fois. */
+  function pickPictures(many         , then                         ) {
+    picker.multiple = many;
+    picker.value = "";
+    picker.onchange = () => { if (picker.files?.length) then(Array.from(picker.files)); };
+    picker.click();
+  }
+  function insertPictures() {
+    if (waits(insertPictures)) return;
+    const sel = writeSel();
     if (!sel) return;
+    const spot = atSel(sel);
+    pickPictures(true, (files) => addPictures(() => Pictures.read(files), spot));
+  }
+  /** Colle des images à la place de la sélection. Une figure qu'on vient de
+   *  cliquer cède la sienne ; celle qu'on vient d'ajouter reste. */
+  function pastePictures(files        ) {
+    if (waits(() => pastePictures(files))) return;
+    const load = () => Pictures.read(files), sel = writeSel();
+    if (fig && !fig.fresh && files.length === 1) figSwap(load);
+    else if (sel) addPictures(load, atSel(sel, true));
+  }
+  /** Les images du projet, à choisir dans un menu. */
+  async function projectPictures(at        , then                        ) {
     let list                     = [];
     try { list = (await api("/docx/figures")).figures || []; } catch (err     ) { status(err.message || String(err), true); return; }
-    const { idx, off } = collapsed(sel) ? sel.a : sel.b, after = { idx, off: off + 1 };
     showMenu(at, list.length
       ? list.map((f) => ({
         label: f.path,
         html: `<span class="mi-fig"><img src="/${f.path.split("/").map(enc).join("/")}" alt="" loading="lazy"><span>${esc(f.path)}</span></span>`,
-        run: () => structural(async () => { await sendOp({ op: "insert_image", paragraph: ref(idx), at: off, path: f.path }, () => ({ a: after, b: after })); }),
+        run: () => then(f.path),
       }))
       : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet", disabled: true }]);
   }
+  function insertFigure() {
+    if (waits(insertFigure)) return;
+    const sel = writeSel();
+    if (!sel) return;
+    const spot = atSel(sel);
+    void projectPictures(lastTrigger || $("btnInsert"), (path) => addPictures(async () => [{ path }], spot));
+  }
+  /** Un paragraphe de ce que survole le pointeur, une cellule ou une note ; sinon,
+   *  du texte de l'histoire `story`, dont on ne sort pas si `only`. */
+  function homeAt(x        , y        , story = "", only = false)         {
+    // Ce qui flotte au-dessus de la page (une fiche, une pastille) ne cache pas la cellule.
+    const el = document.elementsFromPoint(x, y).find((n) => paper.contains(n));
+    const k = Number(el?.closest("td,.d-note-b")?.querySelector             (":scope > .d-p[data-idx]")?.dataset.idx ?? -1);
+    return k >= 0 && (!only || storyAt(k) === story) ? k : model .paragraphs.findIndex((q) => (q.story || "") === story && !q.cell);
+  }
+  // Des fichiers glissés au-dessus de la page : le système les dessine, un
+  // trait dit où l'image se poserait. Lâché ailleurs, un fichier ne fait rien :
+  // la fenêtre l'ouvrirait sinon à la place du document.
+  let dropped         = [];
+  let parting = 0;
+  /** Suit les fichiers portés ; faux s'ils ne peuvent pas se poser là. */
+  function aimFiles(e           )          {
+    clearTimeout(parting);
+    if (!model || locked() || !Pictures.maybe(e.dataTransfer ) || !scroller.contains(e.target        )) { Carry.put(); return false; }
+    if (!Carry.busy()) {
+      hideBubble();
+      closeMenu();
+      const load = () => Pictures.read(dropped), half = figRoomy() / 2;
+      Carry.lift({
+        home: (x, y) => homeAt(x, y), places: (home) => places(home, -1, -1), drop: (at) => addPictures(load, atPlace(at)),
+        // Une seule peut entrer dans le texte ; sa forme ne se sait qu'une fois lâchée.
+        nest: half && e.dataTransfer .items.length === 1 ? nestHole(half, half * 2 / 3, (at, done) => nestPictures(load, at, half, done)) : undefined,
+      }, e.clientX, e.clientY);
+    }
+    Carry.hover(e.clientX, e.clientY, e.altKey);
+    return true;
+  }
+  const filesIn = (e           ) => !!e.dataTransfer && Pictures.carries(e.dataTransfer);
+  document.addEventListener("dragover", (e) => {
+    if (!filesIn(e)) return;
+    e.preventDefault();
+    e.dataTransfer .dropEffect = aimFiles(e) ? "copy" : "none";
+  });
+  // Safari ne dit pas si l'on passe d'un élément à l'autre ou si l'on sort de
+  // la page : on en est sorti quand plus rien ne suit.
+  document.addEventListener("dragleave", (e) => {
+    if (!filesIn(e)) return;
+    clearTimeout(parting);
+    parting = window.setTimeout(() => Carry.put(), 150);
+  });
+  document.addEventListener("drop", (e) => {
+    if (!filesIn(e)) return;
+    e.preventDefault();
+    const files = Pictures.picturesOf(e.dataTransfer .files);
+    if (aimFiles(e) && files.length) { dropped = files; Carry.put(true); return; }
+    Carry.put();
+    if (!locked()) status("Seules les images se déposent dans la page : PNG, JPEG, GIF, WebP, SVG ou TIFF.", true);
+  });
+  const sizeTable = (size           ) => showSketch((m, sel) => withTable(m, sel.b, size), true);
+  /** Pose un tableau de cette taille ; le curseur va dans sa première case. */
+  function insertTable(size           ) {
+    // L'objet d'avant n'est pas encore écrit : il finit d'abord.
+    if (sketch && !sketch.loose && waits(() => insertTable(size))) { closeMenu(); return; }
+    sizeTable(size);
+    if (sketch) sketch.loose = false;
+    closeMenu();
+    paper.focus({ preventScroll: true });
+    keepSketch();
+    structural(async () => {
+      const at = (sketch?.sel || readSel())?.b;
+      const ok = at && await sendOp({ op: "insert_table", paragraph: refFor(real(), at.idx), at: at.off, ...size }, (m, r) => {
+        if (sketch) sketch.done = true;
+        return landed(m, r);
+      });
+      if (!ok) dropSketch();
+    });
+  }
+  /** Le menu « Insérer ». */
   function insertItems()         {
-    const off = locked() || !readSel(), note = !!currentPara()?.story;
+    const off = locked() || !readSel(), p = currentPara(), note = !!p?.story, cell = !!p?.cell;
+    if (!off) void loadKatex();
     return [
+      off || cell ? { label: "Tableau", icon: ic("table", 14), disabled: true, html: `<span>Tableau</span>${cell ? hint("déjà dans un tableau") : ""}` }
+        : { label: "Tableau", row: [], grid: "tb-ins", make: (row) => AtelierDocxTableUi.sizeGrid(row, (size) => {
+          if (!openMenu?.contains(row) || (sketch && !sketch.loose)) return;
+          if (size) sizeTable(size); else dropSketch();
+        }, insertTable) },
+      { label: "", sep: true },
+      { label: "Image…", icon: ic("image", 14), disabled: off, run: insertPictures },
+      { label: "Figure du projet…", icon: ic("images", 14), disabled: off, run: insertFigure },
+      { label: "Équation", icon: ic("sigma", 14), key: EQ_KEY, disabled: off, run: insertEquation },
+      { label: "", sep: true },
       { label: "Lien…", icon: ic("link", 14), key: "⌘K", disabled: off, run: askLink },
       { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
-      { label: "Figure du projet…", icon: ic("image", 14), disabled: off, run: () => void figureMenu() },
       { label: "", sep: true },
       { label: "Citation Zotero…", icon: ic("quote", 14), key: "⇧⌘C", disabled: off, run: () => openCite(null) },
       { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: () => void insertBibliography() },
     ];
   }
-  tool("btnInsert", (at) => showMenu(at, insertItems()));
+  tool("btnInsert", (at) => showMenu(at, insertItems(), false, 244));
 
   // ---- liens
   // Une petite fenêtre sous le passage : l'adresse, et le texte qui la porte.
@@ -6121,7 +7213,7 @@
   const hand = (e                            ) => document.body.classList.toggle("d-follow", follows(e));
   for (const k of ["keydown", "keyup", "mousemove"]         ) window.addEventListener(k, hand, { capture: true, passive: true });
   window.addEventListener("blur", () => document.body.classList.remove("d-follow"));
-  tool("ddTable", (at) => showMenu(at, tableItems()));
+  tool("ddTable", (at) => showMenu(at, tableItems(), false, 240));
 
 
   const VIEW_LABEL                       = { revue: "Révision", final: "Lecture", original: "Original" };
@@ -6132,11 +7224,15 @@
     view = next;
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
+    // Une fusion se compte en rangées montrées.
+    for (const t of Array.from(paper.querySelectorAll("table.d-w"))) Tables.respan(t, hides());
     const label = VIEW_LABEL[view];
     const dv = $("ddView").children[1]               ;
     if (dv.textContent !== label) dv.textContent = label;
   }
   function setView(next      ) {
+    if (!Equation.finish("away")) return;
+    pushEnd();
     holdPlace();
     dressView(next);
     // L'original ne s'écrit pas : la page y perd le clavier. Elle le retrouve
@@ -6405,7 +7501,7 @@
       if (news("more", !!(face?.strike || face?.sup || face?.sub))) $("btnMore").classList.toggle("on", !!said.get("more"));
       press("bullets", allInList(true, sel), $("btnBullets"));
       press("numbers", allInList(false, sel), $("btnNumbers"));
-      const al = ALIGN.find(([a]) => a === c?.align) || ALIGN[0];
+      const f = figFloat(), al = ALIGN.find(([a]) => a === (f ? f.align : c?.align)) || ALIGN[0];
       if (news("align", al[0])) $("btnAlign").firstElementChild .innerHTML = al[2];
       if (news("table", !!at && !!model.paragraphs[at.a.idx]?.cell)) { row2.classList.toggle("in-table", !!said.get("table")); foldBars(); }
       aimRuler(sel, c);
@@ -6508,18 +7604,33 @@
     if (all !== shownOf) { shownOf = all; shownIs = all.filter((c) => !follower(c)); }
     return shownIs;
   }
-  const kindLabel = (c        ) => (c.group !== undefined && c.kind !== "format" ? gestureOf(c).name : c.kind === "ins" ? "Insertion" : c.kind === "del" ? "Suppression" : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
-  /** Les mots d'un geste de plusieurs suivis : son nom, ce que font ✕ et ✓, et
-   *  ce qui s'est passé ensuite. */
-  function gestureOf(c        )                                                                               {
-    if (isMove(c)) return { name: "Figure déplacée", no: "Remettre à sa place", yes: "Accepter le déplacement", refused: "Figure remise à sa place", accepted: "Déplacement accepté" };
+  /** Le texte d'un suivi ; le moteur dit « [image] » pour ce qui ne se lit pas. */
+  const changeText = (c        ) => oneLine(c.text).replace(/^\[(.)([^\]]*)\]$/, (_, a, b) => a.toUpperCase() + b);
+  const isImage = (c        ) => c.text === "[image]";
+  const kindLabel = (c        ) => (c.group !== undefined && c.kind !== "format" ? gestureOf(c).name : c.kind === "ins" ? (isImage(c) ? "Image ajoutée" : "Insertion") : c.kind === "del" ? (isImage(c) ? "Image supprimée" : "Suppression") : c.kind.startsWith("move") ? "Déplacement" : KIND[c.kind] || c.kind);
+
+  const OBJECT_WORDS                               = {
+    "image": { sign: "+", name: "Image ajoutée", no: "Retirer l'image", yes: "Accepter l'ajout", refused: "Image retirée", accepted: "Ajout accepté" },
+    "équation": { sign: "+", name: "Équation ajoutée", no: "Retirer l'équation", yes: "Accepter l'ajout", refused: "Équation retirée", accepted: "Ajout accepté" },
+    "équation modifiée": { sign: "±", name: "Équation modifiée", no: "Remettre l'équation d'avant", yes: "Accepter la modification", refused: "Équation d'avant remise", accepted: "Modification acceptée" },
+    "équation supprimée": { sign: "−", name: "Équation supprimée", no: "Garder l'équation", yes: "Accepter la suppression", refused: "Équation gardée", accepted: "Suppression acceptée" },
+  };
+  /** Les mots d'un geste de plusieurs suivis : son signe, son nom, ce que font
+   *  ✕ et ✓, et ce qui s'est passé ensuite. */
+  function gestureOf(c        )               {
+    if (isMove(c)) {
+      const mates = model .changes.filter((x) => x.group === c.group), e = isTableMove(c) ? "" : "e";
+      const what = isTableMove(c) ? "Tableau" : gestureName(c) === "équation déplacée" ? "Équation" : mates.every((x) => isImage(x) || x.kind.startsWith("paragraph-")) ? "Image" : "Figure";
+      return { sign: "±", name: `${what} déplacé${e}`, no: "Remettre à sa place", yes: "Accepter le déplacement", refused: `${what} remis${e} à sa place`, accepted: "Déplacement accepté" };
+    }
+    if (isObject(c)) return OBJECT_WORDS[gestureName(c)];
     // Le moteur dit « tableau », « ligne de tableau » ou « 3 lignes de tableau ».
     const lead = changeById().get(c.group ) , n = parseInt(lead.text, 10) || 1, gone = lead.kind === "row-del";
     const what = lead.text === "tableau" ? "tableau" : n > 1 ? "lignes" : "ligne", end = what === "lignes" ? "es" : what === "ligne" ? "e" : "";
     const the = what === "tableau" ? "le tableau" : what === "ligne" ? "la ligne" : "les lignes", one = what === "tableau" ? "Tableau" : what === "ligne" ? "Ligne" : "Lignes";
     return gone
-      ? { name: `${n > 1 ? `${nf(n)} lignes` : one} supprimé${end}`, no: `Garder ${the}`, yes: "Accepter la suppression", refused: `${one} gardé${end}`, accepted: "Suppression acceptée" }
-      : { name: `${n > 1 ? `${nf(n)} lignes` : one} ajouté${end}`, no: `Retirer ${the}`, yes: "Accepter l'ajout", refused: `${one} retiré${end}`, accepted: "Ajout accepté" };
+      ? { sign: "−", name: `${n > 1 ? `${nf(n)} lignes` : one} supprimé${end}`, no: `Garder ${the}`, yes: "Accepter la suppression", refused: `${one} gardé${end}`, accepted: "Suppression acceptée" }
+      : { sign: "+", name: `${n > 1 ? `${nf(n)} lignes` : one} ajouté${end}`, no: `Retirer ${the}`, yes: "Accepter l'ajout", refused: `${one} retiré${end}`, accepted: "Ajout accepté" };
   }
 
   // ---- où sont les suivis et les commentaires
@@ -6744,7 +7855,7 @@
     const lead = it.whole ? changeMap.get(it.ids[0]) : undefined;
     if (lead) {
       const g = gestureOf(lead), at = lead.date ? `${dateFr(lead.date)}, ${timeFr(lead.date)}` : "";
-      return `<div class="ch mv"><div class="row" data-act="show" role="button" tabindex="0" aria-label="${g.name} par ${esc(firstName(it.author))} : montrer dans la page">${signOf(it.author, lead.kind.endsWith("-del") ? "−" : isMove(lead) ? "±" : "+")}<span class="lbl"><b>${g.name}</b>${at ? `<small>${at}</small>` : ""}</span>
+      return `<div class="ch mv"><div class="row" data-act="show" role="button" tabindex="0" aria-label="${g.name} par ${esc(firstName(it.author))} : montrer dans la page">${signOf(it.author, g.sign)}<span class="lbl"><b>${g.name}</b>${at ? `<small>${at}</small>` : ""}</span>
         <span class="gr"><button class="mini no" data-act="rejectAll" aria-label="Refuser : ${g.no[0].toLowerCase()}${g.no.slice(1)}" data-tooltip="${g.no}">${ic("x", 14)}</button><button class="mini ok" data-act="acceptAll" aria-label="${g.yes}" data-tooltip="${g.yes}">${ic("check", 14)}</button></span></div></div>`;
     }
     const list = it.ids.map((id) => changeMap.get(id)).filter(Boolean)            ;
@@ -6753,7 +7864,7 @@
       const del = c.kind === "del" || c.kind === "moveFrom";
       const sign = c.kind === "ins" || c.kind === "moveTo" ? "+" : del ? "−" : "¶";
       const what = KIND[c.kind] || c.kind, said = clip(oneLine(c.text), 80);
-      const label = sign === "¶" ? (/^¶?$/.test(said) || said.toLowerCase() === what.toLowerCase() ? what : `${what} · ${said}`) : (oneLine(c.text) || (c.kind.startsWith("move") ? "Déplacement" : "Espace"));
+      const label = sign === "¶" ? (/^¶?$/.test(said) || said.toLowerCase() === what.toLowerCase() ? what : `${what} · ${said}`) : (changeText(c) || (c.kind.startsWith("move") ? "Déplacement" : "Espace"));
       return { del, sign, label };
     };
     // Seule dans son paragraphe, une modification se lit telle quelle : rien à déplier.
@@ -7466,12 +8577,13 @@
     markCur();
   }
   /** Les passages d'une modification dans la page ; pour des rangées ajoutées
-   *  ou barrées d'un geste, ceux de toutes leurs cellules ; pour une mise en
-   *  forme sur plusieurs paragraphes de suite, tous ces paragraphes. */
+   *  ou barrées d'un geste, ceux de toutes leurs cellules ; pour un tableau
+   *  déplacé, ceux de sa nouvelle place ; pour une mise en forme sur plusieurs
+   *  paragraphes de suite, tous ces paragraphes. */
   function passagesOf(id        )                {
     const P = model .paragraphs, w = where(), c = changeMap.get(id), out                = [];
-    const wide = !!c && c.group !== undefined && !isMove(c);
-    const ids = new Set(wide ? model .changes.filter((x) => x.group === c.group).map((x) => x.id) : [id]);
+    const wide = !!c && c.group !== undefined && (!isMove(c) || isTableMove(c));
+    const ids = new Set(wide ? model .changes.filter((x) => x.group === c.group && (!isMove(c) || /ins$/.test(x.kind))).map((x) => x.id) : [id]);
     const at = Array.from(ids, (x) => w.ch.get(x)?.idx).filter((k)              => k !== undefined);
     // Une mise en forme n'a rien dans le texte : ses paragraphes en entier.
     if (wide && c.kind === "format") return at.map(paraNode).filter((el)                    => !!el);
@@ -7575,6 +8687,18 @@
     const on = el instanceof Element ? markNode(el, 0) : markNode(el.startContainer, el.startOffset);
     aim = on && { ...on, y: on.y - dy, fix: on.y - dy, from: undefined };
     glide(dy);
+  }
+
+  /** Défile juste assez pour montrer cet élément en entier et ce qui flotte
+   *  au-dessus ; plus haut que la vue, on en voit le début. */
+  function showWhole(el                ) {
+    if (!el) return;
+    aim = null;
+    flushLines();
+    attend(el);
+    const q = el.getBoundingClientRect(), top = q.top - scroller.getBoundingClientRect().top - EDGE, past = top + q.height + 2 * EDGE - scroller.clientHeight;
+    const dy = top < 0 ? top : Math.min(top, Math.max(0, past));
+    if (Math.abs(dy) >= 1) nudge(dy);
   }
 
   /** Sa fiche va se fermer. Si elle a le clavier, la page le reprend, au bout du
@@ -7806,9 +8930,10 @@
   }
 
   function clearAgentDraft(id        ) {
-    if (!agentDrafts[String(id)]) return;
+    const seen = agentDrafts[String(id)];
+    if (!seen) return;
     delete agentDrafts[String(id)];
-    api("/docx/draft/clear", { path: PATH, comment: id }).catch(() => { /* il sera écrasé au prochain brouillon */ });
+    api("/docx/draft/clear", { path: PATH, comment: id, at: seen.at }).catch(() => { /* il sera écrasé au prochain brouillon */ });
   }
 
   /** Brouillons lus au sondage : versés dans le champ s'il est vide (ou porte
@@ -8163,41 +9288,31 @@
 
   // ------------------------------------------------- figure à la main
   // Un clic sur une figure la sélectionne : cadre fin autour d'elle et de sa
-  // légende, capsule (poignée, ⌥↑ ⌥↓, menu) et quatre poignées de taille. On
-  // la glisse entre deux paragraphes (barre d'atterrissage) ; en suivi, comme
-  // Word : ancienne place barrée, nouvelle ajoutée, un seul geste à décider.
-  // La taille et le texte de remplacement ne se suivent pas (Word non plus).
-
-
-
-
-
-
-
-
+  // légende, capsule (poignée, alignement, menu) et quatre poignées de taille.
+  // On la glisse entre deux paragraphes (barre d'atterrissage), ou, petite,
+  // entre deux mots (curseur épais) ; en suivi, comme Word : ancienne place
+  // barrée, nouvelle ajoutée, un seul geste à décider. La taille et le texte de
+  // remplacement ne se suivent pas (Word non plus).
+  /** `fresh` : ajoutée à l'instant, pas encore cliquée. */
 
 
   let fig                = null;
-  let figDrag                 = null;
   const figLayer = document.createElement("div");
   figLayer.id = "figui";
-  figLayer.innerHTML = `<div class="fg-frame"></div><div class="fg-was"></div><div class="fg-box"><i class="fg-h tl" data-h="tl"></i><i class="fg-h tr" data-h="tr"></i><i class="fg-h bl" data-h="bl"></i><i class="fg-h br" data-h="br"></i></div><div class="fg-bar"></div><div class="fg-cap" role="toolbar" aria-label="Figure sélectionnée"></div>`;
+  figLayer.innerHTML = `<div class="fg-frame"></div><div class="fg-was"></div><div class="fg-box"><i class="fg-h tl" data-h="tl"></i><i class="fg-h tr" data-h="tr"></i><i class="fg-h bl" data-h="bl"></i><i class="fg-h br" data-h="br"></i></div><div class="fg-cap" role="toolbar" aria-label="Figure sélectionnée"></div>`;
   scroller.appendChild(figLayer);
-  const [figFrame, figWas, figBox, figBar, figCap] = Array.from(figLayer.children)                 ;
-  const figGhost = document.createElement("div");
-  figGhost.className = "fg-ghost";
-  figGhost.setAttribute("aria-hidden", "true");
-  const figTip = document.createElement("div");
-  figTip.className = "fg-tip";
-  figTip.setAttribute("role", "status");
-  document.body.append(figGhost, figTip);
-  const FIG_INLINE = "Cette figure est dans une ligne de texte : elle ne se déplace pas d'un bloc.";
+  const [figFrame, figWas, figBox, figCap] = Array.from(figLayer.children)                 ;
+  const FIG_INLINE = "Cette image est dans une ligne de texte : glisse-la à la souris.";
+  /** Plus haute que cela, en points, une image ne va pas dans une ligne de texte. */
+  const FIG_TALL = 36;
+  /** Ce qui montre l'image prise, le temps qu'on la glisse dans le texte. */
+  let figFree                     = null;
 
   const paraNode = (idx        )                     => byRank[idx] || null;
   const figKey = (idx        ) => { const p = model .paragraphs[idx]; return `${p.story || ""}|${p.para_id || p.id}`; };
   const figIdxOf = (key        ) => (model ? model.paragraphs.findIndex((_, k) => figKey(k) === key) : -1);
   /** Figures d'un paragraphe qu'on peut prendre : celles qui ne sont pas barrées. */
-  const figChips = (p         ) => (Array.from(p.querySelectorAll(":scope > .chip.fig"))                 ).filter((c) => !c.dataset.del);
+  const figChips = (p         ) => (Array.from(p.querySelectorAll(":scope > .chip.fig[data-chip]"))                 ).filter((c) => !c.dataset.del).sort((a, b) => Number(a.dataset.fig) - Number(b.dataset.fig));
   const figChipAt = (t                    )                     => {
     const el = t instanceof Element ? (t.closest(".chip.fig")                      ) : null;
     return el && paper.contains(el) && !el.dataset.del && el.querySelector("img") ? el : null;
@@ -8205,6 +9320,8 @@
   const figChip = (f        ) => { const p = paraNode(f.idx); return p ? figChips(p)[f.index] || null : null; };
   /** Le morceau du modèle de la figure sélectionnée (largeur, texte de remplacement). */
   const figSeg = (f        ) => virtualSegments(f.idx).filter((s) => s.media && s.rev !== "del" && s.rev !== "moveFrom")[f.index] || null;
+  /** Son habillage, ou celui du cadre qu'elle partage avec sa légende ; aucun dans le fil du texte. */
+  const figFloat = (f = fig)               => (f && (model .paragraphs[f.idx].frame || figSeg(f)?.float)) || null;
   const figCm = (px        ) => (px * 2.54 / 96).toLocaleString("fr-CA", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   /** Bloc qui se déplace d'un coup : le paragraphe de la figure et celui de
    *  sa légende ; null pour une figure prise dans une ligne de texte. */
@@ -8256,22 +9373,27 @@
     return box;
   }
 
-  /** Capsule : poignée et raccourcis si la figure se déplace, puis le menu. */
+  /** La figure et sa légende ne font qu'un : elles se déplacent d'un bloc. */
+  const figPair = (blk                 )          => !!blk && (blk.last > blk.first || model .paragraphs[blk.fig].text.replace(/\uFFFC/g, "").trim() !== "");
+  /** Capsule : la poignée, l'alignement d'une image seule sur sa ligne, le menu. */
   function figDraw() {
     if (!fig || !model) return;
-    const blk = figBlock(fig.idx);
-    const p = model.paragraphs[fig.idx];
-    const withCaption = !!blk && (blk.last > blk.first || p.text.replace(/￼/g, "").trim() !== "");
-    const label = withCaption ? "Figure et légende" : "Figure";
-    const html = `${blk ? `<span class="fg-grip" data-tooltip="Glisser pour déplacer">${ic("grip", 14)}</span>` : ""}<span class="fg-lb">${label}</span>${blk ? `<small aria-label="Option flèche haut ou bas pour la déplacer d'un paragraphe">⌥↑ ⌥↓</small>` : ""}<i class="fg-vs"></i><button class="mini" data-act="more" aria-label="Actions sur la figure" aria-haspopup="menu" data-tooltip="Actions sur la figure">${ic("more", 14)}</button>`;
+    const blk = figBlock(fig.idx), p = model.paragraphs[fig.idx], f = figFloat();
+    const now = f ? f.align : p.align || p.look?.align || "left";
+    const how = f ? "Glisser pour déplacer, ou les flèches du clavier" : blk ? `Glisser pour déplacer, ou ${keys("⌥↑")} et ${keys("⌥↓")}` : "Glisser pour déplacer";
+    const aligns = blk || f ? `<span class="fg-al" role="group" aria-label="Alignement">${ALIGN.slice(0, 3).map(([a, label]) => {
+      const on = now === a || (a === "left" && now === "both");
+      return `<button class="mini${on ? " on" : ""}" data-align="${a}" aria-pressed="${on}" aria-label="${label}" data-tooltip="${label}">${ic(a === "left" ? "alLeft" : a === "center" ? "alCenter" : "alRight", 14)}</button>`;
+    }).join("")}</span>` : "";
+    const wrap = figWraps(fig.idx) ? `<button class="mini" data-act="wrap" aria-label="Habillage" aria-haspopup="menu" data-tooltip="Habillage : ${WRAPS.find((w) => w.way === (f?.wrap || "inline")) .label.toLowerCase()}">${ic("wrapSquare", 14)}</button><i class="fg-vs"></i>` : "";
+    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i>${wrap}<button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
     if (figCap.dataset.html !== html) { figCap.innerHTML = html; figCap.dataset.html = html; }
-    figCap.classList.toggle("mv", !!blk);
   }
   let figRaf = 0;
   const figQueue = () => { if (fig && !figRaf) figRaf = requestAnimationFrame(figPlace); };
   function figPlace() {
     if (figRaf) { cancelAnimationFrame(figRaf); figRaf = 0; }
-    const chip = fig ? figChip(fig) : null;
+    const chip = figFree || (fig ? figChip(fig) : null);
     const img = chip ? (chip.querySelector("img")                      ) : null;
     if (!fig || !img || !model) { figLayer.classList.remove("on"); return; }
     const host = scroller.getBoundingClientRect();
@@ -8287,8 +9409,8 @@
     let framed = false;
     const blk = figBlock(fig.idx);
     if (blk) {
-      let ink             = null;
-      for (let k = blk.first; k <= blk.last; k++) { const n = paraNode(k); if (n) ink = figInk(n, ink); }
+      let ink = figFree && figInk(figFree, null);
+      for (let k = blk.first; k <= blk.last && !figFree; k++) { const n = paraNode(k); if (n) ink = figInk(n, ink); }
       if (ink && (ink.b - ink.t > ir.height + 2 || ink.r - ink.l > ir.width + 2)) {
         fr = { l: ink.l - 8, t: ink.t - 8, r: ink.r + 8, b: ink.b + 4 };
         framed = true;
@@ -8303,16 +9425,17 @@
   const figWatch = new MutationObserver(figQueue);
   new ResizeObserver(figQueue).observe(paper);
 
-  /** Le curseur se range devant la figure : ⌘Z, l'alignement de la barre et
-   *  la frappe partent de là (il n'est pas dessiné tant qu'elle est prise). */
+  /** Le curseur se range après la figure : ⌘Z, l'alignement de la barre et la
+   *  frappe partent de là (il n'est pas dessiné tant qu'elle est prise). */
   function figCaret() {
     const chip = fig ? figChip(fig) : null;
     if (!fig || !chip) return;
     if (document.activeElement !== paper) paper.focus({ preventScroll: true });
-    setCaret({ idx: fig.idx, off: Number(chip.dataset.off) });
+    setCaret({ idx: fig.idx, off: Number(chip.dataset.off) + Number(chip.dataset.len) });
   }
   function figSelect(idx        , index        ) {
     if (!model || !model.paragraphs[idx] || locked()) return;
+    pushEnd();
     fig = { idx, index, key: figKey(idx) };
     document.body.classList.add("fig-on");
     figWatch.observe(paper, { childList: true, subtree: true });
@@ -8320,9 +9443,17 @@
     figDraw();
     figPlace();
   }
+  /** Prend l'image que la base vient de poser, et la montre. */
+  function figSeat(at       ) {
+    const idx = at ? idxOfRef(model , at.paragraph) : -1;
+    if (idx < 0) return;
+    figSelect(idx, at .index);
+    showWhole(fig && figChip(fig));
+  }
   function figClear() {
     if (!fig) return;
-    if (figDrag) figEnd(true);
+    pushEnd();
+    Carry.stop();
     fig = null;
     document.body.classList.remove("fig-on");
     figWatch.disconnect();
@@ -8331,7 +9462,7 @@
   }
   /** Après chaque modèle : la figure prise le reste si elle existe encore. */
   function figSync() {
-    if (figDrag) figEnd(true);
+    Carry.stop();
     if (!fig || !model) return;
     let idx = fig.idx;
     if (!model.paragraphs[idx] || figKey(idx) !== fig.key) idx = figIdxOf(fig.key);
@@ -8340,55 +9471,20 @@
     fig.idx = idx;
     if ((document.activeElement === paper || document.activeElement === document.body) && !caretNode()) figCaret();
     figDraw();
+    // Les flèches l'ont encore portée plus loin que ce que la base vient de dire.
+    const out = pushed && figRoom();
+    if (out) figHold(out, pushed , false);
     figQueue();
   }
 
-  /** Paragraphes du même conteneur que `k` (le corps, ou sa cellule), dans l'ordre. */
-  function figKin(k        )           {
-    const ps = model .paragraphs, cell = String(ps[k].cell || "");
-    const out           = [];
-    for (let i = 0; i < (model .body ?? ps.length); i++) if (String(ps[i].cell || "") === cell) out.push(i);
-    return out;
-  }
-  /** Où poser le bloc : entre deux paragraphes de son conteneur, jamais entre
-   *  une autre figure et sa légende. `noop` : la place qu'il occupe déjà. */
-  function figSlots(blk          )            {
-    const hr = scroller.getBoundingClientRect();
-    const dx = scroller.scrollLeft - hr.left, dy = scroller.scrollTop - hr.top;
-    const els                = [], rects            = [], idxs           = [];
-    for (const k of figKin(blk.fig)) {
-      const el = byRank[k];
-      const r = awake(el) ? el.getBoundingClientRect() : farRect(el, true);
-      if (r?.height) { els.push(el); rects.push(r); idxs.push(k); }
-    }
-    const owners = idxs.map(figOwner);
-    const gone = idxs.map(figGone);
-    const mine = (k        ) => k >= blk.first && k <= blk.last;
-    const out            = [];
-    for (let i = 0; i <= els.length; i++) {
-      const a = i > 0 ? i - 1 : -1, b = i < els.length ? i : -1;
-      if (a < 0 && b < 0) break;
-      if (a >= 0 && b >= 0 && ((owners[a] >= 0 && owners[a] === owners[b] && owners[a] !== blk.fig) || (gone[a] && gone[b]))) continue;
-      const noop = (a >= 0 && mine(idxs[a])) || (b >= 0 && mine(idxs[b]));
-      const q = rects[b >= 0 ? b : a];
-      let y        ;
-      if (a >= 0 && b >= 0) {
-        const gap = rects[b].top - rects[a].bottom;
-        y = gap >= 0 && gap < 48 ? rects[a].bottom + gap / 2 : rects[b].top - 6;
-      } else y = b >= 0 ? rects[b].top - 6 : rects[a].bottom + 6;
-      out.push({ x: q.left + dx, y: y + dy, w: q.width, to: idxs[b >= 0 ? b : a], after: b < 0, noop });
-    }
-    return out;
-  }
   /** Déplace le bloc devant le paragraphe `to` (ou juste après lui). */
   function figMoveTo(to        , after         ) {
-    if (!fig || !model || !model.paragraphs[to]) return;
-    const toKey = figKey(to);
+    if (!fig || !model?.paragraphs[to]) return;
+    const dest = track(to);
     structural(async () => {
-      const t = figIdxOf(toKey);
-      if (!fig || !model || t < 0) return;
+      if (!fig || !model) return;
       const got                                                                      = {};
-      const ok = await sendOp({ op: "move_figure", paragraph: ref(fig.idx), to: ref(t), after }, (_m, r) => { got.r = r; return null; });
+      const ok = await sendOp({ op: "move_figure", paragraph: ref(fig.idx), to: ref(dest()), after }, (_m, r) => { got.r = r; return null; });
       const r = got.r;
       if (!ok || !r || !model) return;
       const k = /^p\d+$/.test(r.paragraph || "") ? Number(r.paragraph .slice(1)) : -1;
@@ -8399,197 +9495,343 @@
       if (r.moved) status(r.changes && r.changes.length ? "Figure déplacée, en suivi" : "Figure déplacée");
     });
   }
-  /** ⌥↑ / ⌥↓ : d'un paragraphe, en sautant une autre figure d'un bloc. */
+  /** ⌥↑ / ⌥↓ : d'un bloc, un autre objet et sa légende compris. */
   function figStep(dir        ) {
     if (!fig || !model) return;
     const blk = figBlock(fig.idx);
     if (!blk) { status(FIG_INLINE); return; }
-    const sib = figKin(blk.fig);
-    let j = sib.indexOf(dir < 0 ? blk.first : blk.last) + dir;
-    while (j >= 0 && j < sib.length && figGone(sib[j])) j += dir;
-    if (j < 0 || j >= sib.length) { status(dir < 0 ? "Rien au-dessus où poser la figure" : "Rien en dessous où poser la figure"); return; }
-    const own = figOwner(sib[j]);
-    const other = own >= 0 ? figBlock(own) : null;
-    figMoveTo(other ? (dir < 0 ? other.first : other.last) : sib[j], dir > 0);
+    const all = unitsAround(blk.fig);
+    let j = all.findIndex((u) => u.last >= blk.fig) + dir;
+    while (all[j] && figGone(all[j].first)) j += dir;
+    const at = all[j] && (dir < 0 ? between(all[j - 1], all[j], blk.fig) : between(all[j], all[j + 1], blk.fig));
+    if (at) figMoveTo(at.to, at.after); else status(dir < 0 ? "Rien au-dessus où poser la figure" : "Rien en dessous où poser la figure");
   }
 
-  // Gestes à la souris : glisser le bloc, ou tirer un coin pour la taille.
-  function figArm(e            , corner = "") {
-    if (!fig || figDrag) return;
-    figDrag = { kind: corner ? "size" : "move", x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false, raf: 0, blk: figBlock(fig.idx), slots: [], slot: null, corner, img: null, css0: "", w0: 0, h0: 0, w: 0, unit: 1, max: 0, pass: 0 };
-    if (corner) {
-      const chip = figChip(fig);
-      const img = chip ? (chip.querySelector("img")                      ) : null;
-      const host = chip ? (chip.closest(".d-p")                      ) : null;
-      if (!img || !host) { figDrag = null; return; }
-      const r = img.getBoundingClientRect();
-      const cs = getComputedStyle(host);
-      const d = figDrag;
-      d.img = img;
-      d.css0 = img.style.width;
-      d.w0 = d.w = r.width;
-      d.h0 = r.height;
-      d.unit = model .page ? ptPx * 0.75 : 1;
-      d.max = Math.max(r.width, host.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
-      const sr = scroller.getBoundingClientRect();
-      figWas.style.transform = `translate(${Math.round(r.left - sr.left + scroller.scrollLeft)}px, ${Math.round(r.top - sr.top + scroller.scrollTop)}px)`;
-      figWas.style.width = `${Math.round(r.width)}px`;
-      figWas.style.height = `${Math.round(r.height)}px`;
-    }
-    addEventListener("mousemove", figMove);
-    addEventListener("mouseup", figUp);
+  /** Le cadre du curseur à cette place, au bord d'un objet ou dans une ligne vide compris. */
+  function slotBox(pos     )                 {
+    const at = domOf(pos), r = document.createRange();
+    if (!at) return null;
+    r.setStart(at.node, at.offset);
+    const q = r.getClientRects()[0];
+    if (q?.height) return q;
+    const next = at.node.childNodes[at.offset], el = next || at.node.childNodes[at.offset - 1];
+    const box = el instanceof Element ? el.getBoundingClientRect() : null;
+    return box && new DOMRect(next ? box.left : box.right, box.top, 0, box.height);
   }
-  function figMove(e            ) {
-    const d = figDrag;
-    if (!d || !fig) return;
-    d.x = e.clientX;
-    d.y = e.clientY;
-    if (d.kind === "size") { figSizing(d); return; }
-    if (!d.on) {
-      if (Math.hypot(d.x - d.x0, d.y - d.y0) < 5) return;
-      if (!d.blk) { figEnd(true); status(FIG_INLINE); return; }
-      d.on = true;
-      d.slots = figSlots(d.blk);
-      d.pass = passes;
-      hideBubble();
-      closeMenu();
-      document.body.classList.add("fig-drag");
-      for (let k = d.blk.first; k <= d.blk.last; k++) paraNode(k)?.classList.add("fg-from");
-      const img = figChip(fig)?.querySelector("img");
-      figGhost.replaceChildren();
-      if (img) {
-        const copy = img.cloneNode()                    ;
-        copy.removeAttribute("style");
-        copy.alt = "";
-        figGhost.appendChild(copy);
+  /** La place entre deux caractères sous le pointeur ; aucune à côté des lignes, ou dans une autre histoire. */
+  function slotAt(x        , y        , story        )                   {
+    const r = document.caretRangeFromPoint?.(x, y), c = r ? null : document.caretPositionFromPoint?.(x, y);
+    const node = r?.startContainer ?? c?.offsetNode, pos = node && paper.contains(node) ? posOf(node, r ? r.startOffset : c .offset) : null;
+    if (!pos || storyAt(pos.idx) !== story) return null;
+    const o = scroller.getBoundingClientRect(), line = parseFloat(getComputedStyle(paraNode(pos.idx) ).lineHeight) || 0;
+    // Au bout d'une ligne, la place trouvée se dessine au début de la
+    // suivante : celle d'avant est sous le pointeur.
+    for (const off of [pos.off, pos.off - 1]) {
+      const q = off < 0 ? null : slotBox({ idx: pos.idx, off });
+      if (q && Math.abs(y - q.top - q.height / 2) <= Math.max(q.height, line) / 2) return { x: q.left - o.left + scroller.scrollLeft, y: q.top - o.top + scroller.scrollTop, h: q.height, to: pos.idx, off };
+    }
+    return null;
+  }
+  // Gestes à la souris : glisser l'image, ou tirer un coin pour la taille.
+  function figGrab(e            ) {
+    pushEnd();
+    if (fig) fig.fresh = false;
+    Carry.grab(e, () => {
+      const chip = fig && figChip(fig), img = chip?.querySelector("img");
+      if (!fig || !chip || !img) return null;
+      const { idx } = fig, blk = figBlock(idx), ghost = img.cloneNode()                    , from            = [chip];
+      // Dans le corps du texte, hors des tableaux, les mots s'écartent pour elle.
+      const story = storyAt(idx), open = !!model .page && !story && !model .paragraphs[idx].cell;
+      if (open && figFloat()) return { nest: figSelf(e), drop: () => undefined };
+      ghost.removeAttribute("style");
+      ghost.alt = "";
+      if (blk && figPair(blk)) {
+        from.pop();
+        for (let k = blk.first; k <= blk.last; k++) { const p = paraNode(k); if (p) from.push(p); }
+        return { ghost, from, places: () => places(blk.fig, blk.first, blk.last), drop: (at) => figMoveTo(at.to, !!at.after), nest: open ? figNest(blk) : undefined };
       }
-      figGhost.classList.add("on");
-      d.raf = requestAnimationFrame(figAuto);
-    }
-    figAim(d);
+      // Seule, elle va aussi dans une autre cellule ; petite, dans une ligne.
+      const at = Number(chip.dataset.off), small = (figSeg(fig)?.height || Infinity) * 0.75 <= FIG_TALL;
+      if (small) ghost.style.width = `${Math.min(120, img.getBoundingClientRect().width)}px`;
+      return {
+        ghost, from,
+        home: (x, y) => homeAt(x, y, story, true),
+        places: (home) => places(home, blk ? idx : -1, blk ? idx : -1),
+        spot: !small ? undefined : (x, y) => {
+          const s = slotAt(x, y, story);
+          return s && { ...s, noop: s.to === idx && (s.off === at || s.off === at + 1) };
+        },
+        drop: (to, copy) => figPut(to, copy),
+        nest: open && !small ? figNest(blk) : undefined,
+      };
+    });
   }
-  /** La vignette suit le pointeur ; la barre prend la place la plus proche. */
-  function figAim(d         ) {
-    const host = scroller.getBoundingClientRect();
-    figGhost.style.transform = `translate(${d.x + 12}px, ${d.y + 12}px)`;
-    const y = d.y - host.top + scroller.scrollTop;
-    // Des feuilles se sont mesurées en chemin : les places ont bougé.
-    if (d.blk && d.pass !== passes) { d.slots = figSlots(d.blk); d.pass = passes; }
-    let best                 = null;
-    for (const s of d.slots) if (!best || Math.abs(s.y - y) < Math.abs(best.y - y)) best = s;
-    d.slot = best && !best.noop ? best : null;
-    figBar.classList.toggle("on", !!d.slot);
-    if (d.slot) {
-      figBar.style.transform = `translate(${Math.round(d.slot.x)}px, ${Math.round(d.slot.y - 1)}px)`;
-      figBar.style.width = `${Math.round(d.slot.w)}px`;
+  /** Largeur de la colonne du texte, en points ; 0 si le document n'a pas de page. */
+  const figRoomy = () => { const pg = model?.page; return pg ? pg.width - pg.left - pg.right : 0; };
+  /** L'image prise est encore dans le fil du texte : sa place dans un paragraphe,
+   *  avec sa légende. Presque aussi large que la colonne, elle s'y ramène à la moitié. */
+  function figNest(blk                 ) {
+    const { idx, index } = fig , q = figChip(fig ) .querySelector("img") .getBoundingClientRect(), wide = figRoomy();
+    const own = q.width / ptPx, w = own > wide * 2 / 3 ? wide / 2 : own, width = w < own ? Math.round(w / 0.75) : undefined;
+    let h = q.height / ptPx * w / own;
+    const said = blk ? Array.from({ length: blk.last - blk.first + 1 }, (_, k) => blk.first + k).filter((k) => k !== idx).flatMap((k) => paraNode(k) || []) : [];
+    if (said.length) {
+      const box = document.createElement("div");
+      box.className = "d-fb d-raw";
+      Object.assign(box.style, { width: shU(w), visibility: "hidden" });
+      box.append(...said.map((p) => p.cloneNode(true)));
+      paper.appendChild(box);
+      h += box.getBoundingClientRect().height / ptPx;
+      box.remove();
     }
+    return nestHole(w, h, (at, done) => figNestAt(idx, index, at, { wrap: "square", width }, done), blk || undefined);
   }
-  /** Près d'un bord, la page défile sous la figure qu'on tient. */
-  function figAuto() {
-    const d = figDrag;
-    if (!d || !d.on || d.kind !== "move") return;
-    const sr = scroller.getBoundingClientRect();
-    const v = d.y < sr.top + 56 ? -(sr.top + 56 - d.y) / 4 : d.y > sr.bottom - 56 ? (d.y - sr.bottom + 56) / 4 : 0;
-    if (v) {
-      scroller.scrollTop += Math.max(-24, Math.min(24, Math.round(v)));
-      figAim(d);
+  /** Déjà dans le texte : elle suit la main, et les mots s'écartent pour elle.
+   *  Une copie la montre ; l'originale attend, cachée, que le document la mette là. */
+  function figSelf(e            ) {
+    const { f, el, w } = figRoom() , { idx, index } = fig , q = el.getBoundingClientRect(), framed = el.classList.contains("d-fb");
+    const show = (framed ? el.parentElement  : el).cloneNode(true)               , box = framed ? show.firstElementChild                : show;
+    show.setAttribute("aria-hidden", "true");
+    for (const x of [show, ...Array.from(show.querySelectorAll             ("[id],[data-idx],[data-ch],[data-c],[data-chip]"))]) {
+      x.removeAttribute("id");
+      for (const k of ["idx", "ch", "c", "chip", "off", "len", "fig"]) delete x.dataset[k];
     }
-    d.raf = requestAnimationFrame(figAuto);
+    return Nest.carry({
+      w, h: q.height / ptPx, gap: f.gap, wraps: wraps(f), grip: { idx, x: e.clientX - q.left, y: e.clientY - q.top },
+      show: (at) => {
+        el.style.display = at === undefined ? "" : "none";
+        figFree = at ? box : null;
+        document.body.classList.toggle("fig-free", !!at);
+        if (!at) { show.remove(); figQueue(); return; }
+        seatFloat(box, { ...f, x: at.x, y: at.y, align: at.align, page_y: false }, w);
+        const p = byRank[at.idx];
+        if (framed ? show.nextElementSibling === p : show.parentNode === p) return;
+        if (framed) p.before(show); else p.appendChild(show);
+      },
+      top: () => topIn(box),
+      drop: (at, done) => figNestAt(idx, index, at, {}, done),
+    });
   }
-  /** Un coin tiré : proportions gardées, largeur annoncée en centimètres. */
-  function figSizing(d         ) {
-    if (!d.img) return;
-    const sx = d.corner.includes("r") ? 1 : -1, sy = d.corner.includes("b") ? 1 : -1;
-    const kx = (d.w0 + sx * (d.x - d.x0)) / d.w0, ky = (d.h0 + sy * (d.y - d.y0)) / d.h0;
-    d.w = Math.max(24 * d.unit, Math.min(d.max, d.w0 * (Math.abs(kx - 1) > Math.abs(ky - 1) ? kx : ky)));
-    if (!d.on) {
-      if (Math.abs(d.w - d.w0) < 2) return;
-      d.on = true;
-      hideBubble();
-      closeMenu();
-      document.body.classList.add("fig-size");
-      figWas.classList.add("on");
-      figTip.classList.add("on");
-    }
-    d.img.style.width = `${d.w}px`;
-    figTip.textContent = `${figCm(d.w / d.unit)} cm`;
-    figTip.style.transform = `translate(${d.x + 14}px, ${d.y + 14}px)`;
+  /** Pose dans le texte l'image d'un paragraphe, là où elle se montre. */
+  function figNestAt(idx        , index        , at           , more    , done                         ) {
+    const from = track(idx), to = track(at.idx);
+    structural(async () => {
+      let r                  ;
+      const place = at.align ? { align: at.align } : { x: at.x };
+      const ok = await sendOp({ op: "wrap_image", paragraph: ref(from()), index, to: ref(to()), ...place, y: at.told, ...more }, (_m, got) => { done(); r = got; return null; });
+      if (!ok) { done(true); return; }
+      figSeat(r);
+      if (more.wrap) untold("Texte autour de l'image", "l'habillage"); else sayMoved();
+    });
+  }
+  /** Pose l'image ailleurs, ou une copie : dans une ligne, ou seule entre deux blocs. */
+  function figPut(at           , copy         ) {
+    if (!fig || !model) return;
+    if (figBlock(fig.idx) && at.off === undefined && !copy && sameCell(at.to, fig.idx)) { figMoveTo(at.to, !!at.after); return; }
+    const from = track(fig.idx), to = track(at.to), { index } = fig;
+    structural(async () => {
+      let r                                         ;
+      const k = to(), off = at.off ?? (at.after ? cp(virtualText(k)) : 0);
+      await sendOp({ op: "move_image", paragraph: ref(from()), index, to: ref(k), at: off, place: at.off === undefined ? "own" : "line", copy }, (_m, got) => { r = got; return null; });
+      figSeat(r);
+      if (r?.moved) status(`Image ${copy ? "copiée" : "déplacée"}${tracked ? ", en suivi" : ""}`);
+    });
+  }
+  /** Hauteur d'un objet telle qu'il se voit, en points, depuis d'où un paragraphe
+   *  la compte : le haut de ce qu'il a sur sa feuille. */
+  function heightOf(el             )         {
+    const c = chunkOf(el), s = c?.hung.find((x) => x.el === el), y = Number(el.dataset.y);
+    if (!c || !s) return el.dataset.py === undefined ? y : (el.getBoundingClientRect().top - el.parentElement .getBoundingClientRect().top) / ptPx;
+    const on = sheetOf(c, s.b, s.line), slip = s.slip ?? Wrap.stays(c.el).find((x) => x.el === el)?.slip ?? 0;
+    return y + (slip + (el.dataset.py === undefined ? 0 : on.up - Math.max(c.blocks[s.b].at, on.from))) / ptPx;
+  }
+  /** Une image posée hors de la ligne, ou le cadre qu'elle partage avec sa
+   *  légende : ce qui la porte, son coin et sa largeur en points, et de combien
+   *  elle peut monter ou descendre sans quitter le texte de sa feuille. */
+  function figRoom() {
+    const chip = fig && figChip(fig), f = figFloat(), el = f && (chip?.closest             (".d-fb") || chip);
+    if (!f || !el) return null;
+    const pg = model .page , q = el.getBoundingClientRect(), o = el.parentElement .getBoundingClientRect();
+    const at = ((q.top - paper.getBoundingClientRect().top) / ptPx) % (pg.height + GAP / ptPx);
+    return {
+      f, el, x: (q.left - o.left) / ptPx, y: heightOf(el), w: q.width / ptPx, wide: o.width / ptPx,
+      up: Math.max(0, at - pg.top), down: Math.max(0, pg.height - pg.bottom - at - q.height / ptPx),
+    };
+  }
+  /** La montre ailleurs, ou plus large, sans attendre la base ; les mots suivent. */
+  function figHold({ f, el, w }                                         , to                                        , now = true) {
+    seatFloat(el, { ...f, ...(to.x === undefined ? {} : { x: to.x, align: undefined }), ...(to.y === undefined ? {} : { y: to.y, page_y: false }) }, to.w ?? w);
+    if (el.classList.contains("d-fb")) el.style.width = shU(to.w ?? w);
+    scheduleLines(fig .idx);
+    if (!now) return;
+    flushLines();
     figPlace();
   }
-  function figUp() {
-    const d = figDrag;
-    if (!d) return;
-    if (d.kind === "size") {
-      const changed = d.on && Math.abs(d.w - d.w0) >= 2;
-      const width = Math.round(d.w / d.unit);
-      figEnd(!changed);
-      if (changed) figResize(width);
-      return;
-    }
-    const slot = d.on ? d.slot : null;
-    figEnd(false);
-    if (slot) figMoveTo(slot.to, slot.after);
+  /** Un coin tiré : proportions gardées, largeur annoncée en centimètres. Hors
+   *  de la ligne, le coin d'en face ne bouge pas, sauf si elle tient à un bord. */
+  function figSize(e            , corner        ) {
+    const img = fig && figChip(fig)?.querySelector("img"), box = img?.closest             (".d-p"), out = figRoom();
+    if (!fig || !img || !box) return;
+    fig.fresh = false;
+    const r = img.getBoundingClientRect(), cs = getComputedStyle(box), css = [img.style.width, img.style.aspectRatio];
+    const unit = model .page ? ptPx * 0.75 : 1;
+    // Celles du fichier, sauf d'une image étirée : le document n'en garde que des pixels entiers.
+    const file = img.naturalHeight / img.naturalWidth, slim = Math.abs(file * r.width - r.height) < unit ? file : r.height / r.width;
+    const high = (w        ) => Math.max(1, Math.round(w / unit * slim));
+    const sx = corner.includes("r") ? 1 : -1, sy = corner.includes("b") ? 1 : -1, min = Math.min(24 * unit, r.width / 2);
+    const room = out ? Math.min(out.f.align ? out.wide : sx > 0 ? out.wide - out.x : out.x + out.w, (r.height / ptPx + (sy > 0 ? out.down : out.up)) * r.width / r.height) * ptPx
+      : box.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const max = Math.max(r.width, room);
+    const corners = (w        ) => {
+      const less = (now        , was        ) => (was - now) / ptPx;
+      return { ...(out .f.align || sx > 0 ? {} : { x: out .x + less(w, r.width) }), ...(sy > 0 ? {} : { y: out .y + less(high(w) * unit, r.height) }) };
+    };
+    let w = r.width;
+    Carry.follow(e, {
+      cursor: sx === sy ? "nwse-resize" : "nesw-resize", slack: 2,
+      start: () => {
+        const o = scroller.getBoundingClientRect();
+        figWas.style.transform = `translate(${Math.round(r.left - o.left + scroller.scrollLeft)}px, ${Math.round(r.top - o.top + scroller.scrollTop)}px)`;
+        figWas.style.width = `${Math.round(r.width)}px`;
+        figWas.style.height = `${Math.round(r.height)}px`;
+        figWas.classList.add("on");
+      },
+      move: (m) => {
+        const kx = 1 + sx * (m.clientX - e.clientX) / r.width, ky = 1 + sy * (m.clientY - e.clientY) / r.height;
+        // Au pixel près, comme le document la gardera : les mots coulent déjà autour de cette taille.
+        w = Math.round(Math.max(min, Math.min(max, r.width * (Math.abs(kx - 1) > Math.abs(ky - 1) ? kx : ky))) / unit) * unit;
+        img.style.width = `${w}px`;
+        img.style.aspectRatio = `${Math.round(w / unit)} / ${high(w)}`;
+        Carry.say(`${figCm(w / unit)} cm`, m);
+        if (out) figHold(out, { ...corners(w), w: w / ptPx }); else figPlace();
+      },
+      end: (ok) => {
+        figWas.classList.remove("on");
+        if (ok && Math.abs(w - r.width) >= 2) { figResize(Math.round(w / unit), out && corners(w)); return; }
+        [img.style.width, img.style.aspectRatio] = css;
+        if (out) figHold(out, {}); else figQueue();
+      },
+    });
   }
-  /** Fin d'un geste ; `cancel` : la taille en cours revient à ce qu'elle était. */
-  function figEnd(cancel         ) {
-    const d = figDrag;
-    if (!d) return;
-    figDrag = null;
-    removeEventListener("mousemove", figMove);
-    removeEventListener("mouseup", figUp);
-    cancelAnimationFrame(d.raf);
-    document.body.classList.remove("fig-drag", "fig-size");
-    paper.querySelectorAll(".fg-from").forEach((x) => x.classList.remove("fg-from"));
-    for (const el of [figGhost, figBar, figWas, figTip]) el.classList.remove("on");
-    if (d.kind === "size" && cancel && d.img) { d.img.style.width = d.css0; figQueue(); }
-  }
-  function figResize(width        ) {
+  /** `corner` : ce que bouge, hors de la ligne, le coin d'où part sa place. */
+  function figResize(width        , corner                                   ) {
     structural(async () => {
       if (!fig || !model) return;
-      const ok = await sendOp({ op: "resize_image", paragraph: ref(fig.idx), index: fig.index, width }, () => null);
+      const at = { paragraph: ref(fig.idx), index: fig.index, width };
+      const ok = await sendOp(corner ? { op: "wrap_image", ...at, ...corner } : { op: "resize_image", ...at }, () => null);
       // Refusée, ou ramenée à la même largeur : la page reprend la taille du document.
-      if (fig) { repaint(fig.idx); figSync(); }
-      if (ok) status(tracked ? `Figure à ${figCm(width)} cm de large. Word ne suit pas les tailles : ⌘Z pour revenir.` : `Figure à ${figCm(width)} cm de large`);
+      if (fig) figRedo();
+      if (ok) untold(`Image à ${figCm(width)} cm de large`, "les tailles");
     });
   }
+  /** Redessine l'image prise comme le document la dit. */
+  function figRedo() {
+    repaint(fig .idx);
+    const f = figFloat(), box = figChip(fig)?.closest             (".d-fb");
+    if (f && box) { if (f.w) box.style.width = shU(f.w); seatFloat(box, f, f.w || 0); }
+    figSync();
+  }
+  /** Dit un geste que Word ne garde pas dans les révisions, et de quoi y revenir. */
+  function untold(text        , what        ) {
+    if (tracked) toast(`${text}. Word ne suit pas ${what}.`, false, 6000, { label: "Annuler", kbd: keys("⌘Z"), run: () => void undo(false) }); else status(text);
+  }
 
-  // Menu de la figure : remplacer, aligner, texte de remplacement, supprimer.
-  function figMenu(at                                        , more         = []) {
-    if (!fig || !model) return;
-    const p = model.paragraphs[fig.idx];
-    const cur = p.align || p.look?.align || "left";
-    const align = (a        ) => () => structural(async () => {
-      if (fig) await sendOp({ op: "format_paragraph", paragraph: ref(fig.idx), props: { align: a } }, () => null);
+  // Les flèches portent une image posée hors de la ligne : six points à la
+  // fois, un seul avec ⌥. Le document change une fois, quand elles s'arrêtent.
+  let pushed                                                                                    = null;
+  /** Une image déplacée dans le texte : dit une fois que Word ne le suit pas. */
+  let toldMove = false;
+  function figPush(dx        , dy        ) {
+    const r = figRoom();
+    if (!fig || !r) return;
+    pushed ||= { at: track(fig.idx), index: fig.index, timer: 0 };
+    if (dx) pushed.x = Math.max(0, Math.min(r.wide - r.w, r.x + dx));
+    if (dy) pushed.y = r.y + Math.max(-r.up, Math.min(r.down, dy));
+    figHold(r, pushed);
+    clearTimeout(pushed.timer);
+    pushed.timer = window.setTimeout(pushEnd, 500);
+  }
+  function pushEnd() {
+    if (!pushed) return;
+    const { at, index, x, y, timer } = pushed;
+    clearTimeout(timer);
+    pushed = null;
+    structural(async () => {
+      const ok = await sendOp({ op: "wrap_image", paragraph: ref(at()), index, x, y }, () => null);
+      if (!ok) { if (fig) figRedo(); } else sayMoved();
     });
+  }
+  function sayMoved() {
+    if (toldMove) return;
+    toldMove = true;
+    untold("Image déplacée", "cette place");
+  }
+
+  // Menu de la figure : remplacer, texte de remplacement, supprimer.
+  function figMenu(at        , more         = []) {
     showMenu(at, [
       ...more,
-      { label: "Remplacer par une figure du projet…", run: () => void figReplace(at) },
-      { label: "", sep: true },
-      { label: "Aligner à gauche", on: cur === "left" || cur === "both", run: align("left") },
-      { label: "Centrer", on: cur === "center", run: align("center") },
-      { label: "Aligner à droite", on: cur === "right", run: align("right") },
+      { label: "Remplacer par un fichier…", run: () => pickPictures(false, (files) => figSwap(() => Pictures.read(files))) },
+      { label: "Remplacer par une figure du projet…", run: () => void projectPictures(at, (path) => figSwap(async () => [{ path }])) },
       { label: "", sep: true },
       { label: "Texte de remplacement…", run: figAlt },
       { label: "", sep: true },
-      { label: "Supprimer la figure", html: `<span>Supprimer la figure</span>${hint("⌫")}`, danger: true, run: figDelete },
+      { label: "Supprimer l'image", html: `<span>Supprimer l'image</span>${hint("⌫")}`, danger: true, run: figDelete },
     ]);
   }
-  async function figReplace(at                                        ) {
-    let list                     = [];
-    try { list = (await api("/docx/figures")).figures || []; } catch (err     ) { status(err.message || String(err), true); return; }
-    if (!fig) return;
-    const items         = list.length
-      ? list.map((f) => ({
-        label: f.path,
-        html: `<span class="mi-fig"><img src="/${f.path.split("/").map(enc).join("/")}" alt="" loading="lazy"><span>${esc(f.path)}</span></span>`,
-        run: () => structural(async () => {
-          if (!fig) return;
-          const ok = await sendOp({ op: "replace_image", paragraph: ref(fig.idx), index: fig.index, path: f.path }, () => null);
-          if (ok) status(tracked ? "Figure remplacée, en suivi" : "Figure remplacée");
-        }),
-      }))
-      : [{ label: "Aucune image PNG, JPEG ou GIF dans le projet", disabled: true }];
-    showMenu(at, items);
+  function figAlign(align        ) {
+    structural(async () => {
+      if (fig) await sendOp(figFloat() ? { op: "wrap_image", paragraph: ref(fig.idx), index: fig.index, align } : { op: "format_paragraph", paragraph: ref(fig.idx), props: { align } }, () => null);
+    });
+  }
+
+  // Habillage : comment les mots passent autour d'une image. Comme Word, il ne
+  // se suit pas.
+
+  const WRAPS                                                                        = [
+    { way: "inline", label: "Dans la ligne", icon: "wrapLine", said: "Image dans la ligne" },
+    { way: "square", label: "Texte autour", icon: "wrapSquare", said: "Texte autour de l'image" },
+    { way: "topAndBottom", label: "Haut et bas", icon: "wrapTop", said: "Texte au-dessus et au-dessous de l'image" },
+    { way: "behind", label: "Derrière le texte", icon: "wrapBehind", said: "Image derrière le texte" },
+    { way: "front", label: "Devant le texte", icon: "wrapFront", said: "Image devant le texte" },
+  ];
+  /** Une image peut-elle sortir de la ligne ici ? Pas dans une note, comme dans Word. */
+  const figWraps = (idx        ) => !!model .page && !(model .notes || []).some((n) => n.id === storyAt(idx));
+  function wrapMenu(at             ) {
+    const now = figFloat()?.wrap || "inline";
+    showMenu(at, [{ label: "Habillage", head: true }, ...WRAPS.map(({ way, label, icon }) => ({ label, icon: ic(icon), on: way === now, run: () => figWrap(way) }))], false, 196);
+  }
+  function figWrap(way     ) {
+    structural(async () => {
+      const chip = fig && figChip(fig), box = chip?.closest             (".d-fr") || chip?.closest             (".d-p"), f = figFloat();
+      if (!fig || !model || !chip || !box || way === (f?.wrap || "inline")) return;
+      const ask                                                             = {};
+      const o = box.getBoundingClientRect(), r = chip.getBoundingClientRect(), p = model.paragraphs[fig.idx], beside = way === "square";
+      if (!f && figBlock(fig.idx)) {
+        // Seule sur sa ligne, au milieu : les mots passent à sa gauche.
+        const side = p.align || p.look?.align;
+        if (beside) ask.align = side === "left" || side === "both" || !side ? "left" : "right";
+      } else if (!f && way !== "inline") {
+        // Prise entre deux mots : là où elle est, ou contre le bord le plus proche.
+        ask.y = Math.max(0, (r.top - o.top) / ptPx);
+        if (beside) ask.align = r.left + r.right < o.left + o.right ? "left" : "right"; else ask.x = (r.left - o.left) / ptPx;
+      }
+      // Trop large pour que des mots passent à côté : la moitié de la colonne.
+      if (beside && r.width > o.width * 2 / 3) ask.width = Math.round(o.width / 2 / ptPx / 0.75);
+      let at                  ;
+      await sendOp({ op: "wrap_image", paragraph: ref(fig.idx), index: fig.index, wrap: way, ...ask }, (_m, got) => { at = got; return null; });
+      if (!at) return;
+      figSeat(at);
+      untold(`${WRAPS.find((w) => w.way === way) .said}${ask.width ? `, ramenée à ${figCm(ask.width)} cm` : ""}`, "l'habillage");
+    });
+  }
+  /** Une autre image à la même place, et à la même largeur. */
+  function figSwap(load        ) {
+    structural(async () => {
+      const images = await load();
+      if (typeof images === "string") { status(images, true); return; }
+      if (fig && await sendOp({ op: "replace_image", paragraph: ref(fig.idx), index: fig.index, ...images[0] }, () => null)) status(tracked ? "Image remplacée, en suivi" : "Image remplacée");
+    });
   }
   function figAlt() {
     if (!fig || !model) return;
@@ -8620,7 +9862,7 @@
     figClear();
     structural(async () => {
       const ok = await sendOp({ op: "delete_image", paragraph: ref(at.idx), index: at.index }, () => null);
-      if (ok) status(tracked ? "Figure supprimée, en suivi" : "Figure supprimée");
+      if (ok) status(tracked ? "Image supprimée, en suivi" : "Image supprimée");
     });
   }
 
@@ -8635,19 +9877,19 @@
     e.preventDefault();
     const idx = Number(p.dataset.idx);
     if (!fig || fig.idx !== idx || fig.index !== index) figSelect(idx, index); else figCaret();
-    figArm(e);
+    figGrab(e);
   });
   figLayer.addEventListener("mousedown", (e) => {
     if (e.button !== 0 || secondary(e) || !fig) return;
     const t = e.target               ;
     const h = t.closest             (".fg-h");
     e.preventDefault();
-    if (h) figArm(e, h.dataset.h || "br");
-    else if (t.closest(".fg-cap") && !t.closest("button")) figArm(e);
+    if (h) figSize(e, h.dataset.h );
+    else if (t.closest(".fg-cap") && !t.closest("button")) figGrab(e);
   });
   figCap.addEventListener("click", (e) => {
-    const b = (e.target               ).closest             ('[data-act="more"]');
-    if (b) figMenu(b);
+    const b = (e.target               ).closest             ("button");
+    if (b?.dataset.align) figAlign(b.dataset.align); else if (b?.dataset.act === "wrap") wrapMenu(b); else if (b) figMenu(b);
   });
   // Un clic ailleurs dans la page ou la marge la lâche.
   document.addEventListener("mousedown", (e) => {
@@ -8656,18 +9898,22 @@
     if (figChipAt(t) || t.closest("#figui,.menu,.pop,#bub,#toast")) return;
     figClear();
   });
-  // Clavier : Échap lâche, ⌥↑ ⌥↓ déplacent, ⌫ supprime ; toute autre touche
-  // rend la main au curseur.
+  // Clavier : Échap lâche, ⌥↑ ⌥↓ déplacent, ⌫ supprime ; dans le texte, les
+  // flèches la portent. Toute autre touche rend la main au curseur.
+  const PUSH                                   = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   document.addEventListener("keydown", (e) => {
     if (!fig || e.isComposing) return;
-    if (figDrag) {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); figEnd(true); }
-      return;
-    }
     const t = e.target                      ;
     if (openMenu || (t && t !== paper && t !== document.body && !figLayer.contains(t))) return;
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); figClear(); hideBubble(); placeCaret(); return; }
+    if (PUSH[e.code] && !mod && !e.shiftKey && figFloat()) {
+      e.preventDefault();
+      e.stopPropagation();
+      const [x, y] = PUSH[e.code], far = e.altKey ? 1 : 6;
+      figPush(x * far, y * far);
+      return;
+    }
     if (e.altKey && !mod && !e.shiftKey && (e.code === "ArrowUp" || e.code === "ArrowDown")) {
       e.preventDefault();
       e.stopPropagation();
@@ -8680,181 +9926,187 @@
     placeCaret();
   }, true);
 
-  // ------------------------------------------------- équation en LaTeX
-  // Un clic sur une équation (ou Entrée quand elle est sélectionnée) ouvre sa
-  // source LaTeX : aperçu KaTeX pendant la frappe, Remplacer (⌘↵) écrit la
-  // nouvelle équation Word native, en suivi si le Suivi est allumé.
+  // ------------------------------------------------- équations
+  // Une équation s'écrit dans la page, à sa place (docx_equation.ts) : on
+  // l'ouvre d'un clic, ou d'Entrée quand elle est choisie, et on en ajoute une
+  // au curseur. Le document ne change qu'à la fin, d'un seul geste : l'équation
+  // finie se montre aussitôt, comme un tableau qu'on insère.
+  const EQ_KEY = MAC ? "⌃=" : "⌥=";
   const eqChip = (t                    )                     => {
     const el = t instanceof Element ? t.closest(".chip.eq")                       : null;
     return el && paper.contains(el) && !el.classList.contains("del") && !el.dataset.del ? el : null;
   };
-  const eqPop = document.createElement("div");
-  eqPop.className = "pop eqpop";
-  eqPop.id = "eqpop";
-  eqPop.setAttribute("role", "dialog");
-  eqPop.setAttribute("aria-labelledby", "eqH");
-  // Variante B « Ligne » (Thierry, 2026-11-16) : l'aperçu en haut, « en
-  // suivi » en gris à sa droite, un champ d'une ligne et une coche. Pas de
-  // bouton Annuler : Échap ou un clic à côté ; les touches en gris dessous.
-  eqPop.innerHTML = `<span class="eq-vh" id="eqH"></span>
-    <div class="eq-top"><div class="eq-prev" id="eqPrev" aria-hidden="true"></div><span class="eq-tag" id="eqTag">en suivi</span></div>
-    <div class="eq-row"><textarea class="eq-src" id="eqSrc" rows="1" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Source LaTeX" aria-describedby="eqErr"></textarea><button type="button" class="eq-ok" id="eqOk" title="Remplacer (⌘↵)" aria-label="Remplacer">${ic("check", 14)}</button></div>
-    <div class="eq-err" id="eqErr" role="alert"></div>
-    <div class="eq-hint" aria-hidden="true">⌘↵ remplace · Échap annule</div>`;
-  document.body.appendChild(eqPop);
-  const eqSrc = eqPop.querySelector("#eqSrc")                       ;
-  const eqPrev = eqPop.querySelector("#eqPrev")               ;
-  const eqErr = eqPop.querySelector("#eqErr")               ;
-  const eqOk = eqPop.querySelector("#eqOk")                     ;
+  /** Les équations d'un paragraphe, sans celles qui sont barrées. */
+  const eqsIn = (idx        ) => Array.from(paraNode(idx)?.querySelectorAll             (":scope > .chip.eq") || []).filter((el) => eqChip(el));
+  /** L'équation du document qu'on a ouverte : sa place, dans les paragraphes d'alors. */
 
-  let eqAt                  = null;
-  let eqFrame = 0;
-  /** L'équation `index` du paragraphe `idx` dans la page (après un redessin). */
-  const eqEl = (t          ) => (Array.from(paraNode(t.idx)?.querySelectorAll(":scope > .chip.eq") || [])                 ).filter((e) => !e.classList.contains("del"))[t.index] || null;
-  function previewEq() {
-    eqFrame = 0;
-    const tex = eqSrc.value;
-    eqPrev.classList.remove("bad");
-    if (!katexLib) { eqPrev.textContent = ""; return; }
-    try {
-      // renderToString puis échange : katex.render vide la cible AVANT de
-      // lever, l'aperçu disparaissait à la première accolade ouverte.
-      eqPrev.innerHTML = katexLib.renderToString(decimalComma(tex) || "\\;", { displayMode: true, throwOnError: true, output: "html", strict: "ignore" });
-    } catch {
-      // Frappe en cours : le dernier aperçu valide reste, estompé.
-      eqPrev.classList.add("bad");
+  let eqAt              = null;
+  /** Rouverte une fois après un refus de la base ; au second, on la rend à coller. */
+  let eqBack                  = null;
+  /** Où est en ce moment l'équation qu'on écrit. */
+  function eqSpot()             {
+    if (!eqAt) return sketch && { a: sketch.at, b: { idx: sketch.at.idx, off: sketch.at.off + 1 } };
+    const now = model .paragraphs;
+    if (eqAt.was !== now) { eqAt.sel = selFrom(eqAt.was, now, eqAt.sel); eqAt.was = now; }
+    return eqAt.sel;
+  }
+  /** Son dessin ; rien si elle a disparu, ou si l'agent l'a changée. */
+  function eqNode()                     {
+    const at = eqSpot()?.a, el = at && eqsIn(at.idx).find((x) => Number(x.dataset.off) === at.off);
+    return el && (!eqAt || el.dataset.latex === eqAt.latex) ? el : null;
+  }
+  const rescueEq = (eq             , why        ) => rescue([eq.latex || eq.math.source()], why);
+  const Equation = AtelierDocxEquation.mount({
+    Maths: AtelierDocxMath, mac: MAC, scroller,
+    chip: eqNode,
+    draw: drawOpen,
+    html: (latex, display) => (katexLib ? katexLib.renderToString(latex, { displayMode: display, throwOnError: false, output: "html", strict: "ignore" }) : esc(latex)),
+    resized: () => { const at = eqSpot(); if (at) scheduleLines(at.a.idx); },
+    menu: (at, items, width) => showMenu(at, items, false, width),
+    opened: () => openMenu,
+    shut: () => closeMenu(),
+    icon: (name, size) => ic(name, size),
+    follow: followCaret,
+    done: endEq,
+    lost(eq) {
+      eqAt = null;
+      dropSketch();
+      rescueEq(eq, "L'équation n'est plus dans le document.");
+    },
+  });
+  /** Rang, parmi les équations non barrées du paragraphe, de celle qui commence en `off`. */
+  function eqRank(p      , off        )         {
+    let at = 0, k = 0;
+    for (const g of p.segments) {
+      if (at < off && g.latex !== undefined && !removedSeg(g)) k++;
+      at += segLen(g);
     }
+    return k;
   }
-  function placeEq() {
-    if (!eqAt) return;
-    const el = eqEl(eqAt);
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const w = Math.min(380, innerWidth - 32);
-    eqPop.style.width = `${w}px`;
-    eqPop.style.left = `${Math.round(Math.max(16, Math.min(innerWidth - w - 16, r.left + r.width / 2 - w / 2)))}px`;
-    const h = eqPop.offsetHeight;
-    const below = r.bottom + 8;
-    eqPop.style.top = `${Math.round(below + h > innerHeight - 8 && r.top - 8 - h > 8 ? r.top - 8 - h : Math.min(below, innerHeight - h - 8))}px`;
+  /** La retouche qui écrit cette équation dans `m` : à la place de `from`, sinon à celle de `sel`. */
+  function eqOp(m       , sel     , eq                                     , from             )     {
+    const { a, b } = sel, paragraph = refFor(m, a.idx);
+    if (from) return { op: "replace_math", paragraph, index: eqRank(m.paragraphs[a.idx], a.off), latex: eq.latex, ...(eq.display === from.display ? {} : { display: eq.display }) };
+    return { op: "insert_math", paragraph, at: a.off, latex: eq.latex, display: eq.display, ...(collapsed(sel) ? {} : { over: { to: refFor(m, b.idx), end: b.off } }) };
   }
-  function openEq(el             ) {
-    if (!model || locked()) return;
-    const p = el.closest(".d-p")                      ;
-    if (!p || p.dataset.idx === undefined) return;
-    const idx = Number(p.dataset.idx);
-    const mine = (Array.from(p.querySelectorAll(":scope > .chip.eq"))                 ).filter((e) => !e.classList.contains("del"));
-    const index = mine.indexOf(el);
-    if (index < 0) return;
-    // Numéro dans le document : comme le compte Word, à la lecture.
-    const all = (Array.from(paper.querySelectorAll(".chip.eq"))                 ).filter((e) => !e.classList.contains("del"));
-    const n = all.indexOf(el) + 1;
-    for (const o of Array.from(paper.querySelectorAll(".chip.eq.on"))) o.classList.remove("on");
-    el.classList.add("on");
+  /** Le reste de la page se tait pendant qu'on écrit une équation. */
+  function hush() {
     hideBubble();
-    eqAt = { idx, index, latex: el.dataset.latex || "", display: el.classList.contains("disp"), off: Number(el.dataset.off), len: Number(el.dataset.len) };
-    ($("eqH")               ).textContent = `Équation ${nf(n)}`;
-    ($("eqTag")               ).hidden = !tracked;
-    eqSrc.value = eqAt.latex;
-    eqErr.textContent = "";
-    eqOk.disabled = false;
-    previewEq();
-    if (!katexLib) void loadKatex().then(() => { if (eqAt) previewEq(); });
-    eqPop.classList.add("show");
-    autoSize();
-    placeEq();
-    eqSrc.focus();
-    eqSrc.setSelectionRange(eqSrc.value.length, eqSrc.value.length);
+    closeMenu();
+    hideSelbar();
+    figClear();
   }
-  function autoSize() {
-    eqSrc.style.height = "auto";
-    eqSrc.style.height = `${Math.min(eqSrc.scrollHeight, 160)}px`;
+  function openEq(el             , click                           ) {
+    const idx = Number((el.closest(".d-p")               ).dataset.idx), off = Number(el.dataset.off);
+    editEq({ was: model .paragraphs, sel: { a: { idx, off }, b: { idx, off: off + Number(el.dataset.len) } }, latex: el.dataset.latex , display: el.classList.contains("disp") }, click);
   }
-  /** Ferme la fenêtre ; `back` remet le curseur juste après l'équation. */
-  function closeEq(back         ) {
-    const t = eqAt;
-    if (!t) return;
+  /** Ouvre une équation du document, le curseur où l'on a cliqué. */
+  function editEq(at      , click                           , math           ) {
+    if (waits(() => editEq(at, click, math)) || locked()) return;
+    eqAt = at;
+    if (eqNode()) { hush(); Equation.open({ latex: at.latex, display: at.display, at: click, math }); }
+    if (!Equation.busy) eqAt = null;
+  }
+  /** Ouvre une équation neuve à la place de `sel`, relevée dans les paragraphes `was`. */
+  function newEq(sel     , eq                                                                     , was = model .paragraphs) {
+    if (waits(() => newEq(sel, eq, was))) return;
+    hush();
+    showSketch((m, s) => withEquation(m, s, eq.latex, eq.display), false, selFrom(was, model .paragraphs, sel));
+    if (!sketch) return;
+    Equation.open({ ...eq, fresh: true });
+    if (!Equation.busy) dropSketch();
+  }
+  /** Le passage choisi, sans les blancs du bord, quand il peut devenir une
+   *  équation : court, dans un seul paragraphe, fait de texte et d'équations. */
+  function mathIn({ a, b }     )                                    {
+    if (a.idx !== b.idx || b.off - a.off > 120) return null;
+    const chars = Array.from(virtualText(a.idx));
+    let s = a.off, e = b.off;
+    while (s < e && /\s/.test(chars[s])) s++;
+    while (s < e && /\s/.test(chars[e - 1])) e--;
+    const mid = cutSegs(cutSegs(model .paragraphs[a.idx].segments, s)[1], e - s)[0].filter(segLen);
+    if (!mid.length || !mid.every((g) => g.latex !== undefined || (g.kind === "text" && !/[\t\v]/.test(g.text)))) return null;
+    return { sel: { a: { idx: a.idx, off: s }, b: { idx: a.idx, off: e } }, text: mid.map((g) => g.latex ?? (g.sup ? `^{${g.text}}` : g.sub ? `_{${g.text}}` : g.text)).join("") };
+  }
+  /** « Équation » : une case à remplir au curseur, ou le passage choisi, qui en devient une. */
+  function insertEquation() {
+    if (waits(insertEquation)) return;
+    const sel = pageSel() && writeSel();
+    if (!sel) return;
+    const passage = mathIn(wholeSel(sel)), at = passage?.sel || { a: sel.b, b: sel.b }, p = model .paragraphs[at.a.idx];
+    // Seule dans un paragraphe du corps, elle se centre ; dans une cellule, une note ou une liste, elle reste dans la ligne.
+    newEq(at, { latex: "", display: !p.cell && !p.story && !p.num && cp(p.text) === at.b.off - at.a.off, text: passage?.text });
+  }
+  /** L'équation est finie : la page la montre, le clavier revient au texte, et la base l'écrit. */
+  function endEq(eq             , way             ) {
+    const from = eqAt, spot = eqSpot(), was = model .paragraphs, on = document.activeElement                      ;
     eqAt = null;
-    eqPop.classList.remove("show");
-    for (const o of Array.from(paper.querySelectorAll(".chip.eq.on"))) o.classList.remove("on");
-    if (back) {
+    if (!spot) { rescueEq(eq, "L'équation n'est plus dans le document."); return; }
+    // Un clic dans la page a déjà posé le curseur ; un autre champ garde le clavier.
+    const clicked = way === "away" && on === paper ? readSel() : null, elsewhere = way === "away" && !!on?.matches("input,textarea") && !on.closest("#eqcard,.eq-field");
+    const write = !!eq.latex && !eq.bad && !eq.same, sel = from ? spot : sketch .sel, rest = cp(real().paragraphs[sel.b.idx].text) > sel.b.off;
+    if (write) showSketch((m, s) => withEquation(m, s, eq.latex, eq.display), false, sel);
+    else if (from) repaint(spot.a.idx);
+    else dropSketch();
+    if (clicked) {
+      const to = selFrom(was, model .paragraphs, clicked);
+      setCaret(to.a, collapsed(to) ? undefined : to.b);
+    } else if (!elsewhere) {
+      const first = write ? sketch .at : sel.a, last = write ? { idx: first.idx, off: first.off + 1 } : sel.b;
       paper.focus({ preventScroll: true });
-      setCaret({ idx: t.idx, off: t.off + t.len });
+      if (write || from) setCaret(way === "before" || way === "up" ? first : last); else setCaret(first, collapsed(sel) ? undefined : last);
+      if (way === "up" || way === "down") getSelection() .modify("move", way === "up" ? "backward" : "forward", "line");
+      followCaret();
     }
-  }
-  function submitEq() {
-    const t = eqAt;
-    if (!t || !model || eqOk.disabled) return;
-    const latex = eqSrc.value.trim();
-    if (!latex) { eqErr.textContent = "Équation vide : Annuler pour la garder."; return; }
-    if (latex === t.latex.trim()) { closeEq(true); return; }
-    eqOk.disabled = true;
-    eqErr.textContent = "";
-    const at = { idx: t.idx, off: t.off + t.len };
-    submitFrom({ a: at, b: at }, () => enqueue(async () => {
-      saving(1);
-      try {
-        const r = await api("/docx/op", { path: PATH, revision: model .revision, author, tracked, op: { op: "replace_math", paragraph: ref(t.idx), index: t.index, latex } });
-        land(normalize(r.model), (m) => {
-          if (eqAt === t) closeEq(false);
-          // Curseur après la nouvelle équation (la dernière de ce rang).
-          const p = m.paragraphs[t.idx];
-          let off = 0, after = t.off + t.len;
-          let k = -1;
-          for (const g of p ? p.segments : []) {
-            const removed = g.rev === "del" || g.rev === "moveFrom";
-            if (g.latex !== undefined && !removed && ++k === t.index) { after = off + cp(g.text); break; }
-            off += removed ? 0 : cp(g.text);
-          }
-          return { a: { idx: t.idx, off: after }, b: { idx: t.idx, off: after } };
-        });
-        return true;
-      } catch (e     ) {
-        if (e.status === 409) {
-          try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message suffit */ }
-          if (eqAt === t) eqErr.textContent = "Le document a changé entre-temps : vérifie l'équation, puis Remplacer.";
-        } else if (eqAt === t) {
-          eqErr.textContent = sentence(e.message || String(e));
-        } else status(e.message || String(e), true);
-        if (eqAt === t) eqOk.disabled = false;
-        return false;
-      } finally {
-        saving(-1);
-      }
-    }), () => { if (eqAt === t) eqSrc.focus(); });
-  }
-  eqSrc.addEventListener("input", () => {
-    eqErr.textContent = "";
-    autoSize();
-    if (!eqFrame) eqFrame = requestAnimationFrame(previewEq);
-  });
-  eqPop.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeEq(true); return; }
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitEq(); return; }
-    if (e.key === "Tab") {
-      // Le focus reste dans la fenêtre : champ et coche.
-      const f = [eqSrc, eqOk].filter((x) => !(x                     ).disabled)                 ;
-      const k = f.indexOf(document.activeElement               );
-      e.preventDefault();
-      f[(k + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+    if (eq.bad) rescueEq(eq, `Word n'a pas la commande \\${eq.bad}.`);
+    if (from && !eq.latex) {
+      // Vidée : elle s'efface, comme n'importe quel passage.
+      const gone = () => eraseSel(selFrom(was, model .paragraphs, spot));
+      if (!waits(gone)) gone();
     }
-  });
-  eqOk.addEventListener("click", submitEq);
+    if (!write) return;
+    const trace = tracked, now = readSel(), still = /^(done|after|before)$/.test(way) && now ? spanKey(now) : "";
+    structural(async () => {
+      const at = sketch?.sel;
+      const ok = at && await sendOp(eqOp(real(), at, eq, from), (next, r) => {
+        if (sketch) sketch.done = true;
+        const s = readSel();
+        return s && (spanKey(s) === still ? eqCaret(next, r, eq.display && rest, way) : selFrom(model .paragraphs, next.paragraphs, s));
+      }, trace);
+      if (ok) { eqBack = null; return; }
+      // Lu avant que l'équation s'en aille : le curseur bouge avec elle.
+      const to = sketch?.sel, left = observe() || !!backlog.length;
+      dropSketch();
+      // La base a refusé : l'équation se rouvre telle qu'on l'écrivait, sauf si l'on est passé à autre chose.
+      if (to && eqBack !== eq.math && !left) {
+        eqBack = eq.math;
+        if (from) editEq({ ...from, was: model .paragraphs, sel: to }, undefined, eq.math);
+        else newEq(to, { latex: eq.latex, display: eq.display, math: eq.math });
+      } else rescueEq(eq, "L'équation n'a pas pu s'écrire dans le document.");
+    });
+  }
+  /** Où va le curseur une fois l'équation écrite : contre elle, ou au début de
+   *  la ligne qui la suit quand elle a coupé un texte (`split`). */
+  function eqCaret(m       , r                                      , split         , way             )             {
+    const idx = idxOfRef(m, r.paragraph), p = m.paragraphs[idx];
+    if (!p) return null;
+    let off = 0, len = 0, k = 0;
+    for (const g of p.segments) {
+      if (g.latex !== undefined && !removedSeg(g) && k++ === r.index) { len = segLen(g); break; }
+      off += segLen(g);
+    }
+    const to = way === "before" ? { idx, off } : split && off + len === cp(p.text) && together(p, m.paragraphs[idx + 1]) ? { idx: idx + 1, off: 0 } : { idx, off: off + len };
+    return { a: to, b: to };
+  }
   paper.addEventListener("click", (e) => {
-    const el = eqChip(e.target);
-    if (el) { e.preventDefault(); openEq(el); }
+    const el = e.shiftKey ? null : eqChip(e.target);
+    if (el && !el.classList.contains("open")) { e.preventDefault(); openEq(el, { x: e.clientX, y: e.clientY }); }
   });
-  document.addEventListener("mousedown", (e) => {
-    if (eqAt && !(e.target               ).closest("#eqpop") && !eqChip(e.target)) closeEq(false);
-  });
-  scroller.addEventListener("scroll", () => { if (eqAt) placeEq(); }, { passive: true });
-  window.addEventListener("resize", () => { if (eqAt) placeEq(); });
   /** Équation exactement sélectionnée (Maj+flèche) : Entrée l'ouvre. */
   function selectedEq()                     {
     const sel = readSel();
     if (!sel || collapsed(sel) || sel.a.idx !== sel.b.idx) return null;
-    const p = paraNode(sel.a.idx);
-    const el = p ? (Array.from(p.querySelectorAll(":scope > .chip.eq"))                 ).find((x) => !x.classList.contains("del") && Number(x.dataset.off) === sel.a.off && Number(x.dataset.off) + Number(x.dataset.len) === sel.b.off) : null;
-    return el || null;
+    return eqsIn(sel.a.idx).find((x) => Number(x.dataset.off) === sel.a.off && Number(x.dataset.off) + Number(x.dataset.len) === sel.b.off) || null;
   }
 
   // ------------------------------------------------- citations Zotero
@@ -9582,9 +10834,9 @@
   function toComment()                                               {
     const sel = model && !locked() ? readSel() : null;
     if (!sel) return null;
-    // Un commentaire Word ne couvre pas plus d'un paragraphe.
-    const { idx, off } = sel.a, text = virtualText(idx);
-    const [s, e] = collapsed(sel) ? wordBounds(text, off) : [off, sel.b.idx === idx ? sel.b.off : cp(text)];
+    // Un commentaire Word ne couvre pas plus d'un paragraphe : le premier où quelque chose est choisi.
+    if (!collapsed(sel)) return runRanges(sel)[0] || null;
+    const { idx, off } = sel.a, [s, e] = wordBounds(virtualText(idx), off);
     return s < e ? { idx, s, e } : null;
   }
   // Commenter : un brouillon s'ouvre dans la marge (ou en fenêtre sous le
@@ -9640,7 +10892,7 @@
       if (openMenu && !openTrigger) closeMenu(); else unstack();
       return;
     }
-    const range = selRange(), r = range && selBox(range);
+    const range = selRange(), r = range && (TableUi.box() || selBox(range));
     if (!r) { hideSelbar(); return; }
     // Un double clic dans une modification ouvre sa bulle, puis choisit le mot : la capsule prend la place.
     if (!selbarOn) hideBubble();
@@ -9657,16 +10909,16 @@
     // Son menu ne la suit pas : page défilée, il se ferme.
     if (moved && openTrigger && selbar.contains(openTrigger)) closeMenu();
   }
-  /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un repos.
-   *  D'une cellule à l'autre avec Tab, la cellule choisie est une étape, pas un
-   *  passage ; ce que la recherche a trouvé non plus. */
-  function askSelbar() {
+  /** La sélection a changé : la capsule déjà là suit, sinon elle vient après un
+   *  repos, ou tout de suite (`now`). Une cellule atteinte avec Tab est une étape,
+   *  pas un passage ; ce que la recherche a trouvé non plus. */
+  function askSelbar(now = false) {
     if (stacked !== null) return;
     const at = selRange() && readSel();
     if (!at || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
     tabbed = "";
     if (press) { if (selbarOn || selbarTimer) hideSelbar(); return; }
-    if (selbarOn) { placeSelbar(); return; }
+    if (selbarOn || now) { placeSelbar(); return; }
     clearTimeout(selbarTimer);
     selbarTimer = window.setTimeout(placeSelbar, REST);
   }
@@ -9685,8 +10937,7 @@
     if (!press) return;
     const drag = press.drag;
     press = null;
-    if (!selRange()) return;
-    if (drag) placeSelbar(); else askSelbar();
+    askSelbar(drag);
   };
   for (const end of ["pointerup", "pointercancel", "dragend"]         ) document.addEventListener(end, released, true);
   /** Pose une question à Claude sur le passage choisi, dans la petite boîte du chat. */
@@ -9999,15 +11250,7 @@
 
   let heldNotes         = [];
   let toChatList                                              = [];
-  function segsOf(sel     )         {
-    const out         = [];
-    for (let k = sel.a.idx; k <= sel.b.idx; k++) {
-      const chars = Array.from(virtualText(k));
-      const s = k === sel.a.idx ? sel.a.off : 0, e = k === sel.b.idx ? sel.b.off : chars.length;
-      if (e > s) out.push({ idx: k, was: model .paragraphs, s, e, quote: chars.slice(s, e).join("") });
-    }
-    return out;
-  }
+  const segsOf = (sel     )         => runRanges(sel).map((x) => ({ ...x, was: model .paragraphs, quote: Array.from(virtualText(x.idx)).slice(x.s, x.e).join("") }));
   /** Après une relecture du fichier, le passage retrouve sa place (le texte a
    *  pu bouger dans le paragraphe, ou le paragraphe changer de rang) ; perdu,
    *  il la retrouvera si ses mots reviennent. */
@@ -10469,7 +11712,7 @@
     if (linesFrame || stretch) { chase = true; return; }
     chase = false;
     undoReveal();
-    const r = caretNow();
+    const r = Equation.busy ? Equation.at() : caretNow();
     if (!r) return;
     const host = scroller.getBoundingClientRect();
     const slip = (from        , to        , size        , edge        ) => (from < edge ? from - edge : to > size - edge ? to - size + edge : 0);
@@ -10720,7 +11963,7 @@
     // WebKit efface la sélection quand une rangée de menu prend le clavier : le passage reste peint.
     const held = !own && openMenu && menuBack === paper ? heldSel() : null;
     const range = own || (held && !collapsed(held) ? rangeOf(held) : null);
-    if (range && paper.classList.contains("pg")) {
+    if (!TableUi.paint() && range && paper.classList.contains("pg")) {
       const host = scroller.getBoundingClientRect();
       const top = host.top - 64, bottom = host.bottom + 64;
       const dx = scroller.scrollLeft - host.left, dy = scroller.scrollTop - host.top;
@@ -10835,10 +12078,12 @@
   cardsEl.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "a") draftSelSync(); });
   cardsEl.addEventListener("focusout", () => requestAnimationFrame(() => { if (!bubbleSelAt() && !bubbar.matches(":hover")) bubbar.classList.remove("show"); }));
   document.addEventListener("selectionchange", () => {
+    if (sketch?.loose) return;
     if (document.activeElement === paper) leaveSel();
     // Le curseur change de morceau : ses voisins se réveillent avant que les flèches y mènent.
     const on = chunkOf(getSelection()?.focusNode);
     if (on !== caretIn) { caretIn = on; if (on) wakeNear(); }
+    TableUi.seen();
     placeCaret();
     paintSel();
     // L'IME déplace le curseur en écrivant : on garde le choix jusqu'à la fin.
@@ -11144,7 +12389,6 @@
     if (mod && !e.altKey && e.code === "Digit8") { e.preventDefault(); toggleSigns(); return; }
     if (e.key !== "Escape" || e.defaultPrevented) return;
     if (pop.classList.contains("show")) hidePop();
-    else if (eqAt) closeEq(false);
     else if (bub.classList.contains("show")) hideBubble();
     else if (findOpen()) leaveFind();
     else if (focusKey === "draft") cancelDraft();
@@ -11510,6 +12754,9 @@
   /** Attend que tout ce qui est écrit soit enregistré : une version prend la
    *  place d'un document au repos, et une copie comprend ce qu'on vient de taper. */
   async function quiet(end = performance.now() + 4000)                {
+    // Une équation mal écrite n'arrête pas : elle va dans le presse-papiers.
+    if (!Equation.finish("away")) Equation.finish("away");
+    pushEnd();
     await ship();
     if (!pend.length && !inflight && !structBusy && !composing && !backlog.length) return;
     if (performance.now() > end) throw new Error("des retouches ne sont pas encore enregistrées, réessaie dans un instant");

@@ -32,6 +32,8 @@
 
 
 
+
+
 /** Les paragraphes du corps au rang `from` et après ont avancé de `by`, et leurs tableaux de `tables`. */
 
 /** Les paragraphes [from, to) deviennent [at, end). `shape` : même découpage
@@ -104,7 +106,7 @@ function createDocxModelApi() {
   // ---- delta du serveur
   /** Rejoue un delta (`{base, revision, shift?, paragraphs?: {start, remove,
    *  insert}, labels?: [rang, numéro, en Lecture, en Original][], changes?,
-   *  comments?, notes?, headers?, …}`) sur le modèle dont il part ; `null`
+   *  comments?, tables?, notes?, headers?, …}`) sur le modèle dont il part ; `null`
    *  s'il part d'une autre révision. Ce qui n'est pas touché reste partagé
    *  avec le modèle précédent. */
   function applyDelta(prev     , d     )             {
@@ -138,7 +140,13 @@ function createDocxModelApi() {
         next.paragraphs[k] = link({ ...p, num }, p);
       }
     }
-    for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles"]) {
+    // La forme des tableaux ne cite aucun paragraphe : rien à décaler.
+    if (d.tables) {
+      const list        = prev.tables || [], { start, remove, insert } = d.tables;
+      if (start + remove > list.length) return null;
+      next.tables = [...list.slice(0, start), ...insert, ...list.slice(start + remove)];
+    }
+    for (const key of ["notes", "headers", "authors", "other_parts", "page", "styles", "table_styles"]) {
       if (key in d) next[key] = d[key];
     }
     next.revision = d.revision;
@@ -146,14 +154,18 @@ function createDocxModelApi() {
   }
 
   // ---- ce qui a changé
-  /** Rang où commence chaque bloc : un paragraphe, ou un tableau entier ; puis la fin. */
+  /** Le cadre d'une figure posée à côté du texte ; vide : le paragraphe suit les autres. */
+  const frameOf = (p          ) => (p.frame && !p.cell ? JSON.stringify(p.frame) : "");
+  /** Rang où commence chaque bloc : un paragraphe, un tableau entier, ou une
+   *  figure et sa légende à côté du texte ; puis la fin. */
   function blockStarts(list                     , end        )           {
     const out           = [];
-    let table = -1;
+    let table = -1, frame = "";
     for (let k = 0; k < end; k++) {
-      const c = list[k].cell;
-      if (!c || c[0] !== table) out.push(k);
+      const c = list[k].cell, f = frameOf(list[k]);
+      if (c ? c[0] !== table : !f || f !== frame) out.push(k);
       table = c ? c[0] : -1;
+      frame = f;
     }
     out.push(end);
     return out;
@@ -174,16 +186,21 @@ function createDocxModelApi() {
   }
   /** Ce qui mène des `pn` premiers paragraphes de `P` aux `nn` premiers de
    *  `N`, par blocs entiers et dans l'ordre. Un bloc qui n'a que changé de
-   *  rang n'y est pas ; déplacé, il part d'un endroit et arrive à l'autre. */
-  function hunks(P                     , N                     , pn = P.length, nn = N.length)             {
+   *  rang n'y est pas ; déplacé, il part d'un endroit et arrive à l'autre.
+   *  `sameTable` : le tableau du rang donné, avant puis après, a-t-il gardé sa
+   *  forme (largeurs, fusions, bordures) ? Sinon il se redessine en entier. */
+  function hunks(P                     , N                     , pn = P.length, nn = N.length, sameTable                                        )             {
     const a = blockStarts(P, pn), b = blockStarts(N, nn);
     const A = a.length - 1, B = b.length - 1;
     const shape = (x        , y        ) => {
       const p = a[x], n = b[y], len = a[x + 1] - p;
       if (b[y + 1] - n !== len) return false;
+      const was = len ? P[p].cell : undefined, now = len ? N[n].cell : undefined;
+      if (was && now && sameTable && !sameTable(was[0], now[0])) return false;
       for (let k = 0; k < len; k++) {
         const c = P[p + k].cell, e = N[n + k].cell;
         if (!c !== !e || (c && e && (c[1] !== e[1] || c[2] !== e[2]))) return false;
+        if (frameOf(P[p + k]) !== frameOf(N[n + k])) return false;
         // Une rangée se cache quand tout y est caché : redessinée avec son tableau.
         if (c && (P[p + k].no_read !== N[n + k].no_read || P[p + k].no_original !== N[n + k].no_original)) return false;
       }
@@ -269,5 +286,5 @@ function createDocxModelApi() {
     return a && !/[ivx]/i.test(a[2]) ? a[1] + String.fromCharCode(a[2].charCodeAt(0) + 1) + a[3] : "";
   }
 
-  return { applyDelta, movedRef, movedPara, inStory, rootOf, same, hunks, nextLabel };
+  return { applyDelta, movedRef, movedPara, inStory, rootOf, same, hunks, frameOf, nextLabel };
 }

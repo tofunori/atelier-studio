@@ -29,6 +29,7 @@ import {
   type KatexRenderer,
   type LatexAnnotationsController,
   type LatexCompileLog,
+  type LatexCompileResponse,
   type CompileChipKind,
   type LatexOutlineController,
   type LatexPdfControls,
@@ -53,6 +54,7 @@ import {
   addRecentStudioFile,
   attachEditorSelection,
   createDiskMerge,
+  createDocumentDisk,
   createDocumentSession,
   createDraftKeeper,
   createEditorWrapController,
@@ -64,6 +66,7 @@ import {
   installStudioCommands,
   keys,
   liveContextComments,
+  readReview,
   renderSaveState,
   revealLineRange,
   type StudioDiffController,
@@ -71,7 +74,9 @@ import {
   type StudioDiffJournal,
   type StudioEditor,
   type StudioEditorFactory,
+  type StudioLineFollower,
   type StudioPosition,
+  watchDisk,
 } from "../core";
 
 interface LatexSurfaceEditor extends StudioEditor {
@@ -79,18 +84,13 @@ interface LatexSurfaceEditor extends StudioEditor {
   addKeyMap(map: Record<string, () => unknown>): void;
   onInput(callback: () => void): void;
   addLineClass(line: number, where: string, className: string): void;
-  removeLineClass(line: number, where: string, className: string): void;
+  /** `line` null : partout où cette classe est posée. */
+  removeLineClass(line: number | null, where: string, className: string): void;
   charCoords(position: StudioPosition, mode: "window"): {left: number; top: number; bottom: number};
   somethingSelected(): boolean;
   getGutterElement(): HTMLElement;
   defaultCharWidth(): number;
   clearGutter(gutter: string): void;
-}
-
-interface LatexCodeResponse {
-  text?: string;
-  mtime?: number;
-  error?: string;
 }
 
 interface TexRootResponse {
@@ -198,6 +198,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let pdfCandidates: string[] = [];
   let editor: LatexSurfaceEditor | null = null;
   let session: ReturnType<typeof createDocumentSession> | null = null;
+  let opened = false; // fichier lu, brouillon de secours remis
   let pdfSync: LatexPdfSyncController | null = null;
   let pdfControls: LatexPdfControls | null = null;
   let annotations: LatexAnnotationsController | null = null;
@@ -210,11 +211,11 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let bibCheck: LatexBibCheckController | null = null;
   let reader: LatexReadingController | null = null;
   let marge: LatexReadingMargeController | null = null;
-  let pendingDiffMarks: ReadonlyArray<{kind: string; line: number; text: string}> = [];
+  let pendingDiffMarks: Parameters<LatexReadingController["setDiffMarks"]> = [[], ""];
   let selectionPill: LatexSelectionPillController | null = null;
   let statusBar: StudioStatusBarController | null = null;
   let manuscriptBar: ManuscriptBarController | null = null;
-  let lastCompile: {log: string; ok: boolean} | null = null;
+  let lastCompile: LatexCompileLog | null = null;
   let stateTimer: number | null = null;
   const state = doc.getElementById("state") as HTMLElement;
   const dirtyDot = doc.getElementById("ddot") as HTMLElement;
@@ -352,12 +353,12 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           if (!result.line) return null;
           // un autre fichier du document (\input) : pas une ligne d'ici
           if (!sameSourceFile(result.input, path)) return null;
-          return result.line;
+          return compiledLines ? compiledLines.now(result.line - 1) + 1 : result.line;
         },
         sourceView: async (line) => {
           if (!pdfPath) return null;
           const response = await win.fetch("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({dir: "view", tex: path, pdf: pdfPath, line})});
+            body: JSON.stringify({dir: "view", tex: path, pdf: pdfPath, line: compiledLines ? compiledLines.then(line - 1) + 1 : line})});
           const result = await response.json() as {page?: number; y?: number};
           return result.page ? {page: result.page, y: result.y || 0} : null;
         },
@@ -437,7 +438,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       getPdfPath: () => pdfPath,
       getEditor: () => editor,
       reloadPdf: () => { void loadPdf(); },
-      handleResize: (width) => ensurePdfSync().handleResize(width),
+      handleResize: (width, back) => ensurePdfSync().handleResize(width, back),
       onVisibilityChange: () => reader?.syncMode(),
       postMessage: dependencies.postToHost,
       document: doc,
@@ -445,6 +446,16 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       storage: win.localStorage,
     });
     return pdfControls;
+  };
+  // Le PDF et SyncTeX montrent le texte de la dernière compilation : ses lignes
+  // sont suivies pendant qu'on continue d'écrire.
+  let compiledLines: StudioLineFollower | null = null;
+  // Le PDF qui va s'afficher est celui de notre compilation : ses lignes sont
+  // déjà suivies. Un autre (l'agent a compilé au terminal) repart d'ici.
+  let ownPdfComing = false;
+  const followCompiled = (lines: StudioLineFollower | undefined): void => {
+    compiledLines?.stop();
+    compiledLines = lines ?? null;
   };
   const ensurePdfSync = (): LatexPdfSyncController => {
     if (pdfSync) return pdfSync;
@@ -469,8 +480,11 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       setState,
       document: doc,
       window: win,
-      revealLine: (target, line) => revealLineRange(target, {fromLine: line, margin: 120, focus: true}),
-      openFile: (file, line) => dependencies.postToHost({type: "atelier-open-file", path: file, line}),
+      revealLine: (target, line, ch) => revealLineRange(target, {fromLine: line, ch, margin: 120, focus: true}),
+      openFile: (file, line, ch) => dependencies.postToHost({type: "atelier-open-file", path: file, line, ch}),
+      readFile: (file) => readContextFile(file),
+      lines: {then: (line) => compiledLines?.then(line) ?? line, now: (line) => compiledLines?.now(line) ?? line},
+      onNewDocument: () => { if (!ownPdfComing) followCompiled(editor?.followLines?.()); },
     });
     return pdfSync;
   };
@@ -478,15 +492,23 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let readingContext: ReadingContext = {};
   let readingRoot: string | null = null;
   let readingContextGeneration = 0;
+  const askFile = async (route: "code" | "statfile", file: string): Promise<Record<string, unknown> | null> => {
+    // `AbortSignal.timeout` manque au WebKit de macOS 12.
+    const stop = new AbortController(), timer = win.setTimeout(() => stop.abort(), 5000);
+    try {
+      const response = await win.fetch(`/${route}?path=${encodeURIComponent(file)}`, {signal: stop.signal});
+      return response.ok ? await response.json() : null;
+    } finally {
+      win.clearTimeout(timer);
+    }
+  };
   const readContextFile = createReadingContextReader(async (file) => {
-    const response = await win.fetch(`/code?path=${encodeURIComponent(file)}`, {signal: AbortSignal.timeout(5000)});
-    if (!response.ok) throw new Error(`Lecture impossible : ${file}`);
-    return String((await response.json()).text || "");
+    const reply = await askFile("code", file);
+    if (!reply) throw new Error(`Lecture impossible : ${file}`);
+    return String(reply.text || "");
   }, async file => {
-    const response = await win.fetch(`/statfile?path=${encodeURIComponent(file)}`, {signal: AbortSignal.timeout(5000)});
-    if (!response.ok) return null;
-    const stat = await response.json();
-    return typeof stat.mtime === "number" ? `${stat.mtime}:${stat.size ?? ""}` : null;
+    const stat = await askFile("statfile", file);
+    return typeof stat?.mtime === "number" ? `${stat.mtime}:${stat.size ?? ""}` : null;
   });
   const refreshReadingContext = async (): Promise<void> => {
     if (!readingRoot) return;
@@ -506,7 +528,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     // le dossier de la racine compilée, puis celui du fichier ouvert.
     const directory = (file: string | null | undefined): string | null => file && file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : null;
     reader = createLatexReadingController({
-      getContext: () => ({...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path)].filter((base): base is string => Boolean(base)))]}),
+      getContext: () => ({...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path), ...readingContext.imageFolders ?? []].filter((base): base is string => Boolean(base)))]}),
       openPdfAtLine: (line, destination) => {
         if (destination?.external) {
           setState("hint", `Ce renvoi appartient à ${destination.path.split("/").at(-1)} — ouvre son PDF pour le consulter.`);
@@ -536,7 +558,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       onProseSelection: (selection) => ensureSelectionPill()
         .show(selection.from, selection.to, selection.text, selection.anchor),
       onProseSelectionCleared: () => ensureSelectionPill().hide(),
+      hasProsePill: () => selectionPill?.isOpen() ?? false,
       getAnnotations: () => ensureAnnotations().annotations(),
+      getDraft: () => ensureAnnotations().draft(),
       onAnnotationClick: (id, anchor) => ensureAnnotations().focus(id, anchor),
       // Édition d'un paragraphe depuis la Lecture : même chemin de sauvegarde
       // que ⌘S (rewrap auto compris), pour ne pas laisser un buffer dirty
@@ -551,7 +575,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       storage: win.localStorage,
     });
     // une comparaison déjà ouverte livre ses marques au lecteur qui naît
-    reader.setDiffMarks(pendingDiffMarks);
+    reader.setDiffMarks(...pendingDiffMarks);
     return reader;
   };
   // Marge annotée de la Lecture : le rail vit dans #split, qui ne défile pas —
@@ -603,8 +627,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (!isAutoRewrapEnabled(win.localStorage) || typeof win.__rewrapAll !== "function") return;
     try {
       if (win.__rewrapAll()) {
-        ensureSession().markClean(editor?.getValue() || "");
-        markDirty(false);
+        ensureSession().markClean();
         setState("ok", "rechargé + rewrap (baseline à jour)");
       }
     } catch { /* preserve the external disk version even if formatting fails */ }
@@ -615,11 +638,14 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // Avant (2026-09-11) : « when-clean » attendait ⌘S/compilation, et la
   // sauvegarde rechargeait le disque en jetant les retouches (Thierry).
   const mergeDiskChange = createDiskMerge(() => win.Diff, path);
+  // Ce qui s'enregistre et se compile est toujours le document, même pendant
+  // que l'éditeur en montre une vieille version.
+  const documentText = (): string => diff.documentText() ?? "";
   // Brouillon de secours : le tampon modifié survit au démontage de l'iframe
   // et revient, modifié, à la réouverture (audit 2026-10-18, problème 1).
   const drafts = createDraftKeeper({
     path,
-    getText: () => editor?.getValue() || "",
+    getText: documentText,
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
     isDirty: () => Boolean(session?.state.dirty),
     save: () => save(),
@@ -630,27 +656,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (session) return session;
     if (!path) throw new Error("No file path");
     session = createDocumentSession({
-      read: async () => {
-        const response = await win.fetch(`/code?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as LatexCodeResponse;
-        if (result.error || typeof result.text !== "string") throw new Error(result.error || `HTTP ${response.status}`);
-        return {text: result.text, mtime: Number(result.mtime)};
-      },
-      stat: async () => {
-        const response = await win.fetch(`/statfile?path=${encodeURIComponent(path)}`);
-        const result = await response.json() as {mtime?: number};
-        const mtime = Number(result.mtime);
-        return Number.isFinite(mtime) ? mtime : null;
-      },
-      write: async (text, mtime) => {
-        const response = await win.fetch("/codesave", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path, text, mtime}),
-        });
-        return response.json();
-      },
-      getText: () => editor?.getValue() || "",
+      ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
+      getText: documentText,
+      busy: () => diff.isBusy() || Boolean(editor?.isSelecting?.()),
       applyText: (text) => { if (editor) editor.setValue(text); else initializeEditor(text); },
       externalReload: "when-clean",
       merge: mergeDiskChange,
@@ -664,11 +672,9 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       onEvent: (event) => {
         if (event.kind === "loaded") {
           addRecentStudioFile(path, win.localStorage);
-          markDirty(false);
           csv.activate();
           setState("ok", "loaded");
         } else if (event.kind === "saved") {
-          markDirty(false);
           stickyNotice = false;
           setState("ok", "saved");
           if (event.previousText !== null && event.previousText !== event.snapshot.text) {
@@ -679,7 +685,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           // d'agent — compiler presque tout de suite.
           scheduleAutoCompile(USER_SAVE_COMPILE_DELAY_MS);
         } else if (event.kind === "external-reload") {
-          markDirty(false);
           setState("ok", "version de l'agent rechargée");
           if (event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "external-reload", status: "applied"});
@@ -688,8 +693,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           csv.onDocumentChanged();
           scheduleAutoCompile();
         } else if (event.kind === "external-merge") {
-          const stillDirty = ensureSession().state.dirty;
-          markDirty(stillDirty);
           setState("hint", "version de l'agent fusionnée avec tes retouches");
           if (event.previousText !== event.text) {
             diff.push(event.previousText, event.text, {source: "external-merge", status: "applied"});
@@ -702,7 +705,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           if (event.snapshot && event.previousText != null && event.previousText !== event.snapshot.text) {
             diff.push(event.previousText, event.snapshot.text, {source: "external-conflict", status: "applied"});
           }
-          markDirty(true);
           setState("err", event.message);
         } else if (event.kind === "error") setState("err", event.message);
       },
@@ -715,23 +717,21 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // sans jeter le tampon.
   let pendingGotoLine: string | null = null;
   const revealRequestedLines = (lineParameter: string | null): void => {
-    const match = lineParameter ? /^(\d+)(?:-(\d+))?$/.exec(lineParameter) : null;
+    // « 42 », « 42-45 », ou « 42:17 » : la ligne et la colonne d'un mot.
+    const match = lineParameter ? /^(\d+)(?::(\d+))?(?:-(\d+))?$/.exec(lineParameter) : null;
     if (!match) return;
     const fromLine = Math.max(0, Number.parseInt(match[1] || "1", 10) - 1);
-    const toLine = match[2] ? Number.parseInt(match[2], 10) - 1 : fromLine;
+    const ch = Number.parseInt(match[2] || "0", 10);
+    const toLine = match[3] ? Number.parseInt(match[3], 10) - 1 : fromLine;
     win.setTimeout(() => {
       if (!editor) return;
       if (reader?.isReading() && reader.revealSourceLine(fromLine)) return;
-      revealLineRange(editor, {fromLine, toLine, contextAfter: 3, margin: 120});
+      revealLineRange(editor, {fromLine, ch, toLine, contextAfter: 3, margin: 120});
       for (let line = fromLine; line <= Math.min(toLine, editor.lineCount() - 1); line += 1) {
         editor.addLineClass(line, "background", "cm-line-flash");
       }
-      win.setTimeout(() => {
-        if (!editor) return;
-        for (let line = fromLine; line <= Math.min(toLine, editor.lineCount() - 1); line += 1) {
-          editor.removeLineClass(line, "background", "cm-line-flash");
-        }
-      }, 2600);
+      // Partout : des lignes ajoutées entre-temps ont pu les faire descendre.
+      win.setTimeout(() => editor?.removeLineClass(null, "background", "cm-line-flash"), 2600);
     }, 60);
   };
   win.addEventListener("message", (event) => {
@@ -771,6 +771,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       },
     }) as LatexSurfaceEditor;
     win.cm = editor;
+    followCompiled(editor.followLines?.());
     if (win.__ENGINE === "cm6") win.CodeMirrorPass = editor.Pass;
     editor.on("cursorActivity", () => {
       const cursor = editor!.getCursor();
@@ -798,7 +799,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         ensureSession().markDirty();
         drafts.noteChange();
         ensurePdfSync().noteEdit();
-        markDirty(true);
         stickyNotice = false;
         setState("dirty", "modified");
       }
@@ -913,6 +913,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       }
       csv.onDocumentChanged();
     }
+    opened = true;
     return snapshot;
   };
   const save = async (): Promise<boolean> => {
@@ -922,8 +923,13 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     return ensureSession().save();
   };
 
-  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, line => {
-    if (editor) revealLineRange(editor, {fromLine: line - 1, margin: 120, focus: true});
+  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, ({line, sameFile, source}) => {
+    if (!line) return;
+    if (sameFile) {
+      if (editor) revealLineRange(editor, {fromLine: line - 1, margin: 120, focus: true});
+    } else if (source) {
+      dependencies.postToHost({type: "atelier-open-file", path: source, line});
+    }
   });
   const compileChip = (kind: CompileChipKind, message: string): void => {
     consolePanel.state(kind, message);
@@ -935,7 +941,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   };
   const consoleToggle = (force?: boolean): void => { consolePanel.open(force); };
   const renderCompileLog = (log: LatexCompileLog): void => {
-    lastCompile = {log: log.log, ok: log.ok};
+    lastCompile = log;
     consolePanel.render(log);
   };
   const compileUi = isTex
@@ -943,16 +949,24 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     : null;
   const compileCoordinator = createLatexCompileCoordinator({
     isTex,
-    getText: () => editor?.getValue() || "",
+    getText: documentText,
     isDirty: () => ensureSession().state.dirty,
     save,
     requestCompile: async (force = false) => {
-      const response = await win.fetch("/compile", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, force}),
-      });
-      return response.json();
+      const lines = editor?.followLines?.();
+      let result: LatexCompileResponse | null = null;
+      try {
+        const response = await win.fetch("/compile", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({path, force}),
+        });
+        return result = await response.json() as LatexCompileResponse;
+      } finally {
+        // Échec qui laisse le PDF d'avant : on regarde toujours son texte.
+        if (result && !result.stale) followCompiled(lines);
+        else lines?.stop();
+      }
     },
     requestProgress: async () => {
       const response = await win.fetch(`/compile/progress?path=${encodeURIComponent(path || "")}`);
@@ -972,7 +986,8 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     onCompiled: (response) => {
       if (response.pdf) pdfPath = response.pdf;
       void refreshReadingContext();
-      void loadPdf();
+      ownPdfComing = true;
+      void loadPdf().finally(() => { ownPdfComing = false; });
       channel?.postMessage({t: "compiled"});
       void annotations?.refreshPdfNotes(true);
     },
@@ -1029,34 +1044,29 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   });
   diff = createStudioDiffController({
     individualReview: true,
+    readReview,
     factory: dependencies.diffFactory,
     getEditor: () => editor,
+    getSaved: () => opened ? session?.state.baseline ?? null : null,
     path,
     notify: (message) => setState(/non enregistr|indisponible|a changé|Sauvegarde tes/.test(message) ? "err" : "ok", message),
     // La vue Lecture masque l'éditeur : sans ce relais, une comparaison
     // ouverte depuis la Lecture ne montrait rien du tout. Et sans le TAMPON,
     // une comparaison ouverte AVANT le premier passage en Lecture publiait
     // vers un lecteur inexistant — puis plus jamais (vécu 2026-08-16).
-    onMarks: (marks) => { pendingDiffMarks = marks; reader?.setDiffMarks(marks); },
+    onMarks: (...marks) => { pendingDiffMarks = marks; reader?.setDiffMarks(...marks); },
     // ⌥↓/⌥↑ en Lecture : suivre le changement dans la PROSE (l'éditeur est
     // masqué, le faire défiler ne montrerait rien) + compteur en barre d'état.
     onNavigate: (line, index, total) => {
       if (!reader?.isReading()) return false;
       return reader.revealChange(line, index, total);
     },
+    shownLines: () => reader?.shownLines() ?? null,
     restoreText: async (text) => {
-      if (!path) return false;
-      const currentSession = ensureSession();
-      const response = await win.fetch("/codesave", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, text, mtime: currentSession.state.mtime}),
-      });
-      const result = await response.json() as LatexCodeResponse;
-      if (result.error || !Number.isFinite(Number(result.mtime))) return false;
-      currentSession.acceptSaved({text, mtime: Number(result.mtime)}, true);
-      markDirty(false);
+      if (!path || !await ensureSession().replace(text)) return false;
       setState("ok", "version restaurée");
+      // Le PDF montrait encore le passage refusé.
+      scheduleAutoCompile();
       return true;
     },
     enableSelectionQuote: true,
@@ -1122,24 +1132,24 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       excerpt = lastCompile.log.split("\n").slice(-120).join("\n");
       if (excerpt.length > 6000) excerpt = excerpt.slice(-6000);
     }
+    // Le journal ne dit pas toujours l'erreur (« Nothing to do » quand rien n'a
+    // changé depuis l'échec) ; la liste, si.
+    const problems = lastCompile.issues.slice(0, 20).map((issue) => {
+      const place = issue.line && issue.name ? `${issue.name}, l. ${issue.line} : ` : "";
+      return `- ${place}${issue.message}\n`;
+    });
     dependencies.postToHost({
       type: "atelier-add-to-chat",
-      text: `Log de compilation LaTeX (${lastCompile.ok ? "réussie" : "ÉCHEC"}) — ${filename || "document.tex"} :\n\`\`\`\n${excerpt}\n\`\`\``,
+      text: `Log de compilation LaTeX (${lastCompile.ok ? "réussie" : "ÉCHEC"}) — ${filename || "document.tex"} :\n${problems.join("")}\`\`\`\n${excerpt}\n\`\`\``,
     });
     const button = doc.getElementById("tlChat") as HTMLElement;
     const previous = button.innerHTML;
     button.title = "Ajouté au brouillon du chat";
     win.setTimeout(() => { button.innerHTML = previous; }, 1400);
   };
-  (doc.getElementById("tlBody") as HTMLElement).addEventListener("click", (event) => {
-    const target = (event.target as Element | null)?.closest<HTMLElement>(".tl-jump");
-    if (!target || !editor) return;
-    revealLineRange(editor, {fromLine: Number.parseInt(target.dataset.l || "1", 10) - 1, margin: 120, focus: true});
-  });
   state.style.cursor = "pointer";
   state.addEventListener("click", () => {
-    const panel = doc.getElementById("texlog") as HTMLElement;
-    if ((doc.getElementById("tlBody") as HTMLElement).textContent) panel.classList.toggle("open");
+    if (lastCompile?.log) consoleToggle();
   });
   const buildButton = doc.getElementById("build") as HTMLElement;
   buildButton.title = "Compiler (⇧ clic : tout recompiler)";
@@ -1183,10 +1193,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   createLatexToolbarLayout({document: doc, window: win, storage: win.localStorage, kind: isTex ? "tex" : isBib ? "bib" : "code"});
 
   if (!isTex) configureNonTexCompatibility();
-  win.setInterval(() => {
-    if (win.document.hidden) return; // onglet masqué : aucune sonde
-    if (editor && !diff.isBusy()) void ensureSession().pollOnce();
-  }, 2000);
+  watchDisk(win, () => { if (editor) void ensureSession().pollOnce(); });
   if (path && isPdfMode) {
     doc.body.classList.add("pdfmode");
     setState("hint", "clic dans le PDF → ligne source dans l'éditeur");

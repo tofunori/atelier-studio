@@ -263,6 +263,18 @@ fn notes_en_tetes_et_pieds_se_retouchent_comme_le_corps() {
     assert!(!d.part("word/footnotes.xml").unwrap().unwrap().contains("commentRangeStart"));
 }
 
+#[test]
+fn entree_au_debut_d_une_note_laisse_son_numero_en_tete() {
+    for tracked in [false, true] {
+        let mut d = open("christophe");
+        apply(&mut d, &op(json!({"op": "split", "paragraph": "n1.p0", "at": 0})), tracked, &sig("Thierry")).unwrap();
+        let x = d.part("word/footnotes.xml").unwrap().unwrap();
+        let lines: Vec<&str> = x.split("</w:p>").skip(2).collect();
+        assert!(lines[0].contains("<w:footnoteRef/>") && !lines[0].contains("Seuil") && lines[1].contains("Seuil"), "{x}");
+        assert_eq!(d.model().unwrap().notes[0].paragraphs.len(), 2);
+    }
+}
+
 /// Position (en caractères) et longueur du premier segment qui répond à `f`.
 fn seg(d: &mut atelier_docx::Docx, f: impl Fn(&atelier_docx::model::Segment) -> bool) -> (String, usize, usize) {
     let m = d.model().unwrap();
@@ -354,10 +366,10 @@ fn inserer_une_note_et_une_figure() {
     png.extend_from_slice(&1200u32.to_be_bytes());
     png.extend_from_slice(&600u32.to_be_bytes());
     png.extend_from_slice(&[8, 6, 0, 0, 0]);
-    let mut o = op(json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "figures/albedo.png", "alt": "Albédo 2019"}));
-    assert!(apply(&mut d, &o, false, &me).is_err());
-    o.load_images(&mut |p| { assert_eq!(p, "figures/albedo.png"); Ok(png.clone()) }).unwrap();
-    let r = apply(&mut d, &o, false, &me).unwrap();
+    let mut raw = json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "figures/albedo.png", "alt": "Albédo 2019"});
+    assert!(apply(&mut d, &op(raw.clone()), false, &me).is_err());
+    atelier_docx::picture::fill(&mut raw, &mut |p| { assert_eq!(p, "figures/albedo.png"); Ok(png.clone()) }).unwrap();
+    let r = apply(&mut d, &op(raw), false, &me).unwrap();
     let rel = r["id"].as_str().unwrap().to_string();
     let mut d = reopen(&d);
     let m = d.model().unwrap();
@@ -377,9 +389,9 @@ fn effacer_sa_propre_figure_ou_note_en_suivi_ne_laisse_pas_de_trace() {
     let mut d = open("christophe");
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 10, 8, 6, 0, 0, 0]);
-    let mut o = op(json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "f.png"}));
-    o.load_images(&mut |_| Ok(png.clone())).unwrap();
-    apply(&mut d, &o, true, &claude).unwrap();
+    let mut raw = json!({"op": "insert_image", "paragraph": "p2", "at": 0, "path": "f.png"});
+    atelier_docx::picture::fill(&mut raw, &mut |_| Ok(png.clone())).unwrap();
+    apply(&mut d, &op(raw), true, &claude).unwrap();
     // Un autre auteur ne l'efface pas : il refuse l'ajout.
     let e = apply(&mut d, &op(json!({"op": "replace_range", "paragraph": "p2", "start": 0, "end": 1, "with": ""})), true, &me).unwrap_err();
     assert!(e.0.contains("ajouté en suivi par Claude"), "{}", e.0);
@@ -430,18 +442,18 @@ fn lignes_en_suivi_et_colonnes_de_tableau() {
     let c = cells(&mut d);
     assert_eq!(c.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["Z3", "0,41"]);
 
-    // Colonnes : directement, la largeur partagée.
+    // Colonnes : directement. Le tableau grandit jusqu'à la largeur du texte.
     apply(&mut d, &op(json!({"op": "insert_column", "paragraph": "p6"})), true, &me).unwrap();
     let c = cells(&mut d);
     assert_eq!(c.iter().map(|x| x.1).collect::<Vec<_>>(), [[0, 0, 0], [0, 0, 1], [0, 0, 2]]);
     let x = d.part("word/document.xml").unwrap().unwrap();
-    assert!(x.contains(r#"<w:gridCol w:w="2250"/><w:gridCol w:w="2250"/><w:gridCol w:w="4500"/>"#), "{x}");
+    assert!(x.contains(r#"<w:gridCol w:w="3120"/><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/>"#), "{x}");
     apply(&mut d, &op(json!({"op": "insert", "paragraph": "p7", "at": 0, "with": "n"})), false, &me).unwrap();
     // La colonne de Christophe porte un suivi : on ne la supprime pas.
     assert!(apply(&mut d, &op(json!({"op": "delete_column", "paragraph": "p6"})), true, &me).is_err());
     apply(&mut d, &op(json!({"op": "delete_column", "paragraph": "p7"})), true, &me).unwrap();
     let x = reopen(&d).part("word/document.xml").unwrap().unwrap();
-    assert!(x.contains(r#"<w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>"#), "{x}");
+    assert!(x.contains(r#"<w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>"#), "{x}");
     assert_eq!(cells(&mut d).len(), 2);
 }
 

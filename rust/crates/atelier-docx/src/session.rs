@@ -723,7 +723,7 @@ fn recount(a: &Para, b: &Para, rank: usize) -> Option<Value> {
 /// ensemble. Leur numéro de liste peut compter autrement ([`recount`]).
 fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
     // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
-    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure } = a;
+    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure, frame } = a;
     let caption = |p: &Option<crate::figure::FigureBlock>| p.as_ref().map(|f| f.caption.clone());
     *para_id == b.para_id
         && *text == b.text
@@ -738,6 +738,7 @@ fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
         && *mark == b.mark
         && *look == b.look
         && *shapes == b.shapes
+        && *frame == b.frame
         && match (caption(figure), caption(&b.figure)) {
             (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by, tables }),
             (x, y) => x == y,
@@ -760,13 +761,14 @@ fn splice<T: Serialize>(b: &[T], [start, remove, insert]: [usize; 3]) -> Value {
 }
 
 /// Delta du modèle `a` (révision `base`) au modèle `b` : les listes longues
-/// en plages à remplacer, le reste en entier quand il change. Quand des
-/// paragraphes s'ajoutent ou s'en vont, `shift` (`{from, by, tables}`) dit de
-/// combien avancent les rangs qui suivent, partout où ils sont cités : les
-/// paragraphes eux-mêmes, la légende d'une figure, les suivis et les
-/// commentaires ; et ceux des tableaux. `labels` recompte de même les listes : un titre numéroté de
-/// plus change le numéro de tous les suivants, pas leur texte. Une Entrée au
-/// début d'une thèse tient ainsi en quelques Ko.
+/// (paragraphes, suivis, commentaires, tableaux) en plages à remplacer, le
+/// reste en entier quand il change. Quand des paragraphes s'ajoutent ou s'en
+/// vont, `shift` (`{from, by, tables}`) dit de combien avancent les rangs qui
+/// suivent, partout où ils sont cités : les paragraphes eux-mêmes, la légende
+/// d'une figure, les suivis et les commentaires ; et ceux des tableaux.
+/// `labels` recompte de même les listes : un titre numéroté de plus change le
+/// numéro de tous les suivants, pas leur texte. Une Entrée au début d'une
+/// thèse tient ainsi en quelques Ko.
 pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, base: &str) -> Value {
     let mut d = json!({"base": base, "revision": b.revision});
     let by = b.paragraphs.len() as isize - a.paragraphs.len() as isize;
@@ -795,6 +797,9 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     if let Some(s) = span(&a.changes, &b.changes, change, change) {
         d["changes"] = splice(&b.changes, s);
     }
+    if let Some(s) = span(&a.tables, &b.tables, |x, y| x == y, |x, y| x == y) {
+        d["tables"] = splice(&b.tables, s);
+    }
     let comment = |x: &Comment, y: &Comment| {
         let Comment { id, author, initials, date, text, parent, done, paragraph, quote } = x;
         *id == y.id && *author == y.author && *initials == y.initials && *date == y.date && *text == y.text && *parent == y.parent && *done == y.done
@@ -817,6 +822,9 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     }
     if a.page != b.page {
         d["page"] = json!(b.page);
+    }
+    if a.table_styles != b.table_styles {
+        d["table_styles"] = json!(b.table_styles);
     }
     if styles_a != styles_b {
         d["styles"] = styles_b.clone();
@@ -853,7 +861,10 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
             }
         }
     }
-    for key in ["paragraphs", "changes", "comments"] {
+    if d.get("tables").is_some() && m.get("tables").is_none() {
+        m["tables"] = json!([]);
+    }
+    for key in ["paragraphs", "changes", "comments", "tables"] {
         if let Some(s) = d.get(key) {
             let list = m.get_mut(key)?.as_array_mut()?;
             let start = s.get("start")?.as_u64()? as usize;
@@ -876,7 +887,7 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
             }
         }
     }
-    for key in ["notes", "headers", "authors", "other_parts", "page", "styles"] {
+    for key in ["notes", "headers", "authors", "other_parts", "page", "styles", "table_styles"] {
         if let Some(v) = d.get(key) {
             m[key] = v.clone();
         }
