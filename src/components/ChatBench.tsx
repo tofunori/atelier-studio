@@ -1335,12 +1335,23 @@ export function ChatBench() {
   const [liveElapsed, setLiveElapsed] = useState(0);
   useEffect(() => {
     if (!isLive) return;
-    const started = Date.now();
-    // Boucle : le cycle recommence toutes les 27 s pour pouvoir observer le
-    // scénario complet sans devoir recharger la page au bon moment.
-    const id = window.setInterval(() => setLiveElapsed((Date.now() - started) % 27000), 80);
-    return () => window.clearInterval(id);
-  }, [isLive]);
+    let id: number | undefined;
+    const play = () => {
+      window.clearInterval(id);
+      const started = Date.now();
+      // Boucle : le cycle recommence toutes les 27 s pour pouvoir observer le
+      // scénario complet sans devoir recharger la page au bon moment.
+      id = window.setInterval(() => setLiveElapsed((Date.now() - started) % 27000), 80);
+    };
+    // « -attente » : l'essai regarde l'attente aussi longtemps qu'il veut, puis
+    // lance l'horloge lui-même.
+    if (hash.includes("-attente")) window.addEventListener("chatbench-play", play);
+    else play();
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("chatbench-play", play);
+    };
+  }, [isLive, hash]);
   // #chatbench-relecteur[-encours|-rien] : les relectures arrivent comme en
   // vrai, par l'événement que App relaie depuis le serveur.
   const relecture = key !== "relecteur" ? null : hash.includes("-encours") ? "encours" : hash.includes("-rien") ? "rien" : "relecteur";

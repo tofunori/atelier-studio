@@ -1,7 +1,8 @@
 // La pensée d'un agent, de son premier mot à la relecture (2026-12-23). Le
 // banc montrait quatre défauts : en direct, la ligne restait figée sur ses
 // premiers mots ; avec Codex, la pensée finie s'écrivait deux fois, ses titres
-// se répétaient en rangées, et les « ** » du markdown s'affichaient.
+// se répétaient en rangées, et les « ** » du markdown s'affichaient. Depuis le
+// 2026-12-24, ses mots se lisent sous « Réflexion », pas sur la ligne.
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent } from "@testing-library/react";
 
@@ -21,15 +22,17 @@ vi.mock("./lib/notify", () => ({
 
 import { installAppHarness, mountApp, openThread, push, pushEvent, relaunch, selectThread, sent, serverMeta, settle, THREAD_A, type } from "./test/appHarness";
 import { flushMicrotasks, type FakeWS } from "./test/fixtures/sidecar";
+import { t } from "./lib/i18n";
 
 installAppHarness();
 
 const attendre = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); await flushMicrotasks(4); });
 
-/** Les lignes du travail qui disent une pensée, dans l'ordre du fil. */
+/** Les lignes du travail, dans l'ordre du fil. */
 const lignes = () => [...document.querySelectorAll<HTMLElement>(".activity-cluster > .ui-activity")]
-  .filter((ligne) => ligne.querySelector(".ui-activity-icon[data-activity-icon='thinking']"))
   .map((ligne) => ligne.querySelector(".ui-activity-label")?.textContent ?? "");
+/** La pensée qui s'écrit, sous sa ligne : trois lignes dont la fin se voit. */
+const fenetres = () => [...document.querySelectorAll(".activity-thought-live")].map((texte) => texte.textContent?.trim() ?? "");
 /** Le texte des pensées ouvertes. */
 const corps = () => [...document.querySelectorAll(".activity-thought-body")].map((texte) => texte.textContent?.trim() ?? "");
 const ouvrir = async () => {
@@ -47,9 +50,15 @@ const deplierLeTour = async () => {
   });
   await attendre(100);
 };
-/** Les rangées du travail, dans l'ordre où on les lit. */
-const travail = () => [...document.querySelectorAll<HTMLElement>(".activity-action-list > *")]
-  .map((rangee) => rangee.querySelector(".activity-thought-preview, .tool-output-name")?.textContent ?? rangee.textContent ?? "");
+/** Les rangées du travail, dans l'ordre où on les lit, chaque pensée ouverte. */
+const travail = async () => {
+  await act(async () => {
+    document.querySelectorAll(".activity-thought-head[aria-expanded='false']").forEach((tete) => fireEvent.click(tete));
+    await flushMicrotasks(4);
+  });
+  return [...document.querySelectorAll<HTMLElement>(".activity-action-list > *")]
+    .map((rangee) => rangee.querySelector(".activity-thought-body, .tool-output-name")?.textContent?.trim() ?? rangee.textContent ?? "");
+};
 const fois = (texte: string, morceau: string) => texte.split(morceau).length - 1;
 
 /** Un tour joué par le serveur, de l'accusé du message à sa fin : ce qu'il
@@ -89,21 +98,21 @@ async function relire(utils: { unmount: () => void }, journal: unknown[]) {
 }
 
 describe("la pensée en direct", () => {
-  it("se lit au fil de son arrivée, dans la ligne comme dans le corps", async () => {
+  it("se lit au fil de son arrivée, sous sa ligne comme dans le corps", async () => {
     const { sock } = await mountApp();
     await openThread(sock);
     const agent = await tour(sock, "claude", "explique le bilan de masse");
     const debut = "Je pèse les deux méthodes. La première suit la neige au sol, bande par bande, et demande des mesures que nous n'avons pas pour tous les glaciers de la région. ";
     await agent.pense(debut);
     await attendre(400);
-    expect(lignes()).toHaveLength(1);
-    expect(lignes()[0]).toContain("Je pèse les deux méthodes.");
+    expect(lignes()).toEqual([t("chat.thinking")]);
+    expect(fenetres()).toEqual([debut.trim()]);
     await ouvrir();
+    expect(fenetres()).toEqual([]);
     await agent.pense("Elle reste la plus sûre quand le terrain est instrumenté, ce qui est le cas ici sur quatre bassins.\n\n");
     await agent.pense("La seconde part des images et tient mieux compte de l'albédo.");
     await attendre(1500);
-    // la ligne dit où l'agent en est, pas où il a commencé
-    expect(lignes()).toEqual(["La seconde part des images et tient mieux compte de l'albédo."]);
+    expect(lignes()).toEqual([t("chat.thinking")]);
     expect(corps()).toHaveLength(1);
     expect(corps()[0]).toContain("Je pèse les deux méthodes.");
     expect(corps()[0]).toContain("La seconde part des images");
@@ -117,7 +126,7 @@ describe("la pensée en direct", () => {
     await attendre(400);
     expect(lignes()).toEqual([]);
     await agent.pense("Je relis la question.");
-    expect(lignes()).toEqual(["Je relis la question."]);
+    expect(fenetres()).toEqual(["Je relis la question."]);
   });
 
   it("garde son corps ouvert et entier quand la pensée se termine", async () => {
@@ -169,8 +178,9 @@ describe("la pensée de Codex", () => {
 
     await pense(agent, premiere);
     await attendre(1500);
-    // en direct : une seule pensée, sa ligne porte le titre en cours
-    expect(lignes()).toEqual(["Plan de la correction"]);
+    // en direct : une seule pensée, une seule ligne
+    expect(lignes()).toEqual([t("chat.thinking")]);
+    expect(fenetres()).toHaveLength(1);
     await ouvrir();
     await attendre(1500);
     const [enDirect] = corps();
@@ -182,8 +192,8 @@ describe("la pensée de Codex", () => {
 
     await finit(agent, premiere);
     await attendre(1500);
-    // finie, elle rend la ligne à ce qui suit et garde son texte ouvert dessous
-    expect(lignes()).toEqual([]);
+    // finie, elle garde sa ligne et son texte ouvert dessous
+    expect(lignes()).toHaveLength(1);
     expect(corps()).toHaveLength(1);
     for (const { titre, texte } of premiere) {
       expect(fois(corps()[0], titre)).toBe(1);
@@ -191,7 +201,8 @@ describe("la pensée de Codex", () => {
     }
 
     await agent.commande("cmd-1", "npm test");
-    expect(travail()).toEqual(["Lecture du réducteur · Plan de la correction", expect.stringContaining("npm test")]);
+    // l'outil qui la suit a la sienne
+    expect(lignes()).toEqual([t("chat.thinking"), "Running tests"]);
     expect(corps()).toHaveLength(1);
     await pense(agent, seconde);
     await finit(agent, seconde);
@@ -200,12 +211,12 @@ describe("la pensée de Codex", () => {
     await agent.garde({ kind: "done", ok: true, result: "", stopped: false });
     await attendre(500);
     await deplierLeTour();
-    const attendu = ["Lecture du réducteur · Plan de la correction", expect.stringContaining("npm test"), "Relecture des essais"];
-    expect(travail()).toEqual(attendu);
+    const attendu = [enDirect, expect.stringContaining("npm test"), "Relecture des essaisJe vérifie les deux ordres."];
+    expect(await travail()).toEqual(attendu);
 
     await relire(utils, agent.journal);
     await deplierLeTour();
-    expect(travail()).toEqual(attendu);
+    expect(await travail()).toEqual(attendu);
   });
 });
 
@@ -223,14 +234,14 @@ describe("la pensée relue", () => {
     await agent.garde({ kind: "done", ok: true, result: "", stopped: false });
     await attendre(500);
     await deplierLeTour();
-    const enDirect = travail();
+    const enDirect = await travail();
     expect(enDirect).toEqual([
       "Je cherche les deux sorties.", expect.stringContaining("compare_0"),
       "Les écarts viennent de la neige.", expect.stringContaining("compare_1"),
     ]);
     await relire(utils, agent.journal);
     await deplierLeTour();
-    expect(travail()).toEqual(enDirect);
+    expect(await travail()).toEqual(enDirect);
   });
 
   // Grok, Kimi, OpenCode et Antigravity pensent en écrivant : la pensée et la
@@ -246,13 +257,13 @@ describe("la pensée relue", () => {
     await agent.garde({ kind: "thinking", text: "Le ton est juste, mais la fin traîne." });
     await agent.garde({ kind: "text", text: "Le style est sobre. La fin gagnerait à être coupée." });
     await attendre(1500);
-    expect(lignes()).toEqual(["Le ton est juste, mais la fin traîne."]);
+    expect(lignes()).toEqual([t("chat.thinking")]);
     await agent.garde({ kind: "done", ok: true, result: "", stopped: false });
     await attendre(500);
     await deplierLeTour();
-    expect(travail()).toEqual(["Le ton est juste, mais la fin traîne."]);
+    expect(await travail()).toEqual(["Le ton est juste, mais la fin traîne."]);
     await relire(utils, agent.journal);
     await deplierLeTour();
-    expect(travail()).toEqual(["Le ton est juste, mais la fin traîne."]);
+    expect(await travail()).toEqual(["Le ton est juste, mais la fin traîne."]);
   });
 });

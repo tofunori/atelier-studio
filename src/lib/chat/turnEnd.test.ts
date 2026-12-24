@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { setLanguage, t } from "../i18n";
-import { failureText, isStoppedTerminal, needsLogin, type TurnEnd } from "./turnEnd";
+import type { AgentEvent } from "../ws";
+import { failureText, isStoppedTerminal, needsLogin, stoppedAfterMs, type TurnEnd } from "./turnEnd";
 
 beforeAll(() => setLanguage("fr"));
 
@@ -39,5 +40,27 @@ describe("la fin d'un tour", () => {
     for (const text of ["Author not found in refs.bib", "Le fichier authors.csv est vide", "Usage limit reached"]) {
       expect(needsLogin(text)).toBe(false);
     }
+  });
+});
+
+describe("le temps d'une réponse arrêtée", () => {
+  const ask = (ts?: number) => ({ kind: "user", text: "Trace.", ts }) as AgentEvent;
+  const said = { kind: "text", text: "Je lis.", ts: 2_000 } as AgentEvent;
+  const stop = done({ ok: false, stopped: true, ts: 13_000 });
+
+  it("compte depuis la question, pas depuis un message ajouté en cours de route", () => {
+    expect(stoppedAfterMs([ask(1_000), said, ask(9_000), stop], 3)).toBe(12_000);
+  });
+
+  it("ne remonte pas à la réponse d'avant", () => {
+    expect(stoppedAfterMs([ask(1_000), done({ ts: 4_000 }), ask(10_000), said, stop], 4)).toBe(3_000);
+  });
+
+  it("ne dit rien d'une réponse réussie, en échec, ou sans heures", () => {
+    expect(stoppedAfterMs([ask(1_000), done({ ts: 5_000 })], 1)).toBeNull();
+    expect(stoppedAfterMs([ask(1_000), error("Quota épuisé.", { ts: 5_000 })], 1)).toBeNull();
+    expect(stoppedAfterMs([ask(), stop], 1)).toBeNull();
+    expect(stoppedAfterMs([ask(1_000), done({ ok: false, stopped: true })], 1)).toBeNull();
+    expect(stoppedAfterMs([ask(1_000), said], 1)).toBeNull();
   });
 });

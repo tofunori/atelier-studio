@@ -8,13 +8,16 @@ test('live activity stays in the transcript tail and shows above the composer at
   test.setTimeout(45000);
   await page.setViewportSize({ width: 700, height: 560 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.goto('/#chatbench-livestream');
+  // Le banc attend : la première phrase ne dure que 260 ms une fois lancé.
+  await page.goto('/#chatbench-livestream-attente');
   const status = page.locator('.messages .active-turn-tail [role=status]');
   await expect(status).toBeVisible();
   await expect(page.locator('.chat-activity-dock')).toHaveCount(0);
   await expect(page.locator('.active-turn-tail .stop-hint')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Interrompre', exact: true })).toHaveCount(1);
-  await expect(page.locator('.turn-activity-glyph')).toBeVisible();
+  // Rien de précis à dire : les grains seuls, la phrase aux lecteurs d'écran.
+  await expect(page.locator('.active-turn-tail .turn-activity-glyph')).toBeVisible();
+  await expect(page.locator('.active-turn-tail .sr-only[role=status]')).toHaveText('En attente du modèle…');
   // Le temps du TOUR vit à côté du bouton Arrêter (refonte 2026-10-18) ; les
   // rangées du fil ne portent que la durée de leur propre action.
   await expect(page.locator('.active-turn-tail .turn-activity-elapsed')).toHaveCount(0);
@@ -30,16 +33,15 @@ test('live activity stays in the transcript tail and shows above the composer at
   await expect(glyph.locator('.tg-layer').first()).toHaveCSS('animation-duration', '16s');
   await expect(glyph.locator('.tg-wave .tg-dot').first()).toHaveCSS('animation-duration', '1.6s');
   await expect(glyph.locator('.tg-still')).toBeHidden();
-  await expect(status).toHaveCSS('font-size', '13px');
-  await expect(status).toHaveCSS('font-weight', '400');
-  await expect(status).toHaveCSS('animation-name', 'label-sweep');
-  await expect(status).toHaveCSS('animation-duration', '1.6s');
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('chatbench-play')));
 
   const messages = page.locator('.messages');
   const distanceToEnd = () => messages.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
   const checkAboveComposer = async () => {
-    await expect(status).toBeVisible();
-    const box = (await status.boundingBox())!;
+    // La ligne elle-même : sa phrase peut n'être que pour les lecteurs d'écran.
+    const line = page.locator('.messages .active-turn-tail .turn-tail-row, .activity-cluster.is-active .ui-activity-trigger').last();
+    await expect(line).toBeAttached();
+    const box = (await line.boundingBox())!;
     const composer = (await page.locator('.composer').boundingBox())!;
     expect(box.y + box.height).toBeLessThanOrEqual(composer.y);
     expect(box.y).toBeGreaterThan(0);
@@ -77,13 +79,11 @@ test('live activity stays in the transcript tail and shows above the composer at
   await expect.poll(distanceToEnd).toBeLessThanOrEqual(2);
   await checkAboveComposer();
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(page.locator('.turn-activity-glyph .tg-moving').first()).toBeHidden();
-  await expect(page.locator('.turn-activity-glyph .tg-still').first()).toBeVisible();
-  await expect(status).toHaveCSS('animation-name', 'none');
-  await expect(status).not.toHaveCSS('color', 'rgba(0, 0, 0, 0)');
+  await expect(page.locator('.active-turn-tail .tg-moving').first()).toBeHidden();
+  await expect(page.locator('.active-turn-tail .tg-still').first()).toHaveCSS('display', 'inline');
 });
 
-test('tool disclosures keep readable sizing, a chevron in place of the icon on hover, and keyboard access', async ({ page }) => {
+test('tool disclosures keep readable sizing, a chevron after the name on hover, and keyboard access', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 760 });
   await page.goto('/#chatbench-slottransition');
   const trigger = page.locator('.ui-activity-trigger').first();
@@ -92,10 +92,9 @@ test('tool disclosures keep readable sizing, a chevron in place of the icon on h
   // Une étape = une ligne, aussi haute que les rangées qu'elle ouvre.
   await expect(trigger).toHaveCSS('min-height', '28px');
   // Entre deux outils, les trois grains tiennent la place de l'icône.
-  await expect(trigger.locator('.ui-activity-icon svg.turn-activity-glyph')).toHaveCSS('width', '15px');
-  // Variante A « rangées calmes » (2026-11-14) : le chevron n'a plus de
-  // colonne. Caché au repos, il prend la place de l'icône de tête au survol,
-  // au focus et à l'ouverture ; la durée, elle, se cale au bord droit.
+  await expect(trigger.locator('.ui-activity-icon svg.turn-activity-glyph')).toHaveCSS('width', '14px');
+  // « Lignes reliées » (2026-12-24) : la durée et le chevron suivent le nom.
+  // Le chevron se montre au survol, au focus et à l'ouverture ; l'icône reste.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.mouse.move(2, 2);
   const icon = trigger.locator('.ui-activity-icon');
@@ -104,19 +103,16 @@ test('tool disclosures keep readable sizing, a chevron in place of the icon on h
   await expect(icon).toHaveCSS('opacity', '1');
   const iconBox = (await icon.boundingBox())!;
   const chevronBox = (await chevron.boundingBox())!;
-  expect(Math.abs(iconBox.x + iconBox.width / 2 - (chevronBox.x + chevronBox.width / 2))).toBeLessThanOrEqual(1);
+  const label = (await trigger.locator('.ui-activity-label').boundingBox())!;
   expect(Math.abs(iconBox.y + iconBox.height / 2 - (chevronBox.y + chevronBox.height / 2))).toBeLessThanOrEqual(1);
-  const row = (await trigger.boundingBox())!;
+  // 12 px de fondu au bout du libellé, 8 px d'air : tout se tient.
   const meta = trigger.locator('.ui-activity-meta');
-  if (await meta.isVisible()) {
-    const metaBox = (await meta.boundingBox())!;
-    expect(Math.abs(row.x + row.width - 8 - (metaBox.x + metaBox.width))).toBeLessThanOrEqual(1);
-    const label = (await trigger.locator('.ui-activity-label').boundingBox())!;
-    expect(label.x + label.width).toBeLessThanOrEqual(metaBox.x + 1);
-  }
+  const before = await meta.isVisible() ? (await meta.boundingBox())! : { x: label.x + label.width - 12, width: 0 };
+  expect(before.x - (label.x + label.width - 12)).toBeLessThanOrEqual(8);
+  expect(chevronBox.x - (before.x + before.width)).toBeLessThanOrEqual(8);
   await trigger.hover();
   await expect(chevron).toHaveCSS('opacity', '1');
-  await expect(icon).toHaveCSS('opacity', '0');
+  await expect(icon).toHaveCSS('opacity', '1');
   await trigger.focus();
   await page.keyboard.press('Enter');
   await expect(trigger).toHaveAttribute('aria-expanded', 'true');
@@ -146,13 +142,13 @@ test('short action labels end before the fade, including accented final letters'
         range.selectNodeContents(el);
         const content = range.getBoundingClientRect();
         const box = el.getBoundingClientRect();
-        // Une durée vide ne réserve plus de colonne : le bord droit du contenu la remplace.
+        // Une durée vide ne réserve pas de colonne : le chevron la suit.
         const meta = el.parentElement!.querySelector('.ui-activity-meta')!.getBoundingClientRect();
-        const edge = el.parentElement!.getBoundingClientRect().right - 8;
-        return { textEnd: content.right, fadeStart: box.right - 16, metaStart: meta.width ? meta.left : edge };
+        const next = el.parentElement!.querySelector('.tool-tick')!.getBoundingClientRect();
+        return { textEnd: content.right, fadeStart: box.right - 12, metaStart: meta.width ? meta.left : next.left };
       }, text);
       expect(geometry.textEnd).toBeLessThanOrEqual(geometry.fadeStart + 1);
-      expect(geometry.metaStart - geometry.textEnd).toBeGreaterThanOrEqual(8);
+      expect(geometry.metaStart - geometry.textEnd).toBeGreaterThanOrEqual(5);
     }
   }
 });

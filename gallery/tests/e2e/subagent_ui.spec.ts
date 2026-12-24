@@ -48,8 +48,15 @@ test('Atelier subagents keep one group, open reports and settle without duplicat
  await page.setViewportSize({width:390,height:800});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await page.setViewportSize({width:1000,height:760});
- // Même grille que les rangées d'action du fil : durée, état et chevron alignés.
- expect(await page.locator('.agent-row').evaluateAll(rows=>rows.every(row=>getComputedStyle(row).display==='grid'&&getComputedStyle(row).gridTemplateColumns.split(' ').length===5))).toBe(true);
+ // Même ligne que les rangées d'action du chat (« Lignes reliées ») : icônes et
+ // noms alignés, puis durée, état et chevron à la suite du nom, sans trou.
+ const lines=await page.locator('.agent-row').evaluateAll(rows=>rows.map(row=>{
+  const boxes=[...row.children].map(part=>part.getBoundingClientRect()).filter(box=>box.width>0);
+  return {height:row.getBoundingClientRect().height,icon:boxes[0].left,name:boxes[1].left,gaps:boxes.slice(1).map((box,i)=>Math.round(box.left-boxes[i].right))};
+ }));
+ expect(new Set(lines.map(line=>`${line.height} ${line.icon} ${line.name}`)).size).toBe(1);
+ expect(lines[0].height).toBe(28);
+ for(const line of lines)for(const gap of line.gaps){expect(gap).toBeGreaterThanOrEqual(0);expect(gap).toBeLessThanOrEqual(8);}
  const workingColors=await page.locator('.agent-row[data-agent-status="working"]').evaluate(row=>({description:getComputedStyle(row.querySelector('.agent-row-name')).color,indicator:getComputedStyle(row.querySelector('.tool-status')).color}));
  expect(workingColors.description).not.toBe(workingColors.indicator);
  expect(errors).toEqual([]);

@@ -489,9 +489,19 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Cause** : dans l'essai. Le banc `#chatbench-livestream` joue un tour à
   l'heure réelle, et la pensée remplace la phrase animée après 260 ms. Sur une
   machine chargée, l'essai regarde trop tard.
-- **Statut** : cause identifiée. À corriger en laissant l'essai lancer lui-même
-  l'horloge du banc.
-- **Propriétaire** : le fil du chat (proposé). **Échéance** : à sa reprise.
+- **Statut** : corrigé le 2026-12-24. Le banc `#chatbench-livestream-attente`
+  reste sur l'attente jusqu'à ce que l'essai lance l'horloge
+  (`chatbench-play`).
+
+### `rust/crates/atelier-providers` — `initialization_timeout_closes_unready_connection_and_recovers`
+
+- **Vu** : job 159526808196 (PR #315, `verify`), le 2026-12-24.
+- **Symptôme** : « Codex n'a pas répondu à temps (initialize) » à la reprise.
+- **Cause** : l'essai. Il attend exprès deux secondes qu'un faux Codex muet soit
+  abandonné, puis laissait ces mêmes deux secondes au suivant pour démarrer
+  Python. Sur une machine chargée, c'est trop court.
+- **Statut** : corrigé le 2026-12-24. La reprise a trente secondes. Preuve, avec
+  un Python qui met 2,3 s à démarrer : la même erreur avant, réussi après.
 
 ### `src/components/BrowserTab.test.tsx` — « importe les favoris de Vivaldi sans doublon et dit combien » (Vitest)
 

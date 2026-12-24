@@ -207,6 +207,10 @@ const JAMAIS_AU_JOURNAL = new Set<AgentEvent["kind"]>(["streaming", "thinking_li
 
 const sansBlancs = (text: string) => text.replace(/\s+/gu, "");
 
+function finishedThought(ev: Extract<AgentEvent, { kind: "thinking" }>, startedAt?: number): AgentEvent {
+  return { kind: "thinking", text: ev.text, ...(startedAt != null && { startedAt }), ts: stamp(ev), meta: ev.meta };
+}
+
 /** Pose une pensée finie à la place de ses morceaux live, ou rend faux si elle
  * n'en a aucun. Une pensée arrive en plusieurs morceaux quand autre chose
  * s'écrit au milieu : une réponse (Kimi, Grok, OpenCode et Antigravity pensent
@@ -221,14 +225,16 @@ function settleThinking(list: AgentEvent[], ev: Extract<AgentEvent, { kind: "thi
     .filter((index) => index === enCours || texte.includes(sansBlancs((list[index] as typeof ev).text)));
   if (!morceaux.length) return false;
   const [dernier] = morceaux;
-  let place = morceaux[morceaux.length - 1];
+  const premier = morceaux[morceaux.length - 1];
+  let place = premier;
   for (let index = dernier - 1; index > place; index -= 1) {
     if (JAMAIS_AU_JOURNAL.has(list[index].kind)) continue;
     // les morceaux au-dessus de cette rangée vont disparaître : elle remonte
     place = index + 1;
     break;
   }
-  const row: AgentEvent = { kind: "thinking", text: ev.text, ts: stamp(ev), meta: ev.meta };
+  // Un serveur plus ancien ne dit pas quand elle a commencé : ses morceaux, si.
+  const row = finishedThought(ev, ev.startedAt ?? (list[premier] as typeof ev).ts);
   if (morceaux.length === 1) {
     putHistoryRow(list, place, row, replay);
     return true;
@@ -711,7 +717,7 @@ function reduceHarnessEventInto(list: AgentEvent[], ev: AgentEvent, replay?: His
       putHistoryRow(next, idx, { ...item, text: collerPensee(item.text, ev.text), glued: gluedIds(item), meta: ev.meta ?? item.meta }, replay);
       return next;
     }
-    putHistoryRow(next, next.length, { kind: "thinking", text: ev.text, ts: stamp(ev), meta: ev.meta }, replay);
+    putHistoryRow(next, next.length, finishedThought(ev, ev.startedAt), replay);
     return next;
   }
 

@@ -608,7 +608,7 @@ export const MD_COMPONENTS = {
   img: MarkdownImage,
   pre: PreBlock,
   table: (props: any) => (
-    <div className="md-table"><table>{props.children}</table></div>
+    <div className="md-table"><table data-even={props["data-even"]} style={props.style}>{props.children}</table></div>
   ),
   p: (props: any) => {
     const ref = lonePassageRef(props.children);

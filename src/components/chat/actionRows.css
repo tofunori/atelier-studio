@@ -1,0 +1,104 @@
+/* Les rangées d'une étape (outil, réflexion, fichier, sous-agent) sont la même
+   ligne que l'étape qui les ouvre (« B · Lignes reliées », Thierry 2026-12-24) :
+   icône de 14 px, nom, durée et état collés au nom, chevron au survol. Ni fond
+   ni cadre : seuls le texte et le chevron répondent. */
+.activity-action-list { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.activity-action-list > :is(.tool-output, .ui-activity, .tool) { margin: 0; width: 100%; min-width: 0; }
+.tool-output.is-compact .tool-output-head, .activity-thought-head, .edit-line-head, .agent-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; margin: 0; padding: 4px 0;
+  border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-muted);
+  font: inherit; line-height: 20px; text-align: left; cursor: pointer; }
+.activity-thought, .edit-line, .agent-item { --activity-icon-size: 14px; min-width: 0; color: var(--text-muted);
+  font-size: var(--chat-activity-font-size, 13px); }
+/* Ouvertes sous la ligne d'une étape, elles baissent d'un ton. */
+.ui-activity-detail .activity-action-list :is(.tool-output, .activity-thought, .edit-line, .tool) { font-size: var(--fs-m); }
+@media (max-width: 650px), (pointer: coarse) {
+  .tool-output.is-compact .tool-output-head, .activity-thought-head, .edit-line-head, .agent-row { min-height: 44px; }
+}
+
+/* Le nom, et ce qu'il vise en mono. Trop long, il se coupe avant la durée. */
+.tool-output.is-compact .tool-output-name, .activity-thought-name, .edit-line-file, .agent-row-name {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: inherit; transition: color var(--motion-fast) ease; }
+.edit-line-verb { flex: none; white-space: nowrap; }
+.tool-output.is-compact .tool-output-target { margin-left: 8px; color: var(--text-muted);
+  font-family: var(--code-font); font-size: var(--fs-m); }
+:is(.tool-output.is-compact .tool-output-head, .activity-thought-head, .edit-line-head, .agent-row):is(:hover, [aria-expanded="true"]) {
+  color: var(--text-secondary); }
+
+/* Durée, compte et état : à la suite du nom. Une colonne vide ne réserve rien. */
+.tool-output.is-compact .tool-duration, .activity-thought-head > .tool-duration,
+.agent-row > .tool-duration, .edit-line-head > .edit-line-counts { flex: none; margin-left: -2px; font-size: var(--fs-m); }
+.tool-output.is-compact .tool-duration::before, .activity-thought-head > .tool-duration::before,
+.agent-row > .tool-duration::before, .edit-line-head > .edit-line-counts::before {
+  content: "·"; margin-right: 6px; color: var(--text-disabled); }
+.edit-line-head > .edit-line-counts { gap: 6px; }
+.edit-line-head > .edit-line-counts::before { margin-right: 0; }
+.tool-output.is-compact .tool-status, .agent-row > .tool-status { flex: none; height: 12px; color: var(--text-muted); }
+:is(.tool-output.is-compact, .activity-thought-head, .agent-row) :is(.tool-status, .tool-duration):empty { display: none; }
+.tool-output.is-compact.failed .tool-duration { color: var(--status-error); }
+
+/* Le chevron suit la ligne ; il se montre au survol, au focus et à l'ouverture. */
+:is(.tool-output.is-compact .tool-output-head, .activity-thought-head, .edit-line-head, .agent-row) > .tool-tick {
+  flex: none; width: 12px; height: 12px; color: var(--text-muted); opacity: 0; }
+:is(.tool-output.is-compact .tool-output-head, .activity-thought-head, .edit-line-head, .agent-row):is(:hover, :focus-visible, [aria-expanded="true"]) > .tool-tick {
+  opacity: 1; }
+
+/* États : le gris dit « rien à faire », le rouge « à vous de voir ». Un appel
+   sans succès que l'agent a rattrapé, refusé ou interrompu s'éteint et dit
+   pourquoi en clair ; seul l'échec qui arrête le travail garde du rouge, son
+   point à la place de l'icône et sa raison dessous. */
+.tool-output.is-compact.is-soft .tool-output-icon { color: var(--text-disabled); }
+.tool-output-why { color: var(--text-muted); }
+.tool-output-why::before { content: "·"; margin: 0 4px; }
+.tool-output-reason { margin: -4px 0 4px 22px; min-width: 0; color: var(--status-error); font-size: var(--fs-m);
+  line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Anneau d'une action en cours : la seule boucle d'une rangée d'outil à plat.
+   1 s par tour, coupé sous reduced-motion. */
+.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring { animation: ui-spin var(--motion-spin) linear infinite; }
+
+/* Un avis du CLI, une vieille action sans détail : même marge, texte entier. */
+.activity-action-list > .tool { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; line-height: 20px; }
+.activity-action-list > .tool > :is(.tool-tick, .chat-notice-icon) { flex: 0 0 14px; margin: 4px 0; }
+
+/* Le détail d'une rangée commence sur la colonne de son nom. */
+.activity-thought-body { max-width: 46em; margin: 0 0 8px 22px; font-size: var(--fs-m); line-height: 20px;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-output.is-compact :is(.tool-output-body, .tool-query-chips) { margin: 0 0 8px 22px; }
+/* La commande et sa sortie, dans une seule boîte. */
+.tool-sheet { position: relative; min-width: 0; overflow: hidden; border-radius: var(--radius-control); background: var(--bg-side); }
+.tool-output .tool-sheet > pre { max-height: 160px; margin: 0; padding: 8px 40px 8px 12px; overflow: auto;
+  border: 0; border-radius: 0; background: none; color: var(--text-muted); font: var(--fs-m)/18px var(--code-font);
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-output .tool-sheet > .tool-sheet-in { color: var(--text-secondary); }
+.tool-sheet > .tool-sheet-in + pre { padding-top: 0; }
+.tool-sheet > .is-command::before { content: "$ "; color: var(--text-muted); user-select: none; }
+.tool-sheet pre code.hljs { display: block; padding: 0; background: transparent; }
+.tool-sheet > .tool-sheet-copy { position: absolute; top: 4px; right: 4px; opacity: 0; transition: opacity var(--motion-fast) ease; }
+.tool-sheet:is(:hover, :focus-within) > .tool-sheet-copy { opacity: 1; }
+
+/* Sous-agents : la ligne de synthèse, puis une rangée par agent. */
+.agent-activity-group { min-width: 0; }
+.agent-activity-group > .ui-activity { --activity-icon-size: 14px; width: 100%; max-width: none; margin: 0; }
+.agent-activity-group > .ui-activity > .ui-activity-trigger { min-height: 28px; padding-block: 4px; line-height: 20px; }
+/* Pas d'anneau de focus sur l'en-tête (choix verrouillé par l'e2e subagent_ui) :
+   le texte et le chevron le disent. */
+.agent-activity-group .ui-activity-trigger:focus-visible { outline: none; }
+.agent-activity-group .ui-activity-trigger:focus-visible .ui-activity-label { color: var(--text-primary); }
+.agent-row.ui-rowbtn:focus-visible { outline: none; box-shadow: none; color: var(--text-primary); }
+.agent-group-note { margin-left: 8px; color: var(--text-muted); }
+.agent-group-rows { display: flex; flex-direction: column; gap: 0; }
+.agent-row-icon { display: inline-flex; flex: none; width: 14px; height: 14px; color: var(--text-muted); }
+.agent-row-icon > svg { display: block; width: 14px; height: 14px; }
+.agent-row[data-agent-status="working"] { color: var(--text-secondary); }
+.agent-row-type { margin-left: 8px; color: var(--text-muted); font-size: var(--fs-m); }
+.agent-row[data-agent-status="failed"] :is(.tool-duration, .tool-status) { color: var(--status-error); }
+/* Ce que fait l'agent en cours : une ligne, alignée sur le nom de la rangée. */
+.agent-row-live { margin: -4px 0 4px 22px; min-width: 0; color: var(--text-muted);
+  font-size: var(--fs-m); line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-activity-state .tool-run-ring, .tool-status .tool-run-ring { animation: none; }
+  .tool-output.is-compact .tool-output-name, .activity-thought-name, .edit-line-file, .agent-row-name,
+  .tool-sheet > .tool-sheet-copy { transition: none; }
+}

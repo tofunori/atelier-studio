@@ -342,12 +342,13 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     await waitFor(() => expect(messages.scrollTop).toBe(1600));
   });
 
-  it("scroll : pendant un travail éloigné du bas, le bouton montre trois points", () => {
-    renderUi(<Chat {...chatProps({ events: makeTurnEvents(), workingSince: FIXED_TS })} />);
+  it("scroll : pendant un travail éloigné du bas, le bouton montre les grains du chat", () => {
+    const writing = makeTurnEvents().filter((event) => event.kind !== "done");
+    renderUi(<Chat {...chatProps({ events: writing, workingSince: FIXED_TS })} />);
     defile(finDuFil(), 100);
 
     expect(document.querySelector(".ui-scroll-to-bottom")).toHaveAttribute("data-active", "true");
-    expect(document.querySelector(".ui-scroll-to-bottom [data-slot=\"spinner\"]")).toBeTruthy();
+    expect(document.querySelector(".ui-scroll-to-bottom .turn-activity-glyph")).toBeTruthy();
   });
 
   it("markdown, code et liens fichier conservent leur rendu", () => {

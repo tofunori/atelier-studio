@@ -108,17 +108,16 @@ describe("fuseApprovals", () => {
 });
 
 describe("rangées d'action : bloc serré et chevron au survol", () => {
-  const css = readFileSync("src/App.css", "utf8");
+  const css = readFileSync("src/components/chat/actionRows.css", "utf8");
   it("les actions d'une étape se touchent, rangées de 28 px", () => {
     expect(css).toMatch(/\.activity-action-list \{[^}]*gap: 0;/);
-    expect(css).toMatch(/\.activity-action-list \.tool-output-head \{ min-height: 28px; padding-block: 4px; \}/);
+    expect(css).toMatch(/\.tool-output\.is-compact \.tool-output-head, [^{]*\{[^}]*min-height: 28px;[^}]*padding: 4px 0;/);
   });
   it("le chevron est masqué au repos, visible au survol, au focus clavier et rangée ouverte", () => {
-    // Variante A (2026-11-14) : le chevron n'a plus de colonne, il se pose
-    // sur celle de l'icône de tête, qui s'efface quand il se montre.
-    expect(css).toMatch(/\.tool-output\.is-compact \.tool-output-head > \.tool-tick, \.activity-thought-head > \.tool-tick \{\s*grid-column: 1;[^}]*opacity: 0;/);
-    expect(css).toContain(".tool-output.is-compact .tool-output-head:is(:hover, :focus-visible) > .tool-tick");
-    expect(css).toContain(".tool-output.is-compact.open .tool-output-head > .tool-tick");
-    expect(css).toMatch(/\.tool-output\.is-compact \.tool-output-head:is\(:hover, :focus-visible\) > \.tool-output-icon,[^{]*\{ opacity: 0; \}/);
+    // Il suit le nom et ne remplace plus l'icône (« Lignes reliées », 2026-12-24).
+    const heads = String.raw`:is\(\.tool-output\.is-compact \.tool-output-head, [^)]*\)`;
+    expect(css).toMatch(new RegExp(String.raw`${heads} > \.tool-tick \{[^}]*opacity: 0;`));
+    expect(css).toMatch(new RegExp(String.raw`${heads}:is\(:hover, :focus-visible, \[aria-expanded="true"\]\) > \.tool-tick \{\s*opacity: 1;`));
+    expect(css).not.toMatch(/\.tool-output-icon[^{]*\{[^}]*opacity: 0/);
   });
 });

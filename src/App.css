@@ -361,26 +361,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 /* 40 px de marge, dont 8 dans la rangée : la liste coupe ce qui dépasse d'une
    rangée, et le fond d'une ligne survolée ou ouverte dépasse de 8 px. */
 .messages { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 32px; }
-/* Sous la barre d'onglets (languette d'un seul tenant, 2026-11-09) : le texte
-   qui défile s'efface sur 16 px au lieu d'être coupé net sous l'onglet actif.
-   Un voile du fond du panneau, pas un masque : rien à recomposer pendant le
-   stream. Au repos il ne couvre que le rembourrage haut du fil (24 px). */
-[data-panel-id="chat"] .timeline-scroll-wrap::before { content: ""; position: absolute; inset: 0 0 auto; height: 16px;
-  z-index: 1; pointer-events: none; background: linear-gradient(to bottom, var(--bg), transparent); }
-/* Même voile en bas : une ligne ne se coupe plus net au-dessus du composeur. */
-[data-panel-id="chat"] .timeline-scroll-wrap::after { content: ""; position: absolute; inset: auto 0 0; height: 16px;
-  z-index: 1; pointer-events: none; background: linear-gradient(to top, var(--bg), transparent); }
 .messages.is-first-turn-settling { visibility: hidden; }
-.timeline-virtual-row { position: relative; max-width: var(--chat-col, 760px); width: calc(100% - 16px); margin: 0 auto; padding-bottom: 12px; }
-/* Rythme des tours (2026-12-22) : 40 px AVANT le message qui ouvre un tour,
-   24 px entre lui et sa réponse. Un tour se lit alors comme un seul bloc. Les
-   actions du message (heure, copier, modifier…) paraissent dans ces 24 px au
-   survol : elles ne réservent plus de rangée vide. */
-.timeline-virtual-row.opens-turn { padding-top: 28px; padding-bottom: 24px; }
-.timeline-virtual-row.opens-turn.is-first { padding-top: 0; }
-/* Le statut vivant garde le rythme des autres rangées : la phrase d'attente se
-   tient déjà où l'étape écrira sa ligne, et rien ne descend quand le premier
-   outil arrive (2026-12-23). */
 /* Géométrie verrouillée du fil (plan 066, L3). LegendList positionne déjà
    chaque ligne en `position: absolute` avec `contain: paint layout style`
    (@legendapp/list/react.js) et mesure chacune : content-visibility
@@ -391,42 +372,9 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    documenté, cf. plan 066 note (3)). La position du fil a un seul maître,
    lib/chat/readerScroll.ts : l'ancrage natif du navigateur s'y ajouterait. */
 .messages { overflow-anchor: none; }
-/* Sous-agents : une grappe comme celles des actions (maquette 2026-10-18,
-   piste A) — rangée de synthèse .ui-activity, puis une rangée par agent sur
-   la grille du fil : icône · mission · durée (56 px) · état (12 px) · chevron. */
-.agent-activity-group { min-width: 0; }
-.agent-activity-group > .ui-activity { width: 100%; max-width: none; margin: 0; }
-/* Pas d'anneau de focus sur l'en-tête (choix déjà verrouillé par l'e2e
-   subagent_ui) : le focus clavier prend le fond de survol. */
-.agent-activity-group .ui-activity-trigger:focus-visible { outline: none;
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
-.agent-group-note { margin-left: 8px; color: var(--text-muted); }
-.agent-group-rows { display: flex; flex-direction: column; gap: 4px; }
-.agent-item { min-width: 0; }
-.agent-row { display: grid; grid-template-columns: 15px minmax(0, 1fr) 56px 12px 12px; align-items: center; column-gap: 8px;
-  width: calc(100% + 16px); min-height: 36px; margin: 0 -8px; padding: 8px; border-radius: var(--radius-control);
-  color: var(--text-secondary); text-align: left; transition: background-color var(--motion-fast) ease; }
-.agent-row:hover, .agent-row.ui-rowbtn:focus-visible { outline: none; box-shadow: none;
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
-.agent-row-icon { display: inline-flex; width: 14px; height: 14px; color: var(--text-muted); }
-.agent-row-icon > svg { display: block; width: 14px; height: 14px; }
-.agent-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
-.agent-row:hover .agent-row-name, .agent-row[data-agent-status="working"] .agent-row-name { color: var(--text-primary); }
-.agent-row-type { margin-left: 8px; color: var(--text-muted); font-size: var(--fs-m); }
-.agent-row .tool-duration { justify-self: end; }
-.agent-row .tool-status { justify-content: center; width: 12px; height: 12px; }
-.agent-row > .tool-tick { width: 12px; height: 12px; color: var(--text-disabled); }
-.agent-row[data-agent-status="working"] :is(.tool-duration, .tool-status) { color: var(--text-secondary); }
-.agent-row[data-agent-status="failed"] :is(.tool-duration, .tool-status) { color: var(--status-error); }
-/* Ce que fait l'agent en cours : une ligne, alignée sur le texte de la rangée. */
-.agent-row-live { margin: -4px 0 4px 23px; padding-right: 88px; min-width: 0; color: var(--text-muted);
-  font-size: var(--fs-m); line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-state-icon[data-agent-status="working"] { color: var(--accent-text); }
 .agent-state-icon[data-agent-status="failed"] { color: var(--status-error); }
 .agent-state-icon, .agent-glyph { flex-shrink: 0; color: var(--text-muted); }
-/* agent au travail : anneau STATIQUE à l'accent — la seule boucle d'un tour
-   est celle de la ligne vivante (CHAT-04 / TRANS-07) */
-@media (prefers-reduced-motion: reduce) { .agent-row { transition: none; } }
 /* Sous-agent lu à la place du chat (2026-10-19) : couvre le fil et le
    compositeur, restés montés dessous pour garder la position de lecture. */
 .subagent-view { position: absolute; inset: 0; z-index: 70; display: flex; flex-direction: column;
@@ -536,10 +484,10 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .codeblock { margin: 8px 0 12px;
   border-radius: var(--r-m); overflow: hidden; background: var(--bg-side); }
 .codeblock-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  min-height: 28px; padding: 8px 8px 4px 12px; }
+  min-height: 36px; padding: 0 4px 0 12px; }
 .codeblock-lang { font-size: var(--fs-s); font-family: var(--code-font); color: var(--text-muted); }
 /* plafond commun des longs contenus (GAP-28) : le bloc défile chez lui */
-.codeblock pre { margin: 0; padding: 4px 12px 12px; max-width: 100%; max-height: var(--scroll-cap-l); overflow-x: hidden; overflow-y: auto;
+.codeblock pre { margin: 0; padding: 0 12px 12px; max-width: 100%; max-height: var(--scroll-cap-l); overflow-x: hidden; overflow-y: auto;
   white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
   font-size: var(--fs-m); line-height: 1.55; }
 .codeblock pre code.hljs { display: block; min-width: 0; color: var(--text-secondary); }
@@ -676,10 +624,15 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .md-table :is(th, td):first-child { padding-left: 0; }
 .md-table :is(th, td):last-child { padding-right: 0; }
 .md-table th { font-size: min(var(--fs-l), 1em); font-weight: 500; color: var(--text-muted); text-align: left;
-  padding: 4px 8px; vertical-align: bottom; }
-.md-table td { padding: 4px 8px; vertical-align: top;
+  padding: 4px 12px; vertical-align: bottom; }
+.md-table td { padding: 4px 12px; vertical-align: top;
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
 .md-table :is(th, td) { min-width: 4ch; white-space: normal; overflow-wrap: break-word; }
+.md-table [data-num] { text-align: right; }
+.md-table td[data-num] { white-space: nowrap; }
+/* Valeurs courtes : colonnes égales, connues dès l'en-tête. Le tableau ne
+   change pas de largeur quand la réponse se termine. */
+.timeline-virtual-row .chat-md .md-table table[data-even] { table-layout: fixed; width: min(100%, var(--cols, 3) * 14em); }
 /* Panneau trop étroit pour les colonnes : chaque rangée devient une fiche.
    La 1re cellule sert de titre, les suivantes portent l'en-tête de leur
    colonne (data-label, rehypeTableLabels). L'en-tête reste lisible aux
@@ -782,16 +735,8 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    rétrécir sous la largeur de son contenu — un input/output large poussait tout
    le chat en scroll horizontal. */
 .tool-output { max-width: 100%; min-width: 0; }
-.tool-output-body { display: grid; gap: 6px; margin: 4px 0 6px 18px; min-width: 0; }
+.tool-output-body { display: grid; gap: 8px; margin: 4px 0 8px 22px; min-width: 0; }
 .tool-output-preview { min-width: 0; }
-.tool-payload { min-width: 0; }
-.tool-payload-label { color: var(--text-muted); font-size: var(--eyebrow-size);
-  letter-spacing: var(--eyebrow-tracking); margin-bottom: 4px; }
-.tool-output pre { margin: 0; max-height: 220px; overflow: auto; max-width: 100%;
-  background: var(--bg-side); border: 1px solid var(--border); border-radius: var(--r-s);
-  padding: 8px; color: var(--text-secondary); font: var(--fs-m)/1.45 var(--code-font);
-  white-space: pre-wrap; overflow-wrap: anywhere; }
-.tool-payload pre code.hljs { background: transparent; padding: 0; display: block; }
 /* Checklist de plan (finition 2026-08-22) : carte discrète — en-tête compteur
    « Plan · n/N », point accent sur la tâche EN COURS. Les transitions suivent
    le budget motion (140ms) : une case qui se coche ne doit pas clignoter. */
@@ -811,16 +756,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   border-radius: var(--r-s); display: inline-flex; align-items: center; justify-content: center;
   flex-shrink: 0; font-size: var(--fs-xs); color: var(--accent-text); }
 .error { color: var(--status-error); font-size: var(--fs-l); }
-/* Erreur d'un tour (CHAT-16) : seule l'icône porte le rouge ; la phrase reste
-   lisible en --text-primary, le détail technique se replie. */
-.chat-error { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; color: var(--text-primary); line-height: 1.5; }
-.chat-error-icon { flex: none; margin-top: 4px; color: var(--status-error); }
-.chat-error-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.chat-error-title { overflow-wrap: anywhere; }
-.chat-error-detail { color: var(--text-muted); font-size: var(--fs-s); }
-.chat-error-detail pre { margin: 4px 0 0; padding: 8px 12px; border-radius: var(--radius-control); background: var(--surface-inset);
-  font: var(--fs-s)/1.5 var(--code-font); white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-error-copy { flex: none; }
 .atelier-wrap { position: relative; width: 100%; height: 100%; min-height: 0; }
 .atelier { position: absolute; inset: 0; display: block; width: 100%; height: 100%;
   border: none; background: var(--surface-app); color-scheme: dark; }
@@ -1242,6 +1177,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   100% { transform: translateX(18px) scale(.4); opacity: 0; }
 }
 .turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot,
+.ui-scroll-to-bottom .turn-activity-glyph .tg-layer, .ui-scroll-to-bottom .turn-activity-glyph .tg-dot,
 .ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot { animation-iteration-count: infinite; }
 /* Figé avec le reflet : grains fixes (une animation masquée ne tourne pas).
    Ceux d'une ligne d'étape, eux, vont avec le reflet de son libellé. */
@@ -1593,18 +1529,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .send-flight { position: absolute; left: 0; top: 0; z-index: var(--z-sticky); margin: 0;
   pointer-events: none; will-change: transform, opacity; }
 @media (prefers-reduced-motion: reduce) { .is-sending .active-turn-tail { animation: none; } }
-.stop-hint { background: transparent; border: none; color: var(--text-muted); font-size: var(--fs-s);
-  padding: 2px 0; cursor: pointer; display: inline-flex; gap: 6px; align-items: center;
-  align-self: flex-start; }
-/* rappel d'interruption + attente chronométrée sur UNE ligne : le silence
-   s'écrit à droite d'un contrôle déjà présent, donc rien ne se réagence
-   quand il apparaît ou s'efface. */
-.turn-tail-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding-block: 4px; }
-/* Mêmes cotes qu'une ligne d'étape (ActivityBatch.css) : la phrase ne bouge pas
-   quand le premier outil arrive. */
-.turn-tail-row .turn-quiet { line-height: 1.6; }
-.turn-tail-row .stop-hint { align-self: center; }
-.stop-hint:hover { color: var(--text-secondary); }
 .follow-up-submit { border-radius: var(--r-pill); }
 .follow-up-submit .ui-btn-label { display: inline-flex; align-items: center; justify-content: center; }
 .follow-up-submit svg { width: 14px; height: 14px; }
@@ -1655,7 +1579,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .composer-bar .send.stop > svg { width: 12px; height: 12px; fill: currentColor; }
 /* bulles utilisateur + actions au survol */
 .user-wrap { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.user-wrap > .msg-actions { position: absolute; top: 100%; right: -6px; height: 24px; } /* −6 : le trait de la dernière icône tombe sur le bord de la bulle */
 /* Figure annotée envoyée depuis la galerie : les badges numérotés de l'image
    reprennent le même chiffre, à droite comme la bulle (2026-09-04). */
 .user-annot { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px;
@@ -1677,44 +1600,9 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 /* demande utilisateur : identifiable par le fond léger et l'alignement, sans
    grande bulle saturée (plan 020, étape 2) */
 .user-bubble-shell { max-width: 85%; }
-.user-bubble { white-space: pre-wrap; font-family: var(--ui-font); line-height: var(--chat-lh, 1.7);
+.user-bubble { color: var(--text-primary); white-space: pre-wrap; font-family: var(--ui-font); line-height: var(--chat-lh, 1.7);
   font-size: var(--chat-fs, var(--fs-xl)); overflow-wrap: anywhere; }
 .msg-wrap { display: flex; flex-direction: column; gap: 4px; }
-/* actions de tour : hover ET focus clavier (jamais hover seul — plan 020 §4) */
-.msg-actions { display: flex; gap: 8px; align-items: center; opacity: 0;
-  transition: opacity var(--motion-fast) var(--ease-out); font-size: var(--fs-m); font-weight: 400; color: var(--text-muted); }
-.assistant-message .msg-actions.is-persistent { opacity: 1; }
-/* Variante B (2026-11-12) : sous une réponse, l'heure reste, en petit et
-   éteinte ; copier, bifurquer et épingler n'apparaissent qu'au survol ou au
-   focus clavier (une épingle posée reste visible). */
-.assistant-message .msg-actions.is-persistent .msg-time { color: var(--text-muted); }
-/* Pied d'une réponse : l'heure, puis les fichiers du tour, puis les actions au
-   survol, sur une seule ligne ; les rangées de fichiers viennent dessous. */
-.assistant-message .msg-actions.is-persistent { gap: 4px; min-height: 24px; color: var(--text-muted); }
-.assistant-message .msg-actions.is-persistent > :is(.changed-files-count, .turn-diff-toggle) { flex: none; margin-right: 8px; font-size: var(--fs-s); }
-.assistant-message .msg-actions.is-persistent > .msg-time + :is(.changed-files-count, .turn-diff-toggle)::before { content: "·"; margin-right: 4px; color: var(--text-disabled); }
-.assistant-message .msg-actions.is-persistent > .turn-diff-toggle::before { margin-right: 0; }
-.assistant-message .result-capsule { gap: 0; }
-.assistant-message .result-capsule .changed-files-card { margin: 0; }
-.assistant-message .result-capsule .turn-diff:empty { display: none; }
-.assistant-message .msg-actions.is-persistent :is(button, .ui-iconbtn):not(.is-active, .turn-diff-toggle) { opacity: 0;
-  transition: opacity var(--motion-fast) var(--ease-out); }
-.assistant-message .msg-actions.is-persistent > .turn-diff-toggle { padding: 0; }
-.assistant-message .msg-actions.is-persistent > .turn-diff-toggle:hover { background: transparent; }
-.assistant-message .msg-wrap:hover .msg-actions.is-persistent :is(button, .ui-iconbtn),
-.assistant-message .msg-wrap:focus-within .msg-actions.is-persistent :is(button, .ui-iconbtn) { opacity: 1; }
-.user-wrap:hover .msg-actions, .msg-wrap:hover .msg-actions,
-.user-wrap:focus-within .msg-actions, .msg-wrap:focus-within .msg-actions { opacity: 1; }
-.msg-actions button { background: transparent; border: none; color: var(--text-muted);
-  cursor: pointer; font-size: var(--fs-l); padding: 1px 4px; border-radius: var(--r-s);
-  display: inline-flex; align-items: center; justify-content: center; }
-.msg-actions button:hover { color: var(--text-primary); background: var(--bg-ctl); }
-.msg-actions .ui-iconbtn { padding: 0; }
-/* Posée, l'épingle est pleine et reste visible sans survol ; neutre, comme
-   celles de la colonne et des onglets. */
-.msg-actions .ui-iconbtn.is-active { color: var(--text-secondary); background: transparent; }
-.msg-actions .ui-iconbtn.is-active:hover { color: var(--text-primary); background: var(--bg-ctl); }
-.msg-time { font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
 .edit-box-shell { width: 100%; padding: 1px; align-self: stretch; }
 /* La boîte d'édition remplace la bulle user EN PLACE : même géométrie que
    .user-bubble (rayon --radius-surface, texte 12px/8px,
@@ -1722,13 +1610,16 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    multi-lignes, les courbes mangent le texte. Un seul scroll : le textarea. */
 .edit-box { position: relative; width: 100%; display: flex; flex-direction: column;
   border-radius: var(--radius-surface);
-  background: var(--secondary); color: var(--secondary-foreground); }
+  background: var(--secondary); color: var(--text-primary); }
 .edit-message-body { flex: 1; min-height: 0; padding: 8px 12px 0; margin-bottom: 8px; }
 .edit-message-textarea { overflow-y: auto; font-family: var(--ui-font);
   font-size: var(--chat-fs, var(--fs-xl)); font-weight: inherit;
   letter-spacing: inherit; line-height: var(--chat-lh, 1.7); }
 .edit-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 8px 8px; }
-.tool-tick { color: var(--text-disabled); }
+.tool-tick { color: var(--text-disabled);
+  transition: opacity var(--motion-fast) ease, transform var(--motion-standard) var(--ease-out); }
+.tool-tick.is-open { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .tool-tick { transition: none; } }
 .tool-group { color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
 .tool-group-list { display: flex; flex-direction: column; gap: 4px; }
 .turn-fold-label { font-size: var(--chat-activity-font-size, 13px); font-weight: 400; color: var(--text-muted); }
@@ -1756,26 +1647,16 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   color: var(--text-secondary); opacity: 0.72; }
 @keyframes toolGroupIn { from { opacity: 0; transform: translateY(calc(-1 * var(--enter-offset))); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) { .activity-steps { animation: none; } }
-/* Ligne « fichier édité » (refonte 2026-10-18, maquette
-   captures/fichiers-modifies-2026-10-18) : même grille et même hauteur que
-   .tool-output-head, alignée à gauche comme toutes les lignes d'outil. Le
-   diff vit dans une carte en retrait, calée sur le libellé (icône 15 + 8). */
-.edit-lines { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; }
-.edit-line { min-width: 0; color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
-.edit-line-head { display: grid; grid-template-columns: 15px auto minmax(0, 1fr) auto auto;
-  align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 8px 0; border: 0;
-  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.edit-line-icon { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; }
+/* Ligne « fichier édité » : la rangée elle-même vit dans actionRows.css ; le
+   diff, dans une carte en retrait calée sur le nom. */
+.edit-lines { display: flex; flex-direction: column; gap: 0; width: 100%; min-width: 0; }
+.edit-line-icon { display: inline-flex; flex: none; width: 14px; height: 14px; align-items: center; justify-content: center; }
 .edit-line-icon > svg { display: block; width: 14px; height: 14px; }
-.edit-line-verb { white-space: nowrap; transition: color var(--ease); }
-.edit-line-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-secondary); }
-.edit-line-head:hover .edit-line-verb, .edit-line.is-open .edit-line-verb { color: var(--text-secondary); }
 .edit-line-counts { display: inline-flex; gap: 8px; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
 .edit-line-counts:empty { display: none; }
 .edit-line-add { color: var(--status-success); }
 .edit-line-del { color: var(--status-error); }
-.edit-line-card { min-width: 0; margin: 0 0 8px 23px; overflow: hidden; border-radius: var(--r-m);
+.edit-line-card { min-width: 0; margin: 0 0 8px 22px; overflow: hidden; border-radius: var(--r-m);
   background: var(--bg-side); animation: toolGroupIn var(--motion-standard) var(--ease-out); }
 @media (prefers-reduced-motion: reduce) { .edit-line-card { animation: none; } }
 .edit-line-card-head { display: flex; align-items: center; gap: 12px; min-height: 32px;
@@ -4065,59 +3946,6 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 .md-inline-image { display:block; max-width:100%; height:auto; border-radius:var(--r-s); }
 .md-figure { position:relative; display:inline-block; max-width:100%; vertical-align:top; }
 .md-image-note { color:var(--text-muted); font-size:var(--fs-s); }
-/* Category disclosures share the chat activity scale and keep full labels. */
-/* Les actions d'une étape forment UN bloc serré : rangées de 28 px, sans
-   trou entre elles (maquette « affichage des outils », 2026-11-10). */
-.activity-action-list { display: flex; flex-direction: column; gap: 0; min-width: 0; }
-.activity-action-list > :is(.tool-output, .ui-activity, .tool) { margin: 0; width: 100%; min-width: 0; }
-.activity-action-list .tool-output-head { min-height: 28px; padding-block: 4px; }
-.activity-action-list .tool-output-name { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-/* Rangées d'action du fil (outils, pensées) : UNE grille, icône · texte ·
-   état · durée, la durée calée au bord droit (variante A « rangées calmes »,
-   2026-11-14). Le chevron n'a pas de colonne : il prend la place de l'icône
-   de tête au survol, au focus et à l'ouverture. Même survol que les rangées
-   .ui-activity (fond qui déborde de 8 px). */
-.tool-output.is-compact .tool-output-head, .activity-thought-head {
-  grid-template-columns: 15px minmax(0, 1fr) auto auto;
-  width: calc(100% + 16px); margin: 0 -8px; padding: 4px 8px; border-radius: var(--radius-control);
-  transition: background-color var(--motion-fast) ease; }
-.tool-output.is-compact .tool-output-head > *, .activity-thought-head > * { grid-row: 1; }
-.tool-output.is-compact .tool-output-icon, .activity-thought-head > svg:not(.tool-tick) { grid-column: 1;
-  transition: opacity var(--motion-fast) ease; }
-.tool-output.is-compact .tool-output-name, .activity-thought-preview { grid-column: 2; }
-.tool-output.is-compact .tool-output-head:hover, .tool-output.is-compact.open .tool-output-head,
-.activity-thought-head:hover, .activity-thought.open .activity-thought-head {
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
-.activity-action-list .tool-output.is-compact .tool-output-name, .tool-output.is-compact .tool-output-name {
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
-.tool-output.is-compact .tool-output-head:hover .tool-output-name { color: var(--text-primary); }
-.tool-output.is-compact .tool-output-target { margin-left: 8px; color: var(--text-muted);
-  font-family: var(--code-font); font-size: var(--fs-m); }
-.tool-output.is-compact .tool-status { grid-column: 3; justify-content: center; height: 12px; }
-.tool-output.is-compact .tool-duration { grid-column: 4; justify-self: end; font-size: var(--fs-m); }
-/* Une colonne vide ne réserve rien : la durée reste au bord, le texte respire. */
-.tool-output.is-compact .tool-status:empty, .tool-output.is-compact .tool-duration:empty { display: none; }
-/* Le chevron ne se montre qu'au survol, au focus clavier ou quand la rangée
-   est ouverte ; il remplace alors l'icône de tête, qui s'efface. */
-.tool-output.is-compact .tool-output-head > .tool-tick, .activity-thought-head > .tool-tick {
-  grid-column: 1; justify-self: center; width: 12px; height: 12px; color: var(--text-muted);
-  opacity: 0; transition: opacity var(--motion-fast) ease; }
-.tool-output.is-compact .tool-output-head:is(:hover, :focus-visible) > .tool-tick,
-.tool-output.is-compact.open .tool-output-head > .tool-tick,
-.activity-thought-head:is(:hover, :focus-visible) > .tool-tick,
-.activity-thought.open .activity-thought-head > .tool-tick { opacity: 1; }
-.tool-output.is-compact .tool-output-head:is(:hover, :focus-visible) > .tool-output-icon,
-.tool-output.is-compact.open .tool-output-head > .tool-output-icon,
-.activity-thought-head:is(:hover, :focus-visible) > svg:not(.tool-tick),
-.activity-thought.open .activity-thought-head > svg:not(.tool-tick) { opacity: 0; }
-/* États : le gris dit « rien à faire », le rouge « à vous de voir ». Un appel
-   sans succès que l'agent a rattrapé, refusé ou interrompu se grise et dit
-   pourquoi en clair ; seul l'échec qui arrête le travail garde du rouge. */
-.tool-output.is-compact.is-soft .tool-output-name,
-.tool-output.is-compact.is-soft .tool-output-head:hover .tool-output-name { color: var(--text-muted); }
-.tool-output.is-compact.is-soft .tool-output-icon { color: var(--text-disabled); }
-.tool-output-why { color: var(--text-muted); }
-.tool-output-why::before { content: "·"; margin: 0 4px; }
 /* Spécialiste ou fil de travail dans le fil principal : une rangée signée,
    à l'envoi comme au retour (une seule voix ; variante A « Signature »,
    2026-11-16). Initiale, nom, ce qu'il fait ; la tâche en mots dessous.
@@ -4148,30 +3976,9 @@ iframe.atelier-gallery-fullscreen::backdrop { background: var(--gallery-fullscre
 @media (prefers-reduced-motion: reduce) {
   .delegate-row-state .tool-run-ring { animation: none; }
 }
-.tool-output.is-compact.failed .tool-duration { color: var(--status-error); }
-.tool-output.is-compact .tool-status { color: var(--text-muted); }
-/* Ce qui a arrêté le travail, écrit sous la rangée : dernière ligne de la sortie. */
-.tool-output-reason { margin: -4px 0 4px 23px; min-width: 0; color: var(--status-error); font-size: var(--fs-m);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Anneau d'une action en cours : la seule boucle d'une rangée d'outil à plat.
-   La grappe vivante, elle, balaie son libellé et n'a pas d'anneau (variante
-   B, 2026-11-01). 1 s par tour, coupé sous reduced-motion. */
-.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring { animation: ui-spin var(--motion-spin) linear infinite; }
-@media (prefers-reduced-motion: reduce) {
-  .ui-activity-state .tool-run-ring, .tool-status .tool-run-ring { animation: none; }
-  .tool-output.is-compact .tool-output-head, .activity-thought-head,
-  .tool-output.is-compact .tool-output-icon, .activity-thought-head > svg:not(.tool-tick),
-  .tool-output.is-compact .tool-output-head > .tool-tick, .activity-thought-head > .tool-tick { transition: none; } }
 /* Temps du tour, à côté du bouton Arrêter. */
 .composer-turn-clock { align-self: center; padding: 0 4px; color: var(--text-muted);
   font-size: var(--fs-m); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.activity-thought { min-width: 0; color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }
-.activity-thought-head { display: grid; min-height: 28px; align-items: center; gap: 8px; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; }
-.activity-thought-preview code { font-family: var(--code-font); font-size: var(--fs-m); color: inherit; background: none; padding: 0; }
-.activity-thought-head:hover .activity-thought-preview { color: var(--text-secondary); }
-.activity-thought-head > svg { width: 14px; height: 14px; flex: 0 0 14px; }
-.activity-thought-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-thought-body { margin: 0 0 8px 22px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .tool-image-deliverable { margin: 4px 0 8px; }
 
 /* Infobulle d'un projet du rail : nom, puis signaux sur leurs lignes (SHELL-13). */

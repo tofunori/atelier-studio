@@ -9,6 +9,9 @@ const IMAGE = 16;
 let heights: number[];
 let top: number;
 let thread: HTMLElement;
+/** Le bloc que la liste mesure, et le conteneur où se garde une place. */
+let list: HTMLElement;
+let content: HTMLElement;
 let reader: ReaderScroll;
 let following: boolean;
 let away: boolean;
@@ -16,10 +19,11 @@ let resized: () => void;
 let reduced: boolean;
 
 const above = (row: number) => heights.slice(0, row).reduce((sum, height) => sum + height, 0);
-const end = () => Math.max(0, above(heights.length) - VIEW);
+const room = () => parseFloat(content.style.borderBottomWidth) || 0;
+const end = () => Math.max(0, above(heights.length) + room() - VIEW);
 const box = (y: number, height: number) => ({ top: y, bottom: y + height, left: 0, right: 600, height, width: 600 }) as DOMRect;
 const images = (count: number) => vi.advanceTimersByTime(IMAGE * count);
-const row = (index: number) => thread.children[index].firstElementChild as HTMLElement;
+const row = (index: number) => list.children[index].firstElementChild as HTMLElement;
 const placeOf = (index: number) => above(index) - top;
 /** Une rangée change de hauteur, comme la liste la remesure. */
 const grow = (index: number, by: number) => {
@@ -36,8 +40,12 @@ const scroll = (deltaY: number) => { wheel(deltaY); thread.scrollTop += deltaY; 
 function open(rows: number[], live = false) {
   heights = rows;
   thread = document.createElement("div");
+  content = thread.appendChild(document.createElement("div"));
+  content.className = "legend-list-content-container";
+  list = content.appendChild(document.createElement("div"));
+  Object.defineProperty(list, "offsetHeight", { get: () => above(heights.length) });
   for (const index of rows.keys()) {
-    const container = thread.appendChild(document.createElement("div"));
+    const container = list.appendChild(document.createElement("div"));
     const line = container.appendChild(document.createElement("div"));
     line.className = "timeline-virtual-row";
     const text = line.appendChild(document.createElement("p"));
@@ -49,7 +57,7 @@ function open(rows: number[], live = false) {
   Object.defineProperties(thread, {
     clientHeight: { get: () => VIEW },
     clientWidth: { get: () => 600 },
-    scrollHeight: { get: () => Math.max(VIEW, above(heights.length)) },
+    scrollHeight: { get: () => Math.max(VIEW, above(heights.length) + room()) },
     // WebKit ne garde que la partie entière.
     scrollTop: {
       get: () => top,
@@ -295,5 +303,55 @@ describe("un autre mouvement tient la vue", () => {
     expect(top).toBeLessThan(1600);
     images(60);
     expect([top, following, away]).toEqual([1600, true, false]);
+  });
+});
+
+describe("pendant une réponse, le fil ne rapetisse pas", () => {
+  /** La liste écrit la hauteur du fil après avoir remesuré la rangée. */
+  const measure = async (index: number, by: number) => {
+    grow(index, by);
+    list.style.height = `${above(heights.length)}px`;
+    await Promise.resolve();
+  };
+
+  it("une réflexion qui se replie laisse sa place, que la suite remplit", async () => {
+    open([1000, 1000], true);
+    await measure(1, -60);
+    expect([room(), top]).toEqual([60, 1600]);
+    await measure(1, 40);
+    images(60);
+    expect([room(), top]).toEqual([20, 1600]);
+    await measure(1, 50);
+    images(60);
+    expect([room(), top]).toEqual([0, 1630]);
+  });
+
+  it("deux replis de suite s'additionnent, jamais au-delà d'une fin d'étape", async () => {
+    open([1000, 1000], true);
+    await measure(1, -60);
+    await measure(1, -80);
+    expect(room()).toBe(140);
+    await measure(1, -80);
+    expect(room()).toBe(140);
+  });
+
+  it("au repos, ou quand la personne lit plus haut, rien n'est gardé", async () => {
+    open([1000, 1000]);
+    await measure(1, -60);
+    expect([room(), top]).toEqual([0, 1540]);
+    reader.stop();
+    thread.remove();
+    open([1000, 1000], true);
+    scroll(-300);
+    images(60);
+    await measure(1, -60);
+    expect(room()).toBe(0);
+  });
+
+  it("la place rendue avec le fil : rien ne reste après son départ", async () => {
+    open([1000, 1000], true);
+    await measure(1, -60);
+    reader.stop();
+    expect(room()).toBe(0);
   });
 });

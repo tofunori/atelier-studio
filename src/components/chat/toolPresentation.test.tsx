@@ -596,8 +596,8 @@ describe("ToolOutputLine — rangée compacte", () => {
 
   it("un appel sans succès et le travail en cours passent avant le bouclier", () => {
     const failed = renderUi(allowed({ status: "failed", exitCode: 2 }));
-    expect(failed.container.querySelector(".tool-status")).toHaveAttribute("aria-label", t("tools.setback.soft-title"));
-    expect(failed.container.querySelector(".tool-status-icon")).toBeNull();
+    expect(failed.container.querySelector(".tool-status")).toHaveAttribute("title", t("tools.setback.soft-title"));
+    expect(failed.container.querySelector(".tool-status")?.childElementCount).toBe(0);
     failed.unmount();
     const running = renderUi(allowed({ status: "inProgress" }));
     expect(running.container.querySelector(".tool-status .tool-run-ring")).toBeTruthy();
@@ -618,7 +618,7 @@ describe("ToolOutputLine — rangée compacte", () => {
   // sans succès que l'agent a rattrapé se grise et dit pourquoi en clair.
   it("un raté rattrapé : rangée grisée, raison écrite, ni croix ni rouge", () => {
     const { container } = renderUi(<ToolOutputLine compact event={update({
-      name: "Read", status: "failed", durationMs: 12, input: { file_path: "/tp/Complément_TP2.pdf" },
+      name: "Read", status: "failed", durationMs: 1200, input: { file_path: "/tp/Complément_TP2.pdf" },
       output: "File does not exist. Note: your current working directory is /tp.",
     })} />);
     const row = container.querySelector(".tool-output") as HTMLElement;
@@ -628,7 +628,7 @@ describe("ToolOutputLine — rangée compacte", () => {
     // un fichier qu'on n'a pas pu lire ne se dit pas « consulté » : son nom seul
     expect(row.querySelector(".tool-output-name")?.firstChild?.textContent).toBe("Complément_TP2.pdf");
     expect(row.querySelector(".tool-output-target")).toBeNull();
-    expect(row.querySelector(".tool-duration")?.textContent).toBe("12 ms");
+    expect(row.querySelector(".tool-duration")?.textContent).toBe("1.2 s");
     expect(row.querySelector(".tool-status")?.childElementCount).toBe(0);
     expect(row.querySelector(".tool-state-dot")).toBeNull();
     expect(row.querySelector(".tool-output-reason")).toBeNull();
@@ -692,8 +692,9 @@ describe("ToolOutputLine — rangée compacte", () => {
     const row = container.querySelector(".tool-output") as HTMLElement;
     expect(row).toHaveClass("failed");
     expect(row).not.toHaveClass("is-soft");
-    expect(row.querySelector(".tool-status")).toHaveAttribute("aria-label", t("chat.action-failed"));
-    expect(row.querySelector(".tool-status .tool-state-dot")).toBeTruthy();
+    expect(row.querySelector(".tool-output-icon")).toHaveAttribute("aria-label", t("chat.action-failed"));
+    expect(row.querySelector(".tool-output-icon .tool-state-dot")).toBeTruthy();
+    expect(row.querySelector(".tool-status")?.childElementCount).toBe(0);
     expect(row.querySelector(".tool-duration")?.textContent).toBe("exit 127");
     expect(row.querySelector(".tool-output-why")).toBeNull();
     expect(row.querySelector(".tool-output-reason")?.textContent).toBe("zsh:1: command not found: libreoffice");
@@ -716,9 +717,31 @@ describe("ToolOutputLine — rangée compacte", () => {
     expect(head.querySelector(".tool-status .tool-run-ring")).toBeTruthy();
   });
 
-  it("affiche la durée en compact", () => {
-    const { container } = renderUi(<ToolOutputLine compact event={update({ durationMs: 2400 })} />);
-    expect(container.querySelector(".tool-duration")?.textContent).toBe("2.4 s");
+  it("affiche la durée en compact, et se tait sous une seconde", () => {
+    const time = (durationMs: number) => {
+      const view = renderUi(<ToolOutputLine compact event={update({ durationMs })} />);
+      const text = view.container.querySelector(".tool-duration")?.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(time(2400)).toBe("2.4 s");
+    expect(time(999)).toBe("");
+  });
+
+  it("ouverte : la commande et sa sortie dans une seule boîte, la sortie se copie sans ses couleurs", () => {
+    const { container } = renderUi(<ToolOutputLine compact expanded onExpandedChange={() => {}}
+      event={update({ input: { command: "make figures" }, output: "\u001b[32mfini\u001b[0m\n" })} />);
+    const sheet = container.querySelector(".tool-sheet") as HTMLElement;
+    expect([...sheet.querySelectorAll("pre")].map((pre) => pre.textContent?.trim())).toEqual(["make figures", "fini"]);
+    expect(sheet.querySelector(".tool-sheet-in")).toHaveClass("is-command");
+    expect(sheet.querySelector(".tool-sheet-copy")).toHaveAttribute("aria-label", t("tools.copy-output"));
+  });
+
+  it("une lecture ouverte dit son fichier et ses lignes, pas son entrée brute", () => {
+    expect(toolInputView({ file_path: "scripts/trace.py", offset: 40, limit: 40 })).toEqual({ lang: "", text: "scripts/trace.py:40-79" });
+    expect(toolInputView({ file_path: "scripts/trace.py" })).toEqual({ lang: "", text: "scripts/trace.py" });
+    expect(toolInputView({ file_path: "scripts/trace.py", description: "" })).toEqual({ lang: "", text: "scripts/trace.py" });
+    expect(toolInputView({ path: "src", pattern: "ndsi" })?.lang).toBe("json");
   });
 });
 

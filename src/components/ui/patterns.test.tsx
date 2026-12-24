@@ -24,17 +24,15 @@ describe("patterns officiels du design system", () => {
     fireEvent.click(screen.getByTitle("Bas"));
     expect(scroll).not.toHaveBeenCalled();
 
-    rerender(<ScrollToBottomButton label="Bas" show working onClick={scroll} />);
+    rerender(<ScrollToBottomButton label="Bas" show onClick={scroll} />);
     expect(screen.getByTitle("Bas")).toHaveAttribute("data-active", "true");
-    expect(document.querySelector(".ui-scroll-to-bottom [data-slot=\"spinner\"]")).toBeTruthy();
+    expect(document.querySelectorAll(".ui-scroll-to-bottom svg")).toHaveLength(1);
     fireEvent.click(screen.getByTitle("Bas"));
     expect(scroll).toHaveBeenCalledTimes(1);
 
-    // Remonté lire pendant un tour actif, le chrono dit qu'il se passe encore
-    // quelque chose (le dock qui le portait n'existe plus).
-    rerender(<ScrollToBottomButton label="Bas" show working elapsed="12s" onClick={scroll} />);
-    expect(screen.getByTitle("Bas")).toHaveClass("has-elapsed");
-    expect(document.querySelector(".ui-scroll-elapsed")?.textContent).toBe("12s");
-    expect(document.querySelector(".ui-scroll-to-bottom [data-slot=\"spinner\"]")).toBeTruthy();
+    // Remonté lire pendant une réponse : les grains disent, devant la flèche,
+    // qu'elle s'écrit encore.
+    rerender(<ScrollToBottomButton label="Bas" show signal={<i data-testid="grains" />} onClick={scroll} />);
+    expect(screen.getByTestId("grains").nextElementSibling?.tagName).toBe("svg");
   });
 });

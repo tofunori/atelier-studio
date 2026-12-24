@@ -8,14 +8,14 @@ import {createNoteEditor,createSelectionActions} from "../../../gallery/src/stud
 // noms locaux d'origine pour garantir l'équivalence pixel.
 import React, { Suspense, lazy, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { flattenLoneSteps, stabilizeVirtualRows, virtualRowType } from "./virtualRows";
+import { flattenLoneSteps, ownsMargin, placeRows, type RowPlace, stabilizeVirtualRows, virtualRowType } from "./virtualRows";
 import { isWebSearchName } from "./toolPresentation";
 import { workActions } from "./editRows";
 import { SourcesCard } from "./SourcesCard";
 import { AgentEvent } from "../../lib/ws";
 import type { ProjectedTimelineItem, ToolAction } from "../../lib/chat/turnViewModel";
 import { timelineRowKey } from "../../lib/chat/turnViewModel";
-import { failureText, isTurnEnd, type TurnEnd } from "../../lib/chat/turnEnd";
+import { failureText, isTurnEnd, type TurnEnd, stoppedAfterMs } from "../../lib/chat/turnEnd";
 import { checkpointAfterUser } from "../../lib/turnCheckpoint";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { attachReaderScroll, type ReaderScroll } from "../../lib/chat/readerScroll";
@@ -30,18 +30,18 @@ import { AnnotatedBubble } from "./AnnotatedBubble";
 import { isValidSkill } from "./mentions";
 import {
   ChatEmptyState, UserTurn, StreamingText, AssistantText, ResultCapsule,
-  ActivityFold, ActiveTurnTail, TurnActivityStatus,
+  ActivityFold, ActiveTurnTail, GrainGlyph, TurnActivityStatus,
 } from "./turns";
 import type { Review } from "./useReviews";
 import { ResearchHome, type ResearchHomeBundle } from "../ResearchHome";
 import { EditLine, ActivityCard } from "./turnParts";
-import { LiveClock } from "./LiveClock";
 import { deriveChangedFiles } from "./changedFiles";
 import { HarnessInteraction } from "./HarnessInteraction";
 import { SpecialistProposalCard } from "./SpecialistProposalCard";
 import { MemoryProposalCard } from "./MemoryProposalCard";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { CopyTextButton, RowButton, ScrollToBottomButton } from "../ui";
+import { cx } from "../ui/internal";
 import { activeMargeIndex, createMarkIndexCache, deriveMargeEntries, margeMode, sameMargeEntries, type MargeEntry } from "../../lib/marge";
 import type { Pin } from "../../lib/pins";
 import type { QaContext } from "../../lib/quickAskContext";
@@ -62,12 +62,15 @@ import { wsSend } from "../../lib/wsBus";
 import { Deferred, RenderBoundary } from "../RenderBoundary";
 import { TimelineStamp } from "./TimelineStamp";
 import { CheckIcon, ListChecksIcon, TriangleAlertIcon } from "lucide-react";
+import "./ChatTimeline.css";
 import { ActivityStep } from './ActivityBatch';
 import { activeTurnStatus } from './activeTurnStatus';
 // Carte de calcul (rare) : chargée à la première tâche proposée, hors de l'entrée.
 const ComputeJobCard = lazy(() => import("./ComputeJobCard").then((m) => ({ default: m.ComputeJobCard })));
 // Ligne « Relecture » (variante B) : chargée à la première relecture du fil.
 const ReviewLine = lazy(() => import("./ReviewLine"));
+// Question rappelée en haut : elle ne sert qu'une fois le chat défilé.
+const QuestionRecall = lazy(() => import("./QuestionRecall"));
 // widgets d'agent : rares, chargés à la demande (budget d'entrée, 2026-10-21)
 const WidgetFrame = lazy(() => import("./WidgetFrame").then((m) => ({ default: m.WidgetFrame })));
 
@@ -89,7 +92,7 @@ export type TimelineVirtualItem =
   // flat : seule étape du pli ouvert juste au-dessus (flattenLoneSteps).
   // Portés par la rangée, pas par `item` : sameVirtualRow (virtualRows.ts) les
   // compare, sinon la liste garderait l'ancienne rangée.
-  | { type: "rendered"; key: string; item: RenderedItem; done?: ClosingEvent; flat?: boolean }
+  | ({ type: "rendered"; key: string; item: RenderedItem; done?: ClosingEvent; flat?: boolean } & RowPlace)
   // Statut vivant du tour quand aucune étape d'activité ne peut le porter
   // (réflexion seule, tout début de tour) : il vit DANS le flux, plus dans un
   // dock au-dessus du composeur (spec « grappes d'activité », 2026-09-10).
@@ -447,7 +450,7 @@ export function ChatTimeline(p: {
     if (workingSince != null && !latestTurnSettled && !activeTail && activeStepKey == null) {
       rows.push({ type: "live-status", key: "message-live-status" });
     }
-    const stable = stabilizeVirtualRows(prevRowsRef.current, flattenLoneSteps(rows));
+    const stable = stabilizeVirtualRows(prevRowsRef.current, placeRows(flattenLoneSteps(rows), vue));
     // Seules les rangées "rendered" portent un `item` : sameVirtualRow
     // compare alors les DEUX à undefined pour "empty"/"live-status" et les
     // déclare toujours identiques — or leur rendu dépend de props externes
@@ -460,7 +463,7 @@ export function ChatTimeline(p: {
       stable.filter((r) => r.type === "rendered").map((r) => [r.key, r]),
     );
     return stable;
-  }, [events.length, renderedEvents, threadId, workingSince, p.empty.home, activeStepKey, activeTail, latestTurnSettled, delegatePlan]);
+  }, [events.length, renderedEvents, threadId, workingSince, p.empty.home, activeStepKey, activeTail, latestTurnSettled, delegatePlan, vue]);
   // Index de la dernière ligne de travail rendue : c'est elle qui tique tant
   // que le tour n'est pas fini.
   const derniereLigneTravail = React.useMemo(() => {
@@ -489,8 +492,11 @@ export function ChatTimeline(p: {
   // renderItem depuis cette fermeture doit être une dépendance ici, sinon
   // LegendList réutilise l'identité de la rangée et fige la lecture.
   const firstRowKey = virtualItems[0]?.key ?? null;
+  const lastRow = virtualItems[virtualItems.length - 1];
+  const latestAnswerKey = lastRow?.type === "rendered" && lastRow.item.type === "event" && lastRow.item.event.kind === "text" ? lastRow.key : null;
   const listExtraData = React.useMemo(() => ({
     firstRowKey,
+    latestAnswerKey,
     editing,
     openFolds,
     toolDetails,
@@ -506,7 +512,7 @@ export function ChatTimeline(p: {
     vue,
     delegateKey,
     delegatePlan,
-  }), [firstRowKey, editing, openFolds, toolDetails, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, activeStepKey, activeStatus?.label, activeStatus?.kind, vue, delegateKey, delegatePlan]);
+  }), [firstRowKey, latestAnswerKey, editing, openFolds, toolDetails, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, activeStepKey, activeStatus?.label, activeStatus?.kind, vue, delegateKey, delegatePlan]);
   // Marge annotée : dérivée des événements déjà projetés. L'ancienne référence
   // est conservée quand la marge ne change pas (les deltas de stream ne créent
   // jamais d'entrée) — même discipline d'identité que listExtraData.
@@ -793,7 +799,7 @@ export function ChatTimeline(p: {
           }
           if (row.type === "live-status") {
             return (
-              <div className="timeline-virtual-row" id="message-live-status" data-message-id="message-live-status">
+              <div className="timeline-virtual-row" data-row-kind="live-status" id="message-live-status" data-message-id="message-live-status">
                 <div className="working-stack active-turn-tail">
                   <TurnActivityStatus threadId={threadId} label={t("chat.processing")} kind="processing" since={workingSince ?? Date.now()} />
                 </div>
@@ -812,7 +818,11 @@ export function ChatTimeline(p: {
           const opensTurn = item.type === "event" && item.event.kind === "user";
           return (
           <div
-            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${opensTurn ? " opens-turn" : ""}${opensTurn && row.key === firstRowKey ? " is-first" : ""}`}
+            className={cx("timeline-virtual-row", isLiveStream && "is-live-stream", opensTurn && "opens-turn",
+              opensTurn && row.key === firstRowKey && "is-first", !ownsMargin(item) && "on-text",
+              row.narration && "is-narration", row.after && `after-${row.after}`)}
+            data-row-kind={virtualRowType(row)}
+            data-chain={row.chain}
             id={messageId}
             data-message-id={messageId}
             // sans la ligne vivante, qui disparaît de toute façon avec le tour
@@ -849,7 +859,7 @@ export function ChatTimeline(p: {
             );
           }
           if (item.type === "active-turn-tail") {
-            return <ActiveTurnTail key={item.key} threadId={threadId} turn={item.turn} events={events} onStop={onStop} />;
+            return <ActiveTurnTail key={item.key} threadId={threadId} turn={item.turn} events={events} onStop={onStop} underText={row.after === "text"} />;
           }
           if (item.type === "actions") {
             const isActiveStep = activeStepKey === row.key;
@@ -939,13 +949,14 @@ export function ChatTimeline(p: {
           if (e.kind === "streaming")
             return <StreamingText key={i} text={e.text} threadId={threadId} working={workingSince != null} streamKey={`${threadId ?? "home"}:${item.key}`} />;
           if (e.kind === "text") {
-            const closing = row.type === "rendered" ? row.done : undefined;
+            const closing = row.done;
             const isLastDone = closing != null && closing.index === lastDoneIndex;
             return (
               <AssistantText
                 key={i}
                 event={e}
-                showActions={activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd}
+                showActions={!row.narration && (activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd)}
+                latest={row.key === latestAnswerKey}
                 index={i}
                 streamKey={`${threadId ?? "home"}:${item.key}`}
                 timeFormat={defaults.timeFormat}
@@ -954,6 +965,7 @@ export function ChatTimeline(p: {
                 onTogglePin={onTogglePin}
                 closing={closing ? { event: closing.event, isLastDone, threadId,
                   changedFiles: isLastDone ? lastDoneChangedFiles : undefined } : null}
+                stoppedMs={closing ? stoppedAfterMs(events, closing.index) : null}
               >
                 {tourACherche(events, i) ? <SourcesCard markdown={e.text} /> : null}
                 {closing ? reviewLine(closing.event) : null}
@@ -1039,12 +1051,13 @@ export function ChatTimeline(p: {
           );
         }}
       />
+      {promptCount > 0 && (
+        <Suspense fallback={null}><QuestionRecall key={threadId} scrollerRef={messagesRef} rows={virtualItems} onJump={jumpToEvent} /></Suspense>
+      )}
       <ScrollToBottomButton
         label={t("chat.jump-bottom")}
         show={isScrolledFromBottom}
-        working={workingSince != null}
-        elapsed={workingSince != null && !latestTurnSettled
-          ? <LiveClock since={workingSince} label={t("chat.turn-elapsed")} /> : undefined}
+        signal={workingSince != null && !latestTurnSettled ? <GrainGlyph /> : undefined}
         onClick={scrollToBottom}
       />
       {margeEntries.length > 0 && (

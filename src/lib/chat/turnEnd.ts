@@ -43,6 +43,19 @@ export function failureText(event: TurnEnd): string | null {
   return (event.kind === "error" ? event.message : event.result)?.trim() || t("chat.turn-failed");
 }
 
+/** Combien de temps la réponse a duré avant qu'on l'arrête : depuis la question,
+ * pas depuis un message ajouté en cours de route. */
+export function stoppedAfterMs(events: AgentEvent[], end: number): number | null {
+  const stop = events[end];
+  if (!stop || !isTurnEnd(stop) || !isStoppedTerminal(stop) || !stop.ts) return null;
+  let asked: number | null = null;
+  for (let i = end - 1; i >= 0 && !isTurnEnd(events[i]); i -= 1) {
+    const event = events[i];
+    if (event.kind === "user") asked = event.ts ?? asked;
+  }
+  return asked == null ? null : Math.max(0, stop.ts - asked);
+}
+
 /** L'échec vient-il d'un compte à reconnecter ? */
 export function needsLogin(failure: string): boolean {
   return /\blog ?in\b|\blogged (in|out)\b|\bsign(ed)? in\b|\bauthenti(cat|fication)|\boauth\b|\bunauthori[sz]ed\b|\bcredentials?\b|\bapi key\b/i.test(failure);

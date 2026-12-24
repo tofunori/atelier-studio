@@ -3,7 +3,7 @@
 // icônes de type de fichier. Aucune logique modifiée.
 import { memo, useContext, useMemo, useState, type ReactNode } from "react";
 import {
-  BanIcon, BookOpenIcon, BoxIcon, ChartColumnIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon,
+  BanIcon, BookOpenIcon, BoxIcon, ChartColumnIcon, CheckIcon, ChevronRightIcon, FolderIcon,
   GlobeIcon, GraduationCapIcon, ImagesIcon, LayersIcon, Link2Icon, LightbulbIcon, ListChecksIcon, NetworkIcon,
   PencilIcon, SearchIcon, ShieldCheckIcon, ShrinkIcon, SquareIcon, SquareTerminalIcon, type LucideIcon,
 } from "lucide-react";
@@ -15,7 +15,8 @@ import { compactNumber } from "../../lib/formatNumber";
 import { eventLabel, t } from "../../lib/i18n";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { highlightCode } from "./md";
-import { RowButton } from "../ui";
+import { CopyButton, RowButton } from "../ui";
+import { cx } from "../ui/internal";
 import { FileGlyph } from "../fileGlyphs";
 import { useOutputPlace } from "./outputPlace";
 import {
@@ -114,14 +115,28 @@ export function toolPayloadText(value: unknown): string {
   }
 }
 
+/** Une lecture ne dit que son fichier, et les lignes lues s'il ne l'est pas en
+ * entier : « scripts/trace.py:40-79 ». Vide si l'appel dit autre chose. */
+function readPlace(input: Record<string, unknown>): string {
+  const path = toolInputPath(input);
+  const { offset, limit, ...rest } = input;
+  if (!path || Object.values(rest).some((value) => value != null && !["", path].includes(String(value).trim()))) return "";
+  const from = Number(offset) || 1;
+  const count = Number(limit) || 0;
+  if (!count) return offset == null ? path : `${path}:${from}`;
+  return `${path}:${from}-${from + count - 1}`;
+}
+
 // vue colorée de l'input d'un outil : la commande bash telle quelle (pas le
-// blob JSON), le contenu d'un fichier écrit coloré selon son extension, sinon
+// blob JSON), une lecture par son fichier, le contenu d'un fichier écrit coloré selon son extension, sinon
 // le JSON indenté — la coloration passe par highlightCode (cache LRU partagé).
 export function toolInputView(value: unknown): { lang: string; text: string } | null {
   if (value == null || value === "") return null;
   if (typeof value === "string") return { lang: "", text: value };
   const o = value as Record<string, unknown>;
   if (typeof o.command === "string" && o.command.trim()) return { lang: "bash", text: clipInput(o.command) };
+  const place = readPlace(o);
+  if (place) return { lang: "", text: place };
   const written = o.file_path ?? o.filePath;
   if (typeof written === "string" && typeof o.content === "string") {
     return { lang: written.split(".").pop() ?? "", text: clipInput(o.content) };
@@ -301,21 +316,27 @@ export function ToolHeadLabel({ head }: { head: ToolHead }) {
   );
 }
 
-/** Un échec bloquant montre son code de sortie, plus parlant que sa durée. */
+/** Un échec bloquant montre son code de sortie, plus parlant que sa durée. Sous
+ * une seconde, il n'y a rien à dire. */
 export function toolHeadTime(event: ToolUpdate, blocking: boolean): string | null {
   if (blocking && event.exitCode != null && event.exitCode !== 0) return `exit ${event.exitCode}`;
-  return event.durationMs != null && event.durationMs > 0 ? fmtToolDur(event.durationMs) : null;
+  return event.durationMs != null && event.durationMs >= 1000 ? fmtToolDur(event.durationMs) : null;
 }
 
-/** Colonne d'état : seuls parlent le travail en cours, l'autorisation donnée,
- * une décision de l'utilisateur (refus, arrêt) et l'échec qui arrête le travail. */
-export function toolHeadState({ outcome, setback, blocking, shield }: ToolHead): { node: ReactNode; title?: string } {
+/** Signe d'état : seuls parlent le travail en cours, l'autorisation donnée et une
+ * décision de l'utilisateur (refus, arrêt). L'échec qui arrête le travail prend
+ * la place de l'icône ; il ne se dit pas deux fois. */
+export function toolHeadState({ outcome, setback, shield }: ToolHead): { node: ReactNode; title?: string } {
   const title = setback ? t(SETBACK_TITLE[setback]) : shield;
   if (shield) return { node: <AuthorizedGlyph />, title };
   if (setback === "declined") return { node: <BanIcon className="tool-status-icon" size={12} />, title };
   if (setback === "stopped") return { node: <SquareIcon className="tool-status-icon" size={12} />, title };
-  return { node: (setback && !blocking) || outcome === "done" ? null : <ToolStateGlyph outcome={outcome} />, title };
+  return { node: setback || outcome === "done" ? null : <ToolStateGlyph outcome={outcome} />, title };
 }
+
+const Highlighted = ({ text, lang }: { text: string; lang: string }) => (
+  <code className="hljs" dangerouslySetInnerHTML={{ __html: highlightCode(text, lang) }} />
+);
 
 export const ToolOutputLine = memo(function ToolOutputLine(
   { event, expanded, onExpandedChange, compact = false, bare = false, preview }: {
@@ -365,20 +386,21 @@ export const ToolOutputLine = memo(function ToolOutputLine(
   return (
     <div className={`tool-output ${open ? "open" : "collapsed"} ${blocking ? "failed" : ""} ${setback && !blocking ? "is-soft" : ""} ${outcome === "done" ? "is-done" : ""}${compact ? " is-compact" : ""}`}>
       {headless ? null : <RowButton className="tool-output-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className="tool-output-icon" data-activity-icon={icon.cat}>
-          <ToolGlyph icon={icon} />
-        </span>
+        {compact && blocking ? (
+          <span className="tool-output-icon" title={state.title} aria-label={state.title}><ToolStateGlyph outcome="failed" /></span>
+        ) : (
+          <span className="tool-output-icon" data-activity-icon={icon.cat}><ToolGlyph icon={icon} /></span>
+        )}
         <span className="tool-output-name">
           {compact ? <ToolHeadLabel head={head} /> : eventLabel(event.name)}
           {!compact && event.source ? <span className="tool-source">{event.source}</span> : null}
         </span>
-        {/* Rangée compacte : icône · texte · état · durée, la durée calée au
-            bord droit. Le chevron n'a pas de colonne : il prend la place de
-            l'icône de tête au survol et à l'ouverture (App.css). */}
+        {/* Rangée compacte : icône · nom · durée · état · chevron, tout collé au
+            nom (actionRows.css). */}
         {compact ? (
           <>
             <span className="tool-duration">{toolHeadTime(event, blocking)}</span>
-            <span className="tool-status" title={state.title} aria-label={state.title}>{state.node}</span>
+            <span className="tool-status" title={state.title} aria-label={state.node ? state.title : undefined}>{state.node}</span>
             <Tick open={open} />
           </>
         ) : null}
@@ -406,33 +428,23 @@ export const ToolOutputLine = memo(function ToolOutputLine(
           ))}
         </div>
       )}
-      {open && (inputView || output.trim() || preview) && (
+      {open && (inputView || trimmedOutput || preview) && (
         <div className="tool-output-body">
           {preview ? <div className="tool-output-preview">{preview}</div> : null}
-          {inputView && (
-            <div className="tool-payload">
-              <div className="tool-payload-label">{t("tools.payload-input")}</div>
-              {inputView.lang ? (
-                <pre><code
-                  className="hljs"
-                  dangerouslySetInnerHTML={{ __html: highlightCode(inputView.text, inputView.lang) }}
-                /></pre>
-              ) : (
-                <pre>{inputView.text}</pre>
+          {(inputView || trimmedOutput) && (
+            <div className="tool-sheet">
+              {inputView && (
+                <pre className={cx("tool-sheet-in", inputView.lang === "bash" && "is-command")} role="group" aria-label={t("tools.payload-input")}>
+                  {inputView.lang && inputView.lang !== "bash" ? <Highlighted text={inputView.text} lang={inputView.lang} /> : inputView.text}
+                </pre>
               )}
-            </div>
-          )}
-          {output.trim() && (
-            <div className="tool-payload">
-              <div className="tool-payload-label">{t("tools.payload-output")}</div>
-              {isJsonOutput ? (
-                <pre {...outputPlace}><code
-                  className="hljs"
-                  dangerouslySetInnerHTML={{ __html: highlightCode(output, "json") }}
-                /></pre>
-              ) : (
-                <pre {...outputPlace}>{output}</pre>
+              {trimmedOutput && (
+                <pre role="group" aria-label={t("tools.payload-output")} {...outputPlace}>
+                  {isJsonOutput ? <Highlighted text={output} lang="json" /> : output}
+                </pre>
               )}
+              <CopyButton className="tool-sheet-copy" text={trimmedOutput ? cleanOutput : inputView?.text ?? ""}
+                label={t(trimmedOutput ? "tools.copy-output" : "tools.copy-input")} />
             </div>
           )}
         </div>
@@ -1019,7 +1031,7 @@ export function ToolGlyph({ icon }: { icon: ActivityIcon }) {
 }
 
 /** Chevron trait fin partagé (remplace les ▸/▾ texte, hors système). */
+/** Le chevron d'une ligne qui se déplie : il tourne, il ne change pas de dessin. */
 export function Tick({ open }: { open?: boolean }) {
-  const Glyph = open ? ChevronDownIcon : ChevronRightIcon;
-  return <Glyph className="tool-tick" size={12} />;
+  return <ChevronRightIcon className={cx("tool-tick", open && "is-open")} size={12} />;
 }

@@ -24,11 +24,24 @@ describe("segmentStep", () => {
     tool("4", "Grep"),
   ];
 
-  it("tient tout le travail entre deux phrases sur une ligne, dans l'ordre", () => {
-    const [line, ...rest] = segmentStep(work, "normal");
+  it("tient le travail entre deux phrases sur une ligne, dans l'ordre, après la réflexion qui l'ouvre", () => {
+    const [opening, line, ...rest] = segmentStep(work, "normal");
     expect(rest).toEqual([]);
-    expect(line).toMatchObject({ kind: "line", actions: work });
-    expect(shape(segmentStep(work, "resume"))).toEqual(["line×6"]);
+    expect(opening).toMatchObject({ kind: "line", actions: work.slice(0, 1) });
+    // La pensée venue entre deux outils a rejoint leur ligne.
+    expect(line).toMatchObject({ kind: "line", actions: work.slice(1) });
+  });
+
+  it("laisse sa ligne à une pensée qui s'écrit entre deux outils, et à celle qu'on a ouverte", () => {
+    const writing = { ...thought("Je vérifie"), live: { index: 9, before: "", text: "Je vérifie" } } as ActivityAction;
+    const before = segmentStep([work[1], work[2], writing], "normal");
+    expect(shape(before)).toEqual(["line×2", "line×1"]);
+    const after = [work[1], work[2], work[3], work[5]];
+    expect(shape(segmentStep(after, "normal"))).toEqual(["line×4"]);
+    // Ouverte pendant qu'elle s'écrivait : même clé, même place une fois finie.
+    const kept = segmentStep(after, "normal", false, new Set([before[1].key]));
+    expect(shape(kept)).toEqual(["line×2", "line×1", "line×1"]);
+    expect(kept[1].key).toBe(before[1].key);
   });
 
   it("laisse chaque pensée à sa place dans la vue « Réflexion »", () => {
@@ -78,9 +91,9 @@ describe("livePhrase", () => {
   });
 
   it("dit la pensée qui s'écrit, pas l'outil d'avant", () => {
-    const live: ActivityAction = { ...thought("Je compare"), live: { index: 4, before: "", text: "Je compare" } };
-    expect(livePhrase([running, live], [], says("Réflexion en cours…", "thinking")))
-      .toMatchObject({ key: "thought:1", at: 1, icon: { cat: "thinking" } });
+    const live: ActivityAction = { ...thought("Je compare"), live: { index: 4, before: "", text: "Je compare", since: 2_000 } };
+    expect(livePhrase([running, live], [], says("Réflexion", "thinking")))
+      .toEqual({ key: "thought:1", at: 1, label: "Réflexion", since: 2_000 });
   });
 
   it("compte les outils qui tournent ensemble, sous l'icône qu'ils partagent", () => {
