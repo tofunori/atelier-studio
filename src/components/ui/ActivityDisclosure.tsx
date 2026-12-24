@@ -11,6 +11,14 @@ function activityOutcome(status: ActivityStatus, sweeping: boolean, setback: str
   return setback ? "setback" as const : "none" as const;
 }
 
+/** Le signe d'état en bout de ligne. Un échec déjà dit au début ne se redit pas. */
+function stateSign(outcome: ReturnType<typeof activityOutcome>, stopped: boolean, setback: string | undefined) {
+  return {
+    node: outcome === "none" || stopped ? null : <ToolStateGlyph outcome={outcome} />,
+    title: outcome === "setback" ? setback : undefined,
+  };
+}
+
 /** Même ligne que les rangées d'outil du fil : icône · libellé · durée · état ·
  * chevron, la durée collée au nom. Le chevron ne se montre qu'au survol, au
  * focus et à l'ouverture ; le repli de fin de tour garde le sien. État :
@@ -27,13 +35,11 @@ export function ActivityDisclosure({ open, onToggle, label, labelClass, meta, ic
     status?: ActivityStatus; children?: ReactNode; summary?: boolean; shimmer?: boolean; aside?: ReactNode;
     setback?: string; state?: { node: ReactNode; title?: string } }) {
   const sweeping = shimmer && status === "running";
-  const outcome = activityOutcome(status, sweeping, setback);
-  const hint = state ? state.title : outcome === "setback" ? setback : undefined;
   const own = glyph ?? (icon && <ToolGlyph icon={icon} />);
   // L'échec se lit au début de la ligne, là où l'œil la prend.
   const stopped = status === "failed" && !summary && Boolean(own);
   const head = stopped ? <ToolStateGlyph outcome="failed" /> : own;
-  const sign = state ? state.node : outcome === "none" || stopped ? null : <ToolStateGlyph outcome={outcome} />;
+  const { node: sign, title: hint } = state ?? stateSign(activityOutcome(status, sweeping, setback), stopped, setback);
   return (
     <Collapsible
       className={cx("ui-activity", `is-${status}`, summary && "is-summary")}

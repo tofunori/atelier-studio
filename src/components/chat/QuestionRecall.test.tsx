@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage, t } from "../../lib/i18n";
 import { renderUi, resetTestState } from "../../test/render";
 import type { TimelineVirtualItem } from "./ChatTimeline";
-import QuestionRecall, { questionToRecall } from "./QuestionRecall";
+import QuestionRecall from "./QuestionRecall";
+import { questionToRecall } from "./recalledQuestion";
 
 const VIEW = 400;
 type Place = { key: string; kind: string; text?: string; height: number };

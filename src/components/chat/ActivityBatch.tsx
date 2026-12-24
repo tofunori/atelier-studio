@@ -246,6 +246,24 @@ function settledHead(actions: ActivityAction[], facts: StepFacts, verdicts: Tool
   };
 }
 
+/** Ce que dit l'étape en cours : ce que l'agent fait maintenant, et dessous la
+ * pensée qui s'écrit ou la fin de sortie d'une commande. Ouverte, chaque rangée
+ * montre la sienne. */
+function liveHead(actions: ActivityAction[], facts: StepFacts, phrase: LivePhrase, open: boolean, threadId: string | null) {
+  const thought = phrase.at == null ? undefined : actions[phrase.at];
+  const tail = facts.running.length === 1 && !open ? outputTail(facts.running[0].output) : [];
+  const count = actions.filter((action) => !isThought(action)).length;
+  // « 2 actions en cours… » dit déjà leur nombre.
+  const told = phrase.key === 'tools' && count === facts.running.length;
+  return {
+    icon: phrase.icon,
+    glyph: phrase.icon ? undefined : <GrainGlyph />,
+    label: <LiveLabel phrase={phrase} />,
+    meta: liveMeta(told ? 0 : count, phrase.since),
+    aside: thought?.live && !open ? <ThoughtWindow action={thought} threadId={threadId} /> : liveTail(tail),
+  };
+}
+
 /** LA ligne d'une étape, du premier outil à la relecture : en direct elle dit
  * ce que l'agent fait maintenant, ensuite elle compte. Entre deux outils, elle
  * compte déjà et les grains disent seuls que le travail continue. Un clic ouvre
@@ -263,30 +281,21 @@ function StepLine(p: {
   const facts = stepFacts(p.actions, verdicts);
   const { phrase, turn } = useSteadyPhrase(p.live && livePhrase(p.actions, facts.running, p.live, p.plugins));
   const quiet = phrase?.idle && isQuietStatus(phrase.label);
-  if (!phrase || quiet) {
-    const head = settledHead(p.actions, facts, verdicts, p.plugins);
+  if (phrase && !quiet) {
     return (
-      <ActivityDisclosure open={p.open} onToggle={p.onToggle} status={facts.blocking ? 'failed' : 'completed'}
-        {...head} {...(quiet && { glyph: <GrainGlyph />, label: <QuietLabel said={phrase.label}>{head.label}</QuietLabel> })}
-        aside={blockingReason(facts.blocking, p.open)}>
+      // Deux noms en alternance : le fondu rejoue à chaque phrase, pas le reflet.
+      <ActivityDisclosure open={p.open} onToggle={p.onToggle} status="running" shimmer
+        labelClass={turn % 2 ? 'is-phrase-b' : 'is-phrase-a'}
+        {...liveHead(p.actions, facts, phrase, p.open, p.threadId)}>
         {p.children}
       </ActivityDisclosure>
     );
   }
-  const thought = phrase.at == null ? undefined : p.actions[phrase.at];
-  // Ouverte, chaque rangée montre la sienne.
-  const tail = facts.running.length === 1 && !p.open ? outputTail(facts.running[0].output) : [];
-  const count = p.actions.filter((action) => !isThought(action)).length;
-  // « 2 actions en cours… » dit déjà leur nombre.
-  const told = phrase.key === 'tools' && count === facts.running.length;
+  const head = settledHead(p.actions, facts, verdicts, p.plugins);
   return (
-    <ActivityDisclosure open={p.open} onToggle={p.onToggle} status="running" shimmer
-      icon={phrase.icon} glyph={phrase.icon ? undefined : <GrainGlyph />}
-      // Deux noms en alternance : le fondu rejoue à chaque phrase, pas le reflet.
-      labelClass={turn % 2 ? 'is-phrase-b' : 'is-phrase-a'}
-      label={<LiveLabel phrase={phrase} />}
-      meta={liveMeta(told ? 0 : count, phrase.since)}
-      aside={thought?.live && !p.open ? <ThoughtWindow action={thought} threadId={p.threadId} /> : liveTail(tail)}>
+    <ActivityDisclosure open={p.open} onToggle={p.onToggle} status={facts.blocking ? 'failed' : 'completed'}
+      {...head} {...(phrase && { glyph: <GrainGlyph />, label: <QuietLabel said={phrase.label}>{head.label}</QuietLabel> })}
+      aside={blockingReason(facts.blocking, p.open)}>
       {p.children}
     </ActivityDisclosure>
   );
