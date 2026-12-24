@@ -17,7 +17,7 @@ const DRAWN: Record<string, number> = {
   "ChatBench.tsx": 2, // vignettes d'exemple du banc (data URL)
   "chat/ChatTimeline.tsx": 1, // repère de la marge
   "chat/ComposerControls.tsx": 1, // anneau de contexte
-  "chat/KbPicker.tsx": 1, // marque Zotero
+  "chat/KbPickerPanel.tsx": 1, // marque Zotero
   "chat/md.tsx": 1, // étincelle
   "chat/toolPresentation.tsx": 1, // anneau d'exécution
   "chat/turns.tsx": 1, // étincelle du tour
