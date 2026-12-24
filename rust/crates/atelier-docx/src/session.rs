@@ -856,6 +856,9 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     if a.table_styles != b.table_styles {
         d["table_styles"] = json!(b.table_styles);
     }
+    if a.words != b.words {
+        d["words"] = json!(b.words);
+    }
     if styles_a != styles_b {
         d["styles"] = styles_b.clone();
     }
@@ -920,7 +923,7 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
     for r in d.get("renumbered").and_then(Value::as_array).into_iter().flatten() {
         *m.get_mut("paragraphs")?.get_mut(r.get(0)?.as_u64()? as usize)? = r.get(1)?.clone();
     }
-    for key in ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles"] {
+    for key in ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles", "words"] {
         if let Some(v) = d.get(key) {
             m[key] = v.clone();
         }

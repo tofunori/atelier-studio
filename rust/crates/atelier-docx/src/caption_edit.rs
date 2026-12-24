@@ -21,7 +21,7 @@ use crate::structure::{has_section, split};
 use crate::table_move::caption_of;
 use crate::tables::cell_of;
 use crate::walk::{self, Piece, mark_rpr, plain_rpr};
-use crate::xml::{self, is_w, w_attr, w_child};
+use crate::xml::{self, is_w, w_child};
 use crate::{Docx, Result, STYLES, Signature, crossref, err, recount, typed};
 use roxmltree::Node;
 use serde::Deserialize;
@@ -383,7 +383,7 @@ impl Pattern {
         let like = like.and_then(|i| Some((&model.paragraphs[i].id, legend(i)?)));
         let label = match asked {
             _ if own.is_some() => None,
-            None => Some(word(docx, model, kind, like.map(|(_, l)| l.label.as_str()))?),
+            None => Some(word(model, kind, like.map(|(_, l)| l.label.as_str()))),
             asked => asked,
         };
         let plain = like.is_none();
@@ -558,37 +558,15 @@ pub(crate) fn nearest(model: &DocModel, home: usize, fits: &dyn Fn(usize, &Legen
 
 /// Le mot d'une légende de cette sorte dans la langue du document, écrit comme
 /// celui (`like`) des légendes de l'autre sorte : « TABLE » donne « FIGURE ».
-fn word(docx: &mut Docx, model: &DocModel, kind: Kind, like: Option<&str>) -> Result<String> {
+fn word(model: &DocModel, kind: Kind, like: Option<&str>) -> String {
     let like = like.unwrap_or_default();
     let name = match kind {
-        Kind::Table if is_french(docx, model)? => "Tableau",
-        Kind::Table => "Table",
+        Kind::Table => model.words.table,
         _ if like.to_lowercase().starts_with("tab.") => "Fig.",
-        _ => "Figure",
+        _ => model.words.figure,
     };
     let loud = like.chars().filter(|c| c.is_alphabetic()).count() > 1 && like.chars().all(|c| !c.is_lowercase());
-    Ok(if loud { name.to_uppercase() } else { name.to_string() })
-}
-
-/// Le texte est-il en français ? Trop court pour le dire, on s'en tient à la
-/// langue que Word lui donne.
-pub(crate) fn is_french(docx: &mut Docx, model: &DocModel) -> Result<bool> {
-    const HERE: [&str; 12] = ["le", "la", "les", "des", "du", "une", "dans", "est", "que", "pour", "sur", "et"];
-    const THERE: [&str; 12] = ["the", "of", "and", "in", "to", "is", "that", "for", "with", "from", "are", "by"];
-    let mut balance = 0;
-    for w in model.paragraphs.iter().flat_map(|p| p.text.split(|c: char| !c.is_alphabetic())).map(str::to_lowercase) {
-        balance += i32::from(HERE.contains(&w.as_str())) - i32::from(THERE.contains(&w.as_str()));
-        if balance.abs() >= 40 {
-            break;
-        }
-    }
-    if balance.abs() >= 3 {
-        return Ok(balance > 0);
-    }
-    let Some(src) = docx.part(STYLES)? else { return Ok(true) };
-    let doc = xml::parse(&src)?;
-    let told = doc.root_element().children().find(|n| is_w(*n, "docDefaults")).and_then(|n| n.descendants().find(|n| is_w(*n, "lang"))).and_then(|n| w_attr(n, "val"));
-    Ok(told.is_none_or(|l| l.to_lowercase().starts_with("fr")))
+    if loud { name.to_uppercase() } else { name.to_string() }
 }
 
 /// Le style des légendes. Un document qui n'en a jamais eu n'en porte pas :

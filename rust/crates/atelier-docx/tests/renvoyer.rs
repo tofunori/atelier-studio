@@ -73,7 +73,38 @@ fn trois_ecritures_et_trois_sortes() {
         // Le tableau n'a qu'une cellule : son paragraphe est p6, l'équation p7.
         let at = if at == "p8" { "p7" } else { at };
         assert_eq!(line(&start, &to(at, form)), (said.to_string(), refs(field)), "{at} {form}");
+        // Le panneau montre d'avance ce qu'il écrira.
+        let cite = known(&start).into_iter().find(|(id, _)| id == at).unwrap().1;
+        let said = said["Voir ".len()..].strip_suffix('.').unwrap();
+        match (form, &cite.short) {
+            ("short", None) => assert_eq!(said, cite.full, "{at}"),
+            ("short", Some(short)) => assert_eq!(said, short, "{at}"),
+            _ => assert_eq!(said, if form == "full" { &cite.full } else { &cite.number }, "{at} {form}"),
+        }
     }
+}
+
+/// Ce qu'écrirait un renvoi à chaque légende.
+fn known(d: &Docx) -> Vec<(String, atelier_docx::caption::Cite)> {
+    d.clone().model().unwrap().paragraphs.into_iter().filter_map(|p| Some((p.id, p.legend?.cite))).collect()
+}
+
+/// Les mots d'un document sont dans sa langue : celle de son texte, ou celle que
+/// Word lui donne quand il n'y en a pas assez.
+#[test]
+fn les_mots_du_document() {
+    let math = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>"#;
+    let equation = para(&(math.to_string() + &run("\t(1)")));
+    let said = |lines: &[&str]| {
+        let d = with_body(&lines.iter().map(|t| text(t)).chain([equation.clone()]).collect::<Vec<_>>());
+        let words = d.clone().model().unwrap().words;
+        ([words.figure, words.table, words.equation], known(&d)[0].1.full.clone())
+    };
+    let french = (["Figure", "Tableau", "Équation"], "Équation\u{a0}(1)".to_string());
+    let english = (["Figure", "Table", "Equation"], "Equation\u{a0}(1)".to_string());
+    assert_eq!(said(&["Vide."]), french);
+    assert_eq!(said(&["La fonte du glacier est la plus forte dans le bas."]), french);
+    assert_eq!(said(&["The melt of the glacier is highest in the ablation zone."]), english);
 }
 
 #[test]

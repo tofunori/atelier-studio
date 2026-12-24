@@ -18,7 +18,7 @@ use crate::table_style::TableStyles;
 use crate::tables::{self, Table};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
-use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, figure, gesture, views};
+use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, crossref, figure, gesture, views};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -37,6 +37,8 @@ pub struct DocModel {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<TableLook>,
     pub new_table: NewTable,
+    /// Comment se nomment les légendes de ce document.
+    pub words: caption::Words,
     /// Notes de bas de page et de fin, dans l'ordre de leurs appels.
     pub notes: Vec<Note>,
     /// En-têtes et pieds de page.
@@ -444,6 +446,8 @@ pub(crate) struct Sheet {
     levels: HashMap<String, u8>,
     /// Styles de légende (identifiants).
     pub(crate) captions: HashSet<String>,
+    /// Word donne le français au texte ordinaire.
+    french: bool,
     /// Styles de paragraphe à proposer, et celui qui suit chaque style.
     offered: Vec<StyleInfo>,
     next: HashMap<String, String>,
@@ -472,6 +476,7 @@ impl Sheet {
             palette: shapes::Palette::read(theme),
             levels: heading_levels(styles),
             captions: figure::caption_styles(styles),
+            french: caption::told_french(styles),
             offered,
             next,
             tables: TableStyles::read(styles, &crate::layout::Theme::read(theme)),
@@ -595,10 +600,12 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
 
     // Le style d'un tableau règle aussi le texte de ses cellules.
     let texts: HashMap<roxmltree::NodeId, Partial> = table_nodes.iter().flat_map(|t| tables::texts(*t, &sheet.tables)).collect();
-    // Les signets, au paragraphe où ils commencent, ou devant lequel ils sont.
+    // Les signets, au paragraphe où ils commencent, ou devant lequel ils sont ;
+    // au bout du texte, au dernier.
     let mut anchors: Vec<Vec<String>> = vec![Vec::new(); para_nodes.len()];
     for (at, name) in marks {
-        if let Some(home) = anchors.get_mut(para_nodes.partition_point(|p| p.node.range().end <= at)) {
+        let home = para_nodes.partition_point(|p| p.node.range().end <= at).min(para_nodes.len().saturating_sub(1));
+        if let Some(home) = anchors.get_mut(home) {
             home.push(name.to_string());
         }
     }
@@ -839,6 +846,14 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let all = paragraphs.iter_mut().chain(notes.iter_mut().flat_map(|n| &mut n.paragraphs)).chain(headers.iter_mut().flat_map(|h| &mut h.paragraphs));
     all.for_each(|p| p.anchors.retain(|name| cited.contains(&name.to_lowercase())));
 
+    // Ce qu'écrirait un renvoi à chaque légende.
+    let words = caption::Words::of(caption::is_french(&paragraphs, sheet.french));
+    for p in &mut paragraphs {
+        if let Some(l) = &mut p.legend {
+            l.cite = crossref::cite(l, &p.text, &words);
+        }
+    }
+
     let Acc { changes, quotes, anchors, .. } = acc;
     let comments = read_comments(comments_xml.as_deref(), ext_xml.as_deref(), &quotes, &anchors)?;
 
@@ -865,6 +880,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     Ok(DocModel {
         revision: docx.revision(),
         new_table: NewTable::read(&sheet.styles, page.as_ref(), flush),
+        words,
         page,
         compat,
         paragraphs,
