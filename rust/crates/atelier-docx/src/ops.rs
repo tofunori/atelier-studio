@@ -16,7 +16,7 @@ use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
 use crate::typed::{self, Automated};
-use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, sections, structure, toc};
+use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, sections, structure, style_edit, toc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -66,6 +66,12 @@ pub enum Op {
     FormatRange { paragraph: String, start: usize, end: usize, props: RunProps },
     FormatText { paragraph: Option<String>, find: String, occurrence: Option<usize>, props: RunProps },
     FormatParagraph { paragraph: String, props: ParaProps },
+    /// Change la définition d'un style de paragraphe : tous ceux qui le portent
+    /// suivent.
+    StyleSet { style: String, #[serde(default)] para: ParaProps, #[serde(default)] run: RunProps },
+    /// Le style du paragraphe prend l'allure qu'on lui a donnée à la main ; pour
+    /// les caractères, celle du `at`-ième.
+    StyleAdopt { paragraph: String, at: usize },
     /// Puces et numéros des paragraphes : les mettre (`bullet`, `number`),
     /// les retirer (`off` ; `unmark` laisse le texte en retrait), changer de
     /// niveau (`in`, `out`), repartir de 1 (`restart`) ou reprendre le compte
@@ -259,6 +265,7 @@ impl Op {
             Op::Resolve { .. } => "résolution",
             Op::DeleteComment { .. } => "suppression de commentaire",
             Op::FormatRange { .. } | Op::FormatText { .. } | Op::FormatParagraph { .. } | Op::Indent { .. } => "mise en forme",
+            Op::StyleSet { .. } | Op::StyleAdopt { .. } => "style",
             Op::List { .. } | Op::ListFormat { .. } => "liste",
             Op::Link { .. } | Op::LinkText { .. } => "lien",
             Op::PageMargins { .. } => "marges",
@@ -543,6 +550,8 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
             format::format_paragraph(docx, paragraph, props, tracked, sig)?;
             json!({})
         }
+        Op::StyleSet { style, para, run } => json!({"changed": style_edit::set_style(docx, style, para, run)?}),
+        Op::StyleAdopt { paragraph, at } => json!({"changed": style_edit::adopt(docx, paragraph, *at, sig)?}),
         Op::List { paragraphs, set } => json!({"changed": list_edit::set_list(docx, paragraphs, *set, tracked, sig)?}),
         Op::Link { paragraph, start, end, url, text } => json!(link::set(docx, paragraph, *start, *end, url, text.as_deref(), tracked, sig)?),
         Op::LinkText { paragraph, find, occurrence, url, text } => {

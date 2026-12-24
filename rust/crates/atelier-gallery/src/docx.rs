@@ -55,6 +55,9 @@ pub struct OpBody {
     /// Réponse en delta (séance en mémoire) plutôt qu'avec tout le modèle.
     #[serde(default)]
     delta: bool,
+    /// Montrer ce que ferait la retouche, sans la faire.
+    #[serde(default)]
+    dry: bool,
 }
 
 /// Une retouche peut porter des images déposées ou collées, en base64 : 48 Mo
@@ -679,7 +682,24 @@ pub async fn clear_draft(State(state): State<AppState>, headers: HeaderMap, Json
     }
 }
 
-/// `POST /docx/op` — une retouche ; rend le modèle à jour.
+/// Ce que montrerait la page après la retouche `body.op`, sans la faire.
+fn dry_run(path: &Path, body: &OpBody, sig: &Signature) -> atelier_docx::Result<Value> {
+    if sessions_enabled() {
+        let s = session_for(path)?;
+        let a = lock_session(&s).preview(body.revision.as_deref(), &body.op, body.tracked, sig)?;
+        return Ok(json!({"ok": true, "result": a.result, "revision": a.revision, "delta": a.delta}));
+    }
+    let op: Op = serde_json::from_value(body.op.clone()).map_err(|e| atelier_docx::DocxError(format!("retouche illisible : {e}")))?;
+    let mut docx = Docx::open(path)?;
+    let result = ops::apply(&mut docx, &op, body.tracked, sig)?;
+    let model = docx.model()?;
+    let revision = model.revision.clone();
+    let model = model_value(&mut docx, model, path).map_err(atelier_docx::DocxError)?;
+    Ok(json!({"ok": true, "result": result, "revision": revision, "model": model}))
+}
+
+/// `POST /docx/op` — une retouche ; rend le modèle à jour. `dry` : sans la
+/// faire.
 pub async fn op(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<OpBody>) -> impl IntoResponse {
     if !request_allowed(&headers, &state) {
         return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
@@ -707,6 +727,9 @@ pub async fn op(State(state): State<AppState>, headers: HeaderMap, Json(body): J
         // De même, une figure du projet est lue ici ; une image déposée ou
         // collée arrive avec ses octets.
         atelier_docx::picture::fill(&mut body.op, &mut |rel| read_figure(&root, rel)).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.0))?;
+        if body.dry {
+            return dry_run(&path, &body, &sig).map_err(|e| (refusal(&e), e.0));
+        }
         if body.delta && sessions_enabled() {
             let s = session_for(&path).map_err(|e| (refusal(&e), e.0))?;
             let mut g = lock_session(&s);

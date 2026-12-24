@@ -92,6 +92,8 @@ button:focus-visible,[role="button"]:focus-visible,[contenteditable]:focus-visib
 /* La couleur que pose le bouton, sous son dessin. */
 .tint{position:absolute;left:0;right:0;bottom:-3px;height:3px;border-radius:999px;background:color-mix(in srgb,var(--c) 70%,var(--text-muted))}
 :is(#btnInk,#cpInk) .ic svg{transform:translateY(-1px)}
+/* Le pinceau en main : une barre de texte, et lui à côté. */
+.brushing #paper :is(.d-p,.d-p *){cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='34' height='24' viewBox='0 0 34 24' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke='white' stroke-width='3'%3E%3Cpath d='M3 2c2 0 3 .8 3 2v16c0 1.2-1 2-3 2M9 2c-2 0-3 .8-3 2M9 22c-2 0-3-.8-3-2'/%3E%3C/g%3E%3Cg stroke='black' stroke-width='1.3'%3E%3Cpath d='M3 2c2 0 3 .8 3 2v16c0 1.2-1 2-3 2M9 2c-2 0-3 .8-3 2M9 22c-2 0-3-.8-3-2'/%3E%3C/g%3E%3Cg transform='translate(13 9) scale(.62)'%3E%3Cpath d='M17 2a1 1 0 0 1 1 1v9H6V3a1 1 0 0 1 1-1zM6 12a1 1 0 0 0-1 1v1a2 2 0 0 0 2 2h2a1 1 0 0 1 1 1v2.9a2 2 0 1 0 4 0V17a1 1 0 0 1 1-1h2a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1z' fill='white' stroke='white' stroke-width='5'/%3E%3Cpath d='M17 2a1 1 0 0 1 1 1v9H6V3a1 1 0 0 1 1-1zM6 12a1 1 0 0 0-1 1v1a2 2 0 0 0 2 2h2a1 1 0 0 1 1 1v2.9a2 2 0 1 0 4 0V17a1 1 0 0 1 1-1h2a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1M10 2v2M14 2v4' fill='white' stroke='black' stroke-width='1.8'/%3E%3C/g%3E%3C/svg%3E") 6 12,text!important}
 /* Navigation des suivis : ⌃ compteur ⌄, puis refuser / accepter. */
 .cnt{height:28px;min-width:52px;margin:0 -2px;padding:0 4px;text-align:center;border:0;border-radius:6px;background:transparent;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;flex-shrink:0;transition:background-color 120ms ease-out,color 120ms ease-out}
 .cnt b{font-weight:500;color:var(--text-primary)}
@@ -856,6 +858,20 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .p-seg button[aria-checked="true"]{background:var(--press);color:var(--text-primary);font-weight:500}
 .p-seg button:focus-visible{outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
 .pop .p-chk{grid-column:1/-1;display:flex;align-items:center;gap:8px;color:var(--text-primary)}
+/* Fenêtre « Modifier un style » : son nom, combien le portent, et les mêmes rangées. */
+.p-style{outline:0}
+.p-title{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px;font:600 13px/1.5 var(--ui-font);letter-spacing:-.01em;color:var(--text-primary)}
+.p-title span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p-title em{flex:none;font:400 11px/1.5 var(--ui-font);letter-spacing:0;font-variant-numeric:tabular-nums;color:var(--text-muted)}
+.p-style .p-form{max-height:calc(100vh - 104px)}
+.p-list{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));font:400 12px/28px var(--ui-font);font-variant-numeric:tabular-nums;color:var(--text-primary);cursor:pointer;transition:background-color 120ms ease-out}
+.p-list:is(:hover,.open){background:var(--press)}
+.p-list span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p-list svg{flex:none;color:var(--text-muted)}
+.p-gis{display:flex;align-items:center;gap:2px}
+.p-gis .p-al{width:136px;margin-left:auto}
+.p-al button{display:grid;place-items:center}
+.p-al svg{width:14px;height:14px}
 /* Cases à cocher, tracées comme nos icônes : celles du système restent blanches dans le thème sombre. */
 :is(.pop .p-chk,.citepal .cchk) input{-webkit-appearance:none;appearance:none;flex:none;position:relative;width:16px;height:16px;margin:0 -2px;padding:0;background:none;color:var(--text-muted);cursor:pointer;--box:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.875' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='4'/%3E%3C/svg%3E")}
 :is(.pop .p-chk,.citepal .cchk) input::before{content:"";position:absolute;inset:0;background:currentColor;-webkit-mask:var(--box) center/16px no-repeat;mask:var(--box) center/16px no-repeat}

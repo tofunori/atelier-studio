@@ -293,7 +293,7 @@ test('docx: les menus de la barre au clavier, et le curseur qui revient à sa pl
 // Ce qu'un volet étroit replie : le bouton, et sa rangée dans « … ».
 const TOOLS: [string, string][] = [
   ['#btnUndo', 'Annuler'], ['#btnRedo', 'Rétablir'], ['#btnFind', 'Rechercher'], ['#btnComment', 'Commenter la sélection'], ['#btnTrack', 'Suivi des modifications'], ['#btnVer', 'Versions'],
-  ['#ddFont', 'Police'], ['#ddSize', 'Taille'], ['#btnInk', 'Couleur du texte'], ['#btnMark', 'Surlignage'], ['#btnBullets', 'Puces'], ['#btnNumbers', 'Numéros'],
+  ['#ddFont', 'Police'], ['#ddSize', 'Taille'], ['#btnBrush', 'Reproduire la mise en forme'], ['#btnInk', 'Couleur du texte'], ['#btnMark', 'Surlignage'], ['#btnBullets', 'Puces'], ['#btnNumbers', 'Numéros'],
   ['#btnOutdent', 'Diminuer le retrait'], ['#btnIndent', 'Augmenter le retrait'], ['#btnAlign', 'Alignement'], ['#btnLine', 'Interligne'], ['#btnInsert', 'Insérer'], ['#ddPage', 'Page'], ['#btnMarks', 'Marques de mise en forme'],
 ];
 test('docx: trop étroite, la barre se replie : tout tient, et « … » rend ce qui manque', async ({page, project}) => {

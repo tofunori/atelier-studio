@@ -163,7 +163,7 @@ pub(crate) struct Partial {
     widow: Option<bool>,
     /// Taquets, chacun à sa place ; `None` : celui qu'on y recevait est retiré.
     tabs: Vec<(f32, Option<Tab>)>,
-    run: Run,
+    pub(crate) run: Run,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,7 +224,7 @@ impl Partial {
         }
     }
 
-    fn look(&self) -> Look {
+    pub(crate) fn look(&self) -> Look {
         let (line, line_exact, line_min) = match self.line {
             Some(Line::Auto(m)) => (Some(m), None, None),
             Some(Line::Exact(p)) => (None, Some(p), None),
@@ -493,6 +493,11 @@ impl Styles {
     /// retraits de la liste du style comptent, juste sous ceux du style qui
     /// la porte.
     fn chain(&self, id: &str, listed: bool) -> Partial {
+        self.pile(id, listed, true)
+    }
+
+    /// [`Styles::chain`], avec ou sans ce que le style règle lui-même (`own`).
+    fn pile(&self, id: &str, listed: bool, own: bool) -> Partial {
         let line = self.lineage(id);
         let carrier = self.style_list(&line).filter(|_| listed);
         let mut p = Partial::default();
@@ -502,9 +507,19 @@ impl Styles {
             {
                 p.list(&self.lists, num, level);
             }
-            p.over(&s.props);
+            if own || k > 0 {
+                p.over(&s.props);
+            }
         }
         p
+    }
+
+    /// Ce qu'un style reçoit de ses parents et de sa liste, avant ses propres
+    /// réglages.
+    pub(crate) fn under(&self, id: &str) -> Look {
+        let mut acc = self.defaults.clone();
+        acc.over(&self.pile(id, true, false));
+        acc.look()
     }
 
     /// Liste d'une lignée de styles : rang du style qui la porte, `w:numId`,
@@ -526,7 +541,7 @@ impl Styles {
 
     /// Le style d'un paragraphe. Un nom que le document ne définit pas vaut le
     /// style par défaut, comme chez Word.
-    fn style_of<'a>(&'a self, ppr: Option<Node<'a, '_>>) -> Option<&'a str> {
+    pub(crate) fn style_of<'a>(&'a self, ppr: Option<Node<'a, '_>>) -> Option<&'a str> {
         let named = ppr.and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val"));
         named.filter(|id| self.by_id.contains_key(*id)).or(self.default_para.as_deref())
     }

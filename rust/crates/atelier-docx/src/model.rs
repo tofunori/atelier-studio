@@ -487,6 +487,7 @@ impl Sheet {
         let resolved = Styles::parse(styles, theme, numbering);
         for s in &mut offered {
             s.look = resolved.received(Some(&s.id), Default::default(), None);
+            s.u = s.look.u;
             s.num = resolved.numbering_of_style(&s.id).and_then(|(num, level)| resolved.lists.first_label(num, level as usize));
         }
         Sheet {
