@@ -31,7 +31,7 @@ import {
 } from "./lib/ws";
 import { wsSend } from "./lib/wsBus";
 import { failureText, isStoppedTerminal, isTurnEnd, needsLogin, type TurnEnd } from "./lib/chat/turnEnd";
-import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale } from "./lib/harnessEvents";
+import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale, withoutLiveRows } from "./lib/harnessEvents";
 import { rebuildReplayQuotePastes } from "./lib/replayQuotes";
 import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
@@ -196,6 +196,8 @@ import { arrivalAttachments, arrivalFilesToOpen, drainInbox, onInboxArrival, typ
 import {
   type PendingResend, type PendingRevert, type TurnSettings, createThreadActions,
 } from "./lib/threadActions";
+import type { ForkThreadPayload } from "./lib/forkThread";
+import { copyThreadSelection } from "./lib/quickAskModel";
 import { RevertConfirmDialog } from "./components/chat/RevertConfirmDialog";
 import { whenGalleryFrameReady } from "./lib/galleryFrameReady";
 import {
@@ -272,7 +274,7 @@ export default function App() {
           sock.send(JSON.stringify({ type: "interrupt", threadId, ...(turnId ? { turnId } : {}) }));
         }
         pendingStops.current.clear();
-        heldQueues.current.clear();
+        for (const [threadId, why] of heldQueues.current) if (why === "refused") heldQueues.current.delete(threadId);
         reconcilePendingReceipts(sock);
       }
     } else {
@@ -396,9 +398,15 @@ export default function App() {
   const pendingStops = useRef(new Map<string, string | undefined>());
   // Dernier message parti de chaque fil : son accusé dit si le chrono tourne encore.
   const lastSentRef = useRef<Record<string, string>>({});
-  // Files retenues après un refus : la suite n'a pas de sens sans le message
-  // rendu. Le prochain envoi de la conversation les libère.
-  const heldQueues = useRef(new Set<string>());
+  // Files retenues après un refus ou un retour en arrière : la suite n'a pas de
+  // sens sans le message rendu, ou répondait à ce qui vient d'être retiré. Le
+  // prochain envoi de la conversation les libère.
+  const heldQueues = useRef(new Map<string, "refused" | "reverted">());
+  const [queueReleases, setQueueReleases] = useState(0);
+  // Branches que le serveur n'a pas encore : la demande qui les fait naître.
+  const branchRequests = useRef(new Map<string, ForkThreadPayload>());
+  // Chats raccourcis dont la jauge vient encore d'une réponse retirée.
+  const staleUsage = useRef(new Set<string>());
   // Éviction mémoire (perf, session ouverte plusieurs jours, cf. lib/threadEviction) :
   // `mruThreadsRef` retient les 3 derniers fils actifs (nouveau inclus) —
   // simple ref, jamais un state, pour ne provoquer aucun rendu de plus.
@@ -896,6 +904,7 @@ export default function App() {
     moveQueuedTurns,
     giveBack,
     forgetDraft,
+    moveDraft,
   } = useChatDraftStore(activeComposerKey);
   const attachments = activeComposerDraft.attachments;
   // Passages Word en attente dans la boîte du chat (2026-11-12) : l'éditeur
@@ -1841,6 +1850,7 @@ export default function App() {
         // A successful ws.send only queues bytes. Keep locally created chats
         // visible until the server actually includes them in its thread list.
         const acknowledgedIds = new Set<string>(msg.threads.map((thread: Thread) => thread.id));
+        for (const id of acknowledgedIds) branchRequests.current.delete(id);
         setDraftThreads((current) => {
           const pending = current.filter((thread) => !acknowledgedIds.has(thread.id));
           return pending.length === current.length ? current : pending;
@@ -1897,6 +1907,7 @@ export default function App() {
             });
           }
         }
+        if (msg.event.usage) staleUsage.current.delete(msg.threadId);
         if (["started", "user", "heartbeat"].includes(msg.event.kind)) {
           confirmedRunsRef.current.set(msg.threadId, "event");
           if (typeof eventMeta?.turnId === "string") liveTurns.current[msg.threadId] = eventMeta.turnId;
@@ -2102,8 +2113,11 @@ export default function App() {
         }
         const histEvents = (msg.events ?? []) as AgentEvent[];
         const hydrated = usageFromHistory(histEvents);
+        const stale = staleUsage.current.delete(msg.threadId);
         if (hydrated) {
-          setUsageByThread((p) => (p[msg.threadId] ? p : { ...p, [msg.threadId]: hydrated }));
+          setUsageByThread((p) => (p[msg.threadId] && !stale ? p : { ...p, [msg.threadId]: hydrated }));
+        } else if (stale) {
+          setUsageByThread(({ [msg.threadId]: _removed, ...rest }) => rest);
         }
         // Le serveur a terminé le tour, mais le done a pu être manqué en direct
         // (socket coupée) : le compteur tournerait alors pour toujours. On ne
@@ -2184,11 +2198,17 @@ export default function App() {
           setEvents((p) => ({ ...p, [pr.threadId]: pr.snapshot.slice(0, pr.index) }));
           const th = allThreadsRef.current.find((t) => t.id === pr.threadId);
           if (th && !sendTurn(th, pr.turn, "steer")) {
-            enqueueTurn(`thread:${pr.threadId}`, pr.turn);
+            // Devant ce qui attendait déjà : la suite répond à ce message.
+            updateComposerDraft(`thread:${pr.threadId}`, (draft) => ({ ...draft, queuedTurns: [pr.turn, ...draft.queuedTurns] }));
+            releaseQueue(pr.threadId);
             sayOffline(t("app.send-waiting"));
           }
         }
+        // Une lecture partie à l'annonce du retour peut dater d'avant lui, et un
+        // ancien serveur n'annonce rien : on relit toujours après la réponse.
+        rereadHistory(msg.threadId);
       }
+      if (msg.type === "historyChanged" && typeof msg.threadId === "string") rereadHistory(msg.threadId);
       if (msg.type === "zoteroItems") {
         setZoteroItems(msg.items ?? []);
         window.dispatchEvent(new CustomEvent("zotero-items", { detail: msg }));
@@ -2335,9 +2355,13 @@ export default function App() {
         // tourne à vide sur un tour que le serveur a refusé d'ouvrir.
         if (actionError && typeof msg.threadId === "string" && msg.threadId) {
           const refusedId = msg.threadId;
-          const previousRunContinues = msg.requestType === "send" && ["REQUEST_BUSY", "REQUEST_CANCELLED"].includes(msg.code) &&
-            (confirmedRunsRef.current.has(refusedId) || (msg.code === "REQUEST_BUSY" && threadsRef.current.some((thread) => thread.id === refusedId && thread.status === "running")));
-          if (!previousRunContinues) setWorkingSince((p) => (p[refusedId] == null ? p : { ...p, [refusedId]: null }));
+          // Seul un message refusé peut laisser un chrono sans objet : un retour
+          // ou un chat lié refusés n'ont rien arrêté.
+          const chronoGoesOn = msg.requestType ? msg.requestType !== "send"
+            || (["REQUEST_BUSY", "REQUEST_CANCELLED"].includes(msg.code) &&
+              (confirmedRunsRef.current.has(refusedId) || (msg.code === "REQUEST_BUSY" && threadsRef.current.some((thread) => thread.id === refusedId && thread.status === "running"))))
+            : false;
+          if (!chronoGoesOn) setWorkingSince((p) => (p[refusedId] == null ? p : { ...p, [refusedId]: null }));
           setAppBanner({ text: String(msg.message ?? t("notice.no-reason")), closable: true,
             requestType: msg.requestType, threadId: refusedId, projectRoot: msg.projectRoot || undefined });
         }
@@ -2353,21 +2377,42 @@ export default function App() {
         }
         const pr = pendingResend.current;
         if (actionError && pr && pr.threadId === msg.threadId) {
-          // Le rewind a échoué : restaurer le fil original, mais ne jamais
-          // envoyer le texte corrigé comme un nouveau message (cela créait le
-          // doublon que l'action « Modifier et renvoyer » promet précisément
-          // d'éviter). On remet plutôt le brouillon dans le composer.
+          // Le retour n'a pas eu lieu : la conversation n'a pas bougé, et le
+          // texte corrigé ne part jamais comme un message de plus (le doublon
+          // que « Modifier et renvoyer » promet d'éviter). Il revient au champ.
           pendingResend.current = null;
-          setEvents((p) => ({ ...p, [pr.threadId]: pr.snapshot }));
+          releaseQueue(pr.threadId);
           returnToComposer(pr.threadId, pr.turn);
           setAppBanner({ text: String(msg.message ?? t("notice.edit-failed")), closable: true });
         }
         const revert = pendingRevert.current;
         if (actionError && revert && revert.threadId === msg.threadId) {
           pendingRevert.current = null;
+          releaseQueue(revert.threadId);
           setAppBanner({ text: String(msg.message ?? t("notice.revert-failed")), closable: true });
         }
+        const branch = msg.requestType === "forkThread" ? branchRequests.current.get(msg.requestId) : undefined;
+        if (branch) {
+          dropUnborn(branch.newThreadId, branch.fromThreadId);
+          setAppBanner({ requestType: "forkThread", threadId: branch.fromThreadId, text: String(msg.message), closable: true });
+        }
       }
+  }
+
+  /** Le serveur a raccourci l'histoire d'un chat, son agent au repos : ce qui
+   *  s'écrivait ici n'existe plus, et le reste se relit en entier. Un chat
+   *  jamais ouvert dans cette fenêtre se lira à son ouverture. */
+  function rereadHistory(threadId: string) {
+    historyCursorsRef.current.delete(threadId);
+    staleUsage.current.add(threadId);
+    streamCoalescer.flush(threadId);
+    setEvents((current) => {
+      const kept = withoutLiveRows(current[threadId] ?? []);
+      return !current[threadId] || kept === current[threadId] ? current : { ...current, [threadId]: kept };
+    });
+    if (eventsRef.current[threadId] && threadsRef.current.some((thread) => thread.id === threadId)) {
+      requestHistory(threadId, undefined, { force: true });
+    }
   }
 
   useEffect(() => {
@@ -2622,15 +2667,18 @@ export default function App() {
   // plein tour garde donc ses événements partiels À VIE, et le rouvrir ne le
   // recharge pas. À chaque (re)connexion, le fil ACTIF est relu sans condition
   // — l'historique du serveur fait foi sur ce que le direct a pu manquer.
+  // Un chat que le serveur est en train de créer (branche, changement d'agent)
+  // se lit une fois listé : plus tôt, sa réponse vide effaçait la copie montrée.
+  const activeUnborn = draftThreads.some((draft) => draft.id === activeId && Boolean(draft.fork || draft.handoff));
   useEffect(() => {
-    if (activeId && wsReady && ws.current?.readyState === 1) {
+    if (activeId && !activeUnborn && wsReady && ws.current?.readyState === 1) {
       const historyCursor = historyCursorsRef.current.get(activeId);
       requestHistory(activeId, historyCursor);
       // le fil vient d'être relu en entier : la garde des autres sites
       // getHistory (cf. plus bas) n'a plus besoin d'être contournée pour lui.
       evictedThreadsRef.current.delete(activeId);
     }
-  }, [activeId, wsReady]);
+  }, [activeId, wsReady, activeUnborn]);
 
   // A read belonging to a chat/project left by navigation has no useful
   // consumer. Cancel its delayed retry and remove only its scoped banner;
@@ -3533,7 +3581,9 @@ export default function App() {
       id, projectRoot, provider, title, discussionDocument, discussionWorkspaceId,
       consigne, kbSourceIds, kbFullContent, kernelEnabled,
     } = thread;
-    sock.send(JSON.stringify({
+    // Une branche naît de sa demande : écrite comme un chat neuf, elle perdrait
+    // l'histoire et la mémoire de sa source.
+    sock.send(JSON.stringify(branchRequests.current.get(id) ?? {
       type: "upsertThread",
       thread: {
         id, projectRoot, provider, title, discussionDocument, discussionWorkspaceId,
@@ -3542,6 +3592,36 @@ export default function App() {
     }));
     publishedOn.set(id, sock);
     return true;
+  }
+
+  /** Montre une branche tout de suite, réglée comme sa source, et demande au
+   *  serveur de la créer. Perdue dans une coupure, la demande repart. */
+  function openBranch(branch: Thread, events: AgentEvent[], request: ForkThreadPayload) {
+    branchRequests.current.set(branch.id, request);
+    copyThreadSelection(request.fromThreadId, branch.id);
+    setEvents((current) => ({ ...current, [branch.id]: events }));
+    addLocalThread(branch);
+    publishThread(branch);
+    openThread(branch.id);
+  }
+
+  /** Conversation que le serveur a refusé de créer : elle n'existe nulle part
+   *  ailleurs qu'ici. On revient à celle d'où elle venait, avec ce qui y a été
+   *  tapé et ce qui y attendait. */
+  function dropUnborn(threadId: string, home: string) {
+    branchRequests.current.delete(threadId);
+    setDraftThreads((current) => current.filter((thread) => thread.id !== threadId));
+    setEvents((current) => {
+      const { [threadId]: _refused, ...rest } = current;
+      return rest;
+    });
+    moveDraft(`thread:${threadId}`, `thread:${home}`);
+    if (activeIdRef.current === threadId) openThread(home);
+  }
+
+  /** Ce qui attendait dans « À suivre » peut repartir. */
+  function releaseQueue(threadId: string) {
+    if (heldQueues.current.delete(threadId)) setQueueReleases((count) => count + 1);
   }
 
   /** Ouvre une conversation neuve, par le bouton « + » ou par un premier
@@ -3708,13 +3788,7 @@ export default function App() {
     const undone = Boolean(source) && !threadsRef.current.some((thread) => thread.id === threadId);
     const home = undone ? source! : threadId;
     if (undone) {
-      setDraftThreads((current) => current.filter((thread) => thread.id !== threadId));
-      setEvents((current) => {
-        const { [threadId]: _refused, ...rest } = current;
-        return rest;
-      });
-      moveQueuedTurns(`thread:${threadId}`, `thread:${home}`, () => true);
-      if (activeIdRef.current === threadId) openThread(home);
+      dropUnborn(threadId, home);
     } else {
       setEvents((current) => {
         const kept = withoutBubble(current[threadId] ?? [], turn.id);
@@ -3723,7 +3797,7 @@ export default function App() {
       if (!threadsRef.current.some((thread) => thread.id === threadId)) publishedOn.delete(threadId);
     }
     // La suite de la file répondait à ce message : elle attend le prochain envoi.
-    heldQueues.current.add(home);
+    heldQueues.current.set(home, "refused");
     returnToComposer(home, turn);
     setAppBanner({ requestType: "send", threadId: home, text: t("app.send-refused", { reason: why }), closable: true });
   }
@@ -4102,7 +4176,7 @@ export default function App() {
   // fermeture de l'app.
   useEffect(() => {
     const known = new Set(threads.map((thread) => thread.id));
-    saveUnpublishedThreads(draftThreads.filter((draft) => !draft.handoff && !known.has(draft.id)));
+    saveUnpublishedThreads(draftThreads.filter((draft) => !draft.handoff && !draft.fork && !known.has(draft.id)));
   }, [draftThreads, threads]);
   // Un message perdu avec l'ancienne connexion repart ici, donc APRÈS le filet :
   // la conversation née hors ligne à laquelle il appartient existe déjà.
@@ -4232,7 +4306,7 @@ export default function App() {
         : sendTurn(thread, next, running ? "steer" : "queue");
       if (left) removeQueuedTurn(key, next.id);
     }
-  }, [allThreads, composerDrafts, deliveryStates, listedSocket, removeQueuedTurn, workingSince, wsReady]);
+  }, [allThreads, composerDrafts, deliveryStates, listedSocket, queueReleases, removeQueuedTurn, workingSince, wsReady]);
   useEffect(() => {
     if (!wsReady) return;
     const send = () => { requestGlobalRead("getUsage"); };
@@ -4421,7 +4495,12 @@ export default function App() {
       publishedOn.delete(id);
       pendingStops.current.delete(id);
       heldQueues.current.delete(id);
+      branchRequests.current.delete(id);
+      staleUsage.current.delete(id);
     },
+    holdQueue: (id) => { heldQueues.current.set(id, "reverted"); },
+    releaseQueue,
+    openBranch,
   });
 
   // Slots du WorkspaceShell (slice 3) — contenus et props inchangés, seule la

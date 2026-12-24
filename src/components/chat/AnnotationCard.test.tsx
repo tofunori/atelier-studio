@@ -12,7 +12,7 @@ function renderTurn(value = text, label = 'methods_en.tex (lines 122-123)', edit
   const onEditSend = vi.fn();
   renderUi(<UserTurn event={{kind:'user',text:value,label}} index={0} timeFormat="24h" pinned={false}
     renderBubbleText={value=>value} editingText={editingText} onEditingChange={onEditingChange}
-    onEditSend={onEditSend} onRevert={vi.fn()} onTogglePin={vi.fn()} onOpenPaste={vi.fn()} />);
+    onEditSend={onEditSend} restoresFiles={() => true} onRevert={vi.fn()} onTogglePin={vi.fn()} onOpenPaste={vi.fn()} />);
   return { onEditingChange, onEditSend };
 }
 it('renders one source, opens it, and edits the question asked on it', () => {

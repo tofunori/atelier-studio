@@ -38,7 +38,7 @@ pub(crate) fn lire(mut event: Value, demande: bool) -> (Value, Option<Fin>) {
         return (event, Some(Fin::Arretee));
     }
     let dit = event.get("message").or_else(|| event.get("result")).and_then(Value::as_str);
-    event["message"] = json!(raison(dit.unwrap_or_default()));
+    event["message"] = json!(raison(&atelier_providers::plain(dit.unwrap_or_default())));
     event["kind"] = json!("error");
     if let Some(champs) = event.as_object_mut() {
         for du_done in ["ok", "result", "status"] {
@@ -107,6 +107,11 @@ mod tests {
             assert_eq!(fin, Some(Fin::Echouee), "{sans_raison}");
             assert!(event["message"].as_str().unwrap().starts_with("L'agent s'est arrêté"), "{event}");
         }
+
+        // Codex recopie la réponse du service telle quelle
+        let brut = r#"{"detail":"The 'gpt-9' model is not supported."}"#;
+        let (event, _) = lire(json!({"kind":"done", "ok":false, "result":brut}), false);
+        assert_eq!(event["message"], "The 'gpt-9' model is not supported.");
     }
 
     /// Stop au moment où la réponse finit : elle est complète, elle le reste.

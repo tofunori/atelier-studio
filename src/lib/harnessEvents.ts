@@ -1026,6 +1026,17 @@ function interleave(rows: AgentEvent[], added: AgentEvent[]): AgentEvent[] {
   return [...timeline, ...late.slice(next)];
 }
 
+/** Sans ce qu'une réponse montrait en direct et que le journal ne garde pas :
+ *  texte et réflexion en cours, états passagers. Une bulle partie que le
+ *  serveur n'a pas encore confirmée reste. Même liste si rien ne change. */
+export function withoutLiveRows(events: AgentEvent[]): AgentEvent[] {
+  const kept = events.filter((event) => {
+    const meta = harnessMeta(event);
+    return meta ? meta.durable !== false : event.kind !== "streaming" && event.kind !== "thinking_live";
+  });
+  return kept.length === events.length ? events : kept;
+}
+
 /**
  * Apply an authoritative full snapshot after a cursor miss/reset.
  *

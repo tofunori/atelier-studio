@@ -62,7 +62,7 @@ pub use codex::CodexProvider;
 pub use codex_approvals::approval_spec as codex_approval_spec;
 pub use codex_parse::{command_label, map_turn_notification, TurnMapState};
 pub use cut::{identity, Cut, Fork, Resume};
-pub use failure_text::not_installed;
+pub use failure_text::{not_installed, plain};
 pub use fake::FakeProvider;
 pub use images::{
     generate_image, resolve_ark_api_key, resolve_ark_model, DEFAULT_MODEL as IMAGE_DEFAULT_MODEL,

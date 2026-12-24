@@ -14,6 +14,14 @@ export function threadModelKey(threadId: string | null): string | null {
   return threadId ? "atelier-studio.modelSel.thread:" + threadId : null;
 }
 
+/** Une branche part avec le modèle et l'effort choisis dans sa source. */
+export function copyThreadSelection(from: string, to: string): void {
+  try {
+    const chosen = localStorage.getItem(threadModelKey(from)!);
+    if (chosen) localStorage.setItem(threadModelKey(to)!, chosen);
+  } catch { /* stockage indisponible : la branche prend les réglages habituels */ }
+}
+
 /** Le choix modèle/effort du fil, tel que le chat l'a enregistré. */
 export function chatSelection(raw: string | null): QaSelection | null {
   let parsed: Record<string, unknown> | null;

@@ -16,6 +16,7 @@ import { AgentEvent } from "../../lib/ws";
 import type { ProjectedTimelineItem, ToolAction } from "../../lib/chat/turnViewModel";
 import { timelineRowKey } from "../../lib/chat/turnViewModel";
 import { failureText, isTurnEnd, type TurnEnd } from "../../lib/chat/turnEnd";
+import { checkpointAfterUser } from "../../lib/turnCheckpoint";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { attachReaderScroll, type ReaderScroll } from "../../lib/chat/readerScroll";
 import { loadSendMotion, sendMotion } from "../../lib/chat/sendMotion";
@@ -930,6 +931,7 @@ export function ChatTimeline(p: {
                 onEditingChange={(text) => setEditing(text == null ? null : { key: row.key, text })}
                 onEditSend={onEditSend}
                 onRevert={onRevert}
+                restoresFiles={() => Boolean(checkpointAfterUser(events, i).snapshotSha)}
                 onTogglePin={onTogglePin}
                 onOpenPaste={setPasteView}
               />

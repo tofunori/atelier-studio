@@ -242,6 +242,9 @@ export function useDeliveryReceipts(
     const clientMessageId = typeof msg.clientMessageId === "string" ? msg.clientMessageId : "";
     if (!clientMessageId || returnedRef.current.has(clientMessageId)) return;
     const status = (typeof msg.status === "string" ? msg.status : "unknown") as DeliveryStatus;
+    // Réponse directe et annonce se croisent : un envoi fini ne redevient pas « reçu ».
+    const known = deliveryStatesRef.current.get(clientMessageId)?.status ?? "unknown";
+    if (["received", "started"].includes(status) && ["completed", "failed", "cancelled"].includes(known)) return;
     // Un tour s'est ouvert : son échec ou son arrêt se lit dans la conversation.
     const opened = typeof msg.turnId === "string" && msg.turnId.length > 0;
     if (outgoing.has(clientMessageId)) {

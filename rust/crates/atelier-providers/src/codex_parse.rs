@@ -110,7 +110,7 @@ impl OpenMessage {
 impl TurnMapState {
     /// L'erreur gardée, si `said` ne la dit pas déjà.
     pub fn unsaid_error(&mut self, said: &str) -> Option<Value> {
-        self.error.take().filter(|error| error != said).map(|error| notice(&error))
+        self.error.take().filter(|error| error != said).map(|error| notice(&crate::plain(&error)))
     }
 
     /// Un tour relu donne d'autres identifiants à ses messages et à ses

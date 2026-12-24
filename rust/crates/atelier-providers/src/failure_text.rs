@@ -5,6 +5,7 @@
 
 use crate::claude_permissions::sans_ansi;
 use atelier_store::context_projection::redact_text;
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::process::ExitStatus;
@@ -44,6 +45,21 @@ pub fn exited(agent: &str, status: Option<ExitStatus>, last_words: &str) -> Stri
     let how = status.map(describe_status).unwrap_or_default();
     let detail = if last_words.is_empty() { String::new() } else { format!("\n{last_words}") };
     format!("{agent} s'est arrêté avant d'avoir fini{how}.{detail}")
+}
+
+/// Un service répond parfois en JSON, et l'agent le recopie tel quel : seule la
+/// phrase qu'il contient se lit.
+pub fn plain(message: &str) -> String {
+    let Some(start) = message.find('{') else {
+        return message.into();
+    };
+    let mut values = serde_json::Deserializer::from_str(&message[start..]).into_iter::<Value>();
+    let body = values.next().and_then(Result::ok).unwrap_or_default();
+    let said = ["/error/message", "/message", "/detail", "/error"].iter().find_map(|path| body.pointer(path)?.as_str());
+    match said.map(str::trim).filter(|said| !said.is_empty()) {
+        Some(said) => format!("{}{said}{}", &message[..start], &message[start + values.byte_offset()..]),
+        None => message.into(),
+    }
 }
 
 /// Aucun signe de vie : Atelier a coupé.
@@ -143,5 +159,27 @@ impl LastWords {
         let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
         let recent = lines.iter().filter(|(at, _)| at.elapsed() < Self::RECENT);
         recent.map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn une_reponse_en_json_se_lit_comme_une_phrase() {
+        for (brut, lu) in [
+            (r#"{"error": {"message": "Trop long.", "type": "invalid_request_error", "code": null}}"#, "Trop long."),
+            (r#"{"detail":"Ce modèle n'existe pas."}"#, "Ce modèle n'existe pas."),
+            (r#"{"type":"error","error":{"type":"overloaded_error","message":" Surchargé "}}"#, "Surchargé"),
+            (r#"unexpected status 400: {"error":{"message":"Trop long."}}, id é1"#, "unexpected status 400: Trop long., id é1"),
+            // rien à y lire, ou pas du JSON : tel quel
+            (r#"Refus {"code": 3}"#, r#"Refus {"code": 3}"#),
+            (r#"{"error":{"message":""}}"#, r#"{"error":{"message":""}}"#),
+            ("L'accolade { reste", "L'accolade { reste"),
+            ("Quota atteint.", "Quota atteint."),
+        ] {
+            assert_eq!(plain(brut), lu);
+        }
     }
 }

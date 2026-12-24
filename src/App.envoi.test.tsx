@@ -56,6 +56,16 @@ describe("un message refusé par le serveur", () => {
     expect(notice()).toBe(t("app.send-refused", { reason: "Le journal ne peut pas être écrit." }));
   });
 
+  it("un accusé en retard ne ramène pas un envoi fini en arrière", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await type("lance le calcul");
+    const ids = { threadId: "thread-A", clientMessageId: sent(sock, "send")[0].clientMessageId };
+    await push(sock, { type: "sendReceipt", ...ids, status: "completed", accepted: true, turnId: "t-1" });
+    await push(sock, { type: "sendReceipt", ...ids, status: "received", accepted: true });
+    expect(document.querySelector("[data-delivery-status]")?.getAttribute("data-delivery-status")).toBe("completed");
+  });
+
   it("retient la suite de la file jusqu'au prochain envoi", async () => {
     const { sock } = await mountApp();
     await openThread(sock);

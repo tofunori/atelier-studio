@@ -103,6 +103,11 @@ pub(super) async fn handle_fork_thread(state: &AppState, msg: &Value) -> Vec<Str
     let Some(src) = fiche_de(state, &from).await else {
         return vec![err("Ce chat n'existe plus : la branche n'a pas été créée.")];
     };
+    // La même demande, repartie après une coupure : la branche existe déjà.
+    let deja = fiche_de(state, &new_id).await.and_then(|branche| branche.extra.get("fork").cloned());
+    if deja.is_some_and(|fork| fork["parentThreadId"] == from) {
+        return broadcast_threads(state).await;
+    }
     // La bifurcation est une donnée du fil, pas un caractère dans son nom :
     // préfixer le titre l'accumulait à chaque fork de fork (« ⑂ ⑂ ⑂ … ») et
     // rognait la largeur utile de la barre latérale. La branche reprend donc

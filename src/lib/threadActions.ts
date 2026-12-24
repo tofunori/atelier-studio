@@ -9,7 +9,7 @@
 import type { Thread, AgentEvent } from "./ws";
 import type { QueuedTurn } from "./chatDraftStore";
 import type { ThreadEvents } from "./threadEventStore";
-import { buildForkThreadPayload } from "./forkThread";
+import { branchOf, buildForkThreadPayload, type ForkThreadPayload } from "./forkThread";
 import { qaPromotePayload } from "./quickAskModel";
 import { linkedConversations } from "./threadLinks";
 import { checkpointAfterUser } from "./turnCheckpoint";
@@ -67,6 +67,13 @@ export type ThreadActionsContext = {
   stopResending: (threadId: string) => void;
   /** Conversation supprimée : rien de ce qui y attendait ne doit repartir. */
   forget: (threadId: string) => void;
+  /** Ce qui attend dans « À suivre » répondait à ce qu'on retire : retenu
+   *  jusqu'au prochain message de la conversation. */
+  holdQueue: (threadId: string) => void;
+  /** Le retour n'a pas eu lieu : ce qui attendait reprend son cours. */
+  releaseQueue: (threadId: string) => void;
+  /** Montre une branche tout de suite et demande au serveur de la créer. */
+  openBranch: (branch: Thread, events: AgentEvent[], request: ForkThreadPayload) => void;
 };
 
 export function createThreadActions(ctx: ThreadActionsContext) {
@@ -156,6 +163,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       const checkpoint = checkpointAfterUser(snapshot, index);
       const payload = { type: "revert", scope: "thread", threadId: id, text, eventId, ...checkpoint };
       ctx.pendingRevert.current = { threadId: id, snapshot, index, payload };
+      ctx.holdQueue(id);
       send(payload);
       if (edit) ctx.setInjectText(text);
     },
@@ -170,6 +178,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       ctx.pendingResend.current = {
         threadId: id, snapshot, index, turn: ctx.editedTurn(id, snapshot[index], newText, settings),
       };
+      ctx.holdQueue(id);
       send({ type: "revert", scope: "thread", threadId: id, text: oldText, eventId });
       return true;
     },
@@ -185,7 +194,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
     /** Thierry renonce : rien n'a bougé côté serveur, on oublie la demande. */
     cancelRevert() {
+      const pending = ctx.pendingRevert.current;
       ctx.pendingRevert.current = null;
+      if (pending) ctx.releaseQueue(pending.threadId);
     },
 
     fork(index: number) {
@@ -201,11 +212,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         index,
         ctx.eventsRef.current[activeId] ?? [],
       );
-      // copie locale de l'historique jusqu'au point de fork
-      ctx.setEvents((p) => ({ ...p, [newId]: forkEvents }));
-      send(payload);
-      ctx.setActiveId(newId);
-      ctx.activeIdRef.current = newId;
+      ctx.openBranch(branchOf(src, newId), forkEvents, payload);
     },
 
     stop() {

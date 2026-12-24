@@ -34,6 +34,9 @@ function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
     stopLater: vi.fn(),
     stopResending: vi.fn(),
     forget: vi.fn(),
+    holdQueue: vi.fn(),
+    releaseQueue: vi.fn(),
+    openBranch: vi.fn(),
     ...over,
   };
   return { ctx, sent, actions: createThreadActions(ctx), events: () => events, drafts: () => drafts, setDrafts: (d: Thread[]) => { drafts = d; }, setEventsValue: (e: ThreadEvents) => { events = e; } };
@@ -160,6 +163,26 @@ describe("révisions du fil actif", () => {
     expect(h.sent).toHaveLength(1);
   });
 
+  it("ce qui attend dans « À suivre » est retenu avant que la demande parte, et rendu si on renonce", () => {
+    const h = setup({ eventsRef: { current: { t1: [user("a", "e0")] } } });
+    vi.mocked(h.ctx.holdQueue).mockImplementation(() => { expect(h.sent).toEqual([]); });
+    h.actions.revert(0, "a");
+    expect(h.ctx.holdQueue).toHaveBeenCalledWith("t1");
+    expect(h.ctx.releaseQueue).not.toHaveBeenCalled();
+    h.actions.cancelRevert();
+    expect(h.ctx.releaseQueue).toHaveBeenCalledWith("t1");
+    // rien en vol : rien à rendre
+    h.actions.cancelRevert();
+    expect(h.ctx.releaseQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("édition : ce qui attend dans « À suivre » est retenu avant que la demande parte", () => {
+    const h = setup({ eventsRef: { current: { t1: [user("vieux", "e0")] } } });
+    vi.mocked(h.ctx.holdQueue).mockImplementation(() => { expect(h.sent).toEqual([]); });
+    h.actions.editSend(0, "vieux", "neuf");
+    expect(h.ctx.holdQueue).toHaveBeenCalledWith("t1");
+  });
+
   it("édition : prépare le renvoi puis demande le revert de l'ancien texte", () => {
     const h = setup({ eventsRef: { current: { t1: [user("vieux", "e0")] } } });
     expect(h.actions.editSend(0, "vieux", "neuf")).toBe(true);
@@ -180,19 +203,24 @@ describe("révisions du fil actif", () => {
     expect(h.ctx.pendingRevert.current).toBeNull();
     expect(h.ctx.setInjectText).not.toHaveBeenCalled();
     expect(h.ctx.setActiveId).not.toHaveBeenCalled();
+    expect(h.ctx.holdQueue).not.toHaveBeenCalled();
+    expect(h.ctx.openBranch).not.toHaveBeenCalled();
     expect(h.events()).toEqual({});
     expect(h.ctx.refuseOffline).toHaveBeenCalledTimes(3);
   });
 
-  it("fork : copie l'historique jusqu'au point choisi et ouvre la copie", () => {
-    const events = [user("a"), user("b"), user("c")];
-    const h = setup({ allThreadsRef: { current: [makeThread({ id: "t1" })] }, eventsRef: { current: { t1: events } } });
+  it("fork : ouvre la branche avec l'agent de sa source et l'historique jusqu'au point choisi", () => {
+    const events = [user("a"), user("b", "e1"), user("c")];
+    const source = makeThread({ id: "t1", title: "Albédo", provider: "codex" });
+    const h = setup({ allThreadsRef: { current: [source] }, eventsRef: { current: { t1: events } } });
     h.actions.fork(1);
-    const newId = h.ctx.activeIdRef.current!;
-    expect(newId).not.toBe("t1");
-    expect(h.events()[newId]).toEqual(events.slice(0, 2));
-    expect(h.sent[0]).toMatchObject({ newThreadId: newId });
-    expect(h.ctx.setActiveId).toHaveBeenCalledWith(newId);
+    const [branch, copied, request] = vi.mocked(h.ctx.openBranch).mock.calls[0];
+    expect(branch).toMatchObject({ title: "Albédo", provider: "codex", sessionId: null, fork: { parentThreadId: "t1", depth: 1 } });
+    expect(branch.id).not.toBe("t1");
+    expect(copied).toEqual(events.slice(0, 2));
+    expect(request).toMatchObject({ type: "forkThread", newThreadId: branch.id, requestId: branch.id, fromThreadId: "t1", eventId: "e1" });
+    // l'ouvrir, l'envoyer et la renvoyer après une coupure : un seul chemin
+    expect(h.sent).toEqual([]);
   });
 
   it("stop : interrompt et force le rechargement de l'historique", () => {

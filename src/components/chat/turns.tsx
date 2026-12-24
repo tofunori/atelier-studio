@@ -125,6 +125,8 @@ export const UserTurn = memo(function UserTurn(p: {
   /** `false` : rien n'est parti, le texte corrigé reste dans l'éditeur. */
   onEditSend: (index: number, oldText: string, newText: string) => boolean | void;
   onRevert: (index: number, text: string, edit: boolean) => void;
+  /** Revenir ici ramène-t-il aussi les fichiers ? Demandé avant de confirmer. */
+  restoresFiles: () => boolean;
   onTogglePin: (index: number, label: string) => void;
   onOpenPaste: (paste: { name: string; text: string }) => void;
 }) {
@@ -297,7 +299,7 @@ export const UserTurn = memo(function UserTurn(p: {
       {revertAsked && (
         <RevertConfirmDialog
           title={t("chat.revert-confirm-title")}
-          description={t("chat.revert-confirm-help")}
+          description={t(p.restoresFiles() ? "chat.revert-confirm-help" : "chat.revert-files-stay-help")}
           confirmLabel={t("chat.revert-confirm")}
           onCancel={() => setRevertAsked(false)}
           onConfirm={() => { setRevertAsked(false); p.onRevert(i, e.text, false); }}

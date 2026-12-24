@@ -196,6 +196,14 @@ export function useRecoverableReads(
       forgetHistoryRequestBoundary(existing.requestId);
       forgetRecoverableRead(key);
     }
+    // Une relecture complète remplace toutes celles du chat encore en vol :
+    // partie d'avant, leur réponse remettrait ce qui vient d'en être retiré.
+    if (options.force && !cursor) {
+      for (const id of [...(historyRequestOrderRef.current.get(threadId) ?? [])]) forgetHistoryRequestBoundary(id);
+      for (const read of [...recoverableReadsRef.current.values()]) {
+        if (read.requestType === "getHistory" && read.threadId === threadId) forgetRecoverableRead(read.key);
+      }
+    }
     const keys = new Set(
       (eventsRef.current[threadId] ?? [])
         .map(historyEventKey)

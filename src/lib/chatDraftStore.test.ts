@@ -194,6 +194,19 @@ describe("useChatDraftStore — texte hors de l'état React", () => {
     expect(prompts("thread:t2")).toEqual(["zéro", "un", "trois"]);
   });
 
+  it("rend à sa source tout ce qui avait été écrit dans une conversation qui n'est pas née", () => {
+    const file = { kind: "text", name: "note.md", text: "à lire" } as unknown as ChatDraft["attachments"][number];
+    localStorage.setItem(STORAGE, JSON.stringify({ version: 1, drafts: {
+      "thread:t1": { prompt: "déjà là", attachments: [], queuedTurns: [queued("q0", "zéro")], followUpMode: "queue", updatedAt: 1 },
+      "thread:t2": { prompt: "tapé", attachments: [file], queuedTurns: [queued("q1", "un")], followUpMode: "queue", updatedAt: 1 },
+    } }));
+    const { result } = renderHook(() => useChatDraftStore("thread:t1"));
+    act(() => { result.current.moveDraft("thread:t2", "thread:t1"); });
+    expect(result.current.getPrompt("thread:t1")).toBe("tapé\n\ndéjà là");
+    expect(result.current.drafts["thread:t1"]).toMatchObject({ attachments: [file], queuedTurns: [{ prompt: "zéro" }, { prompt: "un" }] });
+    expect(result.current.drafts["thread:t2"]).toBeUndefined();
+  });
+
   it("fait entrer le premier message qui attend dans la réponse en cours, lui seul", () => {
     localStorage.setItem(STORAGE, JSON.stringify({ version: 1, drafts: {
       "thread:t1": { prompt: "", attachments: [], queuedTurns: [queued("q1", "un"), queued("q2", "deux")], followUpMode: "queue", updatedAt: 1 },

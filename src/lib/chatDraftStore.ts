@@ -408,6 +408,15 @@ export function useChatDraftStore(activeKey: string) {
     });
   }, [prompts]);
 
+  /** La conversation n'a pas pu naître : ce qu'on y avait tapé, joint et mis
+   * en attente retourne à celle d'où elle venait. */
+  const moveDraft = useCallback((from: string, to: string) => {
+    moveQueuedTurns(from, to, () => true);
+    const attachments = draftsRef.current[from]?.attachments ?? [];
+    giveBack(to, { prompt: prompts.get(from), attachments });
+    forgetDraft(from);
+  }, [forgetDraft, giveBack, moveQueuedTurns, prompts]);
+
   const flush = useCallback(() => {
     try { localStorage.setItem(STORAGE_KEY, serializeChatDrafts(withPrompts(draftsRef.current, prompts))); } catch { /* quota/webview restreinte */ }
   }, [prompts]);
@@ -449,6 +458,7 @@ export function useChatDraftStore(activeKey: string) {
     moveQueuedTurns,
     giveBack,
     forgetDraft,
+    moveDraft,
     flush,
   };
 }

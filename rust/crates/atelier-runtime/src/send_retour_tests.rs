@@ -500,8 +500,8 @@ async fn une_branche_s_arrete_ou_on_l_a_tiree() {
     assert_eq!((banc.state.journal().materialize("fil"), banc.fiche().await), avant);
 }
 
-/// Sans phrase choisie, la branche prend tout. Une phrase inconnue ou un chat déjà
-/// là : rien ne se crée, et rien ne s'écrase.
+/// Sans phrase choisie, la branche prend tout. Une phrase inconnue ou un autre chat
+/// déjà là : rien ne se crée, et rien ne s'écrase.
 #[tokio::test]
 async fn une_branche_impossible_ne_laisse_rien_derriere_elle() {
     let (banc, _) = banc_bavard("claude");
@@ -513,9 +513,28 @@ async fn une_branche_impossible_ne_laisse_rien_derriere_elle() {
     assert!(refus[0]["message"].as_str().unwrap().starts_with("La branche n'a pas été créée : "), "{refus:?}");
     assert!(banc.fiche_de("perdue").await.is_none() && !banc.state.journal().has_journal("perdue"));
 
-    let refus = banc.bifurque("entière", banc.event_id("un")).await;
+    let avant = (banc.recit(), banc.fiche().await);
+    let refus = banc.bifurque("fil", banc.event_id("un")).await;
     assert_eq!(refus[0]["type"], "error", "{refus:?}");
-    assert_eq!(banc.recit_de("entière"), banc.recit());
+    assert_eq!((banc.recit(), banc.fiche().await), avant);
+}
+
+/// La connexion est tombée avant la réponse et l'app redemande la même branche :
+/// elle existe, et ce qui s'y est dit depuis reste.
+#[tokio::test]
+async fn la_meme_branche_demandee_deux_fois_ne_se_refait_pas() {
+    let (banc, _) = banc_bavard("claude");
+    banc.dialogue(&["un", "deux"]).await;
+    let ici = banc.event_id("réponse 1");
+    banc.bifurque("branche", ici.clone()).await;
+    let mut suite = banc.message("suite", "suite");
+    suite["threadId"] = json!("branche");
+    handle_send(&banc.state, &suite).await;
+    banc.attends("la réponse de la branche", |b| b.recu("suite") == "completed").await;
+    let avant = (banc.recit_de("branche"), banc.fiche_de("branche").await);
+
+    assert_eq!(banc.bifurque("branche", ici).await[0]["type"], "threads");
+    assert_eq!((banc.recit_de("branche"), banc.fiche_de("branche").await), avant);
 }
 
 /// L'agent ne peut pas copier sa session : la branche se crée quand même, avec
