@@ -41,19 +41,21 @@ export const float = ({x = 0, y, w, h, way = 'square', align}: {x?: number; y: n
 };
 export {run};
 
-/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. `mode` : 15 depuis Word 2013 ; sans `named`, ses paragraphes n'ont pas le paraId que Word leur donne ; `styles` : les siens, en plus de Normal. */
-export function pack(body: string[], notes: string[] = [], mode = 15, named = true, styles = ''): Buffer {
+/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. `mode` : 15 depuis Word 2013 ; sans `named`, ses paragraphes n'ont pas le paraId que Word leur donne ; `styles` : les siens, en plus de Normal ; `edges` : les paragraphes de son en-tête et de son pied. */
+export function pack(body: string[], notes: string[] = [], mode = 15, named = true, styles = '', edges: {header?: string; footer?: string} = {}): Buffer {
   let ids = 0;
   const own = (xml: string) => xml.replace(/<w:p>/g, (p) => (named ? `<w:p w14:paraId="${(++ids).toString(16).padStart(8, '0').toUpperCase()}">` : p)).replace(/<wp:docPr id="0"/g, () => `<wp:docPr id="${++ids}"`);
+  const edge = (['header', 'footer'] as const).filter((kind) => edges[kind]);
   const parts: [string, string][] = [
-    ['word/document.xml', `<w:document ${NS}><w:body>${own(body.join(''))}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`],
+    ['word/document.xml', `<w:document ${NS}><w:body>${own(body.join(''))}<w:sectPr>${edge.map((kind) => `<w:${kind}Reference w:type="default" r:id="${kind}"/>`).join('')}<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`],
     ['word/styles.xml', `<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>${styles}</w:styles>`],
     ['word/settings.xml', `<w:settings ${NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`],
   ];
   if (notes.length) parts.push(['word/footnotes.xml', `<w:footnotes ${NS}>${own(notes.map((n, k) => `<w:footnote w:id="${k + 1}">${n}</w:footnote>`).join(''))}</w:footnotes>`]);
-  const rels = [['rId1', 'styles', 'styles.xml'], ['rId2', 'settings', 'settings.xml'], ['rId9', 'image', 'media/i.png'], ...(notes.length ? [['rId3', 'footnotes', 'footnotes.xml']] : [])]
+  for (const kind of edge) { const tag = kind === 'header' ? 'hdr' : 'ftr'; parts.push([`word/${kind}1.xml`, `<w:${tag} ${NS}>${own(edges[kind]!)}</w:${tag}>`]); }
+  const rels = [['rId1', 'styles', 'styles.xml'], ['rId2', 'settings', 'settings.xml'], ['rId9', 'image', 'media/i.png'], ...(notes.length ? [['rId3', 'footnotes', 'footnotes.xml']] : []), ...edge.map((kind) => [kind, kind, `${kind}1.xml`])]
     .map(([id, kind, to]) => `<Relationship Id="${id}" Type="${REL}/${kind}" Target="${to}"/>`).join('');
-  const kinds: Record<string, string> = {'word/document.xml': 'document.main', 'word/styles.xml': 'styles', 'word/settings.xml': 'settings', 'word/footnotes.xml': 'footnotes'};
+  const kinds: Record<string, string> = {'word/document.xml': 'document.main', 'word/styles.xml': 'styles', 'word/settings.xml': 'settings', 'word/footnotes.xml': 'footnotes', 'word/header1.xml': 'header', 'word/footer1.xml': 'footer'};
   const file = (name: string, xml: string): [string, Buffer] => [name, Buffer.from(HEAD + xml)];
   return zip([
     file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
@@ -167,7 +169,7 @@ export const beside = (a: Spot, b: Spot) => a.y + 2 < b.y + b.h && b.y + 2 < a.y
 /** Les feuilles, en points depuis le haut de la première : leur papier, et leur texte. */
 export const sheets = (page: Page) => page.evaluate(() => {
   const paper = document.getElementById('paper')!, o = paper.getBoundingClientRect(), pt = parseFloat(getComputedStyle(paper).getPropertyValue('--pt'));
-  return Array.from(document.querySelectorAll('#sheets .sheet')).map((s) => { const r = s.getBoundingClientRect(), top = (r.top - o.top) / pt, bottom = (r.bottom - o.top) / pt; return {top, bottom, from: top + 72, to: bottom - 72}; });
+  return Array.from(document.querySelectorAll('#sheets .sheet')).map((s) => { const r = s.getBoundingClientRect(), top = (r.top - o.top) / pt, bottom = (r.bottom - o.top) / pt; return {top, bottom, from: top + 72, to: bottom - 72, left: (r.left - o.left) / pt, width: r.width / pt}; });
 });
 /** Un point du papier, à l'écran. */
 export const onScreen = (page: Page, x: number, y: number) => page.evaluate(([x, y]) => {

@@ -42,8 +42,8 @@ export type TocHost = {
   busy(): boolean;
   /** Le document est posé jusqu'à sa dernière page, et rien n'attend sa réponse. */
   settled(): boolean;
-  /** La page d'un paragraphe ; 0 : le document n'en a pas. */
-  page(idx: number): number;
+  /** Le numéro de la page d'un paragraphe, comme sa feuille le porte ; vide : le document n'en a pas. */
+  page(idx: number): string;
   ref(idx: number): string;
   /** Le rang du paragraphe `idx`, où qu'un autre geste l'ait mené depuis. */
   track(idx: number): () => number;
@@ -93,14 +93,14 @@ function createDocxTocApi() {
     return k !== undefined && k === m.paragraphs[b]?.toc ? k : -1;
   }
   /** Les pages qui ne sont plus celles que montrent nos tables, et la table `asked`. */
-  function stale(m: Model, homes: Map<string, number>, page: (idx: number) => number, asked = -1): Record<string, string> {
+  function stale(m: Model, homes: Map<string, number>, page: (idx: number) => string, asked = -1): Record<string, string> {
     const out: Record<string, string> = {};
     for (const p of m.paragraphs) {
       if (p.toc === undefined || !(m.tocs?.[p.toc]?.ours || p.toc === asked)) continue;
       const line = lineOf(p), at = line ? homes.get(line.name.toLowerCase()) : undefined;
       if (line?.page === undefined || at === undefined) continue;
       const n = page(at);
-      if (n && String(n) !== line.page) out[line.name] = String(n);
+      if (n && n !== line.page) out[line.name] = n;
     }
     return out;
   }

@@ -72,6 +72,28 @@ fn un_tableau_se_couche_avec_sa_legende_et_se_redresse() {
 }
 
 #[test]
+fn un_en_tete_a_trois_places_tient_aux_marges_de_chaque_page() {
+    let tabs = |stops: &str| format!("<w:pPr><w:tabs>{stops}</w:tabs></w:pPr>");
+    let word = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+    let tab = "<w:r><w:tab/></w:r>";
+    let three = r#"<w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:leader="dot" w:pos="9350"/>"#;
+    let header = format!(
+        r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p>{}{}{tab}{}{tab}{}</w:p><w:p>{}{tab}{}</w:p></w:hdr>"#,
+        tabs(three), word("Auteur"), word("Titre"), word("Date"), tabs(r#"<w:tab w:val="left" w:pos="2000"/>"#), word("ailleurs"),
+    );
+    let mut d = with_body_and(&[text("Un."), text("Deux.")], &[("word/header1.xml", &header)]);
+    turn(&mut d, Some("p1"), Some("p1"), true);
+    let now = d.part("word/header1.xml").unwrap().unwrap();
+    let place = |align: &str, leader: &str| format!(r#"<w:r><w:ptab w:relativeTo="margin" w:alignment="{align}" w:leader="{leader}"/></w:r>"#);
+    // Le reste de l'en-tête, et une tabulation qui va ailleurs, ne changent pas.
+    let want = header.replacen(tab, &place("center", "none"), 1).replacen(tab, &place("right", "dot"), 1);
+    assert_eq!(now, want);
+    // Rien à y refaire ensuite.
+    turn(&mut d, Some("p1"), Some("p1"), false);
+    assert_eq!(d.part("word/header1.xml").unwrap().unwrap(), want);
+}
+
+#[test]
 fn la_page_couchee_tourne_ses_marges() {
     let mut d = with_body(&[text("Un."), text("Deux.")]);
     let m = Margins { top: Some(10.0), right: Some(20.0), bottom: Some(30.0), left: Some(40.0) };

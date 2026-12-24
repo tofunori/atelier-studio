@@ -455,3 +455,73 @@ test("un manuscrit de 10 000 paragraphes se coupe en quelques millisecondes", ()
   const ms = (performance.now() - t) / 10;
   assert.ok(ms < 25, `${ms.toFixed(1)} ms`);
 });
+
+// ---- sections : des feuilles de formats différents
+// Portrait comme SHEET ; paysage : 800 px de haut, 80 et 120 px de marges, 600 px de texte.
+const WIDE: DocxSheet = {height: 800, gap: 24, top: 80, bottom: 120};
+const mixed = (specs: Spec[], sheets: DocxSheet[]) => {
+  const {blocks, end} = flow(specs);
+  return {...cut(blocks, sheets, end), blocks};
+};
+/** Blocs d'une section : vides ou d'une ligne, rien à couper. */
+const topsOf = (r: DocxCuts & {blocks: DocxBlock[]}) => r.blocks.map((bl, b) => bl.y + r.shift[b]);
+
+test("une section en paysage a ses feuilles, plus basses, entre deux portraits", () => {
+  const r = mixed([{n: 5}, {n: 5, sect: 1}, {n: 5, sect: 2}], [SHEET, WIDE, SHEET]);
+  assert.deepEqual([...r.tops], [0, 1024, 1024 + 824]);
+  assert.deepEqual([...r.of], [0, 1, 2]);
+  assert.equal(r.pages, 3);
+  assert.deepEqual(topsOf(r), [100, 1024 + 80, 1848 + 100]);
+});
+
+test("une feuille en paysage se remplit jusqu'à sa marge du bas", () => {
+  const r = mixed([{n: 2}, {n: 30, sect: 1}], [SHEET, WIDE]);
+  // 600 px de texte : 25 lignes de 24, le reste sur une seconde feuille couchée.
+  assert.deepEqual(cutsOf(r), [[1, 0], [1, 25]]);
+  assert.deepEqual([...r.tops], [0, 1024, 1848]);
+  assert.deepEqual([...r.of], [0, 1, 1]);
+  assert.equal(Math.round(placed(r)[1][25][0]), 1848 + 80 + 2);
+});
+
+test("en tête d'une section, l'espace avant reste ; un saut forcé juste avant n'ajoute pas de feuille", () => {
+  const r = mixed([{n: 5, tail: true}, {n: 1, before: 30, sect: 1}], [SHEET, WIDE]);
+  assert.equal(r.pages, 2);
+  assert.equal(r.blocks[1].y + r.shift[1], 1024 + 80);
+  assert.equal(placed(r)[1][0][0], 1024 + 80 + 30 + 2);
+});
+
+test("un titre gardé avec le suivant ne passe pas un saut de section", () => {
+  const r = mixed([{n: 5}, {n: 1, next: true}, {n: 1, sect: 1}], [SHEET, WIDE]);
+  assert.deepEqual(cutsOf(r), [[2, 0]]);
+});
+
+test("une section à la suite reste sur la feuille, et la prochaine feuille prend ses marges", () => {
+  const tight: DocxSheet = {height: 1000, gap: 24, top: 40, bottom: 40, join: true};
+  const r = mixed([{n: 10}, {n: 40, sect: 1}], [SHEET, tight]);
+  // La feuille commune garde les marges de la première : 33 lignes en tout.
+  assert.deepEqual(cutsOf(r), [[1, 23]]);
+  assert.deepEqual([...r.of], [0, 1]);
+  assert.equal(Math.round(placed(r)[1][23][0]), 1024 + 40 + 2);
+});
+
+test("une section vide a sa feuille, comme dans Word", () => {
+  const r = mixed([{n: 2}, {n: 0, h: 24, sect: 1}, {n: 2, sect: 2}], [SHEET, WIDE, SHEET]);
+  assert.equal(r.pages, 3);
+  assert.equal(topsOf(r)[2], 1848 + 100);
+});
+
+test("une rangée de tableau trop basse pour la fin de la feuille couchée passe à la suivante", () => {
+  const rows = Array.from({length: 7}, () => ({n: 0, h: 100, row: true, head: 40, sect: 1}));
+  const r = mixed([{n: 2}, ...rows], [SHEET, WIDE]);
+  assert.deepEqual(cutsOf(r), [[1, 0], [7, 0]]);
+  assert.equal(r.cuts[1].head, 40);
+  assert.equal(topsOf(r)[7], 1848 + 80 + 40);
+});
+
+test("des centaines de feuilles pareilles tombent à la même place, avec une section ou plusieurs", () => {
+  const specs = Array.from({length: 900}, (_, i) => ({n: 7, sect: i < 450 ? 0 : 1}));
+  const odd: DocxSheet = {height: 1000.3, gap: 24, top: 100, bottom: 100};
+  const r = mixed(specs, [odd, {...odd, join: true}]), one = mixed(specs.map(({n}) => ({n})), [odd]);
+  assert.deepEqual([...r.shift], [...one.shift]);
+  r.tops.forEach((t, k) => assert.ok(Math.abs(t - k * 1024.3) < 1e-6));
+});

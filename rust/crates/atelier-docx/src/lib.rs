@@ -94,6 +94,7 @@ pub mod history;
 mod states;
 pub mod trail;
 mod gist;
+mod header_tabs;
 pub mod compare;
 pub mod identity;
 pub mod versions;

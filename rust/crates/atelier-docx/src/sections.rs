@@ -11,6 +11,7 @@
 use crate::edit::{fresh_para_id, fresh_para_ids, next_ids, rev_attrs};
 use crate::erase::neighbour;
 use crate::format::{Child, attr, attrs, merge, raw};
+use crate::header_tabs;
 use crate::layout::{Page, Styles, page_of};
 use crate::margins::Margins;
 use crate::story::{Scope, local_index, ranked};
@@ -345,6 +346,7 @@ pub fn setup(docx: &mut Docx, from: Option<&str>, to: Option<&str>, ask: &Setup)
     if changed == 0 {
         return Ok(Done::default());
     }
+    let widths: Vec<f32> = sects.iter().map(|s| page_of(*s, &sheet.styles).text_width()).collect();
 
     let closed = |n: &Node| sects.iter().any(|s| n.range().start <= s.range().start && s.range().end <= n.range().end);
     let last = |n: &Node| beside(*n, true).is_none_or(|x| is_w(x, "sectPr"));
@@ -380,6 +382,9 @@ pub fn setup(docx: &mut Docx, from: Option<&str>, to: Option<&str>, ask: &Setup)
     drop(doc);
     docx.set_part(DOCUMENT, xml::splice(&src, edits)?);
     rejoin(docx, &mut moved)?;
+    if ask.landscape == Some(true) {
+        header_tabs::hold(docx, &widths)?;
+    }
     Ok(Done { changed, moved })
 }
 

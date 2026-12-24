@@ -2,18 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import vm from "node:vm";
-import type {DocxNestApi, NestRow} from "../../src/browser/docx_nest.ts";
+import type {DocxNestApi, NestPage, NestRow} from "../../src/browser/docx_nest.ts";
 
 const source = await readFile(new URL("../../assets/docx_nest.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxNestApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {} as Record<string, unknown>, Math, Infinity}, {filename: "docx_nest.js"});
-const {sheetAt, within, fit, anchor, level, slide, third, aim} = module.exports;
+const {sheetOf, within, fit, anchor, level, slide, third, aim} = module.exports;
 /** Une valeur du bac à sable, comparable à celles d'ici. */
 const plain = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 
-/** Une feuille de 400 sur 400, à 1 px le point : le texte y tient de 40 à 360, sur 300 de large. */
-const PAGE = {pt: 1, left: 50, width: 300, top: 40, bottom: 360, high: 400, wide: 400, stride: 420};
-const SHEET = sheetAt(PAGE, 100);
+/** Des feuilles de 400 sur 400, à 1 px le point : le texte y tient de 40 à 360, sur 300 de large. */
+const PAGE = {pt: 1, side: 0, left: 50, width: 300, top: 40, bottom: 360, high: 400, wide: 400};
+const pageAt = (y: number): NestPage => ({...PAGE, from: y < 420 ? 0 : 420});
+const SHEET = sheetOf(pageAt(100));
 /** Un paragraphe de `n` lignes de 10 px qui commence en `top`. */
 const row = (idx: number, top: number, n: number, more: Partial<NestRow> = {}): NestRow =>
   ({idx, top, lines: Array.from({length: n}, (_, k) => [top + 10 * k, top + 10 * k + 10]).flat(), ...more});
@@ -24,8 +25,7 @@ const at = (rows: NestRow[], top: number) => {
 
 test("une hauteur de la page dit sa feuille", () => {
   assert.deepEqual(plain(SHEET), {from: 0, to: 400, top: 40, bottom: 360});
-  assert.deepEqual(plain(sheetAt(PAGE, 450)), {from: 420, to: 820, top: 460, bottom: 780});
-  assert.equal(sheetAt(PAGE, -5).from, 0);
+  assert.deepEqual(plain(sheetOf(pageAt(450))), {from: 420, to: 820, top: 460, bottom: 780});
 });
 
 test("une image entre dans un paragraphe d'au moins trois lignes, loin de ses bords", () => {
@@ -84,19 +84,23 @@ test("un tiers de la colonne, une place ; à la limite, celle qu'on a déjà", (
 });
 
 test("ce que la main demande, dit en points", () => {
-  const rows = [row(0, 40, 3), row(1, 70, 10), row(2, 170, 15)], page = {...PAGE};
+  const rows = [row(0, 40, 3), row(1, 70, 10), row(2, 170, 15)];
   const what = {w: 100, h: 50, gap: [4, 9, 4, 9], wraps: true};
   // Neuve : le pointeur tient son milieu. En face de la ligne qui commence en 90, à droite.
-  assert.deepEqual(plain(aim(rows, page, what, 330, 120, false)), {align: "right", x: 200, top: 94, idx: 1, y: 24, told: 24});
+  assert.deepEqual(plain(aim(rows, pageAt, what, 330, 120, false)), {align: "right", x: 200, top: 94, idx: 1, y: 24, told: 24});
   // Déjà là, tenue à 10 px de son coin : elle suit la main, sans se ranger sur une ligne.
   const held = {...what, grip: {idx: 1, x: 10, y: 10}};
-  assert.deepEqual(plain(aim(rows, page, held, 130, 107, false)), {x: 70, top: 97, idx: 1, y: 27, told: 27});
-  assert.deepEqual(plain(aim(rows, page, held, 163, 107, false)), {x: 100, align: "center", guide: 150, top: 97, idx: 1, y: 27, told: 27});
-  assert.equal(aim(rows, page, held, 20, 107, true)!.x, 0, "les mots s'écartent : elle reste dans la colonne");
+  assert.deepEqual(plain(aim(rows, pageAt, held, 130, 107, false)), {x: 70, top: 97, idx: 1, y: 27, told: 27});
+  assert.deepEqual(plain(aim(rows, pageAt, held, 163, 107, false)), {x: 100, align: "center", guide: 150, top: 97, idx: 1, y: 27, told: 27});
+  assert.equal(aim(rows, pageAt, held, 20, 107, true)!.x, 0, "les mots s'écartent : elle reste dans la colonne");
   // Devant le texte, elle va jusqu'au bord de la feuille.
-  assert.deepEqual(plain(aim(rows, page, {...held, wraps: false}, 5, 15, true)), {x: -50, top: 5, idx: 0, y: -35, told: -35});
+  assert.deepEqual(plain(aim(rows, pageAt, {...held, wraps: false}, 5, 15, true)), {x: -50, top: 5, idx: 0, y: -35, told: -35});
   // En points, quand la page est agrandie.
   const big = rows.map((r) => ({...r, top: 2 * r.top, lines: r.lines.map((v) => 2 * v)}));
-  const twice = {pt: 2, left: 100, width: 600, top: 80, bottom: 720, high: 800, wide: 800, stride: 840};
-  assert.deepEqual(plain(aim(big, twice, held, 260, 214, false)), {x: 75, top: 204, idx: 1, y: 32, told: 32});
+  const twice = {pt: 2, from: 0, side: 0, left: 100, width: 600, top: 80, bottom: 720, high: 800, wide: 800};
+  assert.deepEqual(plain(aim(big, () => twice, held, 260, 214, false)), {x: 75, top: 204, idx: 1, y: 32, told: 32});
+  // Une feuille plus étroite que la page, au milieu : devant le texte, elle s'arrête à son bord.
+  const narrow = () => ({...pageAt(0), side: 100, left: 150});
+  assert.equal(aim(rows, narrow, {...held, wraps: false}, 20, 107, true)!.x, -50);
+  assert.equal(aim(rows, narrow, held, 230, 107, false)!.x, 70);
 });

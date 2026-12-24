@@ -9,7 +9,8 @@
 //
 // Règles de Word : veuves et orphelines, « garder avec le suivant », « lignes
 // solidaires », saut avant, sauts forcés, rangées jamais coupées, en-tête de
-// tableau répété, espace avant qui tombe en haut de feuille.
+// tableau répété, espace avant qui tombe en haut de feuille, sections dont les
+// pages n'ont pas toutes le même format.
 (function (root, factory) {
   "use strict";
   const api = factory();
@@ -18,6 +19,8 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, createDocxPagesApi);
 
 /** Bloc du texte, mesuré sans feuilles. */
+
+
 
 
 
@@ -74,12 +77,16 @@
  *  arrondis du navigateur, `fit` : [haut, bas de ce qui doit tenir, haut…], et
  *  `lost` : ce que ces arrondis ont pris au paragraphe. */
 
-/** Feuille, en px : hauteur, intervalle entre deux feuilles, marges du haut et du
- *  bas. `old` : la mise en page de Word d'avant 2013, où un « saut de page
- *  avant » garde l'espace avant de son paragraphe. */
+/** Feuille d'une section, en px : hauteur, intervalle entre deux feuilles, marges
+ *  du haut et du bas. `old` : la mise en page de Word d'avant 2013, où un « saut
+ *  de page avant » garde l'espace avant de son paragraphe. `join` : la section
+ *  commence à la suite, sur la feuille de celle d'avant, qui garde ses marges. */
 
 /** Coupure : avant le bloc `b` (`line` 0) ou avant une de ses lignes ; `h` :
  *  hauteur de l'intervalle, dont `head`, au bas, pour l'en-tête de tableau répété. */
+
+
+
 
 
 
@@ -96,16 +103,36 @@ function createDocxPagesApi() {
   // arrondi à ce pas tombe juste, et des centaines d'intervalles ne dérivent pas.
   const snap = (v        ) => Math.max(0, Math.round(v * 64) / 64);
 
-  /** Coupe `blocks` en feuilles. `end` : bas du texte, sans feuilles. */
-  function cut(blocks                      , sheet           , end        )           {
+  /** Coupe `blocks` en feuilles, celles de leur section. `end` : bas du texte, sans feuilles. */
+  function cut(blocks                      , sheet                                  , end        )           {
     const n = blocks.length;
-    const stride = sheet.height + sheet.gap;
-    const topOf = (k        ) => k * stride + sheet.top;
-    const bottomOf = (k        ) => k * stride + sheet.height - sheet.bottom;
-    const room = sheet.height - sheet.top - sheet.bottom;
+    const sheets                       = "height" in sheet ? [sheet] : sheet;
+    const sectOf = (b        ) => blocks[b].sect || 0;
+    /** Section du texte où l'on est : ses feuilles sont celles qui s'ajoutent. */
+    let sect = n ? sectOf(0) : 0;
+    const tops = [0], of = [sect];
+    // Des feuilles pareilles se comptent depuis la première : rien ne dérive.
+    let base = 0, from = 0;
+    const add = () => {
+      const k = tops.length, last = sheets[of[k - 1]];
+      if (sect !== of[k - 1]) { base = tops[k - 1] + last.height + last.gap; from = k; }
+      tops.push(base + (k - from) * (sheets[sect].height + sheets[sect].gap));
+      of.push(sect);
+    };
+    const topOf = (k        ) => { while (k >= tops.length) add(); return tops[k] + sheets[of[k]].top; };
+    const bottomOf = (k        ) => tops[k] + sheets[of[k]].height - sheets[of[k]].bottom;
+    const room = () => sheets[sect].height - sheets[sect].top - sheets[sect].bottom;
     // Feuille où l'on est à cette hauteur : son texte, puis le blanc jusqu'au
     // texte de la suivante. Une ligne qui tombe dans ce blanc n'y a pas sa place.
-    const pageAt = (y        ) => Math.max(0, Math.floor((y - sheet.top + 1) / stride));
+    const pageAt = (y        ) => {
+      let k = page;
+      for (;;) {
+        const { height, gap } = sheets[of[k]];
+        const next = k + 1 < tops.length ? topOf(k + 1) : tops[k] + height + gap + sheets[sect].top;
+        if (y < next - 1) return k;
+        if (++k === tops.length) add();
+      }
+    };
     const shift = new Float64Array(n);
     const cuts            = [];
     let sum = 0;
@@ -118,6 +145,8 @@ function createDocxPagesApi() {
     let lost = 0;
     for (let b = 0; b < n; b++) { ys[b] = blocks[b].y + lost; lost += blocks[b].lost || 0; }
     const topAt = (b        ) => ys[b] + shift[b];
+    /** Une feuille neuve sépare-t-elle ce bloc de celui d'avant, parce que sa section y commence ? */
+    const parts = (b        ) => b > 0 && sectOf(b) !== sectOf(b - 1) && !sheets[sectOf(b)].join;
     const airOf = (b        , line        ) => blocks[b].air?.find((x) => x[0] === line)?.[1] || 0;
     const turn = (to        ) => { if (to > page) { page = to; over = 0; } };
     // Le bloc ouvre-t-il la feuille courante ?
@@ -130,7 +159,7 @@ function createDocxPagesApi() {
     // (`free`) y répète l'en-tête du tableau.
     const push = (b        , free         , keeps = false) => {
       const bl = blocks[b];
-      over = free && bl.head && bl.head + bl.h <= room ? bl.head : 0;
+      over = free && bl.head && bl.head + bl.h <= room() ? bl.head : 0;
       const h = snap(topOf(page + 1) + over - (keeps ? 0 : bl.before) - (ys[b] - bl.lead - airOf(b, 0) + shift[b]));
       cuts.push(over ? { b, line: 0, h, head: over } : { b, line: 0, h });
       sum = shift[b] + h;
@@ -143,11 +172,11 @@ function createDocxPagesApi() {
     const tooLong = (b        ) => {
       const box = blocks[b].box;
       let head = b, tail = b;
-      while (head > 0 && chained(head - 1, box)) head--;
-      while (tail + 1 < n && chained(tail, box) && (hidden(tail + 1) || blocks[tail + 1].box === box)) tail++;
+      while (head > 0 && !parts(head) && chained(head - 1, box)) head--;
+      while (tail + 1 < n && !parts(tail + 1) && chained(tail, box) && (hidden(tail + 1) || blocks[tail + 1].box === box)) tail++;
       const t = blocks[tail], lines = t.lines;
       const reach = lines.length ? lines[Math.min(lines.length - 1, 3)] : t.h;
-      return ys[tail] + reach - ys[head] > room;
+      return ys[tail] + reach - ys[head] > room();
     };
     /** Premier bloc à changer de feuille avec `b` : ceux qu'on garde avec le suivant. */
     const chainOf = (b        ) => {
@@ -160,10 +189,19 @@ function createDocxPagesApi() {
 
     /** Blocs déjà partis avec leur image : ceux qui les précèdent se reposent d'abord. */
     const gone = new Set        ();
+    /** Un bloc est déjà posé : la première feuille est prise. */
+    let begun = false;
     for (let b = 0; b < n; b++) {
       const bl = blocks[b];
       shift[b] = sum;
       if (hidden(b)) continue;
+      if (sectOf(b) !== sect) {
+        sect = sectOf(b);
+        // Son espace avant paraît en haut de la feuille, et un saut forcé juste avant n'en ajoute pas une.
+        if (!begun) of[0] = sect;
+        else if (!sheets[sect].join) { push(b, false, true); force = false; }
+      }
+      begun = true;
       if (bl.row) {
         turn(pageAt(topAt(b)));
         if (force || topAt(b) + bl.h > bottomOf(page) + 0.5) {
@@ -183,7 +221,7 @@ function createDocxPagesApi() {
       // Du haut du bloc, pas de sa première ligne : un grand espace avant la
       // posait sur la feuille d'après sans que rien ne l'y ait poussée.
       turn(pageAt(topAt(b)));
-      if ((force || (bl.fresh && b > 0)) && !opens(b)) push(b, false, !force && sheet.old);
+      if ((force || (bl.fresh && b > 0)) && !opens(b)) push(b, false, !force && sheets[sect].old);
       force = false;
       if (bl.sent === 0 && !gone.has(b) && !opens(b)) {
         gone.add(b);
@@ -245,7 +283,7 @@ function createDocxPagesApi() {
       }
       if (!again && bl.tail) force = true;
     }
-    const pages = pageAt(Math.max(0, end + lost + sum - 1)) + 1;
+    pageAt(end + lost + sum - 1);
     // À l'écran, un intervalle rend aussi ce que les arrondis ont pris depuis la
     // coupure d'avant : chaque feuille commence juste à sa place.
     let ideal = 0, real = 0, k = 0;
@@ -263,7 +301,7 @@ function createDocxPagesApi() {
         set(cuts[k], gone + (fit && tops ? fit[2 * line] - tops[line] : 0));
       }
     }
-    return { cuts, shift, total: real, pages };
+    return { cuts, shift, total: real, pages: tops.length, tops, of };
   }
 
   /** Lignes affichées, depuis les morceaux de texte relevés dans l'ordre :

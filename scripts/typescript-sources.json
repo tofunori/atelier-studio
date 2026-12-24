@@ -149,6 +149,10 @@
       "output": "gallery/assets/docx_captions.js"
     },
     {
+      "source": "gallery/src/browser/docx_page.ts",
+      "output": "gallery/assets/docx_page.js"
+    },
+    {
       "source": "gallery/src/browser/docx_toc.ts",
       "output": "gallery/assets/docx_toc.js"
     },
