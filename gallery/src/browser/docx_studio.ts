@@ -153,7 +153,7 @@
   };
   /** `next` : style du paragraphe qui suit après Entrée, s'il change ; `look` et
    *  `num` : l'allure d'un paragraphe de ce style, et son premier numéro. */
-  type Style = { id: string; name: string; heading?: number; next?: string; look?: Look; num?: string };
+  type Style = { id: string; name: string; heading?: number; next?: string; look?: Look; u?: boolean; num?: string };
   type Model = {
     revision: string; paragraphs: Para[]; changes: Change[]; comments: Comment[];
     authors: { name: string; changes: number; comments: number }[];
@@ -334,6 +334,7 @@
     alBoth: '<path d="M3 5h18"/><path d="M3 12h18"/><path d="M3 19h18"/>',
     // La lettre au-dessus de sa couleur (dessin à nous : Lucide n'en a pas de si simple).
     ink: '<path d="m6 17 6-14 6 14"/><path d="M8.2 12h7.6"/>',
+    brush: '<path d="M10 2v2"/><path d="M14 2v4"/><path d="M17 2a1 1 0 0 1 1 1v9H6V3a1 1 0 0 1 1-1z"/><path d="M6 12a1 1 0 0 0-1 1v1a2 2 0 0 0 2 2h2a1 1 0 0 1 1 1v2.9a2 2 0 1 0 4 0V17a1 1 0 0 1 1-1h2a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1"/>',
     marker: '<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>',
     bullets: '<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>',
     numbers: '<path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/>',
@@ -445,6 +446,7 @@
   const relay = new MessageChannel(), relayed: (() => void)[] = [];
   relay.port1.onmessage = () => relayed.shift()?.();
   const freshTask = () => new Promise<void>((go) => { relayed.push(go); relay.port2.postMessage(0); });
+  /** `dry`, dans une retouche : la base dit ce qu'elle donnerait, sans la faire. */
   async function api(url: string, body?: unknown): Promise<any> {
     if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
@@ -462,6 +464,7 @@
       err.status = res.status;
       throw err;
     }
+    if ((body as { dry?: boolean } | undefined)?.dry) return { ...data, model: data.delta ? serverModel && applyDelta(serverModel, data.delta) : data.model };
     if (data && data.delta) {
       const m = serverModel && applyDelta(serverModel, data.delta);
       data.model = m || await api(`/docx/model?path=${enc(PATH)}`);
@@ -4513,6 +4516,7 @@
     // Un geste ramène le clavier à la page, sauf d'un menu qu'on a ouvert depuis ; une réponse, jamais.
     const had = caret === "keep" || openMenu ? holder() : null;
     endSketch();
+    if (trial) { trial.base = next; if (trial.done) trial = null; }
     if (prev && !outside) holdFor(prev, next); else holdPlace(!outside);
     changeById();
     const bars = formatsBy;
@@ -4546,6 +4550,7 @@
     }
     yieldTo(had);
     Equation.refresh();
+    void showTrial();
   }
 
   /** État d'enregistrement dans le pied ; tout autre message passe en toast. */
@@ -4677,7 +4682,7 @@
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF: Record<string, string[]> = {
-    insert: ["at"], insert_runs: ["at"], insert_toc: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"], page_break: ["at"],
+    insert: ["at"], insert_runs: ["at"], insert_toc: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"], page_break: ["at"], style_adopt: ["at"],
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
@@ -4729,6 +4734,7 @@
       return out.every(Boolean) ? { ...op, paragraphs: out } : null;
     }
     if (op.expect) return op; // visé par identifiant : le serveur vérifie la cible
+    if (op.op === "style_set") return op; // un style, où que soient ses paragraphes
     if (op.op === "insert_ref") {
       // La légende citée se retrouve à part : elle est ailleurs dans le document.
       const { to, ...rest } = op, home = foundAgain(base, fresh, idxOfRef(base, String(to)));
@@ -5104,7 +5110,7 @@
   type Sketch = { base: Model; sel: Sel; make: (m: Model, sel: Sel) => Made | null; at: Pos; loose: boolean; done?: boolean };
   let sketch: Sketch | null = null;
   /** Le document tel que la base le connaît. */
-  const real = (): Model => sketch?.base || model!;
+  const real = (): Model => sketch?.base || trial?.base || model!;
   /** Montre un objet là où est le curseur, ou à la place de celui qu'on montrait. */
   function showSketch(make: Sketch["make"], loose: boolean, sel = sketch ? sketch.sel : readSel()) {
     const base = real(), made = sel && make(base, sel);
@@ -5135,6 +5141,51 @@
     endSketch();
     paint(base);
     setCaret(sel.a, collapsed(sel) ? undefined : sel.b);
+  }
+
+  /** L'essai d'une retouche, le temps de la fenêtre qui la règle : la page
+   *  montre ce qu'elle donnerait, que la base calcule sans rien écrire. `base`
+   *  est le vrai document ; `op`, ce qu'on montre, `null` quand rien n'est
+   *  réglé. Une demande à la fois (`busy`), et la dernière l'emporte. Envoyée
+   *  pour de bon (`done`), la page la garde jusqu'à la réponse. */
+  type Trial = { base: Model; op: Op | null; busy: boolean; again: boolean; done: boolean };
+  let trial: Trial | null = null;
+  /** Dessine l'essai, ou le vrai document ; la barre dit ce qu'on voit où était le curseur. */
+  function paintTrial(next: Model) {
+    if (model === next) return;
+    paint(next);
+    syncToolbar(popSel());
+  }
+  async function showTrial() {
+    const t = trial;
+    if (!t || t.done) return;
+    if (t.busy) { t.again = true; return; }
+    if (!t.op) { paintTrial(t.base); return; }
+    // Une frappe est encore en route : sa réponse redemandera l'essai.
+    if (pend.length || inflight) return;
+    const { base } = t, mine = () => trial === t && !t.done && t.base === base;
+    t.busy = true;
+    t.again = false;
+    try {
+      const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op: t.op, dry: true });
+      if (r.model && mine()) paintTrial(normalize(r.model));
+    } catch (e: any) {
+      if (!mine()) return;
+      if (e.status !== 409) { status(e.message || String(e), true); return; }
+      // Word ou l'agent vient d'écrire : l'essai se refait sur la version à jour.
+      const fresh: Model | null = await api(`/docx/model?path=${enc(PATH)}`).then(normalize, () => null);
+      if (fresh && mine() && fresh.revision !== base.revision) applyModel(fresh, "keep", true);
+    } finally {
+      t.busy = false;
+      if (t.again) void showTrial();
+    }
+  }
+  /** Renonce à l'essai : la page redevient le vrai document. */
+  function dropTrial() {
+    const t = trial;
+    if (!t || t.done) return;
+    trial = null;
+    paintTrial(t.base);
   }
 
   /** Référence de paragraphes pour la base, dans l'état `m` : leur paraId
@@ -6848,6 +6899,7 @@
     <span class="vs"></span>
     ${GIS}
     <button class="ib chev-only" id="btnMore" aria-label="Autres mises en forme" aria-haspopup="menu" data-tooltip="Barré, exposant, indice">${chev}</button>
+    <button class="ib far4" id="btnBrush" aria-label="Reproduire la mise en forme" aria-pressed="false" data-tooltip="Reproduire la mise en forme ; deux clics pour la garder (⌥⌘C)">${ic("brush")}</button>
     <span class="vs far6"></span>
     ${colors("btn", "far6")}
     <span class="vs far7"></span>
@@ -6930,6 +6982,8 @@
       html: `<span class="mi-look${ink ? " tinted" : ""}${l.caps ? " caps" : ""}${(l.left || 0) + (l.first || 0) > 0 ? " in" : ""}" style="${css}">${s.num ? `<i>${esc(s.num)}</i>` : ""}${esc(name)}</span>`,
     };
   }
+  /** Le style d'un paragraphe ; sans nom dans le document, « Normal ». */
+  const styleOf = ({ style = "Normal" }: Para): Style => model!.styles.find((s) => s.id === style) || { id: style, name: style };
   /** Les styles du document : Normal, les titres, puis les autres comme ils
    *  viennent. Peu d'inemployés : ils suivent. Sinon les premiers titres et le
    *  prochain niveau restent à un clic, et la liste entière à deux. */
@@ -6942,35 +6996,38 @@
       Number(b.id === "Normal") - Number(a.id === "Normal") || (a.heading ?? 99) - (b.heading ?? 99) || rank.indexOf(a.id) - rank.indexOf(b.id));
     const rest = known.filter((s) => !seen.has(s.id)), deep = Math.max(1, ...here.map((s) => s.heading || 0)) + 1;
     const next = rest.length > 4 ? rest.filter((s) => s.heading && s.heading <= deep) : rest;
+    const sel = readSel(), mine = sel && styleOf(model!.paragraphs[sel.a.idx]), name = mine && clip(styleLabel(mine.name), 24);
     return [
       { label: "Dans ce document", head: true },
       ...here.map((s) => styleRow(s, cur)),
       ...(rest.length ? [{ label: "", sep: true }] : []),
       ...next.map((s) => styleRow(s, cur)),
       ...(rest.length > next.length ? [{ label: "Tous les styles…", sub: () => known.map((s) => styleRow(s, cur)) }] : []),
+      ...(mine ? [{ label: "", sep: true }, { label: `Modifier « ${name} »…`, run: () => askStyle(mine.id) }, { label: `« ${name} » prend l'allure d'ici`, run: adoptLook }] : []),
     ];
   }
   const FONTS = ["Times New Roman", "Calibri", "Cambria", "Arial", "Helvetica", "Georgia", "Garamond", "Palatino"];
   const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36];
+  // Police, taille et couleur : la barre les pose au passage choisi, la fenêtre
+  // d'un style au style (`cur` : ce qu'il a, `pick` : ce qu'on y met).
   /** Les polices du document, de la plus employée à la moins, puis les usuelles. */
-  function fontItems(): Item[] {
-    const cur = currentFace()?.font, much = new Map<string, number>();
+  function fontItems(cur = currentFace()?.font, pick = (font: string) => applyRun({ font })): Item[] {
+    const much = new Map<string, number>();
     for (const p of model?.paragraphs || []) for (const g of p.segments) {
       const f = g.font || p.look?.font;
       if (f && g.text) much.set(f, (much.get(f) || 0) + g.text.length);
     }
     const here = Array.from(much).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([f]) => f);
     if (cur && !here.includes(cur)) here.push(cur);
-    const row = (f: string): Item => ({ label: f, html: `<span style="${family(f)}">${esc(f)}</span>`, on: f === cur, run: () => applyRun({ font: f }) });
+    const row = (f: string): Item => ({ label: f, html: `<span style="${family(f)}">${esc(f)}</span>`, on: f === cur, run: () => pick(f) });
     return [{ label: "Dans ce document", head: true }, ...here.map(row), { label: "", sep: true }, ...FONTS.filter((f) => !here.includes(f)).map(row)];
   }
   /** Un nombre comme on l'écrit ici : 10,5. */
   const frNum = (n: number, least = 0) => n.toLocaleString("fr-CA", { minimumFractionDigits: least, maximumFractionDigits: 2 });
   /** Les valeurs offertes, plus celle qu'on voit si elle n'y est pas. */
   const withNow = (list: number[], now?: number | null) => (now && !list.some((n) => Math.abs(n - now) < 0.005) ? [...list, now].sort((a, b) => a - b) : list);
-  function sizeItems(): Item[] {
-    const cur = currentFace()?.size;
-    return withNow(SIZES, cur).map((n) => ({ label: frNum(n), on: n === cur, run: () => applyRun({ size: n }) }));
+  function sizeItems(cur = currentFace()?.size, pick = (size: number) => applyRun({ size })): Item[] {
+    return withNow(SIZES, cur).map((n) => ({ label: frNum(n), on: n === cur, run: () => pick(n) }));
   }
   function moreItems(): Item[] {
     const face = currentFace();
@@ -7008,17 +7065,16 @@
     applyRun({ color });
     if (color !== "auto") { lastInk = color; tintBar(); }
   }
-  function inkItems(): Item[] {
-    const cur = currentFace()?.color;
-    const cell = (c: string, name = `#${c}`): Item => ({ label: name, html: swatch(`#${c}`), on: cur === c, run: () => inkIn(c) });
+  function inkItems(cur = currentFace()?.color, pick?: (color: string) => void): Item[] {
+    const put = pick || inkIn, cell = (c: string, name = `#${c}`): Item => ({ label: name, html: swatch(`#${c}`), on: cur === c, run: () => put(c) });
     const here = inUse((g, p) => { const c = g.color || p.look?.color; return c && !blackish(c) ? c : undefined; });
     return [
       { label: "Couleur du texte", head: true },
-      { label: "Automatique", on: cur === "auto", run: () => inkIn("auto") },
+      { label: "Automatique", on: cur === "auto", run: () => put("auto") },
       { label: "Palette", grid: "pal", row: INKS.map(([c, name]) => cell(c, name)) },
       ...(here.length ? [{ label: "Dans ce document", head: true }, { label: "Dans ce document", grid: "pal", row: here.map((c) => cell(c)) }] : []),
       { label: "", sep: true },
-      { label: "Autre couleur…", run: otherInk },
+      { label: "Autre couleur…", run: () => otherInk(pick) },
     ];
   }
   /** Le nuancier du système, pour une couleur qui n'est pas dans le menu. */
@@ -7028,9 +7084,10 @@
   inkWell.tabIndex = -1;
   inkWell.setAttribute("aria-label", "Autre couleur du texte");
   document.body.appendChild(inkWell);
-  let inkFor: Sel | null = null, inkWait = 0;
-  function otherInk() {
-    inkFor = readSel();
+  let inkFor: Sel | null = null, inkTo: ((color: string) => void) | undefined, inkWait = 0;
+  function otherInk(pick?: (color: string) => void) {
+    inkFor = pick ? null : readSel();
+    inkTo = pick;
     const at = lastTrigger?.getBoundingClientRect();
     if (at) { inkWell.style.left = `${at.left}px`; inkWell.style.top = `${at.bottom}px`; }
     inkWell.value = `#${lastInk.toLowerCase()}`;
@@ -7041,7 +7098,7 @@
     clearTimeout(inkWait);
     inkWait = window.setTimeout(() => {
       if (inkFor && !readSel()) setCaret(inkFor.a, collapsed(inkFor) ? undefined : inkFor.b);
-      inkIn(inkWell.value.slice(1).toUpperCase());
+      (inkTo || inkIn)(inkWell.value.slice(1).toUpperCase());
     }, 250);
   });
   function markIn(highlight: string) {
@@ -7180,48 +7237,25 @@
     ({ ...f, left: f.left + (kind === "hang" ? by : 0), first: kind === "hang" ? -by : kind === "first" ? by : 0, [rule]: gap });
   const { write, read, step: stepped } = AtelierDocxRuler;
 
-  /** Sous le bouton `from`, sinon près des paragraphes choisis. */
-  function askPara(from?: HTMLElement | null) {
-    if (waits(() => askPara(from))) return;
-    const sel = pageSel();
-    if (!sel || !model) return;
-    const was = model.paragraphs, idxs = parasOf(sel), first = idxs[0], last = idxs[idxs.length - 1];
-    const forms = idxs.map((k) => formOf(was[k])), whole: Sel = { a: { idx: first, off: 0 }, b: { idx: last, off: cp(was[last].text) } };
-    const on = () => selFrom(was, model!.paragraphs, whole);
-    /** Ce que la fenêtre montre ; une clé absente : les paragraphes en diffèrent. */
-    const now: Partial<ParaForm> = {};
-    const same = (key: ParaKey) => { if (forms.every((f) => f[key] === forms[0][key])) (now as Record<string, unknown>)[key] = forms[0][key]; };
-    (["left", "right", "kind", "before", "after", "rule", "contextual", "keep_next", "keep_lines", "page_break_before", "widow"] as const).forEach(same);
-    if (now.kind) same("by");
-    if (now.rule) same("gap");
-    /** Ce qui vient d'être réglé ici. */
-    const want: Partial<ParaForm> = {};
-    const set = (more: Partial<ParaForm>) => { Object.assign(now, more); Object.assign(want, more); };
-
-    const field = (key: ParaKey, name: string) => `<input data-f="${key}" aria-label="${name}" autocomplete="off" spellcheck="false" placeholder="–">`;
-    const two = (group: string, a: [ParaKey, string], b: [ParaKey, string], cls = "") => `<span class="${cls}">${group}</span><div class="p-two ${cls}">${[a, b].map(([key, name]) => `<label>${name}</label>${field(key, `${name} (${group.toLowerCase()})`)}`).join("")}</div>`;
-    const pick = (key: ParaKey, group: string, value: [ParaKey, string], choices: [string, string][]) => `<span>${group}</span><div class="p-pick"><div class="p-seg" role="radiogroup" aria-label="${group}" data-f="${key}">${
-      choices.map(([v, name]) => `<button role="radio" data-v="${v}">${name}</button>`).join("")}</div>${field(...value)}</div>`;
-    const box = (key: ParaKey, name: string, cls = "") => `<label class="p-chk ${cls}"><input type="checkbox" data-f="${key}">${name}</label>`;
-    const html = `<div class="p-form">${two("Retraits", ["left", "Gauche"], ["right", "Droite"])}${
-      pick("kind", "Première ligne", ["by", "Retrait de la première ligne"], [["none", "Aucun"], ["first", "Retrait"], ["hang", "Suspendu"]])}${
-      two("Espacement", ["before", "Avant"], ["after", "Après"], "p-new")}${
-      pick("rule", "Interligne", ["gap", "Valeur de l'interligne"], [["line", "Multiple"], ["line_exact", "Exact"], ["line_min", "Au moins"]])}${
-      box("contextual", "Pas d'espace entre paragraphes du même style")}${box("keep_next", "Garder avec le paragraphe suivant", "p-new")}${
-      box("keep_lines", "Garder les lignes ensemble")}${box("page_break_before", "Commencer une nouvelle page")}${
-      box("widow", "Éviter les lignes seules en haut ou en bas de page")}</div><div class="c-foot"><button class="btn p" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">Appliquer</button></div>`;
-    closeMenu();
-    hideSelbar();
-    if (from?.isConnected) { if (!popUnder(from, html, 392, on)) return; }
-    else {
-      if (!passBox(whole)?.height) reveal(rangeOf(whole));
-      showPopAt(() => passBox(on()), html, 392, on);
-    }
-    pop.setAttribute("aria-label", "Paragraphe");
-
-    const fields = Array.from(pop.querySelectorAll<HTMLInputElement>("input:not([type])")), keyOf = (el: HTMLElement) => el.dataset.f as ParaKey;
-    const unit = (key: ParaKey): import("./docx_ruler").DocxUnit => (key === "gap" ? now.rule === "line" || !now.rule ? "li" : "pt" : key === "before" || key === "after" ? "pt" : "cm");
-    const shown = (key: ParaKey) => { const v = now[key]; return typeof v !== "number" || (key === "by" && now.kind === "none") ? "" : write(v, unit(key)); };
+  /** Ce que règle une petite fenêtre : des paragraphes, ou un style. */
+  type Form = ParaForm & { align: string };
+  type FormKey = keyof Form;
+  const field = (key: FormKey, name: string) => `<input data-f="${key}" aria-label="${name}" autocomplete="off" spellcheck="false" placeholder="–">`;
+  const two = (group: string, a: [FormKey, string], b: [FormKey, string], cls = "") => `<span class="${cls}">${group}</span><div class="p-two ${cls}">${[a, b].map(([key, name]) => `<label>${name}</label>${field(key, `${name} (${group.toLowerCase()})`)}`).join("")}</div>`;
+  /** Un choix, côte à côte : chaque case dit son nom, ou le montre d'un dessin. */
+  const seg = (key: FormKey, group: string, choices: [v: string, name: string, icon?: string][], cls = "") => `<div class="p-seg${cls}" role="radiogroup" aria-label="${group}" data-f="${key}">${
+    choices.map(([v, name, icon]) => `<button role="radio" data-v="${v}"${icon ? ` aria-label="${name}" data-tooltip="${name}"` : ""}>${icon || name}</button>`).join("")}</div>`;
+  const pick = (key: FormKey, group: string, value: [FormKey, string], choices: [string, string][]) => `<span>${group}</span><div class="p-pick">${seg(key, group, choices)}${field(...value)}</div>`;
+  const box = (key: FormKey, name: string, cls = "") => `<label class="p-chk ${cls}"><input type="checkbox" data-f="${key}">${name}</label>`;
+  const LEADING: Parameters<typeof pick> = ["rule", "Interligne", ["gap", "Valeur de l'interligne"], [["line", "Multiple"], ["line_exact", "Exact"], ["line_min", "Au moins"]]];
+  /** Anime les champs, les choix et les cases de la petite fenêtre. `now` : ce
+   *  qu'elle montre ; une clé absente, ce qui diffère d'un paragraphe à
+   *  l'autre. `set` reçoit ce qu'on règle, et le met dans `now`. `size` : la
+   *  taille du texte, d'où part un interligne en points. */
+  function wireForm(now: Partial<Form>, set: (more: Partial<Form>) => void, size = 11) {
+    const fields = Array.from(pop.querySelectorAll<HTMLInputElement>("input:not([type])")), keyOf = (el: HTMLElement) => el.dataset.f as FormKey;
+    const unit = (key: FormKey): import("./docx_ruler").DocxUnit => (key === "gap" ? now.rule === "line" || !now.rule ? "li" : "pt" : key === "before" || key === "after" ? "pt" : "cm");
+    const shown = (key: FormKey) => { const v = now[key]; return typeof v !== "number" || (key === "by" && now.kind === "none") ? "" : write(v, unit(key)); };
     /** Écrit ce que la fenêtre sait, sauf le champ où l'on tape. */
     const paint = (but?: HTMLInputElement) => {
       for (const i of fields) if (i !== but) { i.value = shown(keyOf(i)); i.removeAttribute("aria-invalid"); }
@@ -7250,22 +7284,22 @@
       return true;
     };
     /** Le type choisi, avec une valeur d'usage quand il n'en a pas. */
-    const choose = (key: ParaKey, v: string) => {
+    const choose = (key: FormKey, v: string) => {
       if (key === "kind") set(v === "none" || now.by ? { kind: v as ParaForm["kind"] } : { kind: v as ParaForm["kind"], by: read("1,25", "cm")! });
-      else {
+      else if (key === "rule") {
         const lines = v === "line", had = now.rule && (now.rule === "line") === lines && now.gap;
-        set({ rule: v as ParaForm["rule"], gap: had || (lines ? 1 : Math.round((was[first].look?.size || 11) * 1.2)) });
-      }
+        set({ rule: v as ParaForm["rule"], gap: had || (lines ? 1 : Math.round(size * 1.2)) });
+      } else set({ [key]: v });
       paint();
     };
     for (const g of pop.querySelectorAll<HTMLElement>(".p-seg")) {
-      const value = g.nextElementSibling as HTMLInputElement;
+      const value = g.nextElementSibling;
       g.addEventListener("click", (e) => {
         const b = (e.target as Element).closest<HTMLButtonElement>("button");
         if (!b) return;
         choose(keyOf(g), b.dataset.v!);
         // Le type choisi à la souris, on tape sa valeur.
-        if (b.dataset.v !== "none") { value.focus(); value.select(); }
+        if (b.dataset.v !== "none" && value instanceof HTMLInputElement) { value.focus(); value.select(); }
       });
       g.addEventListener("keydown", (e) => {
         const way = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
@@ -7290,11 +7324,64 @@
         i.select();
       });
     }
-    let sent = false;
-    const apply = () => {
-      if (sent) return;
+    paint();
+    /** Tout se lit ; sinon le premier champ qui ne se lit pas se montre. */
+    const ready = () => {
       const bad = fields.find((i) => !take(i));
-      if (bad) { bad.setAttribute("aria-invalid", "true"); bad.focus(); bad.select(); return; }
+      if (bad) { bad.setAttribute("aria-invalid", "true"); bad.focus(); bad.select(); }
+      return !bad;
+    };
+    return { fields, paint, take, ready };
+  }
+  /** Les deux boutons du bas, et Entrée dans un champ. */
+  function formFoot(send: () => void) {
+    const button = (x: string) => pop.querySelector<HTMLButtonElement>(`[data-x="${x}"]`)!;
+    button("send").addEventListener("click", send);
+    button("cancel").addEventListener("click", () => hidePop());
+    pop.firstElementChild!.addEventListener("keydown", (e) => {
+      if ((e as KeyboardEvent).key !== "Enter" || (e as KeyboardEvent).isComposing || (e.target as Element).closest(".c-foot,[data-m],[data-g]")) return;
+      e.preventDefault();
+      send();
+    });
+  }
+  const foot2 = (send: string) => `<div class="c-foot"><button class="btn p" data-x="cancel">Annuler</button><button class="btn primary" data-x="send">${send}</button></div>`;
+
+  /** Sous le bouton `from`, sinon près des paragraphes choisis. */
+  function askPara(from?: HTMLElement | null) {
+    if (waits(() => askPara(from))) return;
+    const sel = pageSel();
+    if (!sel || !model) return;
+    const was = model.paragraphs, idxs = parasOf(sel), first = idxs[0], last = idxs[idxs.length - 1];
+    const forms = idxs.map((k) => formOf(was[k])), whole: Sel = { a: { idx: first, off: 0 }, b: { idx: last, off: cp(was[last].text) } };
+    const on = () => selFrom(was, model!.paragraphs, whole);
+    /** Ce que la fenêtre montre ; une clé absente : les paragraphes en diffèrent. */
+    const now: Partial<Form> = {};
+    const same = (key: ParaKey) => { if (forms.every((f) => f[key] === forms[0][key])) (now as Record<string, unknown>)[key] = forms[0][key]; };
+    (["left", "right", "kind", "before", "after", "rule", "contextual", "keep_next", "keep_lines", "page_break_before", "widow"] as const).forEach(same);
+    if (now.kind) same("by");
+    if (now.rule) same("gap");
+    /** Ce qui vient d'être réglé ici. */
+    const want: Partial<Form> = {};
+
+    const html = `<div class="p-form">${two("Retraits", ["left", "Gauche"], ["right", "Droite"])}${
+      pick("kind", "Première ligne", ["by", "Retrait de la première ligne"], [["none", "Aucun"], ["first", "Retrait"], ["hang", "Suspendu"]])}${
+      two("Espacement", ["before", "Avant"], ["after", "Après"], "p-new")}${pick(...LEADING)}${
+      box("contextual", "Pas d'espace entre paragraphes du même style")}${box("keep_next", "Garder avec le paragraphe suivant", "p-new")}${
+      box("keep_lines", "Garder les lignes ensemble")}${box("page_break_before", "Commencer une nouvelle page")}${
+      box("widow", "Éviter les lignes seules en haut ou en bas de page")}</div>${foot2("Appliquer")}`;
+    closeMenu();
+    hideSelbar();
+    if (from?.isConnected) { if (!popUnder(from, html, 392, on)) return; }
+    else {
+      if (!passBox(whole)?.height) reveal(rangeOf(whole));
+      showPopAt(() => passBox(on()), html, 392, on);
+    }
+    pop.setAttribute("aria-label", "Paragraphe");
+
+    const { fields, ready } = wireForm(now, (more) => { Object.assign(now, more); Object.assign(want, more); }, was[first].look?.size);
+    let sent = false;
+    formFoot(() => {
+      if (sent || !ready()) return;
       if (!Object.keys(want).length) { hidePop(); return; }
       sent = true;
       const end = on().b;
@@ -7311,15 +7398,228 @@
           return back;
         });
       }, () => fields[0].focus());
-    };
-    const button = (x: string) => pop.querySelector<HTMLButtonElement>(`[data-x="${x}"]`)!;
-    button("send").addEventListener("click", apply);
-    button("cancel").addEventListener("click", () => hidePop());
-    pop.querySelector(".p-form")!.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter" && !(e as KeyboardEvent).isComposing) { e.preventDefault(); apply(); } });
-    paint();
+    });
     fields[0].focus();
     fields[0].select();
   }
+
+  // ---------------------------------------------- fenêtre « Modifier un style »
+  // Conduite reprise de celle de wordcraft (`cmd/para/styles.rs`, licence MIT) :
+  // un style change une fois, et tout ce qui le porte suit. La page le montre
+  // avant qu'on l'enregistre (`trial`) ; Annuler, Échap ou un clic ailleurs la
+  // rendent telle qu'elle était.
+  type StyleForm = Form & { font?: string; size?: number; b: boolean; i: boolean; u: boolean; color: string };
+  /** Combien de paragraphes portent ce style. */
+  function stylePlaces({ id, heading }: Style): string {
+    const n = model!.paragraphs.filter((p) => (p.style || "Normal") === id).length, what = heading ? "titre" : "paragraphe";
+    return n ? `${n.toLocaleString("fr-CA")} ${what}${n > 1 ? "s" : ""}` : "";
+  }
+  function askStyle(id: string) {
+    if (waits(() => askStyle(id))) return;
+    if (!model || locked()) return;
+    const at = readSel(), s = styleOf({ style: id } as Para), look = s.look || currentPara()?.look || {}, name = esc(styleLabel(s.name)), many = stylePlaces(s);
+    const was: StyleForm = { ...formOf({ look } as Para), align: look.align || "left", font: look.font, size: look.size, b: !!look.b, i: !!look.i, u: !!s.u, color: look.color || "auto" };
+    const now = { ...was };
+    const list = (key: string, group: string) => `<button class="p-list" data-m="${key}" aria-label="${group}" aria-haspopup="menu"><span></span>${ic("down", 12)}</button>`;
+    const html = `<div class="p-style" tabindex="-1"><div class="p-title"><span>${name}</span><em>${many ? `S'applique à ${many}` : "Pas encore employé"}</em></div><div class="p-form">
+      <span>Police</span><div class="p-pick">${list("font", "Police")}${list("size", "Taille")}</div>
+      <span>Caractères</span><div class="p-gis">${GIS.replace(/data-run=/g, "data-g=").replace(/ \(⌘.\)/g, "")}<button class="ib drop" data-m="color" aria-label="Couleur du texte" aria-haspopup="menu" data-tooltip="Couleur du texte">${inked(ic("ink"))}${chev}</button>${
+      seg("align", "Alignement", ALIGN.map(([v, label, icon]) => [v, label, icon]), " p-al")}</div>${
+      two("Espacement", ["before", "Avant"], ["after", "Après"], "p-new")}${pick(...LEADING)}${box("keep_next", "Garder avec le paragraphe suivant", "p-new")}</div>${foot2("Enregistrer")}</div>`;
+    closeMenu();
+    hideSelbar();
+    // À droite de la vue, à la hauteur du curseur : ce qui change se voit à côté.
+    const view = scroller.getBoundingClientRect(), from = at && passBox(at), top = Math.max(view.top, Math.min(from?.height ? from.top - 32 : view.top, view.bottom - 320));
+    showPopAt(() => new DOMRect(scroller.getBoundingClientRect().right - 408, top, 0, 0), html, 392);
+    pop.setAttribute("aria-label", `Modifier « ${styleLabel(s.name)} »`);
+
+    const mine: Trial = { base: model, op: null, busy: false, again: false, done: false };
+    trial = mine;
+    /** Ce qui n'est plus comme dans le style, et rien d'autre. */
+    const change = (): Op | null => {
+      const pick = (keys: (keyof StyleForm)[]) => Object.fromEntries(keys.filter((k) => now[k] !== was[k]).map((k) => [k, now[k]]));
+      const para: Props = pick(["align", "before", "after", "keep_next"]), run: Props = pick(["font", "size", "b", "i", "u", "color"]);
+      if (now.rule !== was.rule || now.gap !== was.gap) para[now.rule] = now.gap;
+      return Object.keys(para).length || Object.keys(run).length ? { op: "style_set", style: id, para, run } : null;
+    };
+    const set = (more: Partial<StyleForm>) => {
+      // Le nuancier du système peut parler encore, la fenêtre fermée.
+      if (trial !== mine || mine.done) return;
+      Object.assign(now, more);
+      face();
+      mine.op = change();
+      void showTrial();
+    };
+    /** Ce que disent la police, la taille, les lettres et la couleur. */
+    const face = () => {
+      for (const key of ["font", "size"] as const) {
+        const b = pop.querySelector<HTMLElement>(`[data-m="${key}"]`)!, v = key === "font" ? now.font || "–" : now.size ? frNum(now.size) : "–";
+        b.firstElementChild!.textContent = v;
+        b.setAttribute("aria-label", `${key === "font" ? "Police" : "Taille"} : ${v}`);
+      }
+      for (const b of pop.querySelectorAll<HTMLElement>("[data-g]")) { const on = !!now[b.dataset.g as "b"]; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
+      pop.querySelector<HTMLElement>(".tint")!.style.setProperty("--c", blackish(now.color) ? "var(--text-primary)" : `#${now.color}`);
+    };
+    const { fields, paint: say, take, ready } = wireForm(now, set, look.size);
+    face();
+    // Ce qu'on tape se voit dès qu'on s'arrête, sans quitter le champ.
+    let typing = 0;
+    for (const i of fields) i.addEventListener("input", () => { clearTimeout(typing); typing = window.setTimeout(() => { if (trial === mine && take(i)) say(i); }, 400); });
+    for (const b of pop.querySelectorAll<HTMLElement>("[data-g]")) b.addEventListener("click", () => set({ [b.dataset.g!]: !now[b.dataset.g as "b"] }));
+    const MENUS: Record<string, () => Item[]> = {
+      font: () => fontItems(now.font, (font) => set({ font })), size: () => sizeItems(now.size, (size) => set({ size })), color: () => inkItems(now.color, (color) => set({ color })),
+    };
+    for (const b of pop.querySelectorAll<HTMLElement>("[data-m]")) b.addEventListener("click", () => showMenu(b, MENUS[b.dataset.m!](), false, b.dataset.m === "size" ? 84 : b.dataset.m === "color" ? 224 : 0));
+    formFoot(() => {
+      if (mine.done || !ready()) return;
+      const op = change();
+      if (!op) { hidePop(); return; }
+      mine.op = op;
+      mine.done = true;
+      submitFrom(popSel(), () => sendOp(op, (m) => {
+        const back = popSel();
+        hidePop(false);
+        return back;
+      }), () => {
+        // Refusé : ce qu'on avait réglé reste là, à renvoyer ou à abandonner.
+        mine.done = false;
+        trial = mine;
+        root.focus();
+        void showTrial();
+      });
+    });
+    const root = pop.querySelector<HTMLElement>(".p-style")!;
+    root.focus({ preventScroll: true });
+  }
+  /** Le style du paragraphe prend l'allure du texte où est le curseur ; tout ce qui le porte suit. */
+  function adoptLook() {
+    if (waits(adoptLook)) return;
+    const sel = pageSel();
+    if (!sel) return;
+    const { idx, off } = sel.a, s = styleOf(model!.paragraphs[idx]), many = stylePlaces(s), back = samePlace(sel);
+    // Comme la barre : au milieu du texte, c'est la lettre d'avant le curseur qui parle.
+    const op = { op: "style_adopt", paragraph: ref(idx), at: collapsed(sel) ? Math.max(0, off - 1) : off };
+    structural(async () => {
+      let news = false;
+      if (await sendOp(op, (m, r) => { news = !!r?.changed; return back(m, r); })) status(news ? `« ${styleLabel(s.name)} » a pris cette allure : ${many} ${/^1 /.test(many) ? "suit" : "suivent"}.` : `« ${styleLabel(s.name)} » a déjà cette allure.`);
+    });
+  }
+  // -------------------------------------------------------------- le pinceau
+  // Conduite reprise de celle de wordcraft (`cmd/edit.rs` et
+  // `docs/format-painter-reference.md`, licence MIT), mesurée dans Word. Un clic
+  // prend l'allure d'où est le curseur, le passage suivant la reçoit ; deux
+  // clics, le pinceau reste en main jusqu'à Échap. ⌥⌘C et ⌥⌘V font de même au
+  // clavier, avec la même allure, gardée d'une fois à l'autre.
+  /** L'allure prise. `face` : celle du texte, `base` : ce que son paragraphe en
+   *  donne ; `para` : les réglages de ce paragraphe, pris avec lui. */
+  type Swab = { face: Face; base: Face; para: { style: string; props: Props; list: ReturnType<typeof listOf> } | null };
+  let swab: Swab | null = null;
+  let brush: "" | "once" | "keep" = "";
+  function holdBrush(as: typeof brush) {
+    if (brush === as) return;
+    brush = as;
+    $("btnBrush").classList.toggle("on", !!as);
+    $("btnBrush").setAttribute("aria-pressed", String(!!as));
+    document.body.classList.toggle("brushing", !!as);
+    if (as) hideSelbar();
+  }
+  /** Ce que le texte de `p` reçoit de son paragraphe, sans rien à lui. */
+  const plainFace = (p: Para) => faceOf({ text: "", kind: "text", u: styleOf(p).u } as Seg, p.look);
+  /** Sa liste, si elle ne vient pas de son style. */
+  const listOf = ({ num }: Para) => (num && !num.styled ? { set: num.bullet ? "bullet" : "number", format: num.scheme || num.format || "" } : null);
+  /** Un simple curseur, un paragraphe entier, ou d'un paragraphe à l'autre : les réglages du paragraphe en sont. */
+  const withPara = ({ a, b }: Sel) => a.idx !== b.idx || a.off === b.off || (!a.off && b.off === cp(model!.paragraphs[a.idx].text));
+  /** Prend l'allure du début du passage. */
+  function takeLook(): boolean {
+    const sel = pageSel();
+    if (!sel) return false;
+    const { idx, off } = sel.a, p = model!.paragraphs[idx], list = listOf(p);
+    const { left, first, ...rest } = propsOf(formOf(p));
+    swab = {
+      face: faceOf((!collapsed(sel) && textAt(p.segments, off, off + 1)[0]) || typedFmt(sel.a), p.look), base: plainFace(p),
+      // Le retrait d'une liste est à elle : il viendra avec sa puce ou son numéro.
+      para: withPara(sel) ? { style: styleOf(p).id, list, props: { ...rest, ...(list ? {} : { left, first }), align: p.align || p.look?.align || "left" } } : null,
+    };
+    return true;
+  }
+  /** Le geste qui donne l'allure prise à ce passage ; `whole` : avec les réglages du paragraphe. */
+  function lookOp(sel: Sel, whole: boolean): Op | null {
+    const { face, base, para } = swab!, P = model!.paragraphs, ops: Op[] = [], idxs = parasOf(sel);
+    const list = (which: number[], set: Op) => { if (which.length) ops.push({ paragraphs: refsFor(model!, which), ...set }); };
+    if (whole && para) {
+      const want = para.list;
+      if (!want) list(idxs.filter((k) => listOf(P[k])), { op: "list", set: "off" });
+      const known = model!.styles.some((s) => s.id === para.style);
+      for (const k of idxs) ops.push({ op: "format_paragraph", paragraph: ref(k), props: { ...(known && styleOf(P[k]).id !== para.style ? { style: para.style } : {}), ...para.props } });
+      if (want) {
+        list(idxs.filter((k) => listOf(P[k])?.set !== want.set), { op: "list", set: want.set });
+        if (TILES[want.format]) list(idxs.filter((k) => listOf(P[k])?.format !== want.format), { op: "list_format", format: want.format });
+      }
+    }
+    let on = sel;
+    if (collapsed(sel)) {
+      // Un simple curseur parle pour son mot.
+      const { idx, off } = sel.a, [s, e] = wordBounds(virtualText(idx), off);
+      on = { a: { idx, off: s }, b: { idx, off: e } };
+    }
+    for (const { idx, s, e } of runRanges(on)) {
+      // Tout effacer d'abord : seul s'écrit ce que le paragraphe ne donne pas déjà.
+      const has = whole && para ? base : plainFace(P[idx]);
+      ops.push({ op: "format_range", paragraph: ref(idx), start: s, end: e, props: { plain: true, ...Object.fromEntries(FMT.filter((k) => face[k] != null && face[k] !== has[k]).map((k) => [k, face[k]])) } });
+    }
+    return ops.length > 1 ? { op: "batch", ops } : ops[0] || null;
+  }
+  function layLook(sel: Sel, whole: boolean) {
+    structural(async () => {
+      const op = lookOp(sel, whole);
+      if (op) await sendOp(op, samePlace(sel));
+    });
+  }
+  /** Le bouton de la souris est relâché : le navigateur pose la sélection juste
+   *  après. On la lit alors, ou avant le geste suivant s'il vient plus vite. */
+  let stroke = false;
+  function endStroke() {
+    if (!stroke) return;
+    stroke = false;
+    brushOver();
+  }
+  /** Le pinceau vient de passer sur un passage. */
+  function brushOver() {
+    if (!brush || waits(brushOver)) return;
+    const sel = readSel();
+    if (!sel || locked()) return;
+    if (brush === "once") holdBrush("");
+    // On regarde ce qu'on vient de peindre : pas de capsule par-dessus.
+    tabbed = spanKey(sel);
+    hideSelbar();
+    layLook(sel, true);
+  }
+  function takeBrush() {
+    if (!waits(takeBrush) && takeLook()) holdBrush("once");
+  }
+  $("btnBrush").addEventListener("click", (e) => {
+    if (e.detail > 1) { if (brush) holdBrush("keep"); } else if (brush) holdBrush(""); else takeBrush();
+  });
+  function copyLook() {
+    if (!waits(copyLook) && takeLook()) status(keys("Mise en forme copiée : ⌥⌘V la pose"));
+  }
+  function pasteLook() {
+    if (waits(pasteLook)) return;
+    const sel = pageSel();
+    if (!sel) return;
+    if (swab) layLook(sel, withPara(sel)); else status(keys("Copie d'abord une mise en forme (⌥⌘C)."), true);
+  }
+  window.addEventListener("pointerdown", endStroke, true);
+  // Échap repose le pinceau avant toute autre chose ; écrire aussi.
+  window.addEventListener("keydown", (e) => {
+    endStroke();
+    if (!brush || openMenu || e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    holdBrush("");
+  }, true);
+  paper.addEventListener("beforeinput", () => holdBrush(""), true);
+
   tool("btnBullets", () => listButton(true));
   tool("btnBulletsMenu", (at) => showMenu(at, bulletItems(), false, 224));
   tool("btnNumbers", () => listButton(false));
@@ -8033,10 +8333,11 @@
         ...(gone("btnVer") ? [{ label: "Versions", icon: ic("hist", 14), on: verOn, run: () => verBtn.click() }] : []),
       ] : [],
       [
-        ...(gone("ddFont") ? [{ label: "Police", icon: ic("face", 14), disabled, sub: fontItems }] : []),
-        ...(gone("ddSize") ? [{ label: "Taille", icon: ic("size", 14), disabled, sub: sizeItems }] : []),
+        ...(gone("ddFont") ? [{ label: "Police", icon: ic("face", 14), disabled, sub: () => fontItems() }] : []),
+        ...(gone("ddSize") ? [{ label: "Taille", icon: ic("size", 14), disabled, sub: () => sizeItems() }] : []),
+        ...(gone("btnBrush") ? [{ label: "Reproduire la mise en forme", icon: ic("brush", 14), key: "⌥⌘C", on: !!brush, disabled, run: () => $("btnBrush").click() }] : []),
       ],
-      gone("btnInk") ? [{ label: "Couleur du texte", icon: ic("ink", 14), disabled, sub: inkItems }, { label: "Surlignage", icon: ic("marker", 14), disabled, sub: markItems }] : [],
+      gone("btnInk") ? [{ label: "Couleur du texte", icon: ic("ink", 14), disabled, sub: () => inkItems() }, { label: "Surlignage", icon: ic("marker", 14), disabled, sub: markItems }] : [],
       [
         ...(gone("btnBullets") ? [{ label: "Puces", icon: ic("bullets", 14), disabled, sub: bulletItems }, { label: "Numéros", icon: ic("numbers", 14), disabled, sub: numberItems }] : []),
         ...(gone("btnOutdent") ? [{ label: "Diminuer le retrait", icon: ic("outdent", 14), disabled, run: () => indent(-1) }, { label: "Augmenter le retrait", icon: ic("indent", 14), disabled, run: () => indent(1) }] : []),
@@ -8111,11 +8412,11 @@
   const say = (id: string, html: string) => { if (news(id, html)) $(id).innerHTML = html; };
   /** Gras, italique, souligné : leur bouton de la barre et celui de la capsule. */
   const runs = ["b", "i", "u"].map((k) => [k, [fmtbar, selbar].map((el) => el.querySelector<HTMLElement>(`[data-run="${k}"]`)!)] as const);
-  function syncToolbar() {
+  function syncToolbar(at = readSel()) {
     if (!model) return;
     // Le clavier est ailleurs (recherche, fiche) : la barre reste comme elle
     // est. Avant tout clic dans la page, elle montre son premier paragraphe.
-    const at = readSel(), sel = at || (said.has("ddStyle") ? null : { a: { idx: 0, off: 0 }, b: { idx: 0, off: 0 } });
+    const sel = at || (said.has("ddStyle") ? null : { a: { idx: 0, off: 0 }, b: { idx: 0, off: 0 } });
     if (sel) {
       const c = common(sel), face = currentFace(sel);
       const field = (id: string, name: string, v: string) => {
@@ -8143,6 +8444,7 @@
     if (news("locked", locked())) {
       for (const b of row2.querySelectorAll("button")) if (b.id !== "btnOver") b.disabled = locked();
       ($("btnComment") as HTMLButtonElement).disabled = locked();
+      if (locked()) holdBrush("");
     }
     if (at) countWords(at);
     // Annuler et Rétablir nomment leur geste, et s'éteignent quand il n'y en a pas.
@@ -9428,7 +9730,7 @@
   $("btnAccept").addEventListener("click", () => decideCurrent("accept"));
   $("btnReject").addEventListener("click", () => decideCurrent("reject"));
   // Raccourcis de revue : ⌥⌘↑ / ⌥⌘↓ parcourent, ⌥⌘↩ accepte, ⌥⌘⌫ refuse,
-  // ⌥⌘A commente, ⇧⌘E bascule le suivi. e.code : ⌥ change la lettre tapée.
+  // ⌥⌘A commente, ⌥⌘C et ⌥⌘V copient et posent une mise en forme, ⇧⌘E bascule le suivi. e.code : ⌥ change la lettre tapée.
   document.addEventListener("keydown", (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.isComposing) return;
     const t = e.target as HTMLElement | null;
@@ -9439,6 +9741,8 @@
       if (e.code === "Enter") { e.preventDefault(); decideCurrent("accept"); return; }
       if (e.code === "Backspace") { e.preventDefault(); decideCurrent("reject"); return; }
       if (e.code === "KeyA") { e.preventDefault(); askComment(); return; }
+      if (e.code === "KeyC") { e.preventDefault(); copyLook(); return; }
+      if (e.code === "KeyV") { e.preventDefault(); pasteLook(); return; }
       if (/^Digit[1-5]$/.test(e.code)) {
         // ⌥⌘1 à ⌥⌘5 : couleur du ruban de la carte ouverte (⌘1 et ⌘2 sont pris par Atelier).
         const id = focusKey.startsWith("c") ? Number(focusKey.slice(1)) : NaN;
@@ -10609,7 +10913,7 @@
   });
   // ---- table des matières, listes des figures et des tableaux
   /** Le document est posé jusqu'à sa dernière page, et rien n'attend sa réponse. */
-  const settled = () => !!model?.page && !locked() && !pend.length && !inflight && !structBusy && !backlog.length && !composing && !sketch && !pressing
+  const settled = () => !!model?.page && !locked() && !pend.length && !inflight && !structBusy && !backlog.length && !composing && !sketch && !trial && !pressing
     && !stretch && !linesFrame && !laidOutHidden && chunks.every((c) => c.exact && !c.stale && isCalm(c));
   /** Un bouton de la souris est tenu : la sélection se fait. */
   let pressing = false;
@@ -11591,6 +11895,7 @@
   /** Le bouton qui l'a ouverte, et celui dont le clic vient de la fermer. */
   let popFrom: HTMLElement | null = null, popShut: HTMLElement | null = null;
   function hidePop(refocus = true) {
+    dropTrial();
     const back = popBack, sel = popSel(), inside = pop.contains(document.activeElement);
     popBack = null;
     popOn = null;
@@ -11606,6 +11911,7 @@
   /** Petite fenêtre sous un bouton ou un passage (`on`) ; au-dessus, faute de place. */
   function showPopAt(seat: () => DOMRect | null, html: string, width = 300, on?: () => Sel) {
     const had = document.activeElement as HTMLElement | null;
+    dropTrial();
     if (popFrom) hidePop(false);
     // Une seule petite fenêtre à la fois : ni bulle ni capsule dessous.
     hideBubble();
@@ -11634,7 +11940,9 @@
   document.addEventListener("mousedown", (e) => {
     const t = e.target as Node;
     popShut = popFrom?.contains(t) ? popFrom : null;
-    if (pop.classList.contains("show") && !pop.contains(t)) hidePop();
+    // Un menu ouvert d'ici se ferme d'abord, et la page défile sans la fermer.
+    const aside = !!openTrigger && pop.contains(openTrigger), bar = t === scroller && e.clientX >= scroller.getBoundingClientRect().left + scroller.clientWidth;
+    if (pop.classList.contains("show") && !pop.contains(t) && !aside && !bar) hidePop();
   }, true);
 
   const UI = W.AtelierAnnotationUI;
@@ -11677,7 +11985,7 @@
   /** Posée par un clic droit, au-dessus de son menu, elle y reste : où était la page alors ; `null` : non. */
   let stacked: number | null = null;
   /** Bouton de la souris enfoncé dans la page : d'où il est parti, s'il a glissé. */
-  let press: { x: number; y: number; drag: boolean } | null = null;
+  let press: { x: number; y: number; drag: boolean; text: boolean } | null = null;
   function hideSelbar() {
     clearTimeout(selbarTimer);
     selbarTimer = 0;
@@ -11726,7 +12034,7 @@
   function askSelbar(now = false) {
     if (stacked !== null) return;
     const at = selRange() && readSel();
-    if (!at || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
+    if (!at || brush || (tabbed && tabbed === spanKey(at))) { hideSelbar(); return; }
     tabbed = "";
     if (press) { if (selbarOn || selbarTimer) hideSelbar(); return; }
     if (selbarOn || now) { placeSelbar(); return; }
@@ -11736,7 +12044,7 @@
   scroller.addEventListener("pointerdown", (e) => {
     // La barre de défilement ne rend pas toujours le relâchement.
     if (e.button || secondary(e) || cardsEl.contains(e.target as Node) || (e.target === scroller && (e.offsetX >= scroller.clientWidth || e.offsetY >= scroller.clientHeight))) return;
-    press = { x: e.clientX, y: e.clientY, drag: false };
+    press = { x: e.clientX, y: e.clientY, drag: false, text: paper.contains(e.target as Node) };
     hideSelbar();
   }, true);
   document.addEventListener("pointermove", (e) => {
@@ -11746,8 +12054,9 @@
   }, { capture: true, passive: true });
   const released = () => {
     if (!press) return;
-    const drag = press.drag;
+    const { drag, text } = press;
     press = null;
+    if (brush && text) { stroke = true; void freshTask().then(endStroke); }
     askSelbar(drag);
   };
   for (const end of ["pointerup", "pointercancel", "dragend"] as const) document.addEventListener(end, released, true);

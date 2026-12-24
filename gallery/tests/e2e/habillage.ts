@@ -1,5 +1,5 @@
 import {test as base, expect, type Page} from '@playwright/test';
-import {mkdtemp, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
@@ -73,8 +73,10 @@ export type Desk = {
   open: (...doc: Parameters<typeof pack>) => Promise<void>;
   /** La même page, dessinée d'un coup d'après le fichier. */
   again: () => Promise<Page>;
-  /** Les opérations parties vers le document depuis le dernier appel. */
+  /** Les opérations parties vers le document depuis le dernier appel ; un essai (`dry`) n'écrit rien et n'en est pas une. */
   sent: () => string[];
+  /** Le fichier, tel qu'il est sur le disque. */
+  disk: () => Promise<Buffer>;
 };
 export const test = base.extend<{desk: Desk}>({
   desk: async ({page}, use) => {
@@ -89,7 +91,7 @@ export const test = base.extend<{desk: Desk}>({
       await expect(on.locator(`#paper .d-p[data-idx="${last}"]`)).toBeAttached();
       await still(on);
     };
-    page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/docx/op')) ops.push(r.postDataJSON().op.op); });
+    page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/docx/op') && !r.postDataJSON().dry) ops.push(r.postDataJSON().op.op); });
     let last = 0;
     try {
       await waitForServer(port, {child: server});
@@ -106,6 +108,7 @@ export const test = base.extend<{desk: Desk}>({
           return other;
         },
         sent: () => ops.splice(0),
+        disk: () => readFile(name),
       });
     } finally {
       await stopGalleryServer(server);

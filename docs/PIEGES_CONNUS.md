@@ -1493,6 +1493,39 @@ compte les pages et tient le menu « Page » ; `docx_studio.ts` place les feuill
 Pour vérifier : `cargo test -p atelier-docx --test sections`, `docx_page.test.mts`,
 `docx_pages.test.mts`, `docx_paysage.spec.ts` et `docx_lignes.spec.ts` (Chromium et WebKit).
 
+## 45. Un essai se dessine sans s'écrire, et le pinceau lit la sélection juste après la souris (2026-12-24)
+
+`style_edit.rs` change un style (`style_set`) ou lui donne l'allure d'un paragraphe
+(`style_adopt`) ; `docx_studio.ts` tient la fenêtre « Modifier », l'essai et le pinceau.
+
+**Dans le fichier**
+- Changer un style n'est pas suivi, comme dans Word : ⌘Z le défait, ✕ ne le refuse pas.
+- Un style n'écrit que ce qui le distingue de ses parents, et dit « non » (`w:b w:val="0"`)
+  quand un parent dit oui. Ce qu'on a réglé à la main sur un paragraphe reste plus fort que lui.
+- « Prend l'allure d'ici » retire au paragraphe ce que son style dit désormais : sans cela, un
+  changement de plus dans la fenêtre passerait à côté de lui.
+- « Normal » peut manquer dans `styles.xml` : le premier changement l'y écrit.
+
+**L'essai (`trial`)**
+- `POST /docx/op` avec `dry` : le moteur joue la retouche sur une copie et rend ce qu'elle
+  donnerait. Rien n'est écrit, ni Annuler, ni versions, ni marque.
+- `serverModel` ne bouge pas : l'essai se calcule toujours depuis le vrai document (`real()`).
+  Un geste neuf qui compare la page au fichier doit partir de `real()`, pas de `model`.
+- Fermer la fenêtre, quelle que soit la sortie, passe par `hidePop`, qui rend la page (`dropTrial`).
+- Une seule demande à la fois, la dernière l'emporte ; une réponse en retard se jette.
+- Un menu ouvert depuis la fenêtre est hors d'elle : cliquer dedans ne doit pas la fermer.
+
+**Le pinceau**
+- Un clic ne pose le curseur qu'une fois le bouton relâché : lire la sélection dans
+  `pointerup` donne celle d'avant. On la lit dans une tâche neuve, ou au geste suivant s'il
+  arrive plus vite (`endStroke`), sinon un passage se perd.
+- L'allure posée remplace l'ancienne (`plain`), et n'écrit que ce que le paragraphe ne donne pas.
+- Le paragraphe suit si l'on a pris un simple curseur, un paragraphe entier ou plusieurs.
+
+Pour vérifier : `cargo test -p atelier-docx --test styles --test seance_en_memoire` et
+`docx_styles.spec.ts` (Chromium et WebKit). Un essai qui compte les écritures ignore les
+demandes `dry` (`Desk.sent`).
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

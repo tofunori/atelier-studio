@@ -102,6 +102,7 @@ pub mod ops;
 pub mod paste;
 pub mod preview;
 pub mod story;
+pub mod style_edit;
 pub mod table;
 mod table_draft;
 pub mod table_edit;

@@ -335,6 +335,26 @@ impl Session {
         Ok(Applied { result, revision: rev, delta })
     }
 
+    /// Ce que montrerait le document après cette retouche, sans la faire : rien
+    /// n'est gardé ni écrit, et la révision reste la même.
+    pub fn preview(&mut self, expected: Option<&str>, raw: &Value, tracked: bool, sig: &Signature) -> Result<Applied> {
+        self.last_use = Instant::now();
+        let lock = self.lock.try_clone()?;
+        let _held = Held::new(&lock)?;
+        self.sync_locked()?;
+        if expected.is_some_and(|e| e != self.rev) {
+            return err(CONFLICT);
+        }
+        let op: Op = serde_json::from_value(raw.clone()).map_err(|e| DocxError(format!("retouche illisible : {e}")))?;
+        let mut tried = self.docx.clone();
+        let result = ops::apply(&mut tried, &op, tracked, sig)?;
+        let mut model = tried.model()?;
+        model.revision = self.rev.clone();
+        let styles = if tried.same_sheet(&self.docx) { self.styles.clone() } else { styles_of(&mut tried)? };
+        let delta = delta(&self.model, &model, &self.styles, &styles, &self.rev);
+        Ok(Applied { result, revision: self.rev.clone(), delta })
+    }
+
     /// Ajoute au journal (créé avec sa base au premier ajout) et le force
     /// sur le disque.
     fn append(&self, entry: &Entry) -> Result<()> {

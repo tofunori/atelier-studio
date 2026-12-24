@@ -15,7 +15,12 @@
   (`crates/engine/src/cmd/references/toc.rs`), réécrit dans `src/toc.rs` ; ce
   qu'une mise en page change selon ce qui est choisi, le saut de page qui prend
   son propre paragraphe, et les numéros de ligne que Word ne montre pas sans
-  intervalle (`crates/engine/src/cmd/page.rs`), réécrits dans `src/sections.rs`.
+  intervalle (`crates/engine/src/cmd/page.rs`), réécrits dans `src/sections.rs` ;
+  un style qu'on modifie ou qui prend l'allure d'un paragraphe
+  (`crates/engine/src/cmd/para/styles.rs`), réécrit dans `src/style_edit.rs` ; ce
+  que le pinceau prend et pose, mesuré dans Word
+  (`crates/engine/src/cmd/edit.rs`, `docs/format-painter-reference.md`), réécrit
+  dans `gallery/src/browser/docx_studio.ts`.
 
 ```
 MIT License

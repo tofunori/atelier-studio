@@ -80,6 +80,26 @@ fn les_retouches_se_confirment_sans_ecrire_puis_s_ecrivent_d_un_coup() {
 }
 
 #[test]
+fn un_apercu_ne_change_rien_au_document() {
+    let (_dir, path) = temp_doc(&build("christophe"));
+    let mut s = Session::open(&path).unwrap();
+    let (was, rev, bytes) = (full(&s), s.revision().to_string(), std::fs::read(&path).unwrap());
+    let op = json!({"op": "style_set", "style": "Normal", "run": {"size": 30}});
+    let a = s.preview(Some(&rev), &op, true, &sig("Thierry")).unwrap();
+    assert_eq!((a.revision.as_str(), s.revision(), s.pending()), (rev.as_str(), rev.as_str(), 0));
+    assert_eq!(full(&s), was);
+    // Ce qu'il montre est bien ce que donnerait la retouche.
+    let shown = apply_delta(&was, &a.delta).unwrap();
+    s.apply(Some(&rev), &op, true, &sig("Thierry")).unwrap();
+    let done = full(&s);
+    assert_ne!(done["paragraphs"], was["paragraphs"]);
+    assert_eq!((&shown["paragraphs"], &shown["styles"]), (&done["paragraphs"], &done["styles"]));
+    // Une révision dépassée ne se montre pas.
+    assert!(s.preview(Some(&rev), &op, true, &sig("Thierry")).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
 fn annuler_et_retablir_dans_la_seance() {
     let (_d, path) = temp_doc(&build("christophe"));
     let mut s = Session::open(&path).unwrap();

@@ -108,6 +108,9 @@ pub struct StyleInfo {
     pub next: Option<String>,
     /// Allure d'un paragraphe de ce style, sans aucun réglage à lui.
     pub look: Look,
+    /// Souligné : l'allure ne le dit pas ([`Look::u`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub u: bool,
     /// Le premier numéro que donne le style (`1.1`), ou sa puce.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num: Option<String>,
@@ -237,7 +240,7 @@ const NOT_LOOKS: &[&str] = &["noProof", "vanish", "webHidden", "rtl", "cs", "lan
 
 /// Met (`true`) ou retire (`false`) une propriété à bascule ; `given` : ce que
 /// le passage reçoit déjà de ses styles.
-fn toggle(kids: &mut Vec<Child>, name: &str, on: Option<bool>, given: Option<bool>) {
+pub(crate) fn toggle(kids: &mut Vec<Child>, name: &str, on: Option<bool>, given: Option<bool>) {
     let Some(on) = on else { return };
     let direct = match (on, given == Some(true)) {
         (true, false) => Some(format!("<w:{name}/>")),
@@ -245,6 +248,51 @@ fn toggle(kids: &mut Vec<Child>, name: &str, on: Option<bool>, given: Option<boo
         _ => None,
     };
     set(kids, name, direct);
+}
+
+/// Souligne, ou retire le trait que le passage reçoit.
+fn underline(kids: &mut Vec<Child>, on: Option<bool>, given: Option<bool>) {
+    let Some(on) = on else { return };
+    let direct = match (on, given == Some(true)) {
+        (true, false) => Some("<w:u w:val=\"single\"/>"),
+        (false, true) => Some("<w:u w:val=\"none\"/>"),
+        _ => None,
+    };
+    set(kids, "u", direct.map(str::to_string));
+}
+
+/// La couleur du texte ; vide ou `auto`, l'encre ordinaire.
+fn ink(kids: &mut Vec<Child>, color: Option<&str>, given: Option<&str>) {
+    let Some(c) = color else { return };
+    let wanted = if c.is_empty() || c == "auto" { "auto".to_string() } else { c.to_ascii_uppercase() };
+    let same = given.unwrap_or("auto") == wanted;
+    set(kids, "color", (!same).then(|| format!("<w:color w:val=\"{wanted}\"/>")));
+}
+
+/// Des points aux demi-points du fichier.
+fn halves(pt: f32) -> u32 {
+    (pt * 2.0).round().clamp(2.0, 3276.0) as u32
+}
+
+/// Pose `p` sur les caractères d'un style, qui reçoit `given` de ses parents :
+/// seul s'écrit ce qui en diffère.
+pub(crate) fn apply_style_run(kids: &mut Vec<Child>, p: &RunProps, given: &Look) {
+    for (name, on, had) in [("b", p.b, given.b), ("bCs", p.b, given.b), ("i", p.i, given.i), ("iCs", p.i, given.i)] {
+        toggle(kids, name, on, had);
+    }
+    underline(kids, p.u, Some(given.u));
+    ink(kids, p.color.as_deref(), given.color.as_deref());
+    if let Some(s) = p.size.map(halves) {
+        let same = given.size.map(halves) == Some(s);
+        for name in ["sz", "szCs"] {
+            set(kids, name, (!same).then(|| format!("<w:{name} w:val=\"{s}\"/>")));
+        }
+    }
+    if let Some(f) = p.font.as_deref().filter(|f| !f.is_empty()) {
+        let own = if given.font.as_deref() == Some(f) { Vec::new() } else { ["ascii", "hAnsi", "cs"].map(|n| (n, escape_attr(f).to_string())).to_vec() };
+        // La police de l'écriture asiatique n'est pas celle qu'on choisit.
+        merge(kids, "rFonts", &["ascii", "hAnsi", "cs", "asciiTheme", "hAnsiTheme", "cstheme"], &own);
+    }
 }
 
 fn apply_run(kids: &mut Vec<Child>, p: &RunProps, ground: Option<&Ground>) {
@@ -265,19 +313,8 @@ fn apply_run(kids: &mut Vec<Child>, p: &RunProps, ground: Option<&Ground>) {
         set(kids, "dstrike", None);
     }
     toggle(kids, "strike", p.strike, None);
-    if let Some(on) = p.u {
-        let direct = match (on, given.u == Some(true)) {
-            (true, false) => Some("<w:u w:val=\"single\"/>"),
-            (false, true) => Some("<w:u w:val=\"none\"/>"),
-            _ => None,
-        };
-        set(kids, "u", direct.map(str::to_string));
-    }
-    if let Some(c) = &p.color {
-        let wanted = if c.is_empty() || c == "auto" { "auto".to_string() } else { c.to_ascii_uppercase() };
-        let same = given.color.as_deref().unwrap_or("auto") == wanted;
-        set(kids, "color", (!same).then(|| format!("<w:color w:val=\"{wanted}\"/>")));
-    }
+    underline(kids, p.u, given.u);
+    ink(kids, p.color.as_deref(), given.color.as_deref());
     match p.highlight.as_deref() {
         Some("" | "none") => set(kids, "highlight", None),
         Some(c) => set(kids, "highlight", Some(format!("<w:highlight w:val=\"{}\"/>", escape_attr(c)))),
@@ -296,7 +333,7 @@ fn apply_run(kids: &mut Vec<Child>, p: &RunProps, ground: Option<&Ground>) {
         set(kids, "rFonts", Some(format!("<w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\"/>")));
     }
     if let Some(s) = p.size {
-        let half = (s * 2.0).round().clamp(2.0, 3276.0) as u32;
+        let half = halves(s);
         set(kids, "sz", Some(format!("<w:sz w:val=\"{half}\"/>")));
         set(kids, "szCs", Some(format!("<w:szCs w:val=\"{half}\"/>")));
     }
@@ -481,6 +518,11 @@ fn twentieths(pt: f32) -> i32 {
 /// pas déjà.
 pub(crate) fn apply_para(kids: &mut Vec<Child>, p: &ParaProps, styles: &Styles, cell: Option<&Partial>) {
     let base = styles.received(val(kids, "pStyle").as_deref(), num_pr(kids), cell);
+    apply_over(kids, p, &base);
+}
+
+/// Pose les réglages `p` sur des propriétés qui reçoivent déjà `base`.
+pub(crate) fn apply_over(kids: &mut Vec<Child>, p: &ParaProps, base: &Look) {
     if let Some(a) = &p.align {
         let same = base.align.as_deref().unwrap_or("left") == a;
         set(kids, "jc", (!same).then(|| format!("<w:jc w:val=\"{a}\"/>")));
@@ -539,21 +581,21 @@ pub(crate) fn apply_para(kids: &mut Vec<Child>, p: &ParaProps, styles: &Styles, 
 
 /// Un paragraphe qu'on réécrit, dans sa partie.
 pub(crate) struct Here<'a, 'i> {
-    src: &'a str,
+    pub(crate) src: &'a str,
     /// La balise racine, pour ses espaces de noms.
-    open: &'a str,
+    pub(crate) open: &'a str,
     pub(crate) p: Node<'a, 'i>,
     /// Identifiant et signature du suivi.
     tracked: Option<(u32, &'a Signature)>,
 }
 
-type Edits = Vec<(Range<usize>, String)>;
+pub(crate) type Edits = Vec<(Range<usize>, String)>;
 
 /// Ce qu'un style de paragraphe reprend à son texte, tel que mesuré dans Word
 /// par wordcraft (`crates/engine/src/cmd/para/styles.rs`, licence MIT) : la
 /// police, la taille, la couleur… Le surlignage, l'exposant, la langue et le
 /// style de caractère restent.
-const RESTYLED: &[&str] = &[
+pub(crate) const RESTYLED: &[&str] = &[
     "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "vanish", "color", "spacing", "kern", "position", "sz", "szCs", "u", "em",
 ];
 
@@ -607,7 +649,7 @@ pub(crate) fn rewrite_paragraphs(docx: &mut Docx, refs: &[String], tracked: bool
 
 /// [`rewrite_paragraphs`], dont le geste touche aussi au texte : `change` rend
 /// les retouches à faire hors des propriétés du paragraphe.
-fn rewrite(docx: &mut Docx, refs: &[String], tracked: bool, sig: &Signature, mut change: impl FnMut(&Here, &mut Vec<Child>) -> Result<Edits>) -> Result<usize> {
+pub(crate) fn rewrite(docx: &mut Docx, refs: &[String], tracked: bool, sig: &Signature, mut change: impl FnMut(&Here, &mut Vec<Child>) -> Result<Edits>) -> Result<usize> {
     let stories = refs.iter().map(|r| story::parse_ref(r)).collect::<Result<Vec<_>>>()?;
     let ids = if tracked { crate::edit::next_ids(docx, refs.len() as u32)? } else { Vec::new() };
     let mut parts: Vec<&str> = Vec::new();
@@ -663,8 +705,11 @@ fn rewritten(here: &Here, change: &mut impl FnMut(&Here, &mut Vec<Child>) -> Res
     if same && mark(&kids) == old_mark {
         return Ok(edits);
     }
+    let now = props(&kids);
     let mut inner = ordered(kids, PPR_ORDER);
     match (before, tracked) {
+        // Sans suivi, revenir à l'état d'origine ne laisse rien à décider.
+        (Some(c), None) if undone(open, &c, &now)? => {}
         // Le premier état d'origine reste la référence, comme chez Word.
         (Some(c), _) => inner.push_str(&c),
         (None, Some((id, sig))) if !same => inner.push_str(&format!("<w:pPrChange {}><w:pPr>{old}</w:pPr></w:pPrChange>", change_attrs(id, sig))),
@@ -681,6 +726,13 @@ fn rewritten(here: &Here, change: &mut impl FnMut(&Here, &mut Vec<Child>) -> Res
     Ok(edits)
 }
 
+/// La mise en forme `now` est-elle celle d'avant le suivi `change` ?
+pub(crate) fn undone(open: &str, change: &str, now: &str) -> Result<bool> {
+    let (was, _) = children_of(open, change)?;
+    let (was, _) = children_of(open, was.first().map_or("", |k| k.1.as_str()))?;
+    Ok(was.into_iter().map(|k| k.1).collect::<String>() == now)
+}
+
 /// Styles de paragraphe définis dans le document.
 pub fn styles(docx: &mut Docx) -> Result<Vec<StyleInfo>> {
     Ok(docx.sheet()?.offered().to_vec())
@@ -693,7 +745,7 @@ pub(crate) fn next_style(docx: &mut Docx, style: &str) -> Result<Option<String>>
 
 /// Les styles de paragraphe à proposer, et celui qui suit chaque style.
 pub(crate) fn offered(styles_xml: Option<&str>) -> (Vec<StyleInfo>, HashMap<String, String>) {
-    let named = |id: &str, name: &str| StyleInfo { id: id.into(), name: name.into(), heading: None, next: None, look: Look::default(), num: None };
+    let named = |id: &str, name: &str| StyleInfo { id: id.into(), name: name.into(), heading: None, next: None, look: Look::default(), u: false, num: None };
     let normal = || named("Normal", "Normal");
     let read = styles_xml.and_then(|text| Some((text, xml::parse(text).ok()?)));
     let Some((text, doc)) = read else { return (vec![normal()], HashMap::new()) };
