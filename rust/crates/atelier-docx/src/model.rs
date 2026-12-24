@@ -6,7 +6,7 @@ use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
 use crate::float::Float;
 use crate::format::StyleInfo;
-use crate::layout::{Compat, Look, Page, Partial, Styles};
+use crate::layout::{Compat, Look, Page, Partial, Ptab, Styles};
 use crate::link::Links;
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
@@ -196,6 +196,9 @@ pub struct Segment {
     /// Lien : son adresse, ou `#signet` dans le document.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Tabulation de position : où elle va.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ptab: Option<Ptab>,
     /// Image : relation (`/docx/media?rel=`), taille affichée en pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -401,6 +404,7 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         whole: p.unit.is_some(),
         cite: p.cite.clone(),
         link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
+        ptab: p.ptab.clone().filter(|_| p.kind == Kind::Tab),
         media: p.media.as_ref().map(|m| m.rel.clone()),
         width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| px(m.cx)),
         height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| px(m.cy)),
