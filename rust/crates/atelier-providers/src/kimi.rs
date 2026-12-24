@@ -655,7 +655,7 @@ impl KimiProvider {
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
             let events = map_kimi_session_update(update, ctx);
-            handler_activity.follow_tools(&events);
+            handler_activity.follow_tools(ctx.tools.open());
             for ev in events {
                 emitter.emit(ev);
             }
@@ -704,7 +704,7 @@ impl KimiProvider {
         Ok(acp_session::conclure(sid.clone(), fin, &state, LABEL, |echec| match echec {
             Echec::Refus(error) => user_error(error),
             Echec::Vide => cause(&sid),
-            Echec::Muet(_) => echec.dit_par(LABEL),
+            Echec::Muet(..) => echec.dit_par(LABEL),
         }))
     }
 }

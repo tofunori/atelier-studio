@@ -67,6 +67,12 @@ pub fn silent(agent: &str, idle: Duration) -> String {
     format!("{agent} n'a donné aucun signe de vie pendant {}, Atelier a arrêté sa réponse.", crate::turn_idle::describe(idle))
 }
 
+/// L'agent vivait, et son modèle a raté toutes ses requêtes pendant ce temps.
+pub fn unserved(agent: &str, idle: Duration, cause: &str) -> String {
+    let idle = crate::turn_idle::describe(idle);
+    format!("{agent} n'a rien obtenu de son modèle en {idle}, Atelier a arrêté sa réponse. {cause}.")
+}
+
 /// Une seule demande est restée sans réponse ; l'agent, lui, vit peut-être.
 pub fn no_reply(agent: &str, method: &str) -> String {
     format!("{agent} n'a pas répondu à temps ({method}).")

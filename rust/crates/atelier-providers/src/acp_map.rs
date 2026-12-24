@@ -14,6 +14,11 @@ pub struct TurnCtx {
     pub(crate) tools: AcpTools,
     /// Dernier `usage_update` brut — absorbé, jamais ré-émis (piège journal).
     pub last_usage_update: Option<Value>,
+    /// Message dont l'agent écrit le texte, s'il les nomme.
+    pub(crate) message: Option<String>,
+    /// Pourquoi le modèle n'a pas servi la dernière requête, tant que rien
+    /// n'est venu depuis.
+    pub(crate) trouble: Option<String>,
 }
 
 pub(crate) fn text_of(update: &Value) -> String {
@@ -53,7 +58,12 @@ pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
             vec![json!({"kind": "thinking_delta", "text": text_of(update)})]
         }
         Some("agent_message_chunk") => {
-            vec![json!({"kind": "delta", "text": text_of(update)})]
+            // OpenCode écrit un message par requête au modèle. Le résumé d'une
+            // compaction n'est suivi d'aucun outil : la suite s'y collait.
+            let same = update["messageId"].as_str() == ctx.message.as_deref();
+            let next = (!same).then(|| json!({"kind": NEXT_MESSAGE}));
+            ctx.message = update["messageId"].as_str().map(str::to_string);
+            next.into_iter().chain([json!({"kind": "delta", "text": text_of(update)})]).collect()
         }
         Some("tool_call" | "tool_call_update") => {
             ctx.tools.update(&crate::opencode_tools::plain(update), "opencode")
@@ -121,8 +131,12 @@ pub(crate) fn map_prompt_result(result: &Value, ctx: &TurnCtx, agent: &str) -> V
 }
 
 /// Signal des traducteurs à l'émetteur, jamais montré : l'agent a perdu le
-/// flux de sa réponse et la reprend du début.
+/// flux de sa réponse et la reprend du début. `keepText` : le texte à l'écran
+/// vient d'une requête précédente, seule la pensée se reprend.
 pub(crate) const RESTART: &str = "__restart";
+
+/// Autre signal : un nouveau message commence, le précédent est entier.
+pub(crate) const NEXT_MESSAGE: &str = "__next_message";
 
 /// Ce que l'agent écrit, sa réponse ou sa pensée, jusqu'au prochain outil.
 #[derive(Default)]
@@ -166,16 +180,23 @@ pub struct TurnEmitter {
     message: Block,
     thought: Block,
     answered: bool,
+    over: bool,
 }
 
 impl TurnEmitter {
     pub fn new(on_event: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
-        Self { on_event, message: Block::default(), thought: Block::default(), answered: false }
+        Self { on_event, message: Block::default(), thought: Block::default(), answered: false, over: false }
     }
 
-    /// Le tour a montré autre chose que des pensées.
+    /// Le tour a montré autre chose que des pensées ou un début abandonné.
     pub(crate) fn answered(&self) -> bool {
-        self.answered
+        self.answered || !self.message.text.trim().is_empty()
+    }
+
+    /// La fin du tour : ce qui arriverait encore n'est plus de ce tour.
+    pub(crate) fn finish(&mut self, end: Value) {
+        self.emit(end);
+        self.over = true;
     }
 
     pub fn flush(&mut self) {
@@ -192,6 +213,9 @@ impl TurnEmitter {
     }
 
     pub fn emit(&mut self, ev: Value) {
+        if self.over {
+            return;
+        }
         match ev["kind"].as_str().unwrap_or("") {
             "delta" | "thinking_delta" if ev["text"] == "" => {}
             // Une alternance pensée↔texte ne clôt AUCUN bloc : un agent pense
@@ -200,13 +224,16 @@ impl TurnEmitter {
             // chaque morceau devenant un message séparé avec son horodatage.
             // Seul un vrai changement d'activité (outil, fin de tour) clôt.
             "thinking_delta" => (self.on_event)(self.thought.write(ev, "thinking_set")),
-            "delta" => {
-                self.answered |= ev["text"].as_str().is_some_and(|text| !text.trim().is_empty());
-                (self.on_event)(self.message.write(ev, "stream_set"));
+            "delta" => (self.on_event)(self.message.write(ev, "stream_set")),
+            NEXT_MESSAGE => {
+                self.answered = self.answered();
+                self.message.close("text", "stream_set").into_iter().for_each(|event| (self.on_event)(event));
             }
             RESTART => {
                 self.thought.restart();
-                self.message.restart();
+                if ev["keepText"] != true {
+                    self.message.restart();
+                }
             }
             // Signaux de vie et d'état : ils ne disent RIEN du contenu et ne
             // doivent donc rien clore. Le heartbeat tombant chaque seconde,
@@ -246,8 +273,9 @@ mod tests {
         let mut ctx = TurnCtx::default();
         let u = json!({"sessionUpdate":"agent_message_chunk","messageId":"msg_1",
             "content":{"type":"text","text":"ok"}});
-        let evs = map_session_update(&u, &mut ctx);
-        assert_eq!(evs, vec![json!({"kind":"delta","text":"ok"})]);
+        let delta = json!({"kind":"delta","text":"ok"});
+        assert_eq!(map_session_update(&u, &mut ctx), [json!({"kind":NEXT_MESSAGE}), delta.clone()]);
+        assert_eq!(map_session_update(&u, &mut ctx), [delta]);
     }
 
     #[test]
@@ -494,11 +522,46 @@ mod tests {
         assert_eq!(dit(), ["text Le bilan"], "la pensée abandonnée reste lisible");
     }
 
+    /// Une compaction au milieu d'un tour : son résumé, puis la réponse, sans
+    /// outil entre les deux.
+    #[test]
+    fn deux_messages_ne_se_collent_pas() {
+        let (mut em, dit) = emetteur();
+        for ev in [
+            morceau(NEXT_MESSAGE, ""), morceau("delta", "Résumé."), morceau(NEXT_MESSAGE, ""),
+            morceau("delta", "La suite"), morceau("delta", " arrive."),
+        ] {
+            em.emit(ev);
+        }
+        em.flush();
+        assert_eq!(dit(), ["delta Résumé.", "text Résumé.", "delta La suite", "delta  arrive.", "text La suite arrive."]);
+    }
+
+    /// Une requête refusée avant d'avoir rien écrit ne retire pas le texte de
+    /// la requête précédente.
+    #[test]
+    fn un_texte_deja_entier_survit_a_la_reprise_du_suivant() {
+        let (mut em, dit) = emetteur();
+        for ev in [morceau("delta", "Un texte entier."), json!({"kind":RESTART,"keepText":true}), json!({"kind":"tool_update"})] {
+            em.emit(ev);
+        }
+        assert_eq!(dit(), ["delta Un texte entier.", "text Un texte entier.", "tool_update"]);
+    }
+
+    #[test]
+    fn rien_ne_sort_apres_la_fin() {
+        let (mut em, dit) = emetteur();
+        em.finish(json!({"kind":"done","ok":true}));
+        em.emit(json!({"kind":"heartbeat","note":""}));
+        assert_eq!(dit(), ["done"]);
+    }
+
     #[test]
     fn une_pensee_ou_un_blanc_ne_sont_pas_une_reponse() {
         let (mut em, _) = emetteur();
         for ev in [
-            morceau("thinking_delta", "Je lis"), morceau("delta", " \n"), morceau(RESTART, ""),
+            morceau("thinking_delta", "Je lis"), morceau("delta", "Un début abandonné"), morceau(RESTART, ""),
+            morceau("delta", " \n"), morceau(NEXT_MESSAGE, ""),
             json!({"kind":"heartbeat"}), json!({"kind":"drafting","tool":"write"}), json!({"kind":"usage"}),
         ] {
             em.emit(ev);

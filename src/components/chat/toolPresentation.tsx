@@ -716,7 +716,9 @@ function semanticActivity(action: ToolAction): SemanticToolActivity {
   // Codex distingue un SKILL.md lu d'une lecture de fichier ordinaire.
   if (kind === "read" && /(?:^|[/\\])skill\.md(?:$|\s)/iu.test(target)) kind = "skill";
   else if (source === "approval") kind = "permission";
-  else if (source === "mcp" || name.startsWith("mcp__") || (source === "dynamic" && kind === "tool")) kind = "integration";
+  // Claude dit « mcp__serveur__outil », Antigravity « mcp_serveur_outil ».
+  // OpenCode ne dit que « serveur_outil » : seul le serveur d'Atelier s'y reconnaît.
+  else if (source === "mcp" || /^(?:mcp|atelier-sessions)_/.test(name) || (source === "dynamic" && kind === "tool")) kind = "integration";
 
   const sourceKey = kind === "integration"
     ? (action.name.split(/[/:]/)[0]?.replace(/^mcp__/, "") || source || null)

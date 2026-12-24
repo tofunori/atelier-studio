@@ -12,7 +12,7 @@
 
 use crate::acp_map::{map_prompt_result, TurnCtx, TurnEmitter};
 use crate::acp_rpc::{AcpRpcError, AcpServer};
-use crate::failure_text::{empty, silent};
+use crate::failure_text::{empty, silent, unserved};
 use crate::traits::SendResult;
 use crate::turn_idle::{with_idle_timeout, TurnActivity};
 use base64::Engine as _;
@@ -553,7 +553,8 @@ pub(crate) fn replay_to_history(updates: &[Value], map_tool: UpdateMapper) -> Ve
                 flush(&mut events, &mut user, "user");
                 flush(&mut events, &mut think, "thinking");
                 flush(&mut events, &mut text, "text");
-                for event in map_tool(u, &mut ctx) {
+                let shown = map_tool(u, &mut ctx).into_iter().filter(|event| event["kind"] != "drafting");
+                for event in shown {
                     // Chaque message rend la rangée entière : la dernière
                     // remplace les précédentes, à leur place.
                     let row = |other: &&mut Value| {
@@ -651,8 +652,8 @@ pub(crate) async fn prompt(
 
 /// Pourquoi un tour n'a pas donné de réponse.
 pub(crate) enum Echec<'a> {
-    /// Aucun signe de vie pendant ce temps.
-    Muet(Duration),
+    /// Aucun signe de vie pendant ce temps, et ce qu'on sait de son modèle.
+    Muet(Duration, Option<&'a str>),
     Refus(&'a AcpRpcError),
     /// L'agent dit avoir fini, et n'a montré que des pensées.
     Vide,
@@ -662,7 +663,8 @@ impl Echec<'_> {
     /// La phrase commune à tous les agents.
     pub(crate) fn dit_par(&self, agent: &str) -> String {
         match self {
-            Self::Muet(idle) => silent(agent, *idle),
+            Self::Muet(idle, None) => silent(agent, *idle),
+            Self::Muet(idle, Some(cause)) => unserved(agent, *idle, cause),
             Self::Refus(error) => error.told_by(agent),
             Self::Vide => empty(agent),
         }
@@ -690,7 +692,7 @@ pub(crate) fn conclure(
             done
         }
         Ok(Err(error)) => json!({"kind": "error", "message": phrase(Echec::Refus(error))}),
-        Err(idle) => json!({"kind": "error", "message": phrase(Echec::Muet(*idle))}),
+        Err(idle) => json!({"kind": "error", "message": phrase(Echec::Muet(*idle, ctx.trouble.as_deref()))}),
     };
     let ok = done["ok"] == true;
     if ok && done["status"] != "cancelled" {
@@ -702,7 +704,7 @@ pub(crate) fn conclure(
         emitter.emit(arret_non_confirme(agent));
     }
     let error = done["message"].as_str().or(done["result"].as_str()).filter(|_| !ok).map(str::to_string);
-    emitter.emit(done);
+    emitter.finish(done);
     SendResult { session_id: Some(sid), ok, error }
 }
 

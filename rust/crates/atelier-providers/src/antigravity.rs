@@ -1071,7 +1071,7 @@ impl AntigravityProvider {
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
             let events = map_agy_session_update(update, ctx);
-            handler_activity.follow_tools(&events);
+            handler_activity.follow_tools(ctx.tools.open());
             for ev in events {
                 emitter.emit(ev);
             }

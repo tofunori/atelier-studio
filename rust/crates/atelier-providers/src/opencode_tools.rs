@@ -3,20 +3,36 @@
 //!
 //! OpenCode dit « completed » d'une commande arrêtée ou trop longue, et écrit
 //! pourquoi au bout de la sortie, pour le modèle. Il ne nomme pas les fichiers
-//! d'un correctif, et range un outil inconnu sous le nom « invalid ».
+//! d'un correctif, et range un outil inconnu sous le nom « invalid ». Il annonce
+//! un outil dès que le modèle commence à en écrire l'appel.
 
+use crate::acp_tools::DRAFT;
 use crate::file_change::{created, SNIPPET_MAX};
 use serde_json::{json, Value};
 
 /// Le même message, tel qu'un autre agent ACP l'aurait dit.
 pub(crate) fn plain(update: &Value) -> Value {
     let mut update = update.clone();
+    unfinished_call(&mut update);
     unknown_tool(&mut update);
     if let Some(outcome) = clean_output(&mut update) {
         update["status"] = json!(outcome);
     }
     patched_files(&mut update);
     update
+}
+
+/// « pending » : le modèle écrit encore l'appel. Interrompu, avant ou après
+/// avoir commencé, l'outil revient en échec avec une phrase pour le modèle.
+fn unfinished_call(update: &mut Value) {
+    if update["status"] == "pending" {
+        update["status"] = json!(DRAFT);
+    }
+    if update.pointer("/rawOutput/metadata/interrupted") == Some(&json!(true)) {
+        update["status"] = json!("cancelled");
+        update["content"] = Value::Null;
+        update["rawOutput"] = Value::Null;
+    }
 }
 
 /// Le modèle a demandé un outil qui n'existe pas : la rangée garde le nom
@@ -334,6 +350,34 @@ mod tests {
         assert_eq!(lines_of("@@ -0,0 +1,2 @@\n+a\n+b\n\\ No newline at end of file\n", '+'), "a\nb");
     }
 
+    fn interrompu(sortie: &str) -> Value {
+        json!({"title":"bash","kind":"execute","status":"failed","content":text("Tool execution aborted"),
+            "rawOutput":{"error":"Tool execution aborted","metadata":{"output":sortie,"interrupted":true}}})
+    }
+
+    /// Le flux du modèle s'est coupé, ou la personne a dit Stop, pendant qu'il
+    /// écrivait la commande : rien n'a tourné, rien n'a échoué.
+    #[test]
+    fn un_appel_jamais_fini_d_ecrire_ne_laisse_pas_de_rangee() {
+        let steps = play(&[
+            json!({"title":"bash","kind":"execute","status":"pending","rawInput":{"cwd":"/p"}}),
+            interrompu(""),
+        ]);
+        assert_eq!(steps, [vec![json!({"kind":"drafting","tool":"bash"})], vec![]]);
+    }
+
+    /// Il tournait : la rangée le dit arrêté, avec ce qu'il avait écrit.
+    #[test]
+    fn un_outil_interrompu_garde_sa_sortie_sans_la_phrase_du_modele() {
+        let steps = play(&[
+            json!({"title":"bash","kind":"execute","status":"pending","rawInput":{"cwd":"/p"}}),
+            json!({"title":"bash","status":"in_progress","rawInput":{"command":"python fit.py"},"content":text("époque 1\n")}),
+            interrompu("époque 1\n"),
+        ]);
+        let row = last_row(&steps);
+        assert_eq!((&row["status"], &row["output"]), (&json!("cancelled"), &json!("époque 1\n")));
+    }
+
     #[test]
     fn un_outil_inconnu_a_echoue_sous_le_nom_demande() {
         let refus = "Model tried to call unavailable tool 'list'. Available tools: bash, edit.";
@@ -357,12 +401,12 @@ mod tests {
                 {"content":"Vérifier","status":"pending"}]}}),
             json!({"title":"2 todos","status":"completed","content":text("[…]"),"rawOutput":{"output":"[…]"}}),
         ]);
-        let events: Vec<Value> = steps.into_iter().flatten().collect();
-        assert_eq!(events, vec![json!({"kind":"todos","items":[
+        let list = json!({"kind":"todos","items":[
             {"text":"Lire","completed":true,"active":false},
             {"text":"Écrire","completed":false,"active":true},
             {"text":"Vérifier","completed":false,"active":false},
-        ]})]);
+        ]});
+        assert_eq!(steps, [vec![json!({"kind":"drafting","tool":"todowrite"})], vec![], vec![list]]);
     }
 
     #[test]

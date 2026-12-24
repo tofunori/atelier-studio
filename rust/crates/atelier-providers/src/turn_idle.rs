@@ -17,7 +17,6 @@
 //! interrompu que sur un silence complet de `idle`. Une question posée à la
 //! personne et une commande en cours ne sont pas des silences de l'agent.
 
-use serde_json::Value;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,26 +103,11 @@ impl TurnActivity {
         self.0.questions.load(Ordering::SeqCst) > 0
     }
 
-    /// Un outil s'ouvre ou se ferme. Un calcul travaille parfois des heures
-    /// sans un mot : tant qu'il est ouvert, le silence ne dit rien de l'agent,
-    /// et la personne garde le Stop.
-    pub fn tool(&self, id: &str, running: bool) {
-        let mut tools = self.tools();
-        if running {
-            tools.insert(id.to_string());
-        } else {
-            tools.remove(id);
-        }
-    }
-
-    /// Les outils tels que le fil les montre : ce qui s'y dit en cours l'est
-    /// aussi pour le filet.
-    pub fn follow_tools(&self, events: &[Value]) {
-        for event in events.iter().filter(|event| event["kind"] == "tool_update") {
-            if let Some(id) = event["id"].as_str() {
-                self.tool(id, event["status"] == "running");
-            }
-        }
+    /// Les outils ouverts à cet instant. Un calcul travaille parfois des
+    /// heures sans un mot : tant qu'il est ouvert, le silence ne dit rien de
+    /// l'agent, et la personne garde le Stop.
+    pub fn follow_tools(&self, open: Vec<&str>) {
+        *self.tools() = open.into_iter().map(str::to_string).collect();
     }
 
     fn tools(&self) -> MutexGuard<'_, HashSet<String>> {
@@ -244,14 +228,12 @@ mod tests {
     async fn le_silence_d_un_outil_ouvert_ne_compte_pas() {
         let (_tx, rx) = oneshot::channel::<u8>();
         let activity = TurnActivity::new();
-        for id in ["calcul", "rapport"] {
-            activity.tool(id, true);
-        }
-        activity.tool("rapport", false);
+        activity.follow_tools(vec!["calcul", "rapport"]);
+        activity.follow_tools(vec!["calcul"]);
         let calcul = activity.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3_600)).await;
-            calcul.tool("calcul", false);
+            calcul.follow_tools(vec![]);
             calcul.bump();
         });
         let debut = tokio::time::Instant::now();

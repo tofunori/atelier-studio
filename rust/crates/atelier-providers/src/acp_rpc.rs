@@ -178,6 +178,7 @@ enum Cut {
 
 struct Inner {
     label: &'static str,
+    args: Vec<String>,
     child: Child,
     words: LastWords,
     stdin: Arc<Mutex<ChildStdin>>,
@@ -345,6 +346,18 @@ impl AcpServer {
     pub fn with_env_removed(mut self, vars: &[&'static str]) -> Self {
         self.env_removed = vars.to_vec();
         self
+    }
+
+    pub(crate) fn init_timeout(&self) -> Duration {
+        Duration::from_millis(self.init_timeout_ms)
+    }
+
+    /// La valeur donnée à l'option `name` au lancement du process en vie.
+    pub(crate) async fn argument(&self, name: &str) -> Option<String> {
+        let inner = self.inner.lock().await;
+        let args = &inner.as_ref()?.args;
+        let place = args.iter().position(|arg| arg == name)?;
+        args.get(place + 1).cloned()
     }
 
     /// Génération du process courant (change à chaque spawn).
@@ -561,6 +574,7 @@ impl AcpServer {
             let mut guard = self.inner.lock().await;
             *guard = Some(Inner {
                 label,
+                args: args.to_vec(),
                 child,
                 words,
                 stdin: Arc::new(Mutex::new(stdin)),

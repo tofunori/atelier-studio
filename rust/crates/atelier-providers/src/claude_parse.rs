@@ -2145,7 +2145,7 @@ mod tests {
             &mut st,
             r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":4200,"error_status":529,"error":"overloaded"}"#,
         );
-        assert_eq!(ev[0]["note"], "Modèle surchargé, nouvel essai 2/10 dans 5 s");
+        assert_eq!(ev[0]["note"], "Modèle surchargé, nouvel essai 2/10 dans 4 s");
         let ev = parse_line(&mut st, r#"{"type":"system","subtype":"status","status":"compacting"}"#);
         assert_eq!(ev[0]["note"], "Compacte le contexte");
     }

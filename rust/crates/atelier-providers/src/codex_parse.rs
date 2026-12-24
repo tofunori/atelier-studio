@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::codex_approvals::{both_sides, mcp_call, ALLOW_ONCE};
 use crate::file_change::SNIPPET_MAX;
-use crate::retry_note::{retry_note, status_cause};
+use crate::retry_note::{retry_note, status_cause, CUT};
 use crate::tool_output::{bounded_input, readable, ToolOutput};
 
 #[derive(Debug, Default)]
@@ -176,7 +176,7 @@ fn retry_cause(info: &Value) -> &'static str {
         None => (info.as_str().unwrap_or(""), None),
     };
     match name {
-        "responseStreamDisconnected" => "Connexion au modèle coupée",
+        "responseStreamDisconnected" => CUT,
         "httpConnectionFailed" | "responseStreamConnectionFailed" => status_cause(status),
         "rateLimitExceeded" => status_cause(Some(429)),
         "serverOverloaded" => status_cause(Some(529)),

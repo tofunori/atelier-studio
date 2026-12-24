@@ -22,6 +22,14 @@ use std::path::Path;
 /// (`think`, `other`…) n'apprennent rien de plus que le titre.
 const SPOKEN_KINDS: &[&str] = &["execute", "read", "edit", "search", "fetch"];
 
+/// État d'un outil dont le modèle écrit encore l'appel : rien ne s'exécute, et
+/// le modèle peut l'abandonner. Seul un agent qui le dit clairement l'emploie :
+/// « pending » veut aussi dire « attend un accord ».
+pub(crate) const DRAFT: &str = "draft";
+
+/// Un appel que le modèle n'a jamais fini d'écrire : rien n'a eu lieu.
+const DROPPED: &str = "dropped";
+
 /// Les outils d'un tour, dans l'ordre où l'agent les a ouverts.
 #[derive(Default)]
 pub struct AcpTools(Vec<ToolCall>);
@@ -66,9 +74,17 @@ impl AcpTools {
         events
     }
 
-    #[cfg(test)]
+    /// Les outils ouverts à cet instant.
     pub(crate) fn open(&self) -> Vec<&str> {
         self.0.iter().filter(|call| call.is_running()).map(|call| call.id.as_str()).collect()
+    }
+
+    /// Le modèle recommence sa réponse : les appels qu'il écrivait n'auront pas
+    /// lieu.
+    pub(crate) fn drop_drafts(&mut self) {
+        for call in self.0.iter_mut().filter(|call| call.status == Some(DRAFT)) {
+            call.status = Some(DROPPED);
+        }
     }
 }
 
@@ -135,8 +151,9 @@ impl ToolCall {
 
         let printed = content.is_some() || raw.is_some();
         let announced = update["sessionUpdate"] == "tool_call";
-        match (first_text(update, &["/status"]), self.status) {
-            (Some(said), _) => self.status = Some(status_of(said)),
+        match (first_text(update, &["/status"]).map(status_of), self.status) {
+            (Some("cancelled"), Some(DRAFT | DROPPED)) => self.status = Some(DROPPED),
+            (Some(status), _) => self.status = Some(status),
             // Un agent qui ne dit jamais l'état d'un outil donne sa sortie à la fin.
             (None, None) if printed && !announced => self.status = Some("completed"),
             _ => {}
@@ -144,7 +161,7 @@ impl ToolCall {
     }
 
     fn is_running(&self) -> bool {
-        matches!(self.status, None | Some("running"))
+        matches!(self.status, None | Some("running" | DRAFT))
     }
 
     fn output(&self) -> &ToolOutput {
@@ -176,6 +193,11 @@ impl ToolCall {
     }
 
     fn events(&mut self, source: &str) -> Vec<Value> {
+        match self.status {
+            Some(DRAFT) => return vec![json!({"kind": "drafting", "tool": self.name()})],
+            Some(DROPPED) => return Vec::new(),
+            _ => {}
+        }
         // La liste de tâches a sa place dans le chat : elle n'est pas une rangée.
         if self.name().eq_ignore_ascii_case("todowrite") {
             let done = self.status == Some("completed");
@@ -332,6 +354,7 @@ fn leading_name(title: &str) -> Option<&str> {
 /// L'état d'un outil dans les mots de l'interface.
 fn status_of(said: &str) -> &'static str {
     const WORDS: &[(&str, &[&str])] = &[
+        (DRAFT, &[DRAFT]),
         ("declined", &["denied", "declin", "reject"]),
         ("cancelled", &["cancel", "interrupt", "stopped", "abort"]),
         // avant « completed » : « incomplete » le contient
@@ -535,7 +558,7 @@ mod tests {
         for (agent, map) in AGENTS {
             let mut ctx = TurnCtx::default();
             let steps = play(map, &mut ctx, &[
-                json!({"title":"bash","kind":"execute","status":"pending"}),
+                json!({"title":"bash","kind":"execute"}),
                 json!({"title":"bash","status":"in_progress"}),
                 json!({"title":"Liste les données","status":"completed"}),
             ]);
@@ -727,17 +750,16 @@ mod tests {
     fn un_outil_en_cours_n_est_pas_un_silence() {
         for (agent, map) in AGENTS {
             let (mut ctx, activity) = (TurnCtx::default(), TurnActivity::new());
-            let expected = [true, true, false];
-            let steps = play(map, &mut ctx, &[
-                json!({"title":"bash","status":"in_progress"}),
-                json!({"content":text("époque 1\n")}),
-                json!({"status":"completed"}),
-            ]);
-            for (step, open) in steps.iter().zip(expected) {
-                activity.follow_tools(step);
-                assert_eq!(activity.silence_expected(), open, "{agent} : {step:?}");
+            for (update, open) in [
+                (json!({"title":"bash","status":"pending"}), true),
+                (json!({"status":"in_progress"}), true),
+                (json!({"content":text("époque 1\n")}), true),
+                (json!({"status":"completed"}), false),
+            ] {
+                play(map, &mut ctx, std::slice::from_ref(&update));
+                activity.follow_tools(ctx.tools.open());
+                assert_eq!(activity.silence_expected(), open, "{agent} : {update}");
             }
         }
     }
-
 }

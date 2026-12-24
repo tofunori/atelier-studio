@@ -399,6 +399,20 @@ describe("outil dont l'agent écrit encore les arguments", () => {
     [{ tool: "Bash" }, "Prépare une commande"],
     [{ tool: "Agent" }, "Prépare la mission d’un agent"],
     [{ tool: "AskUserQuestion" }, "Prépare une question"],
+    // OpenCode annonce l'outil avant d'en connaître la cible.
+    [{ tool: "bash" }, "Prépare une commande"],
+    [{ tool: "task" }, "Prépare la mission d’un agent"],
+    [{ tool: "write" }, "Modifie des fichiers"],
+    [{ tool: "edit" }, "Modifie des fichiers"],
+    [{ tool: "apply_patch" }, "Modifie des fichiers"],
+    [{ tool: "read" }, "Lit des fichiers"],
+    [{ tool: "grep" }, "Recherche"],
+    [{ tool: "glob" }, "Recherche"],
+    [{ tool: "webfetch" }, "web"],
+    [{ tool: "todowrite" }, "Met le plan à jour"],
+    [{ tool: "atelier-sessions_atelier_widget" }, "Utilise une intégration"],
+    [{ tool: "mcp_atelier-sessions_atelier_widget" }, "Utilise une intégration"],
+    [{ tool: "mcp__atelier-sessions__atelier_widget" }, "Utilise une intégration"],
   ])("%o se dit « %s »", (brouillon, attendu) => {
     expect(draftingLabel(brouillon)).toContain(attendu);
   });

@@ -2,11 +2,11 @@
 //! CLI JSON stream one-shot (plan 033 Porte 8) en cas d'échec de handshake.
 
 use crate::acp_map::{map_session_update, TurnCtx, TurnEmitter};
-use crate::acp_rpc::{AcpServer, ServerRequestHandler, SessionUpdateHandler};
+use crate::acp_rpc::{AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler};
 use crate::acp_session::{self, Ouverture};
 use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::opencode_parse::parse_opencode_jsonl;
-
+use crate::opencode_server::{free_port, Heard, LocalServer};
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, Provider, ProviderCaps, SendRequest, SendResult,
 };
@@ -545,25 +545,40 @@ fn session_model_options_of(result: &Value) -> HashSet<String> {
 }
 
 impl OpenCodeProvider {
+    /// Lance la CLI si elle ne vit pas, sur un port choisi : sans lui, Atelier
+    /// ne saurait pas où écouter son serveur local. Une CLI qui refuse le port
+    /// s'arrête aussitôt, et repart sans lui.
+    async fn start(&self) -> Result<(), AcpRpcError> {
+        let params = json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false
+            }
+        });
+        if let Some(port) = free_port().filter(|_| self.acp_args == ["acp"]) {
+            let args = ["acp", "--port", &port.to_string()].map(str::to_string);
+            let begun = Instant::now();
+            match self.acp.ensure(&self.bin, &args, params.clone()).await {
+                Err(_) if begun.elapsed() < self.acp.init_timeout() => {}
+                started => return started.map(drop),
+            }
+        }
+        self.acp.ensure(&self.bin, &self.acp_args, params).await.map(drop)
+    }
+
+    /// Le serveur local, si la CLI en vie a accepté le port.
+    async fn local_server(&self, cwd: &str) -> Option<LocalServer> {
+        LocalServer::at(&self.acp.argument("--port").await?, cwd)
+    }
+
     /// Chemin ACP complet. `Err` = échec de HANDSHAKE (spawn/initialize/
     /// ouverture de session) ⇒ repli legacy chez l'appelant. Une erreur en
     /// cours de tour ne déclenche PAS de repli (décision 7 du plan 045) :
     /// elle devient `{kind:"error"}` + `SendResult{ok:false}` dans le Ok.
     async fn send_acp(&self, req: &SendRequest, cwd: &str) -> Result<SendResult, String> {
         let _tour = self.acp.tour();
-        self.acp
-            .ensure(
-                &self.bin,
-                &self.acp_args,
-                json!({
-                    "protocolVersion": 1,
-                    "clientCapabilities": {
-                        "fs": {"readTextFile": false, "writeTextFile": false},
-                        "terminal": false
-                    }
-                }),
-            )
-            .await?;
+        self.start().await?;
 
         {
             let mut st = self.acp_state.lock().await;
@@ -595,8 +610,9 @@ impl OpenCodeProvider {
             handler_activity.bump();
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
+            ctx.trouble = None;
             let events = map_session_update(update, ctx);
-            handler_activity.follow_tools(&events);
+            handler_activity.follow_tools(ctx.tools.open());
             for ev in events {
                 emitter.emit(ev);
             }
@@ -606,11 +622,23 @@ impl OpenCodeProvider {
             .lock()
             .await
             .insert(req.thread_id.clone(), sid.clone());
+        let listening = match self.local_server(cwd).await {
+            Some(server) => {
+                let state = Arc::clone(&state);
+                let heard = move |heard: Heard| {
+                    let (ctx, emitter) = &mut *state.lock().unwrap();
+                    emitter.emit(heard.tell(ctx));
+                };
+                Some(server.listen(&sid, heard).await)
+            }
+            None => None,
+        };
 
         // Seul un SILENCE complet de `idle` (aucune notification de session)
-        // interrompt le tour ; un tour long qui parle continue. OpenCode
-        // approuve seul ses permissions (politique ci-dessus) : aucune attente
-        // humaine à exclure du décompte.
+        // interrompt le tour ; un tour long qui parle continue. Les essais
+        // ratés d'OpenCode ne comptent pas : il les refait sans fin. Il approuve
+        // seul ses permissions (politique ci-dessus) : aucune attente humaine à
+        // exclure du décompte.
         let fin = acp_session::prompt(
             &self.acp,
             &sid,
@@ -620,6 +648,7 @@ impl OpenCodeProvider {
             &*req.is_cancelled,
         )
         .await;
+        drop(listening);
         if fin.fermee {
             self.acp_state.lock().await.loaded_sessions.remove(&sid);
         }
@@ -1126,6 +1155,7 @@ impl OpenCodeProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn parses_and_deduplicates_opencode_model_catalog() {
@@ -1434,6 +1464,8 @@ mod tests {
         }
     }
 
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_kimi_acp.mts");
+
     /// Spawn le fixture ; None (skip bruyant) si node est introuvable.
     /// Le mode passe en argv — jamais par env (tests parallèles).
     async fn fixture_server(mode: &str) -> Option<AcpServer> {
@@ -1441,15 +1473,11 @@ mod tests {
             eprintln!("SKIP: node introuvable pour le fixture ACP");
             None
         })?;
-        let fixture = format!(
-            "{}/tests/fixtures/fake_kimi_acp.mts",
-            env!("CARGO_MANIFEST_DIR")
-        );
         let server = AcpServer::new("fake-opencode");
         server
             .ensure(
                 &node,
-                &[fixture, mode.to_string()],
+                &[FIXTURE.to_string(), mode.to_string()],
                 json!({
                     "protocolVersion": 1,
                     "clientCapabilities": {
@@ -1476,12 +1504,7 @@ mod tests {
     }
 
     fn fixture_provider(idle: Duration) -> Option<OpenCodeProvider> {
-        let node = node_bin()?;
-        let fixture = format!(
-            "{}/tests/fixtures/fake_kimi_acp.mts",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        Some(OpenCodeProvider::with_command(node, vec![fixture, "nominal".into()]).with_idle(idle))
+        Some(OpenCodeProvider::with_command(node_bin()?, vec![FIXTURE.into(), "nominal".into()]).with_idle(idle))
     }
 
     async fn tour_fixture(p: &OpenCodeProvider, thread: &str, prompt: &str) -> (SendResult, Vec<Value>) {
@@ -1530,6 +1553,49 @@ mod tests {
                 && e["message"].as_str().is_some_and(|m| m.starts_with("OpenCode n'a donné aucun signe de vie pendant 1 s"))),
             "{evs:?}"
         );
+    }
+
+    /// OpenCode rappelle sans fin un modèle qui le refuse, et ACP n'en dit
+    /// rien : l'arrêt nomme la cause.
+    #[tokio::test]
+    async fn un_modele_qui_refuse_sans_fin_est_nomme_a_l_arret() {
+        let Some(mut p) = fixture_provider(Duration::from_secs(1)) else {
+            return;
+        };
+        let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        p.acp_args.extend(["--port".to_string(), local.local_addr().unwrap().port().to_string()]);
+        tokio::spawn(async move {
+            let (mut visitor, _) = local.accept().await.unwrap();
+            visitor.read_exact(&mut [0; 16]).await.unwrap();
+            let refused = json!({"type":"session.status","properties":{"sessionID":"session_fake_1",
+                "status":{"type":"retry","attempt":1,"message":"Too Many Requests","next":0}}});
+            let reply = format!("HTTP/1.1 200 OK\r\n\r\ndata: {refused}\n\n");
+            visitor.write_all(reply.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await
+        });
+        let (res, evs) = tour_fixture(&p, "t-oc-refus", "[hang]").await;
+        let said = "OpenCode n'a rien obtenu de son modèle en 1 s, Atelier a arrêté sa réponse. Limite de débit atteinte.";
+        assert_eq!(res.error.as_deref(), Some(said), "{evs:?}");
+        assert!(evs.contains(&json!({"kind":"heartbeat","note":"Limite de débit atteinte, nouvel essai"})), "{evs:?}");
+    }
+
+    /// Une CLI plus ancienne s'arrête devant l'option, ou un autre programme
+    /// vient de prendre le port.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn une_cli_qui_refuse_le_port_repart_sans_lui() {
+        let Some(node) = node_bin() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        for (nom, garde) in [("refuse", "case \"$*\" in *--port*) exit 1;; esac"), ("accepte", "")] {
+            let bin = dir.path().join(nom);
+            let script = format!("#!/bin/sh\n{garde}\nexec '{}' '{FIXTURE}' nominal \"$@\"\n", node.display());
+            crate::faux_programme::ecrire(&bin, &script);
+            let p = OpenCodeProvider::with_command(bin, vec!["acp".into()]).with_idle(Duration::from_secs(10));
+            let (res, evs) = tour_fixture(&p, "t-oc-port", "Bonjour").await;
+            assert!(res.ok, "{nom} : {res:?} {evs:?}");
+            assert_eq!(res.session_id.as_deref(), Some("session_fake_1"), "{nom}");
+            assert_eq!(p.acp.argument("--port").await.is_some(), nom == "accepte");
+        }
     }
 
     /// Un tour plus long que la fenêtre mais qui parle sans arrêt survit. Une

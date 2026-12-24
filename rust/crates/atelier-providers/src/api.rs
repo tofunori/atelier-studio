@@ -1,6 +1,7 @@
 //! OpenAI-compatible chat providers from `api_providers.json` (plan 033 Porte 8).
 
 use crate::acp_map::TurnEmitter;
+use crate::sse::data_lines;
 use crate::traits::{Provider, ProviderCaps, SendRequest, SendResult};
 use crate::turn_idle;
 use async_trait::async_trait;
@@ -230,20 +231,9 @@ struct Reponse {
 }
 
 impl Reponse {
-    /// Un paquet du réseau ; rend ce qui s'affiche. Le réseau coupe n'importe
-    /// où, même au milieu d'une lettre accentuée : seules les lignes
-    /// complètes sont lues.
+    /// Un paquet du réseau ; rend ce qui s'affiche.
     fn recevoir(&mut self, paquet: &[u8]) -> Vec<Value> {
-        self.reste.extend_from_slice(paquet);
-        let Some(fin) = self.reste.iter().rposition(|octet| *octet == b'\n') else {
-            return Vec::new();
-        };
-        let lignes = self.reste.drain(..=fin).collect::<Vec<u8>>();
-        String::from_utf8_lossy(&lignes)
-            .lines()
-            .filter_map(|ligne| ligne.strip_prefix("data:"))
-            .flat_map(|donnee| self.lire(donnee.trim()))
-            .collect()
+        data_lines(&mut self.reste, paquet).iter().flat_map(|donnee| self.lire(donnee)).collect()
     }
 
     fn lire(&mut self, donnee: &str) -> Vec<Value> {
