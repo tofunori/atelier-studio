@@ -83,9 +83,10 @@ pub enum Op {
     /// place où montrer son ancien état).
     /// Celles de la section de `paragraph`, et des sections de même page.
     PageMargins { #[serde(default)] paragraph: Option<String>, margins: Margins },
-    /// Tourne les pages (`landscape`) et règle leurs marges, de `from` à `to` :
-    /// jusqu'à la fin sans `to`, tout le document sans `from`. Jamais en suivi.
-    PageSetup { #[serde(default)] from: Option<String>, #[serde(default)] to: Option<String>, #[serde(default)] landscape: Option<bool>, #[serde(default)] margins: Option<Margins> },
+    /// Tourne les pages (`landscape`), règle leurs marges et leurs numéros de
+    /// ligne, de `from` à `to` : jusqu'à la fin sans `to`, tout le document sans
+    /// `from`. Jamais en suivi.
+    PageSetup { #[serde(default)] from: Option<String>, #[serde(default)] to: Option<String>, #[serde(default)] landscape: Option<bool>, #[serde(default)] margins: Option<Margins>, #[serde(default)] lines: Option<sections::Lines> },
     /// Ce qui suit la position `at` commence la feuille suivante.
     PageBreak { paragraph: String, at: usize },
     /// Un cran de retrait de plus (`by` = 1) ou de moins (-1) : le niveau
@@ -262,6 +263,7 @@ impl Op {
             Op::Link { .. } | Op::LinkText { .. } => "lien",
             Op::PageMargins { .. } => "marges",
             Op::PageSetup { margins: Some(_), landscape: None, .. } => "marges",
+            Op::PageSetup { lines: Some(_), landscape: None, .. } => "numéros de ligne",
             Op::PageSetup { .. } => "mise en page",
             Op::PageBreak { .. } => "saut de page",
             Op::InsertNote { .. } => "note",
@@ -548,8 +550,8 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
             json!(link::set(docx, &p, start, end, url, text.as_deref(), tracked, sig)?)
         }
         Op::PageMargins { paragraph, margins } => json!({"changed": margins::set_margins(docx, paragraph.as_deref(), margins)?}),
-        Op::PageSetup { from, to, landscape, margins } => {
-            let ask = sections::Setup { landscape: *landscape, margins: *margins };
+        Op::PageSetup { from, to, landscape, margins, lines } => {
+            let ask = sections::Setup { landscape: *landscape, margins: *margins, lines: *lines };
             json!(sections::setup(docx, from.as_deref(), to.as_deref(), &ask)?)
         }
         Op::PageBreak { paragraph, at } => json!(sections::page_break(docx, paragraph, *at, tracked, sig)?),

@@ -26,6 +26,10 @@
  *  corps de 1. Chez Word : `up`, blanc compris, et `low`. Dans le navigateur :
  *  `a` et `d`, la boîte qu'il donne aux lettres. */
 export type DocxFace = { up: number; low: number; a: number; d: number };
+/** Où le navigateur pose la ligne de base de lettres d'un corps donné, en px :
+ *  `drop`, sous le haut d'une ligne de 1,15 fois ce corps, et `low`, au-dessus
+ *  du bas de leur boîte. */
+export type DocxSeat = { drop: number; low: number };
 /** Police (vide : celle de la page) et corps, en points. */
 export type DocxBody = { font: string; size: number };
 /** Ce que dit un passage ou un paragraphe de ses lettres et de son interligne. */
@@ -38,10 +42,10 @@ type Passage = Print & { text: string; kind?: string };
 export type DocxLead = { lh: number; sit: number };
 /** Lignes d'un paragraphe, en points. `base` : la police et le corps posés sur
  *  lui, avec leur interligne. Le reste est celui de la police où il a le plus de
- *  lettres : `high`, `need`, `due` et `ink`, voir `DocxPitch` (docx_pages.ts) ;
- *  `drop`, du haut d'une ligne à sa ligne de base ; `up`, la part des lettres
- *  qui est au-dessus d'elle. */
-export type DocxLay = DocxLead & { base: DocxBody; high: number; need: number; due: number; ink: number; drop: number; up: number };
+ *  lettres (`main`) : `high`, `need`, `due` et `ink`, voir `DocxPitch`
+ *  (docx_pages.ts) ; `drop`, du haut d'une ligne à sa ligne de base ; `up`, la
+ *  part des lettres qui est au-dessus d'elle. */
+export type DocxLay = DocxLead & { base: DocxBody; main: DocxBody; high: number; need: number; due: number; ink: number; drop: number; up: number };
 /** Un paragraphe, vu de ses voisins : le texte où il est (`story`), sa cellule
  *  ou le cadre qui le tient à côté du texte, et les espaces que le document écrit. */
 export type DocxSpaced = {
@@ -69,6 +73,20 @@ function createDocxSpacingApi() {
   /** Police CSS d'un texte ; sans nom, celle de la page. */
   const stack = (font: string) => `${font ? `"${font}", ` : ""}"${PAGE}", serif`;
 
+  /** Une ligne de lettres à ce corps, posée dans la page le temps de la mesurer. */
+  function probe(font: string, px: number, height: string) {
+    const box = document.createElement("div"), x = document.createElement("span"), foot = document.createElement("span");
+    box.style.cssText = `position:fixed;top:0;left:0;visibility:hidden;white-space:nowrap;font-size:${px}px;line-height:${height}`;
+    box.style.fontFamily = stack(font);
+    x.textContent = "x";
+    // Une boîte vide se pose sur la ligne de base.
+    foot.style.display = "inline-block";
+    box.append(x, foot);
+    document.body.appendChild(box);
+    const line = box.getBoundingClientRect(), ink = x.getBoundingClientRect(), base = foot.getBoundingClientRect().bottom;
+    box.remove();
+    return { line, ink, base };
+  }
   const faces = new Map<string, DocxFace>();
   /** Mesures d'une police, lues dans la page la première fois. */
   function faceOf(font: string): DocxFace {
@@ -76,22 +94,25 @@ function createDocxSpacingApi() {
     let face = faces.get(key);
     if (face) return face;
     // Assez grand pour que l'arrondi au pixel n'y compte plus.
-    const size = 2048;
-    const box = document.createElement("div"), x = document.createElement("span"), foot = document.createElement("span");
-    box.style.cssText = `position:fixed;top:0;left:0;visibility:hidden;white-space:nowrap;font-size:${size}px;line-height:normal`;
-    box.style.fontFamily = stack(font);
-    x.textContent = "x";
-    // Une boîte vide se pose sur la ligne de base.
-    foot.style.display = "inline-block";
-    box.append(x, foot);
-    document.body.appendChild(box);
-    const line = box.getBoundingClientRect().height, ink = x.getBoundingClientRect(), base = foot.getBoundingClientRect().bottom;
-    box.remove();
+    const size = 2048, { line, ink, base } = probe(font, size, "normal");
     const a = (base - ink.top) / size, d = (ink.bottom - base) / size, own = WORD[key];
     // Le blanc d'une police se met au-dessus de ses lettres.
-    face = own ? { up: own[0] / 2048, low: own[1] / 2048, a, d } : { up: Math.max(a, line / size - d), low: d, a, d };
+    face = own ? { up: own[0] / 2048, low: own[1] / 2048, a, d } : { up: Math.max(a, line.height / size - d), low: d, a, d };
     faces.set(key, face);
     return face;
+  }
+  const seats = new Map<string, DocxSeat>();
+  /** Se mesure au corps même, car il ne se déduit pas de `faceOf` : chaque
+   *  navigateur arrondit une police à sa façon, et autrement sur un écran Retina
+   *  (un pixel d'écart, 2026-12-24). La fenêtre peut passer d'un écran à l'autre. */
+  function seatOf({ font, size }: DocxBody, pt: number): DocxSeat {
+    const px = size * pt, key = `${font}|${px}|${devicePixelRatio}`;
+    let seat = seats.get(key);
+    if (!seat) {
+      const { line, ink, base } = probe(font, px, "1.15");
+      seats.set(key, (seat = { drop: base - line.top, low: ink.bottom - base }));
+    }
+    return seat;
   }
 
   const bodyOf = (s: Print | undefined, look: Leading): DocxBody => ({ font: s?.font || look.font || "", size: s?.size || look.size || 10 });
@@ -158,7 +179,7 @@ function createDocxSpacingApi() {
     let lay = known.get(key);
     if (!lay) {
       const { high: lh, sit } = pitchOf(base, look, face), { high, need, due, ink, drop, up } = pitchOf(main, look, face);
-      lay = { base, lh, sit, high, need, due, ink, drop, up };
+      lay = { base, main, lh, sit, high, need, due, ink, drop, up };
       known.set(key, lay);
     }
     return lay;
@@ -262,6 +283,6 @@ function createDocxSpacingApi() {
     return out;
   }
 
-  return { stack, faceOf, bodyOf, sameBody, layOf, tallOf, mathOf, spacesOf, spacesNear };
+  return { stack, faceOf, seatOf, bodyOf, sameBody, layOf, tallOf, mathOf, spacesOf, spacesNear };
 }
 export type DocxSpacingApi = ReturnType<typeof createDocxSpacingApi>;

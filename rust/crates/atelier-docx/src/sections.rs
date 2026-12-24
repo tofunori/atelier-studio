@@ -22,7 +22,7 @@ use crate::walk::{ParaRef, paragraphs_in};
 use crate::xml::{self, R, W, inner_range, is_w, open_tag, w_attr, w_child};
 use crate::{DOCUMENT, Docx, DocxError, Result, Signature, err};
 use roxmltree::{Document, Node};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -220,10 +220,34 @@ impl Sect {
         true
     }
 
+    /// Pose, règle ou retire les numéros de ligne ; faux si rien ne change. Le
+    /// premier numéro et l'écart au texte, que le menu ne dit pas, restent.
+    fn number_lines(&mut self, ask: &Lines) -> bool {
+        let read = |a: &str| raw(&self.kids, "lnNumType").and_then(|n| attr(n, a)).map(str::to_string);
+        // Sans intervalle, Word n'en montre aucun : le reste ne compte pas.
+        let every = read("w:countBy").and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+        let restart = every.map(|_| read("w:restart").unwrap_or_else(|| "newPage".into()));
+        if ask.every == Some(0) {
+            self.drop(&["lnNumType"]);
+            return every.is_some();
+        }
+        let wanted = ask.every.or(every).unwrap_or(1).min(100);
+        let begins = ask.per_page.map(|p| if p { "newPage" } else { "continuous" }.to_string()).or(restart.clone()).unwrap_or_else(|| "continuous".into());
+        if every == Some(wanted) && restart.as_ref() == Some(&begins) {
+            return false;
+        }
+        if every.is_none() {
+            self.drop(&["lnNumType"]);
+        }
+        self.put("lnNumType", &["countBy", "restart"], &[("countBy", wanted.to_string()), ("restart", begins)]);
+        true
+    }
+
     /// Fait ce que demande `ask` ; faux si c'était déjà le cas.
     fn change(&mut self, ask: &Setup) -> Result<bool> {
         let turned = ask.landscape.is_some_and(|on| self.turn(on));
-        Ok(ask.margins.as_ref().map_or(Ok(false), |m| self.set_margins(m))? || turned)
+        let numbered = ask.lines.as_ref().is_some_and(|l| self.number_lines(l));
+        Ok(ask.margins.as_ref().map_or(Ok(false), |m| self.set_margins(m))? || turned || numbered)
     }
 
     /// La même, pour un texte qui ne la commence plus : elle ouvre une feuille, n'a
@@ -273,6 +297,19 @@ impl Sect {
 pub struct Setup {
     pub landscape: Option<bool>,
     pub margins: Option<Margins>,
+    pub lines: Option<Lines>,
+}
+
+/// Les numéros de ligne qu'on demande. Seuls, ils commencent « en continu » et à
+/// toutes les lignes, comme dans Word.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub struct Lines {
+    /// Un numéro toutes les `every` lignes ; 0 : aucun.
+    #[serde(default)]
+    pub every: Option<u32>,
+    /// Repartent-ils à chaque page ?
+    #[serde(default)]
+    pub per_page: Option<bool>,
 }
 
 /// Ce qu'elle a changé : combien de sections, et les paragraphes que ses sauts ont

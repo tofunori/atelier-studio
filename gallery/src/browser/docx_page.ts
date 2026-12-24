@@ -17,7 +17,7 @@
 export type DocxSection = { start?: "continuous" | "evenPage" | "oddPage"; first?: number; format?: string };
 
 type Side = "top" | "right" | "bottom" | "left";
-type Sheet = Record<Side | "width" | "height", number>;
+type Sheet = Record<Side | "width" | "height", number> & { line_numbers?: { count_by: number; restart: string } };
 type Part = DocxSection & { last: number; page: Sheet };
 type Para = { text: string; story?: string; cell?: unknown; figure?: unknown; legend?: { kind: string; label?: string } };
 type Doc = { paragraphs: Para[]; page?: Sheet; sections?: Part[] };
@@ -28,6 +28,10 @@ type Sel = { a: Pos; b: Pos };
  *  jusqu'à la fin ; sans `from`, tout le document. `fresh` : ce qui suit le
  *  document fini, sur une page qu'on commence. */
 export type DocxPageScope = { name: string; from?: number; to?: number; fresh?: boolean };
+
+/** Ce qu'on demande aux pages ; ce qui manque ne change pas. Marges en points ;
+ *  un numéro toutes les `every` lignes, aucun à 0. */
+export type DocxPageAsk = { landscape?: boolean; margins?: Record<Side, number>; lines?: { every?: number; per_page?: boolean } };
 
 /** Une rangée du menu, comme `showMenu` les lit. */
 type Item = { label: string; html?: string; icon?: string; key?: string; on?: boolean; sep?: boolean; disabled?: boolean; row?: Item[]; grid?: string; make?: (row: HTMLElement) => void; sub?: () => Item[]; run?: () => void };
@@ -40,12 +44,12 @@ export type DocxPageHost = {
   /** Le rang de ce paragraphe, où que l'emmènent les retouches faites ailleurs. */
   track(idx: number): () => number;
   locked(): boolean;
-  icon(name: "margins" | "pageBreak", size: number): string;
+  icon(name: "margins" | "hash" | "pageBreak", size: number): string;
   /** Une indication grise à droite d'une rangée. */
   hint(text: string): string;
   closeMenu(): void;
-  /** Tourne ces pages, ou change leurs marges (en points). */
-  setup(scope: DocxPageScope, ask: { landscape?: boolean; margins?: Record<Side, number> }): void;
+  /** Tourne ces pages, change leurs marges ou leurs numéros de ligne. */
+  setup(scope: DocxPageScope, ask: DocxPageAsk): void;
   pageBreak(): void;
 };
 
@@ -188,6 +192,23 @@ function createDocxPageApi() {
         };
       });
     }
+    /** Les numéros de ligne. Ils vont à tout le document, quelle que soit la portée : partir
+     *  d'ici demanderait une page neuve, et les lignes d'un tableau n'en ont pas. */
+    function lines(m: Doc): Item[] {
+      const all: DocxPageScope = { name: "Tout" }, set = pagesOf(m, all).map((p) => p.line_numbers);
+      const row = (label: string, ask: NonNullable<DocxPageAsk["lines"]>, is: (l: (typeof set)[number]) => boolean): Item => {
+        const on = !!set.length && set.every(is);
+        return { label, on, run: () => { if (!on) host.setup(all, { lines: ask }); } };
+      };
+      return [
+        row("Aucun", { every: 0 }, (l) => !l),
+        row("En continu", { per_page: false }, (l) => l?.restart === "continuous"),
+        row("Repartir à chaque page", { per_page: true }, (l) => l?.restart === "newPage"),
+        { label: "", sep: true },
+        row("Toutes les lignes", { every: 1 }, (l) => l?.count_by === 1),
+        row("Toutes les cinq lignes", { every: 5 }, (l) => l?.count_by === 5),
+      ];
+    }
     function items(): Item[] {
       const m = host.model(), sel = host.selection(), off = host.locked() || !m?.page;
       const list = m ? scopes(m, sel) : [{ name: "Tout" }];
@@ -199,6 +220,7 @@ function createDocxPageApi() {
       return [
         ...(off ? [] : [{ label: "Pages", row: [], make: (row: HTMLElement) => face(row, m!, list) }, { label: "", sep: true }]),
         { label: "Marges", icon: host.icon("margins", 14), disabled: off, sub: () => margins(m!) },
+        { label: "Numéros de ligne", icon: host.icon("hash", 14), disabled: off, sub: () => lines(m!) },
         { label: "Saut de page", icon: host.icon("pageBreak", 14), key: "⌘↵", disabled: off || !sel || !inFlow(m!, sel.a.idx), run: host.pageBreak },
       ];
     }

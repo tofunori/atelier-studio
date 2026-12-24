@@ -572,3 +572,16 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Statut** : corrigé le 2026-12-24. L'essai attend d'avoir ses images avant de juger.
 - **Mesures** (Chromium) : avec une image toutes les 180 ms ou plus, l'ancien essai
   échoue avec 5 images, le nouveau passe. Sans ce retard, le nouveau passe aussi.
+
+### `gallery/tests/e2e/docx_studio.spec.ts` — « accepter une modification loin d'un tableau coupé en deux feuilles… » (projet `webkit-docx`)
+
+- **Vu** : job 159595069852 (PR #317, e2e 1/2), le 2026-12-24.
+- **Symptôme** : `Test timeout of 30000ms exceeded`, sans attente fautive.
+- **Cause** : l'essai. Il ajoutait une quinzaine de lignes une par une, et la page
+  ne relit le disque que toutes les 1,5 s : 21 s d'attente. Sur les 36 passages
+  verts d'avant, depuis le 2026-12-23, il prenait de 25,5 à 29,5 s sur les 30
+  permises, 29,3 s sur main.
+- **Statut** : corrigé le 2026-12-24. Les lignes qui laissent le tableau entier
+  s'ajoutent d'un coup, les dernières une à une.
+- **Mesures** : 26,8 s avant, 10,8 s après dans Chromium ; 25,9 s avant, 12,3 s
+  après dans WebKitGTK.

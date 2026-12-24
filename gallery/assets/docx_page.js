@@ -30,6 +30,10 @@
  *  document fini, sur une page qu'on commence. */
 
 
+/** Ce qu'on demande aux pages ; ce qui manque ne change pas. Marges en points ;
+ *  un numéro toutes les `every` lignes, aucun à 0. */
+
+
 /** Une rangée du menu, comme `showMenu` les lit. */
 
 
@@ -189,6 +193,23 @@ function createDocxPageApi() {
         };
       });
     }
+    /** Les numéros de ligne. Ils vont à tout le document, quelle que soit la portée : partir
+     *  d'ici demanderait une page neuve, et les lignes d'un tableau n'en ont pas. */
+    function lines(m     )         {
+      const all                = { name: "Tout" }, set = pagesOf(m, all).map((p) => p.line_numbers);
+      const row = (label        , ask                                   , is                                      )       => {
+        const on = !!set.length && set.every(is);
+        return { label, on, run: () => { if (!on) host.setup(all, { lines: ask }); } };
+      };
+      return [
+        row("Aucun", { every: 0 }, (l) => !l),
+        row("En continu", { per_page: false }, (l) => l?.restart === "continuous"),
+        row("Repartir à chaque page", { per_page: true }, (l) => l?.restart === "newPage"),
+        { label: "", sep: true },
+        row("Toutes les lignes", { every: 1 }, (l) => l?.count_by === 1),
+        row("Toutes les cinq lignes", { every: 5 }, (l) => l?.count_by === 5),
+      ];
+    }
     function items()         {
       const m = host.model(), sel = host.selection(), off = host.locked() || !m?.page;
       const list = m ? scopes(m, sel) : [{ name: "Tout" }];
@@ -200,6 +221,7 @@ function createDocxPageApi() {
       return [
         ...(off ? [] : [{ label: "Pages", row: [], make: (row             ) => face(row, m , list) }, { label: "", sep: true }]),
         { label: "Marges", icon: host.icon("margins", 14), disabled: off, sub: () => margins(m ) },
+        { label: "Numéros de ligne", icon: host.icon("hash", 14), disabled: off, sub: () => lines(m ) },
         { label: "Saut de page", icon: host.icon("pageBreak", 14), key: "⌘↵", disabled: off || !sel || !inFlow(m , sel.a.idx), run: host.pageBreak },
       ];
     }
