@@ -455,6 +455,35 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   décidait celui-là. L'essai attend maintenant « 2 / 2 ». Réponse du disque
   retenue 0,4 s : 3 échecs sur 3 avant, 0 après.
 
+### `tests/visual/chat-defilement.spec.ts` — « redescendre à la fin reprend le suivi »
+
+- **Vu** : jobs 159316474315 (main ddb75e3) et 159324709620 (PR #312), e2e 1/2,
+  le 2026-12-24.
+- **Symptôme** : le bouton « Revenir à la fin » se voit encore sur 54 ou 55
+  images au lieu d'aucune.
+- **Cause** : un défaut de l'app. Le navigateur arrête la molette à la fin qu'il
+  connaît. Un paragraphe arrivé au même instant pousse cette fin de 41 px, plus
+  que les 32 px qui comptent encore comme « à la fin » : on y était pourtant, et
+  la vue ne suivait plus la réponse.
+- **Statut** : corrigé le 2026-12-24. On se compare à la plus proche des fins que
+  le fil a eues pendant le geste (`src/lib/chat/readerScroll.ts`).
+- **Mesures** : molette donnée à 80 moments de l'écriture, 5 perdues avant, 0
+  après. Un paragraphe toutes les 60 ms, 60 passages : 2 perdues avant, 0 après.
+
+### `tests/visual/chat-activity-dock.spec.ts` — « live activity stays in the transcript tail and shows above the composer at the end »
+
+- **Vu** : au cloud, pas encore sur la CI. 1 échec sur 4 avec quatre essais à la
+  fois, le 2026-12-24 ; 31 sur 32 avec huit, sur le code d'avant comme d'après la
+  correction ci-dessus.
+- **Symptôme** : `animation-name` vaut `none` au lieu de `label-sweep`, ou
+  `.turn-activity-glyph` n'est plus là.
+- **Cause** : dans l'essai. Le banc `#chatbench-livestream` joue un tour à
+  l'heure réelle, et la pensée remplace la phrase animée après 260 ms. Sur une
+  machine chargée, l'essai regarde trop tard.
+- **Statut** : cause identifiée. À corriger en laissant l'essai lancer lui-même
+  l'horloge du banc.
+- **Propriétaire** : le fil du chat (proposé). **Échéance** : à sa reprise.
+
 ### `src/components/BrowserTab.test.tsx` — « importe les favoris de Vivaldi sans doublon et dit combien » (Vitest)
 
 - **Vu** : job 159174210053 (PR #310, `verify`), le 2026-12-24.

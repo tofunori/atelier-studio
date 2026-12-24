@@ -88,8 +88,18 @@ export function attachReaderScroll(
   let selecting = false;
   let pointerX = -1;
   let cancelOther: (() => void) | null = null;
+  const ends: { at: number; top: number }[] = [];
 
   const end = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  /** Les fins que le fil a eues pendant le geste, celle de son début comprise. */
+  const recentEnds = (now: number) => {
+    while (ends.length > 1 && now - ends[1].at > GESTURE_MS) ends.shift();
+    return ends;
+  };
+  /** Ce qu'il reste à descendre : le navigateur arrête la main à la fin qu'il
+   * connaît, et la réponse a pu pousser depuis. */
+  const left = (now: number) =>
+    Math.min(end(), ...recentEnds(now).map((past) => past.top)) - scroller.scrollTop;
   const topOf = (el: HTMLElement) => el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
   const kick = () => { if (!frame) frame = requestAnimationFrame(step); };
   /** La personne agit sur le fil : le suivi attend, sans rien décider. */
@@ -233,6 +243,7 @@ export function attachReaderScroll(
   /** Une rangée ou la vue vient de changer de taille, avant la peinture. */
   const onResize = () => {
     const now = layoutAt = performance.now();
+    recentEnds(now).push({ at: now, top: end() });
     if (opened) { if (!following) keepReading(); reveal(now); }
     if (!following) {
       if (goal == null) keepReading();
@@ -255,7 +266,7 @@ export function attachReaderScroll(
       kick();
     } else if (hand) {
       anchor = pick();
-      if (!selecting && top > lastTop && lastGap - gap >= 1 && gap <= NEAR_END_PX) back();
+      if (!selecting && top > lastTop && lastGap - left(now) >= 1 && left(now) <= NEAR_END_PX) back();
     }
     lastTop = top;
     lastGap = gap;
@@ -297,7 +308,7 @@ export function attachReaderScroll(
     }
     if (across) return;
     if (event.deltaY < 0 || !following) scrolling();
-    if (event.deltaY > 0 && !following && !selecting && end() - scroller.scrollTop <= 1) back();
+    if (event.deltaY > 0 && !following && !selecting && left(now) <= 1) back();
   };
   const onKey = (event: KeyboardEvent) => {
     if (!SCROLL_KEY.test(event.key)
