@@ -448,3 +448,9 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   compte comme vu ; la main sur la page, ou un défilement qui s'en éloigne,
   reprend ce que montre l'écran. L'essai appuie pendant le défilement.
 - **Mesures** : essai livré, 12 passages, 3 à la fois : 12 échecs avant, 0 après.
+- **Vu encore**, le 2026-12-24, toute la suite jouée au cloud sur trois ouvriers :
+  « 1 / 1 » au lieu de « 1 / 2 ». Cette fois la cause est dans l'essai. Il
+  attendait le fichier, pas la page, et s'éloignait avant qu'elle ait reçu la
+  réponse du disque. Elle partait alors vers le passage suivant, et la touche
+  décidait celui-là. L'essai attend maintenant « 2 / 2 ». Réponse du disque
+  retenue 0,4 s : 3 échecs sur 3 avant, 0 après.

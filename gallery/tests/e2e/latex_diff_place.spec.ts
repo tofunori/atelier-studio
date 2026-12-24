@@ -227,6 +227,7 @@ test('latex diff place: Reading mode starts from what it shows, and the key deci
     expect(await place()).toBe(before);
     await page.keyboard.press('Alt+Backspace');
     await expect.poll(() => readFileSync(file, 'utf8')).toBe(agentText([2, 55]));
+    await expect(count, 'la page a pris la décision, et va au passage suivant').toHaveText('2 / 2');
     // Hors de vue, le passage vient d'abord ; la touche suivante le décide, même
     // pendant que la page y va encore.
     await paragraph(12).evaluate((element) => element.scrollIntoView({block: 'center'}));
