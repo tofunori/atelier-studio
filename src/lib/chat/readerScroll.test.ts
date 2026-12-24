@@ -176,6 +176,30 @@ describe("la vue est à qui lit", () => {
     expect(top).toBe(1800);
   });
 
+  it("revenir à la fin la reprend aussi quand un paragraphe y arrive au même instant", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    grow(1, 100);
+    images(60);
+    // La molette s'arrête à la fin peinte ; le paragraphe est déjà dans la page.
+    wheel(300);
+    thread.scrollTop += 300;
+    heights[1] += 41;
+    images(1);
+    expect([following, away]).toEqual([true, false]);
+  });
+
+  it("descendre jusqu'où la fin était il y a un moment n'est pas y revenir", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    grow(1, 100);
+    images(2);
+    grow(1, 500);
+    images(60);
+    scroll(300);
+    expect([following, away]).toEqual([false, true]);
+  });
+
   it("une réponse qui rétrécit jusqu'à la vue ne la reprend pas", () => {
     open([1000, 1000]);
     scroll(-200);

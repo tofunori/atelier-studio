@@ -1,0 +1,234 @@
+// La révision sur les pages du PDF : quand chaque page est cherchée, ce qui est
+// redessiné, et comment un passage amène le PDF. Ce qu'une page montre d'une
+// révision : page_marks.test.mts. Les mêmes gestes dans un vrai navigateur, avec
+// l'éditeur : e2e/latex_pdf_review.spec.ts.
+import test from "node:test";
+import assert from "node:assert/strict";
+import {fileURLToPath} from "node:url";
+import {build} from "esbuild";
+import {JSDOM} from "jsdom";
+import type {Revision, StudioEditor} from "../../src/studio/core/editor_contract";
+import type {PageText} from "../../src/studio/features/latex/sync_words";
+import type {PaintedPage, PdfReader} from "../../src/studio/features/latex/pdf_sync";
+
+type Modules = typeof import("../../src/browser/cm6/passages") & typeof import("../../src/studio/features/latex/pdf_review");
+const compiled = await build({
+  stdin: {
+    contents: ["browser/cm6/passages.ts", "studio/features/latex/pdf_review.ts"].map((name) => `export * from "./${name}";`).join("\n"),
+    resolveDir: fileURLToPath(new URL("../../src", import.meta.url)), loader: "ts",
+  },
+  bundle: true, write: false, format: "esm", platform: "browser"});
+const {Passages, createPdfReview} = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0]!.text).toString("base64")}`) as Modules;
+
+// ── Un PDF de six pages, un paragraphe par page ───────────────────────────────
+
+const PLACES = ["Peyto", "Athabasca", "Saskatchewan", "Bow", "Haig", "Kokanee"];
+const about = (place: string, index: number): string =>
+  `Près du glacier ${place}, la station note la température toutes les ${10 + index} minutes et la caméra regarde le front depuis l'autre rive du lac.`;
+const PAGES = PLACES.map(about), doc = (paragraphs: readonly string[]): string => `${paragraphs.join("\n\n")}\n`;
+/** Le même texte, une caméra remplacée sur chacune de ces pages. */
+const revised = (...pages: number[]): string[] => PAGES.map((text, index) => (pages.includes(index + 1) ? text.replace("la caméra", "un vieux radar") : text));
+const revision = (paragraphs: readonly string[]): Revision => ({base: doc(PAGES), text: doc(paragraphs), passages: new Passages().between(doc(PAGES), doc(paragraphs))});
+
+const HEIGHT = 800, GAP = 20;
+const printed = (page: number, text: string): PageText => {
+  const lines = text.split(" ").reduce<string[]>((all, word) => {
+    if (all.length && all[all.length - 1]!.length + word.length < 60) all[all.length - 1] += ` ${word}`; else all.push(word);
+    return all;
+  }, []);
+  return {page, view: [1, 0, 0, -1, 0, HEIGHT], items: lines.map((str, index) => ({str, transform: [10, 0, 0, 10, 100, HEIGHT - 100 - 12 * index], width: 5 * str.length, height: 10, fontName: "f"}))};
+};
+
+interface Bench {
+  /** Montre cette révision ; null : la referme. */
+  show(revision: Revision | null, current?: number): void;
+  /** Peint une page ; `isStaged` : hors du volet, avant d'y entrer. */
+  paint(page: number, isStaged?: boolean): {element: HTMLElement; done: Promise<void>};
+  review: ReturnType<typeof createPdfReview>;
+  /** Les pages, dans l'ordre où leurs marques sont venues. */
+  drawn: number[];
+  marksOf(element: HTMLElement): string[];
+  /** Ce qu'on a demandé au volet. */
+  moves: string[];
+  opened: number[];
+  scroll(page: number): void;
+  /** Attend que tout soit posé ; ce qui attend plus de `ms` n'est pas venu. */
+  settle(ms?: number): Promise<void>;
+  /** Où SyncTeX place le passage ; null : il n'en sait rien. */
+  place: {at: {page: number; y: number} | null};
+  reads: number[];
+  hold: {read: Promise<void> | null};
+  /** Combien de passages ont été cherchés sur une page. */
+  looks(): number;
+}
+
+function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2, 3, 4, 5, 6)): Bench {
+  const dom = new JSDOM('<div id="right"></div>', {pretendToBeVisual: true}), {document: page, HTMLElement: Element_} = dom.window, right = page.getElementById("right")!;
+  t.after(() => dom.window.close());
+  let now: Revision | null = null, current = 0, top = 0, looks = 0;
+  const numberOf = (element: Element): number => Number((element as HTMLElement).dataset.page);
+  Object.defineProperties(Element_.prototype, {
+    offsetTop: {configurable: true, get(this: HTMLElement) { return (numberOf(this) - 1) * (HEIGHT + GAP); }},
+    offsetHeight: {configurable: true, get: () => HEIGHT},
+  });
+  Object.defineProperties(right, {scrollTop: {get: () => top}, clientHeight: {get: () => HEIGHT}});
+  const drawn: number[] = [], moves: string[] = [], opened: number[] = [], reads: number[] = [], place: Bench["place"] = {at: null}, hold: Bench["hold"] = {read: null};
+  const reader: PdfReader = {
+    pages: PAGES.length, width: () => .5,
+    async read(number) { reads.push(number); await hold.read; return printed(number, paragraphs[number - 1]!); },
+  };
+  const editor = {getReview: () => now, currentPassage: () => current, posFromIndex: () => ({line: 0, ch: 0})} as unknown as StudioEditor;
+  const review = createPdfReview({
+    right, window: dom.window as unknown as Window, getEditor: () => editor, isShown: () => true, upToDate: () => { looks += 1; return false; }, open: (rank) => { opened.push(rank); void review.show(rank); },
+    sync: {reader: () => reader, whereIs: async () => place.at,
+      bring: (number, from, to) => { moves.push(`page ${number}, de ${Math.round(from)} à ${Math.round(to)}`); }, showMarker: (number, y) => moves.push(`bande page ${number}, ${y}`) > 0},
+  });
+  return {
+    review, drawn, moves, opened, place, reads, hold, looks: () => looks,
+    show(next, rank = 0) { now = next; current = rank; review.refresh(); },
+    paint(number, isStaged = false) {
+      const element = page.createElement("div"), append = element.append.bind(element);
+      element.dataset.page = String(number);
+      element.append(page.createElement("canvas"));
+      element.append = (...nodes) => { drawn.push(number); append(...nodes); };
+      if (isStaged) page.body.append(element); else right.append(element);
+      const painted: PaintedPage = {page: number, width: 600, height: HEIGHT, element, reader};
+      return {element, done: review.paint(painted)};
+    },
+    marksOf: (element) => [...element.querySelectorAll<HTMLElement>(".pdf-review > div")].map((passage) => `${passage.dataset.passage}${passage.classList.contains("is-current") ? "*" : ""} ${[...passage.children].map((mark) => mark.className).join(", ")}`),
+    scroll(number) { top = (number - 1) * (HEIGHT + GAP); },
+    settle: (ms = 60) => new Promise((next) => { setTimeout(next, ms); }),
+  };
+}
+
+// ── Quand ─────────────────────────────────────────────────────────────────────
+
+test("la page qu'on voit d'abord, puis les plus proches", async (t) => {
+  const {show, paint, scroll, settle, drawn} = bench(t);
+  scroll(4);
+  for (const page of [1, 2, 3, 4, 5, 6]) paint(page);
+  await settle();
+  assert.deepEqual(drawn, []);
+  show(revision(revised(1, 2, 3, 4, 5, 6)));
+  await settle();
+  assert.deepEqual(drawn, [4, 3, 5, 2, 6, 1]);
+});
+
+test("une feuille qui attend d'entrer dans le volet passe devant, et n'est finie qu'avec ses marques", async (t) => {
+  const {show, paint, settle, drawn, marksOf} = bench(t), now = revision(revised(1, 2, 3, 4, 5, 6));
+  show(now);
+  await settle();
+  for (const page of [1, 2, 3]) paint(page);
+  const {element, done} = paint(6, true);
+  await done;
+  assert.deepEqual(marksOf(element), ["5 pdf-new-words, pdf-line is-changed"]);
+  // Même la première page, qu'on a sous les yeux, passe après elle.
+  assert.equal(drawn.indexOf(6) <= 1, true, drawn.join(" "));
+  // Même au milieu d'un mot : la page paraîtrait nue.
+  const typed = {...now, text: now.text.replace("Près du glacier Bow", "Plus près du glacier Bow")};
+  show({...typed, passages: new Passages().between(typed.base, typed.text)});
+  const later = paint(5, true), asked = performance.now();
+  await later.done;
+  assert.ok(performance.now() - asked < 200, "attend la fin du mot");
+  assert.equal(marksOf(later.element).length, 1);
+});
+
+test("sans révision, une page se finit tout de suite, et rien n'y est lu", async (t) => {
+  const {paint, reads} = bench(t);
+  await paint(1, true).done;
+  assert.deepEqual(reads, []);
+});
+
+test("une lettre tapée ailleurs attend la fin du mot et ne redessine rien ; une décision se voit aussitôt", async (t) => {
+  const {show, paint, settle, marksOf, looks} = bench(t), before = revision(revised(1, 2, 3));
+  show(before);
+  const {element} = paint(2);
+  await settle();
+  assert.deepEqual(marksOf(element), ["1 pdf-new-words, pdf-line is-changed"]);
+  const [mark] = element.querySelector(".pdf-review")!.children;
+  // Une lettre de plus dans un paragraphe d'avant : tout se décale dans la source.
+  const typed = revision(revised(1, 2, 3).map((text, index) => (index ? text : text.replace("un vieux radar", "un très vieux radar"))));
+  assert.equal(typed.passages.length, before.passages.length);
+  const seen = looks();
+  show(typed);
+  await settle(120);
+  assert.equal(looks(), seen);
+  await settle(250);
+  assert.ok(looks() > seen);
+  assert.equal(element.querySelector(".pdf-review")!.children[0], mark);
+  // Le premier passage accepté : les rangs changent, sans attendre.
+  const accepted = typed.text.replace("un très vieux radar", "la caméra");
+  show({base: before.base, text: accepted, passages: new Passages().between(before.base, accepted)});
+  await settle();
+  assert.deepEqual(marksOf(element), ["0* pdf-new-words, pdf-line is-changed"]);
+});
+
+test("une révision remplacée pendant qu'on lit la page n'y laisse rien", async (t) => {
+  const {show, paint, settle, hold, drawn, marksOf} = bench(t);
+  let go = (): void => {};
+  hold.read = new Promise((next) => { go = next; });
+  show(revision(revised(1, 2, 3)));
+  const {element} = paint(1);
+  await settle();
+  // L'agent a tout récrit pendant la lecture du PDF : cette page n'a plus de passage.
+  show(revision(revised(3)));
+  go();
+  await settle();
+  assert.deepEqual([drawn, marksOf(element)], [[], []]);
+});
+
+test("refermer la révision rend la page nue ; une page repeinte ou partie est oubliée", async (t) => {
+  const {show, paint, settle, marksOf, review, drawn} = bench(t);
+  show(revision(revised(1, 2, 3)));
+  const first = paint(1), second = paint(2);
+  await settle();
+  assert.equal(marksOf(first.element).length, 1);
+  show(null);
+  assert.deepEqual([first, second].flatMap(({element}) => marksOf(element)), []);
+  // La deuxième a perdu son image entre-temps : elle ne compte plus.
+  second.element.querySelector("canvas")!.remove();
+  drawn.length = 0;
+  show(revision(revised(1, 2, 3)));
+  await settle();
+  assert.deepEqual(drawn, [1]);
+  assert.equal(review.clickAt(2, 130, 110), false);
+});
+
+// ── D'un côté à l'autre ───────────────────────────────────────────────────────
+
+test("un clic dans la page ouvre son passage, sans que le PDF bouge", async (t) => {
+  const {show, paint, settle, review, opened, moves} = bench(t);
+  show(revision(revised(1, 2, 3)));
+  paint(2);
+  await settle();
+  const line = printed(2, revised(2)[1]!).items.findIndex(({str}) => str!.includes("radar")), y = 100 + 12 * line - 4;
+  const x = 100 + 5 * (printed(2, revised(2)[1]!).items[line]!.str!.indexOf("radar") + 2);
+  assert.equal(review.clickAt(2, x, y), true);
+  // Le filet, à quelques points près ; le reste de la page garde son clic.
+  assert.equal(review.clickAt(2, 86, y), true);
+  assert.equal(review.clickAt(2, 110, 100 + 12 * 20), false);
+  await settle();
+  assert.deepEqual([opened, moves], [[1, 1], []]);
+});
+
+test("un passage amène le PDF : à sa marque, sur la page que SyncTeX indique, sinon à la bande", async (t) => {
+  const {show, paint, settle, review, moves, place, reads} = bench(t, revised(1, 2, 3, 5));
+  show(revision(revised(1, 2, 3, 5, 6)));
+  paint(1); paint(2);
+  await settle();
+  await review.show(1);
+  assert.match(moves.pop()!, /^page 2, /);
+  // Pas encore peinte : la page voisine de celle de SyncTeX le montre.
+  place.at = {page: 4, y: 300};
+  await review.show(3);
+  assert.match(moves.pop()!, /^page 5, /);
+  // Le PDF date d'avant ces mots : la bande, à la bonne hauteur.
+  place.at = {page: 6, y: 212};
+  await review.show(4);
+  assert.equal(moves.pop(), "bande page 6, 212");
+  // Deux touches rapides : seul le dernier passage compte.
+  await Promise.all([review.show(3), review.show(0)]);
+  assert.equal(moves.length, 1);
+  assert.match(moves.pop()!, /^page 1, /);
+  assert.ok(reads.length <= PAGES.length, `relues : ${reads.join(" ")}`);
+});

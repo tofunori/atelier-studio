@@ -50,7 +50,7 @@ export function isBlank(code: number): boolean {
 }
 
 /** Nombre de signes identiques qui se suivent à partir de `a[i]` et de `b[j]`. */
-export function commonRun(a: string, i: number, b: string, j: number): number {
+function commonRun(a: string, i: number, b: string, j: number): number {
   const most = Math.min(a.length - i, b.length - j);
   let run = 0;
   // Par tranches : comparer deux bouts entiers va bien plus vite que signe à signe.
@@ -83,7 +83,7 @@ function wholeLines(a: string, b: string, tail: number): number {
 /** Ce que deux textes ont en commun au début et à la fin, en lignes entières.
  * `least` : le début dont on est sûr. Une ligne ajoutée à côté de sa pareille
  * peut être l'une ou l'autre ; plus haut que `least`, rien n'a bougé. */
-function commonLines(a: string, b: string): {start: number; end: number; least: number} {
+export function commonLines(a: string, b: string): {start: number; end: number; least: number} {
   const run = commonRun(a, 0, b, 0), start = run && a.lastIndexOf("\n", run - 1) + 1;
   const shorter = Math.min(a.length, b.length), tail = commonEnd(a, b, shorter);
   return {start, end: wholeLines(a, b, Math.min(tail, shorter - start)), least: Math.min(start, shorter - wholeLines(a, b, tail))};
@@ -230,14 +230,14 @@ function alignLines(a: string, b: string): TextChange[] {
 }
 
 /** Début de la ligne qui finit en `at`, fin de celle qui y commence. */
-const lineBefore = (text: string, at: number): number => (at < 2 ? 0 : text.lastIndexOf("\n", at - 2) + 1);
-const lineAfter = (text: string, at: number): number => text.indexOf("\n", at) + 1 || text.length;
+export const lineBefore = (text: string, at: number): number => (at < 2 ? 0 : text.lastIndexOf("\n", at - 2) + 1);
+export const lineAfter = (text: string, at: number): number => text.indexOf("\n", at) + 1 || text.length;
 
 /** Des lignes ajoutées, ou retirées, glissent le long de celles qu'elles
  * répètent : on les fait commencer avec un paragraphe. Se juge dans les textes
  * entiers : dans la seule partie comparée, un paragraphe emportait la ligne vide
  * d'après lui, mais celle d'avant quand rien d'autre ne changeait plus loin. */
-export function toParagraphs(changes: readonly TextChange[], a: string, b: string): TextChange[] {
+function toParagraphs(changes: readonly TextChange[], a: string, b: string): TextChange[] {
   const whole = changes.reduce<TextChange[]>(append, []);
   whole.forEach((change, index) => { toParagraph(change, a, b, whole[index - 1], whole[index + 1]); });
   return whole.reduce<TextChange[]>(append, []);
@@ -283,36 +283,6 @@ function toParagraph(change: TextChange, a: string, b: string, previous?: TextCh
 
 /** Un écart par lignes, et les deux textes qu'il sépare. */
 export interface LineDiff { a: string; b: string; changes: readonly TextChange[] }
-
-/** `diffLines`, repris d'un écart voisin : l'un des deux textes, ou les deux,
- * viennent de changer à un endroit (un passage accepté ou refusé). Seul cet
- * endroit est relu, et les autres passages restent tels qu'ils étaient. */
-export function followLines(known: LineDiff, a: string, b: string): LineDiff {
-  const keptA = known.a === a ? null : commonLines(known.a, a), keptB = known.b === b ? null : commonLines(known.b, b);
-  if (!keptA && !keptB) return known;
-  // Une retouche qui touche un passage peut le défaire : il se relit avec elle.
-  const before = (c: TextChange): boolean => (!keptA || c.toA < keptA.least) && (!keptB || c.toB < keptB.least);
-  const after = (c: TextChange): boolean => (!keptA || c.fromA > known.a.length - keptA.end) && (!keptB || c.fromB > known.b.length - keptB.end);
-  const all = known.changes;
-  let head = 0, tail = all.length;
-  while (head < all.length && before(all[head]!)) head++;
-  while (tail > head && after(all[tail - 1]!)) tail--;
-  const byA = a.length - known.a.length, byB = b.length - known.b.length;
-  const moved = (c: TextChange, moveA: number, moveB: number): TextChange =>
-    ({fromA: c.fromA + moveA, toA: c.toA + moveA, fromB: c.fromB + moveB, toB: c.toB + moveB});
-  const touch = (left?: TextChange, right?: TextChange): boolean => !!left && !!right && left.toA === right.fromA && left.toB === right.fromB;
-  for (;;) {
-    const last = all[head - 1], next = all[tail] && moved(all[tail]!, byA, byB);
-    const fromA = last ? last.toA : 0, fromB = last ? last.toB : 0;
-    const fresh = alignLines(a.slice(fromA, next?.fromA), b.slice(fromB, next?.fromB)).map((c) => moved(c, fromA, fromB));
-    fresh.forEach((change, index) => { toParagraph(change, a, b, fresh[index - 1] ?? last, fresh[index + 1] ?? next); });
-    // Un passage neuf qui en touche un autre peut le défaire (un paragraphe
-    // rendu à côté de son retrait) : ils se relisent ensemble.
-    if (touch(last, fresh[0])) { head--; continue; }
-    if (touch(fresh[fresh.length - 1], next)) { tail++; continue; }
-    return {a, b, changes: [...fresh, ...all.slice(tail).map((c) => moved(c, byA, byB))].reduce(append, all.slice(0, head))};
-  }
-}
 
 const SENTENCE_END = /^[.!?…]$/;
 
@@ -366,7 +336,12 @@ export function diffTokens(a: string, b: string): TextChange[] {
  * réécrits (« le », une virgule) ne les séparent pas. */
 function diffBlock(a: string, b: string): TextChange[] {
   const ta = tokenize(a), tb = tokenize(b);
-  const raw = diffLists(ta, tb);
+  const merged = withoutIslands(diffLists(ta, tb), ta, tb);
+  settle(merged, ta, tb, cutQuality);
+  return toOffsets(merged, offsets(ta), offsets(tb));
+}
+
+function withoutIslands(raw: readonly TextChange[], ta: readonly string[], tb: readonly string[], island?: (gap: string) => boolean): TextChange[] {
   const words = (list: readonly string[], from: number, to: number): number => {
     let n = 0;
     for (let k = from; k < to; k++) if (countWords(list[k]!)) n++;
@@ -377,31 +352,52 @@ function diffBlock(a: string, b: string): TextChange[] {
   for (const change of raw) {
     const last = merged[merged.length - 1];
     if (last) {
-      const common = words(ta, last.toA, change.fromA);
+      const common = words(ta, last.toA, change.fromA), gap = ta.slice(last.toA, change.fromA);
       const small = Math.min(size(last), size(change));
-      const touching = common === 0 && ta.slice(last.toA, change.fromA).join("").length <= 2 && !ta.slice(last.toA, change.fromA).includes("\n");
-      if ((touching && small > 0) || (common > 0 && common * 3 <= small)) {
+      const touching = common === 0 && gap.join("").length <= 2 && !gap.includes("\n");
+      if ((touching && small > 0) || (common > 0 && common * 3 <= small) || island?.(gap.join(""))) {
         last.toA = change.toA; last.toB = change.toB;
         continue;
       }
     }
     merged.push({...change});
   }
+  return merged;
+}
+
+const PHRASE = /\\(?:[A-Za-z@]+\*?|[^A-Za-z@\s])|[\p{L}\p{N}]+|\s+|[^]/gu;
+
+/** Écart mot à mot de deux phrases. Un blanc en vaut un autre : une ligne
+ * recoupée ailleurs n'a rien changé. Un nombre ou une accolade seuls entre deux
+ * retouches ne sont pas des repères (« 2.3 m$^{-2}$ » devenu « \SI{2.3}{\metre} »). */
+export function diffPhrase(a: string, b: string): TextChange[] {
+  const ta = a.match(PHRASE) ?? [], tb = b.match(PHRASE) ?? [];
+  const same = (list: readonly string[]): string[] => list.map((token) => (isBlank(token.charCodeAt(0)) ? " " : token));
+  const merged = withoutIslands(diffLists(same(ta), same(tb)), ta, tb, (gap) => !/\p{L}/u.test(gap) && (/\d/.test(gap) || !/\s/.test(gap)));
   settle(merged, ta, tb, cutQuality);
   return toOffsets(merged, offsets(ta), offsets(tb));
 }
 
 /** Fin de phrase, ligne vide, ligne qui commence par une commande ou un
- * commentaire, ou ligne faite d'une seule commande (`\centering`) : la phrase
+ * commentaire. Et la fin d'une ligne qui n'est que commandes (`\centering`,
+ * `\section{…}\label{…}`), que commentaire, ou qui ferme une formule : la phrase
  * écrite dessous n'est pas la sienne. Le retrait d'une ligne reste avec elle. */
-const SENTENCE_BREAK = /[.!?…]["'”’»)\]}]*(?:(?:[^\S\n]*\n)+|[^\S\n]+)|\n(?:[^\S\n]*\n)+|\n(?=[^\S\n]*[\\%])|^[^\S\n]*\\[a-zA-Z@]+\*?(?:\[[^\]\n]*\]|\{[^{}\n]*\})*(?:[^\S\n]*\n)+/gm;
+const COMMAND = String.raw`\\[a-zA-Z@]+\*?(?:\[[^\]\n]*\]|\{[^{}\n]*(?:\{[^{}\n]*\}[^{}\n]*)*\})*[^\S\n]*`;
+const SENTENCE_BREAK = new RegExp([
+  String.raw`[.!?…]["'”’»)\]}]*(?:(?:[^\S\n]*\n)+|[^\S\n]+)`,
+  String.raw`\n(?:[^\S\n]*\n)+`,
+  String.raw`\n(?=[^\S\n]*[\\%])`,
+  String.raw`^[^\S\n]*(?:(?:${COMMAND})+(?:%[^\n]*)?|%[^\n]*)\n(?:[^\S\n]*\n)*`,
+  String.raw`\\\][^\S\n]*\n(?:[^\S\n]*\n)*`,
+].join("|"), "gm");
 /** « et al. », « Fig. » : ce point-là ne finit pas la phrase. */
 const ABBREVIATION = /\b(?:al|cf|ca|vs|Fig|Figs|Eq|Eqs|Sect|Tab|No|Dr|e\.g|i\.e)$/;
 const PARAGRAPH_BREAK = /\n(?:[^\S\n]*\n)+/g;
+const LINE_BREAK = /\n/g;
 
 /** Débuts des morceaux, 0 et la fin du texte compris. `known` : un texte voisin
  * déjà découpé, dont le début et la fin se reprennent tels quels. */
-function bounds(text: string, breaks: RegExp, known?: {text: string; at: readonly number[]}): number[] {
+export function bounds(text: string, breaks: RegExp, known?: {text: string; at: readonly number[]}): number[] {
   let out = [0], tail = Infinity, rank = 0;
   const by = known ? text.length - known.text.length : 0;
   if (known) {
@@ -444,10 +440,15 @@ export function paragraphBounds(text: string): readonly number[] {
   return bounds(text, PARAGRAPH_BREAK);
 }
 
+/** Débuts de ligne, 0 et la fin du texte compris. */
+export function lineBounds(text: string): readonly number[] {
+  return bounds(text, LINE_BREAK);
+}
+
 /** Au-delà, on ne cherche plus d'où vient chaque morceau. */
 const MAX_PAIRS = 20_000;
 /** Part de mots communs à partir de laquelle deux morceaux sont le même. */
-const SAME_PARAGRAPH = 0.3, SAME_SENTENCE = 0.4;
+const SAME_PARAGRAPH = 0.3, SAME_SENTENCE = 0.4, SAME_HALF = 0.6;
 
 /** Mots que deux phrases ont en commun, dans le même ordre. */
 function sharedWords(a: readonly string[], b: readonly string[]): number {
@@ -459,9 +460,14 @@ function sharedWords(a: readonly string[], b: readonly string[]): number {
   return above[b.length]!;
 }
 
+type Pair = [number, number];
+/** Mots que deux morceaux, donnés par leur rang, ont en commun ; 0 s'ils ne se
+ * ressemblent pas assez. */
+type Common = (i: number, j: number) => number;
+
 /** Paires de morceaux qui se correspondent, dans l'ordre : celles qui gardent
- * ensemble le plus de mots. */
-function pairUp(a: readonly string[], b: readonly string[], threshold: number): Array<[number, number]> {
+ * ensemble le plus de mots. `alike` écarte d'avance ce qui ne se compare pas. */
+export function pairUp(a: readonly string[], b: readonly string[], threshold: number, alike?: (i: number, j: number) => boolean): Pair[] {
   const listsA = a.map((text) => text.match(WORDS) ?? []), listsB = b.map((text) => text.match(WORDS) ?? []);
   const bag = (words: readonly string[]): Map<string, number> => {
     const out = new Map<string, number>();
@@ -469,7 +475,8 @@ function pairUp(a: readonly string[], b: readonly string[], threshold: number): 
     return out;
   };
   const bagsA = listsA.map(bag), bagsB = listsB.map(bag);
-  const common = (i: number, j: number): number => {
+  const common: Common = (i, j) => {
+    if (alike && !alike(i, j)) return 0;
     const total = listsA[i]!.length + listsB[j]!.length;
     if (a[i] === b[j]) return Math.max(1, total / 2) + 0.5;
     let shared = 0;
@@ -479,10 +486,14 @@ function pairUp(a: readonly string[], b: readonly string[], threshold: number): 
     if (shared && total <= 160 && 2 * shared >= threshold * total) shared = sharedWords(listsA[i]!, listsB[j]!);
     return shared && 2 * shared >= threshold * total ? shared : 0;
   };
-  const width = b.length + 1;
-  const best = new Float64Array((a.length + 1) * width), kept = new Float64Array((a.length + 1) * width);
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
+  return a.length * b.length > MAX_PAIRS ? pairFar(bagsA, bagsB, common) : pairAll(a.length, b.length, common);
+}
+
+function pairAll(n: number, m: number, common: Common): Pair[] {
+  const width = m + 1;
+  const best = new Float64Array((n + 1) * width), kept = new Uint8Array((n + 1) * width);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
       const here = i * width + j, value = common(i, j);
       const paired = value ? value + best[here + width + 1]! : 0;
       const skipped = Math.max(best[here + width]!, best[here + 1]!);
@@ -490,12 +501,69 @@ function pairUp(a: readonly string[], b: readonly string[], threshold: number): 
       kept[here] = value && paired >= skipped ? 1 : 0;
     }
   }
-  const pairs: Array<[number, number]> = [];
-  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+  const pairs: Pair[] = [];
+  for (let i = 0, j = 0; i < n && j < m;) {
     const here = i * width + j;
     if (kept[here]) { pairs.push([i, j]); i++; j++; }
     else if (best[here + width]! >= best[here + 1]!) i++;
     else j++;
+  }
+  return pairs;
+}
+
+type Bag = ReadonlyMap<string, number>;
+/** Un mot vu plus souvent ne dit plus de quel morceau il vient. */
+const MAX_PLACES = 8;
+
+/** Pour chaque morceau de `a`, ceux de `b` qui partagent le plus de ses mots rares. */
+export function likely(a: readonly Bag[], b: readonly Bag[]): number[][] {
+  const where = new Map<string, number[]>();
+  b.forEach((bag, j) => {
+    for (const word of bag.keys()) {
+      const places = where.get(word);
+      if (places) places.push(j); else where.set(word, [j]);
+    }
+  });
+  return a.map((bag) => {
+    const votes = new Map<number, number>();
+    for (const word of bag.keys()) {
+      const places = where.get(word) ?? [];
+      if (places.length <= MAX_PLACES) for (const j of places) votes.set(j, (votes.get(j) ?? 0) + 1 / places.length);
+    }
+    return [...votes].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([j]) => j);
+  });
+}
+
+/** Un chapitre entier revu : trop de paires pour les comparer toutes. Les mots
+ * rares disent lesquelles valent la peine, on garde la suite la plus riche,
+ * puis les trous qui restent se lisent en entier. */
+function pairFar(a: readonly Bag[], b: readonly Bag[], common: Common): Pair[] {
+  const found: Array<{i: number; j: number; total: number; before: number}> = [];
+  // Le meilleur total déjà atteint avant chaque rang de `b` (arbre de Fenwick).
+  const reached = new Int32Array(b.length + 2).fill(-1);
+  const bestBefore = (j: number): number => {
+    let best = -1;
+    for (let k = j; k > 0; k -= k & -k) if (reached[k]! >= 0 && (best < 0 || found[reached[k]!]!.total > found[best]!.total)) best = reached[k]!;
+    return best;
+  };
+  likely(a, b).forEach((candidates, i) => {
+    const fresh = candidates.flatMap((j) => {
+      const value = common(i, j), before = value ? bestBefore(j) : -1;
+      return value ? [{i, j, total: value + (before < 0 ? 0 : found[before]!.total), before}] : [];
+    });
+    for (const pair of fresh) {
+      const rank = found.push(pair) - 1;
+      for (let k = pair.j + 1; k < reached.length; k += k & -k) if (reached[k]! < 0 || found[reached[k]!]!.total < pair.total) reached[k] = rank;
+    }
+  });
+  const chain: Pair[] = [];
+  for (let rank = bestBefore(b.length); rank >= 0; rank = found[rank]!.before) chain.push([found[rank]!.i, found[rank]!.j]);
+  const pairs: Pair[] = [];
+  let i = 0, j = 0;
+  for (const [x, y] of [...chain.reverse(), [a.length, b.length] as Pair]) {
+    if ((x - i) * (y - j) <= MAX_PAIRS) for (const [k, l] of pairAll(x - i, y - j, (k, l) => common(i + k, j + l))) pairs.push([i + k, j + l]);
+    if (x < a.length) pairs.push([x, y]);
+    i = x + 1; j = y + 1;
   }
   return pairs;
 }
@@ -529,27 +597,71 @@ function faceToFace(a: string, b: string, breaks: RegExp, threshold: number, inP
   return out;
 }
 
+/** Compare de plus près chacun de ces blocs. */
+function closer(blocks: readonly TextChange[], a: string, b: string, compare: Compare): TextChange[] {
+  return blocks.flatMap(({fromA, toA, fromB, toB}) => compare(a.slice(fromA, toA), b.slice(fromB, toB)).map((c) =>
+    ({fromA: fromA + c.fromA, toA: fromA + c.toA, fromB: fromB + c.fromB, toB: fromB + c.toB})));
+}
+
 /** Compare de plus près, un à un, les morceaux qui se font face. */
-export function compareFacing(facing: readonly Facing[], a: string, b: string, closer: Compare): TextChange[] {
-  return facing.flatMap(({closer: again, ...whole}) => {
-    const {fromA, toA, fromB, toB} = whole;
-    return again ? closer(a.slice(fromA, toA), b.slice(fromB, toB)).map((c) =>
-      ({fromA: fromA + c.fromA, toA: fromA + c.toA, fromB: fromB + c.fromB, toB: fromB + c.toB})) : [whole];
-  });
+function compareFacing(facing: readonly Facing[], a: string, b: string, compare: Compare): TextChange[] {
+  return facing.flatMap(({closer: again, ...whole}) => (again ? closer([whole], a, b, compare) : [whole]));
 }
 
 const diffSentences: Compare = (a, b) => {
   const facing = faceToFace(a, b, SENTENCE_BREAK, SAME_SENTENCE, false);
-  return facing ? compareFacing(facing, a, b, diffBlock) : diffBlock(a, b);
+  return facing ? compareFacing(regrouped(facing, a, b), a, b, diffBlock) : diffBlock(a, b);
 };
 const diffParagraphs: Compare = (a, b) => {
   const facing = facingParagraphs(a, b);
-  return facing ? compareFacing(facing, a, b, diffSentences) : diffBlock(a, b);
+  return facing ? compareFacing(regrouped(facing, a, b), a, b, diffSentences) : diffBlock(a, b);
 };
+
+/** Un paragraphe ou une phrase coupés en deux, ou deux réunis en un, se comparent
+ * ensemble. Sinon la moitié sans pareil se lit ajoutée d'un côté et retirée de
+ * l'autre, alors que seule une ligne vide ou un point a changé. */
+function regrouped(facing: readonly Facing[], a: string, b: string): Facing[] {
+  const out: Facing[] = [];
+  for (const here of facing) {
+    const last = out[out.length - 1];
+    if (last && last.closer !== here.closer && last.toA === here.fromA && last.toB === here.fromB) {
+      const [alone, pair] = last.closer ? [here, last] : [last, here];
+      const isB = alone.fromA === alone.toA;
+      if (isB || alone.fromB === alone.toB) {
+        const half = isB ? b.slice(alone.fromB, alone.toB) : a.slice(alone.fromA, alone.toA);
+        const was = a.slice(pair.fromA, pair.toA), is = b.slice(pair.fromB, pair.toB);
+        if (isRest(half, isB ? was : is, isB ? is : was)) { out[out.length - 1] = {fromA: last.fromA, toA: here.toA, fromB: last.fromB, toB: here.toB, closer: true}; continue; }
+      }
+    }
+    out.push(here);
+  }
+  return out;
+}
+
+/** Ce morceau et `part` font-ils `whole` à eux deux ? Il peut avoir gagné, ou
+ * perdu, des phrases au passage. */
+function isRest(half: string, whole: string, part: string): boolean {
+  const words = half.match(WORDS) ?? [];
+  // Trop peu de mots pour le dire (`$$`, `\]`) : `whole` commence ou finit par lui.
+  if (words.length < 3) {
+    const held = (text: string): boolean => text.trim().startsWith(half.trim()) || text.trim().endsWith(half.trim());
+    return !!half.trim() && held(whole) && !held(part);
+  }
+  const left = new Map<string, number>();
+  for (const word of whole.match(WORDS) ?? []) left.set(word, (left.get(word) ?? 0) + 1);
+  for (const word of part.match(WORDS) ?? []) left.set(word, (left.get(word) ?? 0) - 1);
+  let missing = 0, found = 0;
+  for (const count of left.values()) missing += Math.max(count, 0);
+  for (const word of words) {
+    const count = left.get(word) ?? 0;
+    if (count > 0) { found++; left.set(word, count - 1); }
+  }
+  return found > 2 && found >= Math.min(words.length, missing) * SAME_HALF;
+}
 
 /** Les paragraphes changés, chacun en face de celui dont il vient ; `null` s'il
  * y en a trop pour chercher. */
-export function facingParagraphs(a: string, b: string): Facing[] | null {
+function facingParagraphs(a: string, b: string): Facing[] | null {
   return faceToFace(a, b, PARAGRAPH_BREAK, SAME_PARAGRAPH, true);
 }
 
@@ -574,13 +686,8 @@ function trim(changes: readonly TextChange[], a: string, b: string): TextChange[
   return out.filter((c) => c.toA > c.fromA || c.toB > c.fromB);
 }
 
-/** Passages changés, en lignes entières. Des lignes vides restées en place
- * entre deux d'entre eux ne disent pas quel paragraphe est devenu lequel : ils
- * n'en font qu'un. */
-export function diffBlocks(a: string, b: string, lines: readonly TextChange[] = diffLines(a, b)): TextChange[] {
-  return joined(lines, a);
-}
-
+/** Des lignes vides restées en place entre deux changements ne disent pas quel
+ * paragraphe est devenu lequel : ils n'en font qu'un. */
 function joined(changes: readonly TextChange[], a: string): TextChange[] {
   const out: TextChange[] = [];
   for (const change of changes) {
@@ -594,7 +701,7 @@ function joined(changes: readonly TextChange[], a: string): TextChange[] {
 /** Les mêmes passages, étendus aux paragraphes qu'ils entament. Deux figures
  * ont des lignes en commun (`\centering`) qui ne disent pas laquelle est
  * devenue l'autre : c'est tout le paragraphe qui le dit. */
-export function changedParagraphs(lines: readonly TextChange[], a: string, b: string): TextChange[] {
+function changedParagraphs(lines: readonly TextChange[], a: string, b: string): TextChange[] {
   const written = (text: string, from: number, to: number): boolean => from < to && !!text.slice(from, to).trim();
   return joined(lines.map((change, index) => {
     const {fromA, toA, fromB, toB} = change;
@@ -611,10 +718,14 @@ export function changedParagraphs(lines: readonly TextChange[], a: string, b: st
 
 /** Écart mot à mot de deux textes. */
 export function diffWords(a: string, b: string): TextChange[] {
-  return changedParagraphs(diffLines(a, b), a, b).flatMap((block) => {
-    const before = a.slice(block.fromA, block.toA), after = b.slice(block.fromB, block.toB);
-    return trim(diffParagraphs(before, after), before, after).map((c) => ({
-      fromA: block.fromA + c.fromA, toA: block.fromA + c.toA, fromB: block.fromB + c.fromB, toB: block.fromB + c.toB,
-    }));
+  return closer(changedParagraphs(diffLines(a, b), a, b), a, b, (before, after) => trim(diffParagraphs(before, after), before, after));
+}
+
+/** Écart de deux textes de code : des lignes entières, avec leur retrait et leur
+ * saut de ligne, et le mot à mot dans celles qui viennent l'une de l'autre. */
+export function diffCode(a: string, b: string): TextChange[] {
+  return closer(diffLines(a, b), a, b, (before, after) => {
+    const facing = faceToFace(before, after, LINE_BREAK, SAME_SENTENCE, false);
+    return facing ? compareFacing(regrouped(facing, before, after), before, after, diffTokens) : [{fromA: 0, toA: before.length, fromB: 0, toB: after.length}];
   });
 }

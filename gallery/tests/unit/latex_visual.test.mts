@@ -1,35 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {columnAligns, displayMathSource, expandMacros, formatCitation, formatReference, imageCandidates, parseTabular, plainCaption, richInline} from '../../src/browser/cm6/latex_visual.ts';
+import {chipText, columnAligns, displayMathSource, expandMacros, formatCitation, formatReference, imageCandidates, parseTabular, plainCaption, richInline} from '../../src/browser/cm6/latex_visual.ts';
 
 const context = {
   citations: {ren2021: {label: 'Ren et al., 2021', title: 'Anisotropy'}, smith2020: {label: 'Smith, 2020'}},
   references: {'fig:trend': '3', 'eq:main': '1', 'sec:data': '2.1'},
 };
 
+const citation = (...args: [command: string, notes: string[], keys: string[]]) => chipText(formatCitation(...args, context));
+const reference = (command: string, key: string, known: Parameters<typeof formatReference>[2] = context) => chipText(formatReference(command, key, known).pieces);
+
 test('citations follow natbib: parentheses, notes inside, textual form without', () => {
-  assert.equal(formatCitation('\\citep', [], ['ren2021', ' smith2020'], context).text, '(Ren et al., 2021; Smith, 2020)');
-  assert.equal(formatCitation('\\citep', ['p.~3'], ['ren2021'], context).text, '(Ren et al., 2021, p. 3)');
-  assert.equal(formatCitation('\\citep', ['see', 'ch. 2'], ['ren2021'], context).text, '(see Ren et al., 2021, ch. 2)');
-  assert.equal(formatCitation('\\citet', [], ['smith2020'], context).text, 'Smith, 2020');
-  assert.equal(formatCitation('\\textcite', [], ['smith2020'], context).text, 'Smith, 2020');
+  assert.equal(citation('\\citep', [], ['ren2021', ' smith2020']), '(Ren et al., 2021; Smith, 2020)');
+  assert.equal(citation('\\citep', ['p.~3'], ['ren2021']), '(Ren et al., 2021, p. 3)');
+  assert.equal(citation('\\citep', ['see', 'ch. 2'], ['ren2021']), '(see Ren et al., 2021, ch. 2)');
+  assert.equal(citation('\\citet', [], ['smith2020']), 'Smith, 2020');
+  assert.equal(citation('\\textcite', [], ['smith2020']), 'Smith, 2020');
+  assert.equal(citation('\\cite', [], ['nobody1999']), '(nobody1999)', 'an unknown key stays readable');
 });
 
-test('unknown citation keys stay readable and say why in the tooltip', () => {
-  const {text, title} = formatCitation('\\cite', [], ['nobody1999'], context);
-  assert.equal(text, '(nobody1999)');
-  assert.match(title, /non résolue : nobody1999/);
+test('each key of a chip keeps its own place', () => {
+  assert.deepEqual(formatCitation('\\citep', ['see', ''], ['ren2021', ' smith2020'], context),
+    ['(see ', {key: 'ren2021', text: 'Ren et al., 2021'}, '; ', {key: 'smith2020', text: 'Smith, 2020'}, ')']);
+  assert.deepEqual(formatReference('\\cref', 'fig:trend, eq:none', context),
+    {pieces: [{key: 'fig:trend', text: 'fig. 3'}, ', ', {key: 'eq:none', text: 'eq:none'}], resolved: false});
 });
 
 test('references use the compiled numbers, with the key as fallback', () => {
-  assert.deepEqual(formatReference('\\ref', 'fig:trend', context), {text: '3', title: 'fig:trend', resolved: true});
-  assert.equal(formatReference('\\eqref', 'eq:main', context).text, '(1)');
-  assert.equal(formatReference('\\cref', 'fig:trend', context).text, 'fig. 3');
-  assert.equal(formatReference('\\Cref', 'sec:data', context).text, 'Sec. 2.1');
-  assert.equal(formatReference('\\cref', 'thm:one', {references: {'thm:one': '4'}}).text, '4');
-  const missing = formatReference('\\ref', 'fig:none', context);
-  assert.equal(missing.text, 'fig:none');
-  assert.equal(missing.resolved, false);
+  assert.deepEqual(formatReference('\\ref', 'fig:trend', context), {pieces: [{key: 'fig:trend', text: '3'}], resolved: true});
+  assert.equal(reference('\\eqref', 'eq:main'), '(1)');
+  assert.equal(reference('\\cref', 'fig:trend'), 'fig. 3');
+  assert.equal(reference('\\Cref', 'sec:data'), 'Sec. 2.1');
+  assert.equal(reference('\\cref', 'thm:one', {references: {'thm:one': '4'}}), '4');
+  assert.deepEqual(formatReference('\\ref', 'fig:none', context), {pieces: [{key: 'fig:none', text: 'fig:none'}], resolved: false});
 });
 
 test('display math drops labels and wraps multi-line environments for KaTeX', () => {

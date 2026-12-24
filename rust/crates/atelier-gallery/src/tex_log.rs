@@ -35,6 +35,27 @@ pub struct Issue {
     /// pour un fichier de la distribution TeX.
     pub file: Option<String>,
     pub line: Option<u32>,
+    pub context: Context,
+}
+
+/// Ce que TeX tenait en s'arrêtant : de quoi retrouver le mot en cause.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    /// Début de la ligne, jusqu'à l'arrêt.
+    pub read: Option<String>,
+    /// Texte pris en entier avant d'être composé (une note, une légende), lui
+    /// aussi jusqu'à l'arrêt ; ou celui d'une ligne trop longue.
+    pub held: Option<String>,
+    /// Argument dont la fin manque.
+    pub runaway: Option<String>,
+}
+
+/// Ce qu'une compilation laisse à lire.
+#[derive(Default)]
+pub struct Compile {
+    pub issues: Vec<Issue>,
+    /// Fichiers que TeX a ouverts, dans l'ordre.
+    pub opened: Vec<String>,
 }
 
 impl Issue {
@@ -44,6 +65,7 @@ impl Issue {
             message: message.into(),
             file: None,
             line: None,
+            context: Context::default(),
         }
     }
 
@@ -52,6 +74,11 @@ impl Issue {
             self.file = Some(file);
             self.line = Some(line);
         }
+        self
+    }
+
+    fn within(mut self, context: Context) -> Self {
+        self.context = context;
         self
     }
 }
@@ -75,22 +102,37 @@ static COMMAND: LazyLock<Regex> = LazyLock::new(|| pattern(r"\\(?:[A-Za-z@]+|.)"
 static BIBTEX: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(.*)---line (\d+) of file (.+)$"));
 static BIBER_SOURCE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"Found BibTeX data source '(.+)'$"));
+/// `\include` d'un fichier absent : TeX continue sans lui.
+static NO_FILE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^No file (.+\.tex)\.$"));
+/// `(\end occurred inside a group at level 1)`, `(\end occurred when \iftrue on
+/// line 7 was incomplete)` : quelque chose n'a jamais été refermé.
+static LEFT_OPEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\((\\end occurred .+)\)\s*$"));
 static BIBER_SYNTAX: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^BibTeX subsystem: .+?, line (\d+), (.*)$"));
 
+/// Début du message qui nomme une bibliographie absente.
+pub const NO_BIBLIOGRAPHY: &str = "Bib file not found: ";
+
 /// Problèmes de la compilation de `root`, erreurs d'abord. `output` est ce que
 /// latexmk ou tectonic a affiché. Un échec en nomme toujours au moins une.
-pub fn read_compile(root: &Path, output: &str, latexmk: bool, failed: bool) -> Vec<Issue> {
+pub fn read_compile(root: &Path, output: &str, latexmk: bool, failed: bool) -> Compile {
     let dir = root.parent().unwrap_or_else(|| Path::new("."));
-    let mut issues = if latexmk {
+    let mut compile = if latexmk {
         match transcript(root, dir, output) {
             Some(log) => read_transcript(&log, dir),
             // Pas de transcription : l'affichage a la même forme.
             None => read_transcript(output.as_bytes(), dir),
         }
     } else {
-        read_tectonic(output, dir)
+        Compile {
+            issues: read_tectonic(output, dir),
+            opened: Vec::new(),
+        }
     };
+    let issues = &mut compile.issues;
+    if latexmk {
+        issues.extend(missing_bibliographies(output));
+    }
     if failed {
         let logs = failed_rules(output)
             .into_iter()
@@ -102,7 +144,8 @@ pub fn read_compile(root: &Path, output: &str, latexmk: bool, failed: bool) -> V
             issues.push(Issue::new(Severity::Error, failure(output)));
         }
     }
-    sorted(issues)
+    compile.issues = sorted(compile.issues);
+    compile
 }
 
 /// Ce que TeX a écrit à sa dernière passe. Il dit où (`Transcript written on
@@ -115,6 +158,24 @@ fn transcript(root: &Path, dir: &Path, output: &str) -> Option<Vec<u8>> {
         .find_map(|line| line.strip_prefix("Transcript written on "))
         .map(|name| dir.join(name.trim_end().trim_end_matches('.').trim_matches('"')));
     fs::read(written.unwrap_or_else(|| root.with_extension("log"))).ok()
+}
+
+/// Bibliographies que latexmk a cherchées en vain. Il n'en fait pas une
+/// erreur : le PDF sort sans elles.
+fn missing_bibliographies(output: &str) -> Vec<Issue> {
+    let mut lines = output.lines();
+    let mut names = Vec::new();
+    while lines.any(|line| line.starts_with("Bib file(s) not found in search path")) {
+        for name in lines.by_ref().map_while(|line| line.strip_prefix("  ")) {
+            if !names.contains(&name.trim()) {
+                names.push(name.trim());
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| Issue::new(Severity::Warning, format!("{NO_BIBLIOGRAPHY}{name}")))
+        .collect()
 }
 
 /// Échec que ni TeX ni la bibliographie n'expliquent : ce qu'en dit latexmk.
@@ -193,6 +254,8 @@ impl<'a> Folder<'a> {
 struct Reading<'a> {
     folder: Folder<'a>,
     open: Vec<String>,
+    /// Tous, refermés ou non.
+    opened: Vec<String>,
     /// Une parenthèse a refermé plus que ce qui était ouvert.
     lost: bool,
 }
@@ -222,6 +285,7 @@ impl Reading<'_> {
             };
             match name {
                 Some((name, length)) => {
+                    self.opened.push(name.clone());
                     self.open.push(name);
                     at += length;
                 }
@@ -285,14 +349,16 @@ fn begins_anew(line: &[u8]) -> bool {
 }
 
 /// Problèmes de la transcription `log` d'un document compilé dans `dir`.
-fn read_transcript(log: &[u8], dir: &Path) -> Vec<Issue> {
+fn read_transcript(log: &[u8], dir: &Path) -> Compile {
     let lines = whole_lines(log);
     let mut reading = Reading {
         folder: Folder::new(dir),
         open: Vec::new(),
+        opened: Vec::new(),
         lost: false,
     };
     let mut issues: Vec<Issue> = Vec::new();
+    let mut runaway: Option<String> = None;
     // Erreur annoncée sans lieu (« File `x.tex' not found ») : l'arrêt qui
     // suit le donne.
     let mut homeless: Option<usize> = None;
@@ -314,10 +380,18 @@ fn read_transcript(log: &[u8], dir: &Path) -> Vec<Issue> {
                 continue;
             }
             let message = whole_message(message, &lines, &mut index);
-            let after = after_context(&lines, index).map(|(_, after)| after);
             let message = with_command(message, lines.get(index));
-            issues.push(Issue::new(Severity::Error, message).at(Some(place)));
-            index = after.unwrap_or(index);
+            let stop = stopped(&lines, index).unwrap_or_default();
+            index = stop.after.max(index);
+            let context = Context {
+                runaway: runaway.take(),
+                ..stop.context
+            };
+            issues.push(
+                Issue::new(Severity::Error, message)
+                    .at(Some(place))
+                    .within(context),
+            );
             continue;
         }
         if let Some(message) = line.strip_prefix("! ") {
@@ -345,12 +419,25 @@ fn read_transcript(log: &[u8], dir: &Path) -> Vec<Issue> {
                 continue;
             }
             let message = whole_message(message, &lines, &mut index);
-            let context = after_context(&lines, index);
             let message = with_command(message, lines.get(index));
-            let place = context.and_then(|(at, _)| reading.here(at));
+            let stop = stopped(&lines, index).unwrap_or_default();
+            index = stop.after.max(index);
+            let place = reading.here(stop.line);
             homeless = place.is_none().then_some(issues.len());
-            issues.push(Issue::new(Severity::Error, message).at(place));
-            index = context.map_or(index, |(_, after)| after);
+            let context = Context {
+                runaway: runaway.take(),
+                ..stop.context
+            };
+            issues.push(
+                Issue::new(Severity::Error, message)
+                    .at(place)
+                    .within(context),
+            );
+            continue;
+        }
+        if line.starts_with("Runaway ") && line.ends_with('?') {
+            runaway = lines.get(index).cloned();
+            index += 1;
             continue;
         }
         // `!pdfTeX error: pdflatex (file ./fig.png): …` : ni ligne ni contexte.
@@ -377,7 +464,9 @@ fn read_transcript(log: &[u8], dir: &Path) -> Vec<Issue> {
             if message.starts_with("There were ") {
                 continue;
             }
-            let at = INPUT_LINE.captures(&message).and_then(|n| n[1].parse().ok());
+            let at = INPUT_LINE
+                .captures(&message)
+                .and_then(|n| n[1].parse().ok());
             let place = at.and_then(|at| reading.here(at));
             let message = INPUT_LINE.replace(&message, "").into_owned();
             issues.push(Issue::new(Severity::Warning, message).at(place));
@@ -387,12 +476,37 @@ fn read_transcript(log: &[u8], dir: &Path) -> Vec<Issue> {
             let at = BOX_LINE.captures(line).and_then(|n| n[1].parse().ok());
             let place = at.and_then(|at| reading.here(at));
             let message = BOX_LINE.replace(line.trim_end_matches(" []"), "");
-            issues.push(Issue::new(Severity::Warning, message.trim()).at(place));
             // Le texte de la ligne trop large suit : ses parenthèses sont
             // celles de l'auteur, pas des fichiers.
-            if &found[1] == "h" {
-                index += usize::from(lines.get(index).is_some_and(|text| !text.is_empty()));
-            }
+            let held = lines
+                .get(index)
+                .filter(|text| &found[1] == "h" && !text.is_empty())
+                .cloned();
+            index += usize::from(held.is_some());
+            let context = Context {
+                held,
+                ..Context::default()
+            };
+            issues.push(
+                Issue::new(Severity::Warning, message.trim())
+                    .at(place)
+                    .within(context),
+            );
+            continue;
+        }
+        if NO_FILE.is_match(line) {
+            issues.push(Issue::new(Severity::Warning, line));
+            continue;
+        }
+        if let Some(found) = LEFT_OPEN.captures(line) {
+            // `### simple group (level 1) entered at line 5 ({)`
+            let entered = lines[index..]
+                .iter()
+                .take(4)
+                .find(|next| next.starts_with("### ") && next.contains(" at line "))
+                .map_or("", |next| next.trim_start_matches("### "));
+            let message = format!("{} {entered}", &found[1]);
+            issues.push(Issue::new(Severity::Warning, message.trim()));
             continue;
         }
         reading.follow(line);
@@ -408,7 +522,10 @@ fn read_transcript(log: &[u8], dir: &Path) -> Vec<Issue> {
             }
         }
     }
-    sorted(issues)
+    Compile {
+        issues: sorted(issues),
+        opened: reading.opened,
+    }
 }
 
 /// `fichier:ligne: message`, quand `fichier` en est bien un.
@@ -417,7 +534,12 @@ fn located<'t>(line: &'t str, folder: &Folder) -> Option<((String, u32), &'t str
     let name = found.get(1)?.as_str().trim_matches('"');
     let known = name.starts_with("./") || name.starts_with("../") || folder.has(name);
     let number = found[2].parse().ok()?;
-    known.then(|| ((name.to_string(), number), found.get(3).map_or("", |m| m.as_str())))
+    known.then(|| {
+        (
+            (name.to_string(), number),
+            found.get(3).map_or("", |m| m.as_str()),
+        )
+    })
 }
 
 /// Message d'erreur entier : LaTeX et les paquets le continuent en retrait
@@ -444,18 +566,62 @@ fn whole_message(first: &str, lines: &[String], index: &mut usize) -> String {
     message
 }
 
-/// Ligne `l.N` du rappel de TeX, et l'indice de ce qui le suit.
-fn after_context(lines: &[String], from: usize) -> Option<(u32, usize)> {
+/// Où TeX s'est arrêté, et l'indice de ce qui suit son rappel.
+#[derive(Default)]
+struct Stop {
+    line: u32,
+    context: Context,
+    after: usize,
+}
+
+/// Rappel de TeX sous une erreur. Chaque niveau tient sur deux lignes : lu,
+/// puis encore à lire ; le dernier est la ligne du fichier (`l.5 …`).
+fn stopped(lines: &[String], from: usize) -> Option<Stop> {
+    let mut held = None;
     for (index, line) in lines.iter().enumerate().skip(from).take(40) {
         if line.starts_with("! ") {
             return None;
         }
+        if let Some(text) = line.strip_prefix("<argument> ") {
+            held.get_or_insert_with(|| text.to_string());
+        }
         if let Some(found) = CONTEXT.captures(line) {
-            // Le rappel tient sur deux lignes : lu, puis encore à lire.
-            return Some((found[1].parse().ok()?, index + 2));
+            let read = &line[found.get(0)?.end()..];
+            return Some(Stop {
+                line: found[1].parse().ok()?,
+                context: Context {
+                    read: Some(readable(read)),
+                    held: held.map(|text: String| readable(&text)),
+                    runaway: None,
+                },
+                after: index + 2,
+            });
         }
     }
     None
+}
+
+/// `^^I` pour une tabulation, `^^c3` pour un octet : TeX écrit ainsi ce qu'il
+/// ne sait pas afficher.
+fn readable(text: &str) -> String {
+    static CODE: LazyLock<Regex> = LazyLock::new(|| pattern(r"\^\^(?:([0-9a-f]{2})|([@-_?]))"));
+    if !text.contains("^^") {
+        return text.to_string();
+    }
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut from = 0;
+    for code in CODE.captures_iter(text) {
+        let whole = code.get(0).expect("code");
+        bytes.extend_from_slice(&text.as_bytes()[from..whole.start()]);
+        bytes.push(match (code.get(1), code.get(2)) {
+            (Some(hex), _) => u8::from_str_radix(hex.as_str(), 16).unwrap_or(b'?'),
+            (_, Some(letter)) => letter.as_str().as_bytes()[0] ^ 64,
+            _ => b'?',
+        });
+        from = whole.end();
+    }
+    bytes.extend_from_slice(&text.as_bytes()[from..]);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// « Undefined control sequence. » ne dit pas laquelle : c'est la dernière
@@ -479,23 +645,17 @@ fn sorted(issues: Vec<Issue>) -> Vec<Issue> {
         .filter(|issue| issue.severity == Severity::Error)
         .cloned()
         .collect();
-    // Une erreur redit l'avertissement qui l'a précédée. Une compilation
-    // arrêtée en route ne connaît pas encore tous les renvois, et n'a que
-    // faire du conseil de recommencer (« Rerun to get … »).
+    // Une erreur redit l'avertissement qui l'a précédée.
     let said = |issue: &Issue| {
-        issue.message.ends_with("undefined")
-            || issue.message.contains("run ")
-            || errors.iter().any(|error| {
-                error.message.contains(&issue.message)
-                    && (&error.file, error.line) == (&issue.file, issue.line)
-            })
+        errors.iter().any(|error| {
+            error.message.contains(&issue.message)
+                && (&error.file, error.line) == (&issue.file, issue.line)
+        })
     };
     let mut seen = std::collections::HashSet::new();
     let mut kept: Vec<Issue> = issues
         .into_iter()
-        .filter(|issue| {
-            issue.severity == Severity::Error || errors.is_empty() || !said(issue)
-        })
+        .filter(|issue| issue.severity == Severity::Error || errors.is_empty() || !said(issue))
         .filter(|issue| seen.insert((issue.message.clone(), issue.file.clone(), issue.line)))
         .collect();
     kept.sort_by_key(|issue| match issue.severity {
@@ -519,8 +679,10 @@ fn read_bibliography(log: &str) -> Vec<Issue> {
                 message => message,
             };
             issues.push(
-                Issue::new(Severity::Error, message)
-                    .at(found[2].parse().ok().map(|at| (found[3].trim().to_string(), at))),
+                Issue::new(Severity::Error, message).at(found[2]
+                    .parse()
+                    .ok()
+                    .map(|at| (found[3].trim().to_string(), at))),
             );
         } else if let Some(found) = BIBER_SOURCE.captures(line) {
             source = Some(found[1].to_string());
@@ -634,7 +796,7 @@ mod tests {
     }
 
     fn read(names: &[&str], log: &str) -> Vec<String> {
-        shown(&read_transcript(log.as_bytes(), folder(names).path()))
+        shown(&read_transcript(log.as_bytes(), folder(names).path()).issues)
     }
 
     #[test]
@@ -660,8 +822,10 @@ Here is how much of TeX's memory you used:
 ";
         assert_eq!(
             read(&["main.tex", "chapitres/un.tex"], log),
-            [r"E ./chapitres/un.tex:5 | Undefined control sequence: \alb"],
-            "une compilation arrêtée ne connaît pas encore ses renvois"
+            [
+                r"E ./chapitres/un.tex:5 | Undefined control sequence: \alb",
+                r"W ./chapitres/un.tex:3 | Reference `plus-loin' on page 1 undefined",
+            ]
         );
     }
 
@@ -713,7 +877,9 @@ l.3 \usepackage
 ";
         assert_eq!(
             read(&["main.tex"], log),
-            ["E ./main.tex:3 | Package babel Error: Unknown option 'francais'. Either you misspelled it or the language definition file francais.ldf was not found."]
+            [
+                "E ./main.tex:3 | Package babel Error: Unknown option 'francais'. Either you misspelled it or the language definition file francais.ldf was not found."
+            ]
         );
     }
 
@@ -752,7 +918,12 @@ Package rerunfilecheck Warning: File `main.out' has changed.
 
     #[test]
     fn a_warning_goes_to_the_file_tex_was_reading() {
-        let names = ["main.tex", "chapitres/un.tex", "chapitres/deux.tex", "mes parties/d(2).tex"];
+        let names = [
+            "main.tex",
+            "chapitres/un.tex",
+            "chapitres/deux.tex",
+            "mes parties/d(2).tex",
+        ];
         assert_eq!(
             read(&names, WARNINGS),
             [
@@ -769,7 +940,12 @@ Package rerunfilecheck Warning: File `main.out' has changed.
 
     #[test]
     fn a_lone_parenthesis_in_a_message_never_shifts_the_links() {
-        let names = ["main.tex", "chapitres/un.tex", "chapitres/deux.tex", "mes parties/d(2).tex"];
+        let names = [
+            "main.tex",
+            "chapitres/un.tex",
+            "chapitres/deux.tex",
+            "mes parties/d(2).tex",
+        ];
         let with = |message| read(&names, &WARNINGS.replace("Étape (un) du chapitre", message));
         // Ouverte et jamais fermée, elle ne compte pas au-delà de sa ligne.
         assert_eq!(with("Étape (un"), read(&names, WARNINGS));
@@ -785,7 +961,10 @@ Package rerunfilecheck Warning: File `main.out' has changed.
     #[test]
     fn a_line_the_file_does_not_have_gives_no_link() {
         let log = "(./main.tex\n\nLaTeX Warning: Reference `a' on page 1 undefined on input line 300.\n\n)\n";
-        assert_eq!(read(&["main.tex"], log), ["W - | Reference `a' on page 1 undefined"]);
+        assert_eq!(
+            read(&["main.tex"], log),
+            ["W - | Reference `a' on page 1 undefined"]
+        );
     }
 
     /// Sans `max_print_line`, TeX coupe à 79 caractères, n'importe où.
@@ -793,7 +972,10 @@ Package rerunfilecheck Warning: File `main.out' has changed.
         let mut cut = String::new();
         for line in log.lines() {
             let chars: Vec<char> = line.chars().collect();
-            let pieces: Vec<String> = chars.chunks(79).map(|piece| piece.iter().collect()).collect();
+            let pieces: Vec<String> = chars
+                .chunks(79)
+                .map(|piece| piece.iter().collect())
+                .collect();
             cut += &(pieces.join("\n") + "\n");
         }
         cut
@@ -869,7 +1051,7 @@ Package rerunfilecheck Warning: File `main.out' has changed.
         .unwrap();
         let output = "Latexmk: Nothing to do for './main.tex'.\nCollected error summary (may duplicate other messages):\n  pdflatex: gave an error in previous invocation of latexmk.\n";
         assert_eq!(
-            shown(&read_compile(&root, output, true, true)),
+            shown(&read_compile(&root, output, true, true).issues),
             ["E ./chapitres/un.tex:5 | Too many }'s."]
         );
     }
@@ -881,9 +1063,16 @@ Package rerunfilecheck Warning: File `main.out' has changed.
         let root = dir.path().join("main.tex");
         fs::create_dir(dir.path().join("build")).unwrap();
         fs::write(dir.path().join("build/main.log"), "(./main.tex [1])\n").unwrap();
-        fs::write(dir.path().join("main.log"), "! Vieille erreur d'un autre jour.\n").unwrap();
+        fs::write(
+            dir.path().join("main.log"),
+            "! Vieille erreur d'un autre jour.\n",
+        )
+        .unwrap();
         let output = "(./main.tex\n\nLaTeX Warning: Reference `a' on page 1 undefined on input line 3.\n\n)\nTranscript written on build/main.log.\n(./main.tex [1])\nTranscript written on build/main.log.\n";
-        assert_eq!(shown(&read_compile(&root, output, true, false)), [""; 0]);
+        assert_eq!(
+            shown(&read_compile(&root, output, true, false).issues),
+            [""; 0]
+        );
     }
 
     #[test]
@@ -897,20 +1086,20 @@ Package rerunfilecheck Warning: File `main.out' has changed.
         .unwrap();
         let bib = "Collected error summary (may duplicate other messages):\n  bibtex main: Bibtex errors: See file 'main.blg'\n\nLatexmk: Sometimes, the -f option can help\n";
         assert_eq!(
-            shown(&read_compile(&root, bib, true, true)),
+            shown(&read_compile(&root, bib, true, true).issues),
             ["E refs.bib:3 | I was expecting a `,' or a `}'"]
         );
         let rule = "Collected error summary (may duplicate other messages):\n  makeindex main.idx: Command for 'makeindex main.idx' gave return code 1\n      Refer to 'main.log'\n";
         assert_eq!(
-            shown(&read_compile(&root, rule, true, true)),
+            shown(&read_compile(&root, rule, true, true).issues),
             ["E - | makeindex main.idx : Command for 'makeindex main.idx' gave return code 1"]
         );
         assert_eq!(
-            shown(&read_compile(&root, "Latexmk: Could not find file 'x'\n\n", true, true)),
+            shown(&read_compile(&root, "Latexmk: Could not find file 'x'\n\n", true, true).issues),
             ["E - | Could not find file 'x'"]
         );
         assert_eq!(
-            shown(&read_compile(&root, "", true, true)),
+            shown(&read_compile(&root, "", true, true).issues),
             ["E - | La compilation n'a rien produit."]
         );
     }

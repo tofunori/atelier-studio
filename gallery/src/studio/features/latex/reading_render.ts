@@ -1,9 +1,10 @@
+import {SECTION_RANKS, sectionNumbers} from "../../core/section_numbers";
 import type {KatexRenderer, ReadingContext} from "./reading";
 import {
   SHOWN, SIGNS, STATEMENTS, SWITCHES, TAGS,
   accented, angleText, chemistry, escapeHtml, isAccent, isReference, numberText, quantity, referenceText, referredKeys, silentEnd, unitText,
 } from "./reading_commands";
-import {argumentsAt, chapterPrefix, flat, groupEnd, numbering, readLatexSource, type ReadingBlock, type ReadingItem} from "./reading_source";
+import {argumentsAt, flat, groupEnd, numbering, readLatexSource, type ReadingBlock, type ReadingItem} from "./reading_source";
 
 /** Les blocs de la Lecture en HTML. Le texte se lit commande par commande : ce
  *  qui est connu prend la forme du PDF, une commande de mise en page n'écrit
@@ -15,6 +16,8 @@ const MAX_FORMULA_CACHE_CHARACTERS = 2_000_000;
  *  groupes ouverts l'un dans l'autre sans fin se montrent tels quels. */
 const MAX_EXPANSIONS = 1000, MAX_NESTING = 100;
 type Arguments = ReturnType<typeof argumentsAt>;
+/** Rang des titres numérotés, un chapitre mis à part : \title et \part font aussi un h1. */
+const RANKS: Record<string, number | undefined> = {h2: SECTION_RANKS.section, h3: SECTION_RANKS.subsection, h4: SECTION_RANKS.subsubsection};
 
 /** Commandes de texte que KaTeX ne connaît pas, et qu'une macro emmène dans une formule. */
 const MATH_MACROS: Record<string, string> = {"\\ensuremath": "#1", "\\mbox": "\\text{#1}", "\\xspace": "", "\\upmu": "\\mu"};
@@ -41,7 +44,7 @@ const floatNames = (name: string): [string, string] => /tab|tblr/.test(name) ? [
   : /^algorithm/.test(name) ? ["Algorithme", "l’algorithme"] : name === "listing" ? ["Code", "le code"] : ["Figure", "la figure"];
 
 /** Les légendes d'un flottant, dans l'ordre du texte, et ses images. */
-function readFloat(text: string): {captions: Array<{text: string; numbered: boolean; label?: string}>; parts: string[]; images: string[]} {
+export function readFloat(text: string): {captions: Array<{text: string; numbered: boolean; label?: string}>; parts: string[]; images: string[]} {
   const captions: Array<{text: string; numbered: boolean; label?: string}> = [], parts: string[] = [], images: string[] = [];
   const token = /\\(begin|end)\s*\{sub(?:figure|table|float|caption(?:block|group))\*?\}|\\(caption|captionof|subcaption|subfloat|subfigure|subcaptionbox|label|includegraphics)(\*?)(?![a-zA-Z])/g;
   let inside = 0, waiting: string | undefined;
@@ -285,27 +288,16 @@ export function renderLatexReadingBlocks(source: string, katex: KatexRenderer, c
   }
   const inline = (text: string): string => { expansions = nesting = 0; return prose(text).trim(); };
 
-  // Numéros des titres, comme la classe les compte. Un fragment inclus ne sait pas
-  // où il commence : le .aux le dit à son premier titre étiqueté ; avant, pas de
-  // numéro plutôt qu'un faux.
   const references = context.references ?? {}, figures = numbering(references);
-  let chapters = whole && blocks.some((block) => block.type === "h" && block.chapter), letters = false, placed = whole;
-  const counts = [0, 0, 0, 0], LEVELS: Record<string, number> = {h1: 0, h2: 1, h3: 2, h4: 3};
+  const numbers = sectionNumbers({
+    whole, references, chapters: whole && blocks.some((block) => block.type === "h" && block.chapter), depth: numberedDepth ?? context.sectionDepth,
+  });
   const headingNumber = (block: ReadingBlock & {type: "h"}): string => {
-    const level = LEVELS[block.tag];
-    if (block.starred || level === undefined || (!level && !block.chapter)) return "";
-    if (block.appendix) { letters = placed = true; counts.fill(0); }
-    counts[level]! += 1;
-    const known = whole ? undefined : /^(?:[A-Z]|\d+)(?:\.\d+)*$/.exec(references[block.label ?? ""] ?? "")?.[0].split(".");
-    if (known && (known.length === level || known.length === level + 1)) {
-      placed = true; chapters = known.length > level; letters = /[A-Z]/.test(known[0]!);
-      known.forEach((part, rank) => { counts[rank + (chapters ? 0 : 1)] = /[A-Z]/.test(part) ? part.charCodeAt(0) - 64 : Number(part); });
-    }
-    counts.fill(0, level + 1);
-    if (block.chapter) figures.restart(placed ? chapterPrefix(counts[0]!, letters) : "");
-    if (!placed || level > (numberedDepth ?? context.sectionDepth ?? (chapters ? 2 : 3))) return "";
-    const from = chapters ? 0 : 1, top = counts[from]!;
-    return [letters && top ? String.fromCharCode(64 + top) : top, ...counts.slice(from + 1, level + 1)].join(".");
+    const rank = block.chapter ? SECTION_RANKS.chapter : RANKS[block.tag];
+    if (block.starred || rank === undefined) return "";
+    const number = numbers.next(rank, block);
+    if (block.chapter) figures.restart(numbers.chapter());
+    return number;
   };
   const floating = (name: string, text: string, line: number): string => {
     const {captions, parts, images} = readFloat(text), [kind, button] = floatNames(name);

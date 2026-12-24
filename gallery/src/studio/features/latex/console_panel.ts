@@ -1,3 +1,4 @@
+import {codeWordNodes, plainCodeWords} from '../../core/code_words';
 import {issueOpens, issuePlace, type LatexCompileLog, type LatexIssue, type CompileChipKind} from './compile';
 
 const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -7,8 +8,10 @@ const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace
  *  disent pas de quel fichier elles parlent. */
 export function journalHtml({log, issues}: LatexCompileLog): string {
   const places = new Map<string, number>();
+  // Le journal nomme la ligne où TeX s'est arrêté ; la faute est parfois avant.
+  const logged = (issue: LatexIssue) => issue.log ?? issue;
   issues.forEach((issue, index) => {
-    const {file, line, message, severity} = issue;
+    const {message, severity} = issue, {file, line} = logged(issue);
     if (issueOpens(issue)) places.set(severity === 'error' ? `${file}:${line}` : `${message}|${line}`, index);
   });
   let error: number | undefined;
@@ -21,7 +24,7 @@ export function journalHtml({log, issues}: LatexCompileLog): string {
       kind = 'tl-err';
     } else if (/^l\.\d/.test(line)) {
       label = /^l\.\d+/.exec(line)?.[0] || '';
-      if (error !== undefined && issues[error]?.line === Number(label.slice(2))) target = error;
+      if (error !== undefined && logged(issues[error]!).line === Number(label.slice(2))) target = error;
     } else if (/^LaTeX Warning|^(?:Package|Class) .* Warning|Overfull|Underfull/.test(line)) {
       kind = 'tl-warn';
       const at = /(?:on input line|at lines?) (\d+)/.exec(line);
@@ -95,18 +98,27 @@ export function createLatexConsolePanel(doc: Document, win: Window, compile: () 
     if (issue) reveal(issue);
   });
   tab(false); copy.disabled = chat.disabled = true;
-  function row(issue: LatexIssue): HTMLElement {
-    const element = doc.createElement('div'); element.className = 'tl-issue ' + issue.severity;
-    const text = doc.createElement('span'); text.textContent = issue.message; element.append(text);
-    const place = issuePlace(issue);
-    if (issueOpens(issue)) {
-      const link = doc.createElement('button'); link.textContent = place;
-      link.title = issue.sameFile ? `Aller à la ligne ${issue.line}` : `Ouvrir ${issue.name} à la ligne ${issue.line}`;
-      link.onclick = () => reveal(issue); element.append(link);
-    } else if (place) {
-      // Fichier de la distribution TeX : nommé, sans lien trompeur.
-      text.textContent += ` (${place})`;
+  const part = (name: string, ...content: (Node | string)[]): HTMLElement => {
+    const element = doc.createElement('span'); element.className = name; element.append(...content);
+    return element;
+  };
+  /** Une rangée : la faute, quoi faire, où. Toute la rangée y mène ; un fichier
+   *  de la distribution TeX est nommé, sans lien trompeur. */
+  function row(issue: LatexIssue, _index: number, all: readonly LatexIssue[]): HTMLElement {
+    const {severity, message, text, hint, name, line} = issue;
+    const element = doc.createElement(issueOpens(issue) ? 'button' : 'div');
+    element.className = `tl-issue ${severity}`;
+    const told = part('tl-told', part('tl-text', ...codeWordNodes(doc, text ?? [message])));
+    if (hint?.length) told.append(part('tl-hint', ...codeWordNodes(doc, hint)));
+    element.append(told);
+    // Ce que TeX a dit, quand la rangée le dit autrement.
+    if (text && plainCodeWords(text) !== message) element.title = message;
+    const place = issuePlace(issue, all);
+    if (place) {
+      const where = part('tl-where', place); element.append(where);
+      if (name) where.title = `${name}, ligne ${line}`;
     }
+    if (issueOpens(issue)) element.onclick = () => reveal(issue);
     return element;
   }
   function render(log: LatexCompileLog) {

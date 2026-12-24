@@ -10,9 +10,13 @@ import {
   createLatexOutlineController,
   createLatexPdfControls,
   createLatexPdfSyncController,
+  createPdfReview,
+  pdfOnScreen,
+  type PdfReview,
   createLatexReadingController,
   loadReadingContext,
   createReadingContextReader,
+  createReferencePreview,
   type ReadingContext,
   createLatexReadingMarge,
   createLatexSelectionPill,
@@ -23,6 +27,8 @@ import {
   createRewrapController,
   createStudioStatusBar,
   createLatexToolbarLayout,
+  editorDiagnostics,
+  issueSentence,
   isAutoCompileEnabled,
   isAutoRewrapEnabled,
   installLegacyLatexGhost,
@@ -59,6 +65,7 @@ import {
   createDraftKeeper,
   createEditorWrapController,
   formatDraftTime,
+  createReviewList,
   createStudioDiffController,
   createStudioFilePicker,
   cursorLabel,
@@ -66,9 +73,9 @@ import {
   installStudioCommands,
   keys,
   liveContextComments,
-  readReview,
   renderSaveState,
   revealLineRange,
+  textWithoutAgent,
   type StudioDiffController,
   type StudioDiffFactoryOptions,
   type StudioDiffJournal,
@@ -200,6 +207,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   let session: ReturnType<typeof createDocumentSession> | null = null;
   let opened = false; // fichier lu, brouillon de secours remis
   let pdfSync: LatexPdfSyncController | null = null;
+  let pdfReview: PdfReview | null = null;
   let pdfControls: LatexPdfControls | null = null;
   let annotations: LatexAnnotationsController | null = null;
   let noteLayer: PdfNoteLayer | null = null;
@@ -403,6 +411,13 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     });
     return outline;
   };
+  /** Ouvre un .bib à cette référence, dans un onglet de l'app. */
+  const openBibliography = (target: string, where: {key?: string; line?: number}): void => {
+    const query = `path=${encodeURIComponent(target)}${where.key ? `&bibkey=${encodeURIComponent(where.key)}` : ""}${where.line ? `&line=${where.line}` : ""}`;
+    const url = `/.fig_thumbs/latex_studio.html?${query}`;
+    if (win.self !== win.top) dependencies.postToHost({type: "atelier-open-tab", url, title: target.split("/").pop() || target});
+    else win.open(url, "_blank");
+  };
   // Références : la .bib vérifiée contre Crossref (Rust, /bibcheck/*). Une
   // correction ne touche le tampon qu'au clic, puis s'enregistre telle quelle
   // (sans le reformatage automatique, pensé pour la prose LaTeX).
@@ -417,12 +432,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       menuItem: doc.getElementById("moreRefs"),
       revealLine: (line) => { if (editor) revealLineRange(editor, {fromLine: line, contextAfter: 8, margin: 80}); },
       save: () => ensureSession().save(),
-      openFile: (target, where) => {
-        const query = `path=${encodeURIComponent(target)}${where.key ? `&bibkey=${encodeURIComponent(where.key)}` : ""}${where.line ? `&line=${where.line}` : ""}`;
-        const url = `/.fig_thumbs/latex_studio.html?${query}`;
-        if (win.self !== win.top) dependencies.postToHost({type: "atelier-open-tab", url, title: target.split("/").pop() || target});
-        else win.open(url, "_blank");
-      },
+      openFile: openBibliography,
       notify: (kind, message) => setState(kind, message),
       document: doc,
       window: win,
@@ -438,7 +448,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       getPdfPath: () => pdfPath,
       getEditor: () => editor,
       reloadPdf: () => { void loadPdf(); },
-      handleResize: (width, back) => ensurePdfSync().handleResize(width, back),
+      handleResize: (width, back) => { ensurePdfSync().handleResize(width, back); pdfReview?.refresh(); },
       onVisibilityChange: () => reader?.syncMode(),
       postMessage: dependencies.postToHost,
       document: doc,
@@ -451,15 +461,20 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // sont suivies pendant qu'on continue d'écrire.
   let compiledLines: StudioLineFollower | null = null;
   // Le PDF qui va s'afficher est celui de notre compilation : ses lignes sont
-  // déjà suivies. Un autre (l'agent a compilé au terminal) repart d'ici.
-  let ownPdfComing = false;
+  // déjà suivies. Un autre (l'agent a compilé au terminal) repart d'ici, sans
+  // qu'on sache de quel texte il vient.
+  let ownPdfComing = false, ownPdf = false;
   const followCompiled = (lines: StudioLineFollower | undefined): void => {
     compiledLines?.stop();
     compiledLines = lines ?? null;
   };
+  // Les problèmes affichés sont ceux du texte que TeX a lu, même quand il a
+  // échoué et que le PDF d'avant reste à l'écran.
+  let issueLines: StudioLineFollower | null = null, linesRead: StudioLineFollower | null = null;
   const ensurePdfSync = (): LatexPdfSyncController => {
     if (pdfSync) return pdfSync;
-    pdfSync = createLatexPdfSyncController({
+    const right = doc.getElementById("right") as HTMLElement;
+    const sync: LatexPdfSyncController = pdfSync = createLatexPdfSyncController({
       path: path || "",
       isPdfMode,
       getPdfPath: () => pdfPath,
@@ -472,7 +487,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         void annotations?.refreshPdfNotes(true);
       },
       getEditor: () => editor,
-      right: doc.getElementById("right") as HTMLElement,
+      right,
       marker: doc.getElementById("marker") as HTMLElement,
       pdfjs: dependencies.pdfjs,
       channel,
@@ -484,9 +499,21 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       openFile: (file, line, ch) => dependencies.postToHost({type: "atelier-open-file", path: file, line, ch}),
       readFile: (file) => readContextFile(file),
       lines: {then: (line) => compiledLines?.then(line) ?? line, now: (line) => compiledLines?.now(line) ?? line},
-      onNewDocument: () => { if (!ownPdfComing) followCompiled(editor?.followLines?.()); },
+      onNewDocument: () => {
+        ownPdf = ownPdfComing;
+        if (!ownPdf) followCompiled(editor?.followLines?.());
+      },
+      onPagePainted: (page) => review.paint(page),
+      onPageClick: (page, x, y) => review.clickAt(page, x, y),
     });
-    return pdfSync;
+    const review: PdfReview = pdfReview = createPdfReview({
+      right, sync, window: win,
+      getEditor: () => editor,
+      isShown: () => pdfOnScreen(right),
+      upToDate: (from, to) => (ownPdf || ownPdfComing) && Boolean(compiledLines?.untouched(from, to)),
+      open: (rank) => diff?.showPassage?.(rank),
+    });
+    return sync;
   };
   const loadPdf = (): Promise<void> => ensurePdfSync().loadPdf();
   let readingContext: ReadingContext = {};
@@ -521,14 +548,17 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     win.dispatchEvent(new CustomEvent("atelier-latex-context", {detail: {...readingContext, root: readingRoot}}));
     if (reader?.isReading()) reader.render();
   };
+  /** Ce qu'on sait du document. Ses figures se résolvent comme \includegraphics :
+   *  depuis le dossier de la racine compilée, puis celui du fichier ouvert. */
+  const documentContext = (): ReadingContext => {
+    const directory = (file: string | null | undefined): string | null => file && file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : null;
+    return {...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path), ...readingContext.imageFolders ?? []].filter((base): base is string => Boolean(base)))]};
+  };
   const ensureReader = (): LatexReadingController | null => {
     if (!isTex) return null;
     if (reader) return reader;
-    // Les figures de la Lecture se résolvent comme \includegraphics : depuis
-    // le dossier de la racine compilée, puis celui du fichier ouvert.
-    const directory = (file: string | null | undefined): string | null => file && file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : null;
     reader = createLatexReadingController({
-      getContext: () => ({...readingContext, imageBases: [...new Set([directory(readingRoot), directory(path), ...readingContext.imageFolders ?? []].filter((base): base is string => Boolean(base)))]}),
+      getContext: documentContext,
       openPdfAtLine: (line, destination) => {
         if (destination?.external) {
           setState("hint", `Ce renvoi appartient à ${destination.path.split("/").at(-1)} — ouvre son PDF pour le consulter.`);
@@ -771,7 +801,21 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       },
     }) as LatexSurfaceEditor;
     win.cm = editor;
+    if (isTex) editor.setLinks?.(createReferencePreview({
+      path: path || "",
+      getEditor: () => editor,
+      getContext: documentContext,
+      refresh: refreshReadingContext,
+      readFile: readContextFile,
+      revealLines: (fromLine, toLine) => { if (editor) revealLineRange(editor, {fromLine, toLine, margin: 120, focus: true}); },
+      openFile: (file, line) => dependencies.postToHost({type: "atelier-open-file", path: file, line}),
+      openEntry: (file, key) => openBibliography(file, {key}),
+      katex: dependencies.katex,
+      document: doc,
+      window: win,
+    }));
     followCompiled(editor.followLines?.());
+    editor.on("review", () => pdfReview?.refresh());
     if (win.__ENGINE === "cm6") win.CodeMirrorPass = editor.Pass;
     editor.on("cursorActivity", () => {
       const cursor = editor!.getCursor();
@@ -923,12 +967,15 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     return ensureSession().save();
   };
 
-  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, ({line, sameFile, source}) => {
+  const consolePanel = createLatexConsolePanel(doc, win, () => { void compile(); }, ({line, from = 0, sameFile, source}) => {
     if (!line) return;
     if (sameFile) {
-      if (editor) revealLineRange(editor, {fromLine: line - 1, margin: 120, focus: true});
+      if (!editor) return;
+      if (reader?.isReading()) reader.setRead(false);
+      const place = issueLines?.nowAt({line: line - 1, ch: from}) ?? {line: line - 1, ch: from};
+      revealLineRange(editor, {fromLine: place.line, ch: place.ch, margin: 120, focus: true});
     } else if (source) {
-      dependencies.postToHost({type: "atelier-open-file", path: source, line});
+      dependencies.postToHost({type: "atelier-open-file", path: source, line, ch: from});
     }
   });
   const compileChip = (kind: CompileChipKind, message: string): void => {
@@ -942,7 +989,12 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   const consoleToggle = (force?: boolean): void => { consolePanel.open(force); };
   const renderCompileLog = (log: LatexCompileLog): void => {
     lastCompile = log;
+    issueLines?.stop();
+    // Refusée avant de partir, elle parle du texte à l'écran.
+    issueLines = linesRead ?? editor?.followLines?.() ?? null;
+    linesRead = null;
     consolePanel.render(log);
+    editor?.setDiagnostics?.(editorDiagnostics(log.issues, editor, issueLines));
   };
   const compileUi = isTex
     ? createCompileProgressUi({document: doc, window: win, right: doc.getElementById("right") as HTMLElement})
@@ -954,6 +1006,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     save,
     requestCompile: async (force = false) => {
       const lines = editor?.followLines?.();
+      linesRead = editor?.followLines?.() ?? null;
       let result: LatexCompileResponse | null = null;
       try {
         const response = await win.fetch("/compile", {
@@ -982,7 +1035,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     setState,
     setChip: compileChip,
     renderLog: renderCompileLog,
-    onDiagnostics: (list) => editor?.setDiagnostics?.(list),
     onCompiled: (response) => {
       if (response.pdf) pdfPath = response.pdf;
       void refreshReadingContext();
@@ -1044,7 +1096,8 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   });
   diff = createStudioDiffController({
     individualReview: true,
-    readReview,
+    textWithoutAgent: (history) => textWithoutAgent({...history, code: !["tex", "ltx", "txt", "text"].includes(extension)}),
+    reviewList: isTex ? createReviewList : undefined,
     factory: dependencies.diffFactory,
     getEditor: () => editor,
     getSaved: () => opened ? session?.state.baseline ?? null : null,
@@ -1061,6 +1114,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       if (!reader?.isReading()) return false;
       return reader.revealChange(line, index, total);
     },
+    onShow: (rank) => { void pdfReview?.show(rank); },
     shownLines: () => reader?.shownLines() ?? null,
     restoreText: async (text) => {
       if (!path || !await ensureSession().replace(text)) return false;
@@ -1134,10 +1188,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     }
     // Le journal ne dit pas toujours l'erreur (« Nothing to do » quand rien n'a
     // changé depuis l'échec) ; la liste, si.
-    const problems = lastCompile.issues.slice(0, 20).map((issue) => {
-      const place = issue.line && issue.name ? `${issue.name}, l. ${issue.line} : ` : "";
-      return `- ${place}${issue.message}\n`;
-    });
+    const problems = lastCompile.issues.slice(0, 20).map((issue) => `- ${issueSentence(issue)}\n`);
     dependencies.postToHost({
       type: "atelier-add-to-chat",
       text: `Log de compilation LaTeX (${lastCompile.ok ? "réussie" : "ÉCHEC"}) — ${filename || "document.tex"} :\n${problems.join("")}\`\`\`\n${excerpt}\n\`\`\``,
@@ -1250,6 +1301,14 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   win.texcAnchorAll = () => ensureAnnotations().anchorAll();
   win.toggleTexcPanel = (force) => ensureAnnotations().togglePanel(force);
   win.toggleOutline = (force) => ensureOutline().toggle(force);
+  // Un lien vers le web s'ouvre dans le navigateur : dans l'app, la page est un
+  // cadre, où « target=_blank » ne mène nulle part.
+  if (win.self !== win.top) doc.addEventListener("click", (event) => {
+    const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[target="_blank"]');
+    if (!link || event.defaultPrevented || !/^https?:$/.test(link.protocol) || link.origin === win.location.origin) return;
+    event.preventDefault();
+    dependencies.postToHost({type: "atelier-open-url", url: link.href});
+  });
   win.loadPdf = loadPdf;
   win.showMarker = (page, y) => ensurePdfSync().showMarker(page, y);
   win.synctexView = (silent) => ensurePdfSync().synctexView(silent);

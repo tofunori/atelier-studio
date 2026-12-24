@@ -28,6 +28,7 @@ const codeSurfaceSource = await readFile(new URL("../../src/studio/surfaces/code
 const markdownSurfaceSource = await readFile(new URL("../../src/studio/surfaces/markdown.ts", import.meta.url), "utf8");
 const ghostSource = await readFile(new URL("../../src/browser/cm6/ghost_ai.ts", import.meta.url), "utf8");
 const compatSource = await readFile(new URL("../../src/browser/cm6/studio_compat.ts", import.meta.url), "utf8");
+const reviewRowSource = await readFile(new URL("../../src/browser/cm6/review_row.ts", import.meta.url), "utf8");
 const latexLangSource = await readFile(new URL("../../src/browser/cm6/latex_lang/index.ts", import.meta.url), "utf8");
 const outlineSource = await readFile(new URL("../../src/studio/features/latex/outline.ts", import.meta.url), "utf8");
 const latexStudioHtml = studioHtml;
@@ -108,9 +109,7 @@ test("CM6 parses .tex with the Overleaf Lezer grammar and exposes tree-based out
   assert.match(source, /case "latex": return latex\(\);/);
   assert.match(compatSource, /case "tex": case "sty": return "latex";/);
   assert.match(compatSource, /case "bib": return "stex";/);
-  assert.match(source, /from ["']@codemirror\/lint["']/);
-  assert.match(source, /latexDiagnosticsExtension\(\)/);
-  assert.match(source, /compileDiagnosticsField/);
+  assert.match(source, /import \{compileFaultsFound, latexFaults\} from ["']\.\/compile_faults\.ts["']/);
   assert.match(source, /getOutline:/);
   assert.match(source, /setDiagnostics:/);
   assert.match(latexLangSource, /from ["']@overleaf\/lezer-latex["']/);
@@ -124,7 +123,7 @@ test("CM6 parses .tex with the Overleaf Lezer grammar and exposes tree-based out
   assert.equal(languageKindFor("sty"), "latex");
   assert.equal(languageKindFor("bib"), "stex");
   assert.match(outlineSource, /editor\.getOutline\?\.\(\)/);
-  assert.match(latexSurfaceSource, /onDiagnostics: \(list\) => editor\?\.setDiagnostics\?\.\(list\)/);
+  assert.match(latexSurfaceSource, /editor\?\.setDiagnostics\?\.\(editorDiagnostics\(/);
   assert.ok(pkg.dependencies["@overleaf/lezer-latex"] || pkg.devDependencies["@overleaf/lezer-latex"]);
 });
 
@@ -141,19 +140,19 @@ test("CM6 exposes the official merge renderer behind the engine-neutral diff jou
   assert.match(source, /hasNativeMergeDiff:\s*true/);
   assert.match(source, /showMergeDiff:/);
   assert.match(source, /hideMergeDiff:/);
-  assert.match(source, /unifiedMergeView/);
-  // En ligne partout sauf le .tex : diff unifié (maquette A, 2026-10-18),
-  // ancienne version au-dessus, mots changés surlignés des deux côtés.
-  assert.match(source, /allowInlineDiffs:\s*!texUnified/);
+  // Un .tex a sa revue à lui, par paragraphe : ancienne version au-dessus, mots
+  // changés surlignés des deux côtés (maquette A, 2026-10-18 ; un passage par
+  // paragraphe, 2026-12-23), et la carte des passages au bord droit. Le reste
+  // garde celle de CodeMirror, en ligne.
+  assert.match(source, /tex \? \[openTexReview\([^\n]+, reviewMap\] : \[unifiedMergeView\(\{/);
+  assert.match(source, /allowInlineDiffs:\s*true/);
   assert.match(source, /highlightChanges:\s*true/);
-  assert.match(source, /texUnified \? reviewUnified : \[\]/);
-  // Décisions dans le texte (2026-09-10) : mergeControls fabrique les boutons
-  // Accepter/Refuser (SVG monochromes, data-decision) quand la revue est
-  // inText, sinon délègue à la barre ; jamais de contrôles par défaut CM6.
-  assert.match(source, /mergeControls:\s*inText \? \(kind\) => \{/);
-  assert.match(source, /button\.dataset\.decision = kind;/);
-  assert.match(source, /const label = kind === "accept" \? "Accepter" : "Refuser";/);
-  assert.match(source, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "svg"\)/);
+  // Décisions dans le texte (2026-09-10) : la même rangée Refuser · Accepter dans
+  // les deux, SVG monochromes ; jamais les contrôles par défaut de CM6.
+  assert.match(source, /mergeControls:\s*false/);
+  assert.match(reviewRowSource, /this\.button\(root, "drop", "Refuser"/);
+  assert.match(reviewRowSource, /this\.button\(root, "keep", "Accepter"/);
+  assert.match(reviewRowSource, /createElementNS\(SVG, "svg"\)/);
   assert.match(source, /collapseUnchanged/);
   assert.match(diffVersionsSource, /cm\.hasNativeMergeDiff/);
   assert.match(diffVersionsSource, /cm\.getViewportAnchor/);

@@ -1,12 +1,14 @@
 import type {StudioEditor, StudioPosition} from "../../core/editor_contract";
 import {findAnnotationRange} from "./annotations";
 import {createProseSelection} from "./prose_selection";
+import {formulaFonts} from "./formula_fonts";
 import {escapeHtml} from "./reading_commands";
 import {createReadingPlace} from "./reading_place";
 import {renderLatexReadingBlocks} from "./reading_render";
 import {boxOf, createReadingRest, isResting} from "./reading_rest";
 import {createReadingCuts} from "./reading_cuts";
 import {createReadingWords} from "./reading_words";
+import {citationLines, createReferenceText} from "./reference_text";
 
 export interface KatexRenderer {
   renderToString(source: string, options: Record<string, unknown>): string;
@@ -27,11 +29,16 @@ export interface ReadingContext {
   imageFolders?: string[];
   /** Jusqu'où les titres sont numérotés, quand le document le dit (secnumdepth). */
   sectionDepth?: number;
+  /** Le texte des .tex et des .bib du document, par chemin, dans l'ordre où LaTeX
+   *  les lit. */
+  files?: ReadonlyMap<string, string>;
 }
 
 export interface ReadingCitation {
   label: string;
   title: string;
+  /** Le titre tel que le .bib l'écrit, formules et italiques comprises. */
+  source?: string;
   url?: string;
   /** Noms courts (« Ren et al. ») et année, pour \citet : « Ren et al. (2021) ». */
   names?: string;
@@ -321,21 +328,30 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let enabled = false;
   let frame = 0;
   let bound = false;
-  /** Une police de formule qui arrive refait la mise en page de toute la prose :
-   *  elles se chargent d'un coup, dès que la page est calme. Celle qui n'est pas
-   *  là au bout d'une seconde ne fait plus attendre. */
-  const formulaFonts = async (): Promise<void> => {
-    const late = [...doc.fonts ?? []].filter((face) => face.status !== "loaded" && /KaTeX/.test(face.family));
-    if (late.length) await Promise.race([Promise.all(late.map((face) => face.load().catch(() => undefined))), new Promise((done) => win.setTimeout(done, 1000))]);
-  };
-  win.setTimeout(() => void formulaFonts(), 1500);
+  // Elles refont la mise en page de toute la prose : dès que la page est calme.
+  win.setTimeout(() => void formulaFonts(doc, win), 1500);
 
   let renderedBlocks: Array<{html: string; signature: string; node: HTMLElement}> = [];
   let lineIndex: Array<{line: number; node: HTMLElement}> = [];
   let lastSource: string | null = null;
   let lastContext = "";
-  /** Ligne vers laquelle la Lecture défile en ce moment. */
-  let heading: {line: number} | null = null;
+  /** Ligne vers laquelle la Lecture défile en ce moment, et ce qui l'en sépare.
+   *  La main sur la page l'arrête. */
+  let heading: {line: number; block: HTMLElement; left: number; nearing: boolean; strayed: boolean} | null = null;
+  for (const gesture of ["wheel", "pointerdown"]) options.right.addEventListener(gesture, () => { heading = null; }, {passive: true});
+  const leftTo = (block: HTMLElement): number => Math.abs(block.getBoundingClientRect().top - options.right.getBoundingClientRect().top);
+  /** En route, on ne fait que s'approcher : sinon, autre chose a déplacé la page.
+   *  Un défilement précédent, lui, court encore une image ou deux : il ne compte
+   *  pas tant qu'on n'a pas commencé à s'approcher. */
+  const isHeading = (): boolean => {
+    if (!heading) return false;
+    const left = leftTo(heading.block);
+    heading.strayed ||= heading.nearing && left > heading.left + 1;
+    heading.nearing ||= left < heading.left;
+    heading.left = left;
+    return !heading.strayed;
+  };
+  options.right.addEventListener("scroll", isHeading, {passive: true});
   const place = createReadingPlace({prose: reading, pane: options.right, getEditor: options.getEditor, blocks: () => lineIndex, attend: (block) => rest.around(block)});
   /** Les blocs qui ont une place dans la page, dans l'ordre. */
   let page: HTMLElement[] = [];
@@ -497,6 +513,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   citeCard.setAttribute("role", "dialog");
   citeCard.hidden = true;
   doc.body.appendChild(citeCard);
+  const citeText = createReferenceText(doc, options.katex, () => options.getContext?.() ?? {});
   let citeOpenFor: HTMLElement | null = null;
   const closeCiteCard = (): void => {
     if (citeCard.hidden) return;
@@ -509,11 +526,9 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     const key = cite.dataset.cite || "";
     const entry = options.getContext?.().citations?.[key];
     const uses = reading.querySelectorAll(`.tex-cite[data-cite="${(win as Window & {CSS?: {escape(value: string): string}}).CSS?.escape?.(key) ?? key}"]`).length;
-    const meta = [entry?.venue, entry?.year].filter(Boolean).join(" · ");
     const url = cite.dataset.url || entry?.url || "";
-    citeCard.innerHTML = entry
-      ? `<div class="tcc-title">${escapeHtml(entry.title)}</div>${entry.authors ? `<div class="tcc-authors">${escapeHtml(entry.authors)}</div>` : ""}${meta || entry.doi ? `<div class="tcc-meta">${escapeHtml([meta, entry.doi].filter(Boolean).join(" · "))}</div>` : ""}`
-      : `<div class="tcc-title">Référence introuvable</div><div class="tcc-meta">La clé ${escapeHtml(key)} n’est dans aucun fichier .bib du document.</div>`;
+    if (entry) citeCard.replaceChildren(...citationLines(doc, entry, citeText));
+    else citeCard.innerHTML = `<div class="tcc-title">Référence introuvable</div><div class="tcc-meta">La clé ${escapeHtml(key)} n’est dans aucun fichier .bib du document.</div>`;
     const row = doc.createElement("div"); row.className = "tcc-row";
     if (url && /^https?:\/\//i.test(url)) {
       const link = doc.createElement("a"); link.className = "tcc-btn"; link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
@@ -573,7 +588,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   const land = (): void => { arrive?.(); arrive = null; rest.near(); };
 
   /** Tenir la place a pu arrêter un défilement doux : il repart d'où il est. */
-  const resume = (): void => { if (heading) revealSourceLine(heading.line); };
+  const resume = (): void => { if (heading && !heading.strayed) revealSourceLine(heading.line); };
   let late = false;
   /** Onglet caché : la fenêtre garde sa taille, plus rien d'autre n'en a. */
   const offScreen = (): boolean => !options.right.clientHeight && doc.documentElement.clientHeight > 0;
@@ -596,7 +611,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       if (!dressed) dress();
       scheduleLayout(); options.onRendered?.(); return;
     }
-    rest.after(formulaFonts());
+    rest.after(formulaFonts(doc, win));
     if (!page.length) rest.look();
     let moved = false, scrolled = false;
     const show = (blocks: string[]): void => {
@@ -930,11 +945,13 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     if (!target) return false;
     rest.around(target);
     const screen = options.right.getBoundingClientRect(), box = target.getBoundingClientRect();
-    if (!stay || box.top < screen.top || box.bottom > screen.bottom)
-      // Entre des blocs qui se réveillent, un défilement doux manquerait son but.
-      target.scrollIntoView({block: "start", behavior: rest.waiting() || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    // Déjà à l'écran, la page ne bouge pas, sauf si elle s'en allait ailleurs.
+    const leaving = isHeading() && heading!.left > 1;
+    const going = !stay || leaving || box.top < screen.top || box.bottom > screen.bottom;
+    // Entre des blocs qui se réveillent, un défilement doux manquerait son but.
+    if (going) target.scrollIntoView({block: "start", behavior: rest.waiting() || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
     target.classList.add("tr-jump");
-    const trip = heading = {line};
+    const trip = heading = going ? {line, block: target, left: leftTo(target), nearing: !heading, strayed: false} : null;
     win.setTimeout(() => { target.classList.remove("tr-jump"); if (heading === trip) heading = null; }, 900);
     return true;
   };
@@ -971,7 +988,10 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
       return lo;
     };
     const first = lineIndex[Math.min(below("bottom", screen.top + 4), lineIndex.length - 1)]!, next = lineIndex[below("top", screen.bottom - 4)];
-    return {from: first.line - 1, to: next ? next.line - 2 : (options.getEditor()?.lineCount() ?? first.line) - 1};
+    const from = first.line - 1, to = next ? next.line - 2 : (options.getEditor()?.lineCount() ?? first.line) - 1;
+    // En route vers un passage, c'est lui qu'on regarde : une deuxième touche,
+    // avant la fin du défilement, le décide au lieu d'y retourner.
+    return isHeading() && (heading!.line < from || heading!.line > to) ? {from: heading!.line, to: heading!.line} : {from, to};
   };
 
   return {bind, render, setRead, syncMode, isReading: () => enabled,

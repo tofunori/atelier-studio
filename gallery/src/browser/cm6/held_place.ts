@@ -39,7 +39,7 @@ export function screenOf(view: EditorView): {top: number; bottom: number} {
 
 /** Ce qui s'empile dans une ligne. En « texte fluide » un paragraphe entier est
  *  une seule ligne, que la revue coupe en ancien texte, texte et décision. */
-function stackAt(view: EditorView, position: number): readonly BlockInfo[] {
+export function stackAt(view: EditorView, position: number): readonly BlockInfo[] {
   const line = view.lineBlockAt(position);
   return typeof line.type === "number" ? [line] : line.type;
 }
@@ -252,16 +252,17 @@ export function heldPlace(getView: () => EditorView): HeldPlace {
   };
 }
 
-/** Amène ce passage sous les yeux. Rien ne bouge s'il se voit déjà en entier,
- *  ou en partie quand `part` suffit. Coupé par un bord, il avance juste assez ;
- *  loin, il arrive au milieu ; plus haut que l'écran, il se présente par son
- *  début. */
-export function reveal(view: EditorView, from: number, to: number, {above = 24, below = 24, part = false} = {}): void {
+/** Amène un passage sous les yeux ; `box` en relit les bords à chaque mesure.
+ *  Rien ne bouge s'il se voit déjà en entier, ou en partie quand `part` suffit.
+ *  Coupé par un bord, il avance juste assez ; loin, il arrive au milieu ; plus
+ *  haut que l'écran, il se présente par son début. */
+export function reveal(view: EditorView, box: () => {top: number; bottom: number}, {above = 24, below = 24, part = false} = {}): void {
   let far: boolean | null = null;
   for (let turn = 0; turn < 6; turn++) {
     measureNow(view);
-    const screen = screenOf(view), {top, bottom} = boxOf(view, from, to);
+    const screen = screenOf(view);
     if (screen.bottom <= screen.top) return;
+    const {top, bottom} = box();
     const high = screen.top + above, low = screen.bottom - below;
     if (far === null) {
       if (top >= high && bottom <= low) return;

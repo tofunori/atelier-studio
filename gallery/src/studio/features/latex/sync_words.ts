@@ -13,7 +13,7 @@
 import {foldLatex, foldSource, foldText} from "../annotation_notes";
 
 /** Élément de texte d'une page, tel que pdf.js le donne. */
-export interface PageItem {str?: string; transform?: number[]; width?: number; height?: number}
+export interface PageItem {str?: string; transform?: number[]; width?: number; height?: number; fontName?: string}
 
 /** Une page du PDF : son numéro et son texte. `view` : du repère de ce texte
  *  (origine en bas, page jamais tournée) à la page affichée, en points depuis le
@@ -203,10 +203,12 @@ const advance = (character: string): number =>
     : "mwMW—".includes(character) ? .8 : /[A-Z]/.test(character) ? .7 : .5;
 
 const usable = (item: PageItem): item is PageItem & {str: string; transform: number[]} => Boolean(item.str?.trim()) && Array.isArray(item.transform);
-const sizeOf = (item: PageItem): number => Math.hypot(item.transform?.[2] || 0, item.transform?.[3] || 0) || item.height || 10;
+export const sizeOf = (item: PageItem): number => Math.hypot(item.transform?.[2] || 0, item.transform?.[3] || 0) || item.height || 10;
 
-const turned = ({view: [a = 1, b = 0, c = 0, d = -1]}: PageText, x: number, y: number): [number, number] => [a * x + c * y, b * x + d * y];
-const placed = (page: PageText, [, , , , x = 0, y = 0]: readonly number[]): [number, number] => {
+/** Un déplacement du texte, tel qu'on le voit : une page peut être tournée. */
+export const turned = ({view: [a = 1, b = 0, c = 0, d = -1]}: PageText, x: number, y: number): [number, number] => [a * x + c * y, b * x + d * y];
+/** Où tombe un morceau de texte sur la page affichée, en points depuis son coin. */
+export const placed = (page: PageText, [, , , , x = 0, y = 0]: readonly number[]): [number, number] => {
   const [left, top] = turned(page, x, y);
   return [left + (page.view[4] || 0), top + (page.view[5] || 0)];
 };

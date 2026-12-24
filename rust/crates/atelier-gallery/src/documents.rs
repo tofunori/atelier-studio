@@ -23,7 +23,8 @@ use tokio::process::Command;
 
 use crate::{
     AppState, request_allowed,
-    tex_log::{self, Issue, Severity},
+    tex_fault::{self, Explained, Fault},
+    tex_log::{self, Severity},
 };
 
 // ---------------------------------------------------------------------------
@@ -691,38 +692,77 @@ fn prewarm_synctex(pdf: PathBuf) {
 
 /// Problèmes lus dans les journaux de la compilation, hors du runtime async :
 /// celui d'une thèse pèse plusieurs centaines de Ko.
-async fn read_issues(root: &Path, log: &str, latexmk: bool, failed: bool) -> Vec<Issue> {
+async fn read_issues(root: &Path, log: &str, latexmk: bool, failed: bool) -> Vec<Explained> {
     let (root, log) = (root.to_path_buf(), log.to_owned());
-    tokio::task::spawn_blocking(move || tex_log::read_compile(&root, &log, latexmk, failed))
-        .await
-        .unwrap_or_default()
+    tokio::task::spawn_blocking(move || {
+        let compile = tex_log::read_compile(&root, &log, latexmk, failed);
+        tex_fault::explain(&root, compile)
+    })
+    .await
+    .unwrap_or_default()
 }
 
-fn issue_json(issue: &Issue) -> Value {
-    json!({
+/// Un problème pour la page :
+/// - `message` : ce que TeX en dit, `text` et `hint` : ce que ça veut dire et
+///   quoi faire, en morceaux où texte et code alternent ;
+/// - `file`, `line`, `from`, `word` : le mot en cause et sa colonne, `fix` : ce
+///   qui le remplacerait ;
+/// - `log` : la place que nomme le journal, quand c'en est une autre.
+fn issue_json(explained: &Explained) -> Value {
+    let Explained { issue, fault } = explained;
+    let Fault {
+        text,
+        hint,
+        place,
+        fix,
+    } = fault.clone().unwrap_or_default();
+    let logged = json!({"file": issue.file, "line": issue.line});
+    let mut value = json!({
         "severity": match issue.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
         },
         "message": issue.message,
+        "text": if text.is_empty() { vec![issue.message.clone()] } else { text },
+        "hint": hint,
         "file": issue.file,
         "line": issue.line,
-    })
+    });
+    if let Some(place) = place {
+        value["file"] = json!(place.file);
+        value["line"] = json!(place.line);
+        if !place.word.is_empty() {
+            value["from"] = json!(place.from);
+            value["word"] = json!(place.word);
+            value["fix"] = json!(fix);
+        }
+        if (&value["file"], &value["line"]) != (&logged["file"], &logged["line"]) {
+            value["log"] = logged;
+        }
+    }
+    value
 }
 
 /// Erreurs en clair, pour ce qui n'affiche pas la liste (onglet PDF) :
-/// `chapitres/un.tex, l. 5 : Undefined control sequence: \foo`.
-fn errors_text(issues: &[Issue]) -> String {
+/// `chapitres/un.tex, l. 5 : Commande inconnue : \foo`.
+fn errors_text(issues: &[Explained]) -> String {
     let errors: Vec<String> = issues
         .iter()
-        .filter(|issue| issue.severity == Severity::Error)
+        .filter(|explained| explained.issue.severity == Severity::Error)
         .take(8)
-        .map(|issue| match (&issue.file, issue.line) {
-            (Some(file), Some(line)) => {
-                let file = file.trim_start_matches("./");
-                format!("{file}, l. {line} : {}", issue.message)
-            }
-            _ => issue.message.clone(),
+        .map(|Explained { issue, fault }| {
+            let (text, hint) = fault.as_ref().map_or_else(
+                || (issue.message.clone(), String::new()),
+                |fault| (fault.text.concat(), fault.hint.concat()),
+            );
+            let place = fault.as_ref().and_then(|fault| fault.place.as_ref());
+            let place = place.map(|place| (place.file.as_str(), place.line));
+            let place = place.or(issue.file.as_deref().zip(issue.line));
+            let place = place.map_or_else(String::new, |(file, line)| {
+                format!("{}, l. {line} : ", file.trim_start_matches("./"))
+            });
+            let hint = if hint.is_empty() { hint } else { format!(". {hint}") };
+            format!("{place}{text}{hint}")
         })
         .collect();
     errors.join("\n")
@@ -1838,19 +1878,37 @@ mod tests {
 
     #[test]
     fn errors_without_a_list_still_say_where() {
-        let issue = |severity, message: &str, file: Option<&str>| Issue {
-            severity,
-            message: message.into(),
-            file: file.map(str::to_owned),
-            line: file.map(|_| 5),
+        let issue = |severity, message: &str, file: Option<&str>, fault| Explained {
+            issue: tex_log::Issue {
+                severity,
+                message: message.into(),
+                file: file.map(str::to_owned),
+                line: file.map(|_| 5),
+                context: tex_log::Context::default(),
+            },
+            fault,
+        };
+        let fault = Fault {
+            text: vec!["Commande inconnue : ".into(), "\\Si".into()],
+            hint: vec!["Vouliez-vous dire ".into(), "\\SI".into(), " ?".into()],
+            place: Some(tex_fault::Place {
+                file: "./chapitres/deux.tex".into(),
+                line: 12,
+                from: 3,
+                word: "\\Si".into(),
+            }),
+            fix: Some("\\SI".into()),
         };
         assert_eq!(
             errors_text(&[
-                issue(Severity::Error, "Too many }'s.", Some("./chapitres/un.tex")),
-                issue(Severity::Error, "pdfTeX error", None),
-                issue(Severity::Warning, "Overfull", Some("./main.tex")),
+                issue(Severity::Error, "Missing number.", Some("./chapitres/un.tex"), None),
+                issue(Severity::Error, "Undefined control sequence", Some("./main.tex"), Some(fault)),
+                issue(Severity::Error, "pdfTeX error", None, None),
+                issue(Severity::Warning, "Overfull", Some("./main.tex"), None),
             ]),
-            "chapitres/un.tex, l. 5 : Too many }'s.\npdfTeX error"
+            "chapitres/un.tex, l. 5 : Missing number.\n\
+             chapitres/deux.tex, l. 12 : Commande inconnue : \\Si. Vouliez-vous dire \\SI ?\n\
+             pdfTeX error"
         );
     }
 

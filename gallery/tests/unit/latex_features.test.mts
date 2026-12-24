@@ -113,11 +113,17 @@ test("LaTeX reading renderer drops the loader plumbing of an included fragment",
 });
 
 // Deux chapitres, comme le serveur les rend à un panneau ouvert sur « un.tex ».
+const UN = {file: "./chapitres/un.tex", name: "chapitres/un.tex", source: "/these/chapitres/un.tex", sameFile: true};
 const COMPILE_ISSUES = [
-  {severity: "error", message: "Undefined control sequence: \\alb", line: 5, file: "./chapitres/deux.tex", name: "chapitres/deux.tex", source: "/these/chapitres/deux.tex", sameFile: false},
-  {severity: "error", message: "Too many }'s.", line: 9, file: "./chapitres/un.tex", name: "chapitres/un.tex", source: "/these/chapitres/un.tex", sameFile: true},
-  {severity: "error", message: "Unknown option <x>", line: 40, file: "/usr/share/texlive/babel.sty", name: "babel.sty", source: null, sameFile: false},
-  {severity: "warning", message: "Reference `a' on page 1 undefined", line: 5, file: "./chapitres/un.tex", name: "chapitres/un.tex", source: "/these/chapitres/un.tex", sameFile: true},
+  {severity: "error", message: "Undefined control sequence: \\alb", text: ["Commande inconnue : ", "\\alb"], hint: ["Vouliez-vous dire ", "\\albedo", " ?"],
+    line: 5, from: 13, word: "\\alb", fix: "\\albedo",
+    file: "./chapitres/deux.tex", name: "chapitres/deux.tex", source: "/these/chapitres/deux.tex", sameFile: false},
+  // TeX s'est arrêté à la fin du paragraphe ; l'accolade s'ouvre deux lignes plus haut.
+  {severity: "error", message: "Paragraph ended before \\textbf was complete.", text: ["", "\\textbf{", " jamais refermé"], hint: ["Il manque ", "}"],
+    line: 7, from: 3, word: "\\textbf{", fix: null, log: {file: "./chapitres/un.tex", line: 9}, ...UN},
+  {severity: "error", message: "Unknown option <x>", text: ["Unknown option <x>"], hint: [], line: 40,
+    file: "/usr/share/texlive/babel.sty", name: "babel.sty", source: null, sameFile: false},
+  {severity: "warning", message: "Reference `a' on page 1 undefined", text: ["Renvoi introuvable : ", "a"], hint: [], line: 5, from: 12, word: "a", fix: null, ...UN},
   {severity: "warning", message: "There were multiply-defined labels.", line: null, file: null},
 ];
 
@@ -125,16 +131,37 @@ test("a failed compile always lists an error, and only the open file gets underl
   const plain = (value) => JSON.parse(JSON.stringify(value));
   const log = latex.analyzeCompileResponse({ok: false, log: "journal", issues: COMPILE_ISSUES});
   assert.deepEqual([log.errors, log.warnings, log.log], [3, 2, "journal"]);
-  assert.deepEqual(plain(latex.editorDiagnostics(log.issues)), [
-    {line: 9, message: "Too many }'s.", severity: "error", source: "latexmk"},
-    {line: 5, message: "Reference `a' on page 1 undefined", severity: "warning", source: "latexmk"},
-  ], "la ligne 5 de « deux.tex » n'est pas soulignée dans « un.tex »");
-  const place = (index: number) => latex.issuePlace(COMPILE_ISSUES[index]);
-  assert.deepEqual([place(0), place(1), place(4)], ["chapitres/deux.tex · l. 5", "l. 9", ""]);
+  assert.deepEqual(plain(latex.editorDiagnostics(log.issues)).map(({line, from, word, severity}) => [line, from, word, severity]),
+    [[7, 3, "\\textbf{", "error"], [5, 12, "a", "warning"]], "la ligne 5 de « deux.tex » n'est pas soulignée dans « un.tex »");
 
   assert.deepEqual(plain(latex.analyzeCompileResponse({ok: false, error: "compilation > 180 s"})),
     {ok: false, log: "compilation > 180 s", errors: 1, warnings: 0, issues: [{severity: "error", message: "compilation > 180 s"}]});
   assert.equal(latex.analyzeCompileResponse({ok: true, log: "ok"}).issues.length, 0);
+});
+
+test("a problem is shown where its word is today, or not at all once the word was edited", () => {
+  // Deux lignes ajoutées en tête pendant que TeX lisait, et « a » corrigé en « b ».
+  const today = ["neuve", "neuve", "", "", "", "", "Voir \\ref{fig:b} ici.", "", "Un \\textbf{gras, puis plus rien."];
+  const lines = {nowAt: ({line, ch}) => ({line: line + 2, ch})}, editor = {getLine: (line: number) => today[line] ?? ""};
+  assert.deepEqual([...latex.editorDiagnostics(COMPILE_ISSUES, editor, lines)].map(({line, from, word}) => [line, from, word]), [[9, 3, "\\textbf{"]]);
+  // Seule la ligne est connue : elle suit, sans mot à vérifier.
+  assert.deepEqual([...latex.editorDiagnostics([{severity: "warning", message: "Overfull", line: 3, sameFile: true}], editor, lines)].map(({line}) => line), [5]);
+});
+
+test("a problem's place names its file, and its folder only between two files of the same name", () => {
+  const twin = {...COMPILE_ISSUES[0], name: "annexes/deux.tex"};
+  const places = (all) => all.map((issue) => latex.issuePlace(issue, all));
+  assert.deepEqual(places(COMPILE_ISSUES), ["deux.tex · l. 5", "un.tex · l. 7", "babel.sty · l. 40", "un.tex · l. 5", ""]);
+  assert.deepEqual(places([COMPILE_ISSUES[0], twin, COMPILE_ISSUES[1]]), ["chapitres/deux.tex · l. 5", "annexes/deux.tex · l. 5", "un.tex · l. 7"]);
+  assert.equal(latex.issuePlace({severity: "error", message: "", line: 4}), "l. 4");
+});
+
+test("the chat gets each problem explained, and what TeX itself said", () => {
+  assert.deepEqual([0, 2, 4].map((index) => latex.issueSentence(COMPILE_ISSUES[index])), [
+    "chapitres/deux.tex, l. 5 : Commande inconnue : `\\alb`. Vouliez-vous dire `\\albedo` ? (Undefined control sequence: \\alb)",
+    "babel.sty, l. 40 : Unknown option <x>",
+    "There were multiply-defined labels.",
+  ]);
 });
 
 test("the journal escapes HTML and links only the lines of a listed problem", () => {
@@ -147,6 +174,8 @@ test("the journal escapes HTML and links only the lines of a listed problem", ()
     "l.5 Les glaciers \\alb",
     "/usr/share/texlive/babel.sty:40: Unknown option <x>",
     "l.40 autre fichier",
+    "./chapitres/un.tex:9: Paragraph ended before \\textbf was complete.",
+    "l.9 ",
     "Output written on l.5 lines 5--6 <pages>",
   ].join("\n")});
   assert.equal(pre.querySelector("x, pages"), null);
@@ -155,8 +184,10 @@ test("the journal escapes HTML and links only the lines of a listed problem", ()
     ["on input line 5", "3"],
     ["./chapitres/deux.tex:5", "0"],
     ["l.5", "0"],
+    ["./chapitres/un.tex:9", "1"],
+    ["l.9", "1"],
   ]);
-  assert.equal(pre.querySelectorAll(".tl-err").length, 1);
+  assert.equal(pre.querySelectorAll(".tl-err").length, 2);
   assert.equal(pre.querySelectorAll(".tl-warn").length, 2);
   dom.window.close();
 });
@@ -167,22 +198,31 @@ test("the console opens a problem where it is, in this file or in another one", 
     <button id="tlRetry"></button><button id="tlChat"></button><div id="tlIssues"></div><pre id="tlBody"></pre></section>`);
   const doc = dom.window.document, opened: any[] = [];
   const byId = (id: string) => doc.getElementById(id) as HTMLElement;
-  const panel = latex.createLatexConsolePanel(doc, dom.window, () => {}, (issue) => opened.push([issue.source, issue.line]));
-  panel.render(latex.analyzeCompileResponse({ok: false, log: "./chapitres/un.tex:9: Too many }'s.", issues: COMPILE_ISSUES}));
+  const panel = latex.createLatexConsolePanel(doc, dom.window, () => {}, (issue) => opened.push([issue.source, issue.line, issue.from]));
+  panel.render(latex.analyzeCompileResponse({ok: false, log: "./chapitres/un.tex:9: Paragraph ended before \\textbf was complete.", issues: COMPILE_ISSUES}));
   assert.equal(byId("tlIssueCount").textContent, "5");
   assert.ok(byId("texlog").classList.contains("open"));
-  const rows = [...byId("tlIssues").children];
-  assert.deepEqual(rows.map((row) => row.querySelector("button")?.textContent ?? null),
-    ["chapitres/deux.tex · l. 5", "l. 9", null, "l. 5", null]);
-  assert.equal(rows[2]?.textContent, "Unknown option <x> (babel.sty · l. 40)");
-  rows[0]?.querySelector("button")?.click();
-  assert.deepEqual(opened, [["/these/chapitres/deux.tex", 5]]);
+  const rows = [...byId("tlIssues").children] as HTMLElement[];
+  const cell = (row: HTMLElement, name: string) => row.querySelector(`.tl-${name}`)?.textContent ?? null;
+  // Un fichier de la distribution TeX est nommé, sans mener nulle part.
+  assert.deepEqual(rows.map((row) => [row.tagName, cell(row, "text"), cell(row, "hint"), cell(row, "where")]), [
+    ["BUTTON", "Commande inconnue : \\alb", "Vouliez-vous dire \\albedo ?", "deux.tex · l. 5"],
+    ["BUTTON", "\\textbf{ jamais refermé", "Il manque }", "un.tex · l. 7"],
+    ["DIV", "Unknown option <x>", null, "babel.sty · l. 40"],
+    ["BUTTON", "Renvoi introuvable : a", null, "un.tex · l. 5"],
+    ["DIV", "There were multiply-defined labels.", null, null],
+  ]);
+  assert.deepEqual([...rows[0]!.querySelectorAll("code")].map((code) => code.textContent), ["\\alb", "\\albedo"]);
+  assert.equal(rows[0]!.title, "Undefined control sequence: \\alb", "ce que TeX a dit reste à portée");
+  rows[0]!.click();
+  rows[2]!.click();
+  assert.deepEqual(opened, [["/these/chapitres/deux.tex", 5, 13]]);
 
-  // Le journal ne se dessine qu'à l'ouverture de son onglet.
+  // Le journal ne se dessine qu'à l'ouverture de son onglet, et mène à la faute, pas où TeX s'est arrêté.
   assert.equal(byId("tlBody").textContent, "");
   byId("tlLogTab").click();
   byId("tlBody").querySelector<HTMLElement>(".tl-jump")?.click();
-  assert.deepEqual(opened.at(-1), ["/these/chapitres/un.tex", 9]);
+  assert.deepEqual(opened.at(-1), ["/these/chapitres/un.tex", 7, 3]);
   panel.render(latex.analyzeCompileResponse({ok: true, log: "Output written."}));
   assert.equal(byId("tlBody").textContent, "Output written.");
   assert.equal(byId("tlIssues").textContent, "Aucun problème.");
@@ -924,20 +964,18 @@ test("studio controls expose automatic states and return focus after closing lin
   }
 });
 
-test("compile coordinator publishes log diagnostics after every compile, empty when clean", async () => {
-  const published = [];
+test("compile coordinator shows the problems of every compile, none when clean", async () => {
+  const shown: any[] = [];
   const make = (response) => latex.createLatexCompileCoordinator({
     isTex: true, getText: () => "\\section{A}", isDirty: () => false, save: async () => true,
     requestCompile: async () => response,
-    revealIssue: (..._args) => {}, setState: (..._args) => {}, setChip: (..._args) => {}, renderLog: (..._args) => {}, onCompiled: (..._args) => {},
-    onDiagnostics: (list) => published.push(list),
+    revealIssue: (..._args) => {}, setState: (..._args) => {}, setChip: (..._args) => {}, renderLog: (log) => shown.push(log.issues), onCompiled: (..._args) => {},
     now: () => 0, startInterval: () => 0, stopInterval: (..._args) => {},
   });
   await make({ok: false, issues: [{severity: "error", message: "Undefined control sequence: \\foo", line: 3, sameFile: true}]}).compile();
   await make({ok: true, log: "Output written on main.pdf (1 page)."}).compile();
-  assert.deepEqual(JSON.parse(JSON.stringify(published.map((list) => list.map((d) => [d.severity, d.line])))), [[["error", 3]], []]);
+  assert.deepEqual(shown.map((issues) => [...issues].map((issue) => [issue.severity, issue.line])), [[["error", 3]], []]);
 });
-
 
 test("math cache reuses formulas and invalidates macro changes", () => {
   let calls = 0;

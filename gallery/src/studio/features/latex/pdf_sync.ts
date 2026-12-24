@@ -18,6 +18,15 @@ interface PdfPage {
   getTextContent?(): Promise<unknown>;
   getViewport(options: {scale: number}): PdfViewport;
   render(options: {canvasContext: CanvasRenderingContext2D; viewport: PdfViewport; intent: string}): {promise: Promise<unknown>};
+  /** Les polices du document, au fur et à mesure que ses pages se peignent. */
+  commonObjs?: {has(name: string): boolean; get(name: string): PdfFont | null};
+}
+
+/** Une police telle que pdf.js la garde : la largeur de chaque code, en millièmes
+ *  de cadratin, et la lettre que ce code écrit. */
+interface PdfFont {
+  widths?: Record<number, number> | null;
+  toUnicode?: {_map?: Record<number, string>} | null;
 }
 
 interface PdfDocument {
@@ -32,6 +41,24 @@ export interface PdfJs {
   /** pdf.js >= 4 : remplaçant de renderTextLayer(). */
   TextLayer?: new (options: Record<string, unknown>) => {render(): Promise<unknown>};
   getDocument(options: Record<string, unknown>): {promise: Promise<PdfDocument>};
+}
+
+/** Un PDF ouvert, pour qui a besoin de ses mots et de leur place. */
+export interface PdfReader {
+  readonly pages: number;
+  /** null : pas de telle page, ou pas de texte. */
+  read(page: number): Promise<PageText | null>;
+  /** En cadratins ; connue une fois peinte une page qui se sert de cette police. */
+  width(font: string, letter: string): number | undefined;
+}
+
+/** Une page qui vient de se peindre dans sa feuille ; ses mesures sont en points. */
+export interface PaintedPage {
+  readonly page: number;
+  readonly width: number;
+  readonly height: number;
+  readonly element: HTMLElement;
+  readonly reader: PdfReader;
 }
 
 export interface SyncChannel {
@@ -87,6 +114,11 @@ export interface LatexPdfSyncOptions {
   lines?: {then(line: number): number; now(line: number): number};
   /** Un autre PDF a pris la place de celui qu'on regardait. */
   onNewDocument?(): void;
+  /** Une page vient de se peindre. Une feuille pas encore dans le volet attend un
+   *  peu ce qu'on y ajoute : elle paraît alors d'un coup. */
+  onPagePainted?(page: PaintedPage): Promise<void>;
+  /** Un clic en ce point de la page, en points ; vrai : il a déjà eu sa réponse. */
+  onPageClick?(page: number, x: number, y: number): boolean;
   document?: Document;
   window?: Window;
   now?: () => number;
@@ -96,6 +128,12 @@ export interface LatexPdfSyncOptions {
 export interface LatexPdfSyncController {
   loadPdf(): Promise<void>;
   showMarker(page: number, y: number): boolean;
+  /** Amène ces lignes de la page sous les yeux ; rien ne bouge si elles s'y trouvent. */
+  bring(page: number, top: number, bottom: number): void;
+  /** Où la dernière compilation a imprimé cette ligne, comptée de zéro. */
+  whereIs(line: number): Promise<PagePlace | null>;
+  /** Le PDF dont les pages sont dans le volet. */
+  reader(): PdfReader | null;
   synctexView(silent?: boolean): Promise<void>;
   synctexEdit(page: number, x: number, y: number): Promise<void>;
   autoForwardSync(): void;
@@ -125,6 +163,16 @@ export const PDF_PAGE_GUTTER = 56;
  *  comme leur hauteur : sinon le navigateur étire d'une rangée la feuille qui
  *  tombe entre deux pixels, et tout son texte en sort flou. */
 export const sheetWidth = (pane: number, zoom: number): number => Math.max(1, Math.round((pane - PDF_PAGE_GUTTER) * zoom));
+
+/** La largeur de chaque lettre de cette police, en cadratins. */
+function letterWidths(font: PdfFont | null): Map<string, number> {
+  const letters = font?.toUnicode?._map ?? {}, widths = new Map<string, number>();
+  for (const [code, width] of Object.entries(font?.widths ?? {})) {
+    const letter = letters[Number(code)];
+    if (letter && width && !widths.has(letter)) widths.set(letter, width / 1000);
+  }
+  return widths;
+}
 
 /** Voit-on le PDF ? Un volet fermé n'a pas de largeur, et la Lecture se sert du
  *  même volet : son défilement est alors celui du texte. */
@@ -247,7 +295,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       const opened = options.pdfjs.getDocument({
         url: `/raw?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`,
         standardFontDataUrl: "/.fig_thumbs/pdfjs/standard_fonts/", wasmUrl: "/.fig_thumbs/pdfjs/wasm/",
-        iccUrl: "/.fig_thumbs/pdfjs/iccs/", cMapUrl: "/.fig_thumbs/pdfjs/cmaps/", cMapPacked: true,
+        iccUrl: "/.fig_thumbs/pdfjs/iccs/", cMapUrl: "/.fig_thumbs/pdfjs/cmaps/", cMapPacked: true, fontExtraProperties: true,
       }).promise;
       opened.catch(() => { if (sideDocument?.document === opened) sideDocument = null; });
       sideDocument = {path: pdfPath, document: opened};
@@ -262,9 +310,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     if (!pdf || page < 1 || page > pdf.numPages) return null;
     return (await pageFor(pdf, page)).getViewport({scale: 1});
   };
-  const itemsOf = async (page: number): Promise<PageItem[] | null> => {
-    const pdf = await documentForNotes();
-    if (!pdf || page < 1 || page > pdf.numPages) return null;
+  const itemsIn = async (pdf: PdfDocument, page: number): Promise<PageItem[] | null> => {
+    if (page < 1 || page > pdf.numPages) return null;
     let cache = textCache.get(pdf);
     if (!cache) { cache = new Map(); textCache.set(pdf, cache); }
     let pending = cache.get(page);
@@ -277,13 +324,35 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     const {items} = await pending as {items?: PageItem[]};
     return Array.isArray(items) ? items : null;
   };
+  const itemsOf = async (page: number): Promise<PageItem[] | null> => {
+    const pdf = await documentForNotes();
+    return pdf && itemsIn(pdf, page);
+  };
+  const pageIn = async (pdf: PdfDocument, page: number): Promise<PageText | null> => {
+    const items = await itemsIn(pdf, page), viewport = items && (await pageFor(pdf, page)).getViewport({scale: 1});
+    return items && viewport && {page, items, view: viewport.transform ?? [1, 0, 0, -1, 0, viewport.height]};
+  };
   /** Le texte de cette page, ou de la plus proche que le document possède. */
   const readPage = async (wanted: number): Promise<PageText | null> => {
     const pdf = await documentForNotes();
-    if (!pdf) return null;
-    const page = Math.max(1, Math.min(pdf.numPages, wanted));
-    const [items, viewport] = await Promise.all([itemsOf(page), viewportOf(page)]);
-    return items && viewport && {page, items, view: viewport.transform ?? [1, 0, 0, -1, 0, viewport.height]};
+    return pdf && pageIn(pdf, Math.max(1, Math.min(pdf.numPages, wanted)));
+  };
+  const readers = new WeakMap<PdfDocument, PdfReader & {fonts: PdfPage["commonObjs"]}>();
+  const readerOf = (pdf: PdfDocument): PdfReader & {fonts: PdfPage["commonObjs"]} => {
+    let reader = readers.get(pdf);
+    if (!reader) {
+      const widths = new Map<string, Map<string, number>>();
+      reader = {
+        pages: pdf.numPages, fonts: undefined, read: page => pageIn(pdf, page).catch(() => null),
+        width(name, letter) {
+          let known = widths.get(name);
+          if (!known && this.fonts?.has(name)) widths.set(name, known = letterWidths(this.fonts.get(name)));
+          return known?.get(letter);
+        },
+      };
+      readers.set(pdf, reader);
+    }
+    return reader;
   };
 
   const jumpTo = (editor: SyncEditor, {line, ch}: SourcePlace): void => {
@@ -306,6 +375,34 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     forwardTimer = null;
   };
 
+  /** La feuille de cette page et son échelle. « soon » : sa vraie taille n'est pas
+   *  encore connue, `again` la redemande dès qu'elle l'est. */
+  const sheetOf = (page: number, again: () => void): {element: HTMLElement; scale: number} | "soon" | null => {
+    const element = pages[page];
+    const viewport = viewports[page];
+    if (!element || !viewport) return null;
+    if (!pdfDocument || dimensions.has(page)) return {element, scale: viewport.scale};
+    const targetDocument = pdfDocument, layout = activeLayoutToken;
+    void pageFor(targetDocument, page).then(proxy => {
+      if (layout !== activeLayoutToken || targetDocument !== pdfDocument) return;
+      const base = proxy.getViewport({scale: 1}); dimensions.set(page, base);
+      viewport.scale = drawnWidth / base.width;
+      viewport.height = base.height;
+      element.style.height = `${Math.round(base.height * viewport.scale)}px`;
+      again();
+    }).catch(error => console.warn("PDF page:", error));
+    return "soon";
+  };
+
+  const bring = (page: number, top: number, bottom: number): void => {
+    const {right} = options, sheet = pdfOnScreen(right) && sheetOf(page, () => bring(page, top, bottom));
+    if (!sheet || sheet === "soon") return;
+    const pane = right.clientHeight, from = sheet.element.offsetTop + top * sheet.scale, to = sheet.element.offsetTop + bottom * sheet.scale;
+    const first = from - right.scrollTop, last = to - right.scrollTop, isTall = to - from > pane * .84;
+    if (isTall ? first <= pane / 2 && last >= pane / 2 : first >= pane * .08 && last <= pane * .92) return;
+    right.scrollTop = isTall ? from - pane * .08 : (from + to - pane) / 2;
+  };
+
   /** `silent` : le PDF suit le curseur, personne ne l'a demandé. */
   const showMarker = (page: number, y0: number, silent = false): boolean => {
     if (!pdfOnScreen(options.right)) {
@@ -314,22 +411,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       if (silent) forwardPlace = ""; else awaited = {page, y: y0};
       return pdfDocument !== null;
     }
-    const element = pages[page];
-    const viewport = viewports[page];
-    if (!element || !viewport) return false;
-    if (pdfDocument && !dimensions.has(page)) {
-      const targetDocument = pdfDocument, layout = activeLayoutToken;
-      void pageFor(targetDocument, page).then(proxy => {
-        if (layout !== activeLayoutToken || targetDocument !== pdfDocument) return;
-        const base = proxy.getViewport({scale: 1}); dimensions.set(page, base);
-        viewport.scale = drawnWidth / base.width;
-        viewport.height = base.height;
-        element.style.height = `${Math.round(base.height * viewport.scale)}px`;
-        showMarker(page, y0, silent);
-      }).catch(error => console.warn("SyncTeX page:", error));
-      return true;
-    }
-    const y = y0 * viewport.scale;
+    const sheet = sheetOf(page, () => showMarker(page, y0, silent));
+    if (!sheet) return false;
+    if (sheet === "soon") return true;
+    const {element, scale} = sheet, y = y0 * scale;
     const {right, marker} = options, place = element.offsetTop + y - right.scrollTop;
     const inSight = place >= right.clientHeight * .08 && place <= right.clientHeight * .92;
     // Le curseur avance dans la même ligne du PDF : le repère y est déjà passé.
@@ -364,8 +449,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     return await response.json() as SyncResponse;
   };
   /** Ce résultat, ou rien s'il tarde : le renvoi n'attend pas une page lourde. */
-  const soon = <T>(work: Promise<T>): Promise<T | null> => Promise.race([
-    work.catch(() => null), new Promise<null>(resolve => { win.setTimeout(() => resolve(null), 600); }),
+  const soon = <T>(work: Promise<T>, wait = 600): Promise<T | null> => Promise.race([
+    work.catch(() => null), new Promise<null>(resolve => { win.setTimeout(() => resolve(null), wait); }),
   ]);
   const NO_ANSWER = "SyncTeX : le serveur de l'app ne répond pas, réessaie";
   const NO_MATCH = "SyncTeX : pas de correspondance ici";
@@ -500,6 +585,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         iccUrl: "/.fig_thumbs/pdfjs/iccs/",
         cMapUrl: "/.fig_thumbs/pdfjs/cmaps/",
         cMapPacked: true,
+        // Les lettres que valent les codes d'une police : de quoi savoir où
+        // commence un mot au milieu d'une ligne.
+        fontExtraProperties: true,
       }).promise;
       loaded = nextDocument;
       if (token !== loadToken) return;
@@ -663,6 +751,11 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
               }
             } catch { layer.remove(); /* a text extraction failure never discards the page image */ }
           }
+          if (!options.onPagePainted || !current()) return;
+          const {width: pageWidth, height} = page.getViewport({scale: 1}), reader = readerOf(nextDocument);
+          reader.fonts ??= page.commonObjs;
+          const added = options.onPagePainted({page: pageNumber, width: pageWidth, height, element, reader});
+          if (!committed) await soon(added, 300);
         } finally {
           // Toujours libérer — y compris sur l'abandon `!current()` —
           // sinon une page reste marquée "en cours" à vie après un rechargement
@@ -719,9 +812,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
           const rect = element.getBoundingClientRect();
           const info = nextViewports[pageNumber];
           if (!info) return;
-          void synctexEdit(pageNumber,
-            (event.clientX - rect.left) / info.scale,
-            (event.clientY - rect.top) / info.scale);
+          const x = (event.clientX - rect.left) / info.scale, y = (event.clientY - rect.top) / info.scale;
+          if (!options.onPageClick?.(pageNumber, x, y)) void synctexEdit(pageNumber, x, y);
         };
       }
 
@@ -916,6 +1008,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   return {
     loadPdf,
     showMarker,
+    bring,
+    whereIs: line => paragraphAt({line, ch: 0}).catch(() => null),
+    reader: () => laidOut && readerOf(laidOut),
     synctexView,
     synctexEdit,
     autoForwardSync: () => autoForwardSync(),

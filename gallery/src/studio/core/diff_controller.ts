@@ -1,11 +1,14 @@
 import type {StudioEditor} from "./editor_contract";
-import type {ReviewHistory, ReviewReader} from "./review_authors";
+import type {ReviewHistory} from "./review_authors";
+import type {createReviewList} from "./review_list";
 import {VersionJournal} from "./version_journal";
 
 export interface StudioDiffJournal {
   push(before: string, after: string, metadata?: Record<string, unknown>): unknown;
   isShown(): boolean;
   isBusy(): boolean;
+  /** Va à ce passage de la comparaison ouverte, comme ‹ et ›. */
+  showPassage?(rank: number): void;
   /** Le texte du document, même quand l'éditeur en montre une vieille version ;
    *  `null` sans éditeur. */
   documentText(): string | null;
@@ -36,10 +39,14 @@ export interface StudioDiffFactoryOptions {
   /** Navigation entre changements (⌥↓/⌥↑) — true = la vue visible a pris le
    *  changement en charge, l'éditeur masqué ne défile pas. */
   onNavigate?(line: number, index: number, total: number): boolean;
+  /** On va à ce passage : l'éditeur le montre, une autre vue peut suivre. */
+  onShow?(rank: number): void;
   /** Lignes que montre la vue qui remplace l'éditeur ; null quand on le voit. */
   shownLines?(): {from: number; to: number} | null;
-  /** Qui a écrit quoi dans la revue : refuser ne défait que l'agent. */
-  readReview?(history: ReviewHistory): ReviewReader;
+  /** Le texte sans ce que l'agent y a fait : la revue s'y compare. */
+  textWithoutAgent?(history: ReviewHistory): string;
+  /** La liste des passages par section ; sans elle, la barre ne fait que les compter. */
+  reviewList?: typeof createReviewList;
 }
 
 export interface StudioDiffControllerOptions {
@@ -53,8 +60,10 @@ export interface StudioDiffControllerOptions {
   /** `at` : place de la marque dans `text`, le texte comparé. */
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   onNavigate?(line: number, index: number, total: number): boolean;
+  onShow?(rank: number): void;
   shownLines?(): {from: number; to: number} | null;
-  readReview?(history: ReviewHistory): ReviewReader;
+  textWithoutAgent?(history: ReviewHistory): string;
+  reviewList?: typeof createReviewList;
   enableSelectionQuote?: boolean;
   hideEmbeddedIdentity?: boolean;
   postToHost?(message: unknown): void;
@@ -98,8 +107,10 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     getSaved: options.getSaved,
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
+    onShow: options.onShow,
     shownLines: options.shownLines,
-    readReview: options.readReview,
+    textWithoutAgent: options.textWithoutAgent,
+    reviewList: options.reviewList,
   });
   let quotePill: HTMLButtonElement | null = null;
   let selectedText = "";
@@ -188,6 +199,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     push: journal.push.bind(journal),
     isShown: journal.isShown.bind(journal),
     isBusy: journal.isBusy.bind(journal),
+    showPassage: rank => journal.showPassage?.(rank),
     documentText: journal.documentText.bind(journal),
     destroy: () => {
       if (bindTimer !== null) win.clearTimeout(bindTimer);

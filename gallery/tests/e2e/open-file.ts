@@ -21,13 +21,21 @@ export async function openFile(page: Page, [asset, name, text]: readonly [string
   frame: Frame;
   /** L'agent change ce passage sur le disque. */
   agent(was: string, is: string): void;
+  /** Le fichier, tel qu'il est sur le disque. */
+  disk(): string;
   /** Il retouche les notes gardées pour ce fichier ; rend la liste d'après. */
   annotate(kind: string, change?: (notes: Note[]) => void): Note[];
   /** Presser, passer par ces points, relâcher (ou pas encore). */
   drag(points: readonly Point[], hold?: boolean): Promise<void>;
-}) => Promise<void>, notes: Record<string, unknown[]> = {}) {
+  /** Le dossier ouvert. */
+  root: string;
+}) => Promise<void>, notes: Record<string, unknown[]> = {}, beside: Record<string, string | Uint8Array> = {}) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'atelier-choisir-'))), file = path.join(root, name);
-  writeFileSync(file, text);
+  // Le fichier, et ceux du même document à côté de lui.
+  for (const [other, content] of Object.entries({[name]: text, ...beside})) {
+    mkdirSync(path.dirname(path.join(root, other)), {recursive: true});
+    writeFileSync(path.join(root, other), content);
+  }
   mkdirSync(path.join(root, '.fig_thumbs'));
   const store = path.join(root, '.fig_thumbs', 'pdf_annots.json');
   writeFileSync(store, JSON.stringify(Object.fromEntries(Object.entries(notes).map(([kind, list]) => [`${kind}:${file}`, list]))));
@@ -41,12 +49,13 @@ export async function openFile(page: Page, [asset, name, text]: readonly [string
     const frame = page.frames()[1]!;
     await expect.poll(() => textOf(frame).catch(() => '')).toContain(text.trim());
     await run({
-      frame,
+      frame, root,
       agent(was, is) {
         const now = readFileSync(file, 'utf8');
         expect(now).toContain(was);
-        writeFileSync(file, now.replace(was, is));
+        writeFileSync(file, now.replace(was, () => is));
       },
+      disk: () => readFileSync(file, 'utf8'),
       annotate(kind, change) {
         const all = JSON.parse(readFileSync(store, 'utf8')), list: Note[] = all[`${kind}:${file}`] ?? [];
         if (change) { change(list); writeFileSync(`${store}.tmp`, JSON.stringify(all)); renameSync(`${store}.tmp`, store); }

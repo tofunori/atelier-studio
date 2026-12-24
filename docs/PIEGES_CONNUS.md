@@ -909,6 +909,13 @@ au-dessus poussait donc la ligne lue), ou l'on corrigeait deux images trop tard.
 - En Lecture l'éditeur est caché : c'est elle qui dit quelles lignes on voit
   (`shownLines`). Écrire `scrollTop`, même à sa propre valeur, arrête un
   défilement doux en cours.
+- En Lecture, la page qui défile vers un passage compte pour ce passage (`heading`),
+  tant qu'elle s'en approche. Deux pièges. Le défilement d'avant court encore une
+  image ou deux après qu'on en a demandé un autre : s'éloigner au départ ne veut pas
+  dire qu'on a emmené la page ailleurs. Et un passage déjà à l'écran n'arrête pas une
+  page qui s'en va : il faut l'y rappeler. Chromium sous Linux ne montre pas le
+  premier, sauf avec `--disable-lcd-text --enable-prefer-compositing-to-lcd-text`,
+  qui le font défiler à part de la page, comme sur le Mac.
 - Une ligne de plus de 20 000 caractères n'est pas dessinée en entier et sa
   hauteur est devinée, parfois à zéro : `fluid_text.ts` coupe un paragraphe
   démesuré en blocs de 10 000.
@@ -929,29 +936,17 @@ Causes : deux alignements différents, l'un pour l'écran, l'autre pour savoir q
 écrit quoi ; un écart calculé en caractères, alors que deux figures commencent et
 finissent par les mêmes lignes ; tout le texte relu à chaque décision.
 
-**Règles**
-- L'écran (`review_tokens.ts`) et le refus (`review_authors.ts`) partent des mêmes
-  lignes et des mêmes paragraphes (`text_diff.ts` : `diffLines`,
-  `changedParagraphs`). Les lignes d'abord, les mots ensuite, à l'intérieur d'un
-  paragraphe. Dans le doute, c'est l'agent qui a retiré : refuser le rend.
-- Des lignes ajoutées ou retirées glissent jusqu'au début d'un paragraphe, dans
-  les textes ENTIERS (`toParagraphs`), une fois réunis les changements qui se
-  touchent.
-- `@codemirror/merge` retouche ce que rend `diffConfig.override` : un ajout pur de
-  plus de trois signes, dont la première ligne se répète juste après, descend
-  d'une ligne. `pinned()` coupe ces ajouts en deux pour qu'ils restent en place.
-  Il colle aussi en un seul passage deux changements séparés par une seule ligne.
-- Un changement posé SUR une ligne vide donne un passage vide, impossible à
-  décider : il commence toujours à une ligne écrite.
-- `unifiedMergeView` mis à jour sur place garde les vieux blocs (ils sont rangés
-  par changement, avec le texte d'avant) : reconfigurer la revue en entier.
-- D'une décision à l'autre, reprendre l'écart d'avant (`followLines`,
-  `ReviewDiff`, `readReview`). Un passage neuf qui en touche un ancien se relit
-  avec lui : un paragraphe rendu à côté de son retrait restait à décider sans fin.
+**Règles** (réécrites le 2026-12-24 ; le détail de la revue d'un .tex est au §39)
+- L'écran et le refus partent du même écart (`text_diff.ts`) : les lignes d'abord,
+  les paragraphes ensuite, les mots seulement à l'intérieur d'un paragraphe
+  (`passages.ts`). Deux alignements finissent toujours par se contredire.
+- D'une frappe à l'autre, reprendre la lecture d'avant : `Passages` ne relit que les
+  paragraphes qui ont bougé, `written()` ne relit pas ce que l'agent a fait.
+- Un fichier de code garde `unifiedMergeView`. Mis à jour sur place, il conserve les
+  vieux blocs (rangés par changement, avec le texte d'avant) : reconfigurer la revue
+  en entier.
 - Verrouiller la frappe pendant une décision : `readOnly`, jamais `editable`. Une
   page non éditable perd le clavier, et la lettre suivante ne va nulle part.
-- Une ligne vide peut tenir pour moitié dans un passage, pour moitié dehors :
-  raccorder deux morceaux regarde le blanc des deux côtés (`join`, `keptApart`).
 
 Pour vérifier : `review_passages.test.mts` joue la vraie revue sur des histoires au
 hasard, avec des phrases répétées et des figures bâties pareil. Un texte où toutes
@@ -1232,6 +1227,195 @@ Apache 2.0) ; elles n'ont pas été revérifiées ici dans Word lui-même.
 
 Verrouillé par `docx_fidele.spec.ts` (hauteurs en points, dans les deux moteurs),
 `docx_spacing.test.mts` et `spaces.rs`.
+
+## 39. La revue compare ton texte au même texte sans l'agent (2026-12-24)
+
+Symptômes : trois paragraphes retouchés de suite ne faisaient qu'un passage, à
+prendre ou à refuser en bloc. Ce que Thierry tapait pendant une revue s'y montrait
+comme un changement à décider, et « Tout refuser » l'effaçait. Un paragraphe déplacé
+se lisait supprimé puis ajouté.
+
+**L'état d'une revue, c'est deux textes** : celui qui est ouvert, et le même sans ce
+que l'agent y a fait et qui reste à décider (`textWithoutAgent`, `review_authors.ts`).
+- L'agent écrit : le second ne bouge pas. L'auteur écrit : les deux bougent.
+- Refuser un passage : le texte ouvert y reprend le second. Accepter : l'inverse.
+- Le second se REFAIT à partir du journal (dernière décision, écritures de l'agent
+  depuis, texte ouvert), jamais de touche en touche : un état tenu à la main dérive.
+- Tout le reste en découle. Une règle spéciale de plus dans l'affichage ou dans une
+  décision est le signe que ce second texte est faux : c'est lui qu'il faut corriger.
+
+**Ce qui est à toi, ce qui est à l'agent** quand vous écrivez au même endroit
+- Une phrase à toi reste, même au milieu d'un paragraphe de l'agent. Une phrase
+  mêlée va à celui qui en a écrit le plus.
+- Une ligne que tu as écrite seul est à toi, même sans point : un commentaire, une
+  rangée de tableau, un `\label`.
+- Une figure, une liste, une équation de l'agent reste debout s'il y a de ta prose
+  dedans ; sinon elle part avec tout ce qu'elle contient.
+- Un paragraphe ou une phrase que tu déplaces emporte son ancien texte : la retouche
+  de l'agent y reste à décider.
+- Rien ne se colle derrière un `%`.
+- Dans un fichier de code, la phrase est une LIGNE, gardée avec son retrait
+  (`diffCode`, `assembleCode`). La lire comme de la prose collait un commentaire au
+  bout d'une autre ligne. Les extensions qui se lisent en prose sont dites une fois,
+  dans `surfaces/latex.ts`.
+
+**L'écran** (`tex_review.ts`, `review_row.ts`, `review_anchored.ts`)
+- Un passage se nomme par son RANG. Sa position change à chaque lettre, et deux
+  passages peuvent commencer au même endroit (un paragraphe retiré devant un autre).
+- La rangée de décision s'assoit sur la ligne vide qui suit : elle n'ajoute rien à la
+  page. Elle garde ses boutons quand le rang change (`updateDOM`), sinon le clic en
+  cours se perd.
+- Une décoration en bloc vient d'un `StateField`, jamais d'un `ViewPlugin`. Une
+  décoration posée sur un début de ligne caché par « Texte fluide » ne se dessine pas.
+- Les `eventHandlers` de CodeMirror ne reçoivent pas ce qui se passe dans un widget
+  (`ignoreEvent`) : pour suivre la souris sur l'ancien texte, écouter `contentDOM`.
+- Le style de l'ancien texte est dans `latex_studio.css` : sans `unifiedMergeView`,
+  `@codemirror/merge` n'apporte plus le sien.
+
+**La liste, la carte, « Accepter la section »** (`review_outline.ts`, `review_list.ts`,
+`review_map.ts`)
+- Plusieurs passages se tranchent en UN `compose` : deux morceaux qui se touchent se
+  posent d'un bloc. L'un après l'autre, ils laissent ou perdent une ligne vide.
+- Relire autour de l'endroit touché (`follow`) doit dire la même chose que tout relire
+  à neuf. `\vfill`, `\item`, `}` se répètent : deux changements séparés par moins de
+  huit mots se relisent ensemble, sinon ils se croisent et la revue ne finit plus.
+- Ce qui flotte au bas de l'éditeur demande sa place par `leaveRoom` (`end_room.ts`).
+  Un `padding` posé puis retiré d'un coup fait descendre le texte en bas d'un chapitre.
+
+Pour vérifier : `review_authors.test.mts` (histoires à deux, au hasard),
+`passages.test.mts` (décider dans n'importe quel ordre rend l'un ou l'autre texte),
+`tex_review.test.mts`, `review_outline.test.mts`, `latex_review.spec.ts`,
+`latex_review_list.spec.ts`. Quand un cas échoue, écrire d'abord à
+la main ce que le texte devrait être : l'attente se trompe aussi souvent que le code.
+
+## 40. Un changement se retrouve sur la page du PDF par ce qui y est imprimé (2026-12-24)
+
+SyncTeX ne connaît que des lignes de la source, et le PDF date de la dernière
+compilation : ni l'un ni l'autre ne dit où sont les trois mots neufs. On compare donc
+les LETTRES de la source à celles de la page (`printed_letters.ts`, `page_marks.ts`),
+sans accents, espaces ni commandes : ligatures, césures, formules et renvois
+s'impriment autrement qu'ils ne s'écrivent.
+
+**Ce qu'on a le droit de teinter**
+- Une page n'est marquée que si elle imprime la NOUVELLE version du passage. Un PDF
+  d'avant reste nu : mieux vaut rien qu'une teinte à côté.
+- Des lettres seules ne prouvent pas tout (une virgule, un appel de note, un mot
+  retiré). Quand on vient de compiler, `upToDate` dit ce que l'auteur n'a pas touché
+  depuis, et cela suffit.
+- Le même texte s'imprime plusieurs fois : sommaire, en-tête, liste des figures, deux
+  paragraphes presque pareils. Un titre ne prouve rien, une légende se reconnaît au
+  texte qui l'appelle, un paragraphe douteux à ses voisins.
+
+**Comment TeX remplit une page**
+- Dans l'ordre : l'en-tête, les figures du haut, le texte, celles du bas, les notes, le
+  pied ; une colonne après l'autre. Un paragraphe peut finir deux pages plus loin,
+  derrière une page de figures (`REACH`).
+- `lineno` imprime ses numéros après chaque ligne, babel-french le numéro d'une note au
+  pied : ce sont des lettres qui ne viennent pas de la source.
+- pdf.js rend une ligne d'un seul morceau. La place d'un mot vient des largeurs de la
+  police (`fontExtraProperties: true`, puis `page.commonObjs`), connues seulement une
+  fois la page peinte. Dans la page, `toUnicode` est un objet nu : lire `_map`.
+
+**L'écran** (`pdf_review.ts`)
+- Les marques entrent AVEC la feuille : celle qui attend hors du volet passe devant
+  toutes les autres, et `loadPdf` l'attend (300 ms au plus). Sinon chaque compilation
+  montre une page nue un instant.
+- On cherche par tranches de 8 ms, la page qu'on voit d'abord. Une lettre tapée ne
+  relance la recherche qu'à la pause, et une page aux mêmes marques n'est pas réécrite :
+  un volet entier se repeint pour un seul nœud changé.
+- Un geste amène l'autre côté (flèches, liste, carte, décision, clic). Rien d'autre :
+  ni l'ouverture, ni une écriture de l'agent, ni le défilement de la source. Et un clic
+  dans le PDF ne fait jamais bouger le PDF.
+
+Pour vérifier : `page_marks.test.mts` (des pages composées comme pdf.js les rend),
+`latex_pdf_review.test.mts` (l'ordre, l'attente, les pauses), `latex_pdf_review.spec.ts`
+(l'éditeur et la page ensemble). Régler un seuil sur un seul texte trompe : un chapitre
+d'essai aux phrases répétées pousse à refuser, de la vraie prose pousse à accepter. Il
+faut les deux, avec de vraies compilations.
+
+## 41. L'aperçu au survol : une clé, sa fiche, et l'infobulle de CodeMirror (2026-12-24)
+
+La souris posée sur une citation ou un renvoi ouvre une fiche (`cm6/link_hover.ts`) ; ce
+qu'elle dit vient de la page (`StudioLinks`, `reference_preview.ts`). La clé se lit dans le
+texte de l'écran, les fichiers voisins dans `ReadingContext.files`, et seuls les numéros
+viennent de la dernière compilation.
+
+**L'infobulle de CodeMirror**
+- Dans WebKit elle finit toujours en `position:absolute` : CodeMirror y prend une fiche
+  déjà placée pour une fiche décalée, dès sa deuxième mesure. On l'y met d'emblée, pour que
+  les essais dans Chromium voient ce que voit l'app. Conséquence : un `overflow:hidden` sur
+  `#left` ou `.split` couperait la fiche au bord du volet PDF.
+- Un événement né dans une pastille (`ignoreEvent` vaut vrai) n'arrive pas à
+  `eventHandlers`. Le survol, lui, arrive : la pastille de l'éditeur visuel porte ses clés
+  (`data-key`) et la fiche se place sous la clé, pas sous la pastille (`getCoords`).
+- La touche ⌘ se tient aussi quand le clavier est ailleurs dans la page : `keydown` et
+  `keyup` s'écoutent sur le document.
+- Rien ne s'ouvre bouton tenu, ni sur la clé qu'on écrit (elle a sa liste de suggestions).
+
+**La souris qui s'en va**
+- Ne jamais refaire le texte sous la souris. Quand l'élément qu'elle touche est remplacé,
+  WebKit n'envoie ni `mouseout` ni `mouseleave` si elle part ensuite d'un coup, au pied de
+  la page ou hors du cadre ; Chromium les envoie. La clé se soulignait par une marque de
+  CodeMirror, donc dans un `<span>` neuf, et la fiche restait à l'écran. Le trait est
+  maintenant un calque (`layer`) posé sur le texte, un par ligne de l'écran.
+- CodeMirror n'abandonne une fiche en préparation qu'au `mousemove`, pas au `mouseleave` :
+  après l'attente, on regarde si la souris est encore là (`pointer`).
+- La fiche naît hors de l'écran, le temps d'être mesurée : un essai attend de la voir
+  (`toBeInViewport`) avant de lire sa place.
+
+**Lire du LaTeX avec des expressions partagées**
+- `matchAll` part du `lastIndex` de l'expression. Une expression `g` du module qui sert
+  aussi à `exec` se remet à 0 avant, ou elle saute les premières occurrences une fois sur
+  deux. Le même essai doit lire deux étiquettes à la suite.
+- Une étiquette nomme ce qui l'entoure : la légende d'à côté, le point de SA liste (pas de
+  celle qui vient de se refermer), et un environnement inconnu seulement si son numéro
+  n'est pas celui du titre.
+- `\ref{fig:#1}` dans une macro n'est pas une clé.
+
+**Du CSS que Safari 15 refuse en entier** : `text-decoration` avec une épaisseur ou une
+couleur, `overflow` à deux valeurs. Écrire les propriétés longues, sinon la règle disparaît
+sans un mot sur le macOS le plus ancien qu'on accepte.
+
+Pour vérifier : `reference_keys.test.mts`, `reference_preview.test.mts`,
+`latex_hover.spec.ts` (vraie souris, dans les deux moteurs), `latex_suggestions.spec.ts`.
+
+## 42. Une faute de compilation : ce que TeX a dit, et où elle est vraiment (2026-12-24)
+
+`tex_log.rs` lit les journaux ; `tex_fault.rs` relit les sources et dit chaque message en
+français, avec le mot en cause, sa place et sa correction. La page montre la liste
+(`console_panel.ts`), souligne le mot et propose « Remplacer » (`cm6/compile_faults.ts`).
+
+**TeX dit où il s'est arrêté, pas où est la faute**
+- Une accolade ou un `\begin` jamais refermé se signale à la fin du fichier, ou du document
+  entier. `line` est la vraie place ; `log` garde celle du journal quand elle diffère, et
+  les liens de l'onglet Journal s'y fient.
+- Des fautes ne font échouer aucune compilation : `\include` d'un fichier absent
+  (`No file x.tex.`), `{` jamais fermée (`\end occurred inside a group`), `.bib` absent
+  (seul latexmk le dit). Les lire dans le journal d'un succès aussi.
+- Une virgule oubliée dans un `.bib` se signale à la ligne d'après ; un `_` dans un champ,
+  dans le `.bbl`.
+- Un message qu'on ne sait pas expliquer reste tel quel : jamais de place ni de correction
+  devinée. Une règle nouvelle (`RULES`) s'écrit d'après le journal d'un document fautif
+  compilé pour de vrai, recopié dans l'essai : la CI n'a pas TeX.
+
+**Le texte bouge pendant que TeX lit**
+- Les places sont celles du texte enregistré au départ. Un suiveur part avec la requête
+  (`linesRead`) et ne devient celui de la liste (`issueLines`) qu'à la réponse : d'ici là,
+  la liste à l'écran parle encore de la compilation d'avant.
+- Un mot retouché depuis n'est plus en cause : ni souligné, ni corrigé par une vieille fiche.
+
+**@codemirror/lint**
+- Chaque passe (600 ms après une frappe) remplace tout : les fautes vivent dans un champ
+  que la source relit. Cette passe ferme aussi la fiche ouverte entre-temps : `hideOn`.
+- Une place vide devient un petit triangle dans le texte (`cm-lintPoint`) ; ici on le cache,
+  la pastille de la gouttière suffit.
+- Toutes les fiches au survol partagent la même bulle : une clé que la compilation n'a pas
+  trouvée n'a que la fiche de sa faute (`isAtFault` dans `link_hover.ts`).
+- La gouttière des pastilles a une largeur nulle en .tex : elles se posent dans la marge des
+  numéros, pour que le texte ne se décale pas quand une compilation en trouve.
+
+Pour vérifier : `cargo test -p atelier-gallery tex_`, `compile_faults.test.mts`,
+`latex_compile_errors.spec.ts`.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

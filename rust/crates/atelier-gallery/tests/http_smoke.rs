@@ -2751,8 +2751,13 @@ fn compile_publishes_live_progress_and_flags_a_kept_pdf() {
             serde_json::json!([{
                 "severity": "error",
                 "message": "Undefined control sequence: \\oops",
+                "text": ["Commande inconnue : ", "\\oops"],
+                "hint": [],
                 "file": "./chapitres/un.tex",
                 "line": 4,
+                "from": 0,
+                "word": "\\oops",
+                "fix": null,
                 "name": "chapitres/un.tex",
                 "source": chapter.to_string_lossy(),
                 "sameFile": same,
@@ -2761,7 +2766,7 @@ fn compile_publishes_live_progress_and_flags_a_kept_pdf() {
         );
         assert_eq!(
             got["error"],
-            serde_json::json!("chapitres/un.tex, l. 4 : Undefined control sequence: \\oops"),
+            serde_json::json!("chapitres/un.tex, l. 4 : Commande inconnue : \\oops"),
         );
     }
     // Une ligne de journal entière, et le fichier de chaque erreur.

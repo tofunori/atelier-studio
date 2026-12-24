@@ -298,7 +298,6 @@
     "gallery/assets/cm6/latex_cm6_src.js": "gallery/src/browser/cm6/latex_cm6_src.ts",
     "gallery/assets/cm6/latex_lang/index.mjs": "gallery/src/browser/cm6/latex_lang/index.ts",
     "gallery/assets/cm6/review_anchored.mjs": "gallery/src/browser/cm6/review_anchored.ts",
-    "gallery/assets/cm6/review_gutter.mjs": "gallery/src/browser/cm6/review_gutter.ts",
     "gallery/assets/cm6/studio_compat.mjs": "gallery/src/browser/cm6/studio_compat.ts",
     "gallery/assets/cm6/studio_editor.mjs": "gallery/src/browser/cm6/studio_editor.ts",
     "gallery/cmux-gallery/scripts/copy-manifest.mjs": "gallery/cmux-gallery/scripts/copy-manifest.mts",

@@ -1,5 +1,9 @@
 @import url("./scrollbars.css");
-:root{--ui-font:-apple-system,'SF Pro Text','Inter Variable',sans-serif;--code-font:ui-monospace,'SF Mono',Menlo,monospace;--bg:#1e2124;--card:#24282d;--card2:#2c2f34;--txt:#dadee3;--muted:#90969d;--accent:#e77f3e;--border:#2a2d31;--border-strong:#43474c;--toolbar-active:#2d3540;--toolbar-active-text:#b9c7d8;--pdf-paper:#fff;--radius-control:6px;--control-height:28px;--elev:0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18);
+:root{--ui-font:-apple-system,'SF Pro Text','Inter Variable',sans-serif;--code-font:ui-monospace,'SF Mono',Menlo,monospace;--bg:#1e2124;--card:#24282d;--card2:#2c2f34;--txt:#dadee3;--muted:#90969d;--accent:#e77f3e;--border:#2a2d31;--border-strong:#43474c;--toolbar-active:#2d3540;--toolbar-active-text:#b9c7d8;--pdf-paper:#fff;
+  /* La révision sur la page (pdf_review.ts) : le papier est clair dans les deux thèmes, ses teintes aussi. */
+  --pdf-new:rgba(47,122,82,.16);--pdf-new-current:rgba(47,122,82,.26);--pdf-new-under:rgba(47,122,82,.5);
+  --pdf-rule-changed:rgb(66,138,98);--pdf-rule-moved:rgba(80,80,76,.6);--pdf-rule-removed:rgb(178,48,88);
+  --radius-control:6px;--control-height:28px;--elev:0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18);
   /* hauteur de la barre d'outils unique : les menus s'ouvrent 4 px dessous */
   --tex-header-h:var(--surface-header-height,44px)}
   button,input,select,textarea{font-family:var(--ui-font)}
@@ -190,28 +194,21 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
      souligné d'un trait. Ni barré, ni orange, ni voile. */
   .cm-editor.atelier-unified-review{
     --review-add-rule:color-mix(in srgb,var(--review-ok) 60%,transparent);--review-del-rule:color-mix(in srgb,var(--review-cut) 55%,transparent);
+    --review-move-rule:color-mix(in srgb,var(--text-muted,var(--muted)) 60%,transparent);
     --review-add-word:color-mix(in srgb,var(--review-ok) 15%,transparent);--review-add-under:color-mix(in srgb,var(--review-ok) 45%,transparent);
     --review-del-word:color-mix(in srgb,var(--review-cut) 11%,transparent);--review-del-ink:color-mix(in srgb,var(--review-cut) 70%,var(--txt,#d8d3c8))}
   .cm-editor.atelier-unified-review.cm-merge-b .cm-changedLine{background:transparent;box-shadow:inset 2px 0 0 var(--review-add-rule)}
-  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedLine.atelier-blank-edge{box-shadow:none}
+  .cm-editor.atelier-unified-review.cm-merge-b .atelier-moved-line{box-shadow:inset 2px 0 0 var(--review-move-rule)}
   .cm-editor.atelier-unified-review .cm-deletedChunk{background:transparent;padding:0;box-shadow:inset 2px 0 0 var(--review-del-rule)}
-  .cm-editor.atelier-unified-review .cm-deletedLine:last-child:not(:first-child)>del>br:only-child{display:none}
   .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine{padding:0 14px 0 10px;color:var(--text-muted,var(--muted))}
-  .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine *{color:inherit!important;font-weight:inherit!important}
-  .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedLine>del{opacity:1}
-  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedText{background:var(--review-add-word);box-shadow:inset 0 -1px 0 var(--review-add-under)}
-  .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedText,
-  .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedText *{color:var(--review-del-ink)!important}
-  .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedText{background:var(--review-del-word)}
-  /* Paragraphe entièrement ajouté ou retiré : le filet suffit, pas de
-     surlignage de mots par-dessus ; le retiré reste d'un seul gris. */
-  .cm-editor.atelier-unified-review .atelier-pure-change .cm-changedText,
-  .cm-editor.atelier-unified-review .cm-deletedChunk.atelier-pure-change .cm-deletedText{background:transparent;box-shadow:none}
-  .cm-editor.atelier-unified-review .cm-deletedChunk.atelier-pure-change .cm-deletedText,
-  .cm-editor.atelier-unified-review .cm-deletedChunk.atelier-pure-change .cm-deletedText *{color:var(--text-muted,var(--muted))!important}
-  /* Le filet du texte remplace le trait de gouttière et le rail gris. */
-  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedLineGutter,.cm-editor.atelier-unified-review .cm-deletedLineGutter{background:transparent}
-  .cm-editor.atelier-unified-review .atelier-review-bracket{display:none}
+  .cm-editor.atelier-unified-review.cm-merge-b .cm-changedText{background:var(--review-add-word);box-shadow:inset 0 -1px 0 var(--review-add-under);transition:background-color 120ms ease-out}
+  .cm-editor.atelier-unified-review .atelier-current-passage{--review-add-word:color-mix(in srgb,var(--review-ok) 25%,transparent)}
+  .cm-editor.atelier-unified-review .cm-deletedChunk .cm-deletedText{color:var(--review-del-ink);background:var(--review-del-word)}
+  /* Les phrases restées telles quelles ne se répètent pas dans l'ancien texte. */
+  .cm-editor .cm-deletedSkip{padding:0 4px;font-family:var(--ui-font);color:var(--text-disabled,var(--muted))}
+  /* Paragraphe entièrement ajouté : le filet suffit, pas de surlignage de mots
+     par-dessus. Retiré en entier, il reste d'un seul gris. */
+  .cm-editor.atelier-unified-review .atelier-pure-change .cm-changedText{background:transparent;box-shadow:none}
   .cm-editor .cm-gutters{background:var(--surface-app,var(--bg));border-right:0;color:var(--text-disabled,#565e6b)}
   .cm-editor .cm-lineNumbers .cm-gutterElement{padding-left:4px;padding-right:4px}
   /* craft éditeur : respiration, ligne active, gouttière lisible, curseur accent */
@@ -227,6 +224,19 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   .pdfpage canvas{display:block;width:100%;height:100%}
   /* Zoom ou redimensionnement en cours : pages étirées en attendant le rendu net. */
   #right.pdf-stretching .pdfpage .textLayer,#right.pdf-stretching #marker{visibility:hidden}
+  /* La révision sur la page : entre son image et son texte à choisir. */
+  .pdf-review{position:absolute;inset:0;z-index:1;pointer-events:none}
+  .pdf-review.is-coming{animation:pdf-review-in 150ms ease-out}
+  .pdf-review i{position:absolute}
+  .pdf-review .pdf-new-words{margin-left:-1px;padding:0 1px 1px;border-radius:2px;background:var(--pdf-new);box-shadow:inset 0 -1px 0 var(--pdf-new-under);transition:background-color 120ms ease-out}
+  .pdf-review .is-current .pdf-new-words{background:var(--pdf-new-current)}
+  .pdf-review .pdf-line,.pdf-review .pdf-seam{border-radius:2px;background:var(--pdf-rule-changed)}
+  .pdf-review .pdf-line{width:2px;margin:-1px 0 0 -1px;padding-bottom:2px}
+  .pdf-review .pdf-seam{width:10px;height:2px;margin:-1px 0 0 -1px}
+  .pdf-review .is-moved{background:var(--pdf-rule-moved)}
+  .pdf-review .is-removed{background:var(--pdf-rule-removed)}
+  @keyframes pdf-review-in{from{opacity:0}}
+  @media (prefers-reduced-motion:reduce){.pdf-review.is-coming{animation:none}.pdf-review .pdf-new-words,.cm-editor.atelier-unified-review.cm-merge-b .cm-changedText{transition:none}}
   /* Repère SyncTeX : voile d'accent et filet de 2 px, apparition et extinction en fondu. */
   #marker{position:absolute;left:0;right:0;height:22px;background:color-mix(in srgb,var(--accent) 10%,transparent);
           border-left:2px solid var(--accent);pointer-events:none;display:none;z-index:5;opacity:0;transition:opacity 150ms ease-out}
@@ -781,8 +791,11 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   opacity:0;transform:translateY(4px);transition:opacity 150ms ease-out,transform 150ms ease-out}
 .tex-citecard.on{opacity:1;transform:none}
 .tex-citecard[hidden]{display:none}
-.tex-citecard .tcc-title{font-size:13px;font-weight:600;line-height:1.3;letter-spacing:-.01em;color:var(--txt);margin-bottom:4px}
-.tex-citecard .tcc-meta{color:var(--text-muted,var(--muted))}
+.tcc-title{font-size:13px;font-weight:600;line-height:1.3;letter-spacing:-.01em;color:var(--txt);margin-bottom:4px}
+.tcc-meta{color:var(--text-muted,var(--muted))}
+.tcc-meta a{color:inherit;text-decoration-line:underline;text-decoration-thickness:1px;text-decoration-color:transparent;text-underline-offset:4px;border-radius:6px;transition:text-decoration-color 120ms ease-out}
+.tcc-meta a:hover{text-decoration-color:currentColor}
+.tcc-meta a:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
 .tex-citecard .tcc-row{display:flex;gap:8px;margin-top:12px}
 .tex-citecard .tcc-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bg-ctl,var(--card2));
   color:var(--txt);font:400 12px/1 var(--ui-font);text-decoration:none;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
@@ -790,8 +803,29 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 .tex-citecard .tcc-btn.ghost{background:transparent;color:var(--text-muted,var(--muted))}
 .tex-citecard .tcc-btn.ghost:hover{color:var(--txt);background:color-mix(in srgb,var(--txt) 6%,transparent)}
 .tex-citecard .tcc-btn:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-.tex-citecard .tcc-used{margin-top:12px;padding-top:12px;border-top:1px solid var(--border);color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
-@media (prefers-reduced-motion: reduce){.tex-citecard,#texread .tex-cite{transition:none}}
+.tcc-used{margin-top:12px;padding-top:12px;border-top:1px solid var(--border);color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
+/* Aperçu au survol d'une citation ou d'un renvoi dans l'éditeur (cm6/link_hover.ts).
+   La surface est l'infobulle de CodeMirror, posée dans l'éditeur : elle passe par-dessus
+   le volet voisin tant qu'aucun de ses parents ne rogne ce qui dépasse. */
+.cm-tooltip.cm-tooltip-hover{overflow-x:hidden;overflow-y:auto;animation:refcard-in 140ms ease-out}
+@keyframes refcard-in{from{opacity:0}}
+.tex-refcard{box-sizing:border-box;width:340px;max-width:calc(100vw - 32px);padding:16px;font:400 12px/1.5 var(--ui-font);color:var(--text-secondary,var(--muted));cursor:default}
+.tex-refcard.is-formula{width:max-content;min-width:min(380px,calc(100vw - 32px));max-width:min(560px,calc(100vw - 32px))}
+.tex-refcard p{margin:0}
+.trc-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
+.trc-text.is-opening{-webkit-line-clamp:3}
+.trc-figures{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.trc-figures img{flex:1 1 100%;min-width:0;max-height:240px;box-sizing:border-box;padding:8px;border-radius:6px;object-fit:contain;background:var(--pdf-paper,#fff)}
+.trc-figures img:not(:only-child){flex-basis:calc(50% - 4px)}
+.trc-formula{padding:8px 0 12px;overflow-x:auto;overflow-y:hidden;font-size:13px;color:var(--text-primary,var(--txt))}
+.trc-formula .katex-display{margin:0}
+.trc-source{max-height:160px;margin-bottom:12px;overflow:auto;white-space:pre-wrap;font-family:var(--code-font);color:var(--text-primary,var(--txt))}
+.cm-links{pointer-events:none}
+.cm-link{padding-bottom:1px;border-bottom:1px solid var(--text-muted,var(--muted))}
+.cm-link-ready .cm-link{border-bottom-color:currentColor}
+.cm-link-ready .cm-content,.cm-link-ready .cm-content .cm-vis-chip{cursor:pointer}
+.cm-link-ready .cm-vis-chip [data-key]:hover{text-decoration-line:underline;text-decoration-thickness:1px;text-decoration-color:currentColor;text-underline-offset:4px}
+@media (prefers-reduced-motion: reduce){.tex-citecard,#texread .tex-cite,.tcc-meta a{transition:none}.cm-tooltip.cm-tooltip-hover{animation:none}}
 .pdf-load-status{padding:28px;color:var(--txt);font:13px/1.6 var(--ui-font)}
 .pdf-load-status[hidden],#right.reading .pdf-load-status{display:none}
 .pdf-load-status button{display:block;margin-top:12px;border:1px solid var(--border);border-radius:6px;padding:6px 12px;color:inherit;background:var(--card);cursor:pointer}
@@ -896,7 +930,7 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 /* Pendant qu'on choisit du texte, ce qui flotte dessus ou à côté laisse passer
    la souris (prose_selection.ts) : sinon la sélection file au bout du document,
    et le plan se déplie sur la ligne visée. */
-html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.texread-annotation-number,.tex-sidenote:not(.choosing)){pointer-events:none}
+html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.dv-review-list,.atelier-review-map i,.texread-annotation-number,.tex-sidenote:not(.choosing)){pointer-events:none}
 /* Notes de l'agent (agent_notes.ts) : pastille pleine grise, ses mots et
    ceux de Thierry en fil sous la note, aucune couleur de plus. */
 .atelier-annotation-number.is-agent{--annotation-number-bg:var(--fill-primary,var(--card2));--annotation-number-ink:var(--text-secondary,var(--txt));box-shadow:none}
@@ -1021,10 +1055,38 @@ html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.texread-anno
   opacity:.5;transition:opacity var(--motion-fast,120ms) var(--ease-out,ease-out)}
 .cm-editor .atelier-review-pill.is-current,.cm-editor .atelier-review-pill:hover{opacity:1}
 /* Diff raffiné v2 : Accepter et Refuser n'apparaissent que sur le passage
-   courant (les autres au survol) ; la rangée garde sa place, rien ne saute. */
-.cm-editor.atelier-unified-review .atelier-review-pill:not(.is-current):not(:hover):not(:focus-within){opacity:0}
+   courant et sur celui que la souris survole ; la rangée garde sa place, rien
+   ne saute. */
+.cm-editor.atelier-unified-review .atelier-review-pill:not(.is-current):not(.is-pointed):not(:hover):not(:focus-within){opacity:0}
+.cm-editor .atelier-review-pill.is-pointed{opacity:1}
+/* .tex : la décision est posée à droite de la ligne vide qui suit le passage, et
+   n'ajoute rien à la page. Quand il n'y a pas de ligne vide, elle a sa rangée. */
+.cm-editor .atelier-review-line{position:relative;line-height:32px}
+.cm-editor .atelier-review-number{line-height:32px}
+.cm-editor .atelier-review-row{display:flex;align-items:center;height:32px}
+.cm-editor.atelier-unified-review .atelier-review-pill{height:32px;box-sizing:border-box;margin-left:auto;padding:4px 14px 4px 10px}
+.cm-editor .atelier-review-seat .atelier-review-pill{position:absolute;top:0;right:0}
+.cm-editor.atelier-unified-review .atelier-review-line:hover .atelier-review-pill{opacity:1}
+/* La carte des changements, à gauche de la barre de défilement : une marque par
+   passage, un trait par section. Elle ne prend la souris que sur ses marques. */
+.cm-editor .atelier-review-map{position:absolute;top:0;right:0;bottom:0;z-index:5;width:20px;pointer-events:none}
+.atelier-review-map i{position:absolute;right:8px;width:8px;border-radius:2px;cursor:pointer;pointer-events:auto}
+.atelier-review-map .is-changed{background:color-mix(in srgb,var(--status-success) 75%,var(--bg))}
+.atelier-review-map .is-removed{background:color-mix(in srgb,var(--status-error) 75%,var(--bg))}
+.atelier-review-map .is-moved{background:color-mix(in srgb,var(--text-muted,var(--muted)) 80%,var(--bg))}
+.atelier-review-map .is-section{right:10px;width:4px;border-radius:0;background:var(--text-disabled,var(--muted));opacity:.8;pointer-events:none}
+.cm-editor.atelier-unified-review~#msTicks{display:none}
+/* D'où vient un paragraphe déplacé, et le mot laissé à son ancienne place. */
+.cm-editor .atelier-review-moved{padding:0 14px 0 10px;box-shadow:inset 2px 0 0 var(--review-move-rule)}
+.cm-editor .atelier-review-tag{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:20px;vertical-align:top;
+  font-family:var(--ui-font);font-size:11px;line-height:20px;white-space:nowrap;color:var(--text-muted,var(--muted));user-select:none;-webkit-user-select:none}
+.cm-editor .atelier-review-tag svg{flex:none;width:12px;height:12px;margin-right:2px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.cm-editor .atelier-review-title{overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary,var(--txt))}
+.cm-editor .atelier-review-row>.atelier-review-tag{margin-left:10px}
+.cm-editor .atelier-review-seat>.atelier-review-tag{position:absolute;top:6px;left:10px}
 /* Lecture seule (intervention passée) : l'emplacement et le renvoi restent à gauche. */
 .cm-editor .atelier-review-pill.is-readonly{justify-content:flex-start}
+.cm-editor.atelier-unified-review .atelier-review-pill.is-readonly{left:0;margin-left:0}
 .cm-editor .atelier-review-pill .atelier-review-where{color:var(--muted);font-variant-numeric:tabular-nums;margin-right:8px}
 .cm-editor .atelier-review-pill .atelier-review-hint{color:var(--muted);padding:0 4px}
 /* Diff unifié (maquette A, 2026-10-18) : Refuser en retrait, Accepter plein,
@@ -1076,28 +1138,39 @@ body:has(#left .dv-review-bar:not([hidden])) #diffGrp #diffPrev,body:has(#left .
 #left .dv-review-bar .dv-rb-act.fill:hover:not(:disabled){background:color-mix(in srgb,var(--txt) 8%,var(--bg-ctl,var(--card2)))}
 #left .dv-review-bar button:disabled{cursor:default;opacity:.45}
 #left .dv-review-bar button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+/* « Agent · 6 passages » ouvre la liste. */
+#left .dv-review-bar button.dv-rb-who{justify-content:flex-start;margin-left:-10px;padding:0 10px;border-radius:999px;color:var(--txt)}
+#left .dv-review-bar button.dv-rb-who[aria-expanded=true]{background:var(--bg-ctl,var(--card2))}
+/* La liste des passages : un par ligne, sous le titre de sa section. */
+#left .dv-review-list{position:absolute;left:50%;z-index:8;transform:translateX(-50%);box-sizing:border-box;width:min(520px,calc(100% - 24px));max-height:min(50%,400px);
+  overflow-y:auto;overscroll-behavior:contain;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay,var(--card)));
+  box-shadow:var(--elevation-overlay,var(--elev,0 4px 18px rgba(0,0,0,.28),0 1px 4px rgba(0,0,0,.18)));font:12px/1.5 var(--ui-font);color:var(--txt);outline:0;
+  user-select:none;-webkit-user-select:none;animation:rise-in var(--motion-standard,140ms) var(--ease-out,ease-out)}
+#left .dv-review-list[hidden]{display:none}
+.dv-review-list .rl-group+.rl-group{margin-top:4px}
+.dv-review-list .rl-head{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;font-size:11px;color:var(--text-muted,var(--muted))}
+.dv-review-list .rl-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--text-secondary,var(--txt))}
+.dv-review-list .rl-count{flex:none;font-variant-numeric:tabular-nums}
+.dv-review-list button{margin:0;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer;
+  transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out),color var(--motion-fast,120ms) var(--ease-out,ease-out)}
+.dv-review-list .rl-accept{display:none;flex:none;align-items:center;gap:4px;height:20px;margin-right:-4px;padding:0 4px;color:var(--text-secondary,var(--txt))}
+.dv-review-list .rl-accept svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.dv-review-list .rl-accept:hover{color:var(--txt);background:var(--chrome-fill,var(--bg-ctl,var(--card2)))}
+.dv-review-list .rl-group:is(.is-current,:hover,:focus-within) .rl-accept{display:inline-flex}
+.dv-review-list .rl-group:is(.is-current,:hover,:focus-within) .rl-count{display:none}
+.dv-review-list .rl-row{display:flex;align-items:center;gap:8px;width:100%;height:28px;padding:0 8px;text-align:left}
+.dv-review-list .rl-row:is(:hover,[aria-current]){background:var(--chrome-fill,var(--bg-ctl,var(--card2)))}
+.dv-review-list .rl-words{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-review-list .rl-old{color:color-mix(in srgb,var(--status-error) 70%,var(--txt))}
+.dv-review-list .rl-new{color:color-mix(in srgb,var(--status-success) 80%,var(--txt))}
+.dv-review-list .rl-label{flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
+.dv-review-list button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
 /* Le toast Annuler passe au-dessus de la barre quand elle est là. */
-#left:has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:64px}
-/* … et le texte peut défiler au-delà d'elle : rien ne reste caché dessous. */
-#left:has(.dv-review-bar:not([hidden])) .cm-content{padding-bottom:72px}
+#left:has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:calc(64px + var(--review-list,0px))}
 #diffGrp #diffAcceptAll[hidden]{display:none}
-@media (prefers-reduced-motion:reduce){#left .dv-review-bar,#left .dv-review-bar button,#left .dv-undo-toast,#texlog.open{transition:none;animation:none}}
+@media (prefers-reduced-motion:reduce){#left .dv-review-bar,#left .dv-review-bar button,#left .dv-review-list,#left .dv-review-list button,#left .dv-undo-toast,#texlog.open{transition:none;animation:none}}
 #left .dv-undo-toast:hover{background:var(--card2)}
 @media (prefers-reduced-motion:reduce){.cm-editor .atelier-review-act,.cm-editor .atelier-review-pill{transition:none}}
-/* Decision icons live in a narrow gutter, never in the paragraph flow. */
-.cm-editor.atelier-review-gutter .cm-content{padding-left:40px}
-.cm-editor .cm-deletedChunk:has(.atelier-review-decision){position:relative;min-height:0}
-.cm-editor .cm-deletedChunk .cm-chunkButtons{position:absolute;inset-inline-end:auto;left:-32px;top:0;display:flex;flex-direction:column;gap:0;padding:0;margin:0;background:transparent;border:0;opacity:1;text-decoration:none;z-index:3}
-.cm-editor .cm-chunkButtons .atelier-review-decision{display:grid;place-items:center;width:22px;height:22px;min-height:0;padding:0;margin:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;text-decoration:none}
-.cm-editor .atelier-review-decision svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
-.cm-editor .atelier-review-decision[data-decision=accept]:hover{color:color-mix(in srgb,var(--status-success,#98c379) 72%,var(--txt));background:color-mix(in srgb,var(--status-success,#98c379) 14%,transparent)}
-.cm-editor .atelier-review-decision[data-decision=reject]:hover{color:color-mix(in srgb,var(--status-error,#e06c75) 72%,var(--txt));background:color-mix(in srgb,var(--status-error,#e06c75) 14%,transparent)}
-.cm-editor .atelier-review-decision:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
-.cm-editor .cm-deletedChunk:has(.atelier-review-decision)::before{content:"";position:absolute;left:-5px;top:0;width:5px;height:var(--review-height,100%);box-sizing:border-box;border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);border-right:0;pointer-events:none;z-index:2}
-.cm-editor .cm-deletedChunk.atelier-review-active::before{border-color:var(--accent)}
-.cm-editor .atelier-review-compact .cm-chunkButtons{flex-direction:row;left:-44px}
-.cm-editor .atelier-review-compact .atelier-review-decision{width:20px;height:20px}
-
 /* EDIT-20 : l'erreur est un toast ancré en bas à gauche — surface élevée,
    sans bordure, entrée en fondu. */
 #state.err{position:fixed;bottom:16px;left:16px;right:auto;max-width:min(480px,calc(100vw - 32px));z-index:500;background:var(--surface-overlay,var(--card));border:0;border-radius:10px;
@@ -1124,10 +1197,14 @@ body:has(#left .dv-review-bar:not([hidden])) #diffGrp #diffPrev,body:has(#left .
 #texlog .tl-head #tlChat,#texlog .tl-head #tlClose{margin:0}
 #tlIssues,#texlog #tlBody{flex:1;min-height:0;overflow:auto;padding:8px 12px;margin:0}
 #tlIssues[hidden],#texlog #tlBody[hidden]{display:none}
-.tl-issue{display:flex;align-items:baseline;gap:12px;font:11px/1.5 var(--ui-font);padding:4px 0}
-.tl-issue>span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--txt)}
-.tl-issue::before{content:"";flex:none;width:6px;height:6px;border-radius:999px;align-self:center;background:var(--status-error,#e06c75)}.tl-issue.warning::before{background:var(--status-warning,#e0b74a)}
-.tl-issue>button{font-variant-numeric:tabular-nums}
+/* Une rangée par problème : la faute, quoi faire, où. Toute la rangée y mène. */
+#texlog .tl-issue{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:0 12px;box-sizing:border-box;width:100%;height:auto;min-height:32px;padding:4px 24px 4px 12px;font:12px/1.5 var(--ui-font);color:var(--text-primary,var(--txt));text-align:left}
+#texlog button.tl-issue{transition:background-color var(--motion-fast,120ms) ease-out}
+#texlog .tl-issue::before{content:"";width:6px;height:6px;border-radius:999px;background:var(--status-error,#e06c75)}#texlog .tl-issue.warning::before{background:var(--status-warning,#e0b74a)}
+.tl-issue code{font:12px var(--code-font)}
+.tl-told{display:flex;flex-wrap:wrap;column-gap:12px;min-width:0}.tl-told>span{min-width:0;overflow-wrap:anywhere}
+.tl-hint{color:var(--text-muted,var(--muted))}.tl-hint code{color:var(--text-secondary,var(--fg2))}
+.tl-where{color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums;white-space:nowrap}
 .tl-empty{font:11px/1.7 var(--ui-font);color:var(--muted);white-space:pre-wrap}
 #tlResize{position:absolute;top:-4px;left:0;right:0;height:8px;cursor:ns-resize;touch-action:none;z-index:10}
 /* Poignée : filet de 2 px au survol, jamais une bande orange (EDIT-28). */
@@ -1140,7 +1217,6 @@ body:has(#left .dv-review-bar:not([hidden])) #diffGrp #diffPrev,body:has(#left .
 /* Match CM6's focused selection rule so focus cannot restore its teal default. */
 .cm-editor.cm-review-selection .cm-selectionBackground,
 .cm-editor.cm-review-selection.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground{background:rgba(232,130,58,.38)}
-.cm-editor .cm-chunkButtons{user-select:none;-webkit-user-select:none}
 
 /* Éditeur visuel (cm6/latex_visual.ts) : la source reste le fichier, le
    balisage est caché hors du curseur. Prose dans la police de la Lecture pour
@@ -1202,7 +1278,7 @@ body:has(#left .dv-review-bar:not([hidden])) #diffGrp #diffPrev,body:has(#left .
 html.tex-read-only #msBar{display:none}
 /* l'outil de relecture et l'annulation flottent au-dessus de la barre */
 #left:has(#msBar) .dv-review-bar,#left:has(#msBar) .dv-undo-toast{bottom:44px}
-#left:has(#msBar):has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:92px}
+#left:has(#msBar):has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:calc(92px + var(--review-list,0px))}
 
 /* repères des « à faire » dans la marge droite (proportion du fichier) */
 #msTicks{position:absolute;top:0;right:2px;bottom:28px;width:8px;z-index:5;pointer-events:none}

@@ -1,3 +1,5 @@
+import {chapterPrefix} from "../../core/section_numbers";
+
 /** Le source LaTeX découpé en blocs de lecture : titres, paragraphes, listes,
  *  figures, dans l'ordre du texte et avec leurs lignes.
  *
@@ -61,9 +63,6 @@ export const flat = (text: string): string => text.replace(/\n\x00C\x00/g, "")
 const has = (table: object, name: string): boolean => Object.hasOwn(table, name);
 const linesIn = (text: string): number => (text.match(/\n/g) || []).length;
 const withoutComments = (text: string): string => text.replace(/\\[\s\S]|%.*/g, (part) => part[0] === "%" ? "" : part);
-/** Chapitre 2 → « 2. », annexe B → « B. » : ce qui précède le numéro d'une figure. */
-export const chapterPrefix = (count: number, appendix: boolean): string =>
-  count ? `${appendix ? String.fromCharCode(64 + count) : count}.` : "";
 
 /** Compte les équations, ou les figures. Un numéro connu du .aux fait foi, et la
  *  suite repart de lui : un chapitre inclus ne sait pas où il commence. */
@@ -80,7 +79,7 @@ export function numbering(references: Record<string, string>): {restart(prefix: 
   };
 }
 /** L'étiquette posée juste après un titre. */
-function labelAfter(text: string, at: number): string | undefined {
+export function labelAfter(text: string, at: number): string | undefined {
   const label = /(?:\s|\x00[CK]\x00|%[^\n]*\n)*\\label\s*\{([^{}]*)\}/y;
   label.lastIndex = at;
   return label.exec(text)?.[1];
@@ -206,9 +205,9 @@ const HEADINGS: Record<string, string> = {
 const UNNUMBERED = /^(?:bmhead|add|mini|frame)/;
 /** Titres tout faits de certaines classes (Copernicus). */
 const READY: Record<string, string> = {introduction: "Introduction", conclusions: "Conclusions"};
-const LISTS = /^(?:itemize|enumerate|description|compactitem|compactenum|compactdesc|inparaenum|inparaitem|labeling|itemize\*|enumerate\*)$/;
+export const LISTS = /^(?:itemize|enumerate|description|compactitem|compactenum|compactdesc|inparaenum|inparaitem|labeling|itemize\*|enumerate\*)$/;
 /** Ce que la Lecture montre par sa légende, avec un lien vers le PDF. */
-const FLOATS = new RegExp("^(?:figure|wrapfigure|sidewaysfigure|SCfigure|marginfigure|floatingfigure"
+export const FLOATS = new RegExp("^(?:figure|wrapfigure|sidewaysfigure|SCfigure|marginfigure|floatingfigure"
   + "|table|wraptable|sidewaystable|SCtable|margintable|longtable|tabular[xy]?|tabu|longtabu|supertabular|xltabular|tblr|longtblr|threeparttable"
   + "|tikzpicture|pgfpicture|picture|pspicture|circuitikz|forest|axis|algorithm|algorithm2e|algorithmic|listing)\\*?$");
 /** Environnements dont le texte se lit comme le reste : le nombre d'arguments à
@@ -227,8 +226,12 @@ const NAMED: Record<string, string> = {
   theorem: "Theorem", lemma: "Lemma", corollary: "Corollary", proposition: "Proposition", definition: "Definition", remark: "Remark", example: "Example",
   proof: "Proof", hypothesis: "Hypothesis", conjecture: "Conjecture", assumption: "Assumption",
 };
-export const isNamed = (name: string, environments: Record<string, string> = {}): boolean =>
-  [NAMED, environments].some((table) => has(table, name.replace(/\*$/, "")));
+/** Ce qu'imprime un théorème, une définition… : celui du document, sinon l'usage. */
+export const printedName = (name: string, environments: Record<string, string> = {}): string | undefined => {
+  const bare = name.replace(/\*$/, "");
+  return [environments, NAMED].find((table) => has(table, bare))?.[bare];
+};
+export const isNamed = (name: string, environments: Record<string, string> = {}): boolean => printedName(name, environments) !== undefined;
 /** Les autres environnements se montrent tels qu'ils sont écrits. */
 export const isKnown = (name: string, environments?: Record<string, string>): boolean =>
   [LISTS, FLOATS, FORMULAS, VERBATIM, /^thebibliography$/].some((names) => names.test(name)) || has(PLAIN, name.replace(/\*$/, "")) || isNamed(name, environments);
@@ -382,10 +385,10 @@ function readBlocks(text: string, codes: string[], title: {text: string; line: n
           if (title) heading(tag, title, lineAt(start), {starred: true});
         }
         jump(args.at);
-      } else if (has(environments, bare) || has(NAMED, bare)) {
+      } else if (isNamed(bare, environments)) {
         read(start); endParagraph();
         open.push({name: environment, into, style, known: true});
-        const named = has(environments, bare) ? environments[bare]! : NAMED[bare]!, note = args.option();
+        const named = printedName(bare, environments)!, note = args.option();
         words = "\\noindent" + (bare === "proof" ? `\\textit{${note ?? named}.} ` : `\\textbf{${named}${note ? ` (${note})` : ""}.} `);
         from = to = lineAt(start);
         jump(args.at);

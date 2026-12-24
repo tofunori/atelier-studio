@@ -12,7 +12,7 @@ export interface Point {x: number; y: number}
 
 /** Une ligne imprimée : ses morceaux, par leur rang dans la page. `from` et
  *  `to` : où vont les lignes autour d'elle, qu'elle soit courte ou un titre. */
-interface Row extends Box {pieces: number[]; from: number; to: number}
+export interface Row extends Box {pieces: number[]; from: number; to: number}
 /** Des lignes à la suite, de haut en bas. */
 type Column = Row[];
 
@@ -29,7 +29,7 @@ function sideBySide(a: Box, b: Box): boolean {
 
 /** Les morceaux en lignes et en colonnes, dans l'ordre de l'impression : TeX
  *  descend une colonne, puis remonte écrire la suivante. */
-function columnsOf(pieces: readonly Box[]): Column[] {
+export function columnsOf(pieces: readonly Box[]): Column[] {
   const columns: Column[] = [];
   let column: Column = [], row: Row | null = null;
   pieces.forEach((piece, index) => {

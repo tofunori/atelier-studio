@@ -6,6 +6,7 @@ export * from "./ghost";
 export * from "./outline";
 export * from "./pdf_controls";
 export * from "./pdf_sync";
+export * from "./pdf_review";
 export * from "./preflight";
 export * from "./reading";
 export * from "./reading_render";
@@ -15,6 +16,7 @@ export * from "./selection_pill";
 export * from "./status_bar";
 
 export * from "./reading_context";
+export * from "./reference_preview";
 
 export * from "./console_panel";
 
