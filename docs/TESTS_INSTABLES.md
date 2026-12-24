@@ -454,6 +454,15 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   réponse du disque. Elle partait alors vers le passage suivant, et la touche
   décidait celui-là. L'essai attend maintenant « 2 / 2 ». Réponse du disque
   retenue 0,4 s : 3 échecs sur 3 avant, 0 après.
+- **Vu une troisième fois**, le 2026-12-24 : job 159324709845 (PR #312, e2e 2/2),
+  même symptôme que la première. Encore un défaut de l'app. Sur le Mac, le
+  défilement tourne à part de la page : celui d'avant, vers le passage 55, court
+  encore une image ou deux après qu'on en a demandé un autre dans l'autre sens.
+  La Lecture croyait la page emmenée ailleurs, et la touche y retournait au lieu
+  de décider. Cet élan ne compte plus tant qu'on n'a pas commencé à s'approcher.
+- **Reproduire** : Chromium défile comme sur le Mac avec `--disable-lcd-text
+  --enable-prefer-compositing-to-lcd-text`. Le même essai, six à la fois :
+  12 échecs sur 60 avant, 0 sur 60 après. Sans ces options, 0 sur 60 même avant.
 
 ### `tests/visual/chat-defilement.spec.ts` — « redescendre à la fin reprend le suivi »
 

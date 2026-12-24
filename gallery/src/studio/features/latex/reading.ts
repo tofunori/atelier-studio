@@ -337,14 +337,17 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   let lastContext = "";
   /** Ligne vers laquelle la Lecture défile en ce moment, et ce qui l'en sépare.
    *  La main sur la page l'arrête. */
-  let heading: {line: number; block: HTMLElement; left: number; strayed: boolean} | null = null;
+  let heading: {line: number; block: HTMLElement; left: number; nearing: boolean; strayed: boolean} | null = null;
   for (const gesture of ["wheel", "pointerdown"]) options.right.addEventListener(gesture, () => { heading = null; }, {passive: true});
   const leftTo = (block: HTMLElement): number => Math.abs(block.getBoundingClientRect().top - options.right.getBoundingClientRect().top);
-  /** En route, on ne fait que s'approcher : sinon, autre chose a déplacé la page. */
+  /** En route, on ne fait que s'approcher : sinon, autre chose a déplacé la page.
+   *  Un défilement précédent, lui, court encore une image ou deux : il ne compte
+   *  pas tant qu'on n'a pas commencé à s'approcher. */
   const isHeading = (): boolean => {
     if (!heading) return false;
     const left = leftTo(heading.block);
-    heading.strayed ||= left > heading.left + 1;
+    heading.strayed ||= heading.nearing && left > heading.left + 1;
+    heading.nearing ||= left < heading.left;
     heading.left = left;
     return !heading.strayed;
   };
@@ -585,7 +588,7 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
   const land = (): void => { arrive?.(); arrive = null; rest.near(); };
 
   /** Tenir la place a pu arrêter un défilement doux : il repart d'où il est. */
-  const resume = (): void => { if (heading) revealSourceLine(heading.line); };
+  const resume = (): void => { if (heading && !heading.strayed) revealSourceLine(heading.line); };
   let late = false;
   /** Onglet caché : la fenêtre garde sa taille, plus rien d'autre n'en a. */
   const offScreen = (): boolean => !options.right.clientHeight && doc.documentElement.clientHeight > 0;
@@ -942,11 +945,13 @@ export function createLatexReadingController(options: LatexReadingOptions): Late
     if (!target) return false;
     rest.around(target);
     const screen = options.right.getBoundingClientRect(), box = target.getBoundingClientRect();
-    if (!stay || box.top < screen.top || box.bottom > screen.bottom)
-      // Entre des blocs qui se réveillent, un défilement doux manquerait son but.
-      target.scrollIntoView({block: "start", behavior: rest.waiting() || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    // Déjà à l'écran, la page ne bouge pas, sauf si elle s'en allait ailleurs.
+    const leaving = isHeading() && heading!.left > 1;
+    const going = !stay || leaving || box.top < screen.top || box.bottom > screen.bottom;
+    // Entre des blocs qui se réveillent, un défilement doux manquerait son but.
+    if (going) target.scrollIntoView({block: "start", behavior: rest.waiting() || win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
     target.classList.add("tr-jump");
-    const trip = heading = {line, block: target, left: leftTo(target), strayed: false};
+    const trip = heading = going ? {line, block: target, left: leftTo(target), nearing: !heading, strayed: false} : null;
     win.setTimeout(() => { target.classList.remove("tr-jump"); if (heading === trip) heading = null; }, 900);
     return true;
   };

@@ -240,6 +240,63 @@ test('latex diff place: Reading mode starts from what it shows, and the key deci
   });
 });
 
+test('latex diff place: in Reading mode, turning back on the way shows that passage again, and the key decides it', async ({page}) => {
+  await withChapter(page, async ({file, agentWrites, show, editor}) => {
+    const numbers = [2, 14, 23, 32, 41, 50];
+    const paragraph = (n: number) => editor.locator('#texread p', {hasText: `Paragraphe ${n} :`});
+    /** Ce qui sépare ce paragraphe du haut de la page. */
+    const place = (n: number) => paragraph(n).evaluate((element) => Math.round(Math.abs(element.getBoundingClientRect().top - document.querySelector('#right')!.getBoundingClientRect().top)));
+    const count = editor.locator('.tr-navpill');
+    await show('Paragraphe 3 :', 200, true);
+    await agentWrites(numbers);
+    await editor.locator('#readBtn').click();
+    await paragraph(14).evaluate((element) => element.scrollIntoView({block: 'center'}));
+    await page.keyboard.press('Alt+ArrowDown');
+    await expect(count).toHaveText('2 / 6');
+    // Aussitôt reparti, le passage est encore à l'écran : sans rien pour la
+    // rappeler, la page s'en va quand même.
+    await page.keyboard.press('Alt+ArrowDown');
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect(count).toHaveText('2 / 6');
+    await expect.poll(() => place(14), 'la page montre le passage que dit le compteur').toBe(0);
+    // À pleine vitesse, le défilement d'avant court encore un peu après la
+    // touche : la suivante décide quand même.
+    for (const pause of [60, 140, 200, 260]) {
+      await page.waitForTimeout(600);
+      await page.keyboard.press('Alt+ArrowDown');
+      await page.waitForTimeout(pause);
+      await page.keyboard.press('Alt+ArrowUp');
+      await page.keyboard.press('Alt+Backspace');
+      numbers.splice(1, 1);
+      await expect.poll(() => readFileSync(file, 'utf8'), `demi-tour après ${pause} ms`).toBe(agentText(numbers));
+      await expect(count).toHaveText(`2 / ${numbers.length}`);
+      await expect.poll(() => place(numbers[1]!)).toBe(0);
+    }
+  });
+});
+
+test('latex diff place: in Reading mode, a page taken elsewhere on the way does not go back there', async ({page}) => {
+  await withChapter(page, async ({agentWrites, show, editor}) => {
+    const paragraph = (n: number) => editor.locator('#texread p', {hasText: `Paragraphe ${n} :`});
+    const place = (n: number) => paragraph(n).evaluate((element) => Math.round(element.getBoundingClientRect().top));
+    await show('Paragraphe 3 :', 200, true);
+    await agentWrites([2, 30, 55]);
+    await editor.locator('#readBtn').click();
+    await paragraph(30).evaluate((element) => element.scrollIntoView({block: 'center'}));
+    const start = await place(30);
+    await page.keyboard.press('Alt+ArrowDown');
+    await page.keyboard.press('Alt+ArrowDown');
+    await expect.poll(() => place(30)).toBeLessThan(start);
+    await paragraph(12).evaluate((element) => element.scrollIntoView({block: 'center'}));
+    await page.waitForTimeout(100);
+    // Une image arrive plus haut : la page se recale sur ce qu'on lit.
+    const before = await place(12);
+    await paragraph(8).evaluate((element) => { element.style.paddingTop = '60px'; });
+    await page.waitForTimeout(1000);
+    expect(await place(12)).toBe(before);
+  });
+});
+
 test('latex diff place: another line width or the visual editor keep the line in place', async ({page}) => {
   await withChapter(page, async ({show, painted, top, editor}) => {
     const line = 'Paragraphe 30 :';
