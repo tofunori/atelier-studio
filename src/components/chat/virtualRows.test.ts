@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flattenLoneSteps, ownsMargin, placeRows, sameVirtualRow, stabilizeVirtualRows } from "./virtualRows";
+import { flattenLoneSteps, ownsMargin, placeRows, sameVirtualRow, stabilizeVirtualRows, virtualRowType } from "./virtualRows";
 
 const row = (key: string, item?: Record<string, unknown>, more: Record<string, unknown> = {}) =>
   ({ type: item ? "rendered" : "working", key, item, ...more } as any);
@@ -103,6 +103,16 @@ describe("placeRows (« B · Lignes reliées »)", () => {
     ]);
   });
 
+  it("une autorisation répondue est une étape parmi les autres, avec sa hauteur à elle", () => {
+    const approval = (state: string) => row(state, { type: "event", index: 0, event: { kind: "interaction", interactionType: "approval", state } });
+    expect(placed([step("a"), approval("answered"), step("b"), approval("pending")])).toEqual([
+      "a start - -", "answered mid - -", "b end - -", "pending - - step",
+    ]);
+    expect(["answered", "declined", "expired", "pending"].map((state) => virtualRowType(approval(state))))
+      .toEqual(["receipt", "receipt", "receipt", "interaction"]);
+    expect(["answered", "pending"].map((state) => ownsMargin((approval(state) as any).item))).toEqual([true, false]);
+  });
+
   it("ce qui suit le pli d'une réponse finie s'en approche", () => {
     expect(placed([fold("pli"), event("fin", "text")])).toEqual(["pli - - -", "fin - - fold"]);
   });
@@ -130,8 +140,8 @@ describe("placeRows (« B · Lignes reliées »)", () => {
 describe("ownsMargin", () => {
   it("la prose et les cartes commencent sur la colonne du texte ; les lignes d'icône et la question, non", () => {
     const item = (kind: string) => ({ type: "event", index: 0, event: { kind } }) as any;
-    expect(["user", "tool", "tool_update", "edit"].map((kind) => ownsMargin(item(kind)))).toEqual([true, true, true, true]);
-    expect(["text", "streaming", "interaction", "error"].map((kind) => ownsMargin(item(kind)))).toEqual([false, false, false, false]);
+    expect(["user", "tool", "tool_update", "edit", "error"].map((kind) => ownsMargin(item(kind)))).toEqual([true, true, true, true, true]);
+    expect(["text", "streaming", "interaction"].map((kind) => ownsMargin(item(kind)))).toEqual([false, false, false]);
     expect(ownsMargin({ type: "actions", index: 0, actions: [] } as any)).toBe(true);
   });
 });

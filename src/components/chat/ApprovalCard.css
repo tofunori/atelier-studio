@@ -1,8 +1,8 @@
 /* Autorisation (variante C « compacte », choisie le 2026-11-09) : la carte des
    demandes en deux lignes (action + commande sur une ligne ; raison + Refuser ▾ /
    Autoriser en relief gris), trois dans un chat étroit, où les réponses passent
-   sous la raison plutôt que de la couper. Répondue = une ligne de 12 px au rang
-   des lignes d'outil, dépliable. Aucun accent hors focus. */
+   sous la raison plutôt que de la couper. Répondue = une ligne au rang des
+   étapes, dépliable. Aucun accent hors focus. */
 .int-card.appr { padding: 12px 16px; }
 .appr-l1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .appr-ico { flex: none; color: var(--text-muted); }
@@ -64,10 +64,11 @@
 .appr-consigne { margin-top: 8px; }
 .appr-consigne .int-input { margin-top: 0; }
 .appr-hint { display: block; margin-top: 4px; font-size: var(--fs-s); color: var(--text-muted); }
-/* répondue : une ligne, pas de carte */
-.int-card.appr.is-done { padding: 0; background: none; box-shadow: none; }
-.appr-done { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; text-align: left;
-  font-size: var(--fs-m); line-height: 20px; color: var(--text-muted); }
+/* répondue : une ligne, pas de carte ; son icône dans la marge, comme une étape */
+.int-card.appr.is-done { margin: 0; padding: 0; background: none; box-shadow: none; }
+.appr-done { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 28px; padding: 4px 0; text-align: left;
+  font-size: var(--fs-l); line-height: 20px; color: var(--text-muted); }
+@media (max-width: 650px), (pointer: coarse) { .appr-done { min-height: 44px; } }
 .appr-done .appr-ico { color: var(--text-muted); }
 .appr-verdict { flex: none; color: var(--text-secondary); }
 .appr-sub { margin-left: -4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -75,9 +76,7 @@
 .appr-done .appr-chev { margin-left: 0; color: var(--text-muted); opacity: 0; transition: opacity var(--ease); }
 .appr-done:hover .appr-chev, .appr-done:focus-visible .appr-chev, .appr-done[aria-expanded="true"] .appr-chev { opacity: 1; }
 /* Reçu d'une autorisation gardée (règle retenue, consigne) : une ligne
-   discrète, sans icône, alignée sur les libellés des rangées d'outil. */
-.appr.is-done.is-quiet .appr-ico { display: none; }
-.appr.is-done.is-quiet .appr-done { padding-left: 23px; }
+   discrète, du gris des étapes finies. */
 .appr.is-done.is-quiet .appr-verdict { color: var(--text-muted); }
 .appr.is-done .appr-code { margin-left: 22px; font-size: var(--fs-s); }
 .appr.is-done .int-plan, .appr.is-done .int-preview { margin-left: 22px; }

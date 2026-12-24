@@ -451,6 +451,19 @@ describe("anatomie du tour — header d'activité", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("une commande qui tourne encore sous un texte se lit sur sa ligne, pas une seconde fois sous lui", () => {
+    const live: AgentEvent[] = [
+      events.user("Lance le calcul.", FIXED_TS),
+      { kind: "tool_update", id: "run", name: "Bash", input: { command: "python tendances.py" }, status: "running", ts: FIXED_TS + 10 } as AgentEvent,
+      { kind: "streaming", text: "Les premières valeurs arrivent.", ts: FIXED_TS + 100 } as AgentEvent,
+    ];
+    renderUi(<Chat {...chatProps({ events: live, workingSince: FIXED_TS })} />);
+    const told = document.querySelector(".active-turn-tail [role=status]") as HTMLElement;
+    expect(told).toHaveTextContent("python tendances.py");
+    expect(told).toHaveClass("sr-only");
+    expect(document.querySelector(".activity-cluster .ui-activity-label")).toHaveTextContent("python tendances.py");
+  });
+
   it("conserve le statut actif au remontage et le retire à la fin", () => {
     vi.useFakeTimers();
     vi.setSystemTime(FIXED_TS + 60_000);

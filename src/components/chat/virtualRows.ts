@@ -73,6 +73,13 @@ export function flattenLoneSteps(rows: TimelineVirtualItem[]): TimelineVirtualIt
   return next;
 }
 
+type RenderedItem = Extract<TimelineVirtualItem, { type: "rendered" }>["item"];
+
+/** Une autorisation à laquelle on a répondu : une ligne parmi les étapes, avec
+ * son icône dans la marge. En attente, c'est une carte. */
+const isReceipt = (item: RenderedItem | null) => item?.type === "event" && item.event.kind === "interaction"
+  && item.event.interactionType === "approval" && item.event.state !== "pending";
+
 /** Relie les étapes d'un tour (« B · Lignes reliées », Thierry 2026-12-24) : le
  * trait part de la première rangée du travail et s'arrête à la dernière étape,
  * en passant le long des phrases dites entre elles. Tout le reste (carte,
@@ -95,7 +102,7 @@ export function placeRows(rows: TimelineVirtualItem[], view: TranscriptView): Ti
     const item = row.type === "rendered" ? row.item : null;
     // Une étape dont la vue ne montre rien ne tient aucune place.
     if (item?.type === "actions" && !shownActions(item.actions, view).length) return;
-    const step = item?.type === "actions" || item?.type === "agents";
+    const step = item?.type === "actions" || item?.type === "agents" || isReceipt(item);
     if (step) {
       for (const phrase of said) place(phrase, { narration: true });
       chain.push(...said, at);
@@ -117,8 +124,8 @@ export function placeRows(rows: TimelineVirtualItem[], view: TranscriptView): Ti
 
 /** Les rangées qui posent elles-mêmes leur icône dans la marge, ou qui ne sont
  * pas de l'agent. Toutes les autres commencent sur la colonne du texte. */
-export function ownsMargin(item: Extract<TimelineVirtualItem, { type: "rendered" }>["item"]): boolean {
-  return item.type !== "event" || ["user", "tool", "tool_update", "edit"].includes(item.event.kind);
+export function ownsMargin(item: RenderedItem): boolean {
+  return item.type !== "event" || isReceipt(item) || ["user", "tool", "tool_update", "edit", "error"].includes(item.event.kind);
 }
 
 // LegendList apprend une hauteur moyenne par type. Une commande compacte
@@ -128,6 +135,7 @@ export function virtualRowType(row: TimelineVirtualItem): string {
   const item = row.item;
   if (item.type === "fold") return item.open ? "fold-open" : "fold";
   if (item.type !== "event") return item.type;
+  if (isReceipt(item)) return "receipt";
   const kind = item.event.kind;
   if (kind === "thinking_live" || kind === "thinking") return "thinking";
   if (kind === "streaming" || kind === "text") return "assistant-text";

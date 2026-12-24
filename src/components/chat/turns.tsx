@@ -525,12 +525,15 @@ export function ActiveTurnTail(p: {
   const written = useLiveTailText(p.underText ? p.threadId ?? null : null, "streaming",
     last?.kind === "streaming" || last?.kind === "text" ? last.text : "");
   const still = useStill(p.underText ? written : null);
+  // Cette ligne n'est seule que si les outils et les agents en cours ont leur
+  // rangée plus haut : les redire faisait lire deux fois la même commande.
+  const told = p.turn.lifecycle != null && p.turn.lifecycle.runningTools.length + p.turn.lifecycle.runningAgents.length > 0;
 
   return (
     <div className="working-stack active-turn-tail" data-turn-id={p.turn.turnId ?? p.turn.key}>
       {/* Stable live status: a quiet provider is still working until the turn
           settles. Keep this slot mounted so updates never shift the timeline. */}
-      <TurnActivityStatus threadId={p.threadId} label={status.label} kind={status.kind} silent={!still}
+      <TurnActivityStatus threadId={p.threadId} label={status.label} kind={status.kind} silent={!still} told={told}
         since={p.turn.startedAtMs ?? p.since ?? fallbackSince.current} />
     </div>
   );
@@ -589,15 +592,17 @@ export function GrainGlyph() {
  * rangées d'outil ne portent que leur propre durée (`since` reste accepté
  * pour les appelants existants). `threadId` : le fil dont l'agent peut dire
  * lui-même ce qu'il attend. */
-export function TurnActivityStatus({ label, kind = "processing", threadId, silent = false }: {
+export function TurnActivityStatus({ label, kind = "processing", threadId, silent = false, told = false }: {
   label: string; since?: number; kind?: string; threadId?: string | null;
   /** Un texte s'écrit juste au-dessus : la ligne garde sa place, vide. */
   silent?: boolean;
+  /** Une rangée du chat dit déjà `label`. */
+  told?: boolean;
 }) {
   const shown = useLiveLabel(threadId, label, kind);
   const settled = kind === "failed" || kind === "interrupted";
   // Rien de précis à dire : les grains seuls, la phrase aux lecteurs d'écran.
-  const quiet = isQuietStatus(shown);
+  const quiet = isQuietStatus(shown) || (told && shown === label);
   return (
     <div className={cx("turn-tail-row", settled && "is-settled", silent && quiet && "is-silent")} data-activity-state={kind}>
         <GrainGlyph />

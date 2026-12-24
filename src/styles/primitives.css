@@ -304,7 +304,7 @@
    qui le suit. */
 .ui-activity-label { flex: 0 1 auto; min-width: 0; padding-right: 12px; margin-right: -12px; color: var(--text-secondary);
   overflow: hidden; text-overflow: clip; white-space: nowrap;
-  mask-image: linear-gradient(90deg, black calc(100% - 12px), transparent); }
+  mask-image: linear-gradient(90deg, black calc(100% - 12px), transparent calc(100% - 6px)); }
 .ui-activity-icon { width: var(--activity-icon-size); height: var(--activity-icon-size); flex: none;
   display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
 .ui-activity-icon svg, .ui-activity-source-icon { width: 100%; height: 100%; display: block; }
@@ -322,7 +322,7 @@
    place de l'icône, toujours visible ; ce qu'il résume est sur la colonne du
    texte, la durée juste après. */
 .ui-activity.is-summary { color: var(--text-muted); }
-.ui-activity.is-summary .ui-activity-trigger { min-height: 28px; padding-block: 4px; }
+.ui-activity.is-summary .ui-activity-trigger { min-height: 28px; padding-block: 4px; line-height: 20px; }
 .ui-activity.is-summary .ui-activity-icon { display: none; }
 .ui-activity.is-summary .ui-activity-label { padding-right: 0; margin-right: 0; color: var(--text-muted); text-overflow: ellipsis; }
 .ui-activity.is-summary .ui-activity-trigger > .tool-tick { order: -1; margin: 0 1px; opacity: 1; }

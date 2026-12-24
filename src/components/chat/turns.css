@@ -17,8 +17,8 @@
 .msg-actions .ui-iconbtn:hover { color: var(--text-primary); background: var(--bg-ctl); }
 /* Posée, l'épingle est pleine et reste visible sans survol ; neutre, comme
    celles de la colonne et des onglets. */
-.msg-actions .ui-iconbtn.is-active { color: var(--text-secondary); background: transparent; }
-.msg-actions .ui-iconbtn.is-active:hover { color: var(--text-primary); background: var(--bg-ctl); }
+.msg-actions .ui-iconbtn.is-active:not(:disabled) { color: var(--text-secondary); background: transparent; }
+.msg-actions .ui-iconbtn.is-active:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-ctl); }
 .msg-time { padding-inline: 8px; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
 .user-wrap > .msg-actions { position: absolute; top: 100%; right: -7px; }
 .user-wrap:is(:hover, :focus-within) > .msg-actions { opacity: 1; }

@@ -740,6 +740,7 @@ describe("ToolOutputLine — rangée compacte", () => {
   it("une lecture ouverte dit son fichier et ses lignes, pas son entrée brute", () => {
     expect(toolInputView({ file_path: "scripts/trace.py", offset: 40, limit: 40 })).toEqual({ lang: "", text: "scripts/trace.py:40-79" });
     expect(toolInputView({ file_path: "scripts/trace.py" })).toEqual({ lang: "", text: "scripts/trace.py" });
+    expect(toolInputView({ file_path: "scripts/trace.py", description: "" })).toEqual({ lang: "", text: "scripts/trace.py" });
     expect(toolInputView({ path: "src", pattern: "ndsi" })?.lang).toBe("json");
   });
 });

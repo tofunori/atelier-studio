@@ -30,20 +30,25 @@
    l'icône de la première et de la dernière étape du tour. La marge de 4 px
    autour des icônes le coupe. */
 [data-chain] .activity-cluster > :is(.ui-activity, .activity-cluster-live),
-[data-chain] .activity-cluster > .activity-action-list > * { --step-axis: 14px; position: relative; }
+[data-chain] .activity-cluster > .activity-action-list > *,
+[data-chain] .appr.is-done { --step-axis: 14px; position: relative; }
 [data-chain] .activity-cluster > :is(.ui-activity, .activity-cluster-live)::before,
 [data-chain] .activity-cluster > .activity-action-list > *::before,
+[data-chain] .appr.is-done::before,
 [data-chain].is-narration::before {
   content: ""; position: absolute; top: 0; bottom: 0; left: 6.5px; width: 1px; background: var(--border-interactive); pointer-events: none; }
-[data-chain] .activity-cluster :is(.ui-activity-icon, .tool-output-icon, .edit-line-icon, .turn-activity-glyph) {
+[data-chain] .activity-cluster :is(.ui-activity-icon, .tool-output-icon, .edit-line-icon, .turn-activity-glyph),
+[data-chain] .appr.is-done .appr-ico {
   position: relative; z-index: 1; background: var(--bg); box-shadow: 0 0 0 4px var(--bg); }
 [data-chain="start"].is-narration::before,
+:is([data-chain="start"], [data-chain="only"]) .appr.is-done::before,
 :is([data-chain="start"], [data-chain="only"]) .activity-cluster > :is(.ui-activity, .activity-cluster-live):first-child::before,
 :is([data-chain="start"], [data-chain="only"]) .activity-cluster > .activity-action-list:first-child > :first-child::before { top: var(--step-axis, 14px); }
+:is([data-chain="end"], [data-chain="only"]) .appr.is-done::before,
 :is([data-chain="end"], [data-chain="only"]) .activity-cluster > :is(.ui-activity, .activity-cluster-live):last-child::before,
 :is([data-chain="end"], [data-chain="only"]) .activity-cluster > .activity-action-list:last-child > :last-child::before { bottom: calc(100% - var(--step-axis, 14px)); }
 @media (max-width: 650px), (pointer: coarse) {
-  [data-chain] .activity-cluster > .ui-activity, [data-chain] .activity-cluster > .activity-action-list > * { --step-axis: 22px; }
+  [data-chain] :is(.activity-cluster > .ui-activity, .activity-cluster > .activity-action-list > *, .appr.is-done) { --step-axis: 22px; }
 }
 
 /* Pendant le travail : la phrase en cours au plein contraste, la commande en
@@ -54,8 +59,8 @@
 .activity-cluster > .ui-activity .turn-quiet { line-height: inherit; }
 .activity-cluster .activity-live-label { color: var(--text-primary); }
 .activity-cluster .activity-live-target { margin-left: 8px; }
-/* « 3 actions · 2 s », à la suite de la phrase. */
-.activity-cluster .ui-activity-meta > .turn-activity-elapsed { margin: 0; padding: 0; font-size: inherit; }
+/* « 3 actions · 2 s », à la suite de la phrase ; de même pour les sous-agents. */
+.ui-activity-meta > .turn-activity-elapsed { margin: 0; padding: 0; font-size: inherit; }
 .activity-cluster-count + .turn-activity-elapsed::before { content: "·"; margin: 0 6px; color: var(--text-disabled); }
 .activity-live-tail { margin: -4px 0 4px 22px; min-width: 0; color: var(--text-muted);
   font: var(--fs-s)/1.6 var(--code-font); font-variant-numeric: tabular-nums; }

@@ -80,7 +80,7 @@
 /* Sous-agents : la ligne de synthèse, puis une rangée par agent. */
 .agent-activity-group { min-width: 0; }
 .agent-activity-group > .ui-activity { --activity-icon-size: 14px; width: 100%; max-width: none; margin: 0; }
-.agent-activity-group > .ui-activity > .ui-activity-trigger { min-height: 28px; padding-block: 4px; }
+.agent-activity-group > .ui-activity > .ui-activity-trigger { min-height: 28px; padding-block: 4px; line-height: 20px; }
 /* Pas d'anneau de focus sur l'en-tête (choix verrouillé par l'e2e subagent_ui) :
    le texte et le chevron le disent. */
 .agent-activity-group .ui-activity-trigger:focus-visible { outline: none; }

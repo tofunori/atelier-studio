@@ -120,7 +120,7 @@ export function toolPayloadText(value: unknown): string {
 function readPlace(input: Record<string, unknown>): string {
   const path = toolInputPath(input);
   const { offset, limit, ...rest } = input;
-  if (!path || Object.values(rest).some((value) => value != null && String(value).trim() !== path)) return "";
+  if (!path || Object.values(rest).some((value) => value != null && !["", path].includes(String(value).trim()))) return "";
   const from = Number(offset) || 1;
   const count = Number(limit) || 0;
   if (!count) return offset == null ? path : `${path}:${from}`;
