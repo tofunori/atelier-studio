@@ -98,7 +98,7 @@ function createDocxMarksApi() {
           else put(end, { left: q.right + (t.data.endsWith("\n") ? size * 0.7 : 0), top: q.top, width: 0, height: q.height }, 0);
           return;
         }
-        const o = x as HTMLElement, rs = (o.classList.contains("disp") && o.querySelector(".katex-display") || o).getClientRects(), q = rs[rs.length - 1];
+        const o = x as HTMLElement, rs = (o.classList.contains("disp") && o.querySelector(".eq-no,.katex-display:only-child") || o).getClientRects(), q = rs[rs.length - 1];
         if (!q) continue;
         // Une figure ou une équation : la fin garde la taille du texte, sur sa ligne.
         const tall = q.height > size * 1.6;

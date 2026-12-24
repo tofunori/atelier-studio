@@ -100,6 +100,7 @@ function createDocxCaptionsApi() {
   const imageIn = (p?: Para) => p?.segments.find((s) => s.media && live(s));
   const mathIn = (p?: Para) => p?.segments.find((s) => s.latex !== undefined && live(s));
   const sameTable = (p?: Para, q?: Para) => !!p?.cell && !!q?.cell && p.cell[0] === q.cell[0] && (p.story || "") === (q.story || "");
+  const sameRow = (p?: Para, q?: Para) => sameTable(p, q) && p!.cell![1] === q!.cell![1];
 
   // ---- ce que nomme une légende
   /** `null` : ce qu'elle nomme n'est pas à côté d'elle. */
@@ -109,8 +110,7 @@ function createDocxCaptionsApi() {
     if (l.kind === "equation") {
       if (mathIn(p)) return { at: k };
       // Le numéro dans sa propre cellule : l'équation est sur la même rangée.
-      const row = (q: number) => sameTable(P[q], p) && P[q].cell![1] === p.cell![1];
-      for (const step of [-1, 1]) for (let q = k + step; row(q); q += step) if (mathIn(P[q])) return { at: q };
+      for (const step of [-1, 1]) for (let q = k + step; sameRow(P[q], p); q += step) if (mathIn(P[q])) return { at: q };
       return null;
     }
     if (imageIn(p)) return { at: k };
@@ -156,6 +156,20 @@ function createDocxCaptionsApi() {
     let best = -1, far = Infinity;
     all.forEach((c, k) => { const d = Math.abs(c.at - at); if (d <= far) { far = d; best = k; } });
     return best;
+  }
+
+  // ---- le numéro d'une équation
+  const isTag = (l?: DocxLegend) => l?.kind === "equation" && !l.label;
+  /** Celui que porte déjà la ligne du paragraphe `k`, ou sa rangée dans un tableau ; vide : aucun. */
+  function tagAt(m: Model, k: number): string {
+    const P = m.paragraphs, own = P.find((p, q) => (q === k || sameRow(p, P[k])) && isTag(p.legend));
+    return own?.legend!.cite.number || "";
+  }
+  /** Celui que prendrait une équation posée au paragraphe `k`, écrit comme celui d'avant, sinon d'après. */
+  function nextTag(m: Model, k: number): string {
+    const all = list(m).filter((c) => isTag(c.legend)), before = all.filter((c) => c.at <= k).pop();
+    const { number } = (before || all[0])?.legend.cite || { number: "(1)" };
+    return before ? number.replace(/\d+(?=\D*$)/, (n) => String(Number(n) + 1)) : number;
   }
 
   // ---- les signets
@@ -513,7 +527,7 @@ function createDocxCaptionsApi() {
     return { choose, refAt, follow, items, lost, after, hide };
   }
 
-  return { named, captioned, spanOf, list, near, homes, recounted, older, told, mount };
+  return { named, captioned, spanOf, list, near, tagAt, nextTag, homes, recounted, older, told, mount };
 }
 export type DocxCaptionsApi = ReturnType<typeof createDocxCaptionsApi>;
 export type DocxCaptions = ReturnType<DocxCaptionsApi["mount"]>;
