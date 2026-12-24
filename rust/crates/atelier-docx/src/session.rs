@@ -288,7 +288,7 @@ impl Session {
             }
         };
         // Une retouche qui complète celle d'avant, déjà écrite : il est trop tard.
-        if op.trails() && self.pending.is_empty() {
+        if op.lapses() && self.pending.is_empty() {
             self.docx = before;
             return Ok(Applied { result: json!({"late": true}), revision: self.rev.clone(), delta: json!({"base": self.rev, "revision": self.rev}) });
         }

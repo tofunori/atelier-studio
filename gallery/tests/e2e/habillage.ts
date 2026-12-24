@@ -41,13 +41,13 @@ export const float = ({x = 0, y, w, h, way = 'square', align}: {x?: number; y: n
 };
 export {run};
 
-/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. `mode` : 15 depuis Word 2013 ; sans `named`, ses paragraphes n'ont pas le paraId que Word leur donne. */
-export function pack(body: string[], notes: string[] = [], mode = 15, named = true): Buffer {
+/** Un document Word de ces paragraphes, page lettre, marges d'un pouce. `mode` : 15 depuis Word 2013 ; sans `named`, ses paragraphes n'ont pas le paraId que Word leur donne ; `styles` : les siens, en plus de Normal. */
+export function pack(body: string[], notes: string[] = [], mode = 15, named = true, styles = ''): Buffer {
   let ids = 0;
   const own = (xml: string) => xml.replace(/<w:p>/g, (p) => (named ? `<w:p w14:paraId="${(++ids).toString(16).padStart(8, '0').toUpperCase()}">` : p)).replace(/<wp:docPr id="0"/g, () => `<wp:docPr id="${++ids}"`);
   const parts: [string, string][] = [
     ['word/document.xml', `<w:document ${NS}><w:body>${own(body.join(''))}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`],
-    ['word/styles.xml', `<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`],
+    ['word/styles.xml', `<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>${styles}</w:styles>`],
     ['word/settings.xml', `<w:settings ${NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${mode}"/></w:compat></w:settings>`],
   ];
   if (notes.length) parts.push(['word/footnotes.xml', `<w:footnotes ${NS}>${own(notes.map((n, k) => `<w:footnote w:id="${k + 1}">${n}</w:footnote>`).join(''))}</w:footnotes>`]);

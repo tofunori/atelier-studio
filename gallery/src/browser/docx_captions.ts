@@ -451,7 +451,9 @@ function createDocxCaptionsApi() {
       card.classList.add("show");
     }
     paper.addEventListener("mousemove", (e) => {
-      const chip = e.buttons || host.busy() ? null : refAt(e);
+      const at = e.buttons || host.busy() ? null : refAt(e);
+      // Une ligne de table se montre d'un bloc (docx_toc.ts).
+      const chip = at?.dataset.field === "toc" ? null : at;
       if (chip === over) return;
       hide();
       if (!chip) return;

@@ -1417,6 +1417,41 @@ français, avec le mot en cause, sa place et sa correction. La page montre la li
 Pour vérifier : `cargo test -p atelier-gallery tex_`, `compile_faults.test.mts`,
 `latex_compile_errors.spec.ts`.
 
+## 43. Une tabulation mène à un taquet, une table des matières suit ses titres (2026-12-24)
+
+`docx_tabs.ts` connaît les règles de Word, puis les pose dans la page ; `toc.rs` écrit les
+tables ; `docx_toc.ts` lit où tombe chaque titre et montre la ligne sous la main.
+
+**Tabulations**
+- Une tabulation ne vaut pas une largeur : elle finit au taquet qui la suit, et certains
+  taquets tiennent le texte par sa fin, son milieu ou sa virgule. `seat` lit donc la ligne
+  affichée, écrit la fin de chacune, puis relit ; à refaire dès que le texte change de largeur.
+- Un paragraphe redessiné sans passer par `seat` montre ses tabulations à rien.
+- Les points de suite sont dessinés (`::after`), pas écrits : ils ne sont ni dans le texte ni
+  dans la copie, et un clic sur eux ne doit rien toucher.
+
+**Des lignes naissent et partent loin du curseur**
+- Le geste qui change un titre refait la table dans la même retouche : tous les rangs qui
+  suivent se décalent. `result.moved` dit de combien (`{from, by}`), et les références de la
+  réponse sont déjà décalées. Un rang gardé pendant l'attente passe par `samePlace`,
+  `shiftPend` ou `track`, jamais par `() => sel`.
+- Les lignes ne s'écrivent pas à la main : `writeSel`, `eraseSel` et `deleteKey` refusent
+  (`tocOwns`). Un geste neuf qui écrit au curseur passe par l'un des trois.
+- Rien ne se joint au bord d'une table (`tocEdge`) : sa première et sa dernière ligne portent
+  le début et la fin du champ.
+
+**Les pages**
+- Le moteur n'en sait rien. La page les lui dit (`toc_pages`) quand le document est posé
+  jusqu'au bout et que rien n'attend sa réponse (`settled`) : avant, elles seraient fausses.
+- Elles complètent la retouche d'avant, sans être un geste de plus (`Op::trails`) : un seul ⌘Z
+  rend tout. Si cette retouche est déjà dans le fichier, il est trop tard (`Op::lapses`,
+  réponse `late`), sauf pour des pages demandées : écrire de soi-même viderait Rétablir.
+- Donc jamais à l'ouverture, ni après un Annuler : un document qu'on lit ne se modifie pas.
+- Une table reçue de Word ne bouge que si on la met à jour ; la nôtre porte l'étiquette `TAG`.
+
+Pour vérifier : `cargo test -p atelier-docx --test table_des_matieres`, `docx_toc.test.mts`,
+`docx_taquets.spec.ts` et `docx_matieres.spec.ts` (Chromium et WebKit).
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

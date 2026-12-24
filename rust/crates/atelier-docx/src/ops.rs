@@ -175,8 +175,8 @@ pub enum Op {
     /// Retire la table où est `paragraph`, avec son titre.
     DeleteToc { paragraph: String },
     /// Les pages où sont maintenant les titres de nos tables, et de celle où est
-    /// `paragraph` : elles suivent le geste d'avant, sans en être un de plus
-    /// ([`Op::trails`]).
+    /// `paragraph`, celle qu'on vient de demander : elles suivent le geste d'avant,
+    /// sans en être un de plus ([`Op::trails`]).
     TocPages { #[serde(default)] paragraph: Option<String>, pages: HashMap<String, String> },
     /// Texte de remplacement de la `index`-ième figure (hors suivi).
     SetImageAlt { paragraph: String, index: usize, alt: String },
@@ -282,6 +282,12 @@ impl Op {
     /// alors les deux.
     pub(crate) fn trails(&self) -> bool {
         matches!(self, Op::TocPages { .. })
+    }
+
+    /// Celle qui complète une retouche déjà écrite dans le fichier n'a plus lieu
+    /// d'être, sauf si l'on a demandé ces pages : ⌘Z les défait alors à part.
+    pub(crate) fn lapses(&self) -> bool {
+        matches!(self, Op::TocPages { paragraph: None, .. })
     }
 
     /// Le commentaire ou le suivi que vise une retouche désignée par son

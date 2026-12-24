@@ -319,7 +319,7 @@ body.blanche #caret{background:var(--doc-ink)}
 body.blanche #paper{background:var(--doc-paper);color:var(--doc-ink);--text-primary:var(--doc-ink);--text-muted:var(--doc-ink-muted);--text-secondary:var(--doc-ink-muted)}
 /* Panneau redimensionné ou zoom : la page et ses calques s’étirent au compositeur (docx_studio.ts, stretchTo) ; ce qui n’est pas dans la page (curseur, trait de rappel, cadre de figure, numéros du chat) attend la fin du geste. */
 body.stretching :is(#paper,#sheets,#lnums,#marks,#selpaint){will-change:transform}
-body.stretching :is(#caret,#leader,#figui,#carry,#tableui,#chatnums,#selbar){visibility:hidden}
+body.stretching :is(#caret,#leader,#figui,#carry,#tableui,#tocui,#chatnums,#selbar){visibility:hidden}
 body.ghosting :is(#caret,#selpaint,#selbar,#figui,#tableui){visibility:hidden}
 body.fig-drag :is(#figui,#selbar){visibility:hidden}
 #paper .loading{font:400 13px/1.5 var(--ui-font);color:var(--text-muted)}
@@ -929,6 +929,21 @@ body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
 .rf-v img{display:block;max-width:40px;max-height:28px;object-fit:contain}
 .rf-v .katex-display{margin:0}
 /* Au survol d'un renvoi : ce qu'il cite. */
+/* Table des matières, listes des figures et des tableaux (docx_toc.ts) : la ligne sous la main, ou la table que règle le clic droit. */
+#tocui{position:absolute;left:0;top:0;width:0;height:0;z-index:2;pointer-events:none;opacity:0;transition:opacity 120ms ease-out}
+#tocui.on{opacity:1}
+#tocui i{position:absolute;border-radius:6px;background:color-mix(in srgb,var(--doc-sel) 16%,transparent)}
+.toctip{position:fixed;z-index:var(--z-popover,120);padding:4px 8px;border-radius:6px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font:400 11px/1.4 var(--ui-font);color:var(--text-secondary);white-space:nowrap;pointer-events:none;visibility:hidden;opacity:0;transition:opacity 120ms ease-out,visibility 0s linear 120ms}
+.toctip.show{visibility:visible;opacity:1;transition:opacity 120ms ease-out}
+.toctip b{margin-left:8px;font-weight:400;color:var(--text-muted)}
+.mi-row.toc-lv{align-items:center;justify-content:space-between;gap:16px;min-height:32px;padding:0 4px 0 30px;font-size:12px}
+.toc-lv .porte{width:96px}
+/* Un choix entre deux ou trois portées, dans un menu. */
+.porte{display:flex;gap:2px;height:28px;padding:2px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset))}
+.porte .mi.porte-b{flex:1 1 0;justify-content:center;width:auto;min-height:0;height:24px;padding:0 4px;color:var(--text-muted);font-variant-numeric:tabular-nums;transition:background-color 120ms ease-out,color 120ms ease-out}
+.porte .mi.porte-b:is(:hover,:focus-visible){color:var(--text-primary)}
+.porte .mi.porte-b[aria-checked="true"]{background:var(--press);color:var(--text-primary);font-weight:500}
+@media (prefers-reduced-motion:reduce){#tocui,.toctip,.toctip.show,.porte .mi.porte-b{transition:none}}
 .refcard{position:fixed;z-index:var(--z-popover,120);width:264px;max-width:calc(100vw - 16px);padding:8px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font:400 12px/1.5 var(--ui-font);color:var(--text-secondary);visibility:hidden;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 0s 120ms}
 .refcard.show{visibility:visible;opacity:1;transform:none;transition:opacity 120ms ease-out,transform 120ms ease-out}
 .refcard .rf-v{height:132px;margin-bottom:8px}

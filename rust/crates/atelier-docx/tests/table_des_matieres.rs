@@ -412,6 +412,21 @@ fn un_seul_annuler_rend_le_titre_la_table_et_ses_pages() {
     assert_eq!(revision_of(&std::fs::read(&path).unwrap()), s.revision());
 }
 
+/// Sur un long document, la page finit de se couper après l'écriture du fichier.
+#[test]
+fn les_pages_d_une_table_demandee_s_ecrivent_meme_tard() {
+    let (_dir, path, mut s) = seance(&paper());
+    let rev = s.revision().to_string();
+    let a = s.apply(Some(&rev), &json!({"op": "insert_toc", "paragraph": "p0", "at": 0}), true, &sig("Thierry")).unwrap();
+    s.flush().unwrap();
+    let mark = goal(&s.model().paragraphs[2]);
+    let b = s.apply(Some(&s.revision().to_string()), &json!({"op": "toc_pages", "paragraph": "p1", "pages": {mark: "5"}}), true, &sig("Thierry")).unwrap();
+    assert_eq!((b.result["changed"].as_u64(), s.pending()), (Some(1), 1), "{:?}", a.result);
+    assert_eq!(s.model().paragraphs[2].text, "Méthode\t5");
+    s.flush().unwrap();
+    assert_eq!(history::load(&path).undo.len(), 2);
+}
+
 #[test]
 fn les_deltas_disent_chaque_geste_de_table() {
     let (_dir, _path, mut s) = seance(&paper());
