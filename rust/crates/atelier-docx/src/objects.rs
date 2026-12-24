@@ -42,6 +42,21 @@ pub(crate) fn style_id(docx: &mut Docx, name: &str) -> Result<Option<String>> {
         .and_then(|s| w_attr(s, "styleId").map(str::to_string)))
 }
 
+/// Ajoute au document le style de paragraphe `name`, qu'il n'a pas : `stem` fait son
+/// identifiant, `base` est celui dont il part (le texte ordinaire sinon), `look` ce
+/// qui suit dans son XML. `None` : le document n'a pas de styles.
+pub(crate) fn new_style(docx: &mut Docx, name: &str, stem: &str, base: Option<&str>, look: &str) -> Result<Option<String>> {
+    let sheet = docx.sheet()?;
+    let Some(src) = docx.part(STYLES)? else { return Ok(None) };
+    let Some(close) = src.rfind("</w:styles>") else { return err("styles.xml illisible") };
+    let id = (1..).map(|n| if n == 1 { stem.to_string() } else { format!("{stem}{n}") }).find(|id| !src.contains(&format!("w:styleId=\"{id}\""))).unwrap_or_default();
+    let text = sheet.styles().default_style();
+    let tag = |kind: &str, v: Option<&str>| v.map(|s| format!("<w:{kind} w:val=\"{}\"/>", xml::escape_attr(s))).unwrap_or_default();
+    let new = format!(r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{name}"/>{}{}{look}</w:style>"#, tag("basedOn", base.or(text)), tag("next", text));
+    docx.set_part(STYLES, format!("{}{new}{}", &src[..close], &src[close..]));
+    Ok(Some(id))
+}
+
 /// Ajoute un appel de note à la position `at` de `paragraph`, et la note
 /// (texte `text`) à la fin de footnotes.xml ou endnotes.xml.
 pub fn insert_note(docx: &mut Docx, paragraph: &str, at: usize, text: &str, endnote: bool, tracked: bool, sig: &Signature) -> Result<Inserted> {

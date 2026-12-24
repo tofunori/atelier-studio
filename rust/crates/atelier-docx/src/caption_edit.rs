@@ -14,7 +14,7 @@ use crate::float::{self, Way, Wrap};
 use crate::format::{Child, ParaProps, apply_para, children_of, rewrite_paragraphs, set, set_style};
 use crate::model::{DocModel, Para, Segment};
 use crate::moving::{Picked, Thing, move_blocks, own_addition};
-use crate::objects::{nth_figure, style_id};
+use crate::objects::{new_style, nth_figure, style_id};
 use crate::place::{self, Place, Shift, fill, fresh, lost};
 use crate::story::ranked;
 use crate::structure::{has_section, split};
@@ -22,7 +22,7 @@ use crate::table_move::caption_of;
 use crate::tables::cell_of;
 use crate::walk::{self, Piece, mark_rpr, plain_rpr};
 use crate::xml::{self, is_w, w_child};
-use crate::{Docx, Result, STYLES, Signature, crossref, err, recount, typed};
+use crate::{Docx, Result, Signature, crossref, err, recount, typed};
 use roxmltree::Node;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -595,13 +595,6 @@ fn style(docx: &mut Docx) -> Result<Option<String>> {
     if let Some(id) = sheet.captions.iter().min() {
         return Ok(Some(id.clone()));
     }
-    let Some(src) = docx.part(STYLES)? else { return Ok(None) };
-    let Some(close) = src.rfind("</w:styles>") else { return err("styles.xml illisible") };
-    let id = (1..).map(|n| if n == 1 { "Caption".to_string() } else { format!("Caption{n}") }).find(|id| !src.contains(&format!("w:styleId=\"{id}\""))).unwrap_or_default();
-    let base = sheet.styles.default_style().map(|s| format!("<w:basedOn w:val=\"{0}\"/><w:next w:val=\"{0}\"/>", xml::escape_attr(s))).unwrap_or_default();
-    let new = format!(
-        r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="caption"/>{base}<w:uiPriority w:val="35"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:spacing w:after="200" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="44546A" w:themeColor="text2"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>"#
-    );
-    docx.set_part(STYLES, format!("{}{new}{}", &src[..close], &src[close..]));
-    Ok(Some(id))
+    let look = r#"<w:uiPriority w:val="35"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:spacing w:after="200" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="44546A" w:themeColor="text2"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>"#;
+    new_style(docx, "caption", "Caption", None, look)
 }

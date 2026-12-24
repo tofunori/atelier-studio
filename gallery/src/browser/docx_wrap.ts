@@ -59,6 +59,8 @@ export type WrapPage = {
   worn?(p: HTMLElement): boolean;
   /** Paragraphe dont les nœuds de texte viennent de se couper ou de se recoller. */
   hurt?(p: HTMLElement): void;
+  /** Avant de ranger ses mots : ses tabulations prennent une largeur qu'elles gardent d'une ligne à l'autre. */
+  tabs?(p: HTMLElement): void;
   line(p: HTMLElement): WrapLine;
   /** La feuille d'un objet qui compte sa hauteur depuis `p` ; `null` : il n'est
    *  pas dans le corps ; `undefined` : elle ne se sait pas encore. */
@@ -690,6 +692,7 @@ function createDocxWrapApi() {
     const was = kept.get(p);
     if (was && was.key === key && !page.worn?.(p) && was.marks.every((m) => m.pad.isConnected && Math.abs(m.pad.getBoundingClientRect().right - box.left - m.x) < 0.6)) return false;
     let hurt = clear(p);
+    page.tabs?.(p);
     const marks: Mark[] = [];
     let units = words(p);
     const n = units.length;

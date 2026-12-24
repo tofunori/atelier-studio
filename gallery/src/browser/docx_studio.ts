@@ -27,6 +27,8 @@
     link?: string;
     /** Renvoi : le signet dont il montre le numéro ou la page. */
     refers?: string;
+    /** Tabulation qui se donne sa place, sans taquet. */
+    ptab?: import("./docx_tabs").DocxPtab;
     /** Effacement en suivi montré d'avance (barré), pas encore confirmé. */
     gdel?: boolean;
     number?: number; whole?: boolean; media?: string; width?: number; height?: number; alt?: string; crop?: number[];
@@ -97,6 +99,8 @@
     legend?: Legend;
     /** Signets d'ici que visent des renvois ou des liens du document. */
     anchors?: string[];
+    /** La table (des matières, des figures, des tableaux) dont il est, par son rang dans `Model.tocs`. */
+    toc?: number;
     /** Ajouté ici : histoire du paragraphe (« » corps, n1, e1, header1…). */
     story?: string;
     /** Ajouté ici : marque de paragraphe ajoutée ou barrée par un geste pas encore confirmé. */
@@ -114,6 +118,8 @@
     /** `before` et `after` sont ceux que le document écrit, ou que Word choisit pour lui (`_auto`) ; pas
      *  d'espace entre paragraphes du même style. Ce qui se voit dépend des voisins : `spaces`. */
     before_auto?: boolean; after_auto?: boolean; contextual?: boolean;
+    /** Taquets de tabulation, de gauche à droite, ceux du style compris. */
+    tabs?: import("./docx_tabs").DocxTab[];
   };
   type Page = {
     width: number; height: number; top: number; right: number; bottom: number; left: number; header: number; footer: number;
@@ -152,12 +158,16 @@
     steps?: { undo: string | null; redo: string | null };
     mtime: number; openInWord: boolean;
     notes?: Note[]; headers?: HeaderFooter[]; page?: Page;
-    /** Version de Word dont le document suit la mise en page (15 : 2013 et après) ; `sums` : il additionne les espaces entre paragraphes. */
-    compat?: { mode: number; sums?: boolean };
+    /** Version de Word dont le document suit la mise en page (15 : 2013 et après) ; `sums` : il
+     *  additionne les espaces entre paragraphes ; `tab` : le pas (points) de ses tabulations sans
+     *  taquet, s'il n'est pas d'un demi-pouce. */
+    compat?: { mode: number; sums?: boolean; tab?: number };
     /** Tableaux du corps, et styles de tableau que le document propose. */
     tables?: Table[]; table_styles?: { id: string; name: string }[];
     /** Les mots de ses légendes. */
     words?: import("./docx_captions").DocxWords;
+    /** Ses tables des matières, et listes des figures et des tableaux. */
+    tocs?: import("./docx_toc").DocxToc[];
     /** Ce que serait un tableau neuf : largeur et retrait en points, allure de ses cellules et d'une ligne vide à côté. */
     new_table?: { width: number; indent: number; cell: Look; line: Look };
     /** Ajouté ici : nombre de paragraphes du corps, en tête de `paragraphs`. */
@@ -378,6 +388,7 @@
     copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     paste: '<path d="M11 14h10"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344"/><path d="m17 18 4-4-4-4"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
+    toc: '<path d="M16 5H3"/><path d="M16 12H3"/><path d="M16 19H3"/><path d="M21 5h.01"/><path d="M21 12h.01"/><path d="M21 19h.01"/>',
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     bookPlus: '<path d="M12 7v6"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M9 10h6"/>',
     pen: '<path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7.4 18.6a2 2 0 0 1-.9.5l-2.9.8.8-2.9a2 2 0 0 1 .5-.9z"/>',
@@ -416,6 +427,7 @@
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
   const Tables = AtelierDocxTables;
   const Spacing = AtelierDocxSpacing;
+  const Tabs = AtelierDocxTabs;
   /** Une tâche neuve, hors de la mise en page en cours. WebKit peut livrer la
    *  réponse du serveur pendant que la page annonce ses tailles : ce qu'elle
    *  changerait alors arriverait en retard (docs/PIEGES_CONNUS.md, §24). Pas
@@ -810,9 +822,24 @@
   }
 
   // ------------------------------------------------------------------ rendu
+  /** Le texte d'un segment. Chaque tabulation y a son élément, qui porte sa largeur, et
+   *  ce qui la suit le sien, pour se décaler avec elle (docx_tabs.ts). */
+  function cutTabs(s: Seg): Node {
+    if (!model!.page || !s.text.includes("\t")) return document.createTextNode(s.text);
+    const out = document.createDocumentFragment();
+    s.text.split(/(\t)/).forEach((t, k) => {
+      if (!t) return;
+      if (!k) { out.append(t); return; }
+      const el = document.createElement("span");
+      el.className = k % 2 ? "d-tb" : "d-ta";
+      if (k % 2 && s.ptab) el.dataset.pt = [s.ptab.align, s.ptab.indent && "indent", s.ptab.leader].filter(Boolean).join(" ");
+      el.textContent = t;
+      out.append(el);
+    });
+    return out;
+  }
   /** Texte d'un segment avec sa mise en forme (gras, italique…) ; `look` : ce que donne son paragraphe. */
-  function styled(s: Seg, look: Look = {}): Node {
-    let inner: Node = document.createTextNode(s.text);
+  function styled(s: Seg, look: Look = {}, inner: Node = document.createTextNode(s.text)): Node {
     const wrap = (tag: string, cls = "") => { const w = document.createElement(tag); if (cls) w.className = cls; w.appendChild(inner); inner = w; return w; };
     if (s.b) wrap("b");
     if (s.i) wrap("i");
@@ -879,7 +906,7 @@
         // Un symbole reste à l'encre du texte, jamais un émoji en couleur.
         const shown = ((num.caps ?? look.caps) ? label.toUpperCase() : label).replace(/\p{Extended_Pictographic}/gu, "$&\uFE0E");
         el.dataset[key] = shown;
-        const { back, room } = AtelierDocxPages.numSpot(num, look, inkWidth(shown, face) * size, inkWidth(" ", face) * size);
+        const { back, room } = Tabs.numSpot(num, look, inkWidth(shown, face) * size, inkWidth(" ", face) * size, model!.compat?.tab);
         st.setProperty(`--nw${end}`, shU(Math.round(room * 100) / 100));
         if (back) st.setProperty(`--nx${end}`, shU(-Math.round(back * 100) / 100));
       };
@@ -1325,12 +1352,12 @@
           if (shFloats(sh)) { node.classList.add("anc"); node.textContent = "\u200B"; }
           else node.appendChild(renderShape(p, sh));
         } else if (s.kind === "field" && s.text) {
-          // Résultat de champ (citation, bibliographie) : texte mis en forme
-          // qui passe à la ligne comme le reste, mais non modifiable.
-          node.classList.add(label === "zotero-bibliographie" ? "flow" : "fld");
+          // Résultat de champ (citation, bibliographie, table des matières) :
+          // texte mis en forme qui passe à la ligne comme le reste, mais non modifiable.
+          node.classList.add(label === "zotero-bibliographie" || label === "toc" ? "flow" : "fld");
           if (s.cite) { node.classList.add("cite"); node.dataset.cite = s.cite; }
           if (label === "zotero-bibliographie") node.classList.add("bibl");
-          node.appendChild(styled(s, p.look));
+          node.appendChild(styled(s, p.look, cutTabs(s)));
           dressFace(node, s, p.look, lay);
           dressInk(node, s);
         } else {
@@ -1344,10 +1371,10 @@
           node.setAttribute("aria-label", `Équation${s.tag ? ` ${s.tag}` : ""} : ${s.latex}`);
         } else if (s.shape !== undefined && shapes[s.shape]) {
           node.title = "Zone de texte ou forme : à modifier dans Word";
-        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : s.refers ? "" : label === "seq" && p.legend?.label ? "Numéro automatique : clic pour régler la légende" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
+        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : s.refers || label === "toc" ? "" : label === "seq" && p.legend?.label ? "Numéro automatique : clic pour régler la légende" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
       } else {
         node = document.createElement("span");
-        node.appendChild(styled(s, p.look));
+        node.appendChild(styled(s, p.look, cutTabs(s)));
         dressFace(node, s, p.look, lay);
         dressInk(node, s);
         if (s.highlight && s.highlight !== "white" && s.highlight !== "black") node.style.backgroundColor = HIGHLIGHT[s.highlight] || `color-mix(in srgb, ${s.highlight} 40%, transparent)`;
@@ -1361,7 +1388,8 @@
         node.classList.toggle("lost", Captions.lost(s.refers));
       }
       if (s.link) {
-        const tip = linkTip(s.link);
+        // Une ligne de table le dit d'elle-même (docx_toc.ts).
+        const tip = s.label === "toc" ? "" : linkTip(s.link);
         node.dataset.link = s.link;
         if (tip) node.title = node.title ? `${node.title}\n${tip}` : tip;
       }
@@ -1428,6 +1456,7 @@
     for (const [node] of late.sort((a, b) => a[1] - b[1])) el.appendChild(node);
     const floating = shapes.filter(shFloats).sort((a, b) => a.z - b.z);
     for (const sh of floating) el.appendChild(renderShape(p, sh));
+    if (model!.page && segs.some((s) => s.text.includes("\t"))) el.dataset.tabs = JSON.stringify(tabRule(p));
     el.dataset.len = String(off);
     return el;
   }
@@ -1701,6 +1730,7 @@
     document.documentElement.style.setProperty("--ml", u(pg.left));
     document.documentElement.style.setProperty("--mt", u(pg.top));
     document.documentElement.style.setProperty("--mr", u(pg.right));
+    document.documentElement.style.setProperty("--tab", u(model!.compat?.tab ?? 36));
     fitPage(true);
   }
   // Zoom : `null` suit la largeur du panneau, « page » montre une feuille
@@ -2662,6 +2692,32 @@
     keepBlocks(c, blocks);
   }
 
+  // ---- tabulations (docx_tabs.ts)
+  /** Ce qui règle les tabulations d'un paragraphe, tel que la page le montre : un retrait
+   *  négatif s'y arrête à la marge. */
+  function tabRule({ look = {}, align }: Para): import("./docx_tabs").DocxTabRule {
+    const { compat } = model!;
+    return { left: Math.max(0, look.left || 0), right: Math.max(0, look.right || 0), first: look.first || 0, tabs: look.tabs || [], every: compat?.tab ?? 36, align, old: (compat?.mode ?? 15) < 15 };
+  }
+  const tabHost = (): import("./docx_tabs").DocxTabHost => ({ pt: ptPx, sheet: paper.getBoundingClientRect().left, key: `${ptPx}|${view}`, lines: (el) => AtelierDocxCaret.lines(el, true) });
+  /** Pose les tabulations sous ces boîtes. Vrai si l'une d'elles a bougé. Un paragraphe
+   *  coupé par une image garde celles que `wrapPage` lui a données. */
+  function seatTabs(roots: readonly HTMLElement[]): boolean {
+    // Page étirée sous la main : rien ne s'y mesure, une passe la suit.
+    if (stretch) return false;
+    const held = composing ? byRank[composing.idx] : null;
+    const list = roots.flatMap((el) => [el, ...Array.from(el.querySelectorAll<HTMLElement>("[data-tabs]"))]).filter((p) => p.dataset.tabs && p !== held && !p.querySelector(".d-pad"));
+    return !!list.length && Tabs.seat(list, tabHost());
+  }
+  /** Pose les tabulations de ces boîtes et écarte leur texte des objets, jusqu'à ce que
+   *  l'un ne dérange plus l'autre. */
+  function arrange(list: { el: HTMLElement; page: () => import("./docx_wrap").WrapPage }[]) {
+    for (let turn = 0; list.length && turn < 4; turn++) {
+      if (!seatTabs(list.map((x) => x.el)) && turn) return;
+      list = list.filter(({ el, page }) => Wrap.around(el, page()));
+    }
+  }
+
   // ---- ce que le texte contourne
   const Wrap = AtelierDocxWrap;
   const wrapPage = (c: Chunk | null, hurt?: (p: Element) => void) => ({
@@ -2672,6 +2728,7 @@
     line: lineOf,
     worn: (p: HTMLElement) => !!c?.loose || touched.has(p),
     hurt,
+    tabs: (p: HTMLElement) => { if (p.dataset.tabs) Tabs.freeze(p, tabHost()); },
   });
   /** Ligne du paragraphe `p` où s'ancre `el`, posé hors du fil du texte. */
   function anchorLine(p: HTMLElement, el: HTMLElement, lines: ArrayLike<number>): number {
@@ -3549,7 +3606,7 @@
       c.form = "";
       strip(c, hurt);
     }
-    for (const c of all) Wrap.around(c.el, wrapPage(c, hurt));
+    arrange(all.map((c) => ({ el: c.el, page: () => wrapPage(c, hurt) })));
     for (const c of all) measure(c);
   }
   /** Mesure, coupe et habille ce dont la vue a besoin, jusqu'à ce que plus rien ne bouge. */
@@ -3981,13 +4038,12 @@
     const min = `${pageCount * stride - GAP}px`;
     if (paper.style.minHeight !== min) paper.style.minHeight = min;
     pinned = Array.from(paper.querySelectorAll<HTMLElement>(":scope > .d-zone.pinned"));
+    for (const z of pinned) { loadFigures(z); pageFields(z, 1, pageCount); }
+    arrange(pinned.map((el) => ({ el, page: () => wrapPage(null) })));
     for (const z of pinned) {
-      loadFigures(z);
-      Wrap.around(z, wrapPage(null));
       const top = z.classList.contains("d-ftr") ? `${pageH - pg.footer * pt - z.offsetHeight}px` : `${pg.header * pt}px`;
       if (z.style.top !== top) z.style.top = top;
     }
-    for (const z of pinned) pageFields(z, 1, pageCount);
     zoneSig = `${pageCount}|${pinned.map((z) => z.outerHTML).join("")}`;
     const w = paper.offsetWidth, sig = `${stride}|${w}`;
     while (sheets.childElementCount > pageCount) { filled.delete(sheets.lastElementChild as HTMLElement); sheets.lastElementChild!.remove(); }
@@ -4006,7 +4062,7 @@
     const [a, b] = viewSpan();
     const from = far === Infinity ? 0 : Math.max(0, Math.floor((a - far) / stride));
     const to = far === Infinity ? sheets.childElementCount - 1 : Math.min(sheets.childElementCount - 1, Math.floor((b + far) / stride));
-    const near = new Set<Element>(), fresh: HTMLElement[] = [];
+    const near = new Set<Element>(), fresh: HTMLElement[] = [], edges: HTMLElement[] = [];
     const heads = headsBySheet(stride);
     // La première feuille porte les vrais, qu'on peut modifier.
     for (let k = Math.max(1, from); (pinned.length || heads.size) && k <= to; k++) {
@@ -4017,12 +4073,16 @@
       if (filled.get(sh) === sig) continue;
       filled.set(sh, sig);
       sh.replaceChildren(...pinned.map((z) => {
-        const c = copyOf(z);
+        const c = copyOf(z), own = z.querySelectorAll<HTMLElement>("[data-tabs]");
         pageFields(c, k + 1, pageCount);
+        c.querySelectorAll<HTMLElement>("[data-tabs]").forEach((p, n) => Tabs.adopt(p, own[n]));
+        edges.push(c);
         return c;
       }));
       if (head) fresh.push(sh.appendChild(head.el.cloneNode(true) as HTMLElement));
     }
+    // Un numéro de page n'a pas la largeur de celui d'à côté : le taquet qui le tient bouge.
+    seatTabs(edges);
     // Un tableau commence un demi-filet au-dessus de sa première rangée : sans
     // lui, le bas de l'en-tête tombe juste sur le haut de la rangée qui suit.
     const over = fresh.map((el) => el.querySelector("tr")!.getBoundingClientRect().top - el.getBoundingClientRect().top);
@@ -4050,6 +4110,7 @@
     const next = renderPara(idx);
     keepFigures([old], next);
     if (!c?.off) loadFigures(next);
+    Tabs.adopt(next, old);
     old.replaceWith(next);
     byRank[idx] = next;
     const drawn = signs.get(old);
@@ -4063,6 +4124,7 @@
       const sent = c.sent.get(old);
       if (sent !== undefined) { c.sent.delete(old); c.sent.set(next, sent); }
     }
+    if (same >= 0) seatTabs([next]);
     if (c && cut && same >= 0) {
       c.gaps = c.gaps.filter((g) => g.el.isConnected);
       dress(c, () => undefined);
@@ -4291,6 +4353,12 @@
     return { a: pos, b: pos };
   }
 
+  /** Rien ne change de place, sauf ce que des lignes de table ajoutées ou retirées plus haut décalent. */
+  const samePlace = ({ a, b }: Sel) => (_: Model, r: any): Sel => {
+    const at = (p: Pos) => ({ idx: AtelierDocxToc.shifted(p.idx, r?.moved), off: p.off });
+    return { a: at(a), b: at(b) };
+  };
+
   /** `caret` : la sélection à poser, dans les rangs de `next` ; « keep »
    *  garde celle de l'écran sur son texte.
    *  `outside` : le changement vient de Word ou de l'agent, ce qu'on regarde
@@ -4445,6 +4513,7 @@
           try {
             const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked: trace, op });
             land(modelFromResponse(r, model)!, caret && ((m) => caret(m, r.result)));
+            Toc.due();
             answer(true);
             return;
           } catch (e: any) {
@@ -4475,11 +4544,11 @@
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF: Record<string, string[]> = {
-    insert: ["at"], insert_runs: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"],
+    insert: ["at"], insert_runs: ["at"], insert_toc: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"],
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
-  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column", "merge_cells", "split_cell", "table_borders", "table_header", "table_style", "column_widths", "insert_caption", "caption_label", "caption_side"]);
+  const WHOLE_PARA = new Set(["format_paragraph", "insert_row", "delete_row", "delete_table", "insert_column", "delete_column", "merge_cells", "split_cell", "table_borders", "table_header", "table_style", "column_widths", "insert_caption", "caption_label", "caption_side", "update_toc", "delete_toc"]);
   /** Rang dans `m` du paragraphe que désigne `r` (forme de `refFor`/`refIn`). */
   function idxOfRef(m: Model, r: string): number {
     const dot = r.lastIndexOf(".");
@@ -5162,6 +5231,43 @@
     return true;
   }
 
+  /** Un geste confirmé a ajouté ou retiré des lignes dans une table, plus haut
+   *  que ceux qui attendent : ils visent toujours les mêmes paragraphes. */
+  function shiftPend(moved: readonly import("./docx_toc").DocxTocShift[]) {
+    for (const { from, by } of moved) {
+      let at = from;
+      for (const y of pend) {
+        const to = (k: number) => (k >= at ? k + by : k);
+        const above = y.idx < at;
+        y.idx = to(y.idx);
+        for (const r of y.ranges || []) r.idx = to(r.idx);
+        // Une Entrée ou une jointure au-dessus de ces lignes en change le rang pour la suite.
+        if (above && y.k === "split") at++;
+        if (above && y.k === "join") at--;
+      }
+    }
+  }
+  /** Écrit les pages d'une table. Ce n'est pas un geste : ce qu'on fait
+   *  pendant ce temps passe devant, et un refus ne se dit pas. */
+  function turnPages(op: Op): Promise<void> {
+    return enqueue(async () => {
+      if (peek) return;
+      saving(1);
+      try {
+        const base = pend.length ? confirmed! : real();
+        const r = await api("/docx/op", { path: PATH, revision: base.revision, author, tracked, op });
+        const fresh = r.result?.late ? null : serverModelOf(r, base);
+        if (!fresh) return;
+        if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), "keep"); } else applyModel(fresh, "keep");
+      } catch (e: any) {
+        // Le document a changé pendant ce temps : ses pages se reliront au prochain geste.
+        if (e.status !== 409) status(e.message || String(e), true);
+      } finally {
+        saving(-1);
+      }
+    });
+  }
+
   async function sendPend(x: Pend) {
     if (!pend.includes(x) || x.gone) return;
     saving(1);
@@ -5191,8 +5297,10 @@
       }
       const fresh = serverModelOf(r, confirmed!) || normalize(await api(`/docx/model?path=${enc(PATH)}`));
       pend.shift();
+      if (r.result?.moved) shiftPend(r.result.moved);
       if (pend.length) { confirmed = fresh; restage(); applyModel(shown(), "keep"); }
       else { confirmed = null; stages = []; applyModel(fresh, "keep"); }
+      Toc.due();
     } catch (e: any) {
       await fail(e);
     } finally {
@@ -5249,8 +5357,19 @@
 
   /** La sélection, là où ce qu'on tape ou colle s'écrit. */
   function writeSel(): Sel | null {
-    const sel = readSel();
-    return sel && TableUi.first(sel);
+    const sel = readSel(), at = sel && TableUi.first(sel);
+    return at && !tocOwns(at) ? at : null;
+  }
+  /** Le passage tient dans une table que le document écrit lui-même (matières,
+   *  figures, tableaux) et en touche une ligne : on le dit, et rien ne s'y écrit. */
+  function tocOwns({ a, b }: Sel): boolean {
+    const m = model, k = m ? AtelierDocxToc.holding(m, a.idx, b.idx) : -1;
+    if (k < 0) return false;
+    const [first, last] = AtelierDocxToc.spanOf(m!, k)!, whole = a.idx === first && !a.off && b.idx === last && b.off === cp(virtualText(last));
+    if (whole || !m!.paragraphs.slice(a.idx, b.idx + 1).some((p) => AtelierDocxToc.lineOf(p))) return false;
+    const { of } = m!.tocs![k];
+    status(of === "contents" ? `Cette table suit les titres : ${FOLLOW} sur une ligne pour aller au sien` : `Cette liste suit les légendes : ${FOLLOW} sur une ligne pour aller à la sienne`);
+    return true;
   }
   function typeText(text: string) {
     if (opened()) { document.execCommand("insertText", false, text); return; }
@@ -5461,6 +5580,7 @@
   }
   /** Efface la sélection ; dans un seul paragraphe, à l'écran tout de suite. */
   function eraseSel(sel: Sel) {
+    if (tocOwns(sel)) return;
     if (sel.a.idx !== sel.b.idx) { structural(() => replaceSel(sel, "")); return; }
     const { idx, off } = sel.a;
     const [s, e] = expandWhole(idx, off, sel.b.off);
@@ -5505,10 +5625,25 @@
   function joinNext(idx: number, step: -1 | 1) {
     const P = model!.paragraphs, near = beside(idx, step);
     if (near < 0) return;
+    if (P[idx].toc !== P[near].toc || AtelierDocxToc.lineOf(P[idx]) || AtelierDocxToc.lineOf(P[near])) { tocEdge(idx, near, step); return; }
     if (!together(P[idx], P[near])) { tableEdge(idx, near, step); return; }
     const first = Math.min(idx, near), end = { idx: first, off: cp(virtualText(first)) };
     if (Math.abs(near - idx) === 1) joinAt(first + 1, end);
     else structural(() => replaceSel({ a: end, b: { idx: Math.max(idx, near), off: 0 } }, ""));
+  }
+  /** Au bord d'une table des matières, rien ne se joint : sa première et sa
+   *  dernière ligne sont à elle. Une ligne vide qui la touche s'en va. */
+  function tocEdge(idx: number, near: number, step: -1 | 1) {
+    const P = model!.paragraphs, next = beside(idx, 1);
+    if (P[idx].toc !== undefined || virtualText(idx) || next < 0 || !together(P[idx], P[next])) { tocOwns({ a: { idx, off: 0 }, b: { idx, off: 0 } }); return; }
+    structural(async () => {
+      await sendOp({ op: "delete_range", paragraph: ref(idx), start: 0, to: ref(next), end: 0, with: "" }, (m, r) => {
+        const at = landed(m, r)?.a.idx ?? -1, k = step < 0 ? near : at;
+        if (at < 0) return null;
+        const pos = { idx: k, off: step < 0 ? cp(m.paragraphs[k].text) : 0 };
+        return { a: pos, b: pos };
+      });
+    });
   }
   /** Retour arrière juste après un tableau, Suppr juste avant : comme dans
    *  Word, le curseur entre dans la cellule voisine (celle de `near`), et la
@@ -5551,6 +5686,7 @@
       else eraseSel(over);
       return;
     }
+    if (AtelierDocxToc.lineOf(model.paragraphs[sel.a.idx]) && tocOwns(sel)) return;
     const { idx } = sel.a;
     const text = Array.from(virtualText(idx));
     const len = text.length;
@@ -5644,7 +5780,7 @@
   /** Met des paragraphes en liste, les en sort ou change leur niveau ; la
    *  base recompte les numéros de tout le document. */
   function setList(set: ListSet, sel: Sel, idxs = parasOf(sel)) {
-    structural(async () => { await sendOp({ op: "list", paragraphs: refsFor(model!, idxs), set }, () => sel); });
+    structural(async () => { await sendOp({ op: "list", paragraphs: refsFor(model!, idxs), set }, samePlace(sel)); });
   }
   /** Les paragraphes choisis sont-ils tous dans une liste de cette sorte ? Les lignes vides ne comptent pas. */
   function allInList(bullet: boolean, sel = readSel()): boolean {
@@ -5852,6 +5988,7 @@
         status("Zotero écrit cette bibliographie : clique dessus pour l'actualiser");
         return;
       }
+      if (sel && tocOwns(sel)) { e.preventDefault(); return; }
       if (sel) setCaret(sel.a, sel.b);
     }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); undo(e.shiftKey); return; }
@@ -6115,6 +6252,7 @@
     ?? [...spansOf(sel)].map((x) => Array.from(virtualText(x.idx)).slice(x.s, x.e).join("")).join("\n");
 
   async function undo(redo: boolean) {
+    Toc.forget();
     structural(async () => {
       await enqueue(async () => {
         try {
@@ -6266,7 +6404,7 @@
     // Hors du fil du texte, une image s'aligne elle-même, pas son paragraphe.
     if (props.align && props.align !== "both" && figFloat()) { figAlign(String(props.align)); return; }
     const sel = pageSel();
-    if (sel) structural(async () => { await sendOp(paraOp(parasOf(sel), () => props)!, () => sel); });
+    if (sel) structural(async () => { await sendOp(paraOp(parasOf(sel), () => props)!, samePlace(sel)); });
   }
 
   // ------------------------------------------------------------ menus
@@ -6300,6 +6438,7 @@
     menuBack = null;
     if (!m) return;
     if (menuOn) { menuOn = null; paintHeld(); }
+    Toc.drop();
     const inside = m.contains(document.activeElement);
     // Relue ici : le texte a pu changer sous le menu.
     const sel = back === paper ? heldSel() : null;
@@ -6802,7 +6941,7 @@
     if (!sel) return;
     lastList[/^(disc|circle|square|dash|mixed)$/.test(format) ? "bullet" : "number"] = format;
     // Au curseur : toute la liste. Sur une sélection : ce qu'elle touche.
-    structural(async () => { await sendOp({ op: "list_format", paragraphs: refsFor(model!, parasOf(sel)), format, all: collapsed(sel) }, () => sel); });
+    structural(async () => { await sendOp({ op: "list_format", paragraphs: refsFor(model!, parasOf(sel)), format, all: collapsed(sel) }, samePlace(sel)); });
   }
   function listButton(bullet: boolean) {
     if (waits(() => listButton(bullet))) return;
@@ -6843,7 +6982,7 @@
   function indent(by: 1 | -1) {
     if (waits(() => indent(by))) return;
     const sel = pageSel();
-    if (sel) structural(async () => { await sendOp({ op: "indent", paragraphs: refsFor(model!, parasOf(sel)), by }, () => sel); });
+    if (sel) structural(async () => { await sendOp({ op: "indent", paragraphs: refsFor(model!, parasOf(sel)), by }, samePlace(sel)); });
   }
   const ALIGN: [string, string, string, string][] = [["left", "Aligner à gauche", ic("alLeft"), "⌘L"], ["center", "Centrer", ic("alCenter"), "⌘E"], ["right", "Aligner à droite", ic("alRight"), "⌘R"], ["both", "Justifier", ic("alBoth"), "⌘J"]];
   function alignItems(): Item[] {
@@ -7368,7 +7507,24 @@
       { label: "", sep: true },
       { label: "Citation Zotero…", icon: ic("quote", 14), key: "⇧⌘C", disabled: off, run: () => openCite(null) },
       { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: () => void insertBibliography() },
+      { label: "Table des matières", icon: ic("toc", 14), disabled: off || note || cell, run: () => insertToc("contents") },
+      { label: "Liste des figures", disabled: off || note || cell, run: () => insertToc("figure") },
+      { label: "Liste des tableaux", disabled: off || note || cell, run: () => insertToc("table") },
     ];
+  }
+  /** Pose une table au curseur, ou met à jour celle que le document a déjà. */
+  function insertToc(of: "contents" | "figure" | "table") {
+    if (waits(() => insertToc(of))) return;
+    const sel = pageSel();
+    if (!sel || !model) return;
+    structural(async () => {
+      const at = readSel()?.b || sel.b;
+      let had = false;
+      const ok = await sendOp({ op: "insert_toc", paragraph: ref(at.idx), at: at.off, of }, (m, r) => { had = !!r?.existing; return landed(m, r); });
+      if (!ok || !had) return;
+      Toc.due(track(readSel()!.a.idx));
+      status(of === "contents" ? "La table des matières est déjà là : elle est à jour" : "Cette liste est déjà là : elle est à jour");
+    });
   }
   tool("btnInsert", (at) => showMenu(at, insertItems(), false, 244));
 
@@ -10255,6 +10411,40 @@
     icon: (name, size) => ic(name, size),
     follow: FOLLOW,
   });
+  // ---- table des matières, listes des figures et des tableaux
+  /** Le document est posé jusqu'à sa dernière page, et rien n'attend sa réponse. */
+  const settled = () => !!model?.page && !locked() && !pend.length && !inflight && !structBusy && !backlog.length && !composing && !sketch && !pressing
+    && !stretch && !linesFrame && !laidOutHidden && chunks.every((c) => c.exact && !c.stale && isCalm(c));
+  /** Un bouton de la souris est tenu : la sélection se fait. */
+  let pressing = false;
+  for (const [k, on] of [["pointerdown", true], ["pointerup", false], ["pointercancel", false], ["blur", false]] as const) window.addEventListener(k, () => { pressing = on; }, { capture: true, passive: true });
+  const Toc = AtelierDocxToc.mount({
+    paper, scroller, track, structural, status, settled,
+    model: () => model,
+    homes: (m) => AtelierDocxCaptions.homes(m as Model),
+    node: (idx) => paraNode(idx),
+    awake: (el) => awake(el),
+    busy: () => !!openMenu || !!sketch || pop.classList.contains("show"),
+    page: pageOfPara,
+    ref: (idx) => ref(idx),
+    send: (op, place) => sendOp(op as Op, place ? landed : undefined),
+    turn: (op) => turnPages(op as Op),
+    copy: (first, last) => {
+      const at = readSel(), all: Sel = { a: { idx: first, off: 0 }, b: { idx: last, off: cp(virtualText(last)) } };
+      const sel = at && !collapsed(at) ? at : all;
+      paper.focus({ preventScroll: true });
+      carried = { text: selectionText(sel), html: selectionHtml(sel) };
+      document.execCommand("copy");
+      const ok = !carried;
+      carried = null;
+      if (!ok) status("La table n'a pas pu être copiée.", true);
+      return ok;
+    },
+    paste: () => pasteHere(false),
+    closeMenu: () => closeMenu(),
+    icon: (name, size) => ic(name, size),
+    follow: FOLLOW,
+  });
   /** Pose une légende à l'image prise ; le curseur attend la suite. */
   function figName() {
     structural(async () => {
@@ -11444,7 +11634,14 @@
   function openStack(t: Element, sel: Sel, line: DOMRect | null) {
     if (!line) return;
     syncToolbar();
-    const turn = ++stackTurn, show = (bad: Misspelt | null) => {
+    const turn = ++stackTurn, table = locked() ? -1 : AtelierDocxToc.holding(model!, sel.a.idx, sel.b.idx);
+    // Une table des matières se règle d'un bloc ; dans son titre, un passage reste du texte.
+    if (table >= 0 && (collapsed(sel) || AtelierDocxToc.lineOf(model!.paragraphs[sel.a.idx]) || AtelierDocxToc.lineOf(model!.paragraphs[sel.b.idx]))) {
+      showStack(line, Toc.items(table, !AtelierDocxToc.lineOf(model!.paragraphs[sel.a.idx])), false, 232);
+      Toc.hold(table);
+      return;
+    }
+    const show = (bad: Misspelt | null) => {
       if (turn !== stackTurn) return;
       const items = pageItems(t, sel, bad);
       if (items.length) showStack(line, items, !peek && (!locked() || !collapsed(sel)));
@@ -11510,7 +11707,7 @@
    *  dans Word. Où rien ne s'écrit, le mot. */
   function pickAt(t: Element, x: number, y: number, was: Sel | null): Sel | null {
     const line = inBlank(t) ? lineFor(x, y) : null, spot = line && AtelierDocxCaret.spot(line, x);
-    const range = document.caretRangeFromPoint(x, y), chip = t.closest<HTMLElement>(".chip[data-off]:not([data-del])"), p = chip && paraEl(chip);
+    const range = document.caretRangeFromPoint(x, y), chip = t.closest<HTMLElement>('.chip[data-off]:not([data-del],[data-field="toc"])'), p = chip && paraEl(chip);
     const at = p ? { idx: Number(p.dataset.idx), off: Number(chip!.dataset.off) } : spot ? posOf(spot.node, spot.at) : range && paper.contains(range.startContainer) ? posOf(range.startContainer, range.startOffset) : null;
     if (!at) return was;
     let to: Sel = { a: at, b: at };
@@ -11605,7 +11802,7 @@
     return groups.filter((g) => g.length).flatMap((g, k): Item[] => (k ? [{ label: "", sep: true }, ...g] : g));
   }
   /** Le menu du clic droit et, avec `bar`, la capsule au-dessus : sous la ligne `line` ; faute de place, au-dessus d'elle. */
-  function showStack(line: DOMRect, items: Item[], bar: boolean) {
+  function showStack(line: DOMRect, items: Item[], bar: boolean, width = 260) {
     let over: boolean | null = null;
     const bare = !selRange(), x = line.left;
     showMenu({ x, y: line.bottom, seat: (w, h) => {
@@ -11621,7 +11818,7 @@
       selbar.style.top = `${top}px`;
       selbar.style.left = `${left}px`;
       return [left, top + cap];
-    } }, items, false, 260);
+    } }, items, false, width);
   }
   // Toute touche hors du menu en a fini avec la pile du clic droit.
   document.addEventListener("keydown", (e) => {

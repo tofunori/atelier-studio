@@ -106,6 +106,7 @@ pub mod table_edit;
 pub mod table_move;
 pub mod table_style;
 pub mod tables;
+pub mod toc;
 pub mod triage;
 pub mod typed;
 pub mod unread;
@@ -224,6 +225,8 @@ pub struct Docx {
     /// La suite des numéros du corps ([`recount::trace`]), et la retouche où
     /// elle a été lue : une frappe ne relit que ce qu'elle laisse.
     counted: Option<(u64, Option<u64>)>,
+    /// De même, ce que regardent nos tables des matières ([`toc::trace`]).
+    listed: Option<(u64, Option<u64>)>,
 }
 
 impl Docx {
@@ -253,6 +256,7 @@ impl Docx {
             sheet: None,
             census: None,
             counted: None,
+            listed: None,
         };
         docx.load(DOCUMENT)?;
         Ok(docx)

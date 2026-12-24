@@ -8,7 +8,7 @@ use crate::story::{ENDNOTES, FOOTNOTES, Scope};
 use crate::erase::row_rev;
 use crate::float::Float;
 use crate::format::StyleInfo;
-use crate::layout::{Compat, Look, Page, Partial, Styles};
+use crate::layout::{Compat, Look, Page, Partial, Ptab, Styles};
 use crate::link::Links;
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
@@ -17,6 +17,7 @@ use crate::table_edit::{self, NewTable, TableLook};
 use crate::table_move::MOVED;
 use crate::table_style::TableStyles;
 use crate::tables::{self, Table};
+use crate::toc::{self, Toc};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
 use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, crossref, figure, gesture, views};
@@ -38,6 +39,9 @@ pub struct DocModel {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<TableLook>,
     pub new_table: NewTable,
+    /// Tables des matières et listes de figures du corps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tocs: Vec<Toc>,
     /// Comment se nomment les légendes de ce document.
     pub words: caption::Words,
     /// Notes de bas de page et de fin, dans l'ordre de leurs appels.
@@ -137,6 +141,9 @@ pub struct Para {
     /// ou par un lien.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<String>,
+    /// La table des matières dont il est, au rang de [`DocModel::tocs`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toc: Option<usize>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -214,6 +221,9 @@ pub struct Segment {
     /// Lien : son adresse, ou `#signet` dans le document.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Tabulation de position : où elle va.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ptab: Option<Ptab>,
     /// Image : relation (`/docx/media?rel=`), taille affichée en pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -426,6 +436,7 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         series: named(&["SEQ"]),
         refers: named(&["REF", "PAGEREF"]),
         link: p.link.as_ref().and_then(|l| crate::link::address_of(l, links)),
+        ptab: p.ptab.clone().filter(|_| p.kind == Kind::Tab),
         media: p.media.as_ref().map(|m| m.rel.clone()),
         width: p.media.as_ref().filter(|m| m.cx > 0).map(|m| px(m.cx)),
         height: p.media.as_ref().filter(|m| m.cy > 0).map(|m| px(m.cy)),
@@ -494,6 +505,11 @@ impl Sheet {
         let ppr = w_child(p, "pPr")?;
         let style = w_child(ppr, "pStyle").and_then(|n| w_attr(n, "val")).and_then(|s| self.levels.get(s).copied());
         style.or_else(|| w_child(ppr, "outlineLvl").and_then(|o| w_attr(o, "val")).and_then(|v| v.parse::<u8>().ok()).filter(|v| *v < 9).map(|v| v + 1))
+    }
+
+    /// Le niveau de titre que donne un style.
+    pub(crate) fn level_of_style(&self, style: &str) -> Option<u8> {
+        self.levels.get(style).copied()
     }
 
     /// Ce que le style de son tableau donne au texte d'un paragraphe.
@@ -729,6 +745,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             frame: ppr.filter(|_| *scope == Scope::Body && pref.cell.is_none()).and_then(|n| Float::frame(n, draw.page)),
             legend: None,
             anchors: std::mem::take(&mut anchors[index]),
+            toc: None,
         });
     }
     if *scope == Scope::Body {
@@ -782,6 +799,13 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let links = Links::read(docx, crate::DOCUMENT, &src)?;
     let flush = compat.flush_tables();
     let (mut paragraphs, tables) = story(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, flush, &mut acc)?;
+
+    let (tocs, seats) = toc::read(&src, &body_doc, &sheet);
+    for (k, t) in seats {
+        if let Some(p) = paragraphs.get_mut(k) {
+            p.toc = Some(t);
+        }
+    }
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
     let mut notes = Vec::new();
@@ -897,6 +921,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         paragraphs,
         tables,
         table_styles: table_edit::offered(&sheet.tables),
+        tocs,
         notes,
         headers,
         changes,

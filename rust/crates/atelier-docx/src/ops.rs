@@ -16,7 +16,7 @@ use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
 use crate::typed::{self, Automated};
-use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, structure};
+use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, structure, toc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -167,6 +167,17 @@ pub enum Op {
     /// « Fig. 2 » ou « 2 », qui reste au bon numéro. `over` : à la place du texte
     /// qui va de `at` jusque-là.
     InsertRef { paragraph: String, at: usize, to: String, #[serde(default)] form: crossref::Form, #[serde(default)] over: Option<Until> },
+    /// Table des matières, ou liste des figures ou des tableaux, à la position `at` :
+    /// une ligne par titre jusqu'au niveau `levels`, ou par légende. Jamais en suivi.
+    InsertToc { paragraph: String, at: usize, #[serde(default)] of: toc::Of, #[serde(default)] levels: Option<u8> },
+    /// Met à jour la table où est `paragraph`, et change ses niveaux s'ils sont donnés.
+    UpdateToc { paragraph: String, #[serde(default)] levels: Option<u8> },
+    /// Retire la table où est `paragraph`, avec son titre.
+    DeleteToc { paragraph: String },
+    /// Les pages où sont maintenant les titres de nos tables, et de celle où est
+    /// `paragraph`, celle qu'on vient de demander : elles suivent le geste d'avant,
+    /// sans en être un de plus ([`Op::trails`]).
+    TocPages { #[serde(default)] paragraph: Option<String>, pages: HashMap<String, String> },
     /// Texte de remplacement de la `index`-ième figure (hors suivi).
     SetImageAlt { paragraph: String, index: usize, alt: String },
     /// Corrige la `index`-ième équation (depuis 0) du paragraphe d'après son
@@ -256,6 +267,7 @@ impl Op {
             Op::WrapImage { .. } => "habillage d'image",
             Op::InsertCaption { .. } | Op::CaptionLabel { .. } | Op::CaptionSide { .. } => "légende",
             Op::InsertRef { .. } => "renvoi",
+            Op::InsertToc { .. } | Op::UpdateToc { .. } | Op::DeleteToc { .. } | Op::TocPages { .. } => "table des matières",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
             Op::MoveMath { .. } => "déplacement d'équation",
@@ -264,6 +276,18 @@ impl Op {
             Op::InsertBibliography { .. } | Op::SetCitationStyle { .. } | Op::RefreshCitations {} => "bibliographie",
             Op::Batch { .. } => "retouches groupées",
         }
+    }
+
+    /// Complète-t-elle la retouche d'avant, au lieu d'en être une ? Un seul ⌘Z défait
+    /// alors les deux.
+    pub(crate) fn trails(&self) -> bool {
+        matches!(self, Op::TocPages { .. })
+    }
+
+    /// Celle qui complète une retouche déjà écrite dans le fichier n'a plus lieu
+    /// d'être, sauf si l'on a demandé ces pages : ⌘Z les défait alors à part.
+    pub(crate) fn lapses(&self) -> bool {
+        matches!(self, Op::TocPages { paragraph: None, .. })
     }
 
     /// Le commentaire ou le suivi que vise une retouche désignée par son
@@ -367,6 +391,42 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
     if docx.census.is_some() {
         return play(docx, op, tracked, sig);
     }
+    let listed = toc::trace(docx);
+    let mut result = counted(docx, op, tracked, sig)?;
+    // Nos tables des matières aussi, sauf celle que ce geste vient d'écrire.
+    let own = matches!(op, Op::InsertToc { .. } | Op::UpdateToc { .. } | Op::DeleteToc { .. } | Op::TocPages { .. });
+    if !own && listed.is_some() && toc::trace(docx) != listed {
+        for shift in toc::follow(docx, sig) {
+            move_refs(&mut result, shift);
+            if let Some(told) = result.as_object_mut() {
+                told.entry("moved").or_insert_with(|| json!([])).as_array_mut().into_iter().for_each(|all| all.push(json!(shift)));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Les paragraphes que cite un résultat, décalés par des lignes ajoutées ou retirées
+/// plus haut.
+fn move_refs(told: &mut Value, shift: toc::Shift) {
+    match told {
+        Value::Array(all) => all.iter_mut().for_each(|v| move_refs(v, shift)),
+        Value::Object(all) => {
+            for (key, v) in all.iter_mut() {
+                let rank = v.as_str().filter(|_| ["paragraph", "caption", "to"].contains(&key.as_str())).and_then(|v| v.strip_prefix('p')?.parse::<usize>().ok());
+                match rank {
+                    Some(k) if k >= shift.from => *v = json!(format!("p{}", k as i64 + shift.by)),
+                    Some(_) => {}
+                    None => move_refs(v, shift),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// [`play`], et les numéros qui suivent.
+fn counted(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result<Value> {
     // Ceux qu'on avait tapés à la main aussi.
     if let Some(done) = typed::through(docx, op, tracked, sig)? {
         return Ok(done);
@@ -489,6 +549,10 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
         Op::CaptionLabel { paragraph, label } => caption_edit::relabel(docx, paragraph, label, tracked, sig)?,
         Op::CaptionSide { paragraph, side } => caption_edit::turn(docx, paragraph, *side, tracked, sig)?,
         Op::InsertRef { paragraph, at, to, form, over } => crossref::insert(docx, paragraph, *at, over.as_ref(), to, *form, tracked, sig)?,
+        Op::InsertToc { paragraph, at, of, levels } => toc::insert(docx, paragraph, *at, *of, *levels, sig)?,
+        Op::UpdateToc { paragraph, levels } => toc::update(docx, paragraph, *levels, sig)?,
+        Op::DeleteToc { paragraph } => toc::remove(docx, paragraph)?,
+        Op::TocPages { paragraph, pages } => toc::turn_pages(docx, paragraph.as_deref(), pages)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
         Op::ReplaceMath { paragraph, index, latex, stand } => {
             let (seat, counted) = equation::replace(docx, paragraph, *index, latex, *stand, tracked, sig)?;

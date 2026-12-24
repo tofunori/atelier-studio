@@ -175,6 +175,7 @@ pub fn between(old: &Side, new: &Side, voice: Voice) -> DocModel {
         // On n'écrit pas dans une version : pas de style à y proposer.
         table_styles: Vec::new(),
         new_table: b.new_table.clone(),
+        tocs: b.tocs.clone(),
         words: b.words.clone(),
         notes,
         headers,
@@ -773,6 +774,7 @@ impl Cx<'_> {
             frame: p.frame.clone(),
             legend: p.legend.clone().filter(|_| !gone),
             anchors: p.anchors.clone(),
+            toc: p.toc.filter(|_| !gone),
         });
     }
 
