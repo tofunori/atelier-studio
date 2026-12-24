@@ -438,9 +438,11 @@ test('docx: au clavier, on va de la page à la liste et on revient au même endr
   await page.keyboard.press('Enter');
   await expect(row(page, FIRST)).toBeVisible();
   await expect(row(page, NOW)).toBeFocused();
-  // On traverse la liste sans ouvrir chaque version ; on s'arrête, elle se montre.
-  await page.keyboard.press('End');
-  await page.keyboard.press('ArrowUp');
+  // On traverse la liste sans ouvrir chaque version ; on s'arrête, elle se montre. Les deux touches arrivent
+  // d'un seul geste : entre deux `press`, une machine chargée laisse à la première le temps de s'ouvrir.
+  await page.evaluate(() => {
+    for (const key of ['End', 'ArrowUp']) document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
+  });
   await expect(row(page, CLAUDE)).toBeFocused();
   await expect(page.locator('#verbar .qui')).toHaveText('Claude, 3 retouches');
   await expect(count(page)).toHaveText(/ \/ 3$/);

@@ -463,3 +463,17 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Mesures** : le même essai, pastilles refaites à chaque image : 22 échecs sur
   30 avant, tous avec ce message, 0 sur 30 après. Sans rien forcer, 0 échec sur
   30 après.
+
+### `gallery/tests/e2e/docx_versions.spec.ts` — « docx: au clavier, on va de la page à la liste et on revient au même endroit » (projet `webkit-docx`)
+
+- **Vu** : job 159215295098 (PR #310, e2e 1/2), le 2026-12-24.
+- **Symptôme** : `expect(asked).toHaveLength(1)`, « Received length: 2 » : la
+  version du bas de la liste a été demandée, puis celle où l'on s'arrête.
+- **Cause** : l'essai. La liste montre une version après 90 ms sur sa rangée,
+  pour qu'on la traverse sans tout ouvrir. L'essai envoyait Fin puis ↑ en deux
+  commandes ; sur une machine chargée il passe plus de 90 ms entre les deux, et
+  la première version s'ouvre, à raison.
+- **Statut** : corrigé le 2026-12-24. Les deux touches arrivent d'un seul geste.
+- **Mesures** : le même essai, chaque commande partie avec 0 à 150 ms de retard :
+  13 échecs sur 30 avant, tous avec ce message, 0 sur 30 après. Sans ce retard,
+  0 échec sur 30 ici, même avec huit processus qui occupent le processeur.
