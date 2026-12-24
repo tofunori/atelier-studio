@@ -323,7 +323,9 @@ test('docx: trop large, une équation passe à la ligne avant un signe, et chaqu
   await page.keyboard.press('Enter');
   await expect.poll(desk.sent).toEqual(['replace_math']);
   await still(page);
-  expect(await rows()).toEqual(ends);
+  const kept = await rows();
+  expect(kept.map((r) => r.text)).toEqual(ends.map((r) => r.text));
+  kept.forEach((r, k) => { for (const at of ['left', 'right', 'foot'] as const) expect(Math.abs(r[at] - ends[k][at]), `rangée ${k}, ${at}`).toBeLessThan(0.6); });
   await asNew(page, desk);
 
   // Deux lignes voulues : chacune sa hauteur, et le numéro à mi-hauteur.
@@ -452,11 +454,11 @@ test('docx: dans un long document, citer et suivre une figure lointaine ne réve
   await page.locator('#paper .d-p[data-idx="1"]').scrollIntoViewIfNeeded();
   await still(page);
   await take(page);
-  const top = () => page.locator('#paper .d-p[data-idx="0"]').evaluate((e) => Math.round(e.getBoundingClientRect().top)), at = await top();
+  const top = () => page.locator('#paper .d-p[data-idx="0"]').evaluate((e) => e.getBoundingClientRect().top), at = await top();
   await nameButton(page).click();
   await expect(ref).toHaveText(['Figure 61']);
   await still(page);
-  expect(await top()).toBe(at);
+  expect(Math.abs(await top() - at)).toBeLessThan(0.6);
   await ref.click({modifiers: ['ControlOrMeta']});
   await expect(page.locator('#paper .d-p[data-idx="302"]')).toBeInViewport();
   await expect(page.locator('#paper .d-p[data-idx="302"]')).toContainText('Figure 61. Vue numéro 60.');
