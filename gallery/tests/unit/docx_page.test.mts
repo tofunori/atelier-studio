@@ -65,3 +65,20 @@ test("le sens des pages d'une portée, s'il est le même partout", () => {
   assert.deepEqual([way(0, 1), way(2, 4), way(3, 3), way(5), way(4), way()], ["portrait", "paysage", "paysage", "portrait", "", ""]);
   assert.equal(facing(pagesOf(doc, {name: "Tout"})), "portrait");
 });
+
+test("les numéros de ligne se demandent pour tout le document, et ne se redemandent pas", () => {
+  const asked: unknown[] = [];
+  const offer = (m: Doc) => {
+    const ui = module.exports.mount({model: () => m, selection: () => at(3), track: (k: number) => () => k, locked: () => false, icon: () => "", hint: () => "", closeMenu() {}, pageBreak() {}, setup: (scope: unknown, ask: unknown) => asked.push([scope, ask])});
+    return ui.items().find((x: {label: string}) => x.label === "Numéros de ligne").sub() as {label: string; on?: boolean; run?: () => void}[];
+  };
+  const on = (m: Doc) => Array.from(offer(m).filter((x) => x.on), (x) => x.label);
+  const lined = (page: typeof debout, count_by: number, restart: string) => ({...page, line_numbers: {count_by, restart}});
+  assert.deepEqual(on(doc), ["Aucun"]);
+  assert.deepEqual(on({...doc, page: lined(debout, 5, "newPage")}), ["Repartir à chaque page", "Toutes les cinq lignes"]);
+  // Repartir à chaque section : un réglage de Word que le menu n'a pas.
+  assert.deepEqual(on({...doc, page: lined(debout, 1, "newSection")}), ["Toutes les lignes"]);
+  assert.deepEqual(on({...doc, sections: [{last: 1, page: lined(debout, 1, "continuous")}, {last: 6, page: couche}]}), []);
+  for (const x of offer(doc)) x.run?.();
+  assert.deepEqual(JSON.parse(JSON.stringify(asked)), [{per_page: false}, {per_page: true}, {every: 1}, {every: 5}].map((lines) => [{name: "Tout"}, {lines}]));
+});

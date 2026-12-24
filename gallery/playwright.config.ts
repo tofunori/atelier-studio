@@ -30,7 +30,7 @@ export default defineConfig({
     {name: 'webkit-round', testMatch: /reviewer_(round|send)\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-visual', testMatch: /latex_visual\.spec\.ts/, use: {browserName: 'webkit'}},
     // Le panneau .docx intercepte beforeinput : WKWebView d'abord.
-    {name: 'webkit-docx', testMatch: /docx_(studio|barre|solidite|fluidite|listes|marques|coupe|curseur|attente|thumbs|versions|fidele|taquets|matieres|paysage)\.spec\.ts/, use: {browserName: 'webkit'}},
+    {name: 'webkit-docx', testMatch: /docx_(studio|barre|solidite|fluidite|listes|marques|coupe|curseur|attente|thumbs|versions|fidele|taquets|matieres|paysage|lignes)\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'chromium', use: {browserName: 'chromium'}},
     {
       name: 'webkit-scroll',
