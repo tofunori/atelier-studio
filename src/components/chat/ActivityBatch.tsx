@@ -301,6 +301,33 @@ function StepLine(p: {
   );
 }
 
+/** Un morceau d'étape : sa ligne et ce qu'elle replie, ou ses rangées nues. */
+function StepSegment({ segment, view, threadId, plugins, open, onToggle, live, ...leaf }: LeafProps & {
+  segment: ReturnType<typeof segmentStep>[number];
+  view: TranscriptView;
+  threadId: string | null;
+  plugins?: PluginCatalogEntry[];
+  open: boolean;
+  onToggle: () => void;
+  live: { label: string; kind: string } | null;
+}) {
+  const { actions } = segment;
+  const [only] = actions;
+  // Une vieille action sans entrée ni sortie n'a rien à déplier.
+  const nothing = actions.length === 1 && only.kind === 'tool' && !isThought(only) && !only.editEvent;
+  const folds = segment.kind === 'line' && (live != null || !nothing);
+  const rows = (
+    <ActivityBatch actions={actions} view={view} bare={folds && actions.length === 1} threadId={threadId}
+      renderToolLine={leaf.renderToolLine} eventsByThreadId={leaf.eventsByThreadId} onOpenAgent={leaf.onOpenAgent} />
+  );
+  if (!folds) return rows;
+  return (
+    <StepLine actions={actions} plugins={plugins} threadId={threadId} open={open} onToggle={onToggle} live={live}>
+      {rows}
+    </StepLine>
+  );
+}
+
 /** Une ÉTAPE du tour, ce que l'agent fait entre deux phrases : une ligne qui se
  * déplie, et à côté ce qui ne se replie jamais (sous-agent, image produite). La
  * dernière ligne de l'étape ACTIVE porte l'unique statut vivant du fil ; sans
@@ -350,24 +377,11 @@ export function ActivityStep(p: LeafProps & {
   return (
     // Chaque vue ouvre ses rangées à sa façon : en changer les remonte.
     <div key={view} className={`activity-cluster${p.active ? ' is-active' : ''}`}>
-      {segments.map((segment) => {
-        const { actions, key } = segment;
-        const [only] = actions;
-        // Une vieille action sans entrée ni sortie n'a rien à déplier.
-        const nothing = actions.length === 1 && only.kind === 'tool' && !isThought(only) && !only.editEvent;
-        const folds = segment.kind === 'line' && (segment === liveLine || !nothing);
-        const rows = (
-          <ActivityBatch actions={actions} view={view} bare={folds && actions.length === 1} threadId={threadId}
-            renderToolLine={p.renderToolLine} eventsByThreadId={p.eventsByThreadId} onOpenAgent={p.onOpenAgent} />
-        );
-        if (!folds) return <Fragment key={key}>{rows}</Fragment>;
-        return (
-          <StepLine key={key} actions={actions} plugins={p.plugins} threadId={threadId}
-            open={openKeys.has(key)} onToggle={() => toggle(key)} live={segment === liveLine ? live : null}>
-            {rows}
-          </StepLine>
-        );
-      })}
+      {segments.map((segment) => (
+        <StepSegment key={segment.key} segment={segment} view={view} threadId={threadId} plugins={p.plugins}
+          renderToolLine={p.renderToolLine} eventsByThreadId={p.eventsByThreadId} onOpenAgent={p.onOpenAgent}
+          open={openKeys.has(segment.key)} onToggle={() => toggle(segment.key)} live={segment === liveLine ? live : null} />
+      ))}
       {live && !told ? (
         <div className="working-stack active-turn-tail activity-cluster-live">
           <TurnActivityStatus label={live.label} kind={live.kind} />

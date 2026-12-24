@@ -107,8 +107,11 @@ async fn failed_initialization_can_retry_with_a_fresh_process() {
 #[tokio::test]
 async fn initialization_timeout_closes_unready_connection_and_recovers() {
     let fake = FakeCodex::new("init-hang");
-    let server = fake.server();
+    let mut server = fake.server();
     assert!(server.ensure().await.unwrap_err().contains("n'a pas répondu à temps"));
+    // La reprise lance un nouveau programme : sur une machine chargée, il lui
+    // faut plus que les deux secondes qu'on vient d'attendre exprès.
+    server.timeout_override = Some(Duration::from_secs(30));
     let old = server.current().unwrap();
     assert!(old.is_closed());
     assert!(old.state.lock().unwrap().pending.is_empty());

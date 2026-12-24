@@ -493,6 +493,16 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   reste sur l'attente jusqu'à ce que l'essai lance l'horloge
   (`chatbench-play`).
 
+### `rust/crates/atelier-providers` — `initialization_timeout_closes_unready_connection_and_recovers`
+
+- **Vu** : job 159526808196 (PR #315, `verify`), le 2026-12-24.
+- **Symptôme** : « Codex n'a pas répondu à temps (initialize) » à la reprise.
+- **Cause** : l'essai. Il attend exprès deux secondes qu'un faux Codex muet soit
+  abandonné, puis laissait ces mêmes deux secondes au suivant pour démarrer
+  Python. Sur une machine chargée, c'est trop court.
+- **Statut** : corrigé le 2026-12-24. La reprise a trente secondes. Preuve, avec
+  un Python qui met 2,3 s à démarrer : la même erreur avant, réussi après.
+
 ### `src/components/BrowserTab.test.tsx` — « importe les favoris de Vivaldi sans doublon et dit combien » (Vitest)
 
 - **Vu** : job 159174210053 (PR #310, `verify`), le 2026-12-24.
