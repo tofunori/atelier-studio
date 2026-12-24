@@ -262,6 +262,8 @@ body.no-side .side{display:none}
 #paper.pg>.d-k{display:flow-root;contain:style}
 #paper.pg>.d-k.off{content-visibility:hidden}
 #paper.pg>.d-k>.d-zone{margin:24px 0 0}
+/* Il ne tient qu'un saut de section, haut d'un point : le curseur y garde sa taille. */
+.d-p.d-thin{font-size:calc(var(--pt) * 12)!important}
 /* Feuilles : le texte passe devant, transparent ; chaque feuille porte le fond et l'ombre. */
 body #paper.pg,body.blanche #paper.pg{z-index:1;background:transparent;box-shadow:none;border-radius:0}
 #sheets{position:absolute;left:0;top:0;width:0;height:0;z-index:0}
@@ -777,6 +779,15 @@ body.c-spot #cards .it:not(.on):hover,body.c-spot #cards .it:not(.on):focus-with
 .tiles u{display:flex;align-items:center;gap:6px;height:10px;font:400 10px/1 'Times New Roman',serif;text-decoration:none}
 .tiles u::after{content:'';flex:1;height:2px;border-radius:999px;background:var(--border-strong,var(--border))}
 .tiles em{min-width:6px;font-style:normal}
+/* Le menu « Page » (docx_page.ts) : les pages à régler, puis leur sens. */
+.mi-row.pg-set{display:grid;gap:4px}
+.pg-set .porte .mi.porte-b{flex:1 1 auto}
+.pg-ways{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.pg-ways .mi.pg-way{flex-direction:column;align-items:center;justify-content:flex-end;gap:8px;height:72px;padding:0 0 8px;box-shadow:inset 0 0 0 1px var(--border-subtle,var(--border));font-size:12px;line-height:16px;color:var(--text-secondary);transition:background-color 120ms ease-out,color 120ms ease-out}
+.pg-ways .mi.pg-way[aria-checked="true"]{background:var(--bg-ctl,var(--surface-inset));box-shadow:none;color:var(--text-primary)}
+.pg-ways .mi.pg-way svg{width:22px;height:30px}
+.pg-ways .mi.pg-way.paysage svg{width:30px;height:22px}
+@media (prefers-reduced-motion:reduce){.pg-ways .mi.pg-way{transition:none}}
 /* Bordures d'un tableau (docx_table_ui.ts) : modèles, côtés, trait. */
 .mi-back small{font-size:11px;color:var(--text-muted)}
 .mi-row.tb-ins{display:block;padding:0}

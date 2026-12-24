@@ -16,7 +16,7 @@ use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
 use crate::typed::{self, Automated};
-use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, structure, toc};
+use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, sections, structure, toc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -81,7 +81,13 @@ pub enum Op {
     LinkText { paragraph: Option<String>, find: String, occurrence: Option<usize>, url: String, #[serde(default)] text: Option<String> },
     /// Marges de la page, en points (jamais en suivi : une section n'a pas de
     /// place où montrer son ancien état).
-    PageMargins { margins: Margins },
+    /// Celles de la section de `paragraph`, et des sections de même page.
+    PageMargins { #[serde(default)] paragraph: Option<String>, margins: Margins },
+    /// Tourne les pages (`landscape`) et règle leurs marges, de `from` à `to` :
+    /// jusqu'à la fin sans `to`, tout le document sans `from`. Jamais en suivi.
+    PageSetup { #[serde(default)] from: Option<String>, #[serde(default)] to: Option<String>, #[serde(default)] landscape: Option<bool>, #[serde(default)] margins: Option<Margins> },
+    /// Ce qui suit la position `at` commence la feuille suivante.
+    PageBreak { paragraph: String, at: usize },
     /// Un cran de retrait de plus (`by` = 1) ou de moins (-1) : le niveau
     /// d'un élément de liste, sinon le taquet par défaut suivant.
     Indent { paragraphs: Vec<String>, by: i8 },
@@ -255,6 +261,9 @@ impl Op {
             Op::List { .. } | Op::ListFormat { .. } => "liste",
             Op::Link { .. } | Op::LinkText { .. } => "lien",
             Op::PageMargins { .. } => "marges",
+            Op::PageSetup { margins: Some(_), landscape: None, .. } => "marges",
+            Op::PageSetup { .. } => "mise en page",
+            Op::PageBreak { .. } => "saut de page",
             Op::InsertNote { .. } => "note",
             Op::InsertRow { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::InsertColumn { .. } | Op::DeleteColumn { .. } => "tableau",
             Op::InsertTable { .. } | Op::MergeCells { .. } | Op::SplitCell { .. } | Op::TableBorders { .. } => "tableau",
@@ -288,6 +297,15 @@ impl Op {
     /// d'être, sauf si l'on a demandé ces pages : ⌘Z les défait alors à part.
     pub(crate) fn lapses(&self) -> bool {
         matches!(self, Op::TocPages { paragraph: None, .. })
+    }
+
+    /// Peut-il laisser une page sans rien ?
+    fn takes_away(&self) -> bool {
+        matches!(
+            self,
+            Op::Accept { .. } | Op::Reject { .. } | Op::AcceptAll { .. } | Op::RejectAll { .. } | Op::DeleteRange { .. } | Op::DeleteRow { .. } | Op::DeleteTable { .. } | Op::DeleteImage { .. }
+                | Op::MoveFigure { .. } | Op::MoveTable { .. } | Op::MoveImage { .. } | Op::Batch { .. }
+        )
     }
 
     /// Le commentaire ou le suivi que vise une retouche désignée par son
@@ -391,19 +409,31 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
     if docx.census.is_some() {
         return play(docx, op, tracked, sig);
     }
-    let listed = toc::trace(docx);
+    let (listed, bare) = (toc::trace(docx), if op.takes_away() { sections::hollow(docx) } else { 0 });
     let mut result = counted(docx, op, tracked, sig)?;
+    // Ce qu'une page couchée montrait est parti : elle aussi.
+    if op.takes_away() && sections::hollow(docx) > bare {
+        sections::tidy(docx)?.into_iter().for_each(|shift| tell(&mut result, shift));
+    }
+    sections::wake(docx)?;
     // Nos tables des matières aussi, sauf celle que ce geste vient d'écrire.
     let own = matches!(op, Op::InsertToc { .. } | Op::UpdateToc { .. } | Op::DeleteToc { .. } | Op::TocPages { .. });
     if !own && listed.is_some() && toc::trace(docx) != listed {
         for shift in toc::follow(docx, sig) {
-            move_refs(&mut result, shift);
-            if let Some(told) = result.as_object_mut() {
-                told.entry("moved").or_insert_with(|| json!([])).as_array_mut().into_iter().for_each(|all| all.push(json!(shift)));
-            }
+            tell(&mut result, shift);
         }
     }
     Ok(result)
+}
+
+/// Le résultat d'un geste, après des lignes ajoutées ou retirées plus haut.
+fn tell(told: &mut Value, shift: toc::Shift) {
+    move_refs(told, shift);
+    if let Some(told) = told.as_object_mut() {
+        // Un déplacement dit déjà par oui ou non s'il a eu lieu.
+        let all = told.entry("moved").or_insert_with(|| json!([]));
+        all.as_array_mut().into_iter().for_each(|all| all.push(json!(shift)));
+    }
 }
 
 /// Les paragraphes que cite un résultat, décalés par des lignes ajoutées ou retirées
@@ -517,7 +547,12 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
             let (p, start, end) = place_of(docx, paragraph.as_deref(), find, *occurrence)?;
             json!(link::set(docx, &p, start, end, url, text.as_deref(), tracked, sig)?)
         }
-        Op::PageMargins { margins } => json!({"changed": margins::set_margins(docx, margins)?}),
+        Op::PageMargins { paragraph, margins } => json!({"changed": margins::set_margins(docx, paragraph.as_deref(), margins)?}),
+        Op::PageSetup { from, to, landscape, margins } => {
+            let ask = sections::Setup { landscape: *landscape, margins: *margins };
+            json!(sections::setup(docx, from.as_deref(), to.as_deref(), &ask)?)
+        }
+        Op::PageBreak { paragraph, at } => json!(sections::page_break(docx, paragraph, *at, tracked, sig)?),
         Op::ListFormat { paragraphs, format, all } => json!({"changed": list_edit::set_format(docx, paragraphs, *format, *all, tracked, sig)?}),
         Op::Indent { paragraphs, by } => json!({"changed": list_edit::indent(docx, paragraphs, *by, tracked, sig)?}),
         Op::InsertRow { paragraph, above, count } => json!(crate::table::insert_row(docx, paragraph, *above, (*count).clamp(1, 100), tracked, sig)?),

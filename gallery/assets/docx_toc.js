@@ -101,7 +101,7 @@ function createDocxTocApi() {
       const line = lineOf(p), at = line ? homes.get(line.name.toLowerCase()) : undefined;
       if (line?.page === undefined || at === undefined) continue;
       const n = page(at);
-      if (n && String(n) !== line.page) out[line.name] = String(n);
+      if (n && n !== line.page) out[line.name] = n;
     }
     return out;
   }

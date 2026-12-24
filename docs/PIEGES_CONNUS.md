@@ -1452,6 +1452,37 @@ tables ; `docx_toc.ts` lit où tombe chaque titre et montre la ligne sous la mai
 Pour vérifier : `cargo test -p atelier-docx --test table_des_matieres`, `docx_toc.test.mts`,
 `docx_taquets.spec.ts` et `docx_matieres.spec.ts` (Chromium et WebKit).
 
+## 44. Une page couchée est une section, et les feuilles n'ont plus la même taille (2026-12-24)
+
+`sections.rs` pose et retire les sauts ; `header_tabs.rs` étire l'en-tête ; `docx_page.ts`
+compte les pages et tient le menu « Page » ; `docx_studio.ts` place les feuilles.
+
+**Dans le fichier**
+- Un saut de section vit dans le DERNIER paragraphe de la section qu'il finit. Un geste qui
+  retire ce paragraphe, le joint au suivant ou le remplace doit garder le saut (`has_section`).
+- Quand la page finit par un tableau, ce paragraphe est à nous : vide, haut d'un point (`THIN`).
+  Dès qu'on y écrit, `wake` lui rend une allure ordinaire. L'écran attend cette réponse
+  (`fillThin`) : un geste neuf qui écrit au curseur doit y penser aussi (`thin`).
+- Nos sauts portent `w:rsidSect="00A7E11E"`. Eux seuls s'en vont d'eux-mêmes, quand les deux
+  côtés redeviennent pareils (`rejoin`) ou quand ce qu'ils couchaient est parti (`tidy`).
+- Un geste neuf qui retire du contenu s'ajoute à `Op::takes_away`, sinon la page vide reste.
+- Les taquets d'un en-tête sont comptés pour la page debout. Coucher une page les remplace par
+  des tabulations de position (`w:ptab`), que Word mesure sur chaque page.
+
+**À l'écran**
+- Plus rien ne vaut pour « la page » : largeur, marges et hauteur se demandent par paragraphe
+  (`pageFor`), par morceau (`pageOf`) ou par feuille (`leafAt`). `model.page` ne décrit que la
+  DERNIÈRE section.
+- `#paper` a la largeur de la plus grande feuille : « Largeur de page » suit celle-là.
+- Un morceau de texte (`Chunk`) ne tient qu'une section, sinon ses lignes se replieraient à la
+  mauvaise largeur.
+- Un ajout au bout d'une section est à elle, sauf à son tout début (`edge` dans `withParas`).
+- Le numéro d'une feuille n'est pas son rang (`folios`) : une section peut recompter, écrire en
+  chiffres romains ou commencer sur une page impaire.
+
+Pour vérifier : `cargo test -p atelier-docx --test sections`, `docx_page.test.mts`,
+`docx_pages.test.mts` et `docx_paysage.spec.ts` (Chromium et WebKit).
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

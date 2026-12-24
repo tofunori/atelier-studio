@@ -22,6 +22,7 @@ declare global {
   var AtelierDocxMath: import('./docx_math').DocxMathApi;
   var AtelierDocxEquation: import('./docx_equation').DocxEquationApi;
   var AtelierDocxCaptions: import('./docx_captions').DocxCaptionsApi;
+  var AtelierDocxPage: import('./docx_page').DocxPageApi;
   var AtelierDocxToc: import('./docx_toc').DocxTocApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;

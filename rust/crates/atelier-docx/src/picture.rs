@@ -8,11 +8,12 @@ use crate::layout::{Compat, page_of, twips};
 use crate::model::Sheet;
 use crate::moving::attr_edit;
 use crate::objects::{EMU_PX, max_docpr, nth_figure, picture_run, sniff};
+use crate::sections;
 use crate::place::{Held, Kind, Load, Place, Seat, Shift, lay, lost};
 use crate::story::{local_index, parse_ref};
 use crate::tables::Frame;
 use crate::walk::{self, Media};
-use crate::xml::{self, is_w, w_attr, w_child, w_in};
+use crate::xml::{self, is_w, w_attr, w_child};
 use crate::{DOCUMENT, Docx, DocxError, Result, Signature, err};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -149,7 +150,7 @@ pub(crate) fn room(docx: &mut Docx, paragraph: &str) -> Result<(f32, f32)> {
     let paras = walk::paragraphs_in(&doc, &story.scope);
     let p = local_index(&paras, &story.local).map(|k| paras[k].node).ok_or_else(|| lost(paragraph))?;
     let (width, height) = if story.part == DOCUMENT {
-        column(section_of(p), &sheet)
+        column(sections::around(&doc, p), &sheet)
     } else {
         // Une note ou un en-tête : la dernière section du corps.
         let doc = xml::parse(docx.document_xml())?;
@@ -159,12 +160,6 @@ pub(crate) fn room(docx: &mut Docx, paragraph: &str) -> Result<(f32, f32)> {
     Ok((cell.unwrap_or(width).max(TALL), (height - CAPTION).max(TALL)))
 }
 
-/// La section où est `p` : la première dont le saut vient après lui.
-fn section_of<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-    let block = p.ancestors().find(|n| n.parent().is_some_and(|b| is_w(b, "body")))?;
-    block.next_siblings().find_map(|n| if is_w(n, "sectPr") { Some(n) } else { w_in(w_child(n, "pPr"), "sectPr") })
-}
-
 /// Largeur d'une colonne de texte de cette section, et hauteur de son texte.
 fn column(sect: Option<Node>, sheet: &Sheet) -> (f32, f32) {
     let Some(sect) = sect else { return (468.0, 648.0) };
@@ -172,7 +167,7 @@ fn column(sect: Option<Node>, sheet: &Sheet) -> (f32, f32) {
     let cols = w_child(sect, "cols");
     let n = cols.and_then(|c| w_attr(c, "num")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).max(1.0);
     let gap = cols.and_then(|c| twips(c, "space")).unwrap_or(36.0);
-    ((page.width - page.left - page.right - gap * (n - 1.0)) / n, page.height - page.top - page.bottom)
+    ((page.text_width() - gap * (n - 1.0)) / n, page.height - page.top - page.bottom)
 }
 
 // ------------------------------------------------------------- pose

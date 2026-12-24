@@ -764,6 +764,13 @@ pub(crate) fn page_in(doc: &roxmltree::Document, styles: &Styles) -> Option<Page
     body.children().rfind(|n| is_w(*n, "sectPr")).map(|sect| page_of(sect, styles))
 }
 
+impl Page {
+    /// La largeur que ses marges laissent au texte.
+    pub(crate) fn text_width(&self) -> f32 {
+        self.width - self.left - self.right
+    }
+}
+
 /// La page que décrit une section (`w:sectPr`).
 pub(crate) fn page_of(sect: Node, styles: &Styles) -> Page {
     // Lettre US par défaut, marges de 1 po, comme Word.

@@ -12,7 +12,10 @@
   dont Word pose une légende (`crates/engine/src/cmd/references/fields.rs`),
   réécrits dans `src/recount.rs` et `src/caption_edit.rs` ; ce qu'une table des
   matières retient et comment elle l'écrit
-  (`crates/engine/src/cmd/references/toc.rs`), réécrit dans `src/toc.rs`.
+  (`crates/engine/src/cmd/references/toc.rs`), réécrit dans `src/toc.rs` ; ce
+  qu'une mise en page change selon ce qui est choisi, et le saut de page qui prend
+  son propre paragraphe (`crates/engine/src/cmd/page.rs`), réécrits dans
+  `src/sections.rs`.
 
 ```
 MIT License

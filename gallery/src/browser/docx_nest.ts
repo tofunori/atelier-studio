@@ -17,9 +17,10 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, createDocxNestApi);
 
 export type NestSide = "left" | "center" | "right";
-/** La feuille et sa colonne, en px. `top` et `bottom` : ce que le texte occupe
- *  de sa hauteur ; `stride` : d'une feuille à la suivante. */
-export type NestPage = { pt: number; left: number; width: number; top: number; bottom: number; high: number; wide: number; stride: number };
+/** Une feuille et sa colonne, en px. `from` et `side` : son haut et son bord gauche
+ *  dans la page ; `top` et `bottom` : ce que le texte occupe de sa hauteur ;
+ *  `left` : où commence la colonne, dans la page. */
+export type NestPage = { pt: number; from: number; side: number; left: number; width: number; top: number; bottom: number; high: number; wide: number };
 /** Un paragraphe du corps à sa place dans la page (px) : ses lignes par paires, haut et bas. */
 export type NestRow = {
   idx: number; top: number; lines: number[];
@@ -45,7 +46,8 @@ export type NestHost = {
   layer: HTMLElement;
   /** Numéro de la mise en page : quand il change, le texte a bougé. */
   pass(): number;
-  page(): NestPage;
+  /** La feuille qui est à cette hauteur de la page. */
+  page(y: number): NestPage;
   /** Coin de la page à l'écran. */
   origin(): { left: number; top: number };
   /** Les paragraphes du corps entre deux hauteurs de la page. */
@@ -84,11 +86,8 @@ function createDocxNestApi() {
 
   // ------------------------------------------------ le calcul, sans la page
 
-  /** La feuille où tombe la hauteur `y`, et ce que son texte y occupe. */
-  function sheetAt(page: NestPage, y: number): Sheet {
-    const from = Math.max(0, Math.floor(y / page.stride)) * page.stride;
-    return { from, to: from + page.high, top: from + page.top, bottom: from + page.bottom };
-  }
+  /** Du haut au bas d'une feuille, et ce que son texte y occupe. */
+  const sheetOf = ({ from, high, top, bottom }: NestPage): Sheet => ({ from, to: from + high, top: from + top, bottom: from + bottom });
   const here = (sheet: Sheet) => (r: NestRow) => r.top >= sheet.from && r.top < sheet.to;
 
   /** Le paragraphe où l'objet entre en `y` : trois lignes au moins, et pas près
@@ -177,11 +176,11 @@ function createDocxNestApi() {
   }
 
   /** Où l'objet irait, le pointeur en (`x`, `y`) dans la page ; `null` : il n'y tient nulle part. */
-  function aim(rows: readonly NestRow[], page: NestPage, what: Pick<NestLoad, "w" | "h" | "gap" | "wraps" | "grip">, x: number, y: number, free: boolean, was?: NestSide): NestAim | null {
-    const { pt } = page, { grip } = what, w = what.w * pt, h = what.h * pt;
+  function aim(rows: readonly NestRow[], pageAt: NestHost["page"], what: Pick<NestLoad, "w" | "h" | "gap" | "wraps" | "grip">, x: number, y: number, free: boolean, was?: NestSide): NestAim | null {
+    const { pt } = pageAt(y), { grip } = what, w = what.w * pt, h = what.h * pt;
     const above = (what.gap[0] || 0) * pt, below = (what.gap[2] || 0) * pt;
-    const left = grip ? x - grip.x - page.left : 0, high = y - (grip ? grip.y : h / 2);
-    const sheet = sheetAt(page, high + h / 2);
+    const high = y - (grip ? grip.y : h / 2), page = pageAt(high + h / 2), sheet = sheetOf(page);
+    const left = grip ? x - grip.x - page.left : 0;
     let top: number | null, side: Side;
     if (what.wraps) {
       // La dernière ligne à côté de l'objet doit tenir sur la feuille, elle aussi.
@@ -193,7 +192,7 @@ function createDocxNestApi() {
         : { align, x: align === "left" ? 0 : (page.width - w) / (align === "center" ? 2 : 1) };
     } else {
       top = Math.max(sheet.from, Math.min(sheet.to - h, high));
-      side = slide(Math.max(-page.left, Math.min(page.wide - page.left - w, left)), w, page.width, free ? 0 : NEAR);
+      side = slide(Math.max(page.side - page.left, Math.min(page.side + page.wide - page.left - w, left)), w, page.width, free ? 0 : NEAR);
     }
     const at = top === null ? null : anchor(rows, sheet, top);
     return at && { ...side, top: top!, idx: at.row.idx, x: side.x / pt, y: at.y / pt, told: at.told / pt };
@@ -228,9 +227,9 @@ function createDocxNestApi() {
       function read(y: number): boolean {
         if (pass === host.pass() && y >= span[0] && y <= span[1]) return false;
         if (what.grip || at) show(null);
-        const { stride } = host.page();
-        span = [y - stride, y + stride];
-        rows = host.rows(span[0] - stride, span[1] + stride);
+        const { high } = host.page(y);
+        span = [y - high, y + high];
+        rows = host.rows(span[0] - high, span[1] + high);
         for (const r of rows) if (what.gone && r.idx >= what.gone.first && r.idx <= what.gone.last) r.gone = true;
         pass = host.pass();
         return true;
@@ -255,7 +254,7 @@ function createDocxNestApi() {
         cancelAnimationFrame(raf);
         raf = 0;
         if (!to) return;
-        const { pt } = host.page();
+        const { pt } = host.page(to.top);
         if (at && seen && at.idx === to.idx && seen.align === to.align && Math.abs(seen.x - to.x) + Math.abs(seen.top - to.top) < 0.1) { guide(to); return; }
         seen = to;
         // Les lignes d'avant s'allongent quand l'objet les touche, et font
@@ -272,7 +271,7 @@ function createDocxNestApi() {
       function guide({ guide: x, top }: NestAim) {
         line.classList.toggle("on", x !== undefined);
         if (x === undefined) return;
-        const page = host.page(), sheet = sheetAt(page, top), more = 48 * page.pt;
+        const page = host.page(top), sheet = sheetOf(page), more = 48 * page.pt;
         const o = host.origin(), s = host.scroller.getBoundingClientRect();
         const a = Math.max(what.wraps ? sheet.top : sheet.from, top - more), b = Math.min(what.wraps ? sheet.bottom : sheet.to, top + what.h * page.pt + more);
         line.style.transform = `translate(${Math.round(o.left + page.left + x - s.left + host.scroller.scrollLeft)}px, ${Math.round(o.top + a - s.top + host.scroller.scrollTop)}px)`;
@@ -293,7 +292,7 @@ function createDocxNestApi() {
           hand = { x, y, free };
           const p = spot(), fresh = open && read(p.y);
           if (!what.grip && !enters(p.y, again)) { leave(); return false; }
-          to = aim(rows, host.page(), what, p.x, p.y, free, seen?.align) || to;
+          to = aim(rows, host.page, what, p.x, p.y, free, seen?.align) || to;
           if (!to) { leave(); return false; }
           if (fresh) place(); else if (!raf) raf = requestAnimationFrame(place);
           return true;
@@ -314,7 +313,7 @@ function createDocxNestApi() {
     return { carry };
   }
 
-  return { mount, sheetAt, within, fit, anchor, level, slide, third, aim };
+  return { mount, sheetOf, within, fit, anchor, level, slide, third, aim };
 }
 export type DocxNestApi = ReturnType<typeof createDocxNestApi>;
 export type DocxNest = ReturnType<DocxNestApi["mount"]>;

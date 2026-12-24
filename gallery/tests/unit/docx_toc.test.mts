@@ -43,11 +43,11 @@ test("une table tient ses lignes, et rien d'autre", () => {
 });
 
 test("seules les pages qui ont changé se disent, dans nos tables et celle qu'on demande", () => {
-  const m = doc(), page = (idx: number) => idx - 4;
+  const m = doc(), page = (idx: number) => String(idx - 4);
   assert.deepEqual(plain(stale(m, homes(m), page)), {}, "1 et 2 sont justes ; la liste vient de Word");
   assert.deepEqual(plain(stale(m, homes(m), page, 1)), {_Toc3: "3"});
-  assert.deepEqual(plain(stale(m, homes(m), (idx) => idx)), {_Toc1: "5", _Toc2: "6"});
-  assert.deepEqual(plain(stale(m, homes(m), () => 0)), {}, "sans feuilles, pas de page");
+  assert.deepEqual(plain(stale(m, homes(m), (idx) => String(idx))), {_Toc1: "5", _Toc2: "6"});
+  assert.deepEqual(plain(stale(m, homes(m), () => "")), {}, "sans feuilles, pas de page");
   assert.deepEqual(plain(stale(m, new Map(), page, 1)), {}, "un titre disparu garde la sienne");
 });
 

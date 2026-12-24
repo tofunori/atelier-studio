@@ -66,8 +66,8 @@ export type CaptionHost = {
   locked(): boolean;
   /** Un menu est ouvert, on glisse quelque chose : ce n'est pas le moment d'une carte. */
   busy(): boolean;
-  /** La page d'un paragraphe ; 0 : le document n'en a pas. */
-  page(idx: number): number;
+  /** Le numéro de la page d'un paragraphe ; vide : le document n'en a pas. */
+  page(idx: number): string;
   /** Amène ces paragraphes à l'écran ; le curseur reste où il est. */
   show(first: number, last: number): void;
   /** Un paragraphe en HTML, d'un caractère à un autre. */
@@ -433,7 +433,7 @@ function createDocxCaptionsApi() {
     function show(chip: HTMLElement, x: number, y: number) {
       const m = host.model(), at = homeOf(chip), p = m?.paragraphs[at];
       if (!m || !chip.isConnected) return;
-      const l = p?.legend, page = p ? host.page(at) : 0;
+      const l = p?.legend, page = p ? host.page(at) : "";
       if (!p) card.innerHTML = `<p>${LOST}</p>`;
       else {
         const text = l && !(l.kind === "equation" && mathIn(p))

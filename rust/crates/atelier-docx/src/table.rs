@@ -7,7 +7,7 @@
 
 use crate::edit::{fresh_para_ids, next_ids};
 use crate::erase::{Erased, Eraser, own_row, row_rev, rows_of};
-use crate::layout::page_in;
+use crate::sections::text_width;
 use crate::model::change_kind;
 use crate::moving::Move;
 use crate::review::kept;
@@ -163,7 +163,7 @@ pub(crate) fn rework(docx: &mut Docx, paragraph: &str, to: Option<&str>, change:
     let doc = xml::parse(&src)?;
     xml::require_w_prefix(&doc)?;
     let (a, b, tbl) = cells_of(&doc, paragraph, to)?;
-    let text = page_in(&doc, &sheet.styles).map_or(468.0, |p| p.width - p.left - p.right);
+    let text = text_width(&doc, tbl, &sheet.styles);
     let paras = walk::paragraphs_in(&doc, &story.scope);
     let mut draft = Draft::read(&src, tbl, &paras, &Frame { styles: &sheet.tables, captions: &sheet.captions, text, flush: true })?;
     let at = |tc: Node| draft.find(tc.range().start).ok_or_else(|| DocxError("cellule introuvable".into()));

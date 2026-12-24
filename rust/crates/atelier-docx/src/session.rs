@@ -869,6 +869,9 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     if a.page != b.page {
         d["page"] = json!(b.page);
     }
+    if a.sections != b.sections {
+        d["sections"] = json!(b.sections);
+    }
     if a.compat != b.compat {
         d["compat"] = json!(b.compat);
     }

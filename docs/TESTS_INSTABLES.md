@@ -534,3 +534,18 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Mesures** : le même essai, chaque commande partie avec 0 à 150 ms de retard :
   13 échecs sur 30 avant, tous avec ce message, 0 sur 30 après. Sans ce retard,
   0 échec sur 30 ici, même avec huit processus qui occupent le processeur.
+
+### `gallery/tests/e2e/diff.spec.ts` — « latex: saves racing the first restore of a second page keep both interventions » (projet `chromium`)
+
+- **Vu** : job 159538189000 (PR #316, e2e 1/2), le 2026-12-24. Cette PR ne touche
+  ni l'éditeur LaTeX ni son journal des versions.
+- **Symptôme** : `count: 3, distinctIds: 3` au lieu de 2 et 2, encore après 7 s.
+  Rien n'est perdu : le journal garde une intervention de trop. Ce n'est donc pas
+  la perte corrigée le 2026-10-18 (première entrée de ce registre).
+- **Cause** : inconnue. Les deux enregistrements sont posés à la main par l'essai ;
+  la troisième intervention vient de la page elle-même, on ne sait pas d'où.
+- **Mesures** : 0 échec sur 30 ici avec six pages à la fois, 0 sur 30 avec le
+  processeur du navigateur ralenti cinq fois.
+- **Statut** : ouvert. Au prochain rouge, faire dire à l'essai la source et le texte
+  des trois interventions.
+- **Propriétaire** : le fil du LaTeX (proposé). **Échéance** : à sa reprise.

@@ -126,6 +126,11 @@
 
 
 
+  /** Une section : la page de ses feuilles, du paragraphe qui suit la section
+   *  d'avant à `last`. `start` : où elle commence, si ce n'est pas sur la feuille
+   *  suivante ; `first` et `format` : ses numéros de page ; `header`, `footer` :
+   *  l'en-tête et le pied courants de ses feuilles. */
+
   /** Forme d'un tableau : `Para.cell` en cite le rang, la rangée et la cellule. */
 
 
@@ -149,6 +154,8 @@
 
   /** `next` : style du paragraphe qui suit après Entrée, s'il change ; `look` et
    *  `num` : l'allure d'un paragraphe de ce style, et son premier numéro. */
+
+
 
 
 
@@ -389,6 +396,8 @@
     copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     paste: '<path d="M11 14h10"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344"/><path d="m17 18 4-4-4-4"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
+    margins: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+    pageBreak: '<path d="M5 8V5c0-1 1-2 2-2h10c1 0 2 1 2 2v3"/><path d="M19 16v3c0 1-1 2-2 2H7c-1 0-2-1-2-2v-3"/><path d="M4 12h16"/>',
     toc: '<path d="M16 5H3"/><path d="M16 12H3"/><path d="M16 19H3"/><path d="M21 5h.01"/><path d="M21 12h.01"/><path d="M21 19h.01"/>',
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     bookPlus: '<path d="M12 7v6"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M9 10h6"/>',
@@ -1037,7 +1046,7 @@
     return el;
   }
   /** Le dessin entier : flottant (posé à sa place sur le paragraphe) ou dans le fil du texte. */
-  function renderShape(p      , sh       )              {
+  function renderShape(p      , sh       , idx        )              {
     const el = document.createElement("span");
     const solo = sh.parts.length === 1;
     el.className = "d-sh" + (solo ? " solo" : "");
@@ -1057,7 +1066,7 @@
       st.top = shU(sh.page_y ? 0 : sh.y);
     } else {
       el.title = "Zone de texte ou forme : à modifier dans Word";
-      const colW = model .page ? model .page.width - model .page.left - model .page.right : 0;
+      const colW = model .page ? colOf(pageFor(idx)) : 0;
       if (sh.wrap === "square") el.classList.add(colW && sh.x + sh.w / 2 > colW / 2 ? "wr" : "wl");
       else if (sh.wrap === "topAndBottom") { el.classList.add("blk"); st.marginLeft = shU(Math.max(0, sh.x)); }
     }
@@ -1066,15 +1075,14 @@
   }
   /** Dessins ancrés à la page : leur hauteur se compte depuis le haut de la
    *  feuille où tombe leur paragraphe, connue après la coupe en feuilles. */
-  function placePageShapes(pg      , roots                       ) {
-    const stride = pg.height * ptPx + GAP;
+  function placePageShapes(roots                       ) {
     const found                          = [];
     for (const root of roots) for (const el of Array.from(root.querySelectorAll             (".d-zone.pinned .fl[data-py],.d-sh[data-py]"))) {
       const host = el.parentElement;
       if (host) found.push([el, (host.getBoundingClientRect().top - paper.getBoundingClientRect().top) / kNow()]);
     }
     for (const [el, top] of found) {
-      const sheet = Math.max(0, Math.floor(top / stride)) * stride;
+      const sheet = leafAt(top).top;
       const y = `${sheet + Number(el.dataset.py) * ptPx - top}px`;
       if (el.classList.contains("fl")) lower(el, sheet - top);
       else if (el.style.top !== y) el.style.top = y;
@@ -1261,7 +1269,7 @@
     el.className = "d-p";
     el.dataset.idx = String(idx);
     const lay = p.look && model .page ? Spacing.layOf(segs, p.look, p.mark) : undefined;
-    if (lay) { dressLines(el, lay); applyLook(el, p.look ); dressSpace(el, idx); }
+    if (lay) { dressLines(el, lay); applyLook(el, p.look ); dressSpace(el, idx); el.classList.toggle("d-thin", thin(idx)); }
     else if (p.heading !== undefined && p.heading !== null) el.classList.add(`h${Math.min(p.heading, 3)}`);
     if (p.align && p.align !== "left") el.classList.add(`a-${p.align}`);
     if (p.num) dressNum(el, p.num, p.look || {});
@@ -1295,7 +1303,7 @@
         if (owned.has(k) || shFloats(sh)) return;
         const at = sh.seg ?? segs.length;
         if (at < from || at >= to) return;
-        const node = renderShape(p, sh);
+        const node = renderShape(p, sh, idx);
         node.dataset.off = String(off);
         node.dataset.len = "0";
         node.dataset.chip = "1";
@@ -1351,7 +1359,7 @@
           const sh = shapes[s.shape];
           node.className = "chip sh";
           if (shFloats(sh)) { node.classList.add("anc"); node.textContent = "\u200B"; }
-          else node.appendChild(renderShape(p, sh));
+          else node.appendChild(renderShape(p, sh, idx));
         } else if (s.kind === "field" && s.text) {
           // Résultat de champ (citation, bibliographie, table des matières) :
           // texte mis en forme qui passe à la ligne comme le reste, mais non modifiable.
@@ -1456,7 +1464,7 @@
     // Images et dessins flottants : après le texte, dans l'ordre d'empilement de Word.
     for (const [node] of late.sort((a, b) => a[1] - b[1])) el.appendChild(node);
     const floating = shapes.filter(shFloats).sort((a, b) => a.z - b.z);
-    for (const sh of floating) el.appendChild(renderShape(p, sh));
+    for (const sh of floating) el.appendChild(renderShape(p, sh, idx));
     if (model .page && segs.some((s) => s.text.includes("\t"))) el.dataset.tabs = JSON.stringify(tabRule(p));
     el.dataset.len = String(off);
     return el;
@@ -1528,10 +1536,13 @@
    *  dessin que le texte contourne séparé de ce qui l'entoure (`gather` y
    *  revient si le compte des lignes était trop court). */
   function pack(blocks         )          {
-    const out          = [];
-    let lines = 0, count = 0, low = 0;
+    const out          = [], many = sects().length > 1;
+    let lines = 0, count = 0, low = 0, sect = 0;
     for (const b of blocks) {
-      if (!out.length || ((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && low <= 0 && !b.rises)) { out.push(newChunk()); lines = count = 0; }
+      // Un morceau tient dans une section : ses lignes ont toutes la même largeur.
+      const own = many ? sectAt(Number(firstPara(b.el) .dataset.idx)) : 0;
+      if (!out.length || own !== sect) { out.push(newChunk(sect = own)); lines = count = low = 0; }
+      else if (((lines >= CHUNK_LINES || count >= CHUNK_BLOCKS) && low <= 0 && !b.rises)) { out.push(newChunk(own)); lines = count = 0; }
       out[out.length - 1].el.appendChild(b.el);
       lines += b.lines;
       count++;
@@ -1586,6 +1597,7 @@
     for (let idx = m.body ?? m.paragraphs.length; idx < m.paragraphs.length;) {
       const to = storySpan(idx)[1] + 1;
       const z = zone(storyAt(idx));
+      zoneIds.set(z, storyAt(idx));
       for (const b of drawBody(idx, to, into)) { z.appendChild(b.el); lines += b.lines; }
       idx = to;
     }
@@ -1621,7 +1633,8 @@
     const next = model ;
     const P = prev?.paragraphs || [], N = next.paragraphs;
     const pn = prev?.body ?? P.length, nn = next.body ?? N.length;
-    const format = (m       ) => JSON.stringify([m.page, m.compat]);
+    // Une section peut finir plus bas ou plus haut : ses pages, elles, sont les mêmes.
+    const format = (m       ) => JSON.stringify([m.page, m.compat, (m.sections || []).map((x) => ({ ...x, last: 0 }))]);
     if (!prev || !pn || !nn || !byRank.length || !chunks.length || format(prev) !== format(next)) { renderAll(); return; }
     const list = hunks(P, N, pn, nn, (a, b) => Tables.faceOf(prev.tables?.[a]) === Tables.faceOf(next.tables?.[b]));
     // Presque tout est neuf : repartir de zéro coûte moins.
@@ -1647,8 +1660,9 @@
       const gone = Array.from(new Set(old.slice(h.from, h.to).map(top)));
       const mark = document.createComment("");
       if (gone.length) gone[0].before(mark);
-      else if (h.from) top(old[h.from - 1]).after(mark);
-      else top(old[0]).before(mark);
+      // Entre deux sections, chez celle où il est.
+      else if (h.from && (h.from === pn || chunkOf(old[h.from - 1])?.sect === sectAt(h.at))) top(old[h.from - 1]).after(mark);
+      else top(old[h.from]).before(mark);
       const into = chunkAt.get(mark.parentElement ) ;
       for (const c of [into, ...gone.map((el) => chunkAt.get(el.parentElement ) )]) hit.add(c);
       const frag = document.createDocumentFragment();
@@ -1673,6 +1687,7 @@
       if (num) num.textContent = String(n.number ?? "");
     }
     for (let k = 0; k < now.length; k++) if (now[k] !== old[k]) now[k].dataset.idx = String(k);
+    if (astray(nn)) { renderAll(); return; }
     changeById();
     // Ce qui change le dessin d'un paragraphe sans toucher à son texte.
     const odd = changesRedrawn();
@@ -1720,20 +1735,88 @@
   const sheets = $("sheets");
   const signLayer = $("marks");
   let ptPx = PT;
+  const inPt = (v        ) => `calc(var(--pt) * ${v})`;
   function pageSetup() {
     const pg = model?.page;
     paper.classList.toggle("pg", !!pg);
     ($("btnMarks")                     ).disabled = !pg;
-    if (!pg) { sheets.replaceChildren(); lnLayer.replaceChildren(); return; }
-    const u = (v        ) => `calc(var(--pt) * ${v})`;
-    paper.style.width = u(pg.width);
-    paper.style.padding = `${u(pg.top)} ${u(pg.right)} ${u(pg.bottom)} ${u(pg.left)}`;
-    document.documentElement.style.setProperty("--ml", u(pg.left));
-    document.documentElement.style.setProperty("--mt", u(pg.top));
-    document.documentElement.style.setProperty("--mr", u(pg.right));
-    document.documentElement.style.setProperty("--tab", u(model .compat?.tab ?? 36));
+    if (!pg) { sheets.replaceChildren(); sheetCss.length = 0; lnLayer.replaceChildren(); return; }
+    paper.style.width = inPt(paperWide());
+    paper.style.padding = `${inPt(sects()[0].page.top)} ${inPt(inset(pg) + pg.right)} ${inPt(pg.bottom)} ${inPt(inset(pg) + pg.left)}`;
+    document.documentElement.style.setProperty("--ml", inPt(pg.left));
+    document.documentElement.style.setProperty("--mt", inPt(pg.top));
+    document.documentElement.style.setProperty("--mr", inPt(pg.right));
+    document.documentElement.style.setProperty("--tab", inPt(model .compat?.tab ?? 36));
+    for (const c of chunks) seatChunk(c);
     fitPage(true);
   }
+
+  // ---- la page de chaque section
+  // Une section a son sens, son format et ses marges. Les feuilles se suivent de
+  // haut en bas, toutes centrées sur le même axe ; `#paper` a la largeur de la
+  // plus grande et les marges de la dernière section. Un morceau de texte n'en
+  // tient qu'une : ses marges de côté le mettent dans la sienne. Où est une
+  // feuille, et laquelle est à telle hauteur, ne se demande qu'ici (`leafAt`).
+  let sectsOf               = null, sectList            = [], wideNow = 0;
+  /** Les sections du document ; la seule, quand rien n'y coupe le texte. */
+  function sects()            {
+    if (sectsOf !== model) {
+      sectsOf = model;
+      sectList = model?.page ? (model.sections?.length ? model.sections : [{ last: Infinity, page: model.page }]) : [];
+      wideNow = Math.max(0, ...sectList.map((x) => x.page.width));
+    }
+    return sectList;
+  }
+  /** Rang de la section du paragraphe `idx`. */
+  function sectAt(idx        )         {
+    const list = sects();
+    let k = 0;
+    while (k < list.length - 1 && list[k].last < idx) k++;
+    return k;
+  }
+  const pageFor = (idx        )       => sects()[sectAt(idx)].page;
+  const pageOf = (c       )       => (sects()[c.sect] || sects()[sects().length - 1]).page;
+  /** Largeur du papier, et hauteur de la plus haute feuille, en points. */
+  const paperWide = () => (sects(), wideNow);
+  const paperHigh = () => Math.max(...sects().map((x) => x.page.height));
+  /** Où commence une feuille depuis le bord du papier, et la largeur de son texte, en points. */
+  const inset = (pg      ) => (paperWide() - pg.width) / 2;
+  const colOf = (pg      ) => pg.width - pg.left - pg.right;
+  /** Met un morceau entre les marges de sa section. */
+  function seatChunk(c       ) {
+    const pg = pageOf(c), base = model .page , st = c.el.style;
+    const left = inset(pg) + pg.left - inset(base) - base.left, right = inset(pg) + pg.right - inset(base) - base.right;
+    st.marginLeft = left ? inPt(left) : "";
+    st.marginRight = right ? inPt(right) : "";
+  }
+  const firstPara = (el         ) => (el.classList.contains("d-p") ? el                : el.querySelector             (".d-p"));
+  /** Un paragraphe du corps (il en a `body`) a changé de section sans changer de morceau. */
+  function astray(body        )          {
+    if (sects().length < 2) return false;
+    let k = 0;
+    const own = chunks.filter((c) => !c.end && c.el.firstElementChild);
+    return own.some((c, i) => {
+      const first = Number(firstPara(c.el)?.dataset.idx ?? k), next = own[i + 1] && firstPara(own[i + 1].el);
+      k = next ? Number(next.dataset.idx) : body;
+      return sectAt(first) !== c.sect || sectAt(k - 1) !== c.sect;
+    });
+  }
+  /** Les feuilles que donne la dernière coupe : leur haut, leur section, et le numéro que chacune porte. */
+  let leaves                                   = { tops: [0], of: [0] };
+  let folios           = ["1"];
+
+  function leaf(nth        )       {
+    const list = sects(), sect = Math.min(leaves.of[nth], list.length - 1), pg = list[sect].page;
+    return { nth, sect, pg, top: leaves.tops[nth], high: pg.height * ptPx };
+  }
+  /** Rang de la feuille où tombe la hauteur `y` ; l'intervalle qui la suit est à elle. */
+  function nthAt(y        )         {
+    const { tops } = leaves;
+    let lo = 0, hi = tops.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (tops[mid] <= y) lo = mid; else hi = mid - 1; }
+    return lo;
+  }
+  const leafAt = (y        ) => leaf(nthAt(y));
   // Zoom : `null` suit la largeur du panneau, « page » montre une feuille
   // entière ; sinon un pourcentage de la taille réelle (100 % = un point du
   // document vaut un point à l'écran).
@@ -1752,9 +1835,9 @@
     if (!pg) return false;
     const cs = getComputedStyle(scroller);
     const room = scroller.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    const wide = room / (pg.width * PT);
+    const wide = room / (paperWide() * PT);
     const next = holdPt || PT * (typeof zoom === "number" ? zoom / 100
-      : zoom ? clamp((scroller.clientHeight - GAP) / (pg.height * PT), 0.2, Math.max(0.2, Math.min(1.5, wide)))
+      : zoom ? clamp((scroller.clientHeight - GAP) / (paperHigh() * PT), 0.2, Math.max(0.2, Math.min(1.5, wide)))
       : clamp(wide, 0.4, 1.5));
     showZoom(next);
     const cw = scroller.clientWidth;
@@ -2281,7 +2364,7 @@
   document.body.classList.toggle("no-ruler", !ruled);
   const rulerBar = AtelierDocxRuler.mount($("ruler"), scroller, {
     move(mark, value) {
-      if (mark === "marginLeft" || mark === "marginRight") structural(async () => { await sendOp({ op: "page_margins", margins: { [mark === "marginLeft" ? "left" : "right"]: value } }); });
+      if (mark === "marginLeft" || mark === "marginRight") structural(async () => { const { idx } = rulerFace; await sendOp({ op: "page_margins", ...(idx === undefined ? {} : { paragraph: ref(idx) }), margins: { [mark === "marginLeft" ? "left" : "right"]: value } }); });
       else if (pageSel()) applyPara({ [mark]: value });
       else placeRuler();
     },
@@ -2290,12 +2373,15 @@
   /** Bord gauche de la feuille dans la vue, et taille d'un point. */
   const rulerAt = { x: 0, pt: 0 };
   /** Le paragraphe du curseur : sa cellule et ses retraits. */
-  let rulerFace                                                                                                            = {};
+  let rulerFace                                                                                                                          = {};
   function placeRuler(x = rulerAt.x, pt = ptPx) {
     rulerAt.x = x;
     rulerAt.pt = pt;
     const pg = model?.page, { td, para } = rulerFace;
-    if (ruled) rulerBar.show(pg ? { ...rulerAt, width: pg.width, left: pg.left, right: pg.right, cell: td && cellBox(td), para } : null);
+    if (!ruled) return;
+    // Elle suit la feuille du curseur : couchée, elle est plus large.
+    const own = pg && (rulerFace.idx === undefined ? pg : pageFor(rulerFace.idx)), side = own ? inset(own) : 0, box = td && cellBox(td);
+    rulerBar.show(own ? { x: x + side * pt, pt, width: own.width, left: own.left, right: own.right, cell: box && { at: box.at - side, wide: box.wide }, para } : null);
   }
   /** Où le texte d'une cellule commence, et sa largeur, en points : relus quand
    *  le curseur change de cellule, ou la page de taille (les marges d'une
@@ -2315,6 +2401,7 @@
   function aimRuler(sel     , c               ) {
     const idx = parasOf({ a: sel.a, b: sel.a })[0], p = model .paragraphs[idx], l = p?.look;
     rulerFace = !p ? {} : {
+      idx,
       td: p.cell ? paraNode(idx)?.closest             ("td,th") : null,
       para: locked() ? null : { left: l?.left ?? 0, first: l?.first ?? 0, right: l?.right ?? 0, mixed: !c || [c.left, c.first, c.right].includes(null) },
     };
@@ -2503,6 +2590,8 @@
 
 
 
+
+
   let chunks          = [];
   /** Élément de chaque paragraphe, par rang. */
   let byRank                = [];
@@ -2528,12 +2617,12 @@
   let passes = 0;
 
   const CHUNK_LINES = 120, CHUNK_BLOCKS = 64;
-  function newChunk()        {
+  function newChunk(sect = sects().length - 1)        {
     const el = document.createElement("div");
     // Un morceau neuf dort : ouvrir un manuscrit ne met en page que ce qu'on voit.
     const off = !!model?.page;
     el.className = off ? "d-k off" : "d-k";
-    const c        = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, cuts: [], gaps: [], hung: [], lap: false, seek: null, sent: new Map(), calm: "", form: "", plain: null, css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
+    const c        = { el, blocks: [], h: 0, add: 0, y: 0, top: 0, from: 0, exact: false, stale: false, loose: false, off, sect, cuts: [], gaps: [], hung: [], lap: false, seek: null, sent: new Map(), calm: "", form: "", plain: null, css: -1, tries: 0, line: 1, sheet: 0, marge: null, sig: "", signs: null };
     chunkAt.set(el, c);
     return c;
   }
@@ -2646,9 +2735,9 @@
   /** Hauteurs probables d'un morceau jamais mesuré, d'après la longueur de
    *  ses textes : assez justes pour la barre de défilement, le temps que la
    *  mesure passe. */
-  function guess(c       , pg      ) {
+  function guess(c       ) {
     const px = ptPx;
-    const wide = pg.width - pg.left - pg.right;
+    const wide = colOf(pageOf(c));
     const blocks          = [];
     let y = 0;
     /** Lignes probables d'un paragraphe large de `width` points : [avant, lignes, dernière en bas, après]. */
@@ -2794,15 +2883,15 @@
   }
   /** La feuille où la dernière coupe pose la ligne `line` du bloc `b`, en hauteurs du morceau sans ses intervalles, et son rang. */
   function sheetOf(c       , b        , line        )                              {
-    const pg = model .page , tall = pg.height * ptPx, stride = tall + GAP, bl = c.blocks[b];
+    const bl = c.blocks[b];
     let over = c.top, to = Infinity;
     for (const g of c.cuts) {
       if (g.b > b || (g.b === b && g.line > line)) { to = edgeOf(c, g) - (c.blocks[g.b].air?.find((x) => x[0] === g.line)?.[1] || 0); break; }
       over += g.h;
     }
     if (to === Infinity) { const g = chunks[chunks.indexOf(c) + 1]?.cuts[0]; if (g && !g.b && !g.line) to = c.h; }
-    const nth = Math.max(0, Math.floor((over + bl.at + (bl.lines[2 * line] ?? bl.before) + 0.5) / stride)), up = nth * stride - over;
-    return { nth, up, down: up + tall, from: up + pg.top * ptPx, to };
+    const { nth, pg, top, high } = leafAt(over + bl.at + (bl.lines[2 * line] ?? bl.before) + 0.5), up = top - over;
+    return { nth, up, down: up + high, from: up + pg.top * ptPx, to };
   }
   /** La feuille d'un objet qui compte sa hauteur depuis `p` ; `null` : il n'est
    *  pas dans le corps ; `undefined` : il n'y était pas à la dernière coupe, ou
@@ -2851,33 +2940,34 @@
    *  coupes, puis ses lignes et ce que les objets y prennent. */
   function keyOf(c       )         {
     c.form ||= [...Wrap.stays(c.el).map((x) => x.mark), "", ...c.blocks.map((bl) => `${bl.at.toFixed(1)},${bl.lines.length}`)].join(" ");
-    return [(c.top % (model .page .height * ptPx + GAP)).toFixed(1), ...c.cuts.map((g) => `${g.b},${g.line}`), "", c.form].join(" ");
+    return [(c.top - leafAt(c.top).top).toFixed(1), ...c.cuts.map((g) => `${g.b},${g.line}`), "", c.form].join(" ");
   }
   /** Les objets de ce morceau sont-ils à leur place, là où il est ? */
   const isCalm = (c       ) => !c.hung.some((s) => s.k !== undefined) || (c.exact && !c.seek && keyOf(c) === c.calm);
   /** Le temps de `run`, le document se coupe sans que l'écran le sache. */
   function unseen   (run         )    {
-    const shown = chunks.map((c) => ({ c, top: c.top, cuts: c.cuts, add: c.add })), was = due;
+    const shown = chunks.map((c) => ({ c, top: c.top, cuts: c.cuts, add: c.add })), was = due, had = leaves;
     try { return run(); } finally {
       for (const { c, ...at } of shown) Object.assign(c, at);
       due = was;
+      leaves = had;
     }
   }
   /** Un morceau n'a fait que changer de place : la recherche refaite par le
    *  calcul lui redonne-t-elle ce qu'il montre ? Son texte sans ses objets, coupé
    *  là où il est, dit leurs feuilles ; elles les laissent où ils sont. */
   function replay(c       , on          )          {
-    const plain = c.plain, pg = model .page ;
+    const plain = c.plain;
     if (!plain || c.stale || c.sent.size) return false;
     const now = { blocks: c.blocks, hung: c.hung, h: c.h };
     const first = unseen(() => {
       Object.assign(c, plain);
-      cutAll(pg, true);
+      cutAll(true);
       const got = hugged(c).map((s) => ({ el: s.el, at: sheetOf(c, s.b, s.line) }));
       Object.assign(c, now);
       return got;
     });
-    const from = Math.floor(c.top / (pg.height * ptPx + GAP)), top = (p             ) => blockAt.get(p)?.at || 0;
+    const from = nthAt(c.top), top = (p             ) => blockAt.get(p)?.at || 0;
     return first.length === on.length && first.every(({ at }, i) => at.nth - from === on[i])
       && !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => first.find((x) => x.el === el)?.at || sheetBy(c, el, p), top })
       && !Wrap.off(c.el, { pt: ptPx, sheet: (el, p) => sheetBy(c, el, p), top });
@@ -2897,7 +2987,7 @@
     const laid = Wrap.stays(c.el), key = keyOf(c);
     const rest = () => { c.seek = null; c.calm = key; return true; };
     if (!laid.length) return rest();
-    const stride = model .page .height * ptPx + GAP, first = Math.floor(c.top / stride);
+    const first = nthAt(c.top);
     const on = own.map((s) => sheetOf(c, s.b, s.line).nth - first), cuts = c.cuts.map((g)                   => [g.b, g.line]);
     const again = () => { c.exact = false; c.lap = true; return false; };
     const over = (s      ) => { c.sent.clear(); for (const bl of c.blocks) delete bl.sent; s.tried.clear(); s.past = []; s.known = 0; s.top = c.top; return again(); };
@@ -2962,8 +3052,8 @@
       if (!bl || !last || moved || c.end) continue;
       const k = chunks.indexOf(c), next = chunks[k + 1], prev = chunks[k - 1];
       const under = bl.at + band.b - (last.at + last.h);
-      if (under > 1 && next && !next.end) take(next, under, true);
-      else if (band.over > 1 && prev && bl === c.blocks[0]) take(prev, band.over, false);
+      if (under > 1 && next && !next.end && next.sect === c.sect) take(next, under, true);
+      else if (band.over > 1 && prev && prev.sect === c.sect && bl === c.blocks[0]) take(prev, band.over, false);
     }
     return moved;
   }
@@ -3149,8 +3239,9 @@
     let half = kids.length >> 1;
     while (half < kids.length && (/\bd-(ex|fr|gap)\b/.test(kids[half - 1].className) || held.has(half))) half++;
     if (half >= kids.length) return;
-    const n = newChunk();
+    const n = newChunk(c.sect);
     n.el.append(...kids.slice(half));
+    seatChunk(n);
     c.el.after(n.el);
     chunks.splice(chunks.indexOf(c) + 1, 0, n);
     soon(n);
@@ -3161,18 +3252,22 @@
   // ---- couper
   /** Recoupe tout le document, par le calcul : la place de chaque morceau et ses
    *  coupures. `quiet` : pour voir, sans rien écrire dans la page. */
-  function cutAll(pg      , quiet = false) {
+  function cutAll(quiet = false) {
     due = false;
-    const px = ptPx;
+    const px = ptPx, list = sects(), old = (model .compat?.mode ?? 15) < 15;
     const flow          = [];
-    let y = pg.top * px;
+    let y = list[0].page.top * px;
     for (const c of chunks) {
       c.y = y;
       c.from = flow.length;
-      for (const bl of c.blocks) { bl.y = y + bl.at; flow.push(bl); }
+      for (const bl of c.blocks) { bl.y = y + bl.at; bl.sect = c.sect; flow.push(bl); }
       y += c.h;
     }
-    const got = AtelierDocxPages.cut(flow, { height: pg.height * px, gap: GAP, top: pg.top * px, bottom: pg.bottom * px, old: (model .compat?.mode ?? 15) < 15 }, y);
+    const got = AtelierDocxPages.cut(flow, list.map(({ page: pg, start }, k) => ({
+      height: pg.height * px, gap: GAP, top: pg.top * px, bottom: pg.bottom * px, old,
+      // Comme Word : à la suite sur la même feuille, si le papier est le même.
+      join: k > 0 && start === "continuous" && pg.width === list[k - 1].page.width && pg.height === list[k - 1].page.height,
+    })), y);
     let i = 0, sum = 0;
     for (const c of chunks) {
       const end = c.from + c.blocks.length;
@@ -3187,19 +3282,22 @@
       sum += c.add;
       if (c.off && !quiet) doze(c);
     }
+    leaves = { tops: got.tops, of: got.of };
     if (quiet) return;
     pageCount = got.pages;
-    const ln = pg.line_numbers;
-    if (!ln) return;
+    folios = AtelierDocxPage.folios(got.of, list);
+    if (!list.some((x) => x.page.line_numbers)) return;
     // Numéro de la première ligne de chaque morceau.
-    const stride = pg.height * px + GAP;
-    let n = ln.start, sheet = 0;
+    let n = 0, sheet = 0, sect = -1, begun = false;
     for (const c of chunks) {
+      const ln = pageOf(c).line_numbers;
+      if (ln && c.sect !== sect && (!begun || ln.restart === "newSection")) { n = ln.start; begun = true; }
+      sect = c.sect;
       c.line = n;
       c.sheet = sheet;
-      eachLine(c, (bl, at) => {
+      if (ln) eachLine(c, (bl, at) => {
         if (!bl.num) return;
-        const p = Math.floor(at / stride);
+        const p = nthAt(at);
         if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
         n++;
       });
@@ -3208,9 +3306,9 @@
   /** Coupe le document, et cherche la feuille des objets éveillés, du haut vers
    *  le bas : plus bas, la réponse dépend de celles d'au-dessus. Ceux qui dorment
    *  attendent `hunt`. */
-  function recut(pg      ) {
+  function recut() {
     for (let k = 0; k < 4 && (due || !k); k++) {
-      if (due) cutAll(pg);
+      if (due) cutAll();
       for (const c of chunks) if (!c.off && !restless(c)) break;
     }
   }
@@ -3249,7 +3347,7 @@
 
   /** Les paragraphes du corps entre deux hauteurs de la page, avec leurs lignes. Un tableau y fait un mur. */
   function bodyRows(from        , to        )            {
-    const pg = model .page , stride = pg.height * ptPx + GAP, out            = [];
+    const out            = [];
     for (const c of chunks) {
       if (c.end || c.top > to || c.top + c.h + c.add < from) continue;
       let own                 = null;
@@ -3258,7 +3356,7 @@
         if (el !== own) {
           own = el;
           // En tête d'une feuille, l'espace avant ne compte plus.
-          const head = Math.floor(top / stride) * stride + pg.top * ptPx;
+          const on = leafAt(top), head = on.top + on.pg.top * ptPx;
           out.push(bl.row ? { idx: -1, top, lines: [], wall: true } : { idx, top: Math.max(head, pageY(c, bl.at)), lines: [], dead: figGone(idx) });
         }
         out[out.length - 1].lines.push(top, bottom);
@@ -3552,7 +3650,7 @@
 
   // ---- la vue
   /** Marge éveillée au-dessus et au-dessous de la vue. Un court document reste entier à l'écran. */
-  const reach = () => (chunks.length <= 6 ? Infinity : tight ? scroller.clientHeight / 2 : Math.max(1.25 * scroller.clientHeight, 3 * model .page .height * ptPx));
+  const reach = () => (chunks.length <= 6 ? Infinity : tight ? scroller.clientHeight / 2 : Math.max(1.25 * scroller.clientHeight, 3 * paperHigh() * ptPx));
   /** Haut et bas de la vue, dans la page à son échelle de mise en page. */
   function viewSpan()                   {
     const k = kNow(), top = scroller.getBoundingClientRect().top - paper.getBoundingClientRect().top;
@@ -3611,7 +3709,7 @@
     for (const c of all) measure(c);
   }
   /** Mesure, coupe et habille ce dont la vue a besoin, jusqu'à ce que plus rien ne bouge. */
-  function settle(pg      , far = reach()) {
+  function settle(far = reach()) {
     const s = getSelection();
     const keep = s && s.rangeCount && paper.contains(s.anchorNode) ? readSel() : null;
     const ends = keep ? [byRank[keep.a.idx], byRank[keep.b.idx]] : [];
@@ -3619,7 +3717,7 @@
     const hurt = (p         ) => { if (ends.includes(p               )) jolt = true; };
     const home = place && place.idx !== null ? byRank[rankOf(place)] : null;
     for (let turn = 0; turn < 12; turn++) {
-      recut(pg);
+      recut();
       const near = wanted(far, home), on = Array.from(near);
       let more = false;
       // Éveillé mais pas remesuré, un morceau n'a plus sa hauteur calculée : au-dessus
@@ -3631,7 +3729,7 @@
         if (!raw.length) break;
         runLap(raw, hurt);
         for (const c of raw) if (gather(c)) more = came = true;
-        recut(pg);
+        recut();
       }
       const worn = on.filter((c) => dress(c, hurt) || c.gaps.some((g) => g.see));
       for (const c of worn) if (!fits(c)) more = true;
@@ -3649,19 +3747,18 @@
    *  ligne affichée du corps, comme `w:lnNumType`, et un trait par feuille le
    *  long d'un paragraphe retouché (d'un seul tenant, il traversait le saut de
    *  page, 2026-11-16). */
-  function decorate(c       , pg      ) {
-    const ln = pg.line_numbers;
-    const stride = pg.height * ptPx + GAP;
+  function decorate(c       ) {
+    const pg = pageOf(c), ln = pg.line_numbers, side = inset(pg);
     const size = (ln?.size || 10) * ptPx;
-    const x = ln ? ((pg.left - ln.distance) * ptPx).toFixed(2) : "";
+    const x = ln ? ((side + pg.left - ln.distance) * ptPx).toFixed(2) : "";
     let n = c.line, sheet = c.sheet, html = "";
     let bar                                                                                = null;
     const close = () => {
-      if (bar) html += `<i style="top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.ink)}"></i>`;
+      if (bar) html += `<i style="${side ? `left:${(side * ptPx + 12).toFixed(2)}px;` : ""}top:${bar.top.toFixed(2)}px;height:${(bar.bottom - bar.top).toFixed(2)}px;background:${esc(bar.ink)}"></i>`;
       bar = null;
     };
     eachLine(c, (bl, top, bottom) => {
-      const p = Math.floor(top / stride);
+      const p = nthAt(top);
       if (bar && bar.bl === bl && bar.sheet === p) bar.bottom = bottom;
       else {
         close();
@@ -3689,9 +3786,9 @@
     c.marge.innerHTML = html;
   }
   /** Tout ce qui se dessine autour du texte éveillé. */
-  function trim(pg      , on                 ) {
-    for (const c of on) if (!c.off) { loadFigures(c.el); placePageShapes(pg, [c.el]); decorate(c, pg); }
-    const font = pg.line_numbers?.font;
+  function trim(on                 ) {
+    for (const c of on) if (!c.off) { loadFigures(c.el); placePageShapes([c.el]); decorate(c); }
+    const font = sects().find((x) => x.page.line_numbers)?.page.line_numbers .font;
     if (font) lnLayer.style.fontFamily = `"${font}", "Times New Roman", serif`;
     drawSigns();
     fillSheets();
@@ -3837,7 +3934,7 @@
     // coupe attend que la page revienne à l'écran.
     if (!scroller.clientWidth || !paper.offsetWidth) { laidOutHidden = true; return; }
     laidOutHidden = false;
-    for (const c of chunks) if (!c.blocks.length) guess(c, pg);
+    for (const c of chunks) if (!c.blocks.length) guess(c);
     // Sans repère, la ligne du haut de la vue garde sa place.
     holdPlace(true);
     if (place && place.from !== undefined) {
@@ -3846,12 +3943,12 @@
       place.fix += d;
       place.from = scroller.scrollTop;
     }
-    settle(pg);
+    settle();
     passes++;
     followPaper();
-    drawSheets(pg);
-    placePageShapes(pg, pinned);
-    trim(pg, chunks);
+    drawSheets();
+    placePageShapes(pinned.filter((z) => !z.hidden));
+    trim(chunks);
     restorePlace();
     placeCards();
     spy();
@@ -3881,8 +3978,8 @@
           wake(c);
           if (c.exact) dress(c, () => undefined); else c.el.style.height = `${c.h + c.add}px`;
         }
-        trim(pg, news);
-      } else if (news.every((c) => c.exact)) { settle(pg, far); trim(pg, news); }
+        trim(news);
+      } else if (news.every((c) => c.exact)) { settle(far); trim(news); }
       else layoutPages();
       figQueue();
       paintNotes();
@@ -3893,19 +3990,19 @@
   }
   /** Réveille et mesure un passage où qu'il soit : avant de lire sa place, ou d'y aller. */
   function attend(n                         ) {
-    const c = chunkOf(n), pg = model?.page;
-    if (!c || !pg || laidOutHidden || stretch) return;
+    const c = chunkOf(n);
+    if (!c || laidOutHidden || stretch) return;
     // Assez longtemps pour y arriver ; ensuite la vue le garde.
     extra.set(c, performance.now() + 1200);
-    if (c.off || !c.exact) { if (c.exact) { settle(pg); trim(pg, [c]); } else layoutPages(); }
+    if (c.off || !c.exact) { if (c.exact) { settle(); trim([c]); } else layoutPages(); }
   }
   /** Le paragraphe est-il à l'écran, mesurable tel quel ? */
   const awake = (el                            ) => !!el && !chunkOf(el)?.off;
   /** Cadre d'un passage qui dort, par le calcul : la colonne du texte, à sa
    *  hauteur dans la page. `whole` : celui du paragraphe entier. */
   function farRect(el             , whole = false)                 {
-    const c = chunkOf(el), pg = model?.page;
-    if (!c || !pg) return null;
+    const c = chunkOf(el);
+    if (!c) return null;
     const p = el.closest             (".d-p");
     // Dans un tableau, le bloc est la rangée : la place du paragraphe est notée à part.
     const own = p && blockAt.get(p);
@@ -3913,8 +4010,8 @@
     const bl = own || (p && blockAt.get(p.closest("tr,.d-fr") || p));
     const at = s ? s[0] * ptPx / s[2] : bl?.at, h = s ? s[1] * ptPx / s[2] : bl?.h;
     if (at === undefined || !h) return null;
-    const o = paper.getBoundingClientRect(), k = kNow();
-    return new DOMRect(o.left + pg.left * ptPx * k, o.top + pageY(c, at) * k, (pg.width - pg.left - pg.right) * ptPx * k, h * k);
+    const o = paper.getBoundingClientRect(), k = kNow(), pg = pageOf(c);
+    return new DOMRect(o.left + (inset(pg) + pg.left) * ptPx * k, o.top + pageY(c, at) * k, colOf(pg) * ptPx * k, h * k);
   }
 
   // ---- mesurer en fond
@@ -3928,10 +4025,10 @@
   /** Trouve la feuille des objets endormis, un morceau après l'autre, du haut
    *  vers le bas : une réponse déplace tout ce qui la suit. Le document s'y coupe
    *  à part, et l'écran n'en voit que la fin. Vrai s'il en reste. */
-  function hunt(pg      , t0        )          {
+  function hunt(t0        )          {
     let moved = due, more = false;
     unseen(() => {
-      cutAll(pg, true);
+      cutAll(true);
       for (let done = 0, came = false, k = 0; k < chunks.length && !came; k++) {
         const c = chunks[k];
         if (isCalm(c)) continue;
@@ -3946,7 +4043,7 @@
             moved = true;
             came = gather(c);
           }
-          cutAll(pg, true);
+          cutAll(true);
         }
         doze(c, h);
       }
@@ -3980,7 +4077,7 @@
     }
     if (n < left.length) wait = 16;
     // Chercher la feuille des objets prend plus longtemps : une pause dans la frappe l'attend.
-    else if (chunks.some((c) => !isCalm(c))) wait = did ? 16 : t0 - editedAt < 300 ? 120 : hunt(model.page, t0) ? 16 : 0;
+    else if (chunks.some((c) => !isCalm(c))) wait = did ? 16 : t0 - editedAt < 300 ? 120 : hunt(t0) ? 16 : 0;
     if (scroller.scrollTop !== at) scroller.scrollTop = at;
     if (wait) later(wait);
     // Les vraies hauteurs déplacent des sauts de page : ce qu'on regarde reste
@@ -3989,11 +4086,11 @@
   }
 
   // ---- feuilles
-  /** Champs PAGE et NUMPAGES d'un en-tête ou d'un pied : le numéro de la feuille. */
-  function pageFields(zone             , n        , pages        ) {
+  /** Champs PAGE, NUMPAGES et SECTIONPAGES d'un en-tête ou d'un pied sur la feuille de rang `nth`. */
+  function pageFields(zone             , nth        ) {
     for (const f of Array.from(zone.querySelectorAll("[data-field]"))                 ) {
       const kind = f.dataset.field;
-      const text = kind === "page" ? String(n) : kind === "numpages" || kind === "sectionpages" ? String(pages) : null;
+      const text = kind === "page" ? folios[nth] : kind === "numpages" ? String(pageCount) : kind === "sectionpages" ? String(leaves.of.filter((x) => x === leaves.of[nth]).length) : null;
       if (text !== null && f.textContent !== text) f.textContent = text;
     }
   }
@@ -4021,62 +4118,89 @@
     return out;
   }
   /** Tableaux dont l'en-tête se répète, par feuille, parmi les morceaux éveillés. */
-  function headsBySheet(stride        )                                {
+  function headsBySheet()                                {
     const out = new Map                          ();
     for (const c of chunks) if (!c.off) for (const g of c.cuts) if (g.head) {
       const bl = c.blocks[g.b];
-      out.set(Math.floor((pageY(c, bl.at) - g.head + 1) / stride), bl.el.closest("table") );
+      out.set(nthAt(pageY(c, bl.at) - g.head + 1), bl.el.closest("table") );
     }
     return out;
   }
   /** Feuilles remplies (en-tête et pied de page, en-tête de tableau), et ce qu'elles montrent. */
   const filled = new Map                     ();
   let pinned                = [];
-  let zoneSig = "", sheetSig = "";
+  /** L'histoire que montre un en-tête ou un pied, la feuille où il s'écrit et sa hauteur sur elle. */
+  const zoneIds = new WeakMap                 ();
+  let zoneSpots = new Map                                         ();
+  /** Compte de ce qui change les en-têtes et les pieds. */
+  let zoneSig = "", zoneEra = 0;
+  /** Ce qui place chaque feuille. */
+  const sheetCss           = [];
+  /** Cette section montre-t-elle cet en-tête ou ce pied ? */
+  function shows(sect        , z             )          {
+    const own = model .sections?.length ? sects()[sect] : null, id = zoneIds.get(z);
+    return !own || own.header === id || own.footer === id;
+  }
+  /** Hauteur d'un en-tête ou d'un pied sur une feuille. */
+  const zoneTop = (z             , { pg, high }      ) => (z.classList.contains("d-ftr") ? high - pg.footer * ptPx - z.offsetHeight : pg.header * ptPx);
   /** Feuilles derrière le texte. Leurs en-têtes et pieds ne se remplissent que près de la vue. */
-  function drawSheets(pg      ) {
-    const pt = ptPx, pageH = pg.height * pt, stride = pageH + GAP;
-    const min = `${pageCount * stride - GAP}px`;
+  function drawSheets() {
+    const end = leaf(pageCount - 1), many = sects().length > 1, w = paper.offsetWidth;
+    const min = `${end.top + end.high}px`;
     if (paper.style.minHeight !== min) paper.style.minHeight = min;
+    const sides = (pg      , from = 0) => `--ml:${inPt(from + pg.left)};--mr:${inPt(from + pg.right)};--mt:${inPt(pg.top)}`;
     pinned = Array.from(paper.querySelectorAll             (":scope > .d-zone.pinned"));
-    for (const z of pinned) { loadFigures(z); pageFields(z, 1, pageCount); }
-    arrange(pinned.map((el) => ({ el, page: () => wrapPage(null) })));
+    zoneSpots = new Map();
     for (const z of pinned) {
-      const top = z.classList.contains("d-ftr") ? `${pageH - pg.footer * pt - z.offsetHeight}px` : `${pg.header * pt}px`;
+      // Le vrai, qu'on peut modifier, est sur la première feuille qui le montre.
+      const nth = leaves.of.findIndex((x) => shows(x, z));
+      if (z.hidden !== nth < 0) z.hidden = nth < 0;
+      if (nth < 0) continue;
+      zoneSpots.set(z, { nth, y: 0 });
+      if (many) { const { pg } = leaf(nth); for (const x of sides(pg, inset(pg)).split(";")) { const [key, v] = x.split(/:(.*)/s); if (z.style.getPropertyValue(key) !== v) z.style.setProperty(key, v); } }
+      loadFigures(z);
+      pageFields(z, nth);
+    }
+    arrange(Array.from(zoneSpots.keys(), (el) => ({ el, page: () => wrapPage(null) })));
+    for (const [z, spot] of zoneSpots) {
+      const on = leaf(spot.nth), top = `${on.top + (spot.y = zoneTop(z, on))}px`;
       if (z.style.top !== top) z.style.top = top;
     }
-    zoneSig = `${pageCount}|${pinned.map((z) => z.outerHTML).join("")}`;
-    const w = paper.offsetWidth, sig = `${stride}|${w}`;
+    const sig = `${pageCount}|${pinned.map((z) => z.outerHTML).join("")}`;
+    if (sig !== zoneSig) { zoneSig = sig; zoneEra++; }
     while (sheets.childElementCount > pageCount) { filled.delete(sheets.lastElementChild               ); sheets.lastElementChild .remove(); }
-    const from = sig === sheetSig ? sheets.childElementCount : 0;
-    sheetSig = sig;
-    for (let k = from; k < pageCount; k++) {
+    sheetCss.length = Math.min(sheetCss.length, sheets.childElementCount);
+    for (let k = 0; k < pageCount; k++) {
+      const { pg, top, high } = leaf(k), side = inset(pg);
+      const css = `left:${side * ptPx}px;top:${top}px;width:${side ? pg.width * ptPx : w}px;height:${high}px${many ? `;${sides(pg)}` : ""}`;
+      if (sheetCss[k] === css) continue;
       let sh = sheets.children[k]                           ;
       if (!sh) { sh = document.createElement("div"); sh.className = "sheet"; sheets.appendChild(sh); }
-      sh.style.cssText = `left:0;top:${k * stride}px;width:${w}px;height:${pageH}px`;
+      sh.style.cssText = sheetCss[k] = css;
     }
   }
   function fillSheets() {
-    const pg = model?.page;
-    if (!pg || !sheets.childElementCount) return;
-    const stride = pg.height * ptPx + GAP, far = reach();
+    if (!model?.page || !sheets.childElementCount) return;
+    const far = reach(), last = sheets.childElementCount - 1;
     const [a, b] = viewSpan();
-    const from = far === Infinity ? 0 : Math.max(0, Math.floor((a - far) / stride));
-    const to = far === Infinity ? sheets.childElementCount - 1 : Math.min(sheets.childElementCount - 1, Math.floor((b + far) / stride));
-    const near = new Set         (), fresh                = [], edges                = [];
-    const heads = headsBySheet(stride);
-    // La première feuille porte les vrais, qu'on peut modifier.
-    for (let k = Math.max(1, from); (pinned.length || heads.size) && k <= to; k++) {
+    const from = far === Infinity ? 0 : nthAt(a - far), to = far === Infinity ? last : Math.min(last, nthAt(b + far));
+    const near = new Set         (), fresh                = [], edges                = [], moved                        = [];
+    const heads = headsBySheet();
+    for (let k = from; k <= to; k++) {
+      const on = leaf(k), own = pinned.filter((z) => zoneSpots.has(z) && zoneSpots.get(z) .nth !== k && shows(on.sect, z));
+      const table = heads.get(k), head = table && headCopy(table);
+      if (!own.length && !head) continue;
       const sh = sheets.children[k]               ;
       near.add(sh);
-      const table = heads.get(k), head = table && headCopy(table);
-      const sig = head ? `${zoneSig}|${ptPx}|${head.sig}` : zoneSig;
+      const sig = `${zoneEra}|${on.sect}|${folios[k]}|${head ? `${ptPx}|${head.sig}` : ""}`;
       if (filled.get(sh) === sig) continue;
       filled.set(sh, sig);
-      sh.replaceChildren(...pinned.map((z) => {
-        const c = copyOf(z), own = z.querySelectorAll             ("[data-tabs]");
-        pageFields(c, k + 1, pageCount);
-        c.querySelectorAll             ("[data-tabs]").forEach((p, n) => Tabs.adopt(p, own[n]));
+      sh.replaceChildren(...own.map((z) => {
+        const c = copyOf(z), tabbed = z.querySelectorAll             ("[data-tabs]"), { nth, y } = zoneSpots.get(z) ;
+        c.style.cssText = `top:${y}px`;
+        if (leaves.of[nth] !== on.sect) moved.push([c, on]);
+        pageFields(c, k);
+        c.querySelectorAll             ("[data-tabs]").forEach((p, n) => Tabs.adopt(p, tabbed[n]));
         edges.push(c);
         return c;
       }));
@@ -4084,6 +4208,9 @@
     }
     // Un numéro de page n'a pas la largeur de celui d'à côté : le taquet qui le tient bouge.
     seatTabs(edges);
+    // D'une feuille à l'autre, un pied peut se replier et ne plus avoir sa hauteur.
+    const tops = moved.map(([c, on]) => zoneTop(c, on));
+    moved.forEach(([c], k) => { c.style.top = `${tops[k]}px`; });
     // Un tableau commence un demi-filet au-dessus de sa première rangée : sans
     // lui, le bas de l'en-tête tombe juste sur le haut de la rangée qui suit.
     const over = fresh.map((el) => el.querySelector("tr") .getBoundingClientRect().top - el.getBoundingClientRect().top);
@@ -4133,7 +4260,7 @@
     }
     if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02 && (!tr || colsOf(tr, 0) === cols)) {
       const bar = (el             ) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
-      if (bar(next) !== bar(old)) decorate(c, model .page );
+      if (bar(next) !== bar(old)) decorate(c);
       drawSigns();
       c.stale = true;
       later(400);
@@ -4545,7 +4672,7 @@
   }
   /** Champs de position des retouches qui visent un passage d'un paragraphe. */
   const POS_OF                           = {
-    insert: ["at"], insert_runs: ["at"], insert_toc: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"],
+    insert: ["at"], insert_runs: ["at"], insert_toc: ["at"], insert_note: ["at"], insert_image: ["at"], insert_images: ["at"], insert_table: ["at"], insert_math: ["at"], split: ["at"], page_break: ["at"],
     replace_range: ["start", "end"], comment_range: ["start", "end"], format_range: ["start", "end"], link: ["start", "end"],
   };
   /** Retouches qui visent un paragraphe entier (texte indifférent). */
@@ -4789,14 +4916,16 @@
   /** `m` avec ces paragraphes, dont la suite (dès `from`) a avancé de `d`, et
    *  ses tableaux de `tables` : les rangs que citent suivis et commentaires
    *  avancent avec elle. */
-  function withParas(m       , paragraphs        , from        , d        , story        , tables = 0)        {
+  function withParas(m       , paragraphs        , from        , d        , story        , tables = 0, edge = 1)        {
     for (let k = from; k < paragraphs.length; k++) if ((paragraphs[k].story || "") === story) paragraphs[k] = movedPara(paragraphs[k], d, tables);
     if (story) return { ...m, paragraphs };
     const move =                                   (c   )    => {
       const to = c.paragraph && movedRef(c.paragraph, { from: from - d, by: d });
       return to === c.paragraph ? c : { ...c, paragraph: to };
     };
-    return { ...m, paragraphs, changes: m.changes.map(move), comments: m.comments.map(move), body: m.body !== undefined ? m.body + d : m.body };
+    // `edge` : ce qui s'ajoute au bout d'une section est à elle (1), ou à la suivante (0).
+    const sections = m.sections?.map((x) => (x.last >= from - d - edge ? { ...x, last: x.last + d } : x));
+    return { ...m, paragraphs, changes: m.changes.map(move), comments: m.comments.map(move), body: m.body !== undefined ? m.body + d : m.body, ...(sections && { sections }) };
   }
 
   /** Frappe ou effacement : [s, e) remplacé par `w`. En suivi, le texte
@@ -4927,13 +5056,15 @@
   }
 
   // ---- un objet montré avant d'être posé
+  /** Un tableau neuf prend la largeur du texte où il se pose ; la base la dit pour la dernière section. */
+  const newTable = (neu                                 , idx        ) => ({ ...neu, width: neu.width + (model .page ? colOf(pageFor(idx)) - colOf(model .page) : 0) });
   /** Un document avec un objet de plus, et où cet objet commence. */
 
   /** `m` avec un tableau vide là où la base le poserait (table_edit.rs) :
    *  devant le paragraphe, après lui, ou entre ses deux moitiés. `null` : dans
    *  une cellule ou une note, on n'en montre pas d'avance. */
   function withTable(m       , { idx, off }     , { rows, cols }           )              {
-    const neu = m.new_table, p = m.paragraphs[idx];
+    const neu = m.new_table && newTable(m.new_table, idx), p = m.paragraphs[idx];
     if (!neu || !p || p.cell || p.story) return null;
     const len = cp(p.text), inside = off > 0 && off < len;
     if (inside) m = applySplit(m, { k: "split", idx: idx++, s: off, e: off, w: "", expect: p.text, tracked });
@@ -4949,7 +5080,7 @@
       grid: Array(cols).fill(neu.width / cols), indent: neu.indent || undefined, looks: [{ top: line, right: line, bottom: line, left: line, pad: [0, 5.4, 0, 5.4] }],
       rows: Array.from({ length: rows }, () => ({ cells: Array.from({ length: cols }, () => ({})) })),
     });
-    return { next: { ...withParas(m, paragraphs.concat(P.slice(at)), from, from - at, "", 1), tables }, at: { idx: first, off: 0 }, table: true };
+    return { next: { ...withParas(m, paragraphs.concat(P.slice(at)), from, from - at, "", 1, before ? 0 : 1), tables }, at: { idx: first, off: 0 }, table: true };
   }
   /** `m` avec cette équation à la place d'un passage d'un seul paragraphe. */
   function withEquation(m       , { a, b }     , { latex, display, tag }                                                   )              {
@@ -5372,6 +5503,16 @@
     status(of === "contents" ? `Cette table suit les titres : ${FOLLOW} sur une ligne pour aller au sien` : `Cette liste suit les légendes : ${FOLLOW} sur une ligne pour aller à la sienne`);
     return true;
   }
+  /** Le paragraphe `idx` ne fait que finir une page couchée, haut d'un point (`sections.rs`). Dès
+   *  qu'on y écrit, la base en fait un paragraphe comme les autres : l'écran l'attend. */
+  const thin = (idx        ) => { const p = model .paragraphs[idx]; return !p.text && !p.story && (p.mark?.size ?? 12) <= 1 && sects().length > 1 && sects()[sectAt(idx)].last === idx; };
+  function fillThin(idx        , text        ) {
+    structural(async () => {
+      const op = text === "\n" ? { op: "split", paragraph: ref(idx), at: 0 } : { op: "insert", paragraph: ref(idx), at: 0, with: text };
+      const pos = text === "\n" ? { idx: idx + 1, off: 0 } : { idx, off: cp(text) };
+      if (await sendOp(op, samePlace({ a: pos, b: pos }))) followCaret();
+    });
+  }
   function typeText(text        ) {
     if (opened()) { document.execCommand("insertText", false, text); return; }
     if (waits(() => typeText(text))) return;
@@ -5390,6 +5531,7 @@
       structural(() => replaceSel(sel, text.replace(/\n/g, "\v")));
       return;
     }
+    if (thin(sel.a.idx)) { fillThin(sel.a.idx, text); return; }
     const props = wishAt(sel.a);
     wish = null;
     textEdit(sel.a.idx, sel.a.off, sel.a.off, text, false, props);
@@ -5754,6 +5896,7 @@
     }
     const { idx, off } = sel.a;
     const p = model.paragraphs[idx];
+    if (thin(idx)) { fillThin(idx, "\n"); return; }
     // Sur un élément vide : un niveau de moins, puis la fin de la liste.
     if (p.num && !virtualText(idx) && (p.heading ?? null) === null) { setList(p.num.level > 0 ? "out" : "off", sel); return; }
     const look = typedFmt(sel.a);
@@ -5992,6 +6135,7 @@
       if (sel && tocOwns(sel)) { e.preventDefault(); return; }
       if (sel) setCaret(sel.a, sel.b);
     }
+    if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && !e.isComposing) { e.preventDefault(); if (!locked()) pageBreak(); return; }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); undo(e.shiftKey); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); undo(true); return; }
     if (mod && !e.altKey && ["b", "i", "u"].includes(e.key.toLowerCase())) {
@@ -6711,6 +6855,7 @@
     ${drop("btnLine", "far5", "Interligne et espacement", ic("leading"))}
     <span class="vs far8"></span>
     ${drop("btnInsert", "far8", "Insérer", ic("plus"))}
+    <button class="dd far8" id="ddPage" aria-label="Page" aria-haspopup="menu" data-tooltip="Orientation, marges, saut de page"><span>Page</span>${ic("down", 12)}</button>
     <button class="ib far2" id="btnMarks" aria-label="Marques de mise en forme" aria-pressed="false" data-tooltip="Marques de mise en forme : espaces, tabulations, sauts, fins de paragraphe (${MARKS_KEYS})">${ic("pilcrow")}</button>
     <span class="vs tbl"></span>
     <button class="dd tbl" id="ddTable" aria-label="Tableau" aria-haspopup="menu" data-tooltip="Lignes et colonnes du tableau"><span class="alt">${ic("table")}</span><span>Tableau</span>${ic("down", 12)}</button>
@@ -7223,11 +7368,11 @@
   // le geste, et montrent sa place.
   const Nest = AtelierDocxNest.mount({
     scroller, layer: Carry.layer, pass: () => passes, rows: bodyRows,
-    page: () => {
-      const pg = model .page , k = ptPx;
+    page: (y) => {
+      const { pg, top, high } = leafAt(y), k = ptPx, side = inset(pg);
       return {
-        pt: k, left: pg.left * k, width: (pg.width - pg.left - pg.right) * k, top: pg.top * k, bottom: (pg.height - pg.bottom) * k,
-        high: pg.height * k, wide: pg.width * k, stride: pg.height * k + GAP,
+        pt: k, from: top, side: side * k, left: (side + pg.left) * k, width: colOf(pg) * k, top: pg.top * k, bottom: (pg.height - pg.bottom) * k,
+        high, wide: pg.width * k,
       };
     },
     origin: () => paper.getBoundingClientRect(),
@@ -7310,7 +7455,7 @@
     copy: copyOf,
     pt: () => ptPx,
     room: (table) => {
-      const neu = model .new_table, box = table.parentElement , cs = getComputedStyle(box);
+      const box = table.parentElement , cs = getComputedStyle(box), neu = model .new_table && newTable(model .new_table, Number(firstPara(table)?.dataset.idx) || 0);
       return neu && box.classList.contains("d-k") ? [neu.indent, neu.indent + neu.width]
         : [0, (box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / ptPx];
     },
@@ -7437,7 +7582,7 @@
     if (!Carry.busy()) {
       hideBubble();
       closeMenu();
-      const load = () => Pictures.read(dropped), half = figRoomy() / 2;
+      const load = () => Pictures.read(dropped), half = figRoomy(readSel()?.a.idx ?? 0) / 2;
       Carry.lift({
         home: (x, y) => homeAt(x, y), places: (home) => places(home, -1, -1), drop: (at) => addPictures(load, atPlace(at)),
         // Une seule peut entrer dans le texte ; sa forme ne se sait qu'une fois lâchée.
@@ -7528,6 +7673,49 @@
     });
   }
   tool("btnInsert", (at) => showMenu(at, insertItems(), false, 244));
+
+  // ---- la page : son sens, ses marges, ses sauts (docx_page.ts)
+  const PageUi = AtelierDocxPage.mount({
+    track, locked, hint, pageBreak,
+    model: () => model,
+    selection: () => readSel(),
+    icon: (name, size) => ic(name, size),
+    closeMenu: () => closeMenu(),
+    setup: setupPages,
+  });
+  tool("ddPage", (at) => showMenu(at, PageUi.items(), false, 248));
+  /** Tourne les pages de `scope`, ou change leurs marges ; le curseur reste sur son texte. */
+  function setupPages(scope                                     , ask                                                           ) {
+    const to = scope.to === undefined ? null : track(scope.to), from = scope.from === undefined ? null : track(scope.from);
+    structural(async () => {
+      const sel = readSel(), first = from?.();
+      if (!model) return;
+      if (scope.fresh && first !== undefined) {
+        // Le document est fini : ce qu'on écrira ensuite commence sur ces pages-là.
+        const after = first + 1;
+        await sendOp({ op: "batch", ops: [{ op: "split", paragraph: ref(first), at: cp(model.paragraphs[first].text) }, { op: "page_setup", from: `p${after}`, ...ask }] }, (m) => {
+          const pos = { idx: AtelierDocxPage.bodyEnd(m), off: 0 };
+          return { a: pos, b: pos };
+        });
+        return;
+      }
+      await sendOp({ op: "page_setup", ...(first === undefined ? {} : { from: ref(first) }), ...(to ? { to: ref(to()) } : {}), ...ask }, sel ? samePlace(sel) : undefined);
+    });
+  }
+  /** Ce qui suit le curseur commence la feuille suivante (⌘↵). Un passage choisi laisse sa place au saut. */
+  function pageBreak() {
+    if (waits(pageBreak)) return;
+    const sel = pageSel() && writeSel();
+    if (!sel || !model) return;
+    const p = model.paragraphs[sel.a.idx];
+    if (p.story || p.cell) { status(p.cell ? "Un saut de page se met dans le texte, pas dans un tableau." : "Un saut de page se met dans le texte.", true); return; }
+    structural(async () => {
+      const { a, b } = collapsed(sel) ? readSel() || sel : sel, paragraph = ref(a.idx);
+      const cut = a.idx === b.idx && a.off === b.off ? [] : [{ op: "delete_range", paragraph, start: a.off, to: ref(b.idx), end: b.off }];
+      const put = { op: "page_break", paragraph, at: a.off };
+      if (await sendOp(cut.length ? { op: "batch", ops: [...cut, put] } : put, (m, r) => landed(m, cut.length ? r?.results?.at(-1) : r))) followCaret();
+    });
+  }
 
   // ---- liens
   // Une petite fenêtre sous le passage : l'adresse, et le texte qui la porte.
@@ -7851,6 +8039,7 @@
       gone("btnAlign") ? [{ label: "Alignement", icon: ic("alLeft", 14), disabled, sub: alignItems }, { label: "Interligne", icon: ic("leading", 14), disabled, sub: lineItems }] : [],
       [
         ...(gone("btnInsert") ? [{ label: "Insérer", icon: ic("plus", 14), disabled, sub: insertItems }] : []),
+        ...(gone("ddPage") ? [{ label: "Page", icon: ic("pageBreak", 14), sub: () => PageUi.items() }] : []),
         ...(gone("btnMarks") ? [{ label: "Marques de mise en forme", icon: ic("pilcrow", 14), key: MARKS_KEYS, on: signed, disabled: !model?.page, run: toggleSigns }] : []),
       ],
     ];
@@ -8526,7 +8715,7 @@
     if (!pg) holdPlace();
     const room = scroller.clientWidth - 24 - laneW - 48;
     // La règle ne regarde pas le zoom : zoomer n'ouvre ni ne ferme la marge.
-    const narrow = !holdPt && (innerWidth < 760 || (!!pg && room < pg.width * PT * 0.75));
+    const narrow = !holdPt && (innerWidth < 760 || (!!pg && room < paperWide() * PT * 0.75));
     if (autoLane && pg && scroller.clientWidth) {
       autoLane = false;
       if (narrow && !laneOff && !verOn && parent !== window && lane.some(laneShown) && !paneWait) window.setTimeout(() => openLane(true));
@@ -8744,7 +8933,8 @@
     // Trait de rappel entre le passage et la fiche active.
     const pg = model?.page;
     if (k >= 0 && stack[k].it.kind !== "chip" && stack[k].y !== LAST) {
-      const x0 = paper.offsetLeft + paper.offsetWidth - (pg ? pg.right * ptPx : 64) + 8;
+      const on = pg && leafAt((cardsEl.offsetTop + stack[k].y + 22 - paper.offsetTop) / kNow()).pg;
+      const x0 = paper.offsetLeft + paper.offsetWidth - (on ? (inset(on) + on.right) * ptPx : 64) + 8;
       const x1 = cardsEl.offsetLeft - 8;
       leader.style.left = `${x0}px`;
       leader.style.width = `${Math.max(0, x1 - x0)}px`;
@@ -8943,7 +9133,7 @@
   /** Ce qui manque au panneau pour une page à `base` et la colonne de droite. */
   function lacking(base        )         {
     const pg = model?.page;
-    return Math.ceil(Math.max(0, 760 - innerWidth, pg ? base * pg.width + 24 + laneW + 48 - scroller.clientWidth : 0));
+    return Math.ceil(Math.max(0, 760 - innerWidth, pg ? base * paperWide() + 24 + laneW + 48 - scroller.clientWidth : 0));
   }
   function openLane(auto = false) {
     if (auto && (laneOff || verOn || paneWait || !document.body.classList.contains("no-lane"))) return;
@@ -10008,11 +10198,11 @@
     });
   }
   /** Largeur de la colonne du texte, en points ; 0 si le document n'a pas de page. */
-  const figRoomy = () => { const pg = model?.page; return pg ? pg.width - pg.left - pg.right : 0; };
+  const figRoomy = (idx        ) => (model?.page ? colOf(pageFor(idx)) : 0);
   /** L'image prise est encore dans le fil du texte : sa place dans un paragraphe,
    *  avec sa légende. Presque aussi large que la colonne, elle s'y ramène à la moitié. */
   function figNest(blk                 ) {
-    const { idx, index } = fig , q = figChip(fig ) .querySelector("img") .getBoundingClientRect(), wide = figRoomy();
+    const { idx, index } = fig , q = figChip(fig ) .querySelector("img") .getBoundingClientRect(), wide = figRoomy(idx);
     const own = q.width / ptPx, w = own > wide * 2 / 3 ? wide / 2 : own, width = w < own ? Math.round(w / 0.75) : undefined;
     let h = q.height / ptPx * w / own;
     const said = blk ? Array.from({ length: blk.last - blk.first + 1 }, (_, k) => blk.first + k).filter((k) => k !== idx).flatMap((k) => paraNode(k) || []) : [];
@@ -10092,8 +10282,8 @@
   function figRoom() {
     const chip = fig && figChip(fig), f = figFloat(), el = f && (chip?.closest             (".d-fb") || chip);
     if (!f || !el) return null;
-    const pg = model .page , q = el.getBoundingClientRect(), o = el.parentElement .getBoundingClientRect();
-    const at = ((q.top - paper.getBoundingClientRect().top) / ptPx) % (pg.height + GAP / ptPx);
+    const q = el.getBoundingClientRect(), o = el.parentElement .getBoundingClientRect();
+    const y = q.top - paper.getBoundingClientRect().top, { pg, top } = leafAt(y), at = (y - top) / ptPx;
     return {
       f, el, x: (q.left - o.left) / ptPx, y: heightOf(el), w: q.width / ptPx, wide: o.width / ptPx,
       up: Math.max(0, at - pg.top), down: Math.max(0, pg.height - pg.bottom - at - q.height / ptPx),
@@ -10372,10 +10562,10 @@
   // ailleurs dans le texte (docx_captions.ts). Le moteur écrit leurs numéros et
   // les tient à jour.
 
-  /** La page où commence un paragraphe ; 0 quand le document n'a pas de feuilles. */
-  function pageOfPara(idx        )         {
-    const pg = model .page, el = pg && paraNode(seenAt(idx)), r = el && (awake(el) ? el.getBoundingClientRect() : farRect(el, true));
-    return r ? clamp(Math.floor((r.top - paper.getBoundingClientRect().top) / kNow() / (pg .height * ptPx + GAP)) + 1, 1, pageCount) : 0;
+  /** Le numéro de la page où commence un paragraphe ; vide quand le document n'a pas de feuilles. */
+  function folioOf(idx        )         {
+    const el = model .page && paraNode(seenAt(idx)), r = el && (awake(el) ? el.getBoundingClientRect() : farRect(el, true));
+    return r ? folios[nthAt((r.top - paper.getBoundingClientRect().top) / kNow())] : "";
   }
   /** Amène à l'écran tout ce qui va du paragraphe `first` au paragraphe `last`, au milieu si tout y tient. */
   function showSpan(first        , last        ) {
@@ -10401,7 +10591,7 @@
     model: () => model,
     node: (idx) => paraNode(idx),
     busy: () => !!openMenu || !!citeAt || pop.classList.contains("show"),
-    page: pageOfPara,
+    page: folioOf,
     show: showSpan,
     html: (idx, from, to) => paraHtml(idx, from, to),
     image: (idx, s) => pictureUrl(model .paragraphs[idx], s),
@@ -10426,7 +10616,7 @@
     node: (idx) => paraNode(idx),
     awake: (el) => awake(el),
     busy: () => !!openMenu || !!sketch || pop.classList.contains("show"),
-    page: pageOfPara,
+    page: folioOf,
     ref: (idx) => ref(idx),
     send: (op, place) => sendOp(op      , place ? landed : undefined),
     turn: (op) => turnPages(op      ),
@@ -11294,8 +11484,8 @@
   }
   /** La page au milieu de la vue. */
   function pageNow()         {
-    const sr = scroller.getBoundingClientRect(), stride = model .page .height * ptPx + GAP;
-    return clamp(Math.floor((sr.top + sr.height / 2 - paper.getBoundingClientRect().top) / kNow() / stride) + 1, 1, pageCount);
+    const sr = scroller.getBoundingClientRect();
+    return nthAt((sr.top + sr.height / 2 - paper.getBoundingClientRect().top) / kNow()) + 1;
   }
   /** Pose le haut de la page `n` en haut de la vue. */
   function goPage(n        ) {
@@ -11303,7 +11493,7 @@
     flushLines();
     aim = null;
     still = null;
-    nudge(paper.getBoundingClientRect().top + (clamp(n, 1, pageCount) - 1) * (model .page .height * ptPx + GAP) - scroller.getBoundingClientRect().top - GAP / 2);
+    nudge(paper.getBoundingClientRect().top + leaves.tops[clamp(n, 1, pageCount) - 1] - scroller.getBoundingClientRect().top - GAP / 2);
     wakeNear();
   }
   $("ftPage").addEventListener("click", () => {
@@ -11318,7 +11508,7 @@
       hidePop(false);
       goPage(n);
       // Comme dans Word, le curseur suit : la frappe reprend sur cette page.
-      const at = locked() ? null : markLine(scroller.getBoundingClientRect().top + GAP / 2 + model .page .top * ptPx + 2);
+      const at = locked() ? null : markLine(scroller.getBoundingClientRect().top + GAP / 2 + leaf(clamp(n, 1, pageCount) - 1).pg.top * ptPx + 2);
       const to = at && at.idx !== null && lineStart(at.idx, at.at);
       if (to) { paper.focus({ preventScroll: true }); setCaret(to); }
     });
@@ -12488,8 +12678,7 @@
   // ligne la plus proche sur la même feuille, et la lettre la plus proche.
   /** La ligne ou la rangée la plus proche de la hauteur `y` de la page, sur la même feuille ; `far` : à combien. */
   function lineNear(y        )                                               {
-    const stride = model .page .height * ptPx + GAP;
-    const top = clamp(Math.floor((y + GAP / 2) / stride), 0, pageCount - 1) * stride, bottom = top + stride - GAP;
+    const { top, high } = leafAt(y + GAP / 2), bottom = top + high;
     let best                                               = null;
     const look = (bl       , a        , b        ) => {
       const far = Math.max(a - y, y - b, 0);

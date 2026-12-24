@@ -434,7 +434,7 @@ function createDocxCaptionsApi() {
     function show(chip             , x        , y        ) {
       const m = host.model(), at = homeOf(chip), p = m?.paragraphs[at];
       if (!m || !chip.isConnected) return;
-      const l = p?.legend, page = p ? host.page(at) : 0;
+      const l = p?.legend, page = p ? host.page(at) : "";
       if (!p) card.innerHTML = `<p>${LOST}</p>`;
       else {
         const text = l && !(l.kind === "equation" && mathIn(p))

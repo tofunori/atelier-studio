@@ -294,7 +294,7 @@ test('docx: les menus de la barre au clavier, et le curseur qui revient à sa pl
 const TOOLS: [string, string][] = [
   ['#btnUndo', 'Annuler'], ['#btnRedo', 'Rétablir'], ['#btnFind', 'Rechercher'], ['#btnComment', 'Commenter la sélection'], ['#btnTrack', 'Suivi des modifications'], ['#btnVer', 'Versions'],
   ['#ddFont', 'Police'], ['#ddSize', 'Taille'], ['#btnInk', 'Couleur du texte'], ['#btnMark', 'Surlignage'], ['#btnBullets', 'Puces'], ['#btnNumbers', 'Numéros'],
-  ['#btnOutdent', 'Diminuer le retrait'], ['#btnIndent', 'Augmenter le retrait'], ['#btnAlign', 'Alignement'], ['#btnLine', 'Interligne'], ['#btnInsert', 'Insérer'], ['#btnMarks', 'Marques de mise en forme'],
+  ['#btnOutdent', 'Diminuer le retrait'], ['#btnIndent', 'Augmenter le retrait'], ['#btnAlign', 'Alignement'], ['#btnLine', 'Interligne'], ['#btnInsert', 'Insérer'], ['#ddPage', 'Page'], ['#btnMarks', 'Marques de mise en forme'],
 ];
 test('docx: trop étroite, la barre se replie : tout tient, et « … » rend ce qui manque', async ({page, project}) => {
   await open(page, project, 1400);
