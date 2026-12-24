@@ -25,6 +25,7 @@ use crate::lists::{NumPr, Numbers};
 use crate::model::Sheet;
 use crate::objects::{new_style, style_id};
 use crate::recount::counts;
+use crate::sections;
 use crate::story::{Scope, local_index, parse_ref};
 use crate::edit::END;
 use crate::structure::{has_section, is_range_mark, mark_struck, open_at};
@@ -509,10 +510,8 @@ impl Ruler<'_> {
 
 /// La largeur de la colonne où est `p`, en points : celle de sa section.
 fn column(doc: &Document, p: Node, styles: &Styles) -> f32 {
-    let of_text = |n: &Node| is_w(*n, "sectPr") && n.parent().is_some_and(|a| is_w(a, "pPr") || is_w(a, "body"));
-    let Some(sect) = doc.descendants().filter(of_text).find(|s| s.range().start >= p.range().start) else { return 468.0 };
-    let page = page_of(sect, styles);
-    let text = (page.width - page.left - page.right).max(72.0);
+    let Some(sect) = sections::around(doc, p) else { return 468.0 };
+    let text = page_of(sect, styles).text_width().max(72.0);
     let twip = |n: Node, a: &str| w_attr(n, a).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 20.0);
     let Some(cols) = w_child(sect, "cols") else { return text };
     if let Some(w) = cols.children().find(|c| is_w(*c, "col")).and_then(|c| twip(c, "w")) {

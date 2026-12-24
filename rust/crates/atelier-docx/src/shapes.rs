@@ -22,7 +22,7 @@ use crate::spaces::{self, Spaced};
 use crate::xml::{M, R, W, is_w, w_attr, w_child};
 use roxmltree::Node;
 use serde::Serialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 
 const V: &str = "urn:schemas-microsoft-com:vml";
@@ -228,7 +228,8 @@ impl Palette {
 pub(crate) struct Cx<'a> {
     pub styles: &'a Styles,
     pub palette: &'a Palette,
-    pub page: Option<&'a Page>,
+    /// Celle du paragraphe qu'on lit.
+    pub page: Cell<Option<&'a Page>>,
     /// Voir [`crate::layout::Compat`].
     pub sums: bool,
     pub numbers: RefCell<Numbers>,
@@ -408,7 +409,7 @@ impl<'a> Anchor<'a> {
     pub(crate) fn place(&self, (w, h): (f32, f32), cx: &Cx, in_cell: bool) -> Spot {
         let mut s = Spot::default();
         // Dans une cellule, Word mesure depuis la cellule : sa largeur n'est pas connue ici.
-        let span = cx.page.filter(|_| !in_cell).map(|p| {
+        let span = cx.page.get().filter(|_| !in_cell).map(|p| {
             let colw = p.width - p.left - p.right;
             match self.h.0 {
                 "page" => (-p.left, p.width - p.left),
@@ -435,7 +436,7 @@ impl<'a> Anchor<'a> {
                 }
             }
         }
-        match (self.v.0, cx.page) {
+        match (self.v.0, cx.page.get()) {
             ("paragraph" | "line" | "character", _) | (_, None) => {
                 if let Pos::Offset(o) = self.v.1 {
                     s.y = o;
@@ -1501,7 +1502,7 @@ mod tests {
         let styles = Styles::parse(None, None, None);
         let palette = Palette::read(Some(r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:accent6><a:srgbClr val="F79646"/></a:accent6></a:clrScheme><a:fmtScheme><a:lnStyleLst><a:ln w="9525"/><a:ln w="25400"/><a:ln w="38100"/></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#));
         let pg = page();
-        let cx = Cx { styles: &styles, palette: &palette, page: Some(&pg), sums: false, numbers: Default::default() };
+        let cx = Cx { styles: &styles, palette: &palette, page: Cell::new(Some(&pg)), sums: false, numbers: Default::default() };
         let run = doc.descendants().find(|n| is_w(*n, "r")).unwrap();
         let node = run.children().find(|n| n.is_element()).unwrap();
         read(node, &cx, in_cell)

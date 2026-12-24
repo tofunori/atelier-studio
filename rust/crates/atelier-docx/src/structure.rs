@@ -258,6 +258,9 @@ pub fn join(docx: &mut Docx, paragraph: &str, tracked: bool, sig: &Signature) ->
         docx.set_part(&story.part, out);
         return Ok(());
     }
+    if crate::sections::is_ours(p) {
+        return err("la mise en page change ici : elle se règle dans le menu « Page »");
+    }
     if has_section(p) {
         return err("la marque précédente porte un saut de section : à joindre dans Word");
     }

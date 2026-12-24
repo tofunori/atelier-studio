@@ -4,7 +4,8 @@
 
 use crate::edit::{END, fresh_para_ids, next_ids, target};
 use crate::erase::neighbour;
-use crate::layout::{Compat, Look, Page, Styles, page_in};
+use crate::layout::{Compat, Look, Page, Styles};
+use crate::sections::text_width;
 use crate::story::ranked;
 use crate::structure::{has_section, marker, open_at};
 use crate::table::{At, Landed, rework};
@@ -36,18 +37,17 @@ impl NewTable {
     pub(crate) fn read(styles: &Styles, page: Option<&Page>, flush: bool) -> Self {
         let line = styles.text();
         let cell = Look { align: None, before: Some(0.0), after: Some(0.0), line: Some(1.0), line_exact: None, line_min: None, left: None, right: None, first: None, ..line.clone() };
-        NewTable { width: width(page, flush) as f32 / 20.0, indent: if flush { 0.0 } else { -PAD }, cell, line }
+        NewTable { width: width(page.map_or(468.0, Page::text_width), flush) as f32 / 20.0, indent: if flush { 0.0 } else { -PAD }, cell, line }
     }
 }
 
 /// Marge gauche et droite des cellules, en points : celle que Word donne.
 const PAD: f32 = 5.4;
 
-/// Largeur d'un tableau neuf, en vingtièmes de point : celle du texte. Avant
+/// Largeur d'un tableau neuf, en vingtièmes de point : celle du texte (`text`). Avant
 /// Word 2013, son bord déborde dans les marges (`flush` : non), pour que ses
 /// mots s'alignent sur ceux de la page.
-fn width(page: Option<&Page>, flush: bool) -> u32 {
-    let text = page.map_or(468.0, |p| p.width - p.left - p.right);
+fn width(text: f32, flush: bool) -> u32 {
     let out = if flush { 0.0 } else { 2.0 * PAD };
     ((text + out) * 20.0).round() as u32
 }
@@ -84,7 +84,7 @@ pub fn insert_table(docx: &mut Docx, paragraph: &str, at: usize, rows: usize, co
     let next = neighbour(p, true, &|_| false);
     let gap = if before { table(neighbour(p, false, &|_| false)) } else { !next.is_some_and(|n| is_w(n, "p")) };
 
-    let wide = width(page_in(&doc, &sheet.styles).as_ref(), Compat::of(docx)?.flush_tables());
+    let wide = width(text_width(&doc, p, &sheet.styles), Compat::of(docx)?.flush_tables());
     let grid: Vec<u32> = (0..cols as u32).map(|c| wide * (c + 1) / cols as u32 - wide * c / cols as u32).collect();
     let mut draft = Draft::new(rows, grid, &cell_paragraph(&sheet.styles.text()));
     match sheet.tables.named("Table Grid") {

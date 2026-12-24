@@ -84,6 +84,7 @@ pub mod objects;
 pub mod picture;
 pub mod place;
 pub mod review;
+pub mod sections;
 pub mod session;
 pub mod shapes;
 pub mod spaces;

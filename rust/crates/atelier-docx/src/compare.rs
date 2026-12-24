@@ -10,6 +10,7 @@
 //! Un changement est un endroit du texte, pas une marque : un mot remplacé,
 //! cinq paragraphes collés d'un coup comptent pour un.
 
+use crate::sections::Section;
 use crate::blend::{Source, blend, restyled};
 use crate::feedback::align;
 use crate::figure::FigureBlock;
@@ -166,9 +167,13 @@ pub fn between(old: &Side, new: &Side, voice: Voice) -> DocModel {
     changes.iter().for_each(|c| by.entry(&c.author).or_default().0 += 1);
     comments.iter().for_each(|c| by.entry(&c.author).or_default().1 += 1);
     let authors = by.into_iter().map(|(name, (changes, comments))| Author { name: name.to_string(), changes, comments }).collect();
+    // Une section finit au même paragraphe, mais les retraits en ont ajouté avant.
+    let place = |k: usize| cx.homes.get(&format!("p{k}"))?.strip_prefix('p')?.parse().ok();
+    let sections = b.sections.iter().map(|s| Section { last: place(s.last).unwrap_or(s.last), ..s.clone() }).collect();
     DocModel {
         revision: b.revision.clone(),
         page: b.page.clone(),
+        sections,
         compat: b.compat,
         paragraphs: body.out,
         tables: body.tables,

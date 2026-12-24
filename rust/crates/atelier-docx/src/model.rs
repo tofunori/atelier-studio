@@ -11,6 +11,7 @@ use crate::format::StyleInfo;
 use crate::layout::{Compat, Look, Page, Partial, Ptab, Styles};
 use crate::link::Links;
 use crate::lists::{Num, Numbers};
+use crate::sections::{self, Section};
 use crate::shapes::{self, Shape};
 use crate::structure::is_idle;
 use crate::table_edit::{self, NewTable, TableLook};
@@ -22,6 +23,7 @@ use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
 use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, crossref, figure, gesture, views};
 use serde::Serialize;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Serialize, Debug, Clone, PartialEq, Default)]
@@ -30,6 +32,10 @@ pub struct DocModel {
     /// Format de la page et numéros de ligne de la dernière section.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
+    /// Les sections du corps, s'il y en a plusieurs ou si leurs pages ne se
+    /// numérotent pas simplement 1, 2, 3.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<Section>,
     pub compat: Compat,
     pub paragraphs: Vec<Para>,
     /// Tableaux du corps, au rang que cite [`Para::cell`].
@@ -544,7 +550,7 @@ struct Acc {
 /// Paragraphes d'une histoire (corps, note, en-tête), suivis compris, et ses
 /// tableaux.
 #[allow(clippy::too_many_arguments)]
-fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx, links: &Links, flush: bool, acc: &mut Acc) -> Result<(Vec<Para>, Vec<Table>)> {
+fn story<'p>(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, sheet: &Sheet, draw: &shapes::Cx<'p>, sects: &'p [(usize, Section)], links: &Links, flush: bool, acc: &mut Acc) -> Result<(Vec<Para>, Vec<Table>)> {
     let styles = &sheet.styles;
     let Some(root) = crate::story::container(doc, scope) else { return Ok(Default::default()) };
     // Le corps compte aussi les suivis de sections (sectPr hors de body).
@@ -640,9 +646,14 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
     let mut marked = Vec::new();
     let mut spots: Vec<figure::Spot> = Vec::new();
     let mut state = walk::State::default();
+    let body = *scope == Scope::Body;
+    let page_at = |n: roxmltree::Node| sects.iter().find(|s| s.0 >= n.range().start).map(|s| &s.1.page);
     let (no_read, no_original) = (views::hidden(&para_nodes, View::Now), views::hidden(&para_nodes, View::Before));
     for (index, pref) in para_nodes.into_iter().enumerate() {
         let p = pref.node;
+        if body {
+            draw.page.set(page_at(p));
+        }
         spots.push(figure::Spot { parent: p.parent().map(|n| n.id()), tied: tables::on(w_child(p, "pPr"), "keepNext") });
         let id = format!("{prefix}p{index}");
         // Avant ses zones de texte : elles comptent après lui.
@@ -742,7 +753,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             look,
             shapes,
             figure: None,
-            frame: ppr.filter(|_| *scope == Scope::Body && pref.cell.is_none()).and_then(|n| Float::frame(n, draw.page)),
+            frame: ppr.filter(|_| *scope == Scope::Body && pref.cell.is_none()).and_then(|n| Float::frame(n, draw.page.get())),
             legend: None,
             anchors: std::mem::take(&mut anchors[index]),
             toc: None,
@@ -781,8 +792,11 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             }
         }
     }
-    let frame = tables::Frame { styles: &sheet.tables, captions: &sheet.captions, text: draw.page.map_or(468.0, |p| p.width - p.left - p.right), flush };
-    Ok((paragraphs, table_nodes.into_iter().map(|t| tables::read(t, &frame)).collect()))
+    let table = |t: roxmltree::Node| {
+        let page = if body { page_at(t) } else { draw.page.get() };
+        tables::read(t, &tables::Frame { styles: &sheet.tables, captions: &sheet.captions, text: page.map_or(468.0, Page::text_width), flush })
+    };
+    Ok((paragraphs, table_nodes.into_iter().map(table).collect()))
 }
 
 pub fn build(docx: &mut Docx) -> Result<DocModel> {
@@ -793,12 +807,23 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     // Chaque partie n'est analysée qu'une fois : c'est l'essentiel du coût.
     let body_doc = xml::parse(&src)?;
     let mut acc = Acc::default();
+    let rels = docx.part("word/_rels/document.xml.rels")?.unwrap_or_default();
+    let targets: HashMap<String, String> = xml::parse(&rels)
+        .map(|d| {
+            d.root_element()
+                .children()
+                .filter(|n| n.is_element())
+                .filter_map(|n| Some((n.attribute("Id")?.to_string(), n.attribute("Target")?.trim_start_matches('/').trim_start_matches("word/").to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let sects = sections::read(&body_doc, &sheet.styles, &targets);
     let page = crate::layout::page_in(&body_doc, &sheet.styles);
     let compat = Compat::of(docx)?;
-    let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: page.as_ref(), sums: compat.sums, numbers: Default::default() };
+    let draw = shapes::Cx { styles: &sheet.styles, palette: &sheet.palette, page: Cell::new(page.as_ref()), sums: compat.sums, numbers: Default::default() };
     let links = Links::read(docx, crate::DOCUMENT, &src)?;
     let flush = compat.flush_tables();
-    let (mut paragraphs, tables) = story(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, flush, &mut acc)?;
+    let (mut paragraphs, tables) = story(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &sects, &links, flush, &mut acc)?;
 
     let (tocs, seats) = toc::read(&src, &body_doc, &sheet);
     for (k, t) in seats {
@@ -807,6 +832,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         }
     }
 
+    draw.page.set(page.as_ref());
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
     let mut notes = Vec::new();
     for (part, tag, label, letter) in [(FOOTNOTES, "footnote", "note", 'n'), (ENDNOTES, "endnote", "note de fin", 'e')] {
@@ -835,7 +861,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         for id in ids {
             let prefix = format!("{letter}{id}.");
-            let (paragraphs, tables) = story(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &links, flush, &mut acc)?;
+            let (paragraphs, tables) = story(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &sects, &links, flush, &mut acc)?;
             let number = order.iter().position(|x| *x == id).map(|i| i + 1);
             notes.push(Note { id: format!("{letter}{id}"), kind: tag, number, paragraphs, tables });
         }
@@ -843,16 +869,6 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
 
     // En-têtes et pieds de page, dans l'ordre où les sections y renvoient.
     let mut headers = Vec::new();
-    let rels = docx.part("word/_rels/document.xml.rels")?.unwrap_or_default();
-    let targets: HashMap<String, String> = xml::parse(&rels)
-        .map(|d| {
-            d.root_element()
-                .children()
-                .filter(|n| n.is_element())
-                .filter_map(|n| Some((n.attribute("Id")?.to_string(), n.attribute("Target")?.trim_start_matches('/').trim_start_matches("word/").to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
     let mut seen: Vec<(String, &'static str, String)> = Vec::new();
     {
         for r in body_doc.descendants().filter(|n| is_w(*n, "headerReference") || is_w(*n, "footerReference")) {
@@ -870,8 +886,11 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let Some(hsrc) = docx.part(&part)? else { continue };
         let hdoc = xml::parse(&hsrc)?;
         draw.numbers.replace(Numbers::default());
+        // Il se pose sur les pages de la section qui le montre.
+        let shows = |s: &&(usize, Section)| s.1.header.as_ref() == Some(&name) || s.1.footer.as_ref() == Some(&name);
+        draw.page.set(sects.iter().find(shows).map(|s| &s.1.page).or(page.as_ref()));
         let links = Links::read(docx, &part, &hsrc)?;
-        let (paragraphs, tables) = story(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &links, flush, &mut acc)?;
+        let (paragraphs, tables) = story(&hsrc, &hdoc, &Scope::Root, &format!("{name}."), &sheet, &draw, &sects, &links, flush, &mut acc)?;
         headers.push(HeaderFooter { id: name, kind, which, paragraphs, tables });
     }
 
@@ -917,6 +936,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         new_table: NewTable::read(&sheet.styles, page.as_ref(), flush),
         words,
         page,
+        sections: sections::told(sects, paragraphs.len()),
         compat,
         paragraphs,
         tables,

@@ -24,7 +24,7 @@ fn mar(top: i32, side: i32) -> String {
 }
 
 fn set(d: &mut Docx, m: Margins) -> i64 {
-    ops::apply(d, &Op::PageMargins { margins: m }, true, &sig("Thierry")).unwrap()["changed"].as_i64().unwrap()
+    ops::apply(d, &Op::PageMargins { paragraph: None, margins: m }, true, &sig("Thierry")).unwrap()["changed"].as_i64().unwrap()
 }
 
 /// Un corps dont la dernière section est `last`.
@@ -73,7 +73,7 @@ fn une_section_sans_marges_les_recoit_a_leur_place() {
 #[test]
 fn des_marges_qui_ne_laissent_rien_au_texte_se_refusent() {
     let mut d = doc(&[ending("")], &section(LETTER, &mar(1440, 1440), ""));
-    let e = ops::apply(&mut d, &Op::PageMargins { margins: Margins { left: Some(530.0), ..Default::default() } }, false, &sig("Thierry")).unwrap_err();
+    let e = ops::apply(&mut d, &Op::PageMargins { paragraph: None, margins: Margins { left: Some(530.0), ..Default::default() } }, false, &sig("Thierry")).unwrap_err();
     assert_eq!(e.0, "ces marges ne laissent pas de place au texte");
 }
 
