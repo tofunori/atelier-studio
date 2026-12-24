@@ -34,6 +34,8 @@ mod sidecar;
 #[cfg(unix)]
 mod single_instance;
 mod spelling;
+#[cfg(target_os = "macos")]
+mod traffic_lights;
 mod ui_state;
 mod unsaved_guard;
 mod updater;
@@ -177,6 +179,9 @@ pub fn run() {
     let builder = builder
         .menu(unsaved_guard::app_menu)
         .on_menu_event(unsaved_guard::on_menu_event);
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    let context = traffic_lights::align(context);
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -254,7 +259,7 @@ pub fn run() {
             updater::update_install,
             updater::update_open_releases
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             // Documents modifiés non enregistrés : la sortie demandée par
