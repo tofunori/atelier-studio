@@ -355,8 +355,8 @@ function createDocxMathApi() {
   /** Plus haut qu'une ligne : ses parenthèses grandissent avec lui. */
   const tall = (a: MathAtom): boolean => ["frac", "big", "grid", "fence", "stack", "brace"].includes(a.k) || a.rows.some((r) => !!r && r.atoms.some(tall));
 
-  /** Ouvre une équation ; `centred` : seule sur sa ligne, elle peut en avoir plusieurs. */
-  function open(latex: string, centred: boolean) {
+  /** Ouvre une équation ; `centred` : seule sur sa ligne, elle peut en avoir plusieurs, et un numéro contre la marge (`numbered`). */
+  function open(latex: string, centred: boolean, numbered = false) {
     let lines = read(latex);
     const tailOf = (r: MathRow): MathSpot => ({ row: r.id, at: r.atoms.length });
     let at = tailOf(lines[lines.length - 1]);
@@ -804,6 +804,8 @@ function createDocxMathApi() {
       get at() { return at; },
       get centred() { return centred || lines.length > 1; },
       set centred(on: boolean) { centred = on; },
+      get numbered() { return numbered && this.centred; },
+      set numbered(on: boolean) { numbered = on; },
       chosen,
       boxes: () => boxes(),
       /** Le tableau de cases qui tient le curseur. */

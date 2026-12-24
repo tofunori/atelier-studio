@@ -344,6 +344,12 @@ body.v-revue .d-num.mark-del::before{text-decoration:line-through}
 /* Sans `pointer-events:none`, WebKit met au début du paragraphe le curseur d'un clic sur ce ¶. */
 .d-p.mark-del::after{content:'¶';line-height:var(--row);vertical-align:var(--rise,0px);color:var(--rev-color);text-decoration:line-through;pointer-events:none}
 .d-p.mark-ins::after{content:'¶';line-height:var(--row);vertical-align:var(--rise,0px);color:var(--rev-color);pointer-events:none}
+/* Au bout de l'équation qui finit le paragraphe, sur sa ligne (docx_studio.ts, renderPara). */
+.d-p.d-eqend::after{content:none}
+.eq.end>:is(.katex-display,.eq-no){position:relative}
+.eq.end>:is(.katex-display,.eq-no)::before{content:'¶';position:absolute;left:100%;top:50%;transform:translateY(-50%);line-height:1;color:var(--rev-color);pointer-events:none}
+.mark-del>.eq.end>:is(.katex-display,.eq-no)::before{text-decoration:line-through}
+body:is(.v-final,.v-original) .eq.end>*::before{display:none}
 /* Hors des feuilles, le trait longe le paragraphe ; sur les feuilles, il est sur #lnums. */
 .d-p.changed:not(.d-num)::before{content:'';position:absolute;left:-28px;top:4px;bottom:4px;width:2px;border-radius:999px;background:var(--rev-color,var(--text-muted))}
 table.d-t{width:100%;border-collapse:collapse;margin:0 0 16px;font-size:13px}
@@ -427,7 +433,7 @@ body:not(.signs) .d-hint.mark-ins::after{color:transparent}
 /* Équations (KaTeX) : police, taille et encre de la page ; les symboles
    seuls gardent les fontes de KaTeX. Un clic ouvre l'équation sur place. */
 .chip.eq{padding:0;border-radius:6px;background:none;color:inherit;cursor:pointer;transition:background-color 120ms ease-out}
-.chip.eq:where(:not(.disp),.raw):hover,.chip.eq:where(.disp:not(.open)):hover>.katex-display{background:color-mix(in srgb,currentColor 7%,transparent)}
+.chip.eq:where(:not(.disp),.raw:not(.num)):hover,.chip.eq:where(.disp:not(.open)):hover>:is(.katex-display,.eq-box){background:color-mix(in srgb,currentColor 7%,transparent)}
 .chip.eq.disp{display:block;width:fit-content;margin-inline:auto;padding-bottom:var(--under,0px);text-align:center;white-space:normal}
 .chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;font-kerning:auto;font-variant-ligatures:normal;letter-spacing:normal;color:inherit}
 .chip.eq .katex .mathnormal{font-family:inherit;font-style:italic}
@@ -438,6 +444,11 @@ body:not(.signs) .d-hint.mark-ins::after{color:transparent}
 /* Dans sa ligne, une équation ne compte que par ses signes (docx_studio.ts, seatEq). Ce que KaTeX empile, ou pose par-dessus, garde l'interligne dont dépend sa place. */
 .lk>.chip.eq .katex{line-height:0}
 .lk>.chip.eq .katex :is(.vlist>span,.vlist-s,.clap,.llap,.rlap){line-height:1.2}
+/* Numérotée : au milieu de la ligne, son numéro contre la marge, sur la même ligne de base. Le numéro ne rend pas la ligne plus haute, et les blancs restent au texte : un clic y pose le curseur. */
+.chip.eq.disp.num{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);align-items:baseline;width:auto;margin-inline:0;text-decoration:none;pointer-events:none}
+.eq-box{grid-column:2;border-radius:6px;transition:background-color 120ms ease-out}
+.eq-no{grid-column:3;justify-self:end;margin-block:-1em;border-radius:6px;line-height:1.2;white-space:nowrap}
+.chip.eq.num>*{pointer-events:auto}
 /* L'équation qu'on écrit (docx_equation.ts) : le cadre, la sélection, les cases vides et le curseur se posent dessous ou dessus sans rien déplacer. */
 .chip.eq.open{position:relative;isolation:isolate;background:none;cursor:text;user-select:none;-webkit-user-select:none}
 .chip.eq.open .rule{border-color:transparent}
@@ -452,17 +463,18 @@ body:not(.signs) .d-hint.mark-ins::after{color:transparent}
 body.blanche .eq-field{color:var(--doc-ink)}
 /* Un accent à composer se voit en attendant sa lettre. */
 .eq-field.live{opacity:1}
-.chip.eq.raw{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
+.chip.eq.raw:not(.num),.chip.eq.raw>.eq-box{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
 /* Ajout et suppression en suivi : le soulignement et le trait ne
    traversent pas les boîtes de KaTeX, on les dessine sur la puce. */
-.chip.eq.ins:where(:not(.open,.disp),.raw),.chip.eq.ins:where(.disp:not(.open))>.katex-display{box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
-.chip.eq.ins:not(.open,:hover),.chip.eq.ins:not(.open,:hover)>.katex-display{border-radius:0}
-.chip.eq.del{position:relative;cursor:default}
-.chip.eq.del::after{content:'';position:absolute;left:0;right:0;top:calc((100% - var(--under,0px)) / 2);height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
-body.v-final .chip.eq.ins,body.v-final .chip.eq.ins>.katex-display{box-shadow:none}
-body.v-original .chip.eq.del::after{display:none}
+.chip.eq.ins:where(:not(.open,.disp),.raw:not(.num)),.chip.eq.ins:where(.disp:not(.open))>:is(.katex-display,.eq-box,.eq-no){box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
+.chip.eq.ins:not(.open,:hover),.chip.eq.ins:not(.open,:hover)>:is(.katex-display,.eq-box,.eq-no){border-radius:0}
+.chip.eq.del,.chip.eq.del>:is(.eq-box,.eq-no){position:relative;cursor:default}
+.chip.eq.del:not(.num)::after,.chip.eq.del>:is(.eq-box,.eq-no)::after{content:'';position:absolute;left:0;right:0;top:calc((100% - var(--under,0px)) / 2);height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
+.chip.eq.del>:is(.eq-box,.eq-no){--under:0px}
+body.v-final .chip.eq.ins,body.v-final .chip.eq.ins>:is(.katex-display,.eq-box,.eq-no){box-shadow:none}
+body.v-original .chip.eq.del::after,body.v-original .chip.eq.del>*::after{display:none}
 body.v-original .chip.eq{cursor:default}
-body.v-original .chip.eq:hover,body.v-original .chip.eq:hover>.katex-display{background:none}
+body.v-original .chip.eq:hover,body.v-original .chip.eq:hover>:is(.katex-display,.eq-box){background:none}
 /* Zones de texte et formes dessinées dans Word : posées à leur place, en points du document, en lecture seule.
    Leurs couleurs (fond, trait, texte) sont celles du document, portées par le style de chaque pièce. */
 .d-sh{position:relative;display:inline-block;vertical-align:bottom;box-sizing:border-box;font:400 calc(var(--pt,1.3333px) * 10)/1.15 'Times New Roman',Georgia,'Iowan Old Style',serif;font-kerning:none;font-variant-ligatures:none;text-indent:0;text-align:left;text-transform:none;text-decoration:none;letter-spacing:normal;white-space:normal;cursor:default;user-select:none;-webkit-user-select:none}
@@ -831,7 +843,7 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .p-count .n td{color:var(--text-primary)}
 .pop input{width:100%;height:28px;margin-top:4px;padding:0 8px;border:0;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px var(--ui-font)}
 /* Équation : ses structures, sa place dans le texte et sa ligne LaTeX, sous celle qu'on écrit dans la page. */
-.pop.eqcard{width:452px;max-width:calc(100vw - 16px);padding:8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary)}
+.pop.eqcard{width:520px;max-width:calc(100vw - 16px);padding:8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary)}
 .eqcard.far{visibility:hidden;opacity:0;pointer-events:none}
 .eq-l1,.eq-l2,.eq-tools{display:flex;align-items:center}
 .eq-l1{flex-wrap:wrap;gap:8px 4px;margin-bottom:8px}

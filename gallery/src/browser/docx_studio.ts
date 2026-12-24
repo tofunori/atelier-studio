@@ -716,13 +716,17 @@
     }
     return true;
   }
-  /** Range une équation et son numéro, posé contre la marge. */
+  /** Pose le numéro d'une équation contre la marge, ou l'en retire (`tag` vide). */
   function numberEq(node: HTMLElement, tag: string) {
-    const no = document.createElement("span"), box = document.createElement("span");
-    node.classList.add("num");
-    box.className = "eq-box";
+    const had = node.querySelector<HTMLElement>(".eq-no");
+    if ((had?.textContent || "") === tag) return;
+    node.classList.toggle("num", !!tag);
+    if (!tag) { node.replaceChildren(); return; }
+    const no = had || document.createElement("span"), box = document.createElement("span");
     no.className = "eq-no";
     no.textContent = tag;
+    if (had) return;
+    box.className = "eq-box";
     node.replaceChildren(box, no);
   }
   /** Corps des équations, en part de celui du texte (`.chip.eq .katex`, docx_studio.css). */
@@ -755,9 +759,10 @@
   }
   /** Dessine l'équation qu'on écrit : les numéros de son LaTeX disent à
    *  docx_equation.ts où est chaque signe. Rien d'autre n'y est permis. */
-  function drawOpen(node: HTMLElement, marks: string, display: boolean): boolean {
+  function drawOpen(node: HTMLElement, marks: string, display: boolean, numbered: boolean): boolean {
     node.classList.remove("raw");
-    katexLib?.render(marks, node, {
+    numberEq(node, numbered ? eqTag() : "");
+    katexLib?.render(marks, eqBox(node), {
       displayMode: display, throwOnError: false, errorColor: "currentColor", output: "html", strict: "ignore",
       trust: (c: { command: string }) => c.command === "\\htmlData" || c.command === "\\htmlClass",
     });
@@ -1386,8 +1391,13 @@
       if (p.look?.i || segs.some((s) => s.i)) el.classList.add("d-lean");
     }
     inFlow(segs.length, Infinity);
+    // Le ¶ suivi se lit au bout de l'équation qui finit le paragraphe : après elle, il ouvrirait une ligne.
+    if (/\bmark-/.test(el.className) && el.lastElementChild?.classList.contains("disp")) {
+      el.classList.add("d-eqend");
+      el.lastElementChild.classList.add("end");
+    }
     // Une légende qu'on vient de poser attend ses mots.
-    if (p.legend?.auto && peek === null && off <= p.legend.text && !segs.some((s) => s.rev === "del" || s.rev === "moveFrom" || s.gdel) && AtelierDocxCaptions.named(model!, idx)) el.classList.add("d-hint");
+    if (p.legend?.auto && p.legend.kind !== "equation" && peek === null && off <= p.legend.text && !segs.some((s) => s.rev === "del" || s.rev === "moveFrom" || s.gdel) && AtelierDocxCaptions.named(model!, idx)) el.classList.add("d-hint");
     if (!any) {
       el.appendChild(hollow());
       // Vide, sa ligne (et le curseur) ont la police et la taille de sa marque.
@@ -4851,12 +4861,12 @@
     return { next: { ...withParas(m, paragraphs.concat(P.slice(at)), from, from - at, "", 1), tables }, at: { idx: first, off: 0 }, table: true };
   }
   /** `m` avec cette équation à la place d'un passage d'un seul paragraphe. */
-  function withEquation(m: Model, { a, b }: Sel, latex: string, display: boolean): Made | null {
+  function withEquation(m: Model, { a, b }: Sel, { latex, display, tag }: { latex: string; display: boolean; tag?: string }): Made | null {
     const p = m.paragraphs[a.idx], OBJ = "\uFFFC";
     if (!p || a.idx !== b.idx) return null;
     const next = applyText(m, { k: "text", idx: a.idx, s: a.off, e: b.off, w: OBJ, expect: p.text, tracked }), q = next.paragraphs[a.idx];
     next.paragraphs[a.idx] = { ...q, segments: q.segments.map((g): Seg => (g.ghost && g.text === OBJ
-      ? { text: OBJ, kind: "object", label: "équation", whole: true, latex, display: display || undefined, rev: g.rev, change: g.change, ghost: true } : g)) };
+      ? { text: OBJ, kind: "object", label: "équation", whole: true, latex, display: display || undefined, tag: tag || undefined, rev: g.rev, change: g.change, ghost: true } : g)) };
     return { next, at: a };
   }
   /** L'objet qu'on ajoute, dans la page avant que la base l'ait écrit :
@@ -10315,8 +10325,8 @@
   };
   /** Les équations d'un paragraphe, sans celles qui sont barrées. */
   const eqsIn = (idx: number) => Array.from(paraNode(idx)?.querySelectorAll<HTMLElement>(":scope > .chip.eq") || []).filter((el) => eqChip(el));
-  /** L'équation du document qu'on a ouverte : sa place, dans les paragraphes d'alors. */
-  type EqAt = { was: Para[]; sel: Sel; latex: string; display: boolean };
+  /** L'équation du document qu'on a ouverte : sa place, dans les paragraphes d'alors, et le numéro qu'elle y a. */
+  type EqAt = { was: Para[]; sel: Sel; latex: string; display: boolean; tag: string };
   let eqAt: EqAt | null = null;
   /** Rouverte une fois après un refus de la base ; au second, on la rend à coller. */
   let eqBack: DocxMath | null = null;
@@ -10332,11 +10342,20 @@
     const at = eqSpot()?.a, el = at && eqsIn(at.idx).find((x) => Number(x.dataset.off) === at.off);
     return el && (!eqAt || el.dataset.latex === eqAt.latex) ? el : null;
   }
+  /** Le numéro de l'équation ouverte, ou celui qu'elle prendrait. */
+  const eqTag = () => eqAt?.tag || AtelierDocxCaptions.nextTag(model!, eqSpot()!.a.idx);
+  /** Pourquoi elle ne peut pas en prendre un. */
+  function noTag(): string {
+    const at = eqSpot()?.a.idx ?? -1, p = model!.paragraphs[at];
+    if (p?.story) return "Une équation se numérote dans le corps du texte";
+    return eqAt && p && AtelierDocxCaptions.tagAt(model!, at) ? "Cette équation a déjà son numéro au bout de la ligne" : "";
+  }
   const rescueEq = (eq: EquationEnd, why: string) => rescue([eq.latex || eq.math.source()], why);
   const Equation = AtelierDocxEquation.mount({
     Maths: AtelierDocxMath, mac: MAC, scroller,
     chip: eqNode,
     draw: drawOpen,
+    unnumbered: noTag,
     html: (latex, display) => (katexLib ? katexLib.renderToString(latex, { displayMode: display, throwOnError: false, output: "html", strict: "ignore" }) : esc(latex)),
     resized: () => { const at = eqSpot(); if (at) scheduleLines(at.a.idx); },
     menu: (at, items, width) => showMenu(at, items, false, width),
@@ -10361,10 +10380,10 @@
     return k;
   }
   /** La retouche qui écrit cette équation dans `m` : à la place de `from`, sinon à celle de `sel`. */
-  function eqOp(m: Model, sel: Sel, eq: { latex: string; display: boolean }, from: EqAt | null): Op {
-    const { a, b } = sel, paragraph = refFor(m, a.idx);
-    if (from) return { op: "replace_math", paragraph, index: eqRank(m.paragraphs[a.idx], a.off), latex: eq.latex, ...(eq.display === from.display ? {} : { display: eq.display }) };
-    return { op: "insert_math", paragraph, at: a.off, latex: eq.latex, display: eq.display, ...(collapsed(sel) ? {} : { over: { to: refFor(m, b.idx), end: b.off } }) };
+  function eqOp(m: Model, sel: Sel, eq: { latex: string; display: boolean; numbered: boolean }, from: EqAt | null): Op {
+    const { a, b } = sel, paragraph = refFor(m, a.idx), { latex, display, numbered } = eq;
+    if (from) return { op: "replace_math", paragraph, index: eqRank(m.paragraphs[a.idx], a.off), latex, ...(display === from.display ? {} : { display }), ...(numbered === !!from.tag ? {} : { numbered }) };
+    return { op: "insert_math", paragraph, at: a.off, latex, display, ...(numbered ? { numbered } : {}), ...(collapsed(sel) ? {} : { over: { to: refFor(m, b.idx), end: b.off } }) };
   }
   /** Le reste de la page se tait pendant qu'on écrit une équation. */
   function hush() {
@@ -10375,20 +10394,23 @@
   }
   function openEq(el: HTMLElement, click?: { x: number; y: number }) {
     const idx = Number((el.closest(".d-p") as HTMLElement).dataset.idx), off = Number(el.dataset.off);
-    editEq({ was: model!.paragraphs, sel: { a: { idx, off }, b: { idx, off: off + Number(el.dataset.len) } }, latex: el.dataset.latex!, display: el.classList.contains("disp") }, click);
+    editEq({
+      was: model!.paragraphs, sel: { a: { idx, off }, b: { idx, off: off + Number(el.dataset.len) } },
+      latex: el.dataset.latex!, display: el.classList.contains("disp"), tag: el.querySelector(".eq-no")?.textContent || "",
+    }, click);
   }
   /** Ouvre une équation du document, le curseur où l'on a cliqué. */
   function editEq(at: EqAt, click?: { x: number; y: number }, math?: DocxMath) {
     if (waits(() => editEq(at, click, math)) || locked()) return;
     eqAt = at;
-    if (eqNode()) { hush(); Equation.open({ latex: at.latex, display: at.display, at: click, math }); }
+    if (eqNode()) { hush(); Equation.open({ latex: at.latex, display: at.display, numbered: !!at.tag, at: click, math }); }
     if (!Equation.busy) eqAt = null;
   }
   /** Ouvre une équation neuve à la place de `sel`, relevée dans les paragraphes `was`. */
   function newEq(sel: Sel, eq: { latex: string; display: boolean; text?: string; math?: DocxMath }, was = model!.paragraphs) {
     if (waits(() => newEq(sel, eq, was))) return;
     hush();
-    showSketch((m, s) => withEquation(m, s, eq.latex, eq.display), false, selFrom(was, model!.paragraphs, sel));
+    showSketch((m, s) => withEquation(m, s, eq), false, selFrom(was, model!.paragraphs, sel));
     if (!sketch) return;
     Equation.open({ ...eq, fresh: true });
     if (!Equation.busy) dropSketch();
@@ -10417,12 +10439,13 @@
   /** L'équation est finie : la page la montre, le clavier revient au texte, et la base l'écrit. */
   function endEq(eq: EquationEnd, way: EquationWay) {
     const from = eqAt, spot = eqSpot(), was = model!.paragraphs, on = document.activeElement as HTMLElement | null;
+    const tag = spot && eq.numbered ? eqTag() : "";
     eqAt = null;
     if (!spot) { rescueEq(eq, "L'équation n'est plus dans le document."); return; }
     // Un clic dans la page a déjà posé le curseur ; un autre champ garde le clavier.
     const clicked = way === "away" && on === paper ? readSel() : null, elsewhere = way === "away" && !!on?.matches("input,textarea") && !on.closest("#eqcard,.eq-field");
     const write = !!eq.latex && !eq.bad && !eq.same, sel = from ? spot : sketch!.sel, rest = cp(real().paragraphs[sel.b.idx].text) > sel.b.off;
-    if (write) showSketch((m, s) => withEquation(m, s, eq.latex, eq.display), false, sel);
+    if (write) showSketch((m, s) => withEquation(m, s, { ...eq, tag }), false, sel);
     else if (from) repaint(spot.a.idx);
     else dropSketch();
     if (clicked) {
@@ -10450,7 +10473,11 @@
         const s = readSel();
         return s && (spanKey(s) === still ? eqCaret(next, r, eq.display && rest, way) : selFrom(model!.paragraphs, next.paragraphs, s));
       }, trace);
-      if (ok) { eqBack = null; return; }
+      if (ok) {
+        eqBack = null;
+        if (from && eq.numbered !== !!from.tag) untold(eq.numbered ? "Équation numérotée" : "Numéro de l'équation retiré", "les numéros");
+        return;
+      }
       // Lu avant que l'équation s'en aille : le curseur bouge avec elle.
       const to = sketch?.sel, left = observe() || !!backlog.length;
       dropSketch();

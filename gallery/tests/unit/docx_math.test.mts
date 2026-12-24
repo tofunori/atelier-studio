@@ -173,6 +173,21 @@ test("matrices, cas et lignes", () => {
   assert.equal(e.reshape("row", false), false, "la dernière ligne reste");
 });
 
+test("un numéro ne tient qu'à une équation seule sur sa ligne, et reste à celle qui en a plusieurs", () => {
+  const e = open("a=b", true, true);
+  assert.equal(e.numbered, true);
+  e.centred = false;
+  assert.deepEqual([e.centred, e.numbered], [false, false]);
+  e.numbered = false;
+  e.centred = true;
+  assert.equal(e.numbered, false, "centrée de nouveau, elle ne le reprend pas");
+  const two = open("a=b", true, true);
+  two.newLine();
+  two.type("c");
+  two.centred = false;
+  assert.deepEqual([two.lines.length, two.centred, two.numbered], [2, true, true]);
+});
+
 test("⌫ défait un pas à la fois et ne prend jamais plus que ce qu'on voit", () => {
   all([
     ["x^2⌫3", "x^{3}"],

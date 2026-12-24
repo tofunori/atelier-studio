@@ -7,7 +7,7 @@ import type {DocxCaptionsApi, DocxLegend} from "../../src/browser/docx_captions.
 const source = await readFile(new URL("../../assets/docx_captions.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxCaptionsApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {}, Array, Math}, {filename: "docx_captions.js"});
-const {named, captioned, spanOf, list, near, homes, recounted, older, told} = module.exports;
+const {named, captioned, spanOf, list, near, tagAt, nextTag, homes, recounted, older, told} = module.exports;
 const plain = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
 
 type Model = Parameters<typeof list>[0];
@@ -77,6 +77,20 @@ test("la plus proche d'où l'on écrit, plutôt celle qui suit", () => {
   const all = list(doc([caption("Figure", "1"), text("a"), text("b"), caption("Figure", "2"), text("c"), caption("Figure", "3")]));
   assert.deepEqual([0, 1, 2, 4, 9].map((at) => near(all, at)), [0, 0, 1, 2, 2]);
   assert.equal(near([], 3), -1);
+});
+
+test("une équation neuve prend le numéro qui suit, écrit comme ceux du document", () => {
+  const numbered = (n: string, tag = `(${n})`, more: Partial<Para> = {}) => para([equation(tag)], {legend: {...legend("equation", "", n), cite: {full: `Équation ${tag}`, number: tag}}, ...more});
+  const next = (at: number, ...paragraphs: Para[]) => nextTag(doc(paragraphs), at);
+  assert.equal(next(0, text("Rien encore."), caption("Figure", "4")), "(1)");
+  assert.deepEqual([0, 1, 2, 3].map((k) => next(k, text(""), numbered("1"), text(""), numbered("2"))), ["(1)", "(2)", "(2)", "(3)"], "elle prend sa place, les suivantes avancent");
+  assert.equal(next(1, numbered("2.9"), text("")), "(2.10)");
+  assert.equal(next(1, numbered("4", "[4]"), text("")), "[5]");
+  assert.equal(next(1, numbered("7", "(7)", {no_read: true}), text("")), "(1)", "une équation barrée ne compte pas");
+  // Celui qu'une ligne porte déjà, tapé au bout ou dans la cellule d'à côté.
+  const typed = para([equation(), words("\t("), number("3"), words(")")], {legend: numbered("3").legend});
+  const row = [cell(0, 0, 0, para([equation()])), cell(0, 0, 1, para([words("(4)")], {legend: numbered("4").legend})), cell(0, 1, 0, para([equation()]))];
+  assert.deepEqual([0, 1, 3, 4].map((k) => tagAt(doc([typed, ...row, caption("Figure", "1")]), k)), ["(3)", "(4)", "", ""]);
 });
 
 test("un signet se retrouve sans égard aux majuscules, comme chez Word", () => {
