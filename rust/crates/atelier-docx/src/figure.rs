@@ -11,6 +11,7 @@
 //! Word ne suit ni la taille d'une image ni son texte de remplacement :
 //! ces deux retouches s'écrivent toujours hors suivi.
 
+use crate::caption::{Head, Kind};
 use crate::float::{fit_frame, unframe};
 use crate::model::{Change, DocModel, Para, Segment};
 use crate::moving::{Move, Picked, Thing, attr_edit, move_blocks};
@@ -52,37 +53,15 @@ pub(crate) fn caption_styles(styles_xml: Option<&str>) -> HashSet<String> {
     out
 }
 
-pub(crate) const FIGURE: [&str; 6] = ["figure", "fig.", "fig", "figura", "abbildung", "abb."];
-
-/// Le texte commence-t-il comme une légende (« Figure 3 », « Fig. 2.4 »,
-/// « Tableau S1 »), par l'un de ces mots ? Sans style de légende (`strict`),
-/// le numéro doit être suivi d'une ponctuation : « Figure 3 montre que… » est
-/// une phrase du texte.
-pub(crate) fn numbered(text: &str, words: &[&str], strict: bool) -> bool {
-    let lower = text.trim_start().to_lowercase();
-    words.iter().any(|key| {
-        let Some(rest) = lower.strip_prefix(key) else { return false };
-        let after = rest.trim_start();
-        // « Figures 3 et 4 » : le mot continue.
-        if after.len() == rest.len() && !key.ends_with('.') && !rest.starts_with(|c: char| c.is_ascii_digit()) {
-            return false;
-        }
-        let number: String = after.chars().take_while(|c| c.is_alphanumeric() || matches!(c, '.' | '-')).collect();
-        if number.chars().count() > 8 || !number.chars().any(|c| c.is_ascii_digit()) {
-            return false;
-        }
-        if !strict {
-            return true;
-        }
-        let tail = after[number.len()..].trim_start();
-        number.ends_with(['.', '-']) || tail.is_empty() || tail.starts_with(['.', ':', '–', '—', '-', '|', ')'])
-    })
-}
-
 /// Un paragraphe qui se lit comme la légende d'une figure ; `styled` : il en a
 /// le style.
 pub(crate) fn is_legend(text: &str, styled: bool) -> bool {
-    styled && !text.trim_start().to_lowercase().starts_with("tab") || numbered(text, &FIGURE, true)
+    styled && !text.trim_start().to_lowercase().starts_with("tab") || names_figure(text, false)
+}
+
+/// Le texte commence-t-il par « Figure 3 » (voir [`Head::typed`]) ?
+fn names_figure(text: &str, styled: bool) -> bool {
+    Head::typed(text, styled).is_some_and(|h| h.kind == Kind::Figure)
 }
 
 fn live(s: &Segment) -> bool {
@@ -103,7 +82,7 @@ fn figure_kind(p: &Para) -> Option<bool> {
     }
     if other.trim().is_empty() {
         Some(true)
-    } else if inline && numbered(&other, &FIGURE, true) {
+    } else if inline && names_figure(&other, false) {
         Some(false)
     } else {
         None
@@ -132,7 +111,7 @@ pub(crate) fn blocks(paragraphs: &mut [Para], parents: &[Option<NodeId>], captio
             };
             if i + 1 < n && near(i + 1) && is_legend(&paragraphs[i + 1].text, styled(&paragraphs[i + 1])) {
                 caption = Some(i + 1);
-            } else if i > 0 && taken != Some(i - 1) && near(i - 1) && styled(&paragraphs[i - 1]) && numbered(&paragraphs[i - 1].text, &FIGURE, false) {
+            } else if i > 0 && taken != Some(i - 1) && near(i - 1) && styled(&paragraphs[i - 1]) && names_figure(&paragraphs[i - 1].text, true) {
                 caption = Some(i - 1);
             }
         }

@@ -2,8 +2,8 @@
 //! déplacer d'un bloc (`moving`), et retrouver un déplacement fait en suivi,
 //! dans Atelier ou dans Word, pour le présenter et le décider d'un seul geste.
 
+use crate::caption::{Head, Kind};
 use crate::erase::{neighbour, row_rev, rows_of};
-use crate::figure::numbered;
 use crate::model::change_kind;
 use crate::moving::{Move, Picked, Thing, is_blank, laid, move_blocks, own_runs, wholly};
 use crate::structure::mark_struck;
@@ -16,8 +16,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Ce que montre un tableau déplacé en suivi : le texte de son geste.
 pub(crate) const MOVED: &str = "tableau déplacé";
-
-const TABLE: [&str; 6] = ["tableau", "table", "tab.", "tabelle", "tabla", "tabela"];
 
 /// Déplace le tableau où se trouve le paragraphe `paragraph`, avec sa légende,
 /// devant le paragraphe `to` (ou juste `after` lui). Emboîté dans un autre, il
@@ -76,13 +74,13 @@ fn is_caption(p: Node, tbl: Node, styles: &HashSet<String>) -> bool {
     if text.trim().is_empty() {
         return false;
     }
-    if numbered(&text, &TABLE, !styled) {
-        return true;
-    }
-    // Une planche de figures rangées dans un tableau se légende « Figure 3 ».
-    let figure = numbered(&text, &crate::figure::FIGURE, !styled);
     let under = |n: Node| is_w(n, "p") && drawn(n);
-    if figure { drawn(tbl) } else { styled && !beside(p, false).is_some_and(under) }
+    match Head::typed(&text, styled).map(|h| h.kind) {
+        Some(Kind::Table) => true,
+        // Une planche de figures rangées dans un tableau se légende « Figure 3 ».
+        Some(Kind::Figure) => drawn(tbl),
+        _ => styled && !beside(p, false).is_some_and(under),
+    }
 }
 
 // ------------------------------------------------- déplacement en suivi

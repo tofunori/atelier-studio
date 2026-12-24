@@ -96,6 +96,13 @@
 
 
 
+
+
+
+  /** Légende d'une figure, d'un tableau, d'une équation : son mot, le numéro
+   *  écrit au caractère `at`, et le caractère où commence ce qu'elle dit.
+   *  `auto` : Word tient le numéro ; sinon il est tapé. */
+
   /** Apparence résolue par la base (styles de Word), en points. */
 
 

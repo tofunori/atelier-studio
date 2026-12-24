@@ -149,6 +149,8 @@ pub struct Piece {
     pub page_break: bool,
     /// Résultat d'une citation Zotero : son `citationID`.
     pub cite: Option<String>,
+    /// Résultat d'un numéro ou d'un renvoi : le code du champ (`SEQ Figure`).
+    pub code: Option<String>,
     /// Équation retouchée en suivi à l'intérieur : les marques de cette
     /// version (identifiant, texte touché), `rev` étant la première.
     pub inner_revs: Vec<(u32, String)>,
@@ -378,6 +380,11 @@ fn classify_field(instr: &str) -> String {
     t.split_whitespace().next().unwrap_or("champ").to_lowercase()
 }
 
+/// Un champ qui montre un numéro, ou qui en cite un.
+fn counts(kind: &str) -> bool {
+    ["seq", "ref", "pageref"].contains(&kind)
+}
+
 struct Ctx<'s> {
     src: &'s str,
     revs: Vec<(RevKind, u32)>,
@@ -509,6 +516,9 @@ fn visit(node: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             let first = out.pieces.len();
             for c in node.children().filter(|n| n.is_element()) {
                 visit(c, ctx, state, out);
+            }
+            if counts(ctx.simple_field.as_deref().unwrap_or_default()) {
+                out.pieces[first..].iter_mut().for_each(|p| p.code = w_attr(node, "instr").map(str::to_string));
             }
             ctx.simple_field = prev;
             if ctx.revs.is_empty() && ctx.simple_field.is_none() && state.fields.is_empty() {
@@ -731,6 +741,9 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
         push(ctx, state, out, text, kind, fmt.clone(), run_ref);
         let last = out.pieces.last_mut().unwrap();
         last.cite = cite;
+        if ctx.simple_field.is_none() {
+            last.code = state.fields.first().filter(|f| counts(&f.kind)).map(|f| f.instr.clone());
+        }
         if let Some(link) = state.fields.iter().rev().find_map(|f| f.link.clone()) {
             last.link = Some(link);
         }
@@ -831,6 +844,7 @@ fn push(ctx: &Ctx, state: &State, out: &mut Inline, text: String, kind: Kind, fm
         math: None,
         page_break: false,
         cite: None,
+        code: None,
         inner_revs: Vec::new(),
         lock: None,
         link: ctx.link.clone(),

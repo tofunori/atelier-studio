@@ -47,6 +47,7 @@
 mod batch;
 pub mod bilan;
 mod blend;
+pub mod caption;
 pub mod bookmark;
 pub mod chart;
 pub mod cite;

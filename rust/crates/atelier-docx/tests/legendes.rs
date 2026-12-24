@@ -6,8 +6,9 @@
 mod common;
 use atelier_docx::Docx;
 use atelier_docx::check::problems;
+use atelier_docx::session::{Session, apply_delta};
 use common::pose::{both_ways, changes, play, styled, text, texts};
-use common::{build, entries, with_body_and};
+use common::{build, entries, package_with, sig, with_body_and};
 use serde_json::{Value, json};
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
@@ -203,6 +204,88 @@ fn en_lot_les_numeros_suivent_a_la_fin() {
             play(&mut d, json!({"op": "batch", "ops": ops}), tracked, "Thierry");
             let now = texts(&mut d);
             assert_eq!(now[now.len() - 3..], ends, "suivi : {tracked}");
+        }
+    }
+}
+
+/// Ce que le panneau sait d'un paragraphe : sa légende, ce que ses renvois
+/// visent, et les signets que d'autres citent.
+fn known(p: &Value) -> Value {
+    let refers: Vec<&Value> = p["segments"].as_array().unwrap().iter().filter_map(|s| s.get("refers")).collect();
+    json!([p["legend"], refers, p.get("anchors").cloned().unwrap_or(json!([]))])
+}
+
+#[test]
+fn le_modele_dit_les_legendes_et_ce_qui_les_cite() {
+    let legend = |kind: &str, label: &str, number: &str, at: usize, text: usize| json!({"kind": kind, "label": label, "number": number, "at": at, "text": text});
+    let auto = |mut l: Value| {
+        l["auto"] = json!(true);
+        l
+    };
+    let m = serde_json::to_value(three().model().unwrap()).unwrap();
+    assert_eq!(known(&m["paragraphs"][0]), json!([null, ["_Ref1", "_Ref2", "_Ref3"], []]));
+    assert_eq!(known(&m["paragraphs"][1]), json!([null, [], []]));
+    assert_eq!(known(&m["paragraphs"][4]), json!([auto(legend("figure", "Figure", "2", 7, 10)), [], ["_Ref2"]]));
+    assert_eq!(known(&m["notes"][0]["paragraphs"][0]), json!([null, ["_Ref3"], []]));
+
+    // Un signet posé devant le paragraphe est à lui ; ceux que rien ne cite ne
+    // disent rien.
+    let equation = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>"#;
+    let body = [
+        text("Figure 1. Tapée à la main"),
+        marked(7, ""),
+        styled("Carte 3. Le bassin", r#"<w:pStyle w:val="Lgende"/>"#),
+        para(&marked(8, &run("Figure 4 montre que tout fond."))),
+        para(&(equation.to_string() + &run("\u{a0}(3)"))),
+        para(&(run("Voir ") + &cite(7, "Carte 3") + r#"<w:hyperlink w:anchor="_ref9"><w:r><w:t>plus loin</w:t></w:r></w:hyperlink>"#)),
+        para(&marked(9, &run("Plus loin."))),
+    ];
+    let m = serde_json::to_value(with_body_and(&body, &[]).model().unwrap()).unwrap();
+    let all: Vec<Value> = m["paragraphs"].as_array().unwrap().iter().map(known).collect();
+    assert_eq!(all[0], json!([legend("figure", "Figure", "1", 7, 10), [], []]));
+    assert_eq!(all[1], json!([legend("other", "Carte", "3", 6, 9), [], ["_Ref7"]]));
+    assert_eq!(all[2], json!([null, [], []]));
+    assert_eq!(all[3][0]["kind"], json!("equation"));
+    assert_eq!((&all[3][0]["label"], &all[3][0]["number"]), (&json!(""), &json!("3")));
+    assert_eq!(all[4], json!([null, ["_Ref7"], []]));
+    assert_eq!(all[5], json!([null, [], ["_Ref9"]]));
+}
+
+/// Une figure retirée ou déplacée change un chiffre dans cent paragraphes : le
+/// panneau reçoit ceux-là, et pas ce qu'il y a entre eux.
+#[test]
+fn un_geste_ne_renvoie_que_les_numeros_qui_changent() {
+    let long = "La neige ancienne fond avant la neige fraîche, et la glace qui paraît dessous fond plus vite encore. ".repeat(8);
+    let mut body = Vec::new();
+    for n in 1..=60 {
+        body.extend([figure(), caption(n, &n.to_string(), "Vue."), text(&long), para(&(run("Voir ") + &cite(n, &format!("Figure {n}")) + &run(".")))]);
+    }
+    let mut named = with_body_and(&body, &[]);
+    // Sans `w14:paraId`, les paragraphes se reconnaissent à leur texte.
+    let bare: String = named.document_xml().split(r#" w14:paraId=""#).enumerate().map(|(i, x)| if i == 0 { x } else { x.split_once('"').unwrap().1 }).collect();
+    let bare = package_with("christophe", &[("word/document.xml", &bare)]);
+    let with_ids = named.to_bytes().unwrap();
+    for (bytes, tracked) in [(&with_ids, false), (&with_ids, true), (&bare, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("these.docx");
+        std::fs::write(&path, bytes).unwrap();
+        let mut s = Session::open(&path).unwrap();
+        let mut shown = serde_json::to_value(s.model()).unwrap();
+        shown["revision"] = json!(s.revision());
+        let whole = serde_json::to_vec(&shown).unwrap().len();
+        for g in [
+            json!({"op": "delete_range", "paragraph": "p4", "start": 0, "to": "p6", "end": 0}),
+            json!({"op": "move_figure", "paragraph": "p0", "to": "p20"}),
+            json!({"op": "insert", "paragraph": "p2", "at": 3, "with": "abc"}),
+        ] {
+            let rev = s.revision().to_string();
+            let a = s.apply(Some(&rev), &g, tracked, &sig("Thierry")).unwrap_or_else(|e| panic!("{g} : {e}"));
+            shown = apply_delta(&shown, &a.delta).unwrap_or_else(|| panic!("{g} : delta inapplicable"));
+            let mut full = serde_json::to_value(s.model()).unwrap();
+            full["revision"] = json!(s.revision());
+            assert_eq!(shown, full, "{g} : delta ≠ modèle complet");
+            let sent = serde_json::to_vec(&a.delta).unwrap().len();
+            assert!(sent * 3 < whole, "{g}, suivi {tracked} : {sent} octets renvoyés sur {whole}");
         }
     }
 }

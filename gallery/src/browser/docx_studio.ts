@@ -25,6 +25,8 @@
     kern?: number; liga?: boolean; spacing?: number;
     /** Lien : son adresse, ou `#signet` dans le document. */
     link?: string;
+    /** Renvoi : le signet dont il montre le numéro ou la page. */
+    refers?: string;
     /** Effacement en suivi montré d'avance (barré), pas encore confirmé. */
     gdel?: boolean;
     number?: number; whole?: boolean; media?: string; width?: number; height?: number; alt?: string; crop?: number[];
@@ -90,11 +92,18 @@
     figure?: { caption?: string };
     /** Figure à côté du texte qui suit : le même cadre pour son image et sa légende. */
     frame?: Float;
+    legend?: Legend;
+    /** Signets d'ici que visent des renvois ou des liens du document. */
+    anchors?: string[];
     /** Ajouté ici : histoire du paragraphe (« » corps, n1, e1, header1…). */
     story?: string;
     /** Ajouté ici : marque de paragraphe ajoutée ou barrée par un geste pas encore confirmé. */
     pend_mark?: "ins" | "del";
   };
+  /** Légende d'une figure, d'un tableau, d'une équation : son mot, le numéro
+   *  écrit au caractère `at`, et le caractère où commence ce qu'elle dit.
+   *  `auto` : Word tient le numéro ; sinon il est tapé. */
+  type Legend = { kind: "figure" | "table" | "equation" | "other"; label: string; number: string; at: number; text: number; auto?: boolean };
   /** Apparence résolue par la base (styles de Word), en points. */
   type Look = {
     align?: string; before?: number; after?: number; line?: number; line_exact?: number; line_min?: number;
