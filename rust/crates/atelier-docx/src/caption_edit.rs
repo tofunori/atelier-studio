@@ -7,19 +7,20 @@
 //! d'espace, et une légende reste sur la page de son objet (`w:keepNext`).
 
 use crate::caption::{Kind, Legend, blank, series};
-use crate::edit::{END, target};
+use crate::edit::{self, END, target};
 use crate::erase::neighbour;
-use crate::field::{self, Code};
+use crate::field::{self, Code, fields};
 use crate::float::{self, Way, Wrap};
 use crate::format::{Child, ParaProps, apply_para, children_of, rewrite_paragraphs, set, set_style};
 use crate::model::{DocModel, Para, Segment};
+use crate::moving::{Picked, Thing, move_blocks, own_addition};
 use crate::objects::{nth_figure, style_id};
 use crate::place::{self, Place, Shift, fill, fresh, lost};
 use crate::story::ranked;
 use crate::structure::{has_section, split};
 use crate::table_move::caption_of;
 use crate::tables::cell_of;
-use crate::walk::{self, mark_rpr, plain_rpr};
+use crate::walk::{self, Piece, mark_rpr, plain_rpr};
 use crate::xml::{self, is_w, w_attr, w_child};
 use crate::{Docx, Result, STYLES, Signature, crossref, err, recount, typed};
 use roxmltree::Node;
@@ -210,6 +211,135 @@ fn is_plate(tbl: Node) -> bool {
     drawn > 0 && said <= 20 * drawn
 }
 
+// ------------------------------------------------------------- le réglage
+
+/// Change le mot de la légende `paragraph` : « Figure 2 » devient « Tableau 1 », et
+/// compte avec les autres tableaux.
+pub fn relabel(docx: &mut Docx, paragraph: &str, label: &str, tracked: bool, sig: &Signature) -> Result<Value> {
+    let k = rank(docx, paragraph)?;
+    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !label.chars().any(char::is_alphabetic) || label.chars().count() > 40 {
+        return err("une légende commence par un mot : Figure, Tableau, Carte…");
+    }
+    let mut trial = docx.clone();
+    let numbered = typed::automate(&mut trial)?;
+    let model = trial.model()?;
+    let Some((p, l)) = model.paragraphs.get(k).and_then(|p| Some((p, p.legend.as_ref()?))).filter(|(_, l)| !l.label.is_empty()) else {
+        return err("ce paragraphe n'est pas une légende");
+    };
+    let mut out = json!({"paragraph": format!("p{k}"), "changes": []});
+    if l.label == label {
+        return Ok(out);
+    }
+    let prefix = |p: &Para, l: &Legend| p.text.chars().skip(l.at).take(l.digits().start - l.at).collect::<String>();
+    let own = prefix(p, l);
+    // Celles qui ont déjà ce mot comptent dans une suite : elle s'y joint.
+    let same = |q: &&Para| q.legend.as_ref().is_some_and(|x| x.auto && x.label.to_lowercase() == label.to_lowercase() && prefix(q, x) == own);
+    let id = model.paragraphs.iter().filter(same).find_map(|q| q.segments.iter().find_map(|s| s.series.clone())).unwrap_or_else(|| series(&label, &own));
+    // Le mot et le champ se remplacent chacun de leur côté : un signet autour du
+    // numéro ne tient que lui, un signet autour des deux tient les deux.
+    let mut changes = recounted(&mut trial, &p.id, &l.digits(), &id, tracked, sig)?;
+    let from = blank(&p.text.chars().collect::<Vec<_>>(), 0);
+    changes.extend(edit::replace_range(&mut trial, &p.id, from, from + l.label.chars().count(), &label, tracked, sig)?.changes);
+    recount::settle(&mut trial)?;
+    changes.sort_unstable();
+    out["changes"] = json!(changes);
+    if numbered.any() {
+        out["numbered"] = json!(numbered);
+    }
+    *docx = trial;
+    Ok(out)
+}
+
+/// Compte dans la suite `id` le champ qui tient les chiffres `digits` d'une légende,
+/// s'il n'y est pas déjà, et rend les suivis posés. Des chiffres tapés le restent.
+fn recounted(docx: &mut Docx, paragraph: &str, digits: &Range<usize>, id: &str, tracked: bool, sig: &Signature) -> Result<Vec<u32>> {
+    let (story, src) = docx.story_src(paragraph)?;
+    let doc = xml::parse(&src)?;
+    let t = target(&src, &doc, paragraph)?;
+    let p = t.node_in(&doc)?;
+    let live = || t.inline.pieces.iter().zip(&t.spans).filter_map(|(piece, span)| Some((piece, (*span)?)));
+    let Some((piece, code)) = live().filter(|(_, (a, b))| *a < digits.end && digits.start < *b).find_map(|(piece, _)| Some((piece, Code::read(piece.code.as_ref()?)))) else { return Ok(Vec::new()) };
+    let (Some(unit), "SEQ") = (piece.unit.clone(), code.name()) else { return Ok(Vec::new()) };
+    if code.arg(0).is_some_and(|old| old.eq_ignore_ascii_case(id)) {
+        return Ok(Vec::new());
+    }
+    let spans = || live().filter(|(q, _)| q.unit.as_ref() == Some(&unit)).map(|(_, s)| s);
+    let at = spans().map(|s| s.0).min().unwrap_or(digits.start)..spans().map(|s| s.1).max().unwrap_or(digits.end);
+    let rpr = shown_rpr(&src, p, piece);
+    let said: String = t.text.chars().skip(at.start).take(at.len()).collect();
+    let raw = field::write(&anew(&code, Some(id)), &field::run(&said, &rpr), &rpr);
+    // Dans son propre ajout, comme hors suivi, il change sur place.
+    if !tracked || piece.unit_ins.as_ref() == Some(&sig.author) {
+        let own = fields(p).into_iter().find(|f| unit.start <= f.at.start && f.at.end <= unit.end).map(|f| (f.at, raw));
+        docx.set_part(&story.part, xml::splice(&src, own.into_iter().collect())?);
+        return Ok(Vec::new());
+    }
+    Ok(edit::replace_raw(docx, paragraph, at.start, at.end, &raw, tracked, sig)?.changes)
+}
+
+/// L'allure de ce que montre un champ.
+fn shown_rpr(src: &str, p: Node, field: &Piece) -> String {
+    let at = field.unit.clone().unwrap_or(field.top.clone());
+    let shown = |n: &Node| is_w(*n, "r") && at.start <= n.range().start && n.range().end <= at.end && n.children().any(|c| is_w(c, "t"));
+    p.descendants().find(shown).map(|r| plain_rpr(src, r)).unwrap_or_default()
+}
+
+/// Met la légende `paragraph` de l'autre côté de son image, ou de son tableau.
+///
+/// Neuve, ou hors suivi, elle passe elle-même. Sinon c'est l'objet qui passe, et le
+/// suivi dit « image déplacée » : les renvois tiennent au texte de la légende, qui
+/// n'a pas à être barré ici et ajouté là.
+pub fn turn(docx: &mut Docx, paragraph: &str, side: Side, tracked: bool, sig: &Signature) -> Result<Value> {
+    let k = rank(docx, paragraph)?;
+    let model = docx.model()?;
+    let Some(owner) = held(&model).remove(&k) else { return err("cette légende ne touche ni image ni tableau") };
+    if owner.side == side {
+        return Ok(json!({"paragraph": format!("p{k}"), "changes": []}));
+    }
+    let [caption, object] = [k, owner.at].map(|k| format!("p{k}"));
+    let walks = !tracked || {
+        let (_, src) = docx.story_src(&caption)?;
+        let doc = xml::parse(&src)?;
+        own_addition(target(&src, &doc, &caption)?.node_in(&doc)?, sig)
+    };
+    let mut trial = docx.clone();
+    let thing = if owner.kind == Kind::Table { Thing::Table } else { Thing::Figure };
+    let (from, to) = if walks { (&caption, &object) } else { (&object, &caption) };
+    let after = walks == (side == Side::Below);
+    let mut lines = 1;
+    let moved = move_blocks(&mut trial, thing, from, to, after, tracked, sig, |_, paras, _, _| {
+        let (legend, home) = (paras[k].node, paras[owner.at].node);
+        let body = match owner.kind {
+            Kind::Table => home.ancestors().find(|n| is_w(*n, "tbl") && n.parent() == legend.parent()).ok_or_else(|| lost(&object))?,
+            _ => home,
+        };
+        lines = paras.iter().filter(|p| body.range().contains(&p.node.range().start)).count();
+        let (node, target) = if walks { (legend, body) } else { (body, legend) };
+        Ok(Picked { nodes: vec![node], main: 0, target })
+    })?;
+    let at = rank(&mut trial, moved["paragraph"].as_str().unwrap_or_default())?;
+    let own = match () {
+        _ if walks => at,
+        _ if after => at - 1,
+        _ => at + lines,
+    };
+    // Celui du dessus reste sur la page de celui du dessous. En suivi, rien ne s'en
+    // défait : un refus doit les retrouver liés.
+    if model.paragraphs[k].cell.is_none() {
+        let image = |k: usize| (owner.kind != Kind::Table).then_some(k);
+        let (top, low) = if side == Side::Above { (Some(own), image(own + 1)) } else { (image(own.wrapping_sub(1)), Some(own)) };
+        let sheet = trial.sheet()?;
+        for (k, on) in [(top, true), (low.filter(|_| !tracked), false)] {
+            let Some(k) = k else { continue };
+            let props = ParaProps { keep_next: Some(on), ..ParaProps::default() };
+            rewrite_paragraphs(&mut trial, &[format!("p{k}")], false, sig, |_, kids| apply_para(kids, &props, &sheet.styles, None))?;
+        }
+    }
+    *docx = trial;
+    Ok(json!({"paragraph": format!("p{own}"), "changes": moved["changes"]}))
+}
+
 // ------------------------------------------------------------- l'exemple
 
 /// Comment s'écrit une légende dans ce document.
@@ -246,9 +376,9 @@ impl Pattern {
         let held = held(model);
         let legend = |i: usize| model.paragraphs[i].legend.as_ref();
         // Une carte, une photo : le mot de l'auteur, sous une image comme celle-ci.
-        let same = |i: usize, l: &Legend| l.kind == kind || l.kind == Kind::Other && held.get(&i).is_some_and(|h| h.0 == kind);
+        let same = |i: usize, l: &Legend| l.kind == kind || l.kind == Kind::Other && held.get(&i).is_some_and(|h| h.kind == kind);
         let usual = if kind == Kind::Table { Side::Above } else { Side::Below };
-        let mut sides = held.iter().filter(|(i, _)| legend(**i).is_some_and(|l| same(**i, l))).map(|(_, h)| h.1).peekable();
+        let mut sides = held.iter().filter(|(i, _)| legend(**i).is_some_and(|l| same(**i, l))).map(|(_, h)| h.side).peekable();
         let turned = sides.peek().is_some() && sides.all(|s| s != usual);
         let side = ask.side.unwrap_or(match (usual, turned) {
             (Side::Above, false) | (Side::Below, true) => Side::Above,
@@ -302,8 +432,7 @@ impl Example {
         for (piece, span) in t.inline.pieces.iter().zip(&t.spans) {
             let Some((from, to)) = *span else { continue };
             if let Some(code) = piece.code.as_ref().filter(|_| from < l.text) {
-                let shown = piece.unit.clone().unwrap_or(piece.top.clone());
-                let rpr = look(p.descendants().find(|n| is_w(*n, "r") && shown.start <= n.range().start && n.range().end <= shown.end && n.children().any(|c| is_w(c, "t"))).as_ref());
+                let rpr = shown_rpr(&src, p, piece);
                 let read = Code::read(code);
                 let code = match read.name() {
                     "SEQ" => anew(&read, id.as_deref()),
@@ -391,8 +520,16 @@ pub(crate) fn anew(code: &Code, id: Option<&str>) -> String {
     format!("SEQ {id}{formats}{level}")
 }
 
-/// Ce que légende chaque légende qui touche son objet, et de quel côté.
-pub(crate) fn held(model: &DocModel) -> HashMap<usize, (Kind, Side)> {
+/// L'objet d'une légende qui le touche : une image ou un tableau, où il commence,
+/// et de quel côté elle s'en tient.
+pub(crate) struct Owner {
+    pub kind: Kind,
+    pub side: Side,
+    pub at: usize,
+}
+
+/// Ce que légende chaque légende qui touche son objet.
+pub(crate) fn held(model: &DocModel) -> HashMap<usize, Owner> {
     let mut out = HashMap::new();
     let mut tables: HashMap<u32, Range<usize>> = HashMap::new();
     for (i, p) in model.paragraphs.iter().enumerate() {
@@ -400,13 +537,13 @@ pub(crate) fn held(model: &DocModel) -> HashMap<usize, (Kind, Side)> {
             tables.entry(table).or_insert(i..i).end = i + 1;
         }
         if let Some(c) = p.figure.as_ref().and_then(|f| f.caption.as_deref()?.strip_prefix('p')?.parse::<usize>().ok()) {
-            out.insert(c, (Kind::Figure, if c > i { Side::Below } else { Side::Above }));
+            out.insert(c, Owner { kind: Kind::Figure, side: if c > i { Side::Below } else { Side::Above }, at: i });
         }
     }
     for (table, at) in tables {
         match model.tables.get(table as usize).and_then(|t| t.caption) {
-            Some("below") => out.insert(at.end, (Kind::Table, Side::Below)),
-            Some(_) if at.start > 0 => out.insert(at.start - 1, (Kind::Table, Side::Above)),
+            Some("below") => out.insert(at.end, Owner { kind: Kind::Table, side: Side::Below, at: at.start }),
+            Some(_) if at.start > 0 => out.insert(at.start - 1, Owner { kind: Kind::Table, side: Side::Above, at: at.start }),
             _ => None,
         };
     }

@@ -23,8 +23,9 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-/// La suite des numéros du document, lue dans son texte brut : tant qu'elle ne
-/// change pas, il n'y a rien à recompter. `None` : il n'en a pas.
+/// La suite des numéros du document, avec les mots qu'un renvoi en répète, lue dans
+/// son texte brut : tant qu'elle ne change pas, il n'y a rien à recompter. `None` :
+/// il n'en a pas.
 pub(crate) fn trace(docx: &mut Docx) -> Option<u64> {
     let now = docx.edits();
     if let Some((_, seen)) = docx.counted.filter(|(at, _)| *at == now) {
@@ -51,7 +52,10 @@ fn sequence(src: &str) -> Option<u64> {
         } else {
             continue;
         };
-        seen.push((open, &src[open..src[at..].find(end).map_or(src.len(), |n| at + n)]));
+        // Le mot devant le numéro compte s'il est dans un signet : « Figure 2 ».
+        let line = src[..open].rmatch_indices("<w:p").find(|(i, _)| matches!(src.as_bytes().get(i + 4), Some(b' ' | b'>'))).map_or(open, |(i, _)| i);
+        let from = src[line..open].find("<w:bookmarkStart ").map_or(open, |n| line + n);
+        seen.push((from, &src[from..src[at..].find(end).map_or(src.len(), |n| at + n)]));
     }
     if seen.is_empty() {
         return None;

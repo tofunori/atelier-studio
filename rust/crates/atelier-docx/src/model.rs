@@ -18,7 +18,7 @@ use crate::table_style::TableStyles;
 use crate::tables::{self, Table};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
-use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, gesture, views};
+use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, figure, gesture, views};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -122,7 +122,7 @@ pub struct Para {
     /// Figure seule dans son paragraphe : elle se déplace d'un bloc, avec
     /// sa légende (corps du document seulement).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub figure: Option<crate::figure::FigureBlock>,
+    pub figure: Option<figure::FigureBlock>,
     /// Le cadre qui le tient à côté du texte, seul ou avec ses voisins qui ont
     /// le même : une figure et sa légende.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -467,7 +467,7 @@ impl Sheet {
             styles: resolved,
             palette: shapes::Palette::read(theme),
             levels: heading_levels(styles),
-            captions: crate::figure::caption_styles(styles),
+            captions: figure::caption_styles(styles),
             offered,
             next,
             tables: TableStyles::read(styles, &crate::layout::Theme::read(theme)),
@@ -600,13 +600,12 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
     }
     let mut paragraphs = Vec::new();
     let mut marked = Vec::new();
-    // Conteneur de chaque paragraphe : une figure et sa légende partagent le leur.
-    let mut parents: Vec<Option<roxmltree::NodeId>> = Vec::new();
+    let mut spots: Vec<figure::Spot> = Vec::new();
     let mut state = walk::State::default();
     let (no_read, no_original) = (views::hidden(&para_nodes, View::Now), views::hidden(&para_nodes, View::Before));
     for (index, pref) in para_nodes.into_iter().enumerate() {
         let p = pref.node;
-        parents.push(p.parent().map(|n| n.id()));
+        spots.push(figure::Spot { parent: p.parent().map(|n| n.id()), tied: tables::on(w_child(p, "pPr"), "keepNext") });
         let id = format!("{prefix}p{index}");
         // Avant ses zones de texte : elles comptent après lui.
         let num = draw.number(p);
@@ -715,8 +714,8 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             let styled = p.style.as_ref().is_some_and(|s| sheet.captions.contains(s));
             p.legend = caption::legend_of(p, styled);
         }
-        crate::figure::blocks(&mut paragraphs, &parents, &sheet.captions, &acc.changes);
-        crate::figure::pair(&paragraphs, &mut acc.changes);
+        figure::blocks(&mut paragraphs, &spots, &sheet.captions, &acc.changes);
+        figure::pair(&paragraphs, &mut acc.changes);
     }
     gesture::pair(&paragraphs, &marked, &acc.by_id, &mut acc.changes);
     if rows {
