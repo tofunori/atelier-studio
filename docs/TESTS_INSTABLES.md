@@ -449,3 +449,17 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   quatre séries de 150 à la fois avec deux processus qui occupent le
   processeur : 3 échecs sur 600 avant, 0 sur 600 après. Sans ce ralenti,
   0 échec sur 240 ici.
+
+### `gallery/tests/e2e/latex_selection.spec.ts` — « in Reading mode a drag over a note, a badge, the outline or the bar stays in the text » (projet `chromium`)
+
+- **Vu** : job 159196540096 (PR #310, e2e 2/2), le 2026-12-24.
+- **Symptôme** : `TypeError: Cannot read properties of null (reading 'x')`, au
+  moment de lire la place de la pastille `.texread-annotation-number`.
+- **Cause** : l'essai. La Lecture refait toutes ses pastilles chaque fois que sa
+  hauteur change, donc plusieurs fois pendant que la page prend forme.
+  `boundingBox()` trouve la pastille, puis la mesure dans un second échange ;
+  entre les deux elle a pu être remplacée, et la mesure vaut `null`.
+- **Statut** : corrigé le 2026-12-24. La place se lit dans la page, d'un seul pas.
+- **Mesures** : le même essai, pastilles refaites à chaque image : 22 échecs sur
+  30 avant, tous avec ce message, 0 sur 30 après. Sans rien forcer, 0 échec sur
+  30 après.
