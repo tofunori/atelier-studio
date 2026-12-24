@@ -85,6 +85,10 @@
       "output": "gallery/assets/docx_caret.js"
     },
     {
+      "source": "gallery/src/browser/docx_tabs.ts",
+      "output": "gallery/assets/docx_tabs.js"
+    },
+    {
       "source": "gallery/src/browser/docx_marks.ts",
       "output": "gallery/assets/docx_marks.js"
     },

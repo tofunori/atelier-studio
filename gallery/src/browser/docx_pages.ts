@@ -80,8 +80,6 @@ export type DocxSheet = { height: number; gap: number; top: number; bottom: numb
 /** Coupure : avant le bloc `b` (`line` 0) ou avant une de ses lignes ; `h` :
  *  hauteur de l'intervalle, dont `head`, au bas, pour l'en-tête de tableau répété. */
 export type DocxCut = { b: number; line: number; h: number; head?: number };
-/** Ce qui place un numéro de liste ; sans `suffix`, une tabulation le sépare du texte. */
-export type DocxNum = { suffix?: "space" | "nothing"; align?: "center" | "right"; tab?: number };
 export type DocxCuts = {
   cuts: DocxCut[];
   /** Descente du haut de chaque bloc : la somme des intervalles au-dessus. */
@@ -352,22 +350,6 @@ function createDocxPagesApi() {
     return { forced, tail };
   }
 
-  /** Place d'un numéro de liste, `wide` points de large, et du texte qui le
-   *  suit. Le numéro part d'où commence la première ligne, ou s'y termine
-   *  (`right`), ou s'y centre. Le texte va au taquet d'après : celui de la
-   *  liste ou le retrait de gauche quand la première ligne est en saillie,
-   *  sinon tous les 36 points ; ou juste après une espace, ou collé.
-   *  `back` : recul du numéro ; `room` : de lui au texte. */
-  function numSpot(num: DocxNum, look: { left?: number; first?: number }, wide: number, space: number): { back: number; room: number } {
-    const start = (look.left || 0) + (look.first || 0);
-    const back = num.align === "right" ? wide : num.align === "center" ? wide / 2 : 0;
-    const end = start - back + wide;
-    if (num.suffix) return { back, room: wide + (num.suffix === "space" ? space : 0) };
-    const past = [num.tab, (look.first || 0) < 0 ? look.left || 0 : undefined].filter((x): x is number => x !== undefined && x > end + 0.05);
-    const text = past.length ? Math.min(...past) : (Math.floor((end + 0.05) / 36) + 1) * 36;
-    return { back, room: text - start + back };
-  }
-
-  return { cut, linesFrom, trueLines, forcedLines, snap, numSpot };
+  return { cut, linesFrom, trueLines, forcedLines, snap };
 }
 export type DocxPagesApi = ReturnType<typeof createDocxPagesApi>;

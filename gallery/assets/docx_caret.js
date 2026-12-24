@@ -52,8 +52,9 @@ function createDocxCaretApi() {
     return [new DOMRect(from, top, to - from, height)];
   }
 
-  /** Les lignes affichées d'un paragraphe, ou de tous ceux d'une cellule, de haut en bas. */
-  function lines(root             )             {
+  /** Les lignes affichées d'un paragraphe, ou de tous ceux d'une cellule, de haut en bas.
+   *  `inside` : le texte d'un champ se lit comme les autres, au lieu de se prendre d'un bloc. */
+  function lines(root             , inside = false)             {
     const all             = [];
     const range = document.createRange();
     let fresh = true;
@@ -79,7 +80,7 @@ function createDocxCaretApi() {
           if (rs.length > 1 && !rs[0].width && (glyph(range, t, 0)?.top ?? 0) > rs[0].top + 1) rs.shift();
           for (const q of rs) put(q, t);
         } else if (x instanceof HTMLElement && !out(x)) {
-          if (whole(x)) { for (const q of boxes(x)) put(q, x); continue; }
+          if (whole(x) && !(inside && x.matches(".fld,.flow"))) { for (const q of boxes(x)) put(q, x); continue; }
           if (x.classList.contains("d-p")) fresh = true;
           walk(x);
         }

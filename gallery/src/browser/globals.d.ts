@@ -5,6 +5,7 @@ declare global {
   var __atelierKeys: (text: string) => string;
   var AtelierCsv: import('./csv_table').AtelierCsvApi;
   var AtelierDocxCaret: import('./docx_caret').DocxCaretApi;
+  var AtelierDocxTabs: import('./docx_tabs').DocxTabsApi;
   var AtelierDocxMarks: import('./docx_marks').DocxMarksApi;
   var AtelierDocxSpacing: import('./docx_spacing').DocxSpacingApi;
   var AtelierDocxWrap: import('./docx_wrap').DocxWrapApi;
