@@ -68,8 +68,10 @@ fn sequence(src: &str) -> Option<u64> {
     Some(hash.finish())
 }
 
-/// Recompte les numéros du corps, puis les renvois qui les citent.
-pub(crate) fn settle(docx: &mut Docx) -> Result<()> {
+/// Recompte les numéros du corps, puis les renvois qui les citent. Dit si l'un
+/// d'eux a changé.
+pub(crate) fn settle(docx: &mut Docx) -> Result<bool> {
+    let start = docx.edits();
     let sheet = docx.sheet()?;
     let src = docx.document_xml().to_string();
     let doc = xml::parse(&src)?;
@@ -78,7 +80,8 @@ pub(crate) fn settle(docx: &mut Docx) -> Result<()> {
     if !edits.is_empty() {
         docx.set_part(DOCUMENT, xml::splice(&src, edits)?);
     }
-    echo(docx)
+    echo(docx)?;
+    Ok(docx.edits() != start)
 }
 
 /// Où sont, sous `n`, les numéros qui suivent : une légende et sa copie barrée,
@@ -86,6 +89,22 @@ pub(crate) fn settle(docx: &mut Docx) -> Result<()> {
 pub(crate) fn told(n: Node) -> Vec<Range<usize>> {
     let ours = |f: &Field| ["SEQ", "STYLEREF", "REF"].contains(&Code::read(&f.code).name());
     fields(n).into_iter().filter(ours).filter_map(|f| f.shown).collect()
+}
+
+/// Le champ est-il parti ? Un `w:fldSimple` garde son enveloppe autour d'un
+/// texte barré.
+fn gone(f: &Field) -> bool {
+    f.struck || f.text.is_empty() && f.first.descendants().any(|n| n.range() == f.at && n.descendants().any(|x| is_w(x, "delText")))
+}
+
+/// Le champ de rang `k` compte-t-il ? Pas s'il est barré, ni s'il est dans la copie
+/// de secours d'un dessin ; et le numéro que cite un renvoi, ou une liste des
+/// figures, n'en est pas un de plus.
+pub(crate) fn counts(all: &[Field], codes: &[Code], k: usize) -> bool {
+    let mut around = std::iter::successors(all[k].inside, |i| all[*i].inside);
+    !gone(&all[k]) && !all[k].spare && !around.any(|i| ["REF", "TOC", "PAGEREF"].contains(&codes[i].name()))
+        // Un second mot vise un signet : le champ répète le numéro d'un autre.
+        && (codes[k].name() != "SEQ" || codes[k].arg(1).is_none())
 }
 
 /// Ce que chaque champ doit montrer ; `None` : ce n'est pas un numéro, ou il
@@ -96,15 +115,11 @@ fn numbers(doc: &Document, all: &[Field], sheet: &Sheet) -> Vec<Option<String>> 
     let mut out: Vec<Option<String>> = vec![None; all.len()];
     let mut series: HashMap<String, Series> = HashMap::new();
     for (k, (f, code)) in all.iter().zip(&codes).enumerate() {
-        // Le numéro que cite un renvoi, ou une liste des figures, n'en est pas
-        // un de plus.
-        let mut around = std::iter::successors(f.inside, |i| all[*i].inside);
-        if f.struck || f.spare || around.any(|i| ["REF", "TOC", "PAGEREF"].contains(&codes[i].name())) {
+        if !counts(all, &codes, k) {
             continue;
         }
         let number = match code.name() {
-            // Un second mot vise un signet : le champ répète le numéro d'un autre.
-            "SEQ" if code.arg(1).is_none() => code.arg(0).map(|label| {
+            "SEQ" => code.arg(0).map(|label| {
                 let run = series.entry(label.to_lowercase()).or_default();
                 run.next(code, code.value(r"\s").and_then(|v| v.parse().ok()).map(|level| chapters.above(f.at.start, level).0));
                 let own = code.values(r"\*").any(|v| !v.eq_ignore_ascii_case("MERGEFORMAT"));
@@ -131,16 +146,16 @@ fn numbers(doc: &Document, all: &[Field], sheet: &Sheet) -> Vec<Option<String>> 
 }
 
 /// Les numéros d'une même étiquette (`Figure`), l'un après l'autre.
-#[derive(Default)]
-struct Series {
-    value: u32,
+#[derive(Clone, Default)]
+pub(crate) struct Series {
+    pub value: u32,
     /// Le titre après lequel elle a repris, pour des numéros par chapitre.
     chapter: Option<usize>,
 }
 
 impl Series {
     /// Le numéro du champ `code`, sous le titre de rang `chapter`.
-    fn next(&mut self, code: &Code, chapter: Option<usize>) {
+    pub(crate) fn next(&mut self, code: &Code, chapter: Option<usize>) {
         if chapter.is_some() && chapter != self.chapter {
             (self.value, self.chapter) = (0, chapter);
         }
@@ -199,7 +214,7 @@ fn echo(docx: &mut Docx) -> Result<()> {
         let Some(src) = docx.part(&part)?.filter(|s| s.contains("REF ")) else { continue };
         let doc = xml::parse(&src)?;
         let mut edits = Vec::new();
-        for f in fields(doc.root()).iter().filter(|f| !f.locked && !f.struck) {
+        for f in fields(doc.root()).iter().filter(|f| !f.locked && !gone(f)) {
             let code = Code::read(&f.code);
             // `\p`, `\r`, `\n`, `\w` disent où est la cible, ou son numéro de liste.
             if code.name() != "REF" || [r"\p", r"\r", r"\n", r"\w"].iter().any(|s| code.has(s)) {
