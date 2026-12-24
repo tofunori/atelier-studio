@@ -9,7 +9,8 @@
 use crate::caption::{Kind, Legend, word_at};
 use crate::caption_edit::is_french;
 use crate::edit::{self, Target, cut, next_ids, run_starts, run_xml, target};
-use crate::field::{bookmarks, fresh_names};
+use crate::field::{Bookmark, bookmarks, fresh_names};
+use crate::numbered::within;
 use crate::ops::{Until, cleared};
 use crate::story::{Scope, local_index};
 use crate::typed::{self, Cover, dress, opened, shut};
@@ -66,11 +67,7 @@ pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>,
     }
     *docx = trial;
     changes.splice(0..0, seat.changes);
-    let mut out = json!({"paragraph": seat.paragraph, "at": seat.at + written.chars().count(), "changes": changes});
-    if numbered.any() {
-        out["numbered"] = json!(numbered);
-    }
-    Ok(out)
+    Ok(numbered.tell(json!({"paragraph": seat.paragraph, "at": seat.at + written.chars().count(), "changes": changes})))
 }
 
 /// Le code d'un renvoi au signet `name`.
@@ -195,15 +192,25 @@ fn spread<'t>(t: &'t Target, at: &Range<usize>) -> Option<(Vec<(&'t Piece, usize
 /// Le signet qui tient les caractères `at` du paragraphe `p`, et eux seuls. Word
 /// refait ceux de ses tables (`_Toc`) : on n'y compte pas.
 pub(crate) fn holding(p: Node, t: &Target, at: &Range<usize>) -> Option<String> {
-    let (_, place) = spread(t, at)?;
+    let inside = within(t, at);
+    let place = match &inside {
+        Some((number, own)) => number.place(own)?,
+        None => spread(t, at)?.1,
+    };
     let said: String = t.text.chars().skip(at.start).take(at.len()).collect();
-    let around = bookmarks(p).into_iter().filter(|b| b.start.range().start <= place.start && place.end <= b.end.range().end);
+    // Autour du numéro d'une équation, il répéterait aussi ses parenthèses.
+    let home = p.descendants().find(|n| n.range().start == place.start && n.is_element()).and_then(|n| n.parent());
+    let level = |b: &Bookmark| inside.is_none() || b.start.parent() == home;
+    let around = bookmarks(p).into_iter().filter(|b| b.start.range().start <= place.start && place.end <= b.end.range().end && level(b));
     around.filter(|b| !b.name.to_lowercase().starts_with("_toc")).find(|b| b.text() == said).map(|b| b.name.to_string())
 }
 
 /// Les retouches qui posent `open` devant les caractères `at` du paragraphe, et
 /// `close` derrière : un run qui dépasse se coupe.
 pub(crate) fn enclose(t: &Target, at: &Range<usize>, open: &str, close: &str) -> Option<Vec<(Range<usize>, String)>> {
+    if let Some((number, own)) = within(t, at) {
+        return number.enclose(&own, open, close);
+    }
     let (own, place) = spread(t, at)?;
     let starts = run_starts(t);
     let mut edits = Vec::new();

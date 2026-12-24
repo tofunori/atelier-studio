@@ -77,6 +77,7 @@ pub mod model;
 mod moving;
 pub mod new;
 pub mod margins;
+mod numbered;
 mod numbering;
 mod recount;
 pub mod objects;

@@ -255,12 +255,12 @@ pub(crate) fn legend_of(p: &Para, styled: bool) -> Option<Legend> {
         at += s.text.chars().count();
         (from..at, s)
     });
-    let counted = spans.find_map(|(span, s)| s.series.as_ref().filter(|_| !span.is_empty()).map(|x| (span, x)));
+    let counted = spans.find_map(|(span, s)| s.series.as_ref().filter(|_| !span.is_empty()).map(|x| (span, x, s.latex.is_some())));
     let equation = p.segments.iter().any(|s| live(s) && s.latex.is_some());
     let auto = counted.is_some();
     let head = match counted {
         // Ce qu'écrit l'équation n'est pas le mot de sa légende.
-        Some((span, series)) => numbered_equation(p).filter(|_| equation).or_else(|| Head::counted(&p.text, span, series))?,
+        Some((span, series, inside)) => numbered_equation(p).filter(|_| equation).or_else(|| Head::counted(&p.text, span, series).filter(|_| !inside))?,
         // Une entrée de table des figures finit par une page.
         None if listed(&p.text) => return None,
         None if equation => numbered_equation(p)?,
@@ -277,15 +277,57 @@ fn listed(text: &str) -> bool {
     text.trim_end().rsplit_once('\t').is_some_and(|(_, page)| !page.is_empty() && page.chars().all(|x| x.is_ascii_digit()))
 }
 
-/// Le « (3) » tapé au bout de la ligne d'une équation qui y est seule.
+/// Le « (3) » que porte une équation contre la marge, ou qui est tapé au bout de la
+/// ligne où elle est seule.
 fn numbered_equation(p: &Para) -> Option<Head> {
     let c: Vec<char> = p.text.chars().collect();
+    let head = |(number, digits): (Range<usize>, Range<usize>)| Head { kind: Kind::Equation, label: number.start..number.start, number, digits, text: c.len() };
+    let mut end = 0;
+    for s in p.segments.iter().filter(|s| live(s)) {
+        end += s.text.chars().count();
+        if let Some(tag) = &s.tag {
+            let from = end - tag.chars().count();
+            let (open, shut) = (matches!(c.get(from), Some('(' | '[')), matches!(c.get(end - 1), Some(')' | ']')));
+            return number_at(&c, from + usize::from(open)).filter(|(n, _)| n.end == end - usize::from(shut)).map(head);
+        }
+    }
     let shut = c.iter().rposition(|x| !x.is_whitespace())?;
     let open = c.iter().rposition(|x| matches!(x, '(' | '['))?;
     let (number, digits) = number_at(&c, blank(&c, open + 1))?;
+    let len = number.len();
     let mut others = p.segments.iter().filter(|s| live(s) && s.latex.is_none()).flat_map(|s| s.text.chars()).filter(|x| !x.is_whitespace());
-    let alone = matches!(others.next(), Some('(' | '[')) && others.count() == number.len() + 1;
-    (alone && matches!(c[shut], ')' | ']') && blank(&c, number.end) == shut).then_some(Head { kind: Kind::Equation, label: open + 1..open + 1, number, digits, text: c.len() })
+    let alone = matches!(others.next(), Some('(' | '[')) && others.count() == len + 1;
+    (alone && matches!(c[shut], ')' | ']') && blank(&c, number.end) == shut).then(|| head((number, digits)))
+}
+
+/// Les équations rangées dans un tableau sans bordures, leur « (3) » tapé dans la
+/// cellule d'à côté : une rangée, une équation, un numéro.
+pub(crate) fn beside_equations(paragraphs: &mut [Para]) {
+    let row = |p: &Para| p.cell.map(|[t, r, _]| (t, r));
+    let mut found = Vec::new();
+    let mut from = 0;
+    for mates in paragraphs.chunk_by(|a, b| row(a).is_some() && row(a) == row(b)) {
+        let at = from;
+        from += mates.len();
+        if row(&mates[0]).is_none() || !mates.iter().any(|p| p.segments.iter().any(|s| s.latex.is_some())) {
+            continue;
+        }
+        let said: Vec<usize> = (0..mates.len()).filter(|k| !mates[*k].text.trim().is_empty()).collect();
+        let alone = |p: &Para| p.legend.is_none() && p.segments.iter().filter(|s| live(s)).all(|s| s.latex.is_some() || s.text.trim().is_empty());
+        let [a, b] = said[..] else { continue };
+        let (math, k) = if alone(&mates[a]) { (a, b) } else { (b, a) };
+        let p = &mates[k];
+        if !alone(&mates[math]) || alone(p) || p.cell == mates[math].cell || p.legend.is_some() {
+            continue;
+        }
+        let c: Vec<char> = p.text.chars().collect();
+        let open = blank(&c, 0);
+        let Some((number, _)) = number_at(&c, open + 1).filter(|(n, _)| matches!((c[open], c.get(n.end)), ('(', Some(')')) | ('[', Some(']'))) && blank(&c, n.end + 1) == c.len()) else { continue };
+        found.push((at + k, Legend { kind: Kind::Equation, label: String::new(), number: c[number.clone()].iter().collect(), at: number.start, text: c.len(), auto: false }));
+    }
+    for (k, legend) in found {
+        paragraphs[k].legend = Some(legend);
+    }
 }
 
 #[cfg(test)]

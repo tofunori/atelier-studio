@@ -77,11 +77,7 @@ fn write(docx: &mut Docx, paragraph: &str, k: usize, ask: &Ask, tracked: bool, s
     let id = format!("p{own}");
     let (_, src) = docx.story_src(&id)?;
     let at = target(&src, &xml::parse(&src)?, &id)?.text.chars().count();
-    let mut out = json!({"paragraph": id, "at": at, "changes": changes});
-    if numbered.any() {
-        out["numbered"] = json!(numbered);
-    }
-    Ok(out)
+    Ok(numbered.tell(json!({"paragraph": id, "at": at, "changes": changes})))
 }
 
 /// Le rang du paragraphe dans le corps du texte.
@@ -244,11 +240,8 @@ pub fn relabel(docx: &mut Docx, paragraph: &str, label: &str, tracked: bool, sig
     recount::settle(&mut trial)?;
     changes.sort_unstable();
     out["changes"] = json!(changes);
-    if numbered.any() {
-        out["numbered"] = json!(numbered);
-    }
     *docx = trial;
-    Ok(out)
+    Ok(numbered.tell(out))
 }
 
 /// Compte dans la suite `id` le champ qui tient les chiffres `digits` d'une légende,
@@ -438,7 +431,7 @@ impl Example {
                     "SEQ" => anew(&read, id.as_deref()),
                     _ => code.trim().to_string(),
                 };
-                counted = true;
+                counted |= read.name() == "SEQ";
                 push(piece.text.clone(), rpr, Some(code));
                 continue;
             }
@@ -552,7 +545,7 @@ pub(crate) fn held(model: &DocModel) -> HashMap<usize, Owner> {
 
 /// La légende la plus proche de `home` que retient `fits` : celle d'avant, sauf
 /// si un titre l'en sépare et que celle d'après est dans la même section.
-fn nearest(model: &DocModel, home: usize, fits: &dyn Fn(usize, &Legend) -> bool) -> Option<usize> {
+pub(crate) fn nearest(model: &DocModel, home: usize, fits: &dyn Fn(usize, &Legend) -> bool) -> Option<usize> {
     let all = &model.paragraphs;
     let one = |i: &usize| *i != home && !all[*i].no_read && all[*i].legend.as_ref().is_some_and(|l| fits(*i, l));
     let (before, after) = ((0..home).rev().find(one), (home..all.len()).find(one));

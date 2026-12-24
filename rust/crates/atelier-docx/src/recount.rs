@@ -45,16 +45,19 @@ fn sequence(src: &str) -> Option<u64> {
     for (at, _) in src.match_indices("SEQ ") {
         let Some(open) = src[..at].rfind('<') else { continue };
         let tag = &src[open..at];
-        let end = if tag.starts_with("<w:fldSimple") {
+        let is = |kinds: &[&str]| kinds.iter().any(|t| tag.starts_with(t));
+        let math = is(&["<m:t>", "<m:t "]);
+        let end = if is(&["<w:fldSimple"]) {
             "</w:fldSimple>"
-        } else if tag.starts_with("<w:instrText") || tag.starts_with("<w:delInstrText") {
+        } else if math || is(&["<w:instrText", "<w:delInstrText"]) {
             "w:fldCharType=\"end\""
         } else {
             continue;
         };
-        // Le mot devant le numéro compte s'il est dans un signet : « Figure 2 ».
+        // Le mot devant le numéro compte s'il est dans un signet : « Figure 2 ». Une
+        // équation se barre par le dehors : tout ce qui précède son numéro compte.
         let line = src[..open].rmatch_indices("<w:p").find(|(i, _)| matches!(src.as_bytes().get(i + 4), Some(b' ' | b'>'))).map_or(open, |(i, _)| i);
-        let from = src[line..open].find("<w:bookmarkStart ").map_or(open, |n| line + n);
+        let from = if math { line } else { src[line..open].find("<w:bookmarkStart ").map_or(open, |n| line + n) };
         seen.push((from, &src[from..src[at..].find(end).map_or(src.len(), |n| at + n)]));
     }
     if seen.is_empty() {

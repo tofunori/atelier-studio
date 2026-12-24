@@ -277,3 +277,15 @@ fn ce_qui_ne_se_legende_pas_le_dit() {
     let start = with_body(&[with(r#"<w:pStyle w:val="Lgende"/>"#, &(run("Tableau ") + &field("SEQ Tableau", "1") + &run(". Un."))), table(&["a"], 2000), text("Fin.")]);
     assert_eq!(refused(&start, ask("p1"), true, "Thierry"), "ce tableau a déjà une légende");
 }
+
+#[test]
+fn le_chapitre_que_word_tient_reste_un_champ() {
+    let head = |at: &str, n: &str| run("Figure ") + &field(r"STYLEREF 1 \s", at) + &run(".") + &field(r"SEQ Figure \* ARABIC \s 1", n) + &run(". Une.");
+    let said = |inner: String| format!(r#"<w:p><w:pPr><w:pStyle w:val="Lgende"/></w:pPr>{inner}</w:p>"#);
+    let start = with_body_and(&[chapter("Un", 0), figure(), said(head("1", "1")), chapter("Deux", 0), held(), text("Fin.")], &[("word/numbering.xml", &outline())]);
+    for (mut d, _) in both_ways(&start, &json!({"op": "insert_caption", "paragraph": "p4", "text": "Deux."})) {
+        let (texts, fields) = shown(&mut d);
+        assert_eq!(texts[3], "Figure 2.1. Deux.");
+        assert_eq!(fields[2..], [(r"STYLEREF 1 \s".to_string(), "2".to_string()), (r"SEQ Figure \* ARABIC \s 1".to_string(), "1".to_string())]);
+    }
+}

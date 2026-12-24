@@ -210,7 +210,8 @@ impl Copier<'_> {
 
     /// `node` tel que le porte cette copie : les dessins et les paragraphes de
     /// la copie ajoutée ont un numéro à eux ; de la copie barrée partent les
-    /// mises en forme en attente, et ce qu'une équation portait en suivi.
+    /// mises en forme en attente, ce qu'une équation portait en suivi, et le
+    /// signet que citent les renvois à son numéro.
     fn copy(&mut self, node: Node) -> Result<String> {
         let mut edits: Edits = Vec::new();
         let mut done = 0;
@@ -222,6 +223,7 @@ impl Copier<'_> {
                 let plan = match change_kind(n).as_deref() {
                     Some("format") => vec![(n.range(), String::new())],
                     Some("ins" | "del") => review::plan(self.src, n, Decision::Reject)?,
+                    _ if is_w(n, "bookmarkStart") || is_w(n, "bookmarkEnd") => vec![(n.range(), String::new())],
                     _ => continue,
                 };
                 done = plan.iter().map(|(r, _)| r.end).max().unwrap_or(done);

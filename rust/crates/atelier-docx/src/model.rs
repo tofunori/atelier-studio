@@ -235,6 +235,9 @@ pub struct Segment {
     /// Équation en display (seule sur sa ligne, centrée).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub display: bool,
+    /// Le numéro qu'elle porte contre la marge, « (1) » : la fin de `text`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     /// Objet qui est un dessin : son rang dans `Para::shapes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape: Option<usize>,
@@ -428,6 +431,7 @@ fn seg_of(p: &walk::Piece, look: &Look, styles: &Styles, links: &Links) -> Segme
         chart: p.media.as_ref().is_some_and(|m| m.chart),
         latex: p.math.as_ref().map(|f| f.latex.clone()),
         display: p.math.as_ref().is_some_and(|f| f.display),
+        tag: p.math.as_ref().and_then(|f| f.number.as_ref()).map(|n| n.text.clone()),
         ..plain_seg(fmt, look, styles)
     }
 }
@@ -714,6 +718,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             let styled = p.style.as_ref().is_some_and(|s| sheet.captions.contains(s));
             p.legend = caption::legend_of(p, styled);
         }
+        caption::beside_equations(&mut paragraphs);
         figure::blocks(&mut paragraphs, &spots, &sheet.captions, &acc.changes);
         figure::pair(&paragraphs, &mut acc.changes);
     }

@@ -7,7 +7,7 @@ mod common;
 use atelier_docx::Docx;
 use atelier_docx::check::problems;
 use atelier_docx::session::{Session, apply_delta};
-use common::legende::{NS, caption, cite, field, figure, marked, para, run, said, three};
+use common::legende::{caption, chapter, cite, field, figure, marked, outline, para, run, said, three};
 use common::pose::{both_ways, changes, play, styled, text, texts};
 use common::{package_with, sig, with_body_and};
 use serde_json::{Value, json};
@@ -111,11 +111,9 @@ fn un_numero_cache_barre_ou_verrouille_garde_ses_regles() {
 
 #[test]
 fn les_numeros_par_chapitre_repartent_a_chaque_titre() {
-    let list = format!(r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#);
-    let title = |t: &str, level: u8| styled(t, &format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="{level}"/>"#));
     let by_chapter = |level: u8| para(&(field(&format!(r"STYLEREF {level} \s"), "0") + &run("-") + &field(&format!(r"SEQ Figure \* ARABIC \s {level}"), "0")));
-    let body = [title("Un", 0), by_chapter(1), by_chapter(1), title("Un un", 1), by_chapter(1), title("Deux", 0), by_chapter(1), title("Deux un", 1), by_chapter(1), by_chapter(2)];
-    let (d, now) = recounted(&body, &[("word/numbering.xml", &list)]);
+    let body = [chapter("Un", 0), by_chapter(1), by_chapter(1), chapter("Un un", 1), by_chapter(1), chapter("Deux", 0), by_chapter(1), chapter("Deux un", 1), by_chapter(1), by_chapter(2)];
+    let (d, now) = recounted(&body, &[("word/numbering.xml", &outline())]);
     assert_eq!(now, ["Un", "1-1", "1-2", "Un un", "1-3", "Deux", "2-1", "Deux un", "2-2", "2.1-1"]);
 
     // Un titre qui part renumérote aussi, sans qu'aucune légende ne bouge.

@@ -15,7 +15,8 @@ use crate::model::{DocModel, Segment};
 use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
-use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, structure, typed};
+use crate::typed::{self, Automated};
+use crate::{Docx, Result, Signature, caption_edit, comments, crossref, edit, equation, err, link, recount, structure};
 use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -169,12 +170,25 @@ pub enum Op {
     SetImageAlt { paragraph: String, index: usize, alt: String },
     /// Corrige la `index`-ième équation (depuis 0) du paragraphe d'après son
     /// LaTeX ; en suivi, seuls les signes qui changent sont barrés ou ajoutés.
-    /// `display` la centre sur sa ligne, ou la rend au texte.
-    ReplaceMath { paragraph: String, index: usize, latex: String, #[serde(default)] display: Option<bool> },
+    /// `display` la centre sur sa ligne, ou la rend au texte ; `numbered` lui donne
+    /// un numéro contre la marge, ou le lui ôte.
+    ReplaceMath { paragraph: String, index: usize, latex: String, #[serde(flatten)] stand: equation::Stand },
     /// Nouvelle équation, écrite en LaTeX, à la position `at` du paragraphe :
-    /// dans la ligne, ou centrée sur la sienne (`display`). `over` : à la place
-    /// du texte qui va de `at` jusque-là.
-    InsertMath { paragraph: String, #[serde(default)] at: usize, latex: String, #[serde(default)] display: bool, #[serde(default)] over: Option<Until> },
+    /// dans la ligne, centrée sur la sienne (`display`), ou centrée avec un numéro
+    /// contre la marge (`numbered`). `over` : à la place du texte qui va de `at`
+    /// jusque-là.
+    InsertMath {
+        paragraph: String,
+        #[serde(default)]
+        at: usize,
+        latex: String,
+        #[serde(default)]
+        display: bool,
+        #[serde(default)]
+        numbered: bool,
+        #[serde(default)]
+        over: Option<Until>,
+    },
     /// Porte la `index`-ième équation du paragraphe à un autre endroit du texte.
     MoveMath { paragraph: String, index: usize, #[serde(flatten)] to: Shift },
     /// Collage riche : morceaux mis en forme et équations, un paragraphe
@@ -475,12 +489,19 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
         Op::CaptionSide { paragraph, side } => caption_edit::turn(docx, paragraph, *side, tracked, sig)?,
         Op::InsertRef { paragraph, at, to, form, over } => crossref::insert(docx, paragraph, *at, over.as_ref(), to, *form, tracked, sig)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
-        Op::ReplaceMath { paragraph, index, latex, display } => json!(equation::replace(docx, paragraph, *index, latex, *display, tracked, sig)?),
-        Op::InsertMath { paragraph, at, latex, display, over } => {
+        Op::ReplaceMath { paragraph, index, latex, stand } => {
+            let (seat, counted) = equation::replace(docx, paragraph, *index, latex, *stand, tracked, sig)?;
+            counted.tell(json!(seat))
+        }
+        Op::InsertMath { paragraph, at, latex, display, numbered, over } => {
             let from = cleared(docx, paragraph, *at, over.as_ref(), tracked, sig)?;
-            let mut seat = equation::insert(docx, &from.paragraph, from.at, latex, *display, tracked, sig)?;
+            let (mut seat, counted) = if *numbered {
+                equation::insert_numbered(docx, &from.paragraph, from.at, latex, tracked, sig)?
+            } else {
+                (equation::insert(docx, &from.paragraph, from.at, latex, *display, tracked, sig)?, Automated::default())
+            };
             seat.changes.splice(0..0, from.changes);
-            json!(seat)
+            counted.tell(json!(seat))
         }
         Op::MoveMath { paragraph, index, to } => equation::shift(docx, paragraph, *index, to, tracked, sig)?,
         Op::InsertRuns { paragraph, at, paragraphs } => json!(crate::paste::insert_runs(docx, paragraph, *at, paragraphs, tracked, sig)?),
@@ -568,7 +589,7 @@ fn para_line(p: &crate::model::Para) -> String {
                 Some(l) => format!("{{champ {l} : {}}}", s.text),
                 None => format!("{{champ : {}}}", s.text),
             },
-            // Équation de Word : son LaTeX, et son numéro dans le paragraphe
+            // Équation de Word : son LaTeX, et son rang dans le paragraphe
             // pour la corriger (action equation).
             "object" if s.latex.is_some() => {
                 let latex = s.latex.as_deref().unwrap_or("");
@@ -576,7 +597,8 @@ fn para_line(p: &crate::model::Para) -> String {
                     format!("{{équation : {latex}}}")
                 } else {
                     equations += 1;
-                    format!("{{équation {equations} : {latex}}}")
+                    let number = s.tag.as_ref().map(|t| format!(", numéro {t}")).unwrap_or_default();
+                    format!("{{équation {equations}{number} : {latex}}}")
                 }
             }
             "object" => match (s.label.as_deref(), s.number) {

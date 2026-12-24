@@ -77,6 +77,16 @@ pub fn title(t: &str) -> String {
     styled(t, r#"<w:pStyle w:val="Titre1"/>"#)
 }
 
+/// La liste qui numérote les titres de [`chapter`] : « 1. », « 1.1. ».
+pub fn outline() -> String {
+    format!(r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#)
+}
+
+/// Un titre numéroté ; `level` : 0 pour un chapitre, 1 pour une de ses parties.
+pub fn chapter(t: &str, level: u8) -> String {
+    styled(t, &format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="{level}"/>"#))
+}
+
 /// La note 1, qui dit `t`, et son appel.
 pub fn note(t: &str) -> (String, String) {
     let call = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#.to_string();

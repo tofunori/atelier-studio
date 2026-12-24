@@ -176,7 +176,10 @@ fn op_of(action: &str, req: &Value) -> Result<Op, String> {
             paragraph: paragraph.ok_or("paragraph manquant : le paragraphe de l'équation (p65)")?,
             index: usize_arg(req, "equation").unwrap_or(1).checked_sub(1).ok_or("equation : numéro à partir de 1 ({équation 1 : …} dans read)")?,
             latex: need("latex")?,
-            display: req.get("display").and_then(Value::as_bool),
+            stand: atelier_docx::equation::Stand {
+                display: req.get("display").and_then(Value::as_bool),
+                numbered: req.get("numbered").and_then(Value::as_bool),
+            },
         },
         // Figure ({image N : …} dans read) effacée d'un bloc, en suivi.
         "delete_figure" => Op::DeleteImage {
@@ -864,7 +867,8 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
         // En ligne juste après `find`, ou centrée seule sur sa ligne dans un
         // paragraphe neuf après `paragraph` (display) ; en suivi comme Word.
         let latex = str_arg(req, "latex").ok_or("latex manquant : l'équation en LaTeX")?.to_string();
-        let display = req.get("display").and_then(Value::as_bool).unwrap_or(false);
+        let numbered = req.get("numbered").and_then(Value::as_bool).unwrap_or(false);
+        let display = numbered || req.get("display").and_then(Value::as_bool).unwrap_or(false);
         let find = str_arg(req, "find").map(str::to_string);
         let (paragraph, occurrence) = (str_arg(req, "paragraph").map(str::to_string), usize_arg(req, "occurrence"));
         if find.is_none() && !(display && paragraph.is_some()) {
@@ -877,7 +881,7 @@ fn run_with(project_root: &str, provider: &str, action: &str, req: &Value, lib: 
                 None => (paragraph.clone().unwrap_or_default(), 0),
             };
             let at = if display { usize::MAX } else { at };
-            ops::apply(d, &Op::InsertMath { paragraph: p, at, latex: latex.clone(), display, over: None }, true, &sig)
+            ops::apply(d, &Op::InsertMath { paragraph: p, at, latex: latex.clone(), display, numbered, over: None }, true, &sig)
         })
         .map_err(|e| e.0)?
     } else {

@@ -8,6 +8,9 @@
 //! forme il court parfois sur plusieurs paragraphes et en contient d'autres
 //! (une table des matières : un lien par ligne, et un `PAGEREF` dedans).
 //!
+//! Dans une équation, Word pose les mêmes bornes dans des `m:r`, et le code du
+//! champ dans un `m:t`, comme si c'en était un signe.
+//!
 //! Ce module ne sait pas ce qu'un champ doit montrer, un numéro ou une page :
 //! celui qui l'appelle le lui donne.
 //!
@@ -15,10 +18,11 @@
 //! wordcraft (`field_words`, licence MIT).
 
 use crate::edit::next_ids;
+use crate::math::is_m;
 use crate::story::{Scope, Seats, parse_ref};
 use crate::structure::{head_edit, is_idle, is_range_mark};
 use crate::walk::{RevKind, content_after_ppr, paragraphs_in};
-use crate::xml::{self, W, escape_attr, escape_text, inner_range, is_w, open_tag, w_attr, w_child};
+use crate::xml::{self, W, escape_attr, escape_text, inner_range, is_w, open_tag, w_attr};
 use crate::{Docx, Result, err};
 use roxmltree::{Node, NodeId};
 use sha2::{Digest, Sha256};
@@ -197,6 +201,10 @@ impl<'a, 'i> Reader<'a, 'i> {
     fn read(&mut self, n: Node<'a, 'i>, struck: bool, spare: bool) {
         for c in n.children().filter(Node::is_element) {
             let name = c.tag_name().name();
+            if is_m(c, "t") {
+                self.sign(c, struck);
+                continue;
+            }
             if c.tag_name().namespace() != Some(W) {
                 self.read(c, struck, spare || name == "Fallback");
                 continue;
@@ -215,15 +223,27 @@ impl<'a, 'i> Reader<'a, 'i> {
                 // Un champ ne sort pas de sa note ni de sa zone de texte.
                 "footnote" | "endnote" | "comment" | "txbxContent" => self.apart(c, struck, spare, None),
                 "instrText" | "delInstrText" => {
-                    if let Some(o) = self.open.last().filter(|o| !o.told) {
-                        self.out[o.field].code.push_str(c.text().unwrap_or_default());
-                    }
+                    self.coded(c);
                 }
                 _ => match said(c) {
                     Some(text) => self.tell(c, text, struck),
                     None => self.read(c, struck || RevKind::of(c).is_some_and(RevKind::removes), spare),
                 },
             }
+        }
+    }
+
+    /// `n` écrit le code du dernier champ ouvert, s'il en est encore là.
+    fn coded(&mut self, n: Node) -> bool {
+        let Some(o) = self.open.last().filter(|o| !o.told) else { return false };
+        self.out[o.field].code.push_str(n.text().unwrap_or_default());
+        true
+    }
+
+    /// Des signes d'une équation : un code, ou ce qu'un champ montre.
+    fn sign(&mut self, n: Node<'a, 'i>, struck: bool) {
+        if !self.coded(n) {
+            self.tell(n, n.text().unwrap_or_default(), struck);
         }
     }
 
@@ -297,6 +317,30 @@ impl<'a, 'i> Reader<'a, 'i> {
     }
 }
 
+/// Ce qui s'ouvre et se ferme dans une suite d'éléments lus dans l'ordre : le code
+/// d'un champ n'est pas du texte, même écrit avec les signes d'une équation.
+#[derive(Clone, Default)]
+pub(crate) struct Codes(Vec<bool>);
+
+impl Codes {
+    /// `n` est-il dans un code ?
+    pub(crate) fn hide(&mut self, n: Node) -> bool {
+        if is_w(n, "fldChar") {
+            match w_attr(n, "fldCharType") {
+                Some("begin") => self.0.push(true),
+                Some("separate") => {
+                    self.0.pop();
+                    self.0.push(false);
+                }
+                _ => {
+                    self.0.pop();
+                }
+            }
+        }
+        self.0.contains(&true)
+    }
+}
+
 /// Le texte que porte un élément d'un run.
 fn said<'a>(n: Node<'a, '_>) -> Option<&'a str> {
     match n.tag_name().name() {
@@ -310,7 +354,10 @@ fn said<'a>(n: Node<'a, '_>) -> Option<&'a str> {
 }
 
 fn run_of<'a, 'i>(n: Node<'a, 'i>) -> Node<'a, 'i> {
-    n.parent().filter(|r| is_w(*r, "r")).unwrap_or(n)
+    let up = n.parent();
+    // Word 365 note un suivi dans le signe d'une équation, et non autour.
+    let up = up.filter(|r| RevKind::of(*r).is_some()).map_or(up, |r| r.parent().filter(|r| is_m(*r, "r")));
+    up.filter(|r| is_w(*r, "r") || is_m(*r, "r")).unwrap_or(n)
 }
 
 fn paragraph<'a, 'i>(n: Node<'a, 'i>) -> Node<'a, 'i> {
@@ -329,7 +376,12 @@ fn before(n: Node) -> usize {
 
 /// `n` est-il le premier de son run, après ses propriétés ?
 fn leads(n: Node) -> bool {
-    n.prev_sibling_element().is_none_or(|p| is_w(p, "rPr"))
+    n.prev_sibling_element().is_none_or(is_look)
+}
+
+/// Les propriétés d'un run, ou d'un signe.
+fn is_look(n: Node) -> bool {
+    is_w(n, "rPr") || is_m(n, "rPr")
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +414,19 @@ pub(crate) fn close(rpr: &str) -> String {
 
 const SEPARATE: &str = "<w:fldChar w:fldCharType=\"separate\"/>";
 
+/// Un champ dans une équation, tel que Word l'écrit : son code est un signe comme
+/// les autres. `look` : les propriétés de ses signes.
+pub(crate) fn write_math(code: &str, text: &str, look: &str) -> String {
+    let mark = |kind: &str| format!("<w:fldChar w:fldCharType=\"{kind}\"/>");
+    let parts = [mark("begin"), signs(&format!(" {} ", code.trim())), SEPARATE.into(), signs(text), mark("end")];
+    parts.map(|inside| format!("<m:r>{look}{inside}</m:r>")).concat()
+}
+
+/// Des signes d'une équation.
+pub(crate) fn signs(text: &str) -> String {
+    format!("<m:t xml:space=\"preserve\">{}</m:t>", escape_text(text))
+}
+
 /// Le texte d'un run : ses tabulations et ses traits d'union insécables
 /// s'écrivent à part, comme Word le fait.
 fn content(text: &str) -> String {
@@ -375,7 +440,7 @@ fn content(text: &str) -> String {
 /// champ montrait, ou celle de son code s'il ne montrait rien.
 pub(crate) fn show(src: &str, f: &Field, text: &str) -> Vec<(Range<usize>, String)> {
     let (head, rest) = match f.texts.split_first() {
-        Some((first, rest)) if !text.is_empty() => (vec![(first.range(), content(text))], rest),
+        Some((first, rest)) if !text.is_empty() => (vec![(first.range(), if is_m(*first, "t") { signs(text) } else { content(text) })], rest),
         None if !text.is_empty() => return vec![told(src, f, text)],
         _ => (Vec::new(), &f.texts[..]),
     };
@@ -386,8 +451,8 @@ pub(crate) fn show(src: &str, f: &Field, text: &str) -> Vec<(Range<usize>, Strin
     for text in rest {
         let mut n = *text;
         gone.insert(n.id());
-        while let Some(up) = n.parent().filter(|p| ["r", "ins", "moveTo"].iter().any(|k| is_w(*p, k)))
-            && up.children().filter(Node::is_element).all(|c| gone.contains(&c.id()) || is_w(c, "rPr") || is_w(c, "lastRenderedPageBreak"))
+        while let Some(up) = n.parent().filter(|p| is_m(*p, "r") || ["r", "ins", "moveTo"].iter().any(|k| is_w(*p, k)))
+            && up.children().filter(Node::is_element).all(|c| gone.contains(&c.id()) || is_look(c) || is_w(c, "lastRenderedPageBreak"))
         {
             gone.insert(up.id());
             n = up;
@@ -402,23 +467,48 @@ pub(crate) fn show(src: &str, f: &Field, text: &str) -> Vec<(Range<usize>, Strin
 fn told(src: &str, f: &Field, text: &str) -> (Range<usize>, String) {
     let simple = is_w(f.open, "fldSimple");
     let model = if simple { f.open.children().find(|c| is_w(*c, "r")) } else { Some(run_of(f.separate.unwrap_or(f.open))) };
-    let props = model.and_then(|r| w_child(r, "rPr")).into_iter().flat_map(|r| r.children()).filter(|c| c.is_element() && RevKind::of(*c).is_none() && !is_w(*c, "rPrChange"));
-    let props: String = props.map(|c| &src[c.range()]).collect();
-    let rpr = if props.is_empty() { props } else { format!("<w:rPr>{props}</w:rPr>") };
+    let look = Look::of(src, model);
     if simple {
         return match inner_range(f.open) {
-            Some(r) => (r.end..r.end, run(text, &rpr)),
-            None => (f.open.range(), format!("{}{}</w:fldSimple>", open_tag(src, f.open), run(text, &rpr))),
+            Some(r) => (r.end..r.end, look.run(&look.said(text))),
+            None => (f.open.range(), format!("{}{}</w:fldSimple>", open_tag(src, f.open), look.run(&look.said(text)))),
         };
     }
     let at = before(f.shut);
     let own = leads(f.shut);
     let sign = match (f.separate, own) {
         (Some(_), _) => String::new(),
-        (None, true) => format!("<w:r>{rpr}{SEPARATE}</w:r>"),
+        (None, true) => look.run(SEPARATE),
         (None, false) => SEPARATE.to_string(),
     };
-    (at..at, format!("{sign}{}", if own { run(text, &rpr) } else { content(text) }))
+    (at..at, format!("{sign}{}", if own { look.run(&look.said(text)) } else { look.said(text) }))
+}
+
+/// L'allure d'un run, ou d'un signe d'équation, sans ses suivis.
+struct Look {
+    math: bool,
+    props: String,
+}
+
+impl Look {
+    fn of(src: &str, model: Option<Node>) -> Look {
+        let math = model.is_some_and(|r| is_m(r, "r"));
+        let own = |pr: Node| {
+            let kept: String = pr.children().filter(|c| c.is_element() && RevKind::of(*c).is_none() && !is_w(*c, "rPrChange")).map(|c| &src[c.range()]).collect();
+            let tag = if is_m(pr, "rPr") { "m:rPr" } else { "w:rPr" };
+            if kept.is_empty() { kept } else { format!("<{tag}>{kept}</{tag}>") }
+        };
+        Look { math, props: model.into_iter().flat_map(|r| r.children()).filter(|c| is_look(*c)).map(own).collect() }
+    }
+
+    fn run(&self, inside: &str) -> String {
+        let tag = if self.math { "m:r" } else { "w:r" };
+        format!("<{tag}>{}{inside}</{tag}>", self.props)
+    }
+
+    fn said(&self, text: &str) -> String {
+        if self.math { signs(text) } else { content(text) }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -438,10 +528,15 @@ impl Bookmark<'_, '_> {
     pub(crate) fn text(&self) -> String {
         let doc = self.start.document();
         let struck = |n: &Node| n.ancestors().any(|a| RevKind::of(a).is_some_and(RevKind::removes));
+        let mut codes = Codes::default();
         (self.start.id().get()..self.end.id().get())
             .filter_map(|k| doc.get_node(NodeId::new(k)))
-            .filter(|n| n.parent().is_some_and(|r| is_w(r, "r")) && n.tag_name().namespace() == Some(W))
-            .filter_map(|n| said(n).filter(|_| !struck(&n)))
+            .filter_map(|n| match n.parent() {
+                _ if codes.hide(n) => None,
+                _ if is_m(n, "t") => n.text(),
+                Some(r) if is_w(r, "r") && n.tag_name().namespace() == Some(W) => said(n),
+                _ => None,
+            }.filter(|_| !struck(&n)))
             .collect()
     }
 }
@@ -565,9 +660,10 @@ pub(crate) fn landing(docx: &mut Docx, paragraphs: &[String], kind: &str, seed: 
 mod tests {
     use super::*;
     use crate::check::problems;
-    use crate::{DOCUMENT, xml::parse};
+    use crate::xml::{parse, w_child};
+    use crate::DOCUMENT;
 
-    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
 
     fn body(inner: &str) -> String {
         format!("<w:document {NS}><w:body>{inner}</w:body></w:document>")
@@ -723,6 +819,32 @@ mod tests {
         }
         let (text, _) = shown(&format!("<w:p><w:fldSimple w:instr=\"SEQ Figure\">{}</w:fldSimple></w:p>", run("1", "")), "2");
         assert_eq!(text, "2");
+    }
+
+    /// Le numéro d'une équation : Word en écrit le code comme un signe de plus.
+    #[test]
+    fn un_champ_dans_une_equation() {
+        let look = r#"<m:rPr><m:sty m:val="p"/></m:rPr><w:rPr><w:sz w:val="22"/></w:rPr>"#;
+        let line = |field: &str| format!("<w:p><m:oMath><m:r><m:t>a#</m:t></m:r><m:d><m:e><w:bookmarkStart w:id=\"1\" w:name=\"_Ref1\"/>{field}<w:bookmarkEnd w:id=\"1\"/></m:e></m:d></m:oMath></w:p>");
+        let field = |n: &str| write_math(r"SEQ Equation \* ARABIC", n, look);
+        let src = body(&line(&field("3")));
+        let doc = parse(&src).unwrap();
+        let all = fields(doc.root());
+        assert_eq!((all[0].code.trim(), all[0].text.as_str()), (r"SEQ Equation \* ARABIC", "3"));
+        assert_eq!(src[all[0].at.clone()], field("3"));
+        assert_eq!(bookmarks(doc.root())[0].text(), "3");
+        // Seul le numéro change.
+        assert_eq!(shown(&line(&field("3")), "12"), ("12".into(), line(&field("12"))));
+        // D'autres écrivent le code comme partout ailleurs.
+        let usual = field("3").replacen("<m:t xml:space=\"preserve\"> SEQ Equation \\* ARABIC </m:t>", "<w:instrText>SEQ Equation</w:instrText>", 1);
+        assert_eq!(shown(&line(&usual), "4"), ("4".into(), line(&usual.replace(">3<", ">4<"))));
+        // Jamais calculé, il prend l'allure de ses bornes ; un morceau de trop s'en va.
+        let three = format!("<m:r>{look}{}</m:r>", signs("3"));
+        assert_eq!(shown(&line(&field("3").replace(&three, "")), "5"), ("5".into(), line(&field("5"))));
+        assert_eq!(shown(&line(&field("3").replace(&three, &three.repeat(2))), "6"), ("6".into(), line(&field("6"))));
+        // Word 365 note un suivi dans le signe : le numéro ajouté reste un ajout.
+        let tracked = field("3").replace("</w:rPr>", "</w:rPr><w:ins w:id=\"9\" w:author=\"A\">").replace("</m:r>", "</w:ins></m:r>");
+        assert_eq!(shown(&line(&tracked), "7"), ("7".into(), line(&tracked.replace(">3<", ">7<"))));
     }
 
     #[test]
