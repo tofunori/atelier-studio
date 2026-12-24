@@ -39,6 +39,8 @@ const ouvrir = async (page: Page, { demande, accords }: { demande?: object; acco
     window.__fil!.ouvrir("fil-essai", recit as never, ts);
     if (permis) window.__fil!.accorder(permis as never);
   }, { carte: demande, permis: accords });
+  // La liste des accords est chargée à part : une machine lente la reçoit plus tard.
+  if (accords) await page.waitForFunction(() => performance.getEntriesByType("resource").some((lu) => lu.name.includes("ChatGrants")));
   await page.waitForTimeout(600);
 };
 
