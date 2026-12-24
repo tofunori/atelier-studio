@@ -41,11 +41,12 @@ impl Thing {
     }
 }
 
-/// Les blocs qui partent ensemble, voisins dans leur conteneur, et le rang
-/// parmi eux de celui qui porte l'objet.
+/// Les blocs qui partent ensemble, voisins dans leur conteneur, le rang parmi eux
+/// de celui qui porte l'objet, et le bloc à côté duquel ils vont.
 pub(crate) struct Picked<'a, 'i> {
     pub nodes: Vec<Node<'a, 'i>>,
     pub main: usize,
+    pub target: Node<'a, 'i>,
 }
 
 // ------------------------------------------------------------ écriture
@@ -387,7 +388,7 @@ pub(crate) fn wholly<'a>(p: Node<'a, '_>, kind: &str, author: &str) -> Option<&'
 
 /// Bloc entièrement ajouté en suivi par `sig` : il se déplace tel quel, sans
 /// nouveau suivi.
-fn own_addition(b: Node, sig: &Signature) -> bool {
+pub(crate) fn own_addition(b: Node, sig: &Signature) -> bool {
     if is_w(b, "tbl") {
         return rows_of(b).iter().all(|tr| own_row(*tr, sig));
     }
@@ -444,9 +445,10 @@ fn check(blocks: &[Node], [_, this, it]: [&str; 3], sig: &Signature) -> Result<(
     Ok(())
 }
 
-/// Déplace les blocs que `pick` trouve autour du paragraphe `paragraph` du
-/// corps, devant le paragraphe `to` (ou juste `after` lui) ; il reçoit le rang
-/// de ces deux paragraphes. Rend le nouveau rang de l'objet et les suivis créés.
+/// Déplace les blocs que `pick` trouve autour du paragraphe `paragraph` du corps,
+/// devant celui qu'il trouve au paragraphe `to` (ou juste `after` lui) ; il reçoit
+/// le rang de ces deux paragraphes. Rend le nouveau rang de l'objet et les suivis
+/// créés.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn move_blocks(docx: &mut Docx, thing: Thing, paragraph: &str, to: &str, after: bool, tracked: bool, sig: &Signature, pick: impl for<'a, 'i> FnOnce(&DocModel, &[ParaRef<'a, 'i>], usize, usize) -> Result<Picked<'a, 'i>>) -> Result<Value> {
     let words @ [the, this, it] = thing.words();
@@ -461,8 +463,7 @@ pub(crate) fn move_blocks(docx: &mut Docx, thing: Thing, paragraph: &str, to: &s
     let paras = walk::paragraphs_in(&doc, &Scope::Body);
     let rank = |local: &str, name: &str| local_index(&paras, local).ok_or_else(|| DocxError(format!("paragraphe {name} introuvable")));
     let (from, dest) = (rank(&from.local, paragraph)?, rank(&dest.local, to)?);
-    let Picked { nodes, main } = pick(&model, &paras, from, dest)?;
-    let target = paras[dest].node;
+    let Picked { nodes, main, target } = pick(&model, &paras, from, dest)?;
     let (first, last) = (nodes[0], nodes[nodes.len() - 1]);
     let span = first.range().start..last.range().end;
     let at = if after { target.range().end } else { target.range().start };

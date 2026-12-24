@@ -89,35 +89,55 @@ fn figure_kind(p: &Para) -> Option<bool> {
     }
 }
 
+/// Où tient un paragraphe : son conteneur, qu'une figure et sa légende partagent, et
+/// s'il doit lui-même rester sur la page du suivant.
+pub(crate) struct Spot {
+    pub parent: Option<NodeId>,
+    pub tied: bool,
+}
+
 /// Repère les figures du corps qui se déplacent d'un bloc, et leur légende.
-pub(crate) fn blocks(paragraphs: &mut [Para], parents: &[Option<NodeId>], captions: &HashSet<String>, changes: &[Change]) {
+///
+/// Quand images et légendes alternent, rien ne dit à qui est celle du milieu : elles
+/// sont toutes au-dessous, comme le veut l'usage, sauf si la suite commence par une
+/// légende et finit par une image. Qu'elle commence et finisse par une image, il y en
+/// a une sans légende : celle du milieu est à celle qu'elle ne doit pas quitter.
+pub(crate) fn blocks(paragraphs: &mut [Para], spots: &[Spot], captions: &HashSet<String>, changes: &[Change]) {
     let gone_marks: HashSet<u32> = changes.iter().filter(|c| c.kind == "paragraph-del").map(|c| c.id).collect();
     let gone = |p: &Para| p.mark_change.is_some_and(|m| gone_marks.contains(&m));
-    let styled = |p: &Para| p.style.as_ref().is_some_and(|s| captions.contains(s));
-    let n = paragraphs.len();
-    let mut found: Vec<(usize, Option<usize>)> = Vec::new();
-    let mut taken: Option<usize> = None;
-    for i in 0..n {
-        let p = &paragraphs[i];
-        if gone(p) {
-            continue;
+    let kinds: Vec<Option<bool>> = paragraphs.iter().map(|p| figure_kind(p).filter(|_| !gone(p))).collect();
+    let next = |i: usize, below: bool| if below { Some(i + 1).filter(|j| *j < kinds.len()) } else { i.checked_sub(1) };
+    // La légende de l'image seule du paragraphe `i`, de ce côté.
+    let caption = |i: usize, below: bool| {
+        let j = next(i, below)?;
+        let (p, q) = (&paragraphs[i], &paragraphs[j]);
+        if spots[j].parent != spots[i].parent || q.cell != p.cell || gone(q) || figure_kind(q).is_some() || q.text.trim().is_empty() {
+            return None;
         }
-        let Some(alone) = figure_kind(p) else { continue };
-        let mut caption = None;
-        if alone {
-            let near = |j: usize| {
-                let q = &paragraphs[j];
-                parents.get(j) == parents.get(i) && q.cell == p.cell && !gone(q) && figure_kind(q).is_none() && !q.text.trim().is_empty()
-            };
-            if i + 1 < n && near(i + 1) && is_legend(&paragraphs[i + 1].text, styled(&paragraphs[i + 1])) {
-                caption = Some(i + 1);
-            } else if i > 0 && taken != Some(i - 1) && near(i - 1) && styled(&paragraphs[i - 1]) && names_figure(&paragraphs[i - 1].text, true) {
-                caption = Some(i - 1);
-            }
+        // Tenu par Word, un numéro fait une légende de n'importe quel mot. Celle d'un
+        // tableau est au tableau d'à côté.
+        let table = || next(j, below).is_some_and(|k| paragraphs[k].cell != p.cell);
+        let counted = q.legend.as_ref().is_some_and(|l| l.auto && !l.label.is_empty() && (l.kind != Kind::Table || !table()));
+        let styled = q.style.as_ref().is_some_and(|s| captions.contains(s));
+        (counted || if below { is_legend(&q.text, styled) } else { styled && names_figure(&q.text, true) }).then_some(j)
+    };
+    // Le bout de la suite, de ce côté de l'image, et si c'est une légende.
+    let end = |mut i: usize, below: bool| loop {
+        let Some(j) = caption(i, below) else { return (i, false) };
+        match next(j, below).filter(|k| kinds[*k] == Some(true) && caption(*k, !below) == Some(j)) {
+            Some(k) => i = k,
+            None => return (j, true),
         }
-        taken = caption.or(taken);
-        found.push((i, caption));
-    }
+    };
+    // Dans la suite de l'image `i`, les légendes sont-elles au-dessus ?
+    let above = |i: usize| match (end(i, false), end(i, true)) {
+        ((_, top), (_, low)) if top || low => top && !low,
+        ((first, _), (last, _)) => {
+            let tied = |k: usize| i32::from(spots[k].tied);
+            (first..last).step_by(2).map(|k| tied(k + 1) - tied(k)).sum::<i32>() > 0
+        }
+    };
+    let found: Vec<(usize, Option<usize>)> = (0..kinds.len()).filter_map(|i| Some((i, kinds[i]?.then(|| caption(i, !above(i))).flatten()))).collect();
     for (i, caption) in found {
         let caption = caption.map(|j| paragraphs[j].id.clone());
         paragraphs[i].figure = Some(FigureBlock { caption });
@@ -252,13 +272,13 @@ pub(crate) fn near_drawing(node: Node) -> bool {
 pub fn move_figure(docx: &mut Docx, paragraph: &str, to: &str, after: bool, tracked: bool, sig: &Signature) -> Result<Value> {
     // Hors du fil du texte, elle y revient ; Word ne suit pas ce geste.
     let tracked = !unframe(docx, paragraph)? && tracked;
-    move_blocks(docx, Thing::Figure, paragraph, to, after, tracked, sig, |model, paras, at, _| {
+    move_blocks(docx, Thing::Figure, paragraph, to, after, tracked, sig, |model, paras, at, dest| {
         let Some(block) = model.paragraphs.get(at).and_then(|p| p.figure.as_ref()) else {
             return err("cette figure ne se déplace pas d'un bloc : elle doit être seule dans son paragraphe (sa légende juste dessous). Dans une ligne de texte, la couper-coller dans Word");
         };
         let caption = block.caption.as_deref().and_then(|c| c.strip_prefix('p')?.parse::<usize>().ok()).filter(|c| *c < paras.len() && c.abs_diff(at) == 1).unwrap_or(at);
         let first = at.min(caption);
-        Ok(Picked { nodes: paras[first..=at.max(caption)].iter().map(|p| p.node).collect(), main: at - first })
+        Ok(Picked { nodes: paras[first..=at.max(caption)].iter().map(|p| p.node).collect(), main: at - first, target: paras[dest].node })
     })
 }
 

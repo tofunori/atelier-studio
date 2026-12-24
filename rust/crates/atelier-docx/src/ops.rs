@@ -157,6 +157,10 @@ pub enum Op {
     /// Légende neuve, « Figure 2. », sous une image ou au-dessus du tableau de
     /// `paragraph`. Son numéro et ceux d'après suivent.
     InsertCaption { paragraph: String, #[serde(flatten)] ask: caption_edit::Ask },
+    /// Le mot d'une légende : « Figure 2 » devient « Tableau 1 ».
+    CaptionLabel { paragraph: String, label: String },
+    /// Une légende au-dessus de son image ou de son tableau, ou au-dessous.
+    CaptionSide { paragraph: String, side: caption_edit::Side },
     /// Renvoi à la légende du paragraphe `to`, à la position `at` : « Figure 2 »,
     /// « Fig. 2 » ou « 2 », qui reste au bon numéro. `over` : à la place du texte
     /// qui va de `at` jusque-là.
@@ -235,7 +239,7 @@ impl Op {
             Op::MoveTable { .. } => "déplacement de tableau",
             Op::ResizeImage { .. } => "taille d'image",
             Op::WrapImage { .. } => "habillage d'image",
-            Op::InsertCaption { .. } => "légende",
+            Op::InsertCaption { .. } | Op::CaptionLabel { .. } | Op::CaptionSide { .. } => "légende",
             Op::InsertRef { .. } => "renvoi",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
@@ -467,6 +471,8 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
         Op::ResizeImage { paragraph, index, width } => crate::figure::resize(docx, paragraph, *index, *width)?,
         Op::WrapImage { paragraph, index, ask } => float::wrap(docx, paragraph, *index, ask, tracked, sig)?,
         Op::InsertCaption { paragraph, ask } => caption_edit::insert(docx, paragraph, ask, tracked, sig)?,
+        Op::CaptionLabel { paragraph, label } => caption_edit::relabel(docx, paragraph, label, tracked, sig)?,
+        Op::CaptionSide { paragraph, side } => caption_edit::turn(docx, paragraph, *side, tracked, sig)?,
         Op::InsertRef { paragraph, at, to, form, over } => crossref::insert(docx, paragraph, *at, over.as_ref(), to, *form, tracked, sig)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
         Op::ReplaceMath { paragraph, index, latex, display } => json!(equation::replace(docx, paragraph, *index, latex, *display, tracked, sig)?),
