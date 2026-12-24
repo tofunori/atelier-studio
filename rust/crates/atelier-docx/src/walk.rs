@@ -139,8 +139,8 @@ pub struct Piece {
     /// Objet ou champ entier, supprimable d'un bloc (figure, appel de note,
     /// citation, équation) : sa position dans le XML.
     pub unit: Option<Range<usize>>,
-    /// Objet ajouté en suivi : auteur de l'insertion qui l'enveloppe. Son
-    /// auteur l'efface sans trace ; un autre doit refuser l'ajout.
+    /// Objet ou champ ajouté en suivi : auteur de l'insertion qui l'enveloppe.
+    /// Son auteur l'efface sans trace ; un autre doit refuser l'ajout.
     pub unit_ins: Option<String>,
     /// Image : relation vers le fichier, taille affichée.
     pub media: Option<Media>,
@@ -544,7 +544,7 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
     let mut whole = false;
     // Élément de la figure dans le run (dessin, image VML, contenu alternatif).
     let mut object: Option<Range<usize>> = None;
-    let mut field_unit: Option<Range<usize>> = None;
+    let mut field_unit: Option<(Range<usize>, Option<String>)> = None;
     // Dessins du run : (nœud, rang du morceau local devant lequel il est ancré, morceau à lui).
     let mut drawn: Vec<(roxmltree::NodeId, usize, bool)> = Vec::new();
     for c in r.children().filter(|n| n.is_element()) {
@@ -601,7 +601,7 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                         begin: r.range().start,
                         parent: r.parent().map(|p| p.id()),
                         first_piece: out.pieces.len(),
-                        clean: ctx.revs.is_empty() && ctx.simple_field.is_none(),
+                        clean: (ctx.revs.is_empty() || in_ins) && ctx.simple_field.is_none(),
                         cite: None,
                         link: None,
                     }),
@@ -614,14 +614,22 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
                         }
                     }
                     Some("end") => {
+                        // Son début et sa fin ont le même parent : il est tout
+                        // entier dans le même ajout suivi, ou hors de tous.
                         if let Some(f) = state.fields.pop()
-                            && state.fields.is_empty() && f.clean && ctx.revs.is_empty() && f.parent == r.parent().map(|p| p.id()) && f.first_piece <= out.pieces.len() {
+                            && state.fields.is_empty() && f.clean && f.parent == r.parent().map(|p| p.id()) && f.first_piece <= out.pieces.len() {
+                                let whole = f.begin..r.range().end;
+                                // Seul dans son ajout, il part avec lui.
+                                let ins = r.parent().filter(|w| in_ins && w.first_element_child().is_some_and(|n| n.range().start == whole.start) && w.last_element_child() == Some(r));
+                                let unit = ins.map_or(whole, |w| w.range());
+                                let by = in_ins.then(|| ctx.rev_authors[0].clone());
                                 for p in &mut out.pieces[f.first_piece..] {
-                                    p.unit = Some(f.begin..r.range().end);
+                                    p.unit = Some(unit.clone());
+                                    p.unit_ins.clone_from(&by);
                                     p.lock = None;
                                 }
                                 // Les morceaux du résultat sont poussés après ce run : voir plus bas.
-                                field_unit = Some(f.begin..r.range().end);
+                                field_unit = Some((unit, by));
                             }
                     }
                     _ => {}
@@ -741,8 +749,9 @@ fn run(r: Node, ctx: &mut Ctx, state: &mut State, out: &mut Inline) {
             last.unit = Some(parent.map_or(r.range(), |w| w.range()));
             last.unit_ins = Some(ctx.rev_authors[0].clone());
         }
-        if let Some(u) = &field_unit {
-            last.unit = Some(u.clone());
+        if let Some((unit, by)) = &field_unit {
+            last.unit = Some(unit.clone());
+            last.unit_ins.clone_from(by);
         }
         if whole && last.unit.is_none() && last.media.is_some() {
             last.lock = Some(if let Some(f) = &ctx.simple_field {
