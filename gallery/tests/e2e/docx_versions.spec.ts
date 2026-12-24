@@ -355,8 +355,14 @@ test('docx: devant une version, le clic droit ne propose que de copier', async (
   await menu.locator('.mi').click();
   await expect(menu).toHaveCount(0);
   await expect(page.locator('body')).toHaveClass(past);
-  // Rien de choisi, rien à proposer.
-  const at = (await word.boundingBox())!, spot = [at.x + 2, at.y + at.height * 2.5] as const;
+  // Au bout d'un paragraphe, après son point : aucun mot sous la main, rien à proposer.
+  const spot = await page.locator('#paper .d-p', {hasText: 'vraiment'}).evaluate((p) => {
+    p.scrollIntoView({block: 'center'});
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const r = Array.from(range.getClientRects()).at(-1)!;
+    return [r.right + 40, (r.top + r.bottom) / 2] as const;
+  });
   await page.mouse.click(...spot);
   await page.mouse.click(...spot, {button: 'right'});
   await calm(page);

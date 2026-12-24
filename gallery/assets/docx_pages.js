@@ -61,6 +61,9 @@
 
 
 
+
+
+
 /** Ce que Word donne à une ligne ordinaire d'un paragraphe, en px : `high`, sa hauteur ;
  *  `need`, ce qui doit en tenir au bas d'une feuille (d'un interligne double, le
  *  texte seul) ; `ink`, la hauteur que le navigateur donne à ses lettres, posées
@@ -71,7 +74,9 @@
  *  arrondis du navigateur, `fit` : [haut, bas de ce qui doit tenir, haut…], et
  *  `lost` : ce que ces arrondis ont pris au paragraphe. */
 
-/** Feuille, en px : hauteur, intervalle entre deux feuilles, marges du haut et du bas. */
+/** Feuille, en px : hauteur, intervalle entre deux feuilles, marges du haut et du
+ *  bas. `old` : la mise en page de Word d'avant 2013, où un « saut de page
+ *  avant » garde l'espace avant de son paragraphe. */
 
 /** Coupure : avant le bloc `b` (`line` 0) ou avant une de ses lignes ; `h` :
  *  hauteur de l'intervalle, dont `head`, au bas, pour l'en-tête de tableau répété. */
@@ -123,12 +128,12 @@ function createDocxPagesApi() {
     // ne sépare pas un titre du texte qu'il garde avec lui.
     const hidden = (b        ) => !blocks[b].h && !blocks[b].lines.length;
     // Pousse le bloc `b`, et ce qui part avec lui, en haut de la feuille
-    // suivante. Comme dans Word, un saut naturel (`free`) y fait disparaître
-    // l'espace avant et y répète l'en-tête du tableau.
-    const push = (b        , free         ) => {
+    // suivante. L'espace avant n'y paraît pas, sauf si `keeps` ; un saut naturel
+    // (`free`) y répète l'en-tête du tableau.
+    const push = (b        , free         , keeps = false) => {
       const bl = blocks[b];
       over = free && bl.head && bl.head + bl.h <= room ? bl.head : 0;
-      const h = snap(topOf(page + 1) + over - (free ? bl.before : 0) - (ys[b] - bl.lead - airOf(b, 0) + shift[b]));
+      const h = snap(topOf(page + 1) + over - (keeps ? 0 : bl.before) - (ys[b] - bl.lead - airOf(b, 0) + shift[b]));
       cuts.push(over ? { b, line: 0, h, head: over } : { b, line: 0, h });
       sum = shift[b] + h;
       shift[b] = sum;
@@ -180,7 +185,7 @@ function createDocxPagesApi() {
       // Du haut du bloc, pas de sa première ligne : un grand espace avant la
       // posait sur la feuille d'après sans que rien ne l'y ait poussée.
       turn(pageAt(topAt(b)));
-      if ((force || (bl.fresh && b > 0)) && !opens(b)) push(b, false);
+      if ((force || (bl.fresh && b > 0)) && !opens(b)) push(b, false, !force && sheet.old);
       force = false;
       if (bl.sent === 0 && !gone.has(b) && !opens(b)) {
         gone.add(b);
@@ -190,6 +195,8 @@ function createDocxPagesApi() {
           if (k !== b) { b = k - 1; continue; }
         }
       }
+      /** Espace avant qui attend le texte, après un saut en tête. */
+      const late = bl.late ? bl.before : 0;
       let i = 0;
       // Première ligne du bloc posée sur la feuille courante.
       let head = 0;
@@ -197,7 +204,7 @@ function createDocxPagesApi() {
       // Mieux habillé sur la feuille suivante, le texte peut tenir en moins de lignes.
       let sent = Math.min(bl.sent || 0, m - 1);
       while (i < m) {
-        const top = ys[b] + sum + lines[2 * i], bottom = ys[b] + sum + lines[2 * i + 1];
+        const top = ys[b] + sum + lines[2 * i], bottom = ys[b] + sum + lines[2 * i + 1] - (i ? 0 : late);
         // On ne passe à la feuille suivante sans coupure qu'après une ligne plus
         // haute que la feuille, jamais par la seule grandeur d'un interligne.
         const on = i && ys[b] + sum + lines[2 * i - 1] > bottomOf(page) + 0.5 ? pageAt(top) : page;
@@ -230,7 +237,7 @@ function createDocxPagesApi() {
         if (at <= head && !must) { i++; continue; }
         const lt = lines[2 * at], lb = lines[2 * at + 1];
         const lead = bl.fit ? 0 : Math.max(0, ((bl.lh || lb - lt) - (lb - lt)) / 2);
-        const h = snap(topOf(page + 1) - (ys[b] + sum + lt - lead - airOf(b, at)));
+        const h = snap(topOf(page + 1) + (at === 1 ? late : 0) - (ys[b] + sum + lt - lead - airOf(b, at)));
         cuts.push({ b, line: at, h });
         sum += h;
         page++;

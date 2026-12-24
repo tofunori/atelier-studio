@@ -72,13 +72,33 @@ test("veuves et orphelines : jamais une ligne seule, sauf si le document le perm
   assert.deepEqual(cutsOf(run([{n: 34, loose: true}])), [[0, 33]], "veuve permise");
 });
 
-test("l'espace avant disparaît en haut d'une feuille après un saut naturel, pas après un saut voulu", () => {
-  const natural = run([{n: 33}, {n: 4, before: 48}]);
-  assert.deepEqual(cutsOf(natural), [[1, 0]]);
-  assert.equal(placed(natural)[1][0][0], TOP(1) + 2);
-  const wanted = run([{n: 4}, {n: 4, before: 48, fresh: true}]);
-  assert.deepEqual(cutsOf(wanted), [[1, 0]]);
-  assert.equal(placed(wanted)[1][0][0], TOP(1) + 48 + 2);
+test("l'espace avant ne paraît pas en haut d'une feuille, sauf après un « saut de page avant » d'avant 2013", () => {
+  const OLD: DocxSheet = {...SHEET, old: true};
+  const space = {n: 4, before: 48};
+  /** Du haut de la deuxième feuille à la première ligne qui s'y pose. */
+  const under = (specs: Spec[], sheet: DocxSheet) => {
+    const r = run(specs, sheet);
+    assert.deepEqual(cutsOf(r), [[1, 0]]);
+    return placed(r)[1][0][0] - TOP(1) - 2;
+  };
+  for (const sheet of [SHEET, OLD]) {
+    assert.equal(under([{n: 33}, space], sheet), 0, "la feuille est pleine");
+    assert.equal(under([{n: 4, tail: true}, space], sheet), 0, "le paragraphe d'avant finit par un saut");
+    assert.equal(under([{n: 4, tail: true}, {...space, fresh: true}], sheet), 0, "les deux demandent le même saut");
+  }
+  assert.equal(under([{n: 4}, {...space, fresh: true}], SHEET), 0, "saut de page avant");
+  assert.equal(under([{n: 4}, {...space, fresh: true}], OLD), 48, "saut de page avant, d'avant 2013");
+});
+
+test("un paragraphe qui commence par un saut de page emmène son espace avant sur l'autre feuille", () => {
+  // Sa première ligne ne porte que le saut ; le texte vient après.
+  const r = run([{n: 4}, {n: 5, before: 48, forced: [1], late: true}, {n: 2}]);
+  assert.deepEqual(cutsOf(r), [[1, 1]]);
+  assert.equal(placed(r)[1][1][0], TOP(1) + 48 + 2);
+  // Au bas d'une feuille, la ligne du saut n'a que sa hauteur à y trouver.
+  const low = [{n: 32}, {n: 5, before: 30, forced: [1]}, {n: 2}];
+  assert.deepEqual(cutsOf(run([low[0], {...low[1], late: true}, low[2]])), [[1, 1]]);
+  assert.deepEqual(cutsOf(run(low)), [[1, 0], [1, 1]]);
 });
 
 test("un grand espace avant ne fait pas sauter une fin de feuille", () => {
@@ -89,7 +109,7 @@ test("un grand espace avant ne fait pas sauter une fin de feuille", () => {
     assert.deepEqual(cutsOf(natural), [[1, 0]], `${before} px`);
     // Un intervalle ne remonte rien : plus grand que lui, l'espace garde son surplus.
     assert.equal(placed(natural)[1][0][0], TOP(1) + 2 + Math.max(0, before - (TOP(1) - 868)));
-    const wanted = run([{n: 32}, {n: 4, before, fresh: true}, {n: 2}]);
+    const wanted = run([{n: 32}, {n: 4, before, fresh: true}, {n: 2}], {...SHEET, old: true});
     assert.deepEqual(cutsOf(wanted), [[1, 0]], `${before} px, saut voulu`);
     assert.equal(placed(wanted)[1][0][0], TOP(1) + before + 2);
   }

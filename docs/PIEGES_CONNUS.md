@@ -1196,6 +1196,43 @@ Règles relevées dans LibreOffice sur des documents d'essai, pas vérifiées da
 Verrouillé par `docx_habillage.spec.ts` (dont soixante pages pleines d'images, et des
 gestes au hasard comparés à une page neuve), `docx_wrap.test.mts` et `docx_pages.test.mts`.
 
+## 38. La page du Word est celle de Word : largeur, hauteur et espaces ne se devinent pas
+
+Vécu en comparant le Word d'Atelier à LibreOffice, ligne par ligne, sur quatorze documents
+d'essai : de 34 à 90 % des lignes y finissaient au même mot, de 93 à 100 % aujourd'hui (sauf
+en texte justifié). Les règles viennent de mesures faites dans Word par wordcraft (MIT ou
+Apache 2.0) ; elles n'ont pas été revérifiées ici dans Word lui-même.
+
+- **La hauteur d'une ligne vient de la police, pas du navigateur.** Elle se calcule dans
+  `docx_spacing.ts` à partir des mesures de la police (`layOf`), même quand cette police
+  manque sur la machine. `line-height:normal` donnerait un autre nombre dans chaque moteur.
+- **WebKit tronque la hauteur de chaque ligne au pixel entier.** À 100 %, une ligne de
+  Times 12 fait 18,4 px et en perd 0,4 : une ligne par feuille. La parade est dans
+  `docx_studio.css` (`--lh`, `--rest`, `--row`, `--rise`) : la ligne a une hauteur entière, et
+  le reste est rendu en soulevant ses lettres. Une règle `line-height` de plus dans la page
+  la casse.
+- **Un élément posé dans la ligne avec sa propre hauteur ouvre cette ligne**, même vide.
+  Exposant, appel de note, pastille d'une citation, équation : `line-height:0`.
+- **Le blanc d'un interligne multiple va sous les lettres**, celui d'un interligne fixe
+  au-dessus. La dernière ligne d'une feuille n'a besoin que de ses lettres, pas du blanc.
+- **`look.before` et `look.after` disent ce que le document écrit ; `spaceOf()` dit ce que
+  la page montre.** Entre deux paragraphes, Word garde le plus grand des deux espaces, aucun
+  entre deux du même style qui le demandent, et un paragraphe que la vue cache ne compte pas.
+  Le moteur (`spaces.rs`) et le panneau (`spacesOf`) rejouent les mêmes cas, dans
+  `tests/fixtures/espaces.json` : une règle qui change, change des deux côtés.
+- **En haut d'une feuille, l'espace avant disparaît**, sauf si le paragraphe commence par un
+  saut de page, ou s'il porte « saut de page avant » dans un document d'avant Word 2013
+  (`compat.mode` sous 15).
+- **Word ne rapproche deux lettres (AV) que si le document le demande.** Les navigateurs le
+  font toujours : `font-kerning:none`, puis `normal` là où `w:kern` le dit.
+- **WebKitGTK arrondit la largeur de chaque lettre au pixel** (relevé en 2.52.6, aucun réglage
+  n'y change rien). Sous Linux, une ligne peut donc finir à un autre mot, et le même document
+  compter 326 feuilles à un zoom et 331 au suivant. Aucun essai ne doit compter les feuilles
+  de deux zooms dans un texte qui se replie seul.
+
+Verrouillé par `docx_fidele.spec.ts` (hauteurs en points, dans les deux moteurs),
+`docx_spacing.test.mts` et `spaces.rs`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

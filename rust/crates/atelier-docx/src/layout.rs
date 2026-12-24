@@ -6,6 +6,7 @@
 
 use crate::lists::{Lists, NumPr};
 use crate::xml::{self, is_w, w_attr, w_child};
+use crate::{Docx, Result, SETTINGS};
 use roxmltree::Node;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -17,11 +18,18 @@ pub struct Look {
     /// left, center, right, both
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,
-    /// Espace avant et après, en points.
+    /// Espace avant et après, en points, tels que le document les écrit :
+    /// entre deux voisins, la page n'en montre qu'une partie ([`crate::spaces`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<f32>,
+    /// Espace automatique, celui d'une page Web : `before` et `after` disent
+    /// alors les 14 points que Word lui compte.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub before_auto: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub after_auto: bool,
     /// Interligne multiple (1 = simple, 2 = double).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<f32>,
@@ -78,17 +86,14 @@ pub struct Look {
     /// Pas d'espace entre paragraphes du même style.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub contextual: bool,
-    /// Espaces avant et après que ce réglage retient entre deux voisins :
-    /// `before` et `after` disent alors 0, ce que la page montre.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub held_before: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub held_after: Option<f32>,
     /// Souligné par le style : chaque segment le dit lui-même (`Segment::u`),
     /// un trait posé sur tout le bloc ne se retirerait plus par endroits.
     #[serde(skip)]
     pub u: bool,
 }
+
+/// Espace automatique, en points, quel que soit le corps du texte.
+const AUTO: f32 = 14.0;
 
 /// Ce que dit un style, ou un paragraphe, de sa mise en page : le reste vient
 /// de ce qu'il recouvre.
@@ -97,6 +102,8 @@ pub(crate) struct Partial {
     align: Option<String>,
     before: Option<f32>,
     after: Option<f32>,
+    before_auto: Option<bool>,
+    after_auto: Option<bool>,
     line: Option<Line>,
     left: Option<f32>,
     right: Option<f32>,
@@ -153,7 +160,7 @@ impl Partial {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
-        take!(align, before, after, line, left, right, first, contextual, no_ln, keep_next, keep_lines, page_break_before, widow);
+        take!(align, before, after, before_auto, after_auto, line, left, right, first, contextual, no_ln, keep_next, keep_lines, page_break_before, widow);
         self.run.over(&o.run);
     }
 
@@ -172,10 +179,14 @@ impl Partial {
             Some(Line::Min(p)) => (None, None, Some(p)),
             None => (None, None, None),
         };
+        // L'espace automatique l'emporte sur celui qu'on écrit à côté.
+        let (before_auto, after_auto) = (self.before_auto == Some(true), self.after_auto == Some(true));
         Look {
             align: self.align.clone(),
-            before: self.before,
-            after: self.after,
+            before: if before_auto { Some(AUTO) } else { self.before },
+            after: if after_auto { Some(AUTO) } else { self.after },
+            before_auto,
+            after_auto,
             line,
             line_exact,
             line_min,
@@ -199,8 +210,6 @@ impl Partial {
             // Word contrôle les veuves sauf réglage contraire.
             widow_off: self.widow == Some(false),
             contextual: self.contextual.unwrap_or(false),
-            held_before: None,
-            held_after: None,
         }
     }
 }
@@ -305,10 +314,9 @@ pub(crate) fn partial_of(ppr: Option<Node>, rpr: Option<Node>, theme: &Theme) ->
         .to_string()
     });
     if let Some(s) = w_child(n, "spacing") {
-        // Espacement automatique « HTML » : Word compte 14 points.
-        let auto = |a: &str| w_attr(s, a).is_some_and(|v| v == "1" || v == "true");
-        p.before = if auto("beforeAutospacing") { Some(14.0) } else { twips(s, "before") };
-        p.after = if auto("afterAutospacing") { Some(14.0) } else { twips(s, "after") };
+        let auto = |a: &str| w_attr(s, a).map(|v| matches!(v, "1" | "true" | "on"));
+        (p.before, p.after) = (twips(s, "before"), twips(s, "after"));
+        (p.before_auto, p.after_auto) = (auto("beforeAutospacing"), auto("afterAutospacing"));
         if let Some(v) = w_attr(s, "line").and_then(|v| v.trim().parse::<f32>().ok()) {
             p.line = Some(match w_attr(s, "lineRule") {
                 Some("exact") => Line::Exact(v / 20.0),
@@ -587,6 +595,46 @@ impl Styles {
             r.over(&self.chain(l, false).run);
         }
         r
+    }
+}
+
+/// Ce que les réglages du document (`word/settings.xml`) changent à sa mise en
+/// page : Word garde aux anciens documents la leur.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Compat {
+    /// Mode de compatibilité : 15 depuis Word 2013, 12 quand rien ne le dit.
+    pub mode: u32,
+    /// Entre deux paragraphes, l'espace après et l'espace avant s'ajoutent, au
+    /// lieu que le plus grand l'emporte.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sums: bool,
+}
+
+impl Default for Compat {
+    fn default() -> Self {
+        Compat { mode: 12, sums: false }
+    }
+}
+
+impl Compat {
+    pub(crate) fn of(docx: &mut Docx) -> Result<Self> {
+        Ok(Self::read(&docx.part(SETTINGS)?.unwrap_or_default()))
+    }
+
+    /// Deux balises, cherchées sans analyser la partie : elle est relue à
+    /// chaque changement du document, et Word y range ses milliers de sessions.
+    fn read(settings: &str) -> Self {
+        let tags = |name: &'static str| settings.split(name).skip(1).filter_map(|s| s.split_once('>')).map(|(tag, _)| tag);
+        let val = |tag: &str| Some(tag.split_once("w:val=\"")?.1.split_once('"')?.0.to_string());
+        let mode = tags("<w:compatSetting ").find(|t| t.contains("\"compatibilityMode\"")).and_then(val).and_then(|v| v.parse().ok());
+        let sums = tags("<w:doNotUseHTMLParagraphAutoSpacing").next().is_some_and(|t| val(t).is_none_or(|v| !matches!(v.as_str(), "0" | "false" | "off")));
+        Compat { mode: mode.unwrap_or(12), sums }
+    }
+
+    /// Word 2013 et suivants posent le bord d'un tableau sur la marge ; avant
+    /// eux, c'était le texte de ses cellules.
+    pub(crate) fn flush_tables(self) -> bool {
+        self.mode >= 15
     }
 }
 

@@ -180,6 +180,12 @@ test("au hasard : rejouer les morceaux redonne toujours le document, au plus pr�
       else { const [b] = next.splice(Math.min(at, next.length - 1), 1); next.splice(rnd(next.length + 1), 0, b); touched++; }
     }
     const P = flat(bs), N = rnd(2) ? reread(flat(next)) : flat(next);
+    // Comme après une lettre : ce qui n'a pas bougé, aux deux bouts, est resté le même objet.
+    if (rnd(3)) {
+      const twin = (a: Para, b?: Para) => JSON.stringify([a.text, a.cell]) === JSON.stringify([b?.text, b?.cell]);
+      for (let k = 0; k < P.length && twin(P[k], N[k]); k++) N[k] = P[k];
+      for (let k = 1; k <= P.length && twin(P[P.length - k], N[N.length - k]); k++) N[N.length - k] = P[P.length - k];
+    }
     const hs = hunks(P, N);
     const {out} = replay(P, N, hs);
     assert.deepEqual(text(out), text(N), `tour ${round}`);

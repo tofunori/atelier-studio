@@ -4,7 +4,7 @@
 
 use crate::edit::{END, fresh_para_ids, next_ids, target};
 use crate::erase::neighbour;
-use crate::layout::{Look, Page, Styles, page_in};
+use crate::layout::{Compat, Look, Page, Styles, page_in};
 use crate::story::ranked;
 use crate::structure::{has_section, marker, open_at};
 use crate::table::{At, Landed, rework};
@@ -84,7 +84,7 @@ pub fn insert_table(docx: &mut Docx, paragraph: &str, at: usize, rows: usize, co
     let next = neighbour(p, true, &|_| false);
     let gap = if before { table(neighbour(p, false, &|_| false)) } else { !next.is_some_and(|n| is_w(n, "p")) };
 
-    let wide = width(page_in(&doc, &sheet.styles).as_ref(), crate::model::flush_tables(docx)?);
+    let wide = width(page_in(&doc, &sheet.styles).as_ref(), Compat::of(docx)?.flush_tables());
     let grid: Vec<u32> = (0..cols as u32).map(|c| wide * (c + 1) / cols as u32 - wide * c / cols as u32).collect();
     let mut draft = Draft::new(rows, grid, &cell_paragraph(&sheet.styles.text()));
     match sheet.tables.named("Table Grid") {

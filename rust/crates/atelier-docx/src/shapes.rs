@@ -18,6 +18,7 @@
 
 use crate::layout::{Look, Page, Styles};
 use crate::lists::{Num, Numbers};
+use crate::spaces::{self, Spaced};
 use crate::xml::{M, R, W, is_w, w_attr, w_child};
 use roxmltree::Node;
 use serde::Serialize;
@@ -228,6 +229,8 @@ pub(crate) struct Cx<'a> {
     pub styles: &'a Styles,
     pub palette: &'a Palette,
     pub page: Option<&'a Page>,
+    /// Voir [`crate::layout::Compat`].
+    pub sums: bool,
     pub numbers: RefCell<Numbers>,
 }
 
@@ -971,19 +974,39 @@ fn vml_part(el: Node, [x, y, w, h]: [f32; 4], cx: &Cx) -> Option<Part> {
 
 // ------------------------------------------------------------ texte
 
-/// Paragraphes d'un `w:txbxContent` (tableaux et contrôles traversés).
+/// Paragraphes d'un `w:txbxContent` (tableaux et contrôles traversés), avec
+/// les espaces qu'ils montrent.
 fn paragraphs(content: Node, cx: &Cx) -> Vec<TextPara> {
-    fn blocks(parent: Node, cx: &Cx, out: &mut Vec<TextPara>, depth: usize) {
+    /// Un paragraphe et la cellule qui le tient.
+    type Found<'a, 'i> = Vec<(Node<'a, 'i>, Option<[u32; 3]>)>;
+    fn blocks<'a, 'i>(parent: Node<'a, 'i>, cell: Option<[u32; 3]>, out: &mut Found<'a, 'i>, depth: usize) {
         for c in parent.children().filter(|n| n.is_element()) {
             if is_w(c, "p") {
-                out.push(para(c, cx));
+                out.push((c, cell));
             } else if depth < MAX_DEPTH && ["tbl", "tr", "tc", "sdt", "sdtContent", "customXml"].iter().any(|t| is_w(c, t)) {
-                blocks(c, cx, out, depth + 1);
+                // Le rang du nœud suffit à dire de quelle cellule il s'agit.
+                blocks(c, if is_w(c, "tc") { Some([c.id().get(), 0, 0]) } else { cell }, out, depth + 1);
             }
         }
     }
-    let mut out = Vec::new();
-    blocks(content, cx, &mut out, 0);
+    let mut found = Vec::new();
+    blocks(content, None, &mut found, 0);
+    let mut out: Vec<TextPara> = found.iter().map(|(p, _)| para(*p, cx)).collect();
+    let list: Vec<Spaced> = out
+        .iter()
+        .zip(&found)
+        .map(|(t, (p, cell))| Spaced {
+            look: &t.look,
+            style: w_child(*p, "pPr").and_then(|n| w_child(n, "pStyle")).and_then(|n| w_attr(n, "val")),
+            listed: t.num.as_ref().is_some_and(|n| !n.label.is_empty()),
+            cell: *cell,
+            frame: None,
+        })
+        .collect();
+    let shown = spaces::settle(&list, cx.sums);
+    for (t, v) in out.iter_mut().zip(shown) {
+        [t.look.before, t.look.after] = v.map(|pt| (pt > 0.0).then_some(pt));
+    }
     out
 }
 
@@ -1089,9 +1112,10 @@ pub type Pictures = std::collections::HashMap<String, (Vec<u8>, &'static str)>;
 /// place, en points, dans le repère des dessins du paragraphe (bord gauche
 /// de la colonne, haut du paragraphe). Les zones de texte qu'un auteur pose
 /// sur un schéma sont ancrées à ce paragraphe : c'est sur cette figure
-/// qu'elles se dessinent. `None` : paragraphe de cellule, texte ou autre
-/// figure à côté, on ne sait pas où elle tombe.
-pub fn lone_figure(para: &crate::model::Para, page: Option<&Page>) -> Option<(usize, [f32; 4])> {
+/// qu'elles se dessinent. `before` : l'espace avant que montre le paragraphe
+/// ([`spaces::shown`]). `None` : paragraphe de cellule, texte ou autre figure
+/// à côté, on ne sait pas où elle tombe.
+pub fn lone_figure(para: &crate::model::Para, before: f32, page: Option<&Page>) -> Option<(usize, [f32; 4])> {
     if para.cell.is_some() {
         return None;
     }
@@ -1123,7 +1147,7 @@ pub fn lone_figure(para: &crate::model::Para, page: Option<&Page>) -> Option<(us
         (Some("center" | "right"), None) => return None,
         _ => left + para.look.first.unwrap_or(0.0),
     };
-    Some((i, [x, para.look.before.unwrap_or(0.0), w, h]))
+    Some((i, [x, before, w, h]))
 }
 
 fn esc(s: &str) -> String {
@@ -1477,7 +1501,7 @@ mod tests {
         let styles = Styles::parse(None, None, None);
         let palette = Palette::read(Some(r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:accent6><a:srgbClr val="F79646"/></a:accent6></a:clrScheme><a:fmtScheme><a:lnStyleLst><a:ln w="9525"/><a:ln w="25400"/><a:ln w="38100"/></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#));
         let pg = page();
-        let cx = Cx { styles: &styles, palette: &palette, page: Some(&pg), numbers: Default::default() };
+        let cx = Cx { styles: &styles, palette: &palette, page: Some(&pg), sums: false, numbers: Default::default() };
         let run = doc.descendants().find(|n| is_w(*n, "r")).unwrap();
         let node = run.children().find(|n| n.is_element()).unwrap();
         read(node, &cx, in_cell)
@@ -1517,6 +1541,21 @@ mod tests {
         assert_eq!(p.text[0].runs[0].color.as_deref(), Some("00B050"));
         assert_eq!(s.text(), "Niveau initial\n= 12,5 m");
         assert_eq!(s.label(), "zone de texte");
+    }
+
+    #[test]
+    fn le_texte_d_une_zone_a_les_espaces_que_word_montre() {
+        let p = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>a</w:t></w:r></w:p>");
+        let space = |before: u32, after: u32| format!(r#"<w:spacing w:before="{before}" w:after="{after}"/>"#);
+        let list = |s: String| p(&format!(r#"<w:pStyle w:val="Liste"/>{s}<w:contextualSpacing/>"#));
+        let cell = format!("<w:tbl><w:tr><w:tc>{}{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>", p(&space(60, 100)), p(&space(180, 0)), p(&space(80, 0)));
+        let text = [p(&space(0, 200)), p(&space(240, 120)), list(space(0, 160)), list(space(120, 160)), cell, p(&space(240, 0))].concat();
+        let styled = styled_box("");
+        let (head, rest) = styled.split_once("<w:txbxContent>").unwrap();
+        let tail = rest.split_once("</w:txbxContent>").unwrap().1;
+        let s = first(&format!("<w:drawing><wp:inline><wp:extent cx=\"127000\" cy=\"127000\"/><a:graphic><a:graphicData>{head}<w:txbxContent>{text}</w:txbxContent>{tail}</a:graphicData></a:graphic></wp:inline></w:drawing>"), false).unwrap();
+        let got: Vec<_> = s.parts[0].text.iter().map(|t| [t.look.before, t.look.after].map(|v| v.unwrap_or(0.0))).collect();
+        assert_eq!(got, [[0.0, 10.0], [2.0, 6.0], [0.0, 0.0], [0.0, 8.0], [3.0, 5.0], [4.0, 0.0], [4.0, 0.0], [12.0, 0.0]]);
     }
 
     #[test]

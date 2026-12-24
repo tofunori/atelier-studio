@@ -103,8 +103,9 @@
     /** Crénage à partir de cette taille, ligatures : absents, le document n'en veut pas. Espace ajouté après chaque caractère. */
     kern?: number; liga?: boolean; spacing?: number;
     keep_next?: boolean; keep_lines?: boolean; page_break_before?: boolean; widow_off?: boolean;
-    /** Pas d'espace entre paragraphes du même style, et ce qu'il retient : `before` et `after` disent ce qui se voit. */
-    contextual?: boolean; held_before?: number; held_after?: number;
+    /** `before` et `after` sont ceux que le document écrit, ou que Word choisit pour lui (`_auto`) ; pas
+     *  d'espace entre paragraphes du même style. Ce qui se voit dépend des voisins : `spaces`. */
+    before_auto?: boolean; after_auto?: boolean; contextual?: boolean;
   };
   type Page = {
     width: number; height: number; top: number; right: number; bottom: number; left: number; header: number; footer: number;
@@ -143,6 +144,8 @@
     steps?: { undo: string | null; redo: string | null };
     mtime: number; openInWord: boolean;
     notes?: Note[]; headers?: HeaderFooter[]; page?: Page;
+    /** Version de Word dont le document suit la mise en page (15 : 2013 et après) ; `sums` : il additionne les espaces entre paragraphes. */
+    compat?: { mode: number; sums?: boolean };
     /** Tableaux du corps, et styles de tableau que le document propose. */
     tables?: Table[]; table_styles?: { id: string; name: string }[];
     /** Ce que serait un tableau neuf : largeur et retrait en points, allure de ses cellules et d'une ligne vide à côté. */
@@ -1047,6 +1050,33 @@
     el.style.fontSize = shU(lay.base.size);
     pitch(el, lay);
   }
+  /** Espaces que montrent les paragraphes dans la vue courante, en points :
+   *  avant et après chacun, à la suite (docx_spacing.ts). */
+  let spaces: Float64Array = new Float64Array(0);
+  /** Recompte les espaces de `m`, en entier ou autour d'une retouche ; rend ceux d'avant. */
+  function countSpaces(m: Model, edit?: { at: number; to: number; end: number }): Float64Array {
+    const had = spaces, hidden = (k: number) => veiled(k, m);
+    spaces = edit ? Spacing.spacesNear(had, m.paragraphs, hidden, m.compat?.sums, edit) : Spacing.spacesOf(m.paragraphs, hidden, m.compat?.sums);
+    return had;
+  }
+  /** Pose sur un paragraphe ses espaces, en remplissage : ils se mesurent avec lui. */
+  function dressSpace(el: HTMLElement, idx: number) {
+    const [before, after] = [spaces[2 * idx], spaces[2 * idx + 1]];
+    el.style.paddingTop = before ? finely(before) : "";
+    el.style.paddingBottom = after ? finely(after) : "";
+  }
+  /** Les paragraphes dessinés dont un voisin a changé : leur espace seul se
+   *  refait. `from` : leur rang quand `had` a été compté, s'il a changé ; −1 : dessinés depuis. */
+  function respace(had: Float64Array, from?: readonly number[]): number[] {
+    const out: number[] = [];
+    if (had !== spaces) for (let k = 0; k < byRank.length; k++) {
+      const q = from ? from[k] : k;
+      if (!(q >= 0) || (had[2 * q] === spaces[2 * k] && had[2 * q + 1] === spaces[2 * k + 1]) || !lays.has(byRank[k])) continue;
+      dressSpace(byRank[k], k);
+      out.push(k);
+    }
+    return out;
+  }
   /** Ce qui tient la ligne d'un paragraphe sans rien à lire, et le curseur. */
   function hollow(): HTMLElement {
     const el = document.createElement("span");
@@ -1139,7 +1169,7 @@
     el.className = "d-p";
     el.dataset.idx = String(idx);
     const lay = p.look && model!.page ? Spacing.layOf(segs, p.look, p.mark) : undefined;
-    if (lay) { dressLines(el, lay); applyLook(el, p.look!); }
+    if (lay) { dressLines(el, lay); applyLook(el, p.look!); dressSpace(el, idx); }
     else if (p.heading !== undefined && p.heading !== null) el.classList.add(`h${Math.min(p.heading, 3)}`);
     if (p.align && p.align !== "left") el.classList.add(`a-${p.align}`);
     if (p.num) dressNum(el, p.num, p.look || {});
@@ -1463,6 +1493,7 @@
   }
   function renderAll() {
     if (!model) return;
+    countSpaces(model);
     byRank = new Array(model.paragraphs.length);
     chunks = pack(drawBody(0, model.body ?? model.paragraphs.length, byRank));
     extra.clear();
@@ -1488,11 +1519,15 @@
     const next = model!;
     const P = prev?.paragraphs || [], N = next.paragraphs;
     const pn = prev?.body ?? P.length, nn = next.body ?? N.length;
-    if (!prev || !pn || !nn || !byRank.length || !chunks.length || JSON.stringify(prev.page) !== JSON.stringify(next.page)) { renderAll(); return; }
+    const format = (m: Model) => JSON.stringify([m.page, m.compat]);
+    if (!prev || !pn || !nn || !byRank.length || !chunks.length || format(prev) !== format(next)) { renderAll(); return; }
     const list = hunks(P, N, pn, nn, (a, b) => Tables.faceOf(prev.tables?.[a]) === Tables.faceOf(next.tables?.[b]));
     // Presque tout est neuf : repartir de zéro coûte moins.
     const fresh = list.reduce((n, h) => n + (h.shape ? 0 : h.end - h.at), 0);
     if (fresh > 400 && fresh > nn / 2) { renderAll(); return; }
+    // Ce qui a changé, d'un seul tenant : du premier bloc retouché au dernier, ou à la fin des notes.
+    const last = list[list.length - 1], calm = P.length - pn === N.length - nn && P.slice(pn).every((q, k) => alike(q, N[nn + k]));
+    const had = last || !calm ? countSpaces(next, { at: list.length ? list[0].at : nn, to: calm ? last.to : P.length, end: calm ? last.end : N.length }) : spaces;
     const old = byRank, now: HTMLElement[] = [];
     /** Rang d'avant de chaque paragraphe gardé ; −1 : dessiné ici. */
     const from: number[] = [];
@@ -1558,6 +1593,8 @@
       if (num === was || !num || !was || drawn.has(k) || (num.label === was.label && num.read === was.read && num.original === was.original)) continue;
       if (dressNum(now[k], num, N[k].look || {})) scheduleLines(k);
     }
+    for (const k of todo) from[k] = -1;
+    for (const k of respace(had, from)) scheduleLines(k);
     for (const c of hit) {
       c.exact = false;
       c.tries = 0;
@@ -2254,7 +2291,7 @@
     // La surface Documents masque sa liste : le raccourci part du panneau aussi.
     else if (e.key === "\\" && parent !== window) { e.preventDefault(); parent.postMessage({ type: "atelier-docs-toggle-list" }, "*"); }
   });
-  /** Ce que le style et le paragraphe donnent, hors sa police et son interligne (`dressLines`). */
+  /** Ce que le style et le paragraphe donnent, hors sa police, son interligne (`dressLines`) et ses espaces (`dressSpace`). */
   function applyLook(el: HTMLElement, l: Look) {
     const u = (v: number) => `calc(var(--pt) * ${v})`;
     const st = el.style;
@@ -2263,9 +2300,6 @@
     if (l.caps) st.textTransform = "uppercase";
     if (l.color && l.color !== "000000") { el.classList.add("ink"); st.setProperty("--ink", `#${l.color}`); }
     dressLetters(st, l);
-    // Espacements en remplissage : Word les additionne, la marge CSS les fusionnerait.
-    if (l.before) st.paddingTop = u(l.before);
-    if (l.after) st.paddingBottom = u(l.after);
     if (l.left) st.paddingLeft = u(l.left);
     if (l.right) { st.paddingRight = u(l.right); st.setProperty("--pr", u(l.right)); }
     if (l.first) st.textIndent = u(l.first);
@@ -2440,6 +2474,8 @@
     const { high, need, due, ink, drop, up } = lays.get(el) || Spacing.layOf([], NO_LOOK), px = ptPx;
     return { high: high * px, need: need * px, due: due * px, ink: ink * px, drop: drop * px, up };
   };
+  /** Espace que montre un paragraphe avant (0) ou après lui (1), en px. */
+  const spaceOf = (el: HTMLElement, side: 0 | 1 = 0) => (spaces[2 * Number(el.dataset.idx) + side] || 0) * ptPx;
   /** Les blocs d'un morceau, dans l'ordre : paragraphes, rangées de tableau, notes, en-têtes particuliers. */
   function eachBlock(c: Chunk, on: { para(el: HTMLElement, host: HTMLElement, box: number): void; row(tr: HTMLElement): void; gap?(g: HTMLElement): void; aside?(el: HTMLElement): void }) {
     const run = (root: Element, first: HTMLElement | null, box: number) => {
@@ -2464,7 +2500,7 @@
   const paraBlock = (c: Chunk, el: HTMLElement, host: HTMLElement, box: number, at: number, lead: number, lines: number[], h: number): Block => {
     const l = lookOf(el);
     return {
-      y: 0, at, lead, lines, h, lh: lineOf(el).high, before: (l.before || 0) * ptPx, box, el, host,
+      y: 0, at, lead, lines, h, lh: lineOf(el).high, before: spaceOf(el), box, el, host,
       num: el.parentElement === c.el && !l.no_ln,
       next: l.keep_next, whole: l.keep_lines, loose: l.widow_off, fresh: l.page_break_before,
     };
@@ -2519,11 +2555,11 @@
       const l = p.look || NO_LOOK, lh = lineOf(el).high, size = lays.get(el)?.base.size || 10;
       const room = Math.max(24, width - (l.left || 0) - (l.right || 0));
       const lines: number[] = [];
-      let at = (l.before || 0) * px;
+      let at = spaceOf(el);
       for (const s of p.segments) if (s.media && s.height && !s.float) { const h = s.height * 0.75 * px; lines.push(at, at + h); at += h; }
       const chars = Number(el.dataset.len);
       for (let n = Math.ceil(chars * size * 0.46 / room) || (lines.length ? 0 : 1); n > 0; n--) { lines.push(at, at + lh); at += lh; }
-      return { lines, h: at + (l.after || 0) * px };
+      return { lines, h: at + spaceOf(el, 1) };
     };
     eachBlock(c, {
       para: (el, host, box) => {
@@ -2862,7 +2898,7 @@
       if (!r.height && !el.getClientRects().length) { blocks.push(paraBlock(c, el, host, box, low, 0, [], 0)); return; }
       const at = r.top - top - from;
       const frags: number[] = [], forced: number[] = [];
-      let trace = 0;
+      let trace = 0, late = false;
       const add = (q: DOMRect) => {
         if (!(q.height > 0)) return;
         const y = q.top - (r.top + above(q.top) - from);
@@ -2883,7 +2919,11 @@
           if (k.contains("shf") || k.contains("d-pad")) continue;
           if (x.dataset.ch || x.dataset.c) mark(x);
           if (k.contains("fl")) continue;
-          if (k.contains("pbr")) { const y = x.getBoundingClientRect().top; forced.push(y - r.top - (above(y) - from)); }
+          if (k.contains("pbr")) {
+            const y = x.getBoundingClientRect().top;
+            late ||= !frags.length;
+            forced.push(y - r.top - (above(y) - from));
+          }
           if ((x.dataset.chip && !k.contains("fld") && !k.contains("flow")) || x.tagName === "BR" || x.tagName === "IMG") {
             // Seule sur sa ligne, une équation y a sa boîte, sans le blanc dessous.
             add((k.contains("disp") && x.querySelector(".katex-display") || x).getBoundingClientRect());
@@ -2897,8 +2937,8 @@
       above(Infinity);
       const lead = host === el ? 0 : r.top - host.getBoundingClientRect().top;
       const bl = paraBlock(c, el, host, box, at, lead, linesFrom(frags), r.height - (acc - from));
-      if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced));
-      if (lays.has(el)) Object.assign(bl, trueLines(frags, bl.lines, bl.h, { ...lineOf(el), before: bl.before, after: (lookOf(el).after || 0) * ptPx }));
+      if (forced.length) Object.assign(bl, forcedLines(bl.lines, forced), { late });
+      if (lays.has(el)) Object.assign(bl, trueLines(frags, bl.lines, bl.h, { ...lineOf(el), before: bl.before, after: spaceOf(el, 1) }));
       bl.trace = `${trace}|`;
       blocks.push(bl);
       low = at + bl.h;
@@ -2929,7 +2969,7 @@
     const same = near(h, c.h) && was.length === blocks.length && blocks.every((bl, i) => {
       const o = was[i], A = bl.lines, B = o.lines, fit = bl.fit || [], had = o.fit || [];
       if (!near(bl.at, o.at) || !near(bl.h, o.h) || !near(bl.lead, o.lead) || A.length !== B.length || bl.num !== o.num || bl.next !== o.next || bl.whole !== o.whole
-        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.tail !== o.tail || !near(bl.head || 0, o.head || 0) || String(bl.forced || "") !== String(o.forced || "")
+        || bl.loose !== o.loose || bl.fresh !== o.fresh || bl.late !== o.late || bl.tail !== o.tail || !near(bl.before, o.before) || !near(bl.head || 0, o.head || 0) || String(bl.forced || "") !== String(o.forced || "")
         || bl.sent !== o.sent || fit.length !== had.length || !near(bl.lost || 0, o.lost || 0)) return false;
       for (let k = 0; k < A.length; k++) if (!near(A[k], B[k]) || (fit.length && !near(fit[k], had[k]))) return false;
       return true;
@@ -3002,7 +3042,7 @@
       for (const bl of c.blocks) { bl.y = y + bl.at; flow.push(bl); }
       y += c.h;
     }
-    const got = AtelierDocxPages.cut(flow, { height: pg.height * px, gap: GAP, top: pg.top * px, bottom: pg.bottom * px }, y);
+    const got = AtelierDocxPages.cut(flow, { height: pg.height * px, gap: GAP, top: pg.top * px, bottom: pg.bottom * px, old: (model!.compat?.mode ?? 15) < 15 }, y);
     let i = 0, sum = 0;
     for (const c of chunks) {
       const end = c.from + c.blocks.length;
@@ -3931,7 +3971,9 @@
     const copied = !!table && !!at && headCopies.has(table) && at.rows.slice(0, Tables.headRows(at.shape)).some((tr) => tr.contains(old));
     // À côté d'une image, une lettre peut changer de ligne sans que la hauteur change.
     const beside = !!old.querySelector(".d-pad,.fl");
-    const same = !quick && !copied && !beside && c && !c.off && c.exact && (!bl || !c.cuts.some((g) => g.line && c.blocks[g.b] === bl)) ? old.getBoundingClientRect().height : -1;
+    /** La fin d'une feuille le coupe : ses étais sont partis avec son ancien texte. */
+    const cut = !!c && !!bl && c.cuts.some((g) => g.line && c.blocks[g.b] === bl);
+    const same = !quick && !copied && !beside && c && !c.off && c.exact && !(cut && isBare(c)) ? old.getBoundingClientRect().height : -1;
     const tr = same < 0 ? null : old.closest("tr"), cols = tr && colsOf(tr, 0);
     const next = renderPara(idx);
     keepFigures([old], next);
@@ -3948,6 +3990,11 @@
       blockAt.set(next, bl);
       const sent = c.sent.get(old);
       if (sent !== undefined) { c.sent.delete(old); c.sent.set(next, sent); }
+    }
+    if (c && cut && same >= 0) {
+      c.gaps = c.gaps.filter((g) => g.el.isConnected);
+      dress(c, () => undefined);
+      prop(c);
     }
     if (c && same >= 0 && Math.abs(next.getBoundingClientRect().height - same) < 0.02 && (!tr || colsOf(tr, 0) === cols)) {
       const bar = (el: HTMLElement) => el.classList.contains("changed") && el.style.getPropertyValue("--rev-color");
@@ -6740,7 +6787,7 @@
     const l = p.look || {}, first = l.first ?? 0, rule = l.line_exact ? "line_exact" : l.line_min ? "line_min" : "line";
     return {
       left: (l.left ?? 0) + Math.min(0, first), right: l.right ?? 0, kind: first > 0 ? "first" : first < 0 ? "hang" : "none", by: Math.abs(first),
-      before: l.held_before ?? l.before ?? 0, after: l.held_after ?? l.after ?? 0, rule, gap: l[rule] ?? 1,
+      before: l.before ?? 0, after: l.after ?? 0, rule, gap: l[rule] ?? 1,
       contextual: !!l.contextual, keep_next: !!l.keep_next, keep_lines: !!l.keep_lines, page_break_before: !!l.page_break_before, widow: !l.widow_off,
     };
   }
@@ -7356,8 +7403,9 @@
     view = next;
     document.body.classList.remove("v-revue", "v-final", "v-original");
     document.body.classList.add(`v-${view}`);
-    // Une fusion se compte en rangées montrées.
+    // Une fusion se compte en rangées montrées, un espace entre voisins montrés.
     for (const t of Array.from(paper.querySelectorAll("table.d-w"))) Tables.respan(t, hides());
+    if (model) respace(countSpaces(model));
     const label = VIEW_LABEL[view];
     const dv = $("ddView").children[1] as HTMLElement;
     if (dv.textContent !== label) dv.textContent = label;
@@ -7583,10 +7631,15 @@
   }
   /** Ce que les paragraphes choisis ont en commun ; `null` : ils diffèrent. */
   type Common = { style: string | null; align: string | null; line: number | null; before: number | null; after: number | null; left: number | null; first: number | null; right: number | null };
-  const commonOf = (p: Para): Common => {
+  const commonOf = (p: Para, k: number): Common => {
     const l = p.look || {};
+    /** L'espace de ce côté, sauf si son style le retient entre lui et son voisin. */
+    const shown = (step: -1 | 1, v = 0) => {
+      const q = l.contextual ? model!.paragraphs[beside(k, step)] : null;
+      return q && (q.style || "Normal") === (p.style || "Normal") && String(q.cell) === String(p.cell) ? 0 : v;
+    };
     // Un interligne en points (« exactement », « au moins ») n'est pas un multiple.
-    return { style: p.style || "Normal", align: p.align || l.align || "left", line: l.line_exact || l.line_min ? null : l.line ?? 1, before: l.before ?? 0, after: l.after ?? 0, left: l.left ?? 0, first: l.first ?? 0, right: l.right ?? 0 };
+    return { style: p.style || "Normal", align: p.align || l.align || "left", line: l.line_exact || l.line_min ? null : l.line ?? 1, before: shown(-1, l.before), after: shown(1, l.after), left: l.left ?? 0, first: l.first ?? 0, right: l.right ?? 0 };
   };
   function common(sel = readSel()): Common | null {
     if (!sel || !model) return null;
@@ -7594,7 +7647,7 @@
     for (const k of parasOf(sel)) {
       const p = model.paragraphs[k];
       if (!p) continue;
-      const c = commonOf(p);
+      const c = commonOf(p, k);
       if (!out) out = c;
       else for (const key of Object.keys(c) as (keyof Common)[]) if (out[key] !== c[key]) (out as Record<string, unknown>)[key] = null;
     }
@@ -8341,7 +8394,7 @@
     if (!r) return null;
     if (model!.page) {
       const { due, ink } = lineOf(it.anchor!);
-      return r.top + ((lookOf(it.anchor!).before || 0) * ptPx + due + ink / 2) * kNow() - base - 16;
+      return r.top + (spaceOf(it.anchor!) + due + ink / 2) * kNow() - base - 16;
     }
     const cs = getComputedStyle(it.anchor!);
     return r.top + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.lineHeight) || 20) / 2 - base - 16;

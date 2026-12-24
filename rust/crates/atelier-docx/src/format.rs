@@ -503,16 +503,16 @@ pub(crate) fn apply_para(kids: &mut Vec<Child>, p: &ParaProps, styles: &Styles, 
     }
     merge(kids, "ind", &gone, &put);
     let (mut gone, mut put) = (Vec::new(), Vec::new());
-    for (wanted, given, names) in [
-        (p.before, base.before, ["before", "beforeLines", "beforeAutospacing"]),
-        (p.after, base.after, ["after", "afterLines", "afterAutospacing"]),
+    for (wanted, given, auto, names) in [
+        (p.before, base.before, base.before_auto, ["before", "beforeLines", "beforeAutospacing"]),
+        (p.after, base.after, base.after_auto, ["after", "afterLines", "afterAutospacing"]),
     ] {
         let Some(v) = wanted.map(|v| twentieths(v.clamp(0.0, FAR))) else { continue };
         gone.extend(names);
         if v != twentieths(given.unwrap_or(0.0)) {
             put.push((names[0], v.to_string()));
-            // L'espace automatique d'un style (14 points) l'emporterait.
-            if given == Some(14.0) {
+            // L'espace automatique d'un style l'emporterait.
+            if auto {
                 put.push((names[2], "0".into()));
             }
         }

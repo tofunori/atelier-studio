@@ -1,5 +1,5 @@
-// Hauteur des lignes du panneau Word, et place des lettres dedans, comme Word
-// les compte.
+// Hauteur des lignes du panneau Word, place des lettres dedans, et espace entre
+// deux paragraphes, comme Word les compte.
 //
 // Une ligne simple a la hauteur que dit sa police, blanc compris : 1,15 fois le
 // corps pour Times New Roman, 1,22 pour Calibri, 1,17 pour Cambria. Un
@@ -9,6 +9,9 @@
 // en points, sans arrondi. La page prend ces hauteurs et ces places
 // (docx_studio.ts, dressLines), et la coupe en feuilles compte avec elles
 // (docx_pages.ts, trueLines).
+//
+// Entre deux paragraphes, Word ne montre que le plus grand des deux espaces,
+// et rien entre voisins du même style qui le demandent (`spacesOf`).
 //
 // Les mesures de Word viennent de wordcraft (MIT, storytold/wordcraft). Le code
 // est le nôtre.
@@ -39,6 +42,12 @@ export type DocxLead = { lh: number; sit: number };
  *  `drop`, du haut d'une ligne à sa ligne de base ; `up`, la part des lettres
  *  qui est au-dessus d'elle. */
 export type DocxLay = DocxLead & { base: DocxBody; high: number; need: number; due: number; ink: number; drop: number; up: number };
+/** Un paragraphe, vu de ses voisins : le texte où il est (`story`), sa cellule
+ *  ou le cadre qui le tient à côté du texte, et les espaces que le document écrit. */
+export type DocxSpaced = {
+  style?: string; story?: string; num?: { label: string }; cell?: [number, number, number]; frame?: unknown;
+  look?: { before?: number; after?: number; before_auto?: boolean; after_auto?: boolean; contextual?: boolean };
+};
 
 function createDocxSpacingApi() {
   "use strict";
@@ -172,6 +181,87 @@ function createDocxSpacingApi() {
     return { up, down, blank: (up + down) * (high / need - 1) };
   }
 
-  return { stack, faceOf, bodyOf, sameBody, layOf, tallOf, mathOf };
+  /** Espaces que montrent les paragraphes d'un document, en points : avant et
+   *  après chacun, à la suite. Ceux que la vue cache (`hidden`) ne séparent
+   *  personne ; `sums` : ce document additionne ses espaces. Le moteur fait le
+   *  même compte (`spaces.rs`), et les mêmes cas tiennent les deux ensemble. */
+  function spacesOf(list: readonly DocxSpaced[], hidden: (k: number) => boolean, sums = false): Float64Array {
+    const out = new Float64Array(2 * list.length);
+    const styleOf = (p: DocxSpaced) => p.style || "Normal";
+    /** Le dernier paragraphe de chaque cellule : un tableau imbriqué la coupe en deux. */
+    const cells = new Map<number, number>();
+    const close = () => {
+      for (const k of cells.values()) {
+        // La fin d'une cellule compte comme un paragraphe « Normal ».
+        const { look } = list[k];
+        if (look?.after_auto || (look?.contextual && styleOf(list[k]) === "Normal")) out[2 * k + 1] = 0;
+      }
+      cells.clear();
+    };
+    let story: string | null = null;
+    // Le dernier du fil du texte, et celui du cadre en cours : un cadre se pose
+    // à côté du texte, qui continue sans lui.
+    let flow = -1, framed = -1, frame = "";
+    for (let i = 0; i < list.length; i++) {
+      if (hidden(i)) continue;
+      const p = list[i], { look, cell } = p, at = p.story || "";
+      let first = at !== story;
+      if (first) { close(); story = at; flow = framed = -1; }
+      if (cell) { const key = (cell[0] * 65536 + cell[1]) * 1024 + cell[2]; first = !cells.has(key); cells.set(key, i); }
+      let before = first && look?.before_auto ? 0 : Math.max(0, look?.before || 0);
+      out[2 * i + 1] = Math.max(0, look?.after || 0);
+      let k = -1;
+      const held = p.frame && !cell ? JSON.stringify(p.frame) : "";
+      if (held) { if (held === frame) k = framed; framed = i; }
+      else {
+        const near = flow < 0 ? undefined : list[flow].cell;
+        if (cell ? near && near[0] === cell[0] && near[1] === cell[1] && near[2] === cell[2] : !near) k = flow;
+        flow = i;
+      }
+      frame = held;
+      if (k >= 0) {
+        const up = list[k];
+        let after = out[2 * k + 1];
+        if (styleOf(up) === styleOf(p)) {
+          // Chacun retire sa part de l'espace, et rien de celle de l'autre.
+          if (up.look?.contextual) { before = Math.max(0, before - after); after = 0; }
+          if (look?.contextual) before = 0;
+        }
+        if (up.num?.label && p.num?.label) {
+          // Entre deux points d'une liste, une page Web ne laisse rien.
+          if (up.look?.after_auto) after = 0;
+          if (look?.before_auto) before = 0;
+        }
+        if (!sums) before = Math.max(0, before - after);
+        out[2 * k + 1] = after;
+      }
+      out[2 * i] = before;
+    }
+    close();
+    return out;
+  }
+
+  /** Les mêmes espaces après une retouche : `list` est inchangée avant le rang
+   *  `at`, et ce que `had` comptait à partir de `to` s'y trouve à partir de
+   *  `end`. Seul se recompte ce qui tient entre les deux paragraphes du texte
+   *  courant qui entourent la retouche : un cadre, une cellule ou un paragraphe
+   *  caché n'arrêtent pas l'espace de leurs voisins. */
+  function spacesNear(had: Float64Array, list: readonly DocxSpaced[], hidden: (k: number) => boolean, sums: boolean | undefined,
+    { at, to, end }: { at: number; to: number; end: number }): Float64Array {
+    const runs = (k: number) => !hidden(k) && !list[k].cell && !list[k].frame;
+    let low = at, high = end;
+    while (low > 0 && !runs(--low));
+    while (high < list.length && !runs(high)) high++;
+    const stop = Math.min(list.length, high + 1), by = to - end;
+    const out = new Float64Array(2 * list.length);
+    out.set(had.subarray(0, 2 * low));
+    out.set(spacesOf(list.slice(low, stop), (k) => hidden(low + k), sums), 2 * low);
+    // Aux deux bouts, le voisin du dehors n'a pas changé, et l'espace de son côté non plus.
+    if (low < at && runs(low)) out[2 * low] = had[2 * low];
+    if (high < list.length) out.set(had.subarray(2 * (high + by) + 1), 2 * high + 1);
+    return out;
+  }
+
+  return { stack, faceOf, bodyOf, sameBody, layOf, tallOf, mathOf, spacesOf, spacesNear };
 }
 export type DocxSpacingApi = ReturnType<typeof createDocxSpacingApi>;

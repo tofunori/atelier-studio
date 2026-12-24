@@ -183,6 +183,51 @@ test('docx: dans un long manuscrit, une frappe ou une Entrée ne redessinent que
   expect(await sheets(page)).toBe(pages);
 });
 
+test('docx: dans un long manuscrit, une lettre ne relit que son paragraphe, même coupé par une fin de feuille', async ({page, project}) => {
+  await open(page, project);
+  await bring(page, Math.floor(PARAS / 2));
+  // Un long paragraphe d'un seul tenant, un autre à cheval sur deux feuilles, tous deux éveillés.
+  const [whole, cut] = await page.evaluate(() => {
+    const awake = Array.from(document.querySelectorAll<HTMLElement>('#paper .d-k:not(.off) .d-p')).filter((p) => p.textContent!.length > 300 && !p.querySelector('[data-chip]'));
+    return [false, true].map((is) => Number(awake.find((p) => !!p.querySelector('.d-strut') === is)!.dataset.idx));
+  });
+  await page.evaluate(() => {
+    const w = window as unknown as {__reads: number};
+    for (const on of [Range.prototype, Element.prototype] as Element[]) for (const name of ['getClientRects', 'getBoundingClientRect'] as const) {
+      const read = on[name];
+      on[name] = function (this: Element) { w.__reads++; return read.call(this); } as never;
+    }
+  });
+  /** Haut de chaque ligne du paragraphe, et du suivant, dans la page. */
+  const tops = (idx: number) => page.evaluate((idx) => {
+    const p = (k: number) => document.querySelector(`#paper .d-p[data-idx="${k}"]`)!, range = document.createRange();
+    range.selectNodeContents(p(idx));
+    const base = document.getElementById('paper')!.getBoundingClientRect().top;
+    return Array.from(new Set([...Array.from(range.getClientRects(), (q) => q.top), p(idx + 1).getBoundingClientRect().top].map((y) => Math.round(y - base)))).sort((a, b) => a - b);
+  }, idx);
+  /** Combien de places la page relit d'elle-même pour une lettre tapée là. */
+  const reads = async (idx: number) => {
+    await caretIn(page, idx, 6);
+    // La première ouvre une modification et sa fiche dans la marge ; les suivantes ne font qu'écrire.
+    await page.keyboard.type('n');
+    await calm(page);
+    const had = await tops(idx);
+    await page.evaluate(() => { (window as unknown as {__reads: number}).__reads = 0; });
+    await page.keyboard.type('n');
+    const n = await page.evaluate(async () => {
+      for (let k = 0; k < 3; k++) await new Promise((r) => requestAnimationFrame(r));
+      return (window as unknown as {__reads: number}).__reads;
+    });
+    expect(await tops(idx), 'aucune ligne ne bouge').toEqual(had);
+    await calm(page);
+    expect(await tops(idx), 'ni quand la page se relit en fond').toEqual(had);
+    return n;
+  };
+  expect(await reads(whole)).toBeLessThan(60);
+  // Recouper la page en demandait plus de mille.
+  expect(await reads(cut)).toBeLessThan(200);
+});
+
 test('docx: dans un long manuscrit, accepter une modification ou zoomer ne redessine que la vue', async ({page, project}) => {
   const media = await open(page, project);
   const pages = await sheets(page);

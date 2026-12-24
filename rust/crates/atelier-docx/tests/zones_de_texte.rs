@@ -88,7 +88,7 @@ fn le_modele_porte_les_zones_de_texte_posees_sur_la_figure() {
 
     // La figure seule dans son paragraphe centré : sa place dans le repère
     // des zones (colonne de 468 points, figure de 72), pour les dessiner dessus.
-    let (seg, rect) = shapes::lone_figure(para, model.page.as_ref()).unwrap();
+    let (seg, rect) = shapes::lone_figure(para, 0.0, model.page.as_ref()).unwrap();
     assert!(para.segments[seg].media.is_some());
     assert_eq!(rect, [198.0, 0.0, 72.0, 72.0]);
     let refs: Vec<&shapes::Shape> = para.shapes.iter().collect();
@@ -162,7 +162,7 @@ fn zones_dans_un_paragraphe_de_texte_et_vml_seul() {
     assert_eq!((arrow.wrap, arrow.parts[0].geom, arrow.parts[0].line.as_deref()), ("behind", "path", Some("FF0000")));
     assert!(arrow.parts[0].heads.is_some());
     // Du texte à côté : on ne sait pas où tomberait une figure, rien à superposer.
-    assert!(shapes::lone_figure(para, model.page.as_ref()).is_none());
+    assert!(shapes::lone_figure(para, 0.0, model.page.as_ref()).is_none());
 
     let plan = ops::outline(&model, 0, None, 100_000);
     let line = plan.lines().find(|l| l.contains("Ces valeurs sont")).unwrap();
