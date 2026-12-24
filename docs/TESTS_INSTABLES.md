@@ -435,3 +435,17 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
   défilements et garde le repère.
 - **Mesures** : la même ouverture filmée dans WebKitGTK, 15 films sur 15 glissent
   de plus d'un pixel avant (1,11 px), 0 sur 15 après (0,44 px au plus).
+
+### `src/components/BrowserTab.test.tsx` — « importe les favoris de Vivaldi sans doublon et dit combien » (Vitest)
+
+- **Vu** : job 159174210053 (PR #310, `verify`), le 2026-12-24.
+- **Symptôme** : `expected [ 'Glacier 0' ] to deeply equal [ 'Glacier 0', 'nsidc.org' ]`.
+- **Cause** : l'essai. Il attend le message « 2 favoris importés », puis lit
+  aussitôt `localStorage`. Le message part avant le dessin, et les favoris
+  s'écrivent dans un effet, après lui. Quand le dessin dépasse la tranche de
+  React (5 ms), l'effet passe au tour suivant, et la lecture peut le devancer.
+- **Statut** : corrigé le 2026-12-24. L'essai attend l'enregistrement.
+- **Mesures** : le même essai, chaque élément créé ralenti d'une milliseconde,
+  quatre séries de 150 à la fois avec deux processus qui occupent le
+  processeur : 3 échecs sur 600 avant, 0 sur 600 après. Sans ce ralenti,
+  0 échec sur 240 ici.
