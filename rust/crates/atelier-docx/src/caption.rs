@@ -2,6 +2,7 @@
 //! que Word le tienne (un champ `SEQ`) ou qu'il soit tapé.
 
 use crate::model::{Para, Segment};
+use crate::xml::{self, is_w, w_attr};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -32,6 +33,58 @@ pub struct Legend {
     /// Word tient le numéro ; sinon il est tapé.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    pub cite: Cite,
+}
+
+/// Ce qu'écrit un renvoi à une légende, sous chacune de ses formes.
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct Cite {
+    /// « Figure 2 », « Équation (3) ».
+    pub full: String,
+    /// « Fig. 2 », quand le mot s'abrège.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+    /// « 2 », « (3) ».
+    pub number: String,
+}
+
+/// Les mots des légendes, dans la langue du document.
+#[derive(Serialize, Debug, Clone, PartialEq, Default)]
+pub struct Words {
+    pub figure: &'static str,
+    pub table: &'static str,
+    pub equation: &'static str,
+}
+
+impl Words {
+    pub(crate) fn of(french: bool) -> Words {
+        match french {
+            true => Words { figure: "Figure", table: "Tableau", equation: "Équation" },
+            false => Words { figure: "Figure", table: "Table", equation: "Equation" },
+        }
+    }
+}
+
+/// Le texte est-il en français ? Trop court pour le dire, on s'en tient à la
+/// langue que Word lui donne, `told`.
+pub(crate) fn is_french(paragraphs: &[Para], told: bool) -> bool {
+    const HERE: [&str; 12] = ["le", "la", "les", "des", "du", "une", "dans", "est", "que", "pour", "sur", "et"];
+    const THERE: [&str; 12] = ["the", "of", "and", "in", "to", "is", "that", "for", "with", "from", "are", "by"];
+    let mut balance = 0;
+    for w in paragraphs.iter().flat_map(|p| p.text.split(|c: char| !c.is_alphabetic())).filter(|w| !w.is_empty()).take(4000).map(str::to_lowercase) {
+        balance += i32::from(HERE.contains(&w.as_str())) - i32::from(THERE.contains(&w.as_str()));
+        if balance.abs() >= 40 {
+            break;
+        }
+    }
+    if balance.abs() >= 3 { balance > 0 } else { told }
+}
+
+/// Word donne-t-il le français au texte ordinaire ? Sans langue, on le croit.
+pub(crate) fn told_french(styles: Option<&str>) -> bool {
+    let Some(doc) = styles.and_then(|s| xml::parse(s).ok()) else { return true };
+    let told = doc.root_element().children().find(|n| is_w(*n, "docDefaults")).and_then(|n| n.descendants().find(|n| is_w(*n, "lang"))).and_then(|n| w_attr(n, "val"));
+    told.is_none_or(|l| l.to_lowercase().starts_with("fr"))
 }
 
 impl Legend {
@@ -269,7 +322,7 @@ pub(crate) fn legend_of(p: &Para, styled: bool) -> Option<Legend> {
     // Le numéro d'une équation se lit au bout de sa ligne.
     let kind = if equation && head.label.is_empty() { Kind::Equation } else { head.kind };
     let read = |r: &Range<usize>| p.text.chars().skip(r.start).take(r.len()).collect::<String>();
-    Some(Legend { kind, label: read(&head.label), number: read(&head.number), at: head.number.start, text: head.text, auto })
+    Some(Legend { kind, label: read(&head.label), number: read(&head.number), at: head.number.start, text: head.text, auto, cite: Cite::default() })
 }
 
 /// « Figure 1. Carte du glacier → 12 », dans une table des figures tapée.
@@ -323,7 +376,7 @@ pub(crate) fn beside_equations(paragraphs: &mut [Para]) {
         let c: Vec<char> = p.text.chars().collect();
         let open = blank(&c, 0);
         let Some((number, _)) = number_at(&c, open + 1).filter(|(n, _)| matches!((c[open], c.get(n.end)), ('(', Some(')')) | ('[', Some(']'))) && blank(&c, n.end + 1) == c.len()) else { continue };
-        found.push((at + k, Legend { kind: Kind::Equation, label: String::new(), number: c[number.clone()].iter().collect(), at: number.start, text: c.len(), auto: false }));
+        found.push((at + k, Legend { kind: Kind::Equation, label: String::new(), number: c[number.clone()].iter().collect(), at: number.start, text: c.len(), auto: false, cite: Cite::default() }));
     }
     for (k, legend) in found {
         paragraphs[k].legend = Some(legend);

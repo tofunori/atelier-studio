@@ -172,7 +172,9 @@ fn en_lot_les_numeros_suivent_a_la_fin() {
 /// visent, et les signets que d'autres citent.
 fn known(p: &Value) -> Value {
     let refers: Vec<&Value> = p["segments"].as_array().unwrap().iter().filter_map(|s| s.get("refers")).collect();
-    json!([p["legend"], refers, p.get("anchors").cloned().unwrap_or(json!([]))])
+    let mut legend = p["legend"].clone();
+    legend.as_object_mut().map(|l| l.remove("cite"));
+    json!([legend, refers, p.get("anchors").cloned().unwrap_or(json!([]))])
 }
 
 #[test]

@@ -105,7 +105,8 @@ fn elle_s_ecrit_comme_dans_word() {
     let p = &d.model().unwrap().paragraphs[1];
     assert_eq!(p.text, "E=mc2 (1)", "le numéro se lit et se cherche");
     let l = p.legend.as_ref().unwrap();
-    assert_eq!(json!(l), json!({"kind": "equation", "label": "", "number": "1", "at": 7, "text": 9, "auto": true}));
+    let cite = json!({"full": "Équation\u{a0}(1)", "short": "Éq.\u{a0}(1)", "number": "(1)"});
+    assert_eq!(json!(l), json!({"kind": "equation", "label": "", "number": "1", "at": 7, "text": 9, "auto": true, "cite": cite}));
 }
 
 #[test]

@@ -44,7 +44,8 @@ fn le_mot_change_et_compte_avec_les_siens() {
         assert_eq!(said(&mut d), ["Voir Figure 1, Tableau 1 et Figure 2.", "Figure 1. Un.", "Tableau 1. Deux.", "Figure 2. Trois.", "Fin.1", "Comme la Figure 2."]);
         assert_eq!(r["paragraph"], "p4");
         let legend = d.model().unwrap().paragraphs[4].legend.clone().unwrap();
-        assert_eq!(serde_json::to_value(&legend).unwrap(), json!({"kind": "table", "label": "Tableau", "number": "1", "at": 8, "text": 11, "auto": true}));
+        let cite = json!({"full": "Tableau 1", "number": "1"});
+        assert_eq!(serde_json::to_value(&legend).unwrap(), json!({"kind": "table", "label": "Tableau", "number": "1", "at": 8, "text": 11, "auto": true, "cite": cite}));
     }
     // Le même mot : rien ne bouge. Une abréviation compte avec le mot entier.
     assert_eq!(play(&mut start, word("p4", " Figure "), true, "Thierry"), json!({"paragraph": "p4", "changes": []}));

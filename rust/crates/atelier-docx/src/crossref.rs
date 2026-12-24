@@ -6,8 +6,7 @@
 //! texte où il est (`\* MERGEFORMAT`), là où Word y met celle de la légende ; et le
 //! numéro se cite aussi tout seul.
 
-use crate::caption::{Kind, Legend, word_at};
-use crate::caption_edit::is_french;
+use crate::caption::{Cite, Kind, Legend, Words, word_at};
 use crate::edit::{self, Target, cut, next_ids, run_starts, run_xml, target};
 use crate::field::{Bookmark, bookmarks, fresh_names};
 use crate::numbered::within;
@@ -47,7 +46,7 @@ pub fn insert(docx: &mut Docx, paragraph: &str, at: usize, over: Option<&Until>,
     let cited = Cited::find(&mut trial, to, form)?;
     let name = anchor(&mut trial, to, &cited)?;
     let seat = cleared(&mut trial, paragraph, at, over, tracked, sig)?;
-    let written = format!("{}{}{}", cited.before, cited.text, cited.after);
+    let written = cited.said();
     // Écrit comme une frappe, il a l'allure de ses voisins ; le champ s'y range.
     let mut changes = edit::insert(&mut trial, &seat.paragraph, seat.at, &written, tracked, sig)?.changes;
     let from = seat.at + cited.before.chars().count();
@@ -92,7 +91,12 @@ impl Cited {
         let Some((p, l)) = model.paragraphs.get(k).and_then(|p| Some((p, p.legend.as_ref()?))) else {
             return err("ce paragraphe n'a pas de numéro à citer");
         };
-        let text: Vec<char> = p.text.chars().collect();
+        Ok(Cited::of(l, &p.text, form, &model.words))
+    }
+
+    /// Ce qu'un renvoi prend à la légende `l`, qui commence le paragraphe `text`.
+    fn of(l: &Legend, text: &str, form: Form, words: &Words) -> Cited {
+        let text: Vec<char> = text.chars().collect();
         let number = l.at..l.at + l.number.chars().count();
         // « (3) », au bout de la ligne d'une équation : la parenthèse se répète aussi.
         let around = |k: Option<usize>, signs: [char; 2]| k.and_then(|k| text.get(k)).filter(|x| signs.contains(x)).map(char::to_string).unwrap_or_default();
@@ -100,23 +104,30 @@ impl Cited {
         let (open, close) = if bare { (around(number.start.checked_sub(1), ['(', '[']), around(Some(number.end), [')', ']'])) } else { Default::default() };
         let word = match form {
             Form::Number => None,
-            Form::Short => short(l).or_else(|| bare.then(|| "Eq.".to_string())),
-            Form::Full => bare.then(|| "Equation".to_string()),
-        };
-        let word = match word {
-            Some(w) if bare && is_french(docx, &model)? => Some(w.replace('E', "É")),
-            w => w,
+            Form::Short => short(l).or_else(|| bare.then(|| words.equation.chars().take(2).chain(['.']).collect())),
+            Form::Full => bare.then(|| words.equation.to_string()),
         };
         // Le mot de la légende, quand c'est lui qu'on répète.
         let whole = word.is_none() && form != Form::Number;
         let at = if whole { blank(&text)..number.end } else { number };
-        Ok(Cited {
+        Cited {
             text: text[at.clone()].iter().collect(),
             at,
             before: word.map(|w| w + "\u{a0}").unwrap_or_default() + &open,
             after: close,
-        })
+        }
     }
+
+    fn said(&self) -> String {
+        format!("{}{}{}", self.before, self.text, self.after)
+    }
+}
+
+/// Ce qu'écrirait un renvoi à la légende `l`, qui commence le paragraphe `text`.
+pub(crate) fn cite(l: &Legend, text: &str, words: &Words) -> Cite {
+    let said = |form| Cited::of(l, text, form, words).said();
+    let (full, short) = (said(Form::Full), said(Form::Short));
+    Cite { short: (short != full).then_some(short), full, number: said(Form::Number) }
 }
 
 /// Où commence le mot d'une légende.
@@ -243,7 +254,7 @@ mod tests {
 
     #[test]
     fn un_mot_abrege() {
-        let of = |label: &str| short(&Legend { kind: Kind::Figure, label: label.into(), number: "1".into(), at: 0, text: 0, auto: true });
+        let of = |label: &str| short(&Legend { kind: Kind::Figure, label: label.into(), number: "1".into(), at: 0, text: 0, auto: true, cite: Cite::default() });
         for (label, want) in [
             ("Figure", Some("Fig.")),
             ("FIGURE", Some("Fig.")),
