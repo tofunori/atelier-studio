@@ -559,3 +559,16 @@ confirmer par Thierry ; une échéance dépassée se traite comme un rouge.
 - **Statut** : ouvert. Au prochain rouge, faire dire à l'essai la source et le texte
   des trois interventions.
 - **Propriétaire** : le fil du LaTeX (proposé). **Échéance** : à sa reprise.
+
+### `gallery/tests/e2e/editor_cm6_scroll.spec.ts` — « external merge keeps a distant selection and viewport while the review opens » (projet `webkit-scroll`)
+
+- **Vu** : job 159577179670 (PR #315, e2e 2/2), le 2026-12-24. Cette PR ne touche
+  rien de ce que l'éditeur LaTeX charge.
+- **Symptôme** : `expect(after.length).toBeGreaterThan(20)`, « Received: 20 ». La
+  ligne lue n'a pas bougé : il manque une image au relevé.
+- **Cause** : l'essai. Il relève la hauteur de la ligne à chaque image peinte et en
+  exige plus de vingt, mais lit le relevé dès que la fusion est faite. Une machine
+  lente peint moins d'images dans ce temps.
+- **Statut** : corrigé le 2026-12-24. L'essai attend d'avoir ses images avant de juger.
+- **Mesures** (Chromium) : avec une image toutes les 180 ms ou plus, l'ancien essai
+  échoue avec 5 images, le nouveau passe. Sans ce retard, le nouveau passe aussi.
