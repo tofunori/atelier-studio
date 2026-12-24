@@ -214,6 +214,9 @@ pub struct Docx {
     /// Dans l'extrait où se joue un lot ([`batch`]) : les identifiants pris
     /// dans le reste du paquet.
     census: Option<Box<batch::Census>>,
+    /// La suite des numéros du corps ([`recount::trace`]), et la retouche où
+    /// elle a été lue : une frappe ne relit que ce qu'elle laisse.
+    counted: Option<(u64, Option<u64>)>,
 }
 
 impl Docx {
@@ -242,6 +245,7 @@ impl Docx {
             binaries: BTreeMap::new(),
             sheet: None,
             census: None,
+            counted: None,
         };
         docx.load(DOCUMENT)?;
         Ok(docx)

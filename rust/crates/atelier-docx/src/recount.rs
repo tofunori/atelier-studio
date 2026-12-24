@@ -25,11 +25,20 @@ use std::ops::Range;
 
 /// La suite des numéros du document, lue dans son texte brut : tant qu'elle ne
 /// change pas, il n'y a rien à recompter. `None` : il n'en a pas.
-pub(crate) fn trace(docx: &mut Docx) -> Result<Option<u64>> {
-    let src = docx.document_xml();
+pub(crate) fn trace(docx: &mut Docx) -> Option<u64> {
+    let now = docx.edits();
+    if let Some((_, seen)) = docx.counted.filter(|(at, _)| *at == now) {
+        return seen;
+    }
+    let seen = sequence(docx.document_xml());
+    docx.counted = Some((now, seen));
+    seen
+}
+
+fn sequence(src: &str) -> Option<u64> {
     // Une recherche simple d'abord : la plupart des frappes n'iront pas plus loin.
     if !src.contains("SEQ ") {
-        return Ok(None);
+        return None;
     }
     let mut seen: Vec<(usize, &str)> = Vec::new();
     for (at, _) in src.match_indices("SEQ ") {
@@ -45,7 +54,7 @@ pub(crate) fn trace(docx: &mut Docx) -> Result<Option<u64>> {
         seen.push((open, &src[open..src[at..].find(end).map_or(src.len(), |n| at + n)]));
     }
     if seen.is_empty() {
-        return Ok(None);
+        return None;
     }
     // Des numéros par chapitre bougent aussi avec les titres.
     let mut hash = DefaultHasher::new();
@@ -56,7 +65,7 @@ pub(crate) fn trace(docx: &mut Docx) -> Result<Option<u64>> {
         seen.sort_unstable_by_key(|(at, _)| *at);
     }
     seen.iter().for_each(|(_, text)| text.hash(&mut hash));
-    Ok(Some(hash.finish()))
+    Some(hash.finish())
 }
 
 /// Recompte les numéros du corps, puis les renvois qui les citent.

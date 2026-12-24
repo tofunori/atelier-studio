@@ -339,10 +339,10 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
     if docx.census.is_some() {
         return play(docx, op, tracked, sig);
     }
-    let before = recount::trace(docx)?;
+    let before = recount::trace(docx);
     let edits = docx.edits();
     let result = play(docx, op, tracked, sig)?;
-    if docx.edits() != edits && recount::trace(docx)? != before {
+    if docx.edits() != edits && recount::trace(docx) != before {
         recount::settle(docx)?;
     }
     Ok(result)

@@ -41,7 +41,7 @@ pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature)
     let whole = |e: DocxError| (ops.len(), e);
     // Sur une copie : une étape qui échoue n'en laisse aucune à moitié.
     let mut work = docx.clone();
-    let before = recount::trace(&mut work).map_err(whole)?;
+    let before = recount::trace(&mut work);
     let mut body: Option<Body> = None;
     let many = ops.iter().filter(|o| aim(o).is_some()).count() >= FEW;
     let mut results = Vec::with_capacity(ops.len());
@@ -80,7 +80,7 @@ pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature)
     close(&mut body, &mut work).map_err(whole)?;
     // Les numéros de figures suivent à la fin seulement : chaque étape vise le
     // texte tel qu'il était.
-    if recount::trace(&mut work).map_err(whole)? != before {
+    if recount::trace(&mut work) != before {
         recount::settle(&mut work).map_err(whole)?;
     }
     *docx = work;
