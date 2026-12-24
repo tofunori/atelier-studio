@@ -6,7 +6,7 @@ mod common;
 use atelier_docx::format::{ParaProps, format_paragraph};
 use atelier_docx::ops::{self, Op};
 use atelier_docx::review::{Decision, decide_all};
-use atelier_docx::layout::{Compat, Look};
+use atelier_docx::layout::{Compat, Look, Ptab, Tab};
 use atelier_docx::{Docx, spaces};
 use common::*;
 use serde_json::{Value, json};
@@ -177,10 +177,56 @@ fn les_reglages_du_document_disent_sa_mise_en_page() {
         with_body_and(&[para("", "Texte.")], &[("word/settings.xml", &xml)]).model().unwrap().compat
     };
     let mode = |n: u32| format!(r#"<w:compatSetting w:name="overrideTableStyleFontSizeAndJustification" w:uri="u" w:val="1"/><w:compatSetting w:name="compatibilityMode" w:uri="u" w:val="{n}"/>"#);
-    assert_eq!(read(""), Compat { mode: 12, sums: false });
-    assert_eq!(read(&format!("<w:compat>{}</w:compat>", mode(15))), Compat { mode: 15, sums: false });
-    assert_eq!(read(&format!("<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>{}</w:compat>", mode(14))), Compat { mode: 14, sums: true });
+    assert_eq!(read(""), Compat { mode: 12, sums: false, tab: None });
+    assert_eq!(read(&format!("<w:compat>{}</w:compat>", mode(15))), Compat { mode: 15, sums: false, tab: None });
+    assert_eq!(read(&format!("<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>{}</w:compat>", mode(14))), Compat { mode: 14, sums: true, tab: None });
     assert!(!read(r#"<w:compat><w:doNotUseHTMLParagraphAutoSpacing w:val="0"/></w:compat>"#).sums);
+    // Le pas des taquets par défaut : 36 points sans rien, ou quand il n'a pas de sens.
+    let tab = |v: &str| read(&format!(r#"<w:defaultTabStop w:val="{v}"/>"#)).tab;
+    assert_eq!((tab("709"), tab("720"), tab("0"), tab("x")), (Some(35.45), None, None, None));
+}
+
+/// Un en-tête à trois places, le même sans celle du milieu et la dernière
+/// tirée par des points, et un paragraphe qui se règle encore.
+const TAQUETS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults/>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Entete"><w:name w:val="header"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="right" w:pos="9360"/><w:tab w:val="center" w:pos="4680"/></w:tabs></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="Points"><w:name w:val="Points"/><w:basedOn w:val="Entete"/><w:pPr><w:tabs><w:tab w:val="clear" w:pos="4680"/><w:tab w:val="right" w:leader="dot" w:pos="9355"/></w:tabs></w:pPr></w:style>
+</w:styles>"#;
+
+#[test]
+fn les_taquets_s_ajoutent_d_un_style_a_l_autre() {
+    let own = |tabs: &str| format!("{}<w:tabs>{tabs}</w:tabs>", style("Points"));
+    let body = [
+        para("", "Rien."),
+        para(&style("Entete"), "Trois places."),
+        para(&style("Points"), "Deux."),
+        para(&own(r#"<w:tab w:val="decimal" w:pos="2835"/><w:tab w:val="left" w:pos="-360"/>"#), "Trois."),
+        para(&own(r#"<w:tab w:val="clear" w:pos="9360"/><w:tab w:val="bar" w:pos="1440"/><w:tab w:val="end" w:leader="underscore" w:pos="7200"/>"#), "Deux."),
+        para(&style("Inconnu"), "Comme le texte."),
+    ];
+    let m = with_body_and(&body, &[("word/styles.xml", TAQUETS)]).model().unwrap();
+    let tab = |pos: f32, align: Option<&'static str>, leader: Option<&'static str>| Tab { pos, align, leader };
+    let had: Vec<&[Tab]> = m.paragraphs.iter().map(|p| p.look.tabs.as_slice()).collect();
+    assert_eq!(had[0], []);
+    assert_eq!(had[1], [tab(234.0, Some("center"), None), tab(468.0, Some("right"), None)]);
+    // À un quart de point près, c'est la même place : le nouveau remplace l'ancien.
+    assert_eq!(had[2], [tab(467.75, Some("right"), Some("dot"))]);
+    assert_eq!(had[3], [tab(-18.0, None, None), tab(141.75, Some("decimal"), None), tab(467.75, Some("right"), Some("dot"))]);
+    assert_eq!(had[4], [tab(72.0, Some("bar"), None), tab(360.0, Some("right"), Some("underscore"))]);
+    assert_eq!(m.paragraphs[5].look, m.paragraphs[0].look);
+}
+
+/// Les en-têtes de la galerie de Word : « à droite » et « au milieu » sans taquet.
+#[test]
+fn une_tabulation_de_position_dit_ou_elle_va() {
+    let run = r#"<w:r><w:t>a</w:t><w:ptab w:relativeTo="margin" w:alignment="center" w:leader="none"/><w:t>b</w:t><w:tab/><w:ptab w:relativeTo="indent" w:alignment="right" w:leader="dot"/><w:t>c</w:t></w:r>"#;
+    let m = with_body(&[format!("<w:p>{run}</w:p>")]).model().unwrap();
+    let p = &m.paragraphs[0];
+    assert_eq!(p.text, "a\tb\t\tc");
+    let had: Vec<Option<Ptab>> = p.segments.iter().filter(|s| s.kind == "tab").map(|s| s.ptab.clone()).collect();
+    assert_eq!(had, [Some(Ptab { align: Some("center"), indent: false, leader: None }), None, Some(Ptab { align: Some("right"), indent: true, leader: Some("dot") })]);
 }
 
 /// Comme un Word récent : crénage et ligatures demandés partout, un titre qui
