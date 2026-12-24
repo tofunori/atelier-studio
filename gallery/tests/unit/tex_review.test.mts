@@ -79,10 +79,9 @@ A long closing paragraph that nobody touches at all.
 `;
 const NEW = OLD.replace("declined", "shrank").replace("The rate\n  differed", "The rate\n  changed").replace("  \\centering", "  \\raggedright");
 
-interface Opened { follow?: (text: string) => string; decide?: boolean; fluid?: boolean }
+interface Opened { follow?: (text: string) => string; decide?: boolean; fluid?: boolean; reader?: InstanceType<typeof Passages> }
 /** La revue de ces deux textes, dans un éditeur sans écran. */
-function review(before: string, after: string, {follow, decide = true, fluid = true}: Opened = {}) {
-  const reader = new Passages();
+function review(before: string, after: string, {follow, decide = true, fluid = true, reader = new Passages()}: Opened = {}) {
   const config = decide ? {decide: () => null, onDecision: () => undefined} : null, wrap = new Compartment();
   let state = EditorState.create({doc: after, extensions: [
     wrap.of(fluid ? fluidText : []),
@@ -149,6 +148,19 @@ test("accepter change l'ancien texte, refuser change le texte, un passage à la 
   assert.deepEqual([accepted.text, accepted.base], [NEW, OLD.replace("differed", "changed")]);
   assert.deepEqual([refused.text, refused.base], [NEW.replace("changed", "differed"), OLD]);
   assert.equal(decide("accept", 3), null);
+});
+
+test("un passage tranché ne revient jamais, même entre deux copies du même texte", () => {
+  // Lue de proche en proche, la liste gardée passait ensuite pour déplacée : un
+  // passage de trop, où il n'y avait plus rien à trancher.
+  const list = "\\begin{itemize}\n  \\item One.\n  \\item Two.\n\\end{itemize}\n", reader = new Passages();
+  let base = list, text = `${list}% A note.\n\n${list}${list}`;
+  const left = [review(base, text, {reader}).value.passages.length];
+  for (const [kind, rank] of [["reject", 1], ["accept", 1], ["reject", 0]] as const) {
+    ({base, text} = review(base, text, {reader}).decide(kind, rank)!);
+    left.push(review(base, text, {reader}).value.passages.length);
+  }
+  assert.deepEqual(left, [3, 2, 1, 0]);
 });
 
 test("ce que l'auteur tape va des deux côtés, ce que la page écrit reste à décider", () => {

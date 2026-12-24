@@ -55,11 +55,15 @@ const SAME_UNIT = 0.3, SAME_SENTENCE = 0.4, SAME_ELSEWHERE = 0.7;
 const WORDS_TO_MOVE = 8, WORDS_TO_SPLIT = 5, SPLIT_SHARE = 0.6;
 /** Au-delà, une phrase dont si peu de mots sont restés a été récrite. */
 const REWRITTEN = 0.5, REWRITTEN_IN_PIECES = 0.65, MANY_PIECES = 4;
+/** Une note ou une incise, même longue, ajoutée à une phrase restée la même (ou
+ * retirée d'elle) ne la récrit pas. */
+const UNTOUCHED = 0.9, FEW_PIECES = 2;
 /** Lignes intactes qui séparent deux passages d'une même figure. */
 const FAR_LINES = 8;
+/** Deux changements plus éloignés que ça, en caractères, ne se relisent pas ensemble. */
+const NEAR = 400;
 
 const written = (text: string, from: number, to: number): boolean => from < to && /\S/.test(text.slice(from, to));
-const touching = (left?: TextChange, right?: TextChange): boolean => !!left && !!right && left.toA === right.fromA && left.toB === right.fromB;
 const shifted = <T extends TextChange>(change: T, byA: number, byB: number): T =>
   ({...change, fromA: change.fromA + byA, toA: change.toA + byA, fromB: change.fromB + byB, toB: change.toB + byB});
 
@@ -258,11 +262,18 @@ function enclose(links: Link[], source: Source, units: readonly Unit[], low: num
 /** Deux textes, et ce qui s'y fait face. */
 interface Known { a: Source; b: Source; faces: readonly Face[] }
 
+/** Entre ces deux changements, trop peu de texte pour être sûr du leur : un
+ * `\vfill` ou un `\item` se répète, et le même revient un peu plus loin. */
+function close(left: TextChange, right: TextChange, text: string): boolean {
+  return right.fromB - left.toB < NEAR && size(text.slice(left.toB, right.fromB)) < WORDS_TO_MOVE;
+}
+
 /** Reprend une lecture voisine : on vient d'écrire ou de décider à un endroit.
  * Seul cet endroit est relu ; les autres passages restent tels qu'ils étaient. */
 function follow(known: Known | null, textA: string, textB: string): Known {
   const a = known?.a.text === textA ? known.a : new Source(textA, known?.a), b = known?.b.text === textB ? known.b : new Source(textB, known?.b);
   if (known && a === known.a && b === known.b) return known;
+  if (textA === textB) return {a, b, faces: []};
   const all = known?.faces ?? [];
   const keptA = !known || a === known.a ? null : commonLines(known.a.text, textA), keptB = !known || b === known.b ? null : commonLines(known.b.text, textB);
   const before = (face: Face): boolean => (!keptA || face.toA < keptA.least) && (!keptB || face.toB < keptB.least);
@@ -271,15 +282,15 @@ function follow(known: Known | null, textA: string, textB: string): Known {
   let head = 0, tail = all.length;
   while (head < all.length && before(all[head]!)) head++;
   while (tail > head && after(all[tail - 1]!)) tail--;
-  for (;;) {
+  for (let step = 1; ;) {
     const last = all[head - 1], next = all[tail] && shifted(all[tail]!, byA, byB);
     const region: TextChange = {fromA: last?.toA ?? 0, toA: next?.fromA ?? textA.length, fromB: last?.toB ?? 0, toB: next?.fromB ?? textB.length};
     const lines = diffLines(textA.slice(region.fromA, region.toA), textB.slice(region.fromB, region.toB)).map((change) => shifted(change, region.fromA, region.fromB));
     const fresh = align(a, b, region, lines, next), first = fresh[0], end = fresh[fresh.length - 1];
     // Un paragraphe neuf à côté d'un autre changement en est peut-être la moitié,
     // ou la nouvelle version : ils se relisent ensemble.
-    if (last && first?.kind === "loose" && touching(last, first)) { head--; continue; }
-    if (next && end?.kind === "loose" && touching(end, next)) { tail++; continue; }
+    if (last && first?.kind === "loose" && close(last, first, textB)) { head = Math.max(0, head - step); step *= 2; continue; }
+    if (next && end?.kind === "loose" && close(end, next, textB)) { tail = Math.min(all.length, tail + step); step *= 2; continue; }
     return {a, b, faces: [...all.slice(0, head), ...fresh, ...all.slice(tail).map((face) => shifted(face, byA, byB))]};
   }
 }
@@ -299,6 +310,9 @@ interface Detail extends TextChange {
  * environnement, un point de liste et une ligne de commentaire en ouvrent une. */
 const SENTENCE = /[.!?…]["'”’»)\]}]*\s+(?![\s\p{Ll}])|\n(?=[^\S\n]*(?:%|\\(?:begin|end|item)(?![A-Za-z@])|\\\[))|^[^\S\n]*%[^\n]*\n|\n(?:[^\S\n]*\n)+/gmu;
 
+/** Combien de phrases une retouche porte. */
+export const sentencesIn = (text: string): number => Math.max(1, bounds(text.trim(), SENTENCE).length - 1);
+
 const size = (text: string): number => text.match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
 const sum = (marks: readonly TextChange[], of: (mark: TextChange) => number): number => marks.reduce((total, mark) => total + of(mark), 0);
 
@@ -313,10 +327,14 @@ function whole(kind: Retouch["kind"], change: TextChange, was: string, is: strin
 }
 const kindOf = ({fromA, toA, fromB, toB}: TextChange): Retouch["kind"] => (fromA === toA ? "added" : fromB === toB ? "removed" : "rewritten");
 
+const keptIn = (marks: readonly TextChange[], was: string): number => size(was) - sum(marks, (mark) => size(was.slice(mark.fromA, mark.toA)));
+/** La même phrase, à une note ou une incise près. */
+const isIntact = (marks: readonly TextChange[], was: string, is: string): boolean =>
+  marks.length <= FEW_PIECES && keptIn(marks, was) >= UNTOUCHED * Math.min(size(was), size(is));
 /** Trop peu de mots sont restés pour les montrer un à un. */
 function rewritten(marks: readonly TextChange[], was: string, is: string): boolean {
-  const most = Math.max(size(was), size(is)), kept = size(was) - sum(marks, (mark) => size(was.slice(mark.fromA, mark.toA)));
-  if (!most) return false;
+  const most = Math.max(size(was), size(is)), kept = keptIn(marks, was);
+  if (!most || isIntact(marks, was, is)) return false;
   return kept < REWRITTEN * most || (marks.length >= MANY_PIECES && kept < REWRITTEN_IN_PIECES * most);
 }
 
@@ -325,18 +343,22 @@ function readProse(was: string, is: string): Detail {
   const cut = (text: string, at: readonly number[]): string[] => at.slice(1).map((to, index) => text.slice(at[index]!, to));
   const partsA = cut(was, atA), partsB = cut(is, atB), inkA = partsA.map(ink), inkB = partsB.map(ink);
   const retouches: Retouch[] = [];
+  /** Deux phrases mot à mot, sauf si `unlike` dit qu'elles n'ont plus assez en commun. */
+  const compare = (here: TextChange, unlike: (marks: readonly TextChange[], gone: string, come: string) => boolean): Retouch => {
+    const a = was.slice(here.fromA, here.toA), b = is.slice(here.fromB, here.toB);
+    const marks = diffPhrase(a, b).map((mark) => {
+      const gone = bare(a, mark.fromA, mark.toA), come = bare(b, mark.fromB, mark.toB);
+      return {fromA: gone.from, toA: gone.to, fromB: come.from, toB: come.to};
+    }).filter((mark) => mark.toA > mark.fromA || mark.toB > mark.fromB);
+    return unlike(marks, a, b) ? whole("rewritten", here, was, is) : {...here, kind: "words", marks: marks.map((mark) => shifted(mark, here.fromA, here.fromB))};
+  };
   let i = 0, j = 0;
   for (const [x, y] of [...pairUp(inkA, inkB, SAME_SENTENCE), [partsA.length, partsB.length] as const]) {
     const between: TextChange = {fromA: atA[i]!, toA: atA[x]!, fromB: atB[j]!, toB: atB[y]!};
-    if (written(was, between.fromA, between.toA) || written(is, between.fromB, between.toB)) retouches.push(whole(kindOf(between), between, was, is));
-    if (x < partsA.length && inkA[x] !== inkB[y]) {
-      const here: TextChange = {fromA: atA[x]!, toA: atA[x + 1]!, fromB: atB[y]!, toB: atB[y + 1]!};
-      const marks = diffPhrase(partsA[x]!, partsB[y]!).map((mark) => {
-        const gone = bare(partsA[x]!, mark.fromA, mark.toA), come = bare(partsB[y]!, mark.fromB, mark.toB);
-        return {fromA: gone.from, toA: gone.to, fromB: come.from, toB: come.to};
-      }).filter((mark) => mark.toA > mark.fromA || mark.toB > mark.fromB);
-      retouches.push(rewritten(marks, partsA[x]!, partsB[y]!) ? whole("rewritten", here, was, is) : {...here, kind: "words", marks: marks.map((mark) => shifted(mark, here.fromA, here.fromB))});
-    }
+    const goes = written(was, between.fromA, between.toA), comes = written(is, between.fromB, between.toB);
+    if (goes && comes) retouches.push(compare(between, (...sides) => !isIntact(...sides)));
+    else if (goes || comes) retouches.push(whole(kindOf(between), between, was, is));
+    if (x < partsA.length && inkA[x] !== inkB[y]) retouches.push(compare({fromA: atA[x]!, toA: atA[x + 1]!, fromB: atB[y]!, toB: atB[y + 1]!}, rewritten));
     i = x + 1; j = y + 1;
   }
   const spans = retouches.flatMap((retouch) => retouch.marks).filter((mark) => mark.toB > mark.fromB).map((mark) => ({from: mark.fromB, to: mark.toB}));
@@ -641,6 +663,17 @@ export class Passages {
     this.#last = {a, b, list};
     return list;
   }
+
+  /** Les passages une fois l'un d'eux tranché : il doit en rester `left`. S'il en
+   * reste plus, la lecture suivie de proche en proche s'est égarée (deux fois le
+   * même paragraphe, une ligne neuve contre une figure refaite) : on relit tout,
+   * sinon le même passage reviendrait à chaque décision. */
+  decided(a: string, b: string, left: number): readonly Passage[] {
+    const list = this.between(a, b);
+    if (list.length <= left) return list;
+    this.#known = null; this.#last = null;
+    return this.between(a, b);
+  }
 }
 
 /** Ramène un passage dans les textes tels qu'ils sont, sans la ligne vide que
@@ -668,37 +701,60 @@ function around(text: string, at: number): {top: number; bottom: number} {
   return {top, bottom};
 }
 
+/** Les deux lignes écrites de part et d'autre d'une couture. */
+const beside = (text: string, {top, bottom}: {top: number; bottom: number}): string =>
+  text.slice(lineBefore(text, top), top) + text.slice(bottom, lineAfter(text, bottom));
+
 /** Réunit deux bouts de texte sans coller deux paragraphes. `there` : la place
- * de cette couture dans l'autre texte. `copy` : les mêmes paragraphes s'y suivent,
- * ses lignes vides reviennent telles quelles. `apart` : il y en avait une ici. */
+ * de cette couture dans l'autre texte. Si les mêmes lignes s'y suivent, ou les
+ * mêmes paragraphes (`copy`), ses lignes vides reviennent telles quelles.
+ * `apart` : il y en avait une ici. */
 function seam(above: string, below: string, other: string, there: number | null, copy: boolean, apart = false): string {
   if (!above || !below) return above + below;
-  const text = `${above}${above.endsWith("\n") ? "" : "\n"}${below}`, {top, bottom} = around(text, text.length - below.length);
+  const text = `${above}${above.endsWith("\n") ? "" : "\n"}${below}`, here = around(text, text.length - below.length), {top, bottom} = here;
   if (!top || bottom === text.length) return text;
   let needed = apart || fused(text, top);
   if (there !== null) {
     const was = around(other, there), edge = !was.top || was.bottom === other.length;
-    if (copy && !edge) return text.slice(0, top) + other.slice(was.top, was.bottom) + text.slice(bottom);
+    if (!edge && (copy || beside(text, here) === beside(other, was))) return text.slice(0, top) + other.slice(was.top, was.bottom) + text.slice(bottom);
     needed ||= edge || was.bottom > was.top;
   }
   return bottom > top || !needed ? text : `${text.slice(0, top)}\n${text.slice(top)}`;
+}
+
+/** Un morceau de l'autre texte, `[start, end)`, mis à la place de `[from, to)`. */
+interface Cut { from: number; to: number; start: number; end: number; first: Part["kind"]; last: Part["kind"] }
+
+/** Deux passages qui se touchent dans les deux textes se posent d'un bloc : entre
+ * eux, l'autre texte est déjà comme il faut. */
+function together(cuts: readonly Cut[]): Cut[] {
+  const out: Cut[] = [];
+  for (const cut of cuts) {
+    const above = out[out.length - 1];
+    if (above && above.to === cut.from && above.end === cut.start) out[out.length - 1] = {...above, to: cut.to, end: cut.end, last: cut.last};
+    else out.push(cut);
+  }
+  return out;
 }
 
 /** Le texte une fois la décision prise. Accepté (`keep`), le nouveau texte entre
  * dans l'ancien ; refusé, l'ancien revient dans le nouveau. */
 export function compose(parts: readonly Part[], keep: boolean, a: string, b: string): string {
   const [into, other] = keep ? [a, b] : [b, a];
-  const cuts = parts.map(({fromA, toA, fromB, toB, kind}) => (keep
-    ? {from: fromA, to: toA, start: fromB, end: toB, kind} : {from: fromB, to: toB, start: fromA, end: toA, kind}));
-  cuts.sort((x, y) => x.from - y.from || x.to - y.to);
-  return cuts.reduce((text, {from, to, start, end, kind}, index) => {
-    const piece = other.slice(start, end), rest = into.slice(to, cuts[index + 1]?.from), alone = kind === "alone";
-    if (kind === "lines") return text + piece + rest;
-    // Un paragraphe resté à sa place garde ce qui le précède.
-    if (piece) return seam(seam(text, piece, other, from === to ? start : null, alone), rest, other, end, false);
+  const cuts = together(parts.map(({fromA, toA, fromB, toB, kind}) => (keep
+    ? {from: fromA, to: toA, start: fromB, end: toB, first: kind, last: kind} : {from: fromB, to: toB, start: fromA, end: toA, first: kind, last: kind}))
+    .sort((x, y) => x.from - y.from || x.to - y.to || x.start - y.start));
+  return cuts.reduce((text, {from, to, start, end, first, last}, index) => {
+    const piece = other.slice(start, end), rest = into.slice(to, cuts[index + 1]?.from), alone = first === "alone";
+    if (first === "lines" && last === "lines") return text + piece + rest;
+    if (piece) {
+      // Un paragraphe resté à sa place garde ce qui le précède.
+      const above = first === "lines" ? text + piece : seam(text, piece, other, from === to ? start : null, alone);
+      return last === "lines" ? above + rest : seam(above, rest, other, end, false);
+    }
     // La fin du document redevient celle de l'autre texte.
     if (to === into.length) return text.trimEnd() && text.trimEnd() + /\s*$/.exec(other)![0];
-    return seam(text, rest, other, start, alone, around(into, from).top < from || around(into, to).top < to);
+    return seam(text, rest, other, start, alone && last === "alone", around(into, from).top < from || around(into, to).top < to);
   }, into.slice(0, cuts[0]?.from));
 }
 

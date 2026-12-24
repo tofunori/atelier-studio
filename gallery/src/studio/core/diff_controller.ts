@@ -1,5 +1,6 @@
 import type {StudioEditor} from "./editor_contract";
 import type {ReviewHistory} from "./review_authors";
+import type {createReviewList} from "./review_list";
 import {VersionJournal} from "./version_journal";
 
 export interface StudioDiffJournal {
@@ -40,6 +41,8 @@ export interface StudioDiffFactoryOptions {
   shownLines?(): {from: number; to: number} | null;
   /** Le texte sans ce que l'agent y a fait : la revue s'y compare. */
   textWithoutAgent?(history: ReviewHistory): string;
+  /** La liste des passages par section ; sans elle, la barre ne fait que les compter. */
+  reviewList?: typeof createReviewList;
 }
 
 export interface StudioDiffControllerOptions {
@@ -55,6 +58,7 @@ export interface StudioDiffControllerOptions {
   onNavigate?(line: number, index: number, total: number): boolean;
   shownLines?(): {from: number; to: number} | null;
   textWithoutAgent?(history: ReviewHistory): string;
+  reviewList?: typeof createReviewList;
   enableSelectionQuote?: boolean;
   hideEmbeddedIdentity?: boolean;
   postToHost?(message: unknown): void;
@@ -100,6 +104,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     onNavigate: options.onNavigate,
     shownLines: options.shownLines,
     textWithoutAgent: options.textWithoutAgent,
+    reviewList: options.reviewList,
   });
   let quotePill: HTMLButtonElement | null = null;
   let selectedText = "";

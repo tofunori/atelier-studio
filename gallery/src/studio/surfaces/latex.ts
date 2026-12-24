@@ -59,6 +59,7 @@ import {
   createDraftKeeper,
   createEditorWrapController,
   formatDraftTime,
+  createReviewList,
   createStudioDiffController,
   createStudioFilePicker,
   cursorLabel,
@@ -1045,6 +1046,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   diff = createStudioDiffController({
     individualReview: true,
     textWithoutAgent: (history) => textWithoutAgent({...history, code: !["tex", "ltx", "txt", "text"].includes(extension)}),
+    reviewList: isTex ? createReviewList : undefined,
     factory: dependencies.diffFactory,
     getEditor: () => editor,
     getSaved: () => opened ? session?.state.baseline ?? null : null,

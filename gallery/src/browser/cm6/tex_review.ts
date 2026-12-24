@@ -11,7 +11,10 @@ import {BlockType, Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType,
 import {fluidJoins, fluidText} from "./fluid_text.ts";
 import {stackAt} from "./held_place.ts";
 import {sectionAt, type Section} from "./latex_sections.ts";
+import {natureOf} from "./latex_units.ts";
 import {compose, rangesOf, type Old, type OldPiece, type Passage, type Passages} from "./passages.ts";
+import type {ReviewGroup} from "../../studio/core/review_list.ts";
+import {outlineOf} from "./review_outline.ts";
 import {DecisionRow, reviewTag, sameTag, type ReviewConfig, type ReviewDecision, type TagText} from "./review_row.ts";
 
 /** Ce que contient une rangée de texte, et sa hauteur : de quoi prévoir la place
@@ -174,12 +177,8 @@ class TagLine extends WidgetType {
 /** Ce qui a quitté cette place. */
 function leaving({count, fromB, toB}: ShownPassage, text: string): string {
   if (count > 1) return "Du texte est parti d’ici";
-  const [, name = "", title] = /^\s*\\(?:begin\s*\{(\w+)|((?:sub)*(?:section|chapter|part|paragraph)\b))?/.exec(text.slice(fromB, toB)) ?? [];
-  if (title) return "Un titre est parti d’ici";
-  if (/figure/.test(name)) return "Une figure est partie d’ici";
-  if (/tab/.test(name)) return "Un tableau est parti d’ici";
-  if (/equation|align|gather|multline|eqnarray|displaymath/.test(name)) return "Une équation est partie d’ici";
-  return "Un paragraphe est parti d’ici";
+  const {word, feminine} = natureOf(text.slice(fromB, toB));
+  return `${feminine ? "Une" : "Un"} ${word} est parti${feminine ? "e" : ""} d’ici`;
 }
 
 /** D'où vient un passage déplacé, et le mot laissé à son ancienne place. */
@@ -330,14 +329,37 @@ export function openTexReview(original: string, setup: TexReviewSetup): Extensio
   ];
 }
 
-/** Ce que deviennent le texte et sa base quand on tranche ce passage. */
-export function decideTexPassage(state: EditorState, kind: "accept" | "reject", rank: number): ReviewDecision | null {
-  const review = state.field(texReview, false), passage = review?.passages[rank];
-  if (!passage) return null;
-  const {base} = review, {fromA, toA, fromB, toB} = passage, current = state.doc.toString(), result = compose(passage.parts, kind === "accept", base, current);
-  const decision = {kind, current, text: current, base, range: {fromA, toA, fromB, toB}, places: rangesOf(passage)};
-  return kind === "accept" ? {...decision, base: result} : {...decision, text: result};
+/** Ce que deviennent le texte et sa base quand on tranche ces passages, d'un geste. */
+export function decideTexPassage(state: EditorState, kind: "accept" | "reject", ...ranks: number[]): ReviewDecision | null {
+  const review = state.field(texReview, false), chosen = ranks.flatMap((rank) => review?.passages[rank] ?? []);
+  if (!review || !chosen.length || chosen.length < ranks.length) return null;
+  const {base} = review, current = state.doc.toString(), result = compose(chosen.flatMap(({parts}) => parts), kind === "accept", base, current);
+  const least = (side: "fromA" | "fromB"): number => Math.min(...chosen.map((one) => one[side])), most = (side: "toA" | "toB"): number => Math.max(...chosen.map((one) => one[side]));
+  const range = {fromA: least("fromA"), toA: most("toA"), fromB: least("fromB"), toB: most("toB")};
+  const next = kind === "accept" ? {base: result, text: current} : {base, text: result};
+  // Lu dès maintenant : la revue se redessinera sur cette lecture.
+  review.setup.reader.decided(next.base, next.text, review.passages.length - chosen.length);
+  return {kind, current, ...next, range, places: chosen.flatMap(rangesOf)};
 }
+
+/** Lu une fois par état de la revue : la page redemande sans que rien n'ait changé. */
+function once<Value>(read: (review: TexReview, state: EditorState) => Value): (state: EditorState) => Value | null {
+  const known = new WeakMap<TexReview, Value>();
+  return (state) => {
+    const review = state.field(texReview, false);
+    if (!review) return null;
+    if (!known.has(review)) known.set(review, read(review, state));
+    return known.get(review)!;
+  };
+}
+const readTitles = once(({setup}, state) => setup.sections(state.doc.toString()));
+const readOutline = once(({base, passages, setup}, state) =>
+  outlineOf({base, text: state.doc.toString(), passages, sections: sectionsIn(state), plain: setup.plain}));
+
+/** Les titres du texte qu'on revoit. */
+export const sectionsIn = (state: EditorState): readonly Section[] => readTitles(state) ?? [];
+/** La revue en liste : ses passages rangés par section. */
+export const texOutline = (state: EditorState): readonly ReviewGroup[] => readOutline(state) ?? [];
 
 /** Haut et bas d'un passage dans la fenêtre. Loin de l'écran, une estimation. */
 export function texPassageBox(view: EditorView, {places}: TexReview, rank: number): {top: number; bottom: number} {

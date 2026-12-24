@@ -888,7 +888,7 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
 /* Pendant qu'on choisit du texte, ce qui flotte dessus ou à côté laisse passer
    la souris (prose_selection.ts) : sinon la sélection file au bout du document,
    et le plan se déplie sur la ligne visée. */
-html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.texread-annotation-number,.tex-sidenote:not(.choosing)){pointer-events:none}
+html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.dv-review-list,.atelier-review-map i,.texread-annotation-number,.tex-sidenote:not(.choosing)){pointer-events:none}
 /* Notes de l'agent (agent_notes.ts) : pastille pleine grise, ses mots et
    ceux de Thierry en fil sous la note, aucune couleur de plus. */
 .atelier-annotation-number.is-agent{--annotation-number-bg:var(--fill-primary,var(--card2));--annotation-number-ink:var(--text-secondary,var(--txt));box-shadow:none}
@@ -1025,6 +1025,15 @@ html.tex-choosing :is(.tr-marge,#texreadFs,#selPill,.dv-review-bar,.texread-anno
 .cm-editor.atelier-unified-review .atelier-review-pill{height:32px;box-sizing:border-box;margin-left:auto;padding:4px 14px 4px 10px}
 .cm-editor .atelier-review-seat .atelier-review-pill{position:absolute;top:0;right:0}
 .cm-editor.atelier-unified-review .atelier-review-line:hover .atelier-review-pill{opacity:1}
+/* La carte des changements, à gauche de la barre de défilement : une marque par
+   passage, un trait par section. Elle ne prend la souris que sur ses marques. */
+.cm-editor .atelier-review-map{position:absolute;top:0;right:0;bottom:0;z-index:5;width:20px;pointer-events:none}
+.atelier-review-map i{position:absolute;right:8px;width:8px;border-radius:2px;cursor:pointer;pointer-events:auto}
+.atelier-review-map .is-changed{background:color-mix(in srgb,var(--status-success) 75%,var(--bg))}
+.atelier-review-map .is-removed{background:color-mix(in srgb,var(--status-error) 75%,var(--bg))}
+.atelier-review-map .is-moved{background:color-mix(in srgb,var(--text-muted,var(--muted)) 80%,var(--bg))}
+.atelier-review-map .is-section{right:10px;width:4px;border-radius:0;background:var(--text-disabled,var(--muted));opacity:.8;pointer-events:none}
+.cm-editor.atelier-unified-review~#msTicks{display:none}
 /* D'où vient un paragraphe déplacé, et le mot laissé à son ancienne place. */
 .cm-editor .atelier-review-moved{padding:0 14px 0 10px;box-shadow:inset 2px 0 0 var(--review-move-rule)}
 .cm-editor .atelier-review-tag{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:20px;vertical-align:top;
@@ -1087,12 +1096,37 @@ body:has(#left .dv-review-bar:not([hidden])) #diffGrp #diffPrev,body:has(#left .
 #left .dv-review-bar .dv-rb-act.fill:hover:not(:disabled){background:color-mix(in srgb,var(--txt) 8%,var(--bg-ctl,var(--card2)))}
 #left .dv-review-bar button:disabled{cursor:default;opacity:.45}
 #left .dv-review-bar button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+/* « Agent · 6 passages » ouvre la liste. */
+#left .dv-review-bar button.dv-rb-who{justify-content:flex-start;margin-left:-10px;padding:0 10px;border-radius:999px;color:var(--txt)}
+#left .dv-review-bar button.dv-rb-who[aria-expanded=true]{background:var(--bg-ctl,var(--card2))}
+/* La liste des passages : un par ligne, sous le titre de sa section. */
+#left .dv-review-list{position:absolute;left:50%;z-index:8;transform:translateX(-50%);box-sizing:border-box;width:min(520px,calc(100% - 24px));max-height:min(50%,400px);
+  overflow-y:auto;overscroll-behavior:contain;padding:4px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay,var(--card)));
+  box-shadow:var(--elevation-overlay,var(--elev,0 4px 18px rgba(0,0,0,.28),0 1px 4px rgba(0,0,0,.18)));font:12px/1.5 var(--ui-font);color:var(--txt);outline:0;
+  user-select:none;-webkit-user-select:none;animation:rise-in var(--motion-standard,140ms) var(--ease-out,ease-out)}
+#left .dv-review-list[hidden]{display:none}
+.dv-review-list .rl-group+.rl-group{margin-top:4px}
+.dv-review-list .rl-head{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;font-size:11px;color:var(--text-muted,var(--muted))}
+.dv-review-list .rl-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--text-secondary,var(--txt))}
+.dv-review-list .rl-count{flex:none;font-variant-numeric:tabular-nums}
+.dv-review-list button{margin:0;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer;
+  transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out),color var(--motion-fast,120ms) var(--ease-out,ease-out)}
+.dv-review-list .rl-accept{display:none;flex:none;align-items:center;gap:4px;height:20px;margin-right:-4px;padding:0 4px;color:var(--text-secondary,var(--txt))}
+.dv-review-list .rl-accept svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.dv-review-list .rl-accept:hover{color:var(--txt);background:var(--chrome-fill,var(--bg-ctl,var(--card2)))}
+.dv-review-list .rl-group:is(.is-current,:hover,:focus-within) .rl-accept{display:inline-flex}
+.dv-review-list .rl-group:is(.is-current,:hover,:focus-within) .rl-count{display:none}
+.dv-review-list .rl-row{display:flex;align-items:center;gap:8px;width:100%;height:28px;padding:0 8px;text-align:left}
+.dv-review-list .rl-row:is(:hover,[aria-current]){background:var(--chrome-fill,var(--bg-ctl,var(--card2)))}
+.dv-review-list .rl-words{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-review-list .rl-old{color:color-mix(in srgb,var(--status-error) 70%,var(--txt))}
+.dv-review-list .rl-new{color:color-mix(in srgb,var(--status-success) 80%,var(--txt))}
+.dv-review-list .rl-label{flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
+.dv-review-list button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:calc(-1 * var(--focus-ring-offset,1px))}
 /* Le toast Annuler passe au-dessus de la barre quand elle est là. */
-#left:has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:64px}
-/* … et le texte peut défiler au-delà d'elle : rien ne reste caché dessous. */
-#left:has(.dv-review-bar:not([hidden])) .cm-content{padding-bottom:72px}
+#left:has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:calc(64px + var(--review-list,0px))}
 #diffGrp #diffAcceptAll[hidden]{display:none}
-@media (prefers-reduced-motion:reduce){#left .dv-review-bar,#left .dv-review-bar button,#left .dv-undo-toast,#texlog.open{transition:none;animation:none}}
+@media (prefers-reduced-motion:reduce){#left .dv-review-bar,#left .dv-review-bar button,#left .dv-review-list,#left .dv-review-list button,#left .dv-undo-toast,#texlog.open{transition:none;animation:none}}
 #left .dv-undo-toast:hover{background:var(--card2)}
 @media (prefers-reduced-motion:reduce){.cm-editor .atelier-review-act,.cm-editor .atelier-review-pill{transition:none}}
 /* EDIT-20 : l'erreur est un toast ancré en bas à gauche — surface élevée,
@@ -1198,7 +1232,7 @@ body:has(#left .dv-review-bar:not([hidden])) #diffGrp #diffPrev,body:has(#left .
 html.tex-read-only #msBar{display:none}
 /* l'outil de relecture et l'annulation flottent au-dessus de la barre */
 #left:has(#msBar) .dv-review-bar,#left:has(#msBar) .dv-undo-toast{bottom:44px}
-#left:has(#msBar):has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:92px}
+#left:has(#msBar):has(.dv-review-bar:not([hidden])) .dv-undo-toast{bottom:calc(92px + var(--review-list,0px))}
 
 /* repères des « à faire » dans la marge droite (proportion du fichier) */
 #msTicks{position:absolute;top:0;right:2px;bottom:28px;width:8px;z-index:5;pointer-events:none}

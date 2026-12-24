@@ -620,7 +620,8 @@ const createDiffVersions = function(opts){
       // L'éditeur garde en place la ligne qu'on lit pendant qu'il ouvre la
       // revue (l'ancien texte s'insère, les zones inchangées se replient).
       changePts = cm.showMergeDiff(v.before, individualReview
-        ? {onDecision: !tt ? decideReview : null, individual: true, anchored: true, onLatest: () => showStep(interList().length - 1), onCurrent, follow: extCmp?.follow}
+        ? {onDecision: !tt ? decideReview : null, individual: true, anchored: true, onLatest: () => showStep(interList().length - 1), onCurrent,
+          go: (rank: number) => gotoChange(rank, true), follow: extCmp?.follow}
         : undefined) || [];
       changeAt = 0;
       if(changePts.length){
@@ -1056,9 +1057,11 @@ const createDiffVersions = function(opts){
   // passages, ‹ i / n ›, Tout refuser, Tout accepter. Les deux décisions
   // globales passent par decideReview (même journal, même toast Annuler).
   const reviewBar = individualReview && els.group ? document.createElement("div") : null;
-  let reviewBarWho: HTMLSpanElement = null, reviewBarCount: HTMLSpanElement = null;
+  let reviewBarWho: HTMLElement = null, reviewBarCount: HTMLSpanElement = null;
   let reviewBarPrev: HTMLButtonElement = null, reviewBarNext: HTMLButtonElement = null;
   let reviewBarReject: HTMLButtonElement = null, reviewBarAccept: HTMLButtonElement = null;
+  /** Les passages rangés par section, au-dessus de la barre : au clic sur son nom. */
+  let reviewList = null;
   if(reviewBar){
     reviewBar.className = "dv-review-bar";
     reviewBar.setAttribute("role", "toolbar");
@@ -1072,7 +1075,7 @@ const createDiffVersions = function(opts){
       b.onclick = e => { e.preventDefault(); onClick(); };
       return b;
     };
-    reviewBarWho = document.createElement("span");
+    reviewBarWho = document.createElement(opts.reviewList ? "button" : "span");
     reviewBarWho.className = "dv-rb-who";
     const nav = document.createElement("span");
     nav.className = "dv-rb-nav";
@@ -1088,7 +1091,28 @@ const createDiffVersions = function(opts){
     reviewBarReject = btn("dv-rb-act", "<span>Tout refuser</span>", "Tout refuser", () => decideAll("reject"));
     reviewBarAccept = btn("dv-rb-act fill", "<span>Tout accepter</span>", "Tout accepter", () => decideAll("accept"));
     reviewBar.append(reviewBarWho, nav, sep, reviewBarReject, reviewBarAccept);
+    if(opts.reviewList){
+      const button = reviewBarWho as HTMLButtonElement;
+      button.type = "button";
+      button.onmousedown = e => e.preventDefault();
+      reviewList = opts.reviewList({
+        button, bar: reviewBar,
+        groups: () => getCm()?.reviewOutline?.() ?? [],
+        current: () => changeAt,
+        go: (rank: number) => gotoChange(rank, true),
+        step: stepChange,
+        accept: (ranks: number[]) => { const decision = !reviewBusy && getCm()?.acceptPassages?.(ranks); if(decision) void decideReview(decision); },
+        focusText: (inside: boolean) => {
+          const cm = getCm();
+          if(inside && changePts[changeAt]) cm.setCursor(changePts[changeAt].pos);
+          cm?.focus();
+        },
+        onResize: leaveRoom,
+      });
+    }
   }
+  /** Du texte peut défiler au-dessus de la barre et de sa liste : rien ne reste caché dessous. */
+  function leaveRoom(){ getCm()?.leaveRoom?.(!reviewBar || reviewBar.hidden ? 0 : 54 + (reviewList?.height() ?? 0)); }
   /** Tout accepter / tout refuser les passages affichés par la revue vivante.
    * Refuser défait tout ce que l'agent a fait, et garde ce que l'auteur a
    * écrit depuis (« Tout refuser » l'effaçait, 2026-12-23). */
@@ -1109,16 +1133,20 @@ const createDiffVersions = function(opts){
     reviewBar.hidden = !visible;
     // « Tout accepter » de la barre du haut fait double emploi pendant la revue.
     if(acceptAllButton) acceptAllButton.hidden = visible;
-    if(!visible) return;
+    leaveRoom();
+    if(!visible){ reviewList?.refresh(); return; }
     const n = changePts.length, at = Math.max(0, Math.min(n - 1, changeAt));
     const span = pendingAgentSpan(interList());
     const author = authorOf((span ? span[span.length - 1] : it).source);
-    reviewBarWho.textContent = author + " · " + n + " passage" + (n > 1 ? "s" : "");
+    // Récrit pendant l'appui, un bouton perd son clic dans WebKit.
+    const who = author + " · " + n + " passage" + (n > 1 ? "s" : "");
+    if(reviewBarWho.textContent !== who) reviewBarWho.textContent = who;
     reviewBarCount.textContent = (at + 1) + " / " + n;
     reviewBarPrev.disabled = reviewBusy || nextChange(-1) < 0;
     reviewBarNext.disabled = reviewBusy || nextChange(1) < 0;
     reviewBarReject.disabled = reviewBusy;
     reviewBarAccept.disabled = reviewBusy;
+    reviewList?.refresh();
   }
   let navMode = -1;   // -1 = tout (cumulatif) ; sinon index dans interList()
   let tt = null;      // voyage dans le temps : {realText} — buffer réel à restaurer
@@ -1291,8 +1319,8 @@ const createDiffVersions = function(opts){
       updateNav();
       return;
     }
-    // Sous le passage, la place de la barre flottante de revue.
-    if(typeof cm.revealPassage === "function") cm.revealPassage(changeAt, {above: 48, below: individualReview ? 72 : 48, part});
+    // Sous le passage, la place de la barre flottante de revue et de sa liste.
+    if(typeof cm.revealPassage === "function") cm.revealPassage(changeAt, {above: 48, below: (individualReview ? 72 : 48) + (reviewList?.height() ?? 0), part});
     else cm.scrollIntoView(target.pos, 120);
     if(flash) flashAt(target.pos);
     updateNav();
@@ -2318,6 +2346,7 @@ const createDiffVersions = function(opts){
       notify("vue historique — Échap ou › pour revenir au présent avant de sauvegarder");
       return;
     }
+    if(reviewList?.key(e)){ e.preventDefault(); e.stopPropagation(); return; }
     if(e.key === "Escape"){ e.preventDefault(); e.stopPropagation(); toggle(false); return; }
     if(e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "ArrowDown" || e.code === "ArrowUp") && changePts.length){
       e.preventDefault(); e.stopPropagation();

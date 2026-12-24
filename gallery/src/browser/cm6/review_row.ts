@@ -23,6 +23,8 @@ export interface ReviewConfig {
   onDecision: ((decision: ReviewDecision) => unknown) | null;
   onLatest?: (() => void) | null;
   onCurrent?: ((at: number) => void) | null;
+  /** Montre le passage de ce rang. */
+  go?: ((rank: number) => void) | null;
 }
 
 const SVG = "http://www.w3.org/2000/svg";

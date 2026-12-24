@@ -57,6 +57,16 @@ test("l'ancien texte se réduit aux phrases qui ont perdu des mots", () => {
   assert.deepEqual([old(2), old(3)], ["", ""]);
 });
 
+test("une note ou une incise, même plus longue que la phrase, ne la récrit pas", () => {
+  const note = "\\footnote{The survey of 2019 used a different drill, and its cores were never dated by the second team.}", aside = ", which nobody had expected so early in the season after such a long and quiet winter";
+  for (const [line, added] of [["The snow on the upper glacier darkens in July.", note], ["It darkens in July.", note], ["The snow on the upper glacier darkens in July.", aside], ["It darkens in July.", aside]] as const) {
+    const [a, b] = [line, line.replace(" in July", `${added} in July`)].map((text) => `The melt starts late. ${text} The melt then slows.\n`) as [string, string];
+    assert.deepEqual([told(a, b), told(b, a)], [[["changed", ` → ${added}`]], [["changed", `${added} → `]]], line);
+  }
+  // Un seul mot gardé d'une phrase ne suffit pas.
+  assert.deepEqual(told("It darkens in July. The melt then slows.\n", "Every flake absorbs heat in July and melts its way down. The melt then slows.\n"), [["changed", "It darkens in July. → Every flake absorbs heat in July and melts its way down."]]);
+});
+
 test("des paragraphes retouchés de suite se décident chacun de son côté, même sur une seule ligne", () => {
   const a = text(wolf, ice, soot), b = text(wolf.replace("bright", "very bright"), ice.replace("early", "sooner"), soot.replace("several", "many"));
   assert.deepEqual(told(a, b), [["changed", " → very"], ["changed", "early → sooner"], ["changed", "several → many"]]);

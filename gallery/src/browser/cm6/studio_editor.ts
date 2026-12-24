@@ -11,8 +11,9 @@ import {bracketMatching, foldGutter, foldKeymap, StreamLanguage, indentUnit, Hig
 import {tags} from "@lezer/highlight";
 import {getChunks, unifiedMergeView, getOriginalDoc, originalDocChangeEffect, type Chunk} from "@codemirror/merge";
 import {currentPassage, focusOn, reviewAnchored, setReviewFocus} from "./review_anchored.ts";
+import {reviewMap} from "./review_map.ts";
 import type {ReviewConfig, ReviewDecision} from "./review_row.ts";
-import {decideTexPassage, measureText, openTexReview, sectionsChanged, texReview, type TexReviewSetup} from "./tex_review.ts";
+import {decideTexPassage, measureText, openTexReview, sectionsChanged, texOutline, texReview, type TexReviewSetup} from "./tex_review.ts";
 import {readSections} from "./latex_sections.ts";
 import {Passages, rangesOf} from "./passages.ts";
 import {lineFollowers} from "./line_follower.ts";
@@ -61,6 +62,7 @@ import {solarizedDarkInit} from "@uiw/codemirror-theme-solarized";
 import {linter, lintGutter, setDiagnostics as setLintDiagnostics} from "@codemirror/lint";
 import {ghostAiExtension} from "./ghost_ai.ts";
 import {fluidText} from "./fluid_text.ts";
+import {endRoom} from "./end_room.ts";
 import {heldPlace, measureNow, readingPlace} from "./held_place.ts";
 import {selectionKeeper} from "./kept_selection.ts";
 import {isOnScreen, nearestPassage, passagesOf, reviewIsOpen, showPassage, stepPassage} from "./review_place.ts";
@@ -316,7 +318,7 @@ function themeExtensions(id, ext = "") {
       fontFamily: "var(--code-font, ui-monospace, 'SF Mono', Menlo, monospace)",
       lineHeight: "1.62",
     },
-    ".cm-content": {padding: "10px 0 18px", caretColor: p.accent},
+    ".cm-content": {padding: "10px 0 calc(18px + var(--end-room, 0px))", caretColor: p.accent},
     ".cm-line": {padding: "0 14px 0 10px"},
     "&.cm-focused": {outline: "none"},
     "&.cm-focused .cm-cursor": {borderLeftColor: p.accent, borderLeftWidth: "2px"},
@@ -859,13 +861,13 @@ export function createStudioEditor(parent, opts) {
   };
   window.addEventListener("atelier-theme-applied", onHostTheme);
 
-  const followers = lineFollowers(), place = heldPlace(() => view);
+  const followers = lineFollowers(), place = heldPlace(() => view), room = endRoom(() => view);
   view = new EditorView({
     parent,
     state: EditorState.create({
       doc: opts.value || "",
       extensions: [
-        FRENCH_PHRASES, followers.extension, place.extension,
+        FRENCH_PHRASES, followers.extension, place.extension, room.extension,
         // Un texte réécrit sous une sélection ne se retrouve pas sélectionné
         // en entier (PIEGES_CONNUS §33).
         selectionKeeper((transaction) => transaction.annotation(setValueAnno) === true),
@@ -1263,6 +1265,7 @@ export function createStudioEditor(parent, opts) {
       const tex = opts.ext === "tex", follow = review?.follow || null;
       const config: ReviewConfig | null = !review?.anchored ? null : {
         decide: decidePassage, onDecision: review.onDecision || null, onLatest: review.onLatest || null, onCurrent: review.onCurrent || null,
+        go: review.go || null,
       };
       if (tex) measureText(view, textMetrics);
       place.hold(() => view.dispatch({effects: mergeDiffComp.reconfigure([
@@ -1270,7 +1273,7 @@ export function createStudioEditor(parent, opts) {
         // Draw only the editor state selection while the review is active.
         drawSelection(), EditorView.editorAttributes.of({class: "cm-review-selection"}),
         config ? reviewAnchored(config, tex) : [],
-        tex ? openTexReview(String(original ?? ""), texReviewSetup(config, follow)) : [unifiedMergeView({
+        tex ? [openTexReview(String(original ?? ""), texReviewSetup(config, follow)), reviewMap] : [unifiedMergeView({
           original: String(original ?? ""),
           highlightChanges: true,
           gutter: true,
@@ -1299,11 +1302,17 @@ export function createStudioEditor(parent, opts) {
     revealPassage: (rank: number, room?: {above?: number; below?: number; part?: boolean}) => {
       if (rank in passagesOf(view.state)) place.go(() => showPassage(view, rank, room));
     },
+    /** Ce qui flotte au bas de l'éditeur, en pixels : la fin du texte peut monter au-dessus. */
+    leaveRoom: room.set,
     /** Le passage courant : celui qu'on a désigné, sinon celui sous le curseur. */
     currentPassage: () => currentPassage(view.state),
     focusPassage: (rank: number) => view.dispatch({effects: setReviewFocus.of(focusOn(view.state, rank))}),
     /** Ce que donnerait cette décision, sans rien changer ; null sans passage. */
     decidePassage,
+    /** Les passages d'un .tex rangés par section, un par ligne. */
+    reviewOutline: opts.ext === "tex" ? () => texOutline(view.state) : undefined,
+    /** Prend ces passages d'un seul geste. */
+    acceptPassages: opts.ext === "tex" ? (ranks: readonly number[]) => decideTexPassage(view.state, "accept", ...ranks) : undefined,
     hideMergeDiff: () => place.hold(() => view.dispatch({effects: mergeDiffComp.reconfigure([])})),
     // --- keymaps/commands/events ---
     addKeyMap: (map: Record<string, () => unknown>) => {

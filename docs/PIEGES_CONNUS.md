@@ -1228,9 +1228,20 @@ que l'agent y a fait et qui reste à décider (`textWithoutAgent`, `review_autho
 - Le style de l'ancien texte est dans `latex_studio.css` : sans `unifiedMergeView`,
   `@codemirror/merge` n'apporte plus le sien.
 
+**La liste, la carte, « Accepter la section »** (`review_outline.ts`, `review_list.ts`,
+`review_map.ts`)
+- Plusieurs passages se tranchent en UN `compose` : deux morceaux qui se touchent se
+  posent d'un bloc. L'un après l'autre, ils laissent ou perdent une ligne vide.
+- Relire autour de l'endroit touché (`follow`) doit dire la même chose que tout relire
+  à neuf. `\vfill`, `\item`, `}` se répètent : deux changements séparés par moins de
+  huit mots se relisent ensemble, sinon ils se croisent et la revue ne finit plus.
+- Ce qui flotte au bas de l'éditeur demande sa place par `leaveRoom` (`end_room.ts`).
+  Un `padding` posé puis retiré d'un coup fait descendre le texte en bas d'un chapitre.
+
 Pour vérifier : `review_authors.test.mts` (histoires à deux, au hasard),
 `passages.test.mts` (décider dans n'importe quel ordre rend l'un ou l'autre texte),
-`tex_review.test.mts`, `latex_review.spec.ts`. Quand un cas échoue, écrire d'abord à
+`tex_review.test.mts`, `review_outline.test.mts`, `latex_review.spec.ts`,
+`latex_review_list.spec.ts`. Quand un cas échoue, écrire d'abord à
 la main ce que le texte devrait être : l'attente se trompe aussi souvent que le code.
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)

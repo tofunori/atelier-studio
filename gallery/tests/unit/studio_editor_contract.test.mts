@@ -144,8 +144,9 @@ test("CM6 exposes the official merge renderer behind the engine-neutral diff jou
   assert.match(source, /hideMergeDiff:/);
   // Un .tex a sa revue à lui, par paragraphe : ancienne version au-dessus, mots
   // changés surlignés des deux côtés (maquette A, 2026-10-18 ; un passage par
-  // paragraphe, 2026-12-23). Le reste garde celle de CodeMirror, en ligne.
-  assert.match(source, /tex \? openTexReview\([^\n]+ : \[unifiedMergeView\(\{/);
+  // paragraphe, 2026-12-23), et la carte des passages au bord droit. Le reste
+  // garde celle de CodeMirror, en ligne.
+  assert.match(source, /tex \? \[openTexReview\([^\n]+, reviewMap\] : \[unifiedMergeView\(\{/);
   assert.match(source, /allowInlineDiffs:\s*true/);
   assert.match(source, /highlightChanges:\s*true/);
   // Décisions dans le texte (2026-09-10) : la même rangée Refuser · Accepter dans

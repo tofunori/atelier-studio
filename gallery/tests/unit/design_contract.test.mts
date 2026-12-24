@@ -74,6 +74,8 @@ const RADIUS_2PX: Record<string, string[]> = {
     ".cm-editor .texr-del-word",
     ".texr-new-line b",
     ".cm-editor .atelier-review-bracket",
+    // carte des changements : marques de 8 × 6 px au bord droit
+    ".atelier-review-map i",
   ],
   "assets/pdf_viewer.html": [
     ".pdfsel",

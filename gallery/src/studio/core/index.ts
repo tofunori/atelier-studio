@@ -10,6 +10,7 @@ export * from "./file_picker";
 export * from "./keys";
 export * from "./live_context";
 export * from "./review_authors";
+export * from "./review_list";
 export * from "./text_diff";
 export * from "./document_disk";
 export * from "./document_session";

@@ -156,18 +156,31 @@ function kindOf(line: string): UnitKind {
   return edge ? edge[1] as "begin" | "end" : SETUP.test(line) ? "lines" : "text";
 }
 
+/** Comment un morceau s'appelle : « une figure », « un paragraphe ». */
+export interface Nature { word: string; feminine: boolean }
+const NATURES: ReadonlyArray<readonly [RegExp, string, boolean]> = [
+  [/^\s*\\begin\s*\{(?:(?:sideways|wrap|floating)?figure|tikzpicture|pgfpicture|picture|forest|axis)/, "figure", true],
+  [/^\s*\\begin\s*\{(?:(?:sideways|wrap)?table|tab|long|supertabular)/, "tableau", false],
+  [/^\s*(?:\\\[|\$\$|\\begin\s*\{(?:equation|align|flalign|gather|multline|eqnarray|displaymath|math|split|subequations))/, "équation", true],
+  [/^\s*\\begin\s*\{(?:itemize|enumerate|description)/, "liste", true],
+  [/^\s*\\begin\s*\{algorithm/, "algorithme", false],
+  [/^\s*\\begin\s*\{/, "environnement", false],
+  [/^\s*\\item(?![A-Za-z@])/, "point de liste", false],
+  [TITLE, "titre", false],
+  [SETUP, "commande", true],
+];
+
+export function natureOf(text: string): Nature {
+  const lines = text.split("\n").filter(written), known = NATURES.find(([opening]) => opening.test(lines[0] ?? ""));
+  if (known) return {word: known[1], feminine: known[2]};
+  return {word: lines.length && lines.every(comment) ? "commentaire" : "paragraphe", feminine: false};
+}
+
 /** Accolades ouvertes et pas encore fermées. */
 function openBraces(line: string): number {
   let depth = 0;
   for (const [mark] of line.matchAll(/\\[^]|%.*|[{}]/g)) depth += mark === "{" ? 1 : mark === "}" ? -1 : 0;
   return depth;
-}
-
-/** Deux lignes qui se suivent en `at` sont-elles du même paragraphe ? */
-export function fused(text: string, at: number): boolean {
-  if (at <= 0 || at >= text.length) return false;
-  const above = text.slice(lineBefore(text, at), at), below = text.slice(at, lineAfter(text, at));
-  return written(above) && written(below) && kindOf(below) === "text" && PROSE.includes(kindOf(above)) && !/(?:\\\]|\$\$)\s*$/.test(above);
 }
 
 /** Cette ligne continue-t-elle le morceau du dessus ? L'étiquette d'un titre va
@@ -220,6 +233,19 @@ export function readUnits(source: Source, from: number, to: number): Unit[] {
     const raw = text.slice(unit.from, unit.end), normal = unit.literal ? raw : ink(raw);
     return {...unit, code: noted || ["lines", "begin", "end", "block"].includes(unit.kind), id: stamp(raw), ink: stamp(normal), words: countWords(raw)};
   });
+}
+
+/** Assez loin pour voir le début du paragraphe, sans relire un document sans ligne vide. */
+const PARAGRAPH = 4000;
+
+/** Les deux lignes qui se touchent en `at` sont-elles du même morceau ? */
+export function fused(text: string, at: number): boolean {
+  let from = at, to = at;
+  while (from > 0 && at - from < PARAGRAPH && written(text.slice(lineBefore(text, from), from))) from = lineBefore(text, from);
+  while (to < text.length && to - at < PARAGRAPH && written(text.slice(to, lineAfter(text, to)))) to = lineAfter(text, to);
+  if (from === at || to === at) return false;
+  const near = text.slice(from, to);
+  return readUnits(new Source(near), 0, near.length).every((unit) => unit.from !== at - from);
 }
 
 /** Une ligne vide entre ces deux morceaux change la page : elle y finit un
