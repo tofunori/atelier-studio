@@ -2,10 +2,8 @@ import { expect, test } from '@playwright/test';
 
 // Chat v2 : la ligne d'activité vivante vit dans le fil (grappe active,
 // `.active-turn-tail`), plus dans un dock séparé au-dessus du composer
-// (turnAnatomy.test.tsx). Quand la réponse finale commence, le fil s'ancre sur
-// son début et cesse de suivre (scrollPolicy « anchor-final ») : la ligne peut
-// passer sous le pli pendant la rédaction, et reparaît au-dessus du composer
-// dès qu'on revient au bas du fil.
+// (turnAnatomy.test.tsx). Tant qu'on est à la fin du fil, il suit la réponse
+// (lib/chat/readerScroll.ts) : la ligne reste au-dessus du composer.
 test('live activity stays in the transcript tail and shows above the composer at the end', async ({ page }) => {
   test.setTimeout(45000);
   await page.setViewportSize({ width: 700, height: 560 });
@@ -17,7 +15,6 @@ test('live activity stays in the transcript tail and shows above the composer at
   await expect(page.locator('.active-turn-tail .stop-hint')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Interrompre', exact: true })).toHaveCount(1);
   await expect(page.locator('.turn-activity-glyph')).toBeVisible();
-  await expect(page.locator('.messages .active-turn-header')).toHaveCount(0);
   // Le temps du TOUR vit à côté du bouton Arrêter (refonte 2026-10-18) ; les
   // rangées du fil ne portent que la durée de leur propre action.
   await expect(page.locator('.active-turn-tail .turn-activity-elapsed')).toHaveCount(0);
@@ -54,8 +51,9 @@ test('live activity stays in the transcript tail and shows above the composer at
   // d'anneau dans la colonne d'état, une seule boucle par rangée.
   const sweep = page.locator('.activity-cluster.is-active .ui-activity-label.is-shimmering');
   await expect(sweep).toBeVisible();
-  await expect(sweep).toHaveCSS('animation-name', 'label-sweep');
-  await expect(sweep).toHaveCSS('animation-duration', '1.6s');
+  // Une phrase chasse l'autre en fondu, à côté du reflet (2026-12-23).
+  await expect(sweep).toHaveCSS('animation-name', /^label-sweep, phrase-in-[ab]$/);
+  await expect(sweep).toHaveCSS('animation-duration', /^1\.6s, /);
   await expect(page.locator('.activity-cluster.is-active .ui-activity-state .tool-run-ring')).toHaveCount(0);
   await expect(status).toHaveCSS('animation-name', 'none');
   await expect(status).toContainText('Rédaction', { timeout: 10000 });
@@ -91,8 +89,10 @@ test('tool disclosures keep readable sizing, a chevron in place of the icon on h
   const trigger = page.locator('.ui-activity-trigger').first();
   await expect(trigger).toBeVisible();
   await expect(trigger).toHaveCSS('font-size', '13px');
-  await expect(trigger).toHaveCSS('min-height', '36px');
-  await expect(trigger.locator('.ui-activity-icon svg')).toHaveCSS('width', '14px');
+  // Une étape = une ligne, aussi haute que les rangées qu'elle ouvre.
+  await expect(trigger).toHaveCSS('min-height', '28px');
+  // Entre deux outils, les trois grains tiennent la place de l'icône.
+  await expect(trigger.locator('.ui-activity-icon svg.turn-activity-glyph')).toHaveCSS('width', '15px');
   // Variante A « rangées calmes » (2026-11-14) : le chevron n'a plus de
   // colonne. Caché au repos, il prend la place de l'icône de tête au survol,
   // au focus et à l'ouverture ; la durée, elle, se cale au bord droit.

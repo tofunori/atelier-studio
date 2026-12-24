@@ -167,6 +167,14 @@ describe("le formulaire d'une automatisation", () => {
     expect(within(dialog()).getByRole("spinbutton")).toHaveValue(60);
   });
 
+  it("propose l'agent par défaut quand celui de l'automatisation n'est plus dans Atelier", () => {
+    const { ws } = show([make({ provider: "grok", model: "grok-4.6", effort: "high" })]);
+    fireEvent.click(screen.getByText("Résumé du matin"));
+    expect(within(dialog()).getByRole("combobox", { name: s.agent }).textContent).toContain("Codex");
+    fireEvent.click(within(dialog()).getByRole("button", { name: t("action.save") }));
+    expect(ws.sent.pop()?.automation).toMatchObject({ provider: "codex", model: null, effort: null });
+  });
+
   it("garde tous les jours d'une règle, et la règle telle quelle si rien ne change", () => {
     const weekly = make({ rrule: "FREQ=WEEKLY;BYDAY=FR,MO,WE;BYHOUR=9" });
     const { ws } = show([weekly]);

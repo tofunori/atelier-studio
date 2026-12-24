@@ -17,6 +17,8 @@ export type ClientHelloMessage = {
   protocolVersion: number;
   clientInstanceId: string;
   clientKind?: ClientKind;
+  /** Fil qu'on vient d'ouvrir : le serveur redit ce qui s'y écrit. */
+  threadId?: string;
 };
 
 export type ServerHelloMessage = {
@@ -115,7 +117,7 @@ export type WireAgentEventBody =
   | { kind: "user"; text: string; ts?: number; label?: string }
   | { kind: "text"; text: string; ts?: number }
   | { kind: "delta"; text: string; ts?: number }
-  | { kind: "stream_set"; text: string; ts?: number }
+  | { kind: "stream_set" | "thinking_set"; text: string; ts?: number }
   | { kind: "streaming"; text: string; ts?: number }
   | { kind: "thinking"; text: string; ts?: number }
   | { kind: "thinking_delta"; text: string; ts?: number }

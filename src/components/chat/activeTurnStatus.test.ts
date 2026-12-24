@@ -21,8 +21,12 @@ describe('activité unique du tour', () => {
     kind: 'activity', id: 'codex-supervision', title: 'Ancien statut technique', status: state,
     meta: { ...codexUser.meta!, eventId: `probe-${sequence}`, sequence, ts: sequence * 1000 },
   });
-  it('ne présente pas une attente Codex comme une réflexion attestée', () => {
-    expect(status([codexUser])).toEqual({ kind: 'processing', label: 'En attente du modèle…' });
+  it.each(['codex', 'claude', 'opencode'])('ne présente pas une attente (%s) comme une réflexion attestée', provider => {
+    const asked = { ...codexUser, meta: { ...codexUser.meta!, provider } };
+    expect(status([asked])).toEqual({ kind: 'processing', label: 'En attente du modèle…' });
+    expect(status([asked, { kind: 'text', text: 'Je lis la figure.', ts: 2000 }]).label).toBe('En attente du modèle…');
+  });
+  it('dit une réflexion quand le modèle en montre une, et une connexion perdue quand elle l’est', () => {
     expect(status([codexUser, supervision('running')])).toEqual({ kind: 'processing', label: 'En attente du modèle…' });
     expect(status([codexUser, supervision('failed')]).label).toContain('Connexion à vérifier');
     expect(status([codexUser, { kind: 'tool', name: '__thinking' }])).toEqual({ kind: 'thinking', label: 'Réflexion en cours…' });
@@ -47,14 +51,14 @@ describe('activité unique du tour', () => {
     // `events` is kept in the API for compatibility; the active status must
     // not rescan a stale snapshot and announce a running call.
     expect(activeTurnStatus(turn, [user, tool('r', 'running')])).toEqual({
-      kind: 'thinking', label: 'Réflexion en cours…',
+      kind: 'processing', label: 'En attente du modèle…',
     });
   });
 
-  it('reprend la réflexion après la lecture sans attendre un événement de raisonnement', () => {
+  it('attend le modèle après la lecture, et ne reparle de réflexion que s’il en montre une', () => {
     expect(status([user, thought]).kind).toBe('thinking');
     expect(status([user, thought, tool('r')]).label).toContain('Lit');
-    expect(status([user, thought, tool('r'), tool('r', 'completed')])).toEqual({kind:'thinking',label:'Réflexion en cours…'});
+    expect(status([user, thought, tool('r'), tool('r', 'completed', 'Read', { ts: 2600 })])).toEqual({kind:'processing',label:'En attente du modèle…'});
     expect(status([user, thought, tool('r', 'completed'), {...thought,ts:3000}]).kind).toBe('thinking');
   });
   it('ne remplace pas un outil actif par une narration ou un raisonnement', () => {
@@ -64,11 +68,18 @@ describe('activité unique du tour', () => {
     const events=[user,tool('read'),tool('tests','running','Bash',{detail:'npm test'})];
     expect(status(events).label).toBe('2 actions en cours…');
     expect(status([...events,tool('read','completed')]).label).toBe('Exécute les tests');
-    expect(status([...events,tool('read','completed'),tool('tests','completed','Bash')]).kind).toBe('thinking');
+    expect(status([...events,tool('read','completed'),tool('tests','completed','Bash')]).kind).toBe('processing');
   });
-  it.each(['Read','Grep','list_files','Edit','Bash','web_search','view_image','image_generation','mcp__zotero__search','TodoWrite','context_compact','unknown_tool'])('priorise la famille %s puis reprend la réflexion', name => {
+  it('un sous-agent a sa propre rangée : le statut dit ce que fait l’agent principal', () => {
+    const spawned=tool('spawn','completed','spawn_agent',{agentActivity:{tool:'spawn_agent',receiverThreadIds:['a'],agentsStates:{a:{status:'running'}}}});
+    const tests=tool('tests','running','Bash',{detail:'npm test'});
+    expect(status([user,spawned]).label).toBe('Un agent travaille…');
+    expect(status([user,spawned,tests]).label).toBe('Exécute les tests');
+    expect(status([user,spawned,tests,tool('read')]).label).toBe('2 actions en cours…');
+  });
+  it.each(['Read','Grep','list_files','Edit','Bash','web_search','view_image','image_generation','mcp__zotero__search','TodoWrite','context_compact','unknown_tool'])('priorise la famille %s puis attend le modèle', name => {
     expect(status([user, tool('x','in_progress',name)]).kind).toBe('action');
-    expect(status([user, tool('x','completed',name)]).kind).toBe('thinking');
+    expect(status([user, tool('x','completed',name)]).kind).toBe('processing');
   });
   it('reconnaît le chargement de skill', () => {
     expect(status([user, tool('x','running','Read',{detail:'skills/figures/SKILL.md'})]).label).toContain('Charge');
@@ -80,21 +91,21 @@ describe('activité unique du tour', () => {
     const events=[user,agent('spawn',{a:{status:'running'},b:{status:'running'}})];
     expect(status(events).label).toBe('2 agents en cours…');
     expect(status([...events,agent('update',{a:{status:'completed'}})]).label).toBe('Un agent travaille…');
-    expect(status([...events,agent('update',{a:{status:'completed'},b:{status:'completed'}})]).kind).toBe('thinking');
+    expect(status([...events,agent('update',{a:{status:'completed'},b:{status:'completed'}})]).kind).toBe('processing');
   });
   it.each(['inprogress','interrupted','failed'])('garde un tour actif après le statut enfant %s', childState => {
     const event=tool('spawn','completed','spawn_agent',{agentActivity:{tool:'spawn_agent',receiverThreadIds:['a'],agentsStates:{a:{status:childState}}}});
-    expect(status([user,event]).kind).toBe(childState==='inprogress'?'action':'thinking');
+    expect(status([user,event]).kind).toBe(childState==='inprogress'?'action':'processing');
   });
   it('ne confond pas attente humaine et exécution', () => {
     expect(status([user,tool('x'),{kind:'interaction',requestId:'p',interactionType:'approval',title:'Exécution de commande',state:'pending'}]).kind).toBe('waiting');
   });
   it.each(['failed','interrupted','cancelled','denied'])('conserve le résultat %s comme détail sans terminer le tour', state => {
-    expect(status([user,tool('x',state)]).kind).toBe('thinking');
+    expect(status([user,tool('x',state)]).kind).toBe('processing');
     expect(status([user,tool('x',state),thought]).kind).toBe('thinking');
   });
   it('respecte le code de sortie même si le fournisseur annonce completed', () => {
-    expect(status([user,tool('x','completed','Bash',{exitCode:2})]).kind).toBe('thinking');
+    expect(status([user,tool('x','completed','Bash',{exitCode:2})]).kind).toBe('processing');
   });
   it('présente les statuts inconnus comme du traitement, sans certifier une exécution', () => {
     expect(status([user,tool('x','unrecognized')]).kind).toBe('processing');
@@ -112,7 +123,7 @@ describe('activité unique du tour', () => {
   });
   it('ne récupère pas un agent du tour précédent', () => {
     const old=tool('a','completed','spawn_agent',{agentActivity:{tool:'spawn_agent',receiverThreadIds:['a'],agentsStates:{a:{status:'running'}}}});
-    expect(status([user,old,{kind:'done',ok:true,result:''},{...user,ts:4000}]).kind).toBe('thinking');
+    expect(status([user,old,{kind:'done',ok:true,result:''},{...user,ts:4000}]).kind).toBe('processing');
   });
   it('la rédaction succède aux outils terminés', () => {
     expect(status([user,tool('x','completed'),{kind:'streaming',text:'Voici le résultat.'}]).kind).toBe('writing');

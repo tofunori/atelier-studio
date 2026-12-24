@@ -2,7 +2,7 @@ import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { buildChatTurnViewModels } from "../../lib/chat/turnViewModel";
 import type { AgentEvent } from "../../lib/ws";
-import { events, FIXED_TS } from "../../test/fixtures";
+import { events, FIXED_TS, makeMeta } from "../../test/fixtures";
 import { collectToolVerdicts, toolSetback, useToolVerdicts } from "./toolVerdicts";
 
 type ToolUpdate = Extract<AgentEvent, { kind: "tool_update" }>;
@@ -70,6 +70,10 @@ describe("verdicts des appels d'outil", () => {
     expect(toolSetback(tool({ status: "inProgress" }), none)).toBeNull();
   });
 
+  it("« error », le mot d'OpenCode, est un échec et non un travail en cours", () => {
+    expect(toolSetback(tool({ status: "error" }), verdicts([]))).toBe("soft");
+  });
+
   it("garde la même référence quand rien n'est à signaler", () => {
     expect(verdicts([events.user(), events.done()])).toBe(verdicts([]));
   });
@@ -86,5 +90,48 @@ describe("verdicts des appels d'outil", () => {
     expect(hook.result.current).toBe(first);
     hook.rerender(view([events.user(), events.done()]));
     expect(hook.result.current.blocking.size).toBe(0);
+  });
+});
+
+describe("travail resté « en cours » dans une réponse finie", () => {
+  let sequence = 0;
+  const turn = (turnId: string, provider: string, ...evs: AgentEvent[]) =>
+    evs.map((event) => ({ ...event, meta: makeMeta({ turnId, provider, sequence: ++sequence }) }) as AgentEvent);
+  const running = (id: string) => tool({ id, status: "inProgress" });
+  const found = (evs: AgentEvent[], workingSince: number | null = null) =>
+    collectToolVerdicts(evs, buildChatTurnViewModels(evs, workingSince));
+  const left = (evs: AgentEvent[], workingSince?: number) => Object.fromEntries(found(evs, workingSince).left ?? []);
+
+  it("un appel ne tourne plus une fois sa réponse finie, et dit ce qu'on en sait", () => {
+    const evs = [
+      ...turn("coupé", "claude", events.user(), tool({ id: "fait" }), running("a")),
+      ...turn("échoué", "codex", events.user(), running("b"), events.error("quota")),
+      ...turn("codex", "codex", events.user(), running("c"), events.done()),
+      ...turn("claude", "claude", events.user(), running("d"), events.done()),
+    ];
+    expect(left(evs)).toEqual({ a: "unknown", b: "stopped", c: "background", d: "unknown" });
+    expect(toolSetback(running("a"), found(evs))).toBe("unknown");
+    expect(toolSetback(tool({ id: "fait" }), found(evs))).toBeNull();
+  });
+
+  it("il tourne tant que sa réponse travaille, même au-dessus d'un message pas encore pris", () => {
+    const evs = [...turn("coupé", "claude", events.user(), running("a")), ...turn("vivant", "claude", events.user(), running("b"))];
+    expect(left(evs, FIXED_TS)).toEqual({ a: "unknown" });
+    expect(left([...evs, events.user("Et la suite ?")], FIXED_TS)).toEqual({ a: "unknown" });
+    expect(left(evs)).toEqual({ a: "unknown", b: "unknown" });
+  });
+
+  it("un sous-agent est au repos quand sa réponse ne l'attend plus, sauf si une autre l'a relancé", () => {
+    const agent = (id: string, child: string) => ({ ...tool({ id }), agentActivity: {
+      tool: "spawnAgent", receiverThreadIds: [child], agentsStates: { [child]: { status: "running", message: null } },
+      prompt: null, model: null, reasoningEffort: null,
+    } }) as AgentEvent;
+    const evs = [
+      ...turn("coupé", "codex", events.user(), agent("s1", "seul"), agent("s2", "relancé")),
+      ...turn("vivant", "codex", events.user(), agent("s3", "relancé")),
+    ];
+    expect([...found(evs, FIXED_TS).idleAgents ?? []]).toEqual(["seul"]);
+    // Codex peut laisser ses agents finir après sa réponse
+    expect(found([...evs, ...turn("vivant", "codex", events.done())]).idleAgents).toEqual(new Set(["seul"]));
   });
 });

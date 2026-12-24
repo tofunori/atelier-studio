@@ -38,9 +38,12 @@ import { compactNumber, formatCost, formatPercent } from "../../lib/formatNumber
 import { PERMISSION_MODES, permissionName } from "../../lib/permissionModes";
 import { OPENCODE_GO_LOGIN_COMMAND, launchAgentSetupCommand } from "../../lib/setupEnvironment";
 import { wsSend } from "../../lib/wsBus";
+import type { GrantId, PermissionGrants } from "../../lib/ws";
+import type ChatGrants from "./ChatGrants";
 import { ArrowUpIcon, BracketsIcon, ChevronDownIcon, CircleQuestionMarkIcon, EllipsisIcon, FileTextIcon, ListIcon, LockOpenIcon, MicIcon, PaperclipIcon, PencilIcon, RotateCcwIcon, RefreshCwIcon, ShieldCheckIcon, SquareIcon, TargetIcon } from "lucide-react";
 import type { DictationPhase } from "./useComposerDictation";
 import { modeApresPlan } from "./modeApresPlan";
+import { modeBeforePlan } from "../../lib/modeBeforePlan";
 import { MenuChevron, MenuRadio, MenuStar, MenuSwitch, MenuTitle } from "./composerMenuParts";
 
 /** Signe du mode de permission — même icône dans le déclencheur et dans le
@@ -112,7 +115,10 @@ export function ComposerControls(p: {
   fastMode: boolean;
   setFastMode: (v: boolean) => void;
   permissionMode: string;
-  setPermissionMode: React.Dispatch<React.SetStateAction<string>>;
+  choosePermissionMode: (mode: string) => void;
+  /** Ce que la personne a permis pour tout ce chat, et de quoi le retirer. */
+  permissionGrants?: PermissionGrants;
+  forgetGrant?: (grant: GrantId) => void;
   plusOpen: boolean;
   setPlusOpen: React.Dispatch<React.SetStateAction<boolean>>;
   menuOpen: boolean;
@@ -138,7 +144,7 @@ export function ComposerControls(p: {
   disabled: boolean;
   workingSince: number | null;
   onStop: () => void;
-  onSubmit: (prompt: string, provider: string, model: string, effort: string, permissionMode: string, mode: "steer" | "queue", fastMode: boolean) => void;
+  onSubmit: (prompt: string, provider: string, model: string, effort: string, permissionMode: string, mode: "steer" | "queue", fastMode: boolean) => boolean | void;
   followUpMode: FollowUpMode;
   onGoal?: (action: "set" | "clear", objective?: string, status?: "active" | "paused") => void;
   defaults: {
@@ -161,12 +167,12 @@ export function ComposerControls(p: {
   onOuvrirReglagesConsignes: (section?: string) => void;
   /** Noyau Python persistant du fil (chantier 5) ; absent sans fil actif. */
   kernel?: { on: boolean };
-  /** Fil affiché (projet:fil) : le mode d'avant Plan est mémorisé par fil. */
+  /** Champ affiché (`composerDraftKey`) : le mode d'avant Plan est le sien. */
   scopeKey?: string;
 }) {
   const {
     provider, model, setModel, effort, setEffort, fastMode, setFastMode,
-    permissionMode, setPermissionMode, plusOpen, setPlusOpen, menuOpen, setMenuOpen,
+    permissionMode, choosePermissionMode, plusOpen, setPlusOpen, menuOpen, setMenuOpen,
     effortOpen, setEffortOpen,
     setGoalOpen, attachFiles, providerInfo, resolvedModelId, autoReasoningLabel,
     levelsFor, effortFor, modelsFor, sortByFav, modelLabel, modelButtonLabel,
@@ -181,24 +187,13 @@ export function ComposerControls(p: {
     : PERMISSION_MODES.map((m) => m.id);
   // seuls les modes connus du front sont listés, dans l'ordre UI existant
   const permissionOptions = PERMISSION_MODES.filter((m) => allowedPermissionModes.includes(m.id));
-  // Dernier mode hors Plan, quel que soit le chemin d'entrée en Plan (menu +,
-  // sélecteur, /plan) : c'est lui que l'entrée « Mode plan » rend en sortie.
-  // Mémorisé PAR FIL : le composer survit à un changement de fil, et le mode
-  // d'un autre fil ne doit pas ressortir ici. Au rendu où le fil change, le
-  // mode affiché est encore celui de l'ancien fil (Chat l'hydrate dans un
-  // effet, qui court APRÈS celui-ci) : on n'enregistre rien à ce rendu-là.
-  // Sans dépendances : le rendu suivant enregistre le mode hydraté, même
-  // quand il est égal à celui de l'ancien fil.
-  const modeAvantPlan = useRef<Map<string, string>>(new Map());
-  const filCourant = p.scopeKey ?? "";
-  const filVu = useRef(filCourant);
+  // Les accords du chat se lisent sous les modes : chargés dès qu'il y en a, pour
+  // que le menu s'ouvre d'emblée à sa taille.
+  const [Grants, setGrants] = useState<typeof ChatGrants | null>(null);
+  const hasGrants = !!p.permissionGrants;
   useEffect(() => {
-    if (filVu.current !== filCourant) {
-      filVu.current = filCourant;
-      return;
-    }
-    if (permissionMode !== "plan") modeAvantPlan.current.set(filCourant, permissionMode);
-  });
+    if (hasGrants) void import("./ChatGrants").then((module) => setGrants(() => module.default));
+  }, [hasGrants]);
   const goalsSupported = caps ? caps.goals === true : provider === "codex";
   const activeProviderInfo = providerInfo();
   const effortTitle = activeProviderInfo?.kind === "api" ? t("chat.thinking") : t("chat.effort");
@@ -374,7 +369,7 @@ export function ComposerControls(p: {
       triggerIcon={<PermissionIcon mode={permissionMode} />}
       title={`${t("settings.permission-default")} · ${permissionName(permissionMode)}`}
       value={permissionMode}
-      onChange={setPermissionMode}
+      onChange={choosePermissionMode}
       options={permissionOptions.map((m) => ({
         value: m.id,
         label: t(m.labelKey),
@@ -385,6 +380,9 @@ export function ComposerControls(p: {
         // déclencheur et dans le menu (App.css, .perm-icon)
         icon: <span className="perm-icon"><PermissionIcon mode={m.id} /></span>,
       }))}
+      footer={Grants && p.permissionGrants && p.forgetGrant
+        ? <Grants grants={p.permissionGrants} provider={provider} onForget={p.forgetGrant} />
+        : null}
     />
   ) : null;
   const ringNode = p.usage ? (
@@ -498,8 +496,8 @@ export function ComposerControls(p: {
                     keepOpen: false,
                     className: "mp-item cm-switch-row",
                     label: <><ListIcon size={14} /><span>{t("permission.plan")}</span><MenuSwitch /></>,
-                    onSelect: () => setPermissionMode(permissionMode === "plan"
-                      ? modeApresPlan(modeAvantPlan.current.get(filCourant), allowedPermissionModes, p.defaults.defaultPermissionMode)
+                    onSelect: () => choosePermissionMode(permissionMode === "plan"
+                      ? modeApresPlan(modeBeforePlan(p.scopeKey ?? ""), allowedPermissionModes, p.defaults.defaultPermissionMode)
                       : "plan"),
                   }] : []),
                   {

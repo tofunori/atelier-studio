@@ -7,7 +7,7 @@ const limits = (data: Extract<ProviderUsage, { kind: "limits" }>["data"]): Provi
 
 it("donne à chaque fenêtre sa durée : celle du fournisseur, sinon sa place", () => {
   expect(quotaWindows(limits({ primary: { used_percent: 12 }, secondary: { used_percent: 40 } })).map((w) => w.minutes)).toEqual([300, 10_080]);
-  // Grok n'a qu'une fenêtre, d'une semaine, rangée à la première place
+  // un abonnement n'a parfois qu'une fenêtre, d'une semaine, rangée à la première place
   expect(quotaWindows(limits({ primary: { used_percent: 12, window_minutes: 10_080 }, secondary: null }))).toHaveLength(1);
   expect(quotaWindows(limits({ primary: { used_percent: 12, window_minutes: 10_080 }, secondary: null }))[0].minutes).toBe(10_080);
   expect(quotaWindows({ kind: "ledger" })).toEqual([]);

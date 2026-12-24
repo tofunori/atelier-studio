@@ -1,124 +1,140 @@
 //! Codex provider via `codex app-server` JSON-RPC (plan 033 Porte 7).
 
-use crate::codex_parse::{answer_from_interaction, map_turn_notification, TurnMapState};
-use crate::codex_rpc::{CodexAppServer, ThreadConnection};
+use crate::codex_parse::answer_from_interaction;
+use crate::codex_rpc::{CodexAppServer, NotifHandler, ThreadConnection};
+use crate::codex_session::jusqu_ici;
+use crate::codex_turn::{pause_goal, verrou, ActiveTurn, ActiveTurns, Goals, Turn, SUITE};
+use crate::cut::{Cut, Fork, Resume};
+use crate::failure_text::{exited, working_dir};
 use crate::traits::{
     prompts_reformulation_with_options, Provider, ProviderCaps, ReviewError, ReviewRequest,
-    ReviewResponse, RewriteOptions, SendMode, SendRequest, SendResult, REVIEW_ANNOTATIONS_SERVER,
+    ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_SERVER,
     REVIEW_PROVIDER_TIMEOUT, REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::oneshot;
 use std::time::Duration;
 
-#[derive(Clone)]
-struct ActiveTurn {
-    codex_id: String,
-    turn_id: Option<String>,
-}
+type NativeSink = Arc<dyn Fn(String, Value) + Send + Sync>;
 
 pub struct CodexProvider {
     server: Arc<CodexAppServer>,
     /// Sync mutex: updated from notification callback + async interrupt.
-    active: Arc<StdMutex<HashMap<String, ActiveTurn>>>,
+    active: ActiveTurns,
     /// codex_id → dernier modèle posé via `thread/settings/update`. Évite de
     /// répéter l'update quand la sélection n'a pas changé.
     settled_models: Arc<StdMutex<HashMap<String, String>>>,
+    goals: Goals,
     goal_owners: Arc<StdMutex<HashMap<String, String>>>,
+    sink: Arc<StdMutex<Option<NativeSink>>>,
     idle: Duration,
     stop_wait: Duration,
+    suite: Duration,
 }
 
 /// Owns cleanup even when the caller drops `send` before its normal return.
 struct TurnScope {
     connection: ThreadConnection,
-    active: Arc<StdMutex<HashMap<String, ActiveTurn>>>,
-    thread_id: String,
-    finished: Arc<AtomicBool>,
+    turn: Arc<Turn>,
     released: bool,
 }
 impl Drop for TurnScope {
     fn drop(&mut self) {
-        self.finished.store(true, Ordering::SeqCst);
-        let turn = self.active.lock().ok().and_then(|mut a| a.remove(&self.thread_id));
+        let native = self.turn.close();
         if !self.released {
-            self.connection.interrupt_on_drop(turn.and_then(|t| t.turn_id));
+            self.connection.interrupt_on_drop(native);
         }
-    }
-}
-
-async fn cancellation_requested(probe: &Arc<dyn Fn() -> bool + Send + Sync>) {
-    loop {
-        if probe() { return; }
-        tokio::time::sleep(Duration::from_millis(80)).await;
     }
 }
 
 impl CodexProvider {
     pub fn new() -> Option<Self> {
         let present = crate::codex_rpc::CodexAppServer::find_bin().is_some();
-        if !present {
-            return None;
-        }
-        Some(Self {
-            server: Arc::new(CodexAppServer::new()),
-            active: Arc::new(StdMutex::new(HashMap::new())),
-            settled_models: Arc::new(StdMutex::new(HashMap::new())),
-            goal_owners: Arc::default(),
-            idle: crate::turn_idle::idle_from_env_or(900),
-            stop_wait: Duration::from_secs(5),
-        })
+        present.then(Self::default)
     }
 
-    async fn run_native_review(&self, codex_id: &str) -> Result<Value, String> {
-        let (tx, rx) = oneshot::channel::<String>();
-        let tx = Arc::new(StdMutex::new(Some(tx)));
-        let tx_handler = Arc::clone(&tx);
-        let handler = Arc::new(move |method: &str, params: &Value| {
-            if method != "item/completed" {
-                return;
-            }
-            let item = params.get("item").unwrap_or(&Value::Null);
-            if item.get("type").and_then(Value::as_str) != Some("exitedReviewMode") {
-                return;
-            }
-            let review = item
-                .get("review")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if let Ok(mut slot) = tx_handler.lock() {
-                if let Some(sender) = slot.take() {
-                    let _ = sender.send(review);
+    #[cfg(test)]
+    pub(crate) fn with_bin(bin: std::path::PathBuf) -> Self {
+        let court = Duration::from_millis(200);
+        Self::with_server(CodexAppServer::for_test(bin, Duration::from_secs(5)), court, court, court)
+    }
+
+    fn with_server(server: CodexAppServer, idle: Duration, stop_wait: Duration, suite: Duration) -> Self {
+        let provider = Self {
+            server: Arc::new(server),
+            active: Arc::default(),
+            settled_models: Arc::default(),
+            goals: Goals::default(),
+            goal_owners: Arc::default(),
+            sink: Arc::default(),
+            idle, stop_wait, suite,
+        };
+        provider.watch_sessions();
+        provider
+    }
+
+    /// Un objectif vit avec sa session, pas avec un tour : Codex le dit quand
+    /// aucun ne travaille, et commence des tours sans qu'on les demande.
+    fn watch_sessions(&self) {
+        let (goals, owners, sink) = (self.goals.clone(), self.goal_owners.clone(), self.sink.clone());
+        self.server.set_observer(Arc::new(move |method, params| {
+            let Some(id) = params.get("threadId").or_else(|| params.pointer("/thread/id")).and_then(Value::as_str) else { return false };
+            let event = if method == "turn/started" {
+                json!({"kind":"native_turn", "__nativeSessionId":id, "objective":goals.objective(id)})
+            } else {
+                let goal = params.get("goal").filter(|_| method != "thread/goal/cleared").cloned().unwrap_or(Value::Null);
+                goals.note(id, &goal);
+                json!({"kind":"goal", "__nativeSessionId":id, "__relu":params["relu"] == true, "cleared":goal.is_null(), "goal":goal})
+            };
+            let owner = owners.lock().unwrap().get(id).cloned();
+            let sink = sink.lock().unwrap().clone();
+            let (Some(owner), Some(sink)) = (owner, sink) else { return false };
+            sink(owner, event);
+            true
+        }));
+    }
+
+    /// À quelle conversation d'Atelier la session appartient. Codex peut y
+    /// travailler seul dès qu'elle s'ouvre : on le note avant.
+    fn attribuer(&self, session: &str, thread_id: &str) {
+        let mut owners = self.goal_owners.lock().unwrap();
+        owners.retain(|_, owner| owner != thread_id);
+        owners.insert(session.to_string(), thread_id.to_string());
+    }
+
+    /// Suit une session ouverte jusqu'à la fin de la réponse. `depart` ouvre un
+    /// tour ; sans lui, Codex en a déjà commencé un.
+    async fn mener(&self, req: SendRequest, session: String, connection: ThreadConnection, depart: Option<Value>) -> SendResult {
+        let mode = req.permission_mode.as_deref();
+        connection.grant_all(full_access(mode));
+        let plan = mode == Some("plan") && depart.is_some();
+        let turn = Arc::new(Turn::new(&req, &session, plan, self.active.clone(), self.goals.clone(), self.suite));
+        if let Some(relay) = req.on_interaction.clone() {
+            let human_activity = turn.activity.clone();
+            let root = req.project_root.clone();
+            let request_handler = Arc::new(move |method: String, mut params: Value| {
+                let relay = Arc::clone(&relay);
+                let wait = human_activity.wait_for_human();
+                if params["changes"].is_array() {
+                    params["cwd"] = json!(root);
                 }
-            }
-        });
-        self.server.set_handler(codex_id, handler).await;
-        let started = self
-            .server
-            .request(
-                "review/start",
-                json!({
-                    "threadId": codex_id,
-                    "target": {"type": "uncommittedChanges"},
-                    "delivery": "inline",
-                }),
-            )
-            .await;
-        if let Err(error) = started {
-            self.server.clear_handler(codex_id).await;
-            return Err(error);
+                Box::pin(async move {
+                    let _wait = wait;
+                    let response = relay(method.clone(), params.clone()).await;
+                    answer_from_interaction(&method, &params, response.as_ref())
+                })
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>>
+            });
+            connection.set_request_handler(request_handler);
         }
-        let review = tokio::time::timeout(std::time::Duration::from_secs(600), rx).await;
-        self.server.clear_handler(codex_id).await;
-        let review = review
-            .map_err(|_| "review Codex: délai dépassé".to_string())?
-            .map_err(|_| "review Codex annulée".to_string())?;
-        Ok(json!({"review": review}))
+        let mut scope = TurnScope { connection, turn, released: false };
+        let silence = std::cmp::min(self.idle, Duration::from_secs(15));
+        let (ok, error) = scope.turn.run(&scope.connection, depart, silence, self.stop_wait).await;
+        scope.released = true;
+        SendResult { session_id: Some(session), ok, error }
     }
 
     /// Relecture isolée (plan 080 A2), distincte de `review/start` qui ne
@@ -196,14 +212,7 @@ impl CodexProvider {
 
 impl Default for CodexProvider {
     fn default() -> Self {
-        Self {
-            server: Arc::new(CodexAppServer::new()),
-            active: Arc::new(StdMutex::new(HashMap::new())),
-            settled_models: Arc::new(StdMutex::new(HashMap::new())),
-            goal_owners: Arc::default(),
-            idle: crate::turn_idle::idle_from_env_or(900),
-            stop_wait: Duration::from_secs(5),
-        }
+        Self::with_server(CodexAppServer::new(), crate::turn_idle::idle_from_env_or(900), Duration::from_secs(5), SUITE)
     }
 }
 
@@ -253,15 +262,23 @@ fn review_preamble(req: &ReviewRequest) -> String {
 /// catalogue app-server : `{id: "priority", name: "Fast"}`).
 pub const CODEX_PRIORITY_TIER: &str = "priority";
 
-fn codex_safety(permission_mode: Option<&str>) -> (&'static str, &'static str) {
+fn full_access(mode: Option<&str>) -> bool {
+    mode == Some("bypassPermissions")
+}
+
+fn codex_safety(permission_mode: Option<&str>) -> (&'static str, Value) {
     match permission_mode {
-        Some("bypassPermissions") => ("danger-full-access", "never"),
+        Some("bypassPermissions") => ("danger-full-access", json!("never")),
         // « auto » est propre à Claude ; un réglage par défaut « Auto » qui
         // atteint Codex vaut son plus proche voisin, « Éditions auto ».
-        Some("acceptEdits") | Some("auto") => ("workspace-write", "on-request"),
-        Some("default") => ("workspace-write", "untrusted"),
-        Some("plan") => ("read-only", "never"),
-        _ => ("read-only", "on-request"),
+        Some("acceptEdits") | Some("auto") => ("workspace-write", json!("on-request")),
+        Some("default") => ("workspace-write", json!("untrusted")),
+        // Comme `never`, sauf pour les outils MCP : il les refuserait tous.
+        Some("plan") => ("read-only", json!({"granular": {
+            "sandbox_approval": false, "rules": false, "skill_approval": false,
+            "request_permissions": false, "mcp_elicitations": true,
+        }})),
+        _ => ("read-only", json!("on-request")),
     }
 }
 
@@ -425,9 +442,7 @@ async fn resolve_plan_mode(server: &CodexAppServer) -> Option<Value> {
 /// Items d'entrée d'un tour codex. Prend la requête entière (et non
 /// `prompt` + `inputs`) pour que la consigne du fil ne puisse pas être
 /// oubliée sur l'un des quatre sites d'appel : le compilateur l'impose.
-fn build_input(req: &SendRequest) -> Value {
-    let prompt = req.prompt.as_str();
-    let inputs = req.inputs.as_deref();
+fn build_input(prompt: &str, inputs: Option<&[Value]>, consigne: Option<&str>) -> Value {
     let clean = inputs
         .unwrap_or_default()
         .iter()
@@ -464,12 +479,7 @@ fn build_input(req: &SendRequest) -> Value {
     };
     // codex n'a pas d'équivalent d'`--append-system-prompt` : la consigne
     // voyage en tête des items, balisée pour rester lisible dans le rollout.
-    if let Some(texte) = req
-        .consigne
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    {
+    if let Some(texte) = consigne.map(str::trim).filter(|c| !c.is_empty()) {
         items.insert(
             0,
             json!({
@@ -684,9 +694,16 @@ fn steer_turn_reel(err: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-/// Refus de `turn/steer` qui ne doivent PAS devenir un tour normal : le tour
-/// en vol est une revue ou une compaction, en démarrer un second le
-/// doublerait. Messages relevés en direct sur codex 0.149.0 — le serveur ne
+/// Codex n'a plus cette conversation (rollout effacé ou abîmé, autre machine), ou
+/// plus le tour où l'arrêter. Le texte est la seule marque : le code est celui de
+/// toute requête refusée.
+fn introuvable(err: &str, id: &str) -> bool {
+    let absences = ["no rollout found for thread id", "thread not loaded", "failed to read thread", "turn not found"];
+    absences.iter().any(|absence| err.contains(absence)) && err.contains(id)
+}
+
+/// Refus de `turn/steer` qui valent pour tout le tour en vol : c'est une revue
+/// ou une compaction. Messages relevés en direct sur codex 0.149.0 — le serveur ne
 /// renvoie qu'un texte nu (code -32600), sans `data` structuré.
 fn steer_refus_definitif(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
@@ -694,13 +711,12 @@ fn steer_refus_definitif(err: &str) -> bool {
         || e.contains("cannot steer a compact turn")
         || e.contains("notsteerable")
         || e.contains("not-steerable")
-        // refus AVEC tour actif, relevé dans le binaire : lui aussi doublerait
-        // le tour en vol si on retombait en tour normal
+        // refus avec tour actif, relevé dans le binaire
         || e.contains("different output schema")
         || e.contains("not steerable")
 }
 
-/// Options d'ouverture d'une COMMANDE NATIVE (compact, goalSet, review…).
+/// Options d'ouverture d'une COMMANDE NATIVE (compact, goalSet…).
 /// Portent la config MCP quand l'appelant la fournit : l'app-server applique
 /// `config.mcp_servers` UNIQUEMENT à la PREMIÈRE ouverture d'une session —
 /// tout resume ultérieur avec config est accepté puis ignoré (sondes du
@@ -708,11 +724,14 @@ fn steer_refus_definitif(err: &str) -> bool {
 /// tour : sans config ici,
 /// la session naît sans serveurs MCP et aucun tour ne peut plus les lui
 /// donner. `thread/settings/update` ne guérit pas non plus (sondé).
-fn native_open_opts(cwd: &str, sandbox: &str, params: &Value) -> Value {
+fn native_open_opts(cwd: &str, params: &Value) -> Value {
+    // Un objectif fait travailler Codex tout seul : il garde les droits choisis
+    // pour la conversation.
+    let (sandbox, approval) = codex_safety(params.get("permissionMode").and_then(Value::as_str));
     let mut opts = json!({
         "cwd": if cwd.is_empty() { Value::Null } else { json!(cwd) },
         "sandbox": sandbox,
-        "approvalPolicy": "never",
+        "approvalPolicy": approval,
     });
     if let Some(m) = params.get("atelierMcp") {
         let (Some(command), Some(server_name)) = (
@@ -734,7 +753,7 @@ fn native_open_opts(cwd: &str, sandbox: &str, params: &Value) -> Value {
 }
 
 async fn open_thread(server: &CodexAppServer, session_id: Option<&str>, opts: Value) -> Result<String, String> {
-    open_thread_settings(server, session_id, opts).await.map(|(id, _)| id)
+    open_bound_thread(server, session_id, None, opts).await.map(|(id, ..)| id)
 }
 
 /// A new session id can reach the UI before Codex flushes session_meta.
@@ -757,24 +776,39 @@ async fn read_native_goal(server: &CodexAppServer, session_id: &str) -> Result<V
     unreachable!("last attempt always returns")
 }
 
-async fn open_thread_settings(server: &CodexAppServer, session_id: Option<&str>, mut opts: Value) -> Result<(String, Value), String> {
-    let method = if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
-        opts.as_object_mut().unwrap().insert("threadId".into(), json!(sid));
-        "thread/resume"
-    } else { "thread/start" };
-    let resp = server.request(method, opts).await?;
-    let id = resp.pointer("/thread/id").and_then(Value::as_str).or(session_id)
-        .ok_or_else(|| format!("{method} sans id"))?.to_string();
-    Ok((id, resp.get("sandbox").cloned().unwrap_or(Value::Null)))
+/// Ouvre une session, reprend celle-ci ou en fait une copie. À la reprise, Codex
+/// joindrait tout son historique : des mégaoctets à chaque message d'une longue
+/// conversation.
+fn opening(session_id: Option<&str>, fork: Option<&Fork>, mut opts: Value) -> (&'static str, Value) {
+    let Some(id) = session_id.filter(|id| !id.is_empty()) else { return ("thread/start", opts) };
+    opts["threadId"] = json!(id);
+    let Some(fork) = fork else {
+        opts["excludeTurns"] = json!(true);
+        return ("thread/resume", opts);
+    };
+    opts["lastTurnId"] = json!(fork.at);
+    // Sans cela, une copie n'a pas d'objectif. Il attend le prochain message.
+    opts["deferGoalContinuation"] = json!(fork.goal);
+    ("thread/fork", opts)
 }
 
-async fn open_bound_thread(server: &CodexAppServer, session_id: Option<&str>, mut opts: Value) -> Result<(String, Value, ThreadConnection), String> {
-    let method = if let Some(id) = session_id.filter(|id| !id.is_empty()) {
-        opts["threadId"] = json!(id);
-        "thread/resume"
-    } else { "thread/start" };
+async fn open_bound_thread(
+    server: &CodexAppServer,
+    session_id: Option<&str>,
+    fork: Option<&Fork>,
+    opts: Value,
+) -> Result<(String, Value, ThreadConnection), String> {
+    let (method, opts) = opening(session_id, fork, opts);
     let (response, connection) = server.open_thread(method, opts).await?;
-    let id = response["thread"]["id"].as_str().ok_or("thread sans id")?.to_string();
+    let thread = &response["thread"];
+    // Un Codex trop ancien ignore où s'arrêter : sa copie en garde trop.
+    if let Some(at) = fork.and_then(|fork| fork.at.as_deref()) {
+        let dernier = thread["turns"].as_array().and_then(|turns| turns.last());
+        if dernier.is_none_or(|turn| turn["id"] != at) {
+            return Err(format!("turn not found: {at}"));
+        }
+    }
+    let id = thread["id"].as_str().ok_or("thread sans id")?.to_string();
     Ok((id, response.get("sandbox").cloned().unwrap_or(Value::Null), connection))
 }
 
@@ -914,18 +948,8 @@ fn parse_codex_catalog(path: &std::path::Path) -> Vec<CodexCatalogModel> {
 #[async_trait]
 
 impl Provider for CodexProvider {
-    fn set_native_event_sink(&self, sink: Arc<dyn Fn(String, Value) + Send + Sync>) {
-        let owners = self.goal_owners.clone();
-        self.server.set_goal_observer(Arc::new(move |method, params| {
-            if let Some(id) = params.get("threadId").or_else(|| params.pointer("/thread/id")).and_then(Value::as_str) {
-                let goal = params.get("goal").cloned().unwrap_or(Value::Null);
-                let cleared = method == "thread/goal/cleared" || goal.is_null();
-                let owner = owners.lock().unwrap().get(id).cloned();
-                let Some(owner) = owner else { return; };
-                sink(owner, json!({"kind":"goal", "__nativeSessionId":id, "cleared":cleared,
-                    "goal":if cleared { Value::Null } else { goal }}));
-            }
-        }));
+    fn set_native_event_sink(&self, sink: NativeSink) {
+        *self.sink.lock().unwrap() = Some(sink);
     }
 
     fn id(&self) -> &str {
@@ -1021,154 +1045,83 @@ impl Provider for CodexProvider {
         }))
     }
 
-    async fn send(&self, req: SendRequest) -> SendResult {
-        if let Err(e) = self.server.ensure().await {
-            (req.on_event)(json!({"kind":"error","message": e}));
-            return SendResult {
-                session_id: req.session_id,
-                ok: false,
-                error: Some(e),
-            };
-        }
-
-        // Native steer
-        if req.mode == SendMode::Steer {
-            let snap = self
-                .active
-                .lock()
-                .ok()
-                .and_then(|g| g.get(&req.thread_id).cloned());
-            if let Some(t) = snap {
-                if let Some(turn_id) = t.turn_id {
-                    match self
-                        .server
-                        .request(
-                            "turn/steer",
-                            json!({
-                                "threadId": t.codex_id,
-                                "input": build_input(&req),
-                                "expectedTurnId": turn_id,
-                            }),
-                        )
-                        .await
-                    {
-                        Ok(_) => {
-                            (req.on_event)(json!({"kind":"tool","name":"__steered"}));
-                            return SendResult {
-                                session_id: Some(t.codex_id),
-                                ok: true,
-                                error: None,
-                            };
-                        }
-                        // Identifiant périmé : le tour a changé d'id entre notre
-                        // lecture et l'appel. Le serveur nous donne le bon —
-                        // on réessaie UNE fois, comme le ferait le CLI.
-                        Err(ref e) if steer_turn_reel(e).is_some() => {
-                            let reel = steer_turn_reel(e).unwrap();
-                            if self
-                                .server
-                                .request(
-                                    "turn/steer",
-                                    json!({
-                                        "threadId": t.codex_id,
-                                        "input": build_input(&req),
-                                        "expectedTurnId": reel,
-                                    }),
-                                )
-                                .await
-                                .is_ok()
-                            {
-                                (req.on_event)(json!({"kind":"tool","name":"__steered"}));
-                                return SendResult {
-                                    session_id: Some(t.codex_id),
-                                    ok: true,
-                                    error: None,
-                                };
-                            }
-                            eprintln!("codex: réessai de steer refusé — repli en tour normal");
-                        }
-                        // Un tour de revue ou de compaction n'est JAMAIS
-                        // infléchissable, et enchaîner un tour normal en
-                        // démarrerait un second en parallèle. Le protocole a
-                        // exactement la primitive qu'il faut : `thread/queue/add`
-                        // (paramètres sondés le 2026-08-29 : threadId, input,
-                        // clientUserMessageId). Le message attend son tour au
-                        // lieu d'être perdu OU de doubler celui en vol.
-                        //
-                        // On n'émet PAS d'event `error` ici : la pompe le
-                        // traiterait comme terminal et marquerait Done le tour
-                        // qui tourne encore côté codex.
-                        Err(e) if steer_refus_definitif(&e) => {
-                            let queued = self
-                                .server
-                                .request(
-                                    "thread/queue/add",
-                                    json!({
-                                        "threadId": t.codex_id,
-                                        "input": build_input(&req),
-                                        "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
-                                    }),
-                                )
-                                .await;
-                            match queued {
-                                Ok(_) => {
-                                    (req.on_event)(json!({"kind":"tool","name":"__queued"}));
-                                    return SendResult {
-                                        session_id: Some(t.codex_id),
-                                        ok: true,
-                                        error: None,
-                                    };
-                                }
-                                Err(qe) => {
-                                    eprintln!("codex: mise en file refusée ({qe})");
-                                    (req.on_event)(json!({"kind":"error","message": e}));
-                                    return SendResult {
-                                        session_id: Some(t.codex_id),
-                                        ok: false,
-                                        error: Some(e),
-                                    };
-                                }
-                            }
-                        }
-                        // Les autres refus (« no active turn to steer » : le tour
-                        // s'est terminé entre-temps) deviennent un tour normal
-                        // plutôt que de perdre le message — même choix que grok.
-                        Err(e) => {
-                            eprintln!("codex: steer refusé ({e}) — repli en tour normal");
+    async fn steer(&self, req: &SteerRequest) -> SteerOutcome {
+        let tour = self
+            .active
+            .lock()
+            .ok()
+            .and_then(|tours| tours.get(&req.thread_id).cloned());
+        // Tant que `turn/start` n'a pas répondu, le tour n'a pas d'identifiant.
+        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu), on_event, lectures, .. }) = tour else {
+            return SteerOutcome::NoTurn;
+        };
+        let input = build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref());
+        verrou(&lectures).donne(&req.message_id);
+        let refuse = |raison| {
+            verrou(&lectures).reprend(&req.message_id);
+            raison
+        };
+        loop {
+            let refus = match self
+                .server
+                .request(
+                    "turn/steer",
+                    json!({"threadId": codex_id, "clientUserMessageId": req.message_id, "input": input, "expectedTurnId": attendu}),
+                )
+                .await
+            {
+                Ok(_) => {
+                    if let Some(objectif) = req.goal.as_deref().map(|objectif| self.goals.announce(&codex_id, objectif)) {
+                        if let Err(refus) = self.server.request("thread/goal/set", objectif.params.clone()).await {
+                            on_event(self.goals.refused(objectif, &refus));
                         }
                     }
+                    return SteerOutcome::Taken;
+                }
+                Err(refus) => refus,
+            };
+            match steer_turn_reel(&refus) {
+                // Identifiant périmé : le serveur donne le bon, on réessaie
+                // avec lui, comme le ferait le CLI.
+                Some(reel) if reel != attendu => attendu = reel,
+                _ if steer_refus_definitif(&refus) => return refuse(SteerOutcome::Closed),
+                _ => {
+                    eprintln!("[codex] message non pris en route : {refus}");
+                    return refuse(SteerOutcome::NoTurn);
                 }
             }
         }
+    }
 
-        let opts = thread_opts(&req);
-        let (codex_id, actual_sandbox, connection) = match open_bound_thread(&self.server, req.session_id.as_deref(), opts).await {
+    async fn send(&self, req: SendRequest) -> SendResult {
+        let pret = match working_dir(&req.project_root).await {
+            Ok(_) => self.server.ensure().await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = pret {
+            return req.refuse(e);
+        }
+
+        let (session, fork) = (req.session_id.as_deref(), req.fork.as_ref());
+        // La session qu'on copie reste à qui elle est.
+        if let Some(session) = session.filter(|_| fork.is_none()) {
+            self.attribuer(session, &req.thread_id);
+        }
+        let ouverte = open_bound_thread(&self.server, session, fork, thread_opts(&req)).await;
+        let (codex_id, actual_sandbox, connection) = match ouverte {
             Ok(result) => result,
             Err(e) => {
-                (req.on_event)(json!({"kind":"error","message": e}));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some(e),
-                };
+                let point = fork.and_then(|fork| fork.at.as_deref());
+                if session.into_iter().chain(point).any(|id| introuvable(&e, id)) {
+                    return SendResult::session_gone(session.unwrap_or_default());
+                }
+                return req.refuse(e);
             }
         };
-        if let Some(bind) = req.on_session_opened.as_ref() {
-            if let Err(error) = bind(codex_id.clone()).await {
-                let message = format!("Session Codex ouverte mais liaison Atelier non sauvegardée: {error}");
-                (req.on_event)(json!({"kind":"error","message":message}));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some(message),
-                };
-            }
+        if let Err(message) = req.lier_session(&codex_id).await {
+            return req.refuse(message);
         }
-        {
-            let mut owners = self.goal_owners.lock().unwrap();
-            owners.retain(|_, owner| owner != &req.thread_id);
-            owners.insert(codex_id.clone(), req.thread_id.clone());
-        }
+        self.attribuer(&codex_id, &req.thread_id);
         // Switch de modèle « à la codex » : poser le modèle sur le thread
         // AVANT le tour (thread/settings/update, capability experimentalApi).
         // C'est ce qui déclenche l'auto-compaction quand l'historique dépasse
@@ -1202,134 +1155,15 @@ impl Provider for CodexProvider {
             }
         }
 
-        let (sandbox, _) = codex_safety(req.permission_mode.as_deref());
-        connection.set_sandbox(sandbox);
-        let activity = crate::turn_idle::TurnActivity::new();
-        if let Some(relay) = req.on_interaction.clone() {
-            let human_activity = activity.clone();
-            let request_handler = Arc::new(move |method: String, params: Value| {
-                let relay = Arc::clone(&relay);
-                let wait = human_activity.wait_for_human();
-                Box::pin(async move {
-                    let _wait = wait;
-                    let response = relay(method.clone(), params.clone()).await;
-                    answer_from_interaction(&method, &params, response.as_ref())
-                })
-                    as std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>>
-            });
-            connection.set_request_handler(request_handler);
-        }
-
-        if let Ok(mut a) = self.active.lock() {
-            a.insert(
-                req.thread_id.clone(),
-                ActiveTurn {
-                    codex_id: codex_id.clone(),
-                    turn_id: None,
-                },
-            );
-        }
-
-        let (done_tx, mut done_rx) = oneshot::channel::<(bool, Option<String>)>();
-        let done_slot = Arc::new(StdMutex::new(Some(done_tx)));
-        let finished = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stopped_handler = Arc::clone(&stopped);
-        let mut scope = TurnScope {
-            connection, active: Arc::clone(&self.active), thread_id: req.thread_id.clone(),
-            finished: Arc::clone(&finished), released: false,
-        };
-        let map_state = Arc::new(StdMutex::new(TurnMapState::default()));
-        let on_event = Arc::clone(&req.on_event);
-        let active = Arc::clone(&self.active);
-        let thread_id = req.thread_id.clone();
-        let codex_for_h = codex_id.clone();
-        let finished2 = Arc::clone(&finished);
-        let done_slot2 = Arc::clone(&done_slot);
-        // Signe de vie du CLI : toute notification, y compris les deltas de
-        // sortie et de raisonnement, repousse le filet anti-figé (turn_idle).
-        let activity_handler = activity.clone();
-        let map_for_recovery = map_state.clone();
-        let (completion_hint, completion_hints) = tokio::sync::watch::channel(None);
-
-        let handler: Arc<dyn Fn(&str, &Value) + Send + Sync> = Arc::new(move |method, params| {
-            if params["__transportFailure"] != true {
-                let expected = map_state.lock().ok().and_then(|state| state.native_turn_id.clone());
-                if method == "codex/event/task_complete" {
-                    if let Some(id) = crate::codex_supervision::legacy_completion_turn(params, &codex_for_h, expected.as_deref()) {
-                        // Duplicate hints must not postpone the original deadline.
-                        if completion_hint.borrow().is_none() {
-                            completion_hint.send_replace(Some((id.to_string(), tokio::time::Instant::now() + Duration::from_millis(750), params.pointer("/msg/last_agent_message").and_then(Value::as_str).map(str::to_string))));
-                        }
-                    }
-                    return;
-                }
-                if let (Some(expected), Some(actual)) = (expected.as_deref(), crate::codex_supervision::notification_turn_id(params)) {
-                    if expected != actual { return; }
-                }
-            }
-            if method == "turn/completed" && params["__transportFailure"] != true { stopped_handler.store(true, Ordering::SeqCst); }
-            if finished2.load(Ordering::SeqCst) { return; }
-            activity_handler.bump();
-            if method == "turn/started" {
-                if let Some(tid) = params.pointer("/turn/id").and_then(|v| v.as_str()) {
-                    if let Ok(mut a) = active.lock() {
-                        a.insert(
-                            thread_id.clone(),
-                            ActiveTurn {
-                                codex_id: codex_for_h.clone(),
-                                turn_id: Some(tid.to_string()),
-                            },
-                        );
-                    }
-                }
-            }
-            let events = {
-                let Ok(mut st) = map_state.lock() else {
-                    return;
-                };
-                map_turn_notification(method, params, &mut st)
-            };
-            for ev in events {
-                let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                if kind == "done" || kind == "error" {
-                    if finished2.swap(true, Ordering::SeqCst) {
-                        continue;
-                    }
-                    let ok =
-                        kind == "done" && ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let err = if ok {
-                        None
-                    } else {
-                        Some(
-                            ev.get("result")
-                                .or_else(|| ev.get("message"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("échec")
-                                .to_string(),
-                        )
-                    };
-                    on_event(ev);
-                    // complete oneshot from sync context
-                    if let Ok(mut slot) = done_slot2.lock() {
-                        if let Some(tx) = slot.take() {
-                            let _ = tx.send((ok, err));
-                        }
-                    }
-                } else {
-                    on_event(ev);
-                }
-            }
-        });
-
-        scope.connection.set_handler(handler.clone());
-
         let mut turn_params = json!({
             "threadId": codex_id,
-            "input": build_input(&req),
+            "input": build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref()),
             "sandboxPolicy": folder_sandbox(&req, &actual_sandbox),
             "approvalPolicy": codex_safety(req.permission_mode.as_deref()).1,
         });
+        if let Some(id) = &req.message_id {
+            turn_params["clientUserMessageId"] = json!(id);
+        }
         turn_params
             .as_object_mut()
             .unwrap()
@@ -1342,166 +1176,80 @@ impl Provider for CodexProvider {
                     .insert("collaborationMode".into(), plan_mode);
             }
         }
-        // Cancellation is a branch of this future, so no watcher survives it.
-        // It also covers a turn accepted without a turn/start RPC reply.
-        let started = tokio::select! {
-            biased;
-            response = scope.connection.request("turn/start", turn_params) => response,
-            _ = cancellation_requested(&req.is_cancelled) => Err("annulation demandée".into()),
-        };
-        if let Ok(response) = &started {
-            if let Some(turn_id) = response.pointer("/turn/id").and_then(Value::as_str) {
-                if let Ok(mut active) = self.active.lock() {
-                    if let Some(turn) = active.get_mut(&req.thread_id) { turn.turn_id = Some(turn_id.into()); }
-                }
-                if let Ok(mut map) = map_for_recovery.lock() {
-                    map.native_turn_id = Some(turn_id.into());
-                }
-            }
-        }
-        let result = match started {
-            Err(error) => (false, Some(error)),
-            Ok(_) => tokio::select! {
-                biased;
-                _ = crate::codex_supervision::recover_legacy_completion(completion_hints, &scope.connection, &codex_id, &map_for_recovery, handler.clone()) => {
-                    done_rx.await.unwrap_or((false, Some("connexion Codex fermée".into())))
-                },
-                _ = crate::codex_supervision::reconcile_native_turn(
-                    &scope.connection,
-                    &codex_id,
-                    &map_for_recovery,
-                    &activity,
-                    std::cmp::min(self.idle, Duration::from_secs(15)),
-                    handler.clone(),
-                    req.on_event.clone(),
-                ) => {
-                    done_rx.await.unwrap_or((false, Some("connexion Codex fermée".into())))
-                },
-                result = &mut done_rx => match result {
-                    Ok(result) => result,
-                    Err(_) => (false, Some("connexion Codex fermée".into())),
-                },
-                _ = cancellation_requested(&req.is_cancelled) => (false, Some("annulation demandée".into())),
-            },
-        };
-        let local_stop = !result.0 && !stopped.load(Ordering::SeqCst);
-        let report_local_stop = local_stop && !finished.swap(true, Ordering::SeqCst);
-        let result = if local_stop {
-            let turn_id = self.active.lock().ok()
-                .and_then(|a| a.get(&req.thread_id).and_then(|t| t.turn_id.clone()));
-            {
-                let wait_stopped = async {
-                    while !stopped.load(Ordering::SeqCst) {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                };
-                tokio::pin!(wait_stopped);
-                let _ = tokio::time::timeout(self.stop_wait, async {
-                    tokio::select! {
-                        biased;
-                        _ = scope.connection.interrupt_turn(turn_id) => {
-                            (&mut wait_stopped).await;
-                        },
-                        _ = &mut wait_stopped => {},
-                    }
-                }).await;
-            }
-            let confirmation = if stopped.load(Ordering::SeqCst) { "arrêt confirmé" } else { "arrêt non confirmé" };
-            (false, Some(format!("{} — {confirmation}", result.1.unwrap_or_else(|| "échec Codex".into()))))
-        } else { result };
-        scope.released = true;
-        if report_local_stop || !finished.swap(true, Ordering::SeqCst) {
-            (req.on_event)(if result.0 {
-                json!({"kind":"done","ok":true,"result":""})
-            } else {
-                json!({"kind":"error","message":result.1.clone().unwrap_or_else(|| "session terminée".into())})
-            });
-        }
+        self.mener(req, codex_id, connection, Some(turn_params)).await
+    }
 
-        SendResult {
-            session_id: Some(codex_id),
-            ok: result.0,
-            error: result.1,
+    fn native_turn(&self, session: &str) -> bool {
+        self.server.attend(session)
+    }
+
+    fn make_way(&self, thread_id: &str) {
+        let Ok(mut tours) = self.active.lock() else { return };
+        if let Some(tour) = tours.get_mut(thread_id) {
+            tour.makes_way = true;
         }
+    }
+
+    async fn follow(&self, req: SendRequest) -> SendResult {
+        let session = req.session_id.clone().unwrap_or_default();
+        match self.server.rejoindre(&session) {
+            Some(connection) => self.mener(req, session, connection, None).await,
+            None => SendResult { session_id: req.session_id, ok: false, error: Some(exited("Codex", None, "")) },
+        }
+    }
+
+    async fn close(&self) {
+        self.server.close().await;
+    }
+
+    /// Codex garde jusqu'à la fin d'une réponse les droits où il l'a commencée.
+    /// Mais là où il demande, Atelier peut tout accepter : « Accès complet »
+    /// vaut alors tout de suite.
+    async fn set_permission_mode(&self, thread_id: &str, mode: &str) -> bool {
+        let tour = self.active.lock().ok().and_then(|tours| tours.get(thread_id).cloned());
+        let Some(ActiveTurn { codex_id, mode: depart, .. }) = tour else {
+            return false;
+        };
+        let (avant, voulu) = (codex_safety(depart.as_deref()), codex_safety(Some(mode)));
+        let demande = matches!(avant.1.as_str(), Some("untrusted" | "on-request"));
+        let complet = demande && full_access(Some(mode));
+        if demande {
+            self.server.grant_all(&codex_id, complet);
+        }
+        complet || avant == voulu
     }
 
     async fn interrupt(&self, thread_id: &str) -> bool {
-        let snap = self
-            .active
-            .lock()
-            .ok()
-            .and_then(|g| g.get(thread_id).cloned());
-        let Some(t) = snap else {
+        let tour = self.active.lock().ok().and_then(|tours| tours.get(thread_id).cloned());
+        let Some(ActiveTurn { codex_id, turn_id, .. }) = tour else {
             return false;
         };
-        let Some(turn_id) = t.turn_id else {
-            return false;
+        // Un objectif resté actif ferait repartir Codex au tour suivant.
+        let pause = async {
+            self.goals.is_active(&codex_id)
+                && self.server.request("thread/goal/set", pause_goal(&codex_id)).await.is_ok()
         };
-        self.server
-            .request(
-                "turn/interrupt",
-                json!({"threadId": t.codex_id, "turnId": turn_id}),
-            )
-            .await
-            .is_ok()
+        let arret = async {
+            match &turn_id {
+                Some(turn_id) => self.server.request("turn/interrupt", json!({"threadId": codex_id, "turnId": turn_id})).await.is_ok(),
+                None => false,
+            }
+        };
+        let (pause, arret) = tokio::join!(pause, arret);
+        pause || arret
     }
 
-    async fn rewind_session(
-        &self,
-        _thread_id: &str,
-        session_id: Option<&str>,
-        prompt_index: usize,
-        native_turn_id: Option<&str>,
-    ) -> Result<Value, String> {
-        let session_id = session_id.filter(|id| !id.is_empty())
-            .ok_or("Session Codex absente : modification impossible")?;
-        let history = self.server.request("thread/read", json!({
-            "threadId": session_id, "includeTurns": true,
-        })).await?;
-        let turns = history.pointer("/thread/turns").and_then(Value::as_array)
-            .ok_or("Historique Codex indisponible")?;
-        if turns.iter().any(|turn| turn["status"] == "inProgress") {
+    async fn session_until(&self, session_id: &str, cut: &Cut<'_>) -> Result<Option<Resume>, String> {
+        let session = self.server.request("thread/read", json!({"threadId": session_id, "includeTurns": true})).await;
+        let session = match session {
+            Err(refus) if introuvable(&refus, session_id) => return Ok(None),
+            session => session?,
+        };
+        let turns = session.pointer("/thread/turns").and_then(Value::as_array).ok_or("Historique Codex indisponible")?;
+        if !cut.branch && turns.iter().any(|turn| turn["status"] == "inProgress") {
             return Err("Codex répond encore : réessaie après son arrêt".into());
         }
-        let target = if let Some(native_id) = native_turn_id {
-            turns.iter().position(|turn| turn["id"] == native_id)
-        } else {
-            // Older journals have no native turn identity. Count actual user
-            // items, not turns: steering can add several prompts to one turn.
-            let mut seen = 0;
-            let mut target = None;
-            for (index, turn) in turns.iter().enumerate() {
-                let count = turn["items"].as_array().map(|items| items.iter()
-                    .filter(|item| item["type"] == "userMessage").count()).unwrap_or(0);
-                if count > 0 && seen == prompt_index { target = Some(index); break; }
-                seen += count;
-            }
-            target
-        }.ok_or("Message introuvable dans les tours Codex : historique conservé")?;
-        // `beforeTurnId` sait aussi forker AVANT le premier tour. L'ancien
-        // cas spécial utilisait `thread/start`, puis le renvoi immédiat faisait
-        // `thread/resume` avant que le nouveau rollout vide soit durable :
-        // `no rollout found`, puis `list_turns is not supported yet`.
-        //
-        // Un fork avant le tour cible garde la session originale intacte et
-        // produit un rollout complet, reprenable immédiatement, même lorsque
-        // son préfixe ne contient encore aucun tour.
-        let before = turns[target]["id"]
-            .as_str()
-            .ok_or("Identité du tour Codex absente")?;
-        let result = self.server.request("thread/fork", json!({
-            "threadId": session_id,
-            "beforeTurnId": before,
-        })).await?;
-        let new_id = result.pointer("/thread/id").and_then(Value::as_str)
-            .filter(|id| !id.is_empty() && *id != session_id)
-            .ok_or("Codex n'a pas créé la session corrigée")?;
-        let kept = result.pointer("/thread/turns").and_then(Value::as_array)
-            .ok_or("Historique de la session corrigée indisponible")?;
-        if kept.len() != target || kept.iter().zip(turns.iter()).any(|(a, b)| a["id"] != b["id"]) {
-            return Err("Codex n'a pas conservé les tours attendus : historique original conservé".into());
-        }
-        Ok(json!({"sessionId":new_id, "preservesContext":target > 0}))
+        Ok(jusqu_ici(session_id, turns, cut))
     }
 
     async fn reformuler_consigne(
@@ -1623,52 +1371,49 @@ impl Provider for CodexProvider {
             .get("projectRoot")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let sandbox = if name == "review" {
-            "read-only"
-        } else {
-            "danger-full-access"
-        };
         if name == "goalGet" {
             if let Some(owner) = params.get("threadId").and_then(Value::as_str) {
-                self.goal_owners.lock().unwrap().insert(session_id.to_string(), owner.to_string());
+                self.attribuer(session_id, owner);
             }
             return read_native_goal(&self.server, session_id).await;
         }
-        let codex_id = open_thread(
-            &self.server,
-            Some(session_id),
-            native_open_opts(cwd, sandbox, &params),
-        )
-        .await?;
+        // La copie qu'un message ferait, pour une commande qui vient avant lui.
+        if name == "fork" {
+            let fork = Fork { at: params["at"].as_str().map(str::to_string), goal: params["goal"] == true };
+            let (id, ..) = open_bound_thread(&self.server, Some(session_id), Some(&fork), native_open_opts(cwd, &params)).await?;
+            return Ok(json!({"sessionId": id}));
+        }
+        let mut args = json!({"threadId": session_id});
+        let method = match name {
+            "compact" => "thread/compact/start",
+            "goalClear" => "thread/goal/clear",
+            "goalSet" => {
+                args["origin"] = json!("user");
+                args["status"] = params.get("status").cloned().unwrap_or(json!("active"));
+                // Absents, Codex les garde ; nuls, il les efface.
+                for key in ["objective", "tokenBudget"] {
+                    if let Some(value) = params.get(key).filter(|value| !value.is_null()) {
+                        args[key] = value.clone();
+                    }
+                }
+                "thread/goal/set"
+            }
+            _ => return Err(format!("commande Codex inconnue: {name}")),
+        };
         if let Some(owner) = params.get("threadId").and_then(Value::as_str) {
-            self.goal_owners.lock().unwrap().insert(codex_id.clone(), owner.to_string());
+            self.attribuer(session_id, owner);
         }
-        match name {
-            "compact" => {
-                self.server
-                    .request("thread/compact/start", json!({"threadId": codex_id}))
-                    .await
-            }
-            "goalSet" => self
-                .server
-                .request(
-                    "thread/goal/set",
-                    json!({
-                        "threadId": codex_id,
-                        "objective": params.get("objective").cloned().unwrap_or(Value::Null),
-                        "status": params.get("status").cloned().unwrap_or(json!("active")),
-                        "tokenBudget": params.get("tokenBudget").cloned().unwrap_or(Value::Null),
-                    }),
-                )
-                .await,
-            "goalClear" => {
-                self.server
-                    .request("thread/goal/clear", json!({"threadId": codex_id}))
-                    .await
-            }
-            "review" => self.run_native_review(&codex_id).await,
-            _ => Err(format!("commande Codex inconnue: {name}")),
+        // Une session dont l'objectif est actif se remet au travail dès qu'elle
+        // s'ouvre : l'objectif se dit donc d'abord, et une pause ne l'ouvre pas.
+        let ouverte = self.server.has_open_thread(session_id);
+        let result = self.server.request(method, args.clone()).await;
+        let absente = result.as_ref().is_err_and(|refus| !ouverte || refus.contains("thread not found"));
+        let poursuit = !ouverte && name == "goalSet" && args["status"] == "active";
+        if !absente && !poursuit {
+            return result;
         }
+        open_thread(&self.server, Some(session_id), native_open_opts(cwd, &params)).await?;
+        if absente { self.server.request(method, args).await } else { result }
     }
 }
 
@@ -1684,13 +1429,13 @@ impl Provider for CodexProvider {
 /// connexion, donc `send` et `upsertThread` restaient bloqués tout ce temps.
 fn handler_reformulation(
     tx: Arc<StdMutex<Option<oneshot::Sender<Option<String>>>>>,
-) -> Arc<dyn Fn(&str, &Value) + Send + Sync> {
+) -> NotifHandler {
     Arc::new(move |method: &str, params: &Value| {
         let reponse = match method {
             "item/completed" => {
                 let item = params.get("item").unwrap_or(&Value::Null);
                 if item.get("type").and_then(Value::as_str) != Some("agentMessage") {
-                    return;
+                    return true;
                 }
                 Some(
                     item.get("text")
@@ -1703,13 +1448,14 @@ fn handler_reformulation(
             // premier des deux à parler gagne — un `turn/completed` normal
             // qui suit un `item/completed` trouve le canal déjà consommé.
             "turn/completed" => None,
-            _ => return,
+            _ => return true,
         };
         if let Ok(mut slot) = tx.lock() {
             if let Some(sender) = slot.take() {
                 let _ = sender.send(reponse);
             }
         }
+        true
     })
 }
 
@@ -1717,7 +1463,7 @@ fn handler_reformulation(
 /// un modèle qui raisonne peut publier un préambule avant son JSON final.
 fn handler_review(
     tx: Arc<StdMutex<Option<oneshot::Sender<Result<String, String>>>>>,
-) -> Arc<dyn Fn(&str, &Value) + Send + Sync> {
+) -> NotifHandler {
     let last = Arc::new(StdMutex::new(String::new()));
     Arc::new(move |method: &str, params: &Value| {
         let resultat = match method {
@@ -1730,7 +1476,7 @@ fn handler_review(
                         *slot = text.to_string();
                     }
                 }
-                return;
+                return true;
             }
             "turn/completed" => {
                 let status = params
@@ -1750,13 +1496,14 @@ fn handler_review(
                     Ok(text)
                 }
             }
-            _ => return,
+            _ => return true,
         };
         if let Ok(mut slot) = tx.lock() {
             if let Some(sender) = slot.take() {
                 let _ = sender.send(resultat);
             }
         }
+        true
     })
 }
 
@@ -1767,24 +1514,19 @@ mod command_tests {
 
     #[test]
     fn permission_modes_map_to_real_codex_policies() {
-        assert_eq!(
-            codex_safety(Some("bypassPermissions")),
-            ("danger-full-access", "never")
-        );
-        assert_eq!(
-            codex_safety(Some("acceptEdits")),
-            ("workspace-write", "on-request")
-        );
-        assert_eq!(
-            codex_safety(Some("auto")),
-            ("workspace-write", "on-request")
-        );
-        assert_eq!(
-            codex_safety(Some("default")),
-            ("workspace-write", "untrusted")
-        );
-        assert_eq!(codex_safety(Some("plan")), ("read-only", "never"));
-        assert_eq!(codex_safety(None), ("read-only", "on-request"));
+        assert_eq!(codex_safety(Some("bypassPermissions")), ("danger-full-access", json!("never")));
+        assert_eq!(codex_safety(Some("acceptEdits")), ("workspace-write", json!("on-request")));
+        assert_eq!(codex_safety(Some("auto")), ("workspace-write", json!("on-request")));
+        assert_eq!(codex_safety(Some("default")), ("workspace-write", json!("untrusted")));
+        assert_eq!(codex_safety(None), ("read-only", json!("on-request")));
+    }
+
+    #[test]
+    fn le_mode_plan_ne_demande_que_les_outils_mcp() {
+        let (sandbox, policy) = codex_safety(Some("plan"));
+        assert_eq!(sandbox, "read-only");
+        let asked: Vec<_> = policy["granular"].as_object().unwrap().iter().filter(|(_, on)| **on == true).collect();
+        assert_eq!(asked, [(&"mcp_elicitations".to_string(), &json!(true))]);
     }
 
     /// Le prompt de reformulation n'emporte QUE les trois champs de
@@ -1813,10 +1555,7 @@ mod command_tests {
         assert!(systeme.contains("Rédige"), "{systeme}");
     }
 
-    fn canal_reformulation() -> (
-        Arc<dyn Fn(&str, &Value) + Send + Sync>,
-        oneshot::Receiver<Option<String>>,
-    ) {
+    fn canal_reformulation() -> (NotifHandler, oneshot::Receiver<Option<String>>) {
         let (tx, rx) = oneshot::channel::<Option<String>>();
         (handler_reformulation(Arc::new(StdMutex::new(Some(tx)))), rx)
     }
@@ -1886,7 +1625,6 @@ mod command_tests {
 #[cfg(test)]
 mod service_tier_tests {
     use super::*;
-    use crate::traits::SendMode;
     use std::sync::Arc;
 
     fn request(effort: &str, fast_mode: bool) -> SendRequest {
@@ -1902,14 +1640,14 @@ mod service_tier_tests {
             effort: (!effort.is_empty()).then(|| effort.to_string()),
             fast_mode,
             permission_mode: Some("bypassPermissions".into()),
-            fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
+            ..Default::default()
         }
     }
 
@@ -2065,7 +1803,7 @@ mod service_tier_tests {
         sans.prompt = "salut".into();
         sans.inputs = None;
         sans.consigne = Some("Réponds directement.".into());
-        let items = build_input(&sans);
+        let items = build_input(&sans.prompt, sans.inputs.as_deref(), sans.consigne.as_deref());
         let items = items.as_array().expect("tableau d'items");
         assert_eq!(items.len(), 2, "consigne + message — {items:?}");
         assert!(
@@ -2083,7 +1821,7 @@ mod service_tier_tests {
             "type": "mention", "name": "note.md", "path": "/tmp/note.md",
         })]);
         avec.consigne = Some("Réponds directement.".into());
-        let items = build_input(&avec);
+        let items = build_input(&avec.prompt, avec.inputs.as_deref(), avec.consigne.as_deref());
         let items = items.as_array().expect("tableau d'items");
         assert!(
             items[0]["text"]
@@ -2102,7 +1840,7 @@ mod service_tier_tests {
         r.prompt = "salut".into();
         r.inputs = None;
         r.consigne = None;
-        let items = build_input(&r);
+        let items = build_input(&r.prompt, r.inputs.as_deref(), r.consigne.as_deref());
         assert_eq!(
             items,
             serde_json::json!([{ "type": "text", "text": "salut", "text_elements": [] }]),
@@ -2249,7 +1987,7 @@ mod steer_mismatch_tests {
 #[cfg(test)]
 mod steer_mcp_repli_tests {
     use super::*;
-    use crate::traits::{AtelierMcpLaunch, SendMode};
+    use crate::traits::AtelierMcpLaunch;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -2266,16 +2004,14 @@ mod steer_mcp_repli_tests {
             effort: None,
             fast_mode: false,
             permission_mode: Some("default".into()),
-            fork_pending: false,
-            // C'est le mode qui compte : un steer refusé retombe sur
-            // open_thread(session_id) → thread/resume avec CES options.
-            mode: SendMode::Steer,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: mcp,
+            ..Default::default()
         }
     }
 
@@ -2293,17 +2029,16 @@ mod steer_mcp_repli_tests {
         }
     }
 
-    /// Le repli d'un steer refusé reprend le fil par thread/resume. S'il part
-    /// sans mcp_servers, l'agent PERD atelier_widget et atelier_sessions pour
-    /// le reste de la session (incident du 2026-08-29). Ce test tient la
-    /// chaîne : capacité présente dans la requête ⇒ serveurs déclarés au
-    /// resume.
+    /// Une reprise (`thread/resume`) partie sans mcp_servers fait PERDRE à
+    /// l'agent atelier_widget et atelier_sessions pour le reste de la session
+    /// (incident du 2026-08-29). Ce test tient la chaîne : capacité présente
+    /// dans la requête ⇒ serveurs déclarés au resume.
     #[test]
-    fn un_steer_qui_retombe_garde_les_serveurs_mcp() {
+    fn une_reprise_garde_les_serveurs_mcp() {
         let opts = thread_opts(&request(Some(launch())));
         let serveurs = opts["config"]["mcp_servers"]
             .as_object()
-            .expect("le resume du repli doit déclarer mcp_servers");
+            .expect("le resume doit déclarer mcp_servers");
         let atelier = &serveurs["atelier-sessions"];
         assert_eq!(atelier["command"], json!("/tmp/atelier-agent-mcp"));
         assert_eq!(atelier["env"]["ATELIER_MCP_CAPABILITY"], json!("jeton"));
@@ -2337,10 +2072,9 @@ mod steer_mcp_repli_tests {
         assert!(thread_opts(&request(Some(launch())))["config"].get("skills.config").is_none());
     }
 
-    /// Le témoin : sans capacité, aucun serveur — c'était l'état du chemin
-    /// steer avant le correctif, et ce que ce test empêche de revenir.
+    /// Le témoin : sans capacité, aucun serveur.
     #[test]
-    fn sans_capacite_le_repli_ne_declare_aucun_serveur() {
+    fn sans_capacite_la_reprise_ne_declare_aucun_serveur() {
         let opts = thread_opts(&request(None));
         assert!(
             opts.get("config")
@@ -2367,7 +2101,7 @@ mod native_open_mcp_tests {
             "serverName": "atelier-sessions",
             "env": {"ATELIER_MCP_CAPABILITY": "jeton"},
         }});
-        let opts = native_open_opts("/proj", "read-only", &params);
+        let opts = native_open_opts("/proj", &params);
         let serveur = &opts["config"]["mcp_servers"]["atelier-sessions"];
         assert_eq!(serveur["command"], json!("/x/atelier-agent-mcp"));
         assert_eq!(serveur["env"]["ATELIER_MCP_CAPABILITY"], json!("jeton"));
@@ -2375,7 +2109,7 @@ mod native_open_mcp_tests {
 
     #[test]
     fn sans_capacite_aucune_config_nest_declaree() {
-        let opts = native_open_opts("", "read-only", &json!({}));
+        let opts = native_open_opts("", &json!({}));
         assert!(opts.get("config").is_none());
         assert_eq!(opts["cwd"], serde_json::Value::Null);
     }

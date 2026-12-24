@@ -52,8 +52,11 @@ function SelectContent({
   alignItemWithTrigger,
   sideOffset = 4,
   alignOffset,
+  footer,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Popup> & {
+  /** Sous la liste, hors d'elle : ce qui s'y lit ou s'y retire n'est pas un choix. */
+  footer?: React.ReactNode
   portalContainer?: React.ComponentProps<typeof SelectPrimitive.Portal>["container"]
   positionerClassName?: string
   side?: React.ComponentProps<typeof SelectPrimitive.Positioner>["side"]
@@ -83,6 +86,7 @@ function SelectContent({
           <SelectPrimitive.List className="tw:flex tw:flex-col tw:gap-0.5">
             {children}
           </SelectPrimitive.List>
+          {footer}
         </SelectPrimitive.Popup>
       </SelectPrimitive.Positioner>
     </SelectPrimitive.Portal>

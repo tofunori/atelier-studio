@@ -1,48 +1,33 @@
-// Dédoublonnage des blocs de raisonnement d'un même tour (2026-08-22).
+// Une pensée ne s'écrit qu'une fois.
 //
-// Le réducteur recolle les morceaux de pensée d'un tour sur un bloc ANTÉRIEUR
-// (règle Grok : un flux continu tranché tous les ~100 caractères) pendant que
-// le bloc vivant garde déjà sa copie. On se retrouve donc avec « T1 », « T1+T2 »
-// et « T2 » dans le même fil — trois « Réflexion » qui racontent deux fois la
-// même chose (capture Thierry 2026-08-22). Comparer des textes EXACTS ne voit
-// rien : « T1+T2 » n'est égal ni à « T1 » ni à « T2 ».
-//
-// D'où le raisonnement par INCLUSION : un bloc dont le texte est entièrement
-// contenu dans un autre bloc du MÊME tour n'apprend rien de plus — on ne garde
-// que le plus complet. La comparaison ne franchit jamais une frontière de tour
-// (`user`/`done`) : deux tours peuvent légitimement penser la même chose.
+// Codex rend les titres de sa pensée deux fois : seuls, dès que chacun est
+// écrit (`__thinking-step`, dont l'app iPhone fait l'activité en cours), puis
+// dans la pensée elle-même. Rendus tous les deux, ils coupaient la pensée en
+// rangées et la répétaient (banc, 2026-12-23). Un titre ne se montre donc que
+// si aucune pensée de son tour ne le contient ; ceux de Claude, qui résument une
+// étape sans reprendre sa pensée, restent.
 import type { AgentEvent } from "../ws";
+import { isTurnEnd } from "./turnEnd";
 
-type Bloc = { idx: number; texte: string };
+const RIEN: ReadonlySet<number> = new Set();
 
-/** Indices des événements de pensée à NE PAS rendre (redites d'un autre bloc
- * du même tour). Le bloc conservé est le plus long ; à texte égal, le premier
- * — sa place logique, avant la réponse qu'il a servi à écrire. */
-export function doublonsDePensee(events: AgentEvent[]): Set<number> {
-  const aSauter = new Set<number>();
-  let blocs: Bloc[] = [];
-
-  const trancherLeTour = () => {
-    for (const bloc of blocs) {
-      const couvert = blocs.some((autre) => (
-        autre !== bloc
-        && autre.texte.includes(bloc.texte)
-        && (autre.texte.length > bloc.texte.length || autre.idx < bloc.idx)
-      ));
-      if (couvert) aSauter.add(bloc.idx);
+/** Indices des titres d'étape déjà écrits dans une pensée du même tour. */
+export function titresRepris(events: AgentEvent[]): ReadonlySet<number> {
+  const titres: { index: number; tour: string; titre: string }[] = [];
+  const pensees = new Map<string, string[]>();
+  let sansIdentite = 0;
+  events.forEach((event, index) => {
+    if (event.kind === "user" || isTurnEnd(event)) { sansIdentite += 1; return; }
+    const meta = event.meta;
+    const tour = (meta && "turnId" in meta && meta.turnId) || `#${sansIdentite}`;
+    if (event.kind === "thinking" || event.kind === "thinking_live") {
+      pensees.set(tour, [...(pensees.get(tour) ?? []), event.text]);
+    } else if (event.kind === "tool" && event.name === "__thinking-step" && event.detail?.trim()) {
+      titres.push({ index, tour, titre: event.detail.trim() });
     }
-    blocs = [];
-  };
-
-  events.forEach((event, idx) => {
-    if (event.kind === "user" || event.kind === "done") {
-      trancherLeTour();
-      return;
-    }
-    if (event.kind !== "thinking" && event.kind !== "thinking_live") return;
-    const texte = event.text.trim();
-    if (texte) blocs.push({ idx, texte });
   });
-  trancherLeTour();
-  return aSauter;
+  if (!titres.length) return RIEN;
+  return new Set(titres
+    .filter(({ tour, titre }) => pensees.get(tour)?.some((texte) => texte.includes(titre)))
+    .map(({ index }) => index));
 }

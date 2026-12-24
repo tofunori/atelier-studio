@@ -47,6 +47,8 @@ export type SelectProps = {
   foldIcon?: ReactNode;
   menuLabel?: ReactNode;
   menuClassName?: string;
+  /** Sous les choix, hors de la liste. */
+  footer?: ReactNode;
   portalContainer?: ComponentProps<typeof SelectContent>["portalContainer"] | null;
   positionerClassName?: string;
   alignItemWithTrigger?: ComponentProps<typeof SelectContent>["alignItemWithTrigger"];
@@ -130,6 +132,7 @@ export function Select(p: SelectProps) {
         positionerClassName={p.positionerClassName}
         alignItemWithTrigger={p.alignItemWithTrigger ?? false}
         align={p.align ?? "start"}
+        footer={p.footer}
       >
         {groups.length ? groups.map((group, index) => (
           <SelectGroup key={`group-${index}`}>

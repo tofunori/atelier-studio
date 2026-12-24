@@ -8,31 +8,35 @@ import {createNoteEditor,createSelectionActions} from "../../../gallery/src/stud
 // noms locaux d'origine pour garantir l'équivalence pixel.
 import React, { Suspense, lazy, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { stabilizeVirtualRows, virtualRowType } from "./virtualRows";
-import { isWebSearchName, isSummarizableTool } from "./toolPresentation";
+import { flattenLoneSteps, stabilizeVirtualRows, virtualRowType } from "./virtualRows";
+import { isWebSearchName } from "./toolPresentation";
+import { workActions } from "./editRows";
 import { SourcesCard } from "./SourcesCard";
 import { AgentEvent } from "../../lib/ws";
-import type { ProjectedTimelineItem, ToolAction, TurnPhase } from "../../lib/chat/turnViewModel";
-import { isStoppedTerminal, timelineRowKey } from "../../lib/chat/turnViewModel";
+import type { ProjectedTimelineItem, ToolAction } from "../../lib/chat/turnViewModel";
+import { timelineRowKey } from "../../lib/chat/turnViewModel";
+import { failureText, isTurnEnd, type TurnEnd } from "../../lib/chat/turnEnd";
+import { checkpointAfterUser } from "../../lib/turnCheckpoint";
 import type { PluginCatalogEntry } from "../../lib/plugins";
-import { transitionScrollPolicy } from "../../lib/chat/scrollPolicy";
+import { attachReaderScroll, type ReaderScroll } from "../../lib/chat/readerScroll";
 import { loadSendMotion, sendMotion } from "../../lib/chat/sendMotion";
 import type { ClockFormat } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
-import { prefersReducedMotion, useReducedMotion } from "../../lib/motion";
+import { prefersReducedMotion } from "../../lib/motion";
+import { useThreadOverlay } from "../../hooks/useThreadState";
 import { findTextRanges } from "../../lib/markRanges";
 import { parseAnnotationBlock, type Mark } from "../../lib/annotations";
 import { AnnotatedBubble } from "./AnnotatedBubble";
 import { isValidSkill } from "./mentions";
 import {
   ChatEmptyState, UserTurn, StreamingText, AssistantText, ResultCapsule,
-  ActivityFold, ActiveTurnHeader, ActiveTurnTail, TurnActivityStatus, currentThought,
+  ActivityFold, ActiveTurnTail, TurnActivityStatus,
 } from "./turns";
 import type { Review } from "./useReviews";
 import { ResearchHome, type ResearchHomeBundle } from "../ResearchHome";
-import { EditLine, ActivityCard, LiveThinking, Working } from "./turnParts";
+import { EditLine, ActivityCard } from "./turnParts";
+import { LiveClock } from "./LiveClock";
 import { deriveChangedFiles } from "./changedFiles";
-import { doublonsDePensee } from "../../lib/chat/thinkingDedup";
 import { HarnessInteraction } from "./HarnessInteraction";
 import { SpecialistProposalCard } from "./SpecialistProposalCard";
 import { MemoryProposalCard } from "./MemoryProposalCard";
@@ -67,19 +71,11 @@ const ReviewLine = lazy(() => import("./ReviewLine"));
 // widgets d'agent : rares, chargés à la demande (budget d'entrée, 2026-10-21)
 const WidgetFrame = lazy(() => import("./WidgetFrame").then((m) => ({ default: m.WidgetFrame })));
 
-// Identité STABLE (voir le prop maintainScrollAtEnd) : un objet recréé à
-// chaque render relance le suivi en boucle. Ce suivi reste INSTANTANÉ : la
-// variation de hauteur du composer (frappe multi-ligne) déclenchait sinon un
-// glissement animé puis un claquement au recalcul du spacer — le fil
-// oscillait à chaque wrap (mesuré Playwright 2026-08-23 : scrollTop 0→18→0).
-// Pendant un tour, le suivi lissé est followBottom (lib/chat/sendMotion).
-const MAINTAIN_END_INSTANT = { animated: false } as const;
-
 // Échelle 4 px (système) — l'ancien padding vertical de `.messages` dans
 // App.css, déplacé ici pour que LegendList le compte dans son contenu.
 const MESSAGES_VERTICAL_PADDING = { paddingTop: 24, paddingBottom: 8 } as const;
 
-type ClosingEvent = { event: Extract<AgentEvent, { kind: "done" }>; index: number };
+type ClosingEvent = { event: TurnEnd; index: number };
 
 type RenderedItem =
   | ProjectedTimelineItem
@@ -88,15 +84,12 @@ type RenderedItem =
 
 export type TimelineVirtualItem =
   | { type: "empty"; key: "timeline-empty" }
-  // beforeActiveTail : ex-sélecteur :has() (App.css) — vrai pour la rangée qui
-  // PRÉCÈDE immédiatement celle du slot actif (active-turn-tail). Porté par la
-  // rangée elle-même (pas par `item`, dont la forme vient de renderedEvents/
-  // turnViewModel) pour rester un changement local à ce fichier ; sameVirtualRow
-  // (virtualRows.ts) le compare explicitement pour qu'un flip invalide le cache.
   // done : fin de tour qui suit directement une réponse — elle se lit dans la
   // ligne de pied de cette réponse, pas dans une rangée à part.
-  | { type: "rendered"; key: string; item: RenderedItem; beforeActiveTail?: boolean; done?: ClosingEvent }
-  | { type: "working"; key: "message-working" }
+  // flat : seule étape du pli ouvert juste au-dessus (flattenLoneSteps).
+  // Portés par la rangée, pas par `item` : sameVirtualRow (virtualRows.ts) les
+  // compare, sinon la liste garderait l'ancienne rangée.
+  | { type: "rendered"; key: string; item: RenderedItem; done?: ClosingEvent; flat?: boolean }
   // Statut vivant du tour quand aucune étape d'activité ne peut le porter
   // (réflexion seule, tout début de tour) : il vit DANS le flux, plus dans un
   // dock au-dessus du composeur (spec « grappes d'activité », 2026-09-10).
@@ -108,11 +101,6 @@ export type TimelineThread = {
   workingSince: number | null;
   /** Canonical terminal state of the latest projected turn. */
   latestTurnSettled: boolean;
-  /** tokens de sortie du tour en cours — affichés à côté du temps écoulé */
-  liveTokens: number | null;
-  liveNote?: string | null;
-  /** segments de réflexion (texte caviardé par le CLI headless) */
-  phase: TurnPhase;
 };
 export type TimelineReview = {
   /** relecture la plus récente de chaque tour relu, par `turnId` */
@@ -120,14 +108,16 @@ export type TimelineReview = {
   /** écarte une affirmation, ou la relecture entière sans `claimId` */
   dismiss: (review: Review, claimId?: string) => void;
 };
+export type OpenToolGroups = Readonly<Record<string, ReadonlySet<string>>>;
 export type TimelineList = {
   renderedEvents: RenderedItem[];
   /** Live child rollout transcripts shared with inline activity groups. */
   eventsByThreadId?: ReadonlyMap<string, AgentEvent[]>;
   toolDetails?: Readonly<Record<string, boolean>>;
-  openFolds: Set<string>; setOpenFolds: React.Dispatch<React.SetStateAction<Set<string>>>;
-  openToolGroups: Set<string>; setOpenToolGroups: React.Dispatch<React.SetStateAction<Set<string>>>;
-  renderToolLine: (e: ToolAction, key: React.Key) => ReactNode;
+  openFolds: ReadonlySet<string>; onToggleFold: (key: string) => void;
+  /** Lignes d'activité ouvertes, par étape (clé de rangée). */
+  openToolGroups: OpenToolGroups; setOpenToolGroups: React.Dispatch<React.SetStateAction<OpenToolGroups>>;
+  renderToolLine: (e: ToolAction, key: React.Key, bare?: boolean) => ReactNode;
   fmtWorkDur: (ms: number) => string;
   plugins: PluginCatalogEntry[];
   onOpenAgent: (agent: AgentDisplay) => void;
@@ -136,12 +126,12 @@ export type TimelineList = {
   onOpenDelegate?: (threadId: string) => void;
 };
 export type TimelineMsg = {
-  editing: { index: number; text: string } | null;
-  setEditing: React.Dispatch<React.SetStateAction<{ index: number; text: string } | null>>;
+  editing: { key: string; text: string } | null;
+  setEditing: React.Dispatch<React.SetStateAction<{ key: string; text: string } | null>>;
   pins: Pin[];
   onTogglePin: (index: number, label: string) => void;
   onRevert: (index: number, text: string, edit: boolean) => void;
-  onEditSend: (index: number, oldText: string, newText: string) => void;
+  onEditSend: (index: number, oldText: string, newText: string) => boolean | void;
   onFork: (index: number) => void;
   setPasteView: (v: { name: string; text: string } | null) => void;
   commands: { name: string; source: string }[];
@@ -154,12 +144,16 @@ export type TimelineMsg = {
 };
 export type TimelineScroll = {
   messagesRef: RefObject<HTMLDivElement | null>;
+  /** Seul à tenir la position du fil : voir lib/chat/readerScroll. */
+  readerRef: MutableRefObject<ReaderScroll | null>;
+  /** La vue suit de nouveau la fin du fil. */
+  onFollow: () => void;
   onMessagesMouseUp: (e: React.MouseEvent) => void;
 };
 export type TimelineWorking = { onStop: () => void };
 export type TimelineChapters = {
   pinMenu: { index: number; x: number; y: number } | null;
-  setPinMenu: React.Dispatch<React.SetStateAction<{ index: number; x: number; y: number } | null>>;
+  setPinMenu: (menu: { index: number; x: number; y: number } | null) => void;
   onStylePin: (index: number, patch: { color?: string; style?: string; label?: string }) => void;
 };
 export type TimelineEmpty = {
@@ -192,29 +186,28 @@ export function ChatTimeline(p: {
   empty: TimelineEmpty;
   selection: {
     quote: { x: number; y: number; text: string; messageIndex: number | null } | null;
-    setQuote: React.Dispatch<React.SetStateAction<{ x: number; y: number; text: string; messageIndex: number | null } | null>>;
+    setQuote: (quote: { x: number; y: number; text: string; messageIndex: number | null } | null) => void;
     /** la sélection avec le message qui la porte — ce que reçoit le Quick Ask */
     quoteCtx: QaContext | null;
     /** le passage sélectionné porte déjà une annotation */
     quoteAnnotated: boolean;
     addAnnotation: (text: string, note: string) => void;
     addTextHighlight?: (text:string,color:string)=>void;
-    /** Annote PUIS envoie le tour : le bloc d'annotations devient le message. */
-    annotateAndSend: (text: string, note: string) => void;
     removeAnnotation: (text: string) => void;
     /** passages annotés du fil — l'encoche ambre de la marge */
     marks: Mark[];
   };
 }) {
-  const { threadId, events, workingSince, latestTurnSettled, liveTokens, phase } = p.thread;
-  // dernier bloc de pensée du fil : le seul qui puisse être « en cours »
+  const { threadId, events, workingSince, latestTurnSettled } = p.thread;
   // Bornes du DERNIER tour terminé : c'est le seul qui porte une carte
   // « fichiers modifiés », donc le seul dont les lignes `edit` inline
-  // feraient doublon avec elle.
+  // feraient doublon avec elle. Un tour en échec compte s'il a des fichiers à
+  // montrer ; sinon la carte reste au tour d'avant.
   const { lastDoneIndex, lastDoneUserIndex } = useMemo(() => {
     let done = -1;
     for (let idx = events.length - 1; idx >= 0; idx -= 1) {
-      if (events[idx].kind === "done") { done = idx; break; }
+      const event = events[idx];
+      if (event.kind === "done" || (event.kind === "error" && event.filesChanged?.length)) { done = idx; break; }
     }
     let user = -1;
     for (let idx = done - 1; idx >= 0; idx -= 1) {
@@ -230,53 +223,9 @@ export function ChatTimeline(p: {
       ? undefined
       : deriveChangedFiles(
           events.slice(lastDoneUserIndex + 1, lastDoneIndex),
-          events[lastDoneIndex] as Extract<AgentEvent, { kind: "done" }>,
+          events[lastDoneIndex] as TurnEnd,
         )
   ), [events, lastDoneIndex, lastDoneUserIndex]);
-  // Identité référentielle : ce scan ne dépend que de `events` — le mémoïser
-  // évite un parcours O(n) du fil À CHAQUE rendu (chaque delta du stream fait
-  // re-rendre ce composant ; même discipline que les dérivés ci-dessus).
-  const [thinkingCollapsed, setThinkingCollapsed] = React.useState<Record<string, boolean>>({});
-  // Le provider peut remplacer un bloc par un cumul après un outil. Le choix
-  // de lecture appartient au tour, même si le dédoublonnage change sa rangée.
-  const thinkingTurnStarts = React.useMemo(() => {
-    let start = "orphan";
-    return events.map((event, index) => {
-      const turnId = event.meta && "turnId" in event.meta ? event.meta.turnId : null;
-      const eventId = event.meta && "eventId" in event.meta ? event.meta.eventId : null;
-      if (event.kind === "user") start = turnId || `user:${eventId ?? event.ts ?? index}`;
-      return turnId || start;
-    });
-  }, [events]);
-  const lastThinkingIndex = React.useMemo(() => {
-    // Instant réel : le réducteur recolle les morceaux dans le bloc existant
-    // sans bouger son `ts`, mais remplace son `meta` — un bloc placé AVANT la
-    // réponse peut donc être le plus récent (Grok pense encore après avoir
-    // répondu). Même règle que `currentThought`, sinon les deux divergent.
-    const timeOf = (event: AgentEvent): number => {
-      const meta = (event as { meta?: { ts?: number } }).meta;
-      return meta?.ts ?? (event as { ts?: number }).ts ?? 0;
-    };
-    let answerTs: number | null = null;
-    for (let idx = events.length - 1; idx >= 0; idx -= 1) {
-      const event = events[idx];
-      if (!event) continue;
-      if (event.kind === "thinking" || event.kind === "thinking_live") {
-        if (answerTs != null && timeOf(event) <= answerTs) return -1;
-        return idx;
-      }
-      if (event.kind === "user" || event.kind === "done" || event.kind === "error") return -1;
-      if (answerTs == null && (event.kind === "text" || event.kind === "streaming")) {
-        answerTs = timeOf(event);
-      }
-    }
-    return -1;
-  }, [events]);
-  // Une même pensée peut atterrir plusieurs fois dans le fil (bloc du tour,
-  // bloc recollé après la réponse, morceau isolé) : on ne rend que le bloc le
-  // plus complet de chaque tour — cf. doublonsDePensee.
-  const doublonsPensee = useMemo(() => doublonsDePensee(events), [events]);
-
   const { reviews, dismiss } = p.rev;
   // Relecture d'un tour (variante B) : une ligne sous le message, portée par
   // la rangée qui ferme le tour. Rien tant qu'aucune relecture n'existe.
@@ -288,7 +237,7 @@ export function ChatTimeline(p: {
       : null;
   };
   const {
-    renderedEvents, toolDetails, openFolds, setOpenFolds, openToolGroups, setOpenToolGroups,
+    renderedEvents, toolDetails, openFolds, onToggleFold, openToolGroups, setOpenToolGroups,
     renderToolLine, fmtWorkDur, plugins, onOpenAgent, eventsByThreadId,
     delegates, onOpenDelegate,
   } = p.list;
@@ -335,19 +284,14 @@ export function ChatTimeline(p: {
   };
   const { editing, setEditing, pins, onTogglePin, onRevert, onEditSend, onFork, setPasteView, commands, defaults, onQuote } = p.msg;
   // Vue de la transcription (sélecteur du header, façon Claude Code desktop) :
-  // elle remplace l'ancien booléen thinkingCollapsed. « normal » replie la
-  // pensée en fenêtre de 4 lignes ; « reflexion » et « detaille » la déplient ;
-  // « resume » la masque ; « detaille » déplie aussi les lignes d'outils.
+  // « normal » tient chaque étape sur une ligne ; « reflexion » montre aussi la
+  // pensée, à sa place ; « detaille » garde une rangée par action ; « resume »
+  // masque la pensée. Voir ActivityBatch.
   const vue = defaults.transcriptView ?? "normal";
-  const penseeRepliee = vue !== "reflexion" && vue !== "detaille";
-  const penseeMasquee = vue === "resume";
-  const { messagesRef, onMessagesMouseUp } = p.scroll;
+  const { messagesRef, readerRef, onFollow, onMessagesMouseUp } = p.scroll;
   const { onStop } = p.working;
   const { pinMenu, setPinMenu, onStylePin } = p.chapters;
   const { onNewChat, onOpenProject } = p.empty;
-  // Même source que le tour actif : chercher `thinking_live` seul laissait
-  // cette ligne vide avec Grok, dont les blocs durables remplacent le live.
-  const liveThought = useMemo(() => currentThought(null, events), [events]);
   const { quote, setQuote, quoteCtx, addAnnotation, removeAnnotation, marks } = p.selection;
   // La barre de sélection est centrée sur le passage : près du bord gauche
   // elle passait sous le rail. On la borne à la colonne de lecture, une fois
@@ -363,23 +307,24 @@ export function ChatTimeline(p: {
     setSelToolbarLeft(clampToolbarLeft(quote.x, bar.offsetWidth, { left: zone.left, right: zone.right }));
   }, [quote?.x, quote?.y, quote?.text, messagesRef]);
   // éditeur de commentaire : ouvert par « Annoter » ou par un clic sur une pastille
-  const [noteDraft, setNoteDraft] = React.useState<{ x: number; y: number; text: string; note: string } | null>(null);
+  const [noteDraft, setNoteDraft] = useThreadOverlay<{ x: number; y: number; text: string; note: string }>(threadId);
   const annoEditorRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{
     if(!noteDraft || !annoEditorRef.current)return;
     const editor=annoEditorRef.current;
-    const close=()=>{setNoteDraft(null);setQuote(null);};
-    // Une seule sortie ici : la boîte du chat. Échap ou un clic à côté gardent
-    // ce qui est écrit, comme dans les documents.
-    const join=(value:string)=>{addAnnotation(noteDraft.text,value);close();};
-    const leave=()=>{
+    let closed=false;
+    const close=()=>{closed=true;setNoteDraft(null);setQuote(null);};
+    // Une seule sortie ici : la boîte du chat. Échap, un clic à côté, un autre
+    // chat ou une autre note gardent ce qui est écrit, comme dans les documents.
+    const keep=()=>{
       const value=ui.input.value;
-      if(value.trim()&&value.trim()!==noteDraft.note.trim())join(value);else close();
+      if(value.trim()&&value.trim()!==noteDraft.note.trim())addAnnotation(noteDraft.text,value);
     };
+    const leave=()=>{keep();close();};
     const ui=createNoteEditor(editor,{
       value:noteDraft.note,
       kept:marks.some(m=>m.text===noteDraft.text.trim()),
-      onChat:join,
+      onChat:value=>{addAnnotation(noteDraft.text,value);close();},
       onDelete:()=>{removeAnnotation(noteDraft.text);close();},
       onDismiss:leave,
     });
@@ -391,8 +336,11 @@ export function ChatTimeline(p: {
     const Painted=(window as unknown as {Highlight?:new(...ranges:Range[])=>unknown}).Highlight;
     const passage=messagesRef.current ? findTextRanges(messagesRef.current,noteDraft.text.trim())[0] : undefined;
     if(registry&&Painted&&passage)registry.set("chat-note",new Painted(passage));
-    return ()=>{window.removeEventListener("mousedown",onDown,true);registry?.delete("chat-note");};
-  },[noteDraft?.text]);
+    return ()=>{
+      window.removeEventListener("mousedown",onDown,true);registry?.delete("chat-note");
+      if(!closed)keep();
+    };
+  },[threadId,noteDraft?.text]);
   useLayoutEffect(()=>{
     if(!quote || noteDraft || !selToolbarRef.current)return;
     const close=()=>{setQuote(null);window.getSelection()?.removeAllRanges();};
@@ -431,17 +379,13 @@ export function ChatTimeline(p: {
     };
     host.addEventListener("click",click);return()=>host.removeEventListener("click",click);
   },[marks,messagesRef]);
-  void onQuote; void openFolds; // utilisés par des handlers/branches copiés verbatim
+  void onQuote; // utilisé par des handlers copiés verbatim
   const timelineListRef = React.useRef<LegendListRef>(null);
   const timelineWrapRef = React.useRef<HTMLDivElement>(null);
   const [autoFollow, setAutoFollow] = React.useState(true);
   const [isScrolledFromBottom, setIsScrolledFromBottom] = React.useState(false);
   const [isFirstTurnSettling, setIsFirstTurnSettling] = React.useState(false);
-  // Annulation de l'atterrissage d'un envoi en cours (effet « Envoi » plus
-  // bas) ; non nul = ni bouton « Aller en bas », ni suivi concurrent.
-  const landingRef = React.useRef<(() => void) | null>(null);
   const hadTimelineEventsRef = React.useRef(events.length > 0);
-  const phaseRef = React.useRef<TurnPhase>(phase);
   const prevRowsRef = React.useRef(new Map<string, TimelineVirtualItem>());
   const activeTail = workingSince == null ? undefined : renderedEvents.find(
     (item): item is Extract<ProjectedTimelineItem, { type: "active-turn-tail" }> => item.type === "active-turn-tail",
@@ -455,7 +399,7 @@ export function ChatTimeline(p: {
     const start = activeTail.turn.startIndex;
     let key: string | null = null;
     for (const item of renderedEvents) {
-      if (item.type === "active-turn-header" || item.type === "active-turn-tail") continue;
+      if (item.type === "active-turn-tail") continue;
       key = null;
       if (item.type === "actions" && item.index >= start) key = timelineRowKey(item);
     }
@@ -481,17 +425,16 @@ export function ChatTimeline(p: {
     }
     if (!threadId || events.length === 0) rows.push({ type: "empty", key: "timeline-empty" });
     for (const item of renderedEvents) {
-      // Le chrono du header ferait doublon avec celui de la ligne de statut.
-      if (item.type === "active-turn-header") continue;
       // Une étape vivante porte déjà le statut : pas de seconde ligne vivante.
       if (item.type === "active-turn-tail" && activeStepKey != null) continue;
       // Rapport ou remise d'un fil délégué : déjà porté par sa rangée.
       if (item.type === "event" && delegatePlan.rows.get(item.index) === null) continue;
       // Carte d'un spécialiste : posée sous sa rangée (plus bas).
       if (item.type === "event" && attachedCards.has(item.index)) continue;
-      // Fin de tour juste après une réponse : une seule ligne de pied.
+      // Fin de tour juste après une réponse : une seule ligne de pied. Un
+      // échec garde sa rangée, qui dit pourquoi.
       const last = rows[rows.length - 1];
-      if (item.type === "event" && item.event.kind === "done" && last?.type === "rendered"
+      if (item.type === "event" && isTurnEnd(item.event) && failureText(item.event) == null && last?.type === "rendered"
         && last.item.type === "event" && last.item.event.kind === "text") {
         rows[rows.length - 1] = { ...last, done: { event: item.event, index: item.index } };
         continue;
@@ -504,33 +447,20 @@ export function ChatTimeline(p: {
     if (workingSince != null && !latestTurnSettled && !activeTail && activeStepKey == null) {
       rows.push({ type: "live-status", key: "message-live-status" });
     }
-    const thoughtAlreadyInTranscript = renderedEvents.some((item) => item.type === "actions" && item.actions.some((action) => action.name === "__thinking-step"));
-    if (workingSince != null && liveThought && !thoughtAlreadyInTranscript && !renderedEvents.some((item) => item.type === "active-turn-header")) {
-      rows.push({ type: "working", key: "message-working" });
-    }
-    // Marge du tour actif (ex :has() + combinateur frère, App.css ~216) : le
-    // slot actif doit rester proche du texte qui le précède. L'adjacence est
-    // connue ICI en O(n) — un :has() la refait à chaque mutation du fil (donc
-    // à chaque frappe du stream), sur un DOM viré par la liste virtualisée.
-    const tailIndex = rows.findIndex((row) => row.type === "rendered" && row.item.type === "active-turn-tail");
-    if (tailIndex > 0) {
-      const before = rows[tailIndex - 1];
-      if (before.type === "rendered") rows[tailIndex - 1] = { ...before, beforeActiveTail: true };
-    }
-    const stable = stabilizeVirtualRows(prevRowsRef.current, rows);
+    const stable = stabilizeVirtualRows(prevRowsRef.current, flattenLoneSteps(rows));
     // Seules les rangées "rendered" portent un `item` : sameVirtualRow
-    // compare alors les DEUX à undefined pour "empty"/"working" et les
+    // compare alors les DEUX à undefined pour "empty"/"live-status" et les
     // déclare toujours identiques — or leur rendu dépend de props externes
-    // (home bundle, liveTokens/liveNote/liveThought) qui ne vivent pas dans
+    // (home bundle, début du tour) qui ne vivent pas dans
     // l'objet rangée. Ne jamais les stocker ici : la prochaine passe les
     // traite comme neuves (`prev.get(key)` manque), et LegendList les
-    // rerend — sinon le bundle Recherche ou le tick de Working se figent
+    // rerend — sinon le bundle Recherche ou le chrono du tour se figent
     // dès la première rangée stabilisée.
     prevRowsRef.current = new Map(
       stable.filter((r) => r.type === "rendered").map((r) => [r.key, r]),
     );
     return stable;
-  }, [events.length, renderedEvents, threadId, workingSince, liveThought, p.empty.home, activeStepKey, activeTail, latestTurnSettled, delegatePlan]);
+  }, [events.length, renderedEvents, threadId, workingSince, p.empty.home, activeStepKey, activeTail, latestTurnSettled, delegatePlan]);
   // Index de la dernière ligne de travail rendue : c'est elle qui tique tant
   // que le tour n'est pas fini.
   const derniereLigneTravail = React.useMemo(() => {
@@ -539,7 +469,7 @@ export function ChatTimeline(p: {
     let narrationAfter = false;
     for (let i = renderedEvents.length - 1; i >= 0; i -= 1) {
       const row = renderedEvents[i];
-      if (row.type === "active-turn-header" || row.type === "fold") return -1;
+      if (row.type === "fold") return -1;
       if (row.type === "actions" && (!narrationAfter || row.actions.some(action =>
         action.kind === "tool_update" && /^(running|pending|in[-_]?progress)$/i.test(action.status ?? "")))) return row.index;
       if (row.type === "event") {
@@ -553,19 +483,17 @@ export function ChatTimeline(p: {
   // dès que l'IDENTITÉ de extraData change (Object.is). On ne reconstruit donc
   // l'objet que si une de ses valeurs a réellement bougé — les deltas du
   // stream, qui ne touchent ni editing ni pins ni openToolGroups, ne coûtent
-  // alors plus un re-render complet de la liste. `derniereLigneTravail` et
-  // `lastThinkingIndex` sont inclus volontairement sans être des champs de
-  // l'objet : ce sont eux qui font tiquer la ligne du run en cours et la
-  // ligne LiveThinking en cours — n'importe quelle valeur lue par renderItem
-  // depuis cette fermeture doit être une dépendance ici, sinon LegendList
-  // réutilise l'identité de la rangée et fige la lecture (thought périmé).
+  // alors plus un re-render complet de la liste. `derniereLigneTravail` est
+  // incluse volontairement sans être un champ de l'objet : c'est elle qui fait
+  // tiquer la ligne du run en cours — n'importe quelle valeur lue par
+  // renderItem depuis cette fermeture doit être une dépendance ici, sinon
+  // LegendList réutilise l'identité de la rangée et fige la lecture.
   const firstRowKey = virtualItems[0]?.key ?? null;
   const listExtraData = React.useMemo(() => ({
     firstRowKey,
     editing,
     openFolds,
     toolDetails,
-    thinkingCollapsed,
     openToolGroups,
     pins,
     reviews,
@@ -574,9 +502,11 @@ export function ChatTimeline(p: {
     activeMessageEnd,
     activeStepKey,
     activeStatusLabel: activeStatus?.label ?? null,
+    activeStatusKind: activeStatus?.kind ?? null,
+    vue,
     delegateKey,
     delegatePlan,
-  }), [firstRowKey, editing, openFolds, toolDetails, thinkingCollapsed, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, lastThinkingIndex, activeStepKey, activeStatus?.label, delegateKey, delegatePlan]);
+  }), [firstRowKey, editing, openFolds, toolDetails, openToolGroups, pins, reviews, workingSince, activeMessageStart, activeMessageEnd, derniereLigneTravail, activeStepKey, activeStatus?.label, activeStatus?.kind, vue, delegateKey, delegatePlan]);
   // Marge annotée : dérivée des événements déjà projetés. L'ancienne référence
   // est conservée quand la marge ne change pas (les deltas de stream ne créent
   // jamais d'entrée) — même discipline d'identité que listExtraData.
@@ -685,35 +615,22 @@ export function ChatTimeline(p: {
   const virtualIndexForEvent = React.useCallback((eventIndex: number) => (
     virtualItems.findIndex((row) => row.type === "rendered" && row.item.type === "event" && row.item.index === eventIndex)
   ), [virtualItems]);
-  // Saut de marge (bug mesuré 2026-08-23) : deux forces ramenaient le lecteur
-  // ailleurs que sur la cible. 1) autoFollow restait engagé, et le filet du
-  // suivi re-visait le bas du fil ~300 ms après le clic. 2) scrollToIndex
-  // atterrit sur une position ESTIMÉE pour les rangées jamais mesurées. On
-  // coupe donc le suivi, on saute, puis on recale sur la géométrie réelle une
-  // fois le défilement stabilisé (décision pure dans src/lib/margeJump.ts).
-  const jumpFrameRef = React.useRef(0);
-  // Saut en cours : le handler onScroll ré-engage autoFollow dès qu'on est à
-  // ≤32 px du bas — or un saut cliqué DEPUIS le bas y passe ses premières
-  // frames (easing), et le filet re-visait alors le bas. Tant que le saut
-  // vit, on ne ré-engage pas le suivi.
-  const jumpActiveRef = React.useRef(false);
-  React.useEffect(() => () => {
-    cancelAnimationFrame(jumpFrameRef.current);
-    jumpActiveRef.current = false;
-  }, [threadId]);
+  // Saut de marge (bug mesuré 2026-08-23) : scrollToIndex atterrit sur une
+  // position ESTIMÉE pour les rangées jamais mesurées. On rend donc la vue à
+  // la personne, on saute, puis on recale sur la géométrie réelle une fois le
+  // défilement stabilisé (décision pure dans src/lib/margeJump.ts). Un geste
+  // de défilement arrête le saut (readerScroll).
   const jumpToEvent = React.useCallback((eventIndex: number) => {
     const index = virtualIndexForEvent(eventIndex);
-    if (index < 0) return;
-    setAutoFollow(false);
-    setIsScrolledFromBottom(true);
-    void timelineListRef.current?.scrollToIndex({ index, animated: !prefersReducedMotion(), viewPosition: 0 });
-    cancelAnimationFrame(jumpFrameRef.current);
     const host = messagesRef.current;
-    if (!host) return;
-    jumpActiveRef.current = true;
+    const reader = readerRef.current;
+    if (index < 0 || !host || !reader) return;
+    let frame = 0;
+    const finish = reader.takeOver(() => cancelAnimationFrame(frame));
+    reader.release();
+    void timelineListRef.current?.scrollToIndex({ index, animated: !prefersReducedMotion(), viewPosition: 0 });
     let state = initialJumpState();
     const step = () => {
-      jumpFrameRef.current = 0;
       const row = document.getElementById(`message-${eventIndex}`);
       const rowDelta = row
         ? row.getBoundingClientRect().top - host.getBoundingClientRect().top
@@ -721,7 +638,7 @@ export function ChatTimeline(p: {
       const [nextState, action] = nextJumpAction(state, { scrollTop: host.scrollTop, rowDelta });
       state = nextState;
       if (action.kind === "done" || action.kind === "abandon") {
-        jumpActiveRef.current = false;
+        finish();
         return;
       }
       if (action.kind === "correct") host.scrollTop += action.delta;
@@ -731,21 +648,10 @@ export function ChatTimeline(p: {
           void timelineListRef.current?.scrollToIndex({ index: again, animated: false, viewPosition: 0 });
         }
       }
-      jumpFrameRef.current = requestAnimationFrame(step);
+      frame = requestAnimationFrame(step);
     };
-    jumpFrameRef.current = requestAnimationFrame(step);
+    frame = requestAnimationFrame(step);
   }, [virtualIndexForEvent, messagesRef]);
-  let finalAnswerIndex = -1;
-  if (phase === "final_answer") {
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      if (events[index].kind === "streaming" || events[index].kind === "text") {
-        finalAnswerIndex = index;
-        break;
-      }
-    }
-  }
-  const finalAnswerVirtualIndex = finalAnswerIndex >= 0 ? virtualIndexForEvent(finalAnswerIndex) : -1;
-
   // Au premier envoi, la liste remplace la vue vide par plusieurs rangées
   // encore estimées. On la révèle après deux frames de géométrie stable ;
   // les événements suivants arrivent sans remonter le premier message.
@@ -785,104 +691,35 @@ export function ChatTimeline(p: {
     return () => cancelAnimationFrame(animationFrame);
   }, [hasTimelineEvents, threadId]);
 
-  React.useEffect(() => {
+  // La vue du fil est tenue par readerScroll, dès le premier message : la page
+  // d'accueil, elle, se lit depuis le haut.
+  const working = workingSince != null;
+  React.useLayoutEffect(() => {
     const listScrollRef = timelineListRef.current?.getNativeScrollRef();
     const native = listScrollRef instanceof HTMLDivElement
       ? listScrollRef
       : timelineWrapRef.current?.querySelector<HTMLDivElement>(".messages") ?? null;
     (messagesRef as MutableRefObject<HTMLDivElement | null>).current = native;
-    if (!native) return;
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0) {
-        landingRef.current?.();
-        setAutoFollow(false);
-        setIsScrolledFromBottom(true);
-      }
-    };
-    const onScroll = () => {
-      // atterrissage en cours, ou position écrite par le suivi continu
-      // (lib/chat/sendMotionImpl) : pas un défilement de l'utilisateur
-      if (landingRef.current || String(native.scrollTop) === native.dataset.following) return;
-      const distance = native.scrollHeight - native.clientHeight - native.scrollTop;
-      const awayFromBottom = distance > 32;
-      setIsScrolledFromBottom((current) => current === awayFromBottom ? current : awayFromBottom);
-      // pas de ré-engagement pendant un saut de marge : ses premières frames
-      // (easing) partent du bas et repasseraient ici sous le seuil
-      if (!awayFromBottom && !jumpActiveRef.current) setAutoFollow(true);
-    };
-    native.addEventListener("wheel", onWheel, { passive: true });
-    native.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      native.removeEventListener("wheel", onWheel);
-      native.removeEventListener("scroll", onScroll);
-      (messagesRef as MutableRefObject<HTMLDivElement | null>).current = null;
-    };
-  }, [messagesRef, threadId]);
-
-  // Filet du suivi animé : le scrollToEnd animé de LegendList fige sa cible
-  // au départ — si le contenu grandit PENDANT l'animation, elle atterrit
-  // quelques pixels au-dessus du bas, sous le seuil où le maintain se
-  // re-déclenche, et la ligne « esc Interrompre » reste cachée (mesuré au banc
-  // #chatbench-livestream : arrêt stable à 32 px du bas, 2026-08-23). Quand le
-  // fil est stable depuis un battement et pas exactement au bas, on re-vise la
-  // fin — une seule fois par stabilisation, jamais contre l'utilisateur
-  // (autoFollow est déjà coupé dès qu'il remonte).
-  const reducedMotion = useReducedMotion();
-  const settleUntilRef = React.useRef(0);
-  const prevWorkingSinceRef = React.useRef(workingSince);
-  React.useEffect(() => {
-    if (!autoFollow) return;
-    // le filet rattrape les tassements de layout PENDANT qu'un tour écrit ;
-    // au repos, rien ne bouge — 3 reflows forcés × 3,3/s pour rien (audit
-    // 2026-08-28). Il reste aussi actif une brève fenêtre de grâce APRÈS la
-    // fin du tour (5 s) : du contenu async (KaTeX, mermaid, images) peut
-    // encore arriver juste après `done` et tasser le layout — sans cette
-    // fenêtre le filet s'éteignait pile au moment où il aurait servi.
-    if (workingSince == null && prevWorkingSinceRef.current != null) {
-      settleUntilRef.current = Date.now() + 5000;
+    if (native && hasTimelineEvents) {
+      readerRef.current = attachReaderScroll(native, (following, away) => {
+        setAutoFollow(following);
+        setIsScrolledFromBottom(away);
+      });
     }
-    prevWorkingSinceRef.current = workingSince;
-    if (workingSince == null && Date.now() >= settleUntilRef.current) return;
-    let lastScrollHeight = -1;
-    const id = window.setInterval(() => {
-      const native = messagesRef.current;
-      if (!native) return;
-      const stable = native.scrollHeight === lastScrollHeight;
-      lastScrollHeight = native.scrollHeight;
-      const distance = native.scrollHeight - native.clientHeight - native.scrollTop;
-      if (stable && distance > 2) {
-        timelineListRef.current?.scrollToEnd({ animated: !prefersReducedMotion() });
-      }
-      if (workingSince == null && Date.now() >= settleUntilRef.current) {
-        window.clearInterval(id);
-      }
-    }, 300);
-    return () => window.clearInterval(id);
-  }, [autoFollow, messagesRef, workingSince]);
-
-  // À l'ouverture d'un fil, la dernière carte grandit encore (fichiers lus
-  // ≈ 300 ms après) et LegendList ne suivait que six fois sur dix : le fil
-  // s'ouvrait 60 px trop haut, ses fichiers cachés sous le compositeur
-  // (2026-12-22). On ne suit que si la lecture était restée tout en bas.
-  React.useEffect(() => {
-    const native = messagesRef.current;
-    if (!native || !hasTimelineEvents) return;
-    let height = native.scrollHeight;
-    const observer = new ResizeObserver(() => {
-      const wasAtEnd = Math.abs(height - native.clientHeight - native.scrollTop) <= 2;
-      if (wasAtEnd && native.scrollHeight > height) native.scrollTop = native.scrollHeight;
-      height = native.scrollHeight;
-    });
-    for (const child of native.children) observer.observe(child);
-    const stop = window.setTimeout(() => observer.disconnect(), 5000);
-    return () => { window.clearTimeout(stop); observer.disconnect(); };
+    return () => {
+      readerRef.current?.stop();
+      readerRef.current = null;
+      (messagesRef as MutableRefObject<HTMLDivElement | null>).current = null;
+      setAutoFollow(true);
+      setIsScrolledFromBottom(false);
+    };
   }, [hasTimelineEvents, messagesRef, threadId]);
+  React.useLayoutEffect(() => { readerRef.current?.setLive(working); }, [hasTimelineEvents, threadId, working]);
+  React.useLayoutEffect(() => { readerRef.current?.layout(); });
+  React.useEffect(() => { if (autoFollow) onFollow(); }, [autoFollow, onFollow]);
 
-  // Envoi (« B · Envol », 2026-11-09). La bulle optimiste naissait sous le
-  // composeur ; maintainScrollAtEnd ne la suivait pas et seul le filet
-  // ci-dessus la rattrapait ≈ 600 ms après Entrée, le bouton « Aller en bas »
-  // clignotant entre-temps (mesuré au banc, image par image). Désormais un
-  // seul défilement de 180 ms, synchrone avec le vol du texte (sendMotion).
+  // Envoi (« B · Envol », 2026-11-09) : un seul défilement de 180 ms jusqu'à la
+  // bulle, synchrone avec le vol du texte (sendMotion).
   // (seuls les messages de l'utilisateur portent un méta provisoire, App.tsx)
   const lastMeta = events[events.length - 1]?.meta;
   const sentMessageId = lastMeta && "provisional" in lastMeta ? lastMeta.messageId : null;
@@ -891,54 +728,19 @@ export function ChatTimeline(p: {
   React.useLayoutEffect(() => {
     if (!sentMessageId || landedMessageRef.current === sentMessageId) return;
     landedMessageRef.current = sentMessageId;
-    setAutoFollow(true);
-    setIsScrolledFromBottom(false);
     const native = messagesRef.current;
-    if (!native) return;
-    landingRef.current?.();
+    const reader = readerRef.current;
+    if (!native || !reader) return;
+    reader.follow();
     // PAS de nettoyage lié aux dépendances : l'accusé (≈ 60 ms) retire le
     // drapeau provisoire et relancerait l'effet en plein vol.
-    landingRef.current = sendMotion()?.landAtBottom(native, () => { landingRef.current = null; }) ?? null;
+    let landed: (() => void) | undefined;
+    const cancel = sendMotion()?.landAtBottom(native, () => landed?.());
+    if (cancel) landed = reader.takeOver(cancel);
   }, [sentMessageId, messagesRef]);
   React.useEffect(loadSendMotion, []);
 
-  // Suivi continu pendant un tour : le bas du fil accompagne le texte image
-  // par image au lieu de sauter par paquets (ancien suivi animé de LegendList
-  // relayé par le filet, ≈ 500 ms entre deux sauts). Sans animation, on garde
-  // le suivi instantané de LegendList.
-  const continuousFollow = autoFollow && workingSince != null && !reducedMotion && !!sendMotion();
-  React.useEffect(() => {
-    if (!continuousFollow) return;
-    const native = messagesRef.current;
-    if (!native) return;
-    return sendMotion()?.followBottom(native, () => !!landingRef.current || jumpActiveRef.current);
-  }, [continuousFollow, messagesRef, threadId]);
-
-  React.useEffect(() => {
-    phaseRef.current = phase;
-    setAutoFollow(true);
-    setIsScrolledFromBottom(false);
-  }, [threadId]);
-
-  React.useEffect(() => {
-    const decision = transitionScrollPolicy(
-      { follow: autoFollow, phase: phaseRef.current },
-      { type: "phase-changed", phase },
-    );
-    phaseRef.current = decision.phase;
-    if (decision.follow !== autoFollow) setAutoFollow(decision.follow);
-    if (decision.effect === "anchor-final" && finalAnswerVirtualIndex >= 0) {
-      requestAnimationFrame(() => {
-        void timelineListRef.current?.scrollToIndex({ index: finalAnswerVirtualIndex, animated: !prefersReducedMotion(), viewPosition: 0 });
-      });
-    }
-  }, [autoFollow, finalAnswerVirtualIndex, phase]);
-
-  const scrollToBottom = React.useCallback(() => {
-    setAutoFollow(true);
-    setIsScrolledFromBottom(false);
-    void timelineListRef.current?.scrollToEnd({ animated: !prefersReducedMotion() });
-  }, []);
+  const scrollToBottom = React.useCallback(() => { readerRef.current?.follow(true); }, []);
   return (
     <>
       <div ref={timelineWrapRef} className="timeline-scroll-wrap">
@@ -960,21 +762,15 @@ export function ChatTimeline(p: {
         // alignItemsAtEnd déplaçait tout le premier tour à chaque nouvelle
         // narration, même avec scrollToEnd animé (le scroll vaut alors 0).
         alignItemsAtEnd={false}
-        // Pendant un tour animé, followBottom tient le bas image par image
-        // (voir plus haut) : l'ancien suivi animé de LegendList s'interpolait
-        // par paquets et s'arrêtait parfois à ~32 px du bas (#chatbench-
-        // livestream, 2026-08-23) ; en parallèle, il se battrait avec lui.
-        // Au repos et sans animation : suivi instantané.
-        maintainScrollAtEnd={autoFollow ? (continuousFollow ? false : MAINTAIN_END_INSTANT) : false}
         // Padding vertical ICI et pas dans App.css : LegendList l'extrait de
         // ce prop pour son modèle de contenu (extractPadding) — sinon chaque
         // scrollToEnd vise (paddingTop+paddingBottom) px au-dessus du vrai bas.
         style={MESSAGES_VERTICAL_PADDING}
-        maintainScrollAtEndThreshold={0.1}
-        maintainVisibleContentPosition
+        // La liste ne corrige la position que pour une personne qui lit : tant
+        // que la vue suit la fin, readerScroll est seul à l'écrire.
+        maintainVisibleContentPosition={!autoFollow}
         className={`messages${isFirstTurnSettling ? " is-first-turn-settling" : ""}`}
         data-first-turn-settling={isFirstTurnSettling ? "true" : undefined}
-        aria-label={t("chat.jump-bottom")}
         onMouseUp={onMessagesMouseUp}
         renderItem={({ item: row }) => {
           if (row.type === "empty") {
@@ -999,44 +795,28 @@ export function ChatTimeline(p: {
             return (
               <div className="timeline-virtual-row" id="message-live-status" data-message-id="message-live-status">
                 <div className="working-stack active-turn-tail">
-                  <TurnActivityStatus label={t("chat.processing")} kind="processing" since={workingSince ?? Date.now()} />
-                </div>
-              </div>
-            );
-          }
-          if (row.type === "working") {
-            return (
-              <div className="timeline-virtual-row" id="message-working" data-message-id="message-working">
-                <div className="working-stack">
-                  {/* En vue Résumé la pensée est masquée : sans texte,
-                      LiveThinking retombe sur la seule ligne « en attente ». */}
-                  <LiveThinking thought={penseeMasquee ? null : liveThought} collapsedByDefault={penseeRepliee} />
+                  <TurnActivityStatus threadId={threadId} label={t("chat.processing")} kind="processing" since={workingSince ?? Date.now()} />
                 </div>
               </div>
             );
           }
           const item = row.item;
           const messageId = item.type === "event" ? `message-${item.index}` : `message-${row.key}`;
-          // plan 066, L3 : la bulle en streaming change de hauteur à chaque
-          // chunk — overflow-anchor:none dessus évite que le navigateur
-          // recorrige scrollTop en concurrence avec le suivi du bas de
-          // LegendList (maintainScrollAtEnd/maintainVisibleContentPosition,
-          // qui gère déjà lui-même l'ancrage). Classe posée par React, JAMAIS
-          // un sélecteur de position (:last-child) : les lignes défilent en
-          // continu pendant le stream, un tel sélecteur romprait le budget de
-          // style récursif — même discipline que typeset.contract.test.ts.
+          // La bulle qui s'écrit change de forme à chaque morceau : App.css y
+          // coupe les lignes et cale les tableaux sans tout recalculer. Classe
+          // posée par React, jamais un sélecteur de position (:last-child),
+          // qui romprait le budget de style récursif (typeset.contract).
           const isLiveStream = item.type === "event" && item.event.kind === "streaming";
-          // before-active-tail : posée par virtualItems (adjacence à
-          // active-turn-tail) — remplace les deux :has() d'App.css ~216.
-          const beforeActiveTail = row.type === "rendered" && row.beforeActiveTail === true;
           // Un message de la personne ouvre un tour : plus d'air AVANT lui
           // qu'entre lui et sa réponse. La première rangée n'a rien au-dessus.
           const opensTurn = item.type === "event" && item.event.kind === "user";
           return (
           <div
-            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${beforeActiveTail ? " before-active-tail" : ""}${opensTurn ? " opens-turn" : ""}${opensTurn && row.key === firstRowKey ? " is-first" : ""}`}
+            className={`timeline-virtual-row${isLiveStream ? " is-live-stream" : ""}${opensTurn ? " opens-turn" : ""}${opensTurn && row.key === firstRowKey ? " is-first" : ""}`}
             id={messageId}
             data-message-id={messageId}
+            // sans la ligne vivante, qui disparaît de toute façon avec le tour
+            data-row-key={item.type === "active-turn-tail" ? undefined : row.key}
           >
           {/* Un message que le rendu ne supporte pas cède la place à une
               notice « Recharger » au lieu de vider le chat (audit
@@ -1059,46 +839,28 @@ export function ChatTimeline(p: {
               <ActivityFold
                 key={fold.key}
                 fold={fold}
-                actions={events.slice(fold.start, fold.end).filter(isSummarizableTool)}
+                actions={workActions(events.slice(fold.start, fold.end))}
                 plugins={plugins}
                 open={open}
                 duration={fold.ms != null ? fmtWorkDur(fold.ms) : null}
                 stamp={stamp}
-                onToggle={() =>
-                  setOpenFolds((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(fold.key)) next.delete(fold.key);
-                    else next.add(fold.key);
-                    return next;
-                  })
-                }
+                onToggle={() => onToggleFold(fold.key)}
               />
             );
           }
-          if (item.type === "active-turn-header") {
-            return (
-              <ActiveTurnHeader key={item.key} turn={item.turn}
-                since={workingSince ?? Date.now()} tokens={liveTokens} />
-            );
-          }
           if (item.type === "active-turn-tail") {
-            return <ActiveTurnTail key={item.key} turn={item.turn} events={events} onStop={onStop} />;
+            return <ActiveTurnTail key={item.key} threadId={threadId} turn={item.turn} events={events} onStop={onStop} />;
           }
           if (item.type === "actions") {
             const isActiveStep = activeStepKey === row.key;
             return <ActivityStep key={item.key} actions={item.actions} plugins={plugins}
-              open={openToolGroups.has(row.key)}
-              onToggle={() => setOpenToolGroups((prev) => {
-                const next = new Set(prev);
-                if (next.has(row.key)) next.delete(row.key); else next.add(row.key);
-                return next;
-              })}
+              view={vue} flat={row.type === "rendered" && row.flat}
+              open={openToolGroups[row.key]}
+              onToggle={(open) => setOpenToolGroups((prev) => ({ ...prev, [row.key]: open }))}
               active={isActiveStep}
               liveLabel={isActiveStep ? activeStatus?.label : undefined}
               liveKind={isActiveStep ? activeStatus?.kind : undefined}
-              liveSince={workingSince ?? undefined}
-              hideThinking={penseeMasquee} thinkingCollapsed={penseeRepliee} threadId={threadId}
-              eventsByThreadId={eventsByThreadId}
+              threadId={threadId} eventsByThreadId={eventsByThreadId}
               onOpenAgent={onOpenAgent} renderToolLine={renderToolLine} />;
           }
           if (item.type === "agents") {
@@ -1165,10 +927,11 @@ export function ChatTimeline(p: {
                   }
                   return text;
                 }}
-                editingText={editing?.index === i ? editing.text : null}
-                onEditingChange={(text) => setEditing(text == null ? null : { index: i, text })}
+                editingText={editing?.key === row.key ? editing.text : null}
+                onEditingChange={(text) => setEditing(text == null ? null : { key: row.key, text })}
                 onEditSend={onEditSend}
                 onRevert={onRevert}
+                restoresFiles={() => Boolean(checkpointAfterUser(events, i).snapshotSha)}
                 onTogglePin={onTogglePin}
                 onOpenPaste={setPasteView}
               />
@@ -1195,26 +958,6 @@ export function ChatTimeline(p: {
                 {tourACherche(events, i) ? <SourcesCard markdown={e.text} /> : null}
                 {closing ? reviewLine(closing.event) : null}
               </AssistantText>
-            );
-          }
-          if ((e.kind === "thinking_live" || e.kind === "thinking") && (doublonsPensee.has(i) || penseeMasquee))
-            return null;
-          if (e.kind === "thinking_live" || e.kind === "thinking") {
-            // « en direct » ne peut pas se déduire du KIND : Grok n'envoie
-            // jamais de thinking_delta, seulement des thinking complets tous
-            // les ~100 caractères. C'est le tour qui tourne encore, et le fait
-            // d'être le dernier bloc de pensée, qui font le direct.
-            const live = workingSince != null && i === lastThinkingIndex;
-            const thinkingKey = `${threadId}:turn:${thinkingTurnStarts[i]}`;
-            return (
-              <LiveThinking
-                key={item.key}
-                thought={live ? liveThought || e.text : e.text}
-                live={live}
-                collapsedByDefault={penseeRepliee}
-                collapsed={thinkingCollapsed[thinkingKey] ?? null}
-                onToggleCollapsed={(next) => setThinkingCollapsed(prev => ({ ...prev, [thinkingKey]: next }))}
-              />
             );
           }
           if (e.kind === "activity")
@@ -1267,19 +1010,18 @@ export function ChatTimeline(p: {
           // goal : aucune carte dans le transcript — l'état vit dans la barre
           // épinglée au composer (GoalBar), alimentée par le même événement
           if (e.kind === "goal") return null;
-          if (e.kind === "error") {
+          if (isTurnEnd(e)) {
             // Une interruption VOLONTAIRE (stop, steer) n'est pas un échec :
             // elle ne doit laisser ni ligne d'erreur ni libellé d'arrêt dans
-            // la timeline (un texte partiel déjà reçu reste affiché).
-            if (isStoppedTerminal(e)) return reviewLine(e);
-            return <React.Fragment key={i}><ChatErrorRow message={e.message} />{reviewLine(e)}</React.Fragment>;
-          }
-          if (e.kind === "done") {
-            const isLastDone = !events.slice(i + 1).some((x) => x.kind === "done");
+            // la timeline (un texte partiel déjà reçu reste affiché). Un
+            // échec dit pourquoi, et montre les fichiers déjà changés.
+            const failure = failureToShow(events, i, e);
+            const isLastDone = i === lastDoneIndex;
             // « Annuler le tour » = revert au message user du tour (capacité
             // existante onRevert, nouvelle destination — plan 020, étape 5)
             return (
               <React.Fragment key={i}>
+                {failure != null && <ChatErrorRow message={failure} />}
                 {reviewLine(e)}
                 <ResultCapsule
                   event={e}
@@ -1302,7 +1044,7 @@ export function ChatTimeline(p: {
         show={isScrolledFromBottom}
         working={workingSince != null}
         elapsed={workingSince != null && !latestTurnSettled
-          ? <Working since={workingSince} compact /> : undefined}
+          ? <LiveClock since={workingSince} label={t("chat.turn-elapsed")} /> : undefined}
         onClick={scrollToBottom}
       />
       {margeEntries.length > 0 && (
@@ -1413,6 +1155,24 @@ export function ChatTimeline(p: {
       </div>
     </>
   );
+}
+
+/** La raison d'un échec, dite une seule fois. Les journaux d'avant décembre
+ * 2026 la répétaient : comme réponse, ou dans deux fins du même tour. */
+function failureToShow(events: AgentEvent[], index: number, end: TurnEnd): string | null {
+  const failure = failureText(end);
+  if (failure == null) return null;
+  for (let before = index - 1; before >= 0 && events[before].kind !== "user"; before -= 1) {
+    const event = events[before];
+    if (event.kind === "text") return event.text.trim() === failure ? t("chat.turn-failed") : failure;
+    if (isTurnEnd(event)) return sameTurn(event, end) && failureText(event) === failure ? null : failure;
+  }
+  return failure;
+}
+
+function sameTurn(a: AgentEvent, b: AgentEvent): boolean {
+  const turnOf = (event: AgentEvent) => event.meta && "turnId" in event.meta ? event.meta.turnId : null;
+  return turnOf(a) === turnOf(b);
 }
 
 /** Erreur d'un tour (CHAT-16) : icône d'alerte en --status-error, phrase

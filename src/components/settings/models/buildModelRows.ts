@@ -64,20 +64,10 @@ export function buildModelRows(
     }
 
     const status: ModelRow["status"] = row.ok ? "ready" : "absent";
-    // Correction de revue (C1, 2026-08-23 ; re-corrigé le même jour — round
-    // 2). AUCUN backend n'émet "" dans `efforts` (claude.rs, codex.rs,
-    // opencode.rs, grok.rs) : c'est le CONSOMMATEUR qui décide du sens de
-    // "". PREMIÈRE version de ce correctif réutilisait `effortOptionsFor`
-    // (lib/effortOrder.ts), qui exclut "" pour NO_AUTO_EFFORT (grok) — juste
-    // pour Chat.tsx, où "" veut dire « Auto, le CLI décide », légitimement
-    // absent chez grok. ICI, dans la colonne Effort du tableau, "" a un
-    // sens DIFFÉRENT : « pas d'override, hérite de defaultEffort »
-    // (Models.tsx, handleSetEffort : `delete next[key]`) — un état légitime
-    // pour TOUS les fournisseurs, grok compris. Réutiliser la même fonction
-    // pour les deux avait fusionné deux sémantiques distinctes de "" et
-    // recréé EXACTEMENT le défaut C1 pour grok (trigger vide, override
-    // ineffaçable). Ici, donc : préfixe INCONDITIONNEL, jamais
-    // `effortOptionsFor`/`NO_AUTO_EFFORT` (réservées à Chat.tsx).
+    // "" n'est jamais annoncé par un agent : dans cette colonne, il veut dire
+    // « pas de choix pour ce modèle, l'effort de l'agent s'applique »
+    // (Models.tsx, handleSetEffort : `delete next[key]`). Il est donc proposé
+    // pour tous, sinon un effort posé ne s'efface plus.
     const efforts = sortEffortLevels(["", ...(row.efforts ?? [])]);
     const version = row.version ?? null;
     // Set une fois par fournisseur plutôt qu'un .includes() par ligne : le
@@ -92,7 +82,7 @@ export function buildModelRows(
         provider: row.id,
         providerLabel: row.label,
         modelId,
-        // `row.modelLabels` (Grok, Kimi, opencode…) prime sur
+        // `row.modelLabels` (OpenCode, Antigravity…) prime sur
         // BUILTIN_MODEL_LABELS : sans lui, modelDisplayLabel retombe sur
         // l'identifiant brut pour tout modèle étiqueté dynamiquement.
         label: modelDisplayLabel(row.id, modelId, row.modelLabels),

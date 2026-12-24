@@ -188,7 +188,8 @@ export function ContextShelf(p: {
         const name = pictureName(attachment.name);
         const path = attachment.path && resolveFromProject(attachment.path, p.projectRoot ?? "");
         return (
-          <PicturePill key={`image-${index}`} title={attachment.name}
+          <PicturePill key={`image-${index}`}
+            title={attachment.name} aria-busy={attachment.saving}
             picture={{ name, path, src: attachment.imageUrl, threadId: null }}
             onRemove={() => p.onRemoveAttachment(index)}>
             {citeLabel(name)}

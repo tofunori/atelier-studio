@@ -9,6 +9,7 @@ import {
   agentWithTranscriptState,
   type AgentToolAction,
 } from "./AgentActivity";
+import { ToolVerdictsContext } from "./toolVerdicts";
 import type { AgentEvent } from "../../lib/ws";
 
 function action(over: Partial<AgentToolAction> = {}): AgentToolAction {
@@ -41,6 +42,8 @@ describe("Codex subagent activity", () => {
       { kind: "started", ts: 11 }, { kind: "done", ok: true, result: "Finished", ts: 20 },
     ]).status).toBe("done");
     expect(agentWithTranscriptState(agent, [{ kind: "done", ok: false, result: "Failed", ts: 20 }]).status).toBe("failed");
+    expect(agentWithTranscriptState(agent, [{ kind: "error", message: "Quota", ts: 20 }]).status).toBe("failed");
+    expect(agentWithTranscriptState(agent, [{ kind: "done", ok: false, result: "", stopped: true, ts: 20 }]).status).toBe("interrupted");
     expect(agentWithTranscriptState({ ...agent, statusTs: 30 }, [
       { kind: "done", ok: true, result: "Previous turn", ts: 20 },
     ]).status).toBe("working");
@@ -122,6 +125,16 @@ describe("Codex subagent activity", () => {
       statusMessage: null, prompt: null, model: null, reasoningEffort: null, agentPath: null }} onClose={() => {}} />);
     expect(screen.getByTestId("agent-transcript-empty")).toHaveTextContent("No transcript was recorded");
   });
+  it("un agent que sa réponse n'attend plus ne tourne ni ne chronomètre", () => {
+    const verdicts = { blocking: new Set<string>(), declined: new Set<string>(), idleAgents: new Set(["child-1"]) };
+    const { container } = renderUi(<ToolVerdictsContext.Provider value={verdicts}>
+      <AgentActivityGroup actions={[action({ ts: 10 })]} onOpenAgent={() => {}} />
+    </ToolVerdictsContext.Provider>);
+    expect(container.querySelector(".agent-row")).toHaveAttribute("data-agent-status", "interrupted");
+    expect(container.querySelector(".tool-run-ring")).toBeNull();
+    expect(container.querySelector(".agent-row .tool-duration")).toHaveTextContent("stopped");
+  });
+
   it("merges the spawn state with the later agent path", () => {
     const agents = agentsFromActions([
       action(),

@@ -64,7 +64,7 @@ it("termine un arrêt volontaire sans libellé ni croix et garde le texte reçu"
   });
   expect(document.querySelector(".messages")?.textContent).toContain("Texte partiel conservé");
   expect(document.querySelector(".messages")?.textContent).not.toMatch(/Arrêté après|Stopped after|Tour interrompu|Turn interrupted/);
-  expect(document.querySelector(".capsule-status.warn, .turn-interrupted, .messages .error")).toBeNull();
+  expect(document.querySelector(".messages .error")).toBeNull();
   expect(document.querySelector(".turn-fold-static")).toBeNull();
   expect((document.querySelector(".composer textarea") as HTMLTextAreaElement).disabled).toBe(false);
 });
@@ -76,8 +76,8 @@ it("continue de montrer une vraie erreur fournisseur", async () => {
       event: { kind: "error", message: "Authentification fournisseur expirée", ts: Date.now() } });
     await flushMicrotasks(4);
   });
-  // Activité consolidée : l'erreur fournisseur vit dans la grappe (`role="alert"`).
-  expect(document.querySelector(".messages .error, .messages .activity-batch-error")?.textContent).toContain("Authentification fournisseur expirée");
+  // La raison a sa propre ligne, hors de la grappe d'outils (`role="alert"`).
+  expect(document.querySelector(".messages .chat-error[role=alert]")?.textContent).toContain("Authentification fournisseur expirée");
 });
 
 it("ne transforme pas les accusés normaux en bandeaux d’alerte", async () => {

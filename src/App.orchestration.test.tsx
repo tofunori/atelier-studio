@@ -1313,7 +1313,7 @@ describe("orchestration App — caractérisation", () => {
     expect(sent.inputs?.some((input: { type?: string }) => input.type === "local_image") ?? false).toBe(false);
   });
 
-  it("conserve les pièces jointes du brouillon si le transport refuse l'envoi", async () => {
+  it("garde un message et ses pièces jointes ensemble si le transport refuse l'envoi", async () => {
     const { sock } = await mountApp();
     await pushThreads(sock, [THREAD_A]);
     await selectThread(sock, "Fil A — albédo");
@@ -1343,8 +1343,8 @@ describe("orchestration App — caractérisation", () => {
     fireEvent.change(textarea, { target: { value: "Réessaie avec ce fichier" } });
     const sendCount = () => sock.sent.map((value) => JSON.parse(value)).filter((message) => message.type === "send").length;
     const before = sendCount();
-    // sendPrompt refuse une socket fermée ; le message user optimiste reste
-    // visible, mais le fichier doit rester dans le draft réessayable.
+    // sendPrompt refuse une socket fermée : le message attend dans « À suivre »
+    // avec son fichier, sur le disque, et partira au retour de la connexion.
     sock.close();
     fireEvent.submit(textarea.closest("form")!);
     await act(async () => {
@@ -1354,8 +1354,12 @@ describe("orchestration App — caractérisation", () => {
 
     expect(sendCount()).toBe(before);
     const persisted = JSON.parse(localStorage.getItem("atelier-studio.chat-drafts:v1") ?? "{}");
-    const drafts = Object.values(persisted.drafts ?? {}) as Array<{ attachments?: Array<{ path?: string }> }>;
-    expect(drafts.some((draft) => draft.attachments?.some((attachment) => attachment.path === "notes/late.md"))).toBe(true);
+    expect(persisted.drafts["thread:thread-A"].queuedTurns).toEqual([
+      expect.objectContaining({
+        prompt: "Réessaie avec ce fichier",
+        attachments: [expect.objectContaining({ path: "notes/late.md" })],
+      }),
+    ]);
   });
 
   it("rattache un ajout KB asynchrone au fil source, après un changement de conversation", async () => {
@@ -2075,6 +2079,11 @@ describe("orchestration App — caractérisation", () => {
         meta: { schemaVersion: 1, eventId: "e2", provider: "claude", threadId: "thread-A", turnId: "turn-1", sequence: 3, ts: 2, durable: true, origin: "provider" },
       },
     });
+    // Le tour 1 est fini : son travail est replié, comme celui de tout tour.
+    await act(async () => {
+      fireEvent.click(document.querySelector(".ui-activity.is-summary .ui-activity-trigger")!);
+      await flushMicrotasks(4);
+    });
     // turn 2 : le provider réutilise le même id d'item (ids Codex/Claude non
     // globalement uniques) — l'identité d'un item est (turnId, itemId)
     await push(sock, {
@@ -2086,17 +2095,14 @@ describe("orchestration App — caractérisation", () => {
     });
 
     // les DEUX actions existent : le tool du turn 2 ne remplace pas celui du
-    // turn 1 (détails visibles en dépliant chaque groupe d'outils)
-    // Rendu consolidé : liste plate d'actions, une rangée `.tool-output` par
-    // appel (plus de disclosure par groupe).
-    const rows = [...document.querySelectorAll(".tool-output-head")] as HTMLElement[];
-    expect(rows.length).toBeGreaterThanOrEqual(2);
+    // turn 1. Le tour rouvert montre la sienne en rangée, le tour en cours tient
+    // la sienne sur sa ligne ; un clic sur chacune lit sa sortie.
+    const rows = [...document.querySelectorAll(".tool-output-head, .activity-cluster > .ui-activity .ui-activity-trigger")] as HTMLElement[];
+    expect(rows).toHaveLength(2);
     await act(async () => {
       rows.forEach((r) => r.click());
       await flushMicrotasks(2);
     });
-    // La rangée compacte n'affiche plus le `detail` : ce sont les sorties
-    // distinctes qui prouvent que le tour 2 n'a pas remplacé le tour 1.
     expect(screen.getByText(/sortie un/)).toBeTruthy();
     expect(screen.getByText(/sortie deux/)).toBeTruthy();
   });

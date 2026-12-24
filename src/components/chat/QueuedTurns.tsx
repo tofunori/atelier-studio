@@ -6,13 +6,32 @@ import {
   PencilIcon,
   Trash2Icon,
 } from "lucide-react";
+import { parseAnnotationBlock } from "../../lib/annotations";
 import type { FollowUpMode, QueuedTurn } from "../../lib/chatDraftStore";
 import { t } from "../../lib/i18n";
 import { IconButton, RowButton } from "../ui";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
 
+/** Ce qui a été tapé, et le nombre de pièces qui partent avec. Le bloc
+ *  d'annotations ajouté en tête du message compte parmi ces pièces : montré tel
+ *  quel, il cachait le texte. */
+function QueuedTurnCopy({ turn }: { turn: QueuedTurn }) {
+  const shown = turn.display ?? turn.prompt;
+  const annotated = parseAnnotationBlock(shown);
+  const text = annotated ? annotated.tail : shown;
+  const pieces = turn.attachments.length + (annotated?.items.length ?? 0);
+  const context = pieces ? t("queue.context-count", { count: String(pieces) }) : "";
+  return (
+    <div className="queued-turn-copy">
+      <span className="queued-turn-prompt">{text || context}</span>
+      {text && context ? <span className="queued-turn-context">{context}</span> : null}
+    </div>
+  );
+}
+
 export function QueuedTurns({
   turns,
+  canSteer,
   onSteer,
   onEdit,
   onRemove,
@@ -21,6 +40,8 @@ export function QueuedTurns({
   onFollowUpModeChange,
 }: {
   turns: QueuedTurn[];
+  /** Faux quand cette relance ne peut pas partir tout de suite. */
+  canSteer?: (turn: QueuedTurn) => boolean;
   onSteer: (id: string) => void;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
@@ -71,18 +92,12 @@ export function QueuedTurns({
           >
             <GripVerticalIcon aria-hidden="true" />
           </RowButton>
-          <div className="queued-turn-copy">
-            <span className="queued-turn-prompt">{turn.prompt}</span>
-            {turn.attachments.length ? (
-              <span className="queued-turn-context">
-                {t("queue.context-count", { count: String(turn.attachments.length) })}
-              </span>
-            ) : null}
-          </div>
+          <QueuedTurnCopy turn={turn} />
           <div className="queued-turn-actions">
             <RowButton
               className="queued-turn-steer"
               title={t("action.send-now")}
+              disabled={canSteer ? !canSteer(turn) : false}
               onClick={() => onSteer(turn.id)}
             >
               <CornerUpRightIcon aria-hidden="true" />

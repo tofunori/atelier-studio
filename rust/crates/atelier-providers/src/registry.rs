@@ -13,7 +13,6 @@ pub enum ProviderId {
     Antigravity,
     Claude,
     Codex,
-    Grok,
     Kimi,
     OpenCode,
     Fake,
@@ -25,7 +24,6 @@ impl ProviderId {
             Self::Antigravity => "antigravity",
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::Grok => "grok",
             Self::Kimi => "kimi",
             Self::OpenCode => "opencode",
             Self::Fake => "fake",
@@ -37,7 +35,6 @@ impl ProviderId {
             "antigravity" => Some(Self::Antigravity),
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
-            "grok" => Some(Self::Grok),
             "kimi" => Some(Self::Kimi),
             "opencode" => Some(Self::OpenCode),
             "fake" => Some(Self::Fake),
@@ -178,11 +175,6 @@ pub fn build_registry_except(
             m.insert("codex".into(), Arc::new(codex));
         }
     }
-    if wanted("grok") {
-        if let Some(grok) = crate::grok::GrokProvider::new() {
-            m.insert("grok".into(), Arc::new(grok));
-        }
-    }
     if wanted("kimi") {
         if let Some(kimi) = crate::kimi::KimiProvider::new() {
             m.insert("kimi".into(), Arc::new(kimi));
@@ -209,9 +201,17 @@ pub fn build_registry_except(
 }
 
 /// Agents livrés avec Atelier : un fournisseur par API n'en prend jamais l'id.
-const BUILTIN_IDS: [&str; 8] = [
-    "claude", "codex", "grok", "kimi", "opencode", "fake", "gemini", "antigravity",
-];
+const BUILTIN_IDS: [&str; 6] = ["claude", "codex", "kimi", "opencode", "fake", "antigravity"];
+
+/// Agents qu'Atelier ne livre plus, avec leur nom. Leur id reste réservé : un
+/// fournisseur par API qui le prendrait hériterait de leurs anciens chats.
+const RETIRED: [(&str, &str); 2] = [("grok", "Grok"), ("gemini", "Gemini CLI")];
+
+/// Le nom d'un agent qu'Atelier ne livre plus. Ses anciens chats restent
+/// lisibles ; aucun message ne lui part.
+pub fn retired_agent(id: &str) -> Option<&'static str> {
+    RETIRED.iter().find(|(retired, _)| *retired == id).map(|(_, name)| *name)
+}
 
 /// Le fournisseur par API enregistré sous cet id, prêt à répondre. Aucun : pas
 /// d'entrée utilisable dans le fichier, ou id d'un agent livré avec Atelier.
@@ -225,7 +225,7 @@ pub fn api_provider(app_dir: &Path, id: &str) -> Option<Arc<dyn Provider>> {
         .map(|cfg| Arc::new(ApiChatProvider::new(cfg, app_dir)) as Arc<dyn Provider>)
 }
 
-/// Id réservé à un agent livré avec Atelier.
+/// Id réservé à un agent livré avec Atelier, aujourd'hui ou autrefois.
 pub fn is_builtin_id(id: &str) -> bool {
-    BUILTIN_IDS.contains(&id)
+    BUILTIN_IDS.contains(&id) || retired_agent(id).is_some()
 }

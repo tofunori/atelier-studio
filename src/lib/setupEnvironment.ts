@@ -16,6 +16,7 @@
 // pour leur propre état local ; ce store ne les remplace pas.
 import { useSyncExternalStore } from "react";
 import { t } from "./i18n";
+import { offeredProviders } from "./providers";
 import { wsSend } from "./wsBus";
 
 export type SetupProviderStatus = {
@@ -214,9 +215,9 @@ function settleRecheck() {
 export function applySetupStatus(msg: unknown): void {
   if (!msg || typeof msg !== "object") return;
   const status = (msg as { status?: unknown }).status;
-  const providers = normalizeProviders(
+  const providers = offeredProviders(normalizeProviders(
     status && typeof status === "object" ? (status as { providers?: unknown }).providers : undefined,
-  );
+  ));
   const patch: Partial<SetupEnvironmentState> = { providers };
   if (!welcomeDecided) {
     welcomeDecided = true;

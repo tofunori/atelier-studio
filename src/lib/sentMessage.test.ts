@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { promptWithAttachments } from "./turnPayload";
-import { passageQuestion, resentMessage, rewordedText, sentMessage, sentMessageName, type UserEvent } from "./sentMessage";
+import { promptWithAttachments, userBubbleAttachmentFields } from "./turnPayload";
+import { passageQuestion, resentAttachments, rewordedText, sentMessage, sentMessageName, type UserEvent } from "./sentMessage";
+import type { AgentEvent, ChatFileRef } from "./ws";
 
 const PREVIEW = ".fig_thumbs/annotation-previews/pente_annot_1792458432.png";
 const ENVELOPE = `${PREVIEW}
@@ -99,10 +100,13 @@ describe("rewordedText", () => {
   });
 });
 
-describe("resentMessage", () => {
+describe("resentAttachments", () => {
+  const texts = (event: AgentEvent | undefined) => resentAttachments(event).map((attachment) => attachment.text);
+
   it("un message sans pièce jointe repart seul", () => {
-    expect(resentMessage(user({ text: "Avant", ts: 1 }), "Après", 2)).toEqual({ bubble: { kind: "user", text: "Après", ts: 2 }, attachments: [] });
-    expect(resentMessage(undefined, "Après", 2).bubble).toEqual({ kind: "user", text: "Après", ts: 2 });
+    expect(resentAttachments(user({ text: "Avant", ts: 1 }))).toEqual([]);
+    expect(resentAttachments(undefined)).toEqual([]);
+    expect(resentAttachments({ kind: "text", text: "R" })).toEqual([]);
   });
 
   it("garde images, fichiers et collages, à l'écran et pour l'agent", () => {
@@ -112,12 +116,10 @@ describe("resentMessage", () => {
         { name: "carte.png", path: "/p/carte.png", notes: [{ n: 1, text: "déplacer" }] }],
       label: "b.csv (lines 3-9)", files: [{ name: "b.csv", path: "/p/b.csv", lines: "3-9" }],
       pastes: [{ name: "Collage", text: "ligne 1\nligne 2" }],
-      meta: { provisional: true, messageId: "m1" },
     });
-    const { bubble, attachments } = resentMessage(original, "Après", 2);
-    const { meta: _meta, ...kept } = original;
-    expect(bubble).toEqual({ ...kept, text: "Après", ts: 2 });
-    expect(promptWithAttachments("Après", attachments)).toBe([
+    const { images, label, files, pastes } = original;
+    expect(userBubbleAttachmentFields(resentAttachments(original), "/p")).toEqual({ images, label, files, pastes });
+    expect(promptWithAttachments("Après", resentAttachments(original))).toBe([
       `Image jointe (chemin local, lisible avec Read) : ${PASTED}`,
       "Image jointe (chemin local, lisible avec Read) : /p/carte.png\n1. déplacer",
       "Fichier joint (chemin local, lisible avec Read) : /p/b.csv (lignes 3-9)",
@@ -126,11 +128,26 @@ describe("resentMessage", () => {
     ].join("\n\n"));
   });
 
+  it("une référence et un commentaire de relecteur gardent leur carte", () => {
+    const files: ChatFileRef[] = [
+      { name: "@smith2024", kind: "zotero", title: "Glacier darkening", journal: "The Cryosphere", year: "2024" },
+      { name: "ch1.docx", kind: "review", review: { author: "Relecteur", n: 1, total: 3, comment: "Préciser le seuil." } },
+    ];
+    const attachments = resentAttachments(user({ text: "Q", files }));
+    expect(userBubbleAttachmentFields(attachments, "/p").files).toEqual(files);
+    expect(attachments[0].text).toBe("Référence jointe : Glacier darkening (@smith2024, The Cryosphere, 2024)");
+    expect(attachments[1].text).toContain("Commentaire de Relecteur : Préciser le seuil.");
+  });
+
   it("ne répète ni les notes restées dans le texte, ni une image rangée parmi les fichiers", () => {
-    const figure = resentMessage(user({ text: ENVELOPE, images: [{ name: "pente.png", path: `/p/${PREVIEW}`, notes: [{ n: 1, text: "axe trop serré" }] }] }), ENVELOPE, 2);
-    expect(figure.attachments.map((attachment) => attachment.text)).toEqual([`Image jointe (chemin local, lisible avec Read) : /p/${PREVIEW}`]);
-    const archived = resentMessage(user({ label: "carte.png", imagePaths: ["/p/carte.png"], files: [{ name: "carte.png", path: "/p/carte.png", kind: "file" }] }), "Après", 2);
-    expect(archived.bubble.images).toBeUndefined();
-    expect(archived.attachments).toHaveLength(1);
+    const figure = user({ text: ENVELOPE, images: [{ name: "pente.png", path: `/p/${PREVIEW}`, notes: [{ n: 1, text: "axe trop serré" }] }] });
+    expect(texts(figure)).toEqual([`Image jointe (chemin local, lisible avec Read) : /p/${PREVIEW}`]);
+    const archived = user({ label: "carte.png", imagePaths: ["/p/carte.png"], files: [{ name: "carte.png", path: "/p/carte.png", kind: "file" }] });
+    expect(texts(archived)).toEqual(["Fichier joint (chemin local, lisible avec Read) : /p/carte.png"]);
+    expect(userBubbleAttachmentFields(resentAttachments(archived), "/p")).not.toHaveProperty("images");
+  });
+
+  it("les annotations écrites dans le texte ne deviennent pas des pièces jointes", () => {
+    expect(resentAttachments(user({ text: `${PASSAGE}\n\ncorrige` }))).toEqual([]);
   });
 });

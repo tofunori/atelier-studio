@@ -1,6 +1,5 @@
 import type { DraftAttachment } from "./chatDraftStore";
 import { parseAnnotationNotes } from "./annotationNotes";
-import type { PastedImage } from "./pastedImages";
 import { type ZoteroPaletteItem, buildZoteroReferenceText } from "./zoteroReference";
 import { DEFAULT_ZOTERO_DIR, zoteroStoragePath } from "./integrations";
 
@@ -161,13 +160,16 @@ export function withZoteroDigest(list: Attachment[], label: string, text: string
       : a);
 }
 
+/** Figure annotée d'un cahier : son nom, ce que l'agent en lit et ses notes. */
+export type AnnotatedFigure = { name: string; text: string; notes: { n: number; text: string }[] };
+
 /** Image collée, ou figure annotée d'un cahier, une fois rangée sur le disque. */
-export function savedImageAttachment({ dataURL, figure }: PastedImage, path: string): Attachment {
+export function savedImageAttachment(imageUrl: string, path: string, figure?: AnnotatedFigure): Attachment {
   return {
     name: figure?.name || path.split("/").pop() || path,
     lines: null,
     text: `${figure ? `${figure.text}\nFigure annotée` : "Image collée par l'utilisateur"} : ${path}\nLis ce fichier image (outil Read) avant de répondre.`,
-    imageUrl: dataURL,
+    imageUrl,
     path,
     ...(figure ? { notes: figure.notes } : {}),
   };

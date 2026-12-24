@@ -18,9 +18,8 @@ import { t } from "../lib/i18n";
 const providers = [
   makeProviderInfo({ id: "claude", label: "Claude", models: ["claude-fable-5", "claude-sonnet-5"], defaultModel: "claude-fable-5" }),
   makeProviderInfo({ id: "codex", label: "Codex", models: ["gpt-5.6-luna", "gpt-5.5"], defaultModel: "gpt-5.5", efforts: ["low", "medium", "high", "xhigh", "max"] }),
-  // Catalogue vivant tel que le CLI l'annonce : le libellé vient de
-  // `modelLabels`, plus aucun nom Grok n'est codé en dur côté UI.
-  makeProviderInfo({ id: "grok", label: "Grok", models: ["grok-4.6", "grok-4.5"], defaultModel: "grok-4.6", modelLabels: { "grok-4.6": "Grok 4.6", "grok-4.5": "Grok 4.5" }, efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }),
+  // Catalogue vivant tel que la CLI l'annonce : le libellé vient de `modelLabels`.
+  makeProviderInfo({ id: "opencode", label: "OpenCode", models: ["glm-5.3", "glm-5.3-flash"], defaultModel: "glm-5.3", modelLabels: { "glm-5.3": "GLM 5.3", "glm-5.3-flash": "GLM 5.3 Flash" }, efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }),
 ];
 
 type Props = Partial<React.ComponentProps<typeof QuickAsk>>;
@@ -30,13 +29,15 @@ function quickAsk(props: Props = {}) {
       minimized={false}
       draft=""
       providers={providers}
-      defaultModels={{ grok: "grok-4.6" }}
-      defaultEfforts={{ grok: "high" }}
+      defaultProvider="opencode"
+      defaultModels={{ opencode: "glm-5.3" }}
+      defaultEfforts={{ opencode: "high" }}
       onMinimize={vi.fn()}
       onClose={vi.fn()}
       onInject={vi.fn()}
       onPromote={vi.fn(() => true)}
       onPromoted={vi.fn()}
+      saveImage={vi.fn(async () => ({ path: "/tmp/pasted/shot.png", name: "shot.png" }))}
       {...props}
     />
   );
@@ -81,9 +82,9 @@ afterEach(() => {
 });
 
 describe("question rapide", () => {
-  it("utilise Grok 4.6 high par défaut lors de l'envoi", async () => {
+  it("part avec l'agent par défaut, son modèle et son effort", async () => {
     renderQuickAsk();
-    expect(screen.getByText("Grok 4.6")).toBeTruthy();
+    expect(screen.getByText("GLM 5.3")).toBeTruthy();
     expect(screen.getByText("High")).toBeTruthy();
 
     const input = screen.getByRole("textbox");
@@ -93,10 +94,17 @@ describe("question rapide", () => {
     await waitFor(() => expect(wsSendMock).toHaveBeenCalledWith(expect.objectContaining({
       type: "quickAsk",
       prompt: "Question rapide",
-      provider: "grok",
-      model: "grok-4.6",
+      provider: "opencode",
+      model: "glm-5.3",
       effort: "high",
     })));
+  });
+
+  it("nomme l'agent tant que ses modèles ne sont pas connus", () => {
+    renderQuickAsk(undefined, undefined, { providers: [] });
+    expect(button("Quick question model · OpenCode")).toBeTruthy();
+    ask("déjà là ?");
+    expect(lastSent()).toMatchObject({ provider: "opencode", model: "", effort: "" });
   });
 
   // Le Quick Ask lançait son CLI dans $HOME : ni CLAUDE.md, ni git, ni les
@@ -136,7 +144,7 @@ describe("question rapide", () => {
 
   it("ouvre un sélecteur complet provider, modèle et effort", async () => {
     renderQuickAsk();
-    fireEvent.click(screen.getByRole("button", { name: "Quick question model · Grok 4.6 · High" }));
+    fireEvent.click(screen.getByRole("button", { name: "Quick question model · GLM 5.3 · High" }));
 
     expect(await screen.findByRole("combobox", { name: "Provider" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /^(Modèle|Model)$/ })).toBeTruthy();
@@ -145,12 +153,17 @@ describe("question rapide", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
     expect(await screen.findByRole("option", { name: "Claude" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "Codex" })).toBeTruthy();
-    expect(screen.getByRole("option", { name: "Grok" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "OpenCode" })).toBeTruthy();
   });
 
-  it("laisse la place au premier agent qui répond quand le sien n'est plus là", () => {
-    renderQuickAsk(undefined, undefined, { providers: providers.filter((info) => info.id !== "grok") });
+  it("laisse la place à l'agent par défaut quand le sien n'est plus là, sinon au premier qui répond", () => {
+    localStorage.setItem("atelier-studio.qaSelection", JSON.stringify({ provider: "grok", model: "grok-4.6", effort: "high" }));
+    renderQuickAsk();
     ask("encore là ?");
+    expect(lastSent()).toMatchObject({ provider: "opencode", model: "glm-5.3", effort: "high" });
+    cleanup();
+    renderQuickAsk(undefined, undefined, { providers: providers.filter((info) => info.id !== "opencode") });
+    ask("et maintenant ?");
     expect(lastSent()).toMatchObject({ provider: "claude", model: "claude-fable-5" });
   });
 
@@ -394,7 +407,7 @@ describe("modèle suivi", () => {
   it("garde son propre choix quand aucun fil n'est actif", () => {
     renderQuickAsk();
     ask("et ça ?");
-    expect(lastSent()).toMatchObject({ provider: "grok", model: "grok-4.6" });
+    expect(lastSent()).toMatchObject({ provider: "opencode", model: "glm-5.3" });
   });
 });
 
@@ -536,71 +549,86 @@ describe("sélection dans la réponse", () => {
 describe("capture collée", () => {
   // WebKit collait le CHEMIN du fichier en clair dans le champ (capture
   // Thierry 2026-08-31) : le Quick Ask n'écoutait pas le collage d'image.
-  function coller(input: HTMLElement, file: File) {
-    fireEvent.paste(input, {
+  function coller(...files: File[]) {
+    fireEvent.paste(field(), {
       clipboardData: {
-        items: [{ type: "image/png", getAsFile: () => file }],
+        items: files.map((file) => ({ type: file.type, getAsFile: () => file })),
         getData: () => "",
       },
     });
   }
-  const shot = () => new File(["x"], "CleanShot.png", { type: "image/png" });
+  const shot = (name = "CleanShot.png") => new File(["x"], name, { type: "image/png" });
+  /** Le serveur n'écrit une image que quand l'essai le dit. */
+  function serveur() {
+    const demandes: { image: File; ecrite: (path: string) => Promise<void>; refusee: (pourquoi: string) => Promise<void> }[] = [];
+    const saveImage = (image: File) => new Promise<{ path: string; name: string }>((resolve, reject) => {
+      demandes.push({
+        image,
+        ecrite: (path) => act(async () => resolve({ path, name: path.split("/").pop()! })),
+        refusee: (pourquoi) => act(async () => reject(new Error(pourquoi))),
+      });
+    });
+    return { saveImage, demandes };
+  }
+  beforeEach(() => {
+    let count = 0;
+    URL.createObjectURL = (file) => `blob:${(file as File).name}#${++count}`;
+    URL.revokeObjectURL = () => {};
+  });
+  const sources = (selector: string) => [...document.querySelectorAll(`${selector} img`)].map((img) => img.getAttribute("src"));
+  const vignettes = () => sources(".qa-composer .context-pill");
 
-  it("transforme le collage en vignette au lieu d'un chemin dans le champ", async () => {
-    const demande = vi.fn();
-    window.addEventListener("qa-paste-image", demande);
-    const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    coller(input, shot());
-
-    await waitFor(() => expect(container.querySelector(".qa-composer .context-pill")).toBeTruthy());
-    expect(input.value).toBe("");
-    expect(demande).toHaveBeenCalled();
-    window.removeEventListener("qa-paste-image", demande);
+  it("transforme le collage en vignettes au lieu d'un chemin dans le champ", () => {
+    const { saveImage, demandes } = serveur();
+    renderQuickAsk(undefined, undefined, { saveImage });
+    coller(shot("a.png"), shot("b.png"));
+    expect(vignettes()).toEqual(["blob:a.png#1", "blob:b.png#2"]);
+    expect(field().value).toBe("");
+    expect(demandes.map(({ image }) => image.name)).toEqual(["a.png", "b.png"]);
   });
 
-  it("attend le chemin du backend avant d'envoyer, puis le passe au modèle", async () => {
-    const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    coller(input, shot());
-    await waitFor(() => expect(container.querySelector(".context-pill")).toBeTruthy());
-
-    // capture encore en vol : l'envoi ne part pas
-    fireEvent.change(input, { target: { value: "c'est quoi ce bug ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+  it("la question attend sa capture, puis part avec elle", async () => {
+    const { saveImage, demandes } = serveur();
+    renderQuickAsk(undefined, undefined, { saveImage });
+    coller(shot());
+    ask("c'est quoi ce bug ?");
     expect(wsSendMock).not.toHaveBeenCalled();
+    expect(field().value).toBe("c'est quoi ce bug ?");
+    expect(document.querySelector(".context-pill")?.getAttribute("aria-busy")).toBe("true");
 
-    const dataURL = (container.querySelector(".context-pill img") as HTMLImageElement).src;
-    act(() => {
-      window.dispatchEvent(new CustomEvent("qa-image-saved", {
-        detail: { path: "/tmp/pasted/shot.png", name: "shot.png", dataURL },
-      }));
-    });
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    await waitFor(() => expect(wsSendMock).toHaveBeenCalled());
+    await demandes[0].ecrite("/tmp/pasted/shot.png");
+    expect(wsSendMock).toHaveBeenCalledTimes(1);
     const prompt = wsSendMock.mock.calls[0][0].prompt as string;
     expect(prompt).toContain("c'est quoi ce bug ?");
     expect(prompt).toContain("/tmp/pasted/shot.png");
     // la consigne « n'ouvre pas de fichiers » interdirait le seul fichier utile
     expect(prompt).not.toContain("N\u2019ouvre pas de fichiers");
-    expect(container.querySelector(".context-pill")).toBeNull();
-    expect(container.querySelector<HTMLImageElement>('[data-qa-msg="0"] img')?.src).toBe(dataURL);
+    expect(vignettes()).toEqual([]);
+    expect(field().value).toBe("");
+    expect(sources('[data-qa-msg="0"]')).toEqual(["blob:CleanShot.png#1"]);
   });
 
-  it("dit que la capture n'a pas pu être enregistrée, et la retire au lieu de bloquer l'envoi", async () => {
-    const { container } = renderQuickAsk();
-    const input = container.querySelector(".qa-input") as HTMLTextAreaElement;
-    coller(input, shot());
-    await waitFor(() => expect(container.querySelector(".context-pill")).toBeTruthy());
-    const dataURL = (container.querySelector(".context-pill img") as HTMLImageElement).src;
-    act(() => { window.dispatchEvent(new CustomEvent("qa-image-saved", { detail: { dataURL } })); });
+  it("une capture refusée dit pourquoi, et laisse la question dans le champ", async () => {
+    const { saveImage, demandes } = serveur();
+    renderQuickAsk(undefined, undefined, { saveImage });
+    coller(shot());
+    ask("c'est quoi ce bug ?");
+    await demandes[0].refusee("Le disque est plein.");
+    expect(wsSendMock).not.toHaveBeenCalled();
+    expect(vignettes()).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toBe(t("app.image-refused", { reason: "Le disque est plein." }));
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(wsSendMock).toHaveBeenCalledTimes(1);
+  });
 
-    expect(container.querySelector(".context-pill")).toBeNull();
-    expect(screen.getByRole("alert").textContent).toBe("The pasted image could not be saved.");
-    fireEvent.change(input, { target: { value: "et sans l'image ?" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(wsSendMock).toHaveBeenCalled());
+  it("repliée pendant l'attente, la fenêtre envoie quand même la question", async () => {
+    const { saveImage, demandes } = serveur();
+    const { rerender } = renderQuickAsk(undefined, undefined, { saveImage });
+    coller(shot());
+    ask("c'est quoi ce bug ?");
+    rerender({ minimized: true });
+    await demandes[0].ecrite("/tmp/pasted/shot.png");
+    expect(wsSendMock).toHaveBeenCalledTimes(1);
   });
 });
 

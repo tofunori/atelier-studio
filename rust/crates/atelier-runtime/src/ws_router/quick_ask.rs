@@ -51,7 +51,7 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
     let Some(p) = state.provider(&provider) else {
         return vec![qa_event(
             &qa_id,
-            json!({"kind": "error", "message": "Cet agent n’est pas installé."}),
+            json!({"kind": "error", "message": crate::agent_mcp::provider_absent(&provider)}),
         )];
     };
     // Le Quick Ask tournait dans $HOME : le CLI démarrait sans CLAUDE.md, sans
@@ -123,6 +123,9 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
         let on_event: Arc<dyn Fn(Value) + Send + Sync> = {
             let (state, qa_id, turn, ended) = (state.clone(), qa_id.clone(), turn.clone(), ended.clone());
             Arc::new(move |event: Value| {
+                if crate::permissions::concerne(&event) {
+                    return;
+                }
                 let field = |name: &str| event.get(name).and_then(|v| v.as_str()).unwrap_or("");
                 let Ok(mut written) = turn.written.lock() else {
                     return;
@@ -163,8 +166,6 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
                 effort,
                 fast_mode: false,
                 permission_mode: Some("bypassPermissions".into()),
-                fork_pending: false,
-                mode: atelier_providers::SendMode::Normal,
                 on_event,
                 on_session_opened: None,
                 on_interaction: None,
@@ -172,7 +173,9 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
                     cancelled.written.lock().is_ok_and(|written| written.is_none())
                 }),
                 consigne: None,
+                goal: None,
                 atelier_mcp: None,
+                ..Default::default()
             })
             .await;
         if let Some(session_id) = result.session_id {

@@ -13,7 +13,7 @@ import {
 import {
   acknowledgeZotero, ragdocWorkspaceSnapshot, requestRagdoc, subscribeRagdocWorkspace, type ZoteroPDF,
 } from "../lib/ragdocWorkspace";
-import type { ArticleRow, GbrainSectionProps } from "./chat/KbPicker";
+import type { ArticleRow, GbrainSectionProps } from "./chat/KbPickerPanel";
 import { ImportSettings } from "./ragdoc/ImportSettings";
 import { DoiForm, ImportQueue } from "./ragdoc/ImportQueue";
 import { RagdocLibrary } from "./ragdoc/RagdocLibrary";

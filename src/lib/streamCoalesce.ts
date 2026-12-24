@@ -11,13 +11,14 @@
 // (~8 caractères toutes les ~45 ms) — déjà fin, ne doit JAMAIS être
 // ralenti. On lisse donc la révélation des événements "delta" au rythme
 // d'arrivée mesuré par fil, sans jamais changer l'ordre d'application ni
-// perdre de texte. "thinking_delta"/"stream_set" restent appliqués
+// perdre de texte. "thinking_delta" et les "*_set" restent appliqués
 // intégralement à la prochaine frame (comportement historique) : seul le
 // texte visible ("delta") est rythmé.
 export const STREAM_COALESCE_KINDS: ReadonlySet<string> = new Set([
   "delta",
   "thinking_delta",
   "stream_set",
+  "thinking_set",
 ]);
 
 type Apply = (threadId: string, event: any) => void;

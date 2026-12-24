@@ -1,5 +1,6 @@
 //! Provider trait — common lifecycle, not capability normalization.
 
+use crate::cut::{Cut, Fork, Resume};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,11 +24,58 @@ pub struct ProviderCaps {
     pub tools: bool,
 }
 
+/// Ce que la personne a permis « toujours » dans un chat, en répondant à une
+/// carte. Les règles sont écrites comme l'agent les écrit dans ses réglages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PermissionGrants {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub directories: Vec<String>,
+}
+
+impl PermissionGrants {
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty() && self.directories.is_empty()
+    }
+
+    /// Ajoute ce qui n'y est pas encore ; `false` si rien n'a changé.
+    pub fn add(&mut self, other: &PermissionGrants) -> bool {
+        let before = self.rules.len() + self.directories.len();
+        for rule in &other.rules {
+            if !self.rules.contains(rule) {
+                self.rules.push(rule.clone());
+            }
+        }
+        for directory in &other.directories {
+            if !self.directories.contains(directory) {
+                self.directories.push(directory.clone());
+            }
+        }
+        self.rules.len() + self.directories.len() != before
+    }
+}
+
+/// Un message qui commence par « / » : une commande de l'agent, peut-être. Ce
+/// qu'Atelier y ajoute (contexte, outils, consignes) se donne à part : collé au
+/// texte tapé, il en deviendrait l'argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashMessage {
+    pub typed: String,
+    pub added: String,
+}
+
 #[derive(Clone)]
 pub struct SendRequest {
     pub thread_id: String,
     pub turn_id: String,
     pub prompt: String,
+    /// Les deux parts de `prompt`, quand le message commence par « / ».
+    pub slash: Option<SlashMessage>,
+    /// Identité, dans le chat, du message qui ouvre ce tour. `None` hors d'un
+    /// chat, ou quand l'agent travaille de lui-même.
+    pub message_id: Option<String>,
     /// Provider-native structured inputs (images, skills, mentions).
     pub inputs: Option<Vec<Value>>,
     pub project_root: String,
@@ -41,15 +89,19 @@ pub struct SendRequest {
     /// Orthogonal to `model` and `effort` — it never changes either.
     pub fast_mode: bool,
     pub permission_mode: Option<String>,
-    /// Ce tour ouvre une branche : reprendre la session source SANS l'écraser.
-    /// Claude Code exprime ça par `--fork-session` au moment de la reprise —
-    /// il n'a pas d'appel de fork hors tour, contrairement à Grok.
-    pub fork_pending: bool,
-    pub mode: SendMode,
+    /// Mode du chat avant qu'il ne prépare un plan : la carte du plan propose
+    /// de le reprendre.
+    pub mode_before_plan: Option<String>,
+    /// Accords « toujours » donnés dans ce chat.
+    pub permission_grants: PermissionGrants,
+    /// Reprendre `session_id` SANS l'écraser : le chat est une branche, ou l'on
+    /// y est revenu en arrière. Claude Code n'a pas d'appel de fork hors tour :
+    /// c'est `--fork-session`, au moment de la reprise.
+    pub fork: Option<Fork>,
     /// Called with each provider-native event (undecorated kind payload).
     pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
-    /// Durable native-session acknowledgement. Providers without an early
-    /// session-open phase keep the compatibility default `None`.
+    /// Durable native-session acknowledgement, called through
+    /// [`SendRequest::lier_session`]. `None` outside a thread (quick ask).
     pub on_session_opened: Option<SessionBindingFn>,
     /// Provider server request → interaction utilisateur. `None` signifie
     /// refus sûr ou absence d'interface interactive.
@@ -63,6 +115,94 @@ pub struct SendRequest {
     /// Texte brut, sans balise — chaque adaptateur choisit son enveloppe.
     /// `None` = aucune consigne active sur ce fil.
     pub consigne: Option<String>,
+    /// Objectif que ce message fixe : l'agent continue de lui-même jusqu'à
+    /// l'atteindre.
+    pub goal: Option<String>,
+}
+
+/// Une requête muette, que rien n'arrête.
+impl Default for SendRequest {
+    fn default() -> Self {
+        Self {
+            thread_id: String::new(),
+            turn_id: String::new(),
+            prompt: String::new(),
+            slash: None,
+            message_id: None,
+            inputs: None,
+            project_root: String::new(),
+            additional_directories: Vec::new(),
+            session_id: None,
+            model: None,
+            effort: None,
+            fast_mode: false,
+            permission_mode: None,
+            mode_before_plan: None,
+            permission_grants: PermissionGrants::default(),
+            fork: None,
+            on_event: Arc::new(|_| {}),
+            on_session_opened: None,
+            on_interaction: None,
+            is_cancelled: Arc::new(|| false),
+            atelier_mcp: None,
+            consigne: None,
+            goal: None,
+        }
+    }
+}
+
+impl SendRequest {
+    /// Inscrit la session native sur le fil dès qu'elle existe, avant tout
+    /// travail : un tour coupé net (app quittée, CLI tué) se reprend.
+    pub(crate) async fn lier_session(&self, sid: &str) -> Result<(), String> {
+        match &self.on_session_opened {
+            Some(lier) => lier(sid.to_string())
+                .await
+                .map_err(|error| format!("Session ouverte, mais liaison Atelier non sauvegardée : {error}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Rien n'a commencé : la réponse finit tout de suite, et dit pourquoi. Le
+    /// message qui l'ouvrait n'a pas été lu.
+    pub(crate) fn refuse(self, message: String) -> SendResult {
+        let mut fin = json!({"kind": "error", "message": message});
+        if let Some(id) = &self.message_id {
+            fin["session"] = json!({"unread": [id]});
+        }
+        (self.on_event)(fin);
+        SendResult { session_id: self.session_id, ok: false, error: Some(message) }
+    }
+}
+
+/// Message envoyé pendant qu'un tour tourne.
+#[derive(Clone, Default)]
+pub struct SteerRequest {
+    pub thread_id: String,
+    pub prompt: String,
+    /// Les deux parts de `prompt`, comme dans [`SendRequest`].
+    pub slash: Option<SlashMessage>,
+    /// Identité du message dans le chat, comme dans [`SendRequest`].
+    pub message_id: String,
+    pub inputs: Option<Vec<Value>>,
+    /// Consigne du fil, comme dans [`SendRequest`].
+    pub consigne: Option<String>,
+    /// Objectif que ce message fixe, comme dans [`SendRequest`].
+    pub goal: Option<String>,
+}
+
+/// Ce que l'agent a fait d'un message envoyé pendant son tour. Dans les deux
+/// refus rien n'est parti : le runtime garde le message et réessaie, ou en
+/// fait le tour suivant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// Pris dans le tour en cours.
+    Taken,
+    /// Aucun tour ouvert côté agent : pas encore parti, ou déjà conclu.
+    NoTurn,
+    /// Ce tour ne prendra aucun message (agent sans steer, revue ou
+    /// compaction Codex).
+    Closed,
 }
 
 /// MCP subprocess config for a single thread (plan 057).
@@ -109,7 +249,7 @@ pub struct RestrictionMcp {
 
 /// ACP représente les variables d'environnement d'un serveur MCP comme une
 /// liste de paires `{name, value}` (et non comme l'objet accepté par Claude).
-/// Centraliser ce wire évite que les adaptateurs Kimi/Grok/OpenCode divergent.
+/// Centraliser ce wire évite que les adaptateurs ACP divergent.
 pub(crate) fn atelier_mcp_servers(launch: Option<&AtelierMcpLaunch>) -> Value {
     let Some(launch) = launch else {
         return json!([]);
@@ -130,7 +270,7 @@ pub(crate) fn atelier_mcp_servers(launch: Option<&AtelierMcpLaunch>) -> Value {
 
 /// Empreinte des serveurs MCP déclarés à une session ACP.
 ///
-/// Les voies rapides d'opencode/kimi/grok sautaient `session/load|resume` tant
+/// Les voies rapides d'opencode et de kimi sautaient `session/load|resume` tant
 /// que `req.atelier_mcp` était `None`. Depuis que le serveur atelier part sur
 /// tout fil compatible (2026-08-28), cette condition n'est plus jamais vraie
 /// et la voie rapide est morte. Ce qui compte réellement n'est pas l'ABSENCE
@@ -143,17 +283,30 @@ pub(crate) fn atelier_mcp_fingerprint(servers: &Value) -> u64 {
     hasher.finish()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendMode {
-    Normal,
-    Steer,
-}
-
 #[derive(Debug, Clone)]
 pub struct SendResult {
     pub session_id: Option<String>,
     pub ok: bool,
     pub error: Option<String>,
+}
+
+/// Motif d'un tour que le CLI refuse parce qu'il n'a plus la conversation :
+/// Claude Code efface ses transcripts après 30 jours par défaut, un rollout
+/// Codex peut avoir été archivé. Lisible, car il sert aussi de message si
+/// personne ne reprend le tour.
+const SESSION_GONE: &str = "L'agent n'a plus cette conversation de son côté.";
+
+impl SendResult {
+    /// La session native `session_id` n'existe plus. Le provider n'émet AUCUN
+    /// terminal : le runtime rouvre une session et lui redonne l'historique
+    /// qu'Atelier a gardé.
+    pub fn session_gone(session_id: impl Into<String>) -> Self {
+        Self { session_id: Some(session_id.into()), ok: false, error: Some(SESSION_GONE.into()) }
+    }
+
+    pub fn is_session_gone(&self) -> bool {
+        !self.ok && self.error.as_deref() == Some(SESSION_GONE)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,7 +485,14 @@ pub trait Provider: Send + Sync {
     fn default_model(&self) -> String;
     fn efforts(&self) -> Vec<String>;
 
+    /// Ouvre un tour, toujours.
     async fn send(&self, req: SendRequest) -> SendResult;
+
+    /// Remet un message au tour EN COURS, sans jamais en ouvrir un. Défaut :
+    /// cet agent ne prend rien avant la fin de son tour.
+    async fn steer(&self, _req: &SteerRequest) -> SteerOutcome {
+        SteerOutcome::Closed
+    }
 
     /// Optional lightweight semantic title generation for a new conversation.
     /// Providers that do not expose a cheap title path keep the UI fallback.
@@ -394,19 +554,40 @@ pub trait Provider: Send + Sync {
             .await
     }
 
-    /// Optional native steer (Codex). Default: not supported.
-    async fn steer(&self, _req: SendRequest) -> bool {
+    /// L'agent a commencé seul un tour de cette session (un objectif qu'il
+    /// poursuit, une compaction), et personne ne le suit encore.
+    fn native_turn(&self, _session: &str) -> bool {
         false
     }
+
+    /// Suit ce tour jusqu'à sa fin, comme `send` suit celui qu'il ouvre.
+    async fn follow(&self, req: SendRequest) -> SendResult {
+        SendResult { session_id: req.session_id, ok: false, error: Some("rien à suivre".into()) }
+    }
+
+    /// Un message attend la fin de la réponse en cours. Un agent qui enchaîne
+    /// de lui-même lui laisse la place dès qu'il finit une étape.
+    fn make_way(&self, _thread_id: &str) {}
 
     async fn interrupt(&self, _thread_id: &str) -> bool {
         true
     }
 
-    /// Libère tout runtime persistant attaché à un thread. Le routeur appelle
-    /// ce hook avant suppression ou changement de projet ; les providers
-    /// one-shot n'ont rien à faire.
-    async fn stop_session(&self, _thread_id: &str) {}
+    /// Change le mode de permission de la réponse en cours. `false` : cet
+    /// agent n'en change pas en route, le mode vaudra au prochain message.
+    async fn set_permission_mode(&self, _thread_id: &str, _mode: &str) -> bool {
+        false
+    }
+
+    /// Remplace les accords « toujours » que tient la réponse en cours : l'un
+    /// d'eux vient d'être retiré. `false` : cela vaudra au prochain message.
+    async fn set_permission_grants(&self, _thread_id: &str, _grants: &PermissionGrants) -> bool {
+        false
+    }
+
+    /// Atelier se ferme. Tout agent reçoit ensuite un signal ; ceci laisse
+    /// finir celui à qui il faut autre chose pour se fermer proprement.
+    async fn close(&self) {}
 
     async fn native_command(&self, name: &str, _params: Value) -> Result<Value, String> {
         Err(format!(
@@ -448,42 +629,20 @@ pub trait Provider: Send + Sync {
         None
     }
 
-    /// Annule les tours à partir du prompt `prompt_index` DANS la session du
-    /// CLI. Sans ça, Atelier tronque son journal mais l'agent garde tout en
-    /// mémoire : il continue de répondre en fonction de ce qu'on croyait
-    /// avoir effacé. `Err` = non supporté, l'appelant n'en fait pas un échec.
-    async fn rewind(&self, _thread_id: &str, _prompt_index: usize) -> Result<Value, String> {
-        Err("rewind non supporté par ce provider".into())
+    /// La session d'un chat, arrêtée au même endroit que lui. Elle garde alors
+    /// l'historique réel (outils, thinking) au lieu d'un texte reconstruit, et
+    /// l'originale n'est jamais modifiée.
+    ///
+    /// `Ok(None)` : il ne sait pas s'arrêter là, le chat lui redonnera son
+    /// historique avec le message suivant. `Err` : le chat ne doit pas changer.
+    async fn session_until(&self, _session_id: &str, _cut: &Cut<'_>) -> Result<Option<Resume>, String> {
+        Ok(None)
     }
 
-    /// Rewind a persisted session, including after the app has restarted.
-    async fn rewind_session(
-        &self,
-        thread_id: &str,
-        _session_id: Option<&str>,
-        prompt_index: usize,
-        _native_turn_id: Option<&str>,
-    ) -> Result<Value, String> {
-        self.rewind(thread_id, prompt_index).await
-    }
-
-    /// Duplique la session du CLI jusqu'au prompt `prompt_index` et retourne
-    /// l'identifiant de la copie. La branche garde alors l'historique réel
-    /// (outils, plan) au lieu d'un texte reconstruit. `Err` = non supporté.
-    async fn fork_session(
-        &self,
-        _thread_id: &str,
-        _source_session: &str,
-        _cwd: &str,
-        _prompt_index: Option<usize>,
-    ) -> Result<String, String> {
-        Err("fork natif non supporté par ce provider".into())
-    }
-
-    /// Commandes que le CLI expose lui-même (`available_commands_update`) :
-    /// `[{name, description}]`. Elles n'existent nulle part sur le disque, un
-    /// scan de `skills/` ou `commands/` ne peut donc pas les découvrir.
-    fn native_commands(&self) -> Vec<Value> {
+    /// Les commandes « / » de l'agent lui-même dans ce dossier :
+    /// `[{name, description?}]`. Aucune lecture du disque ne les trouverait.
+    /// `start` : sa CLI peut être lancée pour le demander.
+    async fn native_commands(&self, _project_root: &str, _start: bool) -> Vec<Value> {
         Vec::new()
     }
 

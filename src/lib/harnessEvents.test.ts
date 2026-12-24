@@ -57,6 +57,38 @@ describe("reduceHarnessEvent — branches", () => {
     expect(three).toHaveLength(2);
   });
 
+  it("un message resté en attente passe dans le tour qui le prend, en direct comme au rejeu", () => {
+    const m = (turnId: string, sequence: number, extra = {}) =>
+      meta({ eventId: `${turnId}-${sequence}`, turnId, sequence, ...extra });
+    const serveur: AgentEvent[] = [
+      { kind: "user", text: "un", meta: m("t1", 1, { messageId: "m-1" }) },
+      { kind: "delta", text: "réponse ", meta: m("t1", 2, { durable: false }) },
+      { kind: "user", text: "deux", meta: m("t1", 3, { messageId: "m-2" }) },
+      { kind: "text", text: "réponse au premier", meta: m("t1", 4) },
+      { kind: "done", ok: true, result: "", meta: m("t1", 5) } as AgentEvent,
+      { kind: "user", text: "deux", meta: m("t2", 6, { messageId: "m-2" }) },
+      { kind: "text", text: "réponse au second", meta: m("t2", 7) },
+    ];
+    // La bulle posée au moment de l'envoi, avec l'image que le serveur n'a pas.
+    const locale: AgentEvent = {
+      kind: "user", text: "deux", ts: FIXED_TS, images: [{ name: "vue.png", src: "data:image/png;base64,xyz" }],
+      meta: { provisional: true, messageId: "m-2" },
+    };
+    const direct = runLive([...serveur.slice(0, 2), locale, ...serveur.slice(2)]);
+    const textes = (list: AgentEvent[]) => list.filter((e) => "text" in e).map((e) => (e as { text: string }).text);
+    expect(textes(direct)).toEqual(["un", "réponse au premier", "deux", "réponse au second"]);
+    expect(direct.find((e) => e.kind === "user" && e.text === "deux")).toMatchObject({
+      images: [{ name: "vue.png", src: "data:image/png;base64,xyz" }], meta: { turnId: "t2" },
+    });
+    expect(textes(materializeHarnessHistory(serveur))).toEqual(textes(direct));
+    // Pris en route, il reste là où l'agent l'a lu.
+    expect(textes(runLive([...serveur.slice(0, 2), locale, ...serveur.slice(2, 4)])))
+      .toEqual(["un", "réponse au premier", "deux"]);
+    // Relu après une coupure : la bulle locale n'efface pas la place du serveur.
+    const apres = reduceHarnessEvent(materializeHarnessHistory(serveur.slice(5)), locale);
+    expect(apres[0]).toMatchObject({ images: [{ name: "vue.png", src: "data:image/png;base64,xyz" }], meta: { turnId: "t2" } });
+  });
+
   it("thinking_delta accumule puis thinking final remplace le bloc live", () => {
     const out = runLive([
       { kind: "thinking_delta", text: "je ", meta: meta({ eventId: "t1", sequence: 1 }) },
@@ -157,6 +189,16 @@ describe("reduceHarnessEvent — branches", () => {
     const out = runLive([first, second]);
     expect(out).toHaveLength(1);
     expect((out[0] as Extract<AgentEvent, { kind: "tool_update" }>).output).toBe("fini");
+  });
+
+  it("tool_update : le chrono d'une commande part de son premier signe, en direct comme à la réouverture", () => {
+    const etat = (sequence: number, ts: number) => ({ kind: "tool_update", id: "c", name: "Bash", output: `ligne ${sequence}`, status: "running",
+      meta: { ...meta({ eventId: `c${sequence}`, sequence, itemId: "c" }), ts } }) as AgentEvent;
+    const debut = (list: AgentEvent[]) => (list[0] as Extract<AgentEvent, { kind: "tool_update" }>).startedAt;
+    const vivant = runLive([etat(1, 1_000), etat(2, 31_000)]);
+    expect(debut(vivant)).toBe(1_000);
+    // L'historique relu ne garde que le dernier état, et l'heure du premier.
+    expect(debut(runLive([{ ...etat(2, 31_000), startedAt: 1_000 } as AgentEvent, etat(3, 61_000)]))).toBe(1_000);
   });
 
   it("activity : remplacement par id ; interaction : remplacement par requestId ; todos : remplace le dernier", () => {
@@ -577,22 +619,6 @@ describe("pensée découpée par le provider", () => {
       expect(collerPensee("", "seul")).toBe("seul");
       expect(collerPensee("seul", "")).toBe("seul");
     });
-  });
-
-  it("recolle les résumés Claude avec un saut de paragraphe, via le réducteur", () => {
-    const meta = (seq: number) => ({
-      threadId: "t", turnId: "tour-1", eventId: `e${seq}`, sequence: seq,
-      ts: 1_000 + seq, durable: true, origin: "provider", provider: "claude", schemaVersion: 1,
-    });
-    let list: AgentEvent[] = [];
-    list = reduceHarnessEvent(list, { kind: "thinking", text: "Let me follow...", ts: 1, meta: meta(1) } as AgentEvent);
-    list = reduceHarnessEvent(list, { kind: "text", text: "Je lis le passage.", ts: 2, meta: meta(2) } as AgentEvent);
-    list = reduceHarnessEvent(list, {
-      kind: "thinking", text: "Let me read the semantic layer references.", ts: 3, meta: meta(3),
-    } as AgentEvent);
-    const blocs = list.filter((e) => e.kind === "thinking");
-    expect(blocs).toHaveLength(1);
-    expect((blocs[0] as any).text).toBe("Let me follow...\n\nLet me read the semantic layer references.");
   });
 
   it("ne recolle pas deux tours différents", () => {

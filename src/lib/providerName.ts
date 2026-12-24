@@ -1,5 +1,7 @@
 const PROVIDER_NAMES: Record<string, string> = {
-  claude: "Claude", codex: "Codex", grok: "Grok", opencode: "OpenCode", kimi: "Kimi", antigravity: "Antigravity",
+  claude: "Claude", codex: "Codex", opencode: "OpenCode", kimi: "Kimi", antigravity: "Antigravity",
+  // retirés d'Atelier, encore nommés dans leurs anciens chats
+  grok: "Grok", gemini: "Gemini CLI",
 };
 
 /** Nom affiché du fournisseur (« Claude », pas l'identifiant brut). */

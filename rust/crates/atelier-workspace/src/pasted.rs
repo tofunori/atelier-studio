@@ -32,22 +32,22 @@ pub fn save_image(app_dir: &Path, ext: &str, base64: &str) -> Result<PathBuf, St
         .map_err(|e| format!("base64: {e}"))?;
     let dir = paste_dir(app_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Deux images collées ensemble arrivent dans la même milliseconde : la
-    // seconde prend un numéro au lieu d'écraser la première.
-    let stamp = now_ms();
-    let mut n = 1;
-    loop {
-        let name = if n == 1 { format!("coller-{stamp}.{ext}") } else { format!("coller-{stamp}-{n}.{ext}") };
-        let path = dir.join(name);
+    // Deux images collées dans la même milliseconde : deux fichiers.
+    for stamp in now_ms().. {
+        let path = dir.join(format!("coller-{stamp}.{ext}"));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
-                file.write_all(&bytes).map_err(|e| e.to_string())?;
+                if let Err(e) = file.write_all(&bytes) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e.to_string());
+                }
                 return Ok(path);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
         }
     }
+    unreachable!("la suite des millisecondes ne finit pas")
 }
 
 pub fn list_pasted(app_dir: &Path) -> Vec<PastedFile> {
@@ -131,6 +131,18 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), 5);
         assert!(saved.iter().all(|p| p.extension().unwrap() == "jpg" && std::fs::read(p).unwrap() == b"atelier"));
+    }
+
+    #[test]
+    fn chaque_image_collee_a_son_fichier() {
+        let dir = tempfile::tempdir().unwrap();
+        let encode = |octets: &[u8]| base64::engine::general_purpose::STANDARD.encode(octets);
+        let images: Vec<PathBuf> = (0u8..40)
+            .map(|n| save_image(dir.path(), "png", &encode(&[n])).unwrap())
+            .collect();
+        for (n, path) in images.iter().enumerate() {
+            assert_eq!(std::fs::read(path).unwrap(), [n as u8]);
+        }
     }
 
     #[test]

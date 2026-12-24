@@ -71,14 +71,6 @@ fn default_status() -> String {
     "idle".into()
 }
 
-fn known_provider(id: &str) -> bool {
-    matches!(
-        id,
-        "claude" | "codex" | "grok" | "kimi" | "opencode" | "gemini" | "antigravity" | "fake"
-    ) || id.starts_with("api-")
-        || id.starts_with("openai")
-}
-
 fn normalize(mut raw: Value) -> Option<Thread> {
     let obj = raw.as_object_mut()?;
     let id = obj.get("id")?.as_str()?.to_string();
@@ -90,12 +82,13 @@ fn normalize(mut raw: Value) -> Option<Thread> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    // Celui du chat, même inconnu ici : un fournisseur par API tire son id du
+    // nom choisi, et les chats d'un agent retiré se relisent encore.
     let provider = obj
         .get("provider")
         .and_then(|v| v.as_str())
-        .filter(|p| known_provider(p))
-        .unwrap_or("claude")
-        .to_string();
+        .filter(|p| !p.is_empty())
+        .map_or_else(default_provider, str::to_string);
     let updated_at = obj
         .get("updatedAt")
         .and_then(|v| v.as_str())
@@ -1004,33 +997,25 @@ mod tests {
         );
     }
 
+    /// Un agent que la fiche ne connaissait pas devenait Claude à chaque
+    /// écriture : Kimi, puis Antigravity, puis tout fournisseur par API, dont
+    /// l'id vient du nom choisi.
     #[test]
-    fn upsert_keeps_kimi_provider() {
-        // Régression plan 046 : « kimi » absent de known_provider ⇒ chaque
-        // upsert dégradait le fil en « claude » (l'UI retombait sur Claude).
+    fn un_chat_garde_son_agent_quel_qu_il_soit() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("threads.json");
         let mut store = ThreadStore::open(&path);
-        let t = store
-            .upsert(serde_json::json!({"id":"t1","provider":"kimi"}), false)
-            .unwrap();
-        assert_eq!(t.provider, "kimi");
-        // survit au rechargement disque (normalize au open aussi)
-        let store2 = ThreadStore::open(&path);
-        assert_eq!(store2.get("t1").unwrap().provider, "kimi");
-    }
-
-    #[test]
-    fn upsert_keeps_antigravity_provider() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("threads.json");
-        let mut store = ThreadStore::open(&path);
-        let t = store
-            .upsert(serde_json::json!({"id":"t1","provider":"antigravity"}), false)
-            .unwrap();
-        assert_eq!(t.provider, "antigravity");
-        let store2 = ThreadStore::open(&path);
-        assert_eq!(store2.get("t1").unwrap().provider, "antigravity");
+        let agents = ["antigravity", "grok", "kimi", "mon-modele"];
+        for agent in agents {
+            let chat = store.upsert(serde_json::json!({"id":agent,"provider":agent}), false).unwrap();
+            assert_eq!(chat.provider, agent);
+        }
+        store.upsert(serde_json::json!({"id":"sans agent","provider":""}), false).unwrap();
+        let relu = ThreadStore::open(&path);
+        for agent in agents {
+            assert_eq!(relu.get(agent).unwrap().provider, agent);
+        }
+        assert_eq!(relu.get("sans agent").unwrap().provider, "claude");
     }
 
     #[test]

@@ -187,6 +187,16 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(chat.rows.count, 1)
         XCTAssertFalse(chat.running)
     }
+    @MainActor func testWaitingMessageKeepsOneBubbleInTheTurnThatTakesIt() {
+        let chat = RemoteChatModel()
+        chat.apply(["kind":"user","text":"Un","meta":["turnId":"t1","eventId":"1","messageId":"m1"]])
+        chat.apply(["kind":"user","text":"Deux","meta":["turnId":"t1","eventId":"2","messageId":"m2"]])
+        chat.apply(["kind":"text","text":"Réponse","meta":["turnId":"t1","eventId":"3"]])
+        chat.apply(["kind":"done","meta":["turnId":"t1","eventId":"4"]])
+        chat.apply(["kind":"user","text":"Deux","meta":["turnId":"t2","eventId":"5","messageId":"m2"]])
+        XCTAssertEqual(chat.rows.map(\.text), ["Un", "Réponse", "Deux"])
+        XCTAssertEqual(chat.rows.last?.turn, "t2")
+    }
     @MainActor func testCompletedHistoryRejectsBufferedStream() {
         let chat = RemoteChatModel()
         chat.apply(["kind":"text","text":"Final","meta":["turnId":"t","eventId":"final"]])
@@ -408,6 +418,32 @@ final class ChatTests: XCTestCase {
         chat.apply(["kind":"text", "text":"Un résultat intermédiaire", "meta":["turnId":"t","eventId":"comment"]])
         chat.apply(["kind":"tool", "name":"exec_command", "meta":["turnId":"t","itemId":"exec"]])
         XCTAssertEqual(ChatTimelineItem.group(chat.rows).map(\.isActivity), [true, false, true])
+    }
+    /// Un téléphone qui ouvre le fil en pleine réponse en reçoit les derniers
+    /// mots, puis le Mac lui redit ce qui les précède.
+    @MainActor func testALatePhoneReadsTheWholeAnswerInOrder() {
+        let chat = RemoteChatModel()
+        func apply(_ kind: String, _ text: String, _ sequence: Int, began: Int? = nil) {
+            var event: [String: Any] = ["kind": kind, "text": text,
+                                        "meta": ["turnId": "t", "eventId": "e\(sequence)", "sequence": sequence, "ts": 100 + sequence]]
+            if let began { event["ts"] = began }
+            chat.apply(event)
+        }
+        apply("delta", "et la neige", 40)
+        apply("thinking_set", "Je compare les deux méthodes.", 41, began: 10)
+        apply("stream_set", "Le bilan compare la fonte et la neige", 42, began: 20)
+        apply("delta", ", bande par bande.", 43)
+        XCTAssertEqual(chat.rows.map(\.kind), ["thinking", "text"])
+        XCTAssertEqual(chat.rows.map(\.text), ["Je compare les deux méthodes.", "Le bilan compare la fonte et la neige, bande par bande."])
+        // L'agent reprend tout du début par une commande : rien ne remplace ce
+        // qu'il avait commencé, et la suite se lit sous la commande.
+        apply("thinking_set", "", 44)
+        apply("stream_set", "", 45)
+        XCTAssertTrue(chat.rows.isEmpty)
+        chat.apply(["kind":"tool_update", "name":"bash", "status":"completed", "meta":["turnId":"t","itemId":"c","eventId":"e46","sequence":46]])
+        apply("delta", "Voici.", 47)
+        XCTAssertEqual(chat.rows.map(\.kind), ["tool_update", "text"])
+        XCTAssertEqual(chat.rows.last?.text, "Voici.")
     }
     @MainActor func testDoneEndsBufferedStreamingWithoutInventingToolSuccess() {
         let chat = RemoteChatModel()

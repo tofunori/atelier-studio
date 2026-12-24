@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
   archivedUserEvent,
+  goalInPrompt,
   messageSubject,
+  outgoingTurn,
   parseGoalCommand,
   promptWithAttachments,
+  provisionalTitle,
   providerTurnOptions,
   structuredTurnInputs,
   supportsStructuredInputs,
   userBubbleAttachmentFields,
+  withoutBubble,
 } from "./turnPayload";
-import type { DraftAttachment } from "./chatDraftStore";
+import { buildAnnotationBlock } from "./annotations";
+import type { DraftAttachment, QueuedTurn } from "./chatDraftStore";
+import type { AgentEvent } from "./ws";
 
 const file: DraftAttachment = { name: "plot.py", lines: "3-9", text: "/p/plot.py (p.L3-9) : « … »" };
 const paste: DraftAttachment = { name: "Collage", lines: null, kind: "paste", text: "a\nb\nc" };
@@ -147,5 +153,122 @@ describe("parseGoalCommand", () => {
     expect(parseGoalCommand("/goal STOP")).toEqual({ arg: "STOP", isClear: true });
     expect(parseGoalCommand("/goals")).toBeNull();
     expect(parseGoalCommand("fixe un /goal")).toBeNull();
+  });
+});
+
+describe("goalInPrompt", () => {
+  it("sépare l'objectif de ce que l'agent lit, passages annotés compris", () => {
+    expect(goalInPrompt(" /goal finir la figure 3 ")).toEqual({ objective: "finir la figure 3", prompt: "finir la figure 3" });
+    const block = buildAnnotationBlock([{ text: "seuil hypsométrique", kind: "an", note: "à quelle altitude ?" }]);
+    expect(goalInPrompt(`${block}\n\n/goal finir la figure 3`)).toEqual({
+      objective: "finir la figure 3", prompt: `${block}\n\nfinir la figure 3`,
+    });
+  });
+
+  it("ne voit pas d'objectif dans les autres messages", () => {
+    for (const prompt of ["", "/goal", "/goal clear", "/goals finir", "fixe un /goal finir", "/compact"]) {
+      expect(goalInPrompt(prompt), prompt).toBeNull();
+    }
+  });
+});
+
+const turn = (over: Partial<QueuedTurn> = {}): QueuedTurn => ({
+  id: "m-1", prompt: "trace la carte", provider: "claude", model: "opus", effort: "high", permissionMode: "acceptEdits",
+  fastMode: false, attachments: [], webSearch: false, additionalDirectories: [], pluginSkills: [], autoReview: null, createdAt: 1, ...over,
+});
+const target = { id: "t-1", projectRoot: "/p" };
+
+describe("outgoingTurn", () => {
+  it("construit la bulle et la charge utile avec le même identifiant et le même texte", () => {
+    const { bubble, payload } = outgoingTurn({
+      turn: turn({ attachments: [paste] }), target, mode: "steer", capabilities: undefined, pluginSkills: [], commands: [], kb: null,
+    });
+    expect(bubble).toMatchObject({ kind: "user", text: "trace la carte", meta: { provisional: true, messageId: "m-1" } });
+    expect(payload).toMatchObject({
+      threadId: "t-1", projectRoot: "/p", provider: "claude", clientMessageId: "m-1", mode: "steer",
+      prompt: `${paste.text}\n\ntrace la carte`, displayEvent: { kind: "user", text: "trace la carte" },
+    });
+    expect(payload).not.toHaveProperty("handoffFromThreadId");
+    expect(payload).not.toHaveProperty("autoReview");
+  });
+
+  it("un objectif Codex part avec son message, qui montre la commande tapée", () => {
+    const { bubble, payload } = outgoingTurn({
+      turn: turn({ provider: "codex", prompt: "/goal finir la figure 2", attachments: [paste] }),
+      target, mode: "queue", handoffFromThreadId: "t-0", capabilities: undefined, pluginSkills: [], commands: [],
+      kb: { count: 1, titles: ["Note"] },
+    });
+    expect(bubble).toMatchObject({ text: "/goal finir la figure 2", kb: { count: 1, titles: ["Note"] } });
+    expect(payload).toMatchObject({
+      prompt: `${paste.text}\n\nfinir la figure 2`, goal: "finir la figure 2",
+      displayEvent: { text: "/goal finir la figure 2" }, handoffFromThreadId: "t-0",
+    });
+  });
+
+  it("une commande reste reconnaissable à côté de ce qui l'accompagne", () => {
+    const typed = (over: Partial<QueuedTurn>) => outgoingTurn({
+      turn: turn(over), target, mode: "steer", capabilities: undefined, pluginSkills: [], commands: [], kb: null,
+    }).payload.typed;
+    const notes = buildAnnotationBlock([{ text: "seuil", kind: "an", note: "à quelle altitude ?" }]);
+    expect(typed({ prompt: "/essai un  deux", attachments: [paste] })).toBe("/essai un  deux");
+    expect(typed({ prompt: `${notes}\n\n/essai un` })).toBe("/essai un");
+    // Seule, elle est tout le message.
+    expect(typed({ prompt: "/essai un" })).toBeUndefined();
+    expect(typed({ prompt: "regarde /essai", attachments: [paste] })).toBeUndefined();
+    // L'objectif Codex part à part, sans sa commande.
+    expect(typed({ provider: "codex", prompt: "/goal finir", attachments: [paste] })).toBeUndefined();
+  });
+
+  it("chez un autre agent, `/goal` reste sa propre commande", () => {
+    const { payload } = outgoingTurn({
+      turn: turn({ prompt: "/goal finir la figure 2" }),
+      target, mode: "queue", capabilities: undefined, pluginSkills: [], commands: [], kb: null,
+    });
+    expect(payload.prompt).toBe("/goal finir la figure 2");
+    expect(payload).not.toHaveProperty("goal");
+  });
+});
+
+describe("images d'un message", () => {
+  const image = (name: string): DraftAttachment => ({ name, lines: null, text: name, path: `figures/${name}`, imageUrl: `blob:${name}` });
+
+  it("la bulle garde toutes celles qu'on a vues ; l'agent reçoit celles qu'il sait lire", () => {
+    const { bubble, payload } = outgoingTurn({
+      turn: turn({ attachments: [image("carte.png"), image("coupe.svg"), { ...file, path: "/p/plot.py" }] }), target,
+      mode: "steer", capabilities: undefined, pluginSkills: [], commands: [], kb: null,
+    });
+    const kept = ["carte.png", "coupe.svg"].map((name) => ({ name, path: `/p/figures/${name}` }));
+    expect(bubble.images).toEqual(kept.map((picture) => ({ ...picture, src: `blob:${picture.name}` })));
+    expect(payload.displayEvent).toMatchObject({ images: kept, imagePaths: ["/p/figures/carte.png"] });
+    expect(payload.attachments).toEqual([{ path: "/p/figures/carte.png" }]);
+  });
+});
+
+describe("provisionalTitle", () => {
+  it("coupe à quarante caractères, jamais au milieu d'un caractère", () => {
+    expect(provisionalTitle(turn({ prompt: "  trace la carte  " }))).toBe("trace la carte");
+    const long = `${"a".repeat(39)}🧊 suite`;
+    expect(provisionalTitle(turn({ prompt: long }))).toBe(`${"a".repeat(39)}🧊`);
+  });
+
+  it("prend ce que la bulle montre, et ce qu'on y a mis quand rien n'est tapé", () => {
+    expect(provisionalTitle(turn({ prompt: "finir la figure 2", display: "/goal finir la figure 2" }))).toBe("/goal finir la figure 2");
+    expect(provisionalTitle(turn({ prompt: "", attachments: [file] }))).toBe("plot.py");
+  });
+});
+
+describe("withoutBubble", () => {
+  const provisional = (messageId: string): AgentEvent => ({ kind: "user", text: messageId, ts: 1, meta: { provisional: true, messageId } });
+  const reply = { kind: "text", text: "réponse" } as AgentEvent;
+
+  it("retire la bulle refusée, rien d'autre", () => {
+    expect(withoutBubble([reply, provisional("m-1"), reply], "m-1")).toEqual([reply, reply]);
+  });
+
+  it("laisse une bulle que le serveur a écrite, et la même liste quand rien ne change", () => {
+    const written = { kind: "user", text: "m-1", meta: { schemaVersion: 1, eventId: "e", messageId: "m-1" } } as unknown as AgentEvent;
+    const list = [written, reply];
+    expect(withoutBubble(list, "m-1")).toBe(list);
+    expect(withoutBubble(list, "inconnu")).toBe(list);
   });
 });

@@ -1,10 +1,15 @@
 //! OpenCode provider — ACP d'abord (`opencode acp`, plan 045), repli sur le
 //! CLI JSON stream one-shot (plan 033 Porte 8) en cas d'échec de handshake.
 
-use crate::acp_map::{map_prompt_result, map_session_update, TurnCtx, TurnEmitter};
-use crate::acp_rpc::{AcpServer, ServerRequestHandler, SessionUpdateHandler};
+use crate::acp_map::{map_session_update, TurnCtx, TurnEmitter};
+use crate::acp_rpc::{AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler};
+use crate::acp_session::{self, Ouverture};
+use crate::cut::{Cut, Resume};
+use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
+use crate::opencode_commands;
 use crate::opencode_parse::parse_opencode_jsonl;
-
+use crate::opencode_server::{free_port, Heard, LocalServer};
+use crate::opencode_session;
 use crate::traits::{
     atelier_mcp_fingerprint, atelier_mcp_servers, Provider, ProviderCaps, SendRequest, SendResult,
 };
@@ -39,6 +44,7 @@ struct CachedModelCatalog {
     value: Value,
 }
 
+const LABEL: &str = "OpenCode";
 const MODEL_CATALOG_TTL: Duration = Duration::from_secs(5 * 60);
 // `opencode models` interroge le catalogue distant (models.dev) avant de
 // répondre : mesuré 13,8 s à chaud et jusqu'à 30,6 s à froid sur le Mac de
@@ -448,7 +454,7 @@ pub struct OpenCodeProvider {
     /// Arguments du serveur ACP (`acp` ; un fixture en test).
     acp_args: Vec<String>,
     /// Fenêtre de SILENCE tolérée pendant un `session/prompt` (`turn_idle`,
-    /// même filet que claude/codex/grok/kimi). Avant l'audit du 2026-10-18
+    /// même filet que claude/codex/kimi). Avant l'audit du 2026-10-18
     /// (problème 31), un OpenCode vivant mais muet laissait le tour « en
     /// cours » pour toujours : la requête n'avait aucune borne.
     idle: Duration,
@@ -459,8 +465,8 @@ impl OpenCodeProvider {
         resolve_bin().map(|bin| Self::with_command(bin, vec!["acp".into()]))
     }
 
-    fn with_command(bin: PathBuf, acp_args: Vec<String>) -> Self {
-        let acp = AcpServer::new("opencode");
+    pub(crate) fn with_command(bin: PathBuf, acp_args: Vec<String>) -> Self {
+        let acp = AcpServer::new(LABEL);
         // Politique du plan 045 conservée PAR OpenCode (plan 046 §2.4) :
         // le client générique n'auto-approuve plus rien, c'est ce handler
         // par défaut qui porte la parité `--auto` du chemin legacy
@@ -542,30 +548,40 @@ fn session_model_options_of(result: &Value) -> HashSet<String> {
 }
 
 impl OpenCodeProvider {
+    /// Lance la CLI si elle ne vit pas, sur un port choisi : sans lui, Atelier
+    /// ne saurait pas où écouter son serveur local. Une CLI qui refuse le port
+    /// s'arrête aussitôt, et repart sans lui.
+    async fn start(&self) -> Result<(), AcpRpcError> {
+        let params = json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false
+            }
+        });
+        if let Some(port) = free_port().filter(|_| self.acp_args == ["acp"]) {
+            let args = ["acp", "--port", &port.to_string()].map(str::to_string);
+            let begun = Instant::now();
+            match self.acp.ensure(&self.bin, &args, params.clone()).await {
+                Err(_) if begun.elapsed() < self.acp.init_timeout() => {}
+                started => return started.map(drop),
+            }
+        }
+        self.acp.ensure(&self.bin, &self.acp_args, params).await.map(drop)
+    }
+
+    /// Le serveur local, si la CLI en vie a accepté le port.
+    async fn local_server(&self) -> Option<LocalServer> {
+        LocalServer::at(&self.acp.argument("--port").await?)
+    }
+
     /// Chemin ACP complet. `Err` = échec de HANDSHAKE (spawn/initialize/
     /// ouverture de session) ⇒ repli legacy chez l'appelant. Une erreur en
     /// cours de tour ne déclenche PAS de repli (décision 7 du plan 045) :
     /// elle devient `{kind:"error"}` + `SendResult{ok:false}` dans le Ok.
-    async fn send_acp(&self, req: &SendRequest) -> Result<SendResult, String> {
-        let cwd = if req.project_root.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-        } else {
-            req.project_root.clone()
-        };
-
-        self.acp
-            .ensure(
-                &self.bin,
-                &self.acp_args,
-                json!({
-                    "protocolVersion": 1,
-                    "clientCapabilities": {
-                        "fs": {"readTextFile": false, "writeTextFile": false},
-                        "terminal": false
-                    }
-                }),
-            )
-            .await?;
+    async fn send_acp(&self, req: &SendRequest, cwd: &str) -> Result<SendResult, String> {
+        let _tour = self.acp.tour();
+        self.start().await?;
 
         {
             let mut st = self.acp_state.lock().await;
@@ -578,9 +594,15 @@ impl OpenCodeProvider {
             }
         }
 
-        let sid = self.open_session(req, &cwd).await?;
+        let sid = match self.open_session(req, cwd).await? {
+            Ouverture::Prete(sid) => sid,
+            Ouverture::Perdue(sid) => return Ok(SendResult::session_gone(sid)),
+        };
+        req.lier_session(&sid).await?;
         self.align_model(&sid, req.model.as_deref()).await;
         // req.effort : pas d'équivalent ACP (décision 3 du plan 045) — ignoré.
+        let server = self.local_server().await;
+        let text = opencode_commands::text(server.as_ref(), &sid, cwd, req).await;
 
         let state = Arc::new(StdMutex::new((
             TurnCtx::default(),
@@ -593,7 +615,10 @@ impl OpenCodeProvider {
             handler_activity.bump();
             let mut guard = handler_state.lock().unwrap();
             let (ctx, emitter) = &mut *guard;
-            for ev in map_session_update(update, ctx) {
+            ctx.trouble = None;
+            let events = map_session_update(update, ctx);
+            handler_activity.follow_tools(ctx.tools.open());
+            for ev in events {
                 emitter.emit(ev);
             }
         });
@@ -602,102 +627,46 @@ impl OpenCodeProvider {
             .lock()
             .await
             .insert(req.thread_id.clone(), sid.clone());
-
-        // Sonde d'annulation : le router pose is_cancelled, le prompt en cours
-        // se résout ensuite avec stopReason:"cancelled" (contrat sonde).
-        let cancel_acp = self.acp.clone();
-        let cancel_sid = sid.clone();
-        let is_cancelled = Arc::clone(&req.is_cancelled);
-        let watcher = tokio::spawn(async move {
-            loop {
-                if is_cancelled() {
-                    cancel_acp
-                        .notify("session/cancel", json!({"sessionId": cancel_sid}))
-                        .await;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
+        let listening = match &server {
+            Some(server) => {
+                let state = Arc::clone(&state);
+                let heard = move |heard: Heard| {
+                    let (ctx, emitter) = &mut *state.lock().unwrap();
+                    emitter.emit(heard.tell(ctx));
+                };
+                Some(server.listen(cwd, &sid, heard).await)
             }
-        });
+            None => None,
+        };
 
         // Seul un SILENCE complet de `idle` (aucune notification de session)
-        // interrompt le tour ; un tour long qui parle continue. OpenCode
-        // approuve seul ses permissions (politique ci-dessus) : aucune attente
-        // humaine à exclure du décompte.
-        let prompt_res = crate::turn_idle::with_idle_timeout(
-            self.acp.request(
-                "session/prompt",
-                json!({
-                    "sessionId": sid,
-                    "prompt": [{"type": "text", "text": req.prompt}]
-                }),
-                None,
-            ),
+        // interrompt le tour ; un tour long qui parle continue. Les essais
+        // ratés d'OpenCode ne comptent pas : il les refait sans fin. Il approuve
+        // seul ses permissions (politique ci-dessus) : aucune attente humaine à
+        // exclure du décompte.
+        let fin = acp_session::prompt(
+            &self.acp,
+            &sid,
+            json!([{"type": "text", "text": text}]),
             self.idle,
             &activity,
+            &*req.is_cancelled,
         )
         .await;
-        if prompt_res.is_err() {
-            // Le CLI reste vivant : lui demander d'abandonner le tour.
-            self.acp
-                .notify("session/cancel", json!({"sessionId": sid}))
-                .await;
+        drop(listening);
+        if fin.fermee {
+            self.acp_state.lock().await.loaded_sessions.remove(&sid);
         }
-
-        watcher.abort();
         self.acp.clear_session_handler(&sid).await;
         self.active_turns.lock().await.remove(&req.thread_id);
 
-        let (ok, error) = match prompt_res {
-            Err(()) => {
-                state.lock().unwrap().1.flush();
-                let message = format!(
-                    "timeout OpenCode — CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                    crate::turn_idle::describe(self.idle)
-                );
-                (req.on_event)(json!({"kind": "error", "message": message.clone()}));
-                (false, Some(message))
-            }
-            Ok(Ok(result)) => {
-                let done = {
-                    let mut guard = state.lock().unwrap();
-                    let (ctx, emitter) = &mut *guard;
-                    emitter.flush();
-                    map_prompt_result(&result, ctx)
-                };
-                let ok = done.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                (req.on_event)(done);
-                let error = if ok {
-                    None
-                } else {
-                    Some(
-                        result
-                            .get("stopReason")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("stopReason inconnu")
-                            .to_string(),
-                    )
-                };
-                (ok, error)
-            }
-            Ok(Err(e)) => {
-                state.lock().unwrap().1.flush();
-                (req.on_event)(json!({"kind":"error","message": format!("opencode acp: {e}")}));
-                (false, Some(e.to_string()))
-            }
-        };
-
-        Ok(SendResult {
-            session_id: Some(sid),
-            ok,
-            error,
-        })
+        Ok(acp_session::conclure(sid, fin, &state, LABEL, |echec| echec.dit_par(LABEL)))
     }
 
-    /// session/load si un sessionId existe (repli session/new si refusé avec
-    /// process vivant — thread déplacé/cwd différent, même règle que
-    /// openGrokSession grok.mjs:719-748), sinon session/new.
-    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<String, String> {
+    /// session/load si un sessionId existe, sinon session/new. Refusé avec le
+    /// process vivant (fil déplacé, session effacée), la session est perdue :
+    /// en rouvrir une ici rendait l'agent amnésique sans le dire.
+    async fn open_session(&self, req: &SendRequest, cwd: &str) -> Result<Ouverture, String> {
         let servers = atelier_mcp_servers(req.atelier_mcp.as_ref());
         let empreinte = atelier_mcp_fingerprint(&servers);
         if let Some(sid) = req.session_id.as_ref().filter(|s| !s.is_empty()) {
@@ -714,7 +683,7 @@ impl OpenCodeProvider {
                 .get(sid.as_str())
                 == Some(&empreinte);
             if already {
-                return Ok(sid.clone());
+                return Ok(Ouverture::Prete(sid.clone()));
             }
             match self
                 .acp
@@ -735,17 +704,16 @@ impl OpenCodeProvider {
                     if !opts.is_empty() {
                         st.session_options.insert(sid.clone(), opts);
                     }
-                    return Ok(sid.clone());
+                    return Ok(Ouverture::Prete(sid.clone()));
                 }
                 Err(e) => {
-                    // Repli session/new UNIQUEMENT sur une erreur applicative
-                    // non-auth (session inconnue/cwd différent) — plan 046
-                    // §2.1 : auth, réseau ou process mort ne créent jamais
-                    // une nouvelle session en silence.
+                    // Auth, réseau ou process mort ne disent rien de la
+                    // session (plan 046 §2.1) : elle se reprendra.
                     if e.transport || e.is_auth_required() || !self.acp.is_alive().await {
                         return Err(format!("session/load: {e}"));
                     }
-                    eprintln!("[opencode] session/load refusé ({sid}), repli session/new: {e}");
+                    eprintln!("[opencode] session/load refusé ({sid}) : {e}");
+                    return Ok(Ouverture::Perdue(sid.clone()));
                 }
             }
         }
@@ -771,7 +739,7 @@ impl OpenCodeProvider {
         if !opts.is_empty() {
             st.session_options.insert(sid.clone(), opts);
         }
-        Ok(sid)
+        Ok(Ouverture::Prete(sid))
     }
 
     /// Alignement modèle best-effort — `modelId` = chaîne catalogue telle
@@ -888,7 +856,7 @@ impl Provider for OpenCodeProvider {
         Some(crate::cli_login::opencode_probe(&self.bin).await)
     }
     fn label(&self) -> &str {
-        "OpenCode"
+        LABEL
     }
     fn caps(&self) -> ProviderCaps {
         ProviderCaps {
@@ -978,6 +946,19 @@ impl Provider for OpenCodeProvider {
         Some(value)
     }
 
+    async fn native_commands(&self, project_root: &str, start: bool) -> Vec<Value> {
+        if start {
+            if let Err(error) = self.start().await {
+                eprintln!("[opencode] commandes : {error}");
+            }
+        }
+        let Some(server) = self.local_server().await else { return Vec::new() };
+        opencode_commands::list(&server, project_root).await.unwrap_or_else(|error| {
+            eprintln!("[opencode] commandes : {error}");
+            Vec::new()
+        })
+    }
+
     async fn invalidate_models(&self) {
         *self.model_catalog.lock().await = None;
         // Si aucun tour n'est actif, redémarrer `opencode acp` au prochain envoi
@@ -989,11 +970,15 @@ impl Provider for OpenCodeProvider {
     }
 
     async fn send(&self, req: SendRequest) -> SendResult {
-        match self.send_acp(&req).await {
+        let cwd = match working_dir(&req.project_root).await {
+            Ok(cwd) => cwd,
+            Err(message) => return req.refuse(message),
+        };
+        match self.send_acp(&req, &cwd).await {
             Ok(r) => r,
             Err(handshake_msg) => {
                 eprintln!("[opencode] handshake ACP échoué, repli run one-shot: {handshake_msg}");
-                self.send_legacy(req).await
+                self.send_legacy(req, cwd).await
             }
         }
     }
@@ -1011,36 +996,36 @@ impl Provider for OpenCodeProvider {
             return true;
         }
         let run = self.runs.lock().await.remove(thread_id);
-        if let Some(mut c) = run {
-            #[cfg(unix)]
-            if let Some(pid) = c.id() {
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGTERM);
-                }
-            }
-            let _ = c.kill().await;
-            true
-        } else {
-            false
+        let Some(mut child) = run else { return false };
+        crate::agent_groups::terminate(&mut child).await;
+        true
+    }
+
+    /// Sans son serveur local, ou s'il refuse, l'historique repart en texte.
+    async fn session_until(&self, session_id: &str, cut: &Cut<'_>) -> Result<Option<Resume>, String> {
+        let _tour = self.acp.tour();
+        if let Err(error) = self.start().await {
+            eprintln!("[opencode] session à couper hors d'atteinte : {error}");
+            return Ok(None);
         }
+        let Some(server) = self.local_server().await else { return Ok(None) };
+        Ok(opencode_session::until(&server, session_id, cut).await.unwrap_or_else(|error| {
+            eprintln!("[opencode] session non copiée ({session_id}) : {}", error.without_url());
+            None
+        }))
     }
 }
 
 impl OpenCodeProvider {
     /// Chemin legacy one-shot (`--pure run --format json`) — inchangé (plan
     /// 033 Porte 8), utilisé en repli quand le handshake ACP échoue.
-    async fn send_legacy(&self, req: SendRequest) -> SendResult {
+    async fn send_legacy(&self, req: SendRequest, cwd: String) -> SendResult {
         {
             let mut runs = self.runs.lock().await;
             if let Some(mut prev) = runs.remove(&req.thread_id) {
                 let _ = prev.kill().await;
             }
         }
-        let cwd = if req.project_root.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-        } else {
-            req.project_root.clone()
-        };
         let mut args = vec![
             "--pure".into(),
             "run".into(),
@@ -1078,26 +1063,17 @@ impl OpenCodeProvider {
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => {
-                (req.on_event)(json!({"kind":"error","message": format!("spawn opencode: {e}")}));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some(e.to_string()),
-                };
-            }
+            Err(e) => return req.refuse(not_started(LABEL, &e)),
         };
         crate::agent_groups::register(child.id());
         let stdout = child.stdout.take().expect("stdout");
-        let _ = child.stderr.take();
+        let words = LastWords::of(child.stderr.take().expect("stderr"), |_| {});
         self.runs.lock().await.insert(req.thread_id.clone(), child);
 
         let mut rest = String::new();
         let mut reader = BufReader::new(stdout).lines();
         let mut sid = req.session_id.clone();
-        let mut ok = true;
         let mut err_msg = None;
-        let mut saw_done = false;
         let mut last_usage = json!({"context":0,"output":0,"cost":null,"turns":null});
         let mut full_text = String::new();
         // Filet d'inactivité du repli (audit 2026-10-18, problème 31) : la
@@ -1118,24 +1094,15 @@ impl OpenCodeProvider {
                 // Liaison avant le `if let` : la garde de `runs` ne doit pas
                 // rester tenue pendant l'arrêt du process (audit 2026-10-18).
                 let run = self.runs.lock().await.remove(&req.thread_id);
-                if let Some(mut c) = run {
-                    #[cfg(unix)]
-                    if let Some(pid) = c.id() {
-                        unsafe {
-                            libc::kill(-(pid as i32), libc::SIGTERM);
-                        }
-                    }
-                    let _ = c.kill().await;
+                if let Some(mut child) = run {
+                    crate::agent_groups::terminate(&mut child).await;
                 }
                 if !full_text.is_empty() {
                     (req.on_event)(json!({"kind":"text","text": full_text}));
                 }
                 if idle_expired {
-                    let message = format!(
-                        "timeout OpenCode — CLI muet depuis {} (aucun signe de vie), tour interrompu",
-                        crate::turn_idle::describe(self.idle)
-                    );
-                    (req.on_event)(json!({"kind": "error", "message": message.clone()}));
+                    let message = silent(LABEL, self.idle);
+                    (req.on_event)(json!({"kind": "error", "message": message}));
                     return SendResult {
                         session_id: sid,
                         ok: false,
@@ -1176,24 +1143,17 @@ impl OpenCodeProvider {
                                 last_usage = u.clone();
                             }
                         }
-                        if kind == "done" {
-                            saw_done = true;
-                            ok = ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                        }
+                        // Se dit à la fin, après ce qui a été écrit.
                         if kind == "error" {
-                            ok = false;
-                            err_msg = ev
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string);
+                            err_msg = ev["message"].as_str().map(str::to_string);
+                            continue;
                         }
                         (req.on_event)(ev);
                     }
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    ok = false;
-                    err_msg = Some(e.to_string());
+                    err_msg = Some(format!("La sortie de {LABEL} est illisible : {e}"));
                     break;
                 }
             }
@@ -1201,37 +1161,33 @@ impl OpenCodeProvider {
 
         // Même motif : ne pas tenir `runs` pendant l'attente de fin du process.
         let run = self.runs.lock().await.remove(&req.thread_id);
-        if let Some(mut c) = run {
-            let _ = c.wait().await;
+        match run {
+            // Stop a déjà pris le programme.
+            None => err_msg = Some("interrupted".into()),
+            Some(mut child) => match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                Ok(Ok(status)) if !status.success() && err_msg.is_none() => {
+                    err_msg = Some(exited(LABEL, Some(status), &words.read().await));
+                }
+                Ok(_) => {}
+                Err(_) => crate::agent_groups::terminate(&mut child).await,
+            },
         }
 
-        if !saw_done {
-            if !full_text.is_empty() {
-                (req.on_event)(json!({"kind":"text","text": full_text}));
-            }
-            if ok {
-                (req.on_event)(json!({
-                    "kind":"done","ok":true,"result": full_text, "usage": last_usage
-                }));
-            } else {
-                (req.on_event)(json!({
-                    "kind":"error",
-                    "message": err_msg.clone().unwrap_or_else(|| "OpenCode terminé en erreur".into())
-                }));
-            }
+        if !full_text.is_empty() {
+            (req.on_event)(json!({"kind":"text","text": full_text}));
         }
-
-        SendResult {
-            session_id: sid,
-            ok,
-            error: err_msg,
-        }
+        (req.on_event)(match &err_msg {
+            None => json!({"kind":"done","ok":true,"result": full_text, "usage": last_usage}),
+            Some(message) => json!({"kind":"error","message": message, "usage": last_usage}),
+        });
+        SendResult { session_id: sid, ok: err_msg.is_none(), error: err_msg }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn parses_and_deduplicates_opencode_model_catalog() {
@@ -1424,7 +1380,6 @@ mod tests {
         // Le défaut vise la passerelle qui répond, pas celle qui est HS.
         assert_eq!(provider.default_model(), "opencode-go/kimi-k3");
     }
-    use crate::traits::SendMode;
 
     /// Politique plan 045 portée par OpenCode (déplacée du client générique,
     /// plan 046 §2.4) — mêmes cas que les anciens tests d'acp_rpc.
@@ -1491,14 +1446,14 @@ mod tests {
             effort: None,
             fast_mode: false,
             permission_mode: None,
-            fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let res = p.send(req).await;
         assert!(res.ok, "tour en échec: {:?}", res.error);
@@ -1523,7 +1478,7 @@ mod tests {
     // Alignement modèle contre le fixture ACP partagé (fake_kimi_acp.mts).
     // Mode nominal = contrat OpenCode 2 : session/set_model → -32601,
     // sélection via session/set_config_option {configId:"model", value}.
-    // Mode grok = contrat v1 : session/set_model accepté.
+    // Mode set_model = contrat v1 : session/set_model accepté.
 
     fn node_bin() -> Option<PathBuf> {
         let out = std::process::Command::new("which")
@@ -1541,6 +1496,8 @@ mod tests {
         }
     }
 
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_kimi_acp.mts");
+
     /// Spawn le fixture ; None (skip bruyant) si node est introuvable.
     /// Le mode passe en argv — jamais par env (tests parallèles).
     async fn fixture_server(mode: &str) -> Option<AcpServer> {
@@ -1548,15 +1505,11 @@ mod tests {
             eprintln!("SKIP: node introuvable pour le fixture ACP");
             None
         })?;
-        let fixture = format!(
-            "{}/tests/fixtures/fake_kimi_acp.mts",
-            env!("CARGO_MANIFEST_DIR")
-        );
         let server = AcpServer::new("fake-opencode");
         server
             .ensure(
                 &node,
-                &[fixture, mode.to_string()],
+                &[FIXTURE.to_string(), mode.to_string()],
                 json!({
                     "protocolVersion": 1,
                     "clientCapabilities": {
@@ -1583,12 +1536,7 @@ mod tests {
     }
 
     fn fixture_provider(idle: Duration) -> Option<OpenCodeProvider> {
-        let node = node_bin()?;
-        let fixture = format!(
-            "{}/tests/fixtures/fake_kimi_acp.mts",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        Some(OpenCodeProvider::with_command(node, vec![fixture, "nominal".into()]).with_idle(idle))
+        Some(OpenCodeProvider::with_command(node_bin()?, vec![FIXTURE.into(), "nominal".into()]).with_idle(idle))
     }
 
     async fn tour_fixture(p: &OpenCodeProvider, thread: &str, prompt: &str) -> (SendResult, Vec<Value>) {
@@ -1600,20 +1548,20 @@ mod tests {
             turn_id: "turn-1".into(),
             prompt: prompt.into(),
             inputs: None,
-            project_root: "/tmp/fake-opencode".into(),
+            project_root: "/tmp".into(),
             session_id: None,
             model: None,
             effort: None,
             fast_mode: false,
             permission_mode: None,
-            fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
         let res = p.send(req).await;
         let evs = events.lock().unwrap().clone();
@@ -1634,23 +1582,72 @@ mod tests {
         assert!(!res.ok, "{res:?}");
         assert!(
             evs.iter().any(|e| e["kind"] == "error"
-                && e["message"].as_str().is_some_and(|m| m.contains("timeout OpenCode") && m.contains("muet depuis 1 s"))),
+                && e["message"].as_str().is_some_and(|m| m.starts_with("OpenCode n'a donné aucun signe de vie pendant 1 s"))),
             "{evs:?}"
         );
     }
 
-    /// Un tour plus long que la fenêtre mais qui parle sans arrêt survit.
+    /// OpenCode rappelle sans fin un modèle qui le refuse, et ACP n'en dit
+    /// rien : l'arrêt nomme la cause.
     #[tokio::test]
-    async fn un_tour_long_qui_parle_n_est_pas_coupe() {
+    async fn un_modele_qui_refuse_sans_fin_est_nomme_a_l_arret() {
+        let Some(mut p) = fixture_provider(Duration::from_secs(1)) else {
+            return;
+        };
+        let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        p.acp_args.extend(["--port".to_string(), local.local_addr().unwrap().port().to_string()]);
+        tokio::spawn(async move {
+            let (mut visitor, _) = local.accept().await.unwrap();
+            visitor.read_exact(&mut [0; 16]).await.unwrap();
+            let refused = json!({"type":"session.status","properties":{"sessionID":"session_fake_1",
+                "status":{"type":"retry","attempt":1,"message":"Too Many Requests","next":0}}});
+            let reply = format!("HTTP/1.1 200 OK\r\n\r\ndata: {refused}\n\n");
+            visitor.write_all(reply.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await
+        });
+        let (res, evs) = tour_fixture(&p, "t-oc-refus", "[hang]").await;
+        let said = "OpenCode n'a rien obtenu de son modèle en 1 s, Atelier a arrêté sa réponse. Limite de débit atteinte.";
+        assert_eq!(res.error.as_deref(), Some(said), "{evs:?}");
+        assert!(evs.contains(&json!({"kind":"heartbeat","note":"Limite de débit atteinte, nouvel essai"})), "{evs:?}");
+    }
+
+    /// Une CLI plus ancienne s'arrête devant l'option, ou un autre programme
+    /// vient de prendre le port.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn une_cli_qui_refuse_le_port_repart_sans_lui() {
+        let Some(node) = node_bin() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        for (nom, garde) in [("refuse", "case \"$*\" in *--port*) exit 1;; esac"), ("accepte", "")] {
+            let bin = dir.path().join(nom);
+            let script = format!("#!/bin/sh\n{garde}\nexec '{}' '{FIXTURE}' nominal \"$@\"\n", node.display());
+            crate::faux_programme::ecrire(&bin, &script);
+            let p = OpenCodeProvider::with_command(bin, vec!["acp".into()]).with_idle(Duration::from_secs(10));
+            let (res, evs) = tour_fixture(&p, "t-oc-port", "Bonjour").await;
+            assert!(res.ok, "{nom} : {res:?} {evs:?}");
+            assert_eq!(res.session_id.as_deref(), Some("session_fake_1"), "{nom}");
+            assert_eq!(p.acp.argument("--port").await.is_some(), nom == "accepte");
+            // Personne n'écoute au port non plus : l'historique repartira en texte.
+            let copie = p.session_until("session_fake_1", &Cut { kept: &[], removed: &[], branch: true }).await;
+            assert!(matches!(copie, Ok(None)), "{nom} : {copie:?}");
+        }
+    }
+
+    /// Un tour plus long que la fenêtre mais qui parle sans arrêt survit. Une
+    /// commande muette aussi.
+    #[tokio::test]
+    async fn un_tour_long_qui_parle_ou_qui_calcule_n_est_pas_coupe() {
         let Some(p) = fixture_provider(Duration::from_secs(1)) else {
             return;
         };
-        let debut = std::time::Instant::now();
-        let (res, evs) = tour_fixture(&p, "t-oc-chatty", "[chatty]").await;
-        assert!(res.ok, "{res:?} {evs:?}");
-        let texte: String = evs.iter().filter(|e| e["kind"] == "delta").filter_map(|e| e["text"].as_str()).collect();
-        assert!(texte.contains("fin bavarde"), "{texte}");
-        assert!(debut.elapsed() >= Duration::from_secs(2));
+        for (demande, fin) in [("[chatty]", "fin bavarde"), ("[calcul]", "fin calculée")] {
+            let debut = std::time::Instant::now();
+            let (res, evs) = tour_fixture(&p, "t-oc-long", demande).await;
+            assert!(res.ok, "{demande} {res:?} {evs:?}");
+            let texte: String = evs.iter().filter(|e| e["kind"] == "delta").filter_map(|e| e["text"].as_str()).collect();
+            assert!(texte.contains(fin), "{texte}");
+            assert!(debut.elapsed() >= Duration::from_secs(2));
+        }
     }
 
     /// Repli `opencode run` (handshake ACP échoué) : faux binaire shell qui
@@ -1660,6 +1657,50 @@ mod tests {
         let bin = dir.path().join("fake-opencode");
         crate::faux_programme::ecrire(&bin, &format!("#!/bin/sh\n{corps}\n"));
         OpenCodeProvider::with_command(bin, vec![]).with_idle(idle)
+    }
+
+    /// Une réponse du repli finit une seule fois, garde ce qui était écrit et
+    /// n'est une réussite que si le programme le dit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repli_run_la_fin_dit_vrai() {
+        const TEXTE: &str = r#"echo '{"type":"text","part":{"text":"début"}}'"#;
+        const ERREUR: &str = r#"echo '{"type":"error","error":{"message":"quota dépassé"}}'"#;
+        for (corps, fin, message) in [
+            (format!("echo 'plugin chargé'; {TEXTE}"), "done", None),
+            (format!("{TEXTE}; {ERREUR}"), "error", Some("quota dépassé")),
+            (format!("{TEXTE}; {ERREUR}; exit 1"), "error", Some("quota dépassé")),
+            (format!("{TEXTE}; echo 'boum' >&2; exit 1"), "error", Some("OpenCode s'est arrêté avant d'avoir fini (code 1).\nboum")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = legacy_provider(&dir, &corps, Duration::from_secs(5));
+            let (res, evs) = tour_legacy(&p, "t-oc-legacy-fin").await;
+            let kinds: Vec<_> = evs.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+            assert_eq!(kinds, ["delta", "text", fin], "{corps}");
+            assert_eq!((res.ok, res.error.as_deref()), (message.is_none(), message), "{corps}");
+            assert_eq!(evs[2]["message"].as_str(), message, "{corps}");
+        }
+    }
+
+    /// Le programme arrêté par un Stop ferme sa sortie comme s'il avait fini.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repli_run_un_stop_n_est_pas_une_reussite() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = legacy_provider(&dir, r#"echo '{"type":"text","part":{"text":"début"}}'; sleep 30"#, Duration::from_secs(20));
+        let (stop, (res, evs)) = tokio::join!(
+            async {
+                while !p.runs.lock().await.contains_key("t-oc-legacy-stop") {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                p.interrupt("t-oc-legacy-stop").await
+            },
+            tour_legacy(&p, "t-oc-legacy-stop"),
+        );
+        assert!(stop);
+        assert_eq!((res.ok, res.error.as_deref()), (false, Some("interrupted")), "{evs:?}");
+        assert!(!evs.iter().any(|e| e["kind"] == "done" && e["ok"] == true), "{evs:?}");
     }
 
     #[cfg(unix)]
@@ -1678,16 +1719,17 @@ mod tests {
             effort: None,
             fast_mode: false,
             permission_mode: None,
-            fork_pending: false,
-            mode: SendMode::Normal,
             on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
             on_session_opened: None,
             on_interaction: None,
             is_cancelled: Arc::new(|| false),
             consigne: None,
+            goal: None,
             atelier_mcp: None,
+            ..Default::default()
         };
-        let res = p.send_legacy(req).await;
+        let cwd = req.project_root.clone();
+        let res = p.send_legacy(req, cwd).await;
         let evs = events.lock().unwrap().clone();
         (res, evs)
     }
@@ -1705,7 +1747,7 @@ mod tests {
             .expect("le tour muet du repli doit se terminer de lui-même");
         assert!(!res.ok, "{res:?}");
         assert!(
-            res.error.as_deref().is_some_and(|m| m.contains("timeout OpenCode") && m.contains("muet depuis 1 s")),
+            res.error.as_deref().is_some_and(|m| m.starts_with("OpenCode n'a donné aucun signe de vie pendant 1 s")),
             "{res:?}"
         );
         assert!(evs.iter().any(|e| e["kind"] == "error"), "{evs:?}");
@@ -1764,13 +1806,13 @@ mod tests {
 
     #[tokio::test]
     async fn alignement_v1_set_model_reste_le_chemin_prioritaire() {
-        let Some(server) = fixture_server("grok").await else {
+        let Some(server) = fixture_server("set_model").await else {
             return;
         };
         let sid = fixture_session(&server).await;
-        // En mode grok le fixture accepte session/set_model("grok-test") :
+        // Dans ce mode le fixture accepte session/set_model("modele-v1") :
         // le chemin v1 doit suffire, sans repli.
-        request_model_alignment(&server, &sid, "grok-test")
+        request_model_alignment(&server, &sid, "modele-v1")
             .await
             .expect("session/set_model v1 accepté");
     }

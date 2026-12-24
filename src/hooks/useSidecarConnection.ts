@@ -24,11 +24,9 @@ export function useSidecarConnection(
 ): {
   wsRef: MutableRefObject<WebSocket | null>;
   wsReady: boolean;
-  mock: boolean;
 } {
   const wsRef = useRef<WebSocket | null>(null);
   const [wsReady, setWsReady] = useState(false);
-  const [mock, setMock] = useState(false);
   // identités fraîches à chaque render : aucune closure ne conserve un
   // handler périmé (invariant slice 2), sans redéclencher l'effet
   const onMessageRef = useRef(onMessage);
@@ -45,7 +43,6 @@ export function useSidecarConnection(
     const adopt = (sock: WebSocket, status: "connected" | "reconnected") => {
       wsRef.current = sock;
       publishWs(sock);
-      setMock(false);
       setWsReady(true);
       onStatusRef.current?.(status, sock);
     };
@@ -71,7 +68,6 @@ export function useSidecarConnection(
           })
           .catch(() => {
             if (ctrl.signal.aborted) return;
-            setMock(true);
             setWsReady(false);
             onStatusRef.current?.("failed", null);
             scheduleConnect(3000);
@@ -86,5 +82,5 @@ export function useSidecarConnection(
     };
   }, []);
 
-  return { wsRef, wsReady, mock };
+  return { wsRef, wsReady };
 }

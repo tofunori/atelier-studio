@@ -1,6 +1,6 @@
 //! createLinkedThread / unlinkThread + lifecycle hooks (plan 057).
 
-use crate::agent_mcp::{is_mcp_compatible_provider, remove_claude_mcp_config};
+use crate::agent_mcp::{is_mcp_compatible_provider, provider_absent, remove_claude_mcp_config};
 use crate::state::AppState;
 use crate::ws_router::{broadcast_threads, err, err_thread, json_msg};
 use atelier_protocol::agent_mcp_errors as mcp_err;
@@ -33,6 +33,9 @@ pub async fn handle_create_linked_thread(state: &AppState, msg: &Value) -> Vec<S
     if source_id == target_id {
         return vec![err_thread(target_id, "createLinkedThread: cible = source")];
     }
+    if state.provider(target_provider).is_none() {
+        return vec![err_thread(target_id, provider_absent(target_provider))];
+    }
     if !is_mcp_compatible_provider(target_provider) {
         return vec![err_thread(
             target_id,
@@ -40,12 +43,6 @@ pub async fn handle_create_linked_thread(state: &AppState, msg: &Value) -> Vec<S
                 "createLinkedThread: provider incompatible ({})",
                 mcp_err::PROVIDER_MCP_UNSUPPORTED
             ),
-        )];
-    }
-    if state.provider(target_provider).is_none() {
-        return vec![err_thread(
-            target_id,
-            "createLinkedThread: provider non installé",
         )];
     }
 
@@ -147,11 +144,9 @@ pub async fn handle_create_linked_thread(state: &AppState, msg: &Value) -> Vec<S
         if let Some(e) = effort {
             patch.as_object_mut().unwrap().insert("effort".into(), e);
         }
-        if let Some(p) = permission_mode {
-            patch
-                .as_object_mut()
-                .unwrap()
-                .insert("permissionMode".into(), p);
+        if let Some(p) = permission_mode.filter(Value::is_string) {
+            patch["permissionMode"] = p;
+            patch[crate::permissions::CHOISI_LE] = json!(crate::permissions::maintenant());
         }
         // Never copy native session ids
         if let Err(e) = store.upsert(patch, false) {

@@ -5,12 +5,13 @@ import { cleanup, screen } from "@testing-library/react";
 import { renderUi } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
 import { outputTail } from "./toolLive";
-import { ToolVerdictsContext } from "./toolVerdicts";
+import { ToolVerdictsContext, toolOutcome } from "./toolVerdicts";
 import {
   activeToolLabel,
   activitySegments,
   activityIconForAction,
   distinctToolActions,
+  draftingLabel,
   imagePathsForActions,
   isSummarizableTool,
   stripAnsi,
@@ -18,7 +19,7 @@ import {
   tickerRows,
   ToolOutputLine,
   toolCategory,
-  toolOutcome,
+  toolInputView,
   turnProgressSignature,
   truncateToolOutput,
 } from "./toolPresentation";
@@ -81,6 +82,8 @@ describe("Codex-style activity presentation", () => {
     expect(toolCategory("view_image", "/tmp/a.png")).toBe("image");
     expect(toolCategory("image /tmp/legacy.png")).toBe("image");
     expect(toolCategory("agent:spawn", "reviewer")).toBe("agent");
+    expect(toolCategory("Task", "Relire le chapitre")).toBe("agent");
+    for (const liste of ["TodoWrite", "TaskCreate", "TaskUpdate"]) expect(toolCategory(liste)).toBe("todo");
     expect(isSummarizableTool({ kind: "tool", name: "__compacted" })).toBe(true);
   });
 
@@ -387,6 +390,39 @@ describe("Codex-style activity presentation", () => {
   });
 });
 
+describe("outil dont l'agent écrit encore les arguments", () => {
+  beforeEach(() => { setLanguage("fr"); });
+  afterEach(() => { setLanguage("en"); });
+
+  it.each([
+    [{ tool: "Write", path: "/projet/analyse/bilan.py" }, "bilan.py"],
+    [{ tool: "Bash" }, "Prépare une commande"],
+    [{ tool: "Agent" }, "Prépare la mission d’un agent"],
+    [{ tool: "AskUserQuestion" }, "Prépare une question"],
+    // OpenCode annonce l'outil avant d'en connaître la cible.
+    [{ tool: "bash" }, "Prépare une commande"],
+    [{ tool: "task" }, "Prépare la mission d’un agent"],
+    [{ tool: "write" }, "Modifie des fichiers"],
+    [{ tool: "edit" }, "Modifie des fichiers"],
+    [{ tool: "apply_patch" }, "Modifie des fichiers"],
+    [{ tool: "read" }, "Lit des fichiers"],
+    [{ tool: "grep" }, "Recherche"],
+    [{ tool: "glob" }, "Recherche"],
+    [{ tool: "webfetch" }, "web"],
+    [{ tool: "todowrite" }, "Met le plan à jour"],
+    [{ tool: "atelier-sessions_atelier_widget" }, "Utilise une intégration"],
+    [{ tool: "mcp_atelier-sessions_atelier_widget" }, "Utilise une intégration"],
+    [{ tool: "mcp__atelier-sessions__atelier_widget" }, "Utilise une intégration"],
+  ])("%o se dit « %s »", (brouillon, attendu) => {
+    expect(draftingLabel(brouillon)).toContain(attendu);
+  });
+
+  it("un fichier garde les mots de l'étape qui suit : la ligne ne change pas quand il s'écrit", () => {
+    const path = "/projet/analyse/bilan.py";
+    expect(draftingLabel({ tool: "Write", path })).toBe(activeToolLabel(tool("w", "Write", path, { status: "running" })));
+  });
+});
+
 describe("truncateToolOutput", () => {
   it("laisse la sortie intacte quand elle fait 6000 caractères ou moins", () => {
     const short = "a".repeat(6000);
@@ -405,13 +441,27 @@ describe("truncateToolOutput", () => {
 
     const result = truncateToolOutput(raw);
     expect(result).toBe(`${head}${t("chat.output-omitted", { n: 400 })}\n${tail}`);
+    // Le serveur en a déjà retiré : le compte est celui de la sortie entière.
+    expect(truncateToolOutput(raw, 30_000)).toContain("29400 lines omitted");
     expect(result.startsWith(head)).toBe(true);
     expect(result.endsWith(tail)).toBe(true);
     expect(result).toContain("400 lines omitted");
   });
 
+  it("coupe en son milieu une ligne sans fin, sans rien compter ni casser un caractère", () => {
+    for (const raw of ["😀".repeat(20_000), `${"é".repeat(40_000)}\nfin`]) {
+      const result = truncateToolOutput(raw);
+      expect(result.length).toBeLessThan(6200);
+      expect(result).not.toContain("omitted");
+      expect(result).toContain("\n…\n");
+      expect(result).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+      expect(result.startsWith(raw.slice(0, 1000))).toBe(true);
+      expect(result.endsWith(raw.slice(-4000))).toBe(true);
+    }
+  });
+
   it("traduit le marqueur selon la langue active", () => {
-    const raw = "x".repeat(7000);
+    const raw = "ligne\n".repeat(2000);
     setLanguage("fr");
     expect(truncateToolOutput(raw)).toContain("lignes omises");
     setLanguage("en");
@@ -433,6 +483,15 @@ describe("stripAnsi", () => {
 
   it("laisse le texte sans séquences ANSI inchangé", () => {
     expect(stripAnsi("texte normal\nsur deux lignes")).toBe("texte normal\nsur deux lignes");
+  });
+
+  it("montre le dernier état d'une ligne réécrite, comme un terminal", () => {
+    const barre = ["  0%|     |", " 50%|##   |", "100%|#####|"].join("\r");
+    expect(stripAnsi(`début\r\n${barre}\nfini`)).toBe("début\n100%|#####|\nfini");
+    // Une barre en cours finit par un retour chariot : son dernier état reste.
+    expect(stripAnsi(" 40%\r 50%\r\r")).toBe(" 50%");
+    expect(stripAnsi("\x1b[2K\r 12%\x1b[0m\r\x1b[2K 13%")).toBe(" 13%");
+    expect(stripAnsi("\r")).toBe("");
   });
 });
 
@@ -500,6 +559,26 @@ describe("ToolOutputLine — rangée compacte", () => {
     kind: "tool_update", id: "x", name: "Bash", status: "completed", output: "",
     ...extra,
   } as AgentEvent as Extract<AgentEvent, { kind: "tool_update" }>);
+  /** La même rangée, pour un appel que la personne a autorisé. */
+  const allowed = (extra: Record<string, unknown>) => (
+    <ToolVerdictsContext.Provider value={{ blocking: new Set(), declined: new Set(), allowed: new Map([["x", "command"]]) }}>
+      <ToolOutputLine compact event={update(extra)} />
+    </ToolVerdictsContext.Provider>);
+
+  it("une recherche en cours dit ce qu'elle cherche, ou l'endroit où elle cherche", () => {
+    setLanguage("fr");
+    const says = (name: string, detail: string, input: Record<string, unknown> = {}) =>
+      activeToolLabel(update({ name, detail, input, status: "inProgress" }));
+    expect(says("Grep", "ndsi")).toBe("Cherche « ndsi »");
+    expect(says("WebSearch", "albédo des glaciers")).toBe("Cherche « albédo des glaciers » sur le web");
+    expect(says("WebFetch", "https://tc.copernicus.org/articles/")).toBe("Consulte https://tc.copernicus.org/articles/");
+    const codex = (search: Record<string, string>) => says("Bash", "", { command: "rg ndsi", commandActions: [{ type: "search", ...search }] });
+    expect(codex({ query: "ndsi" })).toBe("Cherche « ndsi »");
+    expect(codex({ query: "ndsi", path: "src" })).toBe("Recherche dans src");
+    // une commande brute ne se lit pas dans une phrase
+    expect(says("Bash", "", { command: "grep -rn ndsi src" })).toBe("Recherche dans le code");
+    setLanguage("en");
+  });
 
   it("une action réussie ne se signale pas : ni mot d'état ni coche, la colonne reste posée", () => {
     const { container } = renderUi(<ToolOutputLine compact event={update({ name: "Read", input: { file_path: "/a/b/App.tsx" } })} />);
@@ -509,18 +588,18 @@ describe("ToolOutputLine — rangée compacte", () => {
   });
 
   it("une action autorisée porte le bouclier et son verdict dans la colonne d'état", () => {
-    const { container } = renderUi(<ToolOutputLine compact authorized="Commande autorisée" event={update({ input: { command: "ls" } })} />);
+    const { container } = renderUi(allowed({ input: { command: "ls" } }));
     const status = container.querySelector(".tool-status") as HTMLElement;
-    expect(status).toHaveAttribute("aria-label", "Commande autorisée");
+    expect(status).toHaveAttribute("aria-label", t("interaction.cmd-allowed"));
     expect(status.querySelector(".tool-status-icon")).toBeTruthy();
   });
 
   it("un appel sans succès et le travail en cours passent avant le bouclier", () => {
-    const failed = renderUi(<ToolOutputLine compact authorized="Commande autorisée" event={update({ status: "failed", exitCode: 2 })} />);
+    const failed = renderUi(allowed({ status: "failed", exitCode: 2 }));
     expect(failed.container.querySelector(".tool-status")).toHaveAttribute("aria-label", t("tools.setback.soft-title"));
     expect(failed.container.querySelector(".tool-status-icon")).toBeNull();
     failed.unmount();
-    const running = renderUi(<ToolOutputLine compact authorized="Commande autorisée" event={update({ status: "inProgress" })} />);
+    const running = renderUi(allowed({ status: "inProgress" }));
     expect(running.container.querySelector(".tool-status .tool-run-ring")).toBeTruthy();
     expect(running.container.querySelector(".tool-status")).not.toHaveAttribute("aria-label");
   });
@@ -585,6 +664,24 @@ describe("ToolOutputLine — rangée compacte", () => {
     expect(stopped.container.querySelector("[data-activity-icon='command']")).toBeTruthy();
   });
 
+  it("restée « en cours » dans une réponse finie : ni anneau ni alerte, ce qu'on en sait en mots", () => {
+    const running = update({ status: "inProgress", input: { command: "python fit.py" } });
+    const alive = renderUi(<ToolOutputLine compact event={running} />);
+    expect(alive.container.querySelector(".tool-run-ring")).toBeTruthy();
+    alive.unmount();
+    for (const verdict of ["unknown", "background"] as const) {
+      const view = renderUi(<ToolVerdictsContext.Provider value={{ blocking: new Set(), declined: new Set(), left: new Map([["x", verdict]]) }}>
+        <ToolOutputLine compact event={running} />
+      </ToolVerdictsContext.Provider>);
+      const row = view.container.querySelector(".tool-output") as HTMLElement;
+      expect(row).toHaveClass("is-soft");
+      expect(row.querySelector(".tool-run-ring, .tool-state-dot")).toBeNull();
+      expect(row.querySelector(".tool-output-why")?.textContent).toBe(t(`tools.setback.${verdict}`));
+      expect(row.querySelector(".tool-status")).toHaveAttribute("title", t(`tools.setback.${verdict}-title`));
+      view.unmount();
+    }
+  });
+
   it("l'échec qui arrête le travail : le seul rouge, avec son code et sa raison", () => {
     const { container } = renderUi(<ToolVerdictsContext.Provider value={{ blocking: new Set(["x"]), declined: new Set() }}>
       <ToolOutputLine compact event={update({
@@ -622,5 +719,71 @@ describe("ToolOutputLine — rangée compacte", () => {
   it("affiche la durée en compact", () => {
     const { container } = renderUi(<ToolOutputLine compact event={update({ durationMs: 2400 })} />);
     expect(container.querySelector(".tool-duration")?.textContent).toBe("2.4 s");
+  });
+});
+
+describe("ce que dit une commande pendant qu'elle tourne", () => {
+  type Update = Extract<AgentEvent, { kind: "tool_update" }>;
+  const bash = (command: string, description?: string): Update =>
+    ({ kind: "tool_update", id: "run", name: "Bash", status: "inProgress", output: "", input: { command, description } });
+
+  it("garde la phrase de l'agent, que la commande liste, lise ou calcule", () => {
+    expect(activeToolLabel(bash("ls -la these", "Liste le dossier de la thèse"))).toBe("Liste le dossier de la thèse");
+    expect(activeToolLabel(bash("cat notes.md | head -50", "Relit les notes"))).toBe("Relit les notes");
+    expect(activeToolLabel(bash("make figures", "Trace les figures"))).toBe("Trace les figures");
+  });
+
+  it("nomme le dossier qu'elle liste, jamais la commande entière", () => {
+    const lists = (command: string) => activeToolLabel(bash(command));
+    const place = (target: string) => t("chat.activity-listing-target", { target });
+    expect(lists("ls -la these && which pandoc latexmk")).toBe(place("these"));
+    expect(lists("ls these | head -5")).toBe(place("these"));
+    expect(lists('ls "these finale"')).toBe(place("these finale"));
+    expect(lists("ls -la src/components")).toBe(place("components"));
+    for (const bare of ["ls", "ls -la", "ls .", "tree -L 2"]) {
+      expect(lists(bare), bare).toBe(t("chat.activity-listing"));
+    }
+  });
+
+  it("parle au présent dans sa rangée, au passé une fois finie", () => {
+    const row = (event: Update) => {
+      const { container, unmount } = renderUi(<ToolOutputLine compact event={event} />);
+      const said = [".tool-output-name", ".tool-output-target"].map((part) => container.querySelector(part)?.textContent ?? "");
+      unmount();
+      return said;
+    };
+    expect(row(bash("make figures"))).toEqual(["Runningmake figures", "make figures"]);
+    expect(row({ ...bash("make figures"), status: "completed" })).toEqual(["Ran a commandmake figures", "make figures"]);
+    expect(row({ ...bash(""), name: "Read", input: { file_path: "/p/plot.py" } })).toEqual(["Reading plot.py", ""]);
+  });
+});
+
+describe("noms de champs des agents ACP", () => {
+  it("nomme le fichier d'OpenCode, qui l'appelle filePath", () => {
+    expect(summarizeActivity([tool("t1", "edit", "", { input: { filePath: "/p/src/bilan.py", oldString: "a" } })]).label).toContain("bilan.py");
+    expect(toolInputView({ filePath: "/p/bilan.py", content: "print(1)" })).toEqual({ lang: "py", text: "print(1)" });
+  });
+
+  it("range fetch avec les lectures du web", () => {
+    expect(toolCategory("fetch", "https://exemple.org")).toBe("web");
+  });
+
+  it("ne montre jamais deux fois le même passage, quelle que soit la longueur des lignes", () => {
+    for (const width of [40, 700, 2_900, 9_000, 18_500]) {
+      for (const size of [6_001, 7_400, 20_001, 24_000, 33_000]) {
+        const raw = Array.from({ length: Math.ceil(size / 8) }, (_, i) => String(i).padStart(7, "0"))
+          .map((word, i) => word + (((i + 1) * 8) % width < 8 ? "\n" : " ")).join("").slice(0, size);
+        for (const shown of [truncateToolOutput(raw), toolInputView(raw.length > 20_000 ? { command: raw } : raw)!.text]) {
+          const words = shown.match(/\b\d{7}\b/g)!;
+          expect(new Set(words).size, `${width} / ${size}`).toBe(words.length);
+        }
+      }
+    }
+  });
+
+  it("borne une entrée énorme d'un ancien historique", () => {
+    const text = toolInputView({ changes: [{ path: "/p/a.csv", diff: "+1,2\n".repeat(400_000) }] })!.text;
+    expect(text.length).toBeLessThan(25_000);
+    expect(text).toContain("/p/a.csv");
   });
 });

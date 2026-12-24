@@ -11,7 +11,6 @@ pub const DURABLE_KINDS: &[&str] = &[
     "goal",
     "interaction",
     "proposed_plan",
-    "usage",
     "done",
     "error",
     "permission",
@@ -24,6 +23,7 @@ const EPHEMERAL: &[&str] = &[
     "thinking_progress",
     "thinking_live",
     "stream_set",
+    "thinking_set",
     "streaming",
     "started",
     "heartbeat",
@@ -31,6 +31,8 @@ const EPHEMERAL: &[&str] = &[
     // signal d'attente nommé, remplacé par le vrai tool_update — jamais de
     // ligne durable, jamais journalisé (même chemin que delta).
     "drafting",
+    // Compte de jetons en cours de tour : la fin porte le dernier.
+    "usage",
 ];
 
 pub fn is_durable(kind: &str) -> bool {

@@ -25,7 +25,6 @@ Migration à **parité fonctionnelle** du sidecar Node + serveur galerie Node ve
 # ATELIER_BACKEND n'existe plus (Rust est le seul backend chat, plan 065 phase A)
 which claude   # ATELIER_CLAUDE_BIN=…
 which codex    # ATELIER_CODEX_BIN=…
-which grok     # ATELIER_GROK_BIN=…
 which opencode # ATELIER_OPENCODE_BIN=…
 # API : ~/Library/Application Support/atelier-studio/api_providers.json
 # Images Seedream : ARK_API_KEY ou entry byteplus-images
@@ -108,7 +107,7 @@ rust/crates/
   atelier-store/        # threads, highlights, settings, journal, ledger
   atelier-workspace/    # files, git, terminal PTY, zotero, scan
   atelier-harness/      # turns, sequence, journal-before-UI
-  atelier-providers/    # Fake, Claude, Codex, Grok, OpenCode, API, images
+  atelier-providers/    # Fake, Claude, Codex, OpenCode, Kimi, Antigravity, API, images
   atelier-server/       # binaire atelier-studio-server (chat)
   atelier-core/         # noyau galerie (vendored cmux)
   atelier-gallery/      # binaire atelier-gallery-server

@@ -22,7 +22,7 @@ import {
   type KbBinding,
 } from "../lib/kbSources";
 import { ArticleExcerpt, ArticleTarget } from "./chat/ArticleReview";
-import type { ArticleRow, GbrainResult, GbrainSectionProps } from "./chat/KbPicker";
+import type { ArticleRow, GbrainResult, GbrainSectionProps } from "./chat/KbPickerPanel";
 import KbSurface from "./chat/KbSurface";
 import { useKbActions } from "./chat/kbActions";
 import { strings } from "./chat/knowledgeModel";

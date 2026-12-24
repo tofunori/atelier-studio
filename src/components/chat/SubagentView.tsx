@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { AgentEvent } from "../../lib/ws";
 import type { PluginCatalogEntry } from "../../lib/plugins";
+import type { TranscriptView } from "../../lib/settings";
 import { t } from "../../lib/i18n";
 import { normalizeMathDelimiters } from "../../lib/markdown";
 import { IconButton, RowButton } from "../ui";
@@ -8,17 +9,26 @@ import { ActivityStep } from "./ActivityBatch";
 import { AgentDuration, type AgentDisplay } from "./AgentActivity";
 import { agentTitle, currentAgentActivity, opaqueAgentText, readableAgentTool, subagentTranscript } from "./agentText";
 import { MdBody, MD_COMPONENTS, MD_COMPONENTS_STREAMING, useMdPlugins } from "./md";
-import type { ToolAction } from "../../lib/chat/turnViewModel";
-import { ToolStateGlyph } from "./toolPresentation";
+import { buildChatTurnViewModels, type ToolAction } from "../../lib/chat/turnViewModel";
+import type { ActivityAction } from "./groupActivityRows";
+import { activeToolLabel, distinctToolActions, ToolStateGlyph } from "./toolPresentation";
+import { toolOutcome, ToolVerdictsContext, useToolVerdicts } from "./toolVerdicts";
 import { TurnActivityStatus } from "./turns";
 
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 type Block =
-  | { kind: "step"; key: string; actions: ToolAction[] }
+  | { kind: "step"; key: string; actions: ActivityAction[] }
   | { kind: "prose"; key: string; text: string; streaming: boolean; error: boolean };
 
+/** Une pensée du transcript. Celle qui s'écrit porte son texte elle-même : le
+ * canal vivant du fil n'écoute que l'agent principal (`index` négatif). */
+function thoughtAction(event: Extract<AgentEvent, { kind: "thinking" | "thinking_live" }>): ActivityAction {
+  const live = event.kind === "thinking_live" ? { live: { index: -1, before: "", text: event.text } } : {};
+  return { kind: "tool", name: "__thinking-step", detail: event.text, ...live };
+}
+
 /** Le transcript dans l'ordre : chaque suite d'outils et de pensées devient
- * une étape (la même grappe que dans le fil), chaque texte un paragraphe. */
+ * une étape (la même ligne que dans le fil), chaque texte un paragraphe. */
 function transcriptBlocks(events: AgentEvent[]): Block[] {
   const blocks: Block[] = [];
   let step: Extract<Block, { kind: "step" }> | null = null;
@@ -29,8 +39,7 @@ function transcriptBlocks(events: AgentEvent[]): Block[] {
         blocks.push(step);
       }
       step.actions.push(event.kind === "thinking" || event.kind === "thinking_live"
-        ? { kind: "tool", name: "__thinking-step", detail: event.text }
-        : readableAgentTool(event));
+        ? thoughtAction(event) : readableAgentTool(event));
       return;
     }
     step = null;
@@ -38,6 +47,16 @@ function transcriptBlocks(events: AgentEvent[]): Block[] {
     if (text.trim()) blocks.push({ kind: "prose", key: `prose-${index}`, text, streaming: event.kind === "streaming", error: event.kind === "error" });
   });
   return blocks;
+}
+
+/** Ce que fait le sous-agent à l'étape en cours, avec les mots du fil. */
+function stepStatus(actions: ActivityAction[]) {
+  const running = distinctToolActions(actions).filter((action) => action.kind === "tool_update" && toolOutcome(action) === "running");
+  if (!running.length) return { liveKind: "working", liveLabel: t("chat.subagent-working") };
+  return {
+    liveKind: "action",
+    liveLabel: running.length > 1 ? t("chat.tools-running", { n: running.length }) : activeToolLabel(running[0]),
+  };
 }
 
 function ChevronIcon({ back = false }: { back?: boolean }) {
@@ -56,8 +75,9 @@ function viewParts(agent: AgentDisplay, events: AgentEvent[], blocks: Block[]) {
   const message = agent.statusMessage?.trim();
   const fallback = !blocks.length && !working && message && !opaqueAgentText(message)
     && message !== agent.description?.trim() ? message : null;
-  // Avec un transcript, l'outil en cours s'y lit déjà : la ligne vivante dit
-  // seulement que l'agent travaille. Sans transcript, sa dernière activité.
+  // Avec un transcript, l'étape en cours dit déjà l'outil qui tourne ; après un
+  // texte, la ligne vivante dit seulement que l'agent travaille. Sans
+  // transcript, sa dernière activité.
   const live = !working ? null : blocks.length ? t("chat.subagent-working") : currentAgentActivity(agent, events, true);
   return { working, prompt, fallback, live, empty: !blocks.length && !fallback && !working };
 }
@@ -100,21 +120,23 @@ function SubagentViewHeader({ agent, title, threadTitle, onClose }: {
 /** Un sous-agent lu à la place du chat : sa mission, puis son travail en
  * direct sur la grille du fil, jusqu'à son rapport. Le fil d'Ariane, la
  * flèche ou Échap ramènent au chat, resté monté dessous à sa position. */
-export function SubagentView({ agent, events, threadTitle, onClose, renderToolLine, plugins, hideThinking, thinkingCollapsed, threadId }: {
+export function SubagentView({ agent, events, threadTitle, onClose, renderToolLine, plugins, view, threadId }: {
   agent: AgentDisplay;
   events: AgentEvent[];
   threadTitle: string;
   onClose: () => void;
-  renderToolLine: (action: ToolAction, offset: number) => ReactNode;
+  renderToolLine: (action: ToolAction, offset: number, bare?: boolean) => ReactNode;
   plugins?: PluginCatalogEntry[];
-  hideThinking?: boolean;
-  thinkingCollapsed?: boolean;
+  view?: TranscriptView;
   threadId?: string | null;
 }) {
   const blocks = transcriptBlocks(events);
   const title = agentTitle(agent);
   const { working, prompt, fallback, live, empty } = viewParts(agent, events, blocks);
-  const lastStep = blocks.length ? blocks[blocks.length - 1] : null;
+  const lastBlock = blocks[blocks.length - 1];
+  const workingStep = working && lastBlock?.kind === "step" ? lastBlock : null;
+  // Ses outils ont leurs propres verdicts : ceux du fil ne parlent pas d'eux.
+  const verdicts = useToolVerdicts(events, useMemo(() => buildChatTurnViewModels(events, working ? 0 : null), [events, working]));
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -148,13 +170,15 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
             <div className="subagent-mission-label">{t("chat.subagent-mission")}</div>
             <div className="subagent-mission-text">{prompt}</div>
           </div> : null}
-          {blocks.map((block) => block.kind === "step"
-            ? <ActivityStep key={block.key} actions={block.actions} plugins={plugins} renderToolLine={renderToolLine}
-                onOpenAgent={() => {}} hideThinking={hideThinking} thinkingCollapsed={thinkingCollapsed} threadId={threadId}
-                active={working && block === lastStep} />
-            : <SubagentProse key={block.key} text={block.text} streaming={block.streaming} error={block.error} />)}
+          <ToolVerdictsContext.Provider value={verdicts}>
+            {blocks.map((block) => block.kind === "step"
+              ? <ActivityStep key={block.key} actions={block.actions} plugins={plugins} renderToolLine={renderToolLine}
+                  onOpenAgent={() => {}} view={view} threadId={threadId}
+                  active={block === workingStep} {...(block === workingStep ? stepStatus(block.actions) : {})} />
+              : <SubagentProse key={block.key} text={block.text} streaming={block.streaming} error={block.error} />)}
+          </ToolVerdictsContext.Provider>
           {fallback ? <SubagentProse text={fallback} /> : null}
-          {live ? <div className="working-stack subagent-view-live">
+          {live && !workingStep ? <div className="working-stack subagent-view-live">
             <TurnActivityStatus label={live} kind="action" since={agent.startTs} />
           </div> : null}
           {empty ? <p className="subagent-view-empty" data-testid="agent-transcript-empty">

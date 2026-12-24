@@ -1,28 +1,26 @@
 // Pièces de tour du chat (plan 015, slice 4) — déplacées verbatim depuis
-// Chat.tsx : diff de fin de tour, ré-édition d'un edit, thinking, indicateur
-// Working, carte d'activité, épingle. Aucune logique modifiée.
+// Chat.tsx : diff de fin de tour, ré-édition d'un edit, thinking, carte
+// d'activité, épingle.
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AgentEvent } from "../../lib/ws";
 import { wsSend } from "../../lib/wsBus";
 import { t } from "../../lib/i18n";
 import { openFileRef } from "./md";
-import { Tick, ToolGlyph } from "./toolPresentation";
-import { fmtClock } from "../../lib/duration";
-import { compactNumber } from "../../lib/formatNumber";
+import { Tick } from "./toolPresentation";
 
 export { LiveClock } from "./LiveClock";
 import { ActivityDisclosure, IconButton, RowButton, Tooltip } from "../ui";
 import { ChangedFilesCard, ChangedFilesCount } from "./ChangedFilesCard";
-import { useSmoothedStream } from "./useSmoothedStream";
 import type { ChangedFile } from "./changedFiles";
+import type { TurnEnd } from "../../lib/chat/turnEnd";
 import { countChanges, diffLines, parseUnifiedDiff, type DiffRow } from "../../lib/chat/lineDiff";
 
-import { ExternalLinkIcon, LucideFilePlus, LucidePencil, PinIcon } from "lucide-react";
+import { ExternalLinkIcon, LucideFileMinus, LucideFilePlus, LucidePencil, PinIcon } from "lucide-react";
 const FileDiff = lazy(() => import("./FileDiff"));
 type ChatDiffPayload = { diff: string; before?: string; after?: string; binary?: boolean; error?: string };
 
 export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
-  event: Extract<AgentEvent, { kind: "done" }>;
+  event: TurnEnd;
   threadId: string | null;
   /** Pied d'une réponse (2026-12-22) : le compte des fichiers entre dans SA
    * ligne, entre l'heure et les actions ; les rangées restent dessous. */
@@ -197,14 +195,19 @@ export function DoneDiffToggle({ event, threadId, changedFiles, line }: {
 // captures/fichiers-modifies-2026-10-18) : même grille que les autres lignes
 // d'outil — icône, verbe, nom, puis +N −N et chevron à droite. Toute la ligne
 // déplie le diff ; le fichier s'ouvre depuis l'en-tête de la carte.
-export function EditLine({ event, threadId }: {
+// `unfolded` : les diffs que l'événement porte s'ouvrent seuls (vue
+// « Détaillé ») ; `bare` : le diff seul, son nom vient d'être cliqué au-dessus.
+export function EditLine({ event, threadId, unfolded = false, bare = false }: {
   event: Extract<AgentEvent, { kind: "edit" }>;
   threadId: string | null;
+  unfolded?: boolean;
+  bare?: boolean;
 }) {
   if (!event.files?.length) return null;
   return (
     <div className="edit-lines">
-      {event.files.map((file) => <EditFileLine key={file.path} file={file} event={event} threadId={threadId} />)}
+      {event.files.map((file) => <EditFileLine key={file.path} file={file} event={event} threadId={threadId}
+        unfolded={unfolded} bare={bare} />)}
     </div>
   );
 }
@@ -213,16 +216,14 @@ type EditedFile = Extract<AgentEvent, { kind: "edit" }>["files"][number];
 type EditEvent = Extract<AgentEvent, { kind: "edit" }>;
 type FileDiffView = { rows: DiffRow[]; numbered: boolean };
 
-/** Diff git d'un fichier, demandé au premier dépliage quand l'événement ne
- * porte pas déjà l'avant/après. */
-function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string | null) {
+/** Diff git d'un fichier, demandé dès qu'il est `wanted` : montré, alors que
+ * l'événement ne porte pas l'avant/après. Un échec se redemande en rouvrant. */
+function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string | null, wanted: boolean) {
   const [diff, setDiff] = useState<ChatDiffPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // demande en vol, lue par le délai d'attente sans passer par un updater
   const pending = useRef(false);
-  const timer = useRef<number | null>(null);
-  useEffect(() => () => { if (timer.current != null) window.clearTimeout(timer.current); }, []);
 
   useEffect(() => {
     const onDiff = (ev: Event) => {
@@ -244,10 +245,10 @@ function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string
     return () => window.removeEventListener("git-diff", onDiff);
   }, [event.projectRoot, file.path]);
 
-  const request = () => {
-    if (diff != null || loading) return;
+  const missing = wanted && diff == null;
+  useEffect(() => {
+    if (!missing) return;
     setError(null);
-    setLoading(true);
     const sent = wsSend({
       type: "gitDiff",
       requestId: crypto.randomUUID(),
@@ -257,23 +258,29 @@ function useGitDiffOnDemand(file: EditedFile, event: EditEvent, threadId: string
       baseSha: event.baseSha,
       scope: "changes",
     });
-    if (!sent) { setLoading(false); return; }
+    setLoading(sent);
+    if (!sent) return;
     pending.current = true;
-    timer.current = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (!pending.current) return;
       pending.current = false;
       setLoading(false);
       setError(t("chat.diff-timeout"));
     }, 8000);
-  };
-  return { diff, loading, error, request };
+    return () => { window.clearTimeout(timer); pending.current = false; };
+  }, [missing, threadId, event.projectRoot, event.baseSha, file.path]);
+  return { diff, loading, error };
 }
+
+/** L'événement porte son diff. Les anciens historiques de Codex donnaient à sa
+ * place le contenu d'un fichier créé ou supprimé : celui de git dit vrai. */
+const hasDiff = (file: EditedFile) => file.newText !== undefined || /^@@ /m.test(file.unified ?? "");
 
 /** Lignes du diff et numérotation. Un extrait d'Edit (old/new_string) n'a pas
  * les numéros du fichier : on ne les invente pas. */
-function editFileView(file: EditedFile, diff: ChatDiffPayload | null, created: boolean): FileDiffView | null {
-  if (file.newText !== undefined) return { rows: diffLines(file.oldText ?? "", file.newText), numbered: created };
-  if (file.unified !== undefined) return { rows: parseUnifiedDiff(file.unified), numbered: true };
+function editFileView(file: EditedFile, diff: ChatDiffPayload | null, whole: boolean): FileDiffView | null {
+  if (file.newText !== undefined) return { rows: diffLines(file.oldText ?? "", file.newText), numbered: whole };
+  if (hasDiff(file)) return { rows: parseUnifiedDiff(file.unified ?? ""), numbered: true };
   if (!diff || diff.binary) return null;
   if (diff.before !== undefined && diff.after !== undefined) return { rows: diffLines(diff.before, diff.after), numbered: true };
   if (diff.diff.trim()) return { rows: parseUnifiedDiff(diff.diff), numbered: true };
@@ -282,8 +289,9 @@ function editFileView(file: EditedFile, diff: ChatDiffPayload | null, created: b
 
 /** Un fichier neuf (Write sur un chemin absent, ACP avec oldText vide) se lit
  * comme du code, pas comme un mur d'ajouts. */
-const isCreatedFile = (file: EditedFile) =>
-  file.newText !== undefined && !file.oldText && file.unified === undefined;
+const isCreatedFile = (file: EditedFile) => (file.change
+  ? file.change === "add"
+  : file.newText !== undefined && !file.oldText && file.unified === undefined);
 
 /** +N −N : ceux du provider, sinon comptés sur le diff ; jamais de −N pour un
  * fichier créé. */
@@ -292,43 +300,80 @@ function editCounts(file: EditedFile, view: FileDiffView | null, created: boolea
   return { add: file.add ?? counted.add, del: created ? 0 : file.del ?? counted.del };
 }
 
-function EditFileLine({ file, event, threadId }: {
+export function EditGlyph({ file }: { file: EditedFile }) {
+  if (isCreatedFile(file)) return <LucideFilePlus size={14} />;
+  return file.change === "delete" ? <LucideFileMinus size={14} /> : <LucidePencil size={14} />;
+}
+
+/** « Modifié » et le nom du fichier, ses deux noms s'il a été renommé. */
+export function EditName({ file }: { file: EditedFile }) {
+  const base = file.path.split("/").pop() || file.path;
+  const was = file.from?.split("/").pop();
+  return (
+    <>
+      <span className="edit-line-verb">
+        {t(isCreatedFile(file) ? "chat.created" : file.change === "delete" ? "chat.deleted" : "chat.edited")}
+      </span>
+      <span className="edit-line-file">{was && was !== base ? `${was} → ${base}` : base}</span>
+    </>
+  );
+}
+
+export function EditCounts({ add, del }: { add: number; del: number }) {
+  return (
+    <span className="edit-line-counts">
+      {add > 0 && <span className="edit-line-add">+{add}</span>}
+      {del > 0 && <span className="edit-line-del">−{del}</span>}
+    </span>
+  );
+}
+
+/** Un fichier touché plusieurs fois se dit en une fois : créé puis retouché, il
+ * reste « Créé » ; ses +N −N s'additionnent. */
+export function editHead(events: readonly EditEvent[]) {
+  const files = events.flatMap(({ files: touched }) => touched);
+  const last = files[files.length - 1];
+  const head = { file: last.change !== "delete" && isCreatedFile(files[0]) ? files[0] : last, add: 0, del: 0 };
+  for (const file of files) {
+    const created = isCreatedFile(file);
+    const { add, del } = editCounts(file, editFileView(file, null, created || file.change === "delete"), created);
+    head.add += add;
+    head.del += del;
+  }
+  return head;
+}
+
+function EditFileLine({ file, event, threadId, unfolded, bare }: {
   file: EditedFile;
   event: EditEvent;
   threadId: string | null;
+  unfolded: boolean;
+  bare: boolean;
 }) {
   // avant/après portés par l'événement (input du tool) : diff immédiat, sans
-  // aller-retour git. `unified` = variante Codex (diff unifié brut).
-  const hasSnippet = file.newText !== undefined || file.unified !== undefined;
-  // Façon Claude Code desktop (demande Thierry 2026-08-22) : un diff déjà
-  // porté par l'événement s'ouvre tout seul ; les autres restent au clic,
-  // pour ne pas déclencher une rafale de sous-processus git pendant le tour.
-  const [open, setOpen] = useState(hasSnippet);
-  const git = useGitDiffOnDemand(file, event, threadId);
+  // aller-retour git. `unified` = variante Codex (diff unifié brut). Un diff à
+  // demander attend le clic : pas de rafale de sous-processus git.
+  const hasSnippet = hasDiff(file);
+  const [opened, setOpened] = useState(bare || (hasSnippet && unfolded));
+  const open = bare || opened;
+  const git = useGitDiffOnDemand(file, event, threadId, open && !hasSnippet);
   const created = isCreatedFile(file);
-  const view = useMemo(() => editFileView(file, git.diff, created), [file, git.diff, created]);
-  const { add, del } = editCounts(file, view, created);
-  const base = file.path.split("/").pop() || file.path;
-
-  const toggle = () => {
-    setOpen(!open);
-    if (!open && !hasSnippet) git.request();
-  };
+  const deleted = file.change === "delete";
+  const view = useMemo(() => editFileView(file, git.diff, created || deleted), [file, git.diff, created, deleted]);
 
   return (
     <div className={`edit-line${open ? " is-open" : ""}`}>
-      <RowButton className="edit-line-head" aria-expanded={open} onClick={toggle} title={file.path}>
-        <span className="edit-line-icon">{created ? <FilePlusIcon /> : <PencilIcon />}</span>
-        <span className="edit-line-verb">{t(created ? "chat.created" : "chat.edited")}</span>
-        <span className="edit-line-file">{base}</span>
-        <span className="edit-line-counts">
-          {add > 0 && <span className="edit-line-add">+{add}</span>}
-          {del > 0 && <span className="edit-line-del">−{del}</span>}
-        </span>
-        <Tick open={open} />
-      </RowButton>
+      {bare ? null : (
+        <RowButton className="edit-line-head" aria-expanded={open} onClick={() => setOpened(!open)}
+          title={file.from ? `${file.from} → ${file.path}` : file.path}>
+          <span className="edit-line-icon"><EditGlyph file={file} /></span>
+          <EditName file={file} />
+          <EditCounts {...editCounts(file, view, created)} />
+          <Tick open={open} />
+        </RowButton>
+      )}
       {open && (
-        <EditLineCard path={file.path} baseSha={event.baseSha} created={created} view={view} git={git} />
+        <EditLineCard path={file.path} baseSha={event.baseSha} created={created} deleted={deleted} view={view} git={git} />
       )}
     </div>
   );
@@ -346,10 +391,11 @@ function DiffStatus({ text, alert = false }: { text: string; alert?: boolean }) 
 }
 
 /** Carte dépliée : chemin complet, Ouvrir, puis le diff ou son état. */
-function EditLineCard({ path, baseSha, created, view, git }: {
+function EditLineCard({ path, baseSha, created, deleted, view, git }: {
   path: string;
   baseSha?: string | null;
   created: boolean;
+  deleted: boolean;
   view: FileDiffView | null;
   git: Pick<ReturnType<typeof useGitDiffOnDemand>, "diff" | "loading" | "error">;
 }) {
@@ -365,14 +411,16 @@ function EditLineCard({ path, baseSha, created, view, git }: {
             {lineCount === 1 ? t("chat.diff-new-file-one") : t("chat.diff-new-file", { count: lineCount })}
           </span>
         )}
-        <RowButton
-          className="edit-line-open"
-          onClick={() => openFileRef(path, { diff: !created, baseSha })}
-          title={t("action.open-file", { ref: path })}
-        >
-          <OpenIcon />
-          <span>{t("chat.diff-open")}</span>
-        </RowButton>
+        {deleted ? null : (
+          <RowButton
+            className="edit-line-open"
+            onClick={() => openFileRef(path, { diff: !created, baseSha })}
+            title={t("action.open-file", { ref: path })}
+          >
+            <OpenIcon />
+            <span>{t("chat.diff-open")}</span>
+          </RowButton>
+        )}
       </div>
       <div className="edit-line-card-body">
         {view && lineCount ? (
@@ -382,12 +430,6 @@ function EditLineCard({ path, baseSha, created, view, git }: {
         ) : <DiffStatus text={diffFallback(git)} alert={!git.loading && git.error != null} />}
       </div>
     </div>
-  );
-}
-
-function FilePlusIcon() {
-  return (
-    <LucideFilePlus size={14} />
   );
 }
 
@@ -496,262 +538,11 @@ export function ThinkingProse(
   );
 }
 
-export function ThinkingBlock(
-  { text, live, collapsedByDefault = false }:
-    { text: string; live: boolean; collapsedByDefault?: boolean },
-) {
-  // La pensée se déroule PENDANT le tour, puis se replie quand la réponse
-  // arrive : on ne voyait que 140 caractères d'un texte qui en fait des
-  // dizaines de milliers. `manuel` garde la main dès que Thierry clique —
-  // son choix survit à la fin du tour, et repart en automatique au suivant.
-  const [manuel, setManuel] = useState<boolean | null>(null);
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const liveRef = useRef(live);
-  // Vue de la transcription (2026-08-21) : « Réflexion en cours »/« Détaillé »
-  // passent collapsedByDefault=false et veulent le flux complet AUSSI sur les
-  // blocs passés — le défaut suit donc la vue, plus le seul direct.
-  const open = manuel ?? !collapsedByDefault;
-  const normalized = text.trim();
-
-  useEffect(() => {
-    // nouveau tour : on redonne la main à l'automatique
-    if (live && !liveRef.current) setManuel(null);
-    liveRef.current = live;
-  }, [live]);
-
-  useEffect(() => {
-    // La dernière ligne reste sous les yeux : en direct dans le corps déplié,
-    // et TOUJOURS dans la fenêtre repliée (elle ne montre que la fin).
-    const node = bodyRef.current;
-    if (!node) return;
-    if (open && !live) return;
-    node.scrollTop = node.scrollHeight;
-  }, [open, live, normalized]);
-
-  if (!normalized) return null;
-  return (
-    <div className={`thinking ${live ? "live" : ""} ${open ? "open" : ""}`}>
-      <RowButton
-        className="thinking-head"
-        aria-expanded={open}
-        onClick={() => setManuel(!open)}
-      >
-        <span className="thinking-icon" aria-hidden="true"><ToolGlyph icon={{ cat: "thinking" }} /></span>
-        <span className="thinking-label">{live ? t("chat.thinking-live") : t("chat.thinking")}</span>
-        <Tick open={open} />
-      </RowButton>
-      {/* Une pensée TERMINÉE se réduit à sa seule ligne (demande Thierry
-          2026-08-22) : la fenêtre de 4 lignes n'a de sens que tant que le
-          raisonnement s'écrit — après coup, elle n'apporte qu'un pavé de
-          texte figé, répété à chaque bloc, qui fait grossir le fil par
-          à-coups. Un clic rouvre le flux entier. En vue « Réflexion en
-          cours »/« Détaillé », `open` est vrai d'office : rien n'est caché. */}
-      {open ? (
-        <div className="thinking-body" ref={bodyRef}>
-          <ThinkingProse text={normalized} />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export function reasoningSummary(text: string): string {
-  const lines = text
-    .replace(/<!--[\s\S]*?-->/gu, "")
-    .split(/\r?\n/u)
-    .map((part) => part.trim())
-    .filter((part) => part && !part.startsWith("<!--"));
-  const line = lines[lines.length - 1];
-  if (!line) return "";
-  const cleaned = line
-    .replace(/^#{1,6}\s+/u, "")
-    .replace(/^\*\*(.+)\*\*$/u, "$1")
-    .replace(/^__(.+)__$/u, "$1")
-    .replace(/^`(.+)`$/u, "$1")
-    .trim()
-    .replace(/^reasoning(?:\s+(?:update|trace|summary))?\b[\s:.-]*/iu, "")
-    .replace(/^running\b[\s:.-]*/iu, "")
-    .trim();
-  return cleaned || line;
-}
-
-/** Synara consolide les mises à jour reasoning consécutives et montre la
- * dernière phrase utile. Le journal complet reste accessible au clic. */
-export function ReasoningTrace({ texts }: { texts: string[] }) {
-  const [open, setOpen] = useState(false);
-  const normalized = texts.map((text) => text.trim()).filter(Boolean);
-  const latest = normalized[normalized.length - 1] ?? "";
-  const summary = reasoningSummary(latest);
-  if (!summary) return null;
-  return (
-    <div className="reasoning-trace">
-      <RowButton
-        className="reasoning-trace-head"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <span className="reasoning-trace-summary">{summary}</span>
-        <Tick open={open} />
-      </RowButton>
-      {open ? <div className="reasoning-trace-body">{normalized.join("\n\n")}</div> : null}
-    </div>
-  );
-}
-
-/** Révélation différée d'une note d'attente (façon Hermes DRAFTING_REVEAL_MS) :
- *  assez longue pour qu'un appel dont les arguments arrivent en quelques frames
- *  ne strobose jamais une ligne, assez courte pour qu'une vraie attente soit
- *  nommée presque immédiatement. */
-const NOTE_REVEAL_MS = 200;
-
-export function Working(
-  { since, tokens, note, compact = false }: { since: number; tokens?: number | null; note?: string | null; compact?: boolean },
-) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
-  // La note n'apparaît qu'après NOTE_REVEAL_MS de STABILITÉ : changer de note
-  // repart à zéro (attente continue, pas un reset à chaque événement).
-  const [noteShown, setNoteShown] = useState<string | null>(null);
-  useEffect(() => {
-    if (!note) {
-      setNoteShown(null);
-      return;
-    }
-    const id = setTimeout(() => setNoteShown(note), NOTE_REVEAL_MS);
-    return () => clearTimeout(id);
-  }, [note]);
-  const duration = fmtClock(Math.max(0, Date.now() - since));
-  if (compact) return <span className="turn-activity-elapsed" title={t("chat.total-turn-duration", { duration })} aria-label={t("chat.total-turn-duration", { duration })}>{duration}</span>;
-  return (
-    <div className="working working-header">
-      {/* Façon Hermes : le pulse + le temps suffisent — « Travaille depuis »
-          ne disait rien que le pulse ne dise déjà (demande Thierry 2026-08-21). */}
-      <span className="working-label">
-        {duration}
-        {tokens != null && tokens > 0 ? (
-          <span className="working-tokens">{t("chat.working-tokens", { n: compactNumber(tokens) })}</span>
-        ) : null}
-        {noteShown ? <span className="working-note">{noteShown}</span> : null}
-      </span>
-      <div className="working-divider" aria-hidden="true" />
-    </div>
-  );
-}
-
-/** Indicateur unique placé à la position courante du tour : il remplace les
- * sentinelles `thinking` vides et répétées du provider. Statique — le balayage
- * (650 ms toutes les 4 s) tournait en même temps que l'anneau de `Working`
- * juste au-dessus, or le contrat §9 n'autorise qu'UNE boucle par surface. */
-export function ThinkingShimmer({ text = t("chat.thinking") }: { text?: string }) {
-  return <span className="thinking-shimmer">{text}</span>;
-}
-
-export function LiveThinking(
-  { thought, collapsedByDefault = false, quietSeconds = null, showElapsed = true,
-    collapsed = null, onToggleCollapsed, live = true }:
-    { thought?: string | null; collapsedByDefault?: boolean; live?: boolean;
-      /** silence depuis le dernier progrès — ≥ 2 s remplace le shimmer muet
-       * par « en attente · Ns » (une ligne, jamais de narration en double) */
-      quietSeconds?: number | null;
-      /** false tant que rien ne s'est passé avant cette pensée : le chrono du
-       * tour, juste au-dessus, compte alors exactement la même chose */
-      showElapsed?: boolean;
-      /** repli contrôlé par l'appelant (survit aux démontages entre outils) */
-      collapsed?: boolean | null;
-      onToggleCollapsed?: (next: boolean) => void } = {},
-) {
-  // La pensée dépliée COULE en flux complet (façon Hermes « Thinking ⌄ 25s »,
-  // demande Thierry 2026-08-21) : plus de fenêtre bornée ni de « tout
-  // afficher » — le suivi du bas est assuré par la timeline (ancrage LegendList)
-  // et le repli en une ligne d'aperçu reste à un clic (préférence
-  // thinkingCollapsed pour ceux qui veulent le calme par défaut).
-  const texte = (thought ?? "").trim();
-  // Phase 2 du lissage (2026-08-24) : Grok livre ses pensées par blocs de
-  // ~100 caractères d'un coup — même moteur que la réponse streamée. Les
-  // gardes (en-tête, chrono) suivent la CIBLE ; seul le flux affiché est
-  // lissé. Le même composant reste monté lorsque la pensée devient durable.
-  const lisse = useSmoothedStream(texte, live);
-  // Repli contrôlé quand l'appelant le porte (ActiveTurnTail) : sinon l'état
-  // mourait à chaque appel d'outil, qui démonte l'indicateur — Thierry
-  // dépliait la pensée et elle se refermait toute seule (audit 2026-08-21).
-  const [replieLocal, setReplieLocal] = useState(collapsedByDefault);
-  const replie = collapsed ?? replieLocal;
-  const setReplie = (next: boolean) => {
-    if (onToggleCollapsed) onToggleCollapsed(next);
-    else setReplieLocal(next);
-  };
-  // Le chrono démarre à la première pensée et ne tourne que pendant le direct.
-  const penseeDepuisRef = useRef<number | null>(null);
-  if (texte && penseeDepuisRef.current == null) penseeDepuisRef.current = Date.now();
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!texte || !live) return;
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [texte !== "", live]);
-  const penseeSecs = penseeDepuisRef.current != null
-    ? Math.max(0, Math.floor((Date.now() - penseeDepuisRef.current) / 1000))
-    : 0;
-  // Pas de compteur de « segments » ici (demande Thierry 2026-08-15) : le CLI
-  // caviarde le texte du raisonnement en headless (≥2.1.8, issue #20127) et un
-  // compte qui monte n'est pas un substitut acceptable. Le libellé reste sobre ;
-  // le tooltip explique pourquoi le contenu n'apparaît pas.
-  if (!texte) {
-    // Sans texte, on ne SAIT pas que le modèle réfléchit : afficher
-    // « Réflexion » était une affirmation gratuite (« ya réflexion mais ya
-    // aucune réflexion là », Thierry 2026-08-21). Le pulse et le chrono du
-    // tour, juste au-dessus, disent déjà qu'on travaille ; seule une attente
-    // qui dure gagne une ligne, et elle dit ce qu'elle mesure.
-    if (quietSeconds != null && quietSeconds >= 2) {
-      return (
-        <div className="thinking-live-indicator" role="status" aria-live="polite"
-          title={t("chat.thinking-progress-hint")}>
-          <span className="turn-quiet">{t("chat.quiet-wait", { time: fmtClock(quietSeconds * 1000) })}</span>
-        </div>
-      );
-    }
-    return null;
-  }
-  return (
-    <div className={`thinking-live-indicator has-text${live ? " is-arriving" : ""}`} role="status" aria-live="polite">
-      <RowButton
-        className="thinking-live-head"
-        aria-expanded={!replie}
-        onClick={() => setReplie(!replie)}
-      >
-        <span className="thinking-icon" aria-hidden="true"><ToolGlyph icon={{ cat: "thinking" }} /></span>
-        <span className="thinking-label">{t(live ? "chat.thinking-live" : "chat.thinking")}</span>
-        <Tick open={!replie} />
-        {live && showElapsed && penseeSecs > 0 && <span className="thinking-elapsed">{fmtClock(penseeSecs * 1000)}</span>}
-      </RowButton>
-      {/* Réduit = petite fenêtre de quelques lignes calée sur la fin (demande
-          Thierry 2026-08-21) ; déplié = flux complet façon Hermes. */}
-      <ThinkingTail texte={lisse} windowed={replie} />
-    </div>
-  );
-}
-
-function ThinkingTail({ texte, windowed }: { texte: string; windowed: boolean }) {
-  const flux = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = flux.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [texte, windowed]);
-  return (
-    <div ref={flux} className={`thinking-live-stream${windowed ? " windowed" : " plein"}`}>
-      <ThinkingProse text={texte} fade />
-    </div>
-  );
-}
-
 export function ActivityCard({ event, live }: { event: Extract<AgentEvent, { kind: "activity" }>; live: boolean }) {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const open = manualOpen ?? live;
   const steps = event.steps ?? [];
-  const status = event.status === "failed" ? "failed" : live || event.status === "running" ? "running" : "completed";
+  const status = event.status === "failed" ? "failed" : live ? "running" : "completed";
   return (
     <ActivityDisclosure open={open} status={status}
       onToggle={() => setManualOpen((v) => !(v ?? live))}
@@ -759,7 +550,7 @@ export function ActivityCard({ event, live }: { event: Extract<AgentEvent, { kin
       meta={steps.length > 0 ? t("chat.actions-used", { count: steps.length }) : undefined}>
         <div className="activity-steps">
           {steps.map((step, idx) => (
-            <div key={`${step.title}-${idx}`} className={`activity-step ${step.status ?? "running"}`}>
+            <div key={`${step.title}-${idx}`} className={`activity-step ${step.status ?? "running"}${live ? " is-live" : ""}`}>
               <span className="activity-step-dot" aria-hidden="true" />
               <span className="activity-step-title">{step.title}</span>
               {step.detail && <span className="activity-step-detail">{step.detail}</span>}

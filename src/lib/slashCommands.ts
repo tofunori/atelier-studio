@@ -64,8 +64,9 @@ export function permissionModeFromSlash(value: string): string | null {
       return "acceptEdits";
     case "ask":
     case "default":
-    case "auto":
       return "default";
+    case "auto":
+      return "auto";
     case "plan":
     case "read-only":
     case "readonly":

@@ -14,15 +14,17 @@
 //! - AUCUNE auto-approbation générique : sans handler, une permission reçoit
 //!   `{"outcome":{"outcome":"cancelled"}}` et toute autre méthode l'erreur
 //!   JSON-RPC standard -32601 — jamais de silence (un serveur qui attend une
-//!   réponse bloquerait le tour, cf. grok.mjs:615).
+//!   réponse bloquerait le tour).
 
+use crate::agent_groups;
+use crate::failure_text::{exited, no_reply, not_started, LastWords};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -79,6 +81,27 @@ impl AcpRpcError {
         }
     }
 
+    /// Ce que la réponse en dit. Un agent absent, mort ou muet se dit déjà
+    /// avec son nom ; une erreur qu'il renvoie est dans ses mots, sans ce que le
+    /// protocole met autour (« Internal error: … », le code).
+    pub fn told_by(&self, agent: &str) -> String {
+        if self.transport {
+            return self.message.clone();
+        }
+        let label = ["Internal error", "Invalid params"].iter().find_map(|label| self.message.strip_prefix(label));
+        let detail = || {
+            ["/details", "/message", "/error"].iter().find_map(|path| self.data.as_ref()?.pointer(path)?.as_str())
+        };
+        let reason = label.and_then(|rest| match rest.trim_start_matches(':').trim() {
+            "" => detail().map(str::trim),
+            reason => Some(reason),
+        });
+        match reason.filter(|reason| !reason.is_empty()) {
+            Some(reason) => format!("{agent} : {reason}"),
+            None => format!("{agent} : {self}"),
+        }
+    }
+
     pub fn is_auth_required(&self) -> bool {
         self.code == Some(-32000)
     }
@@ -110,24 +133,6 @@ impl From<AcpRpcError> for String {
     }
 }
 
-/// Réduit une notification d'avancement MCP à ce qui est sûr à afficher.
-/// `detail` est écarté : il contient des messages d'erreur bruts qui exposent
-/// des URLs et des chemins internes.
-pub(crate) fn mcp_progress_update(method: &str, params: &Value) -> Value {
-    let mut update = json!({"sessionUpdate": "x_mcp_progress", "phase": method});
-    for key in ["total", "connected", "mcpToolCount", "elapsedMs"] {
-        if let Some(value) = params.get(key).and_then(Value::as_u64) {
-            update[key] = json!(value);
-        }
-    }
-    for key in ["name", "status", "reason"] {
-        if let Some(value) = params.get(key).and_then(Value::as_str) {
-            update[key] = json!(value);
-        }
-    }
-    update
-}
-
 /// Résultat `initialize` conservé par génération (plan 046 §2.2).
 #[derive(Debug, Clone, Default)]
 pub struct AcpInitializeResult {
@@ -135,9 +140,6 @@ pub struct AcpInitializeResult {
     pub agent_capabilities: Value,
     pub auth_methods: Vec<Value>,
     pub agent_info: Option<Value>,
-    /// `_meta` brut de l'agent. Grok y annonce son catalogue de modèles dès
-    /// `initialize` (`_meta.modelState`), avant toute session.
-    pub meta: Value,
 }
 
 impl AcpInitializeResult {
@@ -154,7 +156,6 @@ impl AcpInitializeResult {
                 .cloned()
                 .unwrap_or_default(),
             agent_info: v.get("agentInfo").filter(|i| !i.is_null()).cloned(),
-            meta: v.get("_meta").cloned().unwrap_or(json!({})),
         }
     }
 }
@@ -163,8 +164,23 @@ struct Pending {
     tx: oneshot::Sender<Result<Value, AcpRpcError>>,
 }
 
+/// Pourquoi l'agent ne sert plus.
+enum Cut {
+    /// Il est sorti.
+    Exited,
+    /// Il vit, mais ne lit plus ce qu'on lui envoie.
+    Deaf,
+    /// Un envoi s'est arrêté en chemin : il ne comprendrait plus la suite.
+    Torn,
+    /// Atelier l'arrête.
+    Stopped,
+}
+
 struct Inner {
+    label: &'static str,
+    args: Vec<String>,
     child: Child,
+    words: LastWords,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: HashMap<u64, Pending>,
     /// sessionId ACP → handler du tour en cours (absent = tour fini, silence).
@@ -179,6 +195,7 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct AcpServer {
+    /// Nom montré quand il casse.
     label: &'static str,
     inner: Arc<Mutex<Option<Inner>>>,
     /// Incrémenté à chaque spawn — permet aux appelants d'invalider leur état
@@ -198,6 +215,22 @@ pub struct AcpServer {
     /// Variables d'environnement retirées du process enfant (ex. une clé API
     /// qui ferait facturer l'API au lieu de l'abonnement).
     env_removed: Vec<&'static str>,
+    /// sessionId → les commandes « / » que l'agent y comprend. Il les annonce
+    /// souvent avant que la session ait un tour, donc un handler.
+    commands: Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>,
+    /// Tours qui comptent sur ce process, dès leur préparation.
+    tours: Arc<AtomicUsize>,
+    /// Délai laissé à l'agent pour obéir au Stop.
+    stop_patience: Duration,
+}
+
+/// Un tour sur ce process, de sa préparation à sa fin.
+pub(crate) struct Tour(Arc<AtomicUsize>);
+
+impl Drop for Tour {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Réponse sûre quand AUCUN handler ne prend la requête serveur→client :
@@ -211,20 +244,10 @@ fn fallback_reply_body(method: &str) -> Value {
     }
 }
 
-#[cfg(unix)]
-fn terminate_process_group(child: &Child) {
-    if let Some(pid) = child.id() {
-        // Tous les serveurs ACP sont spawnés avec process_group(0). Le signal
-        // de groupe évite de laisser un helper CLI orphelin après éviction ou
-        // suppression d'un thread ; `child.kill()` reste le filet direct.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGTERM);
-        }
-    }
+fn announced_commands(update: &Value) -> Option<HashSet<String>> {
+    let commands = update["availableCommands"].as_array()?;
+    Some(commands.iter().filter_map(|command| command["name"].as_str()).map(str::to_string).collect())
 }
-
-#[cfg(not(unix))]
-fn terminate_process_group(_child: &Child) {}
 
 // Dropping a caller while a frame is partially written invalidates the stream too.
 struct WriteGuard {
@@ -237,33 +260,54 @@ impl Drop for WriteGuard {
         if self.armed {
             let inner = self.inner.clone();
             let generation = self.generation;
-            tokio::spawn(async move { retire_generation(&inner, generation, "écriture ACP annulée").await; });
+            tokio::spawn(async move { retire_generation(&inner, generation, Cut::Torn).await; });
         }
     }
 }
-async fn write_frame(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, writer: &Arc<Mutex<ChildStdin>>, frame: &Value, timeout: Duration) -> Result<(), AcpRpcError> {
-    let mut bytes = serde_json::to_vec(frame).map_err(|e| AcpRpcError::transport(e.to_string()))?;
-    bytes.push(b'\n');
+/// Un envoi raté laisse un message coupé : l'agent est retiré.
+async fn write_frame(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, writer: &Arc<Mutex<ChildStdin>>, frame: &Value, timeout: Duration) {
+    let frame = format!("{frame}\n");
     let mut guard = WriteGuard { inner:inner.clone(), generation, armed:true };
-    let result = tokio::time::timeout(timeout, async {
-        writer.lock().await.write_all(&bytes).await
-    }).await.map_err(|_| AcpRpcError::transport("délai d'écriture ACP dépassé"))?
-        .map_err(|e| AcpRpcError::transport(e.to_string()));
-    guard.armed = result.is_err();
-    result
+    let written = tokio::time::timeout(timeout, async {
+        writer.lock().await.write_all(frame.as_bytes()).await
+    }).await;
+    guard.armed = false;
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => retire_generation(inner, generation, Cut::Exited).await,
+        Err(_) => retire_generation(inner, generation, Cut::Deaf).await,
+    }
 }
 
-async fn retire_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, reason: &str) {
-    let retired = {
-        let mut g = inner.lock().await;
-        if g.as_ref().is_some_and(|inn| inn.generation == generation) { g.take() } else { None }
-    };
-    if let Some(mut inn) = retired {
-        for (_, pending) in inn.pending.drain() {
-            let _ = pending.tx.send(Err(AcpRpcError::transport(reason)));
+async fn take_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64) -> Option<Inner> {
+    let mut g = inner.lock().await;
+    if g.as_ref().is_some_and(|inn| inn.generation == generation) { g.take() } else { None }
+}
+
+async fn retire_generation(inner: &Arc<Mutex<Option<Inner>>>, generation: u64, cut: Cut) {
+    if let Some(inn) = take_generation(inner, generation).await {
+        inn.retire(cut).await;
+    }
+}
+
+impl Inner {
+    /// Déjà retiré du serveur partagé : ses requêtes échouent tout de suite,
+    /// puis le process a le temps de fermer ses commandes.
+    async fn retire(mut self, cut: Cut) {
+        let label = self.label;
+        let reason = match cut {
+            Cut::Exited => {
+                let status = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
+                exited(label, status.ok().and_then(Result::ok), &self.words.read().await)
+            }
+            Cut::Deaf => format!("{label} ne lit plus ce qu'Atelier lui envoie."),
+            Cut::Torn => format!("La connexion à {label} s'est coupée."),
+            Cut::Stopped => format!("Atelier a arrêté {label}."),
+        };
+        for (_, pending) in self.pending.drain() {
+            let _ = pending.tx.send(Err(AcpRpcError::transport(reason.as_str())));
         }
-        terminate_process_group(&inn.child);
-        let _ = inn.child.kill().await;
+        agent_groups::terminate(&mut self.child).await;
     }
 }
 
@@ -278,7 +322,26 @@ impl AcpServer {
             default_server_handler: Arc::new(std::sync::Mutex::new(None)),
             init_timeout_ms: 10_000,
             env_removed: Vec::new(),
+            commands: Arc::default(),
+            tours: Arc::new(AtomicUsize::new(0)),
+            stop_patience: Duration::from_secs(10),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_stop_patience(&mut self, patience: Duration) {
+        self.stop_patience = patience;
+    }
+
+    pub(crate) fn stop_patience(&self) -> Duration {
+        self.stop_patience
+    }
+
+    /// À prendre avant `ensure` : tant qu'un autre tour compte sur le process,
+    /// `shutdown_if_alone` ne l'arrête pas.
+    pub(crate) fn tour(&self) -> Tour {
+        self.tours.fetch_add(1, Ordering::SeqCst);
+        Tour(Arc::clone(&self.tours))
     }
 
     /// Délai du handshake `initialize` propre au provider (G5).
@@ -292,6 +355,18 @@ impl AcpServer {
     pub fn with_env_removed(mut self, vars: &[&'static str]) -> Self {
         self.env_removed = vars.to_vec();
         self
+    }
+
+    pub(crate) fn init_timeout(&self) -> Duration {
+        Duration::from_millis(self.init_timeout_ms)
+    }
+
+    /// La valeur donnée à l'option `name` au lancement du process en vie.
+    pub(crate) async fn argument(&self, name: &str) -> Option<String> {
+        let inner = self.inner.lock().await;
+        let args = &inner.as_ref()?.args;
+        let place = args.iter().position(|arg| arg == name)?;
+        args.get(place + 1).cloned()
     }
 
     /// Génération du process courant (change à chaque spawn).
@@ -330,9 +405,8 @@ impl AcpServer {
         self.ensure_in(bin, args, init_params, None).await
     }
 
-    /// Variante de `ensure` qui fixe le cwd du process ACP. Grok attache le
-    /// process agent à un projet : ses processus persistants sont donc créés
-    /// par thread avec le cwd réel, sans mutation globale du process Atelier.
+    /// Variante de `ensure` qui fixe le cwd du process ACP, sans mutation
+    /// globale du process Atelier.
     pub async fn ensure_in(
         &self,
         bin: &Path,
@@ -356,7 +430,7 @@ impl AcpServer {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
@@ -371,8 +445,8 @@ impl AcpServer {
         let label = self.label;
         let mut child = cmd
             .spawn()
-            .map_err(|e| AcpRpcError::transport(format!("spawn {label} acp: {e}")))?;
-        crate::agent_groups::register(child.id());
+            .map_err(|e| AcpRpcError::transport(not_started(label, &e)))?;
+        agent_groups::register(child.id());
         let stdin = child
             .stdin
             .take()
@@ -381,11 +455,18 @@ impl AcpServer {
             .stdout
             .take()
             .ok_or_else(|| AcpRpcError::transport("pas de stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AcpRpcError::transport("pas de stderr"))?;
+        let words = LastWords::of(stderr, |_| {});
         let my_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         let inner_for_disp = Arc::clone(&self.inner);
         let default_handler = Arc::clone(&self.default_server_handler);
         let init_cache_for_disp = Arc::clone(&self.init_cache);
+        let commands = Arc::clone(&self.commands);
+        commands.lock().unwrap().clear();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -447,9 +528,7 @@ impl AcpServer {
                             let Some(inn) = g.as_ref().filter(|inn| inn.generation == my_gen) else { return };
                             inn.stdin.clone()
                         };
-                        if write_frame(&inner_for_reply, my_gen, &writer, &reply, Duration::from_secs(5)).await.is_err() {
-                            retire_generation(&inner_for_reply, my_gen, "écriture ACP interrompue").await;
-                        }
+                        write_frame(&inner_for_reply, my_gen, &writer, &reply, Duration::from_secs(5)).await;
                     });
                     continue;
                 }
@@ -467,18 +546,16 @@ impl AcpServer {
                     continue;
                 }
 
-                // Notifications de tour ACP standard OU extension xAI Grok.
-                let method = msg.get("method").and_then(Value::as_str);
-                if matches!(
-                    method,
-                    Some("session/update" | "_x.ai/session_notification")
-                ) {
+                if msg.get("method").and_then(Value::as_str) == Some("session/update") {
                     let params = msg.get("params").cloned().unwrap_or(json!({}));
                     let sid = params
                         .get("sessionId")
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if !sid.is_empty() {
+                        if let Some(names) = announced_commands(&params["update"]) {
+                            commands.lock().unwrap().insert(sid.to_string(), names);
+                        }
                         let handler = inn.handlers.get(sid).cloned();
                         drop(g);
                         if let Some(h) = handler {
@@ -487,62 +564,33 @@ impl AcpServer {
                         }
                     }
                 }
-                // Avancement MCP : liste blanche stricte. Ces trois-là ne
-                // portent que des compteurs et un nom de serveur. Tout le
-                // reste (`_x.ai/mcp/servers_updated` en tête) reste ignoré :
-                // on y trouve commandes, arguments et URLs internes.
-                else if matches!(
-                    method,
-                    Some(
-                        "_x.ai/mcp/init_progress"
-                            | "_x.ai/mcp_initialized"
-                            | "_x.ai/mcp/server_status"
-                    )
-                ) {
-                    let params = msg.get("params").cloned().unwrap_or(json!({}));
-                    let sid = params
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    if !sid.is_empty() {
-                        let handler = inn.handlers.get(&sid).cloned();
-                        drop(g);
-                        if let Some(h) = handler {
-                            h(&mcp_progress_update(method.unwrap_or(""), &params));
-                        }
-                    }
-                }
-                // Autres notifications : ignorées, jamais journalisées.
+                // Autres notifications : ignorées, jamais journalisées. On y
+                // trouve commandes, arguments et URLs internes.
             }
             // Process terminé : drainer les requêtes en attente, tout nettoyer
             // — seulement si l'Inner courant appartient encore à CE process
             // (un exit tardif d'un ancien process ne doit pas tuer le nouveau).
-            let mut g = inner_for_disp.lock().await;
-            if g.as_ref().map(|i| i.generation) == Some(my_gen) {
-                if let Some(mut inn) = g.take() {
-                    for (_, p) in inn.pending.drain() {
-                        let _ =
-                            p.tx.send(Err(AcpRpcError::transport(format!("{label} acp terminé"))));
-                    }
-                    inn.handlers.clear();
-                    inn.server_handlers.clear();
-                    terminate_process_group(&inn.child);
-                    let _ = inn.child.kill().await;
-                }
-                // Le cache initialize vit exactement aussi longtemps que SON
-                // process — un cache de process mort ne doit jamais être servi.
+            let retired = take_generation(&inner_for_disp, my_gen).await;
+            // Le cache initialize vit exactement aussi longtemps que SON
+            // process — un cache de process mort ne doit jamais être servi.
+            {
                 let mut cache = init_cache_for_disp.lock().unwrap();
                 if cache.as_ref().map(|(g, _)| *g) == Some(my_gen) {
                     *cache = None;
                 }
+            }
+            if let Some(inn) = retired {
+                inn.retire(Cut::Exited).await;
             }
         });
 
         {
             let mut guard = self.inner.lock().await;
             *guard = Some(Inner {
+                label,
+                args: args.to_vec(),
                 child,
+                words,
                 stdin: Arc::new(Mutex::new(stdin)),
                 pending: HashMap::new(),
                 handlers: HashMap::new(),
@@ -560,12 +608,7 @@ impl AcpServer {
             }
             Err(e) => {
                 self.shutdown().await;
-                Err(AcpRpcError {
-                    code: e.code,
-                    message: format!("initialize {label}: {}", e.message),
-                    data: e.data,
-                    transport: e.transport,
-                })
+                Err(e)
             }
         }
     }
@@ -582,7 +625,7 @@ impl AcpServer {
         let (tx, rx) = oneshot::channel();
         let (id, generation, writer) = {
             let mut g = self.inner.lock().await;
-            let inn = g.as_mut().ok_or_else(|| AcpRpcError::transport(format!("{} acp absent", self.label)))?;
+            let inn = g.as_mut().ok_or_else(|| self.gone())?;
             let id = inn.next_id.fetch_add(1, Ordering::SeqCst);
             // A cancelled caller must not grow the pending map forever.
             inn.pending.retain(|_, pending| !pending.tx.is_closed());
@@ -592,22 +635,22 @@ impl AcpServer {
         let msg = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
         let write_budget = deadline.map(|d| d.saturating_duration_since(tokio::time::Instant::now()))
             .unwrap_or(Duration::from_secs(5)).min(Duration::from_secs(5));
-        if let Err(error) = write_frame(&self.inner, generation, &writer, &msg, write_budget).await {
-            // A partial frame poisons the stream. Never reuse it for another request.
-            retire_generation(&self.inner, generation, &error.to_string()).await;
-            return Err(error);
-        }
+        write_frame(&self.inner, generation, &writer, &msg, write_budget).await;
         let result = match deadline {
-            None => rx.await.map_err(|_| AcpRpcError::transport("rpc annulée"))?,
+            None => rx.await.map_err(|_| self.gone())?,
             Some(deadline) => match tokio::time::timeout_at(deadline, rx).await {
-                Ok(result) => result.map_err(|_| AcpRpcError::transport("rpc annulée"))?,
-                Err(_) => Err(AcpRpcError::transport(format!("{method}: pas de réponse avant le délai RPC"))),
+                Ok(result) => result.map_err(|_| self.gone())?,
+                Err(_) => Err(AcpRpcError::transport(no_reply(self.label, method))),
             },
         };
         if let Some(inn) = self.inner.lock().await.as_mut().filter(|inn| inn.generation == generation) {
             inn.pending.remove(&id);
         }
         result
+    }
+
+    fn gone(&self) -> AcpRpcError {
+        AcpRpcError::transport(exited(self.label, None, ""))
     }
 
     /// Bounded independently from the protocol state lock, including Stop.
@@ -617,9 +660,12 @@ impl AcpServer {
             g.as_ref().map(|inn| (inn.generation, inn.stdin.clone()))
         }) else { return };
         let msg = json!({"jsonrpc":"2.0", "method":method, "params":params});
-        if let Err(error) = write_frame(&self.inner, generation, &writer, &msg, Duration::from_secs(2)).await {
-            retire_generation(&self.inner, generation, &error.to_string()).await;
-        }
+        write_frame(&self.inner, generation, &writer, &msg, Duration::from_secs(2)).await;
+    }
+
+    /// Cette session comprend-elle `/name` ? `None` : l'agent ne l'a pas dit.
+    pub(crate) fn understands(&self, session_id: &str, name: &str) -> Option<bool> {
+        self.commands.lock().unwrap().get(session_id).map(|names| names.contains(name))
     }
 
     pub async fn set_session_handler(&self, session_id: &str, h: SessionUpdateHandler) {
@@ -649,21 +695,26 @@ impl AcpServer {
     }
 
     pub async fn shutdown(&self) {
-        let mut g = self.inner.lock().await;
-        if let Some(mut inn) = g.take() {
-            for (_, p) in inn.pending.drain() {
-                let _ = p.tx.send(Err(AcpRpcError::transport(format!(
-                    "{} acp arrêté",
-                    self.label
-                ))));
-            }
-            terminate_process_group(&inn.child);
-            let _ = inn.child.kill().await;
+        let retired = self.inner.lock().await.take();
+        let Some(inn) = retired else { return };
+        {
             let mut cache = self.init_cache.lock().unwrap();
             if cache.as_ref().map(|(g, _)| *g) == Some(inn.generation) {
                 *cache = None;
             }
         }
+        inn.retire(Cut::Stopped).await;
+    }
+
+    /// Arrête le process s'il ne sert que le tour de l'appelant. Un tour qui
+    /// arrive entre-temps attend, puis lance le sien.
+    pub(crate) async fn shutdown_if_alone(&self) -> bool {
+        let _flight = self.ensure_lock.lock().await;
+        let alone = self.tours.load(Ordering::SeqCst) <= 1;
+        if alone {
+            self.shutdown().await;
+        }
+        alone
     }
 }
 
@@ -872,6 +923,56 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         Some((node, vec!["-e".into(), script.into(), mode.into()]))
     }
 
+    /// Les commandes d'une session s'annoncent dès son ouverture, avant qu'un
+    /// tour l'écoute : elles se retiennent, jusqu'au départ de l'agent.
+    #[tokio::test]
+    async fn les_commandes_annoncees_avant_un_tour_se_retiennent() {
+        let Some(node) = node_bin() else { return };
+        let script = r#"
+const write = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "session/new") {
+    const update = { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] };
+    write({ method: "session/update", params: { sessionId: "s1", update } });
+  }
+  write({ id: m.id, result: { protocolVersion: 1 } });
+});"#;
+        let args = ["-e".into(), script.into()];
+        let server = AcpServer::new("test-annonce");
+        server.ensure(&node, &args, init_params()).await.unwrap();
+        assert_eq!(server.understands("s1", "compact"), None, "rien d'annoncé encore");
+        server.request("session/new", json!({}), Some(5_000)).await.unwrap();
+        assert_eq!(server.understands("s1", "compact"), Some(true));
+        assert_eq!(server.understands("s1", "Users"), Some(false));
+        assert_eq!(server.understands("s2", "compact"), None);
+        server.shutdown().await;
+        server.ensure(&node, &args, init_params()).await.unwrap();
+        assert_eq!(server.understands("s1", "compact"), None, "l'agent d'avant est parti");
+        server.shutdown().await;
+    }
+
+    /// Un agent prévenu ferme ses commandes, qui vivent hors de son groupe.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn un_agent_arrete_ferme_ses_commandes() {
+        let Some(node) = node_bin() else { return };
+        let dossier = tempfile::tempdir().unwrap();
+        let numero = dossier.path().join("commande");
+        let script = r#"
+const commande = require("child_process").spawn("sleep", ["300"], { detached: true });
+require("fs").writeFileSync(process.argv[1], String(commande.pid));
+process.on("SIGTERM", () => { process.kill(commande.pid); process.exit(143); });
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(l).id, result: { protocolVersion: 1 } }) + "\n");
+});"#;
+        let args = ["-e".into(), script.into(), numero.to_string_lossy().into_owned()];
+        let server = AcpServer::new("test-commande");
+        server.ensure(&node, &args, init_params()).await.unwrap();
+        server.shutdown().await;
+        assert!(crate::agent_groups::commande_finie(&numero).await);
+    }
+
     #[tokio::test]
     async fn variable_retiree_n_atteint_pas_l_agent() {
         let Some((node, args)) = inline_agent("normal") else {
@@ -916,6 +1017,19 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         assert!(e(-32002).is_session_gone());
         assert!(!e(-32000).is_session_gone());
         assert!(!e(-32002).is_invalid_params());
+    }
+
+    #[test]
+    fn une_erreur_se_dit_dans_les_mots_de_l_agent() {
+        let dit = |message: &str, data: Value| {
+            AcpRpcError::from_error_value(&json!({"code": -32603, "message": message, "data": data})).told_by("OpenCode")
+        };
+        let session = json!({"service": "session", "errorName": "APIError"});
+        assert_eq!(dit("Internal error: clé refusée", session.clone()), "OpenCode : clé refusée");
+        assert_eq!(dit("Internal error", json!({"details": "clé refusée"})), "OpenCode : clé refusée");
+        assert_eq!(dit("Internal error", session), "OpenCode : Internal error (code -32603)");
+        assert_eq!(dit("quota épuisé", Value::Null), "OpenCode : quota épuisé (code -32603)");
+        assert_eq!(AcpRpcError::transport("OpenCode s'est arrêté.").told_by("OpenCode"), "OpenCode s'est arrêté.");
     }
 
     #[tokio::test]
@@ -1117,28 +1231,6 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     }
 
     #[tokio::test]
-    async fn notification_xai_grok_routee_comme_session_update() {
-        let Some(server) = fixture_server("nominal").await else {
-            return;
-        };
-        let sid = new_session(&server).await;
-        let (handler, seen) = collect_text();
-        server.set_session_handler(&sid, handler).await;
-        server
-            .request(
-                "session/prompt",
-                json!({"sessionId": sid, "prompt": [{"type": "text", "text": "[xai]"}]}),
-                Some(5_000),
-            )
-            .await
-            .unwrap();
-        assert!(
-            seen.lock().unwrap().join("").contains("notification-xai"),
-            "l'extension xAI doit suivre le même handler de session"
-        );
-    }
-
-    #[tokio::test]
     async fn process_mort_draine_tous_les_pending() {
         let Some(server) = fixture_server("nominal").await else {
             return;
@@ -1170,7 +1262,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
         let e1 = hanging.await.unwrap().expect_err("drainé à l'EOF");
         let e2 = eof.await.unwrap().expect_err("drainé à l'EOF");
         assert!(e1.transport && e2.transport);
-        assert!(e1.message.contains("terminé"));
+        assert!(e1.message.contains("s'est arrêté avant d'avoir fini"), "{e1}");
         assert!(!server.is_alive().await);
     }
 
@@ -1189,7 +1281,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
             .await
             .expect_err("timeout attendu");
         assert!(err.transport);
-        assert!(err.message.contains("pas de réponse"));
+        assert!(err.message.contains("n'a pas répondu à temps (session/prompt)"), "{err}");
         // La réponse tardive arrive ensuite : elle ne doit ni paniquer ni
         // polluer une requête suivante.
         tokio::time::sleep(Duration::from_millis(400)).await;
