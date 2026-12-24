@@ -178,8 +178,8 @@ test('docx: chaque sorte de blanc a son signe, là où il est', async ({page, pr
   expect(await kinds(MARKS.below)).toBe('cell space cell');
 
   const close = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(0.1);
-  // Une tabulation : sa flèche a toute la place que le texte saute.
-  const [tab] = await signs(page, MARKS.tabs), jump = await letter(page, MARKS.tabs, 'Station'.length);
+  // Une tabulation : sa flèche a toute la place que le texte saute. (La première s'arrête deux points après « Station ».)
+  const [, tab] = await signs(page, MARKS.tabs), jump = await letter(page, MARKS.tabs, 'Station\t42'.length);
   close(tab.x, jump.x);
   close(tab.w, jump.w);
   expect(tab.w).toBeGreaterThan(8);

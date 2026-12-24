@@ -7,7 +7,7 @@ import type {DocxBlock, DocxCuts, DocxPagesApi, DocxSheet} from "../../src/brows
 const source = await readFile(new URL("../../assets/docx_pages.js", import.meta.url), "utf8");
 const module = {exports: {} as DocxPagesApi};
 vm.runInNewContext(source, {module, exports: module.exports, globalThis: {} as Record<string, unknown>, Math, Float64Array}, {filename: "docx_pages.js"});
-const {cut, linesFrom, trueLines, forcedLines, numSpot} = module.exports;
+const {cut, linesFrom, trueLines, forcedLines} = module.exports;
 
 // Feuille de 1000 px, marges de 100, intervalle de 24 : 800 px de texte.
 const SHEET: DocxSheet = {height: 1000, gap: 24, top: 100, bottom: 100};
@@ -454,25 +454,4 @@ test("un manuscrit de 10 000 paragraphes se coupe en quelques millisecondes", ()
   for (let k = 0; k < 10; k++) cut(blocks, SHEET, end);
   const ms = (performance.now() - t) / 10;
   assert.ok(ms < 25, `${ms.toFixed(1)} ms`);
-});
-
-test("un numéro de liste et son texte se placent comme dans Word", () => {
-  // Du numéro au texte, en points depuis le bord de la colonne.
-  const at = (num: Parameters<typeof numSpot>[0], look: {left?: number; first?: number}, wide: number) => {
-    const {back, room} = numSpot(num, look, wide, 3);
-    const label = (look.left || 0) + (look.first || 0) - back;
-    return [label, label + room].map((x) => Math.round(x * 100) / 100);
-  };
-  const hang = {left: 36, first: -18};
-  assert.deepEqual(at({}, hang, 9), [18, 36], "en saillie, le texte va au retrait de gauche");
-  assert.deepEqual(at({}, hang, 18), [18, 72], "un numéro qui touche le retrait pousse au taquet suivant");
-  assert.deepEqual(at({}, hang, 30), [18, 72], "un numéro trop large aussi");
-  assert.deepEqual(at({}, {left: 0, first: 0}, 9), [0, 36], "sans retrait : tous les 36 points");
-  assert.deepEqual(at({}, {left: 36, first: 0}, 9), [36, 72], "sans saillie, le retrait n'est pas un taquet");
-  assert.deepEqual(at({tab: 28.35}, hang, 9), [18, 28.35], "le taquet de la liste passe avant");
-  assert.deepEqual(at({tab: 20}, hang, 9), [18, 36], "sauf si le numéro l'a déjà dépassé");
-  assert.deepEqual(at({suffix: "space"}, hang, 9), [18, 30]);
-  assert.deepEqual(at({suffix: "nothing"}, hang, 9), [18, 27]);
-  assert.deepEqual(at({align: "right"}, {left: 108, first: -9}, 12), [87, 108], "aligné à droite, il finit où commence la ligne");
-  assert.deepEqual(at({align: "center"}, hang, 10), [13, 36]);
 });

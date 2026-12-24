@@ -332,6 +332,18 @@ body.fig-drag :is(#figui,#selbar){visibility:hidden}
 /* Traits et fonds s'arrêtent au bord du texte (docx_studio.ts, renderPara) : le blanc où la ligne se coupe pend dans la marge. L'italique y déborde un peu, de lui-même. */
 #paper .d-trim{--edge:calc(100% - var(--pr,0px) + 1px);clip-path:polygon(-9999px -9999px,var(--edge) -9999px,var(--edge) calc(100% + 9999px),-9999px calc(100% + 9999px))}
 #paper .d-trim.d-lean{--edge:calc(100% - var(--pr,0px) + .15em)}
+/* Tabulations (docx_tabs.ts) : chacune finit à son taquet, à une largeur écrite sur elle. Ailleurs (zone de texte), le pas de Word. */
+:is(#paper.pg,#sheets,#carry){tab-size:var(--tab)}
+.d-tb{letter-spacing:0}
+.d-t0 .d-tb{tab-size:0}
+.d-p.d-tl{text-align:left}
+.d-tb.d-tn::before{content:"\A";white-space:pre}
+/* Points de suite : dessinés à côté du fil, ils ne déplacent rien. */
+.d-tb[data-ld]::after{content:attr(data-ld);display:inline-block;width:0;white-space:pre;line-height:0;text-indent:var(--ld-x);letter-spacing:var(--ld-g);pointer-events:none}
+.d-tb:is([data-lk="dot"],[data-lk="middleDot"])::after{color:color-mix(in srgb,currentColor 62%,transparent)}
+/* Tenu par un taquet au-delà du retrait de droite (la page d'une table des matières), un texte y va sans changer de ligne. */
+.d-ov{position:relative;left:var(--ov)}
+#paper .d-trim.d-far{clip-path:none}
 /* Numéros et puces, devant le texte et hors du texte (docx_studio.ts, dressNum) : une case de `--nw`, jusqu'où commence le texte. Hauteur nulle : la ligne garde l'interligne du paragraphe. */
 .d-num::before{content:attr(data-num);display:inline-block;vertical-align:var(--rise,0px);width:var(--nw);margin-left:var(--nx,0);text-indent:0;text-align:left;white-space:pre;line-height:0;font-kerning:none;font-variant-ligatures:none;letter-spacing:normal;font-family:var(--n-font,inherit);font-size:var(--n-size,inherit);font-weight:var(--n-b,inherit);font-style:var(--n-i,inherit);text-transform:var(--n-caps,inherit);color:var(--n-ink,inherit);user-select:none;-webkit-user-select:none}
 body.v-final .d-num[data-read]::before{content:attr(data-read);width:var(--nw-read);margin-left:var(--nx-read,0)}
