@@ -156,7 +156,7 @@ function createDocxModelApi() {
       if (start + remove > list.length) return null;
       next.tables = [...list.slice(0, start), ...insert, ...list.slice(start + remove)];
     }
-    for (const key of ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles"]) {
+    for (const key of ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles", "words"]) {
       if (key in d) next[key] = d[key];
     }
     next.revision = d.revision;

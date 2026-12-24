@@ -396,13 +396,25 @@ body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srg
 ::highlight(docx-draft){background-color:var(--doc-note-on)}
 /* Le passage où agit une petite fenêtre, pendant qu'elle a le clavier. */
 ::highlight(docx-held){background-color:color-mix(in srgb,var(--doc-sel) 30%,transparent)}
-/* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien l'ouvre. */
-body.d-follow #paper [data-link]{cursor:pointer}
+/* ⌘ tenu (Ctrl hors du Mac) : un clic sur un lien ou un renvoi le suit. */
+body.d-follow #paper :is([data-link],[data-refers]){cursor:pointer}
 .chip{--tint:color-mix(in srgb,currentColor 7%,transparent);border-radius:6px;padding:0 4px;background:var(--tint);white-space:nowrap}
 .chip.fld{white-space:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 /* Un champ ou un appel de note n'occupe que son texte, comme chez Word : sa pastille déborde sur les blancs voisins sans déplacer une lettre. */
 .chip:is(.fld,.note){padding:0;box-shadow:-3px 0 0 var(--tint),3px 0 0 var(--tint)}
-.chip:is([data-field="page"],[data-field="numpages"],[data-field="sectionpages"]){background:none;padding:0;box-shadow:none}
+.chip:is([data-field="page"],[data-field="numpages"],[data-field="sectionpages"],[data-field="seq"],[data-field="ref"],[data-field="pageref"],[data-field="styleref"]){background:none;padding:0;box-shadow:none}
+/* Le numéro d'une légende et ceux qui la citent (docx_captions.ts) : du texte au repos. Il se teinte sous le pointeur, et un moment quand un geste vient de le changer. */
+.chip[data-field="seq"]{cursor:pointer}
+.chip:is([data-field="seq"],[data-field="ref"],[data-field="pageref"],[data-field="styleref"]),.eq-no{transition:background-color 150ms ease-out,box-shadow 150ms ease-out}
+#paper .chip:is(.fld.on,.fld.renum),#paper .renum>.eq-no{--tint:color-mix(in srgb,var(--doc-sel) 20%,transparent);background:var(--tint);box-shadow:0 0 0 2px var(--tint)}
+#paper .chip.fld.on{--tint:color-mix(in srgb,var(--doc-sel) 14%,transparent)}
+/* Ce qu'il citait n'est plus dans le document. */
+.chip.lost{text-decoration:underline dotted 1px color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:3px}
+/* Une légende qui ne dit encore rien. Le mot est hors de la ligne : rien ne bouge quand on se met à écrire. */
+.d-hint>:last-child::after{content:"Écris la légende";position:absolute;color:color-mix(in srgb,var(--text-primary) 42%,transparent);font-weight:400;font-style:normal;white-space:nowrap;pointer-events:none}
+body.v-original .d-hint>:last-child::after{display:none}
+body.signs .d-hint>:last-child::after{margin-left:.8em}
+body:not(.signs) .d-hint.mark-ins::after{color:transparent}
 .chip.flow{white-space:inherit;padding:0;border-radius:0;background:none}
 /* Citations Zotero vivantes : un clic les modifie ; la bibliographie s'actualise. */
 .chip.cite{cursor:pointer;transition:background-color 120ms ease-out,box-shadow 120ms ease-out}
@@ -863,6 +875,39 @@ body.v-original #selbar .cp-f,#selbar.bare .cp-p{display:none}
 .cmi .ti{grid-column:1/-1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cmi .j{grid-column:1/-1;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .citepal .cnone{padding:12px 8px;color:var(--text-muted)}
+/* « Renvoi… » (docx_captions.ts) : ce qu'on peut citer, chacun avec son image, et comment l'écrire. */
+.refs{display:flex;flex-direction:column;margin:-8px;font:400 12px/1.5 var(--ui-font);color:var(--text-primary);outline:0}
+.pop .rf-q{flex:none;display:flex;align-items:center;gap:8px;height:28px;margin:4px;padding:0 8px;border-radius:6px;background:var(--bg-ctl,var(--surface-inset));cursor:text}
+.rf-q>svg{flex:none}
+.pop .rf-q input{flex:1;min-width:0;margin:0;padding:0;background:none}
+.pop .rf-q input:focus-visible{box-shadow:none}
+.rf-q input::placeholder{color:var(--text-muted)}
+.rf-l{max-height:min(320px,50vh);overflow:auto}
+.rf-l[hidden],.rf-f[hidden],.rf-l [hidden],.rf-none[hidden]{display:none}
+.rf-r{display:flex;align-items:center;gap:8px;width:100%;height:44px;padding:0 8px;border:0;border-radius:6px;background:transparent;font:400 12px/1.3 var(--ui-font);color:var(--text-primary);text-align:left;cursor:pointer}
+.rf-r.hl{background:var(--bg-ctl,var(--surface-inset))}
+.rf-w{min-width:0;display:flex;flex-direction:column}
+.rf-w>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rf-w b{font-weight:500;font-variant-numeric:tabular-nums}
+.rf-w span{font-size:11px;color:var(--text-muted)}
+.rf-none{padding:12px 8px;color:var(--text-muted)}
+.rf-f{flex:none;display:flex;align-items:center;padding:4px 4px 4px 8px;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+/* Une figure, un tableau, une équation en petit, sur le papier de la page. */
+.rf-v{flex:none;display:grid;place-items:center;overflow:hidden;border-radius:6px;background:var(--paper-bg);box-shadow:inset 0 0 0 1px var(--border-default,var(--border))}
+body.blanche .rf-v{color:var(--doc-ink)}
+.rf-r .rf-v{width:44px;height:32px}
+.rf-v>svg{color:var(--text-muted)}
+body.blanche .rf-v>svg{color:var(--doc-ink-muted)}
+.rf-v img{display:block;max-width:40px;max-height:28px;object-fit:contain}
+.rf-v .katex-display{margin:0}
+/* Au survol d'un renvoi : ce qu'il cite. */
+.refcard{position:fixed;z-index:var(--z-popover,120);width:264px;max-width:calc(100vw - 16px);padding:8px;border-radius:10px;background:var(--bg-pop,var(--surface-overlay));box-shadow:var(--elev);font:400 12px/1.5 var(--ui-font);color:var(--text-secondary);visibility:hidden;opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 0s 120ms}
+.refcard.show{visibility:visible;opacity:1;transform:none;transition:opacity 120ms ease-out,transform 120ms ease-out}
+.refcard .rf-v{height:132px;margin-bottom:8px}
+.refcard .rf-v img{max-width:240px;max-height:120px}
+.refcard p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden;margin:0 4px}
+.refcard p>b:first-child{font-weight:500;color:var(--text-primary)}
+.rf-p{display:flex;justify-content:space-between;gap:12px;margin:4px 4px 0;font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .citepal .cdet{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 12px;padding:12px}
 .citepal .cdet>label{font-size:12px;color:var(--text-muted)}
 .citepal .cdet input[type="text"]{height:28px;margin:0;padding:0 8px;border:0;border-radius:6px;outline:0;background:var(--bg-ctl,var(--surface-inset));color:var(--text-primary);font:400 12px var(--ui-font);font-variant-numeric:tabular-nums}

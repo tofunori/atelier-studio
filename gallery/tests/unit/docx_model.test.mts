@@ -241,3 +241,9 @@ test("loin du geste, seuls les paragraphes renumérotés arrivent et se redessin
   assert.deepEqual(cited.paragraphs[2].anchors, ["_Ref2"]);
   assert.deepEqual(hunks(P, cited.paragraphs), []);
 });
+
+test("les mots des légendes arrivent avec le document, et changent avec lui", () => {
+  const m = {revision: "a", paragraphs: list(["Figure 1. Une."]), changes: [], comments: [], words: {figure: "Figure", table: "Tableau", equation: "Équation"}};
+  assert.equal(applyDelta(m, {base: "a", revision: "b"}).words, m.words, "rien de neuf : les mêmes");
+  assert.deepEqual(applyDelta(m, {base: "a", revision: "b", words: {figure: "Fig.", table: "Table", equation: "Equation"}}).words, {figure: "Fig.", table: "Table", equation: "Equation"});
+});
