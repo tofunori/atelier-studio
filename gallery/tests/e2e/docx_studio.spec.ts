@@ -2038,6 +2038,10 @@ test('docx: le bouton Commentaires ferme la marge, le choix tient au rechargemen
   await open(page, project);
   const btn = page.locator('#btnLane');
   const body = page.locator('body');
+  // Le post-it des notes, comme « Annoter » : jamais un cadre à colonne, le
+  // dessin du panneau que l'app montre juste au-dessus.
+  expect(await btn.locator('svg').innerHTML()).toBe(await page.locator('#cpNote svg').innerHTML());
+  await expect(btn.locator('svg rect')).toHaveCount(0);
   await expect(body).not.toHaveClass(/no-lane/);
   await expect(btn).toHaveAttribute('aria-pressed', 'true');
   await expect(btn.locator('.n')).toHaveText(/^\d+$/);
