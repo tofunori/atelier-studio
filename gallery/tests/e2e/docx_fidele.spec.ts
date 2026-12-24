@@ -1,4 +1,5 @@
 import {expect, type Page} from '@playwright/test';
+import {caret} from './docx_places.ts';
 import {inline, lines, para, sheets, shown, still, test} from './habillage.ts';
 
 // Panneau .docx, mise en page fidèle à Word : la largeur des lettres, la hauteur
@@ -163,13 +164,11 @@ test("docx: un paragraphe de plus, un paragraphe de moins : l'espace de ses vois
   const START = ['Un | 12', 'Deux | 20'];
   expect(await gaps(page)).toEqual(START);
   await page.locator('#btnTrack').click();
-  await page.locator('#paper .d-p[data-idx="1"]').click();
-  await page.keyboard.press('End');
+  await caret(page, 1, 4);
   await page.keyboard.press('Enter');
   await page.keyboard.type('Neuf');
   await expect.poll(() => gaps(page)).toEqual(['Un | 12', 'Deux | 12', 'Neuf | 20']);
-  await page.locator('#paper .d-p[data-idx="2"]').click();
-  await page.keyboard.press('Home');
+  await caret(page, 2, 0);
   await page.keyboard.press('Backspace');
   await expect.poll(() => gaps(page)).toEqual(['Un | 12', 'DeuxNeuf | 20']);
 });

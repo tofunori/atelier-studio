@@ -203,28 +203,32 @@ test('docx: dans un long manuscrit, une lettre ne relit que son paragraphe, mêm
     const p = (k: number) => document.querySelector(`#paper .d-p[data-idx="${k}"]`)!, range = document.createRange();
     range.selectNodeContents(p(idx));
     const base = document.getElementById('paper')!.getBoundingClientRect().top;
-    return Array.from(new Set([...Array.from(range.getClientRects(), (q) => q.top), p(idx + 1).getBoundingClientRect().top].map((y) => Math.round(y - base)))).sort((a, b) => a - b);
+    const all = [...Array.from(range.getClientRects(), (q) => q.top), p(idx + 1).getBoundingClientRect().top].map((y) => y - base).sort((a, b) => a - b);
+    return all.filter((y, k) => !k || y - all[k - 1] > 1);
   }, idx);
-  /** Combien de places la page relit d'elle-même pour une lettre tapée là. */
+  /** Celles qui ne sont plus à leur place, à un dixième de pixel près. */
+  const moved = async (idx: number, had: number[]) => { const now = await tops(idx); return now.length === had.length ? now.filter((y, k) => Math.abs(y - had[k]) > .1) : now; };
+  /** Combien de places la page relit d'elle-même pour une lettre tapée là, jusqu'à ce qu'elle s'affiche. */
   const reads = async (idx: number) => {
     await caretIn(page, idx, 6);
     // La première ouvre une modification et sa fiche dans la marge ; les suivantes ne font qu'écrire.
     await page.keyboard.type('n');
     await calm(page);
     const had = await tops(idx);
-    await page.evaluate(() => { (window as unknown as {__reads: number}).__reads = 0; });
-    await page.keyboard.type('n');
-    const n = await page.evaluate(async () => {
-      for (let k = 0; k < 3; k++) await new Promise((r) => requestAnimationFrame(r));
-      return (window as unknown as {__reads: number}).__reads;
+    // Pas plus d'une image : la page se relit ensuite en fond, bien vite sur une machine lente.
+    await page.evaluate(() => {
+      const w = window as unknown as {__reads: number; __letter: Promise<number>};
+      w.__letter = new Promise((done) => addEventListener('beforeinput', () => { w.__reads = 0; requestAnimationFrame(() => setTimeout(() => done(w.__reads))); }, {capture: true, once: true}));
     });
-    expect(await tops(idx), 'aucune ligne ne bouge').toEqual(had);
+    await page.keyboard.type('n');
+    const n = await page.evaluate(() => (window as unknown as {__letter: Promise<number>}).__letter);
+    expect(await moved(idx, had), 'aucune ligne ne bouge').toEqual([]);
     await calm(page);
-    expect(await tops(idx), 'ni quand la page se relit en fond').toEqual(had);
+    expect(await moved(idx, had), 'ni quand la page se relit en fond').toEqual([]);
     return n;
   };
   expect(await reads(whole)).toBeLessThan(60);
-  // Recouper la page en demandait plus de mille.
+  // Recouper la page en demandait plus de sept cents.
   expect(await reads(cut)).toBeLessThan(200);
 });
 
