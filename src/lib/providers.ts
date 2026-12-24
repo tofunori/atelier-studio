@@ -1,5 +1,5 @@
 import { providerName } from "./providerName";
-import { ProviderId, Settings } from "./settings";
+import type { ProviderId, Settings } from "./settings";
 
 /** Capacités annoncées par le sidecar (plan 025, step 9) — le composer ne
  *  montre que les contrôles réellement supportés. Tous les champs sont
@@ -103,7 +103,27 @@ export function orderedVisibleProviders(
     .sort((a, b) => rank(a.id) - rank(b.id));
 }
 
-const AGENT_IDS = ["claude", "codex", "grok", "kimi", "opencode", "antigravity"];
+export const AGENT_IDS = ["claude", "codex", "kimi", "opencode", "antigravity"];
+/** Agents retirés d'Atelier (`RETIRED` côté Rust, registry.rs). Leurs chats
+ *  restent lisibles et continuent avec un autre. */
+export const RETIRED_AGENTS = ["grok", "gemini"];
+
+/** Un serveur plus ancien que l'app peut encore annoncer un agent retiré. */
+export function offeredProviders<T extends { id: string }>(providers: T[]): T[] {
+  return providers.filter((entry) => !RETIRED_AGENTS.includes(entry.id));
+}
+
+/** Cet agent n'existe plus : retiré d'Atelier, ou fournisseur par API enlevé des
+ *  réglages. Un agent qui manque seulement sur cette machine s'installe. */
+export function agentIsGone(id: string, providers: ProviderInfo[]): boolean {
+  if (RETIRED_AGENTS.includes(id)) return true;
+  return Boolean(id) && providers.length > 0 && !AGENT_IDS.includes(id) && !providers.some((entry) => entry.id === id);
+}
+
+/** Qui répond : le premier de ces agents qui existe encore, sinon Claude. */
+export function answeringAgent(providers: ProviderInfo[], ...wanted: (string | null | undefined)[]): string {
+  return wanted.find((id) => id && !agentIsGone(id, providers)) ?? "claude";
+}
 
 export type ChatAgent = { id: string; label: string; ok: boolean };
 

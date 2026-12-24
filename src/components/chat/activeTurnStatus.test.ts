@@ -21,7 +21,7 @@ describe('activité unique du tour', () => {
     kind: 'activity', id: 'codex-supervision', title: 'Ancien statut technique', status: state,
     meta: { ...codexUser.meta!, eventId: `probe-${sequence}`, sequence, ts: sequence * 1000 },
   });
-  it.each(['codex', 'claude', 'grok'])('ne présente pas une attente (%s) comme une réflexion attestée', provider => {
+  it.each(['codex', 'claude', 'opencode'])('ne présente pas une attente (%s) comme une réflexion attestée', provider => {
     const asked = { ...codexUser, meta: { ...codexUser.meta!, provider } };
     expect(status([asked])).toEqual({ kind: 'processing', label: 'En attente du modèle…' });
     expect(status([asked, { kind: 'text', text: 'Je lis la figure.', ts: 2000 }]).label).toBe('En attente du modèle…');

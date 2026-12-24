@@ -547,9 +547,9 @@ describe("composer — catalogue et capabilities sidecar (plan 025, step 9)", ()
 
   it("provider sans permissionModes : pas de sélecteur de permission", () => {
     renderUi(<Chat {...chatProps({
-      defaults: { defaultProvider: "grok", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      defaults: { defaultProvider: "opencode", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
       providers: [makeProviderInfo({
-        id: "grok", label: "Grok", models: ["grok-4.5"], defaultModel: "grok-4.5",
+        id: "opencode", label: "OpenCode", models: ["opencode/big-pickle"], defaultModel: "opencode/big-pickle",
         efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
         capabilities: makeCapabilities({ permissions: false, permissionModes: [] }),
       })],
@@ -596,10 +596,10 @@ describe("composer — catalogue et capabilities sidecar (plan 025, step 9)", ()
     };
     const view = renderUi(<Chat {...chatProps({
       ...common,
-      threadProvider: "grok",
-      defaults: { defaultProvider: "grok", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      threadProvider: "opencode",
+      defaults: { defaultProvider: "opencode", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
       providers: [makeProviderInfo({
-        id: "grok", label: "Grok", capabilities: makeCapabilities({
+        id: "opencode", label: "OpenCode", capabilities: makeCapabilities({
           permissions: false, permissionModes: [], plugins: false, skills: false,
         }),
       })],
@@ -1087,12 +1087,12 @@ describe("composer — grappe de méta", () => {
     // route pèse (`openrouter/z-ai-glm-5.3-flash` pliait la barre en deux).
     renderUi(<Chat {...chatProps({
       defaults: {
-        defaultProvider: "grok",
-        defaultModel: { grok: "openrouter/z-ai-glm-5.3-flash" },
+        defaultProvider: "antigravity",
+        defaultModel: { antigravity: "openrouter/z-ai-glm-5.3-flash" },
         defaultEffort: {}, defaultPermissionMode: "bypassPermissions",
       },
       providers: [makeProviderInfo({
-        id: "grok", label: "Grok",
+        id: "antigravity", label: "Antigravity",
         models: ["openrouter/z-ai-glm-5.3-flash"],
         defaultModel: "openrouter/z-ai-glm-5.3-flash",
       })],

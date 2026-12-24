@@ -467,7 +467,7 @@ export function isWebSearchName(name: string): boolean {
 }
 
 // catégorise un outil tous providers confondus (Claude: Bash/Read/Edit/Grep ;
-// Codex: Bash/apply_patch ; Grok: Execute/read_file/edit_file/permission…)
+// Codex: Bash/apply_patch ; anciens chats Grok : Execute/read_file/permission…)
 export function toolCategory(name: string, detail?: string): ToolCat {
   if (name.startsWith("__edits:")) return "edit";
   // Titre de résumé de raisonnement (étape façon Codex) : ligne d'étape du

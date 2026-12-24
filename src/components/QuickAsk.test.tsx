@@ -18,9 +18,8 @@ import { t } from "../lib/i18n";
 const providers = [
   makeProviderInfo({ id: "claude", label: "Claude", models: ["claude-fable-5", "claude-sonnet-5"], defaultModel: "claude-fable-5" }),
   makeProviderInfo({ id: "codex", label: "Codex", models: ["gpt-5.6-luna", "gpt-5.5"], defaultModel: "gpt-5.5", efforts: ["low", "medium", "high", "xhigh", "max"] }),
-  // Catalogue vivant tel que le CLI l'annonce : le libellé vient de
-  // `modelLabels`, plus aucun nom Grok n'est codé en dur côté UI.
-  makeProviderInfo({ id: "grok", label: "Grok", models: ["grok-4.6", "grok-4.5"], defaultModel: "grok-4.6", modelLabels: { "grok-4.6": "Grok 4.6", "grok-4.5": "Grok 4.5" }, efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }),
+  // Catalogue vivant tel que la CLI l'annonce : le libellé vient de `modelLabels`.
+  makeProviderInfo({ id: "opencode", label: "OpenCode", models: ["glm-5.3", "glm-5.3-flash"], defaultModel: "glm-5.3", modelLabels: { "glm-5.3": "GLM 5.3", "glm-5.3-flash": "GLM 5.3 Flash" }, efforts: ["minimal", "low", "medium", "high", "xhigh", "max"] }),
 ];
 
 type Props = Partial<React.ComponentProps<typeof QuickAsk>>;
@@ -30,8 +29,9 @@ function quickAsk(props: Props = {}) {
       minimized={false}
       draft=""
       providers={providers}
-      defaultModels={{ grok: "grok-4.6" }}
-      defaultEfforts={{ grok: "high" }}
+      defaultProvider="opencode"
+      defaultModels={{ opencode: "glm-5.3" }}
+      defaultEfforts={{ opencode: "high" }}
       onMinimize={vi.fn()}
       onClose={vi.fn()}
       onInject={vi.fn()}
@@ -82,9 +82,9 @@ afterEach(() => {
 });
 
 describe("question rapide", () => {
-  it("utilise Grok 4.6 high par défaut lors de l'envoi", async () => {
+  it("part avec l'agent par défaut, son modèle et son effort", async () => {
     renderQuickAsk();
-    expect(screen.getByText("Grok 4.6")).toBeTruthy();
+    expect(screen.getByText("GLM 5.3")).toBeTruthy();
     expect(screen.getByText("High")).toBeTruthy();
 
     const input = screen.getByRole("textbox");
@@ -94,10 +94,17 @@ describe("question rapide", () => {
     await waitFor(() => expect(wsSendMock).toHaveBeenCalledWith(expect.objectContaining({
       type: "quickAsk",
       prompt: "Question rapide",
-      provider: "grok",
-      model: "grok-4.6",
+      provider: "opencode",
+      model: "glm-5.3",
       effort: "high",
     })));
+  });
+
+  it("nomme l'agent tant que ses modèles ne sont pas connus", () => {
+    renderQuickAsk(undefined, undefined, { providers: [] });
+    expect(button("Quick question model · OpenCode")).toBeTruthy();
+    ask("déjà là ?");
+    expect(lastSent()).toMatchObject({ provider: "opencode", model: "", effort: "" });
   });
 
   // Le Quick Ask lançait son CLI dans $HOME : ni CLAUDE.md, ni git, ni les
@@ -137,7 +144,7 @@ describe("question rapide", () => {
 
   it("ouvre un sélecteur complet provider, modèle et effort", async () => {
     renderQuickAsk();
-    fireEvent.click(screen.getByRole("button", { name: "Quick question model · Grok 4.6 · High" }));
+    fireEvent.click(screen.getByRole("button", { name: "Quick question model · GLM 5.3 · High" }));
 
     expect(await screen.findByRole("combobox", { name: "Provider" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /^(Modèle|Model)$/ })).toBeTruthy();
@@ -146,12 +153,17 @@ describe("question rapide", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
     expect(await screen.findByRole("option", { name: "Claude" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "Codex" })).toBeTruthy();
-    expect(screen.getByRole("option", { name: "Grok" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "OpenCode" })).toBeTruthy();
   });
 
-  it("laisse la place au premier agent qui répond quand le sien n'est plus là", () => {
-    renderQuickAsk(undefined, undefined, { providers: providers.filter((info) => info.id !== "grok") });
+  it("laisse la place à l'agent par défaut quand le sien n'est plus là, sinon au premier qui répond", () => {
+    localStorage.setItem("atelier-studio.qaSelection", JSON.stringify({ provider: "grok", model: "grok-4.6", effort: "high" }));
+    renderQuickAsk();
     ask("encore là ?");
+    expect(lastSent()).toMatchObject({ provider: "opencode", model: "glm-5.3", effort: "high" });
+    cleanup();
+    renderQuickAsk(undefined, undefined, { providers: providers.filter((info) => info.id !== "opencode") });
+    ask("et maintenant ?");
     expect(lastSent()).toMatchObject({ provider: "claude", model: "claude-fable-5" });
   });
 
@@ -395,7 +407,7 @@ describe("modèle suivi", () => {
   it("garde son propre choix quand aucun fil n'est actif", () => {
     renderQuickAsk();
     ask("et ça ?");
-    expect(lastSent()).toMatchObject({ provider: "grok", model: "grok-4.6" });
+    expect(lastSent()).toMatchObject({ provider: "opencode", model: "glm-5.3" });
   });
 });
 

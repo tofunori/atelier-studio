@@ -66,8 +66,8 @@ Environment** (or in **Settings → Models**, under **Unavailable**). Claude
 sessions need a recent Claude Code (2.1.139 or newer); the official installer
 above always gets the current version.
 
-Atelier also works with the Grok, Kimi and OpenCode command-line agents if you
-install them yourself. They appear in **Settings → Models**.
+Atelier also works with the OpenCode, Antigravity and Kimi command-line agents
+if you install them yourself. They appear in **Settings → Models**.
 
 ## Optional tools
 

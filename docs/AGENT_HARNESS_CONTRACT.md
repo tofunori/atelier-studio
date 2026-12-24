@@ -206,7 +206,7 @@ suit un saut de ligne est le détail technique, replié par l'interface.
 | sorti sans finir | `exited` : son code ou le signal, puis ses derniers mots |
 | muet, ou demande sans réponse | `silent`, `no_reply` |
 | fini sans rien dire | `empty` |
-| connexion à refaire | la commande à lancer (`grok login`, `kimi login`…) |
+| connexion à refaire | la commande à lancer (`codex login`, `kimi login`…) |
 
 « Ses derniers mots » (`LastWords`) = au plus 12 lignes de 300 caractères, dites
 dans les 5 dernières secondes sur sa sortie d'erreur, clés masquées, lues
@@ -377,6 +377,22 @@ Le sidecar (registry) est l'autorité des modèles/efforts/capabilities ;
 `providerStatus()` les renvoie ; le frontend n'a JAMAIS de seconde liste d'ids.
 `durableHistory:true` seulement après qu'un vrai tour du provider a passé le
 test journal/reload. Providers API chat-only : `tools:false`.
+
+### agent retiré, enlevé ou absent (2026-12-24)
+
+- **Retiré** : `RETIRED` (`registry.rs`) et `RETIRED_AGENTS`
+  (`src/lib/providers.ts`) listent les agents qu'Atelier ne lance plus (`grok`,
+  `gemini`). Rien de leurs chats n'est supprimé : la fiche garde l'agent qu'elle
+  porte, avec son icône, son nom et son historique.
+- **Enlevé** : un fournisseur par API sorti des réglages compte comme retiré.
+- **Absent** : un agent d'Atelier qui n'est pas installé ici garde ses chats ; il
+  suffit de l'installer.
+- Un message écrit dans le chat d'un agent retiré ou enlevé (nouveau, en file,
+  « Modifier et renvoyer », correction d'une relecture) part à l'agent par
+  défaut, dans une suite « ↪ titre » qui reçoit l'historique. La ligne au-dessus
+  de la boîte le dit avant l'envoi.
+- Côté serveur, `provider_absent(id)` (`agent_mcp.rs`) est la seule phrase d'un
+  agent qu'on ne peut pas lancer, dans les trois cas.
 
 ## Maintenance
 

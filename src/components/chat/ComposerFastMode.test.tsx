@@ -84,7 +84,7 @@ describe("composer — mode Fast (niveau de service Codex)", () => {
     expect(toggle!.getAttribute("aria-label")).toBe(t("chat.service-tier-fast"));
   });
 
-  it("le toggle n'apparaît pas pour Claude ni pour Grok", () => {
+  it("le toggle n'apparaît pas pour Claude ni pour Antigravity", () => {
     const view = renderUi(<Chat {...codexProps({
       threadId: "thread-claude",
       threadProvider: "claude",
@@ -103,16 +103,16 @@ describe("composer — mode Fast (niveau de service Codex)", () => {
     expect(document.querySelector(".effort-pick .mp-effort")).toBeTruthy();
 
     view.rerender(<Chat {...codexProps({
-      threadId: "thread-grok",
-      threadProvider: "grok",
+      threadId: "thread-antigravity",
+      threadProvider: "antigravity",
       defaults: {
-        defaultProvider: "grok",
-        defaultModel: { grok: "grok-4.5" },
-        defaultEffort: { grok: "high" },
+        defaultProvider: "antigravity",
+        defaultModel: { antigravity: "gemini-4-carbon" },
+        defaultEffort: { antigravity: "high" },
         defaultPermissionMode: "bypassPermissions",
       },
       providers: [makeProviderInfo({
-        id: "grok", label: "Grok", models: ["grok-4.5"], defaultModel: "grok-4.5",
+        id: "antigravity", label: "Antigravity", models: ["gemini-4-carbon"], defaultModel: "gemini-4-carbon",
         efforts: CODEX_EFFORTS,
       })],
     })} />);

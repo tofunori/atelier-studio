@@ -24,7 +24,8 @@ import { findTextRanges } from "../lib/markRanges";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
 import { RowButton } from "./ui";
-import { ProviderInfo, providerAllowsCommand } from "../lib/providers";
+import { providerName } from "../lib/providerName";
+import { ProviderInfo, agentIsGone, answeringAgent, providerAllowsCommand } from "../lib/providers";
 import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
 import { PictureThumbs } from "./Pictures";
@@ -101,7 +102,7 @@ type ChatZoteroItem = {
 
 
 // ---- résumés d'outils façon Codex : « Recherche de code, commande exécutée » ----
-// « permission » = bruit (demandes d'autorisation Grok) : absorbé, hors phrase
+// « permission » = bruit (anciens chats Grok) : absorbé, hors phrase
 
 // `Chat` reste le composant PUBLIC (ChatWorkspace) : point d'entrée stable
 // importé par App. Il ne rend plus la timeline directement — il détient l'état
@@ -332,7 +333,7 @@ export default function Chat(p: {
   }
 
   function levelsFor(pv: string, modelId: string) {
-    return effortLevelsFor(providerInfo(pv), pv, modelId);
+    return effortLevelsFor(providerInfo(pv), modelId);
   }
 
   function effortFor(pv: string, modelId: string): string {
@@ -395,7 +396,7 @@ export default function Chat(p: {
     if (!saved && p.threadId && p.projectRoot) {
       saved = readSelections(legacyProjectModelSelKey(p.projectRoot));
     }
-    const pv = p.threadProvider || saved?.activeProvider || p.defaults.defaultProvider;
+    const pv = answeringAgent(p.providers ?? [], p.threadProvider, saved?.activeProvider, p.defaults.defaultProvider);
     const providerSelection = saved?.byProvider[pv];
     // Le choix par défaut est un réglage, pas une pseudo-option du picker.
     // Matérialiser l'id résolu rend le modèle réel visible/coché dans le chat.
@@ -1115,6 +1116,15 @@ export default function Chat(p: {
     videTop.current = null;
   });
 
+  // Un chat dont l'agent a quitté Atelier continue avec celui du composeur : la
+  // ligne d'avis le dit, et le prochain message ouvre la suite.
+  const notice = p.notice ?? (agentIsGone(p.threadProvider ?? "", p.providers ?? []) ? {
+    text: t("chat.agent-gone", {
+      next: providerInfo()?.label ?? providerName(provider),
+      agent: providerName(p.threadProvider ?? ""),
+    }),
+  } : null);
+
   return (
     <MdThreadContext.Provider value={p.threadId ?? null}>
     <ToolVerdictsContext.Provider value={toolVerdicts}>
@@ -1176,7 +1186,7 @@ export default function Chat(p: {
       {review && review.threadId === p.threadId && (
         <Suspense fallback={null}><ReviewStrip session={review} /></Suspense>
       )}
-      {p.notice && <ChatNotice key={p.notice.clientMessageId || p.notice.requestType || p.notice.kind || 'notice'} notice={p.notice} />}
+      {notice && <ChatNotice key={notice.clientMessageId || notice.requestType || notice.kind || 'notice'} notice={notice} />}
       <ChatComposer
         scopeKey={composerKey}
         input={{

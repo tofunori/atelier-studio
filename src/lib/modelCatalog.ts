@@ -18,8 +18,6 @@ export const BUILTIN_MODEL_LABELS: Record<string, Record<string, string>> = {
     "claude-haiku-4-5-20251001": "Haiku 4.5",
     "claude-haiku-4-5": "Haiku 4.5",
   },
-  // Grok : aucun libellé en dur. `session/new` renvoie le `name` officiel de
-  // chaque modèle, servi via providerStatus.modelLabels.
   codex: {
     "gpt-5.6-sol": "GPT-5.6 Sol",
     "gpt-5.6-terra": "GPT-5.6 Terra",

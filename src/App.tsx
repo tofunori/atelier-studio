@@ -131,8 +131,8 @@ import { followNotificationClicks } from "./lib/notificationClicks";
 import { requestTitle } from "./lib/requestText";
 import { railViewStore } from "./lib/railViewStore";
 import { CloseIcon } from "./components/icons";
-import { loadSettings, saveSettings, withBootPromotions, migrateRetiredModels, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
-import { ProviderInfo, linkableAgentProviders, newChatAgents } from "./lib/providers";
+import { loadSettings, saveSettings, withBootPromotions, migrateRetired, Settings, ProviderId, DEFAULT_SETTINGS, ViewId } from "./lib/settings";
+import { ProviderInfo, agentIsGone, answeringAgent, linkableAgentProviders, newChatAgents, offeredProviders } from "./lib/providers";
 import type { ConsigneDuFil } from "./lib/consignes";
 import { garderProposition, mentionSpecialiste, ouvrirFicheSpecialiste, specialisteAJour, type PropositionSpecialiste } from "./lib/specialistes";
 import { demanderMemoire, messageErreur } from "./lib/memoire";
@@ -1774,7 +1774,7 @@ export default function App() {
           // fichier (favoris historiques de l'ancien picker de modèles).
           // Modèles Claude retirés : le miroir disque, antérieur à la
           // migration, ramènerait sinon les anciens ids (défaut, favoris).
-          setSettings((current) => migrateRetiredModels({
+          setSettings((current) => migrateRetired({
             // Les promotions de CE boot gagnent sur un miroir disque qui les
             // précède — sinon elles sont perdues à jamais (marquées appliquées).
             ...withBootPromotions({ ...DEFAULT_SETTINGS, ...diskSettings }),
@@ -1788,7 +1788,7 @@ export default function App() {
           // réglages simples aussi, mais sans piétiner la vue actuellement
           // affichée (activeView reste local) NI les promotions de ce boot —
           // le miroir, antérieur à elles, les écraserait définitivement.
-          setSettings((current) => migrateRetiredModels(withBootPromotions({ ...current, ...diskSettings, activeView: current.activeView })));
+          setSettings((current) => migrateRetired(withBootPromotions({ ...current, ...diskSettings, activeView: current.activeView })));
         }
         // Remplacement (pas fusion) pour chaque clé miroitée présente sur
         // disque : une fusion additive/union ne peut jamais représenter une
@@ -2234,17 +2234,18 @@ export default function App() {
         writeUsageSnapshot(msg as unknown as Usage);
       }
       if (msg.type === "providerStatus") {
-        setProviderList(msg.providers ?? []);
+        const agents = offeredProviders<ProviderInfo>(msg.providers ?? []);
+        setProviderList(agents);
         // lancé depuis le Finder, un CLI peut manquer malgré l'installation ;
         // le sidecar résout PATH+dossiers standards — s'il dit non, c'est réel
         // (les providers API sans clé ne sont pas des CLI manquants)
-        const missing = (msg.providers ?? []).filter((p: any) => !p.ok && p.kind !== "api");
+        const missing = agents.filter((p) => !p.ok && p.kind !== "api");
         // Ni Claude Code ni Codex : c'est un premier lancement. La fenêtre de
         // bienvenue sait installer l'un ou l'autre ; les commandes npm
         // ci-dessous supposeraient Node, absent d'un Mac neuf.
-        const missingDefault = missing.find((p: any) => p.id === settingsRef.current.defaultProvider);
-        const noPrimaryAgent = missing.length > 0 && !(msg.providers ?? [])
-          .some((p: any) => (p.id === "claude" || p.id === "codex") && p.ok);
+        const missingDefault = missing.find((p) => p.id === settingsRef.current.defaultProvider);
+        const noPrimaryAgent = missing.length > 0
+          && !agents.some((p) => (p.id === "claude" || p.id === "codex") && p.ok);
         if (noPrimaryAgent) {
           cliBannerText.current = t("setup.needed-home");
           setAppBanner({
@@ -2254,7 +2255,7 @@ export default function App() {
             closable: true,
           });
         } else if (missingDefault) {
-          // Un agent facultatif absent (Kimi, Grok, OpenCode…) ne mérite pas
+          // Un agent facultatif absent (OpenCode, Antigravity…) ne mérite pas
           // de bandeau : Réglages > Modèles le liste avec « Revérifier ». Seul
           // le fournisseur par défaut, s'il manque, bloque vraiment.
           cliBannerText.current = t("app.cli-missing", { list: missingDefault.label });
@@ -2649,9 +2650,8 @@ export default function App() {
   // avec lui, donc le catalogue se redemande aussi quand il change.
   // `allThreads` est mémoïsé plus bas : on lit la ref, entretenue à chaque
   // rendu, et l'effet se redéclenche sur l'id du fil actif.
-  const activeProviderId = activeId
-    ? (allThreadsRef.current.find((thread) => thread.id === activeId)?.provider ?? null)
-    : null;
+  const activeProvider = activeId ? allThreadsRef.current.find((thread) => thread.id === activeId)?.provider : null;
+  const activeProviderId = activeProvider ? answeringAgent(providerList, activeProvider, settings.defaultProvider) : null;
   useEffect(() => {
     if (activeProject && wsReady && ws.current?.readyState === 1) {
       requestCatalogWithRecovery(activeProject, activeProviderId);
@@ -3709,12 +3709,22 @@ export default function App() {
     }
   }
 
+  /** Un message destiné à un agent qui a quitté Atelier part chez l'agent par
+   *  défaut, avec les réglages de celui-ci. */
+  function withLivingAgent(turn: QueuedTurn): QueuedTurn {
+    if (!agentIsGone(turn.provider, providerList)) return turn;
+    const { defaultProvider, defaultModel, defaultEffort } = settingsRef.current;
+    const provider = answeringAgent(providerList, defaultProvider);
+    return { ...turn, provider, model: defaultModel[provider] ?? "", effort: defaultEffort[provider] ?? "" };
+  }
+
   /** Met un message sur la connexion : le SEUL chemin, pour ce qui vient d'être
    *  tapé comme pour ce qui sort de la file. `false` : rien n'est parti et rien
    *  n'a changé à l'écran. */
-  function sendTurn(source: Thread, turn: QueuedTurn, mode: "steer" | "queue"): boolean {
+  function sendTurn(source: Thread, asked: QueuedTurn, mode: "steer" | "queue"): boolean {
     const sock = ws.current;
     if (sock?.readyState !== 1) return false;
+    const turn = withLivingAgent(asked);
     // Synara : un provider est immuable dès que le fil possède un historique.
     // Le changement crée une destination distincte ; le backend copie le journal
     // et injecte le contexte dans la même transaction que le premier send.
@@ -3756,7 +3766,7 @@ export default function App() {
       if (activeIdRef.current === source.id) openThread(target.id);
       // Ce qui attendait pour ce nouvel agent le suit, dans le même ordre.
       moveQueuedTurns(`thread:${source.id}`, `thread:${target.id}`,
-        (entry) => entry.provider === turn.provider && entry.id !== turn.id);
+        (entry) => withLivingAgent(entry).provider === turn.provider && entry.id !== turn.id);
     }
     setEvents((current) => ({ ...current, [target.id]: [...(current[source.id] ?? priorEvents), bubble] }));
     // Le chrono d'un tour en cours ne repart pas de zéro quand on lui parle.
@@ -3808,12 +3818,13 @@ export default function App() {
   }
 
   /** Message corrigé dans sa bulle : il repart avec les fichiers du message
-   *  d'origine et les réglages du composeur, chez l'agent de la conversation. */
+   *  d'origine et les réglages du composeur, chez l'agent de la conversation
+   *  ou, s'il a quitté Atelier, chez celui du composeur. */
   function editedTurn(
     threadId: string, original: AgentEvent | undefined, text: string, settings?: TurnSettings,
   ): QueuedTurn {
-    const provider = allThreadsRef.current.find((entry) => entry.id === threadId)?.provider
-      ?? settings?.provider ?? settingsRef.current.defaultProvider;
+    const provider = answeringAgent(providerList, allThreadsRef.current.find((entry) => entry.id === threadId)?.provider,
+      settings?.provider, settingsRef.current.defaultProvider);
     const choice = settings?.provider === provider ? settings : {
       provider, model: "", effort: "",
       permissionMode: settings?.permissionMode ?? settingsRef.current.defaultPermissionMode,
@@ -3851,8 +3862,7 @@ export default function App() {
         }),
       };
     }
-    // /clear reste natif Codex ; /compact suit la capability du provider du fil
-    // (Codex app-server ou Grok ACP).
+    // /clear reste natif Codex ; /compact suit la capability du provider du fil.
     const codex = thread.provider === "codex";
     const capabilities = providerList.find((entry) => entry.id === thread.provider)?.capabilities;
     if (command === "/clear" && codex) return { waits: true, run: () => send({ type: "codexClear" }) };
@@ -4976,6 +4986,7 @@ export default function App() {
             providerOrder={settings.providerOrder}
             hiddenProviders={settings.hiddenProviders}
             customModels={settings.customModels}
+            defaultProvider={settings.defaultProvider}
             defaultModels={settings.defaultModel}
             defaultEfforts={settings.defaultEffort}
             modelEfforts={settings.modelEfforts}

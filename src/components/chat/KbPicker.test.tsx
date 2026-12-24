@@ -8,7 +8,7 @@ vi.mock("../../lib/wsBus", () => ({ wsSend: vi.fn(() => true) }));
 
 import { resetKbSourcesForTests, type KbSource } from "../../lib/kbSources";
 import { resetKbActionPendingForTests, useKbActions } from "./kbActions";
-import { KbPickerPanel } from "./KbPicker";
+import { KbPickerPanel } from "./KbPickerPanel";
 
 const SOURCES: KbSource[] = [
   { id: "aaaa1111", kind: "pdf", title: "Cuffey & Paterson ch. 5", origin: "/tmp/c.pdf",

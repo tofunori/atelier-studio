@@ -1,10 +1,7 @@
-// Le Quick Ask suit le modèle du fil actif.
-//
-// Il gardait sinon un défaut codé en dur (grok-4.6) persisté dans
-// `atelier-studio.qaSelection` : on travaillait avec GLM 5.3 Flash dans le
-// chat et la question de côté partait chez Grok, sans qu'aucun écran ne le
-// dise. Le choix du chat vit sous la clé écrite par Chat.tsx — on la relit à
-// l'ouverture, le seul moment où ça compte.
+// Le Quick Ask suit le modèle du fil actif : on travaillait avec GLM 5.3 Flash
+// dans le chat et la question de côté partait chez un autre agent, sans
+// qu'aucun écran ne le dise. Le choix du chat vit sous la clé écrite par
+// Chat.tsx, relue à l'ouverture, le seul moment où ça compte.
 import { effortLevelsFor } from "./effortOrder";
 import type { ProviderInfo } from "./providers";
 
@@ -67,30 +64,31 @@ export function qaPromotePayload(input: {
 }
 
 export type QaDefaults = {
+  defaultProvider?: string;
   defaultModels?: Record<string, string>;
   defaultEfforts?: Record<string, string>;
   modelEfforts?: Record<string, string>;
 };
 
 /** Point de départ chez un agent : ce que disent les réglages, sinon ce que
- *  l'agent annonce. L'effort est haut quand rien ne le dit et qu'il faut en
- *  choisir un : la question est courte, la réponse doit être juste. */
+ *  l'agent annonce, l'effort laissé en automatique. */
 export function startingSelection(info: ProviderInfo, defaults: QaDefaults = {}, model?: string): QaSelection {
   const preferred = defaults.defaultModels?.[info.id] ?? "";
   const chosen = model ?? (info.models.includes(preferred) ? preferred : info.defaultModel || info.models[0] || "");
-  const levels = effortLevelsFor(info, info.id, chosen);
-  const saved = defaults.modelEfforts?.[`${info.id}:${chosen}`] ?? defaults.defaultEfforts?.[info.id];
-  const effort = [saved, "", "high"].find((level) => level != null && levels.includes(level)) ?? levels[0] ?? "";
-  return { provider: info.id, model: chosen, effort };
+  const saved = defaults.modelEfforts?.[`${info.id}:${chosen}`] ?? defaults.defaultEfforts?.[info.id] ?? "";
+  return { provider: info.id, model: chosen, effort: effortLevelsFor(info, chosen).includes(saved) ? saved : "" };
 }
 
-/** Le choix demandé, ramené à ce qui existe : un agent désinstallé laisse la
- *  place au premier qui répond, un modèle ou un effort disparu à celui de
- *  départ. Tant que rien n'est détecté, le choix passe tel quel. */
+/** Le choix demandé, ramené à ce qui existe : un agent disparu laisse la place
+ *  à l'agent par défaut, ou au premier qui répond, un modèle ou un effort
+ *  disparu à celui de départ. Tant que rien n'est détecté, il passe tel quel. */
 export function resolveSelection(wanted: QaSelection, catalog: ProviderInfo[], defaults: QaDefaults = {}): QaSelection {
   const info = catalog.find((candidate) => candidate.id === wanted.provider);
-  if (!info) return catalog[0] ? startingSelection(catalog[0], defaults) : wanted;
+  if (!info) {
+    const next = catalog.find((candidate) => candidate.id === defaults.defaultProvider) ?? catalog[0];
+    return next ? startingSelection(next, defaults) : wanted;
+  }
   if (!info.models.includes(wanted.model)) return startingSelection(info, defaults);
-  if (effortLevelsFor(info, info.id, wanted.model).includes(wanted.effort)) return wanted;
+  if (effortLevelsFor(info, wanted.model).includes(wanted.effort)) return wanted;
   return startingSelection(info, defaults, wanted.model);
 }

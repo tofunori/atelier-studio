@@ -22,6 +22,7 @@ import type { Settings } from "../../../lib/settings";
 import { t } from "../../../lib/i18n";
 import { effortName } from "../../../lib/effortOrder";
 import { modelDisplayLabel } from "../../../lib/modelCatalog";
+import { offeredProviders } from "../../../lib/providers";
 import { buildModelRows, type ModelRow } from "../models/buildModelRows";
 import { ModelsGrid } from "../models/ModelsGrid";
 import { ApiProviderForm } from "../models/ApiProviderForm";
@@ -152,8 +153,8 @@ export default function Models(p: SectionProps) {
         setRechecking(false);
         const ocRefreshing = Boolean(m.modelCatalogs?.opencode?.refreshing);
         setOpencodeScanning(ocRefreshing);
-        const providers = Array.isArray(m.providers) ? m.providers : [];
-        setProvs(providers.map((provider: ProviderCatalogRow) => ({
+        const providers: ProviderCatalogRow[] = Array.isArray(m.providers) ? m.providers : [];
+        setProvs(offeredProviders(providers).map((provider) => ({
           ...provider,
           models: Array.isArray(provider?.models) ? provider.models : [],
           efforts: Array.isArray(provider?.efforts) ? provider.efforts : [],

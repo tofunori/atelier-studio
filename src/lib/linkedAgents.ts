@@ -1,13 +1,7 @@
+import { AGENT_IDS } from "./providers";
 import type { ProviderId } from "./settings";
 
-const AGENT_ALIASES: Record<string, ProviderId> = {
-  claude: "claude",
-  codex: "codex",
-  kimi: "kimi",
-  grok: "grok",
-  opencode: "opencode",
-  antigravity: "antigravity",
-};
+const MENTION = new RegExp(`(^|\\s)@(${AGENT_IDS.join("|")})(?=\\s|$|[.,!?;:])`, "i");
 
 export type LinkedAgentMention = {
   provider: ProviderId;
@@ -16,10 +10,10 @@ export type LinkedAgentMention = {
 };
 
 export function parseLinkedAgentMention(prompt: string): LinkedAgentMention | null {
-  const match = /(^|\s)@(Claude|Codex|Kimi|Grok|OpenCode)(?=\s|$|[.,!?;:])/i.exec(prompt);
+  const match = MENTION.exec(prompt);
   if (!match) return null;
   return {
-    provider: AGENT_ALIASES[match[2].toLowerCase()],
+    provider: match[2].toLowerCase(),
     label: match[2],
     task: `${prompt.slice(0, match.index)}${match[1]}${prompt
       .slice(match.index + match[0].length)

@@ -6,7 +6,8 @@ import {
 } from "../../lib/automations";
 import { clockText, dayText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
-import { newChatAgents, type ProviderInfo } from "../../lib/providers";
+import { providerName } from "../../lib/providerName";
+import { answeringAgent, newChatAgents, type ProviderInfo } from "../../lib/providers";
 import type { Thread } from "../../lib/ws";
 import { RunMark, type RunTone } from "../compute/RunMark";
 import { Select } from "../Select";
@@ -109,8 +110,13 @@ export function AutomationDialog(p: {
 
   const [draft, setDraft] = useState<Draft>(() => {
     if (automation) {
-      const { name, prompt, kind, targetThreadId, projectRoot, provider, model, effort } = automation;
-      return { name, prompt, kind, targetThreadId, projectRoot, provider, model, effort };
+      const { name, prompt, kind, targetThreadId, projectRoot, model, effort } = automation;
+      const provider = answeringAgent(p.providers, automation.provider, p.defaultProvider);
+      return {
+        name, prompt, kind, targetThreadId, projectRoot, provider,
+        // le modèle enregistré appartient à l'agent qui a quitté Atelier
+        ...(provider === automation.provider ? { model, effort } : { model: null, effort: null }),
+      };
     }
     const free = pinned.filter((thread) => !taken.has(thread.id));
     const chat = free.find((thread) => thread.id === p.preferredThreadId) ?? free[0];
@@ -131,7 +137,7 @@ export function AutomationDialog(p: {
   const target = draft.targetThreadId ? threads.get(draft.targetThreadId) : undefined;
   const chats = target && !pinned.includes(target) ? [target, ...pinned] : pinned;
   const agentChoices = agents.some((agent) => agent.id === draft.provider)
-    ? agents : [{ id: draft.provider, label: p.providers.find((info) => info.id === draft.provider)?.label ?? draft.provider }, ...agents];
+    ? agents : [{ id: draft.provider, label: p.providers.find((info) => info.id === draft.provider)?.label ?? providerName(draft.provider) }, ...agents];
   const roots = !draft.projectRoot || p.projects.includes(draft.projectRoot) ? p.projects : [draft.projectRoot, ...p.projects];
   const modes = MODES[draft.kind].includes(schedule.mode) ? MODES[draft.kind] : [schedule.mode, ...MODES[draft.kind]];
   const ready = Boolean(draft.name.trim() && draft.prompt.trim() && (!heartbeat || target)) && scheduleReady(schedule);

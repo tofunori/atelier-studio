@@ -197,7 +197,7 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     const linked = (id: string, title: string, parentThreadId?: string, createdAt = FIXED_ISO) => makeThread({
       id,
       title,
-      provider: id === "1" ? "kimi" : id === "2" ? "codex" : id === "3" ? "claude" : "grok",
+      provider: id === "1" ? "kimi" : id === "2" ? "codex" : id === "3" ? "claude" : "antigravity",
       agentLink: parentThreadId ? {
         parentThreadId,
         role: "collaborator",

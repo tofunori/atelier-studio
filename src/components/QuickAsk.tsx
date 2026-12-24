@@ -48,20 +48,18 @@ const RESIZE_EDGES: ResizeEdge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 const INPUT_MAX = 220;
 const PROMOTE_TIMEOUT = 10_000;
 const SELECTION_KEY = "atelier-studio.qaSelection";
-const FIRST_SELECTION: QaSelection = { provider: "grok", model: "grok-4.6", effort: "high" };
 
 /** Le modèle du chat ouvert prime sur le dernier choix fait ici : une question
  *  sur une réponse ne change pas de cerveau en route. */
-function openingSelection(threadId: string | null | undefined): QaSelection {
+function openingSelection(threadId: string | null | undefined, defaultProvider = "claude"): QaSelection {
   const key = threadModelKey(threadId ?? null);
   const followed = key ? chatSelection(localStorage.getItem(key)) : null;
   if (followed) return followed;
   try {
     const saved = JSON.parse(localStorage.getItem(SELECTION_KEY) ?? "null");
-    return saved?.provider && saved?.model ? saved : FIRST_SELECTION;
-  } catch {
-    return FIRST_SELECTION;
-  }
+    if (saved?.provider && saved.model) return saved;
+  } catch { /* choix illisible : on repart de l'agent par défaut */ }
+  return { provider: defaultProvider, model: "", effort: "" };
 }
 
 /** D'où vient le passage cité : le fichier, sinon le chat, sinon l'auteur. */
@@ -87,6 +85,7 @@ export default function QuickAsk({
   providerOrder = [],
   hiddenProviders = [],
   customModels = [],
+  defaultProvider,
   defaultModels,
   defaultEfforts,
   modelEfforts,
@@ -135,7 +134,7 @@ export default function QuickAsk({
   const busy = askedAt != null;
   /** une réponse est arrivée pendant que la fenêtre était repliée */
   const [unseen, setUnseen] = useState(false);
-  const [wanted, setWanted] = useState(() => openingSelection(activeThreadId));
+  const [wanted, setWanted] = useState(() => openingSelection(activeThreadId, defaultProvider));
   const [recentsOpen, setRecentsOpen] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -149,7 +148,7 @@ export default function QuickAsk({
   const atBottom = useRef(true);
   const { box, startDrag, startResize } = useQuickAskBox(frameRef);
 
-  const defaults: QaDefaults = { defaultModels, defaultEfforts, modelEfforts };
+  const defaults: QaDefaults = { defaultProvider, defaultModels, defaultEfforts, modelEfforts };
   const catalog = orderedVisibleProviders(providers, { providerOrder, hiddenProviders }, wanted.provider)
     .filter((info) => info.ok)
     .map((info) => {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { bootPromotions, DEFAULT_SETTINGS, loadSettings, migrateRetiredModels, saveSettings, withBootPromotions } from "./settings";
+import { bootPromotions, DEFAULT_SETTINGS, loadSettings, migrateRetired, saveSettings, withBootPromotions } from "./settings";
 
 beforeEach(() => localStorage.clear());
 
@@ -25,7 +25,7 @@ describe("settings defaults", () => {
   it("laisse à un profil existant son modèle et son effort enregistrés", () => {
     localStorage.setItem("atelier-studio.settings", JSON.stringify({
       defaultModel: { claude: "claude-opus-5-6[1m]", codex: "gpt-5.6-sol" },
-      defaultEffort: { claude: "xhigh", codex: "medium", grok: "high" },
+      defaultEffort: { claude: "xhigh", codex: "medium" },
     }));
     expect(loadSettings()).toMatchObject({
       defaultModel: { claude: "claude-opus-5-6[1m]" },
@@ -118,12 +118,31 @@ describe("settings defaults", () => {
     expect(s.autoReview.model).toBe("claude-opus-5-6");
     expect(s.consignesAssist.model).toBe("claude-haiku-5-5");
     // Le miroir disque (antérieur) repasse par la même migration.
-    expect(migrateRetiredModels({ favoriteModels: { claude: ["claude-sonnet-5"] } }))
+    expect(migrateRetired({ favoriteModels: { claude: ["claude-sonnet-5"] } }))
       .toEqual({ favoriteModels: { claude: ["claude-sonnet-5-6"] } });
-    expect(migrateRetiredModels({ defaultModel: { claude: "claude-opus-5-5[1m]" }, favoriteModels: { claude: ["claude-sonnet-5-5"] } }))
+    expect(migrateRetired({ defaultModel: { claude: "claude-opus-5-5[1m]" }, favoriteModels: { claude: ["claude-sonnet-5-5"] } }))
       .toEqual({ defaultModel: { claude: "claude-opus-5-6[1m]" }, favoriteModels: { claude: ["claude-sonnet-5-6"] } });
     const intact = { defaultModel: { claude: "claude-fable-5-2" } };
-    expect(migrateRetiredModels(intact)).toBe(intact);
+    expect(migrateRetired(intact)).toBe(intact);
+  });
+
+  it("rend au choix d'origine ce qui était confié à un agent retiré d'Atelier", () => {
+    const review = { enabled: true, trigger: "always" as const, autofix: true };
+    localStorage.setItem("atelier-studio.settings", JSON.stringify({
+      defaultProvider: "grok",
+      autoReview: { ...review, provider: "grok", model: "grok-4.6", effort: "max" },
+      consignesAssist: { provider: "grok", model: "grok-4.6" },
+    }));
+    const { provider, model, effort } = DEFAULT_SETTINGS.autoReview;
+    expect(loadSettings()).toMatchObject({
+      defaultProvider: DEFAULT_SETTINGS.defaultProvider,
+      autoReview: { ...review, provider, model, effort },
+      consignesAssist: DEFAULT_SETTINGS.consignesAssist,
+    });
+    // le miroir disque les ramènerait : il passe par la même règle
+    expect(migrateRetired({ defaultProvider: "grok" })).toEqual({ defaultProvider: DEFAULT_SETTINGS.defaultProvider });
+    const kept = { defaultProvider: "opencode", autoReview: { ...review, provider: "mon-modele", model: "m-1", effort: "" } };
+    expect(migrateRetired(kept)).toBe(kept);
   });
 
   it("revient au panneau Chat à chaque démarrage", () => {

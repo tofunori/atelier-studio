@@ -549,8 +549,8 @@ async function connectSidecarAttempt(
   // présents ou non. Seules demandes automatiques — ensuite, uniquement sur
   // « Revérifier ». Redemandées à chaque reconnexion comme les autres.
   // `probe` : seuls Claude et Codex sont sondés ici (deux sous-commandes
-  // locales rapides) ; Kimi et Grok ouvrent un serveur ACP pour leur sonde,
-  // réservée aux Réglages et à « Revérifier ».
+  // locales rapides) ; la sonde de Kimi ouvre un serveur ACP, réservée aux
+  // Réglages et à « Revérifier ».
   ws.send(JSON.stringify({ type: "setupStatus", probe: ["claude", "codex", "opencode"] }));
   ws.send(JSON.stringify({ type: "environmentStatus" }));
   markBootMetric("wsReady");
@@ -682,8 +682,8 @@ export function requestReceiptStatus(ws: WebSocket, clientMessageId: string): bo
 }
 
 export function requestCatalog(ws: WebSocket, projectRoot: string, provider?: string | null) {
-  // `provider` ajoute les commandes internes du CLI actif (Grok : compact,
-  // context, hooks-list…), absentes du disque et donc introuvables au scan.
+  // `provider` ajoute les commandes internes de l'agent actif, absentes du
+  // disque et donc introuvables au scan.
   ws.send(JSON.stringify({ type: "listCommands", projectRoot, provider: provider ?? undefined }));
   ws.send(JSON.stringify({ type: "listFiles", projectRoot }));
   // App.requestPlugins owns the Codex catalog and correlates its replies.

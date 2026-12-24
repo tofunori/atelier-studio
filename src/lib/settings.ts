@@ -3,6 +3,7 @@ import type { ProjectFolders } from "./projectFolders";
 import { CONSIGNES_LIVREES, type Consigne } from "./consignes";
 import type { Specialiste } from "./specialistes";
 import { replaceRetiredModel } from "./modelCatalog";
+import { RETIRED_AGENTS } from "./providers";
 
 export type ProviderId = string;
 
@@ -100,7 +101,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // Opus · 1M en xhigh reste un choix d'un clic dans le sélecteur. Un profil
   // existant garde ses valeurs enregistrées : aucune promotion ne l'accompagne.
   defaultModel: { claude: "claude-sonnet-5-6", codex: "gpt-5.6-sol" },
-  defaultEffort: { claude: "high", codex: "medium", grok: "high", opencode: "medium" },
+  defaultEffort: { claude: "high", codex: "medium", opencode: "medium" },
   defaultPermissionMode: "acceptEdits",
   threadOrder: "recent",
   chatFontSize: 13.5,
@@ -297,13 +298,16 @@ function promoteDefaults(stored: Partial<Settings>): Partial<Settings> {
 /** Migre les modèles Claude retirés du catalogue (anciens Fable, Opus,
  * Sonnet et Haiku, voir RETIRED_CLAUDE_MODELS) vers leur remplaçant, partout où un choix est
  * enregistré : défaut, favoris (sans doublon), efforts par modèle, relecture
- * automatique, reformulation des consignes. Idempotente, et rend le MÊME objet
+ * automatique, reformulation des consignes. Un agent retiré d'Atelier y rend la
+ * place au choix d'un profil neuf. Idempotente, et rend le MÊME objet
  * quand rien ne change : elle passe au chargement ET sur chaque miroir disque
  * (qui fait foi après le boot et ramènerait sinon les anciens ids). */
-export function migrateRetiredModels<T extends Partial<Settings>>(s: T): T {
+export function migrateRetired<T extends Partial<Settings>>(s: T): T {
   const swap = (provider: string | undefined, model: string | undefined) =>
     provider && model ? replaceRetiredModel(provider, model) : model;
+  const gone = (provider: string | undefined) => RETIRED_AGENTS.includes(provider ?? "");
   const patch: Partial<Settings> = {};
+  if (gone(s.defaultProvider)) patch.defaultProvider = DEFAULT_SETTINGS.defaultProvider;
   const claudeDefault = s.defaultModel?.claude;
   const nextDefault = swap("claude", claudeDefault);
   if (s.defaultModel && nextDefault !== claudeDefault) {
@@ -330,11 +334,16 @@ export function migrateRetiredModels<T extends Partial<Settings>>(s: T): T {
     if (changed) patch.modelEfforts = nextEfforts;
   }
   const review = s.autoReview;
-  if (review && swap(review.provider, review.model) !== review.model) {
+  if (review && gone(review.provider)) {
+    const { provider, model, effort } = DEFAULT_SETTINGS.autoReview;
+    patch.autoReview = { ...review, provider, model, effort };
+  } else if (review && swap(review.provider, review.model) !== review.model) {
     patch.autoReview = { ...review, model: swap(review.provider, review.model) as string };
   }
   const assist = s.consignesAssist;
-  if (assist && swap(assist.provider, assist.model) !== assist.model) {
+  if (assist && gone(assist.provider)) {
+    patch.consignesAssist = DEFAULT_SETTINGS.consignesAssist;
+  } else if (assist && swap(assist.provider, assist.model) !== assist.model) {
     patch.consignesAssist = { ...assist, model: swap(assist.provider, assist.model) as string };
   }
   return Object.keys(patch).length ? { ...s, ...patch } : s;
@@ -381,7 +390,7 @@ export function loadSettings(): Settings {
     // migration ne se rejoue jamais. Vécu le 2026-08-21 sur
     // `thinkingCollapsed`, qui redevenait `false` à chaque relance.
     const promoted = promoteDefaults(stored);
-    const settings = migrateRetiredModels({
+    const settings = migrateRetired({
       ...DEFAULT_SETTINGS,
       ...(legacyFs ? { chatFontSize: Number(legacyFs) } : {}),
       ...stored,
