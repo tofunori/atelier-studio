@@ -195,8 +195,7 @@ fn le_modele_dit_les_legendes_et_ce_qui_les_cite() {
     let equation = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>"#;
     let body = [
         text("Figure 1. Tapée à la main"),
-        marked(7, ""),
-        styled("Carte 3. Le bassin", r#"<w:pStyle w:val="Lgende"/>"#),
+        marked(7, &styled("Carte 3. Le bassin", r#"<w:pStyle w:val="Lgende"/>"#)),
         para(&marked(8, &run("Figure 4 montre que tout fond."))),
         para(&(equation.to_string() + &run("\u{a0}(3)"))),
         para(&(run("Voir ") + &cite(7, "Carte 3") + r#"<w:hyperlink w:anchor="_ref9"><w:r><w:t>plus loin</w:t></w:r></w:hyperlink>"#)),
