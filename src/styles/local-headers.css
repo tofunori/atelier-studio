@@ -274,10 +274,10 @@
 .project-chat-tab-input { width: 160px; height: 100%; padding: 0 12px; border: 0; outline: none; background: transparent;
   color: var(--text-primary); font: inherit; }
 
-.topbar-layout-controls { display: flex; align-items: center; flex: none; }
-/* taille fixe : la taille par défaut du groupe est en rem et sort de la grille */
-.topbar-layout-controls .ui-seg svg { width: var(--icon-m); height: var(--icon-m); }
-/* Disposition sans rail de fond (piste A, 2026-10-19) : trois icônes au même
-   rang que les autres contrôles de la barre ; seule la sélection a un fond. */
-.topbar-layout-controls .ui-seg { background: transparent; padding: 0; }
-.topbar-layout-controls .ui-seg button:is(.on, [data-pressed="true"], [aria-checked="true"]) { background: var(--bg-ctl); }
+/* Le panneau de droite en deux boutons (2026-12-23), au même rang que les
+   autres contrôles de la barre. Panneau agrandi, le premier garde un fond.
+   Tailles relevées sur la capture de Thierry : flèches 14 px, cadre 16 px. */
+.topbar-layout-controls { display: flex; align-items: center; gap: 4px; flex: none; }
+.topbar-layout-controls svg { width: var(--icon-m); height: var(--icon-m); }
+.topbar-layout-controls > :last-child svg { width: var(--icon-l); height: var(--icon-l); }
+.topbar-layout-controls .is-on:not(:hover) { background: var(--bg-ctl); color: var(--text-primary); }

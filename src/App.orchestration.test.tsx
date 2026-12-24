@@ -98,20 +98,11 @@ async function selectThread(sock: FakeWS, title: string) {
   return getHistory[getHistory.length - 1];
 }
 
-/** Disposition Chat / Partagé / Atelier choisie comme un utilisateur : les
- *  boutons ⌘1/⌘0/⌘2 de la barre ont rejoint le menu « … » (ca7a99b,
- *  2026-09-20). Le menu se charge en différé : laisser l'import se poser. */
-async function chooseLayout(layout: "chat" | "split" | "atelier") {
-  const more = document.querySelector<HTMLButtonElement>(".topbar-window-overflow button");
-  expect(more, "bouton « … » de la barre attendu").toBeTruthy();
+/** Disposition choisie comme un utilisateur, aux deux boutons du coin : l'un
+ *  agrandit le panneau de droite, l'autre le masque ou le remet. */
+async function clickPanelButton(key: "expand" | "restore" | "hide" | "show") {
   await act(async () => {
-    fireEvent.click(more!);
-    await vi.dynamicImportSettled();
-    await flushMicrotasks(4);
-  });
-  const item = screen.getByRole("menuitem", { name: t(`layout.${layout}`) });
-  await act(async () => {
-    fireEvent.click(item);
+    fireEvent.click(screen.getByRole("button", { name: t(`layout.panel-${key}`) }));
     await flushMicrotasks(2);
   });
 }
@@ -1749,7 +1740,7 @@ describe("orchestration App — caractérisation", () => {
       ],
     });
 
-    await chooseLayout("chat");
+    await clickPanelButton("hide");
     expect(document.querySelector('iframe[data-atelier-role="gallery"]')).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Figure PNG" }));
@@ -1895,27 +1886,37 @@ describe("orchestration App — caractérisation", () => {
     expect(shown()).not.toContain("surface:atelier");
   });
 
-  it("bascule Chat/Split/Atelier : en Atelier plein, le panneau chat est masqué SANS être démonté", async () => {
+  it("agrandit, masque et remet le panneau : agrandi, le chat est masqué SANS être démonté", async () => {
     const { sock } = await mountApp();
     await pushThreads(sock);
     await selectThread(sock, "Fil A — albédo");
     const chatPanel = () => document.querySelector('[data-panel-id="chat"]') as HTMLElement | null;
+    const rightPanel = () => document.querySelector('[data-panel-id="atelier"]');
     expect(chatPanel()).toBeTruthy();
     expect(chatPanel()!.style.display).not.toBe("none");
 
-    await chooseLayout("atelier");
+    await clickPanelButton("expand");
     // comportement actuel : display:none, le composer RESTE monté (état préservé)
     expect(chatPanel()!.style.display).toBe("none");
     expect(document.querySelector("textarea")).toBeTruthy();
 
-    await chooseLayout("chat");
+    await clickPanelButton("restore");
     expect(chatPanel()!.style.display).not.toBe("none");
+    expect(rightPanel()).toBeTruthy();
+
+    await clickPanelButton("hide");
+    expect(chatPanel()!.style.display).not.toBe("none");
+    expect(rightPanel()).toBeNull();
+
+    await clickPanelButton("show");
+    expect(chatPanel()!.style.display).not.toBe("none");
+    expect(rightPanel()).toBeTruthy();
   });
 
   it("ouvre une surface du rail après être passé par le layout Chat", async () => {
     await mountApp();
 
-    await chooseLayout("chat");
+    await clickPanelButton("hide");
     expect(document.querySelector('[data-panel-id="atelier"]')).toBeNull();
 
     const switches: unknown[] = [];

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../lib/i18n";
@@ -34,7 +34,53 @@ beforeEach(() => {
   resetTestState();
   setLanguage("fr");
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe("le panneau de droite, aux deux boutons du coin", () => {
+  const corner = () => within(document.querySelector<HTMLElement>('[data-tour="layout"]')!).getAllByRole("button");
+  const names = () => corner().map((button) => button.getAttribute("aria-label"));
+
+  it.each([
+    ["split", "Agrandir le panneau", "atelier", "Masquer le panneau", "chat"],
+    ["atelier", "Réduire le panneau", "split", "Masquer le panneau", "chat"],
+    ["chat", "Agrandir le panneau", "atelier", "Afficher le panneau", "split"],
+  ] as const)("en disposition « %s » : %s (→ %s), %s (→ %s)", (layout, size, sizeTo, show, showTo) => {
+    const onSetLayout = vi.fn();
+    renderUi(bar({ layout, showAtelier: layout !== "chat", onSetLayout }));
+    expect(names()).toEqual([size, show]);
+    fireEvent.click(corner()[0]);
+    expect(onSetLayout).toHaveBeenLastCalledWith(sizeTo);
+    fireEvent.click(corner()[1]);
+    expect(onSetLayout).toHaveBeenLastCalledWith(showTo);
+  });
+
+  it("garde les mêmes boutons d'une disposition à l'autre : rien ne bouge, le clavier garde sa place", () => {
+    const { rerender } = renderUi(bar());
+    const before = corner();
+    before[0].focus();
+    rerender(bar({ layout: "atelier" }));
+    expect(corner()).toEqual(before);
+    expect(document.activeElement).toBe(before[0]);
+    expect(before[0].className).toContain("is-on");
+    rerender(bar({ layout: "chat", showAtelier: false }));
+    expect(corner()).toEqual(before);
+    expect(before[0].className).not.toContain("is-on");
+  });
+
+  it.each([
+    ["MacIntel", ["Agrandir le panneau (⌘2)", "Masquer le panneau (⌘1)"], ["Réduire le panneau (⌘0)", "Masquer le panneau (⌘1)"], ["Agrandir le panneau (⌘2)", "Afficher le panneau (⌘0)"]],
+    ["Linux x86_64", ["Agrandir le panneau (Ctrl+2)", "Masquer le panneau (Ctrl+1)"], ["Réduire le panneau (Ctrl+0)", "Masquer le panneau (Ctrl+1)"], ["Agrandir le panneau (Ctrl+2)", "Afficher le panneau (Ctrl+0)"]],
+  ])("dit le raccourci de chaque geste, %s", (platform, split, atelier, chat) => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+    const titles = () => corner().map((button) => button.title);
+    const { rerender } = renderUi(bar());
+    expect(titles()).toEqual(split);
+    rerender(bar({ layout: "atelier" }));
+    expect(titles()).toEqual(atelier);
+    rerender(bar({ layout: "chat", showAtelier: false }));
+    expect(titles()).toEqual(chat);
+  });
+});
 
 describe("une question rapide repliée", () => {
   const sign = () => screen.queryByRole("button", { name: /^Question rapide/ });
