@@ -17,6 +17,7 @@ use crate::table_edit::{self, NewTable, TableLook};
 use crate::table_move::MOVED;
 use crate::table_style::TableStyles;
 use crate::tables::{self, Table};
+use crate::toc::{self, Toc};
 use crate::walk::{self, Fmt, Kind};
 use crate::xml::{self, R, W, W14, W15, id_of, is_w, w_attr, w_child};
 use crate::{COMMENTS, COMMENTS_EXT, Docx, Result, crossref, figure, gesture, views};
@@ -38,6 +39,9 @@ pub struct DocModel {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<TableLook>,
     pub new_table: NewTable,
+    /// Tables des matières et listes de figures du corps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tocs: Vec<Toc>,
     /// Comment se nomment les légendes de ce document.
     pub words: caption::Words,
     /// Notes de bas de page et de fin, dans l'ordre de leurs appels.
@@ -137,6 +141,9 @@ pub struct Para {
     /// ou par un lien.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<String>,
+    /// La table des matières dont il est, au rang de [`DocModel::tocs`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toc: Option<usize>,
 }
 
 #[derive(Serialize, Debug, Clone, Default, PartialEq)]
@@ -500,6 +507,11 @@ impl Sheet {
         style.or_else(|| w_child(ppr, "outlineLvl").and_then(|o| w_attr(o, "val")).and_then(|v| v.parse::<u8>().ok()).filter(|v| *v < 9).map(|v| v + 1))
     }
 
+    /// Le niveau de titre que donne un style.
+    pub(crate) fn level_of_style(&self, style: &str) -> Option<u8> {
+        self.levels.get(style).copied()
+    }
+
     /// Ce que le style de son tableau donne au texte d'un paragraphe.
     pub(crate) fn around(&self, p: roxmltree::Node) -> Option<Partial> {
         tables::around(p, &self.tables)
@@ -733,6 +745,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
             frame: ppr.filter(|_| *scope == Scope::Body && pref.cell.is_none()).and_then(|n| Float::frame(n, draw.page)),
             legend: None,
             anchors: std::mem::take(&mut anchors[index]),
+            toc: None,
         });
     }
     if *scope == Scope::Body {
@@ -786,6 +799,13 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
     let links = Links::read(docx, crate::DOCUMENT, &src)?;
     let flush = compat.flush_tables();
     let (mut paragraphs, tables) = story(&src, &body_doc, &Scope::Body, "", &sheet, &draw, &links, flush, &mut acc)?;
+
+    let (tocs, seats) = toc::read(&src, &body_doc, &sheet);
+    for (k, t) in seats {
+        if let Some(p) = paragraphs.get_mut(k) {
+            p.toc = Some(t);
+        }
+    }
 
     // Notes, numérotées dans l'ordre de leurs appels dans le corps.
     let mut notes = Vec::new();
@@ -901,6 +921,7 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         paragraphs,
         tables,
         table_styles: table_edit::offered(&sheet.tables),
+        tocs,
         notes,
         headers,
         changes,

@@ -284,7 +284,7 @@ pub(crate) fn indents(ppr: Node) -> [Option<f32>; 3] {
 }
 
 /// Taquets d'un `w:pPr` (`w:tabs`), chacun à sa place ; `None` : retiré.
-fn tabs_of(ppr: Node) -> Vec<(f32, Option<Tab>)> {
+pub(crate) fn tabs_of(ppr: Node) -> Vec<(f32, Option<Tab>)> {
     let Some(tabs) = w_child(ppr, "tabs") else { return Vec::new() };
     let read = |t: Node| {
         let pos = twips(t, "pos").filter(|p| p.is_finite())?;

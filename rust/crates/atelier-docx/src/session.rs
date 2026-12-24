@@ -117,6 +117,15 @@ struct Pending {
     author: String,
 }
 
+/// Range l'état d'après `op`. Celle qui complète la retouche d'avant
+/// ([`Op::trails`]) prend sa place, sous son nom : ⌘Z les défait ensemble.
+fn push(states: &mut Vec<Pending>, now: Pending, op: &Op) {
+    match states.last_mut().filter(|_| op.trails()) {
+        Some(last) => (last.docx, last.rev) = (now.docx, now.rev),
+        None => states.push(now),
+    }
+}
+
 /// Ce qu'une retouche rend au panneau.
 #[derive(Debug)]
 pub struct Applied {
@@ -278,6 +287,11 @@ impl Session {
                 return Err(e);
             }
         };
+        // Une retouche qui complète celle d'avant, déjà écrite : il est trop tard.
+        if op.trails() && self.pending.is_empty() {
+            self.docx = before;
+            return Ok(Applied { result: json!({"late": true}), revision: self.rev.clone(), delta: json!({"base": self.rev, "revision": self.rev}) });
+        }
         let base = self.rev.clone();
         if self.docx.edits() == edits {
             return Ok(Applied { result, revision: base.clone(), delta: json!({"base": base, "revision": base}) });
@@ -314,7 +328,7 @@ impl Session {
         self.model = model;
         self.styles = styles;
         self.rev = rev.clone();
-        self.pending.push(Pending { docx: self.docx.clone(), rev: rev.clone(), label: op.label().to_string(), author: sig.author.clone() });
+        push(&mut self.pending, Pending { docx: self.docx.clone(), rev: rev.clone(), label: op.label().to_string(), author: sig.author.clone() }, &op);
         let now = Instant::now();
         self.first_pending.get_or_insert(now);
         self.last_change = now;
@@ -627,7 +641,7 @@ pub fn settle(path: &Path) -> Result<()> {
             set_aside_after = true;
             break;
         }
-        states.push(Pending { docx: docx.clone(), rev: rev.clone(), label: parsed.label().to_string(), author: author.clone() });
+        push(&mut states, Pending { docx: docx.clone(), rev: rev.clone(), label: parsed.label().to_string(), author: author.clone() }, &parsed);
     }
     if states.is_empty() {
         set_aside(path);
@@ -723,7 +737,7 @@ fn recount(a: &Para, b: &Para, rank: usize) -> Option<Value> {
 /// ensemble. Leur numéro de liste peut compter autrement ([`recount`]).
 fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
     // Déstructuré : un champ ajouté à `Para` ne compile pas tant qu'il n'est pas comparé ici.
-    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure, frame, legend, anchors } = a;
+    let Para { id: _, para_id, style, heading, num, align, cell, no_read, no_original, mark_change, text, segments, mark, look, shapes, figure, frame, legend, anchors, toc } = a;
     let caption = |p: &Option<crate::figure::FigureBlock>| p.as_ref().map(|f| f.caption.clone());
     *para_id == b.para_id
         && *text == b.text
@@ -741,6 +755,7 @@ fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
         && *frame == b.frame
         && *legend == b.legend
         && *anchors == b.anchors
+        && *toc == b.toc
         && match (caption(figure), caption(&b.figure)) {
             (Some(x), Some(y)) => same_ref(&x, &y, Shift { from: 0, by, tables }),
             (x, y) => x == y,
@@ -748,8 +763,12 @@ fn same_para(a: &Para, b: &Para, by: isize, tables: i64) -> bool {
 }
 
 /// Le même paragraphe, où un numéro a pu changer, ou qu'on s'est mis à citer :
-/// un geste sur une figure en touche d'un bout à l'autre du document.
+/// un geste sur une figure en touche d'un bout à l'autre du document. De même, un
+/// titre qu'on récrit change sa ligne dans la table des matières.
 fn recounted(a: &Para, b: &Para, tables: i64) -> bool {
+    if a.toc.is_some() || b.toc.is_some() {
+        return a.toc == b.toc;
+    }
     let counts = |p: &Para| p.segments.iter().any(|s| s.series.is_some() || s.refers.is_some());
     let bare = |p: &Para| p.text.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
     a.para_id == b.para_id
@@ -856,6 +875,9 @@ pub fn delta(a: &DocModel, b: &DocModel, styles_a: &Value, styles_b: &Value, bas
     if a.table_styles != b.table_styles {
         d["table_styles"] = json!(b.table_styles);
     }
+    if a.tocs != b.tocs {
+        d["tocs"] = json!(b.tocs);
+    }
     if a.words != b.words {
         d["words"] = json!(b.words);
     }
@@ -923,7 +945,7 @@ pub fn apply_delta(model: &Value, d: &Value) -> Option<Value> {
     for r in d.get("renumbered").and_then(Value::as_array).into_iter().flatten() {
         *m.get_mut("paragraphs")?.get_mut(r.get(0)?.as_u64()? as usize)? = r.get(1)?.clone();
     }
-    for key in ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles", "words"] {
+    for key in ["notes", "headers", "authors", "other_parts", "page", "compat", "styles", "table_styles", "words", "tocs"] {
         if let Some(v) = d.get(key) {
             m[key] = v.clone();
         }

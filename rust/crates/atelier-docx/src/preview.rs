@@ -164,6 +164,7 @@ mod tests {
             frame: None,
             legend: None,
             anchors: vec![],
+            toc: None,
         }
     }
 
