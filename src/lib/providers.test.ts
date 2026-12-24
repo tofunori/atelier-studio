@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentIsGone, linkableAgentProviders, newChatAgents, offeredProviders, type ProviderInfo } from "./providers";
+import { agentIsGone, commandsFor, linkableAgentProviders, newChatAgents, offeredProviders, type ProviderInfo } from "./providers";
 
 function provider(id: string, over: Partial<ProviderInfo> = {}): ProviderInfo {
   return {
@@ -58,5 +58,32 @@ describe("un agent retiré d'Atelier", () => {
     expect(agentIsGone("glm", [provider("claude")])).toBe(true);
     expect(agentIsGone("opencode", [provider("claude")])).toBe(false);
     expect(agentIsGone("", [provider("claude")])).toBe(false);
+  });
+});
+
+describe("commandsFor", () => {
+  const commands = [
+    { name: "ref", source: "atelier" },
+    ...["goal", "loop", "clear", "compact", "context", "plan", "status"].map((name) => ({ name, source: "builtin" })),
+    { name: "essai", source: "project" }, { name: "albedo", source: "user" },
+    { name: "compact", source: "opencode" }, { name: "essai", source: "opencode" }, { name: "context", source: "claude" },
+  ];
+  const menu = (info?: ProviderInfo) => commandsFor(info, commands).map((command) => `${command.source}/${command.name}`);
+
+  it("montre ce que cet agent sait faire, chaque nom une seule fois", () => {
+    expect(menu(provider("opencode", { capabilities: { skills: false } }))).toEqual([
+      "atelier/ref", "builtin/clear", "builtin/status", "opencode/compact", "opencode/essai",
+    ]);
+    expect(menu(provider("claude", { capabilities: { permissions: true } }))).toEqual([
+      "atelier/ref", "builtin/clear", "builtin/plan", "builtin/status", "project/essai", "user/albedo", "claude/context",
+    ]);
+    expect(menu(provider("codex", { capabilities: { goals: true, compact: true, permissions: true } }))).toEqual([
+      "atelier/ref", "builtin/goal", "builtin/clear", "builtin/compact", "builtin/plan", "builtin/status", "project/essai", "user/albedo",
+    ]);
+  });
+
+  it("un catalogue sans capacités garde tout, un nom une fois", () => {
+    expect(menu()).toHaveLength(10);
+    expect(menu(provider("claude", { capabilities: undefined }))).toEqual(menu());
   });
 });

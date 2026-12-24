@@ -57,11 +57,22 @@ impl PermissionGrants {
     }
 }
 
+/// Un message qui commence par « / » : une commande de l'agent, peut-être. Ce
+/// qu'Atelier y ajoute (contexte, outils, consignes) se donne à part : collé au
+/// texte tapé, il en deviendrait l'argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashMessage {
+    pub typed: String,
+    pub added: String,
+}
+
 #[derive(Clone)]
 pub struct SendRequest {
     pub thread_id: String,
     pub turn_id: String,
     pub prompt: String,
+    /// Les deux parts de `prompt`, quand le message commence par « / ».
+    pub slash: Option<SlashMessage>,
     /// Identité, dans le chat, du message qui ouvre ce tour. `None` hors d'un
     /// chat, ou quand l'agent travaille de lui-même.
     pub message_id: Option<String>,
@@ -116,6 +127,7 @@ impl Default for SendRequest {
             thread_id: String::new(),
             turn_id: String::new(),
             prompt: String::new(),
+            slash: None,
             message_id: None,
             inputs: None,
             project_root: String::new(),
@@ -164,10 +176,12 @@ impl SendRequest {
 }
 
 /// Message envoyé pendant qu'un tour tourne.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct SteerRequest {
     pub thread_id: String,
     pub prompt: String,
+    /// Les deux parts de `prompt`, comme dans [`SendRequest`].
+    pub slash: Option<SlashMessage>,
     /// Identité du message dans le chat, comme dans [`SendRequest`].
     pub message_id: String,
     pub inputs: Option<Vec<Value>>,
@@ -625,10 +639,10 @@ pub trait Provider: Send + Sync {
         Ok(None)
     }
 
-    /// Commandes que le CLI expose lui-même (`available_commands_update`) :
-    /// `[{name, description}]`. Elles n'existent nulle part sur le disque, un
-    /// scan de `skills/` ou `commands/` ne peut donc pas les découvrir.
-    fn native_commands(&self) -> Vec<Value> {
+    /// Les commandes « / » de l'agent lui-même dans ce dossier :
+    /// `[{name, description?}]`. Aucune lecture du disque ne les trouverait.
+    /// `start` : sa CLI peut être lancée pour le demander.
+    async fn native_commands(&self, _project_root: &str, _start: bool) -> Vec<Value> {
         Vec::new()
     }
 

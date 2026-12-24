@@ -139,6 +139,44 @@ describe("ce qui attend dans « À suivre »", () => {
     expect(waiting()).toEqual([]);
   });
 
+  it("/clear vide le contexte chez tous les agents et ne part jamais comme message", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await pushEvent(sock, "thread-A", { kind: "usage", usage: { context: 90_000, window: 200_000, output: 1, cost: null, turns: 1 } });
+    expect(document.querySelector(".ctx-ring-wrap")).toBeTruthy();
+    await type("/clear");
+    expect(sent(sock, "codexClear")).toEqual([{ type: "codexClear", threadId: "thread-A" }]);
+    await pushEvent(sock, "thread-A", { kind: "tool", name: "__session-cleared", meta: serverMeta("e-vide", 9, { turnId: "thread:thread-A" }) });
+    expect(document.querySelector(".messages")!.textContent).toContain(t("event.session-cleared"));
+    expect(document.querySelector(".ctx-ring-wrap")).toBeNull();
+    expect(sent(sock, "send")).toHaveLength(0);
+  });
+
+  it("/clear sans chat ouvert n'en commence pas un", async () => {
+    const { sock } = await mountApp();
+    await selectThread(PROJECT_ROOT.split("/").pop()!);
+    await type("/clear");
+    expect(composer().value).toBe("");
+    expect(sent(sock, "codexClear")).toHaveLength(0);
+    expect(sent(sock, "send")).toHaveLength(0);
+  });
+
+  it("le menu « / » met l'agent en route pour dire ses commandes", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    const asked = () => sent(sock, "listCommands").filter((message) => message.startAgent);
+    expect(asked()).toEqual([]);
+    fireEvent.change(composer(), { target: { value: "/con" } });
+    await settle();
+    expect(asked()).toMatchObject([{ projectRoot: THREAD_A.projectRoot, provider: "claude" }]);
+    expect(screen.queryByText("/context")).toBeNull();
+    await push(sock, {
+      type: "commands", requestId: asked()[0].requestId, projectRoot: THREAD_A.projectRoot, provider: "claude",
+      commands: [{ name: "context", source: "claude" }],
+    });
+    expect(screen.getByText("/context")).toBeTruthy();
+  });
+
   it("la file d'une conversation qu'on ne regarde pas reprend après une coupure", async () => {
     const { sock } = await mountApp();
     await openThread(sock);

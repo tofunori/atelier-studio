@@ -16,6 +16,8 @@ export function usageFromHistory(histEvents: AgentEvent[]): TurnUsage | null {
   let lastDone: TurnEnd | null = null;
   for (let index = histEvents.length - 1; index >= 0; index -= 1) {
     const event = histEvents[index];
+    // Contexte vidé : ce qui précède ne le remplit plus.
+    if (event?.kind === "tool" && event.name === "__session-cleared") break;
     if (lastUsageIndex < 0 && event?.kind === "usage" && event.usage) {
       lastUsageIndex = index;
       lastUsage = event;

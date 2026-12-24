@@ -13,8 +13,8 @@ use crate::cut::{Cut, Resume};
 use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::traits::{
     prompts_reformulation_with_options, CommitMessageDetails, PermissionGrants, Provider, ProviderCaps,
-    ReviewError, ReviewRequest, ReviewResponse, RewriteOptions, SendRequest, SendResult, SteerOutcome, SteerRequest,
-    REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_PROVIDER_TIMEOUT, REVIEW_READ_TOOLS,
+    ReviewError, ReviewRequest, ReviewResponse, RewriteOptions, SendRequest, SendResult, SlashMessage, SteerOutcome,
+    SteerRequest, REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_PROVIDER_TIMEOUT, REVIEW_READ_TOOLS,
     REVIEW_SYSTEM_PROMPT, REVIEW_TOOLS_SYSTEM_PROMPT,
 };
 use async_trait::async_trait;
@@ -24,7 +24,7 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
@@ -35,6 +35,10 @@ use uuid::Uuid;
 /// réglage `ultracode` », exactement comme sa commande /effort ultracode.
 /// Le rendu, lui, le traite comme un cran à part (voir .ef-ultra dans App.css).
 pub const ULTRACODE: &str = "ultracode";
+
+/// Ses commandes « / » utiles dans un chat. Les autres règlent son terminal, ou
+/// Atelier a les siennes (`/model`, `/permissions`, `/clear`…).
+const CHAT_COMMANDS: [&str; 4] = ["compact", "context", "goal", "loop"];
 
 /// Stdin du tour en cours, partagé entre la boucle de lecture (réponses de
 /// permission), le steer (message injecté dans le tour COURANT) et la clôture
@@ -102,11 +106,21 @@ const FIN_ATTENTE_MESSAGE: std::time::Duration = std::time::Duration::from_secs(
 /// (forme sondée sur le CLI 2.1.261, 2026-09-04).
 /// Le `uuid` revient tel quel dans l'accusé `isReplay` : c'est lui qui dit
 /// quand le CLI a pris le message en compte.
-fn user_message(text: &str, uuid: &str) -> Value {
+///
+/// Le CLI ne lit une commande « / » que dans le DERNIER bloc de texte, avec ses
+/// arguments exacts, et donne ceux d'avant au modèle (sondé sur 2.1.357).
+fn user_message(prompt: &str, slash: Option<&SlashMessage>, uuid: &str) -> Value {
+    let texts = match slash {
+        Some(slash) => vec![&*slash.added, &*slash.typed],
+        None => vec![prompt],
+    };
+    // L'API refuse un bloc vide.
+    let blocks = texts.into_iter().filter(|text| !text.trim().is_empty());
+    let content: Vec<Value> = blocks.map(|text| json!({"type": "text", "text": text})).collect();
     json!({
         "type": "user",
         "uuid": uuid,
-        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        "message": {"role": "user", "content": content},
     })
 }
 
@@ -147,7 +161,7 @@ async fn ajouter(stdin: &LiveStdin, req: &SteerRequest) -> bool {
     if pipe.is_none() || !verrou(&stdin.messages).ajoute(&uuid, &req.message_id) {
         return false;
     }
-    let ecrit = write_all(pipe.as_mut(), [&user_message(&req.prompt, &uuid)]).await;
+    let ecrit = write_all(pipe.as_mut(), [&user_message(&req.prompt, req.slash.as_ref(), &uuid)]).await;
     if !ecrit {
         verrou(&stdin.messages).reprend(&uuid);
     }
@@ -327,6 +341,8 @@ pub struct ClaudeProvider {
     /// boucle par EOF AVANT la propagation, et le tour s'affichait « session
     /// terminée sans résultat » au lieu d'« interrupted » (2026-08-24).
     interrupted: Mutex<std::collections::HashSet<String>>,
+    /// Les commandes que le CLI a annoncées à son dernier démarrage.
+    commands: StdMutex<Vec<String>>,
     /// Fenêtre de silence tolérée avant d'interrompre un tour (filet
     /// anti-CLI-figé, cf. `turn_idle`). Lue UNE FOIS à la construction —
     /// jamais dans `send()` — pour éviter la course `env::set_var` connue
@@ -344,6 +360,7 @@ impl ClaudeProvider {
             bin,
             runs: Mutex::new(HashMap::new()),
             interrupted: Mutex::new(std::collections::HashSet::new()),
+            commands: StdMutex::default(),
             idle: crate::turn_idle::idle_from_env(),
         }
     }
@@ -1175,6 +1192,14 @@ impl Provider for ClaudeProvider {
         "claude-opus-5-6[1m]".into()
     }
 
+    /// Les siennes qui ont un sens dans un chat, puis celles de ses extensions :
+    /// il ne les annonce qu'en répondant. Celles du disque sont au catalogue.
+    async fn native_commands(&self, _project_root: &str, _start: bool) -> Vec<Value> {
+        let announced = verrou(&self.commands).clone();
+        let extensions = announced.iter().map(String::as_str).filter(|name| name.contains(':'));
+        CHAT_COMMANDS.into_iter().chain(extensions).map(|name| json!({"name": name})).collect()
+    }
+
     /// Jeu intégré + droits du compte. Sans ce complément, un modèle ouvert
     /// à Thierry mais absent de la liste en dur reste inaccessible.
     async fn dynamic_models(&self) -> Option<Value> {
@@ -1315,7 +1340,8 @@ impl Provider for ClaudeProvider {
         );
         let uuid = Uuid::new_v4().to_string();
         verrou(&live_stdin.messages).ouvre(&uuid, req.message_id.clone());
-        let depart: Vec<Value> = droits.au_depart().into_iter().chain([user_message(&req.prompt, &uuid)]).collect();
+        let message = user_message(&req.prompt, req.slash.as_ref(), &uuid);
+        let depart: Vec<Value> = droits.au_depart().into_iter().chain([message]).collect();
         if !write_all(pipe.as_mut(), &depart).await {
             eprintln!("[claude] prompt non écrit sur stdin (process déjà sorti ?)");
         }
@@ -1444,6 +1470,9 @@ impl Provider for ClaudeProvider {
                         }
                         let annoncee = state.session_announced;
                         let mut events = parse_line(&mut state, &line);
+                        if let Some(commands) = state.commands.take() {
+                            *verrou(&self.commands) = commands;
+                        }
                         // `--resume` d'une conversation que le CLI n'a plus : le
                         // tour n'a pas commencé, le runtime en rouvre une.
                         if req.session_id.is_some() && events.iter().any(conversation_introuvable) {
@@ -2821,9 +2850,7 @@ mod session_vivante_tests {
             thread_id: thread_id.into(),
             message_id: format!("id-{prompt}"),
             prompt: prompt.into(),
-            inputs: None,
-            consigne: None,
-            goal: None,
+            ..Default::default()
         }
     }
 
@@ -2905,6 +2932,56 @@ mod session_vivante_tests {
         let res = tour.await.unwrap();
         assert!(res.ok, "{:?}", res.error);
         assert_eq!(vues.lock().unwrap().len(), 1, "inscrite une seule fois");
+    }
+
+    /// Une commande « / » part en dernier, seule dans son bloc, à l'ouverture du
+    /// tour comme pendant : le CLI n'en lit pas ailleurs, et prendrait ce qui la
+    /// suit pour son argument.
+    #[tokio::test]
+    async fn une_commande_garde_ses_arguments_exacts() {
+        let cli = FauxCli::nouveau(&format!(
+            "#!/bin/sh\n\
+             IFS= read -r un; printf '%s\\n' \"$un\" > \"$0.un\"\n\
+             printf '%s\\n' '{INIT}'\n\
+             IFS= read -r deux; printf '%s\\n' \"$deux\" > \"$0.deux\"\n\
+             printf '%s\\n' '{RESULT}'\n"
+        ));
+        let provider = Arc::new(provider_pour(&cli));
+        let slash = |typed: &str, added: &str| Some(SlashMessage { typed: typed.into(), added: added.into() });
+        let (on_event, _) = collecteur();
+        let mut demande = req("t-commande", "entier", on_event, None);
+        demande.slash = slash("/compact  garde\nles chiffres", "<contexte/>");
+        let p = Arc::clone(&provider);
+        let tour = tokio::spawn(async move { p.send(demande).await });
+        let ecrit = |ligne: String| serde_json::from_str::<Value>(&ligne).unwrap()["message"]["content"].clone();
+        let un = cli.attendre_recu("un", std::time::Duration::from_secs(5)).await;
+        let bloc = |text: &str| json!({"type": "text", "text": text});
+        assert_eq!(ecrit(un), json!([bloc("<contexte/>"), bloc("/compact  garde\nles chiffres")]));
+        // Rien à ajouter : aucun bloc vide, que l'API refuse.
+        let suite = SteerRequest { slash: slash("/context", " \n"), ..infl("t-commande", "entier") };
+        assert_eq!(provider.steer(&suite).await, SteerOutcome::Taken);
+        let deux = cli.attendre_recu("deux", std::time::Duration::from_secs(5)).await;
+        assert_eq!(ecrit(deux), json!([bloc("/context")]));
+        tour.await.unwrap();
+    }
+
+    /// Les commandes de ses extensions ne se lisent sur aucun disque d'Atelier :
+    /// il les nomme en démarrant.
+    #[tokio::test]
+    async fn les_commandes_des_extensions_viennent_de_claude() {
+        let init = r#"{"type":"system","subtype":"init","session_id":"s","slash_commands":["clear","essai","revue:relire"]}"#;
+        let cli = FauxCli::nouveau(&format!(
+            "#!/bin/sh\nIFS= read -r prompt\nprintf '%s\\n' '{init}' '{RESULT}'\n"
+        ));
+        let provider = provider_pour(&cli);
+        let noms = || async {
+            let commandes = provider.native_commands("/projet", true).await;
+            commandes.iter().map(|commande| commande["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(noms().await, CHAT_COMMANDS, "avant la première réponse");
+        let (on_event, _) = collecteur();
+        provider.send(req("t-noms", "salut", on_event, None)).await;
+        assert_eq!(noms().await, ["compact", "context", "goal", "loop", "revue:relire"]);
     }
 
     /// `--resume` d'une conversation effacée (30 jours par défaut), ou arrêtée à

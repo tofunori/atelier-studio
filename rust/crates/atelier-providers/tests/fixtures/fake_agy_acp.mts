@@ -165,6 +165,12 @@ async function handlePrompt(id, params) {
   const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
   const consigne = blocks[0]?.type === "text" && blocks[0].text.startsWith("<consigne-atelier>");
 
+  if (MODE === "jette" && text.startsWith("/")) {
+    if (/^\/(compact|usage)\b/.test(text)) {
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `commande : ${text}` } });
+    }
+    return reply(id, { stopReason: "end_turn" });
+  }
   if (text.includes("[silent]")) return reply(id, { stopReason: "end_turn" });
   if (text.includes("[mute]")) return; // jamais de réponse
 

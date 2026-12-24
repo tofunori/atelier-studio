@@ -20,6 +20,7 @@ type RecoverableRead = {
   threadId?: string;
   projectRoot?: string;
   provider?: string | null;
+  startAgent?: boolean;
   cursor?: HistoryCursor;
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -52,7 +53,7 @@ export function useRecoverableReads(
 
   function recoverableReadKey(
     requestType: RecoverableReadType,
-    scope: { threadId?: string; projectRoot?: string; provider?: string | null; cursor?: HistoryCursor } = {},
+    scope: { threadId?: string; projectRoot?: string; provider?: string | null; startAgent?: boolean; cursor?: HistoryCursor } = {},
   ): string {
     if (requestType === "getHistory") {
       const cursor = scope.cursor
@@ -60,7 +61,7 @@ export function useRecoverableReads(
         : "full";
       return `${requestType}:${scope.threadId ?? ""}:${cursor}`;
     }
-    return `${requestType}:${scope.projectRoot ?? ""}:${scope.provider ?? ""}`;
+    return `${requestType}:${scope.projectRoot ?? ""}:${scope.provider ?? ""}${scope.startAgent ? ":start" : ""}`;
   }
 
   function forgetHistoryRequestBoundary(requestId: string) {
@@ -115,7 +116,7 @@ export function useRecoverableReads(
 
   function issueRecoverableRead(
     requestType: Exclude<RecoverableReadType, "getHistory">,
-    scope: { projectRoot?: string; provider?: string | null; threadId?: string },
+    scope: { projectRoot?: string; provider?: string | null; startAgent?: boolean; threadId?: string },
     attempt = 0,
     force = false,
   ): boolean {
@@ -130,6 +131,7 @@ export function useRecoverableReads(
       type: requestType,
       ...(scope.projectRoot ? { projectRoot: scope.projectRoot } : {}),
       ...(scope.provider ? { provider: scope.provider } : {}),
+      ...(scope.startAgent ? { startAgent: true } : {}),
       requestId,
     };
     try {
@@ -144,6 +146,7 @@ export function useRecoverableReads(
       ...(scope.threadId ? { threadId: scope.threadId } : {}),
       ...(scope.projectRoot ? { projectRoot: scope.projectRoot } : {}),
       ...(scope.provider !== undefined ? { provider: scope.provider } : {}),
+      ...(scope.startAgent ? { startAgent: true } : {}),
       attempt,
     };
     recoverableReadsRef.current.set(key, entry);
@@ -151,23 +154,18 @@ export function useRecoverableReads(
     return true;
   }
 
-  function requestCatalogRead(
-    requestType: "listCommands" | "listFiles",
-    projectRoot: string,
-    provider?: string | null,
-    attempt = 0,
-    force = false,
-  ): boolean {
-    return issueRecoverableRead(requestType, { projectRoot, provider }, attempt, force);
-  }
-
   function requestCatalogWithRecovery(projectRoot: string, provider?: string | null) {
-    requestCatalogRead("listCommands", projectRoot, provider);
-    requestCatalogRead("listFiles", projectRoot);
+    issueRecoverableRead("listCommands", { projectRoot, provider });
+    requestFileCatalogWithRecovery(projectRoot);
   }
 
   function requestFileCatalogWithRecovery(projectRoot: string) {
-    requestCatalogRead("listFiles", projectRoot);
+    issueRecoverableRead("listFiles", { projectRoot });
+  }
+
+  /** Le menu « / » est ouvert : l'agent dit ses commandes, quitte à le mettre en route. */
+  function requestAgentCommands(projectRoot: string, provider: string) {
+    issueRecoverableRead("listCommands", { projectRoot, provider, startAgent: true });
   }
 
   function requestGlobalRead(
@@ -341,7 +339,7 @@ export function useRecoverableReads(
           recoveryKey: entry.key,
         });
       } else if (entry.requestType === "listCommands" || entry.requestType === "listFiles") {
-        requestCatalogRead(entry.requestType, entry.projectRoot ?? "", entry.provider, entry.attempt + 1, true);
+        issueRecoverableRead(entry.requestType, entry, entry.attempt + 1, true);
       } else {
         switch (entry.requestType) {
           case "getUsage":
@@ -377,6 +375,7 @@ export function useRecoverableReads(
 
   return {
     requestCatalogWithRecovery,
+    requestAgentCommands,
     requestFileCatalogWithRecovery,
     requestGlobalRead,
     requestHistory,

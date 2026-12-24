@@ -9,7 +9,7 @@ use std::time::Instant;
 
 /// Chaque message reçoit « réponse n », dans la session « s1 », ou « copie » quand
 /// elle se copie d'abord.
-fn banc_bavard(agent: &str) -> (Banc, Recus) {
+pub(super) fn banc_bavard(agent: &str) -> (Banc, Recus) {
     banc_de(agent, |rang, req| Box::pin(async move { repond(&req, &[&format!("réponse {}", rang + 1)]) }))
 }
 
@@ -22,7 +22,7 @@ fn repond(req: &SendRequest, phrases: &[&str]) -> SendResult {
 }
 
 /// La session « s1 », arrêtée après `at`.
-fn jusqu_a(at: &str) -> Result<Option<Resume>, String> {
+pub(super) fn jusqu_a(at: &str) -> Result<Option<Resume>, String> {
     let fork = Some(Fork { at: Some(at.into()), goal: false });
     Ok(Some(Resume { session_id: "s1".into(), fork, missing: vec![] }))
 }
@@ -32,11 +32,11 @@ fn coupe(garde: &[&str], retire: &[&str], branche: bool) -> Coupe {
     (textes(garde), textes(retire), branche)
 }
 
-fn derniere(recus: &Recus) -> SendRequest {
+pub(super) fn derniere(recus: &Recus) -> SendRequest {
     recus.lock().unwrap().last().cloned().unwrap()
 }
 
-fn cle(fiche: &atelier_store::Thread, nom: &str) -> Value {
+pub(super) fn cle(fiche: &atelier_store::Thread, nom: &str) -> Value {
     fiche.extra.get(nom).cloned().unwrap_or_default()
 }
 
@@ -50,14 +50,14 @@ fn relit(bus: &mut tokio::sync::broadcast::Receiver<String>, fil: &str) -> bool 
 impl Banc {
     /// Envoie ces messages l'un après l'autre, chacun une fois la réponse finie.
     /// Leur texte leur sert d'identité.
-    async fn dialogue(&self, messages: &[&str]) {
+    pub(super) async fn dialogue(&self, messages: &[&str]) {
         for texte in messages {
             self.envoie(texte, texte).await;
             self.finie(texte).await;
         }
     }
 
-    async fn finie(&self, id: &str) {
+    pub(super) async fn finie(&self, id: &str) {
         self.attends("la fin de la réponse", |b| b.recu(id) == "completed").await;
         self.au_repos().await;
     }
@@ -68,7 +68,7 @@ impl Banc {
         events.iter().rfind(|event| event["text"] == texte).unwrap()["meta"]["eventId"].clone()
     }
 
-    async fn revient_avant(&self, texte: &str) -> Value {
+    pub(super) async fn revient_avant(&self, texte: &str) -> Value {
         let event_id = self.event_id(texte);
         self.revient(json!({"eventId":event_id, "text":texte})).await
     }

@@ -33,8 +33,9 @@ const TAIL: Duration = Duration::from_millis(500);
 
 /// Les seules nouvelles lues. Le flux recopie aussi la réponse et les sorties
 /// d'outil, parfois énormes.
-const NEWS: [&str; 4] = [
+const NEWS: [&str; 5] = [
     r#""type":"session.status""#,
+    r#""type":"session.compacted""#,
     r#""type":"session.created""#,
     r#""type":"session.updated""#,
     r#""type":"message.updated""#,
@@ -92,6 +93,20 @@ impl LocalServer {
         ask::<Session>(request.json(&body)).await.map(|copy| copy.id)
     }
 
+    /// Les commandes d'un dossier : celles du projet, de la personne et
+    /// d'OpenCode, compétences comprises.
+    pub async fn commands(&self, directory: &str) -> reqwest::Result<Vec<Command>> {
+        ask(self.request(Method::GET, "/command").query(&[("directory", directory)])).await
+    }
+
+    /// Ajoute à une session un texte que le modèle lira avec le message suivant,
+    /// sans y répondre.
+    pub async fn add(&self, sid: &str, directory: &str, text: &str) -> reqwest::Result<()> {
+        let request = self.request(Method::POST, &format!("/session/{sid}/message")).query(&[("directory", directory)]);
+        let message = json!({"noReply": true, "parts": [{"type": "text", "text": text}]});
+        ask::<Value>(request.json(&message)).await.map(drop)
+    }
+
     /// Écoute ce qui arrive à la session `sid` et à ses sous-agents, jusqu'à ce
     /// que l'écoute soit lâchée. Un serveur absent ne retient pas la réponse.
     pub async fn listen(&self, directory: &str, sid: &str, heard: impl Fn(Heard) + Send + 'static) -> Listening {
@@ -107,6 +122,12 @@ impl LocalServer {
         let _ = tokio::time::timeout(OPENING, opened).await;
         Listening(task)
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Command {
+    pub name: String,
+    pub description: Option<String>,
 }
 
 async fn ask<T: DeserializeOwned>(request: RequestBuilder) -> reqwest::Result<T> {
@@ -173,6 +194,10 @@ pub(crate) enum Heard {
     Restart { message: Option<String> },
     /// Plus aucune requête n'attend d'être refaite.
     Resumed,
+    /// La session se résume, dans ce message, pour libérer du contexte.
+    Compacting { message: String },
+    /// Le résumé a pris la place de la conversation.
+    Compacted,
 }
 
 impl Heard {
@@ -194,6 +219,15 @@ impl Heard {
                 json!({"kind": RESTART, "keepText": earlier})
             }
             Self::Resumed => json!({"kind": "heartbeat", "note": ""}),
+            Self::Compacting { message } => {
+                ctx.summary = Some(message);
+                ctx.compacting = true;
+                json!({"kind": "heartbeat", "note": "Compacte le contexte"})
+            }
+            Self::Compacted => {
+                ctx.compacting = false;
+                json!({"kind": "tool", "name": "__compacted"})
+            }
         }
     }
 }
@@ -206,12 +240,14 @@ struct Family {
     waiting: HashSet<String>,
     /// Le dernier message que la session a commencé, un par requête.
     message: Option<String>,
+    /// Le dernier où elle s'est résumée.
+    summary: Option<String>,
 }
 
 impl Family {
     fn of(own: &str) -> Self {
         let own = own.to_string();
-        Self { members: HashSet::from([own.clone()]), own, waiting: HashSet::new(), message: None }
+        Self { members: HashSet::from([own.clone()]), own, waiting: HashSet::new(), message: None, summary: None }
     }
 
     fn own_waits(&self) -> bool {
@@ -234,12 +270,19 @@ impl Family {
             }
             "message.updated" => {
                 let info = &told["info"];
-                if info["role"] == "assistant" && info["sessionID"] == self.own.as_str() {
-                    // Un message plus ancien se redit parfois ; les identifiants montent.
-                    self.message = self.message.take().max(info["id"].as_str().map(str::to_string));
+                if info["role"] != "assistant" || info["sessionID"] != self.own.as_str() {
+                    return None;
                 }
-                None
+                // Un message plus ancien se redit parfois ; les identifiants montent.
+                let id = info["id"].as_str()?.to_string();
+                self.message = self.message.take().max(Some(id.clone()));
+                let begins = info["summary"] == true && info["time"]["completed"].is_null();
+                (begins && self.summary.as_ref() != Some(&id)).then(|| {
+                    self.summary = Some(id.clone());
+                    Heard::Compacting { message: id }
+                })
             }
+            "session.compacted" => (told["sessionID"] == self.own.as_str()).then_some(Heard::Compacted),
             "session.status" => {
                 let session = told["sessionID"].as_str().filter(|id| self.members.contains(*id))?;
                 let status = &told["status"];
@@ -318,6 +361,56 @@ pub(crate) mod tests {
         assert_eq!(family.hear(&status("ses_a", json!({"type":"idle"})), NOW), Some(Heard::Resumed));
     }
 
+    fn message(session: &str, id: &str, extra: Value) -> Value {
+        let mut info = json!({"id": id, "sessionID": session, "role": "assistant", "time": {"created": NOW}});
+        info.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"type": "message.updated", "properties": {"sessionID": session, "info": info}})
+    }
+
+    #[test]
+    fn une_compaction_s_annonce_une_fois_puis_se_termine() {
+        let mut family = Family::of("ses_a");
+        let begins = message("ses_a", "msg_2", json!({"summary": true, "mode": "compaction"}));
+        let done = message("ses_a", "msg_2", json!({"summary": true, "time": {"created": NOW, "completed": NOW + 9}}));
+        // Un ancien résumé se redit, et un message de la personne porte un
+        // `summary` d'une autre sorte.
+        let older = message("ses_a", "msg_1", json!({"summary": true, "time": {"created": NOW, "completed": NOW + 1}}));
+        let asked = message("ses_a", "msg_0", json!({"role": "user", "summary": {"diffs": []}}));
+        let answer = message("ses_a", "msg_3", json!({}));
+        let stranger = message("ses_b", "msg_9", json!({"summary": true}));
+        for news in [&older, &asked, &answer, &stranger] {
+            assert_eq!(family.hear(news, NOW), None, "{news}");
+        }
+        assert_eq!(family.hear(&begins, NOW), Some(Heard::Compacting { message: "msg_2".into() }));
+        for news in [&begins, &done] {
+            assert_eq!(family.hear(news, NOW), None, "{news}");
+        }
+        let compacted = |session: &str| json!({"type": "session.compacted", "properties": {"sessionID": session}});
+        assert_eq!(family.hear(&compacted("ses_b"), NOW), None);
+        assert_eq!(family.hear(&compacted("ses_a"), NOW), Some(Heard::Compacted));
+    }
+
+    /// OpenCode envoie le résumé comme une réponse, avec ce que le modèle pensait
+    /// en l'écrivant : ni l'un ni l'autre ne s'adresse à la personne.
+    #[test]
+    fn le_resume_d_une_compaction_ne_passe_pas_pour_une_reponse() {
+        let mut ctx = TurnCtx::default();
+        let says = |kind: &str, message: &str, text: &str, ctx: &mut TurnCtx| {
+            let update = json!({"sessionUpdate": kind, "messageId": message, "content": {"type": "text", "text": text}});
+            map_session_update(&update, ctx).into_iter().filter_map(|event| event["text"].as_str().map(str::to_string)).collect::<Vec<_>>()
+        };
+        assert_eq!(says("agent_message_chunk", "msg_1", "Avant.", &mut ctx), ["Avant."]);
+        let note = Heard::Compacting { message: "msg_2".into() }.tell(&mut ctx);
+        assert_eq!(note, json!({"kind": "heartbeat", "note": "Compacte le contexte"}));
+        assert!(says("agent_thought_chunk", "prt_1", "Je résume.", &mut ctx).is_empty());
+        assert!(says("agent_message_chunk", "msg_2", "## Résumé", &mut ctx).is_empty());
+        assert_eq!(Heard::Compacted.tell(&mut ctx), json!({"kind": "tool", "name": "__compacted"}));
+        // Un dernier morceau du résumé peut arriver après sa fin.
+        assert!(says("agent_message_chunk", "msg_2", " (fin)", &mut ctx).is_empty());
+        assert_eq!(says("agent_thought_chunk", "prt_2", "Reprenons.", &mut ctx), ["Reprenons."]);
+        assert_eq!(says("agent_message_chunk", "msg_3", "Après.", &mut ctx), ["Après."]);
+    }
+
     #[test]
     fn les_sous_agents_comptent_les_autres_chats_non() {
         let mut family = Family::of("ses_a");
@@ -382,6 +475,10 @@ pub(crate) mod tests {
             let (request, mut stream) = self.visitor("200 OK").await;
             stream.write_all(body.to_string().as_bytes()).await.unwrap();
             request
+        }
+
+        pub(crate) async fn refuses(&self) {
+            drop(self.visitor("404 Not Found").await);
         }
     }
 

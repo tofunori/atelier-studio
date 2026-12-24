@@ -152,6 +152,9 @@ pub struct ClaudeStreamState {
     /// premier signe de tour jusqu'à son `result`.
     pub turn_active: bool,
     pub saw_terminal: bool,
+    /// Les commandes « / » qu'`init` annonce : les siennes, celles du disque et
+    /// celles des extensions, nommées `extension:commande`.
+    pub commands: Option<Vec<String>>,
     /// `init` reçu : `session_id` est celui de CE processus (une branche en
     /// reçoit un nouveau), pas celui demandé à `--resume`.
     pub session_announced: bool,
@@ -278,6 +281,10 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
         state.written = msg["uuid"].as_str().map(str::to_string);
     }
 
+    // `/clear` : le CLI continue dans une session neuve, qu'`init` annonce ensuite.
+    if ty == "conversation_reset" {
+        out.push(json!({"kind":"tool","name":"__session-cleared"}));
+    }
     if ty == "system" {
         let subtype = msg.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
         if subtype == "init" {
@@ -285,6 +292,9 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
                 state.session_id = Some(sid.to_string());
                 state.session_announced = true;
             }
+            state.commands = msg["slash_commands"].as_array().map(|names| {
+                names.iter().filter_map(Value::as_str).map(str::to_string).collect()
+            });
             // La session (parfois volumineuse, en --resume) est chargée :
             // « Claude démarre… » ne vaut plus.
             out.push(json!({"kind":"heartbeat","note":""}));
@@ -1849,6 +1859,17 @@ fn now_ms() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lignes du vrai CLI (2.1.357) : la suite se vit dans une session neuve, et
+    /// rien de ce qu'il savait avant n'y est.
+    #[test]
+    fn un_contexte_vide_se_dit_et_change_de_session() {
+        let mut state = ClaudeStreamState { session_id: Some("ancienne".into()), ..Default::default() };
+        let vide = json!({"type":"conversation_reset","new_conversation_id":"neuve","trigger":"clear","session_id":"ancienne"});
+        assert_eq!(parse_message(&mut state, &vide), [json!({"kind":"tool","name":"__session-cleared"})]);
+        parse_message(&mut state, &json!({"type":"system","subtype":"init","session_id":"neuve"}));
+        assert_eq!(state.session_id.as_deref(), Some("neuve"));
+    }
 
     /// Charges utiles réelles (sonde 2026-08-13). Claude annonce sa fenêtre de
     /// quota à chaque tour ; Atelier n'en montrait rien, donc la limite se

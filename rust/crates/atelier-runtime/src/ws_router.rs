@@ -33,6 +33,7 @@ mod environment;
 mod integrations;
 mod quick_ask;
 mod retour;
+mod vider;
 use kb::*;
 use threads::*;
 use api_providers::*;
@@ -1101,34 +1102,19 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             // de la recherche de référence (expansion dans send.rs), donc
             // proposée dans tous les chats quel que soit le provider.
             commands.insert(0, json!({"name": "ref", "source": "atelier"}));
-            // Commandes internes du CLI actif (compact, context…). Elles ne
-            // vivent sur aucun disque, et restent portées par le provider du
-            // fil courant — jamais mélangées à celles d'un autre.
-            if let Some(provider) = msg
-                .get("provider")
-                .and_then(Value::as_str)
-                .and_then(|id| state.provider(id).map(|p| (id.to_string(), p)))
-            {
-                let (id, implementation) = provider;
-                let known: std::collections::HashSet<String> = commands
-                    .iter()
-                    .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_string))
-                    .collect();
-                for command in implementation.native_commands() {
-                    let Some(name) = command.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if known.contains(name) {
-                        continue;
-                    }
-                    commands.push(json!({
-                        "name": name,
-                        "source": id,
-                        "description": command.get("description").and_then(Value::as_str),
-                    }));
+            // Les commandes que l'agent du chat comprend de lui-même. Il n'est
+            // mis en route pour les dire que si la personne regarde le menu. Un
+            // même nom peut venir de deux endroits : l'interface garde celui qui
+            // vaut pour cet agent.
+            let agent = msg.get("provider").and_then(Value::as_str);
+            if let Some(agent) = agent.and_then(|id| state.provider(id)) {
+                let en_route = msg["startAgent"] == true;
+                for mut command in agent.native_commands(root.unwrap_or(""), en_route).await {
+                    command["source"] = json!(agent.id());
+                    commands.push(command);
                 }
             }
-            let mut response = json!({"type":"commands","commands": commands,"projectRoot":root});
+            let mut response = json!({"type":"commands","commands": commands,"projectRoot":root,"provider":agent});
             if let Some(request_id) = msg.get("requestId") {
                 response["requestId"] = request_id.clone();
             }
@@ -2105,7 +2091,8 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 Err(error) => refus(&error),
             }
         }
-        "codexClear" => handle_codex_clear(state, &msg).await,
+        // Le nom date du temps où seul Codex l'avait ; elle vaut pour tout chat.
+        "codexClear" => vider::handle_clear(state, &msg).await,
         "goalSet" | "goalGet" | "goalClear" => {
             let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
             let thread = state.threads().lock().await.get(thread_id).cloned();
@@ -2590,44 +2577,6 @@ async fn handle_get_usage(state: &AppState) -> Vec<String> {
         "codex": legacy("codex"),
         "models": models,
     }))]
-}
-
-async fn handle_codex_clear(state: &AppState, msg: &Value) -> Vec<String> {
-    let thread_id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
-    if thread_id.is_empty() {
-        return vec![err("threadId requis")];
-    }
-    {
-        let mut store = state.threads().lock().await;
-        if store.get(thread_id).is_some() {
-            // Rien d'avant ne doit revenir avec le message suivant.
-            let _ = store.upsert(
-                json!({
-                    "id": thread_id, "sessionId": null, "forkPending": false, "forkAt": null,
-                    "forkContext": null, "messagesNonLus": null,
-                }),
-                false,
-            );
-        }
-    }
-    // Journal frontier marker (best-effort).
-    // Allocateur atomique : ce site collisionnait aussi avec les autres
-    // écrivains de séquences pour le même fil (inventaire complété suite au
-    // ruling contrôleur du 2026-08-28 — le brief initial n'en listait que
-    // trois, incomplet).
-    let _ = state.journal().append(&json!({
-        "kind": "tool",
-        "name": "__session-cleared",
-        "meta": {
-            "threadId": thread_id,
-            "provider": "codex",
-            "eventId": uuid_v4(),
-            "sequence": state.journal().next_sequence(thread_id),
-            "durable": true,
-            "origin": "atelier",
-        }
-    }));
-    broadcast_threads(state).await
 }
 
 fn uuid_v4() -> String {

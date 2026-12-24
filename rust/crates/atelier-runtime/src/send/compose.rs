@@ -4,12 +4,15 @@
 //! session d'origine a disparu et qu'il faut tout redonner à une neuve.
 
 use super::*;
+use atelier_providers::SlashMessage;
 use std::collections::HashSet;
 
 /// Message composé, et l'empreinte de ce qu'il sème. Les empreintes ne sont
 /// gravées dans le fil qu'à la fin du tour : un tour coupé resèmera.
 pub(super) struct PromptDuTour {
     pub texte: String,
+    /// Le même, quand la personne a écrit une commande.
+    pub slash: Option<SlashMessage>,
     pub consigne: Option<String>,
     pub kernel_announced: Option<Value>,
     pub kernel_user_cells: Option<u64>,
@@ -44,6 +47,22 @@ pub(super) fn contexte_vivant(msg: &Value) -> Option<&Value> {
     (msg.get("origin").and_then(Value::as_str) != Some("agent_link"))
         .then(|| msg.get("liveContext"))
         .flatten()
+}
+
+/// Un message qui commence par « / », séparé de ce qu'Atelier met autour : l'agent
+/// ne reconnaît une commande que seule, et ses arguments s'arrêtent où la personne
+/// s'est arrêtée. `debut` : où commence la demande dans le message composé.
+fn commande(msg: &Value, prompt: &str, texte: &str, debut: usize) -> Option<SlashMessage> {
+    let ecrit = texte_ecrit(msg, prompt);
+    if msg["origin"] == "agent_link" || !ecrit.trim_start().starts_with('/') {
+        return None;
+    }
+    let fin = debut + prompt.len();
+    let (avant, apres) = (&texte[..fin - ecrit.len()], &texte[fin..]);
+    Some(SlashMessage {
+        typed: ecrit.trim().to_string(),
+        added: format!("{avant}{apres}").trim().to_string(),
+    })
 }
 
 /// `en_cours` : un tour tourne déjà, le message va l'infléchir (steer).
@@ -276,15 +295,12 @@ pub(super) async fn composer(
             .and_then(|t| t.extra.get("agentContextSeededAt"))
             .is_none_or(Value::is_null);
     remise.role = needs_agent_seed;
-    let provider_prompt = if needs_agent_seed {
-        if let Some(env) = crate::agent_mcp::maybe_child_envelope(state, thread_id).await {
-            format!("{env}{provider_prompt}")
-        } else {
-            provider_prompt
-        }
+    let role = if needs_agent_seed {
+        crate::agent_mcp::maybe_child_envelope(state, thread_id).await.unwrap_or_default()
     } else {
-        provider_prompt
+        String::new()
     };
+    let provider_prompt = format!("{role}{provider_prompt}");
 
     let live_context = contexte_vivant(msg);
     let provider_prompt = match crate::live_context::block(live_context, project_root) {
@@ -293,6 +309,7 @@ pub(super) async fn composer(
     };
 
     PromptDuTour {
+        slash: commande(msg, prompt, &provider_prompt, role.len() + contexte.len()),
         texte: provider_prompt,
         consigne: consigne_courante,
         kernel_announced,

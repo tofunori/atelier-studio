@@ -57,6 +57,7 @@ pub(super) async fn placer(state: &AppState, mut envoi: Envoi) -> Vec<String> {
             &semis.texte,
         ),
         prompt: semis.texte.clone(),
+        slash: semis.slash.clone(),
         consigne: semis.consigne.clone(),
         goal: envoi.objectif(),
     };

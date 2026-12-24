@@ -268,6 +268,18 @@ pub(crate) fn image_block(path: &str, max_bytes: u64, label: &str) -> Result<Val
 /// Inputs structurés Atelier → content blocks ACP. Un input invalide échoue
 /// AVANT le prompt (jamais de drop silencieux) ; skills et mentions passent en
 /// `resource_link` file:// que l'agent résout localement.
+/// La commande que ce message demande : « /nom … ».
+pub(crate) fn command_name(message: &str) -> Option<&str> {
+    message.trim_start().strip_prefix('/')?.split(char::is_whitespace).next()
+}
+
+/// Un message qui commence par « / » sans demander de commande, un chemin par
+/// exemple. Un agent peut le jeter sans un mot (vérifié avec OpenCode) : il part
+/// derrière quelques mots.
+pub(crate) fn not_a_command(message: &str) -> String {
+    format!("User message:\n{message}")
+}
+
 pub(crate) fn build_prompt_blocks(
     prompt: &str,
     inputs: Option<&Vec<Value>>,

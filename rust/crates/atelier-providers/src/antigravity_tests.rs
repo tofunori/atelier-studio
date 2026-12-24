@@ -166,6 +166,18 @@ async fn tour_nominal_flux_usage_et_mode_pose() {
     assert_eq!(counters(&p).await["set_mode"], json!(["default"]));
 }
 
+/// Un agent qui prendrait tout « / » pour une commande ne jette plus un chemin.
+#[tokio::test]
+async fn un_chemin_ne_passe_pas_pour_une_commande() {
+    let Some(p) = fixture_provider("jette") else {
+        return;
+    };
+    let out = run(&p, "/Users/moi/figure.py que fait-il ?", Turn::default(), None, None).await;
+    assert!(out.text().contains("model="), "{:?}", out.events);
+    let out = run(&p, "/compact garde les chiffres", Turn::default(), None, None).await;
+    assert_eq!(out.text(), "commande : /compact garde les chiffres");
+}
+
 #[tokio::test]
 async fn le_process_vit_dans_un_dossier_neutre() {
     let Some(p) = fixture_provider("nominal") else {

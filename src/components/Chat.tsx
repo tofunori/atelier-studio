@@ -25,7 +25,7 @@ import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
 import { RowButton } from "./ui";
 import { providerName } from "../lib/providerName";
-import { ProviderInfo, agentIsGone, answeringAgent, providerAllowsCommand } from "../lib/providers";
+import { ProviderInfo, agentIsGone, answeringAgent, commandsFor } from "../lib/providers";
 import { effortLevelsFor } from "../lib/effortOrder";
 import { MdThreadContext } from "./chat/mdThread";
 import { PictureThumbs } from "./Pictures";
@@ -120,7 +120,9 @@ export default function Chat(p: {
   /** Research Home (plan 017) — rendu par la timeline quand threadId est null */
   home?: ResearchHomeBundle | null;
   workingSince: number | null;
-  commands: { name: string; source: string }[];
+  commands: { name: string; source: string; description?: string | null }[];
+  /** Le menu « / » s'ouvre chez cet agent. */
+  onSlashMenu?: (provider: string) => void;
   files: string[];
   recentFiles: string[];
   zoteroItems: ChatZoteroItem[];
@@ -708,24 +710,30 @@ export default function Chat(p: {
   // "/" accepté aussi en plein milieu du message (après un espace), comme "@"
   const slashMatch = /(^|\s)\/([\w:-]*)$/.exec(text);
   const atMatch = TYPED_MENTION.exec(text);
+  const slashOpen = slashMatch !== null;
+  useEffect(() => {
+    if (slashOpen) p.onSlashMenu?.(provider);
+  }, [slashOpen, provider]);
   if (slashMatch) {
     const q = slashMatch[2].toLowerCase();
     const slashBase = text.slice(0, slashMatch.index) + slashMatch[1];
-    const found = p.commands
-      .filter((command) => providerAllowsCommand(providerInfo(), command))
-      .filter((c) => c.name.toLowerCase().includes(q));
-    // Les commandes d'Atelier d'abord, qui disent ce qu'elles font, puis les
-    // compétences : la portée est un titre de groupe, pas un mot par rangée.
-    const groups = ([["atelier", "slash.section-atelier"], ["project", "slash.section-project"], ["user", "slash.section-user"]] as const)
-      .map(([scope, title]) => ({
-        section: t(title),
-        commands: found.filter((c) => (c.source === "project" || c.source === "user" ? c.source : "atelier") === scope),
-      }))
+    const agent = providerInfo();
+    const found = commandsFor(agent, p.commands).filter((c) => c.name.toLowerCase().includes(q));
+    // Les commandes d'Atelier d'abord, celles de l'agent, puis les compétences :
+    // la portée est un titre de groupe, pas un mot par rangée.
+    const titles: Record<string, string> = {
+      atelier: t("slash.section-atelier"),
+      ...(agent ? { [agent.id]: agent.label } : {}),
+      project: t("slash.section-project"),
+      user: t("slash.section-user"),
+    };
+    const groups = Object.entries(titles)
+      .map(([scope, section]) => ({ section, commands: found.filter((c) => (c.source in titles ? c.source : "atelier") === scope) }))
       .filter((group) => group.commands.length > 0);
     suggestions = groups.flatMap(({ section, commands }) => commands.map((c) => ({
       insert: `${slashBase}/${c.name} `,
       label: `/${c.name}`,
-      hint: slashCommandHint(c.name),
+      hint: slashCommandHint(c.name) ?? c.description ?? undefined,
       section: groups.length > 1 ? section : undefined,
     })));
   } else if (atMatch) {

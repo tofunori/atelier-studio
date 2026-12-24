@@ -1629,6 +1629,7 @@ export default function App() {
 
   const {
     requestCatalogWithRecovery,
+    requestAgentCommands,
     requestFileCatalogWithRecovery,
     requestGlobalRead,
     requestHistory,
@@ -2025,6 +2026,9 @@ export default function App() {
         // workingSince déjà posé par submit
         if (msg.event.kind === "started") {
           setWorkingSince((p) => p[msg.threadId] != null ? p : { ...p, [msg.threadId]: Date.now() });
+        }
+        if (msg.event.kind === "tool" && msg.event.name === "__session-cleared") {
+          setUsageByThread(({ [msg.threadId]: _cleared, ...rest }) => rest);
         }
         if (isTurnEnd(msg.event)) {
           const end: TurnEnd = msg.event;
@@ -3854,6 +3858,8 @@ export default function App() {
       const set = thread?.provider === "codex" && thread.sessionId;
       return { waits: false, run: () => !set || send({ type: "goalClear" }) };
     }
+    // Un chat pas encore commencé n'a rien à vider.
+    if (command === "/clear") return { waits: true, run: () => !thread || send({ type: "codexClear" }) };
     if (!thread) return null;
     // archive locale (pas d'appel agent)
     if (command === "/export") {
@@ -3865,10 +3871,9 @@ export default function App() {
         }),
       };
     }
-    // /clear reste natif Codex ; /compact suit la capability du provider du fil.
+    // /compact suit la capability du provider du fil.
     const codex = thread.provider === "codex";
     const capabilities = providerList.find((entry) => entry.id === thread.provider)?.capabilities;
-    if (command === "/clear" && codex) return { waits: true, run: () => send({ type: "codexClear" }) };
     if (command === "/compact" && (capabilities?.compact ?? codex)) {
       return { waits: true, run: () => send({ type: "codexCompact" }) };
     }
@@ -5084,6 +5089,7 @@ export default function App() {
           workingSince={activeId ? (workingSince[activeId] ?? null) : null}
           usage={activeId ? (usageByThread[activeId] ?? null) : null}
           commands={commands}
+          onSlashMenu={(agent) => { if (activeProject) requestAgentCommands(activeProject, agent); }}
           files={files}
           recentFiles={(diskRecents.length ? diskRecents : recentFiles.filter((file) => files.includes(file))).slice(0, 12)}
           zoteroItems={zoteroItems}

@@ -86,6 +86,25 @@ async fn update_receipt(
     }
 }
 
+/// Ce que la personne a tapé. Le message porte devant ce qu'elle y a joint, et une
+/// commande ne se reconnaît qu'à son premier mot.
+fn texte_ecrit<'a>(msg: &Value, prompt: &'a str) -> &'a str {
+    msg.get("typed")
+        .and_then(Value::as_str)
+        .filter(|ecrit| !ecrit.is_empty() && prompt.ends_with(ecrit))
+        .map_or(prompt, |ecrit| &prompt[prompt.len() - ecrit.len()..])
+}
+
+/// Un résumé ou une remise à zéro a pu emporter ce qu'Atelier avait dit à la
+/// session. Codex annonce sa compaction deux fois, au début et à la fin.
+fn refait_le_contexte(ev: &Value) -> bool {
+    match ev.get("name").and_then(Value::as_str) {
+        Some("__compacted") => ev.get("status").and_then(Value::as_str) != Some("inProgress"),
+        Some("__session-cleared") => true,
+        _ => false,
+    }
+}
+
 /// Keep runtime context when the provider uses structured image/skill inputs.
 fn enrich_structured_inputs(
     inputs: Option<Vec<Value>>,
@@ -1434,9 +1453,11 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     state.harness().suivre_l_arret(&thread_id, &arrete);
 
     // /ref : expansion après le titre (le fil garde « /ref … » comme titre,
-    // pas le prompt structuré) et avant toute instruction ambiante.
-    let prompt = match expand_ref_command(&prompt, crate::evidence::fig_selection_supports(900)) {
-        Ok(Some(expanded)) => expanded,
+    // pas le prompt structuré) et avant toute instruction ambiante. Ce qui est
+    // joint au message reste devant.
+    let ecrit = texte_ecrit(msg, &prompt);
+    let prompt = match expand_ref_command(ecrit, crate::evidence::fig_selection_supports(900)) {
+        Ok(Some(expanded)) => format!("{}{expanded}", &prompt[..prompt.len() - ecrit.len()]),
         Ok(None) => prompt,
         Err(message) => return vec![err_json(message)],
     };
@@ -1619,6 +1640,7 @@ async fn ouvrir_un_tour(
         last_turn.get("provider").and_then(Value::as_str) == Some(provider.as_str());
     let permission_mode = crate::permissions::mode_du_message(previous.as_ref(), &msg, ecrit_le);
     let provider_prompt = semis.as_ref().map(|semis| semis.texte.clone()).unwrap_or_default();
+    let slash = semis.as_ref().and_then(|semis| semis.slash.clone());
     let inputs = enrich_structured_inputs(
         msg.get("inputs").and_then(Value::as_array).cloned(),
         &prompt,
@@ -2016,9 +2038,9 @@ async fn ouvrir_un_tour(
     )
     .await;
 
-    // Compaction pendant le tour : le résumé ne garantit pas les consignes
-    // Atelier semées au premier tour (galerie, Zotero, figures, widgets, KB).
-    // Le tour suivant les renverra.
+    // Compaction ou remise à zéro pendant le tour : les consignes Atelier semées
+    // au premier tour (galerie, Zotero, figures, widgets, KB) n'y sont peut-être
+    // plus. Le tour suivant les renverra.
     let compacte = Arc::new(AtomicBool::new(false));
     let compacte_vu = Arc::clone(&compacte);
     // Le message d'origine resservira si la session à reprendre a disparu.
@@ -2036,15 +2058,13 @@ async fn ouvrir_un_tour(
         let interaction = make_interaction_relay(state2.clone(), tid.clone(), ev_tx.clone());
         let events_done = ev_tx.clone();
         let on_event: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |ev: Value| {
-            if ev.get("kind").and_then(Value::as_str) == Some("tool")
-                && ev.get("name").and_then(Value::as_str) == Some("__compacted")
-            {
+            if refait_le_contexte(&ev) {
                 compacte_vu.store(true, Ordering::SeqCst);
             }
             let _ = ev_tx.send(ev);
         });
         let session_liee = Arc::new(std::sync::Mutex::new(None::<String>));
-        let requete = |prompt, inputs, session_id: Option<String>, fork, atelier_mcp| {
+        let requete = |prompt, slash, inputs, session_id: Option<String>, fork, atelier_mcp| {
             let lier = native_session_binding(state2.clone(), tid.clone(), session_id.clone());
             let liee = Arc::clone(&session_liee);
             let cancelled_probe = Arc::clone(&cancelled_probe);
@@ -2054,6 +2074,7 @@ async fn ouvrir_un_tour(
                 turn_id: turn_id.clone(),
                 message_id: message_id.clone(),
                 prompt,
+                slash,
                 inputs,
                 project_root: project_root.clone(),
                 session_id,
@@ -2092,7 +2113,7 @@ async fn ouvrir_un_tour(
                 "detail":"Codex poursuit l'objectif.",
             }));
         }
-        let demande = requete(provider_prompt, inputs, session_id, copie, atelier_mcp);
+        let demande = requete(provider_prompt, slash, inputs, session_id, copie, atelier_mcp);
         let mut result = sans_planter(if natif { pimpl.follow(demande) } else { pimpl.send(demande) }).await;
         if result.is_session_gone() && cancelled_finish.load(Ordering::SeqCst) {
             result.error = Some("interrupted".into());
@@ -2111,7 +2132,7 @@ async fn ouvrir_un_tour(
                     folder_settings: &folder_settings,
                 };
                 let renvoi = compose::composer(&state2, &demande, Some(&fil), false).await;
-                let texte = renvoi.texte.clone();
+                let (texte, slash) = (renvoi.texte.clone(), renvoi.slash.clone());
                 *remise.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = renvoi.remise.clone();
                 semis = Some(renvoi);
                 let inputs = enrich_structured_inputs(
@@ -2124,7 +2145,7 @@ async fn ouvrir_un_tour(
                 )
                 .await;
                 session_au_depart = None;
-                result = sans_planter(pimpl.send(requete(texte, inputs, None, None, mcp))).await;
+                result = sans_planter(pimpl.send(requete(texte, slash, inputs, None, None, mcp))).await;
             }
         }
         events_done.close();

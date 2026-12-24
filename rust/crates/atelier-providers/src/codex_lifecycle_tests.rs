@@ -499,7 +499,7 @@ async fn une_conversation_perdue_est_signalee_sans_echec_affiche() {
 }
 
 fn steer(prompt: &str) -> SteerRequest {
-    SteerRequest { thread_id: "ui".into(), message_id: "m2".into(), prompt: prompt.into(), inputs: None, consigne: None, goal: None }
+    SteerRequest { thread_id: "ui".into(), message_id: "m2".into(), prompt: prompt.into(), ..Default::default() }
 }
 
 /// Codex a donné son identifiant au tour : un message peut le viser.
@@ -909,7 +909,7 @@ async fn un_message_pendant_un_objectif_vise_le_tour_natif_qui_suit() {
     let p = provider.clone();
     let send = tokio::spawn(async move { p.send(req).await });
     attends("la suite", || textes(&events).len() == 2).await;
-    let message = SteerRequest { thread_id: "ui".into(), message_id: "m".into(), prompt: "précision".into(), inputs: None, consigne: None, goal: None };
+    let message = SteerRequest { thread_id: "ui".into(), message_id: "m".into(), prompt: "précision".into(), ..Default::default() };
     assert_eq!(provider.steer(&message).await, SteerOutcome::Taken);
     let steer = fake.requests().into_iter().find(|r| r["method"] == "turn/steer").unwrap();
     assert_eq!(steer["params"]["expectedTurnId"], "suite");
@@ -1257,7 +1257,7 @@ async fn un_message_pris_en_route_fixe_aussi_son_objectif() {
     let req = request(events.clone(), Arc::default(), cancelled.clone());
     let p = provider.clone();
     let send = tokio::spawn(async move { p.send(req).await });
-    let message = SteerRequest { thread_id: "ui".into(), message_id: "m".into(), prompt: "autre chose".into(), inputs: None, consigne: None, goal: Some("autre chose".into()) };
+    let message = SteerRequest { thread_id: "ui".into(), message_id: "m".into(), prompt: "autre chose".into(), goal: Some("autre chose".into()), ..Default::default() };
     let ailleurs = SteerRequest { thread_id: "absent".into(), ..message.clone() };
     assert_eq!(provider.steer(&ailleurs).await, SteerOutcome::NoTurn);
     attends("la suite", || textes(&events).len() == 2).await;

@@ -14,8 +14,8 @@ pub(super) struct Cloture<'a> {
     /// Dernière session que ce tour a lue ou inscrite dans la fiche.
     pub session_connue: Option<String>,
     pub succeeded: bool,
-    /// L'agent a compacté sa conversation pendant le tour : ce qui avait été
-    /// semé n'y est peut-être plus.
+    /// L'agent a compacté ou vidé sa conversation pendant le tour : ce qui avait
+    /// été semé n'y est peut-être plus.
     pub compacte: bool,
     /// `None` : rien ne lui a été remis. L'agent travaillait de lui-même, ou
     /// n'a jamais lu le message.

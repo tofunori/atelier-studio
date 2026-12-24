@@ -19,7 +19,7 @@
 use crate::agent_groups;
 use crate::failure_text::{exited, no_reply, not_started, LastWords};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -215,6 +215,9 @@ pub struct AcpServer {
     /// Variables d'environnement retirées du process enfant (ex. une clé API
     /// qui ferait facturer l'API au lieu de l'abonnement).
     env_removed: Vec<&'static str>,
+    /// sessionId → les commandes « / » que l'agent y comprend. Il les annonce
+    /// souvent avant que la session ait un tour, donc un handler.
+    commands: Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>,
     /// Tours qui comptent sur ce process, dès leur préparation.
     tours: Arc<AtomicUsize>,
     /// Délai laissé à l'agent pour obéir au Stop.
@@ -239,6 +242,11 @@ fn fallback_reply_body(method: &str) -> Value {
     } else {
         json!({"error": {"code": -32601, "message": format!("Method not found: {method}")}})
     }
+}
+
+fn announced_commands(update: &Value) -> Option<HashSet<String>> {
+    let commands = update["availableCommands"].as_array()?;
+    Some(commands.iter().filter_map(|command| command["name"].as_str()).map(str::to_string).collect())
 }
 
 // Dropping a caller while a frame is partially written invalidates the stream too.
@@ -314,6 +322,7 @@ impl AcpServer {
             default_server_handler: Arc::new(std::sync::Mutex::new(None)),
             init_timeout_ms: 10_000,
             env_removed: Vec::new(),
+            commands: Arc::default(),
             tours: Arc::new(AtomicUsize::new(0)),
             stop_patience: Duration::from_secs(10),
         }
@@ -456,6 +465,8 @@ impl AcpServer {
         let inner_for_disp = Arc::clone(&self.inner);
         let default_handler = Arc::clone(&self.default_server_handler);
         let init_cache_for_disp = Arc::clone(&self.init_cache);
+        let commands = Arc::clone(&self.commands);
+        commands.lock().unwrap().clear();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -542,6 +553,9 @@ impl AcpServer {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if !sid.is_empty() {
+                        if let Some(names) = announced_commands(&params["update"]) {
+                            commands.lock().unwrap().insert(sid.to_string(), names);
+                        }
                         let handler = inn.handlers.get(sid).cloned();
                         drop(g);
                         if let Some(h) = handler {
@@ -647,6 +661,11 @@ impl AcpServer {
         }) else { return };
         let msg = json!({"jsonrpc":"2.0", "method":method, "params":params});
         write_frame(&self.inner, generation, &writer, &msg, Duration::from_secs(2)).await;
+    }
+
+    /// Cette session comprend-elle `/name` ? `None` : l'agent ne l'a pas dit.
+    pub(crate) fn understands(&self, session_id: &str, name: &str) -> Option<bool> {
+        self.commands.lock().unwrap().get(session_id).map(|names| names.contains(name))
     }
 
     pub async fn set_session_handler(&self, session_id: &str, h: SessionUpdateHandler) {
@@ -902,6 +921,35 @@ require("readline").createInterface({ input: process.stdin }).on("line", (l) => 
     result: { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: vu ? "vu" : "absent" } } }) + "\n");
 });"#;
         Some((node, vec!["-e".into(), script.into(), mode.into()]))
+    }
+
+    /// Les commandes d'une session s'annoncent dès son ouverture, avant qu'un
+    /// tour l'écoute : elles se retiennent, jusqu'au départ de l'agent.
+    #[tokio::test]
+    async fn les_commandes_annoncees_avant_un_tour_se_retiennent() {
+        let Some(node) = node_bin() else { return };
+        let script = r#"
+const write = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "session/new") {
+    const update = { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] };
+    write({ method: "session/update", params: { sessionId: "s1", update } });
+  }
+  write({ id: m.id, result: { protocolVersion: 1 } });
+});"#;
+        let args = ["-e".into(), script.into()];
+        let server = AcpServer::new("test-annonce");
+        server.ensure(&node, &args, init_params()).await.unwrap();
+        assert_eq!(server.understands("s1", "compact"), None, "rien d'annoncé encore");
+        server.request("session/new", json!({}), Some(5_000)).await.unwrap();
+        assert_eq!(server.understands("s1", "compact"), Some(true));
+        assert_eq!(server.understands("s1", "Users"), Some(false));
+        assert_eq!(server.understands("s2", "compact"), None);
+        server.shutdown().await;
+        server.ensure(&node, &args, init_params()).await.unwrap();
+        assert_eq!(server.understands("s1", "compact"), None, "l'agent d'avant est parti");
+        server.shutdown().await;
     }
 
     /// Un agent prévenu ferme ses commandes, qui vivent hors de son groupe.

@@ -19,6 +19,11 @@ pub struct TurnCtx {
     /// Pourquoi le modèle n'a pas servi la dernière requête, tant que rien
     /// n'est venu depuis.
     pub(crate) trouble: Option<String>,
+    /// Le message où l'agent résume la conversation pour lui-même. OpenCode
+    /// l'envoie comme une réponse.
+    pub(crate) summary: Option<String>,
+    /// Il est en train de l'écrire.
+    pub(crate) compacting: bool,
 }
 
 pub(crate) fn text_of(update: &Value) -> String {
@@ -54,6 +59,10 @@ pub(crate) fn todos_event(update: &Value) -> Value {
 /// d'erreur : le CLI évolue sans prévenir).
 pub fn map_session_update(update: &Value, ctx: &mut TurnCtx) -> Vec<Value> {
     match update.get("sessionUpdate").and_then(|v| v.as_str()) {
+        Some("agent_thought_chunk") if ctx.compacting => vec![],
+        Some("agent_message_chunk") if ctx.summary.is_some() && update["messageId"].as_str() == ctx.summary.as_deref() => {
+            vec![]
+        }
         Some("agent_thought_chunk") => {
             vec![json!({"kind": "thinking_delta", "text": text_of(update)})]
         }

@@ -6,6 +6,7 @@ use crate::acp_rpc::{AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdate
 use crate::acp_session::{self, Ouverture};
 use crate::cut::{Cut, Resume};
 use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
+use crate::opencode_commands;
 use crate::opencode_parse::parse_opencode_jsonl;
 use crate::opencode_server::{free_port, Heard, LocalServer};
 use crate::opencode_session;
@@ -600,6 +601,8 @@ impl OpenCodeProvider {
         req.lier_session(&sid).await?;
         self.align_model(&sid, req.model.as_deref()).await;
         // req.effort : pas d'équivalent ACP (décision 3 du plan 045) — ignoré.
+        let server = self.local_server().await;
+        let text = opencode_commands::text(server.as_ref(), &sid, cwd, req).await;
 
         let state = Arc::new(StdMutex::new((
             TurnCtx::default(),
@@ -624,7 +627,7 @@ impl OpenCodeProvider {
             .lock()
             .await
             .insert(req.thread_id.clone(), sid.clone());
-        let listening = match self.local_server().await {
+        let listening = match &server {
             Some(server) => {
                 let state = Arc::clone(&state);
                 let heard = move |heard: Heard| {
@@ -644,7 +647,7 @@ impl OpenCodeProvider {
         let fin = acp_session::prompt(
             &self.acp,
             &sid,
-            json!([{"type": "text", "text": req.prompt}]),
+            json!([{"type": "text", "text": text}]),
             self.idle,
             &activity,
             &*req.is_cancelled,
@@ -941,6 +944,19 @@ impl Provider for OpenCodeProvider {
             value: value.clone(),
         });
         Some(value)
+    }
+
+    async fn native_commands(&self, project_root: &str, start: bool) -> Vec<Value> {
+        if start {
+            if let Err(error) = self.start().await {
+                eprintln!("[opencode] commandes : {error}");
+            }
+        }
+        let Some(server) = self.local_server().await else { return Vec::new() };
+        opencode_commands::list(&server, project_root).await.unwrap_or_else(|error| {
+            eprintln!("[opencode] commandes : {error}");
+            Vec::new()
+        })
     }
 
     async fn invalidate_models(&self) {

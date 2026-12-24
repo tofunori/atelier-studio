@@ -33,7 +33,7 @@ pub(crate) async fn emit_native(state: &AppState, thread_id: &str, mut event: Va
 
 /// Ce chat n'a plus d'objectif.
 pub(crate) async fn retirer(state: &AppState, thread_id: &str) {
-    emit(state, thread_id, serde_json::json!({"kind":"goal", "cleared":true, "goal":null})).await;
+    emit_native(state, thread_id, serde_json::json!({"kind":"goal", "cleared":true, "goal":null})).await;
 }
 
 /// Ouvrir une conversation relit son objectif, et Codex redit à chaque message

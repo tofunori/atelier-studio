@@ -591,6 +591,8 @@ export type SendOptions = {
   discussionDocument?: string;
   provider: string;
   prompt: string;
+  /** La commande tapée, à la fin de `prompt`, quand il porte autre chose qu'elle. */
+  typed?: string;
   /** Objectif Codex que ce message fixe : posé quand l'agent a pris le message. */
   goal?: string;
   inputs?: (
@@ -695,4 +697,4 @@ export function requestFileCatalog(ws: WebSocket, projectRoot: string) {
   ws.send(JSON.stringify({ type: "listFiles", projectRoot }));
 }
 
-export type Command = { name: string; source: string; path?: string };
+export type Command = { name: string; source: string; path?: string; description?: string | null };

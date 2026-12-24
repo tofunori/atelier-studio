@@ -62,7 +62,6 @@ export type ProviderInfo = {
 
 const NATIVE_COMMAND_CAPABILITY: Partial<Record<string, keyof ProviderCapabilities>> = {
   goal: "goals",
-  clear: "compact",
   compact: "compact",
   review: "review",
   permissions: "permissions",
@@ -70,18 +69,29 @@ const NATIVE_COMMAND_CAPABILITY: Partial<Record<string, keyof ProviderCapabiliti
   plugins: "plugins",
 };
 
-/** Les commandes natives et skills proposés suivent le provider sélectionné.
- * Une capability absente d'un catalogue moderne signifie « non supporté »;
+/** Exécutées par l'agent lui-même : le menu les montre quand il les annonce. */
+const AGENT_COMMANDS = new Set(["context", "loop"]);
+
+/** Une capability absente d'un catalogue moderne signifie « non supporté »;
  * l'absence du bloc capabilities entier conserve la compatibilité legacy. */
-export function providerAllowsCommand(
-  info: ProviderInfo | undefined,
-  command: { name: string; source: string },
-): boolean {
-  const capabilities = info?.capabilities;
+function providerAllowsCommand({ id, capabilities }: ProviderInfo, { name, source }: { name: string; source: string }): boolean {
   if (!capabilities) return true;
-  if (command.source !== "builtin") return capabilities.skills !== false;
-  const capability = NATIVE_COMMAND_CAPABILITY[command.name.toLowerCase()];
-  return capability == null || capabilities[capability] === true;
+  if (source === "project" || source === "user") return capabilities.skills !== false;
+  if (source !== "builtin") return source === "atelier" || source === id;
+  const capability = NATIVE_COMMAND_CAPABILITY[name.toLowerCase()];
+  return capability ? capabilities[capability] === true : !AGENT_COMMANDS.has(name);
+}
+
+/** Ce que le menu « / » propose chez cet agent : les commandes d'Atelier qu'il
+ * permet, les siennes, et les compétences du disque s'il sait les lire. Un même
+ * nom peut venir de deux endroits : le premier qui vaut l'emporte. */
+export function commandsFor<T extends { name: string; source: string }>(info: ProviderInfo | undefined, commands: T[]): T[] {
+  const names = new Set<string>();
+  return commands.filter((command) => {
+    if (names.has(command.name) || (info && !providerAllowsCommand(info, command))) return false;
+    names.add(command.name);
+    return true;
+  });
 }
 
 /** Providers du picker : ordre des réglages, masqués filtrés — mais le

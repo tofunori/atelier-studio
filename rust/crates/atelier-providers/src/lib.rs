@@ -39,6 +39,7 @@ mod images;
 mod kimi;
 mod kimi_map;
 mod opencode;
+mod opencode_commands;
 mod opencode_parse;
 mod opencode_server;
 mod opencode_session;
@@ -85,6 +86,6 @@ pub use tool_output::{bounded_input, readable as readable_output, ToolOutput};
 pub use traits::{
     AtelierMcpLaunch, CommitMessageDetails, RestrictionMcp, RestrictionSkills, InteractionFn, PermissionGrants, Provider, ProviderCaps, ReviewError,
     ReviewAccess, ReviewAnnotations, ReviewRequest, ReviewResponse, RewriteOptions,
-    SendRequest, SendResult, SessionBindingFn, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_READONLY_ENV,
+    SendRequest, SendResult, SessionBindingFn, SlashMessage, SteerOutcome, SteerRequest, REVIEW_ANNOTATIONS_READONLY_ENV,
     REVIEW_ANNOTATIONS_SERVER, REVIEW_ANNOTATION_TOOLS, REVIEW_READ_TOOLS,
 };

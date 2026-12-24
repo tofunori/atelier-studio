@@ -172,6 +172,29 @@ describe("composer — caractérisation", () => {
     ]);
   });
 
+  it("« / » demande ses commandes à l'agent, une fois par ouverture, et les range sous son nom", () => {
+    const onSlashMenu = vi.fn();
+    renderUi(<Chat {...chatProps({
+      onSlashMenu, threadProvider: "opencode",
+      defaults: { defaultProvider: "opencode", defaultModel: {}, defaultEffort: {}, defaultPermissionMode: "bypassPermissions" },
+      providers: [makeProviderInfo({ id: "opencode", label: "OpenCode", capabilities: makeCapabilities({ compact: false, skills: false }) })],
+      commands: [
+        { name: "clear", source: "builtin" }, { name: "essai", source: "project" },
+        { name: "compact", source: "opencode" }, { name: "essai", source: "opencode", description: "Un essai" },
+      ],
+    })} />);
+    expect(onSlashMenu).not.toHaveBeenCalled();
+    fireEvent.change(ta(), { target: { value: "/" } });
+    expect([...document.querySelectorAll(".suggest > li")].map((row) => row.textContent)).toEqual([
+      "Commands", "/clearStart again with an empty context", "OpenCode", "/compactSummarize the chat to free up context", "/essaiUn essai",
+    ]);
+    fireEvent.change(ta(), { target: { value: "/es" } });
+    expect(onSlashMenu.mock.calls).toEqual([["opencode"]]);
+    fireEvent.change(ta(), { target: { value: "" } });
+    fireEvent.change(ta(), { target: { value: "/" } });
+    expect(onSlashMenu).toHaveBeenCalledTimes(2);
+  });
+
   it("@Agent apparaît avant les références et s'insère au clavier", () => {
     const onSubmit = vi.fn();
     renderUi(<Chat {...chatProps({

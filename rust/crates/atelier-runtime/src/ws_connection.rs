@@ -149,7 +149,8 @@ where
             // It still uses bounded read slots and never blocks sends or controls.
             "listPlugins" | "listCodexApps" => deadline.saturating_mul(3),
             "ragdocSearch" | "kbRagdocPage" | "articleList" | "ragdocStatus" | "ragdocZotero" | "articleReview" => Duration::from_secs(135),
-            "getHistory" | "getAgentHistory" | "narvalSnapshot" | "narvalReadText"
+            // `listCommands` met parfois l'agent en route pour lui demander les siennes.
+            "getHistory" | "getAgentHistory" | "narvalSnapshot" | "narvalReadText" | "listCommands"
             | "computeSnapshot" | "computeReadLog" => deadline.saturating_mul(2),
             _ => deadline,
         };

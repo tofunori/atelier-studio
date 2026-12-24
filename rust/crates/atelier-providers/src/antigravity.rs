@@ -25,9 +25,9 @@ use crate::acp_rpc::{
     AcpInitializeResult, AcpRpcError, AcpServer, ServerRequestHandler, SessionUpdateHandler,
 };
 use crate::acp_session::{
-    self, find_config_option_by, has_image_block, iso8601_to_epoch_ms, option_values,
-    permission_outcome, remember_config_snapshot, set_session_mode, ConfigCache, Echec, Ouverture,
-    SessionBook, SessionModes,
+    self, command_name, find_config_option_by, has_image_block, iso8601_to_epoch_ms, not_a_command,
+    option_values, permission_outcome, remember_config_snapshot, set_session_mode, ConfigCache, Echec,
+    Ouverture, SessionBook, SessionModes,
 };
 use crate::acp_tools::{native_name, tool_input};
 use crate::antigravity_map::{close_orphan_questions, map_agy_session_update, ASK_QUESTION};
@@ -101,8 +101,6 @@ pub struct AntigravityProvider {
     state: StdMutex<SessionBook>,
     config: ConfigCache,
     modes: Modes,
-    /// sessionId → dernier catalogue de commandes (`available_commands_update`).
-    commands: Arc<StdMutex<HashMap<String, Value>>>,
     /// thread_id → tour en cours (Stop, cadenas).
     active_turns: StdMutex<HashMap<String, Arc<Droits>>>,
     idle: Duration,
@@ -130,7 +128,6 @@ impl AntigravityProvider {
             state: StdMutex::new(SessionBook::default()),
             config: Arc::new(StdMutex::new(HashMap::new())),
             modes: Arc::new(StdMutex::new(HashMap::new())),
-            commands: Arc::new(StdMutex::new(HashMap::new())),
             active_turns: StdMutex::new(HashMap::new()),
             idle: crate::turn_idle::idle_from_env(),
             catalog: StdMutex::new(None),
@@ -748,7 +745,6 @@ impl AntigravityProvider {
         if self.state.lock().unwrap().reset_if_respawned(generation) {
             self.config.lock().unwrap().clear();
             self.modes.lock().unwrap().clear();
-            self.commands.lock().unwrap().clear();
         }
     }
 
@@ -1013,7 +1009,7 @@ impl AntigravityProvider {
         let _tour = self.acp.tour();
         let init = self.ensure_ready().await?;
 
-        let prompt_blocks = build_prompt_blocks(req)?;
+        let mut prompt_blocks = build_prompt_blocks(req)?;
         if has_image_block(&prompt_blocks)
             && init
                 .agent_capabilities
@@ -1030,6 +1026,10 @@ impl AntigravityProvider {
         };
         req.lier_session(&sid).await?;
         self.align_session(&sid, req).await?;
+        let first = prompt_blocks[0]["text"].as_str().unwrap_or("");
+        if command_name(first).is_some_and(|name| self.acp.understands(&sid, name) == Some(false)) {
+            prompt_blocks[0]["text"] = json!(not_a_command(first));
+        }
 
         let state = Arc::new(StdMutex::new((
             TurnCtx::default(),
@@ -1038,7 +1038,6 @@ impl AntigravityProvider {
         let handler_state = Arc::clone(&state);
         let config_cache = Arc::clone(&self.config);
         let modes_cache = Arc::clone(&self.modes);
-        let commands_cache = Arc::clone(&self.commands);
         let sid_for_handler = sid.clone();
         let activity = crate::turn_idle::TurnActivity::new();
         let handler_activity = activity.clone();
@@ -1056,14 +1055,6 @@ impl AntigravityProvider {
                 Some("current_mode_update") => {
                     if let Some(m) = modes_cache.lock().unwrap().get_mut(&sid_for_handler) {
                         m.apply_update(update);
-                    }
-                }
-                Some("available_commands_update") => {
-                    if let Some(cmds) = update.get("availableCommands").filter(|c| c.is_array()) {
-                        commands_cache
-                            .lock()
-                            .unwrap()
-                            .insert(sid_for_handler.clone(), cmds.clone());
                     }
                 }
                 _ => {}

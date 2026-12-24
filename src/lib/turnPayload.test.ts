@@ -205,6 +205,20 @@ describe("outgoingTurn", () => {
     });
   });
 
+  it("une commande reste reconnaissable à côté de ce qui l'accompagne", () => {
+    const typed = (over: Partial<QueuedTurn>) => outgoingTurn({
+      turn: turn(over), target, mode: "steer", capabilities: undefined, pluginSkills: [], commands: [], kb: null,
+    }).payload.typed;
+    const notes = buildAnnotationBlock([{ text: "seuil", kind: "an", note: "à quelle altitude ?" }]);
+    expect(typed({ prompt: "/essai un  deux", attachments: [paste] })).toBe("/essai un  deux");
+    expect(typed({ prompt: `${notes}\n\n/essai un` })).toBe("/essai un");
+    // Seule, elle est tout le message.
+    expect(typed({ prompt: "/essai un" })).toBeUndefined();
+    expect(typed({ prompt: "regarde /essai", attachments: [paste] })).toBeUndefined();
+    // L'objectif Codex part à part, sans sa commande.
+    expect(typed({ provider: "codex", prompt: "/goal finir", attachments: [paste] })).toBeUndefined();
+  });
+
   it("chez un autre agent, `/goal` reste sa propre commande", () => {
     const { payload } = outgoingTurn({
       turn: turn({ prompt: "/goal finir la figure 2" }),

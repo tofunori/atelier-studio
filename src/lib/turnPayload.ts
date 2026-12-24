@@ -172,6 +172,16 @@ export function providerTurnOptions(turn: {
   };
 }
 
+/** Ce qui a été tapé, sans le bloc des passages annotés. */
+const typedPart = (text: string) => parseAnnotationBlock(text)?.tail ?? text;
+
+/** « /essai alpha », quand le message porte aussi une pièce jointe ou un passage
+ *  annoté : l'agent ne reconnaît une commande que seule. */
+function typedCommand(prompt: string, sent: string): string | null {
+  const typed = typedPart(prompt.trimStart());
+  return typed.startsWith("/") && typed !== sent && sent.endsWith(typed) ? typed : null;
+}
+
 /** Un message prêt à partir, tapé à l'instant ou sorti de la file : la bulle
  *  montrée et la charge utile qui lui correspond, construites ensemble. */
 export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabilities, pluginSkills, commands, kb }: {
@@ -191,6 +201,7 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
   const subject = subjectOf(shown, attachments);
   const goal = turn.provider === "codex" ? goalInPrompt(turn.prompt) : null;
   const fullPrompt = promptWithAttachments(goal?.prompt ?? turn.prompt, attachments);
+  const typed = typedCommand(turn.prompt, fullPrompt);
   const imagePaths = localImagePathsForAttachments(attachments, target.projectRoot);
   // skillsAttach (kimi) : /nom du catalogue ⇒ SKILL.md joint + consigne
   const catalogSkill = capabilities?.skillsAttach === true ? catalogSkillForPrompt(shown, commands) : null;
@@ -214,6 +225,7 @@ export function outgoingTurn({ turn, target, mode, handoffFromThreadId, capabili
     ...(target.discussionDocument ? { discussionDocument: target.discussionDocument } : {}),
     provider: turn.provider,
     prompt: fullPrompt,
+    ...(typed ? { typed } : {}),
     ...(goal ? { goal: goal.objective } : {}),
     clientMessageId: turn.id,
     writtenAt: turn.createdAt,
@@ -262,7 +274,7 @@ export function parseGoalCommand(prompt: string): { arg: string; isClear: boolea
  *  que l'agent lit, passages annotés compris. `null` : tout autre message. */
 export function goalInPrompt(prompt: string): { objective: string; prompt: string } | null {
   const text = prompt.trim();
-  const typed = parseAnnotationBlock(text)?.tail ?? text;
+  const typed = typedPart(text);
   const goal = parseGoalCommand(typed);
   if (!goal?.arg || goal.isClear) return null;
   return { objective: goal.arg, prompt: `${text.slice(0, text.length - typed.length)}${goal.arg}` };

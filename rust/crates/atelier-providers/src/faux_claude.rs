@@ -130,5 +130,5 @@ pub(crate) fn choix(option: &'static str) -> Reponse {
 }
 
 pub(crate) fn message(etapes: Value) -> SteerRequest {
-    SteerRequest { thread_id: "chat".into(), message_id: String::new(), prompt: etapes.to_string(), inputs: None, consigne: None, goal: None }
+    SteerRequest { thread_id: "chat".into(), prompt: etapes.to_string(), ..Default::default() }
 }

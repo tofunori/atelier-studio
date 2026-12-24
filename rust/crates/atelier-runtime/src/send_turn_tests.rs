@@ -240,6 +240,20 @@ impl Provider for Scripte {
         let ou = self.arret.lock().unwrap().as_ref().map_or(Ok(None), |ou| ou());
         Box::pin(async move { ou })
     }
+    /// Il ne dit ses commandes qu'une fois en route.
+    fn native_commands<'a, 'c, 'b>(
+        &'a self,
+        _projet: &'c str,
+        en_route: bool,
+    ) -> Pin<Box<dyn Future<Output = Vec<Value>> + Send + 'b>>
+    where
+        'a: 'b,
+        'c: 'b,
+        Self: 'b,
+    {
+        let menu = [json!({"name":"compact"}), json!({"name":"essai", "description":"Un essai"})];
+        Box::pin(async move { menu.into_iter().filter(|_| en_route).collect() })
+    }
     fn native_command<'a, 'c, 'b>(
         &'a self,
         nom: &'c str,
@@ -288,6 +302,8 @@ fn banc_de(agent: &str, scenario: impl Fn(usize, SendRequest) -> Tour + Send + S
     (banc, recus)
 }
 
+#[path = "send_commandes_tests.rs"]
+mod commandes;
 #[path = "send_permission_tests.rs"]
 mod permissions;
 #[path = "send_retour_tests.rs"]
