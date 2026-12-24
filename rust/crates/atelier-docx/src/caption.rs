@@ -34,6 +34,17 @@ pub struct Legend {
     pub auto: bool,
 }
 
+impl Legend {
+    /// Les derniers chiffres de son numéro, ceux qui comptent, dans le texte du
+    /// paragraphe.
+    pub(crate) fn digits(&self) -> Range<usize> {
+        let c: Vec<char> = self.number.chars().collect();
+        let end = c.iter().rposition(char::is_ascii_digit).map_or(0, |k| k + 1);
+        let start = c[..end].iter().rposition(|x| !x.is_ascii_digit()).map_or(0, |k| k + 1);
+        self.at + start..self.at + end
+    }
+}
+
 /// Les mots qui annoncent un numéro (`true` : au pluriel), les plus longs
 /// d'abord quand l'un commence l'autre.
 const WORDS: [(Kind, bool, &str); 27] = [
@@ -145,6 +156,40 @@ pub(crate) fn kind_of(series: &str) -> Option<Kind> {
     let c: Vec<char> = series.replace('_', " ").chars().collect();
     let named = (0..c.len()).filter(|i| *i == 0 || !c[*i - 1].is_alphabetic()).find_map(|i| word_at(&c, i)).map(|(k, ..)| k);
     named.or_else(|| ["eq", "éq"].contains(&series.to_lowercase().as_str()).then_some(Kind::Equation))
+}
+
+/// L'étiquette du champ `SEQ` qui tient les numéros de `label` : celle de Word,
+/// `Figure` pour « Fig. 2 », et les mots ou le préfixe qui en font une suite à
+/// part, `Extended_Data_Figure` ou `Tableau_S` (« Tableau S2 »).
+pub(crate) fn series(label: &str, prefix: &str) -> String {
+    let c: Vec<char> = label.chars().collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut i = blank(&c, 0);
+    while i < c.len() {
+        let end = match word_at(&c, i) {
+            Some((kind, _, end)) => {
+                let said: String = c[i..end].iter().flat_map(|x| x.to_lowercase()).collect();
+                words.push(match kind {
+                    Kind::Table if said.starts_with("tableau") => "Tableau",
+                    Kind::Table => "Table",
+                    Kind::Equation if said.starts_with('é') => "Équation",
+                    Kind::Equation => "Equation",
+                    _ => "Figure",
+                }
+                .into());
+                end
+            }
+            None => {
+                let end = i + c[i..].iter().take_while(|x| !x.is_whitespace()).count();
+                words.push(c[i..end].iter().filter(|x| x.is_alphanumeric()).collect());
+                end
+            }
+        };
+        i = blank(&c, end).max(i + 1);
+    }
+    words.extend(prefix.split(|x: char| !x.is_alphanumeric()).map(str::to_string));
+    words.retain(|w| !w.is_empty());
+    words.join("_").chars().take(40).collect()
 }
 
 /// Le mot qui annonce un numéro à la position `i` : ce qu'il nomme, s'il est au
@@ -312,5 +357,8 @@ mod tests {
         }
         assert_eq!(read("Une phrase bien plus longue qu'un mot de légende [3] suit.", "Figure"), None);
         assert_eq!([kind_of("Tableau_annexe"), kind_of("Eq"), kind_of("Extended_Data_Figure"), kind_of("Carte")], [Some(Kind::Table), Some(Kind::Equation), Some(Kind::Figure), None]);
+        for (label, prefix, want) in [("Fig.", "", "Figure"), ("TABLEAU", "S", "Tableau_S"), ("Table", "2.", "Table_2"), ("Extended Data Fig.", "", "Extended_Data_Figure"), ("Figure supplémentaire", "A-", "Figure_supplémentaire_A"), ("Carte", "", "Carte"), ("Éq.", "", "Équation")] {
+            assert_eq!(series(label, prefix), want);
+        }
     }
 }

@@ -15,7 +15,7 @@ use crate::model::{DocModel, Segment};
 use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
-use crate::{Docx, Result, Signature, comments, edit, equation, err, link, recount, structure};
+use crate::{Docx, Result, Signature, caption_edit, comments, edit, equation, err, link, recount, structure};
 use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -154,6 +154,9 @@ pub enum Op {
     /// au-dessus et au-dessous, devant ou derrière ; et sa place. Une figure
     /// garde sa légende avec elle. Jamais en suivi, comme dans Word.
     WrapImage { paragraph: String, index: usize, #[serde(flatten)] ask: Wrap },
+    /// Légende neuve, « Figure 2. », sous une image ou au-dessus du tableau de
+    /// `paragraph`. Son numéro et ceux d'après suivent.
+    InsertCaption { paragraph: String, #[serde(flatten)] ask: caption_edit::Ask },
     /// Texte de remplacement de la `index`-ième figure (hors suivi).
     SetImageAlt { paragraph: String, index: usize, alt: String },
     /// Corrige la `index`-ième équation (depuis 0) du paragraphe d'après son
@@ -228,6 +231,7 @@ impl Op {
             Op::MoveTable { .. } => "déplacement de tableau",
             Op::ResizeImage { .. } => "taille d'image",
             Op::WrapImage { .. } => "habillage d'image",
+            Op::InsertCaption { .. } => "légende",
             Op::SetImageAlt { .. } => "texte de remplacement",
             Op::ReplaceMath { .. } | Op::InsertMath { .. } => "équation",
             Op::MoveMath { .. } => "déplacement d'équation",
@@ -453,6 +457,7 @@ pub(crate) fn play(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> 
         Op::MoveTable { paragraph, to, after } => crate::table_move::move_table(docx, paragraph, to, *after, tracked, sig)?,
         Op::ResizeImage { paragraph, index, width } => crate::figure::resize(docx, paragraph, *index, *width)?,
         Op::WrapImage { paragraph, index, ask } => float::wrap(docx, paragraph, *index, ask, tracked, sig)?,
+        Op::InsertCaption { paragraph, ask } => caption_edit::insert(docx, paragraph, ask, tracked, sig)?,
         Op::SetImageAlt { paragraph, index, alt } => crate::figure::set_alt(docx, paragraph, *index, alt)?,
         Op::ReplaceMath { paragraph, index, latex, display } => json!(equation::replace(docx, paragraph, *index, latex, *display, tracked, sig)?),
         Op::InsertMath { paragraph, at, latex, display, over } => {

@@ -860,7 +860,13 @@ pub fn mark_rev<'a, 'i>(p: Node<'a, 'i>) -> Option<(RevKind, u32, Node<'a, 'i>)>
 /// Mise en forme de la marque de paragraphe (`w:pPr/w:rPr`), en XML et sans
 /// ses suivis : Word la donne à la frappe d'un paragraphe vide.
 pub(crate) fn mark_rpr(src: &str, p: Node) -> String {
-    let Some(rpr) = w_child(p, "pPr").and_then(|n| w_child(n, "rPr")) else { return String::new() };
+    w_child(p, "pPr").map(|n| plain_rpr(src, n)).unwrap_or_default()
+}
+
+/// Le `w:rPr` de `n`, un run ou les propriétés d'un paragraphe, sans ses suivis ;
+/// vide s'il n'y reste rien.
+pub(crate) fn plain_rpr(src: &str, n: Node) -> String {
+    let Some(rpr) = w_child(n, "rPr") else { return String::new() };
     let kids: String = rpr.children().filter(|n| n.is_element() && RevKind::of(*n).is_none() && !is_w(*n, "rPrChange")).map(|n| &src[n.range()]).collect();
     if kids.is_empty() { kids } else { format!("<w:rPr>{kids}</w:rPr>") }
 }
