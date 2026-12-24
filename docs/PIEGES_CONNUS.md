@@ -1345,6 +1345,17 @@ viennent de la dernière compilation.
   `keyup` s'écoutent sur le document.
 - Rien ne s'ouvre bouton tenu, ni sur la clé qu'on écrit (elle a sa liste de suggestions).
 
+**La souris qui s'en va**
+- Ne jamais refaire le texte sous la souris. Quand l'élément qu'elle touche est remplacé,
+  WebKit n'envoie ni `mouseout` ni `mouseleave` si elle part ensuite d'un coup, au pied de
+  la page ou hors du cadre ; Chromium les envoie. La clé se soulignait par une marque de
+  CodeMirror, donc dans un `<span>` neuf, et la fiche restait à l'écran. Le trait est
+  maintenant un calque (`layer`) posé sur le texte, un par ligne de l'écran.
+- CodeMirror n'abandonne une fiche en préparation qu'au `mousemove`, pas au `mouseleave` :
+  après l'attente, on regarde si la souris est encore là (`pointer`).
+- La fiche naît hors de l'écran, le temps d'être mesurée : un essai attend de la voir
+  (`toBeInViewport`) avant de lire sa place.
+
 **Lire du LaTeX avec des expressions partagées**
 - `matchAll` part du `lastIndex` de l'expression. Une expression `g` du module qui sert
   aussi à `exec` se remet à 0 avant, ou elle saute les premières occurrences une fois sur
@@ -1359,7 +1370,7 @@ couleur, `overflow` à deux valeurs. Écrire les propriétés longues, sinon la 
 sans un mot sur le macOS le plus ancien qu'on accepte.
 
 Pour vérifier : `reference_keys.test.mts`, `reference_preview.test.mts`,
-`latex_hover.spec.ts` (vraie souris), `latex_suggestions.spec.ts`.
+`latex_hover.spec.ts` (vraie souris, dans les deux moteurs), `latex_suggestions.spec.ts`.
 
 ## 42. Une faute de compilation : ce que TeX a dit, et où elle est vraiment (2026-12-24)
 

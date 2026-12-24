@@ -4,8 +4,8 @@
  *
  *  Ce que la clé désigne et ce que montre la fiche viennent de la page
  *  (`StudioLinks`) ; ici, seulement la souris et la place. */
-import {type EditorState, type Extension, Prec, StateEffect, StateField} from "@codemirror/state";
-import {closeHoverTooltips, Decoration, EditorView, hoverTooltip, keymap, type Tooltip, tooltips, ViewPlugin} from "@codemirror/view";
+import {EditorSelection, type EditorState, type Extension, Prec, StateEffect, StateField} from "@codemirror/state";
+import {closeHoverTooltips, EditorView, hoverTooltip, keymap, layer, RectangleMarker, type Tooltip, tooltips, ViewPlugin} from "@codemirror/view";
 import type {StudioLinks, TextSpan} from "../../studio/core/editor_contract.ts";
 import {isAtFault} from "./compile_faults.ts";
 
@@ -21,7 +21,16 @@ const MARGIN = 16;
 const onMac = !/Linux|Win/i.test(globalThis.navigator?.platform ?? "");
 const isHeld = (event: MouseEvent | KeyboardEvent): boolean => (onMac ? event.metaKey : event.ctrlKey);
 
-const underlined = Decoration.mark({class: "cm-link"});
+/** Un trait par ligne de l'écran : une longue clé se coupe au bord de la page. */
+function underlines(view: EditorView, {from, to}: TextSpan): RectangleMarker[] {
+  const lines: RectangleMarker[] = [];
+  for (let at = from; at < to;) {
+    const end = Math.min(to, Math.max(at + 1, view.moveToLineBoundary(EditorSelection.cursor(at, 1), true).head));
+    lines.push(...RectangleMarker.forRange(view, "cm-link", EditorSelection.range(at, end)));
+    at = end;
+  }
+  return lines;
+}
 
 /** Une clé sous la souris. */
 interface Hovered {
@@ -74,7 +83,8 @@ export function linkHover(getLinks: () => StudioLinks | null): Extension {
     // Une clé que la compilation n'a pas trouvée : sa faute le dit, et propose la bonne.
     if (!chip && isAtFault(view.state, link)) return null;
     const dom = await cardOf(view, link), over = chip ?? link;
-    return dom && {pos: over.from, end: over.to, chip, above: false,
+    // La souris a pu quitter le texte pendant que la fiche se préparait.
+    return dom && pointer && {pos: over.from, end: over.to, chip, above: false,
       create: () => ({dom, offset: {x: 0, y: 4}, ...chip && {getCoords: () => chip.key.getBoundingClientRect()}})};
   }, {hideOnChange: true, hoverTime: REST});
   const close = (view: EditorView): boolean => {
@@ -109,10 +119,16 @@ export function linkHover(getLinks: () => StudioLinks | null): Extension {
     // une fiche décalée) : l'être d'emblée montre aux essais ce que montre l'app.
     tooltips({position: "absolute", tooltipSpace: ({dom: {ownerDocument: {documentElement: page}}}) =>
       ({left: MARGIN, top: MARGIN, right: page.clientWidth - MARGIN, bottom: page.clientHeight - MARGIN})}),
-    EditorView.decorations.compute([hover.active, readyLink], (state) => {
-      const held = state.field(readyLink), [card] = state.field(hover.active) as readonly LinkTooltip[];
-      const over = held ?? (card && {link: {from: card.pos, to: card.end ?? card.pos}, chip: card.chip});
-      return over && !over.chip ? Decoration.set(underlined.range(over.link.from, over.link.to)) : Decoration.none;
+    // La clé est soulignée par-dessus le texte, sans le refaire : WebKit ne dit pas que la
+    // souris s'en va quand l'élément qu'elle touchait n'est plus là, et la fiche resterait.
+    layer({
+      above: true, class: "cm-links",
+      update: ({startState, state}) => startState.field(hover.active) !== state.field(hover.active) || startState.field(readyLink) !== state.field(readyLink),
+      markers(view) {
+        const held = view.state.field(readyLink), [card] = view.state.field(hover.active) as readonly LinkTooltip[];
+        const over = held ?? (card && {link: {from: card.pos, to: card.end ?? card.pos}, chip: card.chip});
+        return over && !over.chip ? underlines(view, over.link) : [];
+      },
     }),
     Prec.highest(keymap.of([{key: "Escape", run: close}])),
     Prec.high(EditorView.domEventHandlers({
@@ -134,7 +150,7 @@ export function linkHover(getLinks: () => StudioLinks | null): Extension {
         if (key && key !== card.chip!.key) close(view);
       },
       mouseleave(_event, view) { pointer = null; makeReady(view, null); },
-      // Avant que le navigateur ne pose son curseur : la clé se refait sans son soulignement.
+      // On clique pour écrire ou pour choisir des mots : la fiche ne reste pas dessus.
       pointerdown(_event, view) { close(view); },
       scroll(_event, view) { close(view); },
     }),

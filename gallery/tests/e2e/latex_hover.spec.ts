@@ -7,6 +7,7 @@ import path from 'node:path';
 import {openFile, textOf} from './open-file.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAEUlEQVR4nGOwqTiBFTFQTwIANmsvge7E1PgAAAAASUVORK5CYII=', 'base64');
+const LONG = 'sec:a-name-so-long-that-it-cannot-hold-on-one-line-of-the-page-whatever-the-font-of-the-editor';
 const TEXT = String.raw`% !TEX root = ../main.tex
 \chapter{Results}\label{ch:results}
 \section{Trends}\label{sec:trends}
@@ -20,6 +21,8 @@ A quiet paragraph without any reference, long enough to rest the mouse on it.
 An early estimate is still missing \citep{later2024}.
 
 Many others agree${' \\citep{ores2018}'.repeat(24)}.
+
+A long name goes over the edge of the page, and so does the line under it, as everybody can see in~\ref{${LONG}}.
 
 ${Array.from({length: 30}, (_, rank) => `Filler paragraph number ${rank + 1}, only there to push the figure away.\n`).join('\n')}
 \begin{figure}
@@ -73,10 +76,26 @@ function mouse(page: Page, frame: Frame) {
       await page.mouse.move(place.x, place.y);
       return place;
     },
-    away: async () => {
-      await page.mouse.move(400, 690);
+    /** Elle s'en va d'un coup : au pied de la page, ou ailleurs. */
+    away: async (x = 400, y = 690) => {
+      await page.mouse.move(x, y);
       await expect(card).toHaveCount(0);
     },
+    /** Sa place, une fois posée : elle naît hors de l'écran, le temps d'être mesurée. */
+    placed: async () => {
+      await expect(card).toBeInViewport();
+      return (await card.boundingBox())!;
+    },
+    /** Les mots soulignés, ligne par ligne, et de combien le trait les dépasse. */
+    underlined: () => link.evaluateAll((lines) => lines.map((line) => {
+      const {left, right, top, height} = line.getBoundingClientRect(), middle = top + height / 2, words = document.createRange();
+      const [first, last] = [left + 1, right - 1].map((x) => document.caretRangeFromPoint(x, middle)!) as [Range, Range];
+      words.setStart(first.startContainer, first.startOffset);
+      words.setEnd(last.startContainer, last.startOffset);
+      const here = [...words.getClientRects()].filter((box) => box.width && box.top < middle && box.bottom > middle);
+      const over = Math.round(right - Math.max(...here.map((box) => box.right)));
+      return `${words}${over ? ` +${over}` : ''}`;
+    })),
     /** Les fiches montrées depuis le dernier appel. */
     seen: () => frame.evaluate(() => {
       const win = window as unknown as {cards?: number};
@@ -98,14 +117,14 @@ function mouse(page: Page, frame: Frame) {
 
 test('latex hover: the article, the figure and the equation open under their key', async ({page}) => {
   await openFile(page, chapter, async ({frame}) => {
-    const {card, link, title, foot, atAll, rest, away, asked} = mouse(page, frame);
+    const {card, link, title, foot, atAll, rest, away, placed, underlined, asked} = mouse(page, frame);
     await asked();
     const at = await rest('lind2019');
     await expect(title).toHaveText('The colour of snow');
     await expect(card).toContainText('Astrid Lind');
     await expect(foot).toHaveText(/^Citée 2 fois · (⌘|Ctrl) clic ouvre la référence$/);
-    await expect(link).toHaveText('lind2019');
-    const box = (await card.boundingBox())!;
+    await expect.poll(underlined).toEqual(['lind2019']);
+    const box = await placed();
     // Sous la clé, assez près pour que la souris y passe.
     expect(box.y).toBeGreaterThanOrEqual(at.bottom);
     expect(box.y).toBeLessThanOrEqual(at.bottom + 8);
@@ -120,7 +139,8 @@ test('latex hover: the article, the figure and the equation open under their key
     await expect(title).toHaveText('Figure 2.1');
     await expect(card.locator('.trc-text')).toHaveText('Summer albedo of the glacier, 2000–2020.');
     await expect.poll(() => card.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
-    await away();
+    // Jusque dans le chat, à côté du document.
+    await away(50, 300);
 
     // Dans un autre fichier du document, jamais ouvert.
     await rest('eq:flux');
@@ -135,8 +155,12 @@ test('latex hover: the article, the figure and the equation open under their key
     await page.mouse.move(last.x - 3, last.y);
     await page.mouse.move(last.x, last.y);
     await expect(title).toHaveText('One of many');
-    const wide = (await card.boundingBox())!;
+    const wide = await placed();
     expect(wide.x + wide.width).toBeLessThanOrEqual(120 + 1100 - 16);
+    await away();
+    await rest(LONG.slice(0, 8));
+    await expect.poll(async () => (await underlined()).length).toBe(2);
+    expect((await underlined()).join('')).toBe(LONG);
     await away();
     await rest('eq:flux');
     await expect(card).toBeVisible();
@@ -150,14 +174,17 @@ test('latex hover: the article, the figure and the equation open under their key
     await page.mouse.wheel(0, 60);
     await expect(card).toHaveCount(0);
 
-    // À côté du PDF, elle passe par-dessus le volet, entière.
+    // À côté du PDF, elle passe par-dessus le volet, entière. Le texte se replie, puis
+    // revient à la ligne qu'on lisait : la clé n'est à sa place qu'ensuite.
     await frame.locator('#togglePdf').click();
     const pane = (await frame.locator('#right').boundingBox())!;
-    const beside = (await atAll('ores2018')).sort((a, b) => b.x - a.x)[0]!;
-    expect(beside.x + 300).toBeGreaterThan(pane.x);
-    await page.mouse.move(beside.x - 3, beside.y);
-    await page.mouse.move(beside.x, beside.y);
-    await expect(title).toHaveText('One of many');
+    await expect(async () => {
+      const beside = (await atAll('ores2018')).sort((a, b) => b.x - a.x)[0]!;
+      expect(beside.x + 300).toBeGreaterThan(pane.x);
+      await page.mouse.move(beside.x - 3, beside.y);
+      await page.mouse.move(beside.x, beside.y);
+      await expect(title).toHaveText('One of many', {timeout: 1500});
+    }).toPass({timeout: 15_000});
     await expect.poll(() => frame.locator('.cm-tooltip-hover').evaluate((tip) => {
       const {left, right, top, bottom} = tip.getBoundingClientRect();
       return [left + 8, right - 8].flatMap((x) => [top + 8, bottom - 8].map((y) => tip.contains(document.elementFromPoint(x, y))));
@@ -168,7 +195,7 @@ test('latex hover: the article, the figure and the equation open under their key
 
 test('latex hover: ⌘ click goes to the figure, opens the other file, or the bibliography', async ({page}) => {
   await openFile(page, chapter, async ({frame, root}) => {
-    const {card, link, at, rest, asked, seen} = mouse(page, frame);
+    const {card, link, at, rest, underlined, asked, seen} = mouse(page, frame);
     await asked();
     await seen();
     const line = () => frame.evaluate(() => cm.getCursor().line), cursor = () => frame.locator('.cm-content').evaluate((content) => getComputedStyle(content).cursor);
@@ -182,7 +209,7 @@ test('latex hover: ⌘ click goes to the figure, opens the other file, or the bi
     expect(await seen()).toBe(0);
     // La touche tenue suffit : la clé se souligne sans attendre la fiche.
     await page.keyboard.down('ControlOrMeta');
-    await expect(link).toHaveText('fig:trend');
+    await expect.poll(underlined).toEqual(['fig:trend']);
     expect(await cursor()).toBe('pointer');
     await page.keyboard.up('ControlOrMeta');
     await expect(link).toHaveCount(0);
@@ -241,6 +268,19 @@ test('latex hover: never in the way of a passing mouse, a selection, typing or a
     await page.waitForTimeout(700);
     expect(await seen()).toBe(0);
 
+    // Elle s'est arrêtée, puis s'en va avant que la figure ne soit chargée.
+    let load = () => {};
+    const loaded = new Promise<void>((done) => { load = done; });
+    await page.route(/\/thumb\?/, async (route) => { await loaded; await route.continue(); });
+    const asked = page.waitForRequest(/\/thumb\?/);
+    await rest('fig:trend');
+    await asked;
+    await away();
+    load();
+    await page.waitForTimeout(700);
+    expect(await seen()).toBe(0);
+    await page.mouse.move(quiet.x, quiet.y);
+
     // Elle tire autre chose, un séparateur ou une fiche, qui retient l'appui.
     await frame.evaluate(() => document.addEventListener('mousedown', (event) => event.preventDefault(), {capture: true, once: true}));
     const foot = (await frame.locator('.doc-foot').boundingBox())!;
@@ -283,21 +323,21 @@ test('latex hover: never in the way of a passing mouse, a selection, typing or a
 
 test('latex hover: each name of a visual citation has its own card', async ({page}) => {
   await openFile(page, chapter, async ({frame, root}) => {
-    const {card, title, asked} = mouse(page, frame);
+    const {title, placed, asked} = mouse(page, frame);
     await asked();
     await frame.locator('#toolbarVisual').click();
     const chip = frame.locator('.cm-vis-cite', {hasText: 'Pérez'}), names = chip.locator('[data-key]');
     await expect(names).toHaveText(['Pérez, 2020', 'Lind, 2019']);
     await names.nth(0).hover();
     await expect(title).toHaveText('A short summer');
-    const box = (await card.boundingBox())!, first = (await names.nth(0).boundingBox())!;
+    const box = await placed(), first = (await names.nth(0).boundingBox())!;
     expect(box.y).toBeGreaterThanOrEqual(first.y + first.height);
     expect(Math.abs(box.x - first.x)).toBeLessThan(2);
     // D'un nom à l'autre, dans la même pastille.
     await names.nth(1).hover();
     await expect(title).toHaveText('The colour of snow');
     const second = (await names.nth(1).boundingBox())!;
-    expect(Math.abs((await card.boundingBox())!.x - second.x)).toBeLessThan(2);
+    expect(Math.abs((await placed()).x - second.x)).toBeLessThan(2);
     await expect(chip.locator('[title]')).toHaveCount(0);
 
     // ⌘ clic y va, sans ouvrir la source de la pastille.
