@@ -387,7 +387,7 @@ body.cells-on #caret{visibility:hidden}
 /* Suivis : l'ajout souligné finement à la teinte de son auteur, la
    suppression barrée et fondue dans le papier. */
 .ins{color:var(--rev-color);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,var(--rev-color) 45%,transparent)}
-.del{color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg));text-decoration:line-through;text-decoration-thickness:1px;text-decoration-color:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
+.del,.chip.eq.del,.chip.eq.del>:is(.eq-box,.eq-no),.chip.eq.del .katex :is(.base,.vlist>span>span){color:color-mix(in srgb,var(--rev-color) 58%,var(--paper-bg));text-decoration:line-through;text-decoration-thickness:1px;text-decoration-color:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
 .ins.sel,.del.sel{background:color-mix(in srgb,var(--rev-color) 14%,transparent)}
 .fmt{text-decoration:underline dotted;text-decoration-color:var(--rev-color);text-underline-offset:3px}
 /* Passages commentés : fond discret et filet dessous ; l'actif s'allume, les réglés s'effacent. */
@@ -432,7 +432,7 @@ body:not(.signs) .d-hint.mark-ins::after{color:transparent}
 .chip.note{font-size:.65em;line-height:0;vertical-align:calc(.51em + var(--rise,0px))}
 /* Équations (KaTeX) : police, taille et encre de la page ; les symboles
    seuls gardent les fontes de KaTeX. Un clic ouvre l'équation sur place. */
-.chip.eq{padding:0;border-radius:6px;background:none;color:inherit;cursor:pointer;transition:background-color 120ms ease-out}
+.chip.eq{padding:0;border-radius:6px;background:none;color:inherit;text-indent:0;cursor:pointer;transition:background-color 120ms ease-out}
 .chip.eq:where(:not(.disp),.raw:not(.num)):hover,.chip.eq:where(.disp:not(.open)):hover>:is(.katex-display,.eq-box){background:color-mix(in srgb,currentColor 7%,transparent)}
 .chip.eq.disp{display:block;width:fit-content;margin-inline:auto;padding-bottom:var(--under,0px);text-align:center;white-space:normal}
 .chip.eq .katex{font-family:inherit;font-size:1.05em;line-height:1.2;font-kerning:auto;font-variant-ligatures:normal;letter-spacing:normal;color:inherit}
@@ -441,11 +441,16 @@ body:not(.signs) .d-hint.mark-ins::after{color:transparent}
 /* Des lettres qui se suivent sont des variables : ni ligature, ni crénage. */
 .chip.eq .katex :is(.mathnormal,.mathrm){font-kerning:none;font-variant-ligatures:none}
 .chip.eq .katex-display{margin:0;border-radius:6px;transition:background-color 120ms ease-out}
+/* Trop large pour sa colonne, elle passe à la ligne. Le blanc sous la dernière est à la puce, pas à sa boîte. */
+.chip.eq.disp .katex{white-space:normal}
+.lk>.chip.eq.disp .katex-display{display:flow-root}
+.lk>.chip.eq.disp .katex-html{margin-bottom:calc(-1 * var(--under,0px))}
 /* Dans sa ligne, une équation ne compte que par ses signes (docx_studio.ts, seatEq). Ce que KaTeX empile, ou pose par-dessus, garde l'interligne dont dépend sa place. */
 .lk>.chip.eq .katex{line-height:0}
 .lk>.chip.eq .katex :is(.vlist>span,.vlist-s,.clap,.llap,.rlap){line-height:1.2}
-/* Numérotée : au milieu de la ligne, son numéro contre la marge, sur la même ligne de base. Le numéro ne rend pas la ligne plus haute, et les blancs restent au texte : un clic y pose le curseur. */
-.chip.eq.disp.num{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);align-items:baseline;width:auto;margin-inline:0;text-decoration:none;pointer-events:none}
+/* Numérotée : au milieu de la ligne, son numéro contre la marge, sur la même ligne de base ; à mi-hauteur de plusieurs lignes, et au bout de la dernière quand elle est trop large. Le numéro ne rend pas la ligne plus haute, et les blancs restent au texte : un clic y pose le curseur. */
+.chip.eq.disp.num{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);align-items:last baseline;width:auto;margin-inline:0;text-decoration:none;pointer-events:none}
+.chip.eq.num.many{align-items:center}
 .eq-box{grid-column:2;border-radius:6px;transition:background-color 120ms ease-out}
 .eq-no{grid-column:3;justify-self:end;margin-block:-1em;border-radius:6px;line-height:1.2;white-space:nowrap}
 .chip.eq.num>*{pointer-events:auto}
@@ -465,14 +470,13 @@ body.blanche .eq-field{color:var(--doc-ink)}
 .eq-field.live{opacity:1}
 .chip.eq.raw:not(.num),.chip.eq.raw>.eq-box{font:400 .8em/1.5 var(--code-font,ui-monospace,'SF Mono',Menlo,monospace);color:var(--text-muted)}
 /* Ajout et suppression en suivi : le soulignement et le trait ne
-   traversent pas les boîtes de KaTeX, on les dessine sur la puce. */
+   traversent pas les boîtes de KaTeX. Le premier se dessine sous
+   l'équation ; le trait est à chaque boîte (`.del`), et barre tous les signes. */
 .chip.eq.ins:where(:not(.open,.disp),.raw:not(.num)),.chip.eq.ins:where(.disp:not(.open))>:is(.katex-display,.eq-box,.eq-no){box-shadow:0 1px 0 color-mix(in srgb,var(--rev-color) 45%,transparent)}
 .chip.eq.ins:not(.open,:hover),.chip.eq.ins:not(.open,:hover)>:is(.katex-display,.eq-box,.eq-no){border-radius:0}
-.chip.eq.del,.chip.eq.del>:is(.eq-box,.eq-no){position:relative;cursor:default}
-.chip.eq.del:not(.num)::after,.chip.eq.del>:is(.eq-box,.eq-no)::after{content:'';position:absolute;left:0;right:0;top:calc((100% - var(--under,0px)) / 2);height:1px;background:color-mix(in srgb,var(--rev-color) 70%,var(--paper-bg))}
-.chip.eq.del>:is(.eq-box,.eq-no){--under:0px}
+.chip.eq.del{cursor:default}
 body.v-final .chip.eq.ins,body.v-final .chip.eq.ins>:is(.katex-display,.eq-box,.eq-no){box-shadow:none}
-body.v-original .chip.eq.del::after,body.v-original .chip.eq.del>*::after{display:none}
+body.v-original .chip.eq.del,body.v-original .chip.eq.del :is(.eq-box,.eq-no,.base,.vlist>span>span){color:inherit;text-decoration:none}
 body.v-original .chip.eq{cursor:default}
 body.v-original .chip.eq:hover,body.v-original .chip.eq:hover>:is(.katex-display,.eq-box){background:none}
 /* Zones de texte et formes dessinées dans Word : posées à leur place, en points du document, en lecture seule.

@@ -240,6 +240,7 @@ async function equation(page: Page, latex: string, stand: string) {
 }
 const stands = (page: Page, name: string) => page.locator('.eqcard.show').getByRole('radio', {name, exact: true});
 const tags = (page: Page) => page.locator('#paper .eq-no');
+const math = (latex: string) => `<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>${latex}</m:t></m:r></m:oMath>`;
 /** La première équation, son numéro et leur paragraphe, en points depuis le coin du papier. */
 const seat = (page: Page) => page.evaluate(() => {
   const paper = document.getElementById('paper')!, o = paper.getBoundingClientRect(), pt = parseFloat(getComputedStyle(paper).getPropertyValue('--pt'));
@@ -288,6 +289,67 @@ test('docx: « Numérotée » met le numéro contre la marge, et l\'équation ne
   expect(apart(await shown(page), was)).toEqual([]);
 });
 
+test('docx: trop large, une équation passe à la ligne avant un signe, et chaque ligne a sa hauteur', async ({page, desk}) => {
+  const terms = Array.from('bcdefghklmnopqrstuvwxyzabcdefghklm').join('+');
+  const alone = (latex: string) => para(math(latex).replace(/^<m:oMath( [^>]*)>(.*)$/, '<m:oMathPara$1><m:oMath>$2</m:oMathPara>'));
+  await desk.open([para('Une seule ligne.'), alone(`y=${terms}`), para('Fin.'), para(words(2))]);
+  /** Rangées de l'équation, de haut en bas : leurs signes, et leur place en points. */
+  const rows = (nth = 0) => page.locator('#paper .chip.eq').nth(nth).evaluate((eq) => {
+    const paper = document.getElementById('paper')!, o = paper.getBoundingClientRect(), pt = parseFloat(getComputedStyle(paper).getPropertyValue('--pt')), out: {text: string; left: number; right: number; foot: number}[] = [];
+    for (const el of Array.from(eq.querySelectorAll('.katex-html>.base'))) {
+      const r = el.getBoundingClientRect(), box = {left: (r.left - o.left) / pt, right: (r.right - o.left) / pt, foot: (el.querySelector('.mord')!.getBoundingClientRect().bottom - o.top) / pt}, last = out.at(-1);
+      if (last && Math.abs(last.foot - box.foot) < 4) Object.assign(last, {text: last.text + el.textContent, right: box.right}); else out.push({text: el.textContent!, ...box});
+    }
+    return out;
+  });
+  const {line: first} = await seat(page), two = await rows();
+  expect(two).toHaveLength(2);
+  expect(two[0].text).toMatch(/^y=b\+.*[a-z]$/);
+  expect(two[1].text).toMatch(/^\+[a-z].*m$/);
+  for (const r of two) { expect(r.left).toBeGreaterThan(71.9); expect(r.right).toBeLessThan(540.1); }
+  // Une ligne simple de Times 12 : 13,8 points, comme celles du texte.
+  expect(first.bottom - first.top).toBeCloseTo(2 * 13.8, 0);
+  expect(two[1].foot - two[0].foot).toBeCloseTo(13.8, 0);
+
+  // Numérotée, elle laisse la place du numéro, qui se lit au bout de la dernière ligne.
+  await page.locator('#paper .chip.eq .katex-display').click();
+  await stands(page, 'Numérotée').click();
+  await still(page);
+  const ends = await rows(), tag = (await seat(page)).tag!;
+  expect(tag.right).toBeCloseTo(540, 0);
+  expect(ends.at(-1)!.foot).toBeGreaterThan(tag.top);
+  expect(ends[0].foot).toBeLessThan(tag.top + 2);
+  for (const r of ends) expect(r.right).toBeLessThan(tag.left);
+  await page.keyboard.press('Enter');
+  await expect.poll(desk.sent).toEqual(['replace_math']);
+  await still(page);
+  expect(await rows()).toEqual(ends);
+  await asNew(page, desk);
+
+  // Deux lignes voulues : chacune sa hauteur, et le numéro à mi-hauteur.
+  await select(page, 2, -1);
+  await equation(page, 'a=b', 'Centrée');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('c=d');
+  await stands(page, 'Numérotée').click();
+  await page.keyboard.press('Enter');
+  await expect(tags(page)).toHaveText(['(1)', '(2)']);
+  await still(page);
+  const pair = await rows(1), mid = await tags(page).nth(1).evaluate((e) => { const q = e.getBoundingClientRect(), b = e.parentElement!.getBoundingClientRect(); return q.top + q.height / 2 - b.top - b.height / 2; });
+  expect(pair.map((r) => r.text)).toEqual(['a=b', 'c=d']);
+  expect(pair[1].foot - pair[0].foot).toBeCloseTo(13.8, 0);
+  expect(Math.abs(mid)).toBeLessThan(1);
+
+  // Supprimée en suivi, le trait passe dans chaque ligne, et non entre deux.
+  await select(page, 1, -1);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  const gone = page.locator('#paper .chip.eq.del:not(.pending)');
+  await expect(gone).toHaveCount(1);
+  await still(page);
+  expect(await gone.evaluate((e) => Array.from(e.querySelectorAll('.base,.eq-no')).filter((x) => getComputedStyle(x).textDecorationLine !== 'line-through').length)).toBe(0);
+});
+
 test('docx: les équations se numérotent à la suite, et un renvoi à l\'une d\'elles la suit', async ({page, desk}) => {
   await desk.open([para('Avant.'), para('Milieu.'), para('Voir l\'équation'), para(words(2))]);
   const was = await shown(page), refers = mentions(page), line = (text: string) => page.locator('#paper .d-p', {hasText: text}).evaluate((e) => Number((e as HTMLElement).dataset.idx));
@@ -334,7 +396,6 @@ test('docx: les équations se numérotent à la suite, et un renvoi à l\'une d\
   expect(apart(await shown(page), was)).toEqual([]);
 });
 
-const math = (latex: string) => `<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>${latex}</m:t></m:r></m:oMath>`;
 test('docx: ni légende ni numéro là où Word n\'en tient pas, ni dans la vue Original', async ({page, desk}) => {
   await desk.open([para(`${run('Avant')}<w:r><w:footnoteReference w:id="1"/></w:r>`), para(`${math('x=1')}${run(' (7)')}`), picture(), caption(1, 'Carte du glacier.'), para(words(1))],
     [para(`${run('La note. ')}${inline(60, 30)}`)]);

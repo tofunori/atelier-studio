@@ -705,12 +705,27 @@
   const decimalComma = (latex        ) => latex.replace(/(\d),(?=\d)/g, "$1{,}");
   /** Où se dessine l'équation `node` : à côté de son numéro, quand elle en a un. */
   const eqBox = (node             ) => node.querySelector             (".eq-box") || node;
+  /** Lignes d'une équation seule sur la sienne. Trop large pour sa colonne, elle passe à la suivante :
+   *  KaTeX la coupe après un signe (+, =), Word avant, le signe va donc au début du morceau d'après. */
+  function breakEq(node             ) {
+    node.classList.toggle("many", !!node.querySelector(".katex-html>.newline"));
+    for (const el of Array.from(node.querySelectorAll             (".katex-html>.base+.base"))) {
+      const past = el.previousElementSibling ;
+      let sign = past.lastElementChild;
+      while (sign?.classList.contains("mspace")) sign = sign.previousElementSibling;
+      if (!sign?.matches(".mbin,.mrel")) continue;
+      const moved            = [];
+      for (let x                 = sign; x; x = x.nextElementSibling) moved.push(x);
+      el.firstElementChild .after(...moved);
+    }
+  }
   /** Dessine une équation dans `node` ; rend faux si KaTeX n'est pas (encore) là. */
   function drawEq(node             , latex        , display         )          {
     node.classList.remove("raw");
     if (!katexLib) return false;
     try {
       katexLib.render(decimalComma(latex), eqBox(node), { displayMode: display, throwOnError: true, output: "html", strict: "ignore" });
+      if (display) breakEq(node);
     } catch {
       node.classList.add("raw");
       eqBox(node).textContent = latex;
@@ -745,11 +760,15 @@
     });
     if (!parts.length) return;
     if (alone) {
-      // Seule sur sa ligne, qui ne se coupe pas : son premier morceau la porte.
-      const { el, rise, fall } = parts[0];
-      const to = Spacing.mathOf(lay, Math.max(...parts.map((p) => p.rise)), Math.max(...parts.map((p) => p.fall)));
-      el.style.margin = `${finely(to.up - rise)} 0 ${finely(to.down - fall)}`;
-      node.style.setProperty("--under", finely(to.blank));
+      // Chacune de ses lignes a la hauteur que veut Word. Chaque morceau la porte :
+      // trop large, une ligne se coupe entre deux. Le blanc de la dernière est dessous (`--under`).
+      while (parts.length) {
+        const next = parts.findIndex((p, k) => k > 0 && p.el.previousElementSibling .classList.contains("newline"));
+        const row = parts.splice(0, next < 0 ? parts.length : next);
+        const to = Spacing.mathOf(lay, Math.max(...row.map((p) => p.rise)), Math.max(...row.map((p) => p.fall)));
+        for (const { el, rise, fall } of row) el.style.margin = `${finely(to.up - rise)} 0 ${finely(to.down - fall + to.blank)}`;
+        node.style.setProperty("--under", finely(to.blank));
+      }
       return;
     }
     // Au fil du texte, la ligne a déjà la place d'une équation simple.
@@ -767,6 +786,7 @@
       displayMode: display, throwOnError: false, errorColor: "currentColor", output: "html", strict: "ignore",
       trust: (c                     ) => c.command === "\\htmlData" || c.command === "\\htmlClass",
     });
+    if (display) breakEq(node);
     seatEq(node, lays.get(node.closest(".d-p") ));
     return !!katexLib;
   }
