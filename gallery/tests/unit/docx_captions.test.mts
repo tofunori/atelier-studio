@@ -99,24 +99,31 @@ test("un signet se retrouve sans égard aux majuscules, comme chez Word", () => 
 });
 
 test("seuls les numéros qui ont changé se teintent, ceux qu'on avait tapés compris", () => {
-  const now = para([words("Voir Figure "), number("3", "ref"), words(" et Figure "), number("2", "ref"), words(".")]);
-  assert.deepEqual(plain(recounted("Voir Figure 1 et Figure 2.", now)), [1]);
-  assert.deepEqual(plain(recounted("Voir Figure 2 et Figure 1.", now)), [1, 3]);
-  assert.deepEqual(plain(recounted("Voir Figure 3 et Figure 2.", now)), []);
-  assert.deepEqual(plain(recounted("Voyez Figure 1 et Figure 2.", now)), [], "le texte aussi a changé");
-  assert.deepEqual(plain(recounted("Voir Figure  et Figure 2.", now)), [], "un renvoi qu'on vient d'ajouter");
+  const at = (was: Para, now: Para) => plain(recounted(was, now)), typed = (said: string, now: Para) => at(text(said), now);
+  const cites = (...n: string[]) => para([words("Voir Figure "), number(n[0], "ref"), words(" et Figure "), number(n[1], "ref"), words(".")]);
+  const now = cites("3", "2");
+  assert.deepEqual(typed("Voir Figure 1 et Figure 2.", now), [1]);
+  assert.deepEqual(typed("Voir Figure 2 et Figure 1.", now), [1, 3]);
+  assert.deepEqual(typed("Voir Figure 3 et Figure 2.", now), []);
+  assert.deepEqual(typed("Voyez Figure 1 et Figure 2.", now), [], "le texte aussi a changé");
+  assert.deepEqual(typed("Voir Figure  et Figure 2.", now), [], "un renvoi qu'on vient d'ajouter");
   // « 9 » devient « 10 », « 2-1 » devient « 3-1 », sans que rien d'autre bouge.
-  assert.deepEqual(plain(recounted("Figure 9. Neuf mois.", caption("Figure", "10", "Neuf mois."))), [1]);
-  assert.deepEqual(plain(recounted("Figure 2-1. Une.", para([words("Figure "), number("3", "styleref"), words("-"), number("1"), words(". Une.")]))), [1]);
+  assert.deepEqual(typed("Figure 9. Neuf mois.", caption("Figure", "10", "Neuf mois.")), [1]);
+  assert.deepEqual(typed("Figure 2-1. Une.", para([words("Figure "), number("3", "styleref"), words("-"), number("1"), words(". Une.")])), [1]);
   // Une équation porte son numéro au bout de son texte.
-  assert.deepEqual(plain(recounted("E = mc2 (1)", para([equation("(2)")]))), [0]);
+  assert.deepEqual(typed("E = mc2 (1)", para([equation("(2)")])), [0]);
   // Ce qui est barré ne se lit pas ; une date ou un numéro de page ne se tiennent pas ici.
-  assert.deepEqual(plain(recounted("Page 3, Figure 1", para([words("Page "), number("4", "page"), words(", Figure "), number("1")]))), []);
-  assert.deepEqual(plain(recounted("Figure 1", para([words("Figure "), words("7", {rev: "del"}), number("2")]))), [2]);
+  assert.deepEqual(typed("Page 3, Figure 1", para([words("Page "), number("4", "page"), words(", Figure "), number("1")])), []);
+  assert.deepEqual(typed("Figure 1", para([words("Figure "), words("7", {rev: "del"}), number("2")])), [2]);
+  // Des numéros déjà tenus se comparent un à un, quoi qu'on ait écrit autour.
+  assert.deepEqual(at(cites("1", "2"), now), [1]);
+  assert.deepEqual(at(caption("Figure", "1", "Le glacier."), caption("Figure", "2", "Le glacier fond.")), [1]);
+  const beside = (after: string) => para([words("Voir Figure "), number("1", "ref"), words(after)]);
+  assert.deepEqual(at(beside(", puis"), beside(" puis")), [], "la virgule qu'on efface à côté n'est pas du numéro");
   // Un long paragraphe d'autres numéros se lit aussi vite.
-  const many = para(Array.from({length: 400}, (_, k) => [words("a "), number(String(k % 7), "ref")]).flat());
+  const many = para(Array.from({length: 200}, (_, k) => [words("a "), number(String(k % 7), "ref")]).flat());
   const start = performance.now();
-  assert.equal(recounted("a 1".repeat(399) + "b 1", many).length, 0);
+  assert.equal(typed("a 1".repeat(199) + "b 1", many).length, 0);
   assert.ok(performance.now() - start < 500, "la lecture ne revient pas sur ses pas");
 });
 

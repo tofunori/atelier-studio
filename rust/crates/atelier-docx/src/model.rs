@@ -1,6 +1,6 @@
 //! Vue du document pour l'interface et pour l'agent.
 
-use crate::math::View;
+use crate::math::{View, is_m};
 use crate::objects::px;
 use crate::caption::{self, Legend};
 use crate::field::Code;
@@ -12,6 +12,7 @@ use crate::layout::{Compat, Look, Page, Partial, Styles};
 use crate::link::Links;
 use crate::lists::{Num, Numbers};
 use crate::shapes::{self, Shape};
+use crate::structure::is_idle;
 use crate::table_edit::{self, NewTable, TableLook};
 use crate::table_move::MOVED;
 use crate::table_style::TableStyles;
@@ -534,9 +535,19 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
     let scan = if *scope == Scope::Body { doc.root_element() } else { root };
     let mut rows = false;
     let mut marks: Vec<(usize, &str)> = Vec::new();
+    // Les signets qui n'entourent encore rien : leur identifiant, et leur rang.
+    let mut bare: Vec<(Option<&str>, usize)> = Vec::new();
     for node in scan.descendants().filter(|n| n.is_element()) {
-        if is_w(node, "bookmarkStart") {
-            marks.extend(w_attr(node, "name").map(|name| (node.range().start, name)));
+        if let Some(name) = w_attr(node, "name").filter(|_| is_w(node, "bookmarkStart")) {
+            bare.push((w_attr(node, "id"), marks.len()));
+            marks.push((node.range().start, name));
+        } else if is_w(node, "bookmarkEnd") {
+            // Un renvoi cite ce que son signet entoure : vidé, il ne nomme plus rien.
+            if let Some(k) = bare.iter().position(|(id, k)| *id == w_attr(node, "id") && marks[*k].1.starts_with("_Ref")) {
+                marks[bare.remove(k).1].1 = "";
+            }
+        } else if !bare.is_empty() && node.parent().is_some_and(|r| is_w(r, "r") || is_m(r, "r")) && !is_idle(node) {
+            bare.clear();
         }
         if let Some(kind) = change_kind(node) {
             rows |= kind.starts_with("row-");
@@ -603,7 +614,7 @@ fn story(src: &str, doc: &roxmltree::Document, scope: &Scope, prefix: &str, shee
     // Les signets, au paragraphe où ils commencent, ou devant lequel ils sont ;
     // au bout du texte, au dernier.
     let mut anchors: Vec<Vec<String>> = vec![Vec::new(); para_nodes.len()];
-    for (at, name) in marks {
+    for (at, name) in marks.into_iter().filter(|(_, name)| !name.is_empty()) {
         let home = para_nodes.partition_point(|p| p.node.range().end <= at).min(para_nodes.len().saturating_sub(1));
         if let Some(home) = anchors.get_mut(home) {
             home.push(name.to_string());
