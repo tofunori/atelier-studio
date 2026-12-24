@@ -32,12 +32,14 @@ mod api_providers;
 mod environment;
 mod integrations;
 mod quick_ask;
+mod retour;
 use kb::*;
 use threads::*;
 use api_providers::*;
 use environment::*;
 use integrations::*;
 use quick_ask::*;
+use retour::*;
 
 /// Exhaustive list of handled WS types (must cover Node `router.mjs` cases).
 pub const ALL_MESSAGE_TYPES: &[&str] = &[
@@ -439,7 +441,8 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             let mut native_history_used = false;
             let events = match thread {
                 Some(t) if t.provider == "codex" => {
-                    if can_use_native {
+                    // Une copie à faire : la session est encore celle d'origine.
+                    if can_use_native && crate::copie::en_attente(&t).is_none() {
                         if let Some(session_id) = t.session_id {
                             native_history_used = true;
                             let native =
@@ -2073,6 +2076,10 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 return refus(&crate::agent_mcp::provider_absent(&thread.provider));
             };
             let mcp = atelier_mcp_param(state, &thread).await;
+            let thread = match crate::copie::faire(state, provider.as_ref(), thread, mcp.as_ref()).await {
+                Ok(thread) => thread,
+                Err(raison) => return refus(&raison),
+            };
             match provider
                 .native_command(
                     "compact",
@@ -2129,12 +2136,27 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             let Some(provider) = state.provider("codex") else {
                 return refus(&crate::agent_mcp::provider_absent("codex"));
             };
+            let mcp = atelier_mcp_param(state, &thread).await;
+            // Tant que la copie n'est pas faite, l'objectif de la session est celui
+            // d'un autre chat : ce que montre celui-ci fait foi.
+            let thread = match (command, crate::copie::en_attente(&thread)) {
+                (_, None) => thread,
+                ("goalSet", _) => match crate::copie::faire(state, provider.as_ref(), thread, mcp.as_ref()).await {
+                    Ok(thread) => thread,
+                    Err(raison) => return refus(&raison),
+                },
+                ("goalClear", _) => {
+                    crate::goals::retirer(state, thread_id).await;
+                    return vec![];
+                }
+                _ => return vec![],
+            };
             let mut params = json!({
                 "threadId": thread_id,
                 "sessionId": thread.session_id,
                 "projectRoot": thread.project_root,
                 "permissionMode": crate::thread_settings::permission_mode(&thread),
-                "atelierMcp": atelier_mcp_param(state, &thread).await,
+                "atelierMcp": mcp,
             });
             if command == "goalSet" {
                 params["objective"] = msg.get("objective").cloned().unwrap_or(Value::Null);
@@ -2578,7 +2600,14 @@ async fn handle_codex_clear(state: &AppState, msg: &Value) -> Vec<String> {
     {
         let mut store = state.threads().lock().await;
         if store.get(thread_id).is_some() {
-            let _ = store.upsert(json!({"id": thread_id, "sessionId": Value::Null}), false);
+            // Rien d'avant ne doit revenir avec le message suivant.
+            let _ = store.upsert(
+                json!({
+                    "id": thread_id, "sessionId": null, "forkPending": false, "forkAt": null,
+                    "forkContext": null, "messagesNonLus": null,
+                }),
+                false,
+            );
         }
     }
     // Journal frontier marker (best-effort).
@@ -4534,18 +4563,21 @@ mod tests {
     /// donc pas de « restauration refusée » à cause d'un fichier créé
     /// ailleurs dans le dépôt entre-temps.
     #[tokio::test]
-    async fn codex_revert_failure_preserves_journal_and_never_acks_success() {
+    async fn an_unknown_message_changes_nothing_and_an_unsent_one_can_go() {
         let dir = tempdir().unwrap();
         let s = state(dir.path());
         s.threads().lock().await.upsert(json!({"id":"edit", "provider":"codex"}), false).unwrap();
         s.journal().append(&json!({"kind":"user", "text":"original",
             "meta":{"eventId":"user", "threadId":"edit", "turnId":"turn", "sequence":1, "durable":true}}));
         let before = s.journal().materialize("edit");
-        for event_id in ["user", "missing"] {
-            let replies = handle_revert(&s, &json!({"threadId":"edit", "eventId":event_id})).await;
-            assert_eq!(serde_json::from_str::<Value>(&replies[0]).unwrap()["type"], "error");
-            assert_eq!(s.journal().materialize("edit"), before);
-        }
+        let revert = |event_id: &str| json!({"threadId":"edit", "eventId":event_id, "text":"original"});
+        let replies = handle_revert(&s, &revert("missing")).await;
+        assert_eq!(serde_json::from_str::<Value>(&replies[0]).unwrap()["type"], "error");
+        assert_eq!(s.journal().materialize("edit"), before);
+        // No session yet: the agent has nothing to forget.
+        let replies = handle_revert(&s, &revert("user")).await;
+        assert_eq!(serde_json::from_str::<Value>(&replies[0]).unwrap()["type"], "reverted");
+        assert!(s.journal().materialize("edit").is_empty());
     }
 
     #[tokio::test]

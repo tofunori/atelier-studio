@@ -51,14 +51,16 @@ pub(crate) fn refermer_les_coupures(
         .collect();
     for parent in parents {
         let events = journal.materialize(&parent);
-        Plume::ouvrir(journal, &parent).expirer_les_cartes(&events);
+        Plume::apres_l_ecran(journal, &parent).expirer_les_cartes(&events, |_| true);
     }
     for (fil, recus) in &fils {
         let events = journal.materialize(fil);
-        let mut plume = Plume::ouvrir(journal, fil);
-        plume.expirer_les_cartes(&events);
+        let plume = Plume::apres_l_ecran(journal, fil);
+        plume.expirer_les_cartes(&events, |_| true);
         let tour = tour_coupe(&events, recus);
-        let fin = tour.map(|tour| plume.clore(&events, tour));
+        let mut echec = json!({"kind":"error", "stopped":false});
+        signer(&mut echec);
+        let fin = tour.map(|tour| plume.clore(&events, tour, echec));
         let non_lus = tour.map_or_else(Vec::new, |tour| jamais_lus(&events, tour));
         if let Some(thread) = threads.get(fil).filter(|_| !non_lus.is_empty()) {
             let fiche = reprise::noter_non_lus(thread, non_lus.iter().cloned());
@@ -69,6 +71,21 @@ pub(crate) fn refermer_les_coupures(
         for recu in recus {
             solder(receipts, recu, &events, tour.zip(fin.as_deref()), &non_lus);
         }
+    }
+}
+
+/// Un chat s'arrête au milieu d'une réponse : on y est revenu avant un message
+/// ajouté, ou une branche en part. Elle finit là, à l'heure de ce qu'il en reste.
+/// `sans_reponse` dit les cartes que plus personne n'attend.
+pub(crate) fn finir_la_reponse_coupee(journal: &HarnessJournal, fil: &str, sans_reponse: impl Fn(&Value) -> bool) {
+    let events = journal.materialize(fil);
+    let tour = tour_coupe(&events, &[]);
+    let du_tour = events.iter().filter(|event| tour.is_some() && tour_de(event) == tour);
+    let heure = du_tour.filter_map(|event| event["meta"]["ts"].as_i64()).max();
+    let plume = Plume { journal, fil, heure };
+    plume.expirer_les_cartes(&events, sans_reponse);
+    if let Some(tour) = tour {
+        plume.clore(&events, tour, json!({"kind":"done", "ok":true}));
     }
 }
 
@@ -111,7 +128,7 @@ fn tour_de(event: &Value) -> Option<&str> {
 fn tour_du_message<'a>(events: &'a [Value], id: &str) -> Option<&'a str> {
     events
         .iter()
-        .find(|e| e["kind"] == "user" && reprise::identite(e) == Some(id))
+        .find(|e| e["kind"] == "user" && atelier_providers::identity(e).as_deref() == Some(id))
         .and_then(tour_de)
 }
 
@@ -130,6 +147,20 @@ fn tour_coupe<'a>(events: &'a [Value], recus: &[&CommandReceipt]) -> Option<&'a 
 /// Messages de ce tour que l'agent n'a jamais lus : ceux qui attendaient encore
 /// et, s'il n'a donné aucun signe, celui qui l'a ouvert.
 fn jamais_lus(events: &[Value], tour: &str) -> Vec<String> {
+    // Sa session les nomme, quand il le dit.
+    let marques: Vec<&Vec<Value>> = events
+        .iter()
+        .filter(|e| tour_de(e) == Some(tour))
+        .filter_map(|e| e.pointer("/session/read")?.as_array())
+        .collect();
+    if !marques.is_empty() {
+        return events
+            .iter()
+            .filter(|e| tour_de(e) == Some(tour) && e["kind"] == "user")
+            .filter_map(atelier_providers::identity)
+            .filter(|id| !marques.iter().any(|lus| lus.iter().any(|lu| lu == id.as_str())))
+            .collect();
+    }
     let mut du_tour = events.iter().filter(|e| tour_de(e) == Some(tour)).peekable();
     let muet = du_tour.clone().all(|e| {
         matches!(e["kind"].as_str(), Some("user" | "agent_message"))
@@ -142,43 +173,48 @@ fn jamais_lus(events: &[Value], tour: &str) -> Vec<String> {
     let pris = du_tour.clone().filter(|e| e["name"] == "__steered").count();
     du_tour
         .filter(|e| e["kind"] == "user")
-        .filter_map(reprise::identite)
+        .filter_map(atelier_providers::identity)
         .skip(pris)
-        .map(str::to_string)
         .collect()
 }
 
-/// Écrit à la suite d'un journal, après tout ce qu'une app a pu afficher.
+/// Écrit à la suite d'un journal ce qu'un agent n'y écrira plus.
 struct Plume<'a> {
     journal: &'a HarnessJournal,
     fil: &'a str,
-    sequence: u64,
+    /// L'heure de ce qui s'écrit ; `None` : maintenant.
+    heure: Option<i64>,
 }
 
 impl<'a> Plume<'a> {
-    fn ouvrir(journal: &'a HarnessJournal, fil: &'a str) -> Self {
-        Self { journal, fil, sequence: journal.last_sequence(fil) + SAUT }
+    /// Après tout ce qu'une app restée ouverte a pu afficher.
+    fn apres_l_ecran(journal: &'a HarnessJournal, fil: &'a str) -> Self {
+        journal.skip_sequences(fil, SAUT);
+        Self { journal, fil, heure: None }
     }
 
     /// Rend l'identité de l'événement écrit.
-    fn ecrire(&mut self, mut event: Value) -> String {
-        interactions::reinscrire(&mut event, self.sequence);
-        self.sequence += 1;
+    fn ecrire(&self, mut event: Value) -> String {
+        interactions::reinscrire(&mut event, self.journal.next_sequence(self.fil));
+        if let Some(heure) = self.heure {
+            event["meta"]["ts"] = json!(heure);
+        }
         if let Err(error) = self.journal.try_append(&event) {
             tracing::warn!(thread_id = self.fil, %error, "fin d'un tour coupé non journalisée");
         }
         event["meta"]["eventId"].as_str().unwrap_or_default().to_string()
     }
 
-    fn expirer_les_cartes(&mut self, events: &[Value]) {
-        for carte in events.iter().filter(|e| interactions::en_attente(e)) {
+    fn expirer_les_cartes(&self, events: &[Value], sans_reponse: impl Fn(&Value) -> bool) {
+        for carte in events.iter().filter(|e| interactions::en_attente(e) && sans_reponse(e)) {
             let mut carte = carte.clone();
             carte["state"] = json!("expired");
             self.ecrire(carte);
         }
     }
 
-    fn clore(&mut self, events: &[Value], tour: &str) -> String {
+    /// Finit ce tour, ses outils d'abord.
+    fn clore(&self, events: &[Value], tour: &str, mut fin: Value) -> String {
         for outil in atelier_harness::outils_interrompus(events, tour) {
             self.ecrire(outil);
         }
@@ -186,19 +222,14 @@ impl<'a> Plume<'a> {
             .iter()
             .filter(|e| tour_de(e) == Some(tour))
             .find_map(|e| e.pointer("/meta/provider"));
-        let mut fin = json!({
-            "kind": "error",
-            "stopped": false,
-            "meta": {
-                "schemaVersion": 1,
-                "provider": agent,
-                "threadId": self.fil,
-                "turnId": tour,
-                "durable": true,
-                "origin": "atelier",
-            },
+        fin["meta"] = json!({
+            "schemaVersion": 1,
+            "provider": agent,
+            "threadId": self.fil,
+            "turnId": tour,
+            "durable": true,
+            "origin": "atelier",
         });
-        signer(&mut fin);
         poser_les_fichiers(&mut fin, events, tour);
         self.ecrire(fin)
     }
@@ -374,6 +405,60 @@ mod tests {
         banc.message("fil", "t2", "m3");
         let (fils, _) = banc.redemarre();
         assert_eq!(fils.get("fil").unwrap().extra["messagesNonLus"], json!(["m2", "m3"]));
+    }
+
+    /// Pris par l'agent ne veut pas dire lu : sa session nomme ceux qu'elle a.
+    #[test]
+    fn un_message_pris_mais_pas_lu_lui_sera_redonne() {
+        let banc = Banc::nouveau();
+        au_travail(&mut banc.fils(), "fil");
+        for id in ["m1", "m2", "m3"] {
+            banc.message("fil", "t1", id);
+        }
+        for _ in 0..2 {
+            banc.inscrit("fil", Some("t1"), None, json!({"kind":"tool", "name":"__steered"}));
+        }
+        banc.inscrit("fil", Some("t1"), None, json!({"kind":"text", "text":"d'accord", "session":{"at":"a1", "read":["m1", "m3"]}}));
+        let (fils, _) = banc.redemarre();
+        assert_eq!(fils.get("fil").unwrap().extra["messagesNonLus"], json!(["m2"]));
+    }
+
+    /// Le chat s'arrête au milieu d'une réponse, bien après elle : ce qui tournait
+    /// s'arrête, elle finit à son heure, et un redémarrage n'a plus rien à en dire.
+    #[test]
+    fn une_reponse_raccourcie_finit_la_ou_le_chat_s_arrete() {
+        let banc = Banc::nouveau();
+        banc.fils().upsert(json!({"id":"fil", "provider":"codex", "status":"idle"}), false).unwrap();
+        banc.message("fil", "t0", "m0");
+        banc.inscrit("fil", Some("t0"), None, json!({"kind":"done", "ok":true}));
+        banc.message("fil", "t1", "m1");
+        banc.inscrit("fil", Some("t1"), None, json!({"kind":"edit", "files":[{"path":"a.py"}], "baseSha":"sha", "projectRoot":"/p"}));
+        banc.inscrit("fil", Some("t1"), None, json!({"kind":"tool_update", "id":"a", "status":"running"}));
+        for carte in ["la sienne", "celle d'un autre"] {
+            banc.inscrit("fil", Some("t1"), None, json!({"kind":"interaction", "requestId":carte, "state":"pending"}));
+        }
+        let avant = banc.journal.last_sequence("fil");
+        finir_la_reponse_coupee(&banc.journal, "fil", |carte| carte["requestId"] == "la sienne");
+        let attendu = [
+            "user texte m0",
+            "done",
+            "user texte m1",
+            "edit",
+            "tool_update interrupted",
+            "interaction expired",
+            "interaction pending",
+            "done",
+        ];
+        assert_eq!(banc.recit("fil"), attendu);
+        let events = banc.journal.materialize("fil");
+        let fin = events.last().unwrap();
+        assert_eq!((&fin["ok"], &fin["meta"]["turnId"], &fin["meta"]["ts"]), (&json!(true), &json!("t1"), &json!(1)));
+        assert_eq!(fin["checkpoint"], json!({"snapshotSha":"sha", "filesChanged":["a.py"]}));
+        assert_eq!(fin["meta"]["sequence"], json!(avant + 3), "à la suite, sans place perdue");
+
+        finir_la_reponse_coupee(&banc.journal, "fil", |_| false);
+        banc.redemarre();
+        assert_eq!(banc.recit("fil"), attendu, "elle a déjà une fin");
     }
 
     #[test]

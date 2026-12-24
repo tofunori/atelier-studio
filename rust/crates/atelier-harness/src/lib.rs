@@ -173,6 +173,15 @@ impl HarnessManager {
         harness.active_turn_id().map(str::to_string)
     }
 
+    /// Un tour tient ce fil, ou des messages y attendent le leur.
+    pub async fn occupe(&self, thread_id: &str) -> bool {
+        let harness = self.threads.lock().await.get(thread_id).and_then(Weak::upgrade);
+        match harness {
+            Some(harness) => harness.lock().await.occupe(),
+            None => false,
+        }
+    }
+
     /// Redit à l'écran ce qui s'écrit en ce moment dans ce fil.
     pub async fn redire(&self, thread_id: &str) {
         let harness = self.threads.lock().await.get(thread_id).and_then(Weak::upgrade);

@@ -29,7 +29,7 @@ pub(crate) async fn suivre(state: AppState, thread_id: String, session: String, 
             tokio::time::sleep(LIBRE).await;
             continue;
         }
-        if fiche.session_id.as_deref() != Some(&session) {
+        if fiche.session_id.as_deref() != Some(&session) || crate::copie::en_attente(&fiche).is_some() {
             return abandonner(&*agent, session).await;
         }
         let arrete = Arc::new(AtomicBool::new(false));

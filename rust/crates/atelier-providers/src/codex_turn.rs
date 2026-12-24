@@ -4,6 +4,7 @@
 
 use crate::codex_parse::{map_turn_notification, TurnMapState};
 use crate::codex_rpc::ThreadConnection;
+use crate::codex_session::Lectures;
 use crate::failure_text::no_reply;
 use crate::codex_supervision::{
     legacy_completion_turn, notification_turn_id, reconcile_native_turn, recover_legacy_completion, CompletionHint,
@@ -30,7 +31,7 @@ const ANNULE: &str = "annulation demandée";
 const OBJECTIF_MAX: usize = 4000;
 const RENVOI: &str = "…\n\nL'objectif entier est dans ce que l'utilisateur a écrit : relis son message.";
 
-fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -43,6 +44,7 @@ pub struct ActiveTurn {
     pub makes_way: bool,
     /// Mode où Codex l'a commencée : il n'en change pas en route.
     pub mode: Option<String>,
+    pub lectures: Arc<Mutex<Lectures>>,
     pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
 }
 pub type ActiveTurns = Arc<Mutex<HashMap<String, ActiveTurn>>>;
@@ -154,6 +156,7 @@ pub struct Turn {
     active: ActiveTurns,
     goals: Goals,
     suite: Duration,
+    lectures: Arc<Mutex<Lectures>>,
     etat: Mutex<Etat>,
     /// Un seul écrit à la fois : rien ne suit la fin.
     parole: Mutex<()>,
@@ -164,11 +167,15 @@ pub struct Turn {
 
 impl Turn {
     pub fn new(req: &SendRequest, codex_id: &str, plan: bool, active: ActiveTurns, goals: Goals, suite: Duration) -> Self {
+        let mut lectures = Lectures::default();
+        req.message_id.iter().for_each(|id| lectures.donne(id));
+        let lectures = Arc::new(Mutex::new(lectures));
         verrou(&active).insert(req.thread_id.clone(), ActiveTurn {
             codex_id: codex_id.to_string(),
             turn_id: None,
             makes_way: false,
             mode: req.permission_mode.clone(),
+            lectures: Arc::clone(&lectures),
             on_event: Arc::clone(&req.on_event),
         });
         Self {
@@ -179,7 +186,7 @@ impl Turn {
             plan,
             objectif: req.goal.clone(),
             is_cancelled: Arc::clone(&req.is_cancelled),
-            active, goals, suite,
+            active, goals, suite, lectures,
             etat: Mutex::default(),
             parole: Mutex::default(),
             signal: watch::channel(()).0,
@@ -218,6 +225,9 @@ impl Turn {
         if method == "codex/event/task_complete" && !perdu {
             self.noter_ancienne_fin(params);
             return true;
+        }
+        if matches!(method, "item/started" | "item/completed") {
+            verrou(&self.lectures).lit(&params["item"]);
         }
         let natif = notification_turn_id(params);
         let _parole = verrou(&self.parole);
@@ -300,7 +310,8 @@ impl Turn {
     }
 
     /// Dit la fin, puis laisse partir `send` : jamais l'inverse.
-    fn finir(&self, event: Value) {
+    fn finir(&self, mut event: Value) {
+        verrou(&self.lectures).marque(&mut event);
         let ok = event["ok"] == true;
         let raison = (!ok).then(|| event["result"].as_str().unwrap_or("échec").to_string());
         (self.on_event)(event);
@@ -408,7 +419,9 @@ impl Turn {
         }
         let avis = self.etat().map.unsaid_error(&raison);
         avis.into_iter().for_each(|avis| (self.on_event)(avis));
-        (self.on_event)(json!({"kind":"error","message":raison}));
+        let mut fin = json!({"kind":"error","message":raison});
+        verrou(&self.lectures).marque(&mut fin);
+        (self.on_event)(fin);
         (false, Some(raison))
     }
 

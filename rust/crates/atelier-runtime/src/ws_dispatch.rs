@@ -138,7 +138,7 @@ pub(crate) fn lane(request: &Value) -> Option<String> {
     }
     let id = match kind {
         "upsertThread" => request.pointer("/thread/id").or_else(|| request.get("id")),
-        "send" | "renameThread" | "moveThread" | "deleteThread" | "prepareMessageEdit"
+        "send" | "renameThread" | "moveThread" | "deleteThread" | "prepareMessageEdit" | "revert"
         | "setPermissionMode" | "forgetPermission"
         | "codexCompact" | "codexClear" | "goalSet" | "goalGet" | "goalClear" | "requestReview"
         | "kernelStop" | "kernelCommand" => {

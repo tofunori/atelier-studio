@@ -105,7 +105,7 @@ impl Turn {
                     }
                     Some(place) => {
                         let outil = &mut self.outils[place];
-                        outil.etat = event.clone();
+                        outil.etat = a_reecrire(event);
                         outil.ecrit = ecrit;
                         if ecrit {
                             outil.pas *= 2;
@@ -115,7 +115,7 @@ impl Turn {
                     None if en_cours(event) => self.outils.push(Outil {
                         id: id.to_string(),
                         debut: event["meta"]["ts"].clone(),
-                        etat: event.clone(),
+                        etat: a_reecrire(event),
                         ecrit,
                         trace: Instant::now() + PREMIERE_TRACE,
                         pas: PREMIERE_TRACE,
@@ -166,6 +166,16 @@ pub fn en_cours(event: &Value) -> bool {
     event["kind"] == "tool_update" && en_marche(&event["status"])
 }
 
+/// L'état d'un outil, à réécrire plus tard. Sa marque `session` disait où en était
+/// la session de l'agent : elle a pu avancer depuis.
+fn a_reecrire(outil: &Value) -> Value {
+    let mut outil = outil.clone();
+    if let Some(champs) = outil.as_object_mut() {
+        champs.remove("session");
+    }
+    outil
+}
+
 /// Un appel d'outil que son tour abandonne, avec ce qu'il avait déjà rendu.
 fn interrompu(mut outil: Value) -> Value {
     outil["status"] = json!("interrupted");
@@ -186,7 +196,7 @@ pub fn outils_interrompus(events: &[Value], turn_id: &str) -> Vec<Value> {
     events
         .iter()
         .filter(|e| en_cours(e) && e.pointer("/meta/turnId").and_then(Value::as_str) == Some(turn_id))
-        .map(|e| interrompu(e.clone()))
+        .map(|e| interrompu(a_reecrire(e)))
         .collect()
 }
 
@@ -733,6 +743,32 @@ mod tests {
         assert_eq!(event["meta"]["turnId"], "atelier-turn");
         assert_eq!(event["meta"]["nativeTurnId"], "codex-turn");
         assert_eq!(event["meta"]["itemId"], "image-item");
+    }
+
+    #[test]
+    fn un_outil_reecrit_plus_tard_ne_dit_plus_ou_en_etait_la_session() {
+        let dir = tempdir().unwrap();
+        let vus = Arc::new(StdMutex::new(Vec::new()));
+        let cap = Arc::clone(&vus);
+        let emit: EmitFn = Arc::new(move |e: Value| {
+            if e["meta"]["durable"] == true {
+                cap.lock().unwrap().push(e);
+            }
+        });
+        let mut h = HarnessThread::new("t1", "claude", emit, HarnessJournal::new(dir.path()));
+        let outil = |sortie: &str, at: &str| {
+            json!({"kind":"tool_update","id":"b","name":"Bash","status":"running","output":sortie,"session":{"at":at,"read":[]}})
+        };
+        let tour = h.start_turn(Some("a"), None, None).unwrap();
+        h.emit(&tour, outil("", "a1"), Some("b")).unwrap();
+        h.emit(&tour, outil("12 %", "a2"), Some("b")).unwrap();
+        h.tracer(&tour, Instant::now() + PREMIERE_TRACE * 2).unwrap();
+        h.terminal(&tour, json!({"kind":"error","session":{"at":"a3","read":[]}})).unwrap();
+        let marques: Vec<_> = vus.lock().unwrap().iter().map(|e| (e["kind"].clone(), e["session"]["at"].clone())).collect();
+        assert_eq!(
+            json!(marques),
+            json!([["tool_update", "a1"], ["tool_update", null], ["tool_update", null], ["error", "a3"]])
+        );
     }
 
     /// Stop pendant deux commandes : Codex ne dit pas toujours ce qu'elles sont

@@ -22,7 +22,6 @@ fn request(
         effort: None,
         fast_mode: false,
         permission_mode: None,
-        fork_pending: false,
         on_event: Arc::new(move |e| events.lock().unwrap().push(e)),
         on_session_opened: None,
         on_interaction: None,
@@ -150,14 +149,7 @@ async fn first_message_after_goal_read_still_initializes_thread_mcp() {
     assert!(!provider.server.has_open_thread("native"));
     let mut req = request(Arc::default(), Arc::default(), Arc::default());
     req.session_id = Some("native".into());
-    req.atelier_mcp = Some(crate::traits::AtelierMcpLaunch {
-        command: "/tmp/atelier-test-mcp".into(),
-        server_name: "atelier_test".into(),
-        env: Default::default(),
-        linked: false,
-        restriction: None,
-        skills: None,
-    });
+    req.atelier_mcp = Some(atelier_mcp());
     assert!(provider.send(req).await.ok);
     let requests = fake.requests();
     let resume = requests.iter().find(|r| r["method"] == "thread/resume").unwrap();
@@ -484,30 +476,45 @@ async fn resumed_session_is_bound_before_turn_start() {
     assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
 }
 
-/// Codex n'a plus la conversation (rollout effacé, autre machine) : le tour
-/// n'a pas commencé, rien ne s'affiche en échec, le runtime la rouvre.
+/// Codex n'a plus la conversation (rollout effacé ou abîmé, autre machine), ou ne
+/// sait pas l'arrêter au bon endroit : le tour n'a pas commencé, rien ne
+/// s'affiche en échec, le runtime la rouvre.
 #[tokio::test]
 async fn une_conversation_perdue_est_signalee_sans_echec_affiche() {
-    let fake = FakeCodex::new("thread-gone");
-    let events = Arc::new(StdMutex::new(vec![]));
-    let mut req = request(events.clone(), Arc::default(), Arc::default());
-    req.session_id = Some("0199-perdue".into());
-    let result = provider(&fake).send(req).await;
-    assert!(result.is_session_gone(), "{result:?}");
-    assert_eq!(result.session_id.as_deref(), Some("0199-perdue"));
-    let events = events.lock().unwrap();
-    assert!(!events.iter().any(|e| matches!(e["kind"].as_str(), Some("error" | "done"))), "{events:?}");
-    let requests = fake.requests();
-    assert!(!requests.iter().any(|r| matches!(r["method"].as_str(), Some("thread/start" | "turn/start"))));
+    let cas = [("effacee", None), ("abimee", None), ("effacee", Some("first")), ("retour", Some("perdu")), ("retour-ancien", Some("first"))];
+    for (mode, at) in cas {
+        let fake = FakeCodex::new(mode);
+        let events = Arc::new(StdMutex::new(vec![]));
+        let mut req = request(events.clone(), Arc::default(), Arc::default());
+        req.session_id = Some("0199-perdue".into());
+        req.fork = at.map(|at| Fork { at: Some(at.into()), goal: false });
+        let result = provider(&fake).send(req).await;
+        assert!(result.is_session_gone(), "{mode} {at:?} : {result:?}");
+        assert_eq!(result.session_id.as_deref(), Some("0199-perdue"));
+        let events = events.lock().unwrap();
+        assert!(!events.iter().any(|e| matches!(e["kind"].as_str(), Some("error" | "done"))), "{events:?}");
+        let requests = fake.requests();
+        assert!(!requests.iter().any(|r| matches!(r["method"].as_str(), Some("thread/start" | "turn/start"))));
+    }
+}
+
+fn steer(prompt: &str) -> SteerRequest {
+    SteerRequest { thread_id: "ui".into(), message_id: "m2".into(), prompt: prompt.into(), inputs: None, consigne: None, goal: None }
+}
+
+/// Codex a donné son identifiant au tour : un message peut le viser.
+async fn tour_ouvert(provider: &CodexProvider) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while provider.active.lock().unwrap().get("ui").is_none_or(|tour| tour.turn_id.is_none()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
 }
 
 /// Un message pendant un tour est offert à CE tour, jamais à un autre : trop
 /// tôt il attend, à l'identifiant périmé il vise le bon, refusé il le dit.
 #[tokio::test]
 async fn un_message_en_route_vise_le_tour_vivant_et_n_en_ouvre_aucun() {
-    let steer = |prompt: &str| SteerRequest {
-        thread_id: "ui".into(), prompt: prompt.into(), inputs: None, consigne: None, goal: None,
-    };
     for (mode, attendu) in [("turn-hang", SteerOutcome::Taken), ("turn-hang-review", SteerOutcome::Closed)] {
         let fake = FakeCodex::new(mode);
         let provider = Arc::new(provider(&fake));
@@ -516,11 +523,7 @@ async fn un_message_en_route_vise_le_tour_vivant_et_n_en_ouvre_aucun() {
         let req = request(Arc::default(), Arc::default(), cancelled.clone());
         let p = provider.clone();
         let send = tokio::spawn(async move { p.send(req).await });
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while provider.active.lock().unwrap().get("ui").is_none_or(|tour| tour.turn_id.is_none()) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }).await.unwrap();
+        tour_ouvert(&provider).await;
         assert_eq!(provider.steer(&steer("précision")).await, attendu, "{mode}");
         if attendu == SteerOutcome::Taken {
             provider.active.lock().unwrap().get_mut("ui").unwrap().turn_id = Some("périmé".into());
@@ -534,74 +537,117 @@ async fn un_message_en_route_vise_le_tour_vivant_et_n_en_ouvre_aucun() {
     }
 }
 
-#[tokio::test]
-async fn rewind_uses_persisted_session_and_exact_native_turn() {
-    let fake = FakeCodex::new("rewind");
-    let provider = provider(&fake);
-    let result = provider.rewind_session("ui", Some("saved-session"), 99, Some("second")).await.unwrap();
-    assert_eq!(result["sessionId"], "new");
-    let requests = fake.requests();
-    let fork = requests.iter().find(|r| r["method"] == "thread/fork").unwrap();
-    assert_eq!(fork["params"], json!({"threadId":"saved-session", "beforeTurnId":"second"}));
-    assert!(requests.iter().any(|r| r["method"] == "thread/read" && r["params"]["includeTurns"] == true));
+/// Un chat de deux réponses, `m1` et `m2`, chacune dans son tour natif.
+fn deux_reponses() -> Vec<Value> {
+    let message = |id: &str, reponse: &str| json!({"kind": "user", "meta": {"eventId": id, "turnId": reponse}});
+    let texte = |reponse: &str, natif: &str| json!({"kind": "text", "meta": {"eventId": natif, "turnId": reponse, "nativeTurnId": natif}});
+    vec![message("m1", "r1"), texte("r1", "first"), message("m2", "r2"), texte("r2", "second")]
 }
 
+/// Revenir avant `m2` ne fait que lire la session : si le chat ne peut pas être
+/// coupé ensuite, rien n'est à défaire.
 #[tokio::test]
-async fn rewind_legacy_counts_user_items_and_refuses_mid_turn() {
-    let fake = FakeCodex::new("rewind");
-    let provider = provider(&fake);
-    assert!(provider.rewind_session("ui", Some("saved"), 1, None).await.is_err());
-    assert!(!fake.requests().iter().any(|r| r["method"] == "thread/fork"));
-    provider.rewind_session("ui", Some("saved"), 2, None).await.unwrap();
-    assert_eq!(fake.requests().last().unwrap()["params"]["beforeTurnId"], "second");
-}
-
-#[tokio::test]
-async fn rewind_first_message_forks_a_resumable_empty_prefix() {
-    let fake = FakeCodex::new("rewind");
-    let result = provider(&fake).rewind_session("ui", Some("saved"), 0, Some("first")).await.unwrap();
-    assert_eq!(result, json!({"sessionId":"new", "preservesContext":false}));
-    let requests = fake.requests();
-    let fork = requests.iter().find(|request| request["method"] == "thread/fork").unwrap();
-    assert_eq!(fork["params"], json!({"threadId":"saved", "beforeTurnId":"first"}));
-    assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
-}
-
-#[tokio::test]
-async fn rewind_first_message_can_resume_immediately_without_an_empty_rollout_race() {
-    let fake = FakeCodex::new("rewind-race");
-    let provider = provider(&fake);
-    let prepared = provider
-        .rewind_session("ui", Some("saved"), 0, Some("first"))
-        .await
-        .unwrap();
-    let events = Arc::new(StdMutex::new(Vec::new()));
-    let mut req = request(
-        events,
-        Arc::new(AtomicUsize::new(0)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    req.session_id = prepared["sessionId"].as_str().map(str::to_string);
-    let result = provider.send(req).await;
-    assert!(result.ok, "{:?}", result.error);
-    assert_eq!(result.session_id.as_deref(), Some("new"));
-    let requests = fake.requests();
-    assert!(!requests.iter().any(|request| request["method"] == "thread/start"));
-    assert!(requests.iter().any(|request| {
-        request["method"] == "thread/resume" && request["params"]["threadId"] == "new"
-    }));
-}
-
-#[tokio::test]
-async fn rewind_refuses_active_missing_or_wrong_prefix_and_propagates_rpc_error() {
-    for (mode, native_id) in [("rewind-active", "second"), ("rewind", "missing"), ("rewind-wrong-prefix", "second")] {
+async fn revenir_lit_la_session_sans_y_toucher() {
+    let events = deux_reponses();
+    let copie = || Resume { session_id: "s".into(), fork: Some(Fork { at: Some("first".into()), goal: false }), missing: vec![] };
+    for (mode, branch, attendu) in [
+        ("retour", false, Ok(Some(copie()))),
+        ("retour-actif", false, Err("Codex répond encore : réessaie après son arrêt".to_string())),
+        ("retour-actif", true, Ok(Some(copie()))),
+        ("retour-refus", false, Err("serveur saturé".to_string())),
+        ("effacee", false, Ok(None)),
+        ("abimee", false, Ok(None)),
+    ] {
         let fake = FakeCodex::new(mode);
-        assert!(provider(&fake).rewind_session("ui", Some("saved"), 0, Some(native_id)).await.is_err());
-        assert!(!fake.requests().iter().any(|r| r["method"] == "thread/rollback"));
+        let cut = Cut { kept: &events[..2], removed: &events[2..], branch };
+        assert_eq!(provider(&fake).session_until("s", &cut).await, attendu, "{mode}");
+        let requests = fake.requests();
+        let faites: Vec<_> = requests.iter().filter_map(|r| r["method"].as_str()).filter(|method| method.starts_with("thread/")).collect();
+        assert_eq!(faites, ["thread/read"], "{mode}");
     }
-    let fake = FakeCodex::new("rewind-fail");
-    assert!(provider(&fake).rewind_session("ui", Some("saved"), 0, Some("second"))
-        .await.unwrap_err().contains("fork refused"));
+}
+
+fn atelier_mcp() -> crate::traits::AtelierMcpLaunch {
+    crate::traits::AtelierMcpLaunch {
+        command: "/tmp/atelier-test-mcp".into(),
+        server_name: "atelier_test".into(),
+        env: Default::default(),
+        linked: false,
+        restriction: None,
+        skills: None,
+    }
+}
+
+/// Une copie sans les outils d'Atelier ne les aurait jamais, et poursuivrait
+/// seule un objectif que le chat ne montre plus.
+#[tokio::test]
+async fn la_suite_va_dans_une_copie_qui_a_les_outils_du_chat() {
+    for goal in [false, true] {
+        let fake = FakeCodex::new("retour");
+        let provider = provider(&fake);
+        provider.attribuer("s", "source");
+        let mut req = request(Arc::default(), Arc::default(), Arc::default());
+        req.session_id = Some("s".into());
+        req.fork = Some(Fork { at: Some("first".into()), goal });
+        req.atelier_mcp = Some(atelier_mcp());
+        let result = provider.send(req).await;
+        assert!(result.ok, "{:?}", result.error);
+        assert_eq!(result.session_id.as_deref(), Some("copie"));
+        let requests = fake.requests();
+        assert!(!requests.iter().any(|r| matches!(r["method"].as_str(), Some("thread/start" | "thread/resume"))));
+        let fork = &requests.iter().find(|r| r["method"] == "thread/fork").unwrap()["params"];
+        assert_eq!((&fork["threadId"], &fork["lastTurnId"], &fork["deferGoalContinuation"]), (&json!("s"), &json!("first"), &json!(goal)));
+        assert_eq!(fork["config"]["mcp_servers"]["atelier_test"]["command"], "/tmp/atelier-test-mcp");
+        let turn = requests.iter().find(|r| r["method"] == "turn/start").unwrap();
+        assert_eq!(turn["params"]["threadId"], "copie");
+        assert_eq!(provider.goal_owners.lock().unwrap()["s"], "source", "la session copiée a changé de chat");
+    }
+}
+
+/// Une commande native peut venir avant le premier message : la copie est faite
+/// pour elle, et rien d'autre ne démarre.
+#[tokio::test]
+async fn une_copie_se_fait_aussi_sans_message() {
+    let fake = FakeCodex::new("retour");
+    let copie = json!({"sessionId": "s", "at": "first", "goal": true, "projectRoot": "/tmp", "permissionMode": "plan"});
+    assert_eq!(provider(&fake).native_command("fork", copie).await, Ok(json!({"sessionId": "copie"})));
+    let requests = fake.requests();
+    let fork = requests.last().unwrap();
+    assert_eq!((&fork["method"], &fork["params"]["lastTurnId"]), (&json!("thread/fork"), &json!("first")));
+    assert_eq!((&fork["params"]["deferGoalContinuation"], &fork["params"]["sandbox"]), (&json!(true), &json!("read-only")));
+}
+
+/// Codex accepte un message ajouté, puis un Stop le devance : il ne le lira
+/// jamais. La fin le dit, pour qu'il lui soit redonné.
+#[tokio::test]
+async fn la_fin_dit_les_messages_que_codex_n_a_pas_lus() {
+    for (mode, non_lus) in [("turn-hang", json!(["m2"])), ("turn-hang-lit", json!([])), ("turn-hang-review", json!([]))] {
+        let fake = FakeCodex::new(mode);
+        let provider = Arc::new(provider(&fake));
+        let events = Arc::new(StdMutex::new(vec![]));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut req = request(events.clone(), Arc::default(), cancelled.clone());
+        req.message_id = Some("m1".into());
+        let p = provider.clone();
+        let send = tokio::spawn(async move { p.send(req).await });
+        tour_ouvert(&provider).await;
+        provider.steer(&steer("précision")).await;
+        cancelled.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(2), send).await.unwrap().unwrap();
+        assert_eq!(events.lock().unwrap().last().unwrap()["session"], json!({"unread": non_lus}), "{mode}");
+        let requests = fake.requests();
+        let donne = |method: &str| requests.iter().find(|r| r["method"] == method).unwrap()["params"]["clientUserMessageId"].clone();
+        assert_eq!((donne("turn/start"), donne("turn/steer")), (json!("m1"), json!("m2")));
+    }
+    // Refusé avant de commencer, lu, ou lu par un Codex qui ne dit pas quoi.
+    for (mode, session) in [("depart-refuse", json!({"unread": ["m1"]})), ("normal", json!({"unread": []})), ("ancien", Value::Null)] {
+        let fake = FakeCodex::new(mode);
+        let events = Arc::new(StdMutex::new(vec![]));
+        let mut req = request(events.clone(), Arc::default(), Arc::default());
+        req.message_id = Some("m1".into());
+        provider(&fake).send(req).await;
+        assert_eq!(events.lock().unwrap().last().unwrap()["session"], session, "{mode}");
+    }
 }
 
 #[tokio::test]
@@ -863,7 +909,7 @@ async fn un_message_pendant_un_objectif_vise_le_tour_natif_qui_suit() {
     let p = provider.clone();
     let send = tokio::spawn(async move { p.send(req).await });
     attends("la suite", || textes(&events).len() == 2).await;
-    let message = SteerRequest { thread_id: "ui".into(), prompt: "précision".into(), inputs: None, consigne: None, goal: None };
+    let message = SteerRequest { thread_id: "ui".into(), message_id: "m".into(), prompt: "précision".into(), inputs: None, consigne: None, goal: None };
     assert_eq!(provider.steer(&message).await, SteerOutcome::Taken);
     let steer = fake.requests().into_iter().find(|r| r["method"] == "turn/steer").unwrap();
     assert_eq!(steer["params"]["expectedTurnId"], "suite");
@@ -1211,7 +1257,7 @@ async fn un_message_pris_en_route_fixe_aussi_son_objectif() {
     let req = request(events.clone(), Arc::default(), cancelled.clone());
     let p = provider.clone();
     let send = tokio::spawn(async move { p.send(req).await });
-    let message = SteerRequest { thread_id: "ui".into(), prompt: "autre chose".into(), inputs: None, consigne: None, goal: Some("autre chose".into()) };
+    let message = SteerRequest { thread_id: "ui".into(), message_id: "m".into(), prompt: "autre chose".into(), inputs: None, consigne: None, goal: Some("autre chose".into()) };
     let ailleurs = SteerRequest { thread_id: "absent".into(), ..message.clone() };
     assert_eq!(provider.steer(&ailleurs).await, SteerOutcome::NoTurn);
     attends("la suite", || textes(&events).len() == 2).await;

@@ -19,6 +19,8 @@ const GUETTER: Duration = Duration::from_millis(250);
 /// Le message ouvre son tour si le fil est libre, sinon il prend place derrière
 /// ce qui l'occupe. Rend la main tout de suite dans les deux cas.
 pub(super) async fn placer(state: &AppState, mut envoi: Envoi) -> Vec<String> {
+    // L'agent dira par cette identité s'il l'a lu.
+    let message_id = envoi.message_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string()).clone();
     let entree = state.harness().entrer(&envoi.thread_id).await;
     let emit = make_emit(state.clone(), envoi.thread_id.clone());
     let fil = state
@@ -48,6 +50,7 @@ pub(super) async fn placer(state: &AppState, mut envoi: Envoi) -> Vec<String> {
     let semis = compose::composer(state, &envoi.demande(None), previous.as_ref(), true).await;
     let requete = SteerRequest {
         thread_id: envoi.thread_id.clone(),
+        message_id: message_id.clone(),
         inputs: enrich_structured_inputs(
             envoi.msg.get("inputs").and_then(Value::as_array).cloned(),
             &envoi.prompt,
@@ -57,10 +60,6 @@ pub(super) async fn placer(state: &AppState, mut envoi: Envoi) -> Vec<String> {
         consigne: semis.consigne.clone(),
         goal: envoi.objectif(),
     };
-    let message_id = envoi
-        .message_id
-        .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
-        .clone();
     let evenement = envoi.evenement(state, &semis).await;
     let place = match fil.lock().await.attendre(&message_id, evenement) {
         Ok(place) => place,
@@ -121,13 +120,7 @@ async fn accompagner(
         };
         if let Some(raison) = raison {
             if !envoi.vient_d_un_agent() {
-                let mut store = state.threads().lock().await;
-                let fiche = store
-                    .get(&envoi.thread_id)
-                    .map(|thread| reprise::noter_non_lus(thread, [message_id]));
-                if let Some(Err(error)) = fiche.map(|fiche| store.upsert(fiche, true)) {
-                    tracing::warn!(thread_id = %envoi.thread_id, %error, "message non lu perdu pour l'agent");
-                }
+                reprise::jamais_lu(&state, &envoi.thread_id, message_id).await;
             }
             envoi.recu(&state, "cancelled", None, Some(raison)).await;
             return;

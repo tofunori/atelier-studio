@@ -1,5 +1,6 @@
 //! Provider trait — common lifecycle, not capability normalization.
 
+use crate::cut::{Cut, Fork, Resume};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -61,6 +62,9 @@ pub struct SendRequest {
     pub thread_id: String,
     pub turn_id: String,
     pub prompt: String,
+    /// Identité, dans le chat, du message qui ouvre ce tour. `None` hors d'un
+    /// chat, ou quand l'agent travaille de lui-même.
+    pub message_id: Option<String>,
     /// Provider-native structured inputs (images, skills, mentions).
     pub inputs: Option<Vec<Value>>,
     pub project_root: String,
@@ -79,10 +83,10 @@ pub struct SendRequest {
     pub mode_before_plan: Option<String>,
     /// Accords « toujours » donnés dans ce chat.
     pub permission_grants: PermissionGrants,
-    /// Ce tour ouvre une branche : reprendre la session source SANS l'écraser.
-    /// Claude Code exprime ça par `--fork-session` au moment de la reprise —
-    /// il n'a pas d'appel de fork hors tour.
-    pub fork_pending: bool,
+    /// Reprendre `session_id` SANS l'écraser : le chat est une branche, ou l'on
+    /// y est revenu en arrière. Claude Code n'a pas d'appel de fork hors tour :
+    /// c'est `--fork-session`, au moment de la reprise.
+    pub fork: Option<Fork>,
     /// Called with each provider-native event (undecorated kind payload).
     pub on_event: Arc<dyn Fn(Value) + Send + Sync>,
     /// Durable native-session acknowledgement, called through
@@ -112,6 +116,7 @@ impl Default for SendRequest {
             thread_id: String::new(),
             turn_id: String::new(),
             prompt: String::new(),
+            message_id: None,
             inputs: None,
             project_root: String::new(),
             additional_directories: Vec::new(),
@@ -122,7 +127,7 @@ impl Default for SendRequest {
             permission_mode: None,
             mode_before_plan: None,
             permission_grants: PermissionGrants::default(),
-            fork_pending: false,
+            fork: None,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -146,9 +151,14 @@ impl SendRequest {
         }
     }
 
-    /// Rien n'a commencé : la réponse finit tout de suite, et dit pourquoi.
+    /// Rien n'a commencé : la réponse finit tout de suite, et dit pourquoi. Le
+    /// message qui l'ouvrait n'a pas été lu.
     pub(crate) fn refuse(self, message: String) -> SendResult {
-        (self.on_event)(serde_json::json!({"kind": "error", "message": message}));
+        let mut fin = json!({"kind": "error", "message": message});
+        if let Some(id) = &self.message_id {
+            fin["session"] = json!({"unread": [id]});
+        }
+        (self.on_event)(fin);
         SendResult { session_id: self.session_id, ok: false, error: Some(message) }
     }
 }
@@ -158,6 +168,8 @@ impl SendRequest {
 pub struct SteerRequest {
     pub thread_id: String,
     pub prompt: String,
+    /// Identité du message dans le chat, comme dans [`SendRequest`].
+    pub message_id: String,
     pub inputs: Option<Vec<Value>>,
     /// Consigne du fil, comme dans [`SendRequest`].
     pub consigne: Option<String>,
@@ -603,36 +615,14 @@ pub trait Provider: Send + Sync {
         None
     }
 
-    /// Annule les tours à partir du prompt `prompt_index` DANS la session du
-    /// CLI. Sans ça, Atelier tronque son journal mais l'agent garde tout en
-    /// mémoire : il continue de répondre en fonction de ce qu'on croyait
-    /// avoir effacé. `Err` = non supporté, l'appelant n'en fait pas un échec.
-    async fn rewind(&self, _thread_id: &str, _prompt_index: usize) -> Result<Value, String> {
-        Err("rewind non supporté par ce provider".into())
-    }
-
-    /// Rewind a persisted session, including after the app has restarted.
-    async fn rewind_session(
-        &self,
-        thread_id: &str,
-        _session_id: Option<&str>,
-        prompt_index: usize,
-        _native_turn_id: Option<&str>,
-    ) -> Result<Value, String> {
-        self.rewind(thread_id, prompt_index).await
-    }
-
-    /// Duplique la session du CLI jusqu'au prompt `prompt_index` et retourne
-    /// l'identifiant de la copie. La branche garde alors l'historique réel
-    /// (outils, plan) au lieu d'un texte reconstruit. `Err` = non supporté.
-    async fn fork_session(
-        &self,
-        _thread_id: &str,
-        _source_session: &str,
-        _cwd: &str,
-        _prompt_index: Option<usize>,
-    ) -> Result<String, String> {
-        Err("fork natif non supporté par ce provider".into())
+    /// La session d'un chat, arrêtée au même endroit que lui. Elle garde alors
+    /// l'historique réel (outils, thinking) au lieu d'un texte reconstruit, et
+    /// l'originale n'est jamais modifiée.
+    ///
+    /// `Ok(None)` : il ne sait pas s'arrêter là, le chat lui redonnera son
+    /// historique avec le message suivant. `Err` : le chat ne doit pas changer.
+    async fn session_until(&self, _session_id: &str, _cut: &Cut<'_>) -> Result<Option<Resume>, String> {
+        Ok(None)
     }
 
     /// Commandes que le CLI expose lui-même (`available_commands_update`) :

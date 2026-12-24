@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::paths::AppPaths;
-use atelier_providers::{Provider, ProviderCaps, SendResult, SteerOutcome, SteerRequest};
+use atelier_providers::{Cut, Provider, ProviderCaps, Resume, SendResult, SteerOutcome, SteerRequest};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
@@ -14,6 +14,9 @@ use tokio::sync::Notify;
 
 type Tour = Pin<Box<dyn Future<Output = SendResult> + Send>>;
 type Annonce = Arc<dyn Fn(String, Value) + Send + Sync>;
+type Recus = Arc<std::sync::Mutex<Vec<SendRequest>>>;
+/// Ce qu'une session garde, ce qu'elle perd, et si l'originale continue.
+type Coupe = (Vec<String>, Vec<String>, bool);
 
 /// Fournisseur piloté par le test : `scenario(n, requête)` joue le n-ième
 /// tour, à partir de zéro, et `prise(n, message)` répond à la n-ième
@@ -31,6 +34,12 @@ struct Scripte {
     /// Modes et accords donnés pendant une réponse.
     modes: std::sync::Mutex<Vec<String>>,
     accords: std::sync::Mutex<Vec<atelier_providers::PermissionGrants>>,
+    /// Où sa session s'arrête quand le chat s'arrête plus tôt.
+    arret: std::sync::Mutex<Option<Box<dyn Fn() -> Result<Option<Resume>, String> + Send + Sync>>>,
+    coupes: std::sync::Mutex<Vec<Coupe>>,
+    /// Sa réponse à une commande qui n'est pas un message.
+    commande: std::sync::Mutex<Option<Box<dyn Fn(&str) -> Result<Value, String> + Send + Sync>>>,
+    commandes: std::sync::Mutex<Vec<(String, Value)>>,
     /// Tours ouverts en ce moment, et le plus grand nombre jamais vu.
     ouverts: Arc<(AtomicUsize, AtomicUsize)>,
     scenario: Box<dyn Fn(usize, SendRequest) -> Tour + Send + Sync>,
@@ -60,6 +69,10 @@ impl Scripte {
             annonce: Default::default(),
             modes: Default::default(),
             accords: Default::default(),
+            arret: Default::default(),
+            coupes: Default::default(),
+            commande: Default::default(),
+            commandes: Default::default(),
             ouverts: Arc::default(),
             scenario: Box::new(scenario),
             prise: Box::new(prise),
@@ -76,6 +89,14 @@ impl Scripte {
 
     fn tours_en_parallele(&self) -> usize {
         self.ouverts.1.load(Ordering::SeqCst)
+    }
+
+    fn s_arrete(&self, ou: impl Fn() -> Result<Option<Resume>, String> + Send + Sync + 'static) {
+        *self.arret.lock().unwrap() = Some(Box::new(ou));
+    }
+
+    fn obeit(&self, reponse: impl Fn(&str) -> Result<Value, String> + Send + Sync + 'static) {
+        *self.commande.lock().unwrap() = Some(Box::new(reponse));
     }
 
     /// L'agent se met au travail sans qu'on lui ait rien demandé.
@@ -203,10 +224,74 @@ impl Provider for Scripte {
         self.accords.lock().unwrap().push(accords.clone());
         Box::pin(async { true })
     }
+    fn session_until<'a, 'c, 'd, 'e, 'b>(
+        &'a self,
+        _session_id: &'c str,
+        cut: &'d Cut<'e>,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Resume>, String>> + Send + 'b>>
+    where
+        'a: 'b,
+        'c: 'b,
+        'd: 'b,
+        'e: 'b,
+        Self: 'b,
+    {
+        self.coupes.lock().unwrap().push((lignes(cut.kept), lignes(cut.removed), cut.branch));
+        let ou = self.arret.lock().unwrap().as_ref().map_or(Ok(None), |ou| ou());
+        Box::pin(async move { ou })
+    }
+    fn native_command<'a, 'c, 'b>(
+        &'a self,
+        nom: &'c str,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'b>>
+    where
+        'a: 'b,
+        'c: 'b,
+        Self: 'b,
+    {
+        self.commandes.lock().unwrap().push((nom.into(), params));
+        let inconnue = || Err(format!("commande inconnue : {nom}"));
+        let reponse = self.commande.lock().unwrap().as_ref().map_or_else(inconnue, |repond| repond(nom));
+        Box::pin(async move { reponse })
+    }
+}
+
+/// Ces événements tels qu'ils se relisent : messages, réponses, fins de tour et
+/// marque d'un message pris en route, dans l'ordre.
+fn lignes(events: &[Value]) -> Vec<String> {
+    let ligne = |event: &Value| match event["kind"].as_str()? {
+        "user" => Some(format!("> {}", event["text"].as_str().unwrap_or(""))),
+        "text" => Some(event["text"].as_str().unwrap_or("").to_string()),
+        "tool" => event["name"].as_str().map(str::to_string),
+        fin @ ("done" | "error") => Some(format!("[{fin}]")),
+        _ => None,
+    };
+    events.iter().filter_map(ligne).collect()
+}
+
+/// Ce que l'agent a reçu, sans de quoi parler au chat : un essai qui le garde
+/// ne retient pas la réponse ouverte.
+fn sans_voix(req: &SendRequest) -> SendRequest {
+    SendRequest { on_event: Arc::new(|_| {}), on_interaction: None, ..req.clone() }
+}
+
+/// Un chat dont chaque réponse est jouée par `scenario`. Les requêtes reçues par
+/// l'agent se relisent dans l'ordre.
+fn banc_de(agent: &str, scenario: impl Fn(usize, SendRequest) -> Tour + Send + Sync + 'static) -> (Banc, Recus) {
+    let recus = Recus::default();
+    let vus = recus.clone();
+    let banc = Banc::nouveau(Scripte::nouveau(agent, move |rang, req| {
+        vus.lock().unwrap().push(sans_voix(&req));
+        scenario(rang, req)
+    }));
+    (banc, recus)
 }
 
 #[path = "send_permission_tests.rs"]
 mod permissions;
+#[path = "send_retour_tests.rs"]
+mod retour;
 
 struct Banc {
     state: AppState,
@@ -242,21 +327,15 @@ impl Banc {
             "prompt":texte, "clientMessageId":id})
     }
 
-    /// Le fil tel qu'il se relit : messages, réponses, fins de tour et marque
-    /// d'un message pris en route, dans l'ordre.
+    /// Une demande de l'app, comme elle arrive par la connexion.
+    async fn demande(&self, message: Value) -> Vec<Value> {
+        let reponses = crate::ws_router::route_ws(&self.state, &message.to_string()).await;
+        reponses.iter().map(|texte| serde_json::from_str(texte).unwrap()).collect()
+    }
+
+    /// Le fil tel qu'il se relit.
     fn recit(&self) -> Vec<String> {
-        self.state
-            .journal()
-            .materialize("fil")
-            .iter()
-            .filter_map(|event| match event["kind"].as_str()? {
-                "user" => Some(format!("> {}", event["text"].as_str().unwrap_or(""))),
-                "text" => Some(event["text"].as_str().unwrap_or("").to_string()),
-                "tool" => event["name"].as_str().map(str::to_string),
-                fin @ ("done" | "error") => Some(format!("[{fin}]")),
-                _ => None,
-            })
-            .collect()
+        lignes(&self.state.journal().materialize("fil"))
     }
 
     async fn statut(&self) -> Option<String> {
@@ -539,7 +618,7 @@ async fn une_session_perdue_repart_avec_l_historique() {
         trace
             .lock()
             .unwrap()
-            .push((req.session_id.clone(), req.prompt.clone(), req.fork_pending));
+            .push((req.session_id.clone(), req.prompt.clone(), req.fork.is_some()));
         Box::pin(async move {
             match rang {
                 0 => {
@@ -1077,6 +1156,46 @@ async fn un_message_arrete_dans_l_attente_est_rapporte_au_suivant() {
     assert!(!vus[1].contains("premier"), "celui-là, l'agent l'a lu : {}", vus[1]);
     assert!(vus[1].contains("on repart"));
     assert!(vus[2].starts_with("merci"), "déjà rapporté : {}", vus[2]);
+}
+
+/// Le même, quand le Stop tombe plus tard : la réponse qu'il attendait est finie,
+/// il allait partir, mais trop d'agents travaillent déjà.
+#[tokio::test]
+async fn un_message_arrete_juste_avant_son_depart_est_rapporte_au_suivant() {
+    let fin = Arc::new(Notify::new());
+    let porte = fin.clone();
+    let (banc, recus) = banc_de("claude", move |rang, _| {
+        let porte = porte.clone();
+        Box::pin(async move {
+            if rang == 0 {
+                porte.notified().await;
+            }
+            reussi("s1")
+        })
+    });
+    let places = banc.state.provider_workers();
+    banc.envoie("premier", "m1").await;
+    banc.attends("la réponse", |b| b.fournisseur.appels() == 1).await;
+    banc.envoie("utilise plutôt ERA5-Land", "m2").await;
+    let reste = places.available_permits() as u32;
+    let ailleurs = places.clone().acquire_many_owned(reste).await.unwrap();
+    // D'autres chats passent devant : la place que m1 rend est pour eux.
+    let file = tokio::spawn(places.clone().acquire_many_owned(2));
+    tokio::task::yield_now().await;
+    fin.notify_one();
+    banc.attends("la fin de m1", |b| b.recu("m1") == "completed").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(banc.recu("m2"), "received", "il attend une place");
+    banc.arrete().await;
+    banc.attends("l'arrêt de m2", |b| b.recu("m2") == "cancelled").await;
+    drop(ailleurs);
+    drop(file.await.unwrap());
+
+    banc.envoie("on repart", "m3").await;
+    banc.attends("le tour suivant", |b| b.recu("m3") == "completed").await;
+    let vus = recus.lock().unwrap().iter().map(|req| req.prompt.clone()).collect::<Vec<_>>();
+    assert_eq!(vus.len(), 2, "{vus:?}");
+    assert!(vus[1].contains("---\nUtilisateur : utilise plutôt ERA5-Land\n==="), "celui-là seulement : {}", vus[1]);
 }
 
 /// L'historique transmis à une bifurcation part avec le tour ouvert. Le

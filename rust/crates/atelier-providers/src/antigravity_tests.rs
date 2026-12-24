@@ -104,7 +104,6 @@ async fn run(
         effort: t.effort.map(str::to_string),
         fast_mode: false,
         permission_mode: t.mode.map(str::to_string),
-        fork_pending: false,
         on_event: Arc::new(move |ev| sink.lock().unwrap().push(ev)),
         on_session_opened: None,
         on_interaction,

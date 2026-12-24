@@ -2,35 +2,13 @@
 //! le cadenas : un choix se fait une fois, tient, et se retire.
 
 use super::*;
-use crate::ws_router::route_ws;
 use atelier_providers::PermissionGrants;
 
-type Recus = Arc<std::sync::Mutex<Vec<SendRequest>>>;
-
-/// Ce que l'agent a reçu, sans de quoi parler au chat : un essai qui le garde
-/// ne retient pas la réponse ouverte.
-fn sans_voix(req: &SendRequest) -> SendRequest {
-    SendRequest { on_event: Arc::new(|_| {}), on_interaction: None, ..req.clone() }
-}
-
-/// Un chat Claude dont chaque réponse est jouée par `scenario`. Les requêtes
-/// reçues par l'agent se relisent dans l'ordre.
 fn banc_claude(scenario: impl Fn(usize, SendRequest) -> Tour + Send + Sync + 'static) -> (Banc, Recus) {
-    let recus = Recus::default();
-    let vus = recus.clone();
-    let banc = Banc::nouveau(Scripte::nouveau("claude", move |rang, req| {
-        vus.lock().unwrap().push(sans_voix(&req));
-        scenario(rang, req)
-    }));
-    (banc, recus)
+    banc_de("claude", scenario)
 }
 
 impl Banc {
-    async fn demande(&self, message: Value) -> Vec<Value> {
-        let reponses = route_ws(&self.state, &message.to_string()).await;
-        reponses.iter().map(|texte| serde_json::from_str(texte).unwrap()).collect()
-    }
-
     async fn envoie_en(&self, mode: &str, texte: &str, id: &str) {
         let mut message = self.message(texte, id);
         message["permissionMode"] = json!(mode);
@@ -122,6 +100,18 @@ async fn le_cadenas_vaut_pour_la_reponse_en_cours_et_le_message_en_attente() {
     // Personne ne répond : rien à changer en route, le mode est déjà gardé.
     assert_eq!(banc.cadenas("auto").await[0]["now"], true);
     assert_eq!(banc.fournisseur.modes.lock().unwrap().len(), 1);
+}
+
+/// Un mode choisi dans la même milliseconde que le message vaut pour lui : choisi
+/// juste avant, le message le porte déjà ; juste après, il doit le suivre.
+#[tokio::test]
+async fn un_mode_choisi_au_meme_instant_l_emporte() {
+    let (banc, _) = banc_claude(|_, req| Box::pin(async move { finit(&req) }));
+    let fiche = json!({"id":"fil", "provider":"claude", "lastTurn":{"permissionMode":"bypassPermissions"}, "permissionModeAt":1_000});
+    let fiche = banc.state.threads().lock().await.upsert(fiche, false).unwrap();
+    let message = json!({"permissionMode":"default"});
+    let mode = |ecrit_le| crate::permissions::mode_du_message(Some(&fiche), &message, ecrit_le).unwrap();
+    assert_eq!([mode(999), mode(1_000), mode(1_001)], ["bypassPermissions", "bypassPermissions", "default"]);
 }
 
 /// Un message écrit pendant une réponse, gardé par la fenêtre, puis un autre

@@ -145,9 +145,11 @@ pub struct ClaudeStreamState {
     /// `ambient` (mémoire automatique, rêve, veilleurs) n'y comptent pas.
     pub background_tasks: usize,
     /// `uuid` des messages utilisateur que le CLI vient de prendre en compte
-    /// (`--replay-user-messages`, `isReplay: true`). `claude.rs` les retire de
-    /// ses envois en attente ; le parseur ne fait que les relever.
+    /// (`--replay-user-messages`, `isReplay: true`), et du message que la ligne
+    /// vient d'écrire dans sa session. `claude_session.rs` en tient le compte ;
+    /// le parseur ne fait que les relever.
     pub replayed: Vec<String>,
+    pub written: Option<String>,
     /// Un tour du CLI est en cours (requête partie, flux du modèle) : vrai du
     /// premier signe de tour jusqu'à son `result`.
     pub turn_active: bool,
@@ -273,6 +275,9 @@ pub fn parse_message(state: &mut ClaudeStreamState, msg: &Value) -> Vec<Value> {
             )))
     {
         state.turn_active = true;
+    }
+    if fil_principal && matches!(ty, "assistant" | "user") && msg["isReplay"] != true {
+        state.written = msg["uuid"].as_str().map(str::to_string);
     }
 
     if ty == "system" {
@@ -1545,7 +1550,7 @@ const TASK_FILES_MAX: usize = 500;
 
 /// Avis du CLI dans le fil (pseudo-outil `__notice` : une annotation, pas du
 /// travail). `warning` = hook en échec, message bloqué, modèle de repli.
-fn notice(texte: &str, alerte: bool) -> Value {
+pub(crate) fn notice(texte: &str, alerte: bool) -> Value {
     json!({
         "kind": "tool",
         "name": "__notice",

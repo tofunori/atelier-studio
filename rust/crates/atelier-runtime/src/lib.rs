@@ -6,6 +6,7 @@ pub mod agent_mcp;
 pub mod atomic;
 pub mod automations;
 pub mod compute_jobs;
+mod copie;
 pub mod delegation;
 pub mod docx_tool;
 pub mod notebook_annots;

@@ -23,8 +23,10 @@ pub(crate) mod natif;
 mod pendant;
 mod reprise;
 
-pub(crate) use coupure::refermer_les_coupures;
+pub(crate) use cloture::redire_les_semis;
+pub(crate) use coupure::{finir_la_reponse_coupee, refermer_les_coupures};
 use flux::{provider_event_queue, EventSender, Recu};
+pub(crate) use reprise::{contexte as historique_en_texte, noter_ce_qui_manque};
 
 fn receipt_message(receipt: &CommandReceipt) -> String {
     crate::ws_router::json_msg(json!({
@@ -1279,13 +1281,7 @@ fn native_session_binding(
                     ));
                 }
                 let mut patch = json!({"id":thread_id,"sessionId":native_id});
-                // La branche a maintenant sa propre session : la reprendre
-                // encore avec `--fork-session` en créerait une de plus.
-                if existing.extra.get("forkPending").and_then(Value::as_bool) == Some(true)
-                    && current.as_deref() != Some(native_id.as_str())
-                {
-                    patch["forkPending"] = Value::Bool(false);
-                }
+                crate::copie::faite(&mut patch, existing, &native_id);
                 store
                 .upsert_durable(patch, true)
                     .map_err(|error| format!("impossible de sauvegarder la session native: {error}"))?;
@@ -1338,6 +1334,7 @@ impl Envoi {
         compose::Demande {
             msg: &self.msg,
             thread_id: &self.thread_id,
+            message_id: self.message_id.as_deref(),
             tour,
             provider: &self.provider,
             prompt: &self.prompt,
@@ -1563,6 +1560,17 @@ pub async fn handle_send(state: &AppState, msg: &Value) -> Vec<String> {
     .await
 }
 
+/// Un Stop est tombé avant que ce message parte. S'il attendait la fin d'une
+/// réponse, la conversation le montre déjà : le suivant le redonnera à l'agent.
+async fn annuler_l_envoi(state: &AppState, msg: &Value, thread_id: &str, client_mid: Option<&str>, message_id: Option<&str>) -> String {
+    const RAISON: &str = "Envoi annulé avant son démarrage.";
+    update_receipt(state, client_mid, "cancelled", None, None, Some(RAISON)).await;
+    if let Some(id) = message_id {
+        reprise::jamais_lu(state, thread_id, id.into()).await;
+    }
+    crate::ws_dispatch::failure(msg, "REQUEST_CANCELLED", RAISON)
+}
+
 /// Ouvre le tour d'un message. `_entree` : l'entrée du fil, tenue jusqu'à ce
 /// que le tour soit inscrit, pour qu'aucun autre ne s'ouvre à côté.
 async fn ouvrir_un_tour(
@@ -1617,17 +1625,9 @@ async fn ouvrir_un_tour(
         &provider_prompt,
     );
 
+    let de_la_personne = message_id.as_deref().filter(|_| !origin_agent);
     if preparation_cancelled.load(Ordering::SeqCst) {
-        update_receipt(
-            state,
-            client_mid.as_deref(),
-            "cancelled",
-            None,
-            None,
-            Some("Envoi annulé avant son démarrage."),
-        )
-        .await;
-        return vec![crate::ws_dispatch::failure(&msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage.")];
+        return vec![annuler_l_envoi(state, &msg, &thread_id, client_mid.as_deref(), de_la_personne).await];
     }
     // Upsert thread — le titre retenu ressort du bloc : la provenance des
     // figures le recopie tel quel (spec 2026-08-27 B, `threadTitle`), et c'est
@@ -1669,8 +1669,7 @@ async fn ouvrir_un_tour(
         permit = state.provider_workers().acquire_owned() => permit.expect("provider worker budget"),
         _ = async { while !preparation_cancelled.load(Ordering::SeqCst) { tokio::time::sleep(std::time::Duration::from_millis(25)).await; } } => {
             let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}),true);
-            update_receipt(state, client_mid.as_deref(), "cancelled", None, None, Some("Envoi annulé avant son démarrage.")).await;
-            return vec![crate::ws_dispatch::failure(&msg,"REQUEST_CANCELLED","Envoi annulé avant son démarrage.")];
+            return vec![annuler_l_envoi(state, &msg, &thread_id, client_mid.as_deref(), de_la_personne).await];
         },
     };
     let (ev_tx, ev_rx) = provider_event_queue(4 * 1024 * 1024);
@@ -1690,17 +1689,9 @@ async fn ouvrir_un_tour(
     };
     if preparation_cancelled.load(Ordering::SeqCst) {
         let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}), true);
-        update_receipt(
-            state,
-            client_mid.as_deref(),
-            "cancelled",
-            None,
-            None,
-            Some("Envoi annulé avant son démarrage."),
-        )
-        .await;
+        let refus = annuler_l_envoi(state, &msg, &thread_id, client_mid.as_deref(), de_la_personne).await;
         let mut replies = threads_reply(state).await;
-        replies.push(crate::ws_dispatch::failure(&msg, "REQUEST_CANCELLED", "Envoi annulé avant son démarrage."));
+        replies.push(refus);
         return replies;
     }
     if let Some(snapshot) = snapshot_sha.as_ref() {
@@ -1717,6 +1708,9 @@ async fn ouvrir_un_tour(
         Ok(turn_id) => turn_id,
         Err(error) => {
             let _ = state.threads().lock().await.upsert(json!({"id":thread_id,"status":"idle"}), true);
+            if let Some(id) = de_la_personne {
+                reprise::jamais_lu(state, &thread_id, id.into()).await;
+            }
             update_receipt(state, client_mid.as_deref(), "failed", None, None, Some(&error.to_string())).await;
             let message = format!("Impossible de sauvegarder le message avant son envoi: {error}");
             return vec![crate::ws_dispatch::failure(
@@ -1867,6 +1861,12 @@ async fn ouvrir_un_tour(
     };
     let linked_reply_state = state.clone();
     let (thread_pump, provider_pump) = (thread_id.clone(), provider.clone());
+    // Ce que l'agent reçoit avec ce message. Une session perdue le change.
+    let remise = Arc::new(std::sync::Mutex::new(semis.as_ref().map(|semis| semis.remise.clone()).unwrap_or_default()));
+    let remise_pump = Arc::clone(&remise);
+    // Un message que l'agent n'a jamais lu ne lui a rien remis non plus.
+    let lu = Arc::new(AtomicBool::new(true));
+    let lu_pump = Arc::clone(&lu);
     let receipt_id = client_mid.clone();
     let persistence_failure = Arc::new(std::sync::Mutex::new(None::<String>));
     let persistence_pump = persistence_failure.clone();
@@ -1968,6 +1968,11 @@ async fn ouvrir_un_tour(
                     })));
                 }
             }
+            if annonce.is_some() {
+                let remise = remise_pump.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                let lu = remise.noter(&linked_reply_state, &thread_pump, &ev, annonce == Some(fin::Fin::Reussie));
+                lu_pump.store(lu, Ordering::SeqCst);
+            }
             let mut g = h_pump.blocking_lock();
             let ecrit = if annonce.is_some() {
                 finie = annonce;
@@ -2039,7 +2044,7 @@ async fn ouvrir_un_tour(
             let _ = ev_tx.send(ev);
         });
         let session_liee = Arc::new(std::sync::Mutex::new(None::<String>));
-        let requete = |prompt, inputs, session_id: Option<String>, fork_pending, atelier_mcp| {
+        let requete = |prompt, inputs, session_id: Option<String>, fork, atelier_mcp| {
             let lier = native_session_binding(state2.clone(), tid.clone(), session_id.clone());
             let liee = Arc::clone(&session_liee);
             let cancelled_probe = Arc::clone(&cancelled_probe);
@@ -2047,6 +2052,7 @@ async fn ouvrir_un_tour(
                 additional_directories: additional_directories.clone(),
                 thread_id: tid.clone(),
                 turn_id: turn_id.clone(),
+                message_id: message_id.clone(),
                 prompt,
                 inputs,
                 project_root: project_root.clone(),
@@ -2057,7 +2063,7 @@ async fn ouvrir_un_tour(
                 permission_mode: permission_mode.clone(),
                 mode_before_plan: mode_before_plan.clone(),
                 permission_grants: permission_grants.clone(),
-                fork_pending,
+                fork,
                 on_event: Arc::clone(&on_event),
                 on_session_opened: Some(Arc::new(move |sid: String| {
                     let (attente, liee) = (lier(sid.clone()), Arc::clone(&liee));
@@ -2074,14 +2080,8 @@ async fn ouvrir_un_tour(
                 atelier_mcp,
             }
         };
-        // Posé par le fork pour les providers sans fork hors tour (Claude) :
-        // le premier envoi reprend la session source avec `--fork-session` au
-        // lieu de l'écraser.
-        let fork_pending = previous
-            .as_ref()
-            .and_then(|thread| thread.extra.get("forkPending"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        // Une branche, ou un retour en arrière : la session se copie d'abord.
+        let copie = crate::copie::a_faire(&state2, previous.as_ref()).await;
         let mut semis = semis;
         let mut session_au_depart = session_id.clone();
         // Une réponse que personne n'a demandée dit d'abord d'où elle vient. Une
@@ -2092,7 +2092,7 @@ async fn ouvrir_un_tour(
                 "detail":"Codex poursuit l'objectif.",
             }));
         }
-        let demande = requete(provider_prompt, inputs, session_id, fork_pending, atelier_mcp);
+        let demande = requete(provider_prompt, inputs, session_id, copie, atelier_mcp);
         let mut result = sans_planter(if natif { pimpl.follow(demande) } else { pimpl.send(demande) }).await;
         if result.is_session_gone() && cancelled_finish.load(Ordering::SeqCst) {
             result.error = Some("interrupted".into());
@@ -2103,6 +2103,7 @@ async fn ouvrir_un_tour(
                 let demande = compose::Demande {
                     msg,
                     thread_id: &tid,
+                    message_id: message_id.as_deref(),
                     tour: Some(&turn_id),
                     provider: &provider,
                     prompt: &memoire_prompt,
@@ -2111,6 +2112,7 @@ async fn ouvrir_un_tour(
                 };
                 let renvoi = compose::composer(&state2, &demande, Some(&fil), false).await;
                 let texte = renvoi.texte.clone();
+                *remise.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = renvoi.remise.clone();
                 semis = Some(renvoi);
                 let inputs = enrich_structured_inputs(
                     msg.get("inputs").and_then(Value::as_array).cloned(),
@@ -2122,7 +2124,7 @@ async fn ouvrir_un_tour(
                 )
                 .await;
                 session_au_depart = None;
-                result = sans_planter(pimpl.send(requete(texte, inputs, None, false, mcp))).await;
+                result = sans_planter(pimpl.send(requete(texte, inputs, None, None, mcp))).await;
             }
         }
         events_done.close();
@@ -2139,12 +2141,13 @@ async fn ouvrir_un_tour(
         // remain off network workers on this less common completion path too.
         let h_fallback = h2.clone();
         let etat = state2.clone();
-        let turn_fallback = turn_id.clone();
+        let (fil_fallback, turn_fallback) = (tid.clone(), turn_id.clone());
+        let lu_fallback = Arc::clone(&lu);
         let result_ok = result.ok;
         let result_error = result.error.clone();
         (persistence_error, finie) = tokio::task::spawn_blocking(move || {
-            let mut g = h_fallback.blocking_lock();
-            if g.turn_status(&turn_fallback) != Some(atelier_harness::TurnStatus::Done) {
+            let fini = h_fallback.blocking_lock().turn_status(&turn_fallback) == Some(atelier_harness::TurnStatus::Done);
+            if !fini {
                 let event = if result_ok && persistence_error.is_none() {
                     json!({"kind":"done","ok":true,"result":""})
                 } else {
@@ -2153,7 +2156,12 @@ async fn ouvrir_un_tour(
                 let (event, annonce) = lire_la_fin(&etat, event, demande);
                 finie = annonce;
                 let event = normalize_provider_event(event, &fallback_root, None, fallback_snapshot.as_deref(), Some(&prov_fallback));
-                if let Err(error) = g.terminal(&turn_fallback, event) { persistence_error.get_or_insert_with(|| error.to_string()); }
+                let remise = remise.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                let lu = remise.noter(&etat, &fil_fallback, &event, annonce == Some(fin::Fin::Reussie));
+                lu_fallback.store(lu, Ordering::SeqCst);
+                if let Err(error) = h_fallback.blocking_lock().terminal(&turn_fallback, event) {
+                    persistence_error.get_or_insert_with(|| error.to_string());
+                }
             }
             (persistence_error, finie)
         }).await.unwrap_or_else(|error| (Some(format!("terminal worker: {error}")), None));
@@ -2204,7 +2212,7 @@ async fn ouvrir_un_tour(
                 session_connue,
                 succeeded,
                 compacte: compacte.load(Ordering::SeqCst),
-                semis: semis.as_ref(),
+                semis: semis.as_ref().filter(|_| lu.load(Ordering::SeqCst)),
             },
         )
         .await;
@@ -2354,12 +2362,17 @@ fn normalize_provider_event(
 ) -> Value {
     if permission_mode == Some("plan") && event.get("kind").and_then(Value::as_str) == Some("text")
     {
-        return json!({
+        let mut plan = json!({
             "kind":"proposed_plan",
             "planId": format!("plan-{}", uuid::Uuid::new_v4()),
             "markdown": event.get("text").and_then(Value::as_str).unwrap_or(""),
             "source":"plan-mode",
         });
+        // Où en est la session de l'agent.
+        if let Some(session) = event.get("session") {
+            plan["session"] = session.clone();
+        }
+        return plan;
     }
     // Toute fin porte ses fichiers : une réponse arrêtée ou en échec en a changé
     // aussi, et revenir en arrière doit pouvoir les remettre.

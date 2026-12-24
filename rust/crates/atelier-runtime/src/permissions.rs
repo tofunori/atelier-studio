@@ -60,11 +60,12 @@ pub(crate) fn accords_de_l_agent(fiche: &Thread, provider: &str) -> PermissionGr
 }
 
 /// Mode d'un message au moment où il part : le sien, sauf si un autre a été
-/// choisi pendant qu'il attendait. Un message sans mode suit celui du chat.
+/// choisi pendant qu'il attendait (au même instant compris). Un message sans mode
+/// suit celui du chat.
 pub(crate) fn mode_du_message(fiche: Option<&Thread>, msg: &Value, ecrit_le: i64) -> Option<String> {
     let du_chat = fiche.and_then(permission_mode);
     let du_message = msg["permissionMode"].as_str();
-    let choisi_depuis = fiche.is_some_and(|fiche| choisi_le(fiche) > ecrit_le);
+    let choisi_depuis = fiche.is_some_and(|fiche| choisi_le(fiche) >= ecrit_le);
     let mode = if choisi_depuis { du_chat.or(du_message) } else { du_message.or(du_chat) };
     mode.map(str::to_string)
 }

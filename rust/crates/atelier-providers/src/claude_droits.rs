@@ -72,7 +72,7 @@ pub(crate) struct Droits {
     tour_de_role: tokio::sync::Mutex<()>,
 }
 
-fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn verrou<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -115,10 +115,9 @@ impl Droits {
 
     /// Donne au CLI les accords du chat. À écrire avant le premier message : il
     /// lit son entrée dans l'ordre.
-    pub(crate) async fn au_depart(&self) {
-        if !verrou(&self.etat).accords.is_empty() {
-            write_line(&self.stdin, &demande_ecrite("atelier-droits-depart", self.reglages())).await;
-        }
+    pub(crate) fn au_depart(&self) -> Option<Value> {
+        let vide = verrou(&self.etat).accords.is_empty();
+        (!vide).then(|| demande_ecrite("atelier-droits-depart", self.reglages()))
     }
 
     /// Lit une ligne du CLI avant le reste. `true` : elle ne parlait que des

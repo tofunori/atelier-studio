@@ -20,14 +20,14 @@ pub(super) struct PromptDuTour {
     pub memory_ids: Vec<String>,
     pub kb_hash: Option<String>,
     pub context_receipt: Value,
-    pub needs_agent_seed: bool,
-    /// Messages manqués que celui-ci rapporte à l'agent.
-    pub non_lus: Vec<String>,
+    pub remise: reprise::Remise,
 }
 
 pub(super) struct Demande<'a> {
     pub msg: &'a Value,
     pub thread_id: &'a str,
+    /// Identité du message dans le chat.
+    pub message_id: Option<&'a str>,
     /// Tour déjà inscrit au journal avec ce message (reprise en cours de tour).
     pub tour: Option<&'a str>,
     pub provider: &'a str,
@@ -56,6 +56,7 @@ pub(super) async fn composer(
     let Demande {
         msg,
         thread_id,
+        message_id,
         tour,
         provider,
         prompt,
@@ -69,16 +70,23 @@ pub(super) async fn composer(
         .map(str::to_string);
     let sans_session =
         previous.is_some_and(|thread| thread.session_id.as_deref().is_none_or(str::is_empty));
-    // Un tour en cours a déjà reçu tout ce contexte.
-    let non_lus = if en_cours { Vec::new() } else { reprise::non_lus(previous) };
+    // Un tour en cours a déjà reçu tout ce contexte. Le message qui part ne se
+    // précède pas lui-même.
+    let mut remise = reprise::Remise::default();
+    if !en_cours {
+        remise.messages = reprise::non_lus(previous);
+        remise.messages.retain(|id| Some(id.as_str()) != message_id);
+        remise.contexte = transmis.is_some();
+    }
     let contexte = if en_cours {
         String::new()
     } else if transmis.is_none() && sans_session {
-        reprise::historique(state, thread_id, tour).await.unwrap_or_default()
+        reprise::historique(state, thread_id, tour, message_id).await.unwrap_or_default()
     } else {
-        let manques = reprise::manques(state, thread_id, &non_lus).await;
+        let manques = reprise::manques(state, thread_id, &remise.messages).await;
         [transmis, manques].into_iter().flatten().collect()
     };
+    remise.messages.extend(message_id.map(str::to_string));
     let provider_prompt = format!("{contexte}{prompt}");
     let provider_prompt = format!(
         "{}{}",
@@ -267,6 +275,7 @@ pub(super) async fn composer(
         && previous
             .and_then(|t| t.extra.get("agentContextSeededAt"))
             .is_none_or(Value::is_null);
+    remise.role = needs_agent_seed;
     let provider_prompt = if needs_agent_seed {
         if let Some(env) = crate::agent_mcp::maybe_child_envelope(state, thread_id).await {
             format!("{env}{provider_prompt}")
@@ -295,7 +304,6 @@ pub(super) async fn composer(
         memory_ids: turn_memory_ids,
         kb_hash: turn_kb_hash,
         context_receipt,
-        needs_agent_seed,
-        non_lus,
+        remise,
     }
 }

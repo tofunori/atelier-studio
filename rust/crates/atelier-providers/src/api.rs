@@ -701,7 +701,7 @@ mod tests {
         let task = tokio::spawn(async move { worker.send(SendRequest {
             thread_id:"thread".into(), turn_id:"turn".into(), prompt:"test".into(), inputs:None,
             project_root:String::new(), additional_directories:vec![], session_id:None, model:None, effort:None, fast_mode:false,
-            permission_mode:None, fork_pending:false, on_event:Arc::new(|_| {}),
+            permission_mode:None, on_event:Arc::new(|_| {}),
             on_session_opened:None, on_interaction:None, is_cancelled:Arc::new(|| false), atelier_mcp:None, consigne:None, goal:None,
             ..Default::default()
         }).await });
@@ -826,7 +826,7 @@ mod tests {
             let resultat = self.provider.send(SendRequest {
                 thread_id: "fil".into(), turn_id: "tour".into(), prompt: prompt.into(), inputs: None,
                 project_root: String::new(), additional_directories: vec![], session_id, model: None, effort: None,
-                fast_mode: false, permission_mode: None, fork_pending: false,
+                fast_mode: false, permission_mode: None,
                 on_event: Arc::new(move |ev| recus.lock().unwrap().push(ev)), on_session_opened: None,
                 on_interaction: None, is_cancelled: Arc::new(|| false), atelier_mcp: None, consigne: None, goal: None,
                 ..Default::default()

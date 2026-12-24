@@ -2,7 +2,9 @@
 
 use crate::codex_parse::answer_from_interaction;
 use crate::codex_rpc::{CodexAppServer, NotifHandler, ThreadConnection};
-use crate::codex_turn::{pause_goal, ActiveTurn, ActiveTurns, Goals, Turn, SUITE};
+use crate::codex_session::jusqu_ici;
+use crate::codex_turn::{pause_goal, verrou, ActiveTurn, ActiveTurns, Goals, Turn, SUITE};
+use crate::cut::{Cut, Fork, Resume};
 use crate::failure_text::{exited, working_dir};
 use crate::traits::{
     prompts_reformulation_with_options, Provider, ProviderCaps, ReviewError, ReviewRequest,
@@ -692,11 +694,12 @@ fn steer_turn_reel(err: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-/// `thread/resume` d'une conversation que Codex n'a plus (rollout effacé, autre
-/// machine). Le texte est la seule marque : le code est celui de toute requête
-/// refusée.
-fn conversation_introuvable(err: &str, sid: &str) -> bool {
-    err.contains("no rollout found for thread id") && err.contains(sid)
+/// Codex n'a plus cette conversation (rollout effacé ou abîmé, autre machine), ou
+/// plus le tour où l'arrêter. Le texte est la seule marque : le code est celui de
+/// toute requête refusée.
+fn introuvable(err: &str, id: &str) -> bool {
+    let absences = ["no rollout found for thread id", "thread not loaded", "failed to read thread", "turn not found"];
+    absences.iter().any(|absence| err.contains(absence)) && err.contains(id)
 }
 
 /// Refus de `turn/steer` qui valent pour tout le tour en vol : c'est une revue
@@ -750,7 +753,7 @@ fn native_open_opts(cwd: &str, params: &Value) -> Value {
 }
 
 async fn open_thread(server: &CodexAppServer, session_id: Option<&str>, opts: Value) -> Result<String, String> {
-    open_thread_settings(server, session_id, opts).await.map(|(id, _)| id)
+    open_bound_thread(server, session_id, None, opts).await.map(|(id, ..)| id)
 }
 
 /// A new session id can reach the UI before Codex flushes session_meta.
@@ -773,27 +776,39 @@ async fn read_native_goal(server: &CodexAppServer, session_id: &str) -> Result<V
     unreachable!("last attempt always returns")
 }
 
-/// Ouvre une session, ou reprend celle-ci. Codex y joindrait tout son
-/// historique : des mégaoctets à chaque message d'une longue conversation.
-fn opening(session_id: Option<&str>, mut opts: Value) -> (&'static str, Value) {
+/// Ouvre une session, reprend celle-ci ou en fait une copie. À la reprise, Codex
+/// joindrait tout son historique : des mégaoctets à chaque message d'une longue
+/// conversation.
+fn opening(session_id: Option<&str>, fork: Option<&Fork>, mut opts: Value) -> (&'static str, Value) {
     let Some(id) = session_id.filter(|id| !id.is_empty()) else { return ("thread/start", opts) };
     opts["threadId"] = json!(id);
-    opts["excludeTurns"] = json!(true);
-    ("thread/resume", opts)
+    let Some(fork) = fork else {
+        opts["excludeTurns"] = json!(true);
+        return ("thread/resume", opts);
+    };
+    opts["lastTurnId"] = json!(fork.at);
+    // Sans cela, une copie n'a pas d'objectif. Il attend le prochain message.
+    opts["deferGoalContinuation"] = json!(fork.goal);
+    ("thread/fork", opts)
 }
 
-async fn open_thread_settings(server: &CodexAppServer, session_id: Option<&str>, opts: Value) -> Result<(String, Value), String> {
-    let (method, opts) = opening(session_id, opts);
-    let resp = server.request(method, opts).await?;
-    let id = resp.pointer("/thread/id").and_then(Value::as_str).or(session_id)
-        .ok_or_else(|| format!("{method} sans id"))?.to_string();
-    Ok((id, resp.get("sandbox").cloned().unwrap_or(Value::Null)))
-}
-
-async fn open_bound_thread(server: &CodexAppServer, session_id: Option<&str>, opts: Value) -> Result<(String, Value, ThreadConnection), String> {
-    let (method, opts) = opening(session_id, opts);
+async fn open_bound_thread(
+    server: &CodexAppServer,
+    session_id: Option<&str>,
+    fork: Option<&Fork>,
+    opts: Value,
+) -> Result<(String, Value, ThreadConnection), String> {
+    let (method, opts) = opening(session_id, fork, opts);
     let (response, connection) = server.open_thread(method, opts).await?;
-    let id = response["thread"]["id"].as_str().ok_or("thread sans id")?.to_string();
+    let thread = &response["thread"];
+    // Un Codex trop ancien ignore où s'arrêter : sa copie en garde trop.
+    if let Some(at) = fork.and_then(|fork| fork.at.as_deref()) {
+        let dernier = thread["turns"].as_array().and_then(|turns| turns.last());
+        if dernier.is_none_or(|turn| turn["id"] != at) {
+            return Err(format!("turn not found: {at}"));
+        }
+    }
+    let id = thread["id"].as_str().ok_or("thread sans id")?.to_string();
     Ok((id, response.get("sandbox").cloned().unwrap_or(Value::Null), connection))
 }
 
@@ -1037,16 +1052,21 @@ impl Provider for CodexProvider {
             .ok()
             .and_then(|tours| tours.get(&req.thread_id).cloned());
         // Tant que `turn/start` n'a pas répondu, le tour n'a pas d'identifiant.
-        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu), on_event, .. }) = tour else {
+        let Some(ActiveTurn { codex_id, turn_id: Some(mut attendu), on_event, lectures, .. }) = tour else {
             return SteerOutcome::NoTurn;
         };
         let input = build_input(&req.prompt, req.inputs.as_deref(), req.consigne.as_deref());
+        verrou(&lectures).donne(&req.message_id);
+        let refuse = |raison| {
+            verrou(&lectures).reprend(&req.message_id);
+            raison
+        };
         loop {
             let refus = match self
                 .server
                 .request(
                     "turn/steer",
-                    json!({"threadId": codex_id, "input": input, "expectedTurnId": attendu}),
+                    json!({"threadId": codex_id, "clientUserMessageId": req.message_id, "input": input, "expectedTurnId": attendu}),
                 )
                 .await
             {
@@ -1064,10 +1084,10 @@ impl Provider for CodexProvider {
                 // Identifiant périmé : le serveur donne le bon, on réessaie
                 // avec lui, comme le ferait le CLI.
                 Some(reel) if reel != attendu => attendu = reel,
-                _ if steer_refus_definitif(&refus) => return SteerOutcome::Closed,
+                _ if steer_refus_definitif(&refus) => return refuse(SteerOutcome::Closed),
                 _ => {
                     eprintln!("[codex] message non pris en route : {refus}");
-                    return SteerOutcome::NoTurn;
+                    return refuse(SteerOutcome::NoTurn);
                 }
             }
         }
@@ -1079,39 +1099,27 @@ impl Provider for CodexProvider {
             Err(e) => Err(e),
         };
         if let Err(e) = pret {
-            (req.on_event)(json!({"kind":"error","message": e}));
-            return SendResult {
-                session_id: req.session_id,
-                ok: false,
-                error: Some(e),
-            };
+            return req.refuse(e);
         }
 
-        if let Some(session) = req.session_id.as_deref() {
+        let (session, fork) = (req.session_id.as_deref(), req.fork.as_ref());
+        // La session qu'on copie reste à qui elle est.
+        if let Some(session) = session.filter(|_| fork.is_none()) {
             self.attribuer(session, &req.thread_id);
         }
-        let opts = thread_opts(&req);
-        let (codex_id, actual_sandbox, connection) = match open_bound_thread(&self.server, req.session_id.as_deref(), opts).await {
+        let ouverte = open_bound_thread(&self.server, session, fork, thread_opts(&req)).await;
+        let (codex_id, actual_sandbox, connection) = match ouverte {
             Ok(result) => result,
             Err(e) => {
-                if let Some(sid) = req.session_id.clone().filter(|sid| conversation_introuvable(&e, sid)) {
-                    return SendResult::session_gone(sid);
+                let point = fork.and_then(|fork| fork.at.as_deref());
+                if session.into_iter().chain(point).any(|id| introuvable(&e, id)) {
+                    return SendResult::session_gone(session.unwrap_or_default());
                 }
-                (req.on_event)(json!({"kind":"error","message": e}));
-                return SendResult {
-                    session_id: req.session_id,
-                    ok: false,
-                    error: Some(e),
-                };
+                return req.refuse(e);
             }
         };
         if let Err(message) = req.lier_session(&codex_id).await {
-            (req.on_event)(json!({"kind":"error","message":message}));
-            return SendResult {
-                session_id: req.session_id,
-                ok: false,
-                error: Some(message),
-            };
+            return req.refuse(message);
         }
         self.attribuer(&codex_id, &req.thread_id);
         // Switch de modèle « à la codex » : poser le modèle sur le thread
@@ -1153,6 +1161,9 @@ impl Provider for CodexProvider {
             "sandboxPolicy": folder_sandbox(&req, &actual_sandbox),
             "approvalPolicy": codex_safety(req.permission_mode.as_deref()).1,
         });
+        if let Some(id) = &req.message_id {
+            turn_params["clientUserMessageId"] = json!(id);
+        }
         turn_params
             .as_object_mut()
             .unwrap()
@@ -1228,62 +1239,17 @@ impl Provider for CodexProvider {
         pause || arret
     }
 
-    async fn rewind_session(
-        &self,
-        _thread_id: &str,
-        session_id: Option<&str>,
-        prompt_index: usize,
-        native_turn_id: Option<&str>,
-    ) -> Result<Value, String> {
-        let session_id = session_id.filter(|id| !id.is_empty())
-            .ok_or("Session Codex absente : modification impossible")?;
-        let history = self.server.request("thread/read", json!({
-            "threadId": session_id, "includeTurns": true,
-        })).await?;
-        let turns = history.pointer("/thread/turns").and_then(Value::as_array)
-            .ok_or("Historique Codex indisponible")?;
-        if turns.iter().any(|turn| turn["status"] == "inProgress") {
+    async fn session_until(&self, session_id: &str, cut: &Cut<'_>) -> Result<Option<Resume>, String> {
+        let session = self.server.request("thread/read", json!({"threadId": session_id, "includeTurns": true})).await;
+        let session = match session {
+            Err(refus) if introuvable(&refus, session_id) => return Ok(None),
+            session => session?,
+        };
+        let turns = session.pointer("/thread/turns").and_then(Value::as_array).ok_or("Historique Codex indisponible")?;
+        if !cut.branch && turns.iter().any(|turn| turn["status"] == "inProgress") {
             return Err("Codex répond encore : réessaie après son arrêt".into());
         }
-        let target = if let Some(native_id) = native_turn_id {
-            turns.iter().position(|turn| turn["id"] == native_id)
-        } else {
-            // Older journals have no native turn identity. Count actual user
-            // items, not turns: steering can add several prompts to one turn.
-            let mut seen = 0;
-            let mut target = None;
-            for (index, turn) in turns.iter().enumerate() {
-                let count = turn["items"].as_array().map(|items| items.iter()
-                    .filter(|item| item["type"] == "userMessage").count()).unwrap_or(0);
-                if count > 0 && seen == prompt_index { target = Some(index); break; }
-                seen += count;
-            }
-            target
-        }.ok_or("Message introuvable dans les tours Codex : historique conservé")?;
-        // `beforeTurnId` sait aussi forker AVANT le premier tour. L'ancien
-        // cas spécial utilisait `thread/start`, puis le renvoi immédiat faisait
-        // `thread/resume` avant que le nouveau rollout vide soit durable :
-        // `no rollout found`, puis `list_turns is not supported yet`.
-        //
-        // Un fork avant le tour cible garde la session originale intacte et
-        // produit un rollout complet, reprenable immédiatement, même lorsque
-        // son préfixe ne contient encore aucun tour.
-        let before = turns[target]["id"]
-            .as_str()
-            .ok_or("Identité du tour Codex absente")?;
-        let result = self.server.request("thread/fork", json!({
-            "threadId": session_id,
-            "beforeTurnId": before,
-        })).await?;
-        let new_id = result.pointer("/thread/id").and_then(Value::as_str)
-            .filter(|id| !id.is_empty() && *id != session_id)
-            .ok_or("Codex n'a pas créé la session corrigée")?;
-        let kept = result.pointer("/thread/turns").and_then(Value::as_array)
-            .ok_or("Historique de la session corrigée indisponible")?;
-        if kept.len() != target || kept.iter().zip(turns.iter()).any(|(a, b)| a["id"] != b["id"]) {
-            return Err("Codex n'a pas conservé les tours attendus : historique original conservé".into());
-        }
-        Ok(json!({"sessionId":new_id, "preservesContext":target > 0}))
+        Ok(jusqu_ici(session_id, turns, cut))
     }
 
     async fn reformuler_consigne(
@@ -1410,6 +1376,12 @@ impl Provider for CodexProvider {
                 self.attribuer(session_id, owner);
             }
             return read_native_goal(&self.server, session_id).await;
+        }
+        // La copie qu'un message ferait, pour une commande qui vient avant lui.
+        if name == "fork" {
+            let fork = Fork { at: params["at"].as_str().map(str::to_string), goal: params["goal"] == true };
+            let (id, ..) = open_bound_thread(&self.server, Some(session_id), Some(&fork), native_open_opts(cwd, &params)).await?;
+            return Ok(json!({"sessionId": id}));
         }
         let mut args = json!({"threadId": session_id});
         let method = match name {
@@ -1668,7 +1640,6 @@ mod service_tier_tests {
             effort: (!effort.is_empty()).then(|| effort.to_string()),
             fast_mode,
             permission_mode: Some("bypassPermissions".into()),
-            fork_pending: false,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -2033,7 +2004,6 @@ mod steer_mcp_repli_tests {
             effort: None,
             fast_mode: false,
             permission_mode: Some("default".into()),
-            fork_pending: false,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,

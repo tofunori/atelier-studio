@@ -17,7 +17,8 @@ pub(super) struct Cloture<'a> {
     /// L'agent a compacté sa conversation pendant le tour : ce qui avait été
     /// semé n'y est peut-être plus.
     pub compacte: bool,
-    /// `None` : l'agent travaillait de lui-même, rien ne lui a été remis.
+    /// `None` : rien ne lui a été remis. L'agent travaillait de lui-même, ou
+    /// n'a jamais lu le message.
     pub semis: Option<&'a compose::PromptDuTour>,
 }
 
@@ -68,14 +69,6 @@ pub(super) async fn reaffirmer(state: &AppState, thread_id: &str) {
 fn fiche(c: &Cloture<'_>, thread: &atelier_store::Thread) -> Value {
     let actuelle = thread.session_id.as_deref();
     let mut patch = json!({"id": c.thread_id, "status": "idle"});
-    if let Some(semis) = c.semis.filter(|_| c.succeeded) {
-        reprise::oublier_non_lus(&mut patch, thread, &semis.non_lus);
-        patch["forkContext"] = Value::Null;
-        patch["forkPending"] = Value::Bool(false);
-        if semis.needs_agent_seed {
-            patch["agentContextSeededAt"] = json!(atelier_store::iso_now());
-        }
-    }
     let Some(sid) = c.session.as_deref() else {
         return patch;
     };
@@ -84,6 +77,7 @@ fn fiche(c: &Cloture<'_>, thread: &atelier_store::Thread) -> Value {
         return patch;
     }
     patch["sessionId"] = json!(sid);
+    crate::copie::faite(&mut patch, thread, sid);
     if let Some(semis) = c.semis {
         patch["blocksSeededFor"] = json!(sid);
         patch["kbBlockHash"] = json!(semis.kb_hash);
@@ -112,17 +106,21 @@ fn fiche(c: &Cloture<'_>, thread: &atelier_store::Thread) -> Value {
         }
     }
     if c.compacte {
-        // Le résumé ne garantit pas les instructions d'Atelier : elles
-        // repartent au tour suivant.
-        for cle in [
-            "blocksSeededFor",
-            "kbBlockHash",
-            "specialistesHash",
-            "memoiresDonnees",
-            crate::kernel::ANNOUNCED_KEY,
-        ] {
-            patch[cle] = Value::Null;
-        }
+        redire_les_semis(&mut patch);
     }
     patch
+}
+
+/// Ce qu'Atelier a dit une fois à cette session, et lui redira avec le message
+/// suivant : un résumé ou un retour en arrière a pu l'effacer.
+pub(crate) fn redire_les_semis(fiche: &mut Value) {
+    for cle in [
+        "blocksSeededFor",
+        "kbBlockHash",
+        "specialistesHash",
+        "memoiresDonnees",
+        crate::kernel::ANNOUNCED_KEY,
+    ] {
+        fiche[cle] = Value::Null;
+    }
 }

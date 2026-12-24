@@ -166,7 +166,6 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
                 effort,
                 fast_mode: false,
                 permission_mode: Some("bypassPermissions".into()),
-                fork_pending: false,
                 on_event,
                 on_session_opened: None,
                 on_interaction: None,

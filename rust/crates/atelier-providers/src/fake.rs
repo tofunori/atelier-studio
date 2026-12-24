@@ -183,7 +183,6 @@ mod tests {
             effort: None,
             fast_mode: false,
             permission_mode: None,
-            fork_pending: false,
             on_event: Arc::new(move |v| e2.lock().unwrap().push(v)),
             on_session_opened: None,
             on_interaction: None,

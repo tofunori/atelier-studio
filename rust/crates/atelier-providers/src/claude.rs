@@ -6,8 +6,10 @@
 //! group only if it does not conclude in time.
 
 use crate::agent_groups;
-use crate::claude_droits::Droits;
-use crate::claude_parse::{flush_pending, parse_line, ClaudeStreamState};
+use crate::claude_droits::{verrou, Droits};
+use crate::claude_parse::{flush_pending, notice, parse_line, ClaudeStreamState};
+use crate::claude_session::{jusqu_ici, Messages};
+use crate::cut::{Cut, Resume};
 use crate::failure_text::{exited, not_started, silent, working_dir, LastWords};
 use crate::traits::{
     prompts_reformulation_with_options, CommitMessageDetails, PermissionGrants, Provider, ProviderCaps,
@@ -36,28 +38,22 @@ pub const ULTRACODE: &str = "ultracode";
 
 /// Stdin du tour en cours, partagé entre la boucle de lecture (réponses de
 /// permission), le steer (message injecté dans le tour COURANT) et la clôture
-/// après `result`. `pipe: None` = déjà refermé : plus rien ne peut y entrer,
-/// et un steer retombe alors sur le chemin normal.
-#[derive(Default)]
+/// après `result`.
 pub(crate) struct StdinVivant {
-    pipe: Option<ChildStdin>,
-    /// `uuid` des messages utilisateur écrits que le CLI n'a pas encore pris
-    /// en compte (pas encore rejoués, cf. `--replay-user-messages`). Un
-    /// message écrit pendant la réponse finale devient un tour de plus APRÈS
-    /// le `result` (sonde 2026-09-25, `result_index: 1`) : tant qu'il en
-    /// reste, le tour Atelier n'est pas fini. Dans l'ordre d'écriture : le
-    /// CLI les prend dans cet ordre, l'accusé d'un message vaut pour ceux
-    /// d'avant.
-    en_attente: Vec<String>,
+    /// `None` = déjà refermé : plus rien ne peut y entrer, et un steer retombe
+    /// alors sur le chemin normal.
+    pipe: Mutex<Option<ChildStdin>>,
+    /// Un message écrit pendant la réponse finale devient un tour de plus APRÈS
+    /// le `result` (sonde 2026-09-25, `result_index: 1`) : tant qu'il en reste,
+    /// le tour Atelier n'est pas fini. Un verrou à part : la lecture du CLI
+    /// n'attend jamais une écriture, que le CLI pourrait ne pas lire.
+    messages: std::sync::Mutex<Messages>,
 }
 
-pub(crate) type LiveStdin = Arc<Mutex<StdinVivant>>;
+pub(crate) type LiveStdin = Arc<StdinVivant>;
 
 fn live_stdin(pipe: Option<ChildStdin>) -> LiveStdin {
-    Arc::new(Mutex::new(StdinVivant {
-        pipe,
-        en_attente: Default::default(),
-    }))
+    Arc::new(StdinVivant { pipe: Mutex::new(pipe), messages: Default::default() })
 }
 
 struct ActiveRun {
@@ -130,27 +126,45 @@ async fn write_to(pipe: &mut ChildStdin, value: &Value) -> bool {
 /// refermé (tour conclu) ou si le CLI est parti — jamais une panique : un
 /// EPIPE sur un process qui vient de sortir est banal.
 pub(crate) async fn write_line(stdin: &LiveStdin, value: &Value) -> bool {
-    let mut guard = stdin.lock().await;
-    let Some(pipe) = guard.pipe.as_mut() else {
-        return false;
-    };
-    write_to(pipe, value).await
+    write_all(stdin.pipe.lock().await.as_mut(), [value]).await
 }
 
-/// Écrit un message utilisateur et le note en attente d'accusé, sous le même
-/// verrou que la décision de clôture : un message ne peut pas se glisser
-/// entre « plus rien en attente » et la fermeture du stdin.
-async fn write_user(stdin: &LiveStdin, text: &str) -> bool {
-    let uuid = Uuid::new_v4().to_string();
-    let mut guard = stdin.lock().await;
-    let Some(pipe) = guard.pipe.as_mut() else {
-        return false;
-    };
-    let ok = write_to(pipe, &user_message(text, &uuid)).await;
-    if ok {
-        guard.en_attente.push(uuid);
+async fn write_all<'a>(pipe: Option<&mut ChildStdin>, values: impl IntoIterator<Item = &'a Value>) -> bool {
+    let Some(pipe) = pipe else { return false };
+    for value in values {
+        if !write_to(pipe, value).await {
+            return false;
+        }
     }
-    ok
+    true
+}
+
+/// Confie un message au CLI pendant qu'il répond. Noté AVANT d'être écrit : la
+/// clôture ne passe pas entre les deux. `false` : il ne l'a pas.
+async fn ajouter(stdin: &LiveStdin, req: &SteerRequest) -> bool {
+    let uuid = Uuid::new_v4().to_string();
+    let mut pipe = stdin.pipe.lock().await;
+    if pipe.is_none() || !verrou(&stdin.messages).ajoute(&uuid, &req.message_id) {
+        return false;
+    }
+    let ecrit = write_all(pipe.as_mut(), [&user_message(&req.prompt, &uuid)]).await;
+    if !ecrit {
+        verrou(&stdin.messages).reprend(&uuid);
+    }
+    ecrit
+}
+
+/// Demande au CLI d'arrêter. Un message ajouté qu'il n'a pas encore pris lui est
+/// d'abord retiré : il y répondrait sinon après le Stop, sans que rien le montre.
+async fn demander_l_arret(stdin: &LiveStdin) -> bool {
+    let mut pipe = stdin.pipe.lock().await;
+    let mut demandes = verrou(&stdin.messages).arrete();
+    demandes.push(json!({
+        "type": "control_request",
+        "request_id": format!("atelier-stop-{}", Uuid::new_v4()),
+        "request": {"subtype": "interrupt"},
+    }));
+    write_all(pipe.as_mut(), &demandes).await
 }
 
 /// Traite un `control_request` du CLI (demande de permission d'outil), ou le
@@ -268,7 +282,7 @@ fn handle_control_request(
 /// ouvert : sans cette clôture après le `result`, le tour ne se terminerait
 /// qu'au filet d'inactivité (600 s de chrono à vide).
 async fn close_stdin(stdin: &LiveStdin) {
-    if let Some(mut pipe) = stdin.lock().await.pipe.take() {
+    if let Some(mut pipe) = stdin.pipe.lock().await.take() {
         let _ = pipe.shutdown().await;
     }
 }
@@ -277,17 +291,31 @@ async fn close_stdin(stdin: &LiveStdin) {
 /// faire — aucune tâche de fond vivante, aucun message écrit et pas encore
 /// pris en compte. Sinon la session reste ouverte : le CLI reprendra seul la
 /// main (fin d'une tâche de fond, message en attente), comme dans le
-/// terminal. `accuses` = le CLI rejoue bien les messages ; sans accusé (CLI
-/// trop ancien), les envois en attente ne peuvent pas retenir le tour.
-async fn close_stdin_if_idle(stdin: &LiveStdin, background: usize, accuses: bool) -> bool {
-    let mut guard = stdin.lock().await;
-    if background > 0 || (accuses && !guard.en_attente.is_empty()) {
+/// terminal.
+async fn close_stdin_if_idle(stdin: &LiveStdin, background: usize) -> bool {
+    // Regardé avant le verrou : un message en train de s'écrire le tient, et le
+    // CLI attend peut-être qu'on le lise pour le recevoir en entier.
+    if background > 0 || verrou(&stdin.messages).attend() {
         return false;
     }
-    if let Some(mut pipe) = guard.pipe.take() {
+    let mut pipe = stdin.pipe.lock().await;
+    if verrou(&stdin.messages).attend() {
+        return false;
+    }
+    if let Some(mut pipe) = pipe.take() {
         let _ = pipe.shutdown().await;
     }
     true
+}
+
+/// La raison d'une fin qui a échoué.
+fn echec(event: &Value) -> Option<String> {
+    let raison = match event["kind"].as_str() {
+        Some("error") => &event["message"],
+        Some("done") if event["ok"] == false => &event["result"],
+        _ => return None,
+    };
+    Some(raison.as_str().unwrap_or_default().to_string())
 }
 
 pub struct ClaudeProvider {
@@ -367,7 +395,8 @@ impl ClaudeProvider {
             {
                 let mut runs = self.runs.lock().await;
                 let Some(run) = runs.get_mut(thread_id) else { return };
-                if run.stdin.lock().await.pipe.is_some() {
+                // Un verrou pris : une écriture est en cours, il travaille encore.
+                if !run.stdin.pipe.try_lock().is_ok_and(|pipe| pipe.is_none()) {
                     return;
                 }
                 if !matches!(run.child.try_wait(), Ok(None)) {
@@ -855,11 +884,14 @@ fn build_args(req: &SendRequest, mcp_config_path: Option<&std::path::Path>) -> V
         if !sid.is_empty() && regex_is_uuid(sid) {
             args.push("--resume".into());
             args.push(sid.clone());
-            // Branche : reprendre la session source sans l'écraser. Claude
-            // Code n'a pas d'appel de fork hors tour — c'est ce drapeau, au
-            // moment de la reprise, ou rien.
-            if req.fork_pending {
+            // Reprendre la session sans l'écraser, au besoin jusqu'à un message
+            // seulement. Claude Code n'a pas d'appel de fork hors tour — ce sont
+            // ces drapeaux, au moment de la reprise, ou rien.
+            if let Some(fork) = &req.fork {
                 args.push("--fork-session".into());
+                if let Some(at) = &fork.at {
+                    args.extend(["--resume-session-at".into(), at.clone()]);
+                }
             }
         }
     }
@@ -1184,7 +1216,8 @@ impl Provider for ClaudeProvider {
 
     /// Le message s'écrit sur le stdin du tour EN COURS, qui le prend en route
     /// (sonde 2026-09-04 : un seul `result`, `num_turns: 2`). Pas encore de
-    /// CLI, ou stdin déjà refermé (`result` reçu) : aucun tour à infléchir.
+    /// CLI, stdin déjà refermé (`result` reçu) ou Stop demandé : aucun tour à
+    /// infléchir.
     async fn steer(&self, req: &SteerRequest) -> SteerOutcome {
         let stdin = self
             .runs
@@ -1193,7 +1226,7 @@ impl Provider for ClaudeProvider {
             .get(&req.thread_id)
             .map(|run| Arc::clone(&run.stdin));
         match stdin {
-            Some(stdin) if write_user(&stdin, &req.prompt).await => SteerOutcome::Taken,
+            Some(stdin) if ajouter(&stdin, req).await => SteerOutcome::Taken,
             _ => SteerOutcome::NoTurn,
         }
     }
@@ -1236,17 +1269,6 @@ impl Provider for ClaudeProvider {
         };
         agent_groups::register(child.id());
 
-        // Le prompt part sur stdin, tout de suite : le CLI attend son premier
-        // message `user` avant de dire quoi que ce soit. Un échec d'écriture
-        // (process déjà sorti) n'est pas remonté ici — le tour se conclura
-        // sur la sortie du CLI, avec son propre message.
-        let live_stdin: LiveStdin = live_stdin(child.stdin.take());
-        let droits = Droits::nouveau(Arc::clone(&live_stdin), &req);
-        droits.au_depart().await;
-        if !write_user(&live_stdin, &req.prompt).await {
-            eprintln!("[claude] prompt non écrit sur stdin (process déjà sorti ?)");
-        }
-
         // Première trace de vie AVANT toute sortie du CLI : le chargement
         // d'une grosse session (--resume) peut retenir la première ligne
         // plusieurs secondes, et le chrono tournait nu (2026-08-24).
@@ -1271,10 +1293,17 @@ impl Provider for ClaudeProvider {
 
         let thread_id = req.thread_id.clone();
         let is_cancelled = Arc::clone(&req.is_cancelled);
-        let on_event = Arc::clone(&req.on_event);
 
         let pid = child.id();
         let arret = Arc::new(ArretDoux::default());
+        let live_stdin = live_stdin(child.stdin.take());
+        let droits = Droits::nouveau(Arc::clone(&live_stdin), &req);
+        // Le prompt part tout de suite : le CLI attend son premier message `user`
+        // avant de dire quoi que ce soit. Stop l'atteint déjà, et un message
+        // ajouté ne passe pas devant (le verrou). Un échec d'écriture (process
+        // déjà sorti) n'est pas remonté ici — le tour se conclura sur la sortie
+        // du CLI, avec son propre message.
+        let mut pipe = live_stdin.pipe.lock().await;
         self.runs.lock().await.insert(
             thread_id.clone(),
             ActiveRun {
@@ -1284,10 +1313,29 @@ impl Provider for ClaudeProvider {
                 droits: Arc::downgrade(&droits),
             },
         );
+        let uuid = Uuid::new_v4().to_string();
+        verrou(&live_stdin.messages).ouvre(&uuid, req.message_id.clone());
+        let depart: Vec<Value> = droits.au_depart().into_iter().chain([user_message(&req.prompt, &uuid)]).collect();
+        if !write_all(pipe.as_mut(), &depart).await {
+            eprintln!("[claude] prompt non écrit sur stdin (process déjà sorti ?)");
+        }
+        drop(pipe);
+
+        // Chaque événement dit où en est la session au moment où il part.
+        let dire = |mut event: Value| {
+            verrou(&live_stdin.messages).marque(&mut event);
+            (req.on_event)(event);
+        };
+        let couper = |state: &mut ClaudeStreamState, message: &str| {
+            let mut events = Vec::new();
+            flush_pending(state, &mut events);
+            events.push(json!({"kind": "error", "message": message}));
+            events.into_iter().for_each(&dire);
+            state.saw_terminal = true;
+        };
 
         let mut reader = BufReader::new(stdout).lines();
-        let mut ok = true;
-        let mut err_msg = None;
+        let mut err_msg: Option<String> = None;
         // Session à inscrire dans le fil dès qu'elle se reprend, pas à la
         // sortie du CLI : un message envoyé entre-temps la retrouve.
         let mut a_inscrire = req.on_session_opened.clone();
@@ -1305,14 +1353,12 @@ impl Provider for ClaudeProvider {
             // Échéance de l'arrêt doux, armée au réveil par interrupt().
             let mut echeance: Option<tokio::time::Instant> = None;
             let mut arret_dur = false;
-            // Le CLI rejoue les messages écrits (`--replay-user-messages`).
-            let mut accuses = false;
-            // `done` retenu : le CLI a rendu un `result` mais n'a pas fini
+            // Fin retenue : le CLI a rendu un `result` mais n'a pas fini
             // (tâche de fond vivante, message en attente). Il reprendra seul
             // la main ; le tour Atelier se conclut sur SON dernier `result`,
             // qui remplace celui-ci.
             let mut differe: Option<Value> = None;
-            // Filet du `done` retenu : plus rien n'est attendu et le CLI ne
+            // Filet de la fin retenue : plus rien n'est attendu et le CLI ne
             // repart pas — le tour se conclut quand même.
             let mut fin_attente: Option<tokio::time::Instant> = None;
             // Attente d'une tâche de fond, CLI muet : légitime (le terminal
@@ -1326,19 +1372,9 @@ impl Provider for ClaudeProvider {
                     if let Some(mut run) = run {
                         agent_groups::terminate(&mut run.child).await;
                     }
-                    let mut flush = Vec::new();
-                    flush_pending(&mut state, &mut flush);
-                    for ev in flush {
-                        on_event(ev);
-                    }
                     if !state.saw_terminal {
-                        on_event(json!({"kind":"error","message":"interrupted"}));
+                        couper(&mut state, "interrupted");
                     }
-                    // Marque le terminal comme vu pour que le bloc post-boucle
-                    // (ligne ~saw_terminal plus bas) n'émette pas un second
-                    // « error » : celui-ci a déjà été émis ici.
-                    state.saw_terminal = true;
-                    ok = false;
                     err_msg = Some("interrupted".into());
                     return;
                 }
@@ -1346,6 +1382,9 @@ impl Provider for ClaudeProvider {
                 let lu = tokio::select! {
                     lu = reader.next_line() => lu,
                     _ = arret.reveil.notified(), if echeance.is_none() => {
+                        // Entre deux réponses, le CLI n'a rien à conclure : seule sa
+                        // sortie arrête ce qu'il attend.
+                        arret_dur = differe.is_some() && !state.turn_active;
                         echeance = Some(tokio::time::Instant::now() + ARRET_DOUX);
                         continue;
                     }
@@ -1368,7 +1407,8 @@ impl Provider for ClaudeProvider {
                         fin_attente = None;
                         attente_fond = None;
                         if let Some(ev) = differe.take() {
-                            on_event(ev);
+                            err_msg = echec(&ev);
+                            dire(ev);
                         }
                         state.saw_terminal = true;
                         close_stdin(&live_stdin).await;
@@ -1378,7 +1418,7 @@ impl Provider for ClaudeProvider {
                 match lu {
                     Ok(Some(line)) => {
                         activity.bump();
-                        if droits.ecoute(&line) {
+                        if verrou(&live_stdin.messages).repond(&line) || droits.ecoute(&line) {
                             continue;
                         }
                         // Les demandes de permission ne passent PAS par
@@ -1420,13 +1460,22 @@ impl Provider for ClaudeProvider {
                                 }
                             }
                         }
-                        if !state.replayed.is_empty() {
-                            accuses = true;
-                            let mut guard = live_stdin.lock().await;
-                            for uuid in state.replayed.drain(..) {
-                                if let Some(i) = guard.en_attente.iter().position(|u| *u == uuid) {
-                                    guard.en_attente.drain(..=i);
-                                }
+                        {
+                            let mut messages = verrou(&live_stdin.messages);
+                            if annoncee {
+                                messages.commence();
+                            }
+                            state.replayed.drain(..).for_each(|uuid| messages.rejoue(&uuid));
+                            if let Some(uuid) = state.written.take() {
+                                messages.avance(uuid);
+                            }
+                        }
+                        // Une réponse échouée, et le CLI passe au message suivant :
+                        // le tour continue, la raison se dit sans le finir.
+                        if state.turn_active {
+                            if let Some(raison) = differe.as_ref().and_then(echec) {
+                                differe = None;
+                                dire(notice(&format!("La réponse a échoué : {raison}"), true));
                             }
                         }
                         if arret.demande() {
@@ -1439,36 +1488,31 @@ impl Provider for ClaudeProvider {
                                 }
                             }
                         }
-                        // Tour conclu côté CLI. Réussi, il ne ferme la
-                        // session que si plus rien n'est attendu ; sinon son
-                        // `done` est retenu et le CLI reprend la main plus tard
-                        // (fin d'une tâche de fond, message écrit pendant la
-                        // réponse finale), comme dans le terminal — fermer ici
-                        // tuait les commandes de fond et rattachait les tours
-                        // suivants à un tour déjà clos.
+                        // Tour conclu côté CLI. Il ne ferme la session que si
+                        // plus rien n'est attendu ; sinon sa fin est retenue et
+                        // le CLI reprend la main plus tard (fin d'une tâche de
+                        // fond, message écrit pendant la réponse finale), comme
+                        // dans le terminal — fermer ici tuait les commandes de
+                        // fond et rattachait les tours suivants à un tour déjà
+                        // clos. Échoué, il n'attend que les messages : le CLI y
+                        // répond quand même.
                         if state.saw_terminal {
-                            let reussi = !arret.demande()
-                                && events.iter().any(|ev| {
-                                    ev.get("kind").and_then(Value::as_str) == Some("done")
-                                        && ev.get("ok").and_then(Value::as_bool) == Some(true)
-                                });
-                            if !reussi {
+                            let fond = if events.iter().any(|ev| echec(ev).is_some()) { 0 } else { state.background_tasks };
+                            if arret.demande() {
                                 differe = None;
-                                close_stdin(&live_stdin).await;
-                            } else if !close_stdin_if_idle(
-                                &live_stdin,
-                                state.background_tasks,
-                                accuses,
-                            )
-                            .await
-                            {
-                                if let Some(i) = events.iter().position(|ev| {
-                                    ev.get("kind").and_then(Value::as_str) == Some("done")
-                                }) {
+                                // Un message ajouté qu'il n'a pas rendu : il y
+                                // répondrait maintenant, en cachette.
+                                arret_dur = verrou(&live_stdin.messages).attend();
+                                if !arret_dur {
+                                    close_stdin(&live_stdin).await;
+                                }
+                            } else if !close_stdin_if_idle(&live_stdin, fond).await {
+                                let fin = |ev: &Value| matches!(ev["kind"].as_str(), Some("done" | "error"));
+                                if let Some(i) = events.iter().position(fin) {
                                     differe = Some(events.remove(i));
                                 }
                                 state.saw_terminal = false;
-                                let note = match state.background_tasks {
+                                let note = match fond {
                                     0 => "Claude passe à ton message suivant…".to_string(),
                                     1 => "Claude attend une tâche de fond, Stop l'arrête".to_string(),
                                     n => format!("Claude attend {n} tâches de fond, Stop les arrête"),
@@ -1481,24 +1525,8 @@ impl Provider for ClaudeProvider {
                             }
                         }
                         for ev in events {
-                            let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                            if kind == "error" {
-                                ok = false;
-                                err_msg = ev
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_string);
-                            }
-                            if kind == "done"
-                                && ev.get("ok").and_then(|v| v.as_bool()) == Some(false)
-                            {
-                                ok = false;
-                                err_msg = ev
-                                    .get("result")
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_string);
-                            }
-                            on_event(ev);
+                            err_msg = echec(&ev).or_else(|| err_msg.take());
+                            dire(ev);
                         }
                         // Tour retenu : quand plus rien n'est attendu et que
                         // le CLI ne repart pas, le filet `fin_attente` conclut.
@@ -1509,11 +1537,8 @@ impl Provider for ClaudeProvider {
                                 // Un message en attente fait repartir le CLI
                                 // aussitôt ; le délai long ne couvre qu'un
                                 // accusé qui ne viendrait jamais.
-                                let delai = if !accuses || live_stdin.lock().await.en_attente.is_empty() {
-                                    FIN_ATTENTE
-                                } else {
-                                    FIN_ATTENTE_MESSAGE
-                                };
+                                let message = verrou(&live_stdin.messages).attend();
+                                let delai = if message { FIN_ATTENTE_MESSAGE } else { FIN_ATTENTE };
                                 fin_attente.get_or_insert_with(|| tokio::time::Instant::now() + delai);
                                 attente_fond = None;
                             } else {
@@ -1531,13 +1556,13 @@ impl Provider for ClaudeProvider {
                         // Le CLI est sorti de lui-même avec un tour retenu :
                         // la réponse était complète, elle conclut le tour.
                         if let Some(ev) = differe.take() {
-                            on_event(ev);
+                            err_msg = echec(&ev);
+                            dire(ev);
                             state.saw_terminal = true;
                         }
                         break;
                     }
                     Err(e) => {
-                        ok = false;
                         err_msg = Some(format!("La sortie de Claude Code est illisible : {e}"));
                         break;
                     }
@@ -1555,15 +1580,8 @@ impl Provider for ClaudeProvider {
                 if let Some(mut run) = run {
                     agent_groups::terminate(&mut run.child).await;
                 }
-                let mut flush = Vec::new();
-                flush_pending(&mut state, &mut flush);
-                for ev in flush {
-                    on_event(ev);
-                }
                 let message = silent("Claude Code", self.idle);
-                on_event(json!({"kind": "error", "message": message}));
-                state.saw_terminal = true;
-                ok = false;
+                couper(&mut state, &message);
                 err_msg = Some(message);
             }
         }
@@ -1584,11 +1602,6 @@ impl Provider for ClaudeProvider {
         }
 
         if !state.saw_terminal {
-            let mut flush = Vec::new();
-            flush_pending(&mut state, &mut flush);
-            for ev in flush {
-                on_event(ev);
-            }
             // Un kill (Stop, steer) fait sortir la boucle par EOF AVANT le
             // re-test d'is_cancelled en tête de boucle : sans ce test-ci, une
             // interruption volontaire s'affichait comme un échec (Thierry
@@ -1601,14 +1614,13 @@ impl Provider for ClaudeProvider {
             } else {
                 exited("Claude Code", status, &words.read().await)
             };
-            err_msg = Some(message.clone());
-            on_event(json!({"kind": "error", "message": message}));
-            ok = false;
+            couper(&mut state, &message);
+            err_msg = Some(message);
         }
 
         SendResult {
             session_id: state.session_id,
-            ok,
+            ok: err_msg.is_none(),
             error: err_msg,
         }
     }
@@ -1886,12 +1898,17 @@ impl Provider for ClaudeProvider {
         }
     }
 
+    async fn session_until(&self, session_id: &str, cut: &Cut<'_>) -> Result<Option<Resume>, String> {
+        Ok(jusqu_ici(session_id, cut))
+    }
+
     async fn interrupt(&self, thread_id: &str) -> bool {
         // Arrêt doux d'abord : le CLI reçoit la demande sur son stdin et
         // conclut lui-même, sa session garde le texte déjà produit et la
         // marque d'interruption (le modèle sait, au tour suivant, qu'il a été
         // coupé). La boucle de lecture arme l'échéance et tue en dernier
-        // recours. Jamais d'attente ici : Stop doit rendre la main aussitôt.
+        // recours. Un CLI figé ne lit même plus la demande : elle ne l'attend
+        // pas plus longtemps que sa réponse.
         let doux = {
             let runs = self.runs.lock().await;
             runs.get(thread_id).map(|run| {
@@ -1900,13 +1917,8 @@ impl Provider for ClaudeProvider {
         };
         if let Some((stdin, arret)) = doux {
             self.interrupted.lock().await.insert(thread_id.to_string());
-            let demande = json!({
-                "type": "control_request",
-                "request_id": format!("atelier-stop-{}", Uuid::new_v4()),
-                "request": {"subtype": "interrupt"},
-            });
-            if write_line(&stdin, &demande).await {
-                arret.demande.store(true, std::sync::atomic::Ordering::SeqCst);
+            arret.demande.store(true, std::sync::atomic::Ordering::SeqCst);
+            if tokio::time::timeout(ARRET_DOUX, demander_l_arret(&stdin)).await == Ok(true) {
                 arret.reveil.notify_one();
                 return true;
             }
@@ -1927,12 +1939,11 @@ impl Provider for ClaudeProvider {
     }
 }
 
+/// Le CLI n'a plus la session, ou pas le message où elle doit s'arrêter.
 fn conversation_introuvable(event: &Value) -> bool {
-    event.get("kind").and_then(Value::as_str) == Some("error")
-        && event
-            .get("message")
-            .and_then(Value::as_str)
-            .is_some_and(|message| message.contains("No conversation found with session ID"))
+    let perdue = ["No conversation found with session ID", "No message found with message.uuid"];
+    event["kind"] == "error"
+        && event["message"].as_str().is_some_and(|message| perdue.iter().any(|dit| message.contains(dit)))
 }
 
 fn dirs_log() -> PathBuf {
@@ -1980,8 +1991,9 @@ fn append_log(dir: &std::path::Path, line: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod drapeaux_tests {
     use super::*;
+    use crate::cut::Fork;
 
-    fn req(session: Option<&str>, fork: bool) -> SendRequest {
+    fn req(session: Option<&str>, fork: Option<Fork>) -> SendRequest {
         SendRequest {
             additional_directories: Vec::new(),
             thread_id: "t".into(),
@@ -1994,7 +2006,7 @@ mod drapeaux_tests {
             effort: None,
             fast_mode: false,
             permission_mode: Some("default".into()),
-            fork_pending: fork,
+            fork,
             on_event: std::sync::Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -2010,7 +2022,7 @@ mod drapeaux_tests {
 
     #[test]
     fn les_dossiers_inscriptibles_passent_en_add_dir() {
-        let mut r = req(None, false);
+        let mut r = req(None, None);
         r.additional_directories = vec!["/data/a".into(), " /data/b ".into(), "relatif".into()];
         let args = build_args(&r, None);
         let dirs: Vec<&str> = args
@@ -2019,17 +2031,17 @@ mod drapeaux_tests {
             .map(|w| w[1].as_str())
             .collect();
         assert_eq!(dirs, ["/data/a", "/data/b"], "{args:?}");
-        assert!(!build_args(&req(None, false), None).iter().any(|a| a == "--add-dir"));
+        assert!(!build_args(&req(None, None), None).iter().any(|a| a == "--add-dir"));
     }
 
     #[test]
     fn le_cli_accuse_chaque_message_ecrit() {
-        let args = build_args(&req(None, false), None);
+        let args = build_args(&req(None, None), None);
         assert!(args.iter().any(|a| a == "--replay-user-messages"), "{args:?}");
     }
 
     fn req_mcp(linked: bool) -> SendRequest {
-        let mut r = req(None, false);
+        let mut r = req(None, None);
         r.atelier_mcp = Some(crate::traits::AtelierMcpLaunch {
             command: std::path::PathBuf::from("/tmp/atelier-agent-mcp"),
             server_name: "atelier-sessions".into(),
@@ -2106,7 +2118,7 @@ mod drapeaux_tests {
         for args in [
             build_args(&req_mcp(false), Some(&path)),
             build_args(&req_mcp(true), Some(&path)),
-            build_args(&req(None, false), None),
+            build_args(&req(None, None), None),
         ] {
             assert!(
                 args.windows(2)
@@ -2193,26 +2205,24 @@ mod drapeaux_tests {
         );
     }
 
-    /// Claude Code n'a pas d'appel de fork : la branche se crée en reprenant
-    /// la session source avec `--fork-session`. Sans ce drapeau, la reprise
-    /// ÉCRASERAIT la conversation d'origine.
+    /// Claude Code n'a pas d'appel de fork : la suite va dans une copie de la
+    /// session, au besoin arrêtée à un message. Sans ces drapeaux, la reprise
+    /// ÉCRASERAIT la conversation d'origine, ou rendrait ce qu'on en a retiré.
     #[test]
-    fn une_branche_reprend_la_session_sans_lecraser() {
-        let args = build_args(&req(Some(SESSION), true), None);
-        assert!(args.contains(&"--fork-session".to_string()), "{args:?}");
-        assert!(args.contains(&"--resume".to_string()));
-    }
-
-    #[test]
-    fn un_tour_ordinaire_ne_forke_pas() {
-        assert!(!build_args(&req(Some(SESSION), false), None)
-            .contains(&"--fork-session".to_string()));
-    }
-
-    /// Sans session à reprendre, le drapeau n'a aucun sens.
-    #[test]
-    fn sans_session_le_drapeau_de_fork_est_ignore() {
-        assert!(!build_args(&req(None, true), None).contains(&"--fork-session".to_string()));
+    fn une_session_se_reprend_en_entier_en_copie_ou_jusqu_a_un_message() {
+        let reprise = |session, fork| {
+            let args = build_args(&req(session, fork), None);
+            args.into_iter().skip_while(|arg| arg != "--resume").take_while(|arg| arg != "--include-hook-events").collect::<Vec<_>>()
+        };
+        let at = "0199cccc-bbbb-4ccc-8ddd-eeeeffff0000";
+        assert_eq!(reprise(Some(SESSION), None), ["--resume", SESSION]);
+        assert_eq!(reprise(Some(SESSION), Some(Fork::default())), ["--resume", SESSION, "--fork-session"]);
+        assert_eq!(
+            reprise(Some(SESSION), Some(Fork { at: Some(at.into()), ..Fork::default() })),
+            ["--resume", SESSION, "--fork-session", "--resume-session-at", at]
+        );
+        // Rien à reprendre, rien à copier.
+        assert_eq!(reprise(None, Some(Fork::default())), Vec::<String>::new());
     }
 
     /// Les leviers de la TUI passent par l'environnement, comme
@@ -2233,7 +2243,7 @@ mod drapeaux_tests {
 
         // Rien n'est imposé quand rien n'est demandé : le CLI garde sa
         // propre politique de compaction, de repli et de plugins.
-        let args = build_args(&req(None, false), None);
+        let args = build_args(&req(None, None), None);
         for drapeau in [
             "--autocompact",
             "--fallback-model",
@@ -2254,7 +2264,7 @@ mod drapeaux_tests {
             std::env::set_var("ATELIER_CLAUDE_PLUGIN_DIRS", "/tmp/a, /tmp/b ,");
             std::env::set_var("ATELIER_CLAUDE_HOOK_EVENTS", "0");
         }
-        let args = build_args(&req(None, false), None);
+        let args = build_args(&req(None, None), None);
         for cle in CLES {
             unsafe { std::env::remove_var(cle) };
         }
@@ -2272,7 +2282,7 @@ mod drapeaux_tests {
     /// visible au deuxième message).
     #[test]
     fn la_consigne_part_en_prompt_systeme_y_compris_sur_une_reprise() {
-        let mut r = req(Some(SESSION), false);
+        let mut r = req(Some(SESSION), None);
         r.consigne = Some("Réponds directement, sans préambule.".into());
         let args = build_args(&r, None);
 
@@ -2291,14 +2301,14 @@ mod drapeaux_tests {
     /// écraserait le comportement par défaut du CLI.
     #[test]
     fn sans_consigne_aucun_prompt_systeme() {
-        let args = build_args(&req(None, false), None);
+        let args = build_args(&req(None, None), None);
         assert!(!args.iter().any(|a| a == "--append-system-prompt"), "{args:?}");
     }
 
     /// Une consigne blanche vaut pas de consigne.
     #[test]
     fn une_consigne_blanche_est_ignoree() {
-        let mut r = req(None, false);
+        let mut r = req(None, None);
         r.consigne = Some("   \n ".into());
         let args = build_args(&r, None);
         assert!(!args.iter().any(|a| a == "--append-system-prompt"), "{args:?}");
@@ -2329,7 +2339,6 @@ mod title_tests {
             effort: Some("high".into()),
             fast_mode: false,
             permission_mode: Some(permission_mode.into()),
-            fork_pending: false,
             on_event: Arc::new(|_| {}),
             on_session_opened: None,
             on_interaction: None,
@@ -2542,7 +2551,6 @@ mod interrupt_tests {
             effort: None,
             fast_mode: false,
             permission_mode: Some("acceptEdits".into()),
-            fork_pending: false,
             on_event: {
                 let seen = Arc::clone(&events_seen);
                 Arc::new(move |ev| seen.lock().unwrap().push(ev))
@@ -2623,7 +2631,6 @@ mod idle_tests {
             effort: None,
             fast_mode: false,
             permission_mode: Some("acceptEdits".into()),
-            fork_pending: false,
             on_event,
             on_session_opened: None,
             on_interaction: None,
@@ -2798,7 +2805,6 @@ mod session_vivante_tests {
             effort: None,
             fast_mode: false,
             permission_mode: Some("acceptEdits".into()),
-            fork_pending: false,
             on_event,
             on_session_opened: None,
             on_interaction,
@@ -2811,7 +2817,14 @@ mod session_vivante_tests {
     }
 
     fn infl(thread_id: &str, prompt: &str) -> SteerRequest {
-        SteerRequest { thread_id: thread_id.into(), prompt: prompt.into(), inputs: None, consigne: None, goal: None }
+        SteerRequest {
+            thread_id: thread_id.into(),
+            message_id: format!("id-{prompt}"),
+            prompt: prompt.into(),
+            inputs: None,
+            consigne: None,
+            goal: None,
+        }
     }
 
     /// Fenêtre d'inactivité LARGE : ces tests mesurent le protocole, pas le
@@ -2894,31 +2907,34 @@ mod session_vivante_tests {
         assert_eq!(vues.lock().unwrap().len(), 1, "inscrite une seule fois");
     }
 
-    /// `--resume` d'une conversation effacée (30 jours par défaut) : aucun
-    /// échec affiché, le runtime apprend que la session n'existe plus. Lignes
-    /// du vrai CLI, qui rend un identifiant neuf avec son refus.
+    /// `--resume` d'une conversation effacée (30 jours par défaut), ou arrêtée à
+    /// un message qu'elle n'a pas : aucun échec affiché, le runtime apprend que
+    /// la session n'existe plus. Lignes du vrai CLI, qui rend un identifiant
+    /// neuf avec son refus.
     #[tokio::test]
     async fn une_conversation_effacee_est_signalee_sans_echec_affiche() {
-        let cli = FauxCli::nouveau(
-            "#!/bin/sh\n\
-             IFS= read -r prompt\n\
-             printf '%s\\n' 'No conversation found with session ID: vieille'\n\
-             printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"session_id\":\"neuve\",\"errors\":[\"No conversation found with session ID: vieille\"]}'\n\
-             exit 1\n",
-        );
-        let provider = provider_pour(&cli);
-        let (on_event, vus) = collecteur();
-        let (inscrire, sessions) = registre();
-        let mut demande = req("t-effacee", "suite", on_event, None);
-        demande.session_id = Some("vieille".into());
-        demande.on_session_opened = Some(inscrire);
-        let res = provider.send(demande).await;
-        assert!(res.is_session_gone(), "{:?}", res.error);
-        assert!(sessions.lock().unwrap().is_empty(), "l'identifiant du refus n'est pas une session");
-        let fins: Vec<Value> = vus.lock().unwrap().iter()
-            .filter(|ev| matches!(ev["kind"].as_str(), Some("done" | "error")))
-            .cloned().collect();
-        assert!(fins.is_empty(), "{fins:?}");
+        for refus in ["No conversation found with session ID: vieille", "No message found with message.uuid of: perdu"] {
+            let cli = FauxCli::nouveau(&format!(
+                "#!/bin/sh\n\
+                 IFS= read -r prompt\n\
+                 echo '{refus}' >&2\n\
+                 printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"session_id\":\"neuve\",\"errors\":[\"{refus}\"]}}'\n\
+                 exit 1\n"
+            ));
+            let provider = provider_pour(&cli);
+            let (on_event, vus) = collecteur();
+            let (inscrire, sessions) = registre();
+            let mut demande = req("t-effacee", "suite", on_event, None);
+            demande.session_id = Some("vieille".into());
+            demande.on_session_opened = Some(inscrire);
+            let res = provider.send(demande).await;
+            assert!(res.is_session_gone(), "{:?}", res.error);
+            assert!(sessions.lock().unwrap().is_empty(), "l'identifiant du refus n'est pas une session");
+            let fins: Vec<Value> = vus.lock().unwrap().iter()
+                .filter(|ev| matches!(ev["kind"].as_str(), Some("done" | "error")))
+                .cloned().collect();
+            assert!(fins.is_empty(), "{fins:?}");
+        }
     }
 
     /// Le CLI du tour précédent a répondu et finit d'écrire : le message
@@ -3392,6 +3408,52 @@ mod session_vivante_tests {
             .collect();
         assert_eq!(terminaux.len(), 1, "{terminaux:?}");
         assert_eq!(terminaux[0]["message"], "interrupted");
+    }
+
+    /// Un CLI figé avant d'avoir lu un long message : l'écrire attend sans fin.
+    /// Stop l'atteint quand même.
+    #[tokio::test]
+    async fn stop_atteint_un_cli_qui_ne_lit_plus_rien() {
+        let cli = FauxCli::nouveau("#!/bin/sh\nexec sleep 30\n");
+        let provider = Arc::new(provider_pour(&cli));
+        let (on_event, vus) = collecteur();
+        let long = "glacier ".repeat(200_000);
+        let p2 = Arc::clone(&provider);
+        let tour = tokio::spawn(async move { p2.send(req("t-fige", &long, on_event, None)).await });
+        while !provider.interrupt("t-fige").await {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let res = tokio::time::timeout(ARRET_DOUX * 3, tour).await.expect("Stop doit arrêter le CLI").unwrap();
+        assert_eq!(res.error.as_deref(), Some("interrupted"));
+        assert_eq!(vus.lock().unwrap().iter().filter(|v| v["kind"] == "error").count(), 1);
+    }
+
+    /// Entre deux réponses, le CLI n'attend qu'une tâche de fond : il ne conclurait
+    /// rien, et Stop n'a aucune raison de lui laisser le temps de le faire.
+    #[tokio::test]
+    async fn stop_pendant_une_tache_de_fond_est_immediat() {
+        let cli = FauxCli::nouveau(&format!(
+            "#!/bin/sh\n\
+             IFS= read -r prompt\n\
+             printf '%s\\n' '{INIT}'\n\
+             printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[{{\"task_id\":\"b1\"}}]}}'\n\
+             printf '%s\\n' '{RESULT}'\n\
+             cat > /dev/null\n"
+        ));
+        let provider = Arc::new(provider_pour(&cli));
+        let (on_event, vus) = collecteur();
+        let p2 = Arc::clone(&provider);
+        let tour = tokio::spawn(async move { p2.send(req("t-stop-fond", "salut", on_event, None)).await });
+        let attend = |v: &Value| v["note"] == "Claude attend une tâche de fond, Stop l'arrête";
+        while !vus.lock().unwrap().iter().any(attend) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let debut = std::time::Instant::now();
+        assert!(provider.interrupt("t-stop-fond").await);
+        let res = tokio::time::timeout(ARRET_DOUX, tour).await.expect("aucune raison d'attendre").unwrap();
+        assert_eq!(res.error.as_deref(), Some("interrupted"));
+        assert!(debut.elapsed() < ARRET_DOUX / 2, "{:?}", debut.elapsed());
+        assert_eq!(vus.lock().unwrap().iter().filter(|v| v["kind"] == "error").count(), 1);
     }
 
     /// Une question restée sans réponse ne survit pas au tour : la tâche qui

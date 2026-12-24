@@ -45,19 +45,20 @@ pub(super) fn transcrire<'a>(
     }
 }
 
-/// Ce qui s'est dit avant ce message, prêt à le précéder. `tour` : celui du
-/// message, quand le journal le porte déjà.
+/// Ce qui s'est dit avant ce message, prêt à le précéder. Le journal le porte
+/// parfois déjà : dans son `tour`, ou dans celui dont il attendait la fin.
 pub(super) async fn historique(
     state: &AppState,
     thread_id: &str,
     tour: Option<&str>,
+    message: Option<&str>,
 ) -> Option<String> {
     let journal = state.journal().clone();
-    let (fil, tour) = (thread_id.to_string(), tour.map(str::to_string));
+    let (fil, tour, message) = (thread_id.to_string(), tour.map(str::to_string), message.map(str::to_string));
     tokio::task::spawn_blocking(move || {
         journal
             .has_journal(&fil)
-            .then(|| contexte(&journal.materialize(&fil), tour.as_deref()))
+            .then(|| contexte(&journal.materialize(&fil), tour.as_deref(), message.as_deref()))
             .flatten()
     })
     .await
@@ -81,6 +82,7 @@ pub(super) async fn oublier_la_session(
             "id": thread_id,
             "sessionId": null,
             "forkPending": false,
+            "forkAt": null,
             "blocksSeededFor": null,
             "agentContextSeededAt": null,
         });
@@ -109,26 +111,103 @@ pub(super) fn non_lus(thread: Option<&atelier_store::Thread>) -> Vec<String> {
         .collect()
 }
 
-/// La fiche une fois ces messages ajoutés à ceux qui manquent à l'agent.
-pub(super) fn noter_non_lus(thread: &atelier_store::Thread, ids: impl IntoIterator<Item = String>) -> Value {
-    let mut tous = non_lus(Some(thread));
-    tous.extend(ids);
-    json!({"id": thread.id, (NON_LUS): tous})
+/// La liste dans la fiche : `null` plutôt que vide.
+pub(crate) fn liste(ids: &[String]) -> Value {
+    if ids.is_empty() { Value::Null } else { json!(ids) }
 }
 
-/// La fiche une fois ces messages donnés à l'agent.
-pub(super) fn oublier_non_lus(patch: &mut Value, thread: &atelier_store::Thread, donnes: &[String]) {
-    if !donnes.is_empty() {
-        let restent: Vec<_> = non_lus(Some(thread)).into_iter().filter(|id| !donnes.contains(id)).collect();
-        patch[NON_LUS] = if restent.is_empty() { Value::Null } else { json!(restent) };
+fn ajouter(tous: &mut Vec<String>, ids: impl IntoIterator<Item = String>) {
+    for id in ids {
+        if !tous.contains(&id) {
+            tous.push(id);
+        }
     }
 }
 
-/// Identité d'un message dans le journal.
-pub(super) fn identite(event: &Value) -> Option<&str> {
-    ["/meta/messageId", "/meta/eventId"]
-        .into_iter()
-        .find_map(|cle| event.pointer(cle).and_then(Value::as_str))
+/// La fiche une fois ces messages ajoutés à ceux qui manquent à l'agent.
+pub(super) fn noter_non_lus(thread: &atelier_store::Thread, ids: impl IntoIterator<Item = String>) -> Value {
+    let mut tous = non_lus(Some(thread));
+    ajouter(&mut tous, ids);
+    json!({"id": thread.id, (NON_LUS): liste(&tous)})
+}
+
+/// Dans la fiche d'un chat coupé : des messages qui manquaient déjà à l'agent, ceux
+/// qu'il garde, puis ceux que la coupe lui retire.
+pub(crate) fn noter_ce_qui_manque(
+    fiche: &mut Value,
+    thread: &atelier_store::Thread,
+    garde: impl Fn(&str) -> bool,
+    retires: &[String],
+) {
+    let mut tous = non_lus(Some(thread));
+    tous.retain(|id| garde(id));
+    ajouter(&mut tous, retires.iter().cloned());
+    fiche[NON_LUS] = liste(&tous);
+}
+
+/// Ce message reste dans la conversation, et l'agent ne l'a pas lu.
+pub(super) async fn jamais_lu(state: &AppState, thread_id: &str, id: String) {
+    let mut store = state.threads().lock().await;
+    let fiche = store.get(thread_id).map(|thread| noter_non_lus(thread, [id]));
+    if let Some(Err(error)) = fiche.map(|fiche| store.upsert(fiche, true)) {
+        tracing::warn!(thread_id, %error, "message non lu perdu pour l'agent");
+    }
+}
+
+/// Ce qu'un message remet à l'agent avec lui.
+#[derive(Clone, Default)]
+pub(super) struct Remise {
+    /// Les messages qui manquaient à sa session, puis celui-ci.
+    pub messages: Vec<String>,
+    /// Le début du chat, que sa fiche garde (`forkContext`).
+    pub contexte: bool,
+    /// Le rôle d'un chat délégué.
+    pub role: bool,
+}
+
+impl Remise {
+    /// La fin d'une réponse dit si l'agent a eu tout cela, et les messages qui lui
+    /// manquent encore. À noter avant qu'elle libère le chat : le message suivant
+    /// lit la fiche dès qu'il s'ouvre. Rend `false` quand il ne l'a jamais lu.
+    pub fn noter(&self, state: &AppState, thread_id: &str, fin: &Value, reussie: bool) -> bool {
+        let mut store = state.threads().blocking_lock();
+        let fiche = store.get(thread_id).and_then(|thread| self.fiche(thread, fin, reussie));
+        if let Some(Err(error)) = fiche.map(|fiche| store.upsert(fiche, true)) {
+            tracing::warn!(thread_id, %error, "messages non lus perdus pour l'agent");
+        }
+        self.lu(fin, reussie) != Some(false)
+    }
+
+    /// L'agent a-t-il lu ce message ? `None` : il ne le dit pas.
+    fn lu(&self, fin: &Value, reussie: bool) -> Option<bool> {
+        if reussie {
+            return Some(true);
+        }
+        let manquent = fin.pointer("/session/unread")?.as_array()?;
+        Some(self.messages.last().is_some_and(|id| !manquent.contains(&json!(id))))
+    }
+
+    fn fiche(&self, thread: &atelier_store::Thread, fin: &Value, reussie: bool) -> Option<Value> {
+        let recu = self.lu(fin, reussie) == Some(true);
+        let manquent = fin.pointer("/session/unread").and_then(Value::as_array).into_iter().flatten();
+        let avant = non_lus(Some(thread));
+        let mut apres = avant.clone();
+        if recu {
+            apres.retain(|id| !self.messages.contains(id));
+        }
+        ajouter(&mut apres, manquent.filter_map(Value::as_str).map(str::to_string));
+        let mut fiche = json!({"id": thread.id});
+        if apres != avant {
+            fiche[NON_LUS] = liste(&apres);
+        }
+        if recu && self.contexte {
+            fiche["forkContext"] = Value::Null;
+        }
+        if recu && self.role {
+            fiche["agentContextSeededAt"] = json!(atelier_store::iso_now());
+        }
+        (fiche.as_object()?.len() > 1).then_some(fiche)
+    }
 }
 
 /// Ces messages en texte, prêts à précéder celui qui part.
@@ -141,7 +220,8 @@ pub(super) async fn manques(state: &AppState, thread_id: &str, ids: &[String]) -
     let texte = tokio::task::spawn_blocking(move || {
         let events = journal.materialize(&fil);
         let manques = events.iter().filter(|event| {
-            event["kind"] == "user" && identite(event).is_some_and(|id| ids.iter().any(|manque| manque == id))
+            matches!(event["kind"].as_str(), Some("user" | "agent_message"))
+                && atelier_providers::identity(event).is_some_and(|id| ids.contains(&id))
         });
         transcrire(manques, "Toi")
     })
@@ -153,14 +233,17 @@ pub(super) async fn manques(state: &AppState, thread_id: &str, ids: &[String]) -
     ))
 }
 
-fn contexte(events: &[Value], tour: Option<&str>) -> Option<String> {
+/// Ces événements en texte, sans ce `tour` ni ce `message`, prêts à précéder le
+/// message suivant.
+pub(crate) fn contexte(events: &[Value], tour: Option<&str>, message: Option<&str>) -> Option<String> {
     // Une remise à zéro demandée par l'utilisateur reste une frontière.
     let debut = events
         .iter()
         .rposition(|event| event["name"] == "__session-cleared")
         .map_or(0, |rang| rang + 1);
     let avant = events[debut..].iter().filter(|event| {
-        tour.is_none() || event.pointer("/meta/turnId").and_then(Value::as_str) != tour
+        (tour.is_none() || event.pointer("/meta/turnId").and_then(Value::as_str) != tour)
+            && (message.is_none() || atelier_providers::identity(event).as_deref() != message)
     });
     transcrire(avant, "Toi").map(|texte| {
         format!(
@@ -183,16 +266,44 @@ mod tests {
             json!({"kind":"text","text":"réponse","meta":{"turnId":"t1"}}),
             json!({"kind":"agent_message","direction":"received","status":"delivering","text":"consigne du parent"}),
             json!({"kind":"agent_message","direction":"received","status":"delivered","text":"consigne du parent"}),
-            json!({"kind":"user","text":"en cours","meta":{"turnId":"t2"}}),
+            json!({"kind":"user","text":"en cours","meta":{"turnId":"t2","messageId":"m2"}}),
         ];
-        let texte = contexte(&events, Some("t2")).unwrap();
+        let texte = contexte(&events, Some("t2"), None).unwrap();
         assert!(texte.contains("---\nUtilisateur : question\n\nToi : réponse\n\nAutre agent : consigne du parent\n==="), "{texte}");
         assert!(
             !texte.contains("avant la remise") && !texte.contains("en cours"),
             "{texte}"
         );
-        assert_eq!(contexte(&events[7..], Some("t2")), None);
-        assert!(contexte(&events[7..], None).unwrap().contains("en cours"));
+        assert_eq!(contexte(&events[7..], Some("t2"), None), None);
+        assert_eq!(contexte(&events[7..], None, Some("m2")), None, "il attendait la fin du tour d'avant");
+        assert!(contexte(&events[7..], None, None).unwrap().contains("en cours"));
+    }
+
+    #[test]
+    fn la_fin_d_une_reponse_dit_ce_que_l_agent_a_eu() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = atelier_store::ThreadStore::open(dir.path().join("threads.json"));
+        store
+            .upsert(json!({"id":"fil","provider":"claude","forkContext":"avant","messagesNonLus":["m1","m0"]}), false)
+            .unwrap();
+        let fil = store.get("fil").unwrap();
+        let remise = Remise { messages: vec!["m1".into(), "m2".into()], contexte: true, role: false };
+        let fin = |unread: Value| json!({"kind":"done","session":{"unread":unread}});
+        let donne = json!({"id":"fil","messagesNonLus":["m0"],"forkContext":null});
+        assert_eq!(remise.fiche(fil, &json!({"kind":"done"}), true), Some(donne.clone()), "réussie : tout est arrivé");
+        assert_eq!(remise.fiche(fil, &fin(json!([])), false), Some(donne), "ratée ou arrêtée, mais lue");
+        assert_eq!(
+            remise.fiche(fil, &fin(json!(["m3"])), true).unwrap()["messagesNonLus"],
+            json!(["m0", "m3"]),
+            "un message ajouté que la réponse n'a pas pris"
+        );
+        assert_eq!(
+            remise.fiche(fil, &fin(json!(["m2"])), false),
+            Some(json!({"id":"fil","messagesNonLus":["m1","m0","m2"]})),
+            "jamais lue : tout repartira avec le message suivant"
+        );
+        assert_eq!(remise.fiche(fil, &json!({"kind":"error"}), false), None, "l'agent ne dit rien : rien ne change");
+        assert_eq!(Remise::default().fiche(fil, &fin(json!(["m1"])), true), None, "un travail natif ne remet rien");
     }
 
     #[test]

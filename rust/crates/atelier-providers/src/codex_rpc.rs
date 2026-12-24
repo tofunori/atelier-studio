@@ -294,7 +294,7 @@ impl Connection {
         self.write(&json!({"id":id,"method":method,"params":params}))
             .await?;
         let result = rx.await.map_err(|_| self.why_closed())??;
-        if matches!(method, "thread/start" | "thread/resume") {
+        if matches!(method, "thread/start" | "thread/resume" | "thread/fork") {
             if let Some(id) = result.pointer("/thread/id").and_then(Value::as_str) {
                 self.state.lock().unwrap().opened_threads.insert(id.to_string());
             }

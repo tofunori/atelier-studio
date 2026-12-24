@@ -20,7 +20,7 @@ pub(crate) async fn emit_native(state: &AppState, thread_id: &str, mut event: Va
             .lock()
             .await
             .get(thread_id)
-            .is_some_and(|thread| thread.session_id.as_deref() == Some(session_id.as_str()));
+            .is_some_and(|thread| thread.session_id.as_deref() == Some(session_id.as_str()) && crate::copie::en_attente(thread).is_none());
         if !belongs_to_current {
             return;
         }
@@ -31,17 +31,27 @@ pub(crate) async fn emit_native(state: &AppState, thread_id: &str, mut event: Va
     emit(state, thread_id, event).await;
 }
 
+/// Ce chat n'a plus d'objectif.
+pub(crate) async fn retirer(state: &AppState, thread_id: &str) {
+    emit(state, thread_id, serde_json::json!({"kind":"goal", "cleared":true, "goal":null})).await;
+}
+
 /// Ouvrir une conversation relit son objectif, et Codex redit à chaque message
 /// qu'il n'y en a pas. L'historique le sait presque toujours déjà : l'y réécrire
 /// l'allongerait d'une ligne à chaque fois.
 async fn deja_dit(state: &AppState, thread_id: &str, goal: &Value) -> bool {
+    dernier(state, thread_id).await == *goal
+}
+
+/// Le dernier objectif que l'historique montre ; null s'il n'y en a pas.
+pub(crate) async fn dernier(state: &AppState, thread_id: &str) -> Value {
     let (journal, id) = (state.journal().clone(), thread_id.to_string());
     let connu = tokio::task::spawn_blocking(move || {
         journal.materialize(&id).into_iter().rev().find(|event| event["kind"] == "goal").map(|event| event["goal"].clone())
     })
     .await
     .unwrap_or_default();
-    connu.unwrap_or_default() == *goal
+    connu.unwrap_or_default()
 }
 
 #[cfg(test)]

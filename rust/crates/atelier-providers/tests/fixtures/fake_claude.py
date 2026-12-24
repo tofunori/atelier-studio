@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Un CLI Claude d'essai : il juge et demande comme le vrai (2.1.357, sondé le 2026-12-23).
+"""Un CLI Claude d'essai : il juge, demande et prend les messages comme le vrai
+(2.1.357, sondé le 2026-12-23).
 
 Le message de la personne est le programme de la réponse, une liste d'étapes. Une
 étape est un outil, `["Read", "/dehors/a"]`, ou plusieurs demandés ensemble,
-`[["Read", …], ["Read", …]]`. Chaque ligne reçue est notée dans `requests`.
-Le fichier `mode` choisit une variante : `ancien` ne connaît pas
-`apply_flag_settings`, `sans-auto` a un modèle sans mode Auto.
+`[["Read", …], ["Read", …]]`. `["dit", texte]` écrit un texte, `["attend", nom]`
+attend que l'essai crée ce fichier, `["echec", raison]` est un refus du modèle.
+Un message reçu pendant une réponse y entre après un outil ; sinon il ouvre la
+suivante, même après un échec ou un Stop.
+
+Chaque ligne reçue est notée dans `requests`, chaque message pris dans `pris`. Le
+fichier `mode` choisit une variante : `ancien` ne connaît ni `apply_flag_settings`
+ni `cancel_async_message`, `sans-auto` a un modèle sans mode Auto.
 """
-import json, os, re, sys, threading
+import itertools, json, os, re, sys, threading, time
 
 root = os.path.dirname(__file__)
 variante = open(root + '/mode').read()
@@ -20,12 +26,26 @@ sortie, change = threading.Lock(), threading.Condition()
 regles = {'session': [], 'hote': []}
 dossiers = {'session': [], 'hote': []}
 reponses, ouvertes = {}, set()
+file, pris, occupe = [], [], False
+lignes, outils = itertools.count(1), itertools.count(1)
 arret = False
 avant_plan = None
 
 
 def emit(value):
     with sortie: print(json.dumps(value), flush=True)
+
+
+def prend(message):
+    """Le message entre dans la session. Le CLI le redit à la ligne suivante."""
+    pris.append(message)
+    with open(root + '/pris', 'a') as f: f.write(json.dumps(message['message']['content'][0]['text']) + '\n')
+
+
+def inscrit(role, contenu, **reste):
+    """Une ligne de la session."""
+    while pris: emit({**pris.pop(0), 'isReplay': True})
+    emit({'type': role, 'uuid': 'ligne-%d' % next(lignes), 'message': {'role': role, 'content': contenu}, **reste})
 
 
 def lisible(m): return 'default' if m == 'manual' else m
@@ -97,14 +117,14 @@ def finit(id, outil, verdict):
         retour = avant_plan or 'default'
         applique(verdict.get('updatedPermissions'))
         if outil == 'ExitPlanMode' and mode == 'plan': passe(retour)
-    emit({'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': id, 'is_error': not ok, 'content': 'fait' if ok else verdict['message']}]}})
+    inscrit('user', [{'type': 'tool_result', 'tool_use_id': id, 'is_error': not ok, 'content': 'fait' if ok else verdict['message']}])
 
 
-def etape(n, outils):
-    ids = [f't{n}-{i}' for i in range(len(outils))]
-    emit({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': id, 'name': outil, 'input': {'command' if outil == 'Bash' else 'file_path': cible}} for id, (outil, cible) in zip(ids, outils)]}})
+def etape(demandes):
+    voulus = [('t%d' % next(outils), outil, cible) for outil, cible in demandes]
+    inscrit('assistant', [{'type': 'tool_use', 'id': id, 'name': outil, 'input': {'command' if outil == 'Bash' else 'file_path': cible}} for id, outil, cible in voulus])
     demandes = []
-    for id, (outil, cible) in zip(ids, outils):
+    for id, outil, cible in voulus:
         if permis(outil, cible):
             finit(id, outil, {'behavior': 'allow'})
             continue
@@ -121,16 +141,40 @@ def etape(n, outils):
             if arret: return
             ouvertes.discard('req-' + id)
         finit(id, outil, reponses['req-' + id])
+    with change:
+        while file: prend(file.pop(0))
 
 
-def repond(texte):
+def repond(message):
+    prend(message)
     emit({'type': 'system', 'subtype': 'init', 'session_id': '0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000', 'permissionMode': mode,
         'tools': ['Bash', 'Read', 'Write', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'], 'mcp_servers': [{'name': 'mon serveur', 'status': 'pending'}]})
-    for n, quoi in enumerate(json.loads(texte)):
-        etape(n, quoi if isinstance(quoi[0], list) else [quoi])
-        if arret: break
-    emit({'type': 'result', 'subtype': 'error_during_execution' if arret else 'success', 'is_error': arret, 'result': 'fini',
-        'session_id': '0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000', 'usage': {'input_tokens': 1, 'output_tokens': 1}, 'num_turns': 1})
+    fin = {'subtype': 'success', 'is_error': False, 'result': 'fini'}
+    for quoi in json.loads(message['message']['content'][0]['text']):
+        if quoi[0] == 'dit': inscrit('assistant', [{'type': 'text', 'text': quoi[1]}])
+        elif quoi[0] == 'attend':
+            while not (arret or os.path.exists(root + '/' + quoi[1])): time.sleep(.01)
+        elif quoi[0] == 'echec':
+            fin.update(is_error=True, result='API Error: ' + quoi[1])
+            inscrit('assistant', [{'type': 'text', 'text': fin['result']}], error='unknown', is_api_error_message=True)
+            break
+        else: etape(quoi if isinstance(quoi[0], list) else [quoi])
+        if arret:
+            inscrit('user', [{'type': 'text', 'text': '[Request interrupted by user]'}])
+            fin = {'subtype': 'error_during_execution', 'is_error': True, 'errors': ['[Request interrupted by user]']}
+            break
+    emit({'type': 'result', **fin, 'session_id': '0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000', 'usage': {'input_tokens': 1, 'output_tokens': 1}, 'num_turns': 1})
+
+
+def travaille():
+    global arret, occupe
+    while True:
+        with change:
+            occupe = arret = False
+            change.notify_all()
+            change.wait_for(lambda: file)
+            occupe, message = True, file.pop(0)
+        repond(message)
 
 
 def commande(id, demande):
@@ -151,19 +195,30 @@ def commande(id, demande):
     elif quoi == 'interrupt':
         with change:
             for ouverte in ouvertes: emit({'type': 'control_cancel_request', 'request_id': ouverte})
-            arret = True
+            arret = occupe
             change.notify_all()
         rend(True, {'still_queued': []})
+    elif quoi == 'cancel_async_message' and variante != 'ancien':
+        with change:
+            attend = next((m for m in file if m['uuid'] == demande['message_uuid']), None)
+            if attend: file.remove(attend)
+        rend(True, {'cancelled': attend is not None, 'message_uuid': demande['message_uuid']})
     else: rend(False, 'unsupported')
 
 
+threading.Thread(target=travaille, daemon=True).start()
 for ligne in sys.stdin:
-    log.write(ligne)
     message = json.loads(ligne)
     if message['type'] == 'user':
-        threading.Thread(target=repond, args=(message['message']['content'][0]['text'],), daemon=True).start()
-    elif message['type'] == 'control_request': commande(message['request_id'], message['request'])
+        with change:
+            file.append(message)
+            change.notify_all()
+    # Noté une fois dans la file : un essai qui l'y lit peut compter dessus.
+    log.write(ligne)
+    if message['type'] == 'control_request': commande(message['request_id'], message['request'])
     elif message['type'] == 'control_response':
         with change:
             reponses[message['response']['request_id']] = message['response']['response']
             change.notify_all()
+# Son entrée fermée, il finit ce qu'il a reçu.
+with change: change.wait_for(lambda: not occupe and not file)

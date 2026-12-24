@@ -7,7 +7,6 @@ boots = len(open(root + '/boots').readlines())
 active_turn = False
 goal_reads = 0
 resumes = 0
-rewind_started_empty = False
 commande = None
 if mode == 'commande':
     commande = subprocess.Popen(['sleep', '300'], start_new_session=True)
@@ -24,6 +23,14 @@ def demande_commande(id):
 def commande_native(etat, id, processus, tid='native'):
     note('item/' + etat, tid, item={'id': id, 'type': 'commandExecution', 'command': id, 'processId': processus,
         'status': 'inProgress' if etat == 'started' else 'completed'})
+# Codex annonce chaque message qu'il lit. Trop ancien, il ne dit pas lequel.
+def lu(id): return {'id': 'u', 'type': 'userMessage', **({} if mode == 'ancien' else {'clientId': id})}
+def lit(tid, p):
+    if 'clientUserMessageId' in p:
+        for etat in ['started', 'completed']: note('item/' + etat, tid, turnId='turn', item=lu(p['clientUserMessageId']))
+# Une session déjà longue de deux tours.
+tours = [{'id': tour, 'status': 'completed', 'items': [lu(id)]} for tour, id in [('first', 'm1'), ('second', 'm2')]]
+if mode == 'retour-actif': tours[1]['status'] = 'inProgress'
 # Un objectif : Codex enchaîne ses tours natifs de lui-même, tant qu'il est actif.
 objectif = {'objective': 'finir', 'status': 'active'}
 natif = None
@@ -183,34 +190,28 @@ for line in sys.stdin:
         reply(req, {})
         note('turn/completed', turn={'id': 'turn', 'status': 'completed'})
         sys.exit(0)
-    elif method == 'thread/start' and mode.startswith('rewind'):
-        rewind_started_empty = True
-        reply(req, {'thread': {'id': 'new', 'turns': []}})
-    elif method == 'thread/fork' and mode == 'rewind-fail':
-        emit({'id': req['id'], 'error': {'message': 'fork refused'}})
-    elif method == 'thread/fork' and mode.startswith('rewind'):
-        before = req['params'].get('beforeTurnId')
-        turns = [] if before == 'first' else [{'id': 'first'}]
-        if mode == 'rewind-wrong-prefix': turns = []
-        reply(req, {'thread': {'id': 'new', 'turns': turns}})
+    elif method in ['thread/read', 'thread/resume', 'thread/fork'] and mode in ['effacee', 'abimee']:
+        raison = 'thread not loaded: ' if method == 'thread/read' else 'no rollout found for thread id '
+        if mode == 'abimee': raison = 'failed to read thread: thread-store internal error: failed to read session metadata rollout-'
+        emit({'id': req['id'], 'error': {'code': -32600, 'message': raison + p['threadId']}})
+    elif method == 'thread/fork':
+        rang = next((n for n, tour in enumerate(tours) if tour['id'] == p['lastTurnId']), None)
+        if rang is None:
+            emit({'id': req['id'], 'error': {'code': -32600, 'message': 'turn not found: ' + p['lastTurnId']}})
+            continue
+        gardes = tours if mode == 'retour-ancien' else tours[:rang + 1]
+        reply(req, {'thread': {'id': 'copie', 'turns': gardes}, 'sandbox': {'type': 'readOnly'}})
     elif method in ['thread/start', 'thread/resume']:
         if method == 'thread/resume':
             resumes += 1
-            if mode == 'thread-gone':
-                emit({'id': req['id'], 'error': {'code': -32600, 'message': 'no rollout found for thread id ' + p.get('threadId', '')}})
-                continue
-            if mode == 'rewind-race' and rewind_started_empty:
-                emit({'id': req['id'], 'error': {'message': 'no rollout found for thread id new'}})
-                continue
             if mode == 'resume-empty-once' and resumes == 1:
                 emit({'id': req['id'], 'error': {'message': 'failed to read session metadata: rollout /tmp/session.jsonl is empty'}})
                 continue
-        thread_id = p.get('threadId', 'native') if mode == 'rewind-race' else 'native'
-        reply(req, {'thread': {'id': thread_id}, 'sandbox': {'type': 'readOnly'}})
-    elif method == 'thread/read' and mode.startswith('rewind'):
-        reply(req, {'thread': {'id': 'native', 'turns': [
-            {'id': 'first', 'status': 'completed', 'items': [{'type': 'userMessage'}, {'type': 'userMessage'}]},
-            {'id': 'second', 'status': 'inProgress' if mode == 'rewind-active' else 'completed', 'items': [{'type': 'userMessage'}]}]}})
+        reply(req, {'thread': {'id': 'native'}, 'sandbox': {'type': 'readOnly'}})
+    elif method == 'thread/read' and mode == 'retour-refus':
+        emit({'id': req['id'], 'error': {'code': -32603, 'message': 'serveur saturé'}})
+    elif method == 'thread/read' and mode.startswith('retour'):
+        reply(req, {'thread': {'id': p['threadId'], 'turns': tours}})
     elif method == 'thread/read' and mode == 'silent-completed':
         reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'completed', 'items': [{'id':'item-1','type':'agentMessage','text':'OK'},{'id':'item-2','type':'agentMessage','text':'Recovered final'},{'id':'item-3','type':'agentMessage','text':'OK'}]}]}})
     elif method == 'thread/read' and mode == 'turn-hang-read-unavailable':
@@ -218,7 +219,7 @@ for line in sys.stdin:
     elif method == 'thread/read':
         reply(req, {'thread': {'id': 'native', 'turns': [{'id': 'turn', 'status': 'inProgress'}] if active_turn else []}})
     elif method == 'turn/start':
-        turn_thread_id = 'new' if mode == 'rewind-race' else 'native'
+        turn_thread_id = p.get('threadId', 'native')
         if mode == 'start-delayed':
             def start_later():
                 global active_turn
@@ -228,6 +229,7 @@ for line in sys.stdin:
             continue
         active_turn = True
         note('turn/started', turn_thread_id, turn={'id': 'turn', 'status': 'inProgress'})
+        lit(turn_thread_id, p)
         if mode == 'start-rpc-hang': continue
         reply(req, {'turn': {'id': 'turn', 'status': 'inProgress'}})
         if mode == 'goal-first-turn': note('thread/goal/updated', goal={'objective':'first turn','status':'active'})
@@ -291,7 +293,9 @@ for line in sys.stdin:
             refus = 'expected active turn id `' + p.get('expectedTurnId', '') + '` but found `turn`'
         elif not active_turn: refus = 'no active turn to steer'
         if refus: emit({'id': req['id'], 'error': {'code': -32600, 'message': refus}})
-        else: reply(req, {'turnId': 'turn'})
+        else:
+            reply(req, {'turnId': 'turn'})
+            if mode == 'turn-hang-lit': lit('native', p)
     elif method == 'turn/interrupt':
         if mode == 'turn-hang-no-ack': continue
         reply(req, {})

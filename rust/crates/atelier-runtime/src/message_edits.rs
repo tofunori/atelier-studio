@@ -107,7 +107,7 @@ async fn prepare_inner(state: &AppState, msg: &Value) -> Result<Value, String> {
     }
     let mut patch = json!({"id":to, "title":source.title, "provider":source.provider,
         "projectRoot":source.project_root, "sessionId":null, "status":"idle",
-        "forkPending":false, "forkContext":context, "messageRevision":revision,
+        "forkPending":false, "forkAt":null, "forkContext":context, "messageRevision":revision,
         "messageRevisionLineage":lineage, "messageEditFingerprint":field("fingerprint")});
     crate::thread_settings::transmettre(&source, &mut patch);
     match store.upsert(patch, false) {

@@ -16,16 +16,21 @@ mod cli_login;
 mod claude_history;
 mod claude_parse;
 mod claude_permissions;
+mod claude_session;
 mod codex;
 mod codex_approvals;
 mod codex_parse;
 mod codex_rpc;
+mod codex_session;
 mod codex_apps;
 mod codex_supervision;
 mod codex_turn;
+mod cut;
 mod failure_text;
 #[cfg(all(test, unix))]
 mod failure_tests;
+#[cfg(all(test, unix))]
+mod faux_claude;
 mod fake;
 #[cfg(test)]
 mod faux_programme;
@@ -56,6 +61,7 @@ pub use claude_permissions::interaction_spec as claude_interaction_spec;
 pub use codex::CodexProvider;
 pub use codex_approvals::approval_spec as codex_approval_spec;
 pub use codex_parse::{command_label, map_turn_notification, TurnMapState};
+pub use cut::{identity, Cut, Fork, Resume};
 pub use failure_text::not_installed;
 pub use fake::FakeProvider;
 pub use images::{
