@@ -189,9 +189,9 @@ fn elle_s_ecrit_comme_ses_voisines() {
         (run("Figure ") + &seq(numbered) + &run("a. Un."), "Figure 2. ", numbered),
         (run("Carte ") + &seq("SEQ Carte") + &run(". Un."), "Carte 2. ", "SEQ Carte "),
         (run("Figure ") + &field(r"SEQ Figure \r 1 \* ROMAN", "I") + &run(". Un."), "Figure II. ", r"SEQ Figure \* ROMAN "),
-        // Un numéro tapé donne l'exemple de ses mots ; le sien devient automatique.
-        (run("Fig. 4 : Un."), "Fig. 1 : ", numbered),
-        (run("Figure S4. Un."), "Figure S1. ", r"SEQ Figure_S \* ARABIC"),
+        // Un numéro tapé donne l'exemple de ses mots, et devient automatique.
+        (run("Fig. 4 : Un."), "Fig. 5 : ", numbered),
+        (run("Figure S4. Un."), "Figure S5. ", r"SEQ Figure_S \* ARABIC"),
     ] {
         for (mut d, r) in both_ways(&like(&head), &ask("p3")) {
             let (text, xml) = written(&mut d, &r);

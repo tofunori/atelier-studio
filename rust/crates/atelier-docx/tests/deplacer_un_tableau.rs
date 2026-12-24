@@ -8,6 +8,7 @@ use atelier_docx::check::problems;
 use atelier_docx::ops::{Op, apply};
 use atelier_docx::triage::triage;
 use atelier_docx::{Docx, Signature};
+use common::legende::field;
 use common::{build, entries, reopen, sig, with_body, with_body_and};
 use serde_json::{Value, json};
 
@@ -39,7 +40,8 @@ fn masses() -> String {
 fn caption(n: u32) -> String {
     format!(
         "<w:p><w:pPr><w:pStyle w:val=\"Lgende\"/></w:pPr><w:bookmarkStart w:id=\"5{n}\" w:name=\"_Ref{n}\"/><w:r><w:t xml:space=\"preserve\">Tableau </w:t></w:r>\
-         <w:r><w:t>{n}</w:t></w:r><w:bookmarkEnd w:id=\"5{n}\"/><w:r><w:t>. Bilans de masse.</w:t></w:r></w:p>"
+         {}<w:bookmarkEnd w:id=\"5{n}\"/><w:r><w:t>. Bilans de masse.</w:t></w:r></w:p>",
+        field(r"SEQ Tableau \* ARABIC", &n.to_string())
     )
 }
 

@@ -21,7 +21,7 @@ use crate::table_move::caption_of;
 use crate::tables::cell_of;
 use crate::walk::{self, mark_rpr, plain_rpr};
 use crate::xml::{self, is_w, w_attr, w_child};
-use crate::{Docx, Result, STYLES, Signature, err, recount};
+use crate::{Docx, Result, STYLES, Signature, err, recount, typed};
 use roxmltree::Node;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,6 +53,16 @@ pub struct Ask {
 /// son texte, et les suivis posés.
 pub fn insert(docx: &mut Docx, paragraph: &str, ask: &Ask, tracked: bool, sig: &Signature) -> Result<Value> {
     let k = rank(docx, paragraph)?;
+    // Un refus ne laisse rien derrière lui.
+    let mut trial = docx.clone();
+    let out = write(&mut trial, paragraph, k, ask, tracked, sig)?;
+    *docx = trial;
+    Ok(out)
+}
+
+fn write(docx: &mut Docx, paragraph: &str, k: usize, ask: &Ask, tracked: bool, sig: &Signature) -> Result<Value> {
+    // Celles d'après doivent suivre, même si leurs numéros étaient tapés.
+    let numbered = typed::automate(docx)?;
     let model = docx.model()?;
     let p = model.paragraphs.get(k).ok_or_else(|| lost(paragraph))?;
     let index = ask.index.or_else(|| (p.cell.is_none() && images(p).next().is_some()).then_some(0));
@@ -66,7 +76,11 @@ pub fn insert(docx: &mut Docx, paragraph: &str, ask: &Ask, tracked: bool, sig: &
     let id = format!("p{own}");
     let (_, src) = docx.story_src(&id)?;
     let at = target(&src, &xml::parse(&src)?, &id)?.text.chars().count();
-    Ok(json!({"paragraph": id, "at": at, "changes": changes}))
+    let mut out = json!({"paragraph": id, "at": at, "changes": changes});
+    if numbered.any() {
+        out["numbered"] = json!(numbered);
+    }
+    Ok(out)
 }
 
 /// Le rang du paragraphe dans le corps du texte.
@@ -371,7 +385,7 @@ impl Example {
 
 /// Le même champ `SEQ`, sans ce qui ne vaut que pour son numéro : l'ordre d'en
 /// sauter, ou d'en répéter un. `id` : son étiquette, s'il en change.
-fn anew(code: &Code, id: Option<&str>) -> String {
+pub(crate) fn anew(code: &Code, id: Option<&str>) -> String {
     let id = id.or(code.arg(0)).unwrap_or("Figure");
     let id = if id.contains(char::is_whitespace) { field::quoted(id) } else { id.to_string() };
     let formats: String = code.values(r"\*").map(|v| format!(r" \* {v}")).collect();
@@ -380,7 +394,7 @@ fn anew(code: &Code, id: Option<&str>) -> String {
 }
 
 /// Ce que légende chaque légende qui touche son objet, et de quel côté.
-fn held(model: &DocModel) -> HashMap<usize, (Kind, Side)> {
+pub(crate) fn held(model: &DocModel) -> HashMap<usize, (Kind, Side)> {
     let mut out = HashMap::new();
     let mut tables: HashMap<u32, Range<usize>> = HashMap::new();
     for (i, p) in model.paragraphs.iter().enumerate() {
