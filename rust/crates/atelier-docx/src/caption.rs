@@ -79,7 +79,7 @@ const WORDS: [(Kind, bool, &str); 27] = [
 
 /// Ceux qui nomment une suite à part, avant ou après : « Supplementary
 /// Figure 3 », « Figure supplémentaire 3 ».
-const EXTRA: [&str; 18] = [
+pub(crate) const EXTRA: [&str; 18] = [
     "supplementary", "supplemental", "supplement", "supporting", "suppl.", "supp.", "extended", "data", "online", "additional", "appendix", "annex", "annexe", "supplémentaire", "complémentaire",
     "additionnelle", "additionnel", "si",
 ];

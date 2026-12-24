@@ -15,7 +15,7 @@ use crate::model::{DocModel, Segment};
 use crate::picture::{self, Picture};
 use crate::place::{Place, Shift};
 use crate::table_edit::{self, Pen, Preset, Side};
-use crate::{Docx, Result, Signature, caption_edit, comments, edit, equation, err, link, recount, structure};
+use crate::{Docx, Result, Signature, caption_edit, comments, edit, equation, err, link, recount, structure, typed};
 use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -342,6 +342,10 @@ pub fn apply(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result
     // Un extrait n'a qu'un bloc du document : son lot recompte à la fin.
     if docx.census.is_some() {
         return play(docx, op, tracked, sig);
+    }
+    // Ceux qu'on avait tapés à la main aussi.
+    if let Some(done) = typed::through(docx, op, tracked, sig)? {
+        return Ok(done);
     }
     let before = recount::trace(docx);
     let edits = docx.edits();
