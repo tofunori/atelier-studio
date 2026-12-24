@@ -1480,8 +1480,16 @@ compte les pages et tient le menu « Page » ; `docx_studio.ts` place les feuill
 - Le numéro d'une feuille n'est pas son rang (`folios`) : une section peut recompter, écrire en
   chiffres romains ou commencer sur une page impaire.
 
+**Les numéros de ligne**
+- Ils sont un réglage de section (`w:lnNumType`), écrit dans toutes à la fois, quelle que soit
+  la portée du menu : en numéroter une partie demanderait un saut, donc une page neuve.
+- Sans `w:countBy`, ou à 0, Word n'en montre aucun, quoi que dise le reste de l'élément.
+- Ni les lignes d'un tableau, ni le paragraphe qui porte notre saut n'en ont un.
+- `decorate` pose le numéro sur la ligne de base de sa ligne, d'un autre corps ou pas. Les
+  navigateurs comptent les lettres en pixels entiers : un calcul en points tombe un pixel à côté.
+
 Pour vérifier : `cargo test -p atelier-docx --test sections`, `docx_page.test.mts`,
-`docx_pages.test.mts` et `docx_paysage.spec.ts` (Chromium et WebKit).
+`docx_pages.test.mts`, `docx_paysage.spec.ts` et `docx_lignes.spec.ts` (Chromium et WebKit).
 
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.

@@ -396,6 +396,7 @@
     paste: '<path d="M11 14h10"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344"/><path d="m17 18 4-4-4-4"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
     // Arrêter (brouillon de l'agent) : carré plein, comme l'arrêt du chat.
     margins: '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+    hash: '<path d="M4 9h16"/><path d="M4 15h16"/><path d="M10 3 8 21"/><path d="M16 3l-2 18"/>',
     pageBreak: '<path d="M5 8V5c0-1 1-2 2-2h10c1 0 2 1 2 2v3"/><path d="M19 16v3c0 1-1 2-2 2H7c-1 0-2-1-2-2v-3"/><path d="M4 12h16"/>',
     toc: '<path d="M16 5H3"/><path d="M16 12H3"/><path d="M16 19H3"/><path d="M21 5h.01"/><path d="M21 12h.01"/><path d="M21 19h.01"/>',
     again: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
@@ -3750,6 +3751,11 @@
     const pg = pageOf(c), ln = pg.line_numbers, side = inset(pg);
     const size = (ln?.size || 10) * ptPx;
     const x = ln ? ((side + pg.left - ln.distance) * ptPx).toFixed(2) : "";
+    // Comme Word, un numéro se pose sur la ligne de base de sa ligne, d'un autre corps ou pas.
+    // Le navigateur compte en pixels entiers ce qu'une police met de chaque côté de la sienne.
+    const face = ln && Spacing.faceOf(ln.font || ""), up = face ? Math.round(face.a * size) : 0;
+    const rise = face ? up + Math.floor((size * 1.15 - up - Math.round(face.d * size)) / 2) : 0;
+    let of: Block | null = null, low = 0;
     let n = c.line, sheet = c.sheet, html = "";
     let bar: { bl: Block; sheet: number; top: number; bottom: number; ink: string } | null = null;
     const close = () => {
@@ -3767,7 +3773,8 @@
       }
       if (!ln || !bl.num) return;
       if (p !== sheet) { sheet = p; if (ln.restart === "newPage") n = ln.start; }
-      if (n % ln.count_by === 0) html += `<span style="left:${x}px;top:${(bottom - size * 1.15).toFixed(2)}px">${n}</span>`;
+      if (of !== bl) { const l = lineOf(bl.el); of = bl; low = Math.round(l.ink * (1 - l.up)); }
+      if (n % ln.count_by === 0) html += `<span style="left:${x}px;top:${(bottom - low - rise).toFixed(2)}px">${n}</span>`;
       n++;
     });
     close();
@@ -7683,8 +7690,8 @@
     setup: setupPages,
   });
   tool("ddPage", (at) => showMenu(at, PageUi.items(), false, 248));
-  /** Tourne les pages de `scope`, ou change leurs marges ; le curseur reste sur son texte. */
-  function setupPages(scope: import("./docx_page").DocxPageScope, ask: { landscape?: boolean; margins?: Record<string, number> }) {
+  /** Tourne les pages de `scope`, change leurs marges ou leurs numéros de ligne ; le curseur reste sur son texte. */
+  function setupPages(scope: import("./docx_page").DocxPageScope, ask: import("./docx_page").DocxPageAsk) {
     const to = scope.to === undefined ? null : track(scope.to), from = scope.from === undefined ? null : track(scope.from);
     structural(async () => {
       const sel = readSel(), first = from?.();

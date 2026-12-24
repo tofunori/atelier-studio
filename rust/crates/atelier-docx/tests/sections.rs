@@ -26,7 +26,7 @@ fn play(d: &mut Docx, op: &Op) -> Value {
 }
 
 fn turn(d: &mut Docx, from: Option<&str>, to: Option<&str>, landscape: bool) -> i64 {
-    let op = Op::PageSetup { from: from.map(Into::into), to: to.map(Into::into), landscape: Some(landscape), margins: None };
+    let op = Op::PageSetup { from: from.map(Into::into), to: to.map(Into::into), landscape: Some(landscape), margins: None, lines: None };
     play(d, &op)["changed"].as_i64().unwrap()
 }
 
@@ -165,7 +165,7 @@ fn une_figure_se_couche_avec_sa_legende() {
 fn la_page_s_en_va_avec_ce_qu_elle_couchait() {
     let start = || {
         let mut d = with_body(&[text("Avant."), figure(), caption(1, "1", "Carte."), text("Après."), text("Fin.")]);
-        let op = Op::PageSetup { from: Some("p1".into()), to: Some("p1".into()), landscape: Some(true), margins: None };
+        let op = Op::PageSetup { from: Some("p1".into()), to: Some("p1".into()), landscape: Some(true), margins: None, lines: None };
         // Le petit paragraphe qui finit la page décale la suite.
         assert_eq!(play(&mut d, &op)["moved"], serde_json::json!([{"from": 3, "by": 1}]));
         d
@@ -263,9 +263,9 @@ fn les_marges_suivent_la_section_du_curseur() {
     play(&mut d, &Op::PageMargins { paragraph: Some("p0".into()), margins: left(90.0) });
     assert_eq!(lefts(&mut d), [90.0, 100.0, 90.0]);
     // Une portée à soi : la dernière page seulement.
-    play(&mut d, &Op::PageSetup { from: Some("p2".into()), to: None, landscape: None, margins: Some(left(36.0)) });
+    play(&mut d, &Op::PageSetup { from: Some("p2".into()), to: None, landscape: None, margins: Some(left(36.0)), lines: None });
     assert_eq!(lefts(&mut d), [90.0, 100.0, 36.0]);
-    let e = ops::apply(&mut d, &Op::PageSetup { from: Some("p2".into()), to: None, landscape: None, margins: Some(left(570.0)) }, false, &sig("Thierry")).unwrap_err();
+    let e = ops::apply(&mut d, &Op::PageSetup { from: Some("p2".into()), to: None, landscape: None, margins: Some(left(570.0)), lines: None }, false, &sig("Thierry")).unwrap_err();
     assert_eq!(e.0, "ces marges ne laissent pas de place au texte");
 }
 
@@ -308,5 +308,55 @@ fn libreoffice_ouvre_un_document_a_pages_couchees() {
     play(&mut d, &Op::PageBreak { paragraph: "p5".into(), at: 3 });
     if let Some(t) = libreoffice_text(&d.to_bytes().unwrap()) {
         assert!(t.contains("Bilan") && t.contains("Apr"), "{t}");
+    }
+}
+
+/// Les numéros de ligne de chaque section, tels qu'écrits.
+fn line_numbers(d: &Docx) -> Vec<String> {
+    let src = d.document_xml();
+    src.match_indices("<w:lnNumType").map(|(at, _)| src[at + 13..at + src[at..].find("/>").unwrap()].to_string()).collect()
+}
+
+#[test]
+fn les_numeros_de_ligne_valent_pour_toutes_les_pages() {
+    let mut d = with_body(&[text("Avant."), table("a"), text("Après.")]);
+    let lines = |d: &mut Docx, ask: serde_json::Value| {
+        let op: Op = serde_json::from_value(serde_json::json!({"op": "page_setup", "lines": ask})).unwrap();
+        ops::apply(d, &op, true, &sig("Thierry")).unwrap()["changed"].as_u64().unwrap()
+    };
+    // Une page couchée au milieu : aucune section neuve pour les numéros, aucune oubliée.
+    turn(&mut d, Some("p1"), Some("p1"), true);
+    let laid = pages(&mut d);
+    assert_eq!(lines(&mut d, serde_json::json!({"per_page": false})), 3);
+    assert_eq!(line_numbers(&d), [r#"w:countBy="1" w:restart="continuous""#; 3]);
+    assert_eq!(pages(&mut d), laid);
+    assert_eq!(d.model().unwrap().page.clone().unwrap().line_numbers.unwrap().restart, "continuous");
+    // L'un ne défait pas l'autre, et rien ne s'écrit quand rien ne change.
+    assert_eq!(lines(&mut d, serde_json::json!({"every": 5})), 3);
+    assert_eq!(lines(&mut d, serde_json::json!({"per_page": true})), 3);
+    assert_eq!(line_numbers(&d), [r#"w:countBy="5" w:restart="newPage""#; 3]);
+    assert_eq!(lines(&mut d, serde_json::json!({"every": 5, "per_page": true})), 0);
+    // La page se redresse encore : ses numéros sont ceux de ses voisines.
+    turn(&mut d, Some("p1"), Some("p1"), false);
+    assert_eq!(line_numbers(&d).len(), 1);
+    assert_eq!(lines(&mut d, serde_json::json!({"every": 0})), 1);
+    assert!(line_numbers(&d).is_empty());
+}
+
+#[test]
+fn les_reglages_d_un_auteur_restent_et_sans_intervalle_word_n_en_montre_aucun() {
+    let numbered = |attrs: &str| {
+        let src = with_body(&[text("Un.")]).document_xml().replace(r#"<w:lnNumType w:countBy="1" w:restart="newPage"/>"#, &format!("<w:lnNumType {attrs}/>"));
+        Docx::from_bytes(package_with("christophe", &[("word/document.xml", &src)])).unwrap()
+    };
+    let every = |n: u32| serde_json::from_value::<Op>(serde_json::json!({"op": "page_setup", "lines": {"every": n}})).unwrap();
+    let mut d = numbered(r#"w:countBy="1" w:start="9" w:distance="360""#);
+    ops::apply(&mut d, &every(5), false, &sig("Thierry")).unwrap();
+    assert_eq!(line_numbers(&d), [r#"w:start="9" w:distance="360" w:countBy="5" w:restart="newPage""#]);
+    for none in [r#"w:distance="0""#, r#"w:countBy="0" w:start="9""#] {
+        let mut d = numbered(none);
+        assert!(d.model().unwrap().page.clone().unwrap().line_numbers.is_none(), "{none}");
+        ops::apply(&mut d, &every(1), false, &sig("Thierry")).unwrap();
+        assert_eq!(line_numbers(&d), [r#"w:countBy="1" w:restart="continuous""#]);
     }
 }

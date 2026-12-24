@@ -777,13 +777,15 @@ pub(crate) fn page_of(sect: Node, styles: &Styles) -> Page {
     let size = w_child(sect, "pgSz");
     let mar = w_child(sect, "pgMar");
     let get = |n: Option<Node>, a: &str, d: f32| n.and_then(|n| twips(n, a)).unwrap_or(d);
-    let line_numbers = w_child(sect, "lnNumType").map(|l| {
+    // Sans intervalle, ou s'il est nul, Word n'en montre aucun, quoi que dise le reste.
+    let every = |l: &Node| w_attr(*l, "countBy").and_then(|v| v.parse().ok()).filter(|v| *v > 0);
+    let line_numbers = w_child(sect, "lnNumType").and_then(|l| Some((l, every(&l)?))).map(|(l, count_by)| {
         let run = styles.line_number_run();
         LineNumbers {
-            count_by: w_attr(l, "countBy").and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(1),
+            count_by,
             start: w_attr(l, "start").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) + 1,
-            // « Auto » : un quart de pouce.
-            distance: twips(l, "distance").unwrap_or(18.0),
+            // « Auto », écrit 0 ou pas écrit : un quart de pouce.
+            distance: twips(l, "distance").filter(|d| *d > 0.0).unwrap_or(18.0),
             restart: w_attr(l, "restart").unwrap_or("newPage").to_string(),
             font: run.font,
             size: run.size,
