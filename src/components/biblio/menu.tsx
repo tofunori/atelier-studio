@@ -13,8 +13,8 @@ export type BiblioActions = {
   mark: (items: readonly LibraryItem[], kind: "fav" | "read", on: boolean) => void;
   pin: (item: LibraryItem) => void;
   reveal: (item: LibraryItem) => void;
-  /** Chercher les PDF de celles qui n'en ont pas. */
-  findPdfs: (items: readonly LibraryItem[]) => void;
+  /** Chercher les PDF de celles qui n'en ont pas. Absent : une recherche court. */
+  findPdfs?: (items: readonly LibraryItem[]) => void;
 };
 
 type Entry = { key: string; label: string; hint?: string; disabled?: boolean; run: () => void };
@@ -46,7 +46,7 @@ export function articleEntries(items: readonly LibraryItem[], cite: readonly Cit
       { key: "fav", label: fav ? s.unstar : s.star, run: () => actions.mark(items, "fav", !fav) },
       { key: "read", label: read ? s.markUnread(items.length) : s.markRead(items.length), run: () => actions.mark(items, "read", !read) },
     ] : [],
-    bare > 0 ? [{ key: "pdfs", label: bare > 1 ? s.findPdfs : s.findPdf, run: () => actions.findPdfs(items) }] : [],
+    bare > 0 && actions.findPdfs ? [{ key: "pdfs", label: bare > 1 ? s.findPdfs : s.findPdf, run: () => actions.findPdfs?.(items) }] : [],
     alone ? [
       { key: "pin", label: s.pin, disabled: !item.pdf, run: () => actions.pin(item) },
       { key: "reveal", label: s.reveal, run: () => actions.reveal(item) },

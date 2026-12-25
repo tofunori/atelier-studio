@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../lib/i18n";
 import { resetPendingPassageOpenForTests, setPendingPassageOpen } from "../lib/pendingPassageOpen";
@@ -7,11 +8,13 @@ import { librarySocket, reference } from "../test/library";
 import { renderUi } from "../test/render";
 import BiblioSurface from "./BiblioSurface";
 import { strings } from "./biblio/biblioModel";
+import { receivePdfSearch, type PdfSearchMessage } from "./biblio/pdfSearch";
 import { resetLibrary } from "./biblio/store";
 import type { LibraryItem } from "./biblio/types";
 import { summarizeZoteroAddResults } from "./biblio/useAddPdfs";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}), revealItemInDir: vi.fn(async () => {}) }));
 const showError = vi.hoisted(() => vi.fn());
 vi.mock("./ui/toast", () => ({ showError, showSuccess: vi.fn() }));
 
@@ -29,6 +32,7 @@ beforeEach(() => {
   setLanguage("fr");
   localStorage.clear();
   resetLibrary();
+  receivePdfSearch(null);
   resetPendingPassageOpenForTests();
   server = librarySocket();
 });
@@ -324,6 +328,113 @@ describe("lire un article", () => {
     setPendingPassageOpen({ kind: "gbrain", detail: { slug: "s-1", quote: "q" }, ts: Date.now() });
     open();
     expect(screen.queryByRole("tab")).toBeNull();
+  });
+});
+
+describe("les PDF qui manquent", () => {
+  const strip = () => document.querySelector<HTMLElement>(".biblio-pdfs");
+  const button = (name: string, within_: HTMLElement = strip()!) => within(within_).getByRole("button", { name });
+  const answer = (reply: object) => act(async () => server.reply("zoteroPdfs", reply));
+  /** Le serveur dit où en est la recherche. */
+  const say = (more: Partial<PdfSearchMessage> | null) => act(() => void window.dispatchEvent(new CustomEvent("zotero-pdfs", {
+    detail: more && { ids: [2, 3, 4], place: "all", state: "running", found: [], missed: [], ...more },
+  })));
+  const arrive = (...ids: number[]) => {
+    act(() => void window.dispatchEvent(new CustomEvent("zotero-changed")));
+    act(() => server.serve(ITEMS.map((item) => (ids.includes(item.id) ? { ...item, pdf: { key: `P${item.id}`, file: "x.pdf" } } : item)), { collections: COLLECTIONS }));
+  };
+  const showBare = () => fireEvent.click(screen.getByRole("button", { name: s().bare(3) }));
+
+  it("le pied les compte, un clic ne montre qu'elles, la colonne les compte par lieu", () => {
+    open();
+    expect(strip()).toBeNull();
+    showBare();
+    expect(shown()).toEqual([2, 3, 4]);
+    expect(strip()!.textContent).toContain(s().bareRefs(3));
+    expect(strip()!.textContent).toContain(s().noDoiCount(3));
+    expect(within(document.querySelector<HTMLElement>(".surface-rail")!).getByTitle("Labo").textContent).toContain("1");
+  });
+
+  it("cherche, suit, puis donne la liste de ce qui manque encore", async () => {
+    open();
+    showBare();
+    fireEvent.click(button(s().findPdfs));
+    expect(server.last("zoteroPdfs")).toMatchObject({ ids: [2, 3, 4], place: "all" });
+    await answer({ ok: true });
+    say({ current: 3, missed: [2] });
+    expect([2, 3, 4].map((id) => row(id).querySelector(".biblio-marks")!.textContent)).toEqual([s().missed, s().seekingThis, s().waiting]);
+    expect(within(strip()!).getByRole("progressbar")).toHaveAttribute("value", "1");
+    // Pas de seconde recherche par-dessus.
+    fireEvent.contextMenu(row(4));
+    await screen.findByRole("menuitem", { name: s().markRead(1) });
+    expect(screen.queryByRole("menuitem", { name: s().findPdf })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    say({ state: "done", found: [3], missed: [2, 4] });
+    expect(row(3).querySelector(".biblio-marks")!.textContent).toBe(s().gotPdf);
+    arrive(3);
+    expect(shown()).toEqual([2, 4]);
+    expect(strip()!.textContent).toContain(s().foundPdfs(1) + s().missedCount(2));
+    fireEvent.click(button(s().closeSearch));
+    expect(server.last("zoteroPdfs")).toMatchObject({ forget: true });
+  });
+
+  it("chaque DOI ouvre sa page, sans choisir ni ouvrir la référence", () => {
+    open([reference(2, { doi: "10.1234/abc" }), reference(3)]);
+    say({ state: "done", ids: [2, 3], missed: [2, 3] });
+    fireEvent.click(button(s().seeList));
+    expect(row(3).textContent).toContain(s().noDoi);
+    fireEvent.click(screen.getByRole("button", { name: "10.1234/abc" }));
+    expect(openUrl).toHaveBeenCalledWith("https://doi.org/10.1234/abc");
+    expect(chosen()).toEqual([]);
+  });
+
+  it("s'arrête d'un clic, et dit ce qui n'a pas été cherché", () => {
+    open();
+    say({ missed: [2] });
+    fireEvent.click(button(s().stopSeeking));
+    expect(server.last("zoteroPdfs")).toMatchObject({ stop: true });
+    say({ state: "stopped", missed: [2] });
+    expect(strip()!.textContent).toContain(`${s().missedCount(1)} · ${s().leftCount(2)}`);
+  });
+
+  it("la première fois : l'extension à poser, puis la recherche part d'elle-même", async () => {
+    open();
+    fireEvent.click(row(2));
+    fireEvent.click(row(3), { shiftKey: true });
+    fireEvent.click(screen.getByText(s().findPdfs));
+    await answer({ ok: false, error: "extension" });
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(button(s().setupFile, dialog));
+    expect(server.last("zoteroPdfs")).toMatchObject({ ids: [2, 3], setup: true });
+    await answer({ ok: true, file: "/app/Atelier pour Zotero.xpi" });
+    expect(revealItemInDir).toHaveBeenCalledWith("/app/Atelier pour Zotero.xpi");
+    expect(within(dialog).getByRole("status").textContent).toBe(s().setupWaiting);
+    say({ ids: [2, 3] });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(shown()).toEqual([2, 3]);
+    expect(server.last("zoteroPdfs")).not.toHaveProperty("stop");
+  });
+
+  it("fermer cette fenêtre n'attend plus l'extension", async () => {
+    open();
+    showBare();
+    fireEvent.click(button(s().findPdfs));
+    await answer({ ok: false, error: "extension" });
+    fireEvent.click(button(s().setupFile, await screen.findByRole("dialog")));
+    await answer({ ok: true, file: "/x.xpi" });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.last("zoteroPdfs")).toMatchObject({ stop: true });
+  });
+
+  it("Zotero fermé : dire de l'ouvrir", async () => {
+    open();
+    showBare();
+    fireEvent.click(button(s().findPdfs));
+    await answer({ ok: false, error: "zotero-off" });
+    expect(showError).toHaveBeenLastCalledWith(s().openZotero);
   });
 });
 

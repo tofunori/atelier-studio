@@ -3,9 +3,14 @@
 import { Button } from "../ui/Button";
 import { DialogSurface } from "../ui/DialogSurface";
 import { strings } from "./biblioModel";
-import type { How } from "./pdfSearch";
 
-export function PdfsSetup({ count, onHow, onClose }: { count: number; onHow: (how: How) => void; onClose: () => void }) {
+export function PdfsSetup({ count, waiting, onShow, onClose }: {
+  count: number;
+  /** Le fichier est montré : Atelier guette l'extension. */
+  waiting: boolean;
+  onShow: () => void;
+  onClose: () => void;
+}) {
   const s = strings();
   return (
     <DialogSurface
@@ -14,8 +19,8 @@ export function PdfsSetup({ count, onHow, onClose }: { count: number; onHow: (ho
       title={s.setup}
       description={s.setupWhy(count)}
       onOpenChange={(open) => { if (!open) onClose(); }}
-      footerStart={<Button variant="ghost" onClick={() => onHow("hand")}>{s.setupSkip}</Button>}
-      footer={<Button variant="primary" onClick={() => onHow("setup")}>{s.setupFile}</Button>}
+      footerStart={waiting && <span className="biblio-waiting" role="status">{s.setupWaiting}</span>}
+      footer={<Button variant="primary" onClick={onShow}>{s.setupFile}</Button>}
     >
       <ol className="biblio-steps">{s.setupSteps.map((step) => <li key={step}>{step}</li>)}</ol>
     </DialogSurface>

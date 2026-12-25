@@ -13,9 +13,7 @@ import type { LibraryState } from "./store";
 import type { LibraryItem } from "./types";
 import type { BiblioView } from "./useView";
 
-function Chosen({ items, actions, galleryUrl, seeking }: {
-  items: readonly LibraryItem[]; actions: BiblioActions; galleryUrl: string; seeking: boolean;
-}) {
+function Chosen({ items, actions, galleryUrl }: { items: readonly LibraryItem[]; actions: BiblioActions; galleryUrl: string }) {
   const s = strings();
   const [open, setOpen] = useState(false);
   const cite = useCiteActions(items, galleryUrl);
@@ -28,7 +26,7 @@ function Chosen({ items, actions, galleryUrl, seeking }: {
       <span className="doc-where" role="status">{[s.chosen(items.length), bare > 0 && s.bare(bare)].filter(Boolean).join(" · ")}</span>
       <BarGap />
       <span className="biblio-foot-acts">
-        {bare > 0 && !seeking && <RowButton onClick={() => actions.findPdfs(items)}>{bare > 1 ? s.findPdfs : s.findPdf}</RowButton>}
+        {bare > 0 && actions.findPdfs && <RowButton onClick={() => actions.findPdfs?.(items)}>{bare > 1 ? s.findPdfs : s.findPdf}</RowButton>}
         {places.length === 1 && <RowButton onClick={places[0].run}>{places[0].label}</RowButton>}
         {places.length > 1 && (
           <LazyDropdownMenu
@@ -52,7 +50,7 @@ export function placeName({ folder, place }: Pick<BiblioView, "folder" | "place"
   return folder?.name ?? strings().views[place as keyof ReturnType<typeof strings>["views"]];
 }
 
-export function BiblioFoot({ library, view, chosen, note, actions, galleryUrl, seeking, onFollow }: {
+export function BiblioFoot({ library, view, chosen, note, actions, galleryUrl, onFollow }: {
   library: LibraryState;
   view: BiblioView;
   chosen: readonly LibraryItem[];
@@ -60,12 +58,10 @@ export function BiblioFoot({ library, view, chosen, note, actions, galleryUrl, s
   note: string | null;
   actions: BiblioActions;
   galleryUrl: string;
-  /** Une recherche de PDF court déjà. */
-  seeking: boolean;
   onFollow: (folder: Folder) => void;
 }) {
   const s = strings();
-  if (chosen.length > 1) return <Chosen items={chosen} actions={actions} galleryUrl={galleryUrl} seeking={seeking} />;
+  if (chosen.length > 1) return <Chosen items={chosen} actions={actions} galleryUrl={galleryUrl} />;
   const { folder, inPlace, count, searching, pending, filters } = view;
   const where = [
     placeName(view),

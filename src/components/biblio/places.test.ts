@@ -22,6 +22,12 @@ describe("lieux", () => {
     const plan = places.byPlace.get("collection:10")!;
     expect([plan.ids.size, plan.read]).toEqual([2, 1]);
   });
+  it("compte de même celles qui n'ont pas de PDF", () => {
+    const some = [{ ...items[0], pdf: { key: "P", file: "a.pdf" } }, ...items.slice(1)];
+    const { bare, byPlace } = buildPlaces({ items: some, collections, libraries: LIBRARIES });
+    expect(bare).toEqual({ all: 2, reading: 1, annotated: 1, fav: 0 });
+    expect(["collection:10", "collection:11", "collection:12", "library:2"].map((place) => byPlace.get(place as never)!.bare)).toEqual([1, 1, 1, 1]);
+  });
   it("range les noms dans l'ordre naturel et fait des étapes sous un plan", () => {
     expect(places.collections[0].children.map(({ name, plan }) => [name, plan])).toEqual([["2 · Début", true], ["10 · Fin", true]]);
   });

@@ -291,6 +291,7 @@
   line-height: 1.5;
 }
 
+.biblio-waiting { color: var(--text-muted); font-size: var(--fs-m); }
 .biblio-steps li::marker { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 .biblio-rail-what { margin-left: auto; padding-right: var(--sp-3); font-weight: 400; }

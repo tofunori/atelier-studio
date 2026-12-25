@@ -22,9 +22,9 @@ function byline({ authors, source }: Pick<LibraryItem, "authors" | "source">): s
 }
 
 /** Où en est cette référence dans la recherche des PDF. */
-function soughtMark({ id }: LibraryItem, { state, current, missed }: PdfSearch): string {
+function soughtMark({ id }: LibraryItem, { state, current, found, missed }: PdfSearch): string {
   const s = strings();
-  return missed.has(id) ? s.missed : state !== "running" ? s.noPdf : current === id ? s.seekingThis : s.waiting;
+  return found.has(id) ? s.gotPdf : missed.has(id) ? s.missed : state !== "running" ? s.noPdf : current === id ? s.seekingThis : s.waiting;
 }
 
 function Marks({ item, next, reading, sought }: { item: LibraryItem; next?: boolean; reading: boolean; sought: PdfSearch | null }) {

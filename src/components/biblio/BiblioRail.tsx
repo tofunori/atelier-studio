@@ -50,8 +50,8 @@ type Props = {
   onFollow: (folder: Folder) => void;
   /** On regarde ce qui n'a pas de PDF : les comptes le disent aussi. */
   bare: boolean;
-  /** Chercher les PDF qui manquent à cette collection. */
-  onFind: (folder: Folder) => void;
+  /** Chercher les PDF qui manquent à cette collection. Absent : une recherche court. */
+  onFind?: (folder: Folder) => void;
   unfolded: ReturnType<typeof useUnfolded>;
 };
 
@@ -94,7 +94,7 @@ export function BiblioRail({ places, place, onPlace, onFollow, bare, onFind, unf
         onContextMenuCapture={(event) => {
           const id = (event.target as HTMLElement).closest<HTMLElement>("[data-place]")?.dataset.place as Place | undefined;
           const folder = id && places.byPlace.get(id);
-          if (folder && (folder.bare || (folder.collection && folder.children.length))) setMenu(folder);
+          if (folder && ((onFind && folder.bare) || (folder.collection && folder.children.length))) setMenu(folder);
           else event.stopPropagation();
         }}
       >
@@ -106,7 +106,7 @@ export function BiblioRail({ places, place, onPlace, onFollow, bare, onFind, unf
       </ContextMenuTrigger>
       {menu && (
         <ContextMenuContent className="biblio-menu">
-          {menu.bare > 0 && (
+          {menu.bare > 0 && onFind && (
             <ContextMenuItem onClick={() => onFind(menu)}><span>{s.findPdfs}</span><span className="biblio-hint">{s.bare(menu.bare)}</span></ContextMenuItem>
           )}
           {menu.collection && menu.children.length > 0 && (
