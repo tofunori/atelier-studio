@@ -41,8 +41,7 @@ class Library {
 
   cite = (...items: string[]) => this.send({type: 'atelier-cite', items, dirty: []});
   read = (name: string) => readFileSync(path.join(this.project, name), 'utf8');
-  /** L'app montre l'onglet et lui donne le clavier dans la même image (`bringForward`) :
-   *  en deux appels, une machine lente laisse le document le prendre d'abord, puis le perdre. */
+  /** L'app montre l'onglet et lui donne le clavier dans la même image (`bringForward`). */
   show() {
     return this.page.evaluate(() => {
       document.getElementById('tab')!.style.display = 'block';

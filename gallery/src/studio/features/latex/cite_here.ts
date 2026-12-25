@@ -41,11 +41,15 @@ export function createCiteHere(options: CiteHereOptions): {follow(editor: Studio
     const from = editor.posFromIndex(shown.start), to = editor.posFromIndex(shown.end);
     editor.setCursor(to);
     const mark = editor.markText(from, to, {className: "cm-cite-flash"});
+    // L'app donne le clavier à la page, avant ou après (WebKit garde sa taille à une page cachée,
+    // qui se croit déjà montrée) : il va au texte.
+    const toText = () => editor.focus();
+    win.addEventListener("focus", toText);
     whenShown(editor.getWrapperElement(), () => {
       editor.refresh();
       editor.scrollIntoView({from, to}, 120);
-      editor.focus();
-      win.setTimeout(() => mark.clear(), FLASH_MS);
+      toText();
+      win.setTimeout(() => { mark.clear(); win.removeEventListener("focus", toText); }, FLASH_MS);
     });
   };
 
