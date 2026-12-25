@@ -2,17 +2,12 @@
 // se lisent comme un manuscrit annoté. Le nom du document est écrit une fois,
 // le repère (¶, page, lignes) va dans la marge. Ici, qui va avec qui ; le rendu
 // est dans components/chat/MarginNotes.tsx.
-import { annotationCards, type AnnotationCard } from "./annotationCards";
-import type { DraftAttachment } from "./chatDraftStore";
-import { isPicture } from "./chatAttachments";
-import { docxReplyAsk } from "./docxReplyAsk";
+import type { AnnotationCard } from "./annotationCards";
 import type { LiveContextTrace } from "./liveContext";
 import type { ChatFileRef } from "./ws";
 
 /** Notes montrées avant « n autres notes ». Une seule note ne se cache pas. */
 export const NOTES_SHOWN = 3;
-
-const baseName = (path: string) => path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
 
 /** Le même fichier, écrit depuis la racine du projet ou en entier. */
 function sameFile(a: string, b: string): boolean {
@@ -28,7 +23,7 @@ export function nameParts(name: string): [start: string, end: string] {
   return [chars.slice(0, -16).join(""), chars.slice(-16).join("")];
 }
 
-const linesMark = (lines: string) => `L${lines.replace(/^L\.?\s*/, "").replace(/-/g, "–")}`;
+export const linesMark = (lines: string) => `L${lines.replace(/^L\.?\s*/, "").replace(/-/g, "–")}`;
 
 /** Où, dans le fichier : « p. 4 », « L30–36 ». Un dossier, une référence ou un
  *  collage comptent autre chose dans `lines`. */
@@ -80,48 +75,4 @@ export function sentDocuments(
   const seen = live && find(live.path);
   if (seen && !seen.notes.length && !seen.mark) seen.mark = liveMark(live);
   return { documents, traced: Boolean(seen) };
-}
-
-export type DraftNote = { index: number; card: AnnotationCard };
-export type DraftDocument = { name: string; path?: string; files: number[]; notes: DraftNote[] };
-
-/** Le passage que porte une pièce jointe, avec ou sans note. */
-function draftPassage(attachment: DraftAttachment): AnnotationCard | null {
-  const { prompt, cards } = annotationCards(attachment.text);
-  if (!prompt && cards.length === 1) return cards[0];
-  // Joint sans un mot : la même enveloppe, sans sa ligne « Commentaire ».
-  if (/^[^\n]+ : « [\s\S]+ »\s*$/.test(attachment.text)) {
-    const bare = annotationCards(`${attachment.text.trimEnd()}\nCommentaire : `);
-    if (!bare.prompt && bare.cards.length === 1) return bare.cards[0];
-  }
-  if (!/\.tex$/i.test(attachment.name) || attachment.kind === "file") return null;
-  return {
-    path: attachment.path ?? attachment.name, name: attachment.name, quote: attachment.text, comment: "", page: null,
-    location: attachment.lines ? linesMark(attachment.lines) : "", line: attachment.lines ?? null,
-  };
-}
-
-/** Un fichier joint tel quel : rien à en lire dans la boîte, son nom suffit. */
-const isPlainFile = (attachment: DraftAttachment) =>
-  attachment.kind === "file" && !attachment.lines && !docxReplyAsk(attachment.text);
-
-/** Ce qui se range dans la marge de la boîte d'écriture, par document. Le reste
- *  (images, collages, liens, références) garde sa pastille : `taken` dit
- *  quelles pièces sont ici. */
-export function draftDocuments(attachments: DraftAttachment[]): { documents: DraftDocument[]; taken: Set<number> } {
-  const documents: DraftDocument[] = [];
-  const taken = new Set<number>();
-  attachments.forEach((attachment, index) => {
-    if (isPicture(attachment)) return;
-    const card = draftPassage(attachment);
-    if (!card && !isPlainFile(attachment)) return;
-    taken.add(index);
-    const path = card?.path ?? attachment.path;
-    const key = path ?? attachment.name;
-    let doc = documents.find((candidate) => sameFile(candidate.path ?? candidate.name, key));
-    if (!doc) documents.push(doc = { name: card?.name ?? attachment.name ?? baseName(key), ...(path ? { path } : {}), files: [], notes: [] });
-    if (card) doc.notes.push({ index, card });
-    else doc.files.push(index);
-  });
-  return { documents, taken };
 }

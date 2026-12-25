@@ -1250,7 +1250,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   box-shadow: var(--elev); color: var(--text-secondary);
   display: grid; gap: 8px; opacity: 0; visibility: hidden; pointer-events: none;
   transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }
-.chip:hover .chip-preview, .chip:focus-within .chip-preview,
+.tile:hover > .chip-preview, .tile:focus-within > .chip-preview,
 [data-slot="attachment"]:hover .chip-preview,
 [data-slot="attachment"]:focus-within .chip-preview { opacity: 1; visibility: visible;
   transition-delay: var(--tooltip-delay, 420ms), var(--tooltip-delay, 420ms); }
@@ -1851,7 +1851,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
   white-space: nowrap; border-bottom: 1px solid var(--border); color: var(--text-muted);
   font: var(--fs-xs)/1.4 var(--code-font); }
 .turn-diff-file .turn-diff-body { margin: 0; border: 0; border-radius: 0; }
-.chips-row { width: 100%; align-items: flex-end; }
 /* ═══ La marge annotée (design 2026-08-21) ═══════════════════════════════
    Une seule colonne à gauche du transcript porte tout ce qui se repère : une
    ligne par question posée, la même ligne en accent pour une épingle, en ambre
@@ -2312,45 +2311,6 @@ button.ghost:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .anno-said-note.is-empty { color: var(--text-muted); }
 /* ce qui a été tapé sous le bloc reste de la prose ordinaire */
 .anno-said-tail { margin-top: 16px; white-space: pre-wrap; }
-/* Capsule d'annotations du composer (variante B, 2026-11-09) : étiquette
-   discrète, ni fond ni bordure au repos ; fond de contrôle au survol et tant
-   que sa liste est ouverte. Le chevron se retourne à l'ouverture. */
-.anno-pill { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; align-self: center;
-  min-width: 0; height: 28px; padding: 0 8px; border: 0; border-radius: var(--r-s);
-  background: transparent; font: inherit; font-size: var(--fs-m); color: var(--text-secondary);
-  cursor: pointer; transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
-.anno-pill:hover, .anno-pill[data-popup-open] { background: var(--bg-ctl); color: var(--text-primary); }
-.anno-pill-glyph { width: 14px; height: 14px; flex: none; color: var(--text-muted); stroke-width: 1.4; }
-.anno-pill-label { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.anno-pill-chevron { width: 12px; height: 12px; flex: none; color: var(--text-muted); stroke-width: 1.4;
-  transition: transform var(--motion-fast) var(--ease-out); }
-.anno-pill[data-popup-open] .anno-pill-chevron { transform: rotate(180deg); }
-/* Liste dépliée : en-tête compté + « Tout retirer », numéros en anneau (même
-   pastille que sur les passages), passage sous un trait, croix au survol. */
-.anno-pill-list { display: flex; flex-direction: column; gap: 0; width: 340px; padding: 4px; }
-.anno-pill-head { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 4px 4px 8px; }
-.anno-pill-title { font-size: var(--fs-m); font-weight: 600; letter-spacing: -0.01em; white-space: nowrap;
-  color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.anno-pill-sub { flex: 1; min-width: 0; font-size: var(--fs-s); color: var(--text-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.anno-pill-head .anno-pill-clear { flex: none; font-size: var(--fs-s); font-weight: 400; color: var(--text-muted); }
-.anno-pill-head .anno-pill-clear:hover { color: var(--text-primary); }
-.anno-pill-row { position: relative; display: flex; align-items: flex-start; gap: 12px;
-  padding: 8px 32px 8px 8px; border-radius: var(--r-s); transition: background var(--motion-fast) var(--ease-out); }
-.anno-pill-row:hover, .anno-pill-row:focus-within { background: var(--surface-hover); }
-.anno-pill-num { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: var(--r-pill);
-  display: flex; align-items: center; justify-content: center; color: var(--text-secondary);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-secondary) 50%, transparent);
-  font-size: var(--fs-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
-.anno-pill-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.anno-pill-quote { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-  padding-left: 6px; border-left: 2px solid color-mix(in srgb, var(--text-muted) 35%, transparent);
-  font-size: var(--fs-m); line-height: 1.5; color: var(--text-muted); }
-.anno-pill-note { padding-left: 8px; font-size: var(--fs-m); line-height: 1.5; color: var(--text-primary); }
-.anno-pill-note.is-empty { color: var(--text-muted); }
-.anno-pill-row > .anno-pill-remove { position: absolute; top: 4px; right: 4px; opacity: 0;
-  transition: opacity var(--motion-fast) var(--ease-out); }
-.anno-pill-row:hover > .anno-pill-remove, .anno-pill-row:focus-within > .anno-pill-remove { opacity: 1; }
 /* citation surlignée à l'ouverture du lecteur depuis une carte passage gbrain
    (tâche 6) : Custom Highlight API si dispo (mêmes classes que chat-hl
    ci-dessus), repli <mark class="reader-quote"> sinon — même teinte. */
@@ -3386,31 +3346,6 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .kb-article-date { font-variant-numeric: tabular-nums; }
 .kb-group-section { margin-top: 8px; border-top: 1px solid var(--border);
   padding-top: 8px; color: var(--text-secondary); }
-/* Rangée de contexte unifiée (plan 050 P2) : pilules fines pour toutes les
-   pièces jointes éphémères — même gabarit que les pilules KB. */
-.context-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-.context-pill { padding: 4px 6px 4px 8px; font-size: var(--fs-s); }
-.context-pill .context-pill-main { display: inline-flex; align-items: center; gap: 6px;
-  background: transparent; border: 0; padding: 0; color: inherit; font: inherit;
-  cursor: pointer; min-width: 0; }
-.context-pill .context-pill-glyph { width: 12px; height: 12px; flex: none; color: var(--text-muted); }
-/* Vignette d'une image jointe : on la reconnaît d'un coup d'œil. */
-.context-pill .context-pill-thumb { display: grid; place-items: center; width: 20px; height: 20px; flex: none;
-  overflow: hidden; border-radius: var(--r-s); background: var(--fill-secondary); }
-.context-pill .context-pill-thumb > img { width: 100%; height: 100%; object-fit: cover; }
-.context-pill.picture-pill { padding: 2px 6px 2px 4px; }
-.context-pill .context-pill-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.context-pill .chip-lines { font-variant-numeric: tabular-nums; }
-/* Pièce venue du reste du Mac (Finder, Service, Ouvrir avec) : sa source en
-   gris, et une entrée douce à l'arrivée (lib/inbox, Atelier partout lot 1). */
-.context-pill .context-pill-origin { white-space: nowrap; }
-.context-pill.is-arrived { animation: paste-in var(--motion-standard) var(--ease-out); }
-/* image en cours d'enregistrement : le voile ne paraît que si l'écriture dure */
-.context-pill { transition: opacity var(--motion-standard) var(--ease-out); }
-.context-pill[aria-busy="true"] { opacity: 0.6; transition-delay: 200ms; }
-@starting-style { .context-pill[aria-busy="true"] { opacity: 1; } }
-@keyframes paste-in { from { opacity: 0; transform: translateY(var(--enter-offset)); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .context-pill.is-arrived { animation: none; } }
 /* Œil du contexte vivant (2026-11-09, variante C) : bouton du rail, sans
    accent. Allumé = gris secondaire, un cran au-dessus du livre et de la
    liste ; coupé (œil barré) ou rien d'ouvert = gris des autres outils du rail

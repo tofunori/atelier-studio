@@ -103,10 +103,12 @@ export type ComposerCatalog = {
 export type ComposerContextBundle = {
   attachments: ShelfAttachment[];
   onRemoveAttachment: (index: number) => void;
+  onEditNote?: (index: number, note: string) => void;
   onOpenPaste: (paste: { name: string; text: string }) => void;
   projectRoot?: string | null;
   annotations?: Mark[];
   onRemoveAnnotation?: (text: string) => void;
+  onEditAnnotation?: (text: string, note: string) => void;
   onClearAnnotations?: () => void;
   /** œil du contexte vivant (barre du bas) */
   liveContext?: LiveContextBinding;
@@ -366,6 +368,9 @@ export function ChatComposer(props: {
             attachments={context.attachments}
             annotations={context.annotations}
             onRemoveAnnotation={context.onRemoveAnnotation}
+            onEditAnnotation={context.onEditAnnotation}
+            onEditNote={context.onEditNote}
+            fieldRef={input.taRef}
             onClearAnnotations={context.onClearAnnotations}
             onRemoveAttachment={context.onRemoveAttachment}
             onOpenPaste={context.onOpenPaste}

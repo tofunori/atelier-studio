@@ -145,6 +145,7 @@ export default function Chat(p: {
   onReorderQueued?: (draggedId: string, targetId: string) => void;
   attachments: ChatAttachment[];
   onRemoveAttachment: (index: number) => void;
+  onEditNote?: (index: number, note: string) => void;
   /** œil du contexte vivant : ce que l'atelier montre et s'il est partagé */
   liveContext?: LiveContextBinding;
   onQuote: (text: string) => void;
@@ -545,6 +546,10 @@ export default function Chat(p: {
     changeThreadMarks(p.threadId, (current) => current.filter((m) => m.text !== txt));
     const match = p.highlights.find((h) => h.threadId === p.threadId && h.text === txt);
     if (match) wsSend({ type: "removeHighlight", id: match.id });
+  }
+  // retouche depuis la boîte : le passage ne change pas, sa note oui
+  function editAnnotation(text: string, note: string) {
+    changeThreadMarks(p.threadId, (current) => current.map((m) => (m.text === text ? { ...m, note: note.trim() || undefined } : m)));
   }
   // « Tout retirer » de la liste du composer : même retrait explicite, en bloc
   function clearAnnotations() {
@@ -1214,11 +1219,11 @@ export default function Chat(p: {
           toggleFavModel, attachFiles,
         }}
         context={{
-          attachments: p.attachments, onRemoveAttachment: p.onRemoveAttachment,
+          attachments: p.attachments, onRemoveAttachment: p.onRemoveAttachment, onEditNote: p.onEditNote,
           liveContext: p.liveContext,
           onOpenPaste: setPasteView,
           projectRoot: p.imageProjectRoot,
-          annotations: offeredMarks, onRemoveAnnotation: removeAnnotation, onClearAnnotations: clearAnnotations,
+          annotations: offeredMarks, onRemoveAnnotation: removeAnnotation, onEditAnnotation: editAnnotation, onClearAnnotations: clearAnnotations,
         }}
         kb={p.onKbChange ? {
           // sans thread actif (boot, accueil) : liaison « en attente » portée

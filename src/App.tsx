@@ -1,4 +1,5 @@
 import { acceptChatAttachment } from "./lib/chatAttachmentReceipt";
+import { pageText, retouched } from "./lib/draftTiles";
 import { useOpenChatTabs } from "./hooks/useOpenChatTabs";
 import { startRagdocWatcher } from "./lib/ragdocWorkspace";
 import { zoteroDataDir } from "./lib/integrations";
@@ -911,7 +912,7 @@ export default function App() {
   // .docx garde leur pointillé et leur numéro tant qu'ils y sont.
   const wordNotesPending = useMemo(() => JSON.stringify(
     [attachments, ...Object.entries(composerDrafts).filter(([key]) => key !== activeComposerKey).map(([, draft]) => draft.attachments)]
-      .flat().filter((a) => /\.docx$/i.test(a.name) && a.text.includes(" »\nCommentaire : ")).map((a) => a.text),
+      .flat().filter((a) => /\.docx$/i.test(a.name) && pageText(a).includes(" »\nCommentaire : ")).map(pageText),
   ), [attachments, composerDrafts, activeComposerKey]);
   useEffect(() => {
     const texts = JSON.parse(wordNotesPending) as string[];
@@ -929,7 +930,7 @@ export default function App() {
     const selected = attachments.filter(a => target.pdfAnnotation
       ? a.pdfAnnotation?.id === target.pdfAnnotation.id &&
         a.pdfAnnotation.rel === target.pdfAnnotation.rel && a.pdfAnnotation.origin === target.pdfAnnotation.origin
-      : !a.pdfAnnotation && a.text === target.text);
+      : !a.pdfAnnotation && pageText(a) === target.text);
     if (!selected.length) return;
     const form = document.querySelector<HTMLFormElement>("form.composer");
     if (!form) return;
@@ -5172,6 +5173,9 @@ export default function App() {
           attachments={attachments}
           onRemoveAttachment={(i) => updateComposerDraft(activeComposerKey, (draft) => ({
             ...draft, attachments: draft.attachments.filter((_, j) => j !== i),
+          }))}
+          onEditNote={(i, note) => updateComposerDraft(activeComposerKey, (draft) => ({
+            ...draft, attachments: draft.attachments.map((entry, j) => (j === i ? retouched(entry, note) : entry)),
           }))}
           onRevert={threadActions.revert}
           threadPins={activeId ? pins[activeId] : undefined}

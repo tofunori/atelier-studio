@@ -18,6 +18,7 @@ import type { AgentEvent } from "../lib/ws";
 import type { ProviderInfo } from "../lib/providers";
 import type { DraftAttachment, QueuedTurn } from "../lib/chatDraftStore";
 import { fileAttachment, pastedTextAttachment } from "../lib/composerAttachments";
+import { retouched } from "../lib/draftTiles";
 import { arrivalAttachments } from "../lib/inbox";
 import type { LiveContext } from "../lib/liveContext";
 import { reduceHarnessEvents, materializeHarnessHistory } from "../lib/harnessEvents";
@@ -558,6 +559,8 @@ const WORD_ATTACHMENTS: typeof CONTEXTS_ATTACHMENTS = [
   { name: "albedo_trends.csv", lines: null, text: "ctx-1", kind: "file" as const },
 ];
 
+const FIGURE_THUMB = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#f6f6f2"/><path d="M10 40 30 28 50 36 70 18 110 30M10 70 30 62 50 74 70 54 110 66" fill="none" stroke="#4a4a48" stroke-width="2"/><rect x="10" y="88" width="100" height="22" fill="#94d2bd"/><circle cx="78" cy="40" r="9" fill="#141413"/><text x="78" y="44" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#fff">1</text></svg>');
+
 // « La marge » (2026-12-25) : des notes sur deux documents, sept sur un seul,
 // des fichiers sans note, un passage de bulle, des lignes de code.
 const NOTES_DOC = "/Users/bench/Doctorat/Projet_de_these_ENV9301_2026-12-23.docx";
@@ -590,11 +593,12 @@ const NOTES_EVENTS = [
   { kind: "text", text: "Pour estimer la variance entre glaciers sans biais.", ts: ts(100) },
   { kind: "user", text: "", files: [{ name: "notes.md", path: "/Users/bench/Doctorat/notes.md", kind: "file" }], ts: ts(60) },
 ] as AgentEvent[];
-const NOTES_ATTACHMENTS: DraftAttachment[] = [
-  ...NOTES.map((text): DraftAttachment => ({ name: text.split(" (")[0].split("/").pop()!, path: text.split(" (")[0], lines: null, kind: "file", text })),
-  fileAttachment("/Users/bench/Doctorat/fig3_albedo.png"),
-  pastedTextAttachment("Collage 1", "a\nb\nc"),
-];
+const noteAttachments = (texts: string[]) => texts.map((text): DraftAttachment => {
+  const path = text.split(" (")[0];
+  return { name: path.split("/").pop()!, path, lines: null, kind: "file", text };
+});
+const FIGURE_JOINTE: DraftAttachment = { name: "fig3_albedo.png", lines: null, text: "/Users/bench/Doctorat/fig3_albedo.png", imageUrl: FIGURE_THUMB };
+const NOTES_ATTACHMENTS = [...noteAttachments(NOTES), FIGURE_JOINTE, pastedTextAttachment("Collage 1", "a\nb\nc"), fileAttachment(NOTES_PDF)];
 
 // Atelier partout (lot 1, 2026-11-14) : un fichier du Finder, une sélection
 // envoyée depuis Safari et un lien atelier://, tels que lib/inbox les dépose.
@@ -1258,7 +1262,6 @@ const EDITS: AgentEvent[] = [
 
 // Figure annotée envoyée depuis la galerie (2026-10-20) : l'enveloppe reste
 // dans le texte (agent, réédition) mais seule la carte s'affiche.
-const FIGURE_THUMB = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#f6f6f2"/><path d="M10 40 30 28 50 36 70 18 110 30M10 70 30 62 50 74 70 54 110 66" fill="none" stroke="#4a4a48" stroke-width="2"/><rect x="10" y="88" width="100" height="22" fill="#94d2bd"/><circle cx="78" cy="40" r="9" fill="#141413"/><text x="78" y="44" text-anchor="middle" font-size="11" font-family="sans-serif" fill="#fff">1</text></svg>');
 const FIGURE_ENVELOPE = `.fig_thumbs/annotation-previews/figS_snowpack_jun1_ts_provisoire_alaska_zones_RGI_annot_1792458432712055000.png
 Annotations (badges numerotes sur l'image) :
 1. est-ce que 2012 est reconnu pour une année neigeuse?
@@ -1299,6 +1302,9 @@ const STATES: Record<string, BenchState> = {
   contexts: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: CONTEXTS_ATTACHMENTS, usage: null },
   word: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: WORD_ATTACHMENTS, usage: null },
   notes: { events: NOTES_EVENTS, workingSince: null, attachments: NOTES_ATTACHMENTS, usage: null },
+  septnotes: { events: NOTES_EVENTS, workingSince: null, attachments: noteAttachments(SEPT_NOTES), usage: null },
+  fichiers: { events: NOTES_EVENTS, workingSince: null, usage: null,
+    attachments: [...noteAttachments(NOTES.slice(0, 1)), fileAttachment(NOTES_PDF), pastedTextAttachment("Collage 1", "a\nb\nc"), FIGURE_JOINTE] },
   partout: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: PARTOUT_ATTACHMENTS, usage: null },
   annotes: { events: ANNOTES_EVENTS, workingSince: null, attachments: [], usage: null },
   proposer: { events: WORD_REPLY_EVENTS, workingSince: null, attachments: [], usage: null },
@@ -1425,6 +1431,9 @@ export function ChatBench() {
     if (firstMessageStartedTimer.current != null) window.clearTimeout(firstMessageStartedTimer.current);
   }, []);
 
+  // Les pièces jointes vivent pour vrai : on les retire et on retouche une note.
+  const [drafts, setDrafts] = useState<DraftAttachment[]>(activeState.attachments);
+
   return (
     <div style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--bg)", color: "var(--text-primary)" }}>
       {replay && <div style={{ padding: 8, display: "flex", gap: 12, alignItems: "center", fontSize: 13 }}>
@@ -1446,8 +1455,9 @@ export function ChatBench() {
         onEditQueued={noop}
         onRemoveQueued={noop}
         onReorderQueued={noop}
-        attachments={activeState.attachments}
-        onRemoveAttachment={noop}
+        attachments={drafts}
+        onRemoveAttachment={(index) => setDrafts((all) => all.filter((_, i) => i !== index))}
+        onEditNote={(index, note) => setDrafts((all) => all.map((entry, i) => (i === index ? retouched(entry, note) : entry)))}
         liveContext={st.liveContext ? {
           context: hash.includes("-vide") ? null : st.liveContext, on: liveOn, onToggle: setLiveOn, projectRoot: "/Users/bench/Doctorat",
         } : undefined}

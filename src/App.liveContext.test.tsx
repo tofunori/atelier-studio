@@ -102,7 +102,7 @@ describe("App — contexte vivant", () => {
     expect(eye()).toHaveAttribute("data-state", "on");
     expect(eye()).toHaveAccessibleName(t("live-context.sees", { name: "chapitre1.tex", where: t("live-context.line", { line: 23 }) }));
     // plus d'étiquette au-dessus du champ
-    expect(document.querySelector(".composer .context-pills")).toBeNull();
+    expect(document.querySelector(".composer .context-tiles")).toBeNull();
 
     await send("Ce passage est-il cohérent ?");
     const sent = last(sends(sock));

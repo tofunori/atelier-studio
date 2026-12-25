@@ -1,0 +1,31 @@
+/* La fiche d'une note, au clic : l'endroit, le passage entier, puis ses mots à
+   retoucher. La même dans la liste du reste. */
+.note-card { width: min(320px, calc(100vw - 32px)); max-height: min(360px, 60vh); overflow: hidden; gap: 12px; }
+.note-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.note-where { display: flex; gap: 6px; align-self: flex-start; min-width: 0; max-width: 100%; color: var(--text-muted);
+  font-size: var(--fs-s); line-height: 16px; white-space: pre; font-variant-numeric: tabular-nums;
+  transition: color var(--motion-fast) var(--ease-out); }
+.note-where > * + *::before { content: "·"; margin-right: 6px; }
+.note-name { display: flex; min-width: 0; }
+button.note-where:hover { color: var(--text-primary); }
+.note-passage { max-height: 180px; overflow-y: auto; color: var(--text-secondary); font-family: var(--quote-font);
+  font-size: var(--fs-xl); line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-passage.is-code { font-family: var(--code-font); font-size: var(--fs-m); line-height: 1.5; }
+.note-words { font-size: var(--fs-l); line-height: 20px; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-words.is-empty { color: var(--text-muted); }
+.note-body .note-field { min-height: 0; max-height: 120px; margin-top: 4px; padding: 4px 8px; resize: none; overflow-y: auto;
+  border: 0; border-radius: var(--r-s); background: var(--fill-secondary); font-size: var(--fs-l); line-height: 20px; }
+
+/* Ce qui ne tient pas sur la rangée. */
+.rest-list { display: flex; flex-direction: column; gap: 16px; min-height: 0; margin: -4px; padding: 4px; overflow-y: auto; }
+.rest-list > * { flex: none; }
+.rest-row { position: relative; min-width: 0; padding-right: 28px; }
+.rest-row > .rest-remove { position: absolute; top: -4px; right: -4px; opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.rest-row:is(:hover, :focus-within) > .rest-remove { opacity: 1; }
+@media (hover: none) { .rest-row > .rest-remove { opacity: 1; } }
+.rest-thing { display: flex; width: 100%; min-width: 0; text-align: left; }
+.rest-thing .tile-words { padding: 0; }
+/* La ligne a déjà sa croix. */
+.rest-row > .tile { max-width: 100%; }
+.rest-row > .tile > .tile-remove { display: none; }
+.note-card > .rest-clear { flex: none; align-self: flex-start; margin: -4px 0 -4px -8px; color: var(--text-muted); }

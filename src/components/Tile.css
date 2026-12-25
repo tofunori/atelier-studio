@@ -1,0 +1,46 @@
+/* Tuiles de la boîte d'écriture : un fond, ni cadre ni icône. Une seule rangée,
+   et ce qui dépasse garde sa largeur hors du flux (ContextShelf). */
+.context-tiles { position: relative; display: flex; gap: 8px; min-width: 0; padding: 4px 0; }
+.context-tiles.is-wrapped { flex-wrap: wrap; }
+.tile-slot { flex: none; max-width: 100%; }
+.tile-slot.is-rest { position: absolute; width: max-content; visibility: hidden; }
+.tile { position: relative; flex: none; box-sizing: border-box; min-width: 0; max-width: var(--tile-max, 200px); height: 52px;
+  border-radius: var(--r-m); background: var(--fill-secondary); transition: background var(--motion-fast) var(--ease-out),
+  opacity var(--motion-standard) var(--ease-out); }
+.tile:is(:hover, :focus-within, .is-open) { background: color-mix(in srgb, var(--text-primary) 13%, transparent); }
+.tile-main { display: flex; align-items: center; width: 100%; height: 100%; min-width: 0; border-radius: inherit; text-align: left; }
+.tile-words { display: flex; flex-direction: column; flex: 1; min-width: 0; padding: 0 12px; }
+.tile-top { display: flex; min-width: 0; font-size: var(--fs-l); line-height: 20px; color: var(--text-primary); }
+.tile-sub { display: flex; gap: 6px; min-width: 0; font-size: var(--fs-s); line-height: 16px; color: var(--text-muted); }
+.tile-top { white-space: pre; }
+.tile-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-mark { flex: none; font-variant-numeric: tabular-nums; }
+.tile-quote { font-family: var(--quote-font); font-size: var(--fs-l); }
+.tile-quote.is-code { font-family: var(--code-font); font-size: var(--fs-s); }
+
+/* « + n » : le reste. */
+.tile.is-more { width: 52px; }
+.tile.is-more .tile-main { justify-content: center; font-size: var(--fs-l); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+/* La croix tient sur le coin, sans rien cacher de la tuile. */
+.tile > .tile-remove { position: absolute; top: -6px; right: -6px; z-index: 1; width: 20px; height: 20px; border-radius: var(--r-pill);
+  background: var(--fill-primary); color: var(--text-primary); opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.tile-remove svg { width: 12px; height: 12px; }
+.tile:is(:hover, :focus-within) > .tile-remove { opacity: 1; }
+@media (hover: none) { .tile > .tile-remove { opacity: 1; } }
+
+/* Une image se reconnaît d'elle-même. */
+.tile.is-picture { min-width: 52px; }
+.tile-thumb { position: relative; display: grid; place-items: center; flex: none; width: 52px; height: 52px; overflow: hidden;
+  border-radius: inherit; color: var(--text-muted); }
+.tile-thumb > img { width: 100%; height: 100%; object-fit: cover; }
+.tile-thumb::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 10%, transparent); }
+
+/* Venue du reste de l'ordinateur il y a un instant, elle entre en douceur ;
+   en cours d'enregistrement, le voile ne paraît que si l'écriture dure. */
+.tile.is-arrived { animation: paste-in var(--motion-standard) var(--ease-out); }
+.tile[aria-busy="true"] { opacity: .6; transition-delay: 200ms; }
+@starting-style { .tile[aria-busy="true"] { opacity: 1; } }
+@keyframes paste-in { from { opacity: 0; transform: translateY(var(--enter-offset)); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .tile.is-arrived { animation: none; } }

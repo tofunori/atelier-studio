@@ -1,5 +1,6 @@
 import type { DraftAttachment } from "./chatDraftStore";
 import { parseAnnotationNotes } from "./annotationNotes";
+import { pageText } from "./draftTiles";
 import { type ZoteroPaletteItem, buildZoteroReferenceText } from "./zoteroReference";
 import { DEFAULT_ZOTERO_DIR, zoteroStoragePath } from "./integrations";
 
@@ -34,7 +35,7 @@ export function addAttachment(list: Attachment[], a: Attachment): Attachment[] {
       item.pdfAnnotation.rel === source.rel && item.pdfAnnotation.origin === source.origin);
     return existing < 0 ? [...list, a] : list.map((item, index) => index === existing ? a : item);
   }
-  return list.some((x) => x.text === a.text) ? list : [...list, a];
+  return list.some((x) => pageText(x) === a.text) ? list : [...list, a];
 }
 
 /** Libellé d'une référence Zotero dans le composer : `@citekey`, sinon `@clé`. */

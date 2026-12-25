@@ -1,32 +1,25 @@
-// « La marge » (Thierry, 2026-12-25) : les documents qu'un message cite ou
-// joint, sans icône ni image. Le repère dans la marge, le passage en gris, la
-// note dessous, le nom du document une seule fois. Même dessin dans le message
-// (SentNotes) et dans la boîte avant l'envoi (DraftNotes) ; qui va avec qui se
-// décide dans lib/marginNotes.ts.
+// « La marge » (Thierry, 2026-12-25) : les documents qu'un message envoyé cite
+// ou joint, sans icône ni image. Le repère dans la marge, le passage en gris, la
+// note dessous, le nom du document une seule fois. Qui va avec qui se décide
+// dans lib/marginNotes.ts ; avant l'envoi, ce sont des tuiles (ContextShelf).
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { XIcon } from "lucide-react";
 import type { AnnotationCard } from "../../lib/annotationCards";
 import { quoteEdges } from "../../lib/annotations";
 import { useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
-import type { DraftAttachment } from "../../lib/chatDraftStore";
 import { formatFileSize } from "../../lib/fileSize";
 import { t } from "../../lib/i18n";
-import {
-  marginWidth, nameParts, NOTES_SHOWN,
-  type DraftDocument, type DraftNote, type SentDocument,
-} from "../../lib/marginNotes";
+import { marginWidth, nameParts, NOTES_SHOWN, type SentDocument } from "../../lib/marginNotes";
 import { cx } from "../ui/internal";
-import { IconButton, RowButton } from "../ui";
-import { Popover, PopoverContent, PopoverTrigger } from "../shadcn/popover";
+import { RowButton } from "../ui";
 import { openFileRef } from "./md";
 import "./MarginNotes.css";
 
 /** Une feuille annotée : sa marge a la largeur du plus long repère, et
  *  disparaît quand il n'y en a aucun. */
-function MarginSheet({ marks, className, children, label }: { marks: string[]; className?: string; children: ReactNode; label?: string }) {
+function MarginSheet({ marks, children }: { marks: string[]; children: ReactNode }) {
   const width = marginWidth(marks);
   return (
-    <div className={cx("margin-sheet", width > 0 && "has-margin", className)} aria-label={label} role={label ? "group" : undefined}
+    <div className={cx("margin-sheet", width > 0 && "has-margin")}
       style={width ? { "--margin-chars": width } as CSSProperties : undefined}>
       {children}
     </div>
@@ -88,11 +81,11 @@ function useClipped(open: boolean) {
   return { ref, clipped };
 }
 
-const isCode = (card: AnnotationCard) => !/\.(?:tex|pdf|md|markdown|docx)$/i.test(card.path);
+export const isCode = (card: AnnotationCard) => !/\.(?:tex|pdf|md|markdown|docx)$/i.test(card.path);
 
 /** « … » devant un passage pris en cours de phrase, derrière s'il s'arrête avant
  *  la fin. Sur une ligne, les retours du document n'ont pas de sens. */
-function passageText(card: AnnotationCard, whole = false): string {
+export function passageText(card: AnnotationCard, whole = false): string {
   const text = whole ? card.quote.trim() : card.quote.replace(/\s+/g, " ").trim();
   if (isCode(card)) return text;
   const { open, close } = quoteEdges(card.quote);
@@ -100,7 +93,7 @@ function passageText(card: AnnotationCard, whole = false): string {
 }
 
 /** D'où vient un passage pris dans un commentaire Word. */
-function passageSource(card: AnnotationCard): string {
+export function passageSource(card: AnnotationCard): string {
   return card.bubble ? t(card.draft ? "chat.draft-to" : "chat.bubble-of", { name: card.bubble }) : "";
 }
 
@@ -119,13 +112,17 @@ function Passage({ card }: { card: AnnotationCard }) {
   return <RowButton className="margin-unfold" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{line}</RowButton>;
 }
 
+/** Ouvre le document à l'endroit du passage. */
+export const openPassage = (card: AnnotationCard) =>
+  openFileRef(card.path + (card.line ? `:${card.line}` : ""), { page: card.page });
+
 function SentNote({ card, silent }: { card: AnnotationCard; silent: boolean }) {
   const placed = card.line || card.page;
   return (
     <div className="margin-row margin-note">
       {placed ? (
         <RowButton className="margin-mark" aria-label={t("action.open-file", { ref: `${card.name} ${card.location}` })}
-          onClick={() => openFileRef(card.path + (card.line ? `:${card.line}` : ""), { page: card.page })}>{card.location}</RowButton>
+          onClick={() => openPassage(card)}>{card.location}</RowButton>
       ) : <span className="margin-mark">{card.location}</span>}
       <div className="margin-body">
         <Passage card={card} />
@@ -173,81 +170,6 @@ export function SentNotes({ documents, silent = false, children }: { documents: 
         </section>
       ))}
       {children && <div className="margin-row"><span className="margin-mark" /><div className="margin-words">{children}</div></div>}
-    </MarginSheet>
-  );
-}
-
-function RemoveButton({ label, onRemove }: { label: string; onRemove: () => void }) {
-  const full = `${t("action.remove")} ${label}`;
-  return <IconButton size="s" className="ghost margin-remove" label={full} title={full} onClick={onRemove}><XIcon aria-hidden="true" /></IconButton>;
-}
-
-function DraftNoteRow({ note, name, onRemove }: { note: DraftNote; name: string; onRemove: (indexes: number[]) => void }) {
-  const { card, index } = note;
-  const source = passageSource(card);
-  const label = [name, source, card.location].filter(Boolean).join(" ");
-  return (
-    <Popover>
-      <div className="margin-line">
-        <PopoverTrigger render={<RowButton className="margin-row margin-draft" aria-label={label} />}>
-          <span className="margin-mark">{card.location}</span>
-          {card.comment && <span className="margin-comment">{card.comment}</span>}
-          <span className={cx("margin-passage", isCode(card) && "is-code")}>
-            {source && <span className="margin-source">{source}</span>}
-            {passageText(card)}
-          </span>
-        </PopoverTrigger>
-        <RemoveButton label={label} onRemove={() => onRemove([index])} />
-      </div>
-      <PopoverContent className="margin-peek" side="top" align="start">
-        <span className={cx("margin-passage is-open", isCode(card) && "is-code")}>{passageText(card, true)}</span>
-        <span className={cx("margin-comment", !card.comment && "is-empty")}>{card.comment || t("chat.annotation-mute")}</span>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function DraftGroup({ doc, attachments, title, onRemove, onOpenPaste }: {
-  doc: DraftDocument; attachments: DraftAttachment[]; title?: string;
-  onRemove: (indexes: number[]) => void; onOpenPaste: (paste: { name: string; text: string }) => void;
-}) {
-  const { shown, button } = useFold(doc.notes.length);
-  const file = doc.files.length ? attachments[doc.files[0]] : undefined;
-  // Venu du reste du Mac il y a un instant : il entre en douceur.
-  const arrived = file?.arrivedAt !== undefined && Date.now() - file.arrivedAt < 2000;
-  return (
-    <section className={cx("margin-group", !doc.notes.length && "is-file")}>
-      <div className={cx("margin-line", arrived && "is-arrived")}>
-        <RowButton className="margin-row" title={doc.path ?? file?.text ?? doc.name} aria-label={t("action.open-file", { ref: doc.name })}
-          onClick={() => (doc.path ? openFileRef(doc.path) : file && onOpenPaste({ name: file.name, text: file.text }))}>
-          <span className="margin-mark" />
-          <span className="margin-name">
-            <DocumentName name={title || doc.name} />
-            {file?.origin && <span className="margin-missing">{file.origin}</span>}
-          </span>
-        </RowButton>
-        <RemoveButton label={doc.name} onRemove={() => onRemove([...doc.files, ...doc.notes.map((note) => note.index)])} />
-      </div>
-      {doc.notes.slice(0, shown).map((note) => <DraftNoteRow key={note.index} note={note} name={doc.name} onRemove={onRemove} />)}
-      {button}
-    </section>
-  );
-}
-
-/** Les notes et les fichiers qui vont partir, une ligne chacun. */
-export function DraftNotes({ documents, attachments, onRemoveAttachment, onOpenPaste }: {
-  documents: DraftDocument[]; attachments: DraftAttachment[];
-  onRemoveAttachment: (index: number) => void; onOpenPaste: (paste: { name: string; text: string }) => void;
-}) {
-  const cardFor = useFileCards(documents.flatMap((doc) => (doc.path ? [doc.path] : [])));
-  // Du dernier au premier : retirer une pièce décale celles qui la suivent.
-  const remove = (indexes: number[]) => [...indexes].sort((a, b) => b - a).forEach((index) => onRemoveAttachment(index));
-  return (
-    <MarginSheet className="is-draft" marks={documents.flatMap((doc) => doc.notes.map((note) => note.card.location))}>
-      {documents.map((doc) => (
-        <DraftGroup key={doc.path ?? doc.name} doc={doc} attachments={attachments} title={cardFor(doc.path)?.title}
-          onRemove={remove} onOpenPaste={onOpenPaste} />
-      ))}
     </MarginSheet>
   );
 }

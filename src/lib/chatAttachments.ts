@@ -16,7 +16,7 @@ export function isLocalImageAttachment(attachment: DraftAttachment): boolean {
 }
 
 /** Image que l'app sait montrer : celles que lit un agent, et le SVG. */
-function isPictureFile(attachment: DraftAttachment): boolean {
+export function isPictureFile(attachment: DraftAttachment): boolean {
   return isLocalImageAttachment(attachment) || extension(attachment.path ?? "") === "svg";
 }
 

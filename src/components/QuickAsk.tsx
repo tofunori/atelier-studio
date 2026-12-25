@@ -14,7 +14,7 @@ import { AnnotatedBubble } from "./chat/AnnotatedBubble";
 import { LiveClock } from "./chat/LiveClock";
 import { MD_COMPONENTS, MD_COMPONENTS_STREAMING, MdBody, useMdPlugins } from "./chat/md";
 import { CopyMessageAction, MessageAction, TurnActivityStatus } from "./chat/turns";
-import { PicturePill, PictureThumbs } from "./Pictures";
+import { PictureThumbs, PictureTile } from "./Pictures";
 import { QuickAskModelPicker } from "./QuickAskModelPicker";
 import { Bubble, BubbleContent } from "./shadcn/bubble";
 import { Dialog, DialogDescription, DialogFooter, DialogOverlay, DialogPortal, DialogTitle } from "./shadcn/dialog";
@@ -501,9 +501,9 @@ export default function QuickAsk({
               </div>
             )}
             {images.length > 0 && (
-              <div className="chips-row context-pills" data-pictures="">
+              <div className="context-tiles is-wrapped" data-pictures="">
                 {images.map((image) => (
-                  <PicturePill key={image.imageUrl} picture={pastedPicture(image.imageUrl)} aria-busy={image.saving}
+                  <PictureTile key={image.imageUrl} picture={pastedPicture(image.imageUrl)} aria-busy={image.saving}
                     onRemove={() => setImages((prev) => prev.filter((other) => other !== image))} />
                 ))}
               </div>

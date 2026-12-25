@@ -86,8 +86,6 @@ body.dragging .qa-head { cursor: grabbing; }
 .qa-ctx-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text-muted); font-size: var(--fs-label); line-height: 16px; }
 
-.qa-composer .context-pills { margin-left: 2px; }
-
 .qa-input {
   width: calc(100% - 4px);
   min-height: 24px;

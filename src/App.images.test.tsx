@@ -67,7 +67,7 @@ async function refused(sock: FakeWS, message: string) {
 const sources = (selector: string) =>
   [...document.querySelectorAll<HTMLImageElement>(selector)].map((element) => element.getAttribute("src"));
 /** Aperçus des images jointes au message qu'on écrit. */
-const attached = () => sources(".composer .context-pill-thumb img");
+const attached = () => sources(".composer .tile-thumb img");
 /** Images montrées dans la conversation. */
 const pictures = () => sources(".messages .picture-thumb img");
 const files = () => [...document.querySelectorAll(".messages .margin-document .margin-name")].map((node) => node.textContent);
@@ -117,7 +117,7 @@ describe("envoyer aussitôt après avoir collé", () => {
     await openThread(sock);
     await paste(image());
     await type("décris cette carte");
-    fireEvent.click(document.querySelector(".composer .context-pill .icon-btn, .composer .context-pill button:last-child")!);
+    fireEvent.click(document.querySelector(".composer .tile-remove")!);
     await settle();
     await saved(sock, "carte.png");
     expect(sent(sock, "send")).toEqual([]);

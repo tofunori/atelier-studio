@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { draftDocuments, marginWidth, nameParts, sentDocuments } from "./marginNotes";
+import { marginWidth, nameParts, sentDocuments } from "./marginNotes";
 import { annotationCards } from "./annotationCards";
-import type { DraftAttachment } from "./chatDraftStore";
 
 const DOC = "/Documents/Thèse/revCK.docx";
 const note = (place: string, quote = "passage", comment = "note") => `${DOC} (${place}) : « ${quote} »\nCommentaire : ${comment}`;
@@ -47,31 +46,5 @@ describe("documents d'un message envoyé", () => {
     expect(sentDocuments([], [file], { ...live, path: "/p/autre.docx" })).toMatchObject({ traced: false, documents: [{ mark: "" }] });
     // Une note dit déjà où : la marge du nom reste vide.
     expect(sentDocuments(passages(note("p12")), [], live)).toMatchObject({ traced: true, documents: [{ mark: "" }] });
-  });
-});
-
-describe("documents de la boîte d'écriture", () => {
-  const file = (name: string, more: Partial<DraftAttachment> = {}): DraftAttachment => ({ name, lines: null, kind: "file", path: `/p/${name}`, text: `Fichier : /p/${name}`, ...more });
-  it("range les notes et les fichiers, laisse le reste en pastilles", () => {
-    const { documents, taken } = draftDocuments([
-      file("revCK.docx", { path: DOC, text: note("p12") }),
-      { name: "Collage 1", lines: "3", kind: "paste", text: "a\nb\nc" },
-      file("fig3.png"),
-      { name: "coller.png", lines: null, text: "img", imageUrl: "data:image/png;base64,x" },
-      file("revCK.docx", { path: DOC, text: note("p16") }),
-    ]);
-    expect(documents).toMatchObject([
-      { name: "revCK.docx", files: [], notes: [{ index: 0 }, { index: 4 }] },
-      { name: "fig3.png", files: [2], notes: [] },
-    ]);
-    expect([...taken]).toEqual([0, 2, 4]);
-  });
-  it("un passage joint sans un mot est un passage, pas un fichier", () => {
-    const { documents } = draftDocuments([file("a.pdf", { text: "/p/a.pdf (p.4) : « ses grains grossissent »", lines: "4", kind: "quote" })]);
-    expect(documents[0].notes[0].card).toMatchObject({ location: "p. 4", quote: "ses grains grossissent", comment: "" });
-  });
-  it("un passage de .tex porte ses lignes", () => {
-    const { documents } = draftDocuments([{ name: "results.tex", lines: "82-91", text: "Second passage" }]);
-    expect(documents[0].notes[0].card).toMatchObject({ location: "L82–91", quote: "Second passage", comment: "" });
   });
 });
