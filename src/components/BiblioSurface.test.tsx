@@ -264,6 +264,32 @@ describe("lire un article", () => {
     expect(reader.closest(".biblio-reader")).not.toHaveAttribute("hidden");
   });
 
+  it("une fiche qui couvre tout s'efface devant l'article qu'elle ouvre ; à côté de lui, elle reste", () => {
+    const narrow = document.head.appendChild(document.createElement("style"));
+    const info = () => document.querySelector<HTMLElement>(".biblio-information");
+    const readFromInfo = () => {
+      fireEvent.click(row(1));
+      fireEvent.keyDown(list(), { key: " " });
+      fireEvent.click(within(info()!).getByRole("button", { name: s().open }));
+    };
+    open();
+    readFromInfo();
+    expect(frame()).toBeTruthy();
+    expect(info()).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(s().closeInfo));
+    fireEvent.click(screen.getByRole("tab", { name: s().title }));
+
+    narrow.textContent = ".biblio-information { --covers: 1; }";
+    readFromInfo();
+    expect(info()).toBeNull();
+    // un passage demandé d'ailleurs ne reste pas caché derrière elle non plus
+    fireEvent.click(screen.getByRole("button", { name: s().info }));
+    expect(info()).toBeTruthy();
+    cite(PASSAGE);
+    expect(info()).toBeNull();
+    narrow.remove();
+  });
+
   it("sans PDF, l'ouvrir montre sa fiche", () => {
     open();
     fireEvent.doubleClick(row(2));

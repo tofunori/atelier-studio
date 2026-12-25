@@ -345,7 +345,7 @@
 
 /* La fiche couvre la liste ou le lecteur ; sa flèche et Échap y ramènent. */
 @container pane (max-width: 720px) {
-  .biblio-information { grid-area: 1 / 1; width: auto; z-index: 1; border-left: 0; background: var(--surface-panel); }
+  .biblio-information { --covers: 1; grid-area: 1 / 1; width: auto; z-index: 1; border-left: 0; background: var(--surface-panel); }
   .biblio-surface[data-info] .biblio-library { visibility: hidden; }
   .biblio-information .doc-bar { padding-left: var(--sp-3); }
   .biblio-information .biblio-back { display: inline-flex; }

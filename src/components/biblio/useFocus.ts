@@ -3,16 +3,18 @@
 import { useEffect, useRef, type RefObject } from "react";
 import type { ListHandle } from "./BiblioList";
 
-export function useFocus({ surface, shelf, list, info, reading, tabs }: {
+export function useFocus({ surface, list, info, reading, tabs }: {
   surface: RefObject<HTMLElement | null>;
-  shelf: RefObject<HTMLElement | null>;
   list: RefObject<ListHandle | null>;
   info: boolean;
   reading: boolean;
   tabs: number;
 }) {
-  /** Dans un volet étroit, la fiche couvre la liste. */
-  const covers = () => !!shelf.current && getComputedStyle(shelf.current).visibility === "hidden";
+  /** Dans un volet étroit, la fiche couvre la liste ou le lecteur : c'est la feuille de style qui le dit. */
+  const covers = () => {
+    const card = surface.current?.querySelector(".biblio-information");
+    return !!card && getComputedStyle(card).getPropertyValue("--covers").trim() === "1";
+  };
   const before = useRef({ info: false, tabs: 0 });
   useEffect(() => {
     const was = before.current;

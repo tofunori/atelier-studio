@@ -54,7 +54,6 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const [infoOpen, setInfoOpen] = useState(false);
 
   const surface = useRef<HTMLDivElement>(null);
-  const shelf = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<ListHandle>(null);
 
@@ -65,13 +64,20 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   useLiveArticle(tab || info || picked.chosen.length ? item : undefined);
   useEffect(() => { syncFrameVisibility(surface.current); }, [active, tabs, galleryUrl]);
 
-  const covers = useFocus({ surface, shelf, list, info, reading: !!active, tabs: tabs.length });
+  const covers = useFocus({ surface, list, info, reading: !!active, tabs: tabs.length });
 
   const toLibrary = useCallback(() => dispatch({ type: "activate", key: null }), [dispatch]);
-  /** La liste redevient visible, pour montrer ce qu'on vient de lui demander. */
+  /** La fiche ne reste pas devant ce qu'on vient de demander à voir. */
+  function clearView() {
+    if (covers()) setInfoOpen(false);
+  }
   function showList() {
     toLibrary();
-    if (covers()) setInfoOpen(false);
+    clearView();
+  }
+  function read(item: LibraryItem, target?: PassageTarget) {
+    dispatch({ type: "open", item, target });
+    clearView();
   }
   function goTo(place: Place) {
     view.goTo(place);
@@ -79,7 +85,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   }
 
   const actions: BiblioActions = {
-    open: (one) => (one.pdf ? dispatch({ type: "open", item: one }) : actions.showInfo(one)),
+    open: (one) => (one.pdf ? read(one) : actions.showInfo(one)),
     showInfo: (one) => {
       if (picked.current?.id !== one.id) picked.choose(one);
       setInfoOpen(true);
@@ -93,11 +99,10 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const follow = (folder: Folder) => void followCollection(folder.collection!, !folder.collection!.followed).then((ok) => {
     if (!ok) void showError(s.followFailed);
   });
-  const openAt = (one: LibraryItem, target: PassageTarget) => dispatch({ type: "open", item: one, target });
   usePassages(library, (one, target) => {
     if (!view.itemRows.some((row) => row.item.id === one.id)) view.showEverything();
     picked.choose(one);
-    openAt(one, target ?? { key: one.key });
+    read(one, target ?? { key: one.key });
     requestAnimationFrame(() => list.current?.reveal(String(one.id)));
   });
 
@@ -107,7 +112,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   }
   function openRow(row: ItemRow, hit?: Hit) {
     picked.change(only(row));
-    if (hit) openAt(row.item, { key: row.item.key, pdfKey: hit.pdf, pdfFile: hit.file, page: hit.page, quote: hit.quote ?? hit.parts.map(([text]) => text).join("") });
+    if (hit) read(row.item, { key: row.item.key, pdfKey: hit.pdf, pdfFile: hit.file, page: hit.page, quote: hit.quote ?? hit.parts.map(([text]) => text).join("") });
     else actions.open(row.item);
   }
   function menuItems(row: ItemRow): readonly LibraryItem[] {
@@ -131,7 +136,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     <div ref={surface} className="biblio-surface" data-rail={rail.shown ? undefined : "off"} data-info={info ? "" : undefined} onKeyDown={onKeyDown}>
       {tabs.length > 0 && <BiblioTabs tabs={tabs} active={active} dispatch={dispatch} info={info} onInfo={toggleInfo} />}
       <div className="biblio-body">
-        <section ref={shelf} id="biblio-library-panel" className="biblio-library" role={tabs.length ? "tabpanel" : undefined} aria-label={s.title} hidden={!!active}>
+        <section id="biblio-library-panel" className="biblio-library" role={tabs.length ? "tabpanel" : undefined} aria-label={s.title} hidden={!!active}>
           <SurfaceBar>
             <span className="biblio-railbar">
               <IconButton label={s.toggleRail} title={s.toggleRail} aria-pressed={rail.shown} onClick={rail.toggle}><SidebarIcon /></IconButton>
@@ -174,7 +179,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
             actions={actions}
             galleryUrl={galleryUrl}
             onClose={() => setInfoOpen(false)}
-            onPassage={(target) => openAt(item, target)}
+            onPassage={(target) => read(item, target)}
             onTag={(tag) => {
               view.toggle(`tag:${tag}`);
               showList();
