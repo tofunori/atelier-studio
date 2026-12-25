@@ -38,7 +38,7 @@ const keyboardAt = (frame: Frame) => frame.evaluate(() => document.activeElement
 for (const [width, height] of [[1100, 760], [480, 640], [340, 420]]) {
   test(`${width} px : la palette, les tampons et « ⋯ » naissent sous leur bouton, dans l'écran`, async ({page}) => {
     const frame = await open(page, width, height);
-    const menus = [['.pdf-color-toggle', '#pdf-color-palette'], ['[data-tool="stamp"]', '#pdf-stamp-menu'], ['.pdf-toolbar-more > summary', '.pdf-toolbar-menu']];
+    const menus = [['.pdf-color-toggle', '.pdf-menu'], ['[data-tool="stamp"]', '.pdf-menu'], ['#moreBtn', '.pdf-menu']];
     let seen = 0;
     for (const [button, menu] of menus) {
       const from = frame.locator(`header ${button}`).first(), to = frame.locator(menu);
@@ -66,7 +66,7 @@ for (const [width, height] of [[1100, 760], [480, 640], [340, 420]]) {
 
 test('Échap ferme le menu de la barre, puis seulement ensuite le passage ; Espace fait défiler', async ({page}) => {
   const frame = await open(page, 1100, 760);
-  for (const [button, menu] of [['.pdf-color-toggle', '#pdf-color-palette'], ['.pdf-toolbar-more > summary', '.pdf-toolbar-menu']]) {
+  for (const [button, menu] of [['.pdf-color-toggle', '.pdf-menu'], ['#moreBtn', '.pdf-menu']]) {
     await chooseLine(page, frame, 4);
     await frame.locator(`header ${button}`).click();
     await expect(frame.locator(menu)).toBeVisible();
@@ -93,9 +93,19 @@ test('les couleurs de la capsule s’ouvrent à côté du passage, jamais dessus
   let colors = await settled(palette), capsule = (await pill.boundingBox())!;
   expect(colors.y).toBeGreaterThan(capsule.y + capsule.height);
   expect(await covered()).toBe(false);
+  // alignées sur la capsule, et chacune dit son sens et sa touche
+  expect(Math.abs(colors.x - capsule.x)).toBeLessThanOrEqual(1);
+  await palette.locator('.atelier-swatch').nth(2).hover();
+  await expect(frame.locator('[role=tooltip]')).toHaveText(/^Contexte et lacune\s*3$/);
   await page.keyboard.press('Escape');
   await expect(palette).toBeHidden(); await expect(pill).toBeVisible();
   expect(await keyboardAt(frame)).toBe(true);
+  // « ⋯ » s'ouvre au même endroit, sous la capsule et alignée sur elle
+  await pill.locator('[data-act="more"]').click();
+  const more = await settled(frame.locator('.atelier-more-menu'));
+  expect(Math.abs(more.x - capsule.x)).toBeLessThanOrEqual(1);
+  expect(more.y).toBeGreaterThan(capsule.y + capsule.height);
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape'); await expect(pill).toBeHidden();
 
   // tout en bas : la capsule passe au-dessus du passage, ses couleurs aussi, même

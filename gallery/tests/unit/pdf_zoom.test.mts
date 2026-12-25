@@ -24,8 +24,17 @@ test("un pincement suit les doigts, une molette avance par crans", () => {
   near(Z.wheelFactor({deltaY: 7, ctrlKey: true}) * Z.wheelFactor({deltaY: -7, ctrlKey: true}), 1);
 });
 
+test("la page à la largeur s'arrête à 880 px : au-delà, l'œil perd sa ligne", () => {
+  assert.equal(Z.sheetWidth(600, 32), 568);
+  assert.equal(Z.sheetWidth(1212, 32), 880);
+  // le texte, lui, prend toute la vue : c'est ce qu'on lui a demandé
+  const box = {page: {width: 600, height: 800}, width: 1212, height: 700, gutter: 32, text: [.1, .9] as [number, number]};
+  assert.equal(Z.fitZoom("width", box), 1);
+  near(880 / 600 * Z.fitZoom("text", box) * 480 + 56, 1212);
+  near(880 / 600 * Z.fitZoom("page", box) * 800, 700);
+});
 test("les trois ajustements", () => {
-  const box = {page: {width: 600, height: 800}, width: 1100, height: 700, gutter: 32, text: [.1, .9] as [number, number]};
+  const box = {page: {width: 600, height: 800}, width: 900, height: 700, gutter: 32, text: [.1, .9] as [number, number]};
   assert.equal(Z.fitZoom("width", box), 1);
   // page entière : sa hauteur tient dans la vue
   const whole = Z.fitZoom("page", box);
@@ -34,7 +43,7 @@ test("les trois ajustements", () => {
   assert.equal(Z.fitZoom("page", {...box, height: 5000}), 1);
   // largeur du texte : le texte et 28 px de chaque côté remplissent la vue
   const text = Z.fitZoom("text", box);
-  near((box.width - box.gutter) / 600 * text * (.8 * 600) + 56, 1100);
+  near((box.width - box.gutter) / 600 * text * (.8 * 600) + 56, 900);
   // document sans texte (numérisé) ou déjà sans marges : la page à la largeur
   assert.equal(Z.fitZoom("text", {...box, text: null}), 1);
   assert.equal(Z.fitZoom("text", {...box, text: [0, 1]}), 1);

@@ -1,0 +1,177 @@
+// Generated from gallery/src/browser/pdf_pane.ts; edit the TypeScript source.
+// Le volet du lecteur PDF : où il se met et comment la page lui fait place, ce
+// que nomme son filtre, et les flèches dans ses listes. Étroit, il se pose
+// par-dessus la page, qui garde sa taille et glisse ; large, il se range à côté.
+(function(root, factory){
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  root.AtelierPdfPane = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfPaneApi);
+function createAtelierPdfPaneApi(){
+  /** Un intervalle de gauche à droite, en pixels du document. */
+
+
+  /** Dès cette largeur de fenêtre, le volet se range à côté de la page. */
+  const DOCK = 900;
+  const WIDTH = 320, LEAST = 288, MOST = 520;
+  /** Entre la page et le volet rangé à côté. */
+  const GAP = 6;
+  const GLIDE_MS = 150;
+  /** La marge où se posent les pastilles, au bord de chaque colonne. */
+  const PIN_ROOM = 28, EDGE = 12;
+
+  const widthOf = (asked        ) => asked > 0 ? Math.max(LEAST, Math.min(MOST, asked)) : WIDTH;
+
+  /** Où mettre la gauche de la vue pour lire `passage` : sa colonne entière si
+   *  elle tient, au milieu ; sinon le début de la colonne, ou du passage s'il
+   *  tombe plus loin. Ce qui se voit déjà en entier ne bouge pas. */
+  function aim(passage      , column             , view                               )         {
+    const sees = (span      ) => span.x0 >= view.left && span.x1 <= view.left + view.width;
+    const whole = column && {x0: Math.min(column.x0, passage.x0), x1: Math.max(column.x1, passage.x1)};
+    if (sees(whole || passage)) return view.left;
+    if (whole && whole.x1 - whole.x0 <= view.width) return Math.round((whole.x0 + whole.x1 - view.width) / 2);
+    const start = whole && passage.x1 <= whole.x0 + view.width - 2 * EDGE ? whole.x0 : passage.x0;
+    return Math.round(start - EDGE);
+  }
+
+  /** La colonne et sa marge à pastilles : à gauche pour la première, à droite pour la seconde. */
+  function withPins(column      , page      )       {
+    const left = (column.x0 + column.x1) / 2 <= (page.x0 + page.x1) / 2;
+    return left ? {x0: Math.max(page.x0, column.x0 - PIN_ROOM), x1: column.x1} : {x0: column.x0, x1: Math.min(page.x1, column.x1 + PIN_ROOM)};
+  }
+
+
+
+  /** La première colonne du texte, en parts de la page : un en-tête ou une légende n'en est pas une. */
+  function firstColumn(lines       , size      )              {
+    const weight = new Map              ();
+    for (const line of lines) if (!line.turned) weight.set(line.column, (weight.get(line.column) || 0) + 1);
+    const most = Math.max(...weight.values());
+    const [first] = [...weight].filter(([, count]) => count > most / 3).map(([column]) => column).sort((one, other) => one.x0 - other.x0);
+    return first ? {x0: first.x0 / size.width, x1: first.x1 / size.width} : null;
+  }
+  /** La colonne du texte où tombe `rect`, en parts de la page ; `null` sans texte. */
+  function columnAt(lines       , size      , rect                   )              {
+    const x = (rect[0] + (rect[2] || 0) / 2) * size.width, y = (rect[1] + (rect[3] || 0) / 2) * size.height;
+    let best              = null, least = Infinity;
+    for (const line of lines) {
+      if (line.turned) continue;
+      const far = Math.max(0, line.x0 - x, x - line.x1) + Math.max(0, line.y0 - y, y - line.y1);
+      if (far < least) { least = far; best = line.column; }
+    }
+    return best && {x0: best.x0 / size.width, x1: best.x1 / size.width};
+  }
+
+
+
+
+
+
+
+
+
+
+
+
+
+  /** Ce qu'Échap ferme avant le volet : une saisie, un menu, une fenêtre, la recherche. */
+  const FIRST = ".pdf-menu,#annotPop,#selPill,#findBar,#codeMenu,#tgMenu,#refCard,.pc-list.spot";
+  const occupied = (target                    ) => target instanceof Element && target.matches("input,textarea,select,[contenteditable]")
+    || [...document.querySelectorAll(FIRST)].some(one => one.getClientRects().length > 0);
+
+  /** Le cadre : `pane`, et la page qu'il couvre ou qu'il pousse. Sa largeur se
+   *  règle à la poignée et se retient sous `key`. */
+  function createFrame(pane             , options                                    )        {
+    const body = document.body, root = document.documentElement;
+    /** Où était la page avant que le volet la fasse glisser, et où il l'a mise. */
+    let isOpen = false, home = 0, put = 0, turn = 0;
+    const wide = () => window.innerWidth >= DOCK;
+
+    /** Le volet et la recherche commencent sous la barre, dont la hauteur dépend du mode. */
+    const underBar = () => root.style.setProperty("--pane-top", (document.querySelector             ("header")?.offsetHeight || 0) + "px");
+    function settle(){
+      const width = pane.offsetWidth;
+      body.classList.toggle("pane-on", isOpen);
+      body.classList.toggle("pane-dock", isOpen && wide());
+      body.classList.toggle("pane-over", isOpen && !wide());
+      if (isOpen) body.classList.toggle("pane-room", !wide());
+      if (width) root.style.setProperty("--pane-pad", (width + 16) + "px");
+      underBar();
+    }
+    function glide(to                               , done             ){
+      const box = options.scroller(), mine = ++turn, from = {left: box.scrollLeft, top: box.scrollTop};
+      const most = {left: box.scrollWidth - box.clientWidth, top: box.scrollHeight - box.clientHeight};
+      const end = {left: Math.max(0, Math.min(most.left, Math.round(to.left ?? from.left))), top: Math.max(0, Math.min(most.top, Math.round(to.top ?? from.top)))};
+      if (from.left !== put) home = from.left;
+      put = end.left;
+      const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      // loin, on y est ; tout près, on voit le chemin
+      if (still || Math.abs(end.top - from.top) > window.innerHeight) { from.top = end.top; box.scrollTop = end.top; }
+      if (still || (from.left === end.left && from.top === end.top)) { box.scrollLeft = end.left; done?.(); return; }
+      const began = performance.now();
+      let set = {left: box.scrollLeft, top: box.scrollTop};
+      const step = (now        ) => {
+        if (mine !== turn) return;
+        // la main a repris le défilement : elle garde la place
+        if (Math.abs(box.scrollLeft - set.left) > 1 || Math.abs(box.scrollTop - set.top) > 1) { done?.(); return; }
+        const part = Math.min(1, Math.max(0, (now - began) / GLIDE_MS)), eased = 1 - (1 - part) ** 3;
+        if (from.top !== end.top) box.scrollTop = Math.round(from.top + (end.top - from.top) * eased);
+        if (from.left !== end.left) box.scrollLeft = Math.round(from.left + (end.left - from.left) * eased);
+        set = {left: box.scrollLeft, top: box.scrollTop};
+        if (part < 1) requestAnimationFrame(step); else done?.();
+      };
+      requestAnimationFrame(step);
+    }
+
+    const kept = parseInt(localStorage.getItem(options.key) || "", 10);
+    pane.style.width = widthOf(kept) + "px";
+    underBar();   // la recherche s'ouvre aussi sans le volet
+    window.addEventListener("resize", () => { if (isOpen) settle(); });
+    pane.querySelector             (".grip")?.addEventListener("mousedown", down => {
+      down.preventDefault();
+      body.classList.add("pane-resizing");
+      const move = (event            ) => { pane.style.width = widthOf(Math.max(1, window.innerWidth - event.clientX)) + "px"; settle(); };
+      const up = () => {
+        document.removeEventListener("mousemove", move);
+        document.removeEventListener("mouseup", up);
+        body.classList.remove("pane-resizing");
+        try { localStorage.setItem(options.key, String(pane.offsetWidth)); } catch {}
+      };
+      document.addEventListener("mousemove", move);
+      document.addEventListener("mouseup", up);
+    });
+    /** Le bouton de la barre et les vignettes suivent, d'où que vienne le geste. */
+    const tell = () => document.dispatchEvent(new CustomEvent("pdf-pane", {detail: isOpen}));
+    // un appui ferme une chose : on regarde ce qui est ouvert avant que personne n'y touche
+    let taken = false;
+    window.addEventListener("keydown", event => { if (event.key === "Escape") taken = occupied(event.target); }, true);
+    window.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || taken || event.defaultPrevented || !isOpen || wide()) return;
+      event.preventDefault();
+      (document.activeElement                      )?.blur();   // le clavier revient à la page
+      frame.close();
+    });
+    const frame        = {
+      over: () => isOpen && !wide(),
+      glide: to => glide(to),
+      taken: () => isOpen && wide() ? pane.offsetWidth + GAP : 0,
+      view: () => window.innerWidth - (isOpen ? pane.offsetWidth : 0),
+      open(){
+        if (!isOpen) home = put = options.scroller().scrollLeft;
+        isOpen = true; pane.style.display = "flex"; settle(); tell();
+      },
+      close(){
+        const box = options.scroller(), covered = isOpen && !wide(), room = pane.offsetWidth;
+        isOpen = false; pane.style.display = "none"; settle(); tell();
+        // la page revient, puis sa marge s'en va : l'inverse la ferait sauter
+        const empty = () => { if (!isOpen) body.classList.remove("pane-room"); };
+        if (!covered) { empty(); return; }
+        const least = Math.min(box.scrollLeft, box.scrollWidth - box.clientWidth - room);
+        glide({left: box.scrollLeft === put ? home : least}, empty);
+      },
+    };
+    return frame;
+  }
+
+  return {aim, withPins, columnAt, firstColumn, createFrame, widthOf};
+}

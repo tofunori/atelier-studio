@@ -72,8 +72,15 @@ test('coder une sélection, voir sa bande, garder la proposition de Claude', asy
   const menu = reader.locator('#codeMenu');
   await expect(menu).toBeVisible();
   await expect(reader.locator('.pg[data-page="1"] .pdfhl.pdfcode')).not.toHaveCount(0);
+  // à l'allure du menu commun, la recherche en tête, et jamais sur le passage qu'on code
+  await expect(menu).toHaveClass(/pdf-menu/);
+  await expect(menu.locator(':scope > *').first()).toHaveClass('cm-search');
+  const on = (await menu.boundingBox())!, veil = (await reader.locator('.pg[data-page="1"] .pdfhl.pdfcode').first().boundingBox())!;
+  expect(on.y >= veil.y + veil.height || on.y + on.height <= veil.y || on.x >= veil.x + veil.width).toBe(true);
   await menu.locator('.cm-search').fill('Albédo de neige');
   await expect(menu.locator('.mi').first()).toContainText('Créer le code « Albédo de neige »');
+  // la rangée que prendra Entrée se voit
+  await expect(menu.locator('.mi').first()).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await menu.locator('.cm-search').press('Enter');
   await expect.poll(() => stored().length).toBe(1);
   const [passage] = stored();
@@ -85,6 +92,7 @@ test('coder une sélection, voir sa bande, garder la proposition de Claude', asy
   // le code posé est coché ; la recherche sans accents le retrouve
   await menu.locator('.cm-search').fill('albedo');
   await expect(menu.locator('.mi[aria-checked="true"]')).toHaveText('Albédo de neige');
+  await expect(menu.locator('.mi[aria-checked="true"] > :last-child')).toHaveClass('ck');
   await menu.locator('.cm-search').press('Escape');
   await expect(menu).toBeHidden();
   await expect(reader.locator(`.pg[data-page="1"] .pdfstripe[data-aid="${passage.id}"]`)).toHaveCount(1);
@@ -176,7 +184,7 @@ test('onglet Codes du panneau : arbre, vue d’un code, propositions, suppressio
   await pane.locator('.cv-head .cv-btn[aria-label="Retour aux codes"]').click();
   await row('Mesures').hover();
   await row('Mesures').locator('.cv-more').click();
-  const menu = reader.locator('#codeMenu');
+  const menu = reader.getByRole('menu', {name: 'Actions du code'});
   await expect(menu.locator('.mi')).toHaveText(['Renommer', 'Nouveau sous-code', 'Supprimer']);
   await menu.locator('.mi.danger').click();
   await pane.locator('.cv-confirm .cv-tbtn.danger').click();
@@ -185,8 +193,11 @@ test('onglet Codes du panneau : arbre, vue d’un code, propositions, suppressio
 
   // l'onglet Annotations filtre par code (portée Bibliothèque)
   await pane.locator('.tab[data-v="ann"]').click();
-  await pane.locator('.scope button[data-s="lib"]').click();
-  await pane.locator('.fcode', {hasText: 'Terrain'}).click();
+  await pane.locator('.where').click();
+  await reader.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await pane.locator('.funnel').click();
+  await reader.locator('.pdf-menu .mi', {hasText: 'Terrain'}).click();
+  await page.keyboard.press('Escape');
   await pane.locator('.art', {hasText: 'autre'}).click();
   await expect(pane.locator('.list .it .q')).toContainText(['Site de Saskatchewan']);
   expect(errors).toEqual([]);

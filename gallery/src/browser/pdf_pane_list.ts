@@ -1,0 +1,150 @@
+// Ce que montre le volet du lecteur : le filtre de ses annotations, leurs
+// rangées, et les flèches qui passent de l'une à l'autre.
+(function(root, factory){
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  root.AtelierPdfPaneList = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfPaneListApi);
+function createAtelierPdfPaneListApi(){
+  /** Ce qu'on peut choisir au filtre : le sens d'une couleur, un tampon, un code. */
+  type Choice = {key: string; kind: "color" | "stamp" | "code"; label: string; icon(): string | Element};
+
+  /** Couleurs et tampons disent la marque, les codes disent le thème : une
+   *  annotation passe si elle a l'une des marques choisies et l'un des codes choisis. */
+  function createFilter(){
+    const on = new Map<string, Choice>();
+    const asked = (code: boolean) => [...on.values()].filter(choice => (choice.kind === "code") === code);
+    return {
+      on: () => on.size > 0,
+      clear: () => on.clear(),
+      passes: (keys: readonly string[]) => [asked(false), asked(true)].every(choices => !choices.length || choices.some(choice => keys.includes(choice.key))),
+      /** Les rangées du menu : ce qui est présent, avec son compte ; ce qui est choisi y reste. */
+      rows(choices: readonly Choice[], counts: ReadonlyMap<string, number>, changed: () => void){
+        const present = choices.filter(choice => counts.get(choice.key) || on.has(choice.key));
+        for (const key of [...on.keys()]) if (!choices.some(choice => choice.key === key)) on.delete(key);
+        return [
+          ...present.map((choice, index) => ({
+            label: choice.label, icon: choice.icon(), note: String(counts.get(choice.key) || 0), on: on.has(choice.key), stay: true,
+            sep: index > 0 && present[index - 1].kind !== choice.kind,
+            run: () => { if (!on.delete(choice.key)) on.set(choice.key, choice); changed(); },
+          })),
+          {label: "Tout afficher", sep: true, disabled: !on.size, stay: true, run: () => { on.clear(); changed(); }},
+        ];
+      },
+    };
+  }
+  /** « 8 », ou « 3 sur 8 » quand le filtre en cache. */
+  const countText = (shown: number, all: number) => shown === all ? String(all) : shown + " sur " + all;
+
+  /** Tracés de 24 (lucide), un par geste. */
+  const ICONS = {
+    note: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+    reply: '<path d="M20 20v-7a4 4 0 0 0-4-4H4"/><path d="M9 14 4 9l5-5"/>',
+    chat: '<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M12 8v6"/><path d="M9 11h6"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    trash: '<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+    tag: '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><path d="M7.5 7.5h.01"/>',
+    remove: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  };
+  const icon = (path: string) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + "</svg>";
+  type Act = {label: string; icon: string; run(): unknown; danger?: boolean};
+  type Words = {text: string; title?: string; edit?(): void};
+  type Item = {
+    id: string;
+    /** Sa teinte : une classe `note-c-…`, ou la couleur d'un tampon. */
+    tint: string;
+    active?: boolean;
+    /** Un tampon : sa pastille et son nom. */
+    stamp?: {dot: Element; label: string};
+    /** Le passage, et s'il est de la main du lecteur plutôt que de l'article. */
+    quote?: string; own?: boolean;
+    image?: string;
+    /** Ce qu'on en a écrit. */
+    notes: readonly Words[];
+    /** Le fil sous la note d'un agent. */
+    talk?: readonly {who: string; text: string}[];
+    /** D'où ça vient, en atténué : Claude, Zotero, page, codes. */
+    source: readonly {text: string; title?: string; cls?: string}[];
+    /** La saisie en cours, à la place de ce qu'elle remplace. */
+    field?: Element;
+    acts: readonly Act[];
+    open(): void;
+  };
+  const el = (cls: string, text = "", tag = "div") => { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; };
+  /** Un nombre ne se sépare pas de son signe, ni un mot de sa ponctuation. */
+  const typeset = (text: string) => text.replace(/\s+/g, " ").trim().replace(/ (?=[%:;!?»])/g, "\u00a0").replace(/« /g, "«\u00a0");
+
+  /** Une annotation dans la liste. Ses gestes flottent dans l'intervalle qui la
+   *  sépare de la rangée d'avant : ils ne couvrent ni ne déplacent rien. */
+  function rowOf(item: Item): HTMLElement {
+    const row = el("it" + (item.active ? " on" : ""));
+    row.dataset.aid = item.id; row.tabIndex = -1; row.setAttribute("role", "listitem");
+    if (item.active) row.setAttribute("aria-current", "true");
+    if (item.tint.startsWith("note-c-")) row.classList.add(item.tint); else row.style.setProperty("--tint", item.tint);
+    if (item.stamp) { const tag = el("stamp-tag"); tag.append(item.stamp.dot, item.stamp.label); row.append(tag); }
+    if (item.image) { const box = el("thumb"), image = document.createElement("img"); image.src = item.image; image.alt = ""; box.append(image); row.append(box); }
+    if (item.quote) row.append(el("q" + (item.own ? " own" : ""), item.own ? item.quote : typeset(item.quote)));
+    for (const note of item.notes) {
+      const line = el("memo", note.text);
+      if (note.title) line.title = note.title;
+      if (note.edit) { line.classList.add("mine"); line.onclick = event => { event.stopPropagation(); note.edit!(); }; }
+      row.append(line);
+    }
+    for (const message of item.talk || []) { const line = el("say"); line.append(el("who", message.who, "span"), " " + message.text); row.append(line); }
+    if (item.field) row.append(item.field);
+    if (item.source.length) {
+      const line = el("src");
+      item.source.forEach((part, index) => { const word = el(part.cls || "", part.text, "span"); if (part.title) word.title = part.title; line.append(index ? " · " : "", word); });
+      row.append(line);
+    }
+    const acts = el("acts");
+    for (const act of item.acts) {
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "act" + (act.danger ? " danger" : ""); button.title = act.label; button.setAttribute("aria-label", act.label); button.innerHTML = icon(act.icon);
+      button.onclick = event => { event.stopPropagation(); act.run(); };
+      acts.append(button);
+    }
+    if (item.acts.length) row.append(acts);
+    row.onclick = () => item.open();
+    row.oncontextmenu = event => {
+      if ((event.target as Element).closest("textarea") || !item.acts.length) return;
+      event.preventDefault();
+      globalThis.AtelierPdfMenu.open({x: event.clientX, y: event.clientY}, item.acts.map((act, index) => ({...act, sep: !!act.danger && index > 0})), {label: "Annotation"});
+    };
+    return row;
+  }
+
+  /** Met `row` dans la vue de `box`, sans jamais faire défiler la page. */
+  function reveal(box: HTMLElement, row: HTMLElement, room = 8){
+    const view = box.getBoundingClientRect(), spot = row.getBoundingClientRect();
+    if (spot.top - room < view.top) box.scrollTop = Math.round(box.scrollTop + spot.top - view.top - room);
+    else if (spot.bottom + room > view.bottom) box.scrollTop = Math.round(box.scrollTop + Math.min(spot.bottom - view.bottom + room, spot.top - view.top - room));
+  }
+
+  /** Une liste n'a qu'un arrêt de tabulation ; les flèches y passent d'une
+   *  rangée à l'autre, `columns` à la fois de haut en bas dans une grille. */
+  function arrows(box: HTMLElement, selector: string, options: {columns?(): number; room?: number} = {}){
+    const rows = () => [...box.querySelectorAll<HTMLElement>(selector)];
+    /** L'arrêt : la rangée du clavier, sinon l'active, sinon la première. */
+    function settle(keep?: HTMLElement | null){
+      const all = rows(), stop = (keep && all.includes(keep) ? keep : null) || all.find(row => row.hasAttribute("aria-current")) || all[0];
+      for (const row of all) row.tabIndex = row === stop ? 0 : -1;
+    }
+    box.addEventListener("focusin", event => { const row = (event.target as Element).closest<HTMLElement>(selector); if (row) settle(row); });
+    box.addEventListener("keydown", event => {
+      const row = event.target as HTMLElement;
+      if (!row.matches(selector) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const wide = options.columns?.() || 1, all = rows(), at = all.indexOf(row);
+      const step = ({ArrowDown: wide, ArrowUp: -wide, Home: -at, End: all.length - 1 - at, ...(wide > 1 ? {ArrowRight: 1, ArrowLeft: -1} : {})} as Record<string, number>)[event.key];
+      if (step !== undefined) {
+        event.preventDefault(); event.stopPropagation();
+        const next = all[at + step];
+        if (next) { settle(next); next.focus({preventScroll: true}); reveal(box, next, options.room); }
+      } else if ((event.key === "Enter" || event.key === " ") && row.tagName !== "BUTTON") { event.preventDefault(); event.stopPropagation(); row.click(); }
+    });
+    return {settle};
+  }
+
+  return {createFilter, countText, rowOf, reveal, arrows, ICONS};
+}
+export type AtelierPdfPaneListApi = ReturnType<typeof createAtelierPdfPaneListApi>;

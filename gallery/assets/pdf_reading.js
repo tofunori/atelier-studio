@@ -43,6 +43,15 @@ function createAtelierPdfReadingApi(root){
 
   function buildReadingDom(doc, hooks){
     var d = hooks.document, frag = d.createDocumentFragment(), list = null;
+    // Ce qui se voit garde la LONGUEUR de readingText : une espace insécable
+    // en vaut une, et le numéro d'un titre reste dans son texte.
+    var shown = hooks.shown || function(text        ){ return text; };
+    function heading(el, text        ){
+      var number = /^(\d+(?:\.\d+)*\.?)\s+\S/.exec(text);
+      if (!number) { el.textContent = text; return; }
+      var num = d.createElement("span"); num.className = "num"; num.textContent = number[1];
+      el.append(num, text.slice(number[1].length));
+    }
     (doc.blocks || []).forEach(function(b){
       var el;
       if (b.kind === "list") {
@@ -52,13 +61,13 @@ function createAtelierPdfReadingApi(root){
         // valoir readingText(block) pour tout bloc, les offsets d'annotation
         // en dépendent (revue plan 078 T6 fix 1, ruling a). La puce du
         // navigateur est masquée côté CSS (#reading ul{list-style:none}).
-        el.textContent = readingText(b);
+        el.textContent = shown(readingText(b));
         list.appendChild(el);
       } else {
         list = null;
-        if (b.kind === "heading") { el = d.createElement("h" + Math.min(3, Math.max(1, b.level || 1))); el.textContent = readingText(b); }
+        if (b.kind === "heading") { el = d.createElement("h" + Math.min(3, Math.max(1, b.level || 1))); heading(el, shown(readingText(b))); }
         else if (b.kind === "figure" || b.kind === "table" || b.kind === "math") { el = d.createElement("figure"); el.className = b.kind; el.appendChild(hooks.makeFigure(b)); }
-        else { el = d.createElement("p"); if (b.kind !== "paragraph") el.className = b.kind; el.textContent = readingText(b); }
+        else { el = d.createElement("p"); if (b.kind !== "paragraph") el.className = b.kind; el.textContent = shown(readingText(b)); }
         frag.appendChild(el);
       }
       el.dataset.block = String(b.id); el.dataset.page = String(b.page);
@@ -131,10 +140,14 @@ function createAtelierPdfReadingApi(root){
         // La forme compacte ignore les espaces : `lo` tombe un caractère trop
         // tôt quand le passage suit une espace (revue plan 078 T6 fix 1,
         // ruling b). On avance sur les espaces de tête.
-        while (lo < slice.length && slice[lo] === " ") lo++;
+        // Ni la ponctuation d'avant, que normalize ignore aussi.
+        while (lo < slice.length && !norm(slice[lo]).trim() && slice[lo] !== a.text.charAt(0)) lo++;
         for (var e = lo + 1; e <= slice.length; e++) {
           if (norm(slice.slice(lo, e)).replace(/ /g, "") === target) { hi = e; break; }
         }
+        // la ponctuation qui ferme le passage en fait partie
+        var tail = /[^\p{L}\p{N}\s]*$/u.exec(a.text.trim()) [0];
+        if (slice.startsWith(tail, hi)) hi += tail.length;
         out.push({annotId: a.id, blockId: b.id, start: offs[r.start] + lo, end: offs[r.start] + hi});
         return;
       }

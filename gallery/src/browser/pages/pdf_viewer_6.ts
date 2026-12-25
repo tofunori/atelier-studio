@@ -161,14 +161,17 @@ async function findTexSource(){
 // Un seul document analysé par `rel` (GET /reflow, cache serveur). La colonne
 // vit dans #reading ; #pages reste dans le DOM (annotations, synctex).
 let __readingPdf = null;           // posé par main() : le document pdf.js
+/** Le menu Affichage ouvert se redessine quand la colonne change. */
+const READ_VIEW = {changed: () => {}};
 window.__readingMode = createReadingMode();
 function createReadingMode(){
   const R = window.AtelierPdfReading;
   const body = document.body, section = (document.getElementById("reading") as HTMLElement);
   const host = (document.getElementById("readBody") as HTMLDivElement), btn = (document.getElementById("readBtn") as HTMLButtonElement);
-  const bar = (document.getElementById("readBar") as HTMLDivElement);
   const KEYS = {fs: "pdfRead.fs", width: "pdfRead.width", lh: "pdfRead.lh", font: "pdfRead.font"};
-  const FS_MIN = 13, FS_MAX = 24;
+  const BASE = {fs: "15", width: "65ch", lh: "1.6", font: "sans"}, FS_MIN = 13, FS_MAX = 24;
+  /** Sous l'en-tête, avant la première ligne d'un bloc où l'on arrive. */
+  const AIR = 16;
   let doc = null, loading = null, on = false, cropObserver: IntersectionObserver = null;
   // page vue en haut de fenêtre à l'entrée : repli de sortie quand l'analyse
   // n'a pas abouti (doc null) — sans elle on retombait toujours page 1.
@@ -196,40 +199,38 @@ function createReadingMode(){
     }
   }
 
-  function pref(k: string, d: string){ try { return localStorage.getItem(KEYS[k]) || d; } catch(e){ return d; } }
+  type Setting = keyof typeof KEYS;
+  function pref(k: Setting){ try { return localStorage.getItem(KEYS[k]) || BASE[k]; } catch(e){ return BASE[k]; } }
+  const size = () => Math.max(FS_MIN, Math.min(FS_MAX, parseInt(pref("fs"), 10) || 15));
   // PDF-10 : la colonne change de taille sans animer la mise en page ; le
   // bloc lu en haut d'écran reste à la même hauteur après le changement.
   function readingAnchor(){
     if (!on) return null;
-    const top = bar.getBoundingClientRect().bottom;
+    const top = headerHeight();
     for (const el of host.children) {
       const r = el.getBoundingClientRect();
       if (r.bottom > top) return {el, top: r.top};
     }
     return null;
   }
-  function setPref(k: string, v: string|number){
+  function setPref(k: Setting, v: string|number){
     try { localStorage.setItem(KEYS[k], String(v)); } catch(e){}
     const anchor = readingAnchor();
     applyPrefs();
-    if (anchor && anchor.el.isConnected) window.scrollBy(0, anchor.el.getBoundingClientRect().top - anchor.top);
+    // tout en haut, on reste en haut : le titre garde sa marge
+    if (anchor && anchor.el.isConnected && window.scrollY > 0) window.scrollBy(0, anchor.el.getBoundingClientRect().top - anchor.top);
   }
+  /** Un caractère de texte fait en moyenne une demi-taille de large. */
   function applyPrefs(){
-    const fs = Math.max(FS_MIN, Math.min(FS_MAX, parseInt(pref("fs", "15"), 10) || 15));
-    section.style.setProperty("--read-fs", fs + "px");
-    section.style.setProperty("--read-width", pref("width", "80ch"));
-    section.style.setProperty("--read-lh", pref("lh", "1.6"));
-    section.classList.toggle("serif", pref("font", "sans") === "serif");
-    bar.querySelector<HTMLSpanElement>(".fsv").textContent = String(fs);
-    bar.querySelector<HTMLButtonElement>(".fsm").disabled = fs <= FS_MIN; bar.querySelector<HTMLButtonElement>(".fsp").disabled = fs >= FS_MAX;
-    for (const g of bar.querySelectorAll<HTMLElement>(".grp[data-set]")) {
-      const cur = pref(g.dataset.set, {width: "80ch", lh: "1.6", font: "sans"}[g.dataset.set]);
-      for (const b of g.querySelectorAll<HTMLButtonElement>("button")) b.setAttribute("aria-pressed", String(b.dataset.v === cur));
-    }
+    section.style.setProperty("--read-fs", size() + "px");
+    section.style.setProperty("--read-width", {"65ch": "32em", "80ch": "40em", "100ch": "50em"}[pref("width")] || "32em");
+    section.style.setProperty("--read-lh", pref("lh"));
+    section.classList.toggle("serif", pref("font") === "serif");
+    READ_VIEW.changed();
   }
-  bar.querySelector<HTMLButtonElement>(".fsm").onclick = () => setPref("fs", parseInt(pref("fs", "15"), 10) - 1);
-  bar.querySelector<HTMLButtonElement>(".fsp").onclick = () => setPref("fs", parseInt(pref("fs", "15"), 10) + 1);
-  for (const g of bar.querySelectorAll<HTMLElement>(".grp[data-set]")) for (const b of g.querySelectorAll<HTMLButtonElement>("button")) b.onclick = () => setPref(g.dataset.set, b.dataset.v);
+  const resize = (by: 1 | -1) => { if (size() + by >= FS_MIN && size() + by <= FS_MAX) setPref("fs", size() + by); };
+  /** Ce que règle le menu Affichage. */
+  const text = () => ({size: size(), least: FS_MIN, most: FS_MAX, resize, width: pref("width"), lh: pref("lh"), font: pref("font"), set: setPref});
 
   function skeleton(){
     host.innerHTML = "";
@@ -252,6 +253,7 @@ function createReadingMode(){
     c.dataset.crop = String(block.id);
     const w = block.bbox[2] - block.bbox[0], h = block.bbox[3] - block.bbox[1];
     c.style.aspectRatio = w + " / " + h; c.style.width = "min(100%, " + Math.round(w * 1.5) + "px)";
+    if (block.kind === "figure") c.dataset.figure = "";
     crops.set(block.id, {canvas: c, task: null, block});
     return c;
   }
@@ -269,6 +271,9 @@ function createReadingMode(){
       try {
         await task.promise;
         if (!job.cancelled && entry.visible && generation === gen) entry.canvas.dataset.done = "1";
+        // dans un thème sombre, un tracé prend l'encre du texte ; une carte ou une photo, jamais
+        const seen = "figure" in entry.canvas.dataset && AtelierPdfFigures.opsOf(page), view = page.getViewport({scale: 1}), [x0, y0, x1, y1] = entry.block.bbox;
+        if (seen && AtelierPdfFigures.share(AtelierPdfFigures.imageBoxes(seen, pdfjsLib.OPS, view), [x0 / view.width, y0 / view.height, x1 / view.width, y1 / view.height]) > .4) entry.canvas.dataset.photo = "";
       } catch(e){ if (!isRenderCancel(e)) console.warn("reading crop", entry.block.id, e); }
       finally {
         if (entry.task === task) entry.task = null;
@@ -306,7 +311,7 @@ function createReadingMode(){
   function render(){
     host.innerHTML = ""; crops.clear();
     if (!doc.blocks.length) { const p = document.createElement("p"); p.className = "err"; p.textContent = "Ce PDF n'a pas de couche texte : rien à recomposer."; host.appendChild(p); return false; }
-    host.appendChild(R.buildReadingDom(doc, {document, makeFigure}));
+    host.appendChild(R.buildReadingDom(doc, {document, makeFigure, shown: AtelierPdfColumn.shown}));
     observeCrops();
     return true;
   }
@@ -317,34 +322,41 @@ function createReadingMode(){
     for (const pg of document.querySelectorAll<HTMLElement>("#pages .pg")) { if (pg.offsetTop <= y) best = +pg.dataset.page; else break; }
     return best;
   }
-  function scrollToBlockOfPage(page: string|number){
-    const el = host.querySelector('[data-page="' + page + '"]');
+  const blocksOf = () => [...host.querySelectorAll<HTMLElement>("[data-block]")];
+  /** Haut de la colonne dans le document : `offsetTop` d'un bloc se compte d'elle. */
+  const columnTop = () => host.getBoundingClientRect().top + (document.scrollingElement || document.documentElement).scrollTop;
+  /** Le premier bloc de cette page, sinon de la suivante qui en a un. */
+  function scrollToBlockOfPage(page: number){
+    const el = blocksOf().find(block => +block.dataset.page >= page);
     if (!el) return;
-    // scrollIntoView({block:"start"}) ignore le header ET la barre collants :
-    // la première ligne du bloc atterrissait dessous (revue plan 078 T5
-    // fix 1, constat n°1). Position explicite sur l'élément défilant.
+    // position explicite : scrollIntoView ignore l'en-tête collant
     const sc = document.scrollingElement || document.documentElement;
-    sc.scrollTop = (el as HTMLElement).offsetTop - headerHeight() - bar.offsetHeight - 8;
+    sc.scrollTop = page <= 1 ? 0 : columnTop() + el.offsetTop - headerHeight() - AIR;
   }
   function currentBlockId(){
-    const sc = document.scrollingElement || document.documentElement;
-    const entries = [...host.querySelectorAll<HTMLElement>("[data-block]")].map(el => ({id: +el.dataset.block, top: el.offsetTop}));
-    return R.blockAtScrollTop(entries, sc.scrollTop + 8);
+    const sc = document.scrollingElement || document.documentElement, blocks = blocksOf();
+    if (!blocks.length) return null;
+    // au bout de la colonne, on lit le dernier bloc, où qu'il soit
+    if (sc.scrollTop > 0 && sc.scrollTop + innerHeight >= sc.scrollHeight - 2) return +blocks.at(-1).dataset.block;
+    return R.blockAtScrollTop(blocks.map(el => ({id: +el.dataset.block, top: el.offsetTop})), sc.scrollTop - columnTop() + headerHeight() + AIR);
   }
   async function enter(){
     if (on) return;
     const page = enteredPage = topPage();
     const g = ++gen;
     on = true; btn.setAttribute("aria-pressed", "true"); section.hidden = false; body.classList.add("read-mode");
-    disablePageTools(true);
-    section.style.setProperty("--read-top", headerHeight() + "px");
+    disablePageTools(true); showPassageState("");
     applyPrefs(); skeleton();
     try {
+      // le plan se lit pendant l'analyse, et ne la fait jamais attendre longtemps
+      const source = __readingPdf, plan = window.__pdfOutline?.(source).catch(() => []) || [];
       await load(g);
+      const sections = doc?.composed ? [] : await Promise.race([plan, new Promise<[]>(done => setTimeout(() => done([]), 2500))]);
       // Périmé par un leave()/reset() pendant le fetch (compile LaTeX,
       // __reloadPdf) : ne pas peindre dans une section qu'on a quittée
       // (revue plan 078 T5 fix 1, constat n°3).
       if (gen !== g || !on) return;
+      if (!doc.composed) doc = {...AtelierPdfColumn.compose(doc, sections), composed: true};
       const rendered = render();
       scrollToBlockOfPage(page);
       // après la restauration de position : un passage ?quote ou un résultat
@@ -364,7 +376,7 @@ function createReadingMode(){
     // rapide relançait une analyse par aller-retour. Seul reset() le coupe.
     gen++; cancelCrops(); crops.clear();
     on = false; btn.setAttribute("aria-pressed", "false"); body.classList.remove("read-mode"); section.hidden = true;
-    disablePageTools(false);
+    disablePageTools(false); showPassageState(""); READ_VIEW.changed();
     const pg = document.querySelector('#pages .pg[data-page="' + page + '"]');
     if (pg) (document.scrollingElement || document.documentElement).scrollTop = (pg as HTMLElement).offsetTop;
     document.dispatchEvent(new CustomEvent("atelier-reading-left"));
@@ -383,15 +395,17 @@ function createReadingMode(){
     const typing = /^(INPUT|TEXTAREA)$/.test((t && t.tagName) || "") || !!(t && (t as HTMLElement).isContentEditable);
     if (e.key === "r" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing) { e.preventDefault(); on ? leave() : enter(); }
     if (!on || !(e.metaKey || e.ctrlKey)) return;
-    if (e.key === "=" || e.key === "+") { e.preventDefault(); e.stopImmediatePropagation(); bar.querySelector<HTMLButtonElement>(".fsp").click(); }
-    if (e.key === "-") { e.preventDefault(); e.stopImmediatePropagation(); bar.querySelector<HTMLButtonElement>(".fsm").click(); }
+    if (e.key === "=" || e.key === "+") { e.preventDefault(); e.stopImmediatePropagation(); resize(1); }
+    if (e.key === "-") { e.preventDefault(); e.stopImmediatePropagation(); resize(-1); }
   }, true);   // capture : passe avant le raccourci de zoom du lecteur
   // Chargement PARTAGÉ de l'analyse /reflow : le saut de section (?section=)
   // s'en sert sans ouvrir le mode lecture et sans second fetch — même cache,
   // même jeton de génération.
   /** Page du bloc lu en haut de la colonne (`null` tant qu'elle n'est pas rendue). */
   const page = () => on && doc && host.querySelector("[data-block]") ? R.pageForBlock(doc, currentBlockId()) : null;
-  return {enter, leave, isOn: () => on, doc: () => doc, loadDoc: () => load(gen), page, reset, host, crops};
+  /** Les flèches du pied : la page demandée, dans la colonne. */
+  const toPage = (n: number) => scrollToBlockOfPage(n);
+  return {enter, leave, isOn: () => on, doc: () => doc, loadDoc: () => load(gen), page, toPage, text, reset, host, crops};
 }
 export type ReadingMode = ReturnType<typeof createReadingMode>;
 
@@ -452,21 +466,9 @@ async function main(){
   // État de rendu déclaré AVANT la boucle de suivi : sa première frame les
   // lit, et un `let` plus bas la ferait mourir en zone morte temporelle
   // (page blanche, régression vécue le 2026-08-16). Ne pas redescendre.
-  // Largeur RÉELLEMENT disponible pour les pages : la colonne d'annotations
-  // est en position fixe, elle ne réduit pas window.innerWidth — sans ça les
-  // pages gardaient leur taille et passaient SOUS le panneau (vécu 2026-08-16).
-  // Largeur du panneau : ajustable à la poignée, retenue d'une session à
-  // l'autre. availW() lit la valeur RÉELLE — le lecteur se réajuste donc
-  // pendant qu'on tire, par la même mécanique que le redimensionnement.
-  function paneW(){
-    const el = (document.getElementById("annPane") as HTMLDivElement);
-    const stored = parseInt(localStorage.getItem(PANE_KEY) || "", 10);
-    const w = (el && el.offsetWidth) || (stored > 0 ? stored : 290);
-    return Math.max(190, Math.min(520, w)) + 6;   // + marge de respiration
-  }
-  function availW(){
-    return window.innerWidth - (document.body.classList.contains("pane-on") ? paneW() : 0);
-  }
+  // Largeur disponible pour les pages. Rangé à côté, le volet la réduit ; posé
+  // dessus, il ne prend rien : la page garde sa taille, rien ne se redessine.
+  function availW(){ return window.innerWidth - paneFrame.taken(); }
   // Marge latérale des pages = padding de #pages (16 + 16). L'ancienne valeur
   // (28) laissait la page déborder de 4 px : le document défilait alors de
   // côté sous le trackpad, et la page « glissait » (vécu 2026-09-28).
@@ -476,7 +478,7 @@ async function main(){
     visible: boolean; near: boolean; want: boolean; task: {promise: Promise<unknown>; cancel(): void} | null};
   type Held = {slot: Slot; fx: number; fy: number; x: number; y: number; top: number; left: number};
   let _slots: Slot[] = [];
-  let ZOOM = 1;                 // 1 = la page à la largeur ; +/- multiplient
+  let ZOOM = 1;                 // 1 = la page à la largeur, 880 px au plus ; +/- multiplient
   let SCALE = 0, LAID = "";     // échelle affichée, et la place (fenêtre, volet) qui l'a donnée
   let TEXT_EDGES: [number, number] | null = null;
 
@@ -519,7 +521,7 @@ async function main(){
     LAID = place();
     if (PDF_FIT.now) ZOOM = window.AtelierPdfZoom.fitZoom(PDF_FIT.now, {page, text: TEXT_EDGES, width, height: viewHeight() - 24, gutter: PAGE_GUTTER});
     (document.getElementById("zPct") as HTMLButtonElement).textContent = Math.round(ZOOM * 100) + " %";
-    const scale = Math.max(0.3, (width - PAGE_GUTTER) / page.width * ZOOM);
+    const scale = Math.max(0.3, window.AtelierPdfZoom.sheetWidth(width, PAGE_GUTTER) / page.width * ZOOM);
     if (scale === SCALE) return;
     SCALE = scale;
     // zones de texte et tampons encreurs : tailles en points PDF (suivent le zoom)
@@ -657,7 +659,25 @@ async function main(){
     if (old && canvas) old.replaceWith(canvas); else if (canvas) slot.div.prepend(canvas); else old?.remove();
     if (old) old.width = old.height = 0;   // WebKit ne rend la mémoire qu'ainsi
     slot.canvas = canvas; slot.painted = painted;
+    dressFigures(slot);
   }
+  // Papier sombre : le filtre tourne l'image de la page, les photos et les cartes
+  // restent telles quelles (pdf_figures.ts). Rien à faire sur les autres papiers.
+  const figureBoxes = new WeakMap<object, ReturnType<typeof AtelierPdfFigures.imageBoxes>>(), paintedBy = new WeakMap<object, any>();
+  const {opsOf} = AtelierPdfFigures;
+  function dressFigures(slot: Slot){
+    const old = slot.div.querySelector<HTMLElement>(":scope > .pdf-figures"), page = slot.page, boxes = page && figureBoxes.get(page);
+    if (old) AtelierPdfFigures.drop(old);
+    if (PAPER !== "dark" || !slot.canvas || !page) return;
+    if (boxes) { if (boxes.length) slot.canvas.after(AtelierPdfFigures.layer(slot.canvas, boxes)); return; }
+    // après toutes les pages demandées, jamais devant
+    pdfRenderScheduler.enqueue(page, async () => {
+      const seen = [paintedBy.get(page), opsOf(page)].find(list => list?.lastChunk) || await page.getOperatorList();
+      paintedBy.delete(page);
+      figureBoxes.set(page, AtelierPdfFigures.imageBoxes(seen, pdfjsLib.OPS, page.getViewport({scale: 1})));
+    }, 4).then(() => { if (figureBoxes.has(page) && slot.page === page) dressFigures(slot); }).catch(() => {});
+  }
+  document.addEventListener("pdf-paper", () => { for (const slot of _slots) dressFigures(slot); });
   /** Qui garde une image : tout près de l'écran, la vraie ; une page plus loin,
    *  une petite, pour qu'un zoom arrière ne découvre jamais de feuille blanche.
    *  Onglet masqué : une petite aussi, pour revenir sur la page et non sur du blanc. */
@@ -706,6 +726,7 @@ async function main(){
       const ctx = cv.getContext("2d"); ctx.scale(density, density);
       const task = page.render({canvas: cv, canvasContext: ctx, viewport: vp, intent: "display", ...pdfAnnotationParams()});
       slot.task = task;
+      if (PAPER === "dark" && !figureBoxes.has(page)) paintedBy.set(page, opsOf(page));   // une grosse image vide ensuite la mémoire de pdf.js
       let failed = false;
       try { await task.promise; }
       catch (error) { failed = true; if (!isRenderCancel(error)) { slot.painted = scale; console.warn("PDF page", slot.n, error); } }
@@ -786,7 +807,7 @@ async function main(){
       const n = i + 1, page = cache.peekPage(n), {width: w, height: h} = page ? page.getViewport({scale: 1}) : first;
       const div = old[i]?.div || document.createElement("div"), canvas = old[i]?.canvas || null;
       div.className = "pg"; div.dataset.page = String(n);
-      if (canvas) div.replaceChildren(canvas); else div.replaceChildren();
+      if (canvas) div.replaceChildren(canvas, ...div.querySelectorAll(":scope > .pdf-figures")); else div.replaceChildren();
       return {n, page, w, h, div, canvas, painted: 0, visible: false, near: false, want: false, task: null};
     });
     wrap.replaceChildren(..._slots.map(slot => slot.div));
@@ -1114,12 +1135,13 @@ let linkedPassageOffered = false;
 let linkedPassageRun = 0;
 const PASSAGE_WORDS = {exact: "Passage retrouvé · p. ", near: "Passage approchant · p. ", none: "Passage introuvable dans ce PDF"};
 /** État de la citation : #status (lecteur seul) et pied (dans Atelier). En mode
- *  Lecture le pied est masqué : le message passe par l'avis habituel. */
+ *  lecture le pied dit ce mode : le message passe par l'avis habituel. */
 function showPassageState(text: string){
   const status = document.getElementById("status") as HTMLSpanElement, foot = document.querySelector<HTMLElement>(".pdf-passage-state");
   if (text && window.__readingMode?.isOn()) notify(text);
   else if (text || Object.values(PASSAGE_WORDS).some(words => status.textContent.startsWith(words))) status.textContent = text;
-  if (foot) foot.textContent = text;
+  const said = window.__readingMode?.isOn() ? "Mode lecture" : text;
+  if (foot && foot.textContent !== said) foot.textContent = said;
 }
 /** Cherche la citation ; `false` si une autre cible a pris la place. */
 async function searchLinkedPassage(pages: number, index: (page: number) => Promise<any[]>){
@@ -1268,6 +1290,7 @@ function buildTextLayer(tc, tl: HTMLDivElement, vp){
     s.style.fontFamily = "sans-serif";
     s.dataset.l = String(tx[4]); s.dataset.t = String(textTop); s.dataset.r = String(tx[4] + w);
     s.dataset.fs = String(fontSize); s.dataset.fh = String(fontHeight);
+    if(Math.abs(tx[1]) < 0.02 * fontSize) s.dataset.y = String(tx[5]);   // la ligne où il est écrit ; un texte tourné n'en a pas
     _measureCtx.font = fontSize + "px sans-serif";
     const nat = _measureCtx.measureText(item.str).width;
     if(nat > 0) s.style.transform = "scaleX(" + (w / nat) + ")";
@@ -1279,8 +1302,8 @@ function buildTextLayer(tc, tl: HTMLDivElement, vp){
 type TextLayer = HTMLDivElement & {_order: HTMLSpanElement[]; _text: import('../pdf_text').PdfPageText; _passageIndex: unknown};
 function readTextLayer(tl: TextLayer, width: number, height: number){
   const spans = [...tl.querySelectorAll<HTMLSpanElement>("span")];
-  tl._text = window.AtelierPdfText.readPage(spans.map(({textContent: text, dataset: {l, t, r, fs, fh}}) =>
-    ({text, l: +l, t: +t, r: +r, b: +t + +fh, size: +fs})), width, height);
+  tl._text = window.AtelierPdfText.readPage(spans.map(({textContent: text, dataset: {l, t, r, fs, fh, y}}) =>
+    ({text, l: +l, t: +t, r: +r, b: +t + +fh, size: +fs, y: +y})), width, height);
   tl._order = tl._text.order.map(i => spans[i]);
 }
 
@@ -1553,7 +1576,7 @@ btn.onclick = async () => {
 const selPill = (document.getElementById("selPill") as HTMLDivElement);
 const selTa = selPill.querySelector<HTMLTextAreaElement>("textarea");
 const selApi = SelPill.attach({
-  pill: selPill, under: 72,   // ses couleurs (36 px et 8 d'écart) et le pied (28)
+  pill: selPill, under: 76,   // ses couleurs (32 px et 8 d'écart, 8 dessous) et le pied (28)
   menu: (document.getElementById("tgMenu") as HTMLDivElement),
   getQuote(){ const text = hlText(); return text ? {rel, page: selPage, text} : null; },
   embedExtras(go){
@@ -1567,6 +1590,11 @@ const selApi = SelPill.attach({
       onHighlight: (color) => addHighlightFromSel("hl", color),
       colors: AtelierAnnotationUI.pdfAnnotationColors,
       rows: selectionRows()
+    });
+    // la couleur survolée dit son sens et sa touche, sous la rangée des couleurs
+    actions.querySelectorAll<HTMLElement>(".atelier-swatch").forEach((swatch, i) => {
+      swatch.title = AtelierPdfTools.COLOR_MEANINGS[i] + " (" + (i + 1) + ")";
+      swatch.parentElement.dataset.tooltipEdge = "4";
     });
   },
   onState(next, message){
@@ -1586,8 +1614,8 @@ const selApi = SelPill.attach({
 /** Ce qu'on fait d'un passage choisi : « ⋯ » de la capsule, et clic droit. */
 function selectionRows(){
   const icons = AtelierAnnotationUI.annotationIcons;
-  const copy = '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>';
-  const cite = '<path d="M10 7H5v6h5zM10 13c0 2.4-1.4 3.8-4 4M19 7h-5v6h5zM19 13c0 2.4-1.4 3.8-4 4"/>';
+  const copy = '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>';
+  const cite = '<path d="M17 5H3"/><path d="M21 12H8"/><path d="M21 19H8"/><path d="M3 12v7"/>';
   const row = (act: string, label: string, icon: string, run: () => void, keys = "", sep = false) => ({act, label, icon, run, keys, sep});
   return [
     row("ul", "Souligner", icons.ul, () => addHighlightFromSel("ul", LAST_COLOR), "U"),
@@ -1642,7 +1670,7 @@ document.getElementById("pages").addEventListener("contextmenu", e => {
     const b = el.getBoundingClientRect(), gap = Math.min(8, b.height / 2);   // l'interligne fait partie du passage
     return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top - gap && e.clientY <= b.bottom + gap;
   }).at(-1);
-  if(under(".pdfsel")){ e.preventDefault(); openActionMenu(e.clientX, e.clientY, selectionRows()); return; }
+  if(under(".pdfsel")){ e.preventDefault(); AtelierPdfMenu.open({x: e.clientX, y: e.clientY}, selectionRows(), {label: "Passage choisi"}); return; }
   const id = under(".pg [data-aid]")?.dataset.aid, a = id && [...PDF_ANNOTS, ...ZOTERO_ANNOTS].find(x => String(x.id) === id);
   if(!a || a.kind === "text") return;
   e.preventDefault();
@@ -1688,6 +1716,8 @@ document.addEventListener("keydown", e => { if(e.key === "Escape") selCancel(); 
 // main(), elle était invisible du panneau (portée, pas position) — le
 // ReferenceError tuait tout le script et AUCUN PDF ne s'affichait (2026-08-16).
 const PANE_KEY = "pdfv_pane_w";
+// Le cadre du volet (pdf_pane.ts) : posé sur la page ou rangé à côté.
+const paneFrame = window.AtelierPdfPane.createFrame(document.getElementById("annPane"), {key: PANE_KEY, scroller: pdfScroller});
 
 // ---- panneau des annotations (colonne façon Zotero) -----------------------
 // Lit PDF_ANNOTS (déjà chargé/persisté) : aucune source de vérité nouvelle.
@@ -1695,11 +1725,9 @@ const PANE_KEY = "pdfv_pane_w";
 const annPane = (function(){
   const pane = (document.getElementById("annPane") as HTMLDivElement);
   if (!pane) return { refresh(){}, toggle(){} };
-  const list = pane.querySelector<HTMLDivElement>(".list"), filters = pane.querySelector<HTMLDivElement>(".filters"),
-        cn = pane.querySelector<HTMLSpanElement>(".cn"), doc = pane.querySelector<HTMLDivElement>(".doc");
-  let only: string = null;   // couleur filtrée, null = toutes
-  let onlyStamp: string = null;   // tampon filtré (verif, imp…), null = tous
-  let onlyCode: string = null;    // code filtré (sous-codes compris), null = tous
+  const list = pane.querySelector<HTMLDivElement>(".list"), cn = pane.querySelector<HTMLSpanElement>(".cn"),
+        where = pane.querySelector<HTMLButtonElement>(".where"), funnel = pane.querySelector<HTMLButtonElement>(".funnel");
+  const filter = window.AtelierPdfPaneList.createFilter();
   const thumbs = new Map();   // id d'annotation → dataURL de la vignette
   function sorted(){
     // un passage de Zotero à cheval sur deux pages n'a qu'une rangée
@@ -1710,16 +1738,23 @@ const annPane = (function(){
       ((a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0) - (b.rects?.[0]?.[1] ?? b.pin?.[1] ?? 0)));
   }
   function jump(a){
+    pdfTrail.leave(readingPlace());
     // toute navigation qui vise une PAGE quitte d'abord la colonne : sans ça
     // le scroll portait sur #pages, masqué (revue de branche, I5).
-    pdfTrail.leave(readingPlace());
     if (window.__readingMode?.isOn()) window.__readingMode.leave();
-    const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
-    if (!pg) return;
-    const y = a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0;
-    const sc = document.scrollingElement || document.documentElement;
-    sc.scrollTo({ top: (pg as HTMLElement).offsetTop + y * (pg as HTMLElement).offsetHeight - 90, behavior: pdfScrollBehavior() });
-    flashAnnotation(pg, a.id);
+    setActiveAnnot(a.id);
+    void showAnnot(a);
+  }
+  /** L'annotation d'après ou d'avant : depuis celle qu'on a choisie, sinon depuis l'endroit lu. */
+  function step(by: number){
+    const all = sorted(), here = readingPlace() || {page: 1, y: 0};
+    if (!all.length) return;
+    let at = all.findIndex(a => String(a.id) === ACTIVE_ANNOT);
+    if (at < 0) {
+      const below = all.findIndex(a => +a.page > here.page || +a.page === here.page && (a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0) >= here.y);
+      at = (below < 0 ? all.length : below) - (by > 0 ? 1 : 0);
+    }
+    jump(all[(at + by + all.length) % all.length]);
   }
   // portée : "doc" = l'article ouvert ; "lib" = toute la bibliothèque
   let scope = localStorage.getItem("pdfv_pane_scope") === "lib" ? "lib" : "doc";
@@ -1750,177 +1785,99 @@ const annPane = (function(){
     u.searchParams.set("annot", String(a.id));
     location.href = u.toString();
   }
-  // `id` est-il `root` ou l'un de ses sous-codes ? (garde contre un cycle)
-  function underCode(id: string, root: string){
-    for (let c = codeById(id), n = 0; c && n < 32; c = c.parent ? codeById(c.parent) : null, n++)
-      if (c.id === root) return true;
-    return false;
+  /** Ce que le filtre voit d'une annotation : sa teinte (jamais celle d'un
+   *  tampon ou d'une zone de texte), son tampon, ses codes et leurs parents. */
+  function keysOf(a): string[] {
+    const keys: string[] = [];
+    if (a.kind === "stamp") keys.push("stamp:" + (a.stamp || "verif"));
+    else if (a.kind !== "text" && a.kind !== "code") keys.push("color:" + tintOf(a));
+    for (const id of [...codeIds(a, "codes"), ...codeIds(a, "suggested")])
+      for (let code = codeById(id), n = 0; code && n < 32; code = code.parent ? codeById(code.parent) : null, n++) keys.push("code:" + code.id);
+    return keys;
   }
-  function filtered(list){
-    if (onlyCode) return list.filter((a) =>
-      [...codeIds(a, "codes"), ...codeIds(a, "suggested")].some((id) => underCode(id, onlyCode)));
-    if (onlyStamp) return list.filter((a) => a.kind === "stamp" && (a.stamp || "verif") === onlyStamp);
-    // les teintes ne concernent que les marquages : ni tampons ni zones de texte
-    return only ? list.filter((a) => a.kind !== "stamp" && a.kind !== "text" && a.kind !== "code"
-      && (a.from === "zotero" ? HL_COLORS[a.tint] : normalizeHighlightColor(a.color || HL_COLORS[0])) === only) : list;
+  /** Le rang de sa teinte ; une vieille couleur hors palette compte pour la première. */
+  function tintOf(a){
+    if (a.from === "zotero") return a.tint;
+    const {noteColorName} = window.AtelierAnnotationUI, name = noteColorName(normalizeHighlightColor(a.color || HL_COLORS[0]));
+    return Math.max(0, HL_COLORS.findIndex(color => noteColorName(color) === name));
   }
-  function stampOf(a){ return window.AtelierPdfTools ? window.AtelierPdfTools.stampById(a.stamp) : null; }
-  // rangée d'annotation — partagée par les deux portées. Hors article ouvert :
-  // pas de vignette possible (le canvas n'existe pas), une zone s'affiche en
-  // ligne sobre « zone · note » ; l'envoi d'image exige d'ouvrir l'article.
-  function buildRow(a, relX: string){
-    const here = relX === rel;
-    const it = document.createElement("div");
-    it.className = "it" + (here ? "" : " lib-row");
-    const bar = document.createElement("span");
-    bar.className = "bar";
-    bar.style.background = a.kind === "stamp" && stampOf(a) ? stampOf(a).color
-      : a.kind === "text" || a.kind === "code" ? "var(--muted)"
-      : normalizeHighlightColor(a.color || HL_COLORS[0]).replace(",.40", ",.9");
-    const body = document.createElement("div");
-    const text = (a.text || "").replace(/\s+/g, " ").trim();
-    if (a.kind === "stamp" && stampOf(a)) {
-      const st = stampOf(a);
-      const tag = document.createElement("div");
-      tag.className = "stamp-tag";
-      tag.innerHTML = '<span class="pdf-stamp-dot" style="--stamp:' + st.color + '">' + window.AtelierPdfTools.stampIcon(st.id, 10) + '</span>';
-      tag.appendChild(document.createTextNode(st.label));
-      body.appendChild(tag);
-      if (text) {
-        const q = document.createElement("div");
-        q.className = "q is-context"; q.textContent = text;
-        body.appendChild(q);
-      }
-      if (a.note) {
-        const n = document.createElement("div");
-        n.className = "note"; n.textContent = a.note;
-        body.appendChild(n);
-      }
-    } else if (a.kind === "text") {
-      if (!isEditing(a, relX)) {
-        const q = document.createElement("div");
-        q.className = "q is-text";
-        q.textContent = a.text || "\u2026";
-        body.appendChild(q);
-      }
-    } else if (a.kind === "area") {
-      let shown = false;
-      if (here) {
-        let src = thumbs.get(a.id);
-        if (!src) { src = areaDataUrl(a); if (src) thumbs.set(a.id, src); }
-        if (src) {
-          const box = document.createElement("div");
-          box.className = "thumb";
-          const img = document.createElement("img");
-          img.src = src; img.alt = "";
-          box.appendChild(img);
-          body.appendChild(box);
-          shown = true;
-        }
-      }
-      if (!shown) {
-        const ph = document.createElement("span");
-        ph.className = "zone-ph";
-        ph.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.2V3.4c0-.8.6-1.4 1.4-1.4h1.8M10.8 2h1.8c.8 0 1.4.6 1.4 1.4v1.8M14 10.8v1.8c0 .8-.6 1.4-1.4 1.4h-1.8M5.2 14H3.4c-.8 0-1.4-.6-1.4-1.4v-1.8"/></svg>';
-        ph.appendChild(document.createTextNode("zone" + (a.note ? " \u00b7 " + a.note : "")));
-        body.appendChild(ph);
-      }
-      if (shown && a.note) {
-        const n = document.createElement("div");
-        n.className = "note"; n.textContent = a.note;
-        body.appendChild(n);
-      }
-    } else if (a.kind === "note") {
-      if (!isEditing(a, relX)) {
-        const q = document.createElement("div");
-        q.className = "q is-note";
-        q.textContent = a.note || text || "\u2026";
-        body.appendChild(q);
-      }
-    } else {
-      const q = document.createElement("div");
-      q.className = "q";
-      const o1 = document.createElement("span"); o1.className = "oq"; o1.textContent = "\u00ab\u2009";
-      const o2 = document.createElement("span"); o2.className = "oq"; o2.textContent = "\u2009\u00bb";
-      q.appendChild(o1); q.appendChild(document.createTextNode(text)); q.appendChild(o2);
-      body.appendChild(q);
-      if (a.note) {
-        const n = document.createElement("div");
-        n.className = "note"; n.textContent = a.note;
-        body.appendChild(n);
-      }
-    }
-    // codes gardés, puis propositions de Claude (en pointillé)
-    if (codeIds(a, "codes").length || codeIds(a, "suggested").length) {
-      const line = document.createElement("div");
-      line.className = "codes";
-      for (const [key, pending] of [["codes", false], ["suggested", true]] as const) {
-        for (const id of codeIds(a, key)) {
-          const c = codeById(id); if (!c) continue;
-          const tag = document.createElement("span");
-          tag.className = "code-tag" + (pending ? " is-suggested" : "");
-          tag.textContent = c.name; tag.title = c.path + (pending ? " · proposé par Claude" : "");
-          line.appendChild(tag);
-        }
-      }
-      if (line.childNodes.length) body.appendChild(line);
-    }
-    if (isEditing(a, relX)) {
-      body.appendChild(memoEditor(a, relX));
-    } else if (a.memo && a.kind !== "note" && a.kind !== "text" && isAgentAnnot(a)) {
-      // la note de l'agent se lit ici et se discute dans la fiche, sur la page
-      const m = document.createElement("div");
-      m.className = "memo is-agent";
-      m.innerHTML = AGENT_ICON;
-      m.appendChild(document.createTextNode(agentName(a) + " : " + a.memo));
-      body.appendChild(m);
-    } else if (a.memo && a.kind !== "note" && a.kind !== "text") {
-      const m = document.createElement("div");
-      m.className = "memo";
-      m.title = "Modifier la note";
-      m.innerHTML = MEMO_ICON;
-      m.appendChild(document.createTextNode(a.memo));
-      m.onclick = (e) => { e.stopPropagation(); startEdit(relX, a); };
-      body.appendChild(m);
-    }
-    const foot = document.createElement("div");
-    foot.className = "foot";
-    const pg = document.createElement("span");
-    pg.className = "pg";
-    pg.textContent = pageRef(a) + (a.kind === "note" ? " \u00b7 note" : a.kind === "text" ? " \u00b7 texte" : "");
-    const sp = document.createElement("span");
-    sp.className = "sp";
-    foot.appendChild(pg);
-    // fait dans Zotero : se lit, se copie, se cite ; ne se change que là-bas
-    const zotero = a.from === "zotero";
-    if (zotero) {
-      const src = document.createElement("span");
-      src.className = "src"; src.textContent = "Zotero"; src.title = "Fait dans Zotero : il se modifie dans Zotero";
-      foot.appendChild(src);
-    }
-    foot.appendChild(sp);
-    const mkAct = (cls: string, title: string, svg: string, fn) => {
-      const b = document.createElement("button");
-      b.className = "act" + (cls ? " " + cls : ""); b.title = title; b.setAttribute("aria-label", title); b.innerHTML = svg;
-      b.onclick = (e) => { e.stopPropagation(); fn(); };
-      foot.appendChild(b);
+  const filtered = (list: any[]) => list.filter(a => filter.passes(keysOf(a)));
+  /** Le filtre nomme ce qu'on peut choisir : le sens des couleurs, les tampons, le livre de codes. */
+  function choices(){
+    const tools = window.AtelierPdfTools;
+    const mark = (cls: string, html = "") => () => { const dot = document.createElement("span"); dot.className = cls; dot.innerHTML = html; return dot; };
+    return [
+      ...HL_COLORS.map((color, i) => ({key: "color:" + i, kind: "color" as const, label: tools.COLOR_MEANINGS[i], icon: mark("pane-dot note-c-" + window.AtelierAnnotationUI.noteColorName(color))})),
+      ...tools.STAMPS.map(stamp => ({key: "stamp:" + stamp.id, kind: "stamp" as const, label: stamp.label,
+        icon: () => { const dot = mark("pdf-stamp-dot", tools.stampIcon(stamp.id, 10))(); dot.style.setProperty("--stamp", stamp.color); return dot; }})),
+      ...CODEBOOK.map(code => ({key: "code:" + code.id, kind: "code" as const, label: code.path, icon: () => window.AtelierPdfPaneList.ICONS.tag})),
+    ];
+  }
+  /** Les annotations de la portée : l'article ouvert, ou toute la bibliothèque. */
+  function inScope(): any[] {
+    if (scope !== "lib") return sorted();
+    return [...Object.entries(LIB || {}).filter(([r]) => r !== rel).flatMap(([, l]) => Array.isArray(l) ? l : []), ...PDF_ANNOTS];
+  }
+  function renderHead(){
+    const all = inScope(), shown = filtered(all).length;
+    where.querySelector("span").textContent = scope === "lib" ? "Toute la bibliothèque" : "Cet article";
+    cn.textContent = scope === "lib" && LIB === null ? "" : window.AtelierPdfPaneList.countText(shown, all.length);
+    funnel.setAttribute("aria-pressed", String(filter.on()));
+    funnel.disabled = !all.length && !filter.on();
+  }
+  where.onclick = () => {
+    const to = (next: "doc" | "lib") => () => {
+      scope = next;
+      try { localStorage.setItem("pdfv_pane_scope", scope); } catch(e){}
+      if (scope === "lib" && LIB === null) loadLib();
+      refresh();
     };
-    if (!zotero) mkAct("", a.kind === "text" ? "Modifier le texte" : a[memoField(a)] ? "Modifier la note" : "Ajouter une note",
-      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
-      () => startEdit(relX, a));
-    if (!(a.kind === "area" && !here)) mkAct("", "Envoyer au chat",
-      '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M14 8c0 3-2.7 5.2-6 5.2-.8 0-1.6-.1-2.3-.4L2.5 14l1-2.6C2.6 10.5 2 9.3 2 8c0-3 2.7-5.2 6-5.2S14 5 14 8z"/></svg>',
-      () => sendAnnot(a, null, relX));
-    if (a.kind !== "area" && a.kind !== "stamp") mkAct("", "Copier la citation et sa r\u00e9f\u00e9rence",
-      '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M10.8 5.2V3.6A1.6 1.6 0 0 0 9.2 2H3.6A1.6 1.6 0 0 0 2 3.6v5.6a1.6 1.6 0 0 0 1.6 1.6h1.6"/></svg>',
-      () => copyWithCitation(a, relX));
-    if (!zotero) mkAct("danger", "Supprimer",
-      '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6 4V2.6h4V4M4 4l.6 9.2h6.8L12 4M6.6 6.4v4.4M9.4 6.4v4.4"/></svg>',
-      () => removeAnnotIn(relX, a));
-    body.appendChild(foot);
-    it.appendChild(bar); it.appendChild(body);
-    it.onclick = () => gotoAnnot(relX, a);
-    return it;
+    AtelierPdfMenu.open(where, [{label: "Cet article", on: scope !== "lib", run: to("doc")}, {label: "Toute la bibliothèque", on: scope === "lib", run: to("lib")}], {label: "Portée"});
+  };
+  funnel.onclick = () => {
+    AtelierPdfMenu.open(funnel, () => {
+      const counts = new Map<string, number>();
+      for (const a of inScope()) for (const key of new Set(keysOf(a))) counts.set(key, (counts.get(key) || 0) + 1);
+      return filter.rows(choices(), counts, refresh);
+    }, {label: "Filtrer", side: "right"});
+  };
+  function stampOf(a){ return window.AtelierPdfTools ? window.AtelierPdfTools.stampById(a.stamp) : null; }
+  /** Une annotation, telle que la montre la liste (pdf_pane_list.ts). Hors de
+   *  l'article ouvert, une zone n'a pas de vignette : sa page n'est pas dessinée. */
+  function buildRow(a, relX: string){
+    const here = relX === rel, zotero = a.from === "zotero", agent = !zotero && isAgentAnnot(a), {ICONS} = window.AtelierPdfPaneList;
+    const own = a.kind === "note" || a.kind === "text", writing = isEditing(a, relX), stamp = a.kind === "stamp" ? stampOf(a) : null;
+    let image = "";
+    if (a.kind === "area" && here) {
+      image = thumbs.get(a.id) || areaDataUrl(a) || "";
+      if (image) thumbs.set(a.id, image);
+    }
+    const quote = a.kind === "note" ? a.note || a.text || "\u2026" : a.kind === "area" ? (image ? "" : "Zone") : a.text || (own ? "\u2026" : "");
+    const dot = document.createElement("span");
+    if (stamp) { dot.className = "pdf-stamp-dot"; dot.style.setProperty("--stamp", stamp.color); dot.innerHTML = window.AtelierPdfTools.stampIcon(stamp.id, 10); }
+    const memo = !own && a.memo && !(writing && editing.field !== "reply");
+    const source = [
+      ...(agent ? [{text: agentName(a)}] : zotero ? [{text: "Zotero", title: "Fait dans Zotero : il se modifie dans Zotero"}] : []),
+      ...(scope === "lib" ? [{text: pageRef(a)}] : []),
+      ...(["codes", "suggested"] as const).flatMap(key => codeIds(a, key).map(id => codeById(id)).filter(Boolean)
+        .map(code => ({text: code.name + (key === "codes" ? "" : " (proposé)"), title: code.path + (key === "codes" ? "" : " · proposé par Claude"), cls: "code-tag"}))),
+    ];
+    return window.AtelierPdfPaneList.rowOf({
+      id: String(a.id), active: here && String(a.id) === ACTIVE_ANNOT, source,
+      tint: inkOf(a),
+      stamp: stamp ? {dot, label: stamp.label} : undefined, image, own, quote: own && writing ? "" : quote,
+      notes: [...(a.note && a.kind !== "note" ? [{text: a.note}] : []), ...(memo ? [{text: a.memo, ...(agent ? {} : {title: "Modifier la note", edit: () => startEdit(relX, a)})}] : [])],
+      talk: agent && Array.isArray(a.thread) ? a.thread.map(m => ({who: m.by === "user" ? "Toi" : m.author || agentName(a), text: m.text || ""})) : [],
+      field: writing ? memoEditor(a, relX) : undefined,
+      acts: [
+        ...(zotero ? [] : [agent && here ? {label: "Répondre à " + agentName(a), icon: ICONS.reply, run: () => startEdit(relX, a, "reply")}
+          : {label: a.kind === "text" ? "Modifier le texte" : a[memoField(a)] ? "Modifier la note" : "Ajouter une note", icon: ICONS.note, run: () => startEdit(relX, a)}]),
+        ...(a.kind === "area" && !here ? [] : [{label: "Joindre au chat", icon: ICONS.chat, run: () => sendAnnot(a, null, relX)}]),
+        ...(a.kind === "area" || a.kind === "stamp" ? [] : [{label: "Copier avec la référence", icon: ICONS.copy, run: () => copyWithCitation(a, relX, () => notify("Copié"))}]),
+        ...(zotero ? [] : [{label: "Supprimer", icon: ICONS.trash, danger: true, run: () => removeAnnotIn(relX, a)}]),
+      ],
+      open: () => gotoAnnot(relX, a),
+    });
   }
   // ---- « Note » modifiable sur place ----
   // Le champ édité est `memo` (la note personnelle de la bulle, jamais envoyée
@@ -1928,32 +1885,34 @@ const annPane = (function(){
   // Pendant l'édition, les rafraîchissements venus d'ailleurs (saveAnnots,
   // chargement de la bibliothèque) sont différés : reconstruire la liste
   // détruirait le champ et la saisie en cours.
-  let editing = null;          // {rel, id} de la rangée en édition
+  let editing = null;          // {rel, id, field} de la rangée en édition
   // une zone de texte édite son propre texte (celui qui est sur la page)
   function memoField(a: { kind: string; }){ return a.kind === "note" ? "note" : a.kind === "text" ? "text" : "memo"; }
   function isEditing(a, relX){
     return !!editing && editing.rel === (relX || rel) && String(editing.id) === String(a.id);
   }
-  function startEdit(relX, a){
-    editing = { rel: relX || rel, id: a.id };
+  function startEdit(relX, a, field = memoField(a)){
+    editing = { rel: relX || rel, id: a.id, field };
     render();
   }
   function memoEditor(a: {kind:string;[x:string]:string}, relX){
-    const field = memoField(a);
+    const field: string = editing.field;
     const ta = document.createElement("textarea");
     ta.className = "memo-edit";
     ta.rows = 1;
     ta.value = a[field] || "";
-    ta.placeholder = field === "memo" ? "Note (jamais envoyée au chat)" : field === "text" ? "Texte…" : "Note…";
-    ta.setAttribute("aria-label", "Note");
+    ta.placeholder = field === "reply" ? "Répondre à " + agentName(a) + "…" : field === "memo" ? "Note (jamais envoyée au chat)" : field === "text" ? "Texte…" : "Note…";
+    ta.setAttribute("aria-label", field === "reply" ? "Réponse" : "Note");
     const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(160, ta.scrollHeight) + "px"; };
     let done = false;
-    const finish = (save: boolean) => {
+    const finish = (save: boolean, kept = false) => {
       if (done) return;
       done = true;
       editing = null;
-      if (save) commitMemo(relX, a, field, ta.value);
+      if (save && field === "reply") void answerAgent(a, ta.value.trim());
+      else if (save) commitMemo(relX, a, field, ta.value);
       render();
+      if (kept) rowOf(a.id)?.focus({preventScroll: true});
     };
     ta.oninput = fit;
     ta.onclick = (e) => e.stopPropagation();
@@ -1961,10 +1920,11 @@ const annPane = (function(){
     // Entrée enregistre, Maj+Entrée va à la ligne, Échap annule.
     ta.onkeydown = (e) => {
       e.stopPropagation();
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(true); }
-      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(true, true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false, true); }
     };
-    ta.onblur = () => finish(true);
+    // une réponse part sur Entrée, jamais en quittant le champ
+    ta.onblur = () => finish(field !== "reply");
     requestAnimationFrame(() => {
       fit();
       // Déjà dans le champ (frappe rapide, sélection faite) : ne pas
@@ -1974,6 +1934,22 @@ const annPane = (function(){
       ta.setSelectionRange(ta.value.length, ta.value.length);
     });
     return ta;
+  }
+  /** Répond sous la note d'un agent : la réponse est gardée ici, puis part au chat. */
+  async function answerAgent(a, words: string){
+    if (!words) return;
+    const now = Date.now(), message = {id: "m" + now, by: "user", author: "Toi", text: words, at: now};
+    a.thread = [...(Array.isArray(a.thread) ? a.thread : []), message];
+    render();
+    if (!await saveAnnots(false)) {
+      a.thread = a.thread.filter(m => m !== message);
+      annotsPutBack();
+      annotStatus("Réponse non enregistrée. Réessaie.");
+      refresh();
+      return;
+    }
+    try { await attachPdfChatPayload({type: "atelier-add-to-chat", text: agentReplyMessage(a, words), direct: true}); }
+    catch { annotStatus("Réponse gardée ici, mais pas envoyée au chat."); }
   }
   function commitMemo(relX: string, a, field: string, value: string){
     const before = a[field] || "";
@@ -2050,18 +2026,23 @@ const annPane = (function(){
   function renderDoc(){
     const all = sorted();
     const shown = filtered(all);
-    cn.textContent = shown.length + (only || onlyStamp || onlyCode ? " / " + all.length : "");
     if (!shown.length) {
       const e = document.createElement("div");
       e.className = "empty";
-      e.textContent = onlyCode ? "Aucun passage avec ce code."
-        : onlyStamp ? "Aucun tampon de ce type."
-        : only ? "Aucune annotation de cette couleur."
-        : "Aucune annotation. S\u00e9lectionne du texte et choisis une couleur.";
+      e.textContent = filter.on() ? "Rien avec ce filtre." : "Aucune annotation. S\u00e9lectionne du texte et choisis une couleur.";
       list.appendChild(e);
       return;
     }
-    for (const a of shown) list.appendChild(buildRow(a, rel));
+    let page = 0;
+    for (const a of shown) {
+      if (+a.page !== page) {
+        page = +a.page;
+        const title = document.createElement("div");
+        title.className = "pg-t"; title.textContent = "Page " + page; title.setAttribute("role", "presentation");
+        list.appendChild(title);
+      }
+      list.appendChild(buildRow(a, rel));
+    }
   }
   function renderLib(){
     if (LIB === null) {
@@ -2077,11 +2058,10 @@ const annPane = (function(){
         .sort((a, b) => (+a.page - +b.page) || 0)) }))
       .filter(e => e.rows.length)
       .sort((x, y) => (Number(y.rel === rel) - Number(x.rel === rel)) || (maxTs(y.rows) - maxTs(x.rows)));
-    cn.textContent = String(arts.reduce((s, e) => s + e.rows.length, 0));
     if (!arts.length) {
       const e = document.createElement("div");
       e.className = "empty";
-      e.textContent = "Aucune annotation dans la biblioth\u00e8que.";
+      e.textContent = filter.on() ? "Rien avec ce filtre." : "Aucune annotation dans la biblioth\u00e8que.";
       list.appendChild(e);
       return;
     }
@@ -2137,12 +2117,19 @@ const annPane = (function(){
     const here = window.AtelierPdfOutline.sectionAt(tocItems, {page: place.page, y: place.y + (pg ? 64 / pg.offsetHeight : 0)});
     [...tocBox.children].forEach((row, i) => {
       if (i === here === row.hasAttribute("aria-current")) return;
-      if (i === here) { row.setAttribute("aria-current", "true"); row.scrollIntoView({block: "nearest"}); }
+      if (i === here) { row.setAttribute("aria-current", "true"); window.AtelierPdfPaneList.reveal(tocBox, row as HTMLElement); }
       else row.removeAttribute("aria-current");
     });
+    if (!tocBox.contains(document.activeElement)) tocRows.settle();
   }
-  let tocFrame = 0;
-  window.addEventListener("scroll", () => { tocFrame ||= requestAnimationFrame(() => { tocFrame = 0; followToc(); }); }, {passive: true});
+  const tocRows = window.AtelierPdfPaneList.arrows(tocBox, ".toc-it:not(:disabled)");
+  // le plan et les pages suivent la lecture dix fois par seconde au plus, et seulement s'il se voit
+  let tocWait = 0;
+  window.addEventListener("scroll", () => {
+    if (pane.style.display !== "flex" || view !== "toc" && view !== "pages") return;
+    if (view === "pages") sheets.rest();
+    tocWait ||= window.setTimeout(() => { tocWait = 0; if (view === "pages") sheets.follow(); else followToc(); }, 100);
+  }, {passive: true});
   async function buildToc(pdf){
     let items = [];
     try {
@@ -2154,6 +2141,7 @@ const annPane = (function(){
     if (!items.some(it => it.target)) items = await printedOutline(pdf);
     return items;
   }
+  window.__pdfOutline = buildToc;   // le mode lecture y prend ses intertitres
   function renderToc(){
     tocBox.innerHTML = "";
     if (tocItems === null) {
@@ -2174,7 +2162,8 @@ const annPane = (function(){
       b.className = "toc-it" + (it.depth ? "" : " toc-top");
       b.style.paddingLeft = (8 + Math.min(it.depth, 3) * 12) + "px";
       const t = document.createElement("span");
-      t.className = "toc-t"; t.textContent = it.title;
+      // le numéro d'une section garde sa distance
+      t.className = "toc-t"; t.textContent = t.title = it.title.replace(/^([\d.]+) +/, "$1\u2002");
       b.appendChild(t);
       if (it.target) {
         const n = document.createElement("span");
@@ -2205,15 +2194,12 @@ const annPane = (function(){
   let openCode: string = null, cvSearch = "", cvError = "", cvConfirm: string = null;
   let cvDraft: {mode: "new"|"rename"; id: string|null} = null;
   const CV_ICON = {
-    back: '<path d="M10 3L5.5 8 10 13"/>',
-    more: '<circle cx="3.5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="12.5" cy="8" r=".9"/>',
-    plus: '<path d="M8 3v10M3 8h10"/>',
-    chat: '<path d="M14 8c0 3-2.7 5.2-6 5.2-.8 0-1.6-.1-2.3-.4L2.5 14l1-2.6C2.6 10.5 2 9.3 2 8c0-3 2.7-5.2 6-5.2S14 5 14 8z"/>',
-    check: '<path d="m3.5 8.5 3 3 6-7"/>',
-    cross: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',
+    back: '<path d="m15 18-6-6 6-6"/>',
+    more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2"/>',
+    plus: '<path d="M5 12h14M12 5v14"/>',
   };
   function cvSvg(k: keyof typeof CV_ICON){
-    return '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + CV_ICON[k] + '</svg>';
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + CV_ICON[k] + '</svg>';
   }
   const cvPl = (n: number, w: string) => n + " " + w + (n > 1 ? "s" : "");
   function cvEl(tag: string, cls: string, text?: string){
@@ -2228,11 +2214,9 @@ const annPane = (function(){
     b.onclick = (e) => { e.stopPropagation(); fn(e); };
     return b;
   }
-  function cvTextBtn(label: string, fn: () => void, cls = "", icon?: keyof typeof CV_ICON){
-    const b = cvEl("button", "cv-tbtn" + (cls ? " " + cls : "")) as HTMLButtonElement;
+  function cvTextBtn(label: string, fn: () => void, cls = ""){
+    const b = cvEl("button", "cv-tbtn" + (cls ? " " + cls : ""), label) as HTMLButtonElement;
     b.type = "button";
-    if (icon) b.innerHTML = cvSvg(icon);
-    b.appendChild(document.createTextNode(label));
     b.onclick = (e) => { e.stopPropagation(); fn(); };
     return b;
   }
@@ -2298,7 +2282,9 @@ const annPane = (function(){
     if (openCode && !code) openCode = null;
     codesBox.replaceChildren();
     if (code) renderCodeDetail(code); else renderCodeTree();
+    codeRows.settle();
   }
+  const codeRows = window.AtelierPdfPaneList.arrows(codesBox, ".cv-open,.it");
   function cvDraftInput(depth: number){
     const d = cvDraft;
     const inp = cvEl("input", "cv-input") as HTMLInputElement;
@@ -2358,10 +2344,10 @@ const annPane = (function(){
       const {kept, pending} = cvPassages(lib, cvFamily(c.id));
       const depth = needle ? 0 : c.depth;
       if (cvDraft && cvDraft.mode === "rename" && cvDraft.id === c.id) { body.appendChild(cvDraftInput(depth)); continue; }
-      const row = cvEl("div", "cv-row");
-      row.style.paddingLeft = (depth * 12) + "px";
+      const row = cvEl("div", "cv-row" + (depth ? "" : " top"));
       const open = cvEl("button", "cv-open") as HTMLButtonElement;
       open.type = "button";
+      open.style.paddingLeft = 8 + depth * 12 + "px";
       open.title = c.memo ? c.path + "\n" + c.memo : c.path;
       open.appendChild(cvEl("span", "cv-name", needle ? c.path : c.name));
       if (pending.length) {
@@ -2375,12 +2361,11 @@ const annPane = (function(){
       open.onclick = () => { openCode = c.id; cvError = ""; renderCodes(); };
       row.appendChild(open);
       row.appendChild(cvIconBtn("more", "Actions du code", (e) => {
-        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        openActionMenu(r.right - 180, r.bottom, [
+        AtelierPdfMenu.open(e.currentTarget as HTMLElement, [
           {label: "Renommer", run: () => { cvDraft = {mode: "rename", id: c.id}; renderCodes(); }},
           {label: "Nouveau sous-code", run: () => { cvDraft = {mode: "new", id: c.id}; renderCodes(); }},
           {label: "Supprimer", danger: true, sep: true, run: () => { cvConfirm = c.id; renderCodes(); }},
-        ]);
+        ], {label: "Actions du code", side: "right"});
       }, "cv-more"));
       body.appendChild(row);
       if (cvConfirm === c.id) {
@@ -2420,40 +2405,27 @@ const annPane = (function(){
     return x.a.note ? head + body + "\nCommentaire : " + x.a.note : head + body;
   }
   function cvPassageRow(code: Code, x: CvPassage, pending: boolean){
-    const it = cvEl("div", "it cv-it" + (pending ? " is-pending" : "") + (x.rel === rel ? "" : " lib-row"));
-    const bar = cvEl("span", "bar");
-    const body = cvEl("div", "");
-    const q = cvEl("div", "q");
-    q.appendChild(cvEl("span", "oq", "« "));
-    q.appendChild(document.createTextNode(String(x.a.text || "").replace(/\s+/g, " ").trim() || "…"));
-    q.appendChild(cvEl("span", "oq", " »"));
-    body.appendChild(q);
-    if (x.a.memo) body.appendChild(cvEl("div", "note", x.a.memo));
-    const foot = cvEl("div", "foot");
-    foot.appendChild(cvEl("span", "pg", (pending ? citeRefFor(x.rel) + ", " : "") + pageRef(x.a)));
-    const subs = x.ids.filter(id => id !== code.id).map(id => codeById(id)?.name).filter(Boolean);
-    for (const name of subs) foot.appendChild(cvEl("span", "code-tag", name));
-    foot.appendChild(cvEl("span", "sp"));
-    const act = (k: keyof typeof CV_ICON, title: string, fn: () => void, cls = "") => {
-      const b = cvEl("button", "act" + (cls ? " " + cls : "")) as HTMLButtonElement;
-      b.type = "button"; b.title = title; b.setAttribute("aria-label", title); b.innerHTML = cvSvg(k);
-      b.onclick = (e) => { e.stopPropagation(); fn(); };
-      foot.appendChild(b);
-    };
-    if (!pending) {
-      if (x.a.kind !== "area" || x.rel === rel) act("chat", "Envoyer au chat", () => sendAnnot(x.a, null, x.rel));
-      act("cross", "Retirer ce code du passage", () => cvChange(x, "remove"), "danger");
-    }
-    body.appendChild(foot);
+    const {ICONS, rowOf} = window.AtelierPdfPaneList;
+    const subs = x.ids.filter(id => id !== code.id).map(id => codeById(id)).filter(Boolean);
+    const row = rowOf({
+      id: String(x.a.id), tint: "var(--text-muted,var(--muted))", quote: x.a.text || (x.a.kind === "area" ? "Zone" : "\u2026"),
+      active: x.rel === rel && String(x.a.id) === ACTIVE_ANNOT, notes: x.a.memo ? [{text: x.a.memo}] : [],
+      source: [{text: (pending ? citeRefFor(x.rel) + ", " : "") + pageRef(x.a)}, ...subs.map(sub => ({text: sub.name, title: sub.path, cls: "code-tag"}))],
+      acts: pending ? [] : [
+        ...(x.a.kind !== "area" || x.rel === rel ? [{label: "Joindre au chat", icon: ICONS.chat, run: () => sendAnnot(x.a, null, x.rel)}] : []),
+        {label: "Retirer ce code du passage", icon: ICONS.remove, danger: true, run: () => cvChange(x, "remove")},
+      ],
+      open: () => gotoAnnot(x.rel, x.a),
+    });
+    row.classList.add("cv-it");
     if (pending) {
+      row.classList.add("is-pending");
       const decide = cvEl("div", "cv-decide");
-      decide.appendChild(cvTextBtn("Refuser", () => cvChange(x, "reject"), "", "cross"));
-      decide.appendChild(cvTextBtn("Garder", () => cvChange(x, "keep"), "primary", "check"));
-      body.appendChild(decide);
+      decide.appendChild(cvTextBtn("Garder", () => cvChange(x, "keep"), "primary"));
+      decide.appendChild(cvTextBtn("Refuser", () => cvChange(x, "reject")));
+      row.appendChild(decide);
     }
-    it.appendChild(bar); it.appendChild(body);
-    it.onclick = () => gotoAnnot(x.rel, x.a);
-    return it;
+    return row;
   }
   function renderCodeDetail(code: Code){
     const {kept, pending} = cvPassages(cvLib(), cvFamily(code.id));
@@ -2488,13 +2460,12 @@ const annPane = (function(){
         await attachPdfChatPayload({type: "atelier-add-to-chat", text});
         notify("Passages ajoutés au chat");
       } catch(e) { cvError = "Envoi impossible : " + String(e && e.message || e).slice(0, 90); renderCodes(); }
-    }, "", "chat");
+    });
     const copy = cvTextBtn("Copier avec citations", () => {
       const lines = kept.map(x => "« " + String(x.a.text || "").replace(/\s+/g, " ").trim() + " » ("
         + citeRefFor(x.rel) + ", " + pageRef(x.a) + ")");
       const out = [code.path, "", ...lines].join("\n");
-      const ok = () => { copy.classList.add("ok"); setTimeout(() => copy.classList.remove("ok"), 1200); };
-      navigator.clipboard?.writeText(out).then(ok).catch(() => {});
+      navigator.clipboard?.writeText(out).then(() => notify("Copié")).catch(() => {});
     });
     send.disabled = copy.disabled = !kept.length;
     acts.appendChild(send); acts.appendChild(copy);
@@ -2521,134 +2492,97 @@ const annPane = (function(){
     }
   }
   function showView(next: string){
-    view = next === "toc" && tocBox ? "toc" : next === "codes" && codesBox ? "codes" : "ann";
-    tabs.forEach(t => { const on = t.dataset.v === view; t.classList.toggle("on", on); t.setAttribute("aria-selected", String(on)); });
+    view = next === "toc" && tocBox ? "toc" : next === "codes" && codesBox ? "codes" : next === "pages" && sheets ? "pages" : "ann";
+    tabs.forEach(t => { const on = t.dataset.v === view; t.classList.toggle("on", on); t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; });
     pane.classList.toggle("toc-on", view === "toc");
     pane.classList.toggle("tex-notes", Boolean(window.__texNotes || window.__pdfComments) && view === "ann");
     pane.classList.toggle("codes-on", view === "codes");
+    pane.classList.toggle("pages-on", view === "pages");
     if (view === "codes") openCodes();
+    if (view === "pages") { sheets.show(); return; }
+    sheets?.hide();
     if (view === "toc") loadToc(); else refresh();
   }
   tabs.forEach(t => t.onclick = () => showView(t.dataset.v));
+  pane.querySelector(".tabs").addEventListener("keydown", (event: KeyboardEvent) => {
+    const at = tabs.indexOf(event.target as HTMLButtonElement), to = ({ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1} as Record<string, number>)[event.key];
+    if (to === undefined) return;
+    event.preventDefault(); event.stopPropagation();
+    const tab = tabs[(to + tabs.length) % tabs.length];
+    showView(tab.dataset.v); tab.focus({preventScroll: true});
+  });
   // un PDF rechargé (compilation LaTeX) périme son plan
   window.addEventListener("pdf-document-changed", () => { tocItems = null; tocFor = null; if (view === "toc" && pane.style.display === "flex") loadToc(); });
+  // ---- onglet « Pages » : les pages en petit, la page lue cerclée (pdf_thumbs.ts)
+  const inkOf = a => a.kind === "stamp" ? window.AtelierPdfTools.stampById(a.stamp).color : a.kind === "text" && a.from !== "zotero" || a.kind === "code"
+    ? "var(--text-muted,var(--muted))" : "note-c-" + window.AtelierAnnotationUI.noteColorName(HL_COLORS[tintOf(a)]);
+  const pagesBox = pane.querySelector<HTMLDivElement>(".pages");
+  const sheets = pagesBox && window.AtelierPdfThumbs.createThumbs(pagesBox, {
+    scheduler: pdfRenderScheduler, sheets: () => [...document.querySelectorAll<HTMLElement>("#pages .pg")],
+    page: n => __readingPdf.getPage(n), params: pdfAnnotationParams, cancelled: isRenderCancel,
+    // la page que dit le pied ; sans pied (mode lecture, lecteur seul dans sa fenêtre), celle qu'on lit
+    current: () => !window.__readingMode?.isOn() && window.__pdfCurrentPage?.() || readingPlace()?.page || 1,
+    marks: n => [...PDF_ANNOTS, ...ZOTERO_ANNOTS].map(a => window.AtelierPdfThumbs.markOf(+a.page === n && !a.rects?.length && a.pin ? [a.pin] : rectsOn(a, n), inkOf(a))).filter(Boolean),
+    open: n => void jumpTo({page: n, y: 0}),
+    reveal: window.AtelierPdfPaneList.reveal, arrows: window.AtelierPdfPaneList.arrows,
+  });
+  window.addEventListener("pdf-document-changed", () => sheets?.reset());
   function render(){
     if (pane.style.display !== "flex") return;
+    if (view === "pages") { sheets.marks(); return; }
     if (view === "codes") { if (!cvTyping()) renderCodes(); return; }
     // onglet PDF d'un studio LaTeX : la colonne commune (notes .tex + PDF)
     const column = window.__texNotes || window.__pdfComments;
     pane.classList.toggle("tex-notes", Boolean(column) && view === "ann");
     pane.classList.toggle("pdf-comments-on", Boolean(window.__pdfComments) && view === "ann");
     if (column && view === "ann") { column.render(pane, list, cn); return; }
-    filters.innerHTML = "";
-    HL_COLORS.forEach(c => {
-      const d = document.createElement("span");
-      d.className = "fdot" + (only === c ? " on" : "");
-      d.style.backgroundColor = c.replace(",.40", ",.85");  // couleur seule : la cible de 24 px garde son background-clip
-      d.title = "N'afficher que cette couleur";
-      d.onclick = () => { only = (only === c) ? null : c; onlyStamp = null; onlyCode = null; refresh(); };
-      filters.appendChild(d);
-    });
-    // tampons : un filtre par sens, à la suite des teintes
-    if (window.AtelierPdfTools) {
-      const sep = document.createElement("span");
-      sep.className = "fsep";
-      filters.appendChild(sep);
-      for (const st of window.AtelierPdfTools.STAMPS) {
-        const d = document.createElement("span");
-        d.className = "fstamp pdf-stamp-dot" + (onlyStamp === st.id ? " on" : "");
-        d.style.setProperty("--stamp", st.color);
-        d.innerHTML = window.AtelierPdfTools.stampIcon(st.id, 10);
-        d.title = "N'afficher que les tampons « " + st.label + " »";
-        d.onclick = () => { onlyStamp = (onlyStamp === st.id) ? null : st.id; only = null; onlyCode = null; refresh(); };
-        filters.appendChild(d);
-      }
-    }
-    // codes : une pastille par code posé dans la portée (article ou bibliothèque)
-    const used = new Set<string>();
-    const scan = (l) => { if (Array.isArray(l)) for (const a of l)
-      for (const id of [...codeIds(a, "codes"), ...codeIds(a, "suggested")]) used.add(id); };
-    scan(PDF_ANNOTS);
-    if (scope === "lib" && LIB) Object.values(LIB).forEach(scan);
-    const shownCodes = CODEBOOK.filter((c) => used.has(c.id) || c.id === onlyCode);
-    if (onlyCode && !codeById(onlyCode)) onlyCode = null;
-    if (shownCodes.length) {
-      const sep = document.createElement("span");
-      sep.className = "fsep";
-      filters.appendChild(sep);
-      for (const c of shownCodes) {
-        const d = document.createElement("span");
-        d.className = "fcode" + (onlyCode === c.id ? " on" : "");
-        d.textContent = c.name;
-        d.title = "N'afficher que le code « " + c.path + " » (sous-codes compris)";
-        d.onclick = () => { onlyCode = (onlyCode === c.id) ? null : c.id; only = null; onlyStamp = null; refresh(); };
-        filters.appendChild(d);
-      }
-    }
-    pane.querySelectorAll<HTMLButtonElement>(".scope button").forEach(b => b.classList.toggle("on", b.dataset.s === scope));
+    renderHead();
+    // la place, et la rangée du clavier, survivent au rendu
+    const top = list.scrollTop, held = list.contains(document.activeElement) ? document.activeElement.closest<HTMLElement>("[data-aid]")?.dataset.aid : null;
     list.innerHTML = "";
     if (scope === "lib") renderLib(); else renderDoc();
+    list.scrollTop = top;
+    const row = held && rowOf(held);
+    if (row && !editing) row.focus({preventScroll: true});
+    rows.settle(row || null);
   }
-  pane.querySelectorAll<HTMLButtonElement>(".scope button").forEach(b => b.onclick = () => {
-    scope = b.dataset.s === "lib" ? "lib" : "doc";
-    try { localStorage.setItem("pdfv_pane_scope", scope); } catch(e){}
-    if (scope === "lib" && LIB === null) loadLib();
-    refresh();
-  });
-  function toggle(){
-    const on = pane.style.display !== "flex";
-    pane.style.display = on ? "flex" : "none";
-    document.body.classList.toggle("pane-on", on);
-    if (on) {
-      // de quel article parle-t-on : le titre porté par l'entête du lecteur
-      // Dans l'app, l'en-tête d'onglet affiche déjà auteur · année : le
-      // sous-titre ne sert qu'en fenêtre autonome (pas de redondance).
-      if (window.self !== window.top) {
-        doc.style.display = "none";
-      } else {
-        const fn = document.getElementById("fname");
-        const title = (fn && (fn.title || fn.textContent) || "").trim();
-        doc.textContent = title && title !== "PDF" ? title : citeRef();
-        doc.title = doc.textContent;
-      }
-      applyNarrow();   // pose --pane-pad dès l'ouverture, pas seulement au drag
-      if (view === "codes") openCodes();
-      if (view === "toc") loadToc(); else refresh();
+  const rows = window.AtelierPdfPaneList.arrows(list, ".it,.art");
+  function rowOf(id: unknown){ return [...list.querySelectorAll<HTMLElement>(".it")].find(row => row.dataset.aid === String(id)); }
+  // choisie sur la page ou dans la liste : la rangée s'allume et se met en vue
+  document.addEventListener("pdf-annot-active", event => {
+    if (view !== "ann") return;
+    const id = (event as CustomEvent).detail;
+    for (const row of list.querySelectorAll<HTMLElement>(".it")) {
+      const on = row.dataset.aid === id;
+      row.classList.toggle("on", on);
+      if (!on) { row.removeAttribute("aria-current"); continue; }
+      row.setAttribute("aria-current", "true");
+      window.AtelierPdfPaneList.reveal(list, row);
     }
-  }
-  // largeur ajustable, retenue d'une session à l'autre
-  const stored = parseInt(localStorage.getItem(PANE_KEY) || "", 10);
-  if (stored > 0) pane.style.width = Math.max(190, Math.min(520, stored)) + "px";
-  applyNarrow();
-  function applyNarrow(){
-    document.body.classList.toggle("pane-narrow", pane.offsetWidth < 240);
-    // le décalage des pages suit la largeur réelle de la colonne
-    document.documentElement.style.setProperty("--pane-pad", (pane.offsetWidth + 16) + "px");
-    // le volet démarre sous l'entête collante, dont la hauteur dépend du mode
-    // (autonome ou barre compacte embarquée)
-    const head = document.querySelector("header");
-    document.documentElement.style.setProperty("--pane-top", (head ? head.offsetHeight : 0) + "px");
-  }
-  window.addEventListener("resize", () => { if (document.body.classList.contains("pane-on")) applyNarrow(); });
-  const grip = pane.querySelector<HTMLDivElement>(".grip");
-  if (grip) grip.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    document.body.classList.add("pane-resizing");
-    const move = (ev: { clientX: number; }) => {
-      const w = Math.max(190, Math.min(520, window.innerWidth - ev.clientX));
-      pane.style.width = w + "px";
-      applyNarrow();
-    };
-    const up = () => {
-      document.removeEventListener("mousemove", move);
-      document.removeEventListener("mouseup", up);
-      document.body.classList.remove("pane-resizing");
-      try { localStorage.setItem(PANE_KEY, String(pane.offsetWidth)); } catch(e){}
-    };
-    document.addEventListener("mousemove", move);
-    document.addEventListener("mouseup", up);
   });
-  pane.querySelector<HTMLButtonElement>(".pclose").onclick = toggle;
+  document.addEventListener("pdf-pane", event => { if (!(event as CustomEvent).detail) sheets?.hide(); });
+  /** `byKeys` : ouvert au clavier, il le prend. */
+  function toggle(byKeys = false){
+    if (pane.style.display === "flex") { paneFrame.close(); return; }
+    paneFrame.open();
+    showView(view);
+    if (byKeys) tabs.find(tab => tab.dataset.v === view)?.focus({preventScroll: true});
+    const chosen = list.querySelector<HTMLElement>("[aria-current]");
+    if (chosen) window.AtelierPdfPaneList.reveal(list, chosen);
+    void settlePage();
+  }
+  /** Volet posé sur la page : elle glisse pour montrer la colonne de
+   *  l'annotation choisie, sinon la première colonne de la page qu'on lit. */
+  async function settlePage(){
+    if (!paneFrame.over() || window.__readingMode?.isOn()) return;
+    const chosen = ACTIVE_ANNOT && sorted().find(a => String(a.id) === ACTIVE_ANNOT);
+    if (chosen) { await showAnnot(chosen); return; }
+    const place = readingPlace(), page = place && pdfPageOf(place.page);
+    if (!page) return;
+    const left = await columnSpot(place.page, page, null);
+    if (paneFrame.over()) paneFrame.glide({left});
+  }
+  pane.querySelector<HTMLButtonElement>(".pclose").onclick = () => toggle();
   // bouton « Annotations » de la barre du haut de l'app : ouvre ou ferme ce
   // panneau (le seul panneau d'annotations), éventuellement sur un onglet
   function fromHost(next?: string){
@@ -2657,41 +2591,62 @@ const annPane = (function(){
     if (!on) toggle();
     if (next) showView(next);
   }
-  return { refresh, toggle, fromHost, consumed(relX: string|number, id: string){
+  return { refresh, toggle, step, fromHost, consumed(relX: string|number, id: string){
     if(LIB && Array.isArray(LIB[relX])) LIB[relX] = LIB[relX].filter(a => String(a.id) !== id);
     refresh();
   } };
 })();
 
-// ---- confort sombre (inversion des pages) ---------------------------------
-// Seul le CANVAS de la page s'inverse : la couche texte, les surlignages
-// (.pdfhl), les zones et les commentaires gardent leurs couleurs. Choix retenu
-// dans localStorage ; sans choix, conserver les couleurs originales du PDF.
-(function(){
-  const btn = (document.getElementById("invBtn") as HTMLButtonElement);
-  if (!btn) return;
-  const KEY = "pdf_invert";
-  function stored(){
-    try { return localStorage.getItem(KEY); } catch(e){ return null; }
-  }
-  let on = stored() === "1";
-  function apply(){
-    document.body.classList.toggle("pdf-invert", on);
-    btn.setAttribute("aria-pressed", on ? "true" : "false");
-  }
-  apply();
-  btn.onclick = function(){
-    on = !on;
-    try { localStorage.setItem(KEY, on ? "1" : "0"); } catch(e){}
-    apply();
-  };
+// ---- papier de la page ----------------------------------------------------
+// Blanc, crème ou sombre, retenu d'une ouverture à l'autre. Seule l'image de la
+// page change (pdf_page.css) : texte, marques et zones captées gardent leurs couleurs.
+type PdfPaper = "white" | "cream" | "dark";
+const PAPER_KEY = "pdfv_paper";
+function savedPaper(): PdfPaper {
+  try {
+    const kept = localStorage.getItem(PAPER_KEY);
+    if (kept === "white" || kept === "cream" || kept === "dark") return kept;
+    if (localStorage.getItem("pdf_invert") === "1") return "dark";   // l'ancien « Confort sombre »
+  } catch(e){}
+  return "white";
+}
+let PAPER = savedPaper();
+function showPaper(paper: PdfPaper){
+  PAPER = document.body.dataset.paper = paper;
+  document.dispatchEvent(new CustomEvent("pdf-paper", {detail: paper}));
+}
+function setPaper(paper: PdfPaper){
+  try { localStorage.setItem(PAPER_KEY, paper); } catch(e){}
+  showPaper(paper);
+}
+document.body.dataset.paper = PAPER;
+// Choisi dans un autre lecteur ouvert : celui-ci suit.
+window.addEventListener("storage", e => { if (e.key === PAPER_KEY) showPaper(savedPaper()); });
 
-})();
+// ---- les menus de la barre (pdf_view.ts) ------------------------------------
+/** Ouvert à la souris, un menu rend ensuite le clavier à la page ; au clavier, à son bouton. */
+function barMenu(button: HTMLElement, label: string, width: number, parts: Parameters<typeof AtelierPdfMenu.open>[1]){
+  let menu: ReturnType<typeof AtelierPdfMenu.open> = null;
+  button.setAttribute("aria-haspopup", "menu"); button.setAttribute("aria-expanded", "false");
+  button.addEventListener("click", e => {
+    e.stopPropagation();
+    menu = AtelierPdfMenu.open(button, parts, {label, width, side: "right", closed: () => { menu = null; if (e.detail) button.blur(); }});
+  });
+  return () => menu?.redraw();
+}
+const redrawView = barMenu(document.getElementById("viewBtn"), "Affichage", 248, () => AtelierPdfView.page({
+  paper: PAPER, setPaper,
+  fit: PDF_FIT.now, setFit: fit => void PDF_FIT.choose(fit),
+  text: window.__readingMode.isOn() ? window.__readingMode.text() : null,
+  read: () => void (window.__readingMode.isOn() ? window.__readingMode.leave() : window.__readingMode.enter()),
+  stripes: SHOW_STRIPES, setStripes,
+}, () => redrawView()));
+PDF_FIT.changed = READ_VIEW.changed = redrawView;
 
 // ---- recherche dans le document (⌘F, pdf_find.ts) ---------------------------
 // Une page, ou la colonne de lecture (rang 0), porte ses résultats ; chacun se
 // dessine par ses cadres, au mot près. Hors de la couche texte, que le zoom
-// étire : leur filet garde son épaisseur.
+// étire : leur anneau garde son épaisseur.
 (function(){
   const bar = (document.getElementById("findBar") as HTMLDivElement);
   if (!bar) return;
@@ -2706,7 +2661,7 @@ const annPane = (function(){
   prev.setAttribute("aria-label", "Résultat précédent");
   bar.querySelector<HTMLButtonElement>(".fclose").setAttribute("aria-label", "Fermer la recherche");
   type Hit = {page: number; boxes: () => import("../pdf_page").PdfBox[]};
-  let hits = new Map<number, Hit[]>(), current: Hit | null = null, run = 0, timer: ReturnType<typeof setTimeout> | number = 0;
+  let hits = new Map<number, Hit[]>(), current: Hit | null = null, counting = false, run = 0, timer: ReturnType<typeof setTimeout> | number = 0;
   // d'où l'on cherche : l'endroit lu, gardé tant qu'on ne fait que taper
   let origin: ReturnType<typeof readingPlace> = null, left = false;
   const isOpen = () => bar.style.display === "flex";
@@ -2739,7 +2694,9 @@ const annPane = (function(){
     let total = 0, before = 0;
     for (const [page, found] of hits) { total += found.length; if (current && page < current.page) before += found.length; }
     const rank = current ? before + hits.get(current.page).indexOf(current) + 1 : 0;
-    cnt.textContent = rank ? rank + "/" + total + (loading ? "…" : "") : loading ? "…" : "aucun";
+    // on compte encore : le nombre monte, sans points qui le feraient sauter à la fin
+    cnt.textContent = rank ? rank + "/" + total : loading ? "…" : "aucun";
+    counting = loading;
     next.disabled = prev.disabled = !rank;
   }
   /** Le premier cadre du résultat, à l'écran ; `null` si sa page n'y est pas. */
@@ -2770,7 +2727,7 @@ const annPane = (function(){
     if (!all.length) return;
     origin = null;
     show(all[(all.indexOf(current) + way + all.length) % all.length]);
-    count(cnt.textContent.endsWith("…"));
+    count(counting);
   }
   /** Les blocs de la colonne de lecture : leurs textes mis bout à bout. */
   function searchColumn(query: string){
@@ -2816,10 +2773,12 @@ const annPane = (function(){
       if (mine === run) { cnt.textContent = "Recherche indisponible"; console.warn("PDF search", error); }
     }
   }
-  function open(){
+  /** Ouverte au clavier depuis la barre, elle le lui rend ; sinon il revient à la page. */
+  let byKeys = false;
+  function open(keys = false){
     const chosen = hlText().replace(/\s+/g, " ").trim();
     if (chosen && chosen.length <= 120) input.value = chosen;
-    if (!isOpen()) { left = false; origin = null; }
+    if (!isOpen()) { left = false; origin = null; byKeys = keys; }
     bar.style.display = "flex";
     button.setAttribute("aria-expanded", "true");
     input.focus(); input.select();
@@ -2829,9 +2788,9 @@ const annPane = (function(){
     clear(); moved();
     bar.style.display = "none";
     button.setAttribute("aria-expanded", "false");
-    button.focus();
+    if (byKeys) button.focus(); else (document.activeElement as HTMLElement | null)?.blur();
   }
-  button.onclick = () => { if (isOpen()) close(); else open(); };
+  button.onclick = e => { if (isOpen()) close(); else open(e.detail === 0); };
   input.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 80); };
   input.onkeydown = (e) => {
     if (e.key !== "Enter") return;
@@ -3018,15 +2977,36 @@ function flashAnnotation(pg: Element | null, id: unknown){
     setTimeout(() => els.forEach(el => el.classList.remove("flash")), 1200);
   }, 250);
 }
-/** Montre une annotation, ou la place qu'elle avait : la page ne défile que si c'est hors de l'écran. */
-function showAnnot(a){
-  const pg = document.querySelector<HTMLElement>('.pg[data-page="' + a.page + '"]');
+/** L'annotation dont la fiche est ouverte, ou choisie dans le volet : sa pastille
+ *  et sa rangée s'allument ensemble (`pdf-annot-active`). */
+let ACTIVE_ANNOT: string | null = null;
+function setActiveAnnot(id: unknown){
+  const next = id == null ? null : String(id);
+  if (next === ACTIVE_ANNOT) return;
+  ACTIVE_ANNOT = next;
+  document.dispatchEvent(new CustomEvent("pdf-annot-active", {detail: next}));
+}
+/** Où mettre la gauche de la vue pour lire `rect` (parts de la page) dans sa
+ *  colonne ; sans `rect`, la première colonne de la page. */
+async function columnSpot(n: number, page: HTMLElement, rect: number[] | null){
+  const {aim, columnAt, firstColumn, withPins} = window.AtelierPdfPane, box = pdfScroller();
+  // une page scannée ou lente à lire ne retient pas le saut
+  const printed = await Promise.race([window.__pdfTextSearch.printed(n).catch(() => null), new Promise(done => setTimeout(done, 80, null))]) as any;
+  const size = printed?.viewport, lines = printed ? window.AtelierPdfPage.linesOf(printed) : [];
+  const span = (from: number, to: number) => ({x0: page.offsetLeft + from * page.offsetWidth, x1: page.offsetLeft + to * page.offsetWidth});
+  const column = printed && (rect ? columnAt(lines, size, rect) : firstColumn(lines, size)), text = column && span(column.x0, column.x1);
+  const passage = rect ? span(rect[0], rect[0] + (rect[2] || 0)) : text;
+  return passage ? aim(passage, text && withPins(text, span(0, 1)), {left: box.scrollLeft, width: paneFrame.view()}) : box.scrollLeft;
+}
+/** Montre une annotation, ou la place qu'elle avait : la page ne bouge que si
+ *  c'est hors de vue, sous le volet compris. */
+async function showAnnot(a){
+  const pg = pdfPageOf(+a.page);
   if (!pg || window.__readingMode?.isOn()) return;
-  const [x, y] = a.rects?.[0] || a.pin || [0, 0], box = pg.getBoundingClientRect();
-  const left = box.left + x * box.width, top = box.top + y * box.height;
-  const foot = document.querySelector<HTMLElement>(".pdf-foot")?.offsetHeight || 0;
-  const down = top < readingEdge() || top > innerHeight - foot - 24, across = left < 0 || left > innerWidth - 24;
-  if (down || across) scrollBy({top: down ? top - readingEdge() - 90 : 0, left: across ? left - 90 : 0, behavior: pdfScrollBehavior()});
+  const rect = a.rects?.[0] || a.pin || [0, 0, 0, 0], left = await columnSpot(+a.page, pg, rect);
+  const top = pg.getBoundingClientRect().top + rect[1] * pg.offsetHeight, foot = document.querySelector<HTMLElement>(".pdf-foot")?.offsetHeight || 0;
+  const away = top < readingEdge() || top > innerHeight - foot - 24;
+  paneFrame.glide({left, top: away ? pdfScroller().scrollTop + top - readingEdge() - 90 : undefined});
   flashAnnotation(pg, a.id);
 }
 // ---- annuler, refaire --------------------------------------------------------
@@ -3047,7 +3027,7 @@ function replay(way: "undo" | "redo"){
       void saveAnnots();
     }
     if (done || moved) redrawAllAnnots();
-    if (done) showAnnot(done.touched[0]);
+    if (done) void showAnnot(done.touched[0]);
   }).catch(error => notify("Annulation impossible : " + String(error?.message || error).slice(0, 90), "error"));
 }
 document.addEventListener("keydown", e => {
@@ -3288,26 +3268,27 @@ function drawAnnots(pgDiv: Element, n: number){
   // Notes (variante B, 2026-11-09) : voile franc + trait de la couleur de la
   // note, pastille numérotée dans la MARGE de la page — même dessin que la
   // vue scindée du studio LaTeX. Les pastilles d'une même marge s'écartent
-  // (24 px entre centres) sans bouger l'ancre du texte.
-  const notesUI = window.AtelierAnnotationUI;
-  const height = (pgDiv as HTMLElement).clientHeight || pgDiv.getBoundingClientRect().height || 1000;
+  // sans bouger l'ancre du texte. Le trait suit la ligne (`pdf_marks.ts`).
+  const notesUI = window.AtelierAnnotationUI, marks = window.AtelierPdfMarks;
+  const page = marks.page(pgDiv as HTMLElement);   // mesurée une fois, avant d'écrire
   const pins: Array<{a: any; rect: number[]; color: string; agent: boolean; title: string; label: string; cls: string; open(e: MouseEvent): void}> = [];
-  const veil = (rect: number[], color: string, cls: string, a: any) => {
-    const el = document.createElement("div");
-    el.className = cls + " note-c-" + color;
-    el.dataset.aid = String(a.id);
-    el.setAttribute("aria-hidden", "true");
-    el.style.left = rect[0] * 100 + "%"; el.style.top = rect[1] * 100 + "%";
-    el.style.width = rect[2] * 100 + "%"; el.style.height = rect[3] * 100 + "%";
-    pgDiv.appendChild(el);
+  const veils = (rects: number[][], color: string, cls: string, a: any) => {
+    for(const box of marks.place(rects, page)){
+      const el = document.createElement("div");
+      el.className = cls + " note-c-" + color + (marks.isActive(a.id) ? " is-active" : "");
+      el.dataset.aid = String(a.id);
+      el.setAttribute("aria-hidden", "true");
+      marks.lay(el, box);
+      pgDiv.appendChild(el);
+    }
   };
-  drawZoteroAnnots(pgDiv, n, pins);   // d'abord : dessous
+  drawZoteroAnnots(pgDiv, n, pins, page);   // d'abord : dessous
   for(const a of PDF_ANNOTS){
     const rects = rectsOn(a, n), own = +a.page === +n;
     if(!own && !rects.length) continue;
     if(a.kind === "comment" && rects.length){
       const color = notesUI.noteColorName(a.color);
-      for(const rect of rects) veil(rect, color, "pdfcomment-line", a);
+      veils(rects, color, "pdfcomment-line", a);
       if(own) pins.push({a, rect: a.rects[0], color, agent: isAgentAnnot(a), title: a.memo || a.note || "Ajouter une note",
         label: a.note ? " : " + a.note : "", cls: "pdfcomment",
         open: e => annotMenu(a, e.clientX, e.clientY)});
@@ -3315,25 +3296,20 @@ function drawAnnots(pgDiv: Element, n: number){
     }
     // une zone a son propre cadre (plus bas) : surtout pas de fond de surlignage.
     // Les annotations enregistrées mot par mot (avant 2026-09-19) se fondent
-    // au rendu : `aspect` = hauteur/largeur de la page, connue par le slot.
-    const pageAspect = (pgDiv as HTMLElement).offsetWidth > 0 ? (pgDiv as HTMLElement).offsetHeight / (pgDiv as HTMLElement).offsetWidth : 1;
+    // au rendu : `aspect` = hauteur/largeur de la page.
     if(a.kind === "stamp"){ drawStamp(pgDiv as HTMLElement, a); continue; }
     if(a.kind === "text"){ drawTextBox(pgDiv as HTMLElement, a); continue; }
-    const drawRects = a.kind === "area" ? [] : window.AtelierPdfSelection.mergeLineRects(rects, {aspect: pageAspect});
-    for(const rc of drawRects){
+    const drawRects = a.kind === "area" ? [] : window.AtelierPdfSelection.mergeLineRects(rects, {aspect: page.height / page.width});
+    for(const box of marks.place(drawRects, page)){
       const el = document.createElement("div");
       el.className = "pdfhl";
       el.dataset.aid = String(a.id);
-      el.style.left = (rc[0]*100)+"%"; el.style.top = (rc[1]*100)+"%";
-      el.style.width = (rc[2]*100)+"%"; el.style.height = (rc[3]*100)+"%";
-      const col = normalizeHighlightColor(a.color || "rgba(255,213,74,.4)");
-      const solid = col.replace(/,\s*\.?\d+\)/, ",.95)");
-      if(a.kind === "ul"){ el.style.background = "transparent"; el.style.borderBottom = "2px solid " + solid; }
-      else if(a.kind === "st"){ el.style.background = "linear-gradient(transparent 46%," + solid + " 46%," + solid + " 58%,transparent 58%)"; }
-      else if(a.kind === "note"){ el.style.background = "transparent"; }
-      else if(a.kind === "code"){ el.classList.add("pdfcode"); el.classList.toggle("is-suggested", !codeIds(a, "codes").length); }
-      // surlignage : voile + trait à l'encre de sa teinte (plus visible, 2026-11-09)
-      else { el.style.background = col; el.classList.add("is-inked", "note-c-" + notesUI.noteColorName(col)); }
+      // voile et trait, trait dessous, trait au milieu, ou rien : `pdf_marks.css`
+      el.dataset.k = a.kind || "hl";
+      marks.lay(el, box);
+      if(a.kind === "code"){ el.classList.add("pdfcode"); el.classList.toggle("is-suggested", !codeIds(a, "codes").length); }
+      else el.classList.add("note-c-" + notesUI.noteColorName(normalizeHighlightColor(a.color)));
+      if(marks.isActive(a.id)) el.classList.add("is-active");
       if(a.note) el.title = a.note;
       else if(a.kind === "code") el.title = codeNames(a);
       el.onclick = (e) => {
@@ -3392,11 +3368,11 @@ function drawAnnots(pgDiv: Element, n: number){
   }
   // notes venues du .tex (onglet PDF d'un studio LaTeX) : même dessin
   for(const extra of (window.__texNoteMarks ? window.__texNoteMarks(n) : [])){
-    for(const rect of extra.rects) veil(rect, extra.color, "atelier-note-veil", extra);
+    veils(extra.rects, extra.color, "atelier-note-veil", extra);
     pins.push({a: extra, rect: extra.rects[0], color: extra.color, agent: extra.agent, title: extra.title,
       label: extra.title ? " : " + extra.title : "", cls: "is-tex", open: () => extra.open()});
   }
-  placeNotePins(pgDiv as HTMLElement, n, pins, height);
+  placeNotePins(pgDiv as HTMLElement, n, pins, page);
 }
 /** Les rectangles d'une annotation sur la page `n` : les siens, ou la suite d'un passage à cheval. */
 function rectsOn(a, n: number): number[][] { return (+a.page === +n ? a.rects : +a.page === n - 1 ? a.nextPageRects : null) || []; }
@@ -3407,7 +3383,7 @@ function redrawAnnot(a){
   }
 }
 /** Surlignages de Zotero : les formes d'Atelier, dans la couleur choisie là-bas. */
-function drawZoteroAnnots(pgDiv: Element, n: number, pins: any[]){
+function drawZoteroAnnots(pgDiv: Element, n: number, pins: any[], page: ReturnType<typeof AtelierPdfMarks.page>){
   for(const a of ZOTERO_ANNOTS){
     if(a.page !== +n) continue;
     const open = (e: MouseEvent) => {
@@ -3415,11 +3391,11 @@ function drawZoteroAnnots(pgDiv: Element, n: number, pins: any[]){
       if(eraseMark) notify("Fait dans Zotero : il s’efface dans Zotero.");
       else void zoteroCard(a, e.clientX, e.clientY);
     };
-    const ink = a.color.replace(/^rgba\(|,[^,]*\)$/g, "");
+    const {veil, ink} = window.AtelierPdfMarks.inks(a.color);
     const place = (tag: string, cls: string, left: number, top: number) => {
       const el = document.createElement(tag);
-      el.className = cls + " is-zotero"; el.dataset.aid = a.id;
-      el.style.setProperty("--note-ink", ink);
+      el.className = cls + " is-zotero" + (window.AtelierPdfMarks.isActive(a.id) ? " is-active" : ""); el.dataset.aid = a.id;
+      el.style.setProperty("--note-veil", veil); el.style.setProperty("--note-ink", ink);
       el.style.left = left * 100 + "%"; el.style.top = top * 100 + "%";
       el.title = a.note || ""; el.onclick = open;
       pgDiv.appendChild(el);
@@ -3431,14 +3407,16 @@ function drawZoteroAnnots(pgDiv: Element, n: number, pins: any[]){
       pin.setAttribute("aria-label", "Note de Zotero" + (a.note ? " : " + a.note : ""));
       continue;
     }
-    for(const [x, y, w, h] of a.rects){
-      const el = place("div", a.kind === "area" ? "pdfarea" : "pdfhl", x, y);
+    if(a.kind === "area") for(const [x, y, w, h] of a.rects){
+      const el = place("div", "pdfarea", x, y);
       el.style.width = w * 100 + "%"; el.style.height = h * 100 + "%";
-      if(a.kind === "ul") el.style.borderBottom = "2px solid rgba(" + ink + ",.95)";
-      else if(a.kind === "hl") { el.style.background = a.color; el.classList.add("is-inked"); }
+    }
+    else for(const box of window.AtelierPdfMarks.place(a.rects, page)){
+      const el = place("div", "pdfhl", box.left, box.top);
+      el.dataset.k = a.kind; window.AtelierPdfMarks.lay(el, box);
     }
     // un commentaire posé dans Zotero : la pastille de marge, « Z » au lieu d'un numéro
-    if(a.note) pins.push({a: {id: a.id, __number: "Z"}, rect: a.rects[0], color: "zotero", agent: false, ink, title: a.note,
+    if(a.note) pins.push({a: {id: a.id, __number: "Z"}, rect: a.rects[0], color: "zotero", agent: false, veil, ink, title: a.note,
       label: " (Zotero) : " + a.note, cls: "pdfmemo", open});
   }
 }
@@ -3466,22 +3444,22 @@ function noteNumber(a){
   const index = notes.indexOf(a);
   return index >= 0 ? index + 1 : (a.number || 1);
 }
-function placeNotePins(pgDiv: HTMLElement, n: number, pins, height: number){
+function placeNotePins(pgDiv: HTMLElement, n: number, pins, page: ReturnType<typeof AtelierPdfMarks.page>){
   pins = pins.filter(pin => !pin.a.done);  // commentaire résolu : plus de pastille
   if(!pins.length) return;
-  const ui = window.AtelierAnnotationUI;
+  const ui = window.AtelierAnnotationUI, marks = window.AtelierPdfMarks, {height, ratio} = page;
   const edge = pageTextBounds(pgDiv, n);
   for(const side of ["left", "right"]){
     const group = pins.filter(pin => ui.pinSide(pin.rect) === side)
-      .map(pin => ({pin, top: ((pin.rect[1] || 0) + (pin.rect[3] || 0) / 2) * height}))
+      .map(pin => ({pin, top: marks.pinTop(pin.rect, page)}))
       .sort((x, y) => x.top - y.top);
-    const tops = ui.spreadPins(group.map(g => g.top), height);
+    const tops = ui.spreadPins(group.map(g => g.top), height, 22);   // 18 px, et 4 entre deux
     group.forEach(({pin}, i) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = pin.cls + " atelier-note-pin note-c-" + pin.color + (pin.agent ? " is-agent" : "");
+      button.className = pin.cls + " atelier-note-pin note-c-" + pin.color + (pin.agent ? " is-agent" : "") + (marks.isActive(pin.a.id) ? " is-active" : "");
       button.dataset.aid = String(pin.a.id);
-      if(pin.ink) button.style.setProperty("--note-ink", pin.ink);
+      if(pin.ink){ button.style.setProperty("--note-ink", pin.ink); button.style.setProperty("--note-veil", pin.veil); }
       button.textContent = String(pin.a.__number || noteNumber(pin.a));
       button.title = pin.title;
       button.setAttribute("aria-label", "Annotation " + button.textContent + pin.label);
@@ -3489,7 +3467,7 @@ function placeNotePins(pgDiv: HTMLElement, n: number, pins, height: number){
       button.style.left = side === "left"
         ? "max(12px, calc(" + (edge.min * 100) + "% - 18px))"
         : "min(calc(100% - 12px), calc(" + (edge.max * 100) + "% + 18px))";
-      button.style.top = tops[i] / height * 100 + "%";   // suit un zoom en cours
+      button.style.top = Math.round(tops[i] * ratio) / ratio / height * 100 + "%";   // suit un zoom en cours
       button.onclick = e => { e.stopPropagation(); pin.open(e); };
       pgDiv.appendChild(button);
     });
@@ -3539,6 +3517,10 @@ function agentReplyMessage(a, words: string){
     + "Réponds sous la note avec l'outil atelier_annotate, action reply (path « " + (__passageParams.get("texpdf") || rel) + " », id « " + a.id + " »). "
     + "Ne modifie pas le fichier.";
 }
+// un zoom fini : les marques des pages dessinées à une autre taille se reposent sur les pixels
+window.addEventListener("pdf-rendered", () => {
+  for(const pg of document.querySelectorAll<HTMLElement>(".pg")) if(window.AtelierPdfMarks.stale(pg)) drawAnnots(pg, +pg.dataset.page);
+});
 // Même ordre et mêmes teintes que `pdfAnnotationColors` (annotation_ui.ts)
 // et que le MCP atelier-annotations (`COLORS` de highlight.rs).
 const HL_COLORS = ["rgba(255,213,74,.40)","rgba(120,220,140,.40)","rgba(120,170,255,.40)","rgba(255,140,160,.40)","rgba(255,160,80,.40)","rgba(185,150,255,.40)"];
@@ -3573,13 +3555,12 @@ function markReadingAnnots(doc, host: HTMLElement, list){
     if (zotero && s[0].parentElement.closest("mark.pdfhl")) continue;
     range.setStart(s[0], s[1]); range.setEnd(e[0], e[1]);
     const mark = document.createElement("mark"); mark.className = "pdfhl" + (a.kind === "ul" || a.kind === "st" ? " pdfhl-" + a.kind : "");
-    mark.dataset.annot = String(a.id);
-    // soulignement / barré : la couleur porte le trait, pas un aplat (les
-    // classes correspondantes vident le fond dans pdf_reading.css).
-    if (a.kind === "comment") mark.style.background = "rgba(112,151,255,.18)";
-    // voile neutre lisible sur les deux thèmes de la colonne
-    else if (a.kind === "code") mark.style.background = "color-mix(in srgb, currentColor 14%, transparent)";
-    else if (a.color) mark.style.setProperty(a.kind === "ul" || a.kind === "st" ? "--read-mark-line" : "background", normalizeHighlightColor(a.color));
+    mark.dataset.annot = String(a.id); mark.dataset.k = a.kind || "hl";
+    mark.classList.toggle("is-active", window.AtelierPdfMarks.isActive(a.id));
+    // sa teinte, comme sur la page ; un code n'en a pas
+    if (a.kind === "code") mark.classList.add("is-code");
+    else if (zotero) { const {veil, ink} = window.AtelierPdfMarks.inks(a.color); mark.style.setProperty("--note-veil", veil); mark.style.setProperty("--note-ink", ink); }
+    else mark.classList.add("note-c-" + window.AtelierAnnotationUI.noteColorName(normalizeHighlightColor(a.color)));
     try { range.surroundContents(mark); } catch(_) { /* plage à cheval sur des nœuds : ignorée, l'annotation reste visible en vue pages */ continue; }
     mark.onclick = (ev) => { ev.stopPropagation(); void (zotero ? zoteroCard : annotMenu)(a, ev.clientX, ev.clientY); };
   }
@@ -3662,7 +3643,6 @@ function addHighlightFromReadingSel(kind, color){
 }
 // PDF marks live in the reader toolbar; selection capsules only target chat.
 let LAST_COLOR = HL_COLORS[0];
-let markKind = "hl";
 let eraseMark = false;
 /** Échap ferme ce menu avant tout le reste (le passage choisi, l'outil), et rend
  *  le clavier à la page ; ou à son bouton, si c'est le clavier qui l'a ouvert. */
@@ -3727,7 +3707,6 @@ const markTools = (function(){
     stamp:'<path d="M9.5 3.5h5c.6 0 1 .4 1 1 0 2.2-1.5 3.3-1.5 6h-4c0-2.7-1.5-3.8-1.5-6 0-.6.4-1 1-1zM5 13.5c0-1.7 1.3-3 3-3h8c1.7 0 3 1.3 3 3V16H5zM6 20h12"/>',
     erase:'<path d="m14 3 7 7-11 11H6l-4-4zM8 11l7 7M10 21h12"/>'
   };
-  const CHECK = '<svg class="pdf-tool-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.4l3.2 3.2L13 5"/></svg>';
   const tool = (id: string, label: string, key: string, action) => {
     const button=document.createElement("button");button.type="button";button.dataset.tool=id;
     button.title=key ? label+" ("+key+")" : label;button.setAttribute("aria-label",label);
@@ -3735,16 +3714,28 @@ const markTools = (function(){
     button.onclick=action;bar.appendChild(button);return button;
   };
   const sep = () => { const s=document.createElement("span");s.className="pdf-mark-sep";s.setAttribute("aria-hidden","true");bar.appendChild(s);return s; };
-  // Un seul état actif lisible : le stylo courant quand aucun outil n'est armé.
-  const refresh=()=>document.querySelectorAll<HTMLElement>("[data-tool]").forEach(button=>{
+  // Au repos rien n'est allumé. Un stylo agit tout de suite sur le passage
+  // choisi : il ne s'arme pas ; note, texte, tampon, zone et gomme, oui.
+  const refresh=()=>document.querySelectorAll<HTMLElement>("[data-tool]:not(.pdf-mark-pen)").forEach(button=>{
     const t=button.dataset.tool;
-    const on=t==="erase"?eraseMark:(t==="hl"||t==="ul"||t==="st")?!eraseMark&&!TOOL&&markKind===t:TOOL===t;
-    button.setAttribute("aria-pressed",String(on));
+    button.setAttribute("aria-pressed",String(t==="erase"?eraseMark:TOOL===t));
   });
+  /** Le menu d'un bouton de la barre. Ouvert à la souris, il rend le clavier à la page ; au clavier, à son bouton. */
+  const drop=(button: HTMLElement,label: string,rows: Parameters<typeof AtelierPdfMenu.open>[1])=>{
+    button.setAttribute("aria-haspopup","menu");button.setAttribute("aria-expanded","false");
+    button.onclick=event=>{
+      const byKeys=event.detail===0;
+      AtelierPdfMenu.open(button,rows,{label,width:228,closed:()=>{if(!byKeys)button.blur();}});
+    };
+  };
+  const dot=(cls: string,name: string,color: string,inner="")=>{
+    const el=document.createElement("span");el.className=cls;el.setAttribute("aria-hidden","true");
+    el.style.setProperty(name,color);el.innerHTML=inner;return el;
+  };
   toolWatchers.push(refresh);
   for(const [kind,label,key] of [["hl","Surligner","H"],["ul","Souligner","U"],["st","Barrer","S"]]){
     const button=tool(kind,label,key,()=>{
-      setPalette(false);setStampMenu(false);eraseMark=false;markKind=kind;setTool(null);addHighlightFromSel(kind,LAST_COLOR);});
+      AtelierPdfMenu.close();eraseMark=false;setTool(null);addHighlightFromSel(kind,LAST_COLOR);});
     button.classList.add("pdf-mark-pen");
   }
   const names = PT ? PT.COLOR_NAMES : ["Jaune","Vert","Bleu","Rose","Orange","Violet"];
@@ -3752,85 +3743,36 @@ const markTools = (function(){
   const colorToggle = document.createElement("button");
   colorToggle.type = "button"; colorToggle.className = "pdf-color-toggle";
   colorToggle.title = "Couleur du surlignage (1–6)"; colorToggle.setAttribute("aria-label", "Couleur du surlignage");
-  colorToggle.setAttribute("aria-expanded", "false"); colorToggle.setAttribute("aria-controls", "pdf-color-palette");
   colorToggle.innerHTML = '<span class="pdf-current-color"></span>';
-  const setPalette = (open) => {
-    bar.classList.toggle("palette-open", open); colorToggle.setAttribute("aria-expanded", String(open));
-    if(open){ setStampMenu(false); dropUnder(palette, colorToggle); }
-  };
-  /** Un menu de la barre naît sous son bouton, sans sortir de la fenêtre. */
-  const dropUnder = (menu: HTMLElement, button: HTMLElement) => {
-    const at = button.getBoundingClientRect().left, room = document.documentElement.clientWidth - 8 - menu.offsetWidth;
-    menu.style.left = Math.max(8, Math.min(at, room)) - bar.getBoundingClientRect().left + "px";
-  };
-  colorToggle.onclick = () => {
-    // Pointer and accessibility activation must move keyboard handling into the
-    // reader iframe, while mousedown still preserves the selected PDF text.
-    // WebKit ne donne pas le focus au clic.
-    // Pas d'anneau de focus pour un clic de souris.
-    colorToggle.focus({preventScroll:true, focusVisible:false} as FocusOptions);
-    setPalette(!bar.classList.contains("palette-open"));
-  };
   bar.appendChild(colorToggle);
-  // Palette nommée par son SENS (légende des marquages de Claude) : modèle de
-  // menu commun, sélection = ✓ à droite, chiffre = raccourci.
-  const palette=document.createElement("span");palette.className="pdf-mark-colors pdf-tool-pop";palette.id="pdf-color-palette";
-  palette.setAttribute("role", "group");palette.setAttribute("aria-label", "Couleurs de surlignage");bar.appendChild(palette);
-  const colors: HTMLButtonElement[]=[];
-  HL_COLORS.forEach((color,i)=>{
-    const button=document.createElement("button");button.type="button";button.className="pdf-mark-color";
-    button.dataset.index=String(i);
-    button.title=names[i]+" · "+meanings[i]+" ("+(i+1)+")";button.setAttribute("aria-label",names[i]+", "+meanings[i]);
-    button.style.setProperty("--mark-color",color.replace(",.40)",",1)"));
-    button.innerHTML='<span class="pdf-swatch" aria-hidden="true"></span><span class="pdf-tool-label">'+meanings[i]+'</span><kbd>'+(i+1)+'</kbd>'+CHECK;
-    button.setAttribute("aria-pressed",String(i===0));
-    button.onclick=()=>pickColor(i);
-    palette.appendChild(button);colors.push(button);
-  });
+  // Chaque teinte se nomme par son SENS (légende des marquages de Claude) ; le chiffre est son raccourci.
+  drop(colorToggle, "Couleurs de surlignage", () => HL_COLORS.map((color, i) => ({label: meanings[i], keys: String(i + 1), on: color === LAST_COLOR,
+    icon: dot("pdf-swatch", "--mark-color", color.replace(",.40)", ",1)")), run: () => pickColor(i)})));
   function pickColor(i: number){
     const color=HL_COLORS[i];if(!color)return;
-    LAST_COLOR=color;bar.style.setProperty("--mark-current",color.replace(",.40)",",1)"));setPalette(false);
+    LAST_COLOR=color;bar.style.setProperty("--mark-current",color.replace(",.40)",",1)"));AtelierPdfMenu.close();
     eraseMark=false;setTool(TOOL);
-    colors.forEach(b=>b.setAttribute("aria-pressed",String(b===colors[i])));
     colorToggle.title="Couleur : "+names[i]+" · "+meanings[i]+" (1–6)";
-    addHighlightFromSel(markKind,color);
+    addHighlightFromSel("hl",color);   // une couleur surligne, comme dans la capsule
   }
   sep();
-  const placeTool=(id: string,label: string,key: string)=>tool(id,label,key,()=>{setPalette(false);setStampMenu(false);setTool(TOOL===id?null:id);});
+  const placeTool=(id: string,label: string,key: string)=>tool(id,label,key,()=>{AtelierPdfMenu.close();setTool(TOOL===id?null:id);});
   placeTool("note","Note sur la page","N");
   placeTool("text","Zone de texte","T");
   // Tampons : un menu, six sens fixes en couleur (pastille en marge, tampon
   // encreur dans le texte : le point cliqué décide).
-  const stampBtn=tool("stamp","Tampon","⇧1–6",()=>{setPalette(false);setStampMenu(!bar.classList.contains("stamps-open"));});
-  stampBtn.setAttribute("aria-haspopup","menu");stampBtn.setAttribute("aria-expanded","false");stampBtn.setAttribute("aria-controls","pdf-stamp-menu");
-  const stampMenu=document.createElement("div");stampMenu.className="pdf-stamp-menu pdf-tool-pop";stampMenu.id="pdf-stamp-menu";
-  stampMenu.setAttribute("role","menu");stampMenu.setAttribute("aria-label","Tampons");
-  (PT ? PT.STAMPS : []).forEach((s,i)=>{
-    const row=document.createElement("button");row.type="button";row.className="pdf-stamp-row";
-    row.setAttribute("role","menuitemradio");row.dataset.stamp=s.id;row.title=s.label+" (⇧"+(i+1)+")";
-    row.innerHTML='<span class="pdf-stamp-dot" style="--stamp:'+s.color+'">'+PT.stampIcon(s.id,12)+'</span><span class="pdf-tool-label">'+s.label+'</span><kbd>⇧'+(i+1)+'</kbd>'+CHECK;
-    row.onclick=()=>pickStamp(i);
-    stampMenu.appendChild(row);
-  });
-  bar.appendChild(stampMenu);
-  function paintStamps(){ stampMenu.querySelectorAll<HTMLElement>("[data-stamp]").forEach(r=>r.setAttribute("aria-checked",String(r.dataset.stamp===STAMP_KIND))); }
-  function setStampMenu(open: boolean){
-    bar.classList.toggle("stamps-open",open);stampBtn.setAttribute("aria-expanded",String(open));
-    if(open){paintStamps();setPalette(false);dropUnder(stampMenu,stampBtn);}
-  }
+  const stampBtn=tool("stamp","Tampon","⇧1–6",null);
+  drop(stampBtn,"Tampons",()=>(PT ? PT.STAMPS : []).map((s,i)=>({label:s.label,keys:"⇧"+(i+1),on:s.id===STAMP_KIND,
+    icon:dot("pdf-stamp-dot","--stamp",s.color,PT.stampIcon(s.id,10)),run:()=>pickStamp(i)})));
   function pickStamp(i: number){
     const s=PT && PT.STAMPS[i];if(!s||stampBtn.disabled)return;
-    STAMP_KIND=s.id;setStampMenu(false);paintStamps();setTool("stamp");
+    STAMP_KIND=s.id;AtelierPdfMenu.close();setTool("stamp");
     stampBtn.title="Tampon : "+s.label+" (⇧1–6)";
   }
   sep().classList.add("pdf-mark-sep-end");
-  const eraser=tool("erase","Effacer un marquage","E",()=>{setPalette(false);setStampMenu(false);setEraser(!eraseMark);});eraser.dataset.t="erase";
+  const eraser=tool("erase","Effacer un marquage","E",()=>{AtelierPdfMenu.close();setEraser(!eraseMark);});eraser.dataset.t="erase";
   bar.onmousedown=e=>e.preventDefault();
   bar.style.setProperty("--mark-current",HL_COLORS[0].replace(",.40)",",1)"));
-  document.addEventListener("pointerdown",e=>{ if(!(e.target as Element).closest<HTMLElement>(".pdf-mark-tools")){ setPalette(false); setStampMenu(false); } });
-  window.addEventListener("resize", () => { setPalette(false); setStampMenu(false); });
-  escapeCloses(colorToggle, () => bar.classList.contains("palette-open"), () => setPalette(false));
-  escapeCloses(stampBtn, () => bar.classList.contains("stamps-open"), () => setStampMenu(false));
   // Raccourcis : H U S (stylos, appliqués aussi à la sélection en cours),
   // N T Z E (outils), 1–6 (teintes), Maj+1–6 (tampons), Échap (lecture).
   // R reste au mode lecture. Jamais pendant une saisie.
@@ -3844,13 +3786,13 @@ const markTools = (function(){
     if(k.color !== undefined) pickColor(k.color);
     else if(k.stamp !== undefined) pickStamp(k.stamp);
     else {
-      const button = document.querySelector<HTMLButtonElement>('header [data-tool="' + k.tool + '"]:not(.pdf-toolbar-menu *)');
+      const button = document.querySelector<HTMLButtonElement>('header [data-tool="' + k.tool + '"]');
       if(!button || button.disabled) return;   // outil absent (zone hors d'Atelier) ou mode lecture
       button.click();
     }
     e.preventDefault();
   });
-  (document.getElementById("selinfo") as HTMLSpanElement).before(bar);paintStamps();refresh();
+  (document.getElementById("selinfo") as HTMLSpanElement).before(bar);refresh();
   return {pickColor, pickStamp};
 })();
 // Référence courte dérivée du NOM DE FICHIER — le lecteur n'a pas les
@@ -3909,7 +3851,7 @@ function lineTextNear(lines: {l:number;r:number;t:number;b:number;text:string}[]
 }
 function closeAnnotEditor(){
   if (annotationEditor) void annotationEditor.commit(true, true);
-  else annotPop.style.display = "none";
+  else closeCard();
 }
 document.addEventListener("click", (e) => {
   // seul le clic du relâché, sur la page, est avalé ; la barre de mise en
@@ -4418,8 +4360,7 @@ async function removeAnnot(a){
   }
   document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
   if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
-  if(annotationEditor?.a.id === a.id) annotationEditor = null;
-  annotPop.style.display = "none";
+  if(!annotationEditor || annotationEditor.a.id === a.id) closeCard();
   return true;
 }
 /** Envoi au chat — partagé par le menu et le panneau. Une ZONE part en image
@@ -4466,6 +4407,26 @@ function sendFail(why){
   box.textContent = "Envoi impossible : " + String(why || "").slice(0, 90);
 }
 let annotationEditor = null;
+/** La fiche se ferme : sa marque et sa rangée s'éteignent avec elle. */
+function closeCard(){
+  annotationEditor = null;
+  if (annotPop.style.display !== "block") return;
+  annotPop.style.display = "none";
+  setActiveAnnot(null);
+}
+/** Les lignes d'une marque à l'écran, là où on la voit ; à défaut, le point `x`, `y`. */
+function markBoxes(a, x: number, y: number){
+  const marks = window.__readingMode?.isOn() ? "#reading [data-annot]" : ".pg :is(.pdfhl,.pdfcomment-line,.pdfarea,.pdfnote,.pdfstamp,.pdftext)";
+  const boxes = [...document.querySelectorAll<HTMLElement>(marks)].filter(el => (el.dataset.aid || el.dataset.annot) === String(a.id))
+    .flatMap(el => [...el.getClientRects()]).filter(b => b.width && b.bottom > 0 && b.top < innerHeight);
+  return boxes.length ? boxes : [new DOMRect(x, y)];
+}
+/** La fiche s'ouvre à côté de sa marque. */
+function openCard(a, x: number, y: number){
+  annotPop.style.display = "block";
+  AtelierPdfCard.place(annotPop, () => markBoxes(a, x, y));
+  setActiveAnnot(a.id);
+}
 window.addEventListener("message", e => {
   if (e.source === window.parent && e.data && e.data.type === "atelier-annots-pane") annPane.fromHost?.(e.data.view);
 });
@@ -4475,10 +4436,7 @@ window.addEventListener("message", e => {
     data.type !== "atelier-pdf-annotation-consumed") return;
   annPane.consumed?.(data.rel, data.id);
   if(data.rel !== rel) return;
-  if(annotationEditor?.a.id === data.id) {
-    annotationEditor = null;
-    annotPop.style.display = "none";
-  }
+  if(annotationEditor?.a.id === data.id) closeCard();
   PDF_ANNOTS = PDF_ANNOTS.filter(a => String(a.id) !== data.id);
   // Serialize behind any note edit already being persisted by this viewer.
   saveAnnots(false);
@@ -4503,7 +4461,7 @@ function annotHeading(a){
     ? "Annotation " + (a.number || PDF_ANNOTS.filter(item => item.kind === "comment").indexOf(a) + 1)
     : a.kind === "stamp" && window.AtelierPdfTools ? "Tampon · " + window.AtelierPdfTools.stampById(a.stamp).label
     : titles[a.kind] || "Surlignage";
-  if (isAgentAnnot(a)) return {title: agentName(a), meta: title + (a.page ? " · " + pageRef(a) : "")};
+  if (isAgentAnnot(a)) return {title: agentName(a), meta: pageRef(a)};
   return {title, meta: pageRef(a)};
 }
 // ---- codage qualitatif : menu des codes, rangée « Codes », bandes de marge ----
@@ -4552,15 +4510,15 @@ function rememberCode(id: string){
   try { localStorage.setItem(RECENT_CODES_KEY, JSON.stringify([id, ...recentCodes().filter(x => x !== id)].slice(0, 4))); } catch(e) {}
 }
 let closeCodeMenu: () => void = () => {};
-/** Menu des codes (modèle `.menu` : surface élevée, rangées 12 px, ✓ à
- *  droite). Recherche sans accents sur le chemin ; Entrée sur un nom absent
- *  crée le code. Reste ouvert pour poser plusieurs codes ; Échap ou un clic
- *  à côté le ferme. */
-function openCodeMenu(x: number, y: number, opts: {applied(): Set<string>; toggle(id: string, on: boolean): unknown; onClose?(): void}){
+/** Menu des codes, à l'allure du menu commun (`.pdf-menu`), la recherche en tête.
+ *  Recherche sans accents sur le chemin ; Entrée sur un nom absent crée le code.
+ *  Reste ouvert pour poser plusieurs codes ; Échap ou un clic à côté le ferme.
+ *  `under` : le bouton qui l'ouvre, ou les lignes du passage, jamais couvertes. */
+function openCodeMenu(under: HTMLElement | readonly DOMRect[], opts: {applied(): Set<string>; toggle(id: string, on: boolean): unknown; onClose?(): void}){
   closeCodeMenu();
   const menu = document.getElementById("codeMenu") as HTMLDivElement;
   menu.innerHTML = '<input class="cm-search" type="text" autocomplete="off" spellcheck="false" placeholder="Chercher ou créer un code…" aria-label="Chercher ou créer un code">'
-    + '<div class="cm-list" role="menu"></div><div class="cm-err" role="status"></div>';
+    + '<div class="mi-line" role="separator"></div><div class="cm-list" role="menu"></div><div class="cm-err" role="status"></div>';
   const search = menu.querySelector<HTMLInputElement>(".cm-search");
   const list = menu.querySelector<HTMLDivElement>(".cm-list");
   const err = menu.querySelector<HTMLDivElement>(".cm-err");
@@ -4571,11 +4529,11 @@ function openCodeMenu(x: number, y: number, opts: {applied(): Set<string>; toggl
     const b = document.createElement("button");
     b.type = "button"; b.className = "mi"; b.setAttribute("role", opts2.checked === undefined ? "menuitem" : "menuitemcheckbox");
     if (opts2.checked !== undefined) b.setAttribute("aria-checked", String(opts2.checked));
-    if (opts2.depth) b.style.paddingLeft = (12 + opts2.depth * 12) + "px";
+    if (opts2.depth) b.style.paddingLeft = (8 + opts2.depth * 12) + "px";
     if (opts2.title) b.title = opts2.title;
     if (opts2.icon) b.insertAdjacentHTML("beforeend", opts2.icon);
-    const t = document.createElement("span"); t.className = "cm-name"; t.textContent = label; b.appendChild(t);
-    if (opts2.checked !== undefined) b.insertAdjacentHTML("beforeend", '<span class="cm-check">' + CHECK_SVG + '</span>');
+    const t = document.createElement("span"); t.className = "mi-name"; t.textContent = label; b.appendChild(t);
+    if (opts2.checked) b.insertAdjacentHTML("beforeend", CHECK_SVG.replace("<svg", '<svg class="ck"'));
     b.onmousedown = e => e.preventDefault();
     b.onclick = async e => {
       e.stopPropagation();
@@ -4588,7 +4546,7 @@ function openCodeMenu(x: number, y: number, opts: {applied(): Set<string>; toggl
     list.appendChild(b);
   }
   function heading(text: string){
-    const h = document.createElement("div"); h.className = "cm-head"; h.textContent = text; list.appendChild(h);
+    const h = document.createElement("div"); h.className = "mi-title"; h.textContent = text; list.appendChild(h);
   }
   function codeRow(c: Code, depth: number){
     const on = opts.applied().has(c.id);
@@ -4644,58 +4602,17 @@ function openCodeMenu(x: number, y: number, opts: {applied(): Set<string>; toggl
   closeCodeMenu = () => {
     closeCodeMenu = () => {};
     document.removeEventListener("mousedown", outside, true);
-    menu.hidden = true; menu.replaceChildren();
+    menu.hidden = true; menu.className = ""; menu.replaceChildren();
     opts.onClose?.();
   };
   render();
-  menu.hidden = false;
-  menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
-  menu.style.top = Math.max(8, Math.min(y + 6, innerHeight - menu.offsetHeight - 8)) + "px";
+  menu.hidden = false; menu.className = "pdf-menu";
+  const size = {width: menu.offsetWidth, height: menu.offsetHeight};
+  const at = under instanceof HTMLElement ? AtelierPdfMenu.spot(under.getBoundingClientRect(), size, {width: document.documentElement.clientWidth, height: innerHeight})
+    : AtelierPdfCard.near(under, size, AtelierPdfCard.view());
+  menu.style.left = at.left + "px"; menu.style.top = at.top + "px";
   setTimeout(() => document.addEventListener("mousedown", outside, true), 0);
   search.focus({preventScroll:true});
-}
-/** Petit menu d'actions (modèle `.menu`, dans #codeMenu) : ouverture au clic,
- *  Échap ou clic à côté le ferment, destructif en rouge. */
-function openActionMenu(x: number, y: number, items: {label: string; icon?: string; keys?: string; danger?: boolean; sep?: boolean; run(): unknown}[]){
-  closeCodeMenu();
-  const menu = document.getElementById("codeMenu") as HTMLDivElement;
-  const list = document.createElement("div");
-  list.className = "cm-list"; list.setAttribute("role", "menu");
-  for (const it of items) {
-    if (it.sep) { const s = document.createElement("div"); s.className = "cm-sep"; list.appendChild(s); }
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "mi" + (it.danger ? " danger" : ""); b.setAttribute("role", "menuitem");
-    if (it.icon) b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + it.icon + "</svg>";
-    const t = document.createElement("span"); t.className = "cm-name"; t.textContent = it.label; b.appendChild(t);
-    if (it.keys) { const k = document.createElement("kbd"); k.textContent = window.__atelierKeys?.(it.keys) || it.keys; b.appendChild(k); }
-    b.onmousedown = e => e.preventDefault();
-    b.onclick = e => { e.stopPropagation(); closeCodeMenu(); it.run(); };
-    list.appendChild(b);
-  }
-  menu.replaceChildren(list);
-  menu.classList.add("is-actions");
-  const outside = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) closeCodeMenu(); };
-  const esc = (e: KeyboardEvent) => {
-    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0, rows = [...list.querySelectorAll<HTMLButtonElement>(".mi")];
-    if (e.key === "Escape") closeCodeMenu();
-    else if (step) rows[(rows.indexOf(document.activeElement as HTMLButtonElement) + step + rows.length) % rows.length].focus();
-    else return;
-    e.preventDefault(); e.stopPropagation();
-  };
-  closeCodeMenu = () => {
-    closeCodeMenu = () => {};
-    document.removeEventListener("mousedown", outside, true);
-    document.removeEventListener("keydown", esc, true);
-    menu.hidden = true; menu.classList.remove("is-actions"); menu.replaceChildren();
-  };
-  menu.hidden = false;
-  menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
-  menu.style.top = Math.max(8, Math.min(y + 4, innerHeight - menu.offsetHeight - 8)) + "px";
-  setTimeout(() => {
-    document.addEventListener("mousedown", outside, true);
-    document.addEventListener("keydown", esc, true);
-  }, 0);
-  (list.querySelector(".mi") as HTMLButtonElement)?.focus({preventScroll:true});
 }
 /** Bouton « Coder » de la capsule : le passage se voile en gris tout de
  *  suite et n'est écrit qu'avec son premier code ; fermé sans code, il
@@ -4705,7 +4622,7 @@ function codeSelection(){
   if (!made) return;
   const passage = made.annot;
   let stored = false;
-  openCodeMenu(made.x, made.y, {
+  openCodeMenu(markBoxes(passage, made.x, made.y), {
     applied: () => new Set(codeIds(passage, "codes")),
     toggle(id, on){
       changeCodes(passage, on ? {add: id} : {remove: id});
@@ -4723,8 +4640,9 @@ function codeSelection(){
   });
 }
 function codable(a){ return a.kind !== "note" && a.kind !== "text" && a.kind !== "stamp"; }
-/** Rangée « Codes » de la fiche : codes gardés (× pour retirer), propositions
- *  de Claude en pointillé (✓ garder, × retirer), et « Coder » pour en poser. */
+/** Les codes du passage : gardés (× pour retirer), proposés par Claude en pointillé
+ *  (✓ garder, × retirer). La rangée ne paraît que s'il y en a ; `choose` ouvre le menu
+ *  des codes sous un bouton. */
 function codesRow(a){
   const box = document.createElement("div");
   box.className = "atelier-codes";
@@ -4749,30 +4667,32 @@ function codesRow(a){
   };
   function paint(){
     box.replaceChildren();
-    const label = document.createElement("span"); label.className = "atelier-codes-label"; label.textContent = "Codes";
-    box.appendChild(label);
     codeIds(a, "codes").forEach(id => { const el = chip(id, false); if (el) box.appendChild(el); });
     codeIds(a, "suggested").forEach(id => { const el = chip(id, true); if (el) box.appendChild(el); });
-    const add = button("code-add", "Coder le passage", PLUS_SVG + "<span>Coder</span>", () => {
-      const r = add.getBoundingClientRect();
-      openCodeMenu(r.left, r.bottom, {
-        applied: () => new Set(codeIds(a, "codes")),
-        toggle: (id, on) => apply(on ? {add: id} : {remove: id}),
-      });
-    });
-    box.appendChild(add);
+    box.hidden = !box.childElementCount;
   }
   async function apply(change){
     changeCodes(a, change);
     paint();
     await saveCodes(a);
   }
+  function choose(under: HTMLElement){
+    openCodeMenu(under, {
+      applied: () => new Set(codeIds(a, "codes")),
+      toggle: (id, on) => apply(on ? {add: id} : {remove: id}),
+    });
+  }
   paint();
-  return box;
+  return {box, choose};
 }
 /** Bandes de codage (façon NVivo) : un trait graphite par code dans la marge
  *  droite de la page, à la hauteur du passage ; pointillé = proposé. */
 let SHOW_STRIPES = (() => { try { return localStorage.getItem("pdfv_code_stripes") !== "0"; } catch(e) { return true; } })();
+function setStripes(on: boolean){
+  SHOW_STRIPES = on;
+  try { localStorage.setItem("pdfv_code_stripes", on ? "1" : "0"); } catch(e) {}
+  redrawAllAnnots();
+}
 function drawCodeStripes(pgDiv: Element, n: number){
   if (!SHOW_STRIPES || !CODEBOOK.length) return;
   const items = [];
@@ -4809,28 +4729,20 @@ async function zoteroCard(a, x: number, y: number){
   if(annotationEditor && !(await annotationEditor.commit(true, true))) return;
   annotationEditor = null;
   annotPop.classList.add("atelier-note"); annotPop.classList.remove("is-agent");
-  const el = (tag: string, cls: string, text = "") => { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; };
-  const head = el("div", "atelier-note-head atelier-note-row"), heading = annotHeading(a);
-  const actions = el("div", "atelier-note-actions");
-  const act = (cls: string, label: string, svg: string, run: () => void) => {
-    const button = el("button", cls) as HTMLButtonElement;
-    button.type = "button"; button.title = label; button.setAttribute("aria-label", label); button.innerHTML = svg;
-    button.onclick = e => { e.stopPropagation(); run(); };
-    actions.appendChild(button);
-  };
-  if(a.kind !== "area") act("cpy", "Copier la citation et sa référence", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M10.8 5.2V3.6A1.6 1.6 0 0 0 9.2 2H3.6A1.6 1.6 0 0 0 2 3.6v5.6a1.6 1.6 0 0 0 1.6 1.6h1.6"/></svg>',
-    () => copyWithCitation(a, rel, () => notify("Citation copiée")));
-  act("note-chat", "Citer dans le chat", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8c0 3-2.7 5.2-6 5.2-.8 0-1.6-.1-2.3-.4L2.5 14l1-2.6C2.6 10.5 2 9.3 2 8c0-3 2.7-5.2 6-5.2S14 5 14 8z"/></svg>',
-    () => void sendAnnot(a, null, rel).then(sent => { if(sent) annotPop.style.display = "none"; }));
-  head.append(el("span", "atelier-note-title", heading.title), el("span", "atelier-note-meta", "Zotero · " + heading.meta), el("span", "atelier-mark-gap"), actions);
-  annotPop.replaceChildren(head);
-  if(a.note) annotPop.appendChild(el("div", "atelier-zotero-note", a.note));
-  annotPop.style.display = "block"; annotPop.style.transform = "";
-  annotPop.style.left = Math.max(8, Math.min(x, innerWidth - annotPop.offsetWidth - 8)) + "px";
-  annotPop.style.top = Math.max(8, Math.min(y + 10, innerHeight - annotPop.offsetHeight - 8)) + "px";
+  const buttons = [AtelierPdfCard.button("note-chat", "Citer dans le chat", AtelierAnnotationUI.annotationIcons.chat,
+    () => sendAnnot(a, null, rel).then(sent => { if(sent) closeCard(); }))];
+  if(a.kind !== "area") buttons.unshift(AtelierPdfCard.button("cpy", "Copier la citation et sa référence", AtelierPdfCard.icons.copy,
+    () => copyWithCitation(a, rel, () => notify("Citation copiée"))));
+  annotPop.replaceChildren(AtelierPdfCard.head("Zotero", pageRef(a), buttons));
+  if(a.note) {
+    const note = document.createElement("div");
+    note.className = "atelier-agent-body atelier-agent-note"; note.textContent = a.note;
+    annotPop.appendChild(note);
+  }
+  openCard(a, x, y);
 }
 document.addEventListener("keydown", e => {
-  if(e.key === "Escape" && !annotationEditor && annotPop.style.display === "block" && annotPop.querySelector(".atelier-note-head")) annotPop.style.display = "none";
+  if(e.key === "Escape" && !annotationEditor && annotPop.style.display === "block" && annotPop.querySelector(".atelier-note-head")) closeCard();
 });
 async function annotMenu(a, x: number, y: number){
   if(annotationEditor && !(await annotationEditor.commit(false, true))) return;
@@ -4839,13 +4751,16 @@ async function annotMenu(a, x: number, y: number){
   const agent = isAgentAnnot(a);
   // Surlignage, soulignement ou barré : la fiche permet d'en changer le style
   // et la teinte, enregistrés tout de suite (comme dans Zotero).
-  const withMark = a.kind === "hl" || a.kind === "ul" || a.kind === "st";
-  const mark = withMark ? {kind:a.kind, color:normalizeHighlightColor(a.color || HL_COLORS[0]),
-    colors:AtelierAnnotationUI.pdfAnnotationColors, onChange(kind, color){
-      a.kind = kind; a.color = color;
-      void saveAnnots();
-      redrawAllAnnots();
-    }} : undefined;
+  // Une note qu'on vient de demander n'a que son champ ; rouverte, sa teinte se change aussi.
+  const withStyle = a.kind === "hl" || a.kind === "ul" || a.kind === "st";
+  const colors = AtelierAnnotationUI.pdfAnnotationColors, tint = () => normalizeHighlightColor(a.color || HL_COLORS[0]);
+  const restyle = (kind: string, color: string) => {
+    if(withStyle) a.kind = kind;
+    a.color = color;
+    void saveAnnots();
+    redrawAllAnnots();
+  };
+  const mark = !agent && (withStyle || a.kind === "comment" && !a.fresh) ? {kind:a.kind, color:tint(), colors, onChange:restyle} : undefined;
   // La boîte commune : Entrée, Échap ou un clic à côté gardent la note ; la
   // bulle la joint aussi à la boîte du chat. Une annotation d'avant qui
   // portait deux textes (note perso + champ du chat) les réunit ici.
@@ -4853,25 +4768,23 @@ async function annotMenu(a, x: number, y: number){
   const merged = [...new Set([a[field], a[other]].map(v => String(v || "").trim()).filter(Boolean))].join("\n\n");
   const noteUI = agent
     ? AtelierAnnotationUI.createNoteEditor(annotPop, {onChat(){void replyToAgent();}, chatLabel:"Répondre",
-      onDismiss(){void editor.commit(true);}, heading:annotHeading(a), placeholder:"Répondre à " + agentName(a) + "…",
-      label:"Répondre à " + agentName(a), ...(mark ? {mark} : {})})
+      onDismiss(){void editor.commit(true);}, placeholder:"Répondre à " + agentName(a) + "…", label:"Répondre à " + agentName(a)})
     : AtelierAnnotationUI.createNoteEditor(annotPop, {value:merged, kept:!a.fresh, ...(mark ? {mark} : {}),
       onKeep(){void editor.commit(true, "keep");}, onChat(){void editor.commit(true, "force");},
       onDismiss(){void editor.commit(true, true);}, onDelete(){void drop();}});
-  // Codes du passage, sous le style du marquage et avant la note. Une note
-  // qu'on vient de demander n'a que son champ.
-  if(codable(a) && (!a.fresh || codeIds(a, "codes").length)) annotPop.querySelector(".atelier-note-row").before(codesRow(a));
-  if(agent){
-    annotPop.classList.add("is-agent");
-    const title = annotPop.querySelector<HTMLElement>(".atelier-note-title");
-    if(title) title.insertAdjacentHTML("afterbegin", AGENT_ICON);
-    annotPop.querySelector(".atelier-note-row").before(agentThreadEl(a));
-    const acts = document.createElement("div");
-    acts.className = "atelier-agent-acts";
-    acts.innerHTML = '<button type="button" class="atelier-agent-keep">Garder comme ma note</button>'
-      + '<button type="button" class="atelier-agent-drop">Retirer</button>';
-    annotPop.querySelector(".atelier-note-row").before(acts);
-  } else annotPop.classList.remove("is-agent");
+  const noteRow = annotPop.querySelector(".atelier-note-row");
+  annotPop.classList.toggle("is-agent", agent);
+  if(!withStyle) annotPop.querySelectorAll(".atelier-mark-kind").forEach(b => b.remove());
+  if(agent) noteRow.before(agentThreadEl(a));
+  const codes = codable(a) ? codesRow(a) : null;
+  if(codes) noteRow.before(codes.box);
+  if(codes && !agent && !a.fresh) {
+    // l'étiquette suit les styles ; un passage sans style n'a qu'elle
+    let row = annotPop.querySelector(".atelier-mark-style");
+    if(!row) { row = document.createElement("div"); row.className = "atelier-mark-style"; annotPop.prepend(row); }
+    const tag = AtelierPdfCard.button("atelier-mark-tag", "Coder le passage", AtelierPdfCard.icons.tag, codes.choose), gap = row.querySelector(".atelier-mark-gap");
+    if(gap) gap.before(tag); else row.append(tag);
+  }
   const inp = noteUI.input, status = noteUI.status;
   const editor = { a, commit: null };
   annotationEditor = editor;
@@ -4925,7 +4838,7 @@ async function annotMenu(a, x: number, y: number){
     if(!saved) return false;
     document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
     if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
-    if(close) { annotPop.style.display = "none"; annotationEditor = null; }
+    if(close) closeCard();
     annPane.refresh();
     return true;
   };
@@ -4946,7 +4859,7 @@ async function annotMenu(a, x: number, y: number){
     // La fiche d'une note de l'agent n'envoie rien d'autre que les réponses :
     // fermer la fiche ne touche à rien.
     editor.commit = async (close) => {
-      if(close && annotationEditor === editor) { annotPop.style.display = "none"; annotationEditor = null; }
+      if(close && annotationEditor === editor) closeCard();
       return true;
     };
     replyToAgent = async () => {
@@ -4978,7 +4891,7 @@ async function annotMenu(a, x: number, y: number){
       noteUI.fit();
     };
     // Garder : la note devient celle de Thierry (son texte reste dans `memo`).
-    annotPop.querySelector<HTMLElement>(".atelier-agent-keep").onclick = async () => {
+    const keep = async () => {
       if(saving) return;
       saving = true;
       const before = {by: a.by, author: a.author};
@@ -4987,11 +4900,11 @@ async function annotMenu(a, x: number, y: number){
       saving = false;
       if(!saved) { Object.assign(a, before); annotsPutBack(); status.textContent = "Non enregistré. Réessaie."; return; }
       redrawAllAnnots();
-      annotPop.style.display = "none"; annotationEditor = null;
+      closeCard();
       notify("Note gardée");
     };
     // Retirer : la note, et ses morceaux sur les pages suivantes.
-    annotPop.querySelector<HTMLElement>(".atelier-agent-drop").onclick = async () => {
+    const dropAll = async () => {
       if(saving) return;
       const id = String(a.id), cut = id.lastIndexOf("p");
       const group = cut > 0 ? id.slice(0, cut + 1) : id;
@@ -5005,23 +4918,36 @@ async function annotMenu(a, x: number, y: number){
       saving = false;
       if(!saved) { PDF_ANNOTS = before; annotsPutBack(); status.textContent = "Non retiré. Réessaie."; return; }
       redrawAllAnnots();
-      annotPop.style.display = "none"; annotationEditor = null;
+      closeCard();
     };
+    const heading = annotHeading(a), buttons = [
+      AtelierPdfCard.button("atelier-agent-keep", "Garder comme ma note", AtelierPdfCard.icons.check, keep),
+      AtelierPdfCard.button("atelier-agent-drop", "Retirer la note", AtelierPdfCard.icons.trash, dropAll)];
+    if(withStyle || codes) buttons.push(AtelierPdfCard.button("atelier-agent-more", "Style, couleur et codes", AtelierPdfCard.icons.dots, more => {
+      const icons = AtelierAnnotationUI.annotationIcons;
+      const style = (kind: "hl" | "ul" | "st", label: string) => ({label, icon: icons[kind], on: a.kind === kind, stay: true, run: () => restyle(kind, tint())});
+      const menu = AtelierPdfMenu.open(more, () => [
+        ...(withStyle ? [style("hl", "Surligner"), style("ul", "Souligner"), style("st", "Barrer"),
+          {part: AtelierPdfCard.tints(colors, tint(), color => { restyle(a.kind, color); menu?.redraw(); })}] : []),
+        ...(codes ? [{label: "Coder…", icon: AtelierPdfCard.icons.tag, sep: withStyle, run: () => codes.choose(more)}] : []),
+      ], {label: "Style, couleur et codes", side: "right"});
+    }));
+    annotPop.prepend(AtelierPdfCard.head(heading.title, heading.meta, buttons));
   }
   annotPop.style.display = "block";
-  noteUI.fit();
-  annotPop.style.left = Math.max(8, Math.min(x, innerWidth - annotPop.offsetWidth - 8)) + "px";
-  annotPop.style.top = Math.max(8, Math.min(y + 10, innerHeight - annotPop.offsetHeight - 8)) + "px";
-  noteUI.fit(); // recale le décalage de la bulle sur sa nouvelle position
+  noteUI.fit();   // à la hauteur de sa note, puis à côté de son passage
+  openCard(a, x, y);
   inp.focus({preventScroll:true});
 }
 // Leaving the note saves its draft instead of silently discarding it.
 // The menu stays open on failure, so the user can retry or copy their note.
 document.addEventListener("click", e => {
-  if(!annotPop.contains(e.target as Node) && !(e.target as Element).closest<HTMLElement>(".pdfhl, .pdfnote, .pdfarea, .pdfcomment, .pdfmemo, .pdfstripe, #codeMenu")) {
-    if(annotationEditor) annotationEditor.commit(true, true);
-    else annotPop.style.display = "none";
-  }
+  const target = e.target as Element;
+  if(annotPop.contains(target) || target.closest(".pdfhl, .pdfnote, .pdfarea, .pdfcomment, .pdfmemo, .pdfstripe, #codeMenu")) return;
+  if(annotationEditor) annotationEditor.commit(true, true);
+  else closeCard();
+  // choisie dans le volet, sans fiche : le vide de la page l'éteint aussi
+  if(target.closest("#pages")) setActiveAnnot(null);
 });
 
 // mode Studio : barre d'outils compacte et sobre + outils d'annotation
@@ -5032,36 +4958,13 @@ if(window.self !== window.top){
   tools.innerHTML =
     // Plus de MODES ici (refonte 2026-08-16, variante A) : surligner,
     // souligner et les couleurs vivent dans la barre qui apparaît SOUS la
-    // sélection. Le haut ne garde que la navigation entre annotations —
-    // la note reste accessible dans le menu qui suit chaque création.
+    // sélection ; la note, dans le menu qui suit chaque création.
     // Seule la note LIBRE reste un mode : elle se pose en cliquant une zone
     // vide de la page, aucune sélection ne peut donc la déclencher.
     '<button id="areaBtn" data-tool="area" title="Capturer une zone : figure, tableau (Z)" aria-label="Capturer une zone"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.2V3.4c0-.8.6-1.4 1.4-1.4h1.8M10.8 2h1.8c.8 0 1.4.6 1.4 1.4v1.8M14 10.8v1.8c0 .8-.6 1.4-1.4 1.4h-1.8M5.2 14H3.4c-.8 0-1.4-.6-1.4-1.4v-1.8"/></svg></button>'
-    + '<button id="paneBtn" title="Toutes les annotations de l\'article" aria-label="Toutes les annotations de l\'article"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h7"/></svg></button>'
-    + '<span style="width:6px"></span>'
-    + '<button id="annPrev" title="Annotation précédente" aria-label="Annotation précédente"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3L5.5 8 10 13"/></svg></button>'
-    + '<button id="annNext" title="Annotation suivante" aria-label="Annotation suivante"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3l4.5 5L6 13"/></svg></button>';
+    + '<button id="paneBtn" title="Toutes les annotations de l\'article" aria-label="Toutes les annotations de l\'article"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h7"/></svg></button>';
   const fn = document.getElementById("fname");
   fn.after(tools);
-  let annIdx = -1;
-  function gotoAnn(dir: number){
-    if (window.__readingMode?.isOn()) window.__readingMode.leave();
-    const height = a => a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0;
-    const sorted = [...PDF_ANNOTS, ...ZOTERO_ANNOTS].sort((a, b) => (+a.page - +b.page) || (height(a) - height(b)));
-    if (!sorted.length) return;
-    annIdx = (annIdx + dir + sorted.length) % sorted.length;
-    const a = sorted[annIdx];
-    const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
-    if (!pg) return;
-    const rel = height(a);
-    const el = document.scrollingElement || document.documentElement;
-    el.scrollTo({ top: (pg as HTMLElement).offsetTop + rel * (pg as HTMLElement).offsetHeight - 90, behavior: pdfScrollBehavior() });
-    drawAnnots(pg, +a.page);
-    flashAnnotation(pg, a.id);
-  }
-  const prevB = tools.querySelector<HTMLButtonElement>("#annPrev"), nextB = tools.querySelector<HTMLButtonElement>("#annNext");
-  if (prevB) prevB.onclick = (e: { stopPropagation: () => void; }) => { e.stopPropagation(); gotoAnn(-1); };
-  if (nextB) nextB.onclick = (e: { stopPropagation: () => void; }) => { e.stopPropagation(); gotoAnn(1); };
   // ---- capture de zone : glisser un rectangle sur une page ----------------
   const areaB = tools.querySelector<HTMLButtonElement>("#areaBtn");
   let dragFrom = null, dragBox: HTMLDivElement = null, dragPg = null;
@@ -5115,41 +5018,12 @@ if(window.self !== window.top){
     annotMenu(a, e.clientX, e.clientY);
   });
   const paneB = tools.querySelector<HTMLButtonElement>("#paneBtn");
-  if (paneB) paneB.onclick = (e: { stopPropagation: () => void; }) => {
-    e.stopPropagation();
-    annPane.toggle();
-    paneB.classList.toggle("ton", document.body.classList.contains("pane-on"));
-  };
-}
-if(window.self !== window.top){
-  const st = document.createElement("style");
-  st.textContent = `
-    header{--border:var(--chrome-line);--border-subtle:var(--chrome-line);--bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill)}
-    header{background:var(--surface-header,#1a1d22) !important;border-bottom:1px solid var(--border,#333a45) !important;
-      padding:4px 10px !important;min-height:0 !important;gap:10px}
-    header #fname{font-weight:500;font-size:var(--fs-body,13px);color:var(--txt)}
-    header .muted:not(#status){display:none}
-    header #status:not(.annot-state),header #status:empty{display:none}
-    header #selinfo{color:var(--muted) !important;font-size:var(--fs-body-s,12px)}
-    header #status{font-size:var(--fs-body-s,12px)}
-    header button{background:transparent !important;border:none !important;
-      color:var(--muted) !important;font-size:var(--fs-body-s,12px) !important;padding:0 !important;
-      border-radius:6px !important;cursor:pointer;box-shadow:none !important}
-    header .zoomctl button{height:26px;padding:0 8px !important;border-radius:6px !important}
-    header button:hover:not(:disabled){background:var(--card2,#2c313a) !important;color:var(--txt) !important}
-    header button[aria-pressed="true"]{background:color-mix(in srgb,var(--txt) 12%,transparent) !important;color:var(--txt) !important}
-    /* UNE seule rangée : jamais de retour à la ligne, hauteur fixe 44 px */
-    header{flex-wrap:nowrap !important;height:44px !important;min-height:44px !important;box-sizing:border-box !important;
-      padding-top:0 !important;padding-bottom:0 !important;gap:8px !important;overflow:visible}
-    header #fname{display:none}  /* titre déjà dans l'entête Bibliothèque/onglet */
-    #pdftools{flex-shrink:0;padding-right:8px;border-right:1px solid var(--border,#333a45)}
-    header .pdf-mark-tools{border-left-color:var(--border,#333a45)}
-
-    @media (max-width: 440px){
-      header #selinfo{display:none}
-    }
-  `;
-  document.head.appendChild(st);
+  if (paneB) {
+    const showPane = () => { const on = document.body.classList.contains("pane-on"); paneB.classList.toggle("ton", on); paneB.setAttribute("aria-expanded", String(on)); };
+    paneB.setAttribute("aria-controls", "annPane"); showPane();
+    document.addEventListener("pdf-pane", showPane);
+    paneB.onclick = e => { e.stopPropagation(); annPane.toggle(e.detail === 0); };
+  }
 }
 
 // Une barre de lecture : navigation, annotations, puis affichage.
@@ -5163,13 +5037,9 @@ if (window.self !== window.top) {
   document.body.classList.add("pdf-has-foot");
   const marks = document.querySelector<HTMLElement>(".pdf-mark-tools");
   const zoom = (document.getElementById("zoomCtl") as HTMLSpanElement);
-  const more = document.createElement("details"); more.className = "pdf-toolbar-more";
-  const summary = document.createElement("summary");
-  summary.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.1"/><circle cx="8" cy="8" r="1.1"/><circle cx="12.5" cy="8" r="1.1"/></svg>';
-  summary.setAttribute("aria-label", "Autres outils du PDF"); summary.title = "Autres outils du PDF";
-  more.appendChild(summary);
-  const menu = document.createElement("div"); menu.className = "pdf-toolbar-menu";
-  more.appendChild(menu);
+  const more = document.createElement("button"); more.type = "button"; more.id = "moreBtn";
+  more.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.1"/><circle cx="8" cy="8" r="1.1"/><circle cx="12.5" cy="8" r="1.1"/></svg>';
+  more.setAttribute("aria-label", "Autres outils du PDF"); more.title = "Autres outils du PDF";
   const move = (id: string, host: HTMLElement) => { const el = document.getElementById(id); if(el) host.appendChild(el); };
   move("paneBtn", nav);
   // Navigation de page façon Zotero : ‹ 12 / 34 › — le compteur suit la page
@@ -5184,15 +5054,17 @@ if (window.self !== window.top) {
   foot.appendChild(pageNav);
   const pgBack = document.createElement("button");
   pgBack.type = "button"; pgBack.id = "pgBack"; pgBack.hidden = true;
-  pgBack.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3 3 6l3 3"/><path d="M3 6h6.5a3.5 3.5 0 0 1 0 7H7"/></svg><span></span>';
+  pgBack.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20v-7a4 4 0 0 0-4-4H4"/><path d="M9 14 4 9l5-5"/></svg><span></span>';
   pgBack.onclick = () => travel("back");
-  foot.appendChild(pgBack);
+  pageNav.appendChild(pgBack);
   const pgCurN = pageNav.querySelector<HTMLSpanElement>("#pgCurN"), pgTotalN = pageNav.querySelector<HTMLSpanElement>("#pgTotalN");
   const pgCur = pageNav.querySelector<HTMLButtonElement>("#pgCur"), pgInput = pageNav.querySelector<HTMLInputElement>("#pgInput");
   const pageEls = () => [...document.querySelectorAll<HTMLElement>("#pages .pg")];
   const headerHeight = () => header.offsetHeight || 44;
   // page courante = celle qui couvre le plus le viewport (sous le header)
   function currentPage(){
+    const reading = window.__readingMode;
+    if (reading?.isOn()) return reading.page() || 1;
     const sc = document.scrollingElement || document.documentElement;
     const top = sc.scrollTop + headerHeight(), bottom = sc.scrollTop + window.innerHeight;
     let best = 1, bestCover = -1;
@@ -5204,6 +5076,7 @@ if (window.self !== window.top) {
     }
     return best;
   }
+  window.__pdfCurrentPage = currentPage;
   // « Le chat sait ce que tu regardes » : fichier, page courante / total et
   // sélection, postés à l'hôte quand ils changent. `file` est relatif à la
   // racine du serveur galerie : GET /ping la donne (`project`) pour un chemin
@@ -5233,6 +5106,7 @@ if (window.self !== window.top) {
     pageRaf = 0;
     const total = pageEls().length;
     pgTotalN.textContent = String(total || "–");
+    pgCurN.dataset.room = "0".repeat(String(total).length);   // de la page 9 à la 10, rien ne bouge
     pgCurN.textContent = String(total ? currentPage() : "–");
     const here = readingPlace(), from = here && pdfTrail.origin(here), label = from ? "p. " + from.page : "";
     // récrire un texte pareil avale un clic dans WebKit
@@ -5248,7 +5122,7 @@ if (window.self !== window.top) {
   function gotoPage(n: string|number){
     const total = pageEls().length; if (!total) return;
     n = Math.min(total, Math.max(1, Number(n) | 0));
-    if (window.__readingMode?.isOn()) window.__readingMode.leave();
+    if (window.__readingMode?.isOn()) { window.__readingMode.toPage(n); schedulePageNav(); return; }
     const pg = document.querySelector('#pages .pg[data-page="' + n + '"]'); if (!pg) return;
     (document.scrollingElement || document.documentElement).scrollTop = (pg as HTMLElement).offsetTop - headerHeight() - 12;
     schedulePageNav();
@@ -5271,82 +5145,32 @@ if (window.self !== window.top) {
   window.addEventListener("resize", schedulePageNav);
   document.addEventListener("pdf-pages-laid", schedulePageNav);
   window.addEventListener("pdf-rendered", schedulePageNav);
-  document.addEventListener("atelier-reading-left", schedulePageNav);
+  for (const mode of ["atelier-reading-rendered", "atelier-reading-left"]) document.addEventListener(mode, schedulePageNav);
   schedulePageNav();
-  const prev = (document.getElementById("annPrev") as HTMLButtonElement), next = (document.getElementById("annNext") as HTMLButtonElement);
-  // Zone et Gomme sortent du menu ⋯ (2026-09-28) : la zone se range avant la
-  // gomme, derrière le dernier séparateur de la barre de marquage. En fenêtre
-  // étroite, des rangées du menu remplacent les outils masqués : Zone et
-  // Gomme sous 500 px (.pdf-menu-narrow), Note, Texte et Tampons sous 430 px
-  // (.pdf-menu-narrower).
+  // La zone se range avant la gomme, derrière le dernier filet du marquage. En
+  // fenêtre étroite la feuille masque des outils (pdf_page.css) : « ⋯ » reprend
+  // ceux qu'on ne voit plus.
   const areaBtn = document.getElementById("areaBtn");
-  const eraser = marks.querySelector<HTMLButtonElement>('[data-t="erase"]');
-  if(areaBtn) marks.insertBefore(areaBtn, marks.querySelector(".pdf-mark-sep-end"));
-  const hr = (cls = "") => { const d = document.createElement("div"); d.className = "pdf-menu-hr" + (cls ? " " + cls : ""); menu.appendChild(d); };
-  const proxy = (tier: string, tool: string, label: string, icon: string, run: () => void) => {
-    const b = document.createElement("button"); b.type = "button"; b.className = tier;
-    if(tool) b.dataset.tool = tool;
-    b.setAttribute("aria-label", label); b.title = label;
-    b.innerHTML = icon;
-    b.onclick = (e) => { e.stopPropagation(); more.open = false; run(); };
-    menu.appendChild(b); return b;
+  marks.insertBefore(areaBtn, marks.querySelector(".pdf-mark-sep-end"));
+  const barTool = (id: string, label: string) => {
+    const button = marks.querySelector<HTMLButtonElement>('[data-tool="' + id + '"]');
+    return {label, icon: button.querySelector("svg").cloneNode(true) as Element, hidden: !button.offsetParent, disabled: button.disabled,
+      on: button.getAttribute("aria-pressed") === "true" || undefined, run: () => button.click()};
   };
-  const svgOf = (el: Element) => el ? el.querySelector("svg").outerHTML : "";
-  const noteBtn = marks.querySelector<HTMLButtonElement>('[data-tool="note"]'), textBtn = marks.querySelector<HTMLButtonElement>('[data-tool="text"]');
-  if(noteBtn) proxy("pdf-menu-narrower", "note", "Note sur la page", svgOf(noteBtn), () => noteBtn.click());
-  if(textBtn) proxy("pdf-menu-narrower", "text", "Zone de texte", svgOf(textBtn), () => textBtn.click());
-  (window.AtelierPdfTools ? window.AtelierPdfTools.STAMPS : []).forEach((st, i) => {
-    const b = proxy("pdf-menu-narrower pdf-menu-stamp", "", "Tampon : " + st.label, '<span class="pdf-stamp-dot" style="--stamp:' + st.color + '">' + window.AtelierPdfTools.stampIcon(st.id, 10) + '</span>', () => markTools.pickStamp(i));
-    b.dataset.stamp = st.id;
-  });
-  hr("pdf-menu-narrower");
-  if(areaBtn) proxy("pdf-menu-narrow", "area", "Capturer une zone", svgOf(areaBtn), () => areaBtn.click()).id = "menuAreaBtn";
-  if(eraser) proxy("pdf-menu-narrow", "erase", "Effacer un marquage", svgOf(eraser), () => eraser.click()).id = "menuEraseBtn";
-  if(areaBtn || eraser) hr("pdf-menu-narrow");
-  // Ajustement de la page : un seul des trois, coché ; aucun après un zoom à la main.
-  ([["width", "Largeur de la page", "0", "M2 3v10M14 3v10M4.5 8h7M6.5 6l-2 2 2 2M9.5 6l2 2-2 2"], ["text", "Largeur du texte", "", "M2 3v10M14 3v10M5 5.5h6M5 8h6M5 10.5h4"],
-    ["page", "Page entière", "9", "M4 2.5h8v11H4zM8 5v6M6.6 6.4L8 5l1.4 1.4M6.6 9.6L8 11l1.4-1.4"]] as [PdfFit, string, string, string][]).forEach(([fit, label, key, d]) => {
-    const row = proxy("", "", label, '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '"/></svg>', () => PDF_FIT.choose(fit));
-    row.dataset.fit = fit;
-    if (key) row.title = label + " (⌘" + key + ")";   // l'infobulle le traduit hors du Mac
-  });
-  hr();
-  PDF_FIT.changed = () => menu.querySelectorAll<HTMLElement>("[data-fit]").forEach(row => row.setAttribute("aria-pressed", String(row.dataset.fit === PDF_FIT.now)));
-  PDF_FIT.changed();
-  ["readBtn", "invBtn", "compileBtn"].forEach(id => move(id, menu));
-  // Bandes de codage dans la marge : affichées par défaut, mémorisées.
-  const stripeBtn = document.createElement("button"); stripeBtn.type = "button"; stripeBtn.id = "stripeBtn";
-  stripeBtn.setAttribute("aria-label", "Bandes de codage"); stripeBtn.title = "Bandes de codage dans la marge";
-  stripeBtn.setAttribute("aria-pressed", String(SHOW_STRIPES));
-  stripeBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h7M2.5 8h7M2.5 12h5M12 2.5v5M14 6v7.5"/></svg>';
-  stripeBtn.onclick = (e) => {
-    e.stopPropagation(); more.open = false;
-    SHOW_STRIPES = !SHOW_STRIPES;
-    stripeBtn.setAttribute("aria-pressed", String(SHOW_STRIPES));
-    try { localStorage.setItem("pdfv_code_stripes", SHOW_STRIPES ? "1" : "0"); } catch(err) {}
-    redrawAllAnnots();
+  const stampDot = (stamp: {id: string; color: string}) => {
+    const dot = document.createElement("span"); dot.className = "pdf-stamp-dot"; dot.style.setProperty("--stamp", stamp.color);
+    dot.innerHTML = AtelierPdfTools.stampIcon(stamp.id, 10); return dot;
   };
-  menu.appendChild(stripeBtn);
-  hr();
-  [prev, next].forEach(el => { if(el) menu.appendChild(el); });
-  hr();
-  // Export : toutes les annotations de l'article, prêtes à coller dans des
-  // notes de lecture (citation, page, teinte et sens, notes).
-  const mdBtn = document.createElement("button"); mdBtn.type = "button"; mdBtn.id = "mdExportBtn";
-  mdBtn.setAttribute("aria-label", "Copier les annotations en Markdown"); mdBtn.title = "Copier les annotations en Markdown";
-  mdBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M10.8 5.2V3.6A1.6 1.6 0 0 0 9.2 2H3.6A1.6 1.6 0 0 0 2 3.6v5.6a1.6 1.6 0 0 0 1.6 1.6h1.6"/></svg>';
-  mdBtn.onclick = (e) => { e.stopPropagation(); more.open = false; copyAnnotationsMarkdown(); };
-  menu.appendChild(mdBtn);
-  menu.querySelectorAll<HTMLButtonElement>("button").forEach(button => {
-    const label = document.createElement("span"); label.textContent = button.getAttribute("aria-label") || button.title;
-    button.appendChild(label);
-  });
-  // Rangées bascule : l'état actif se lit à un ✓ à droite (modèle de menu commun).
-  ["#menuAreaBtn", "#menuEraseBtn", "#invBtn", "#readBtn", "#stripeBtn", '[data-fit="width"]', '[data-fit="text"]', '[data-fit="page"]'].forEach(which => {
-    const button = menu.querySelector(which);
-    if(button) button.insertAdjacentHTML("beforeend", '<svg class="pdf-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.4l3.2 3.2L13 5"/></svg>');
-  });
-  toolWatchers.forEach(fn => fn());
+  barMenu(more, "Autres outils du PDF", 248, () => AtelierPdfView.more({
+    place: [barTool("note", "Note"), barTool("text", "Zone de texte")],
+    stamps: AtelierPdfTools.STAMPS.map((stamp, i) => ({label: stamp.label, icon: stampDot(stamp), disabled: areaBtn.matches(":disabled"),
+      on: TOOL === "stamp" && STAMP_KIND === stamp.id || undefined, run: () => markTools.pickStamp(i)})),
+    marks: [barTool("area", "Capturer une zone"), barTool("erase", "Effacer un marquage")],
+    seen: PDF_ANNOTS.length + ZOTERO_ANNOTS.length, step: by => annPane.step?.(by),
+    copyable: PDF_ANNOTS.length, copy: copyAnnotationsMarkdown,
+    reveal: inZotero ? () => __atelierPost({type: "atelier-zotero-item", action: "reveal", ref: rel.split("/")[1]}) : undefined,
+  }));
+  document.getElementById("readBtn").remove();   // dans Atelier, « Affichage » le porte
   // Joindre le PDF ouvert au message en cours du chat : l'hôte résout le
   // chemin (article Zotero → référence @citekey avec son PDF, sinon fichier du
   // projet). Rien ne part tout seul, l'utilisateur écrit puis envoie. Aucun
@@ -5377,7 +5201,9 @@ if (window.self !== window.top) {
   };
   document.getElementById("pdftools").remove();
   const gap = () => { const s = document.createElement("span"); s.className = "doc-gap"; return s; };
-  header.prepend(nav); header.appendChild(marks); header.appendChild(gap()); move("findBtn", header); header.appendChild(chatBtn);
+  header.prepend(nav); header.appendChild(marks); header.appendChild(gap());
+  // Compiler paraît après coup, s'il y a un .tex : au bord du vide, il ne pousse aucun bouton.
+  move("compileBtn", header); move("findBtn", header); move("viewBtn", header); header.appendChild(chatBtn);
   const icon = (d: string) => '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '"/></svg>';
   zoom.classList.add("doc-zoom");
   zoom.querySelector("#zOut").innerHTML = icon("M3.5 8h9");
@@ -5401,124 +5227,9 @@ if (window.self !== window.top) {
     new MutationObserver(sync).observe(document.body, {attributes: true, attributeFilter: ["class"]});
     sync();
     header.appendChild(notesBtn);
-    const pane = document.getElementById("paneBtn"); if (pane) pane.hidden = true;
+    nav.hidden = true;   // avec son filet
   }
   header.appendChild(more);
-  document.addEventListener("pointerdown", e => { if(!more.contains(e.target as Node)) more.open = false; });
-  escapeCloses(summary, () => more.open, () => { more.open = false; });
-  const css = document.createElement("style");
-  css.textContent = `
-    /* Barre et pied : gabarit commun des documents (studio_bar.css). */
-    body.pdf-has-foot { --pdf-foot:28px; }
-    body.pdf-has-foot.read-mode { --pdf-foot:0px; }
-    body.read-mode .pdf-foot { display:none; }
-    .pdf-foot { position:fixed; left:0; right:0; bottom:0; z-index:285; }
-    header.pdf-compact-toolbar { padding:0 12px!important; gap:4px!important; overflow:visible; }
-    /* menus de la barre (⋯, palette, tampons) au-dessus du volet ouvert (z 280) */
-    header.pdf-compact-toolbar { z-index:290; }
-    /* WKWebView/macOS (barres de défilement « toujours affichées » ou souris
-       branchée) réserve une gouttière native claire que ni le track CSS ni
-       color-scheme ne recolorent. Elle recouvrait le bout de la barre (⋯ coupé)
-       et, header et availW() mesurant 100vw/innerWidth, la page glissait
-       dessous. Même choix que la galerie embarquée : pas de chrome de
-       défilement du document ; molette, trackpad et clavier restent actifs.
-       Le rebond élastique (défilement lancé fort en bout de document) tirait
-       tout le document, barre comprise, au-delà du bord : la barre se
-       détachait. Sans rebond, le défilement s'arrête net au bout. */
-    html:not([data-wheel]) { overscroll-behavior:none; }
-    /* Barre masquée par html.pdf-embedded, posée dans le <head> : injectée ici,
-       après la première mise en page, WebKit gardait la barre déjà construite. */
-    .pdf-toolbar-nav { display:flex; align-items:center; gap:4px; flex:none; }
-    .pdf-toolbar-nav button { width:28px; height:28px; }
-    .pdf-page-nav { display:inline-flex; align-items:center; gap:2px; }
-    .pdf-foot .zoomctl { margin-left:0; }
-    .pdf-foot #undoOffer { display:flex; align-items:center; min-width:0; animation:undo-offer 120ms ease-out; }
-    .pdf-foot #undoOffer span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-    .pdf-foot #undoOffer:empty { display:none; }
-    .pdf-foot #undoOffer button { margin-left:4px; color:var(--doc-ink); }
-    @keyframes undo-offer { from { opacity:0; } }
-    @media (prefers-reduced-motion:reduce) { .pdf-foot #undoOffer { animation:none; } }
-    .pdf-foot .zoomctl button { height:20px; min-width:20px; padding:0 4px; color:inherit; font-size:inherit; }
-    .pdf-foot #zPct { min-width:40px; }
-    .pdf-foot #pgCur { gap:4px; }
-    .pdf-foot #pgBack[hidden] { display:none; }
-    .pdf-foot #pgInput { width:44px; height:20px; box-sizing:border-box; padding:0 6px; font:inherit; font-variant-numeric:tabular-nums; text-align:center;
-      color:var(--doc-ink); background:var(--chrome-fill); border:0; border-radius:6px; outline:none; }
-    .pdf-foot #pgInput:focus-visible { outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent)); outline-offset:var(--focus-ring-offset,1px); }
-    .pdf-foot .pdf-page-nav { margin-left:-4px; }
-    body.read-mode .pdf-page-nav { display:none; }
-    header.pdf-compact-toolbar .pdf-mark-tools { margin:0; padding:0; border:0; }
-    /* un filet entre le volet et les outils, comme entre deux groupes d'outils */
-    header.pdf-compact-toolbar .pdf-toolbar-nav::after { content:""; width:1px; height:16px; margin:0 4px; background:var(--border); }
-    header.pdf-compact-toolbar .pdf-mark-pen::after { display:none; }
-    /* PDF-26 : message d'état = toast sous la barre (marge, ombre, fondu) ; il
-       se décale du volet ouvert au lieu de passer dessous */
-    header.pdf-compact-toolbar #selinfo, header.pdf-compact-toolbar #status { position:absolute; top:calc(100% + 8px); right:8px; z-index:330; max-width:min(420px, calc(100% - 16px)); box-sizing:border-box; padding:4px 8px; background:var(--surface-overlay,var(--card)); color:var(--text-secondary,var(--fg,var(--txt)))!important; border-radius:6px; box-shadow:var(--elevation-overlay,0 4px 16px rgba(0,0,0,.25)); font-size:var(--fs-body-s,12px)!important; line-height:1.5; animation:pdfToastIn var(--motion-fast,120ms) var(--ease-out,ease-out); }
-    body.pane-on header.pdf-compact-toolbar #selinfo, body.pane-on header.pdf-compact-toolbar #status { right:calc(var(--pane-pad,306px) - 8px); }
-    header.pdf-compact-toolbar #status[data-kind="error"]::before { content:""; display:inline-block; width:6px; height:6px; margin-right:8px; border-radius:999px; background:var(--status-error,#e06c75); vertical-align:1px; }
-    header.pdf-compact-toolbar #selinfo:empty, header.pdf-compact-toolbar #status:empty { display:none; }
-    @keyframes pdfToastIn { from { opacity:0; transform:translateY(-4px); } }
-    @media (prefers-reduced-motion: reduce) { header.pdf-compact-toolbar #selinfo, header.pdf-compact-toolbar #status { animation:none; } }
-    .pdf-toolbar-more { position:relative; flex:none; }
-    /* PDF-25 : trois points SVG en --muted comme les autres boutons, état ouvert visible */
-    .pdf-toolbar-more summary { list-style:none; width:28px; height:28px; display:flex; justify-content:center; align-items:center; cursor:pointer; border-radius:6px; color:var(--doc-ink2); transition:color 120ms ease-out, background 120ms ease-out; }
-    .pdf-toolbar-more summary::-webkit-details-marker { display:none; }
-    .pdf-toolbar-more summary:hover { background:color-mix(in srgb,var(--txt) 6%,transparent); color:var(--txt); }
-    .pdf-toolbar-more[open] summary { background:color-mix(in srgb,var(--txt) 12%,transparent); color:var(--txt); }
-    @media (prefers-reduced-motion: reduce) { .pdf-toolbar-more summary { transition:none; } }
-    header.pdf-compact-toolbar :is(#findBtn,#chatPdfBtn,#texNotesBtn,#paneBtn) { width:28px; height:28px; display:inline-flex; align-items:center; justify-content:center; flex:none; }
-    header.pdf-compact-toolbar :is(#findBtn,#chatPdfBtn,#texNotesBtn,#paneBtn)[hidden] { display:none; }
-    header.pdf-compact-toolbar :is(#findBtn,#chatPdfBtn,#texNotesBtn,#paneBtn) svg { width:16px; height:16px; }
-    #texNotesBtn svg { stroke-width:2.1; }
-    #chatPdfBtn .ci-done, #chatPdfBtn.done .ci-idle { display:none; }
-    #chatPdfBtn.done .ci-done { display:block; }
-    header.pdf-compact-toolbar #chatPdfBtn { transition:color 140ms ease, background 140ms ease; }
-    header.pdf-compact-toolbar #chatPdfBtn.done { color:var(--accent)!important; }
-    header.pdf-compact-toolbar #chatPdfBtn[aria-busy="true"] { opacity:.6; cursor:wait; }
-    header.pdf-compact-toolbar #chatPdfBtn.error { color:var(--status-error,#f07d73)!important; }
-    @media (prefers-reduced-motion: reduce) { header.pdf-compact-toolbar #chatPdfBtn { transition:none; } }
-    /* Menu ⋯ : modèle commun (sans bordure, ombre --elev, rayons 10/6, rangées 12 px).
-       #invBtn et #readBtn gardent leurs règles d'identifiant (26 px, centré,
-       marge 8) pour la barre autonome : ici les !important les battent, sinon
-       leur libellé se coupait sur deux lignes et l'icône se décalait. */
-    .pdf-toolbar-menu { position:absolute; right:0; top:34px; width:260px; max-width:calc(100vw - 20px); max-height:calc(100vh - 50px); box-sizing:border-box; overflow-y:auto; overscroll-behavior:contain; display:flex; flex-direction:column; align-items:stretch; padding:4px; background:var(--surface-overlay,var(--card)); border-radius:10px; box-shadow:var(--elev, 0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18)); }
-    .pdf-toolbar-more[open] .pdf-toolbar-menu { animation:pdfMenuIn 140ms ease-out; }
-    @keyframes pdfMenuIn { from { opacity:0; transform:translateY(-4px); } }
-    header.pdf-compact-toolbar .pdf-toolbar-menu button { width:100%!important; height:auto!important; min-height:32px; margin:0!important; display:flex; align-items:center; justify-content:flex-start!important; gap:12px; padding:8px 12px!important; text-align:left; white-space:nowrap; font-size:var(--fs-body-s,12px)!important; font-weight:400; }
-    header.pdf-compact-toolbar .pdf-toolbar-menu #compileBtn { display:none; }
-    .pdf-toolbar-menu svg { width:14px; height:14px; flex:none; }
-    .pdf-toolbar-menu .pdf-menu-check { margin-left:auto; visibility:hidden; }
-    header.pdf-compact-toolbar .pdf-toolbar-menu button[aria-pressed="true"], header.pdf-compact-toolbar .pdf-toolbar-menu button.ton { background:transparent!important; color:var(--txt)!important; }
-    header.pdf-compact-toolbar .pdf-toolbar-menu button:hover:not(:disabled) { background:var(--card2)!important; }
-    .pdf-toolbar-menu button[aria-pressed="true"] .pdf-menu-check, .pdf-toolbar-menu button.ton .pdf-menu-check { visibility:visible; }
-    @media (prefers-reduced-motion: reduce) { .pdf-toolbar-more[open] .pdf-toolbar-menu { animation:none; } }
-    header.pdf-compact-toolbar button { color:var(--doc-ink2)!important; }
-    /* PDF-04 : survol 6 %, outil actif 12 % — --card2 se confondait avec le fond en sombre (1,05:1) */
-    header.pdf-compact-toolbar button:hover:not(:disabled) { background:color-mix(in srgb,var(--txt) 6%,transparent)!important; color:var(--txt)!important; }
-    header.pdf-compact-toolbar button:disabled { opacity:.4; cursor:default; }
-    header.pdf-compact-toolbar button.ton, header.pdf-compact-toolbar button[aria-pressed="true"] { background:color-mix(in srgb,var(--txt) 12%,transparent)!important; color:var(--txt)!important; }
-    header.pdf-compact-toolbar button:focus-visible, .pdf-toolbar-more summary:focus-visible { outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent)); outline-offset:var(--focus-ring-offset,1px); }
-    header.pdf-compact-toolbar .pdf-tool-pop button:hover:not(:disabled) { background:var(--card2)!important; }
-    header.pdf-compact-toolbar .pdf-tool-pop button[aria-pressed="true"], header.pdf-compact-toolbar .pdf-tool-pop button[aria-checked="true"] { background:transparent!important; }
-    header.pdf-compact-toolbar .pdf-tool-pop button { padding:8px 12px!important; color:var(--txt)!important; }
-    .pdf-menu-hr { height:1px; margin:4px 8px; background:var(--border); flex:none; }
-    header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrow, header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrower { display:none; }
-    .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrow, .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrower { display:none; }
-    .pdf-toolbar-menu .pdf-stamp-dot { width:14px; height:14px; }
-    /* Fenêtre étroite : les outils repartent dans le menu ⋯, par paliers */
-    @media(max-width:500px) {
-      header.pdf-compact-toolbar .pdf-mark-tools #areaBtn, header.pdf-compact-toolbar .pdf-mark-tools [data-t="erase"], header.pdf-compact-toolbar .pdf-mark-sep-end { display:none; }
-      header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrow { display:flex; }
-      .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrow { display:block; }
-    }
-    @media(max-width:430px) {
-      header.pdf-compact-toolbar .pdf-mark-tools [data-tool="note"], header.pdf-compact-toolbar .pdf-mark-tools [data-tool="text"], header.pdf-compact-toolbar .pdf-mark-tools [data-tool="stamp"], header.pdf-compact-toolbar .pdf-mark-sep { display:none; }
-      header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrower { display:flex; }
-      .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrower { display:block; }
-    }
-
-  `;
-  document.head.appendChild(css);
 }
 
 // ---- bouton Compiler (2026-08-24) -----------------------------------------
@@ -5535,6 +5246,7 @@ if (window.self !== window.top) {
   // de la règle #compileBtn reprendre la main (bouton invisible — attrapé au
   // banc navigateur, pas à la relecture).
   compileBtn.style.display = "inline-flex";
+  document.body.classList.add("has-tex");
   const TITRE = "Compiler le document LaTeX (\u2318B)";
   let busy = false;
   let repos: string|number|NodeJS.Timeout = null;
@@ -5986,7 +5698,7 @@ if (window.self !== window.top) {
   function spot(){
     const pane = document.getElementById("annPane");
     const shown = pane?.style.display === "flex" && pane.classList.contains("pdf-comments-on")
-      && !pane.classList.contains("toc-on") && !pane.classList.contains("codes-on");
+      && !["toc-on", "codes-on", "pages-on"].some(other => pane.classList.contains(other));
     const id = shown && active && find(active) ? active : "";
     pane?.querySelector(".pc-list")?.classList.toggle("spot", Boolean(id));
     const q = '"' + id.replace(/["\\]/g, "\\$&") + '"';
@@ -6149,8 +5861,7 @@ if (window.self !== window.top) {
         pane.classList.add("pdf-comments");
         list.classList.add("pc-list");
         const {list: all, numbers, open} = rows();
-        count.textContent = open ? String(open) : "";
-        count.title = open ? open + (open > 1 ? " commentaires ouverts" : " commentaire ouvert") : "";
+        count.textContent = open ? open + (open > 1 ? " commentaires ouverts" : " commentaire ouvert") : "";
         if (active && !find(active)) active = null;
         list.innerHTML = all.map(a => card(a, numbers.get(String(a.id)))).join("")
           || '<div class="tp-empty">Sélectionne un passage, puis Commentaire. Tes commentaires et ceux de Claude, signés de ton nom, s’ajoutent ici.</div>';

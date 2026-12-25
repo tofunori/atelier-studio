@@ -1,0 +1,256 @@
+/* Le volet du lecteur PDF : annotations, codes, plan, pages. */
+/* Il commence sous la barre (--pane-top) et finit au pied. Étroit, il se pose
+   sur la page, qui garde sa taille : une ombre, pas de trait. Large, il se
+   range à côté : un filet, pas d'ombre (pdf_pane.ts). */
+#annPane{position:fixed;top:var(--pane-top,0);right:0;bottom:var(--pdf-foot,0px);z-index:280;display:none;flex-direction:column;
+  box-sizing:border-box;width:320px;max-width:calc(100vw - 40px);background:var(--surface-header,var(--card));color:var(--text-secondary,var(--txt));
+  font:12px/18px var(--ui-font);animation:pdfPaneIn var(--motion-standard,140ms) var(--ease-out,ease-out)}
+body.pane-over #annPane{box-shadow:var(--elev)}
+body.pane-dock #annPane{border-left:1px solid var(--chrome-line,var(--border))}
+@keyframes pdfPaneIn{from{opacity:0;transform:translateX(12px)}}
+@media (prefers-reduced-motion: reduce){ #annPane{animation:none} }
+/* Rangé à côté, il pousse les pages. Posé dessus, il leur ajoute sa largeur à
+   droite, pour que le document puisse glisser sans que la page bouge ni change
+   de taille ; la place s'en va quand la page est revenue. */
+body.pane-dock #pages{padding-right:var(--pane-pad,336px)}
+body.pane-room #pages{padding-right:var(--pane-pad,336px);min-width:calc(100vw + var(--pane-pad,336px) - 16px)}
+/* la recherche tient dans ce que le volet laisse voir */
+body.pane-over #findBar{box-sizing:border-box;max-width:calc(100vw - var(--pane-pad,336px))}
+/* Mode lecture : la colonne se centre dans l'espace laissé libre. */
+body.pane-on.read-mode{padding-right:var(--pane-pad,336px)}
+#annPane .grip{position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:1}
+#annPane .grip::after{content:"";position:absolute;left:3px;top:0;bottom:0;width:1px;background:var(--border-strong,var(--border));opacity:0;transition:opacity 120ms ease-out}
+#annPane .grip:hover::after,body.pane-resizing #annPane .grip::after{opacity:1}
+body.pane-resizing{user-select:none;-webkit-user-select:none}
+/* Tête : les onglets, puis la croix. Ce qui est ouvert se voit à son fond ; le
+   mot tient dans sa largeur grasse, rien ne bouge d'un onglet à l'autre. */
+#annPane .hd{flex:none;display:flex;align-items:center;gap:4px;height:44px;box-sizing:border-box;padding:0 8px}
+#annPane .hd .tabs{display:flex;gap:4px;min-width:0}
+#annPane .hd .tab{display:inline-grid;align-content:center;height:28px;padding:0 8px;border:0;border-radius:6px;background:none;
+  color:var(--text-secondary,var(--muted));font:12px/18px var(--ui-font);white-space:nowrap;cursor:pointer;
+  transition:background-color 120ms ease-out,color 120ms ease-out}
+#annPane .hd .tab::after{content:attr(data-name);height:0;overflow:hidden;visibility:hidden;font-weight:500}
+#annPane .hd .tab:hover{background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--text-primary,var(--txt))}
+#annPane .hd .tab.on{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--text-primary,var(--txt));font-weight:500}
+#annPane .hd .pclose,#annPane .tl .funnel{flex:none;display:grid;place-items:center;width:28px;height:28px;margin-left:auto;padding:0;border:0;border-radius:6px;
+  background:none;color:var(--text-secondary,var(--muted));cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+#annPane .hd .pclose:hover,#annPane .tl .funnel:hover{background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--text-primary,var(--txt))}
+#annPane :is(.tab,.pclose,.where,.funnel,.act,.toc-it,.it,.art,.cv-open,.cv-btn,.cv-tbtn,.th):focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+@media (prefers-reduced-motion: reduce){ #annPane :is(.tab,.pclose,.where,.funnel,.grip::after){transition:none} }
+/* Dessous : de quoi l'on parle, combien, et le filtre. */
+#annPane .tl{flex:none;display:flex;align-items:center;gap:4px;height:28px;margin-top:-4px;padding:0 8px}
+#annPane:is(.toc-on,.codes-on,.pages-on) .tl,#annPane.tex-notes .tl:has(.cn:empty){display:none}
+#annPane .where{display:inline-flex;align-items:center;gap:4px;min-width:0;height:28px;padding:0 8px;border:0;border-radius:6px;background:none;
+  color:var(--text-primary,var(--txt));font:12px/18px var(--ui-font);white-space:nowrap;cursor:pointer;transition:background-color 120ms ease-out}
+#annPane .where svg{flex:none;width:12px;height:12px;margin-top:1px;color:var(--text-muted,var(--muted))}
+#annPane .where:hover{background:color-mix(in srgb,var(--txt) 6%,transparent)}
+#annPane .cn{margin-left:auto;color:var(--text-muted,var(--muted));font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#annPane .tl .funnel{margin-left:0}
+#annPane .tl .funnel:disabled{opacity:.45;background:none;cursor:default}
+#annPane .tl .funnel[aria-pressed="true"]{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--text-primary,var(--txt))}
+#annPane.tex-notes :is(.where,.funnel){display:none}
+#annPane.tex-notes .cn{margin-left:8px}
+/* La teinte d'une marque : l'encre en clair, son voile en sombre. */
+.pane-dot{display:grid;place-items:center;flex:none;width:16px;height:16px;--tint:rgb(var(--note-ink))}
+:root[data-scheme=dark] .pane-dot{--tint:rgba(var(--note-veil),.88)}
+.pane-dot::before{content:"";width:10px;height:10px;border-radius:999px;background:var(--tint)}
+/* les comptes d'un menu à cocher restent alignés, cochés ou non */
+.pdf-menu .mi[aria-checked=false] .mi-note{margin-right:22px}
+/* La liste, par page ou par article. Une rangée : le filet de sa teinte, le
+   passage, ce qu'on en a écrit, puis d'où ça vient en atténué. */
+#annPane .list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 8px}
+#annPane .pg-t{height:16px;padding:12px 8px 4px;color:var(--text-muted,var(--muted));font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
+#annPane .list .pg-t:first-child{padding-top:8px}
+#annPane .it{position:relative;padding:8px 8px 8px 18px;border-radius:6px;cursor:pointer;transition:background-color 120ms ease-out;--tint:rgb(var(--note-ink))}
+:root[data-scheme=dark] #annPane .it{--tint:rgba(var(--note-veil),.88)}
+#annPane .it::before{content:"";position:absolute;left:8px;top:10px;bottom:10px;width:2px;border-radius:999px;background:var(--tint)}
+#annPane .it:is(:hover,:focus-within,.on){background:color-mix(in srgb,var(--txt) 6%,transparent)}
+#annPane .it .q{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;text-wrap:pretty}
+#annPane .it .q.own{color:var(--text-primary,var(--txt));white-space:pre-wrap}
+#annPane .it .memo{color:var(--text-primary,var(--txt));white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}
+#annPane .it .memo.mine{cursor:text}
+#annPane .it .say{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+#annPane .it .who{color:var(--text-muted,var(--muted));font-size:11px}
+#annPane .it .src{color:var(--text-muted,var(--muted));font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
+#annPane .it .memo-edit{display:block;box-sizing:border-box;width:100%;margin-top:4px;padding:4px 8px;border:0;border-radius:6px;resize:none;
+  background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--txt);font:12px/18px var(--ui-font);outline:0;box-shadow:inset 0 0 0 1px var(--border-strong,var(--border))}
+#annPane .memo-edit::placeholder{color:var(--text-muted,var(--muted))}
+#annPane .stamp-tag{display:flex;align-items:center;gap:8px;color:var(--text-primary,var(--txt))}
+/* une zone capturée se montre */
+#annPane .thumb{display:flex;max-height:104px;margin:4px 0;border-radius:6px;overflow:hidden;background:var(--pdf-paper);box-shadow:0 0 0 1px var(--chrome-line,var(--border))}
+#annPane .thumb img{display:block;width:100%;height:auto;object-fit:cover}
+/* Les gestes flottent dans l'intervalle entre deux rangées. */
+#annPane .acts{position:absolute;z-index:1;top:-12px;right:8px;display:flex;border-radius:6px;background:var(--surface-overlay,var(--card));box-shadow:var(--elev-soft,var(--elev));
+  opacity:0;visibility:hidden;transition:opacity 120ms ease-out,visibility 120ms}
+#annPane .it:is(:hover,:focus-within) .acts{opacity:1;visibility:visible}
+#annPane .list:has(.it:focus-visible) .it:hover:not(:focus-within) .acts{opacity:0;visibility:hidden}
+#annPane .act{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:none;color:var(--text-secondary,var(--muted));cursor:pointer;
+  transition:background-color 120ms ease-out,color 120ms ease-out}
+#annPane .act svg{width:14px;height:14px}
+#annPane .act:hover{background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--text-primary,var(--txt))}
+#annPane .act.danger:hover{color:var(--status-error,#e06c75)}
+/* toute la bibliothèque : un article se déplie */
+#annPane .art{display:flex;align-items:center;gap:8px;width:100%;height:28px;padding:0 8px;border:0;border-radius:6px;background:none;
+  color:var(--text-primary,var(--txt));font:12px/18px var(--ui-font);text-align:left;cursor:pointer;transition:background-color 120ms ease-out}
+#annPane .art:hover{background:color-mix(in srgb,var(--txt) 6%,transparent)}
+#annPane .art .tick{flex:none;display:inline-flex;color:var(--text-muted,var(--muted))}
+#annPane .art .ttl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#annPane .art .cnt{flex:none;color:var(--text-muted,var(--muted));font-size:11px;font-variant-numeric:tabular-nums}
+#annPane .art + .it{margin-top:8px}
+#annPane .empty{padding:24px 16px;color:var(--text-muted,var(--muted));text-align:center;text-wrap:balance}
+@media (prefers-reduced-motion: reduce){ #annPane :is(.it,.acts,.act,.art){transition:none} }
+/* Onglet PDF d'un studio LaTeX : la colonne Annotations commune
+   (annotation_ui.css) remplace portées et filtres de couleur. */
+#annPane:not(.tex-notes) .tex-notes-foot,#annPane .tex-notes-foot[hidden]{display:none}
+#annPane.tex-notes .list{padding:8px}
+#annPane.tex-notes .tp-filter{margin:4px 8px 8px}
+/* Copies de TP : marge de commentaires du panneau Word (cartes .cc) */
+#annPane{--pc-card:color-mix(in srgb,var(--txt) 5%,var(--card));--pc-lift:0 1px 2px rgba(0,0,0,.16),0 2px 8px rgba(0,0,0,.10);
+  --pc-lift-on:0 2px 6px rgba(0,0,0,.20),0 8px 20px rgba(0,0,0,.16);--pc-press:color-mix(in srgb,var(--txt) 10%,transparent);
+  --pc-pin-paper:255,255,255}
+#annPane:not(.pdf-comments-on) .pc-foot{display:none}
+#annPane .pc-list{display:flex;flex-direction:column;gap:8px;padding:8px 12px 12px}
+#annPane .pc-list .tp-empty{font-size:12px;line-height:1.5;color:var(--text-muted,var(--muted));padding:4px}
+.pc-list .cc{padding:12px;border-radius:10px;background:var(--pc-card);box-shadow:var(--pc-lift);font-size:12px;line-height:1.5;
+  color:var(--text-secondary,var(--txt));cursor:pointer;transition:box-shadow 140ms ease-out;container-type:inline-size}
+.pc-list .cc:hover,.pc-list .cc.on{box-shadow:var(--pc-lift-on)}
+.pc-list .cc.on{cursor:default}
+.pc-list .cc:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+.pc-list .qt{display:flex;align-items:center;gap:6px;height:16px;margin-bottom:8px;font-size:11px;color:var(--text-muted,var(--muted));white-space:nowrap}
+.pc-list .qt i{flex:none;width:6px;height:6px;border-radius:999px;background:rgb(var(--note-ink,144,150,157))}
+.pc-list .qt span{min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:italic}
+.pc-list .pc-hd{display:flex;align-items:center;gap:8px;height:20px}
+.pc-list .pc-n{flex:none;display:grid;place-items:center;width:18px;height:18px;border-radius:999px;box-shadow:inset 0 0 0 1.5px rgb(var(--note-ink,144,150,157));
+  color:var(--txt);font-size:10px;font-weight:600;font-variant-numeric:tabular-nums}
+.pc-list .av{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:999px;font-size:10px;font-weight:600;
+  color:var(--text-secondary,var(--txt));background:color-mix(in srgb,var(--txt) 12%,transparent)}
+.pc-list .nm{font-weight:500;color:var(--text-primary,var(--txt));white-space:nowrap}
+.pc-list .dt{margin-left:auto;font-size:11px;color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums;white-space:nowrap}
+.pc-list .tx{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.pc-list .cc:not(.on) .tx{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+.pc-list .cc.on .tx{color:var(--text-primary,var(--txt))}
+.pc-list .tx.mine{margin-left:-4px;margin-right:-4px;padding:0 4px;border-radius:6px;cursor:text;transition:background-color 120ms ease-out}
+.pc-list .tx.mine:hover{background:var(--surface-hover,var(--card2))}
+.pc-list .c-line{display:flex;align-items:flex-start;gap:4px}
+.pc-list .c-line .tx{flex:1;min-width:0}
+.pc-list .meta{margin-top:8px;font-size:11px;color:var(--text-muted,var(--muted))}
+.pc-list .rp{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+.pc-list .c-input{display:block;box-sizing:border-box;width:100%;margin-top:8px;padding:8px;border:0;border-radius:6px;resize:none;
+  background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--txt);font:12px/1.5 var(--ui-font);outline:none;field-sizing:content;min-height:32px;max-height:160px}
+.pc-list .c-input:focus{box-shadow:inset 0 0 0 1px var(--border-strong,var(--border))}
+.pc-list .c-field{position:relative;margin-top:12px}
+.pc-list .c-field .c-input{margin:0;padding-right:72px}
+.pc-list .c-field .in{position:absolute;top:2px;right:2px;display:flex;gap:2px}
+.pc-list .ac{display:flex;align-items:center;gap:4px;margin-top:8px}
+.pc-list .ac.end{justify-content:flex-end}
+.pc-list .btn,#annPane .pc-foot .btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;border-radius:6px;
+  background:transparent;color:var(--text-secondary,var(--txt));font:500 12px/1 var(--ui-font);cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+.pc-list .btn:hover,#annPane .pc-foot .btn:hover{background:var(--surface-hover,var(--card2));color:var(--txt)}
+.pc-list .btn.strong,#annPane .pc-foot .btn.strong{background:var(--pc-press);color:var(--txt)}
+.pc-list .mini,.pc-list .vf{flex:none;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;
+  color:var(--text-muted,var(--muted));cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+.pc-list .vf{width:24px;height:24px;margin:6px -4px 0 0}
+.pc-list .mini:hover,.pc-list .vf:hover,.pc-list .mini:focus-visible,.pc-list .vf:focus-visible{background:var(--surface-hover,var(--card2));color:var(--txt)}
+.pc-list .mini.up{background:var(--pc-press);color:var(--txt)}
+.pc-list .mini.no:hover{color:var(--status-error)}
+.pc-list .ac [data-act="ask"]{margin-left:auto}
+@container (max-width:240px){.pc-list .ac [data-act="resolve"] .lb{display:none}.pc-list .ac .btn{padding:0 8px}}
+.pc-list .cc.dn{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;background:transparent;box-shadow:none;color:var(--text-muted,var(--muted))}
+.pc-list .cc.dn svg{flex:none;color:var(--status-ok,var(--muted))}
+.pc-list .cc.dn:hover{background:var(--surface-hover,var(--card2));box-shadow:none}
+.pc-list .cc.dn span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#annPane .pc-foot{flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px 16px 16px;border-top:1px solid var(--border)}
+#annPane .pc-msg,#annPane .pc-note{font-size:11px;line-height:1.5;color:var(--text-muted,var(--muted))}
+#annPane .pc-note{display:flex;gap:8px;align-items:flex-start}
+#annPane .pc-note svg{flex:none;margin-top:2px}
+#annPane .pc-open{height:20px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:var(--text-secondary,var(--txt));font:500 11px/20px var(--ui-font);cursor:pointer}
+#annPane .pc-open:hover{background:var(--surface-hover,var(--card2));color:var(--txt)}
+/* Projecteur (2026-11-16) : le commentaire ouvert reste plein, les autres
+   cartes reculent (le survol en ramène une) ; sa pastille se remplit, ici
+   et sur la copie (règle par id posée par le script, #pcSpot). */
+.pc-list .cc{transition:box-shadow 140ms ease-out,opacity 140ms ease-out}
+.pc-list.spot .cc:not(.on){opacity:.5}
+.pc-list.spot .cc:not(.on):hover,.pc-list.spot .cc:not(.on):focus-visible{opacity:.85}
+.pc-list .cc.on .pc-n{background:rgb(var(--note-ink,144,150,157));box-shadow:none;color:rgb(var(--pc-pin-paper))}
+@media (prefers-reduced-motion:reduce){.pc-list :is(.cc,.btn,.mini,.vf,.tx.mine){transition:none}}
+/* Codes : l'arbre, puis un code et ses passages, dans les mêmes rangées. */
+#annPane .codes{display:none;flex:1;flex-direction:column;min-height:0}
+#annPane.codes-on .codes{display:flex}
+#annPane.codes-on :is(.list,.toc){display:none}
+#annPane :is(.cv-tools,.cv-head){flex:none;display:flex;align-items:center;gap:4px;height:28px;margin-top:-4px;padding:0 8px}
+#annPane :is(.cv-search,.cv-input){flex:1;min-width:0;height:28px;box-sizing:border-box;padding:0 8px;border:0;border-radius:6px;
+  background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--txt);font:12px/18px var(--ui-font);outline:none}
+#annPane :is(.cv-search,.cv-input)::placeholder{color:var(--text-muted,var(--muted))}
+#annPane .cv-input{display:block;width:100%}
+#annPane .cv-btn{flex:none;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:none;
+  color:var(--text-secondary,var(--muted));cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+#annPane .cv-btn:hover{background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--text-primary,var(--txt))}
+#annPane .cv-btn svg{width:16px;height:16px}
+#annPane .cv-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px}
+#annPane .cv-row{position:relative;border-radius:6px;transition:background-color 120ms ease-out}
+#annPane .cv-row:is(:hover,:focus-within){background:color-mix(in srgb,var(--txt) 6%,transparent)}
+#annPane .cv-open{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;height:28px;padding:0 8px;border:0;border-radius:6px;background:none;
+  color:var(--text-secondary,var(--txt));font:12px/18px var(--ui-font);text-align:left;cursor:pointer}
+#annPane .cv-row.top .cv-open{color:var(--text-primary,var(--txt))}
+#annPane .cv-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#annPane :is(.cv-count,.cv-pending){flex:none;color:var(--text-muted,var(--muted));font-size:11px;font-variant-numeric:tabular-nums;transition:opacity 120ms ease-out}
+#annPane .cv-pending{padding:0 8px;border-radius:999px;outline:1px dashed var(--text-muted,var(--muted));outline-offset:-1px}
+/* le ⋯ prend la place du compte : rien ne bouge au survol */
+#annPane .cv-more{position:absolute;top:0;right:0;opacity:0}
+#annPane .cv-row:is(:hover,:focus-within) .cv-more{opacity:1}
+#annPane .cv-row:is(:hover,:focus-within) .cv-count{opacity:0}
+#annPane .cv-confirm{display:flex;flex-direction:column;gap:8px;margin:4px 0 8px;padding:8px;border-radius:6px;background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--text-primary,var(--txt))}
+#annPane :is(.cv-confirm-acts,.cv-actions,.cv-decide){display:flex;gap:4px;justify-content:flex-end}
+#annPane .cv-actions{justify-content:flex-start;padding:4px 0}
+#annPane .cv-decide{justify-content:flex-start;margin:4px 0 0 -8px}
+#annPane .cv-tbtn{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:none;
+  color:var(--text-secondary,var(--txt));font:12px/18px var(--ui-font);white-space:nowrap;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+#annPane .cv-tbtn svg{width:16px;height:16px}
+#annPane .cv-tbtn:hover{background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--text-primary,var(--txt))}
+#annPane .cv-tbtn:disabled{opacity:.45;background:none;cursor:default}
+#annPane .cv-tbtn.primary{color:var(--text-primary,var(--txt));font-weight:500}
+#annPane .cv-tbtn.danger{color:var(--status-error,#e06c75)}
+#annPane .cv-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary,var(--txt));font-weight:500}
+#annPane .cv-parent{margin-right:4px;color:var(--text-muted,var(--muted));font-weight:400}
+#annPane .cv-meta{padding:0 8px 4px;color:var(--text-muted,var(--muted));font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
+#annPane .cv-memo{display:block;box-sizing:border-box;width:100%;padding:4px 8px;border:0;border-radius:6px;resize:vertical;
+  background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--txt);font:12px/18px var(--ui-font);outline:0}
+#annPane .cv-memo:focus{box-shadow:inset 0 0 0 1px var(--border-strong,var(--border))}
+#annPane .cv-err{color:var(--status-error,#e06c75)}
+#annPane .cv-sec{display:flex;align-items:center;gap:8px;height:16px;padding:12px 8px 4px;color:var(--text-muted,var(--muted));font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
+#annPane .cv-sec-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#annPane .cv-sec-n{flex:none}
+#annPane .cv-it.is-pending::before{width:0;border-left:2px dashed var(--tint);border-radius:0;background:none}
+@media (prefers-reduced-motion: reduce){ #annPane :is(.cv-btn,.cv-row,.cv-tbtn,.cv-count){transition:none} }
+/* Plan : la section qu'on lit se voit à son fond. */
+#annPane .toc{display:none;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 8px}
+#annPane.toc-on .toc{display:block}
+#annPane.toc-on .list{display:none}
+#annPane .toc-it{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:28px;padding:4px 8px;border:0;border-radius:6px;
+  background:none;color:var(--text-secondary,var(--txt));font:12px/18px var(--ui-font);text-align:left;cursor:pointer;transition:background-color 120ms ease-out,color 120ms ease-out}
+#annPane .toc-it.toc-top{color:var(--text-primary,var(--txt))}
+#annPane .toc-it:hover{background:color-mix(in srgb,var(--txt) 6%,transparent)}
+#annPane .toc-it[aria-current]{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--text-primary,var(--txt))}
+#annPane .toc-it:disabled{opacity:.45;background:none;cursor:default}
+#annPane .toc-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#annPane .toc-p{flex:none;color:var(--text-muted,var(--muted));font-size:11px;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion: reduce){ #annPane .toc-it{transition:none} }
+/* Pages : les feuilles en petit, sur le papier choisi ; la page lue se cercle d'encre. */
+#annPane .pages{display:none;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;position:relative;
+  grid-template-columns:repeat(auto-fill,minmax(120px,1fr));align-content:start;gap:12px 16px;
+  padding:4px calc(16px - var(--scrollbar-size,6px)) 16px 16px;scrollbar-gutter:stable}
+#annPane.pages-on .pages{display:grid}
+#annPane.pages-on .list{display:none}
+#annPane .th{display:block;min-width:0;padding:0;border:0;border-radius:6px;background:none;color:var(--text-muted,var(--muted));
+  font-family:var(--ui-font);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;text-align:center;cursor:pointer;transition:color 120ms ease-out}
+#annPane .th-box{display:grid;place-items:center;aspect-ratio:var(--th-shape,.71);margin-bottom:4px}
+#annPane .th-p{position:relative;display:block;isolation:isolate;border-radius:2px;background:var(--pg-paper);box-shadow:0 0 0 1px var(--chrome-line,var(--border));transition:box-shadow 120ms ease-out}
+#annPane .th:hover .th-p{box-shadow:0 0 0 1px var(--text-muted,var(--muted))}
+#annPane .th:is(:hover,[aria-current]){color:var(--text-primary,var(--txt))}
+#annPane .th[aria-current] .th-p{box-shadow:0 0 0 2px var(--surface-header,var(--card)),0 0 0 3.5px var(--text-primary,var(--txt))}
+#annPane .th-p canvas{display:block;width:100%;height:100%;border-radius:inherit}
+body[data-paper="cream"] #annPane .th-p canvas{mix-blend-mode:multiply}
+body[data-paper="dark"] #annPane .th-p canvas{filter:var(--pg-dim)}
+#annPane .th-p i{position:absolute;left:4px;width:2px;min-height:6px;border-radius:999px;background:var(--tint);--tint:rgb(var(--note-ink))}
+#annPane .th-p i.is-right{left:auto;right:4px}
+@media (prefers-reduced-motion: reduce){ #annPane :is(.th,.th-p){transition:none} }

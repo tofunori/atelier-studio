@@ -4,7 +4,8 @@ import fs from "node:fs";
 import {JSDOM} from "jsdom";
 await import("../../assets/pdf_passage.js");
 await import("../../assets/pdf_reading.js");
-const R = globalThis.AtelierPdfReading;
+await import("../../assets/pdf_column.js");
+const R = globalThis.AtelierPdfReading, C = globalThis.AtelierPdfColumn;
 
 const DOC = {
   version: 1, pages: [{w: 600, h: 800}, {w: 600, h: 800}],
@@ -140,6 +141,25 @@ test("anchorAnnotations : pas d'espace en tête après affinage (fix 1, ruling b
   assert.equal(t.slice(anchored[0].start, anchored[0].end), "albedo controls");
 });
 
+test("une marque commence à son premier mot et finit avec sa ponctuation", () => {
+  const doc = {version: 1, pages: [{w: 600, h: 800}], blocks: [{id: 0, page: 1, kind: "paragraph", bbox: [60, 80, 300, 110], text: "",
+    lines: [{page: 1, bbox: [60, 80, 300, 92], text: "It rose. Cloud cover biases the record"}, {page: 1, bbox: [60, 94, 300, 106], text: "(Fig. 1). Then it fell."}]}]};
+  const said = (text: string) => { const [at] = R.anchorAnnotations(doc, [{id: "q", kind: "hl", page: 1, text}]); return R.readingText(doc.blocks[0]).slice(at.start, at.end); };
+  assert.equal(said("Cloud cover biases the record (Fig. 1)."), "Cloud cover biases the record (Fig. 1).");
+  assert.equal(said("Cloud cover biases"), "Cloud cover biases");
+  assert.equal(said("(Fig. 1)"), "(Fig. 1)");
+});
+
+test("le numéro d'un titre s'écarte de son texte, un nombre tient à son unité : la longueur ne change pas", () => {
+  const dom = new JSDOM("<body></body>"), line = (text: string) => ({page: 1, bbox: [0, 0, 100, 10], text});
+  const blocks = [{id: 0, page: 1, kind: "heading", level: 3, bbox: [0, 0, 1, 1], lines: [line("2.1 Study"), line("area")]}, {id: 1, page: 1, kind: "paragraph", bbox: [0, 0, 1, 1], lines: [line("It lost 4 % of 92 m in 2005 and 3 more.")]}];
+  const root = dom.window.document.createElement("div");
+  root.append(R.buildReadingDom({blocks}, {document: dom.window.document, shown: C.shown}));
+  assert.equal(root.querySelector("h3 .num").textContent, "2.1");
+  assert.equal(root.querySelector("h3").textContent, "2.1 Study area");
+  assert.equal(root.querySelector("p").textContent, "It lost 4\u00a0% of 92\u00a0m in 2005 and 3 more.");
+});
+
 test("blockAtScrollTop et pageForBlock", () => {
   const entries = [{id: 0, top: 0}, {id: 1, top: 200}, {id: 2, top: 900}];
   assert.equal(R.blockAtScrollTop(entries, 250), 1);
@@ -186,7 +206,8 @@ test("sectionHeading : pas de collision de préfixe, pas de faux positif hors ti
 });
 
 // ---- contrat du lecteur ---------------------------------------------------
-const html = fs.readFileSync(new URL("../../assets/pdf_viewer.html", import.meta.url), "utf8");
+// la page et ses feuilles
+const html = ["pdf_viewer.html", "pdf_page.css", "pdf_pane.css", "pdf_marks.css"].map(name => fs.readFileSync(new URL("../../assets/" + name, import.meta.url), "utf8")).join("\n");
 const css = fs.readFileSync(new URL("../../assets/pdf_reading.css", import.meta.url), "utf8");
 
 test("contrat lecteur : bouton, colonne, script compagnon, clés persistées", () => {
@@ -194,7 +215,8 @@ test("contrat lecteur : bouton, colonne, script compagnon, clés persistées", (
   assert.match(html, /<link rel="stylesheet" href="pdf_reading\.css">/);
   assert.match(html, /id="readBtn"[^>]*aria-pressed="false"/);
   assert.match(html, /<section id="reading" hidden>/);
-  assert.match(html, /id="readBar"/);
+  // plus de barre flottante : le texte se règle dans le menu Affichage
+  assert.doesNotMatch(html + css, /readBar/);
   for (const k of ["pdfRead.fs", "pdfRead.width", "pdfRead.lh", "pdfRead.font"]) assert.ok(html.includes(`"${k}"`), k);
   assert.match(html, /fetch\("\/reflow\?path=" \+ encodeURIComponent\(rel\)\)/);
   assert.match(html, /window\.__readingMode\s*=/);
@@ -211,16 +233,10 @@ test("contrat lecteur : lien de citation par section", () => {
   assert.equal((html.match(/fetch\("\/reflow\?path="/g) || []).length, 1);
 });
 
-test("contrat lecteur (fix 1) : bouton actif visible, barre sous l'en-tête, jeton de génération", () => {
+test("contrat lecteur (fix 1) : bouton actif visible, jeton de génération", () => {
   // constat n°2 — #readBtn a son propre état :hover et [aria-pressed="true"],
   // comme #invBtn (même gabarit, --accent au repos actif).
   assert.match(html, /#readBtn\[aria-pressed="true"\]\{background:var\(--card2,#2c313a\);color:var\(--accent,#e77f3e\)\}/);
-  // constat n°1 — la barre est calée sous le <header> collant via une
-  // variable posée en JS à l'entrée, pas un top:0 fixe qui la fait
-  // disparaître sous l'en-tête au scroll.
-  assert.match(html, /--read-top/);
-  assert.match(css, /--read-top/);
-  assert.match(css, /#readBar\{[^}]*top:var\(--read-top/);
   // constat n°3 — un fetch /reflow en vol ne doit pas ressusciter reset()/leave().
   assert.match(html, /let gen = 0;/);
   assert.ok(html.includes("gen !== "), "jeton de génération vérifié quelque part (enter/load)");
@@ -235,10 +251,8 @@ test("contrat lecteur (fix 1) : bouton actif visible, barre sous l'en-tête, jet
 test("contrat css : tailles du système, transitions ≤ 200 ms, aucune couleur en dur", () => {
   assert.match(css, /body\.read-mode #pages\{display:none\}/);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/i, "hex en dur interdit — variables CSS seulement");
-  for (const m of css.matchAll(/transition:[^;]*?(\d+)ms/g)) assert.ok(Number(m[1]) <= 200, m[0]);
-  assert.match(css, /prefers-reduced-motion/);
+  assert.doesNotMatch(css, /transition:|animation:/, "la colonne ne s'anime jamais : le texte qu'on lit ne bouge pas");
   assert.match(css, /--read-fs/); assert.match(css, /--read-width/); assert.match(css, /--read-lh/);
-  assert.match(css, /:disabled/, "boutons désactivés sans chrome UA — fix 1, aussi trivial du ruling");
   // aucune teinte rgba en dur : seules les variables de marquage et l'ombre
   // documentée du système de design en portent.
   for (const line of css.split("\n")) {
@@ -247,31 +261,29 @@ test("contrat css : tailles du système, transitions ≤ 200 ms, aucune couleur 
       || line.includes("box-shadow:var(--elevation-overlay,0 4px 16px rgba(0,0,0,.25))"),
       "rgba en dur hors variable de teinte / ombre du système : " + line.trim());
   }
-  // légendes et notes ne passent pas sous 13 px quand le corps est à 13
-  assert.match(css, /#reading p\.caption\{font-size:max\(13px,/);
-  assert.match(css, /#reading p\.footnote\{font-size:max\(13px,/);
+  // auteurs, légendes et notes ne passent pas sous 12 px quand le corps est à 13
+  assert.match(css, /#reading :is\(p\.byline,p\.caption,p\.footnote\)\{font-size:max\(12px,/);
 });
 
 test("contrat lecteur : la navigation par page quitte la colonne, outils de page éteints", () => {
-  // I5 — jump (panneau), gotoAnn (flèches de la barre) et revealTargetAnnot
+  // I5 — jump (panneau, annotation suivante ou précédente) et revealTargetAnnot
   // (?annot=) visent une page : sans sortie du mode lecture ils défilaient
   // dans #pages, masqué.
-  for (const fn of ["function jump(", "function gotoAnn(", "function revealTargetAnnot("]) {
+  for (const fn of ["function jump(", "function revealTargetAnnot("]) {
     const body = html.slice(html.indexOf(fn), html.indexOf(fn) + 400);
     assert.match(body, /window\.__readingMode\?\.isOn\(\) *\) *window\.__readingMode\.leave\(\)|__readingMode\?\.isOn\(\)\) window\.__readingMode\.leave\(\)/, fn);
   }
   assert.match(html, /function disablePageTools\(off\s*\)/);
   assert.match(html, /disablePageTools\(true\)/); assert.match(html, /disablePageTools\(false\)/);
   assert.match(html, /eraser\.dataset\.t="erase"/);
-  assert.match(css, /body\.read-mode \.pdf-mark-tools \[data-t="erase"\]/);
+  assert.match(css, /body\.read-mode \.pdf-mark-tools :is\([^)]*\[data-t="erase"\]\)\{opacity:\.4/);
 });
 
-test("contrat css : la recherche en lecture est un repère, pas un aplat", () => {
-  // Un résultat = ses mots : un filet dessous et un voile très léger.
-  const hit = css.match(/#reading \.find-hit\{[^}]*\}/);
-  assert.ok(hit, "règle #reading .find-hit présente");
-  assert.match(hit[0], /box-shadow:inset 0 -2px 0 var\(--accent\)/);
-  assert.match(hit[0], /background:var\(--read-hit-bg\)/);
+test("contrat css : la recherche en lecture est un repère neutre, comme sur la page", () => {
+  // Un résultat = ses mots : un voile d'encre, et un anneau là où l'on est.
+  assert.match(css, /#reading \.find-hit\{background:color-mix\(in srgb,currentColor 12%,transparent\)/);
+  assert.match(css, /#reading \.find-hit\.find-cur\{[^}]*box-shadow:0 0 0 1px currentColor/);
+  assert.doesNotMatch(css, /find-hit[^{]*\{[^}]*--accent/);
 });
 
 test("contrat lecteur : recherche, passage et annotations câblés au mode lecture", () => {
@@ -289,7 +301,7 @@ test("contrat lecteur : recherche, passage et annotations câblés au mode lectu
 test("contrat lecteur (fix 1) : marques en flux, ordre du scroll, rect du menu", () => {
   // constat n°1 — la règle des pages est scopée, la colonne redéclare
   // position/mix-blend-mode : une marque de lecture reste du texte en flux.
-  assert.match(html, /\.pg \.pdfhl\{position:absolute/);
+  assert.match(html, /\.pg :is\(\.pdfhl,\.pdfcomment-line,\.atelier-note-veil\)\{[^}]*position:absolute/);
   assert.doesNotMatch(html, /^\s*\.pdfhl\{/m, "règle .pdfhl non scopée interdite");
   const markRule = css.match(/#reading mark\.pdfhl\{[^}]*\}/);
   assert.ok(markRule, "règle #reading mark.pdfhl présente");
@@ -315,8 +327,10 @@ test("contrat lecteur (fix 1) : marques en flux, ordre du scroll, rect du menu",
   // I4 — soulignement et barré sont rendus dans la colonne, et les défauts
   // kind/color sont posés AVANT l'aiguillage vers la sélection de lecture.
   assert.match(html, /pdfhl-" \+ a\.kind/);
-  assert.match(css, /#reading mark\.pdfhl-ul\{[^}]*text-decoration:underline/);
-  assert.match(css, /#reading mark\.pdfhl-st\{[^}]*text-decoration:line-through/);
+  // voile et trait dans la teinte de la marque ; souligné et barré n'ont que le trait
+  assert.match(markRule[0], /--note-veil[^}]*--note-ink[^}]*text-decoration:underline 1\.5px var\(--read-mark-line\)/);
+  assert.match(css, /#reading :is\(mark\.pdfhl-ul,mark\.pdfhl-st\)\{background:transparent\}/);
+  assert.match(css, /#reading mark\.pdfhl-st\{text-decoration-line:line-through\}/);
   const sw = html.slice(html.indexOf("function addHighlightFromSel("), html.indexOf("/** Sélection dans #readBody"));
   assert.ok(sw.indexOf('kind = kind || "hl"') < sw.indexOf("addHighlightFromReadingSel(kind, color)"),
     "défauts kind/color posés avant l'aiguillage vers le mode lecture");

@@ -106,6 +106,20 @@ test('cached search preserves all accent, split-word and repeated-match ranges',
   assert.equal(p.findPassageInIndex(index,'missing'),null);
 });
 
+test("une vignette (priorité 9) attend que plus rien d'autre ne tourne", async()=>{
+  const scheduler=createScheduler(2), releases: Record<string, any>={}, started: string[]=[];
+  const job=(name: string, priority: number)=>scheduler.enqueue(name,()=>{started.push(name);return new Promise(r=>{releases[name]=r;});},priority);
+  job("page",0); job("vignette",9); await Promise.resolve();
+  assert.deepEqual(started,["page"]);
+  job("voisine",3); await Promise.resolve();
+  assert.deepEqual(started,["page","voisine"]);
+  releases.page(true); await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(started,["page","voisine"]);
+  releases.voisine(true); await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(started,["page","voisine","vignette"]);
+  releases.vignette(true);
+});
+
 test('un PDF qui ne s’ouvre pas dit pourquoi en français ; une erreur inconnue garde ses mots', () => {
   const error = (name: string, message: string, more = {}) => Object.assign(new Error(message), {name}, more);
   assert.match(reason(error('InvalidPDFException', 'Invalid Root reference.')), /abîmé ou incomplet/);

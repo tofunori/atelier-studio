@@ -7,6 +7,7 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   root.AtelierPdfText = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfTextApi);
+/** `y` : la ligne où il est écrit (sa base) ; rien pour un texte tourné. */
 
 
 

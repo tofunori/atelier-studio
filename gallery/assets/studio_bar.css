@@ -37,7 +37,7 @@
 /* Les menus : la même règle que la barre. En sombre, la rangée visée (--card2)
    n'y était qu'à 1,05:1 du fond : on ne voyait pas où l'on était. */
 .menu,.csel-menu,#csel-tgmenu,#tgMenu,#codeMenu,.code-menu,#morePop,#wrapMenu,.pop,
-.pdf-toolbar-menu,.pdf-tool-pop,.fmt-menu,.viewer-menu,#lbMore>div,#lbOverflow{
+.fmt-menu,.viewer-menu,#lbMore>div,#lbOverflow{
   --border:var(--chrome-line);--border-subtle:var(--chrome-line);
   --bg-ctl:var(--chrome-fill);--surface-inset:var(--chrome-fill);--card2:var(--chrome-fill);--surface-hover:var(--chrome-fill)}
 

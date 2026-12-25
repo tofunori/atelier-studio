@@ -2,7 +2,9 @@
 export const PAGE_WIDTH = 520, PAGE_HEIGHT = 700, LEADING = 22;
 /** Des lignes, ou une page en paysage comme en fait `pdflscape` : une feuille
  *  debout, son texte couché dessus, et l'ordre de la tourner pour la lire. */
-type Sheet = readonly string[] | {landscape: readonly string[]} | {placed: readonly Placed[]};
+type Sheet = readonly string[] | {landscape: readonly string[]} | {placed: readonly Placed[]; pictures?: readonly Picture[]};
+/** Une image d'une seule couleur : à gauche, sous le haut de la page, sa taille, sa couleur en hexadécimal. */
+export type Picture = readonly [left: number, down: number, width: number, height: number, color: string];
 /** Un morceau posé : à gauche, sous le haut de la page, le texte, sa taille (9 par défaut). */
 export type Placed = readonly [left: number, down: number, text: string, size?: number];
 const escaped = (line: string) => line.replace(/[\\()]/g, (character) => `\\${character}`);
@@ -18,7 +20,9 @@ export function pdfOf(pages: readonly Sheet[]): Buffer {
         const down = 80 + index * LEADING;
         return `${turned ? `0 1 -1 0 ${down} 60` : `1 0 0 1 60 ${PAGE_HEIGHT - down}`} Tm (${escaped(line)}) Tj`;
       }).join('\n');
-    const stream = `BT /F1 12 Tf\n${text}\nET`, number = objects.length + 1;
+    const pictures = 'placed' in lines && lines.pictures || [];
+    const stream = `${pictures.map(([left, down, width, height, color]) =>
+      `q ${width} 0 0 ${height} ${left} ${PAGE_HEIGHT - down - height} cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ${color}> EI Q\n`).join('')}BT /F1 12 Tf\n${text}\nET`, number = objects.length + 1;
     objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}]${turned ? ' /Rotate 90' : ''} /Resources << /Font << /F1 3 0 R >> >> /Contents ${number + 1} 0 R >>`,
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
     return `${number} 0 R`;

@@ -65,12 +65,13 @@ export type AtelierOpenUrlMessage = {
   url: string;
 };
 
-/** Fiche d'une référence, dans le lecteur PDF : ouvrir l'article dans la
- *  Bibliothèque, ou le citer. `ref` = `KEY`, ou `<groupe>/KEY`. */
+/** Dans le lecteur PDF : ouvrir l'article d'une référence dans la Bibliothèque
+ *  ou le citer (`ref` = `KEY`, ou `<groupe>/KEY`) ; montrer dans Zotero
+ *  l'article qu'on lit (`ref` = la clé de son PDF). */
 export type AtelierZoteroItemMessage = {
   type: "atelier-zotero-item";
   nonce: string;
-  action: "open" | "cite";
+  action: "open" | "cite" | "reveal";
   ref: string;
 };
 
@@ -381,7 +382,7 @@ export function isTrustedAtelierMessage(
     case "atelier-open-url":
       return hasOnlyKeys(data, ["type", "nonce", "url"]) && isOutsideUrl(data.url);
     case "atelier-zotero-item":
-      return hasOnlyKeys(data, ["type", "nonce", "action", "ref"]) && (data.action === "open" || data.action === "cite")
+      return hasOnlyKeys(data, ["type", "nonce", "action", "ref"]) && ["open", "cite", "reveal"].includes(data.action as string)
         && typeof data.ref === "string" && /^(\d{1,20}\/)?[A-Z0-9]{8}$/.test(data.ref);
     case "atelier-open-file":
       return (

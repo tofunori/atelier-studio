@@ -57,6 +57,30 @@
       "output": "gallery/assets/pdf_links.js"
     },
     {
+      "source": "gallery/src/browser/pdf_card.ts",
+      "output": "gallery/assets/pdf_card.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_marks.ts",
+      "output": "gallery/assets/pdf_marks.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_menu.ts",
+      "output": "gallery/assets/pdf_menu.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_view.ts",
+      "output": "gallery/assets/pdf_view.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_figures.ts",
+      "output": "gallery/assets/pdf_figures.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_column.ts",
+      "output": "gallery/assets/pdf_column.js"
+    },
+    {
       "source": "gallery/src/browser/pdf_nav.ts",
       "output": "gallery/assets/pdf_nav.js"
     },
@@ -67,6 +91,14 @@
     {
       "source": "gallery/src/browser/pdf_page.ts",
       "output": "gallery/assets/pdf_page.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_pane.ts",
+      "output": "gallery/assets/pdf_pane.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_pane_list.ts",
+      "output": "gallery/assets/pdf_pane_list.js"
     },
     {
       "source": "gallery/src/browser/pdf_passage.ts",
@@ -87,6 +119,10 @@
     {
       "source": "gallery/src/browser/pdf_text.ts",
       "output": "gallery/assets/pdf_text.js"
+    },
+    {
+      "source": "gallery/src/browser/pdf_thumbs.ts",
+      "output": "gallery/assets/pdf_thumbs.js"
     },
     {
       "source": "gallery/src/browser/pdf_undo.ts",

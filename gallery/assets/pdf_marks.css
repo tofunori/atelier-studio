@@ -1,0 +1,352 @@
+/* Ce qu'on pose sur la page du lecteur PDF : marques, pastilles, fiches, mots trouvés. */
+/* Marques sur le texte : le voile de la teinte, et son trait de 1,5 px posé
+   sous les jambages. La boîte suit la ligne (pdf_marks.ts) ; souligné et barré
+   n'ont que le trait. Sur le papier sombre elles éclaircissent : un multiply sur
+   une page presque noire donnerait du noir. */
+.pg{--mark-veil:.42;--mark-veil-on:.66;--mark-veil-peak:.94;--mark-veil-line:.16}
+body[data-paper="dark"] .pg{--mark-veil:.26;--mark-veil-on:.46;--mark-veil-peak:.7}
+.pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil){--trait:rgb(var(--note-ink));position:absolute;box-shadow:none;
+  background:rgba(var(--note-veil),var(--mark-veil));border-radius:2px 2px 0 0;mix-blend-mode:multiply}
+.pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil)::after{content:"";position:absolute;left:0;right:0;top:100%;height:2px;
+  /* 1,5 px partout : une hauteur de 1,5 s'arrondirait à 1 ou à 2 selon la ligne */
+  transform:scaleY(.75);transform-origin:top;background:var(--trait);border-radius:0 0 2px 2px}
+.pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil).is-active{background:rgba(var(--note-veil),var(--mark-veil-on))}
+.pg .pdfhl:is([data-k="ul"],[data-k="st"]){background:none}
+/* allumé, un souligné reste un souligné : un voile bien plus pâle que celui d'un surlignage */
+.pg .pdfhl:is([data-k="ul"],[data-k="st"]).is-active{background:rgba(var(--note-veil),var(--mark-veil-line))}
+.pg .pdfhl:is([data-k="ul"],[data-k="st"])::after{border-radius:999px}
+.pg .pdfhl[data-k="st"]::after{top:var(--line)}
+.pg .pdfhl[data-k="note"]{background:none}
+.pg .pdfhl:is([data-k="note"],.pdfcode)::after{content:none}
+body[data-paper="dark"] .pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil){--trait:rgba(var(--note-veil),.88);mix-blend-mode:screen}
+.pdfsel{position:absolute;background:var(--pdf-selection);border-radius:2px;pointer-events:none}
+.textLayer span.auto-hl{background:rgba(255,196,71,.58);border-radius:2px;box-shadow:0 0 0 1px rgba(184,126,20,.22)}
+.pg .pdfhl{cursor:pointer}
+/* Objets posés sur la page (note, tampon, zone de texte) : encre graphite
+   sur la feuille blanche, inversée avec le confort sombre. */
+.pg{--pin-bg:#fff;--pin-ink:#24282d;--pin-on:#fff}
+body[data-paper="dark"] .pg{--pin-bg:#141414;--pin-ink:#dadee3}
+/* Note libre : bulle graphite CENTRÉE sur le point cliqué */
+.pg .pdfnote{position:absolute;z-index:8;width:24px;height:24px;padding:0;border:0;border-radius:999px;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;
+  background:var(--pin-bg);color:var(--pin-ink);transform:translate(-50%,-50%);
+  box-shadow:0 1px 4px rgba(0,0,0,.25);transition:transform 120ms ease}
+.pg .pdfnote svg{width:14px;height:14px}
+.pg .pdfnote:hover{transform:translate(-50%,-50%) scale(1.08)}
+/* Tampons : pastille pleine dans la marge, tampon encreur penché dans le texte */
+.pg .pdfstamp{position:absolute;z-index:8;padding:0;border:0;cursor:pointer;font-family:var(--ui-font)}
+.pg .pdfstamp-dot{width:24px;height:24px;border-radius:999px;display:flex;align-items:center;justify-content:center;
+  background:var(--stamp);color:var(--pin-on,#fff);transform:translate(-50%,-50%);
+  box-shadow:0 0 0 2px var(--pin-bg),0 2px 6px rgba(0,0,0,.25);transition:transform 120ms ease}
+.pg .pdfstamp-dot svg{width:14px;height:14px}
+.pg .pdfstamp-dot:hover{transform:translate(-50%,-50%) scale(1.08)}
+.pg .pdfstamp-ink{display:inline-flex;align-items:center;gap:.35em;white-space:nowrap;
+  padding:.2em .7em;border:2px solid var(--stamp);border-radius:6px;background:color-mix(in srgb,var(--pin-bg) 60%,transparent);color:var(--stamp);
+  font-size:calc(8px * var(--vscale,1.45) * var(--stamp-scale,1));font-weight:600;line-height:1.3;letter-spacing:.06em;
+  text-transform:uppercase;transform:translate(-50%,-50%) rotate(-4deg)}
+.pg .pdfstamp-ink svg{width:1.1em;height:1.1em;flex:none}
+.pg .pdfstamp-grip{position:absolute;right:-6px;bottom:-6px;width:10px;height:10px;border-radius:999px;
+  background:var(--pin-bg);box-shadow:0 0 0 1px var(--stamp);cursor:nwse-resize;opacity:0;transition:opacity 120ms ease}
+.pg .pdfstamp-ink:hover .pdfstamp-grip,.pg .pdfstamp-ink.sizing .pdfstamp-grip{opacity:1}
+/* tampons et notes se déplacent au glisser */
+.pg .pdfnote,.pg .pdfstamp{cursor:grab}
+.pg .pdfnote.moving,.pg .pdfstamp.moving{cursor:grabbing;z-index:9;transition:none}
+/* Zones de texte : le texte reste sur la page ; sélection = cadre et poignées */
+.pg .pdftext{position:absolute;z-index:8;box-sizing:border-box;padding:.25em .4em;line-height:1.35;
+  white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px;cursor:move;
+  /* fond papier voilé : le texte ajouté reste lisible posé sur l'article */
+  background:color-mix(in srgb,var(--pin-bg) 88%,transparent);
+  outline:1px solid transparent;transition:outline-color 120ms ease}
+.pg .pdftext:hover{outline-color:color-mix(in srgb,var(--pin-ink) 30%,transparent)}
+.pg .pdftext.on{outline-color:var(--pin-ink)}
+.pg .pdftext.editing{cursor:text;outline:1px solid var(--pin-ink)}
+.pg .pdftext[data-empty]::before{content:"Texte\2026";opacity:.45}
+.pg .pdftext-grip{position:absolute;width:8px;height:8px;border-radius:999px;background:var(--pin-bg);
+  box-shadow:0 0 0 1px var(--pin-ink)}
+.pg .pdftext-grip.nw{left:-4px;top:-4px;cursor:nwse-resize}
+.pg .pdftext-grip.ne{right:-4px;top:-4px;cursor:nesw-resize}
+.pg .pdftext-grip.sw{left:-4px;bottom:-4px;cursor:nesw-resize}
+.pg .pdftext-grip.se{right:-4px;bottom:-4px;cursor:nwse-resize}
+body.place-mode .pg{cursor:crosshair}
+body.place-mode .textLayer{pointer-events:none}
+@media (prefers-reduced-motion: reduce){ .pg .pdfnote,.pg .pdfstamp-dot,.pg .pdfstamp-grip,.pg .pdftext{transition:none} }
+/* Barre de mise en forme d'une zone de texte : surface élevée, modèle de menu */
+.pdf-text-fmt{position:fixed;z-index:310;display:flex;align-items:center;gap:2px;padding:4px;
+  background:var(--surface-overlay,var(--card));border-radius:10px;box-shadow:var(--elev,0 4px 16px rgba(0,0,0,.25));
+  color:var(--txt);font-size:var(--fs-body-s,12px)}
+.pdf-text-fmt[hidden]{display:none}
+.pdf-text-fmt button{height:26px;min-width:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;
+  color:var(--txt);display:inline-flex;align-items:center;justify-content:center;gap:4px;cursor:pointer;
+  font:inherit;font-variant-numeric:tabular-nums;transition:background 120ms ease}
+.pdf-text-fmt button:hover,.pdf-text-fmt button[aria-pressed="true"],.pdf-text-fmt button[aria-expanded="true"]{background:var(--card2)}
+.pdf-text-fmt .fmt-b{width:26px;padding:0;font-size:var(--fs-body,13px)}
+.pdf-text-fmt .fmt-b b{font-weight:600}
+.pdf-text-fmt .fmt-b i{font-family:Georgia,serif}
+.pdf-text-fmt .fmt-sel svg{color:var(--muted)}
+.pdf-text-fmt .fmt-sep{width:1px;height:16px;margin:0 4px;background:var(--border);flex:none}
+.pdf-text-fmt .fmt-ink{width:26px;padding:0}
+.pdf-text-fmt .fmt-ink::before{content:"";width:14px;height:14px;border-radius:999px;background:var(--ink);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.2)}
+.pdf-text-fmt .fmt-ink[aria-pressed="true"]{background:transparent}
+.pdf-text-fmt .fmt-ink[aria-pressed="true"]::before{box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--txt)}
+.pdf-text-fmt .fmt-del svg{width:14px;height:14px}
+.pdf-text-fmt .fmt-del:hover{color:var(--status-error,#f07d73)}
+.pdf-text-fmt .fmt-menu{position:absolute;top:34px;left:0;min-width:140px;padding:4px;display:flex;flex-direction:column;
+  background:var(--surface-overlay,var(--card));border-radius:10px;box-shadow:var(--elev,0 4px 16px rgba(0,0,0,.25))}
+.pdf-text-fmt .fmt-menu[hidden]{display:none}
+.pdf-text-fmt .fmt-menu,#findBar{animation:pdfPopIn var(--motion-standard,140ms) var(--ease-out,ease-out)}
+@keyframes pdfPopIn{from{opacity:0;transform:translateY(-4px)}}
+@media (prefers-reduced-motion: reduce){ .pdf-text-fmt .fmt-menu,#findBar{animation:none} }
+.pdf-text-fmt .fmt-menu button{justify-content:flex-start;height:auto;min-height:28px;padding:6px 12px;gap:12px}
+.pdf-text-fmt .fmt-menu svg{margin-left:auto;width:14px;height:14px;visibility:hidden}
+.pdf-text-fmt .fmt-menu button[aria-checked="true"]{background:transparent}
+.pdf-text-fmt .fmt-menu button[aria-checked="true"] svg{visibility:visible}
+.pdf-text-fmt .fmt-menu button:hover{background:var(--card2)}
+@media (prefers-reduced-motion: reduce){ .pdf-text-fmt button{transition:none} }
+/* selection pill + annotation card (same language as the gallery/HTML overlay) */
+#selPill{position:fixed;z-index:300;display:none;align-items:center;gap:10px;min-width:320px;max-width:460px;
+    background:var(--surface-overlay,var(--card));border:1px solid var(--border-strong,var(--border));border-radius:999px;padding:8px 8px 8px 16px;
+    box-shadow:0 12px 36px rgba(0,0,0,.45);color:var(--txt);font-size:var(--fs-body, 13px);user-select:none;-webkit-user-select:none}
+#selPill .nb{flex:none;line-height:1;display:flex;align-items:center;color:var(--muted)}
+#selPill .nb svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#selPill textarea{flex:1;background:transparent;border:none;outline:none;color:var(--txt);
+    font-size:var(--fs-body, 13px);line-height:1.45;padding:0;resize:none;font-family:inherit;min-height:1lh;height:max(20px,1lh);max-height:120px}
+#selPill textarea::placeholder{color:var(--text-disabled,var(--muted))}
+#selPill > button{border:none;cursor:pointer;display:flex;align-items:center;justify-content:center}
+#selPill .del{width:26px;height:26px;border-radius:999px;background:none;color:var(--text-disabled,var(--muted));flex:none;padding:0}
+#selPill .del:hover{color:var(--status-error,#e06c75)}
+#selPill .del svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.4;
+    stroke-linecap:round;stroke-linejoin:round}
+#selPill .tgt{width:28px;height:28px;border-radius:999px;background:transparent;
+    border:1px solid var(--border, #2a2d31);color:var(--muted);flex:none}
+#selPill .tgt:hover,#selPill .tgt.set{border-color:var(--accent);color:var(--accent)}
+#selPill .tgt svg{width:14px;height:14px;stroke:currentColor;fill:none}
+/* Barre d'annotation À LA SÉLECTION (refonte 2026-08-16, variante A) : les
+   couleurs sont ici, sous le texte visé — plus de mode à armer d'avance
+   dans la barre du haut. Un clic sur une pastille = surligné. */
+#selPill .hlbar{display:flex;align-items:center;gap:5px;flex:none;
+  background:var(--card2);border:1px solid var(--border-strong,var(--border));border-radius:999px;padding:4px 8px;
+  box-shadow:0 6px 18px rgba(0,0,0,.5)}
+#selPill .sw{width:17px;height:17px;border-radius:999px;cursor:pointer;flex:none;
+  transition:transform 120ms ease-out}
+#selPill .sw:hover{transform:scale(1.14)}
+#selPill .sw.on{box-shadow:0 0 0 2px var(--card2),0 0 0 3.5px var(--txt)}
+#selPill .hsep{width:1px;height:16px;background:var(--border-strong,var(--border));flex:none}
+#selPill .ulb{width:24px;height:24px;border-radius:6px;background:none;color:var(--text-secondary,var(--muted));
+  flex:none;padding:0}
+#selPill .ulb:hover{color:var(--txt)}
+@media (prefers-reduced-motion: reduce){ #selPill .sw{transition:none} #selPill .sw:hover{transform:none} }
+/* Action principale à l'encre, comme Word (décision 2026-10-19) : l'accent
+   reste au focus, à la sélection et à l'état actif. */
+#selPill .go{width:32px;height:32px;border-radius:999px;background:var(--fill-primary,var(--border-default,var(--border-strong,var(--border))));color:var(--on-fill-primary,var(--text-primary,var(--txt)));flex:none;transition:background-color var(--motion-fast,120ms) var(--ease-out,ease-out)}
+#selPill .go:hover{background:var(--fill-primary-hover,color-mix(in srgb,var(--fill-primary,var(--border-default,var(--border-strong,var(--border)))) 84%,var(--on-fill-primary,var(--text-primary,var(--txt))) 16%))}
+#selPill .go svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#selPill .annotate{min-height:34px;padding:7px 12px;border-radius:999px;background:var(--surface-overlay,var(--card));color:var(--txt);border:1px solid var(--border-strong);white-space:nowrap;font-family:inherit;font-size:var(--fs-body,13px)}
+#selPill{flex-wrap:wrap;max-width:calc(100vw - 16px)}
+/* graphite sur la page : ni l'accent ni une des six teintes de surlignage */
+/* Notes (variante B, 2026-11-09) : voile franc + trait de la teinte de la
+   note, pastille numérotée dans la marge (annotation_ui.css). */
+.pdfcomment{position:absolute;z-index:8}
+.pdfcomment-line{position:absolute;z-index:7;pointer-events:none}
+/* Pastille de marge : la feuille même, un anneau à l'encre de la marque, sans
+   ombre. Pleine quand sa fiche est ouverte ; celle de Claude est graphite. */
+.pg .atelier-note-pin{--ring:rgb(var(--note-ink,var(--pin-text)));width:18px;height:18px;margin:-9px 0 0 -9px;
+  background:var(--pg-paper,#fff);color:rgb(var(--pg-ink,36,36,38));font-size:var(--fs-caption,10px);box-shadow:inset 0 0 0 1.5px var(--ring)}
+.pg .atelier-note-pin:hover{transform:none;box-shadow:inset 0 0 0 2px var(--ring)}
+.pg .atelier-note-pin.is-agent{background:rgb(var(--pin-agent));color:rgb(var(--pin-agent-text));box-shadow:none}
+.pg .atelier-note-pin.is-agent:hover{background:color-mix(in srgb,rgb(var(--pin-agent)) 84%,rgb(var(--pin-agent-text)))}
+.pg .atelier-note-pin.is-active{background:var(--ring);color:#fff;box-shadow:none}
+body[data-paper="dark"] .pg .atelier-note-pin{--pin-paper:43,43,41;--pin-text:220,218,211;--ring:rgba(var(--note-veil,var(--pin-text)),.88)}
+body[data-paper="dark"] .pg .atelier-note-pin.is-active{color:var(--pg-paper)}
+#annotPop{position:fixed;z-index:9999;display:none}
+/* Fait dans Zotero : la couleur vient de Zotero (--note-ink), rien ne se déplace. */
+.pg .pdfnote.is-zotero{cursor:pointer;box-shadow:inset 0 0 0 2px rgb(var(--note-ink)),0 1px 4px rgba(0,0,0,.18)}
+.pdfarea.is-zotero{border-color:rgba(var(--note-ink),.95);background:rgba(var(--note-ink),.10)}
+/* ===== La fiche d'une marque (pdf_card.ts) =====
+   Trois rangées au plus : le style et les couleurs, ou de qui vient la note ; ce qu'elle
+   dit ; où écrire. La boîte de note reste la commune (annotation_ui.css). */
+#annotPop .atelier-mark-style{gap:4px;height:28px;margin:0 0 4px -8px}
+#annotPop .atelier-mark-style :is(.atelier-mark-kind,.atelier-mark-tag){width:28px;height:28px;margin:0;border-radius:6px;color:var(--text-secondary,var(--muted))}
+#annotPop .atelier-mark-style .atelier-mark-kind[aria-pressed=true]{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--txt)}
+#annotPop .atelier-mark-swatch{margin:0 -4px 0 0}
+#annotPop .atelier-mark-swatch:last-child{margin-right:2px}
+#annotPop .atelier-note-head{gap:4px;height:28px;margin:0}
+#annotPop .atelier-note-title{margin-right:4px}
+#annotPop .atelier-note-meta{flex:1;font-size:var(--fs-body-s,12px)}
+#annotPop .atelier-note-head button{width:28px;height:28px;border-radius:6px}
+#annotPop :is(.atelier-note-head button,.atelier-mark-tag,.atelier-mark-kind:not([aria-pressed=true])):hover{background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--txt)}
+#annotPop .atelier-note-head .atelier-agent-drop:hover{color:var(--status-error,#e06c75)}
+#annotPop .atelier-agent-body{margin:4px 8px 8px 0}
+#annotPop .atelier-agent-body:empty{display:none}
+/* répondre part tout de suite : la bulle n'a pas besoin d'être mise en avant */
+#annotPop.is-agent .note-chat:not(:hover){background:transparent;color:var(--text-secondary,var(--muted))}
+/* les six couleurs dans « ⋯ », le premier point sous les icônes des rangées */
+.pdf-card-tints{display:flex;gap:4px;padding:4px}
+.pdf-card-tints button{flex:none;width:24px;height:24px;padding:6px;border:0;border-radius:999px;background:var(--annotation-color);background-clip:content-box;cursor:pointer;
+  transition:box-shadow var(--motion-fast,120ms)}
+.pdf-card-tints button:is(:hover,:focus-visible){outline:none;box-shadow:inset 0 0 0 2.5px var(--surface-overlay,var(--card)),inset 0 0 0 4px var(--text-muted,var(--muted))}
+.pdf-card-tints button[aria-checked=true]{box-shadow:inset 0 0 0 2.5px var(--surface-overlay,var(--card)),inset 0 0 0 4px var(--txt)}
+@media (prefers-reduced-motion:reduce){.pdf-card-tints button{transition:none}}
+/* Codage qualitatif : voile graphite neutre (aucune des six teintes), propositions
+   de Claude en pointillé, bandes de codage dans la marge droite de la page. */
+.pg{--pdf-code-veil:rgba(36,40,45,.11);--pdf-code-ink:rgba(36,40,45,.6)}
+body[data-paper="dark"] .pg{--pdf-code-veil:rgba(218,222,227,.14);--pdf-code-ink:rgba(218,222,227,.64)}
+.pg .pdfhl.pdfcode{background:var(--pdf-code-veil);mix-blend-mode:normal}
+.pg .pdfhl.pdfcode.is-suggested{background:transparent;outline:1px dashed var(--pdf-code-ink);outline-offset:-1px}
+.pdfstripe{position:absolute;z-index:6;width:3px;min-height:4px;padding:0;border:0;border-radius:999px;
+  background:var(--pdf-code-ink);opacity:.8;cursor:pointer;transition:opacity 120ms ease-out}
+.pdfstripe::before{content:"";position:absolute;inset:-2px -4px}
+.pdfstripe:hover,.pdfstripe:focus-visible{opacity:1}
+.pdfstripe.is-suggested{width:0;background:transparent;border-left:1px dashed var(--pdf-code-ink);border-radius:0}
+/* Le menu commun vit hors des barres, où ce fond n'est pas défini : la rangée survolée ne se voyait pas. */
+.pdf-menu{--doc-hover:var(--surface-hover,color-mix(in srgb,var(--text-primary,var(--txt)) 6%,transparent))}
+/* Le menu des codes : le menu commun (pdf_page.css), la recherche en tête. */
+#codeMenu{display:flex;flex-direction:column;width:260px;max-height:min(360px,calc(100vh - 16px));overflow:hidden}
+#codeMenu[hidden]{display:none}
+#codeMenu .cm-search{flex:none;box-sizing:border-box;height:28px;margin:0;padding:4px 8px;border:0;background:transparent;color:inherit;font:inherit;outline:none}
+#codeMenu .cm-search::placeholder{color:var(--text-muted,var(--muted))}
+#codeMenu .mi-line{flex:none}
+#codeMenu .cm-list{overflow-y:auto;overscroll-behavior:contain;min-height:0}
+/* la recherche garde le clavier : la rangée que prendra Entrée se voit à son fond */
+#codeMenu .mi.on{background:var(--doc-hover)}
+#codeMenu .cm-hint{padding:4px 8px;color:var(--text-muted,var(--muted))}
+#codeMenu .cm-err{padding:4px 8px;color:var(--status-error,#e06c75)}
+#codeMenu .cm-err:empty{display:none}
+/* La référence citée, sous sa citation (pdf_refs.ts), que marque un voile d'encre. */
+#refCard{position:fixed;z-index:10000;box-sizing:border-box;display:flex;flex-direction:column;width:320px;max-width:calc(100vw - 16px);max-height:min(360px,calc(100vh - 16px));padding:12px 4px 4px;
+  border-radius:10px;background:var(--surface-overlay,var(--card));box-shadow:var(--elev,0 4px 16px rgba(0,0,0,.25));outline:none;
+  color:var(--text-primary,var(--txt));font:400 var(--fs-body-s,12px)/18px var(--ui-font);animation:pdfPopIn var(--motion-standard,140ms) var(--ease-out,ease-out)}
+#refCard .ref-head{flex:0 1 auto;min-height:0;padding:0 8px;overflow-y:auto;overflow-wrap:anywhere}
+#refCard p{margin:0}
+#refCard .ref-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:var(--fs-body,13px);font-weight:600;letter-spacing:-.01em;text-wrap:pretty}
+#refCard .ref-by{margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted,var(--muted));font-variant-numeric:tabular-nums}
+#refCard .ref-mine{display:flex;align-items:center;gap:4px;color:var(--text-secondary,var(--muted))}
+#refCard .ref-mine svg{flex:none;width:12px;height:12px}
+#refCard .ref-acts{flex:none;display:flex;gap:4px;margin-top:8px}
+#refCard button{height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--text-secondary,var(--muted));font:500 var(--fs-body-s,12px)/1 var(--ui-font);white-space:nowrap;cursor:pointer;
+  transition:background var(--motion-fast,120ms),color var(--motion-fast,120ms)}
+#refCard button:is(:hover,:focus-visible){outline:none;background:color-mix(in srgb,var(--txt) 6%,transparent);color:var(--txt)}
+#refCard button:first-child{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--txt)}
+#refCard button:first-child:is(:hover,:focus-visible){background:color-mix(in srgb,var(--txt) 14%,transparent)}
+.pg .pdf-link.is-open{background:transparent}
+.pg .pdf-link.is-open::after{content:"";position:absolute;inset:-1px -2px;border-radius:2px;background:rgba(var(--pg-ink),.11)}
+@media (prefers-reduced-motion:reduce){#refCard{animation:none}#refCard button{transition:none}}
+#annotPop .atelier-codes{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:4px 8px 4px 0}
+#annotPop .atelier-codes[hidden]{display:none}
+.atelier-codes .code-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-height:24px;box-sizing:border-box;
+  padding:0 4px 0 8px;border-radius:999px;background:var(--card2);color:var(--txt);font-size:var(--fs-body-s,12px)}
+.atelier-codes .code-chip.is-suggested{background:transparent;outline:1px dashed var(--text-muted,var(--muted));outline-offset:-1px}
+.atelier-codes .code-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.atelier-codes button{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:0;border:0;
+  background:transparent;color:var(--text-muted,var(--muted));font:inherit;cursor:pointer;
+  transition:background 120ms ease-out,color 120ms ease-out}
+.atelier-codes .code-chip-act{width:20px;height:20px;border-radius:999px}
+.atelier-codes button:hover{background:var(--surface-hover,var(--card2));color:var(--txt)}
+.atelier-codes .code-chip .code-chip-act:hover{background:var(--surface-overlay,var(--card))}
+.atelier-codes button svg{width:12px;height:12px}
+@media (prefers-reduced-motion: reduce){
+  .pdfstripe,.atelier-codes button{transition:none}
+}
+#tgMenu{position:fixed;z-index:302;display:none;flex-direction:column;min-width:240px;max-width:400px;
+    background:var(--card, #24282d);border-radius:10px;padding:4px;
+    box-shadow:var(--elev, 0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18));color:var(--txt);font-size:var(--fs-body-s, 12px);font-weight:400}
+#tgMenu .hd{font-size:var(--fs-label, 11px);font-weight:500;color:var(--text-muted,var(--muted));padding:4px 8px}
+#tgMenu .it{display:flex;gap:8px;align-items:center;min-height:28px;box-sizing:border-box;padding:4px 8px;border-radius:6px;cursor:pointer}
+#tgMenu .it:hover{background:var(--card2, #2c2f34)}
+#tgMenu .it .app{flex:none;min-width:44px;font-size:var(--fs-label, 11px);color:var(--text-muted,var(--muted))}
+#tgMenu .it .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tgMenu .it.on::after{content:"";flex:none;width:12px;height:12px;margin-left:auto;background:currentColor;-webkit-mask:var(--doc-check) center/12px no-repeat;mask:var(--doc-check) center/12px no-repeat}
+/* Recherche dans le document : bouton visible et Cmd/Ctrl+F. */
+#findBtn{width:26px;height:26px;flex:none;display:inline-flex;align-items:center;justify-content:center;
+  padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer}
+#findBtn:hover,#findBtn[aria-expanded="true"]{background:var(--card2);color:var(--txt)}
+#findBar{position:fixed;top:calc(var(--pane-top,48px) + 8px);right:8px;z-index:320;display:none;align-items:center;gap:8px;
+  box-sizing:border-box;width:380px;max-width:calc(100vw - 16px);
+  background:var(--surface-overlay,var(--card));border:0;
+  border-radius:10px;padding:4px 4px 4px 12px;
+  box-shadow:var(--elevation-overlay,0 4px 16px rgba(0,0,0,.25));
+  color:var(--txt);font-size:var(--fs-body, 13px)}
+/* volet ouvert : la recherche s'ouvre à sa gauche, sans couvrir ses onglets */
+body.pane-on #findBar{right:calc(var(--pane-pad,306px) - 8px)}
+#findBar input{background:transparent;border:none;outline:none;color:inherit;font-size:var(--fs-body, 13px);
+  flex:1;width:0;min-width:0;padding:2px 0;line-height:22px;font-family:inherit;box-shadow:none}
+#findBar input::placeholder{color:var(--muted)}
+#findBar .cnt{color:var(--muted);font-size:var(--fs-label,11px);font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
+#findBar button{background:none;border:none;color:var(--muted);cursor:pointer;width:24px;height:24px;flex:none;
+  border-radius:6px;display:inline-flex;align-items:center;justify-content:center;padding:0}
+#findBar button:hover:not(:disabled){color:var(--txt);background:color-mix(in srgb,var(--txt) 6%,transparent)}
+#findBar button:disabled{opacity:.4;cursor:default}
+#findBar button:focus-visible,header #findBtn:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+.find-marks{position:absolute;inset:0;pointer-events:none}
+.find-marks>*{position:absolute}
+/* Les mots trouvés : un voile d'encre, d'aucune des six couleurs ; celui où l'on est, un
+   voile plus franc et un anneau. L'encre du papier les garde lisibles sur les trois. */
+.pg .find-hit{box-sizing:content-box;margin:-1px;padding:1px;border-radius:2px;background:rgba(var(--pg-ink),.11)}
+.pg .find-cur{background:rgba(var(--pg-ink),.24);box-shadow:0 0 0 1px rgb(var(--pg-ink))}
+/* On arrive sur une annotation : la marque s'allume puis se pose, un objet prend un
+   contour. Un cadre autour de chaque ligne d'un passage le découpait en morceaux. */
+.pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil){--arrive:rgba(var(--note-veil),var(--mark-veil-peak))}
+.pg .pdfhl:is([data-k="ul"],[data-k="st"]){--arrive:rgba(var(--note-veil),.4)}
+.pg .pdfhl.pdfcode{--arrive:rgba(var(--pg-ink),.3)}
+.pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil).flash{animation:pdfArrive 1200ms ease-out}
+@keyframes pdfArrive{12%,45%{background-color:var(--arrive)}}
+.pg :is(.pdfarea,.pdfnote,.pdfstamp,.pdftext).flash{outline:1.5px solid transparent;outline-offset:3px;animation:pdfFlash 1200ms ease-out}
+@keyframes pdfFlash{12%,70%{outline-color:var(--pin-ink)}}
+@media (prefers-reduced-motion:reduce){
+.pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil).flash{animation:none;background-color:var(--arrive)}
+.pg :is(.pdfarea,.pdfnote,.pdfstamp,.pdftext).flash{animation:none;outline-color:var(--pin-ink)}}
+.pg :is(.pdfhl,.pdfcomment-line,.pdfarea,.pdfnote){transition:opacity 140ms ease-out}
+.pg .atelier-note-pin{transition:transform 120ms ease-out,box-shadow 120ms ease-out,opacity 140ms ease-out,background-color 140ms ease-out,color 140ms ease-out}
+@media (prefers-reduced-motion:reduce){.pg :is(.pdfhl,.pdfcomment-line,.pdfarea,.pdfnote,.atelier-note-pin){transition:none}}
+.atelier-agent-body{display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto}
+.atelier-agent-note{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--fs-body,13px);line-height:20px;text-wrap:pretty}
+.atelier-agent-msg{padding:0 0 0 8px;box-shadow:inset 1px 0 0 var(--border)}
+.atelier-agent-who{display:flex;align-items:center;gap:4px;font-size:var(--fs-label,11px);font-weight:500;line-height:1.3;color:var(--muted)}
+.atelier-agent-who svg{width:12px;height:12px;flex:none}
+.atelier-agent-text{white-space:pre-wrap;font-size:var(--fs-body-s,12px);line-height:1.5}
+.atelier-agent-wait{font-size:var(--fs-body-s,12px);line-height:1.5;color:var(--muted)}
+/* Capture de zone (« select area » de Zotero) : un rectangle sur une figure
+   ou un tableau. L'annotation ne stocke QUE le rectangle — l'image est
+   redécoupée du canvas à la demande, donc le sidecar JSON reste léger. */
+.pdfarea{position:absolute;border:1.5px solid rgba(255,170,60,.95);border-radius:2px;
+  background:rgba(255,170,60,.10);cursor:pointer}
+.pdfarea .cap{position:absolute;top:-9px;left:6px;background:var(--card);color:var(--status-warning,#e0b74a);
+  font-size:var(--fs-caption, 10px);letter-spacing:.04em;padding:0 4px;border-radius:6px;border:1px solid var(--border-strong,var(--border))}
+.areasel{position:absolute;border:1.5px dashed rgba(255,170,60,.95);
+  background:rgba(255,170,60,.12);pointer-events:none;z-index:60}
+body.area-mode .pg{cursor:crosshair}
+body.area-mode .textLayer{pointer-events:none}
+/* Marquage : MÊME gabarit que les autres boutons de barre (28×28, rayon 6,
+ icône 16 px trait 1,4, voir studio_bar.css) — une seule rangée (maquette
+ « Barre du lecteur PDF », 2026-09-06 ; outils complétés le 2026-09-28). */
+.pdf-mark-tools{display:flex;align-items:center;gap:4px;flex:none;position:relative;
+margin-left:4px;padding-left:8px;border-left:1px solid var(--border)}
+.pdf-mark-tools button{width:28px;height:28px;min-width:0;padding:0;border:0;border-radius:6px;
+display:inline-flex;align-items:center;justify-content:center;background:transparent;
+color:var(--muted,#868d9a);cursor:pointer;transition:color 120ms ease,background 120ms ease}
+.pdf-mark-tools svg{width:16px;height:16px;display:block;stroke-width:1.4}
+.pdf-mark-tools svg[viewBox="0 0 24 24"]{stroke-width:2.1}
+.pdf-mark-tools button:hover:not(:disabled){background:var(--card2,#2c313a);color:var(--txt,#dadee3)}
+/* outil actif : graphite (fond --card2, icône --txt), jamais l'accent */
+.pdf-mark-tools button[aria-pressed="true"]{background:var(--card2,#2c313a);color:var(--txt,#dadee3)}
+.pdf-mark-tools button:disabled{opacity:.4;cursor:default}
+.pdf-mark-sep{width:1px;height:16px;margin:0 4px;background:var(--border);flex:none}
+/* Teinte courante : un point, sans anneau ni flèche */
+.pdf-current-color{width:14px;height:14px;border-radius:999px;display:block;background:var(--mark-current);transition:background-color 120ms ease}
+/* Une teinte dans un menu : son point, calé sur la colonne des icônes de 16 px */
+.pdf-swatch{width:12px;height:12px;margin:0 2px;border-radius:999px;background:var(--mark-color);flex:none}
+/* Tampon dans un menu : disque de sa couleur, icône blanche */
+.pdf-stamp-dot{width:16px;height:16px;border-radius:999px;flex:none;display:inline-flex;align-items:center;justify-content:center;
+background:var(--stamp);color:var(--on-stamp,#fff)}
+.pdf-stamp-dot svg,.pdf-menu .mi .pdf-stamp-dot svg{width:10px;height:10px;color:inherit}
+.pdf-mark-tools button:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
+@media (prefers-reduced-motion:reduce){.pdf-mark-tools button,.pdf-current-color{transition:none}}
+#selPill .hlbar{display:none!important}
+/* La capsule : ses couleurs et « ⋯ » naissent à 8 px sous elle (au-dessus quand
+   elle est au-dessus du passage), alignés sur son bord gauche. */
+#selPill .atelier-selection{position:relative}
+#selPill .atelier-selection :is(.atelier-highlight-actions,.atelier-more-actions){position:static}
+#selPill .atelier-selection :is(.atelier-color-palette,.atelier-more-menu){left:0;right:auto;margin:0}
+#selPill .atelier-selection .atelier-more-menu{box-sizing:border-box;min-width:248px}
+#selPill .atelier-selection>.atelier-more-actions::before{content:none}
+#selPill .atelier-more-actions>.atelier-capsule::before{content:"";position:absolute;left:-5px;top:50%;width:1px;height:16px;margin-top:-8px;background:var(--selection-rule);pointer-events:none}

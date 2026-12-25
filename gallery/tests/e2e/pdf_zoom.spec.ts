@@ -181,9 +181,9 @@ test('aux boutons et au clavier, le centre de la vue ne bouge pas', async ({page
 
 test('trois ajustements, une coche, et le choix se retrouve à la prochaine ouverture', async ({page}) => {
   let frame = await open(page);
-  const row = (name: string) => frame.locator('.pdf-toolbar-menu button', {hasText: name});
-  const pick = async (name: string) => { await press(page, frame, '.pdf-toolbar-more summary'); await row(name).click(); await rest(frame); };
-  const state = () => frame.locator('.pdf-toolbar-menu [data-fit]').evaluateAll(all => all.map(b => `${(b as HTMLElement).dataset.fit}:${b.getAttribute('aria-pressed')}`));
+  const rows = () => frame.locator('.pdf-menu .mi').filter({hasText: /^(Largeur|Page)/});
+  const pick = async (name: string) => { await press(page, frame, '#viewBtn'); await rows().filter({hasText: name}).click(); await press(page, frame, '#viewBtn'); await rest(frame); };
+  const state = async () => { await press(page, frame, '#viewBtn'); const all = await rows().evaluateAll(all => all.map((b, i) => `${['width', 'text', 'page'][i]}:${b.getAttribute('aria-checked')}`)); await press(page, frame, '#viewBtn'); return all; };
   await expect.poll(state).toEqual(['width:true', 'text:false', 'page:false']);
   await pick('Page entière');
   await expect.poll(state).toEqual(['width:false', 'text:false', 'page:true']);

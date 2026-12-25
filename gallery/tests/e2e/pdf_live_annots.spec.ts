@@ -129,7 +129,7 @@ test('Claude reprend sa note puis retire son surlignage : le lecteur ouvert suit
   await expect(mark).toHaveCount(0, {timeout: 8_000});
 });
 
-test('la bulle d’un surlignage change son style (souligner) et sa teinte (orange, violet)', async ({page}) => {
+test('la fiche d’un surlignage de Claude change son style (souligner) et sa teinte (orange, violet)', async ({page}) => {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   writeStore([claudeHl('claude-style', 0.4)]);
@@ -139,28 +139,33 @@ test('la bulle d’un surlignage change son style (souligner) et sa teinte (oran
   await expect.poll(() => page.evaluate(() => ANNOTS_LOADED)).toBe(true);
 
   // six teintes dans la barre du lecteur
-  await expect(page.locator('.pdf-mark-tools .pdf-mark-color')).toHaveCount(6);
+  await page.getByRole('button', {name: 'Couleur du surlignage'}).click();
+  await expect(page.getByRole('menu', {name: 'Couleurs de surlignage'}).getByRole('menuitemcheckbox')).toHaveCount(6);
+  await page.keyboard.press('Escape');
 
   await page.locator('.pg[data-page="1"] .pdfhl[data-aid="claude-style"]').first().click();
-  const bubble = page.locator('#annotPop .atelier-mark-style');
-  await expect(bubble).toBeVisible();
-  await expect(bubble.locator('.atelier-mark-swatch')).toHaveCount(6);
-  await expect(bubble.locator('[data-kind="hl"]')).toHaveAttribute('aria-pressed', 'true');
+  // le style et la couleur d'une marque de Claude sont dans le « ⋯ » de sa fiche
+  await page.locator('#annotPop').getByRole('button', {name: 'Style, couleur et codes'}).click();
+  const bubble = page.getByRole('menu', {name: 'Style, couleur et codes'});
+  await expect(bubble.getByRole('menuitemradio')).toHaveCount(6);
+  await expect(bubble.getByRole('menuitemcheckbox', {name: 'Surligner'})).toHaveAttribute('aria-checked', 'true');
 
-  await bubble.locator('[data-kind="ul"]').click();
-  await bubble.getByRole('button', {name: 'Orange'}).click();
-  await expect(bubble.getByRole('button', {name: 'Orange'})).toHaveAttribute('aria-pressed', 'true');
+  await bubble.getByRole('menuitemcheckbox', {name: 'Souligner'}).click();
+  await bubble.getByRole('menuitemradio', {name: 'Orange'}).click();
+  await expect(bubble.getByRole('menuitemradio', {name: 'Orange'})).toHaveAttribute('aria-checked', 'true');
   const stored = async () => page.evaluate(async rel =>
     (await fetch('/pdfannot?rel=' + encodeURIComponent(rel)).then(r => r.json())).annots
       .find((a) => a.id === 'claude-style'), REL);
   await expect.poll(async () => { const a = await stored(); return a && [a.kind, a.color, a.by]; })
     .toEqual(['ul', 'rgba(255,160,80,.40)', 'claude']);
   const mark = page.locator('.pg[data-page="1"] .pdfhl[data-aid="claude-style"]').first();
-  await expect(mark).toHaveCSS('border-bottom-style', 'solid');
-  await expect(mark).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // souligné : un trait dessous, à l'encre de sa teinte ; sa fiche est ouverte, un voile pâle le dit
+  await expect(mark).toHaveAttribute('data-k', 'ul');
+  expect(await mark.evaluate(el => getComputedStyle(el, '::after').backgroundColor)).toBe('rgb(220, 120, 40)');
+  await expect(mark).toHaveCSS('background-color', 'rgba(255, 160, 80, 0.16)');
 
-  await bubble.getByRole('button', {name: 'Violet'}).click();
-  await bubble.locator('[data-kind="hl"]').click();
+  await bubble.getByRole('menuitemradio', {name: 'Violet'}).click();
+  await bubble.getByRole('menuitemcheckbox', {name: 'Surligner'}).click();
   await expect.poll(async () => { const a = await stored(); return a && [a.kind, a.color]; })
     .toEqual(['hl', 'rgba(185,150,255,.40)']);
 

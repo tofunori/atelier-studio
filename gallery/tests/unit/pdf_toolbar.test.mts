@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-const html = fs.readFileSync(new URL("../../assets/pdf_viewer.html", import.meta.url), "utf8");
+// la page et ses feuilles
+const html = ["pdf_viewer.html", "pdf_page.css", "pdf_pane.css", "pdf_marks.css"].map(name => fs.readFileSync(new URL("../../assets/" + name, import.meta.url), "utf8")).join("\n");
 
 test("barre unique : les outils de marquage ont le gabarit des autres boutons (28×28, icône 16)", () => {
   assert.match(html, /\.pdf-mark-tools button\{width:28px;height:28px;/);
   assert.match(html, /\.pdf-mark-tools svg\{width:16px;height:16px;/);
-  assert.match(html, /\.pdf-current-color\{width:12px;height:12px;border-radius:999px;/);
+  assert.match(html, /\.pdf-current-color\{width:14px;height:14px;border-radius:999px;/);
   assert.doesNotMatch(html, /\.pdf-mark-tools button\{[^}]*32px/, "plus de boutons à 32 px");
   assert.doesNotMatch(html, /pdf-mark-color\{[^}]*border:7px/, "plus de pastille bordée de 7 px");
 });
@@ -23,8 +24,8 @@ test("outil actif en graphite : fond --card2 et icône --txt, jamais l'accent", 
 });
 
 test("mode intégré : une seule rangée de 44 px, sans retour à la ligne ni override 32 px", () => {
-  const emb = html.slice(html.indexOf("if(window.self !== window.top){\n  const st = document.createElement(\"style\")"));
-  const style = emb.slice(0, emb.indexOf("document.head.appendChild(st)"));
+  const page = fs.readFileSync(new URL("../../assets/pdf_page.css", import.meta.url), "utf8");
+  const style = page.slice(page.indexOf(":where(html.pdf-embedded) header{"));
   assert.match(style, /header\{flex-wrap:nowrap !important;height:44px !important;min-height:44px !important/);
   assert.doesNotMatch(style, /flex-wrap:wrap/);
   assert.doesNotMatch(style, /\.pdf-mark-tools button\{padding:7px/);
@@ -38,35 +39,32 @@ test("pastille de couleur sans flèche, palette au modèle de menu commun", () =
   assert.match(html, /colorToggle\.innerHTML = '<span class="pdf-current-color"><\/span>';/);
   assert.doesNotMatch(html, /pdf-current-color"><\/span><span aria-hidden="true">⌄/);
   assert.match(html, /gap:8px !important;overflow:visible\}/, "le popover des couleurs ne doit pas être coupé par l'en-tête");
-  const pop = html.match(/\n\.pdf-tool-pop\{([^}]*)\}/);
-  assert.ok(pop, "règle .pdf-tool-pop introuvable");
-  assert.doesNotMatch(pop[1], /\bborder:/, "une surface élevée n'a pas de bordure");
-  assert.match(pop[1], /border-radius:10px/);
-  assert.match(pop[1], /box-shadow:var\(--elev/);
-  assert.match(html, /\.pdf-mark-tools\.palette-open \.pdf-mark-colors,\.pdf-mark-tools\.stamps-open \.pdf-stamp-menu\{display:flex;/);
-  // Bascule explicite (booléen) et état exposé aux lecteurs d'écran : le
-  // bouton de couleur porte aria-expanded/aria-controls vers la palette.
-  assert.match(html, /bar\.classList\.toggle\("palette-open", open\)/);
-  assert.match(html, /colorToggle\.setAttribute\("aria-expanded", String\(open\)\)/);
-  assert.match(html, /colorToggle\.setAttribute\("aria-controls", "pdf-color-palette"\)/);
-  assert.match(html, /palette\.id="pdf-color-palette"/);
+  // un point de 14 px, sans anneau ; couleurs et tampons s'ouvrent dans LE menu du lecteur
+  assert.match(html, /\.pdf-current-color\{width:14px;height:14px;border-radius:999px;display:block;background:var\(--mark-current\)/);
+  assert.doesNotMatch(html, /\.pdf-current-color\{[^}]*box-shadow/);
+  assert.match(html, /drop\(colorToggle, "Couleurs de surlignage"/);
+  assert.match(html, /drop\(stampBtn,"Tampons"/);
+  assert.doesNotMatch(html, /pdf-tool-pop/);
   assert.match(html, /button\.classList\.add\("pdf-mark-pen"\)/);
   assert.match(html, /bar\.style\.setProperty\("--mark-current"/);
 });
 
-test("Zone et Gomme dans la barre ; en fenêtre étroite, les outils repartent dans ⋯", () => {
+test("Zone et Gomme dans la barre ; en fenêtre étroite la feuille les masque, et « ⋯ » reprend ce qui manque", () => {
   assert.match(html, /marks\.insertBefore\(areaBtn, marks\.querySelector\("\.pdf-mark-sep-end"\)\)/);
-  assert.doesNotMatch(html, /\["areaBtn", "invBtn", "readBtn", "compileBtn"\]\.forEach\(id => move\(id, menu\)\)/);
   assert.match(html, /@media\(max-width:500px\) \{[^}]*#areaBtn[^}]*\[data-t="erase"\]/);
   assert.match(html, /@media\(max-width:430px\) \{[^}]*\[data-tool="note"\][^}]*\[data-tool="text"\][^}]*\[data-tool="stamp"\]/);
+  // une seule liste des paliers, celle de la feuille : le menu regarde ce qui se voit
+  assert.match(html, /hidden: !button\.offsetParent/);
+  // un seul menu dans tout le lecteur : plus de <details>
+  assert.doesNotMatch(html, /pdf-toolbar-more|pdf-toolbar-menu\{|createElement\("details"\)/);
 });
 
 test("système de design : transitions ≤ 150 ms et reduced-motion sur la barre de marquage et les objets posés", () => {
   const start = html.indexOf("/* Marquage : MÊME gabarit");
   const block = html.slice(start, html.indexOf("#selPill .hlbar{display:none!important}"));
   for (const m of block.matchAll(/(?:transition|animation):[^;}]*?(\d+)ms/g)) assert.ok(Number(m[1]) <= 150, m[0]);
-  assert.match(block, /@media \(prefers-reduced-motion:reduce\)\{\.pdf-mark-tools button\{transition:none\}/);
-  const page = html.slice(html.indexOf("/* Objets posés sur la page"), html.indexOf("#sendBtn{"));
+  assert.match(block, /@media \(prefers-reduced-motion:reduce\)\{\.pdf-mark-tools button,\.pdf-current-color\{transition:none\}/);
+  const page = html.slice(html.indexOf("/* Objets posés sur la page"), html.indexOf("/* selection pill"));
   for (const m of page.matchAll(/(?:transition|animation):[^;}]*?(\d+)ms/g)) assert.ok(Number(m[1]) <= 150, m[0]);
   assert.match(page, /prefers-reduced-motion: reduce\)\{ \.pg \.pdfnote/);
   // tailles de texte du système uniquement dans la barre de mise en forme

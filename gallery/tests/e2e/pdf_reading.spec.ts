@@ -72,7 +72,6 @@ test('mode lecture : colonne, découpe, taille, recherche, annotation aller-reto
   // --- entrée en mode lecture : colonne, titres, prose --------------------
   await page.click('#readBtn');
   await expect(page.locator('body')).toHaveClass(/read-mode/);
-  await expect(page.locator('#readBar')).toBeVisible();
   await expect(page.locator('#readBody h1, #readBody h2').first()).toBeVisible({timeout: 10_000});
   await expect(page.locator('#readBody p').first()).toContainText(/albedo/i, {timeout: 10_000});
   // les pages sont masquées : la colonne remplace vraiment la vue paginée
@@ -84,16 +83,17 @@ test('mode lecture : colonne, découpe, taille, recherche, annotation aller-reto
   await expect.poll(() => fig.evaluate(c => (c as HTMLCanvasElement).width), {timeout: 10_000}).toBeGreaterThan(0);
 
   // --- typographie : taille persistée dans localStorage ------------------
-  await page.click('#readBar .fsp');
+  // les réglages vivent dans « Affichage », qui reste ouvert pendant qu'on règle
+  await page.click('#viewBtn');
+  await page.locator('.pdf-menu').getByRole('menuitem', {name: 'Texte plus grand'}).click();
   expect(await page.evaluate(() => localStorage.getItem('pdfRead.fs'))).toBe('16');
-  // `font-size` transitionne en 150 ms (système de design) : la valeur calculée
-  // est interpolée juste après le clic — on attend la fin de la transition.
-  await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById('reading')).fontSize))
-    .toBe('16px');
-  expect(await page.textContent('#readBar .fsv')).toBe('16');
-  await page.click('#readBar .grp[data-set="font"] button[data-v="serif"]');
+  await expect(page.locator('#reading')).toHaveCSS('font-size', '16px');
+  await expect(page.locator('.pdf-menu output')).toHaveText('16');
+  await page.locator('.pdf-menu').getByRole('menuitemradio', {name: 'À empattements'}).click();
   expect(await page.evaluate(() => localStorage.getItem('pdfRead.font'))).toBe('serif');
   await expect(page.locator('#reading')).toHaveClass(/serif/);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.pdf-menu')).toHaveCount(0);
 
   // --- recherche dans la colonne -----------------------------------------
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+f' : 'Control+f');

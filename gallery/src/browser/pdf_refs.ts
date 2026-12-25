@@ -168,59 +168,73 @@ function createAtelierPdfRefsApi(root: typeof globalThis){
   }
   function createCard(desk: Desk){
     /** Au-delà, on montre l'entrée imprimée sans attendre Zotero. */
-    const PATIENCE = 150;
+    const PATIENCE = 150, EDGE = 8, GAP = 8;
+    const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
     let close = () => {}, turn = 0;
-    function row(label: string, run: () => void): HTMLElement {
-      const button = document.createElement("button");
-      button.type = "button"; button.className = "mi"; button.textContent = label;
-      button.onclick = () => { close(); run(); };
-      return button;
-    }
     function part(kind: string, text: string): HTMLElement {
-      const line = document.createElement("div");
+      const line = document.createElement("p");
       line.className = kind; line.textContent = text;
       return line;
     }
     function content(entry: Entry, item: Item | null): HTMLElement[] {
-      const head = document.createElement("div");
-      head.className = "ref-head";
-      head.append(...(item ? [part("ref-title", item.title), part("ref-by", byline(item)), part("ref-by", "Dans ta bibliothèque")] : [part("ref-text", entry.text)]));
-      return [head,
-        ...(item && desk.app ? [row("Ouvrir", () => desk.act("open", item.ref)), row("Citer", () => desk.act("cite", item.ref))] : []),
-        ...(!item && entry.doi ? [row("Ouvrir le DOI", () => desk.visit("https://doi.org/" + encodeURI(entry.doi)))] : []),
-        row("Aller à la référence", () => desk.jump(entry.place))];
+      const head = document.createElement("div"), acts = document.createElement("div");
+      head.className = "ref-head"; acts.className = "ref-acts";
+      if (item) {
+        const title = part("ref-title", item.title), mine = part("ref-mine", "Dans ta bibliothèque");
+        title.title = item.title; mine.insertAdjacentHTML("afterbegin", CHECK);
+        head.append(title, part("ref-by", byline(item)), mine);
+      } else head.append(part("ref-text", entry.text));
+      const act = (label: string, run: () => void) => {
+        const button = document.createElement("button");
+        button.type = "button"; button.textContent = label;
+        button.onclick = () => { close(); run(); };
+        acts.append(button);
+      };
+      if (item && desk.app) { act("Ouvrir", () => desk.act("open", item.ref)); act("Citer", () => desk.act("cite", item.ref)); }
+      if (!item && entry.doi) act("Ouvrir le DOI", () => desk.visit("https://doi.org/" + encodeURI(entry.doi)));
+      act("Aller à la référence", () => desk.jump(entry.place));
+      return [head, acts];
     }
     /** Sous la citation, ou au-dessus s'il n'y a pas la place. */
     function lay(card: HTMLElement, link: DOMRect){
-      const below = link.bottom + 4, room = innerHeight - 8 - card.offsetHeight;
-      card.style.left = Math.max(8, Math.min(link.left, innerWidth - card.offsetWidth - 8)) + "px";
-      card.style.top = Math.max(8, below <= room ? below : link.top - 4 - card.offsetHeight) + "px";
+      const below = link.bottom + GAP, foot = document.querySelector<HTMLElement>(".pdf-foot")?.offsetHeight || 0;
+      card.style.left = Math.round(Math.max(EDGE, Math.min(link.left - 12, innerWidth - card.offsetWidth - 2 * EDGE))) + "px";
+      card.style.top = Math.round(Math.max(EDGE, below + card.offsetHeight <= innerHeight - foot - EDGE ? below : link.top - GAP - card.offsetHeight)) + "px";
     }
     async function show(link: HTMLElement, entry: Entry){
       close();
-      const mine = ++turn, at = link.getBoundingClientRect(), found = desk.find(entry).catch(() => null);
+      const mine = ++turn, found = desk.find(entry).catch(() => null);
       const early = await Promise.race([found, new Promise<null>(done => setTimeout(done, PATIENCE, null))]);
       if (mine !== turn) return;
+      const at = link.getBoundingClientRect(), page = link.closest<HTMLElement>(".pg"), width = page?.offsetWidth;
       const card = document.createElement("div");
-      card.id = "refCard"; card.className = "menu"; card.tabIndex = -1;
+      card.id = "refCard"; card.tabIndex = -1;
       card.setAttribute("role", "dialog"); card.setAttribute("aria-label", "Référence citée");
       card.append(...content(entry, early));
       const away = (event: Event) => { if (!card.contains(event.target as Node)) close(); };
+      const gone = () => close();
       const escape = (event: KeyboardEvent) => {
         if (event.key !== "Escape") return;
         event.preventDefault(); event.stopPropagation();
         close(); link.focus({preventScroll: true});
       };
+      // zoom, volet ouvert : la page change de taille, la citation n'est plus là
+      const resized = page && typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (page.offsetWidth !== width) close(); }) : null;
       close = () => {
         close = () => {}; turn++;
         document.removeEventListener("mousedown", away, true);
         document.removeEventListener("scroll", away, true);
         document.removeEventListener("keydown", escape, true);
+        window.removeEventListener("resize", gone); resized?.disconnect();
+        link.classList.remove("is-open");
         card.remove();
       };
       document.addEventListener("mousedown", away, true);
       document.addEventListener("scroll", away, true);
       document.addEventListener("keydown", escape, true);
+      window.addEventListener("resize", gone);
+      if (page) resized?.observe(page);
+      link.classList.add("is-open");
       document.body.append(card);
       lay(card, at);
       card.focus({preventScroll: true});
@@ -229,7 +243,6 @@ function createAtelierPdfRefsApi(root: typeof globalThis){
     }
     return {show};
   }
-
   return {isName, isHeading, opens, startsOf, entryLines, textOf, doiIn, byline, createFinder, createCard};
 }
 export type AtelierPdfRefsApi = ReturnType<typeof createAtelierPdfRefsApi>;
