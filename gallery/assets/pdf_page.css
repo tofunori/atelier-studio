@@ -83,6 +83,8 @@ body[data-paper="dark"] #pages .pg>canvas{filter:var(--pg-dim)}
 body.pdf-has-foot { --pdf-foot:28px; }
 .pdf-foot { position:fixed; left:0; right:0; bottom:0; z-index:285; }
 header.pdf-compact-toolbar { padding:0 12px!important; gap:4px!important; overflow:visible; }
+/* Deux volets côte à côte (300 px) : la barre se resserre comme les autres, sans quoi ⋯ sortait de la fenêtre. */
+@media (max-width:340px){ header.pdf-compact-toolbar { padding:0 8px!important; gap:0!important; } }
 /* menus de la barre (⋯, palette, tampons) au-dessus du volet ouvert (z 280) */
 header.pdf-compact-toolbar { z-index:290; }
 /* WKWebView/macOS (barres de défilement « toujours affichées » ou souris

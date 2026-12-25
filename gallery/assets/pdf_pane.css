@@ -18,6 +18,9 @@ body.pane-room #pages{padding-right:var(--pane-pad,336px);min-width:calc(100vw +
 body.pane-over #findBar{box-sizing:border-box;max-width:calc(100vw - var(--pane-pad,336px))}
 /* Mode lecture : la colonne se centre dans l'espace laissé libre. */
 body.pane-on.read-mode{padding-right:var(--pane-pad,336px)}
+/* rangé à côté, la marge se prend sur la largeur au lieu de s'y ajouter
+   (le `min-width:100%` du corps), sans quoi la colonne passait sous le volet */
+body.pane-dock.read-mode{box-sizing:border-box}
 #annPane .grip{position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:1}
 #annPane .grip::after{content:"";position:absolute;left:3px;top:0;bottom:0;width:1px;background:var(--border-strong,var(--border));opacity:0;transition:opacity 120ms ease-out}
 #annPane .grip:hover::after,body.pane-resizing #annPane .grip::after{opacity:1}

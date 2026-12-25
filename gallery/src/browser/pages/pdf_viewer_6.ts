@@ -206,19 +206,38 @@ function createReadingMode(){
   // bloc lu en haut d'écran reste à la même hauteur après le changement.
   function readingAnchor(){
     if (!on) return null;
-    const top = headerHeight();
-    for (const el of host.children) {
-      const r = el.getBoundingClientRect();
-      if (r.bottom > top) return {el, top: r.top};
-    }
-    return null;
+    const head = headerHeight(), blocks = blocksOf();
+    let low = 0, high = blocks.length;
+    while (low < high) { const mid = (low + high) >> 1; if (blocks[mid].getBoundingClientRect().bottom > head) high = mid; else low = mid + 1; }
+    const el = blocks[low], r = el?.getBoundingClientRect();
+    return el ? {el, top: r.top, part: Math.max(0, head - r.top) / (r.height || 1)} : null;
   }
+  // Le panneau ou le volet changent la largeur de la colonne, qui se recoupe, et
+  // rien ne la retient (`overflow-anchor: none`) : la place lue se note à chaque
+  // défilement, et s'y remet à la même part du même bloc.
+  let kept: {anchor: ReturnType<typeof readingAnchor>; at: number; width: number} | null = null;
+  function keep(){
+    const at = window.scrollY, width = host.offsetWidth;
+    // largeur changée : ce défilement vient d'elle, la place d'avant vaut encore
+    if (on && (!kept || width === kept.width && at !== kept.at)) kept = {anchor: readingAnchor(), at, width};
+  }
+  window.addEventListener("scroll", keep, {passive: true});
+  if (window.ResizeObserver) new ResizeObserver(() => {
+    if (!on || !kept || !host.offsetWidth || host.offsetWidth === kept.width) return;
+    const {anchor, at} = kept;
+    if (at > 0 && anchor?.el.isConnected) {
+      const r = anchor.el.getBoundingClientRect();
+      window.scrollBy(0, anchor.part ? r.top + anchor.part * r.height - headerHeight() : r.top - anchor.top);
+    }
+    kept = {anchor, at: window.scrollY, width: host.offsetWidth};
+  }).observe(host);
   function setPref(k: Setting, v: string|number){
     try { localStorage.setItem(KEYS[k], String(v)); } catch(e){}
     const anchor = readingAnchor();
     applyPrefs();
     // tout en haut, on reste en haut : le titre garde sa marge
     if (anchor && anchor.el.isConnected && window.scrollY > 0) window.scrollBy(0, anchor.el.getBoundingClientRect().top - anchor.top);
+    kept = null; keep();
   }
   /** Un caractère de texte fait en moyenne une demi-taille de large. */
   function applyPrefs(){
@@ -362,6 +381,7 @@ function createReadingMode(){
       // après la restauration de position : un passage ?quote ou un résultat
       // de recherche l'emporte sur elle au lieu d'être écrasé.
       if (rendered) document.dispatchEvent(new CustomEvent("atelier-reading-rendered"));
+      kept = null; keep();
     }
     catch(e){
       if (gen !== g || !on) return;
@@ -374,7 +394,7 @@ function createReadingMode(){
     // `loading` n'est PAS remis à null ici : le fetch en vol reste partagé
     // (le jeton de génération suffit à le périmer), sinon une entrée/sortie
     // rapide relançait une analyse par aller-retour. Seul reset() le coupe.
-    gen++; cancelCrops(); crops.clear();
+    gen++; cancelCrops(); crops.clear(); kept = null;
     on = false; btn.setAttribute("aria-pressed", "false"); body.classList.remove("read-mode"); section.hidden = true;
     disablePageTools(false); showPassageState(""); READ_VIEW.changed();
     const pg = document.querySelector('#pages .pg[data-page="' + page + '"]');
@@ -384,7 +404,7 @@ function createReadingMode(){
   /** Le document recomposé est lié au PDF affiché : un rechargement en place
    *  (compile LaTeX, mtime) le périme — __reloadPdf appelle reset(). */
   function reset(){
-    gen++; loading = null; doc = null;
+    gen++; loading = null; doc = null; kept = null;
     if (cropObserver) { cropObserver.disconnect(); cropObserver = null; }
     cancelCrops(); crops.clear();
     host.innerHTML = "";
@@ -476,7 +496,7 @@ async function main(){
   const scroller = document.scrollingElement || document.documentElement;
   type Slot = {n: number; page; w: number; h: number; div: HTMLElement; canvas: HTMLCanvasElement | null; painted: number;
     visible: boolean; near: boolean; want: boolean; task: {promise: Promise<unknown>; cancel(): void} | null};
-  type Held = {slot: Slot; fx: number; fy: number; x: number; y: number; top: number; left: number};
+  type Held = {slot: Slot; fx: number; fy: number; dy: number; x: number; y: number; top: number; left: number};
   let _slots: Slot[] = [];
   let ZOOM = 1;                 // 1 = la page à la largeur, 880 px au plus ; +/- multiplient
   let SCALE = 0, LAID = "";     // échelle affichée, et la place (fenêtre, volet) qui l'a donnée
@@ -495,7 +515,9 @@ async function main(){
   function pointUnder(x: number, y: number): Held {
     const slot = _slots.filter(s => s.div.offsetTop <= scroller.scrollTop + y).at(-1) || _slots[0];
     const box = slot.div.getBoundingClientRect();
-    return {slot, fx: (x - box.left) / box.width, fy: (y - box.top) / box.height, x, y, top: 0, left: 0};
+    // hors de la page (marge du haut, entre deux pages), l'écart ne grandit pas avec elle
+    const into = Math.max(0, Math.min(box.height, y - box.top));
+    return {slot, fx: (x - box.left) / box.width, fy: into / box.height, dy: y - box.top - into, x, y, top: 0, left: 0};
   }
   /** Le même point pendant tout un geste : relu à chaque cran, il dériverait des arrondis. */
   function hold(x: number, y: number){
@@ -506,7 +528,7 @@ async function main(){
   function putBack(at: Held){
     if (!wrap.offsetHeight) return;   // onglet masqué : rien n'a de place
     const box = at.slot.div.getBoundingClientRect();
-    scroller.scrollTop += box.top + at.fy * box.height - at.y;
+    scroller.scrollTop += box.top + at.fy * box.height + at.dy - at.y;
     scroller.scrollLeft += PDF_FIT.now === "text" && TEXT_EDGES
       ? box.left + (TEXT_EDGES[0] + TEXT_EDGES[1]) / 2 * box.width - availW() / 2
       : box.left + at.fx * box.width - at.x;
@@ -562,10 +584,17 @@ async function main(){
     TEXT_EDGES = window.AtelierPdfZoom.textSpread(columns);
   }
   // Fenêtre et volet : la page suit à l'image près, le haut de la vue ne bouge pas.
+  // Sauf si l'on a quelque chose sous la main à l'écran (passage choisi, résultat
+  // trouvé, marque désignée) : c'est lui qui reste, la page ne le pousse pas dehors.
+  function handLine(){
+    const edge = readingEdge();
+    const boxes = [...document.querySelectorAll(".pdfsel, .pg .find-cur, .pg .is-active")].map(el => el.getBoundingClientRect());
+    return boxes.find(box => box.height && box.top >= edge && box.bottom <= window.innerHeight)?.top ?? edge;
+  }
   let followFrame = 0;
   function follow(){
     if (!_slots.length || !wrap.offsetHeight || place() === LAID) return;   // onglet masqué : au retour, rien n'aura bougé
-    gesture(hold(0, readingEdge()));
+    gesture(hold(0, handLine()));
     arrive();   // ouvert masqué : c'est maintenant qu'on arrive à sa page
   }
   window.addEventListener("resize", follow);
@@ -4604,7 +4633,7 @@ let closeCodeMenu: () => void = () => {};
  *  Recherche sans accents sur le chemin ; Entrée sur un nom absent crée le code.
  *  Reste ouvert pour poser plusieurs codes ; Échap ou un clic à côté le ferme.
  *  `under` : le bouton qui l'ouvre, ou les lignes du passage, jamais couvertes. */
-function openCodeMenu(under: HTMLElement | readonly DOMRect[], opts: {applied(): Set<string>; toggle(id: string, on: boolean): unknown; onClose?(): void}){
+function openCodeMenu(under: HTMLElement | (() => readonly DOMRect[]), opts: {applied(): Set<string>; toggle(id: string, on: boolean): unknown; onClose?(): void}){
   closeCodeMenu();
   const menu = document.getElementById("codeMenu") as HTMLDivElement;
   menu.innerHTML = '<input class="cm-search" type="text" autocomplete="off" spellcheck="false" placeholder="Chercher ou créer un code…" aria-label="Chercher ou créer un code">'
@@ -4689,18 +4718,23 @@ function openCodeMenu(under: HTMLElement | readonly DOMRect[], opts: {applied():
     else if (e.key === "Escape") { e.preventDefault(); closeCodeMenu(); }
   };
   const outside = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) closeCodeMenu(); };
+  const put = () => {
+    const size = {width: menu.offsetWidth, height: menu.offsetHeight};
+    const at = under instanceof HTMLElement ? AtelierPdfMenu.spot(under.getBoundingClientRect(), size, {width: document.documentElement.clientWidth, height: innerHeight})
+      : AtelierPdfCard.near(under(), size, AtelierPdfCard.view());
+    menu.style.left = at.left + "px"; menu.style.top = at.top + "px";
+  };
   closeCodeMenu = () => {
     closeCodeMenu = () => {};
+    window.removeEventListener("resize", put);
     document.removeEventListener("mousedown", outside, true);
     menu.hidden = true; menu.className = ""; menu.replaceChildren();
     opts.onClose?.();
   };
   render();
   menu.hidden = false; menu.className = "pdf-menu";
-  const size = {width: menu.offsetWidth, height: menu.offsetHeight};
-  const at = under instanceof HTMLElement ? AtelierPdfMenu.spot(under.getBoundingClientRect(), size, {width: document.documentElement.clientWidth, height: innerHeight})
-    : AtelierPdfCard.near(under, size, AtelierPdfCard.view());
-  menu.style.left = at.left + "px"; menu.style.top = at.top + "px";
+  put();
+  window.addEventListener("resize", put);   // après celui des pages : le passage a déjà bougé
   setTimeout(() => document.addEventListener("mousedown", outside, true), 0);
   search.focus({preventScroll:true});
 }
@@ -4712,7 +4746,7 @@ function codeSelection(){
   if (!made) return;
   const passage = made.annot;
   let stored = false;
-  openCodeMenu(markBoxes(passage, made.x, made.y), {
+  openCodeMenu(() => markBoxes(passage, made.x, made.y), {
     applied: () => new Set(codeIds(passage, "codes")),
     toggle(id, on){
       changeCodes(passage, on ? {add: id} : {remove: id});

@@ -40,7 +40,7 @@ export default defineConfig({
     {
       name: 'webkit-reading',
       // cite_from_library : une page cachée y garde sa taille, à l'inverse de Chromium.
-      testMatch: /(cite_from_library|pdf_(reading|toolbar|performance|interaction|zotero|links|back|find|reference|outline|zoom|selection|menus|undo|live_annots|pen))\.spec\.ts/,
+      testMatch: /(cite_from_library|pdf_(reading|toolbar|performance|interaction|zotero|links|back|find|reference|outline|zoom|selection|menus|undo|live_annots|pen|resize))\.spec\.ts/,
       use: {browserName: 'webkit'},
     },
     {
