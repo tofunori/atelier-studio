@@ -2438,12 +2438,13 @@ export default function App() {
       const detail = (e as CustomEvent).detail as {
         text: string;
         key: string;
+        label?: string;
         citeKey?: string;
         title?: string;
       };
       setAttachments((l) =>
         addAttachment(l, {
-          name: zoteroLabel(detail),
+          name: detail.label ?? zoteroLabel(detail),
           lines: null,
           text: detail.text,
         }),

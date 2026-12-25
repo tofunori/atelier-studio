@@ -25,12 +25,12 @@ export function RailTitle(p: { children: ReactNode; action?: ReactNode }) {
   return <div className="surface-rail-title"><span>{p.children}</span>{p.action}</div>;
 }
 
-export function RailItem({ icon, label, count = 0, current, depth = 0, fold, className, ...rest }:
+export function RailItem({ icon, label, count, current, depth = 0, fold, className, ...rest }:
 Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "aria-current"> & {
   icon: ReactNode;
   label: string;
   /** Un compte à zéro ne dit rien : la rangée reste nue. */
-  count?: number;
+  count?: ReactNode;
   current?: boolean;
   depth?: number;
   /** Ce dossier en contient d'autres : son chevron prend la place de l'icône. */
@@ -46,7 +46,7 @@ Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "aria-current"> & {
     >
       {icon}
       <span className="surface-rail-name">{label}</span>
-      {count > 0 && <span className="surface-rail-n">{count}</span>}
+      {!!count && <span className="surface-rail-n">{count}</span>}
     </RowButton>
   );
   if (!fold) return item;
@@ -85,11 +85,11 @@ Omit<React.ComponentProps<typeof LazyDropdownMenu>, "trigger" | "align"> & {
 }
 
 /** Une rangée de ce menu : le nom, son cran, son compte à droite. */
-export function RailChoice({ label, count = 0, depth = 0 }: { label: string; count?: number; depth?: number }) {
+export function RailChoice({ label, count, depth = 0 }: { label: string; count?: ReactNode; depth?: number }) {
   return (
     <>
       <span className="surface-rail-choice" style={step(depth)}>{label}</span>
-      {count > 0 && <span className="surface-rail-choice-n">{count}</span>}
+      {!!count && <span className="surface-rail-choice-n">{count}</span>}
     </>
   );
 }

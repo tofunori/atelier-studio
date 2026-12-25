@@ -15,6 +15,8 @@ type Relay = (msg: any) => { event: string; detail?: unknown };
 
 const forward = (event: string): Relay => (msg) => ({ event, detail: msg });
 
+const zotero = forward("zotero-reply");
+
 const RELAYS: Record<string, Relay> = {
   frameChecked: forward("frame-checked"),
   // écran d'ouverture des projets : vignettes et création, corrélées par requestId
@@ -92,8 +94,12 @@ const RELAYS: Record<string, Relay> = {
   specialistSkillsCopied: forward("skills-copies"),
   imageGenerated: forward("image-generated"),
   ledger: forward("ledger"),
-  zoteroCollections: forward("zotero-collections"),
-  zoteroFav: forward("zotero-fav"),
+  // Bibliothèque : la surface corrèle les cinq réponses par requestId.
+  zoteroLibrary: zotero,
+  zoteroArticle: zotero,
+  zoteroFind: zotero,
+  zoteroMark: zotero,
+  zoteroFollow: zotero,
   zoteroAddResult: forward("zotero-add-result"),
   gitChanged: forward("git-changed"),
   gitStageDone: forward("git-changed"),
@@ -115,7 +121,7 @@ const RELAYS: Record<string, Relay> = {
   qaPromoteError: forward("qa-promote-error"),
   reviews: forward("reviews-list"),
   qaEvent: forward("qa-event"),
-  zoteroChanged: () => ({ event: "zotero-changed" }),
+  zoteroChanged: forward("zotero-changed"),
   sessions: (msg) => ({ event: "sessions-list", detail: msg.sessions }),
   narvalStatus: forward("narval-message"),
   narvalSnapshot: forward("narval-message"),

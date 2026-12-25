@@ -1,0 +1,113 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { librarySocket, LIBRARIES, reference } from "../../test/library";
+import { connectLibrary, findText, followCollection, keepIdentity, libraryState, loadArticle, markItems, refreshLibrary, resetLibrary, same } from "./store";
+
+let server: ReturnType<typeof librarySocket>;
+let leave: () => void;
+beforeEach(() => {
+  resetLibrary();
+  server = librarySocket();
+  leave = connectLibrary(server.ws);
+});
+afterEach(() => {
+  leave();
+  vi.useRealTimers();
+});
+const items = () => libraryState().items;
+
+it("une erreur se pose à côté de la liste, sans la vider", () => {
+  server.serve([reference(1)]);
+  for (const error of ["zotero-illisible", "zotero-introuvable"]) {
+    refreshLibrary();
+    server.reply("zoteroLibrary", { error });
+    expect([items().length, libraryState().error]).toEqual([1, error]);
+  }
+  refreshLibrary();
+  server.reply("zoteroLibrary", { unchanged: true, revision: "r1" });
+  expect(libraryState().error).toBeNull();
+});
+
+it("ignore une réponse périmée", () => {
+  const first = server.last("zoteroLibrary");
+  refreshLibrary();
+  server.serve([reference(2)]);
+  server.reply("zoteroLibrary", { revision: "vieille", items: [reference(1)] }, first);
+  expect(items().map(({ id }) => id)).toEqual([2]);
+});
+
+it("dit ce qu'il connaît, et ne redemande pas la révision qu'il a", () => {
+  server.serve([reference(1)], { revision: "r9" });
+  const asked = () => server.all("zoteroLibrary").length;
+  const before = asked();
+  window.dispatchEvent(new CustomEvent("zotero-changed", { detail: { revision: "r9" } }));
+  expect(asked()).toBe(before);
+  window.dispatchEvent(new CustomEvent("zotero-changed", { detail: { revision: "r10" } }));
+  expect(server.last("zoteroLibrary").known).toBe("r9");
+});
+
+it("une référence qui n'a pas changé garde son identité", () => {
+  server.serve([reference(1), reference(2)]);
+  const [one, two] = items();
+  refreshLibrary();
+  server.serve([reference(1), reference(2, { title: "Neuf" })]);
+  expect(items()[0]).toBe(one);
+  expect(items()[1]).not.toBe(two);
+  expect(keepIdentity([one], [{ ...one }])).toEqual([one]);
+  expect(same({ a: 1, fav: false }, { a: 1 })).toBe(true);
+  expect(same({ a: [1] }, { a: [1, 2] })).toBe(false);
+});
+
+it("une étoile se voit tout de suite, et revient en arrière si le serveur refuse", async () => {
+  server.serve([reference(1)]);
+  const done = markItems(items(), "fav", true);
+  expect(items()[0].fav).toBe(true);
+  server.reply("zoteroMark", { error: "disque" });
+  expect(await done).toBe(false);
+  expect(items()[0].fav).toBeFalsy();
+});
+
+it("une liste partie avant l'étoile ne l'éteint pas ; la suivante fait foi", async () => {
+  server.serve([reference(1)]);
+  refreshLibrary();
+  const early = server.last("zoteroLibrary");
+  const done = markItems(items(), "read", true);
+  server.reply("zoteroMark", { ok: true });
+  expect(await done).toBe(true);
+  server.reply("zoteroLibrary", { revision: "a", items: [reference(1)], libraries: LIBRARIES }, early);
+  expect(items()[0].read).toBe(true);
+  refreshLibrary();
+  server.serve([reference(1)]);
+  expect(items()[0].read).toBeFalsy();
+});
+
+it("suivre un plan revient en arrière aussi", async () => {
+  const plan = { id: 5, key: "PLAN", name: "Plan", library: 1 };
+  server.serve([], { collections: [plan] });
+  const done = followCollection(plan, true);
+  expect(server.last("zoteroFollow")).toMatchObject({ collection: "1/PLAN", on: true });
+  expect(libraryState().collections[0].followed).toBe(true);
+  server.reply("zoteroFollow", { error: "non" });
+  expect(await done).toBe(false);
+  expect(libraryState().collections[0].followed).toBe(false);
+});
+
+it("une fiche se lit une fois par révision, et se relit après un échec", async () => {
+  server.serve([reference(1)]);
+  const first = loadArticle(items()[0]);
+  expect(loadArticle(items()[0])).toBe(first);
+  server.reply("zoteroArticle", { error: "introuvable" });
+  expect(await first).toBeNull();
+  void loadArticle(items()[0]);
+  expect(server.all("zoteroArticle")).toHaveLength(2);
+});
+
+it("hors connexion et sans réponse, il le dit au lieu d'attendre", async () => {
+  vi.useFakeTimers();
+  refreshLibrary();
+  vi.advanceTimersByTime(15_000);
+  expect(libraryState().error).toBe("timeout");
+  const search = findText("glace", 10);
+  server.ws.dispatchEvent(new Event("close"));
+  expect(await search).toBeNull();
+  expect(libraryState().error).toBe("offline");
+});

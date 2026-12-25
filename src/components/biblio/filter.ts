@@ -1,45 +1,121 @@
-// Filtrage et tri LOCAUX de la bibliothèque (point 3 du plan) : le catalogue
-// de la portée est chargé une seule fois, la saisie ne repart JAMAIS sur le
-// réseau tant que la portée tient dans la limite serveur.
-import type { SortBy, ZoteroItem } from "./types";
+// Trier, filtrer et chercher dans la bibliothèque en mémoire, à la frappe.
+import type { LibraryItem, Parts, SortBy } from "./types";
 
-/** Plafond accepté par le backend pour un `zoteroSearch` sans `q`. */
-export const CATALOG_LIMIT = 5000;
+// ---- le texte plié -----------------------------------------------------------
+const LETTERS: Record<string, string> = {
+  ø: "o", œ: "oe", æ: "ae", ł: "l", đ: "d", ð: "d", þ: "th", ß: "ss", ı: "i",
+  "’": "'", "‘": "'", "‐": "-", "‑": "-", "–": "-", "“": "\"", "”": "\"", "«": "\"", "»": "\"", "\u00a0": " ",
+};
 
-/**
- * Repli casse/accents : NFD puis suppression des diacritiques combinants.
- * « Évêque » et « eveque » deviennent la même clé de comparaison.
- */
-export function foldText(value: string): string {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
+const PLAIN = /^[ -~]*$/;
+
+/** Sans accents ni casse : « Évêque » et « eveque » deviennent la même clé. */
+export const foldText = (value: string): string => (PLAIN.test(value) ? value.toLowerCase()
+  : value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[øœæłđðþßı’‘‐‑–“”«»\u00a0]/g, (letter) => LETTERS[letter]));
+
+/** Les mots d'une recherche ; « "bare ice" » reste d'un bloc, l'adresse d'un DOI devient le DOI. */
+export function queryWords(query: string): string[] {
+  const text = foldText(query).replace(/https?:\/\/(dx\.)?doi\.org\/|\bdoi:\s*/g, "");
+  return [...text.matchAll(/"([^"]+)"|[^\s"]+/g)].map(([word, phrase]) => (phrase ?? word).trim()).filter(Boolean);
 }
 
-/** Champs indexés localement : titre, auteurs, année, revue/éditeur. */
-export function itemHaystack(item: ZoteroItem): string {
-  return foldText([item.title, item.creators, item.year, item.publication].filter(Boolean).join(" "));
-}
-
-/** Tous les mots de la requête doivent apparaître (ET, insensible aux accents). */
-export function matchesQuery(item: ZoteroItem, query: string): boolean {
-  const needle = foldText(query).trim();
-  if (!needle) return true;
-  const hay = itemHaystack(item);
-  return needle.split(/\s+/).every((word) => hay.includes(word));
-}
-
-export function filterItems(items: ZoteroItem[], query: string): ZoteroItem[] {
-  const needle = foldText(query).trim();
-  if (!needle) return items;
-  return items.filter((item) => matchesQuery(item, needle));
-}
-
-export function sortItems(items: ZoteroItem[], sortBy: SortBy): ZoteroItem[] {
-  const list = [...items];
-  if (sortBy === "added") list.sort((a, b) => (b.dateAdded || "").localeCompare(a.dateAdded || ""));
-  if (sortBy === "year") list.sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
-  if (sortBy === "author") {
-    list.sort((a, b) => (a.creators || "\uffff").localeCompare(b.creators || "\uffff", undefined, { sensitivity: "base" }));
+const haystacks = new WeakMap<LibraryItem, string>();
+function haystack(item: LibraryItem): string {
+  let text = haystacks.get(item);
+  if (text == null) {
+    text = foldText([
+      item.title.replace(/<[^>]*>/g, ""), ...item.authors, item.year, item.source, item.doi, ...item.tags ?? [], ...item.autoTags ?? [],
+    ].filter(Boolean).join(" "));
+    haystacks.set(item, text);
   }
-  if (sortBy === "title") list.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
-  return list;
+  return text;
+}
+
+/** Plie la bibliothèque d'avance, par tranches : la première lettre n'attend pas. */
+export function prepareSearch(items: readonly LibraryItem[]): () => void {
+  let from = 0;
+  const slice = () => {
+    items.slice(from, from += 250).forEach(haystack);
+    if (from < items.length) timer = window.setTimeout(slice);
+  };
+  let timer = window.setTimeout(slice, 300);
+  return () => window.clearTimeout(timer);
+}
+
+export function matches(item: LibraryItem, words: readonly string[]): boolean {
+  const text = haystack(item);
+  return words.every((word) => text.includes(word));
+}
+
+/** `text` en morceaux, les mots cherchés à part. */
+export function highlight(text: string, words: readonly string[]): Parts {
+  if (!words.length) return [[text, false]];
+  let folded = "";
+  const from: number[] = [];
+  let at = 0;
+  for (const letter of text) {
+    const plain = foldText(letter);
+    for (let i = 0; i < plain.length; i++) from.push(at);
+    folded += plain;
+    at += letter.length;
+  }
+  from.push(at);
+  const hit = new Uint8Array(text.length);
+  for (const word of words) {
+    for (let i = folded.indexOf(word); i >= 0; i = folded.indexOf(word, i + word.length)) hit.fill(1, from[i], from[i + word.length]);
+  }
+  const parts: Parts = [];
+  for (let start = 0, end = 0; start < text.length; start = end) {
+    while (end < text.length && hit[end] === hit[start]) end++;
+    parts.push([text.slice(start, end), hit[start] === 1]);
+  }
+  return parts;
+}
+
+// ---- le tri ------------------------------------------------------------------
+/** L'ordre naturel des noms : « 2 » avant « 10 », « É » avec « E ». */
+export const byName = new Intl.Collator("fr", { numeric: true, sensitivity: "base" }).compare;
+
+const newest = (a: LibraryItem, b: LibraryItem) => (a.added < b.added ? 1 : a.added > b.added ? -1 : b.id - a.id);
+const ORDERS: Record<SortBy, (a: LibraryItem, b: LibraryItem) => number> = {
+  added: newest,
+  year: (a, b) => (Number(b.year) || 0) - (Number(a.year) || 0) || newest(a, b),
+  author: (a, b) => byName(a.authors[0] ?? "\uffff", b.authors[0] ?? "\uffff") || newest(a, b),
+  title: (a, b) => byName(a.title, b.title),
+};
+
+export const sortItems = (items: readonly LibraryItem[], sort: SortBy): LibraryItem[] => [...items].sort(ORDERS[sort]);
+
+// ---- les filtres -------------------------------------------------------------
+export type Filter = "unread" | "annotated" | "pdf" | "noPdf" | `tag:${string}`;
+export type Filters = ReadonlySet<Filter>;
+export const NO_FILTER: Filters = new Set();
+
+const OPPOSITE: Partial<Record<Filter, Filter>> = { pdf: "noPdf", noPdf: "pdf" };
+
+export function toggleFilter(filters: Filters, filter: Filter): Filters {
+  const next = new Set(filters);
+  if (!next.delete(filter)) {
+    next.add(filter);
+    next.delete(OPPOSITE[filter]!);
+  }
+  return next;
+}
+
+export function passes(item: LibraryItem, filters: Filters): boolean {
+  for (const filter of filters) {
+    if (filter === "unread" ? item.read
+      : filter === "annotated" ? !item.annots
+      : filter === "pdf" ? !item.pdf
+      : filter === "noPdf" ? item.pdf
+      : ![item.tags, item.autoTags].some((tags) => tags?.includes(filter.slice(4)))) return false;
+  }
+  return true;
+}
+
+/** Les étiquettes de ces références, par ordre alphabétique, avec leur compte. */
+export function countTags(items: readonly LibraryItem[], kind: "tags" | "autoTags"): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const item of items) for (const tag of item[kind] ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  return [...counts].sort(([a], [b]) => byName(a, b));
 }
