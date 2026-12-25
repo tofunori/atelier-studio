@@ -5,6 +5,8 @@ const MAX_URL_LENGTH = 4096;
 const MAX_TITLE_LENGTH = 200;
 const MAX_WORD_LENGTH = 100;
 const MAX_TEXT_LENGTH = 100_000;
+/** Les 48 Mo que le serveur accepte (`imageSaves.ts`), une fois codés en texte. */
+const MAX_IMAGE_LENGTH = 65 << 20;
 
 export type AtelierThemeRequestMessage = {
   type: "atelier-theme-request";
@@ -35,6 +37,9 @@ export type AtelierAddToChatMessage = {
   path?: string;
   name?: string;
   previewUrl?: string;
+  /** Figure d'un document Word : l'image elle-même (`data:`), qui n'a pas de
+   *  fichier à elle. `text` dit où elle est dans le document. */
+  image?: string;
   direct?: boolean;
   requestId?: string;
   pdfAnnotation?: { rel: string; id: string };
@@ -341,7 +346,7 @@ export function isTrustedAtelierMessage(
       );
     case "atelier-add-to-chat":
       return (
-        hasOnlyKeys(data, ["type", "nonce", "text", "path", "name", "previewUrl", "requestId", "pdfAnnotation", "direct"]) &&
+        hasOnlyKeys(data, ["type", "nonce", "text", "path", "name", "previewUrl", "image", "requestId", "pdfAnnotation", "direct"]) &&
         (data.pdfAnnotation === undefined || (isRecord(data.pdfAnnotation) &&
           hasOnlyKeys(data.pdfAnnotation, ["rel", "id"]) &&
           isBoundedString(data.pdfAnnotation.rel, MAX_URL_LENGTH) &&
@@ -350,6 +355,8 @@ export function isTrustedAtelierMessage(
         isOptionalBoundedString(data.path, MAX_URL_LENGTH) &&
         isOptionalBoundedString(data.name, MAX_TITLE_LENGTH) &&
         (data.previewUrl === undefined || isValidMessageUrl(data.previewUrl)) &&
+        (data.image === undefined || (isBoundedString(data.image, MAX_IMAGE_LENGTH) &&
+          /^data:image\/(?:png|jpeg|gif);base64,/.test(data.image))) &&
         (data.direct === undefined || typeof data.direct === "boolean") &&
         isOptionalBoundedString(data.requestId, MAX_NONCE_LENGTH)
       );

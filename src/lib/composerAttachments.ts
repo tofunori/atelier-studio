@@ -160,18 +160,20 @@ export function withZoteroDigest(list: Attachment[], label: string, text: string
       : a);
 }
 
-/** Figure annotée d'un cahier : son nom, ce que l'agent en lit et ses notes. */
-export type AnnotatedFigure = { name: string; text: string; notes: { n: number; text: string }[] };
+/** Figure d'un document : son nom et ce que l'agent en lit. Annotée dans un
+ *  cahier, elle a ses notes ; prise dans la page Word (`word`), non. */
+export type AttachedFigure = { name: string; text: string; notes?: { n: number; text: string }[]; word?: boolean };
 
-/** Image collée, ou figure annotée d'un cahier, une fois rangée sur le disque. */
-export function savedImageAttachment(imageUrl: string, path: string, figure?: AnnotatedFigure): Attachment {
+/** Image collée, ou figure d'un document, une fois rangée sur le disque. */
+export function savedImageAttachment(imageUrl: string, path: string, figure?: AttachedFigure): Attachment {
   return {
     name: figure?.name || path.split("/").pop() || path,
     lines: null,
-    text: `${figure ? `${figure.text}\nFigure annotée` : "Image collée par l'utilisateur"} : ${path}\nLis ce fichier image (outil Read) avant de répondre.`,
+    text: `${figure ? `${figure.text}\n${figure.notes ? "Figure annotée" : "Son image"}` : "Image collée par l'utilisateur"} : ${path}\nLis ce fichier image (outil Read) avant de répondre.`,
     imageUrl,
     path,
-    ...(figure ? { notes: figure.notes } : {}),
+    ...(figure?.notes ? { notes: figure.notes } : {}),
+    ...(figure?.word ? { word: figure.text } : {}),
   };
 }
 

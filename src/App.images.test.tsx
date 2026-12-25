@@ -295,3 +295,54 @@ describe("rouvrir Atelier", () => {
     expect(sent(next.sock, "send")[0].displayEvent.imagePaths).toEqual(["/collees/coller-1787605830634.png"]);
   });
 });
+
+describe("une figure prise dans la page Word", () => {
+  const WORD = "/Users/test/projet/these.docx (p206) : figure « Figure 2.4. Comparaison des capteurs. »\nDans le document, atelier_docx la désigne par paragraph=p206, image=1.";
+  /** Ce que la page Word demande, comme le fait son iframe. */
+  async function join(image: string) {
+    const frame = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(frame.src).hash.slice(1)).get("atelier_nonce");
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "atelier-add-to-chat", nonce, text: WORD, path: "/Users/test/projet/these.docx", name: "Figure 2.4", image, requestId: image },
+        origin: "http://127.0.0.1:18790", source: frame.contentWindow,
+      }));
+      await flushMicrotasks(6);
+    });
+  }
+  const PNG = "data:image/png;base64,iVBORw0KGgo=", AFTER = "data:image/png;base64,iVBORw0KGgoAAAA=";
+  const names = () => [...document.querySelectorAll(".composer .picture-pill .chip-label")].map((node) => node.textContent);
+
+  it("attend dans la boîte du chat, puis part avec son image et sa place", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    const told = vi.spyOn(document.querySelector("iframe")!.contentWindow!, "postMessage");
+    const waiting = () => told.mock.calls.map(([message]) => message).filter((m) => m.type === "atelier-chat-pending").pop()?.texts;
+    await join(PNG);
+    expect(names()).toEqual(["Figure 2.4"]);
+    expect(attached()).toEqual([PNG]);
+    expect(sent(sock, "send")).toEqual([]);
+    // La page garde le numéro de la figure, avant même que l'image soit rangée.
+    expect(waiting()).toEqual([WORD]);
+    expect(lastSave(sock).dataURL).toBe(PNG);
+    await saved(sock, "coller-1.png");
+    expect(waiting()).toEqual([WORD]);
+    await type("change les couleurs");
+    const [message] = sent(sock, "send");
+    expect(message.prompt).toBe(`${WORD}\nSon image : /collees/coller-1.png\nLis ce fichier image (outil Read) avant de répondre.\n\nchange les couleurs`);
+    expect(message.displayEvent).toMatchObject({ text: "change les couleurs", images: [{ name: "Figure 2.4" }], imagePaths: ["/collees/coller-1.png"] });
+    expect(waiting()).toEqual([]);
+  });
+
+  it("jointe de nouveau, elle prend la place de la première", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await join(PNG);
+    await saved(sock, "coller-1.png");
+    await join(AFTER);
+    await saved(sock, "coller-2.png");
+    expect(attached()).toEqual([AFTER]);
+    await type("et maintenant ?");
+    expect(sent(sock, "send")[0].displayEvent.imagePaths).toEqual(["/collees/coller-2.png"]);
+  });
+});

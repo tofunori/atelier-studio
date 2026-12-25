@@ -1,5 +1,5 @@
-// Les images qui entrent dans la page Word : choisies dans un fichier, collées
-// ou déposées.
+// Les images qui entrent dans la page Word (choisies dans un fichier, collées ou
+// déposées), et celle qui en sort vers le chat.
 //
 // Word montre tels quels les PNG, les JPEG et les GIF. Ce qui reste (WebP, SVG,
 // TIFF, HEIC…) devient un PNG quand le navigateur sait le dessiner. Une photo
@@ -102,14 +102,15 @@ function createDocxPicturesApi() {
   }
 
   // ---- préparer
+  const HEAVY = "Cette image est trop lourde : 48 Mo au plus.";
   const base64 = (b: Blob) => new Promise<string>((ok, no) => {
     const r = new FileReader();
     r.onload = () => { const s = String(r.result); ok(s.slice(s.indexOf(",") + 1)); };
     r.onerror = () => no(r.error);
     r.readAsDataURL(b);
   });
-  /** Redessine une image que Word ne saurait pas montrer : une photo reste un JPEG, le reste devient un PNG. */
-  async function redraw(file: File, photo: boolean, dpi: number): Promise<Blob | null> {
+  /** Redessine une image que Word ne saurait pas montrer : une photo reste un JPEG, le reste devient un PNG. `ground` : la couleur mise dessous. */
+  async function redraw(file: File, photo: boolean, dpi: number, ground = ""): Promise<Blob | null> {
     const vector = /svg/i.test(file.type || file.name.slice(-4));
     const url = URL.createObjectURL(vector ? new Blob([file], { type: "image/svg+xml" }) : file), img = new Image();
     try {
@@ -119,7 +120,9 @@ function createDocxPicturesApi() {
       const paper = document.createElement("canvas");
       paper.width = Math.round(w * k);
       paper.height = Math.round(h * k);
-      paper.getContext("2d")!.drawImage(img, 0, 0, paper.width, paper.height);
+      const pen = paper.getContext("2d")!;
+      if (ground) { pen.fillStyle = ground; pen.fillRect(0, 0, paper.width, paper.height); }
+      pen.drawImage(img, 0, 0, paper.width, paper.height);
       const drawn = await new Promise<Blob | null>((ok) => paper.toBlob(ok, photo ? "image/jpeg" : "image/png", 0.95));
       if (!drawn || photo || !(vector || dpi)) return drawn;
       return new Blob([dense(new Uint8Array(await drawn.arrayBuffer()), vector ? 96 * k : dpi * k)]);
@@ -127,10 +130,10 @@ function createDocxPicturesApi() {
       URL.revokeObjectURL(url);
     }
   }
-  /** Ce que Word saura montrer de ce fichier : tel quel, ou redessiné. */
-  async function prepare(file: File): Promise<Blob | null> {
+  /** Ce que Word, ou un agent, saura montrer de ce fichier : tel quel, ou redessiné. */
+  async function prepare(file: File, ground = ""): Promise<Blob | null> {
     const head = new Uint8Array(await file.slice(0, 1 << 17).arrayBuffer()), as = sort(head), tilted = as === "jpeg" && turned(head) > 1;
-    return as && !tilted ? file : redraw(file, tilted, as ? 0 : tags(new Uint8Array(await file.arrayBuffer()), 0).dpi);
+    return as && !tilted ? file : redraw(file, tilted, as ? 0 : tags(new Uint8Array(await file.arrayBuffer()), 0).dpi, ground);
   }
   /** Prépare ces fichiers ; un refus dit pourquoi, et rien n'entre. */
   async function read(files: File[]): Promise<DocxPicture[] | string> {
@@ -139,7 +142,7 @@ function createDocxPicturesApi() {
     for (const file of files) {
       const ready = await prepare(file).catch(() => null);
       size += ready?.size || 0;
-      if (size > MOST) return files.length > 1 ? "Trop lourd pour un seul geste (48 Mo au plus) : ajoute ces images en plusieurs fois." : "Cette image est trop lourde : 48 Mo au plus.";
+      if (size > MOST) return files.length > 1 ? "Trop lourd pour un seul geste (48 Mo au plus) : ajoute ces images en plusieurs fois." : HEAVY;
       const data = ready && await base64(ready).catch(() => "");
       // Pas une image, un dossier qui en porte le nom, ou un fichier disparu depuis.
       if (!data) return `« ${file.name} » ne se lit pas ici : enregistre-la en PNG ou en JPEG.`;
@@ -148,6 +151,16 @@ function createDocxPicturesApi() {
     return out;
   }
 
-  return { carries, maybe, picturesOf, pasted, sort, turned, tags, dense, read };
+  /** L'image que la page montre à cette adresse, pour un agent : ses octets, ou
+   *  son dessin sur le blanc de la page (graphique d'Excel, EMF). Rend une
+   *  adresse `data:` ; un refus dit pourquoi. */
+  async function shown(src: string): Promise<string> {
+    const ready = await fetch(src).then(async (r) => (r.ok ? prepare(new File([await r.blob()], "image", { type: r.headers.get("content-type") || "" }), "#fff") : null)).catch(() => null);
+    if (!ready) throw new Error("Cette image ne se lit pas ici.");
+    if (ready.size > MOST) throw new Error(HEAVY);
+    return `data:image/${sort(new Uint8Array(await ready.slice(0, 8).arrayBuffer()))};base64,${await base64(ready)}`;
+  }
+
+  return { carries, maybe, picturesOf, pasted, sort, turned, tags, dense, read, shown };
 }
 export type DocxPicturesApi = ReturnType<typeof createDocxPicturesApi>;

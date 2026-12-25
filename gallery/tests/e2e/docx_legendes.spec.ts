@@ -1,5 +1,6 @@
 import {expect, type Page} from '@playwright/test';
 import {MOD, asNew, apart, cap, images, inline, lines, para, run, shown, still, take, test, toast, undo, words, type Desk} from './habillage.ts';
+import {png} from './png.ts';
 import {caret, select, tableMenu, view} from './tableaux.ts';
 
 // Panneau .docx, les légendes : une image et un tableau reçoivent la leur d'un
@@ -83,6 +84,70 @@ test('docx: un clic légende une image, et les numéros déjà tapés suivent', 
   await expect.poll(() => said(page)).toEqual(['Les deux glaciers perdent de la masse (Figure 1).', 'Figure 1. Bilan de masse.', 'Fin.']);
   await still(page);
   expect(apart(await shown(page), was)).toEqual([]);
+});
+
+// Comme dans l'app : la page demande au chat de prendre la figure, qui la prend.
+test('docx: une figure se joint au chat avec son image et sa place, et garde son numéro tant qu\'elle y attend', async ({page, desk}) => {
+  type Asked = {type: string; text: string; name: string; image?: string};
+  await desk.open([para('Les capteurs, un par un.'), picture(), caption(1, 'Comparaison des capteurs.'), para(run('Une image ') + inline(20, 12) + run(' dans la phrase.')), para('Fin.')]);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.asked = [];
+    w.__atelierPost = () => {};
+    w.AtelierStudioCore = {...w.AtelierStudioCore, requestChatAttachment: async (o: {payload: unknown}) => { w.asked.push(o.payload); }};
+  });
+  const asked = () => page.evaluate(() => (window as any).asked as Asked[]);
+  const waiting = (texts: string[]) => page.evaluate((texts) => window.postMessage({type: 'atelier-chat-pending', texts}, '*'), texts);
+  const numbers = page.locator('#chatnums i');
+  const join = cap(page).getByRole('button', {name: 'Joindre au chat'});
+
+  await take(page);
+  // Prendre une figure ne l'envoie pas.
+  await expect(join).toBeVisible();
+  expect(await asked()).toEqual([]);
+  await join.click();
+  await expect.poll(async () => (await asked()).length).toBe(1);
+  const [figure] = await asked();
+  expect(figure).toMatchObject({type: 'atelier-add-to-chat', name: 'Figure 1'});
+  expect(figure.text).toMatch(/Habillage\.docx \(p1\) : figure « Figure 1\. Comparaison des capteurs\. »\n.*atelier_docx.*paragraph=p1, image=1\.$/);
+  // Les octets de l'image du document, tels quels.
+  expect(figure.image).toBe(`data:image/png;base64,${png(60, 40, [70, 110, 160]).toString('base64')}`);
+  // Son numéro est au coin de l'image, et rien n'est écrit dans le document.
+  await expect(numbers).toHaveText(['1']);
+  const near = await numbers.evaluate((n) => { const a = n.getBoundingClientRect(), b = document.querySelector('#paper .chip.fig img')!.getBoundingClientRect(); return [a.left - b.right, a.top - b.top].map(Math.abs); });
+  expect(Math.max(...near)).toBeLessThan(12);
+  expect(desk.sent()).toEqual([]);
+
+  // Au clic droit, celle d'une phrase : sans légende, sa place la nomme.
+  await page.locator('#paper .chip.fig img').nth(1).click({button: 'right'});
+  await row(page, 'Joindre au chat').click();
+  await expect.poll(async () => (await asked()).length).toBe(2);
+  const [, small] = await asked();
+  expect(small.name).toBe('Image ¶ 3');
+  expect(small.text).toMatch(/\(p3\) : image/);
+  await expect(numbers).toHaveText(['1', '2']);
+
+  // Retirée du chat, ou partie avec le message, elle perd son numéro.
+  await waiting([small.text]);
+  await expect(numbers).toHaveText(['1']);
+  await waiting([]);
+  await expect(numbers).toHaveCount(0);
+
+  // L'Original ne s'écrit pas, mais une figure peut en partir.
+  await page.keyboard.press('Escape');
+  await view(page, 'Original');
+  await page.locator('#paper .chip.fig img').first().click({button: 'right'});
+  await row(page, 'Joindre au chat').click();
+  await expect.poll(async () => (await asked()).length).toBe(3);
+  expect((await asked())[2]).toEqual(figure);
+  expect(desk.sent()).toEqual([]);
+});
+
+test('docx: une figure ne montre pas de bulle, qui couvrirait son menu ; son texte de remplacement reste lu', async ({page, desk}) => {
+  await desk.open([picture(), caption(1, 'Capteurs.'), para('Fin.')]);
+  const chip = page.locator('#paper .chip.fig').first();
+  expect(await chip.evaluate((c) => c.closest<HTMLElement>('[title]')?.title || '')).toBe('');
+  await expect(chip.locator('img')).toHaveAttribute('alt', /\S/);
 });
 
 test('docx: « Légende » du menu Tableau la pose au-dessus, dans les mots du document', async ({page, desk}) => {

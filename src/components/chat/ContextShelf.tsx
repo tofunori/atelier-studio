@@ -192,7 +192,8 @@ export function ContextShelf(p: {
             title={attachment.name} aria-busy={attachment.saving}
             picture={{ name, path, src: attachment.imageUrl, threadId: null }}
             onRemove={() => p.onRemoveAttachment(index)}>
-            {citeLabel(name)}
+            {/* « Figure 2.4 » n'est pas un fichier « .4 ». */}
+            {attachment.word ? name : citeLabel(name)}
           </PicturePill>
         );
       })}

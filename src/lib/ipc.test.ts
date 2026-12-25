@@ -88,6 +88,16 @@ describe("isTrustedAtelierMessage", () => {
     expect(isTrustedAtelierMessage(e, nonce)).toBe(true);
   });
 
+  it("accepte la figure d'un Word avec son image, et rien d'autre qu'une image", () => {
+    const figure = (image: unknown) => isTrustedAtelierMessage(msg("http://127.0.0.1:19000", {
+      type: "atelier-add-to-chat", nonce, text: "/projet/these.docx (p206) : figure", path: "/projet/these.docx", name: "Figure 2.4", image,
+    }), nonce);
+    expect(figure("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
+    for (const image of ["http://127.0.0.1:19000/docx/media", "data:text/html;base64,PGI+", "data:image/svg+xml;base64,PHN2Zz4=", 3]) {
+      expect(figure(image), String(image)).toBe(false);
+    }
+  });
+
   it("valide le choix explicite brouillon ou envoi direct", () => {
     for (const direct of [true, false]) expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", {
       type: "atelier-add-to-chat", nonce, text: "Figure", direct,

@@ -28,6 +28,9 @@ export type DraftAttachment = {
   review?: ChatReviewRef;
   /** Figure annotée depuis la galerie : badges numérotés de l'image. */
   notes?: { n: number; text: string }[];
+  /** Figure prise dans la page Word : ce que la page en a dit. Elle garde son
+   *  numéro dans le document tant que la pièce attend. */
+  word?: string;
   preview?: { title: string; rows: { label: string; value: string }[] };
   /** Pièce reprise d'un message déjà envoyé : la carte qu'elle y avait. */
   card?: ChatFileRef;

@@ -911,7 +911,7 @@ export default function App() {
   // .docx garde leur pointillé et leur numéro tant qu'ils y sont.
   const wordNotesPending = useMemo(() => JSON.stringify(
     [attachments, ...Object.entries(composerDrafts).filter(([key]) => key !== activeComposerKey).map(([, draft]) => draft.attachments)]
-      .flat().filter((a) => /\.docx$/i.test(a.name) && a.text.includes(" »\nCommentaire : ")).map((a) => a.text),
+      .flat().filter((a) => a.word || (/\.docx$/i.test(a.name) && a.text.includes(" »\nCommentaire : "))).map((a) => a.word ?? a.text),
   ), [attachments, composerDrafts, activeComposerKey]);
   useEffect(() => {
     const texts = JSON.parse(wordNotesPending) as string[];
@@ -2902,6 +2902,12 @@ export default function App() {
               if (!target) throw new Error(t("chat.attach-pdf-no-project"));
               if ("item" in target) attachZoteroItem(target.item);
               else setAttachments((l) => addAttachment(l, fileAttachment(target.path)));
+              setLayout((l) => (l === "atelier" ? "split" : l));
+            } else if (data.image) {
+              // Figure du Word : rangée sur le disque comme un collage, pour que l'agent la voie.
+              const name = data.name || t("context.pasted-image");
+              const key = composerDraftKey(ensureThreadForContext(name), activeProjectRef.current);
+              pastedImages.attach(key, data.image, { name, text: data.text, word: true });
               setLayout((l) => (l === "atelier" ? "split" : l));
             } else {
               attachContextToChat(data.text, { ...data,

@@ -1384,7 +1384,9 @@
           node.setAttribute("aria-label", `Équation${s.tag ? ` ${s.tag}` : ""} : ${s.latex}`);
         } else if (s.shape !== undefined && shapes[s.shape]) {
           node.title = "Zone de texte ou forme : à modifier dans Word";
-        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : s.refers || label === "toc" ? "" : label === "seq" && p.legend?.label ? "Numéro automatique : clic pour régler la légende" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
+        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : s.refers || label === "toc" ? "" : label === "seq" && p.legend?.label ? "Numéro automatique : clic pour régler la légende" : `Champ ${label}`) : isNote ? (label === "note" ? "Note de bas de page" : "Note de fin")
+            // Une figure n'a pas de bulle : grande comme elle est, la sienne couvrirait son propre menu. Son texte de remplacement est dans l'image.
+            : s.media ? "" : label;
       } else {
         node = document.createElement("span");
         node.appendChild(styled(s, p.look, cutTabs(s)));
@@ -10327,7 +10329,7 @@
     }).join("")}</span>` : "";
     const wrap = figWraps(fig.idx) ? `<button class="mini" data-act="wrap" aria-label="Habillage" aria-haspopup="menu" data-tooltip="Habillage : ${WRAPS.find((w) => w.way === (f?.wrap || "inline")) .label.toLowerCase()}">${ic("wrapSquare", 14)}</button>` : "";
     const name = p.story || AtelierDocxCaptions.captioned(model, fig.idx) ? "" : `<button class="mini" data-act="caption" aria-label="Légende" data-tooltip="Légende">${ic("caption", 14)}</button>`;
-    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i>${wrap}${name}${wrap || name ? '<i class="fg-vs"></i>' : ""}<button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
+    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i>${wrap}${name}${wrap || name ? '<i class="fg-vs"></i>' : ""}<button class="mini" data-act="chat" aria-label="${JOIN}" data-tooltip="${JOIN}">${ic("bubble", 14)}</button><button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
     if (figCap.dataset.html !== html) { figCap.innerHTML = html; figCap.dataset.html = html; }
   }
   let figRaf = 0;
@@ -10708,10 +10710,39 @@
     untold("Image déplacée", "cette place");
   }
 
-  // Menu de la figure : remplacer, texte de remplacement, supprimer.
+  // Joindre au chat : la figure elle-même, que l'agent regarde, et sa place
+  // dans le document, où il sait la commenter ou la remplacer. Rien ne part :
+  // elle attend dans la boîte du chat, avec ce qu'on voudra en dire.
+  const JOIN = "Joindre au chat";
+  /** Sa légende, telle qu'elle est écrite, et le nom qu'elle lui donne (« Figure 2.4 »). */
+  function figCalled(idx        )                                  {
+    const P = model .paragraphs, blk = figBlock(idx);
+    const cap = [idx, idx - 1, idx + 1].find((k) => P[k]?.legend && AtelierDocxCaptions.named(model , k)?.at === idx)
+      ?? (blk ? (blk.first < idx ? blk.first : blk.last) : -1);
+    const words = cap < 0 ? "" : P[cap].text.replace(/[\s\uFFFC]+/g, " ").trim(), at = /^p(\d+)$/.exec(P[idx].id);
+    return { name: P[cap]?.legend?.cite.full || (at ? `Image ¶ ${at[1]}` : "Image"), words };
+  }
+  /** `at` : une figure de l'Original, où rien ne se prend ; sinon, celle qui est prise. */
+  function figJoin(at         ) {
+    if (waits(() => figJoin(at))) return;
+    const f = at || fig, img = f && model && figChip(f)?.querySelector("img"), seg = f && figSeg(f);
+    if (!f || !img || !seg) return;
+    const p = model .paragraphs[f.idx], { name, words } = figCalled(f.idx), said = words || (seg.alt || "").trim();
+    const text = `${PATH} (${p.id}) : ${words ? "figure" : "image"}${said ? ` « ${said} »` : ""}\nDans le document, atelier_docx la désigne par paragraph=${p.id}, image=${f.index + 1}.`;
+    const off = Number(img.closest             (".chip") .dataset.off), segs         = [{ idx: f.idx, s: off, e: off + 1, was: model .paragraphs, quote: "\uFFFC" }];
+    Pictures.shown(img.dataset.src || img.src).then((image) => {
+      if (!toChatList.some((it) => it.text === text)) toChatList.push({ text, segs });
+      paintNotes();
+      toChat(text, { name, image });
+    }, (e       ) => status(e.message, true));
+  }
+
+  // Menu de la figure : joindre au chat, remplacer, texte de remplacement, supprimer.
   function figMenu(at        , more         = []) {
     showMenu(at, [
       ...more,
+      { label: JOIN, run: () => figJoin() },
+      { label: "", sep: true },
       { label: "Remplacer par un fichier…", run: () => pickPictures(false, (files) => figSwap(() => Pictures.read(files))) },
       { label: "Remplacer par une figure du projet…", run: () => void projectPictures(at, (path) => figSwap(async () => [{ path }])) },
       { label: "", sep: true },
@@ -10830,7 +10861,7 @@
   });
   figCap.addEventListener("click", (e) => {
     const b = (e.target               ).closest             ("button");
-    if (b?.dataset.align) figAlign(b.dataset.align); else if (b?.dataset.act === "wrap") wrapMenu(b); else if (b?.dataset.act === "caption") figName(); else if (b) figMenu(b);
+    if (b?.dataset.align) figAlign(b.dataset.align); else if (b?.dataset.act === "wrap") wrapMenu(b); else if (b?.dataset.act === "caption") figName(); else if (b?.dataset.act === "chat") figJoin(); else if (b) figMenu(b);
   });
   // Un clic ailleurs dans la page ou la marge la lâche.
   document.addEventListener("mousedown", (e) => {
@@ -11841,13 +11872,13 @@
   }, { passive: true });
 
   // ---------------------------------------------- chat, commentaire, signature
-  function toChat(text        ) {
+  function toChat(text        , figure                                  ) {
     const core = W.AtelierStudioCore;
     if (!W.__atelierPost || !core || !core.requestChatAttachment) {
       status("Le chat d'Atelier n'est pas joignable depuis cette page.", true);
       return;
     }
-    core.requestChatAttachment({ postToHost: W.__atelierPost, payload: { type: "atelier-add-to-chat", text, path: PATH, name: NAME } })
+    core.requestChatAttachment({ postToHost: W.__atelierPost, payload: { type: "atelier-add-to-chat", text, path: PATH, name: NAME, ...figure } })
       .then(() => status("Ajouté au chat"))
       .catch((e       ) => status(e.message, true));
   }
@@ -12072,7 +12103,7 @@
   // « ⋯ », comme dans les autres documents : le passage part au chat sans note.
   tool("cpMore", (at) => showMenu(at, [
     { label: "Question rapide", icon: ic("ask", 14), run: askClaude },
-    { label: "Joindre au chat", icon: ic("bubble", 14), run: () => { const t = passageAt(); if (t) { letGo(); joinChat(t, ""); } } },
+    { label: JOIN, icon: ic("bubble", 14), run: () => { const t = passageAt(); if (t) { letGo(); joinChat(t, ""); } } },
   ]));
   // ---------------------------------------------------------- clic droit
   // Ce qu'on peut faire de ce qui est sous la main : l'objet d'abord
@@ -12272,7 +12303,7 @@
   }
   /** Les rangées du clic droit, par groupes. */
   function pageItems(t         , sel     , bad                 )         {
-    const off = locked(), bare = collapsed(sel), { idx } = sel.a, p = model .paragraphs[idx];
+    const off = locked(), bare = collapsed(sel), { idx } = sel.a, p = model .paragraphs[idx], figure = off && !peek ? figAt(t) : null;
     const link = linkAt(virtualSegments(idx), sel.a.off, sel.b.idx === idx ? sel.b.off : sel.a.off, true);
     const cite = citeChip(t);
     if (off && bare && !link) return [];
@@ -12295,6 +12326,7 @@
       [
         // Dans l'Original, la note ne peut aller qu'au chat.
         ...(peek || (off && bare) ? [] : [{ label: "Annoter…", icon: ic("note", 14), disabled: bare && !toComment(), run: noteHere }]),
+        ...(figure ? [{ label: JOIN, icon: ic("bubble", 14), run: () => figJoin(figure) }] : []),
       ],
       decisions(t, sel),
       [
@@ -12547,7 +12579,9 @@
       if (!r) return;
       const n = document.createElement("i");
       n.textContent = String(i + 1);
-      n.style.transform = `translate(${Math.round(r.right - host.left + scroller.scrollLeft)}px, ${Math.round(r.top - host.top + scroller.scrollTop - 6)}px)`;
+      // Celui d'une figure s'écarte de sa poignée de coin et de son cadre.
+      const clear = it.segs[0]?.quote === "\uFFFC" ? 10 : 0;
+      n.style.transform = `translate(${Math.round(r.right - host.left + scroller.scrollLeft) + clear}px, ${Math.round(r.top - host.top + scroller.scrollTop - 6)}px)`;
       frag.appendChild(n);
     });
     chatNums.replaceChildren(frag);
