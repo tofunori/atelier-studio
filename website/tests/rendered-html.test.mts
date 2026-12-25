@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 
 
@@ -55,7 +55,14 @@ test("keeps interactive islands focused and removes starter artifacts", async ()
 
 test("public media is complete, mirrored, and uses reviewed demo content", async () => {
   const manifest = JSON.parse(await readFile(new URL("../../docs/media/public/manifest.json", import.meta.url), "utf8"));
-  assert.equal(manifest.scenes.length, 11);
+  // Compare names rather than a count: a new reviewed capture must not block publication.
+  const reviewed = manifest.scenes.map((scene: {name:string}) => `${scene.name}.png`).sort();
+  const published = (await readdir(new URL("../public/media", import.meta.url))).filter((file) => file.endsWith(".png")).sort();
+  assert.deepEqual(published, reviewed, "Every published screenshot must come from a reviewed capture");
+  const sources = await Promise.all(["SurfaceExplorer", "ThemePreview"].map((name) => readFile(new URL(`../app/components/${name}.tsx`, import.meta.url), "utf8")));
+  const shown = sources.flatMap((source) => [...source.matchAll(/\{ id: '([a-z-]+)'/g)].map(([, id]) => `${id}.png`));
+  assert.ok(shown.length > 0, "The interactive previews should list their screenshots");
+  for (const file of shown) assert.ok(published.includes(file), `${file} is shown on the site but was never captured`);
   const galleryText = manifest.scenes.find((scene: {name:string;visibleText:string}) => scene.name === 'gallery').visibleText;
   assert.equal(new Set(galleryText.replace(/\s/g, "").match(/[a-z]+(?:-[a-z]+)*\.png/g) ?? []).size, 12, 'The public gallery must show all twelve demo figures');
   for (const scene of manifest.scenes) {
