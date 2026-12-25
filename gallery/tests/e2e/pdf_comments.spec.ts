@@ -53,8 +53,10 @@ test('copie de TP : commentaire du fichier repris en carte, modifié, copie corr
     await expect(cards.first().locator('.nm')).toHaveText('Thierry');
     await expect(cards.first().locator('.pc-n')).toHaveText('1');
     await expect.poll(async () => (await store()).length).toBe(1);
-    const seen = await fetch(`http://127.0.0.1:${port}/pdfannot?rel=${encodeURIComponent('pdf-embedded:tp.pdf')}`).then(r => r.json());
-    expect(seen.annots.map(a => a.id)).toEqual([(await store())[0].id]);
+    // la page enregistre la carte, puis, par une seconde requête, qu'elle l'a reprise
+    const seen = () => fetch(`http://127.0.0.1:${port}/pdfannot?rel=${encodeURIComponent('pdf-embedded:tp.pdf')}`).then(r => r.json());
+    const cardId = (await store())[0].id;
+    await expect.poll(async () => (await seen()).annots.map(a => a.id)).toEqual([cardId]);
 
     // modifier comme dans Word : clic sur le texte, Entrée enregistre
     await cards.first().click();
