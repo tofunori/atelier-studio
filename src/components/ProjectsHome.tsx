@@ -8,7 +8,7 @@
 // nom d'affichage seulement), réglages, Finder et retrait. Chargé à
 // la demande (budget de l'entrée) ; les cartes viennent du serveur Rust
 // (`projectCards`, atelier-runtime/src/project_home.rs).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
+import { lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { t } from "../lib/i18n";
@@ -21,10 +21,14 @@ import { FormRow, FormRows } from "./ui/FormRow";
 import { LazyDialog } from "./ui/LazyDialog";
 import { LazyDropdownMenu } from "./ui/LazyDropdownMenu";
 import { Input } from "./shadcn/input";
+import { LazyBoundary } from "./LazyBoundary";
+import { githubText } from "./github/githubText";
 import type { ProjMeta } from "./Rail";
 import "../styles/projects-home.css";
 
-import { EllipsisIcon, FileIcon, FolderIcon, PlusIcon } from "lucide-react";
+import { EllipsisIcon, FileIcon, FolderGitIcon, FolderIcon, PlusIcon } from "lucide-react";
+
+const GitHubDialog = lazy(() => import("./github/GitHubDialog"));
 
 /** Nom de la carte en cours de modification (« ⋯ › Renommer ») : Entrée
  *  enregistre, Échap annule, cliquer ailleurs enregistre aussi. */
@@ -366,22 +370,24 @@ export default function ProjectsHome(p: {
 }) {
   const cards = useProjectCards(p.projects.slice(0, CARD_REQUESTS), p.connected);
   const [creating, setCreating] = useState(!!p.startWithNewProject);
+  const [fromGitHub, setFromGitHub] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const screenRef = useRef<HTMLElement | null>(null);
   const now = useMemo(() => new Date(), []);
   // valeurs lues par l'écouteur clavier (posé une seule fois)
   const handlers = useRef(p);
-  const blockedRef = useRef(creating);
+  const inWindow = creating || fromGitHub;
+  const blockedRef = useRef(inWindow);
   useLayoutEffect(() => {
     handlers.current = p;
-    blockedRef.current = creating || menuFor != null || renaming != null;
+    blockedRef.current = inWindow || menuFor != null || renaming != null;
   });
 
   useEffect(() => {
     // le focus va à l'écran (Tab mène à la première carte) : aucun anneau d'emblée
-    if (!creating) screenRef.current?.focus({ preventScroll: true });
-  }, [creating]);
+    if (!inWindow) screenRef.current?.focus({ preventScroll: true });
+  }, [inWindow]);
 
   // Capture sur window : passe AVANT le raccourci global ⌘1/⌘2 (disposition
   // chat/atelier d'App, écouté en bulle) et l'arrête tant que l'écran est là.
@@ -426,6 +432,10 @@ export default function ProjectsHome(p: {
           <Button onClick={p.onOpenFolder}>
             <span className="ph-btn-ico" aria-hidden="true">{folderGlyph()}</span>
             {t("projects.open-folder")}
+          </Button>
+          <Button onClick={() => setFromGitHub(true)}>
+            <span className="ph-btn-ico" aria-hidden="true"><FolderGitIcon size={14} /></span>
+            {githubText().fromGitHub}
           </Button>
           <Button onClick={() => setCreating(true)}>
             <span className="ph-btn-ico is-accent" aria-hidden="true"><PlusGlyph /></span>
@@ -512,6 +522,19 @@ export default function ProjectsHome(p: {
           onClose={() => setCreating(false)}
           onCreated={(root, due, name) => { setCreating(false); p.onCreated(root, due, name); }}
         />
+      )}
+      {fromGitHub && (
+        <LazyBoundary fallback={null}>
+          <GitHubDialog
+            projects={p.projects}
+            onClose={() => setFromGitHub(false)}
+            onOpened={(root) => {
+              setFromGitHub(false);
+              if (p.projects.includes(root)) p.onOpen(root);
+              else p.onCreated(root, null, null);
+            }}
+          />
+        </LazyBoundary>
       )}
     </section>
   );

@@ -1,0 +1,61 @@
+/* « Depuis GitHub » : la fenêtre des dépôts, le code qui relie un compte, et le
+   panneau « Recevoir / Envoyer » d'un projet (cartes de UsagePopover.css). */
+
+/* la fenêtre garde sa taille, de la lecture à la copie */
+.gh-window .ui-window-body { height: min(384px, 50vh); }
+.gh-window.is-copying .ui-window-body { height: calc(min(384px, 50vh) + var(--control-height) + var(--sp-4)); }
+.gh-window .ui-window-body > :is(.ui-empty, .gh-loading, .gh-copy) { margin: auto; }
+
+.gh-list { display: flex; flex-direction: column; gap: 2px; margin-inline: calc(-1 * var(--sp-2)); }
+.gh-row.ui-rowbtn { display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: 44px; flex: none;
+  padding: 0 var(--sp-2); border-radius: var(--r-s); text-align: left; color: var(--text-muted);
+  transition: background-color var(--motion-fast) var(--ease-out); }
+.gh-row.ui-rowbtn:hover { background: var(--row-hover); }
+.gh-row.ui-rowbtn[aria-selected="true"] { background: var(--bg-ctl); }
+.gh-row > svg { flex: none; }
+.gh-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.gh-main > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-name { font-size: var(--fs-body); font-weight: 500; line-height: 1.3; color: var(--text-primary); }
+.gh-meta, .gh-right { font-size: var(--fs-label); line-height: 1.3; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.gh-right { flex: none; }
+.gh-check { flex: none; width: 14px; display: inline-flex; color: var(--text-primary); }
+.gh-more { margin: 0; padding: var(--sp-2); font-size: var(--fs-label); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+.gh-where { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; font-size: var(--fs-body-s); color: var(--text-muted); }
+.gh-where > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-wait { display: inline-flex; align-items: center; gap: var(--sp-2); margin: 0; font-size: var(--fs-body-s); color: var(--text-muted); }
+
+.gh-copy { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: var(--sp-3); }
+.gh-copy h3 { margin: 0; font-size: var(--fs-body); font-weight: 500; letter-spacing: -0.01em; line-height: 1.3; color: var(--text-primary); }
+.gh-copy p { margin: 0; font-size: var(--fs-body-s); line-height: 1.5; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+.gh-code { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); padding: var(--sp-5); border-radius: var(--r-s); background: var(--bg-ctl); }
+.gh-code strong { font: 600 var(--fs-display)/1.3 var(--font-code); letter-spacing: .08em; color: var(--text-primary); user-select: all; }
+.gh-code span { font-size: var(--fs-body-s); color: var(--text-muted); }
+
+/* dans la colonne du projet, entre la recherche et « Nouveau chat » */
+.pnav-cta .gh-sync.ui-iconbtn { position: relative; flex: none; width: var(--control-height); height: var(--control-height);
+  background: var(--ground-ctl); color: var(--text-secondary); box-shadow: var(--card-lift); }
+.pnav-cta .gh-sync.ui-iconbtn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 6%, var(--ground-ctl)); }
+.gh-sync i { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--accent); }
+
+.gh-pop.ur-pop { width: 360px; }
+.gh-pop [data-slot="popover-title"] { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); }
+.gh-pop [data-slot="popover-title"] span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-s); font-weight: 400; letter-spacing: normal; color: var(--text-muted); }
+.gh-pop .gh-soft { font-size: var(--fs-m); line-height: 1.5; color: var(--text-muted); }
+.gh-pop .gh-soft + .gh-files, .gh-left { margin-top: var(--sp-2); }
+/* les deux listes défilent chez elles : Envoyer reste en vue */
+.ur-card .gh-files { gap: 4px; max-height: 160px; overflow-y: auto; overscroll-behavior: contain; }
+.gh-files li { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-primary); }
+.gh-files b { flex: none; width: 12px; font-weight: 500; font-size: var(--fs-s); color: var(--status-warning); }
+.gh-files b[data-status="A"] { color: var(--status-success); }
+.gh-files b[data-status="D"] { color: var(--status-error); }
+.gh-files em { flex: none; font-style: normal; font-size: var(--fs-s); color: var(--text-muted); }
+.gh-path { flex: 1; min-width: 0; display: flex; }
+.gh-dir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.gh-file { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-message { display: flex; align-items: center; gap: 4px; margin-top: var(--sp-3); }
+.gh-message > [data-slot="input"] { flex: 1; min-width: 0; background: var(--bg-ctl); border-color: transparent; }
+.gh-foot { display: flex; justify-content: flex-end; gap: 4px; margin-top: var(--sp-2); }
+.gh-foot:empty { display: none; }

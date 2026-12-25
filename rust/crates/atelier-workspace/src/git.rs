@@ -1,5 +1,6 @@
 //! Git operations — Node `gitops.mjs` parity (core surface).
 
+use atelier_github::Failure;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -116,7 +117,7 @@ pub(crate) fn git_ok(root: &Path, args: &[&str]) -> Result<String> {
 
 /// Ce que Git a répondu en refusant : son erreur, ou à défaut sa sortie (une
 /// fusion en conflit écrit sur la sortie standard).
-fn refusal(out: &std::process::Output) -> GitError {
+pub(crate) fn refusal(out: &std::process::Output) -> GitError {
     let err = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
     msg(if err.trim().is_empty() { stdout.trim() } else { err.trim() })
@@ -124,12 +125,64 @@ fn refusal(out: &std::process::Output) -> GitError {
 
 /// Un échange avec le dépôt distant raconte ce qu'il fait sur les deux sorties.
 fn exchange(root: &Path, args: &[&str]) -> Result<String> {
-    let out = git(root, args, &[])?;
+    let out = with_remote(root, args, true, Duration::from_secs(120))?;
     if !out.status.success() {
         return Err(refusal(&out));
     }
     let said = [out.stdout, out.stderr].concat();
     Ok(String::from_utf8_lossy(&said).trim().to_string())
+}
+
+/// Commande qui parle au dépôt distant : par le compte GitHub relié si c'est
+/// là qu'il vit, puis par les réglages de l'utilisateur. `ask` : il vient
+/// d'agir, le système peut lui demander d'ouvrir son trousseau.
+pub(crate) fn with_remote(root: &Path, args: &[&str], ask: bool, timeout: Duration) -> Result<std::process::Output> {
+    let url = remote_url(root).unwrap_or_default();
+    let mut ways = atelier_github::auth::attempts(&atelier_github::Hosts::current(), &url, ask).into_iter().peekable();
+    loop {
+        let auth = ways.next().unwrap_or_default();
+        let mut cmd = Command::new("git");
+        cmd.args(["-c", "core.quotepath=off"]).args(&auth.args).args(args).current_dir(root).env("LC_ALL", "C");
+        cmd.envs(auth.env.iter().map(|(key, value)| (key, value)));
+        let out = bounded_output(&mut cmd, timeout)?;
+        if out.status.success() || ways.peek().is_none() {
+            return Ok(out);
+        }
+        // Le compte relié n'ouvre pas ce dépôt : un autre réglage le peut.
+        match Failure::from_git(&String::from_utf8_lossy(&out.stderr)) {
+            Failure::NoAccess | Failure::Workflow => {}
+            _ => return Ok(out),
+        }
+    }
+}
+
+/// Dépôt distant de la branche courante : celui qu'elle suit, sinon
+/// `origin`, sinon le premier.
+pub(crate) fn remote_name(root: &Path) -> Option<String> {
+    let known = git_ok(root, &["remote"]).ok()?;
+    let known: Vec<&str> = known.lines().map(str::trim).filter(|name| !name.is_empty()).collect();
+    let followed = git_ok(root, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .and_then(|branch| git_ok(root, &["config", "--get", &format!("branch.{}.remote", branch.trim())]))
+        .unwrap_or_default();
+    let name = [followed.trim(), "origin"].into_iter().find(|name| known.contains(name)).or(known.first().copied());
+    name.map(str::to_string)
+}
+
+pub(crate) fn remote_url(root: &Path) -> Option<String> {
+    let name = remote_name(root)?;
+    Some(git_ok(root, &["remote", "get-url", &name]).ok()?.trim().to_string()).filter(|url| !url.is_empty())
+}
+
+/// Réglages d'un commit quand Git ne connaît personne sur cet ordinateur : le
+/// compte GitHub relié signe. Vide si Git sait déjà qui signe.
+pub(crate) fn signature(root: &Path) -> Vec<String> {
+    let known = ["GIT_AUTHOR_EMAIL", "EMAIL"].iter().any(|key| std::env::var_os(key).is_some())
+        || git_ok(root, &["config", "--get", "user.email"]).is_ok_and(|email| !email.trim().is_empty());
+    if known {
+        return Vec::new();
+    }
+    let Some((name, email)) = atelier_github::auth::identity() else { return Vec::new() };
+    ["-c".into(), format!("user.name={name}"), "-c".into(), format!("user.email={email}")].into()
 }
 
 pub(crate) fn has_head(root: &Path) -> bool {
@@ -326,19 +379,28 @@ fn parse_status(output: &str) -> GitStatus {
 pub fn status(root: &str) -> Result<GitStatus> {
     let real = confined_root(root)?;
     ensure_repo(&real)?;
-    let out = git(&real, &["status", "--porcelain=v2", "--branch", "-z"], &[])?;
+    status_of(&real, "--untracked-files=normal")
+}
+
+/// `untracked` : un dossier neuf d'un bloc (`normal`), ou chacun de ses
+/// fichiers (`all`).
+pub(crate) fn status_of(real: &Path, untracked: &str) -> Result<GitStatus> {
+    let out = git(real, &["status", "--porcelain=v2", "--branch", "-z", untracked], &[])?;
+    if !out.status.success() {
+        return Err(refusal(&out));
+    }
     // porcelain -z mixes nulls; include stderr empty path
     let text = String::from_utf8_lossy(&out.stdout);
     let mut parsed = parse_status(&text);
     // Sans règle d'exclusion, les fichiers de la galerie passeraient pour un
     // travail en cours et bloqueraient toute branche. Suivis, ils se montrent.
     parsed.files.retain(|file| file.status != "?" || !is_gallery_own(&file.path));
-    parsed.unsent = has_head(&real)
+    parsed.unsent = has_head(real)
         && parsed.branch.as_deref().is_some_and(|branch| branch != "(detached)")
         && !text.contains("\0# branch.upstream ")
-        && git_ok(&real, &["remote"]).is_ok_and(|remotes| !remotes.trim().is_empty());
+        && git_ok(real, &["remote"]).is_ok_and(|remotes| !remotes.trim().is_empty());
     if let Ok(branches) = git_ok(
-        &real,
+        real,
         &[
             "for-each-ref",
             "--format=%(refname:short)",
@@ -353,8 +415,8 @@ pub fn status(root: &str) -> Result<GitStatus> {
             .map(str::to_string)
             .collect();
     }
-    if has_head(&real) {
-        if let Ok(ns) = git_ok(&real, &["diff", "--numstat", "HEAD", "--"]) {
+    if has_head(real) {
+        if let Ok(ns) = git_ok(real, &["diff", "--numstat", "HEAD", "--"]) {
             let mut stats = std::collections::HashMap::new();
             for line in ns.lines() {
                 let mut parts = line.splitn(3, '\t');
@@ -482,7 +544,7 @@ pub fn reset_to_commit(root: &str, sha: &str, mode: &str, expected: Option<&str>
     git_ok(&real, &["update-ref", &safety, &head])?; let flag = format!("--{mode}"); git_ok(&real, &["reset", &flag, sha])?; Ok((head_sha(&real)?, safety))
 }
 
-pub fn fetch_all(root: &str) -> Result<String> { let real = confined_root(root)?; ensure_repo(&real)?; git_ok(&real, &["fetch", "--all", "--prune"]).map(|s| s.trim().into()) }
+pub fn fetch_all(root: &str) -> Result<String> { let real = confined_root(root)?; ensure_repo(&real)?; exchange(&real, &["fetch", "--all", "--prune"]) }
 
 pub fn switch_branch(root: &str, branch: &str) -> Result<String> {
     let real = confined_root(root)?;
@@ -1053,7 +1115,10 @@ pub fn commit(root: &str, message: &str, files: Option<&[String]>) -> Result<Str
         let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         git_ok(&real, &refs)?;
     }
-    git_ok(&real, &["commit", "-m", msg_s])?;
+    let signature = signature(&real);
+    let mut args: Vec<&str> = signature.iter().map(String::as_str).collect();
+    args.extend(["commit", "-m", msg_s]);
+    git_ok(&real, &args)?;
     Ok(git_ok(&real, &["rev-parse", "HEAD"])?.trim().to_string())
 }
 

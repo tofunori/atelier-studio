@@ -4,7 +4,7 @@
 // « Nouveau chat » en bouton-icône relief sur la seconde. Le nom ouvre le
 // menu des projets (récents, écran des projets, ouvrir un dossier, nouveau
 // projet — maquette « bureau » du 2026-11-08), en plus du rail.
-import { useRef, useState } from "react";
+import { lazy, useRef, useState } from "react";
 import { t } from "../../lib/i18n";
 import { Button, IconButton, RowButton } from "../ui";
 import { SearchField } from "../ui/SearchField";
@@ -12,8 +12,12 @@ import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
 import { PlusIcon, ChatsIcon, SidebarIcon } from "../icons";
 import { ProjIcon } from "./projectIcons";
 import type { ProjectStyleAnchor } from "./ProjectStyleMenu";
+import { LazyBoundary } from "../LazyBoundary";
 
 import { ChevronDownIcon, EllipsisIcon } from "lucide-react";
+
+const GitHubSync = lazy(() => import("../github/GitHubSync"));
+
 export type ProjMetaLite = { color?: string; label?: string };
 
 /** Menu du nom du projet (fourni par App). */
@@ -244,6 +248,7 @@ export function ProjectHeader(p: {
             }
           }}
         />
+        {p.mode === "project" && p.root && <LazyBoundary fallback={null}><GitHubSync root={p.root} /></LazyBoundary>}
         <Button
           variant="secondary"
           className="pnav-new"
