@@ -1312,7 +1312,6 @@ mod tests {
         let config = Config {
             app_dir: dir.path().into(),
             zotero_dir: dir.path().into(),
-            cache_dir: dir.path().join("cache"),
             read_only: false,
         };
         (dir, config)
@@ -1848,20 +1847,12 @@ mod tests {
     #[test]
     fn a_title_phrase_picks_one_article_among_word_matches() {
         let (dir, config) = setup();
-        let db = rusqlite::Connection::open(dir.path().join("zotero.sqlite")).unwrap();
-        db.execute_batch(
-            "INSERT INTO items VALUES (5, 'PARENT02'), (6, 'EFGH5678');
-             INSERT INTO itemAttachments VALUES (6, 5, 'application/pdf', 'storage:other.pdf');
-             INSERT INTO itemDataValues VALUES (3, 'Snow albedo and the model of it');
-             INSERT INTO itemData VALUES (5, 1, 3);",
-        )
-        .unwrap();
-        drop(db);
-        for (key, file) in [("ABCD1234", "paper.pdf"), ("EFGH5678", "other.pdf")] {
-            let d = dir.path().join("storage").join(key);
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join(file), b"%PDF").unwrap();
-        }
+        let base = atelier_zotero::essai::Base::ouvrir(dir.path());
+        let autre = base.notice("journalArticle", "PARENT02", &[("title", "Snow albedo and the model of it")]);
+        base.pdf(autre, "EFGH5678", "other.pdf", Some(""));
+        let d = dir.path().join("storage/ABCD1234");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("paper.pdf"), b"%PDF").unwrap();
         let err = crate::highlight::resolve(&config, "snow model")
             .err()
             .unwrap();

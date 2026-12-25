@@ -837,9 +837,8 @@ pub async fn zotero(
     if !request_allowed(&headers, &state) {
         return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
     }
-    let cache = state.zotero.clone();
     let found = tokio::task::spawn_blocking(move || {
-        crate::zotero::item_link(&cache, body.doi.as_deref(), body.title.as_deref())
+        crate::zotero::item_link(&crate::zotero::biblio(), body.doi.as_deref(), body.title.as_deref())
     })
     .await;
     let link = match found {

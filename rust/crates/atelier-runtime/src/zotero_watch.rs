@@ -1,26 +1,27 @@
-//! Guetteur `zotero.sqlite` — pousse `{"type":"zoteroChanged"}` sur le bus WS
-//! quand Thierry ajoute/modifie une référence Zotero, pour que le front
-//! (`src/App.tsx`) rafraîchisse la bibliothèque de lui-même (le lecteur
-//! `atelier-workspace::zotero` invalide déjà sa copie SQLite en lecture seule
-//! sur changement de stamp — il ne manquait que le déclencheur).
+//! Guetteur de la bibliothèque : pousse `{"type":"zoteroChanged","revision"}`
+//! sur le bus WS quand la base de Zotero ou un fichier d'Atelier dont dépend
+//! ce qu'elle montre a changé (étoiles, « lu », annotations, page de reprise,
+//! collections suivies). On relit d'abord et on prévient ensuite : la réponse
+//! à la demande qui suit est déjà prête.
 //!
 //! Deux sources de déclenchement :
 //! - `notify` (FSEvents sur macOS) : créations, suppressions, renommages ;
-//! - un relevé périodique de la taille et de la date des fichiers de la base.
+//! - un relevé périodique de la taille et de la date des fichiers.
 //!   Indispensable sur macOS : Zotero garde `zotero.sqlite` (et, en verrou
 //!   exclusif, son `-journal`) ouverts en permanence, et FSEvents ne signale
 //!   une écriture qu'à la FERMETURE du descripteur. Sans ce relevé, un article
 //!   ajouté dans Zotero n'apparaissait qu'au prochain rechargement manuel.
 //!
 //! Zotero écrit en rafale (plusieurs touches par opération de métadonnées) :
-//! on débounce pour ne publier qu'un seul événement par rafale, avec une
-//! attente maximale pour qu'une longue activité (indexation plein texte,
-//! synchronisation) n'empêche pas l'article d'apparaître. Le callback `notify`
-//! tourne sur son propre thread — on le relaie via un canal tokio mpsc pour ne
-//! jamais bloquer le runtime.
+//! on attend qu'il se taise, avec une attente maximale pour qu'une longue
+//! activité (indexation plein texte, synchronisation) n'empêche pas l'article
+//! d'apparaître. Atelier écrit d'un coup : son délai est court. Le callback
+//! `notify` tourne sur son propre thread ; on le relaie par un canal tokio
+//! pour ne jamais bloquer le runtime.
 
 use crate::state::AppState;
 use crate::ws_router::json_msg;
+use atelier_zotero::{marques, Biblio};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -29,21 +30,24 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-const WATCHED_FILES: [&str; 3] = [
-    "zotero.sqlite",
-    "zotero.sqlite-wal",
-    "zotero.sqlite-journal",
-];
+const BASE: [&str; 3] = ["zotero.sqlite", "zotero.sqlite-wal", "zotero.sqlite-journal"];
+/// Nos fichiers, et les réglages : ils disent où est Zotero.
+const ATELIER: [&str; 6] = {
+    let [a, b, c, d, e] = marques::FICHIERS;
+    [a, b, c, d, e, atelier_integrations::FILE_NAME]
+};
 
 /// Réglages du guetteur ; [`WatchConfig::default`] en production, valeurs
 /// courtes dans les tests.
 #[derive(Clone, Copy, Debug)]
 pub struct WatchConfig {
-    /// Silence requis après la dernière écriture avant de publier.
+    /// Silence requis après la dernière écriture de Zotero avant de relire.
     pub debounce: Duration,
-    /// Délai maximal entre la première écriture d'une rafale et la publication.
+    /// Délai maximal entre la première écriture d'une rafale et la relecture.
     pub max_wait: Duration,
-    /// Intervalle du relevé taille/date des fichiers de la base.
+    /// Le même silence, pour les fichiers d'Atelier.
+    pub debounce_atelier: Duration,
+    /// Intervalle du relevé taille/date.
     pub poll_every: Duration,
     /// Brancher aussi `notify` (désactivable pour tester le relevé seul).
     pub fs_events: bool,
@@ -54,120 +58,163 @@ impl Default for WatchConfig {
         Self {
             debounce: Duration::from_secs(2),
             max_wait: Duration::from_secs(8),
+            debounce_atelier: Duration::from_millis(150),
             poll_every: Duration::from_secs(1),
             fs_events: true,
         }
     }
 }
 
-fn is_relevant(event: &Event) -> bool {
-    if !matches!(
-        event.kind,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-    ) {
-        return false;
-    }
-    event.paths.iter().any(|path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| WATCHED_FILES.contains(&name))
-    })
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Zotero,
+    Atelier,
 }
 
-/// Taille et date de modification de chaque fichier de la base (absent =
-/// `None`). `stat` voit les écritures faites par un descripteur resté ouvert,
-/// contrairement à FSEvents.
-type Stamp = [Option<(SystemTime, u64)>; 3];
-
-fn stamp(dir: &Path) -> Stamp {
-    WATCHED_FILES.map(|name| {
-        std::fs::metadata(dir.join(name)).ok().map(|meta| {
-            (
-                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                meta.len(),
-            )
-        })
-    })
-}
-
-/// Démarre le guetteur avec les réglages par défaut.
-pub fn spawn_zotero_watcher(state: AppState, dir: PathBuf) -> Option<JoinHandle<()>> {
-    spawn_zotero_watcher_with(state, dir, WatchConfig::default())
-}
-
-/// Démarre le guetteur sur `dir` (non récursif). Retourne `None` (non fatal)
-/// si `dir` n'existe pas. Un échec de `notify` n'est pas fatal non plus : le
-/// relevé périodique suffit à lui seul.
-pub fn spawn_zotero_watcher_with(
-    state: AppState,
-    dir: PathBuf,
-    config: WatchConfig,
-) -> Option<JoinHandle<()>> {
-    if !dir.is_dir() {
-        eprintln!(
-            "Zotero: répertoire absent ({}) — guetteur désactivé",
-            dir.display()
-        );
+fn source_de(event: &Event) -> Option<Source> {
+    if !matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)) {
         return None;
     }
+    event.paths.iter().find_map(|path| {
+        let nom = path.file_name()?.to_str()?;
+        if BASE.contains(&nom) {
+            Some(Source::Zotero)
+        } else {
+            ATELIER.contains(&nom).then_some(Source::Atelier)
+        }
+    })
+}
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<notify::Result<Event>>();
-    let watcher = if config.fs_events {
-        start_fs_events(&dir, tx)
-    } else {
-        drop(tx);
-        None
+/// Taille et date de chaque fichier (absent = `None`). `stat` voit les
+/// écritures faites par un descripteur resté ouvert, contrairement à FSEvents.
+type Releve = Vec<Option<(SystemTime, u64)>>;
+
+fn releve(dir: &Path, noms: &[&str]) -> Releve {
+    let un = |nom: &&str| {
+        let meta = std::fs::metadata(dir.join(nom)).ok()?;
+        Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()))
     };
+    noms.iter().map(un).collect()
+}
 
+/// Une suite d'écritures : on relit quand elle se tait, ou à bout d'attente.
+struct Rafale {
+    silence: Duration,
+    attente: Duration,
+    vue: Option<(Instant, Instant)>,
+}
+
+impl Rafale {
+    fn new(silence: Duration, attente: Duration) -> Self {
+        Self { silence, attente, vue: None }
+    }
+
+    fn noter(&mut self) {
+        let now = Instant::now();
+        self.vue = Some((self.vue.map_or(now, |(debut, _)| debut), now));
+    }
+
+    fn echeance(&self) -> Option<Instant> {
+        self.vue.map(|(debut, fin)| (fin + self.silence).min(debut + self.attente))
+    }
+}
+
+/// Démarre le guetteur sur le Zotero des réglages, et l'indexation du texte
+/// des PDF, qui le suit.
+pub fn spawn_zotero_watcher(state: AppState) -> JoinHandle<()> {
+    let fond = atelier_zotero::index::Fond::lancer();
+    guetter(state, None, WatchConfig::default(), move |biblio| fond.reveiller(biblio))
+}
+
+pub fn spawn_zotero_watcher_with(state: AppState, dir: PathBuf, config: WatchConfig) -> JoinHandle<()> {
+    guetter(state, Some(dir), config, |_| {})
+}
+
+/// Un dossier absent ou un échec de `notify` ne sont pas fatals : le relevé
+/// périodique suffit, et voit le dossier apparaître. `relue` est appelée au
+/// départ, puis après chaque changement.
+fn guetter(state: AppState, fixe: Option<PathBuf>, config: WatchConfig, relue: impl Fn(&Biblio) + Send + 'static) -> JoinHandle<()> {
+    let app = state.app_dir().to_path_buf();
+    let (tx, mut rx) = mpsc::unbounded_channel::<notify::Result<Event>>();
+    let ou_est_zotero = {
+        let app = app.clone();
+        move || fixe.clone().unwrap_or_else(|| atelier_integrations::Integrations::load_from(&app).zotero_dir())
+    };
+    let brancher = {
+        let app = app.clone();
+        move |dir: &Path| config.fs_events.then(|| evenements([dir, &app], tx.clone())).flatten()
+    };
+    let relever = {
+        let app = app.clone();
+        move |dir: &Path| (releve(dir, &BASE), releve(&app, &ATELIER))
+    };
+    let mut dir = ou_est_zotero();
+    let mut releves = relever(&dir);
+    // Garde les événements ouverts pour la durée de la tâche.
+    let mut watcher = brancher(&dir);
     eprintln!("Zotero: guetteur actif sur {}", dir.display());
 
-    let handle = tokio::spawn(async move {
-        // Garder le watcher vivant pour la durée de la tâche.
-        let mut events_open = watcher.is_some();
-        let _watcher = watcher;
-        let mut last_stamp = stamp(&dir);
+    tokio::spawn(async move {
+        let mut biblio = Biblio::new(&dir, &app);
+        // Lue dès le lancement : la première ouverture ne l'attend pas.
+        let (mut revision, _) = relire(&biblio).await;
+        relue(&biblio);
         let mut poll = tokio::time::interval(config.poll_every);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        // (début de la rafale, dernière écriture vue)
-        let mut burst: Option<(Instant, Instant)> = None;
+        let mut zotero = Rafale::new(config.debounce, config.max_wait);
+        let mut atelier = Rafale::new(config.debounce_atelier, config.max_wait);
         loop {
-            let deadline =
-                burst.map(|(first, last)| (last + config.debounce).min(first + config.max_wait));
-            let changed = tokio::select! {
-                event = rx.recv(), if events_open => match event {
-                    Some(Ok(event)) => is_relevant(&event),
-                    Some(Err(_)) => false,
-                    None => {
-                        events_open = false;
-                        false
-                    }
+            let echeance = [zotero.echeance(), atelier.echeance()].into_iter().flatten().min();
+            tokio::select! {
+                Some(event) = rx.recv() => match event.ok().as_ref().and_then(source_de) {
+                    Some(Source::Zotero) => zotero.noter(),
+                    Some(Source::Atelier) => atelier.noter(),
+                    None => {}
                 },
                 _ = poll.tick() => {
-                    let current = stamp(&dir);
-                    let changed = current != last_stamp;
-                    last_stamp = current;
-                    changed
+                    let vus = relever(&dir);
+                    if vus.0 != releves.0 {
+                        zotero.noter();
+                    }
+                    if vus.1 != releves.1 {
+                        atelier.noter();
+                    }
+                    releves = vus;
                 }
-                _ = sleep_until_opt(deadline) => {
-                    // Le front relit la base après ce signal : tout ce qui est
-                    // écrit jusqu'ici est couvert, et n'en demande pas un second.
-                    last_stamp = stamp(&dir);
-                    state.publish(json_msg(json!({"type":"zoteroChanged"})));
-                    burst = None;
-                    continue;
+                _ = sleep_until_opt(echeance) => {
+                    let choisi = ou_est_zotero();
+                    if choisi != dir {
+                        dir = choisi;
+                        biblio = Biblio::new(&dir, &app);
+                        watcher = brancher(&dir);
+                    }
+                    let base_ecrite = zotero.vue.take().is_some();
+                    atelier.vue = None;
+                    // Tout ce qui est écrit jusqu'ici va être relu, et n'en
+                    // demande pas une seconde fois.
+                    releves = relever(&dir);
+                    let (neuve, sure) = relire(&biblio).await;
+                    // Illisible : on ne sait pas ce qui a changé, on prévient.
+                    if neuve != revision || (base_ecrite && !sure) {
+                        state.publish(json_msg(json!({"type": "zoteroChanged", "revision": neuve})));
+                        relue(&biblio);
+                    }
+                    revision = neuve;
                 }
-            };
-            if changed {
-                let now = Instant::now();
-                burst = Some(match burst {
-                    Some((first, _)) => (first, now),
-                    None => (now, now),
-                });
             }
+            let _ = &watcher;
         }
-    });
+    })
+}
 
-    Some(handle)
+/// La révision d'aujourd'hui, et si la base s'est bien lue.
+async fn relire(biblio: &Biblio) -> (String, bool) {
+    let biblio = biblio.clone();
+    let lue = tokio::task::spawn_blocking(move || {
+        let etat = biblio.etat();
+        (atelier_zotero::biblio::revision(&etat, &biblio.marques()), etat.erreur.is_none())
+    });
+    lue.await.unwrap_or_default()
 }
 
 async fn sleep_until_opt(deadline: Option<Instant>) {
@@ -177,27 +224,15 @@ async fn sleep_until_opt(deadline: Option<Instant>) {
     }
 }
 
-fn start_fs_events(
-    dir: &Path,
-    tx: mpsc::UnboundedSender<notify::Result<Event>>,
-) -> Option<RecommendedWatcher> {
-    let watcher_result: notify::Result<RecommendedWatcher> =
-        notify::recommended_watcher(move |event| {
-            let _ = tx.send(event);
-        });
-    let mut watcher = match watcher_result {
-        Ok(watcher) => watcher,
-        Err(error) => {
-            eprintln!("Zotero: échec création du guetteur ({error}) — relevé seul");
-            return None;
+fn evenements(dossiers: [&Path; 2], tx: mpsc::UnboundedSender<notify::Result<Event>>) -> Option<RecommendedWatcher> {
+    let cree = notify::recommended_watcher(move |event| {
+        let _ = tx.send(event);
+    });
+    let mut watcher = cree.map_err(|e| eprintln!("Zotero: guetteur sans événements ({e}), relevé seul")).ok()?;
+    for dossier in dossiers {
+        if let Err(e) = watcher.watch(dossier, RecursiveMode::NonRecursive) {
+            eprintln!("Zotero: {} sans événements ({e}), relevé seul", dossier.display());
         }
-    };
-    if let Err(error) = watcher.watch(dir, RecursiveMode::NonRecursive) {
-        eprintln!(
-            "Zotero: échec attache du guetteur sur {} ({error}) — relevé seul",
-            dir.display()
-        );
-        return None;
     }
     Some(watcher)
 }
@@ -226,6 +261,7 @@ mod tests {
     fn fast(fs_events: bool) -> WatchConfig {
         WatchConfig {
             debounce: StdDuration::from_millis(200),
+            debounce_atelier: StdDuration::from_millis(50),
             max_wait: StdDuration::from_millis(1500),
             poll_every: StdDuration::from_millis(50),
             fs_events,
@@ -256,7 +292,7 @@ mod tests {
 
         let _handle =
             spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false))
-                .expect("watcher should start on a real directory");
+;
 
         let wal_path = zotero_dir.path().join("zotero.sqlite-wal");
         for size in 1..=3 {
@@ -287,8 +323,7 @@ mod tests {
                 state.clone(),
                 zotero_dir.path().to_path_buf(),
                 fast(false),
-            )
-            .expect("watcher should start on a real directory");
+            );
 
             let wal_path = zotero_dir.path().join("zotero.sqlite-wal");
             tokio::time::sleep(StdDuration::from_millis(25)).await;
@@ -322,7 +357,7 @@ mod tests {
 
         let _handle =
             spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), config)
-                .expect("watcher should start on a real directory");
+;
         fs::write(zotero_dir.path().join("zotero.sqlite-wal"), "wal").unwrap();
 
         assert!(
@@ -340,7 +375,7 @@ mod tests {
 
         let _handle =
             spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(true))
-                .expect("watcher should start on a real directory");
+;
 
         fs::write(zotero_dir.path().join("notes.txt"), "hello").unwrap();
         fs::write(zotero_dir.path().join("zotero.sqlite.bak"), "hello").unwrap();
@@ -367,7 +402,7 @@ mod tests {
 
         let _handle =
             spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false))
-                .expect("watcher should start on a real directory");
+;
         tokio::time::sleep(StdDuration::from_millis(150)).await;
         assert!(
             !recv_zotero_changed(&mut bus, StdDuration::from_millis(400)).await,
@@ -396,7 +431,7 @@ mod tests {
 
         let _handle =
             spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false))
-                .expect("watcher should start on a real directory");
+;
 
         let db_path = zotero_dir.path().join("zotero.sqlite");
         let writer = tokio::spawn(async move {
@@ -413,13 +448,61 @@ mod tests {
         writer.abort();
     }
 
-    #[tokio::test]
-    async fn missing_dir_is_not_fatal() {
-        let app_dir = tempdir().unwrap();
-        let state = test_state(app_dir.path().to_path_buf());
-        let missing = app_dir.path().join("does-not-exist");
+    /// Zotero installé après le lancement : la bibliothèque apparaît seule.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_missing_dir_is_seen_when_it_appears() {
+        let dir = tempdir().unwrap();
+        let state = test_state(dir.path().join("app"));
+        let mut bus = state.subscribe_bus();
+        let _handle = spawn_zotero_watcher_with(state, dir.path().join("Zotero"), fast(true));
+        tokio::time::sleep(StdDuration::from_millis(200)).await;
+        let _base = atelier_zotero::essai::bibliotheque(&dir.path().join("Zotero"));
+        assert!(recv_zotero_changed(&mut bus, StdDuration::from_secs(5)).await);
+    }
 
-        let handle = spawn_zotero_watcher_with(state, missing, fast(true));
-        assert!(handle.is_none());
+    /// Le dossier choisi dans les réglages se suit sans relancer l'app.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_zotero_folder_in_the_settings_is_followed() {
+        let dir = tempdir().unwrap();
+        let app = dir.path().join("app");
+        let base = atelier_zotero::essai::bibliotheque(&dir.path().join("Ailleurs"));
+        let regler = |zotero: &Path| fs::write(app.join("integrations.json"), json!({"version": 1, "zoteroDir": zotero}).to_string()).unwrap();
+        let state = test_state(app.clone());
+        fs::create_dir_all(&app).unwrap();
+        regler(&dir.path().join("rien"));
+        let mut bus = state.subscribe_bus();
+        let _handle = guetter(state, None, fast(true), |_| {});
+        tokio::time::sleep(StdDuration::from_millis(200)).await;
+        regler(&base.dossier);
+        assert!(recv_zotero_changed(&mut bus, StdDuration::from_secs(5)).await);
+        base.notice("journalArticle", "NOUVELLE", &[("title", "Ajoutée")]);
+        assert!(recv_zotero_changed(&mut bus, StdDuration::from_secs(5)).await);
+    }
+
+    /// Une étoile posée par la galerie, une annotation du lecteur : la
+    /// révision poussée est celle que rendra la bibliothèque.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn atelier_files_publish_the_revision_only_when_they_change_it() {
+        let dir = tempdir().unwrap();
+        let app = dir.path().join("app");
+        let base = atelier_zotero::essai::bibliotheque(&dir.path().join("Zotero"));
+        let state = test_state(app.clone());
+        fs::create_dir_all(&app).unwrap();
+        let mut bus = state.subscribe_bus();
+        let _handle = spawn_zotero_watcher_with(state, base.dossier.clone(), fast(true));
+        tokio::time::sleep(StdDuration::from_millis(400)).await;
+        fs::write(app.join("threads.json"), "[]").unwrap();
+        assert!(!recv_zotero_changed(&mut bus, StdDuration::from_millis(400)).await, "ce fichier ne la regarde pas");
+
+        marques::etoiler(&app, &["REGEL022".into()], true).unwrap();
+        let recu = timeout(StdDuration::from_secs(3), bus.recv()).await.unwrap().unwrap();
+        let recu: Value = serde_json::from_str(&recu).unwrap();
+        assert_eq!(recu, json!({"type": "zoteroChanged", "revision": Biblio::new(&base.dossier, &app).revision()}));
+        // Réécrit à l'identique : rien n'a changé pour qui regarde.
+        let position = marques::Position { page: 4, pages: 9, y: 0.1, when: 1_800_000_000 };
+        marques::noter_position(&app, "zotero/PDFREGEL/a.pdf", &position).unwrap();
+        assert!(recv_zotero_changed(&mut bus, StdDuration::from_secs(3)).await);
+        marques::noter_position(&app, "zotero/PDFREGEL/a.pdf", &marques::Position { y: 0.6, ..position }).unwrap();
+        assert!(!recv_zotero_changed(&mut bus, StdDuration::from_millis(600)).await, "même page : un défilement ne recharge rien");
     }
 }

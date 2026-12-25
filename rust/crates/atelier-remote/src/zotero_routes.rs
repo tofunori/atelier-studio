@@ -153,14 +153,22 @@ fn replace_phone_marks(dir: &std::path::Path, rel: &str, groups: &[(String, Vec<
 #[serde(rename_all = "camelCase")]
 pub(super) struct LibraryQuery { collection_id: Option<i64> }
 
+/// The library is read from the app's own folder: same copy of Zotero's
+/// database and same stars as on the Mac.
+async fn zotero_reader(state: &GatewayState) -> std::path::PathBuf {
+    let config = state.inner.lock().await.config.clone();
+    // The gateway used to keep a copy of its own.
+    let _ = tokio::fs::remove_dir_all(config.data_dir.join("zotero-library")).await;
+    config.atelier_dir
+}
 
 pub(super) async fn library(State(state): State<GatewayState>, headers: HeaderMap, Query(query): Query<LibraryQuery>) -> ApiResult<Json<Value>> {
     guard_headers(&state, &headers).await?;
     require_device(&state, &headers, Scope::FilesRead).await?;
-    let dir = state.inner.lock().await.config.data_dir.join("zotero-library");
+    let dir = zotero_reader(&state).await;
     let result = tokio::task::spawn_blocking(move || {
         let _read = LIBRARY_READ.lock().map_err(|_| "Zotero occupé".to_owned())?;
-        let items = atelier_workspace::zotero_search(&dir, "", query.collection_id, None, 5000)?;
+        let items = atelier_workspace::zotero_search(&dir, "", query.collection_id, None, usize::MAX)?;
         let collections = atelier_workspace::zotero_collections(&dir)?;
         Ok::<_, String>(json!({"items": items, "collections": collections}))
     }).await.map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "zotero_failed", "Lecture Zotero interrompue"))?
@@ -183,7 +191,7 @@ fn pdf_location(dir: &std::path::Path, key: &str, rescan: bool) -> ApiResult<(St
     if let Some(found) = remembered { return Ok(found); }
     let items = {
         let _read = LIBRARY_READ.lock().map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "zotero_busy", "Zotero occupé"))?;
-        atelier_workspace::zotero_search(dir, "", None, None, 5000)
+        atelier_workspace::zotero_search(dir, "", None, None, usize::MAX)
             .map_err(|_| ApiError::not_found("Bibliothèque Zotero indisponible"))?
     };
     let item = items.iter().find(|v| v["key"].as_str() == Some(key)).ok_or_else(|| ApiError::not_found("Article Zotero introuvable"))?;
@@ -218,7 +226,7 @@ pub(super) async fn pdf(State(state): State<GatewayState>, headers: HeaderMap, P
     require_device(&state, &headers, Scope::FilesRead).await?;
     if key.len() != 8 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) { return Err(ApiError::bad_request("invalid_key", "Référence Zotero invalide")); }
     let permit = state.file_calls.clone().try_acquire_owned().map_err(|_| ApiError::rate_limited())?;
-    let dir = state.inner.lock().await.config.data_dir.join("zotero-library");
+    let dir = zotero_reader(&state).await;
     let (path, len, etag) = tokio::task::spawn_blocking(move || {
         let (pdf_key, filename, remembered) = pdf_location(&dir, &key, false)?;
         match stored_pdf(&pdf_key, &filename) {

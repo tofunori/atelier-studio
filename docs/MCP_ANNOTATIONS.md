@@ -13,9 +13,11 @@ surlignages **faits par Claude** (jamais ceux de Thierry). Deux autres,
 - `~/Library/Application Support/atelier-studio/pdf_annots.json`
   (`$ATELIER_APP_DIR`), relu à chaque appel : une annotation posée dans Atelier
   est visible tout de suite, sans relance.
-- `~/Zotero/zotero.sqlite` (`$ATELIER_ZOTERO_DIR`), lu sur une copie dans le
-  dossier temporaire : titre, auteurs et année de chaque article, et les
-  annotations faites dans Zotero (lecteur Zotero, iPad, iPhone via Atelier).
+- `~/Zotero/zotero.sqlite` (`$ATELIER_ZOTERO_DIR`), lu par la bibliothèque
+  commune de l'app (crate `atelier-zotero`) sur la copie qu'elle garde dans
+  `zotero-copie/` du dossier d'Atelier, refaite seulement quand la base change :
+  titre, auteurs et année de chaque article, et les annotations faites dans
+  Zotero (lecteur Zotero, iPad, iPhone via Atelier).
 
 La « Note » d'une annotation est le champ du haut de la bulle d'annotation
 (`memo` dans le JSON), jamais envoyé au chat. Le texte du champ du chat

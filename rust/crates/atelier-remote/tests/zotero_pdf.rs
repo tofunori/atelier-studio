@@ -8,40 +8,15 @@ mod common;
 use common::{boot, client, set_mtime};
 use serde_json::Value;
 
-/// Minimal Zotero schema read by `atelier_workspace::zotero_search`.
+/// Three articles, each with a PDF that this test writes itself.
 fn library(zotero: &std::path::Path) {
-    let db = rusqlite::Connection::open(zotero.join("zotero.sqlite")).unwrap();
-    db.execute_batch(
-        r#"
-        CREATE TABLE itemTypes (itemTypeID INTEGER, typeName TEXT);
-        CREATE TABLE items (itemID INTEGER, key TEXT, itemTypeID INTEGER, dateAdded TEXT, dateModified TEXT);
-        CREATE TABLE deletedItems (itemID INTEGER);
-        CREATE TABLE fields (fieldID INTEGER, fieldName TEXT);
-        CREATE TABLE itemDataValues (valueID INTEGER, value TEXT);
-        CREATE TABLE itemData (itemID INTEGER, fieldID INTEGER, valueID INTEGER);
-        CREATE TABLE creators (creatorID INTEGER, lastName TEXT);
-        CREATE TABLE itemCreators (itemID INTEGER, creatorID INTEGER, orderIndex INTEGER);
-        CREATE TABLE tags (tagID INTEGER, name TEXT);
-        CREATE TABLE itemTags (itemID INTEGER, tagID INTEGER);
-        CREATE TABLE itemAttachments (itemID INTEGER, parentItemID INTEGER, contentType TEXT, path TEXT);
-        CREATE TABLE collections (collectionID INTEGER, collectionName TEXT, parentCollectionID INTEGER);
-        CREATE TABLE collectionItems (collectionID INTEGER, itemID INTEGER);
-        CREATE TABLE deletedCollections (collectionID INTEGER);
-        INSERT INTO itemTypes VALUES (1, 'journalArticle'), (2, 'attachment');
-        INSERT INTO items VALUES
-            (1, 'ITEM0001', 1, '2024-01-01', '2024-01-03'),
-            (2, 'ITEM0002', 1, '2024-01-01', '2024-01-02'),
-            (3, 'ITEM0003', 1, '2024-01-01', '2024-01-01'),
-            (101, 'ATTACH01', 2, '2024-01-01', '2024-01-01'),
-            (102, 'ATTACH02', 2, '2024-01-01', '2024-01-01'),
-            (103, 'ATTACH03', 2, '2024-01-01', '2024-01-01');
-        INSERT INTO itemAttachments VALUES
-            (101, 1, 'application/pdf', 'storage:paper.pdf'),
-            (102, 2, 'application/pdf', 'storage:escape.pdf'),
-            (103, 3, 'application/pdf', 'storage:notes.pdf');
-        "#,
-    )
-    .unwrap();
+    let base = atelier_zotero::essai::Base::vide(zotero);
+    for (item, pdf, file) in [("ITEM0001", "ATTACH01", "paper.pdf"), ("ITEM0002", "ATTACH02", "escape.pdf"), ("ITEM0003", "ATTACH03", "notes.pdf")] {
+        let id = base.notice("journalArticle", item, &[("title", "Invented snow"), ("date", "2024-00-00 2024")]);
+        base.auteur(id, "author", "Ingrid", "Solberg");
+        base.auteur(id, "author", "Haruka", "Nakamura");
+        base.pdf(id, pdf, file, None);
+    }
 }
 
 #[tokio::test]
@@ -58,6 +33,11 @@ async fn zotero_pdf_is_streamed_with_an_etag_and_revalidated() {
     set_mtime(&paper, -100);
     std::env::set_var("ATELIER_ZOTERO_DIR", &zotero);
     let gw = boot(tmp.path()).await;
+
+    let library: Value = gw.get("/remote/v1/zotero", &[]).await.json().await.unwrap();
+    assert_eq!(library["items"].as_array().unwrap().len(), 3);
+    let first = library["items"].as_array().unwrap().iter().find(|i| i["key"] == "ITEM0001").unwrap();
+    assert_eq!((&first["creators"], &first["pdfKey"]), (&"Solberg, Nakamura".into(), &"ATTACH01".into()));
 
     let response = gw.get("/remote/v1/zotero/pdf/ITEM0001", &[]).await;
     assert_eq!(response.status(), 200);

@@ -298,6 +298,7 @@ dependencies = [
  "atelier-cite",
  "atelier-core",
  "atelier-integrations",
+ "atelier-zotero",
  "base64 0.22.1",
  "chrono",
  "fs2",
@@ -314,6 +315,20 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "atelier-zotero"
+version = "0.1.0"
+dependencies = [
+ "atelier-integrations",
+ "atelier-pdf",
+ "atelier-store",
+ "fs2",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

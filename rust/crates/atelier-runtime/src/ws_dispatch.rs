@@ -86,6 +86,9 @@ pub(crate) fn classify(kind: &str) -> Class {
         | "gitDiff"
         | "zoteroSearch"
         | "zoteroDigest"
+        | "zoteroLibrary"
+        | "zoteroArticle"
+        | "zoteroFind"
         | "fileCards"
         | "generateCommitMsg"
         | "reformulerConsigne"
@@ -135,6 +138,11 @@ pub(crate) fn lane(request: &Value) -> Option<String> {
     // autres images, jamais une conversation.
     if kind == "saveImage" {
         return Some("saveImage".into());
+    }
+    // Étoiles, « lu », collections suivies : de petits fichiers à eux, sous
+    // leur verrou. Entre elles l'ordre compte ; une conversation n'attend pas.
+    if matches!(kind, "zoteroFav" | "zoteroMark" | "zoteroFollow") {
+        return Some("zotero".into());
     }
     let id = match kind {
         "upsertThread" => request.pointer("/thread/id").or_else(|| request.get("id")),
@@ -694,6 +702,8 @@ mod tests {
             "gitIgnore",
             "gitUndoLastTurn",
             "zoteroFav",
+            "zoteroMark",
+            "zoteroFollow",
             "zoteroAddPdf",
             "exportThread",
             "savePlan",

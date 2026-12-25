@@ -1,18 +1,16 @@
-//! Port de `sidecar/article_meta.mjs` — métadonnées d'article : Zotero
-//! (sqlite local, spawn inchangé) → Crossref (réseau réel, `reqwest`) → texte
-//! deviné. Ordre et dégradation identiques : toute erreur réseau/sqlite se
-//! résorbe en `None` (jamais un throw), miroir des `try { } catch { return
-//! null }` de knowledge.mjs/article_meta.mjs.
+//! Métadonnées d'article : Zotero (bibliothèque commune) → Crossref (réseau)
+//! → texte deviné. Toute erreur se résorbe en `None` : une source qui manque
+//! laisse sa place à la suivante.
 
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
-use std::path::Path;
+use atelier_zotero::Biblio;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
 const CROSSREF_TIMEOUT_MS: u64 = 8000;
-const ZOTERO_TIMEOUT_MS: u64 = 5000;
 pub const TITLE_MATCH_MIN: f64 = 0.75;
 
 #[derive(Clone, Debug, Default)]
@@ -91,14 +89,11 @@ fn zotero_storage_key(path: &str) -> Option<String> {
     RE.captures(path).map(|c| c[1].to_string())
 }
 
-fn zotero_db_path() -> String {
-    std::env::var("ATELIER_ZOTERO_DB").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
-        atelier_integrations::Integrations::load()
-            .zotero_dir()
-            .join("zotero.sqlite")
-            .display()
-            .to_string()
-    })
+/// Dossier de Zotero : celui de `ATELIER_ZOTERO_DB` (chemin de la base), sinon
+/// celui des réglages.
+fn zotero_dir() -> PathBuf {
+    let base = std::env::var_os("ATELIER_ZOTERO_DB").filter(|s| !s.is_empty()).map(PathBuf::from);
+    base.and_then(|b| b.parent().map(Path::to_path_buf)).unwrap_or_else(|| atelier_integrations::Integrations::load().zotero_dir())
 }
 
 /// Contact Crossref (« polite pool ») : le courriel réglé par l'utilisateur,
@@ -121,94 +116,29 @@ fn crossref_user_agent(contact: &Option<String>) -> String {
     }
 }
 
-fn sql_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-/// `sqlite3 file:<db>?immutable=1 -json <sql>` — miroir de `sqliteJson`.
-/// Base verrouillée / sqlite3 absent / timeout / JSON invalide -> liste vide
-/// (jamais un throw, comme côté Node).
-fn sqlite_json(db: &str, sql: &str) -> Vec<Value> {
-    let uri = format!("file:{db}?immutable=1");
-    let out = match crate::gbrain::spawn_with_timeout("sqlite3", &[uri.as_str(), "-json", sql], None, Duration::from_millis(ZOTERO_TIMEOUT_MS)) {
-        crate::gbrain::SpawnOutcome::Finished { code: 0, stdout, .. } => String::from_utf8_lossy(&stdout).trim().to_string(),
-        _ => return Vec::new(),
-    };
-    if out.is_empty() {
-        return Vec::new();
-    }
-    match serde_json::from_str::<Value>(&out) {
-        Ok(Value::Array(items)) => items,
-        _ => Vec::new(),
-    }
-}
-
-/// Métadonnées de l'entrée parente d'une pièce jointe Zotero — miroir de
-/// `zoteroMeta`. Jamais exercé en pratique sans bibliothèque Zotero locale
-/// (`existsSync(db)` garde), ce qui est le cas de toute machine de test.
+/// Métadonnées de la notice d'une pièce jointe Zotero, prises dans la
+/// bibliothèque commune ; `None` si Zotero ou la notice manque.
 pub fn zotero_meta(path: &str) -> Option<ArticleMeta> {
-    let key = zotero_storage_key(path)?;
-    let db = zotero_db_path();
-    if !Path::new(&db).exists() {
+    meta_dans(&Biblio::new(&zotero_dir(), &atelier_integrations::app_dir()), path)
+}
+
+fn meta_dans(biblio: &Biblio, path: &str) -> Option<ArticleMeta> {
+    let cle = zotero_storage_key(path)?;
+    let cat = biblio.catalogue().ok()?;
+    let (notice, _) = cat.piece(&cle)?;
+    if notice.titre().is_empty() {
         return None;
     }
-    let key_q = sql_quote(&key);
-    let rows = sqlite_json(
-        &db,
-        &format!(
-            "select f.fieldName as name, v.value as value \
-             from items a \
-             join itemAttachments ia on ia.itemID = a.itemID \
-             join itemData d on d.itemID = ia.parentItemID \
-             join itemDataValues v on v.valueID = d.valueID \
-             join fields f on f.fieldID = d.fieldID \
-             where a.key = {key_q} and f.fieldName in ('title', 'date', 'publicationTitle', 'DOI');"
-        ),
-    );
-    if rows.is_empty() {
-        return None;
-    }
-    let value = |name: &str| -> String {
-        rows.iter()
-            .find(|r| r.get("name").and_then(Value::as_str) == Some(name))
-            .and_then(|r| r.get("value").and_then(Value::as_str))
-            .unwrap_or("")
-            .to_string()
+    let nom = |c: &atelier_zotero::catalogue::Createur| {
+        [c.nom.as_str(), c.prenom.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
     };
-    let title = value("title");
-    if title.is_empty() {
-        return None;
-    }
-    let authors_rows = sqlite_json(
-        &db,
-        &format!(
-            "select c.lastName as last, c.firstName as first \
-             from items a \
-             join itemAttachments ia on ia.itemID = a.itemID \
-             join itemCreators ic on ic.itemID = ia.parentItemID \
-             join creators c on c.creatorID = ic.creatorID \
-             where a.key = {key_q} \
-             order by ic.orderIndex;"
-        ),
-    );
-    let authors = authors_rows
-        .iter()
-        .filter_map(|r| {
-            let last = r.get("last").and_then(Value::as_str).unwrap_or("");
-            let first = r.get("first").and_then(Value::as_str).unwrap_or("");
-            let parts: Vec<&str> = [last, first].into_iter().filter(|s| !s.is_empty()).collect();
-            if parts.is_empty() {
-                None
-            } else {
-                Some(parts.join(", "))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    let date = value("date");
-    static YEAR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b(19|20)\d{2}\b").unwrap());
-    let year = YEAR_RE.find(&date).and_then(|m| m.as_str().parse::<i64>().ok());
-    Some(ArticleMeta { title, authors, journal: value("publicationTitle"), doi: value("DOI"), year })
+    Some(ArticleMeta {
+        title: notice.titre().to_owned(),
+        authors: notice.signataires().map(nom).collect::<Vec<_>>().join("; "),
+        journal: notice.source().to_owned(),
+        doi: notice.doi.clone(),
+        year: notice.annee.parse().ok(),
+    })
 }
 
 fn strip_html_and_entities(raw: &str) -> String {
@@ -498,5 +428,23 @@ mod tests {
         std::env::set_var("ATELIER_ZOTERO_DB", "/chemin/inexistant/zotero.sqlite");
         assert!(zotero_meta("/x/Zotero/storage/ABCD1234/paper.pdf").is_none());
         std::env::remove_var("ATELIER_ZOTERO_DB");
+    }
+
+    #[test]
+    fn zotero_meta_vient_de_la_bibliotheque_commune() {
+        let dir = tempfile::tempdir().unwrap();
+        let zotero = dir.path().join("Zotero");
+        let base = atelier_zotero::essai::bibliotheque(&zotero);
+        // Zotero ouvert : la dernière notice n'est encore que dans le journal.
+        base.executer("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+        base.champ(base.db.query_row("SELECT itemID FROM items WHERE key = 'THESELIE'", [], |r| r.get(0)).unwrap(), "title", "Titre corrigé");
+        let biblio = Biblio::new(&zotero, &dir.path().join("app"));
+        let meta = |cle: &str| meta_dans(&biblio, &format!("/Users/x/Zotero/storage/{cle}/a.pdf"));
+        let m = meta("PDFREGEL").unwrap();
+        assert_eq!(m.authors, "Solberg, Ingrid; Nakamura, Haruka");
+        assert_eq!((m.journal.as_str(), m.doi.as_str(), m.year), ("Journal of Invented Glaciology", "10.5555/regel.2022", Some(2022)));
+        let these = meta("PDFLIE01").unwrap();
+        assert_eq!((these.title.as_str(), these.journal.as_str()), ("Titre corrigé", "Université d'Exemple"));
+        assert!(meta("PDFJETE1").is_none(), "un PDF jeté ne désigne plus rien");
     }
 }

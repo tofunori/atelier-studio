@@ -70,8 +70,9 @@ dupliquer cette liste ailleurs sans la faire vivre) :
 - **Notes et tableau blanc** : `/notes/load`, `/notes/save`, `/board/load`,
   `/board/save`, `/board/poll`, `/board/command`, `/notes/open-surface`,
   `/board/open-surface`.
-- **Zotero** : `/zotero-items`, `/zotero-collections`, `/zotero-fav`,
-  `/zotero-add`, `/zotero/{key}/{fname}`, `/kb-pdf/{id}`.
+- **Zotero** : `/zotero-items`, `/zotero-collections`, `/zotero-reading`
+  (GET/POST), `/pdf-position` (GET/POST), `/zotero-annots`,
+  `/zotero/{key}/{fname}`, `/kb-pdf/{id}`.
 - **Agents (sélection, annotations, événements)** : `/claude-targets`,
   `/quote` (GET/POST), `/clear-quote`, `/agent-events`, `/claude-events`,
   `/agent-event`, `/claude-event`, `/agent-status`, `/agent-selection`,

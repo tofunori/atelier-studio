@@ -1,6 +1,7 @@
 //! Chargement et recherche des annotations (Atelier + Zotero).
 
 use crate::zotero::{self, ArticleMeta};
+use atelier_zotero::annots::{cle_de, Atelier};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -8,8 +9,6 @@ use std::path::PathBuf;
 pub struct Config {
     pub app_dir: PathBuf,
     pub zotero_dir: PathBuf,
-    /// Où copier `zotero.sqlite` (Zotero garde un verrou sur l'original).
-    pub cache_dir: PathBuf,
     /// Lecture seule (`ATELIER_ANNOTS_READONLY=1`) : seuls les outils marqués
     /// `readOnlyHint` sont annoncés et appelables. C'est le mode du
     /// relecteur d'Atelier, qui ne doit rien surligner ni coder.
@@ -34,7 +33,6 @@ impl Config {
         Self {
             zotero_dir: atelier_integrations::Integrations::load_from(&app_dir).zotero_dir(),
             app_dir,
-            cache_dir: std::env::temp_dir().join("atelier-annots-mcp"),
             read_only: std::env::var("ATELIER_ANNOTS_READONLY").as_deref() == Ok("1"),
         }
     }
@@ -70,16 +68,6 @@ pub struct Annotation {
     pub suggested: Vec<String>,
 }
 
-/// Tampons du lecteur (`STAMPS` de `gallery/src/browser/pdf_tools.ts`).
-pub const STAMPS: [(&str, &str); 6] = [
-    ("verif", "À vérifier"),
-    ("imp", "Important"),
-    ("ok", "D'accord"),
-    ("no", "Désaccord"),
-    ("cite", "À citer"),
-    ("def", "Définition"),
-];
-
 #[derive(Debug, Clone, Default)]
 pub struct Article {
     pub key: String,
@@ -95,12 +83,6 @@ pub struct Library {
     pub book: atelier_codebook::Codebook,
     pub articles: HashMap<String, Article>,
     pub warnings: Vec<String>,
-}
-
-/// `zotero/<clé>/<fichier>.pdf` → clé de la pièce jointe.
-fn attachment_key(rel: &str) -> Option<&str> {
-    let (key, _) = rel.strip_prefix("zotero/")?.split_once('/')?;
-    (key.len() == 8 && key.chars().all(|c| c.is_ascii_alphanumeric())).then_some(key)
 }
 
 /// « Williamson et al. - 2025 - Titre.pdf » → « Williamson et al. 2025 », même
@@ -148,75 +130,24 @@ pub fn color_name(color: &str) -> String {
         .unwrap_or_default()
 }
 
-fn text(v: &Value, key: &str) -> String {
-    match v.get(key) {
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
-/// Annotations du lecteur d'Atelier, depuis `pdf_annots.json`.
+/// Annotations du lecteur d'Atelier, depuis `pdf_annots.json`, lues comme la
+/// bibliothèque les compte.
 pub fn atelier_annotations(store: &Value) -> Vec<Annotation> {
     let mut out = Vec::new();
-    let Some(map) = store.as_object() else {
-        return out;
-    };
-    for (rel, list) in map {
-        let article = attachment_key(rel)
-            .map(str::to_string)
-            .unwrap_or_else(|| rel.clone());
+    for (rel, list) in store.as_object().into_iter().flatten() {
+        let article = cle_de(rel).unwrap_or(rel);
         for a in list.as_array().into_iter().flatten() {
-            let kind = match text(a, "kind").as_str() {
-                "" => "hl".to_string(),
-                k => k.to_string(),
-            };
-            // Le champ `note` est celui du chat ; seule une note libre (pastille
-            // posée sur la page) est une note par nature, et le texte d'une zone
-            // de texte est ce que le lecteur a écrit sur la page.
-            let note = match kind.as_str() {
-                "note" => text(a, "note"),
-                "text" => text(a, "text"),
-                _ => text(a, "memo"),
-            };
-            let stamp = if kind == "stamp" {
-                let id = text(a, "stamp");
-                STAMPS
-                    .iter()
-                    .find(|(k, _)| *k == id)
-                    .unwrap_or(&STAMPS[0])
-                    .1
-                    .to_string()
-            } else {
-                String::new()
-            };
-            // Un trait d'union conditionnel en fin de ligne (« al\u{ad} bedo »,
-            // surlignages plus anciens) disparaît avec l'espace qui le suit.
-            // Zone de texte : son texte est une note, pas une citation de
-            // l'article. Tampon : `text` est la ligne de l'article qu'il marque.
-            let passage = if kind == "text" {
-                String::new()
-            } else {
-                text(a, "text")
-            }
-            .replace("\u{ad} ", "")
-            .replace('\u{ad}', "")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-            if passage.is_empty() && note.is_empty() && stamp.is_empty() {
-                continue;
-            }
+            let Some(lue) = Atelier::lire(a) else { continue };
             out.push(Annotation {
                 source: Source::Atelier,
-                article: article.clone(),
-                page: text(a, "page"),
-                passage,
-                note,
-                color: color_name(&text(a, "color")),
-                by_claude: text(a, "by") == "claude",
-                kind,
-                stamp,
+                article: article.to_owned(),
+                page: lue.page,
+                passage: lue.passage,
+                note: lue.note,
+                color: color_name(&lue.couleur),
+                by_claude: lue.claude,
+                kind: lue.genre,
+                stamp: lue.tampon.to_owned(),
                 codes: atelier_codebook::ids(a, atelier_codebook::CODES),
                 suggested: atelier_codebook::ids(a, atelier_codebook::SUGGESTED),
             });
@@ -250,7 +181,7 @@ impl Library {
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
 
-        let (meta, zotero_annots) = match zotero::read(&config.zotero_dir, &config.cache_dir) {
+        let (meta, zotero_annots) = match zotero::read(&config.zotero_dir, &config.app_dir) {
             Ok(found) => found,
             Err(e) => {
                 warnings.push(format!(
@@ -263,7 +194,7 @@ impl Library {
 
         let mut articles = HashMap::new();
         for rel in &rels {
-            let key = attachment_key(rel)
+            let key = cle_de(rel)
                 .map(str::to_string)
                 .unwrap_or_else(|| rel.clone());
             articles.insert(key.clone(), article(&key, meta.get(&key), Some(rel)));
@@ -532,7 +463,6 @@ mod tests {
         let config = Config {
             app_dir: dir.path().into(),
             zotero_dir: dir.path().join("no-zotero"),
-            cache_dir: dir.path().join("cache"),
             read_only: false,
         };
         let lib = Library::load(&config);

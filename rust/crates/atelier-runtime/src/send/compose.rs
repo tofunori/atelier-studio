@@ -181,7 +181,7 @@ pub(super) async fn composer(
         provider_prompt
     } else {
         let p = with_gallery_tool_instruction(provider_prompt, project_root, state.server_dir());
-        let p = with_zotero_passage_instruction(p, state.server_dir());
+        let p = with_zotero_passage_instruction(p, state.server_dir(), provider);
         let p = with_figure_qc_instruction(p, state.server_dir());
         let p = with_widget_tool_instruction(p, provider);
         let p = with_revision_instruction(p);

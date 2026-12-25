@@ -71,9 +71,7 @@ fn is_combining_diacritic(c: char) -> bool {
 }
 
 /// Jetons de requête dédoublonnés (miroir de `[...new Set(tokens(query))]`) —
-/// exposé pour `zotero::search_corpus`/`best_page_paragraph`, qui calculent
-/// ces jetons UNE fois avant de scorer chaque page (même motif que
-/// `search_passages` ci-dessous).
+/// exposé pour `library.rs`, qui choisit avec eux les PDF à fouiller.
 pub(crate) fn query_tokens(query: &str) -> Vec<String> {
     dedup_preserve_order(tokens(query))
 }
@@ -155,9 +153,8 @@ static WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
 
 /// Miroir de `splitParagraphs` (`zotero_passages.mjs`) : un saut de ligne
 /// seul devient un espace, 3+ deviennent une frontière `\n\n`, puis split sur
-/// cette frontière. Partagé par `passage_chunks` (ci-dessous) et
-/// `zotero::best_page_paragraph` (recherche corpus, hors chunking).
-pub(crate) fn split_paragraphs(text: &str) -> Vec<String> {
+/// cette frontière.
+fn split_paragraphs(text: &str) -> Vec<String> {
     let collapsed = MULTI_NL.replace_all(&collapse_single_newlines(text), "\n\n").to_string();
     collapsed
         .split("\n\n")
@@ -245,10 +242,8 @@ static SIGNIFICANT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)significant|increase|decrease|difference|correction|applicable|limitation").unwrap()
 });
 
-/// Miroir de `scoreCandidateText` — partagé par `search_passages`
-/// (ci-dessous, sur des chunks) et `zotero::search_corpus`/
-/// `best_page_paragraph` (sur des pages/paragraphes entiers).
-pub(crate) fn score_candidate_text(text: &str, query_tokens: &[String], normalized_query: &str, generic: bool) -> f64 {
+/// Miroir de `scoreCandidateText`, appliqué à chaque morceau.
+fn score_candidate_text(text: &str, query_tokens: &[String], normalized_query: &str, generic: bool) -> f64 {
     let normalized = normalize_search_text(text);
     let mut matched = 0f64;
     let mut occurrences = 0f64;
@@ -296,7 +291,7 @@ fn sentence_list(text: &str) -> Vec<String> {
             while j < chars.len() && chars[j].is_whitespace() {
                 j += 1;
             }
-            if j > ws_start && j < chars.len() && is_sentence_start(chars[j]) {
+            if j > ws_start && j < chars.len() && is_sentence_start(chars[j]) && !is_abbreviation(&chars[start..i], chars[j]) {
                 let sentence: String = chars[start..i + 1].iter().collect();
                 sentences.push(sentence);
                 start = j;
@@ -314,6 +309,19 @@ fn sentence_list(text: &str) -> Vec<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| s.chars().count() >= 35 && s.chars().next().map(is_sentence_start).unwrap_or(false))
         .collect()
+}
+
+/// Écart voulu avec le JS : « Duane et al. 1987 » ou « Fig. S3 » ne finissent
+/// pas une phrase, et un article en est plein. Après « al. », une majuscule en
+/// commence bien une.
+fn is_abbreviation(before: &[char], next: char) -> bool {
+    let text: String = before.iter().collect();
+    let word = text.rsplit(|c: char| !c.is_alphabetic() && c != '.').next().unwrap_or("").to_lowercase();
+    match word.as_str() {
+        "al" => next.is_ascii_digit(),
+        "fig" | "figs" | "eq" | "eqs" | "tab" | "sect" | "ref" | "refs" | "no" | "vol" | "pp" | "e.g" | "i.e" | "cf" | "vs" | "ca" | "approx" | "dr" | "st" | "mt" => true,
+        _ => false,
+    }
 }
 
 fn is_sentence_start(c: char) -> bool {

@@ -23,6 +23,7 @@ atelier-pdf = { workspace = true }
 atelier-codebook = { workspace = true }
 atelier-docx = { workspace = true }
 atelier-cite = { workspace = true }
+atelier-zotero = { workspace = true }
 axum = "0.8"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
@@ -51,6 +52,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "0.26"
 
 [dev-dependencies]
+atelier-zotero = { workspace = true, features = ["essai"] }
 tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 tokio = { version = "1", features = ["full", "test-util"] }

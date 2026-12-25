@@ -425,6 +425,37 @@ pub fn notebook_tool_definition() -> Value {
     })
 }
 
+pub const LIBRARY_TOOL_NAME: &str = "atelier_library";
+const LIBRARY_ACTIONS: [&str; 4] = ["search", "passages", "read", "annotations"];
+
+/// La bibliothèque Zotero de l'utilisateur, en lecture seule. Envoyé à chaque
+/// tour : court.
+pub fn library_tool_definition() -> Value {
+    json!({
+        "name": LIBRARY_TOOL_NAME,
+        "description": "The user's Zotero library: find an article, read its PDF, quote it exactly. Read-only. \
+    Use it whenever the user mentions an article, an author and year, or needs a reference; never ask them to attach \
+    or open a PDF. search: articles by author, title, topic or words of the full text (in = where it matched; words = \
+    only scattered words). passages: exact passages with page and markdownLink, in one article, or in the whole \
+    library without article. read: the text page by page; next = where to continue. annotations: the user's \
+    highlights and notes. Several candidates: call again with the right key. key is also the one atelier_docx \
+    action=cite expects. retracted: say so. Reproduce markdownLink exactly, alone in its paragraph; never invent a \
+    quote, a page or a link.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": { "type": "string", "enum": LIBRARY_ACTIONS },
+                "query": { "type": "string", "description": "search / passages: words in the articles' language, usually English; \"…\" = exact phrase" },
+                "article": { "type": "string", "description": "passages / read / annotations: key, DOI, \"Solberg et al. 2022\" or title words" },
+                "pages": { "type": "string", "description": "read: \"5\", \"3-7\" or \"12-\" (default all)" },
+                "limit": { "type": "integer", "description": "search: 10 by default, 25 max; passages: 5 by default, 10 max" }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
 /// Ce que `tools/list` sert, dans l'ordre.
 pub fn all_tool_definitions() -> Vec<Value> {
     vec![
@@ -437,6 +468,7 @@ pub fn all_tool_definitions() -> Vec<Value> {
         notebook_tool_definition(),
         revision_tool_definition(),
         annotate_tool_definition(),
+        library_tool_definition(),
     ]
 }
 
@@ -497,6 +529,10 @@ pub fn bridge_call_for(tool_name: &str, args: &Value) -> Option<(String, Value)>
         ANNOTATE_TOOL_NAME => {
             let action = args.get("action").and_then(|v| v.as_str())?;
             ANNOTATE_ACTIONS.contains(&action).then(|| (format!("annotate_{action}"), args.clone()))
+        }
+        LIBRARY_TOOL_NAME => {
+            let action = args.get("action").and_then(|v| v.as_str())?;
+            LIBRARY_ACTIONS.contains(&action).then(|| (format!("library_{action}"), args.clone()))
         }
         TOOL_NAME => {
             let action = args
@@ -677,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_serves_seven_tools() {
+    fn tools_list_serves_every_tool_in_order() {
         let defs = all_tool_definitions();
         let names: Vec<String> = defs
             .iter()
@@ -694,7 +730,8 @@ mod tests {
                 DOCX_TOOL_NAME,
                 NOTEBOOK_TOOL_NAME,
                 REVISION_TOOL_NAME,
-                ANNOTATE_TOOL_NAME
+                ANNOTATE_TOOL_NAME,
+                LIBRARY_TOOL_NAME
             ]
         );
     }
@@ -795,6 +832,20 @@ mod tests {
             assert!(bridge_call_for(ANNOTATE_TOOL_NAME, &json!({"action": action})).is_none(), "{action}");
         }
         assert!(annotate_tool_definition()["description"].as_str().unwrap().len() < 1000);
+    }
+
+    #[test]
+    fn library_only_reads_and_stays_short() {
+        for action in LIBRARY_ACTIONS {
+            let (bridge, args) = bridge_call_for(LIBRARY_TOOL_NAME, &json!({"action": action, "article": "Solberg 2022"})).unwrap();
+            assert_eq!((bridge, &args["article"]), (format!("library_{action}"), &json!("Solberg 2022")));
+        }
+        for action in ["fav", "add", "delete", "cite", ""] {
+            assert!(bridge_call_for(LIBRARY_TOOL_NAME, &json!({"action": action})).is_none(), "{action}");
+        }
+        // Le schéma part à chaque tour.
+        let mots = library_tool_definition().to_string().split_whitespace().count();
+        assert!(mots <= 300, "{mots}");
     }
 
     /// La carte d'accord d'une action, et l'accord « lire et afficher », se
