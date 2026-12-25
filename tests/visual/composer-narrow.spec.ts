@@ -105,3 +105,30 @@ test('tiny composer moves the specialist into the tray', async ({ page }) => {
   await page.getByRole('button', { name: 'Autres réglages du message', exact: true }).click();
   await expect(page.locator('.composer-tray').getByRole('button', { name: 'Spécialiste du chat', exact: true })).toBeVisible();
 });
+
+// Tuiles des pièces jointes (2026-12-25) : une seule rangée, et chaque tuile
+// contient ses mots, à côté de sa vignette quand elle en a une.
+for (const state of ['fichiers', 'septnotes']) {
+  test(`attachment tiles hold their words on one row: ${state}`, async ({ page }) => {
+    await page.goto(`/#chatbench-${state}`);
+    await expect(page.locator('.context-tiles')).toBeVisible();
+    for (const width of [900, 640, 480, 360]) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.waitForTimeout(80);
+      const row = await page.locator('.context-tiles').evaluate((el) => {
+        const tiles = [...el.querySelectorAll<HTMLElement>('.tile')].filter((tile) => getComputedStyle(tile).visibility === 'visible');
+        const box = (node: Element) => node.getBoundingClientRect();
+        return {
+          tops: new Set(tiles.map((tile) => Math.round(box(tile).top))).size,
+          over: Math.round(box(tiles[tiles.length - 1]).right - box(el).right),
+          spilled: tiles.flatMap((tile) => [...tile.querySelectorAll('.tile-thumb, .tile-words')]
+            .filter((part) => box(part).top < box(tile).top - 0.5 || box(part).bottom > box(tile).bottom + 0.5 || box(part).right > box(tile).right + 0.5)
+            .map((part) => part.textContent)),
+        };
+      });
+      expect(row.spilled, `mots hors de leur tuile à ${width}px`).toEqual([]);
+      expect(row.tops, `plusieurs rangées à ${width}px`).toBe(1);
+      expect(row.over, `débordement à ${width}px`).toBeLessThanOrEqual(0);
+    }
+  });
+}

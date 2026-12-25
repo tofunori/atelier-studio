@@ -598,6 +598,7 @@ const noteAttachments = (texts: string[]) => texts.map((text): DraftAttachment =
   return { name: path.split("/").pop()!, path, lines: null, kind: "file", text };
 });
 const FIGURE_JOINTE: DraftAttachment = { name: "fig3_albedo.png", lines: null, text: "/Users/bench/Doctorat/fig3_albedo.png", imageUrl: FIGURE_THUMB };
+const FIGURE_ANNOTEE: DraftAttachment = { ...FIGURE_JOINTE, name: "fig2_capteurs.png", notes: [{ n: 1, text: "Agrandis la légende." }] };
 const NOTES_ATTACHMENTS = [...noteAttachments(NOTES), FIGURE_JOINTE, pastedTextAttachment("Collage 1", "a\nb\nc"), fileAttachment(NOTES_PDF)];
 
 // Atelier partout (lot 1, 2026-11-14) : un fichier du Finder, une sélection
@@ -1304,7 +1305,7 @@ const STATES: Record<string, BenchState> = {
   notes: { events: NOTES_EVENTS, workingSince: null, attachments: NOTES_ATTACHMENTS, usage: null },
   septnotes: { events: NOTES_EVENTS, workingSince: null, attachments: noteAttachments(SEPT_NOTES), usage: null },
   fichiers: { events: NOTES_EVENTS, workingSince: null, usage: null,
-    attachments: [...noteAttachments(NOTES.slice(0, 1)), fileAttachment(NOTES_PDF), pastedTextAttachment("Collage 1", "a\nb\nc"), FIGURE_JOINTE] },
+    attachments: [...noteAttachments(NOTES.slice(0, 1)), fileAttachment(NOTES_PDF), pastedTextAttachment("Collage 1", "a\nb\nc"), FIGURE_ANNOTEE, FIGURE_JOINTE] },
   partout: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: PARTOUT_ATTACHMENTS, usage: null },
   annotes: { events: ANNOTES_EVENTS, workingSince: null, attachments: [], usage: null },
   proposer: { events: WORD_REPLY_EVENTS, workingSince: null, attachments: [], usage: null },
