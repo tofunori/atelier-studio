@@ -169,6 +169,7 @@ function SendCard({ root, state, busy, onDone }: { root: string; state: SyncStat
   );
 }
 
+/** Un par projet (`key`) : en changer referme le panneau et oublie le message. */
 export default function GitHubSync({ root }: { root: string }) {
   const text = githubText();
   const { state, busy } = useSyncExternalStore(subscribeSync, () => readSync(root), () => readSync(root));
@@ -182,7 +183,6 @@ export default function GitHubSync({ root }: { root: string }) {
     // le panneau refermé ne peut plus dire pourquoi rien n'est parti
     else if (!open && (state.error || state.blocked)) void showError(state.error ? githubError(state.error) : text.blocked[state.blocked!]);
   }, [busy, state, open, text]);
-  useEffect(() => { setOpen(false); before.current = null; }, [root]);
   if (!state?.github) return null;
 
   const waiting = state.behind > 0 || state.ahead > 0 || state.unsent || state.total > 0 || state.blocked === "conflict";
@@ -209,7 +209,7 @@ export default function GitHubSync({ root }: { root: string }) {
       <PopoverContent plain side="bottom" align="start" className="ur-pop gh-pop">
         <PopoverTitle>GitHub<span>{state.github}</span></PopoverTitle>
         <ReceiveCard root={root} state={state} busy={busy} onDone={close} />
-        <SendCard key={root} root={root} state={state} busy={busy} onDone={close} />
+        <SendCard root={root} state={state} busy={busy} onDone={close} />
       </PopoverContent>
     </Popover>
   );

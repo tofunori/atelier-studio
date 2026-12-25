@@ -248,7 +248,7 @@ export function ProjectHeader(p: {
             }
           }}
         />
-        {p.mode === "project" && p.root && <LazyBoundary fallback={null}><GitHubSync root={p.root} /></LazyBoundary>}
+        {p.mode === "project" && p.root && <LazyBoundary fallback={null}><GitHubSync key={p.root} root={p.root} /></LazyBoundary>}
         <Button
           variant="secondary"
           className="pnav-new"

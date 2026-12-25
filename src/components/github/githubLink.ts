@@ -1,7 +1,7 @@
 // Demander quelque chose à GitHub par le serveur Rust, et entendre ce qui
 // revient (ws_router/github.rs). Les réponses arrivent quand elles arrivent :
 // `requestId` dit à qui elles vont.
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { wsSend } from "../../lib/wsBus";
 import type { GitHubError } from "../../lib/githubSync";
 
@@ -21,19 +21,18 @@ export type GitHubStatus = Extract<GitHubEvent, { event: "status" }>;
 /** Écoute les réponses, et rend de quoi demander : `ask` dit faux si la
  *  liaison avec le serveur est coupée. */
 export function useGitHub(onEvent: (event: GitHubEvent) => void) {
-  const id = useRef("");
-  id.current ||= `gh-${Math.random().toString(36).slice(2)}`;
+  const [id] = useState(() => `gh-${Math.random().toString(36).slice(2)}`);
   const latest = useRef(onEvent);
   useEffect(() => { latest.current = onEvent; });
   useEffect(() => {
     const listen = (event: Event) => {
       const said = (event as CustomEvent).detail as GitHubEvent;
-      if (said?.requestId === id.current) latest.current(said);
+      if (said?.requestId === id) latest.current(said);
     };
     window.addEventListener("github-event", listen);
     return () => window.removeEventListener("github-event", listen);
-  }, []);
-  return useRef((action: string, more: object = {}) => wsSend({ type: "github", action, requestId: id.current, ...more })).current;
+  }, [id]);
+  return useCallback((action: string, more: object = {}) => wsSend({ type: "github", action, requestId: id, ...more }), [id]);
 }
 
 /** « propriétaire/nom » d'une adresse GitHub, ou null. Le serveur relit
