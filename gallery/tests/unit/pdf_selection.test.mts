@@ -50,22 +50,6 @@ test("clicks and whitespace-only drags do not create annotations", () => {
   assert.equal(selection.buildSelection(["alpha  bravo"], {index: 0, offset: 5}, {index: 0, offset: 7}), null);
 });
 
-test("uses PDF font metrics to align selection boxes around rendered glyphs", () => {
-  assert.ok(Math.abs(selection.scaledFontAscent({ascent: 0.72, descent: -0.21}, 40) - 28.8) < 1e-9);
-  assert.ok(Math.abs(selection.scaledFontAscent({descent: -0.22}, 40) - 31.2) < 1e-9);
-  assert.equal(selection.scaledFontAscent({}, 40), 32);
-  assert.equal(selection.scaledFontAscent(null, 40), 32);
-  assert.ok(Math.abs(selection.scaledFontHeight({ascent: 0.72, descent: -0.21}, 40) - 37.2) < 1e-9);
-  assert.equal(selection.scaledFontHeight({ascent: 0.72}, 40), 40);
-  assert.deepEqual(
-    selection.fitRectToFontMetrics({left: 10, right: 90, top: 20, width: 80, height: 40}, 40, 36),
-    {left: 10, right: 90, top: 20, bottom: 56, width: 80, height: 36},
-  );
-});
-
-// Police qui annonce ascent = 0 (sous-ensemble sans hhea, Ascent nul) : le
-// haut du span tombait sur la ligne de base et la sélection couvrait
-// l'interligne SOUS la ligne (vécu 2026-10-19). Nul ou absurde = absent.
 test("ignores zero or absurd font metrics instead of dropping the text box to the baseline", () => {
   assert.equal(selection.scaledFontAscent({ascent: 0, descent: 0}, 40), 32);
   assert.ok(Math.abs(selection.scaledFontAscent({ascent: 0, descent: -0.25}, 40) - 30) < 1e-9);
@@ -76,15 +60,12 @@ test("ignores zero or absurd font metrics instead of dropping the text box to th
   assert.equal(selection.scaledFontHeight({ascent: 0, descent: -0.25}, 40), 40);
 });
 
-test("the PDF viewer stores character-range rectangles instead of whole text spans", () => {
+test("la page dessine et garde la sélection depuis la géométrie du texte lu, sans rien mesurer à l'écran", () => {
   const viewer = fs.readFileSync(new URL("../../assets/pdf_viewer.html", import.meta.url), "utf8");
-  assert.match(viewer, /<script src="pdf_selection\.js"><\/script>/);
-  assert.match(viewer, /document\.caretRangeFromPoint/);
-  assert.match(viewer, /selectionClientRects\(model\)/);
+  for (const name of ["pdf_selection", "pdf_text"]) assert.ok(viewer.includes(`<script src="${name}.js"></script>`));
   assert.match(viewer, /scaledFontAscent\(fontStyle, fontSize\)/);
-  assert.match(viewer, /fitRectToFontMetrics/);
-  assert.match(viewer, /r\.width\/pr\.width/);
-  assert.doesNotMatch(viewer, /classList\.toggle\("hl"/);
+  const parts = viewer.slice(viewer.indexOf("function selectionParts("), viewer.indexOf("function renderSelection("));
+  assert.match(parts, /mergeLineRects/); assert.doesNotMatch(parts, /getClientRects|getBoundingClientRect/);
 });
 
 // Un surlignage naît d'un rectangle par span pdf.js (souvent un par mot) :

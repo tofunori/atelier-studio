@@ -83,12 +83,15 @@ const RADIUS_2PX: Record<string, string[]> = {
   "assets/pdf_viewer.html": [
     ".pdfsel",
     ".textLayer span.auto-hl",
+    ".pdf-link",
+    ".pdf-arrival",
     ".pg .pdfhl",
     ".pdfcomment-line",
-    ".textLayer span.find-hit",
-    ".textLayer span.find-cur",
+    ".pg .find-hit",
+    ".pg .find-cur",
     ".pdfarea",
   ],
+  "assets/pdf_reading.css": ["#reading .find-hit"],
   "assets/code_editor.css": [".CodeMirror-selectedtext", ".cm-clsel"],
   "assets/md_viewer.css": [".CodeMirror-selectedtext", ".cm-clsel"],
   // .txtedit : posé sur un libellé, à sa taille ; un coin de 6 px mordrait sur la première lettre

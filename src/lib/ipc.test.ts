@@ -133,6 +133,14 @@ describe("isTrustedAtelierMessage", () => {
     expect(from("https://exemple.ca", { title: "Relevé" })).toBe(false);
   });
 
+  it("ouvre ou cite un article par sa clé Zotero, et rien d'autre", () => {
+    const from = (data: Record<string, unknown>) => isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { type: "atelier-zotero-item", nonce, ...data }), nonce);
+    for (const action of ["open", "cite"]) for (const ref of ["HL2WD76H", "5550001/HL2WD76H"]) expect(from({ action, ref })).toBe(true);
+    for (const ref of ["", "HL2", "hl2wd76h", "../HL2WD76H", "groupe/HL2WD76H", 42, undefined]) expect(from({ action: "open", ref })).toBe(false);
+    expect(from({ action: "delete", ref: "HL2WD76H" })).toBe(false);
+    expect(from({ action: "cite", ref: "HL2WD76H", path: "/a.tex" })).toBe(false);
+  });
+
   it("accepte le « Coller » du panneau Word, sans rien de plus", () => {
     const ok = { type: "atelier-paste", nonce };
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", ok), nonce)).toBe(true);

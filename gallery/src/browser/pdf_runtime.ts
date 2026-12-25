@@ -98,7 +98,15 @@ function createAtelierPdfRuntimeApi(){
     }
     return {load, async destroy(){ generation++; const tasks = [pending, active]; pending = active = null; await Promise.all(tasks.map(destroy)); }};
   }
-  return {createScheduler, createDocumentCache, createDocumentLoader};
+  /** Pourquoi un PDF ne s'ouvre pas, en mots, d'après l'erreur de PDF.js. Une
+   *  erreur qu'on ne connaît pas garde les siens. */
+  function reason(error: {name?: string; message?: string; missing?: boolean} | null | undefined){
+    if (error?.name === "InvalidPDFException") return "Le fichier est abîmé ou incomplet : il faut le télécharger de nouveau.";
+    if (error?.name === "PasswordException") return "Le fichier est protégé par un mot de passe.";
+    if (error?.missing) return "Le fichier n’est plus à cet endroit.";
+    return String(error?.message || error);
+  }
+  return {createScheduler, createDocumentCache, createDocumentLoader, reason};
 }
 export type AtelierPdfRuntimeApi = ReturnType<typeof createAtelierPdfRuntimeApi>;
 

@@ -68,7 +68,9 @@ for (const activation of ['pointer', 'accessible']) test(`PDF palette takes focu
   expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
   await page.keyboard.press('Escape');
   await expect(palette).toHaveAttribute('aria-expanded', 'false');
-  await expect(palette).toBeFocused();
+  // le clavier revient d'où il venait : la page après un clic, le bouton sinon
+  await expect(activation === 'pointer' ? reader.locator('body') : palette).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
   expect(await reader.locator('body').evaluate(() => hlText())).toBe(selected);
   expect(await reader.locator('.pdf-current-color').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(color);
   await expect(reader.locator('#selPill')).toBeVisible();
@@ -235,10 +237,15 @@ test('PDF search navigation follows the current reduced-motion preference', asyn
   await reader.locator('#findBtn').click();
   await reader.locator('#findBar input').fill('glaciers');
   await expect(reader.locator('#findBar .cnt')).toHaveText(/^1\/\d+$/);
-  await expect.poll(() => reader.locator('body').evaluate(() => scrollCalls.at(-1)?.behavior)).toBe('auto');
+  // un résultat déjà à l'écran ne fait pas défiler : on s'éloigne d'abord
+  const next = async () => {
+    await reader.locator('body').evaluate(() => { document.scrollingElement!.scrollTop = innerHeight * .8; });
+    await reader.locator('#findBar .fnext').click();
+    return reader.locator('body').evaluate(() => scrollCalls.at(-1)?.behavior);
+  };
+  expect(await next()).toBe('auto');
   await page.emulateMedia({reducedMotion: 'no-preference'});
-  await reader.locator('#findBar .fnext').click();
-  await expect.poll(() => reader.locator('body').evaluate(() => scrollCalls.at(-1)?.behavior)).toBe('smooth');
+  expect(await next()).toBe('smooth');
 });
 
 test('LaTeX reading navigation follows reduced motion without losing its target', async ({page}) => {

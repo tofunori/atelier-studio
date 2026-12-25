@@ -12,9 +12,9 @@
 //!   (Zotero verrouille sa base) : titre, auteurs, année de chaque article, et
 //!   les annotations faites dans Zotero lui-même.
 //!
-//! Le texte tapé dans le champ du chat (`note`) n'est jamais exposé comme une
-//! note : seule la note personnelle (`memo`) l'est, plus le texte d'une note
-//! libre (`kind: "note"`), qui est une note par nature.
+//! Sur un marquage, le texte tapé dans le champ du chat (`note`) n'est jamais
+//! exposé comme une note : seule la note personnelle (`memo`) l'est. Un passage
+//! annoté, une note libre et une zone n'ont que `note`, et c'est leur note.
 
 mod activity;
 mod app_view;

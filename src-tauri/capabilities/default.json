@@ -16,6 +16,10 @@
       "identifier": "opener:allow-open-path",
       "allow": [{ "path": "**" }]
     },
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "zotero:*" }]
+    },
     "dialog:default",
     "dialog:allow-confirm",
     "core:webview:allow-create-webview-window",

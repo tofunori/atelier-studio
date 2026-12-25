@@ -25,6 +25,7 @@ const FR = french({
     atelier_sessions: "Chats liés", atelier_widget: "Widgets", atelier_widget_guide: "Widgets",
     atelier_python: "Python", atelier_compute: "Calculs", atelier_docx: "Documents Word",
     atelier_notebook: "Cahiers Jupyter", atelier_revision: "Révisions LaTeX", atelier_annotate: "Annotations",
+    atelier_library: "Bibliothèque Zotero",
   } as Record<string, string>,
 });
 const EN: typeof FR = {
@@ -40,6 +41,7 @@ const EN: typeof FR = {
     atelier_sessions: "Linked chats", atelier_widget: "Widgets", atelier_widget_guide: "Widgets",
     atelier_python: "Python", atelier_compute: "Compute jobs", atelier_docx: "Word documents",
     atelier_notebook: "Jupyter notebooks", atelier_revision: "LaTeX revisions", atelier_annotate: "Annotations",
+    atelier_library: "Zotero library",
   },
 };
 const words = () => (getResolvedLanguage() === "fr" ? FR : EN);

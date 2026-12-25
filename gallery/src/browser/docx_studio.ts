@@ -11575,26 +11575,28 @@
         status(remove ? "Citation retirée" : "Citation mise à jour");
         return;
       }
-      // « forêt (Williamson, 2021) » : une espace avant, comme on la tape.
-      const text = model!.paragraphs[t.idx]?.text || "";
-      const before = Array.from(text)[t.off - 1];
-      const space = !!before && !/[\s([«“' ]/.test(before);
-      const cite: Op = { op: "insert_citation", paragraph: ref(t.idx), at: t.off + (space ? 1 : 0), items } as Op;
-      const op: Op = space ? { op: "batch", ops: [{ op: "insert", paragraph: ref(t.idx), at: t.off, with: " " } as Op, cite] } as Op : cite;
-      const ok = await sendOp(op, (m) => {
-        // Curseur juste après la citation posée.
-        const p = m.paragraphs[t.idx];
-        let off = 0, end = t.off;
-        for (const g of p ? p.segments : []) {
-          const removed = g.rev === "del" || g.rev === "moveFrom";
-          const n = removed ? 0 : cp(g.text);
-          if (g.cite && off >= t.off) end = off + n;
-          else if (end > t.off) break;
-          off += n;
-        }
-        return { a: { idx: t.idx, off: end }, b: { idx: t.idx, off: end } };
-      });
-      if (ok) status("Citation Zotero insérée");
+      if (await poseCite(t, items)) status("Citation Zotero insérée");
+    });
+  }
+  /** Pose une citation neuve à cette place et met le curseur juste après. */
+  function poseCite(at: Pos, items: object[]): Promise<boolean> {
+    // « forêt (Williamson, 2021) » : une espace avant, comme on la tape.
+    const text = model!.paragraphs[at.idx]?.text || "";
+    const before = Array.from(text)[at.off - 1];
+    const space = !!before && !/[\s([«“' ]/.test(before);
+    const cite: Op = { op: "insert_citation", paragraph: ref(at.idx), at: at.off + (space ? 1 : 0), items } as Op;
+    const op: Op = space ? { op: "batch", ops: [{ op: "insert", paragraph: ref(at.idx), at: at.off, with: " " } as Op, cite] } as Op : cite;
+    return sendOp(op, (m) => {
+      const p = m.paragraphs[at.idx];
+      let off = 0, end = at.off;
+      for (const g of p ? p.segments : []) {
+        const removed = g.rev === "del" || g.rev === "moveFrom";
+        const n = removed ? 0 : cp(g.text);
+        if (g.cite && off >= at.off) end = off + n;
+        else if (end > at.off) break;
+        off += n;
+      }
+      return { a: { idx: at.idx, off: end }, b: { idx: at.idx, off: end } };
     });
   }
   async function insertBibliography() {
@@ -11608,6 +11610,70 @@
       if (ok) status("Bibliographie Zotero posée (hors suivi : Zotero la refait)");
     });
   }
+  // ---- citer depuis la Bibliothèque de l'app ----
+  /** La citation où se trouve le curseur, ou qui finit juste avant lui. */
+  function citeAround({ idx, off }: Pos): { id: string; at: Pos } | null {
+    let start = 0;
+    for (const g of model?.paragraphs[idx]?.segments || []) {
+      const end = start + (g.rev === "del" || g.rev === "moveFrom" ? 0 : cp(g.text));
+      if (g.cite && start < off && off <= end) return { id: g.cite, at: { idx, off: end } };
+      start = end;
+    }
+    return null;
+  }
+  function afterCite(m: Model, idx: number, id: string): Sel | null {
+    let off = 0, end = -1;
+    for (const g of m.paragraphs[idx]?.segments || []) {
+      off += g.rev === "del" || g.rev === "moveFrom" ? 0 : cp(g.text);
+      if (g.cite === id) end = off;
+    }
+    return end < 0 ? null : { a: { idx, off: end }, b: { idx, off: end } };
+  }
+  /** L'onglet peut être derrière la Bibliothèque : une page sans taille ne se met pas en pages. */
+  const whenShown = () => new Promise<void>((done) => {
+    const watch = new ResizeObserver(() => { if (scroller.clientHeight) { watch.disconnect(); requestAnimationFrame(() => done()); } });
+    watch.observe(scroller);
+  });
+  function flashCite(chip: Element | null) {
+    if (!chip) return;
+    reveal(chip);
+    chip.classList.add("on");
+    setTimeout(() => chip.classList.remove("on"), 2000);
+  }
+  async function citeHere(at: Pos, keys: string[]) {
+    await whenShown();
+    const near = citeAround(at);
+    const there = near ? (await loadCiteInfo())?.citations.find((c) => c.citation === near.id) : null;
+    const known = there?.items || [];
+    const items = keys.filter((key) => !known.some((it) => it.key === key.split("/").pop())).map((key) => ({ key }));
+    const after = near?.at || at;
+    backToText({ a: after, b: after });
+    structural(async () => {
+      const ok = !items.length || (near && there
+        ? await sendOp({ op: "edit_citation", citation: near.id, items: [...known, ...items] } as Op, (m) => afterCite(m, at.idx, near.id))
+        : await poseCite(at, items));
+      if (!ok) return;
+      const now = readSel();
+      const id = near?.id || (now && citeAround(now.a)?.id);
+      flashCite(id ? paper.querySelector(`.chip.cite[data-cite="${CSS.escape(id)}"]`) : null);
+      if (items.length) status("Citation Zotero insérée");
+    });
+  }
+  window.addEventListener("message", (e) => {
+    const d = e.data as { type?: string; id?: string; items?: string[]; citation?: string } | null;
+    if (e.source !== parent || parent === window || !model) return;
+    if (d?.type === "atelier-cite" && Array.isArray(d.items)) {
+      const sel = locked() ? null : heldSel();
+      parent.postMessage({ type: "atelier-cite-done", nonce: LANE_NONCE, id: d.id, refused: sel ? undefined : "place" }, "*");
+      if (sel) void citeHere(sel.b, d.items);
+    }
+    // « Cité dans » : la première citation d'un article.
+    if (d?.type === "atelier-cite-show" && d.citation) {
+      parent.postMessage({ type: "atelier-cite-done", nonce: LANE_NONCE, id: d.id }, "*");
+      void whenShown().then(() => flashCite(paper.querySelector(`.chip.cite[data-cite="${CSS.escape(d.citation!)}"]`)));
+    }
+  });
+  addEventListener("blur", () => leaveSel());
   function refreshCitations() {
     structural(async () => {
       const ok = await sendOp({ op: "refresh_citations" } as Op, () => null);

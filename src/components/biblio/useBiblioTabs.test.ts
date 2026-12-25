@@ -1,98 +1,32 @@
-import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
+import { reference } from "../../test/library";
+import { NO_TABS, reduceTabs, type BiblioTabsAction } from "./useBiblioTabs";
 
-import type { ZoteroItem } from "./types";
-import { useBiblioTabs } from "./useBiblioTabs";
+const run = (...actions: BiblioTabsAction[]) => actions.reduce(reduceTabs, NO_TABS);
+const open = (id: number, target?: { key: string; page: number }): BiblioTabsAction => ({ type: "open", item: reference(id), target });
+const keys = ({ tabs }: typeof NO_TABS) => tabs.map(({ key }) => key);
 
-function item(key: string, title = key): ZoteroItem {
-  return {
-    key,
-    title,
-    dateAdded: "",
-    creators: "",
-    year: "",
-    publication: "",
-    tags: [],
-    hasPdf: true,
-    pdfKey: `PDF-${key}`,
-    pdfFile: `${key}.pdf`,
-    citeKey: key,
-    fav: false,
-  };
-}
+it("un article n'a qu'un onglet ; le rouvrir le met devant et le laisse où il est", () => {
+  const state = run(open(1, { key: "KEY1", page: 4 }), open(2), open(1));
+  expect([keys(state), state.active]).toEqual([["1", "2"], "1"]);
+  expect(state.tabs[0].target).toEqual({ key: "KEY1", page: 4 });
+});
 
-describe("useBiblioTabs", () => {
-  it("ouvre un article indépendamment de l'onglet Bibliothèque et empêche les doublons", () => {
-    const { result } = renderHook(() => useBiblioTabs());
-    expect(result.current.isLibraryActive).toBe(true);
+it("la même clé dans un groupe est un autre article", () => {
+  expect(keys(run(open(1), { type: "open", item: reference(9, { key: "KEY1", library: 2 }) }))).toEqual(["1", "9"]);
+});
 
-    act(() => result.current.openArticle(item("A")));
-    act(() => result.current.activateLibrary());
-    expect(result.current.tabs.map((tab) => tab.key)).toEqual(["A"]);
-    expect(result.current.activeTab).toBeNull();
+it("fermer l'onglet actif passe à celui de droite, puis de gauche, puis à la liste", () => {
+  const three = run(open(1), open(2), open(3), { type: "activate", key: "2" });
+  const right = reduceTabs(three, { type: "close", key: "2" });
+  expect(right.active).toBe("3");
+  const left = reduceTabs(right, { type: "close", key: "3" });
+  expect(left.active).toBe("1");
+  expect(reduceTabs(left, { type: "close", key: "1" })).toEqual(NO_TABS);
+});
 
-    act(() => result.current.openArticle(item("A", "Titre actualisé")));
-    expect(result.current.tabs).toHaveLength(1);
-    expect(result.current.activeTab?.item.title).toBe("Titre actualisé");
-  });
-
-  it("conserve une cible de passage propre à chaque onglet", () => {
-    const { result } = renderHook(() => useBiblioTabs());
-    act(() => result.current.openArticle(item("A"), { key: "A", page: 3, quote: "glace" }));
-    act(() => result.current.openArticle(item("B"), { key: "B", section: "2.4" }));
-
-    expect(result.current.tabs[0].passageTarget).toMatchObject({ key: "A", page: 3 });
-    expect(result.current.tabs[1].passageTarget).toEqual({ key: "B", section: "2.4" });
-    act(() => result.current.setTabPassageTarget("A", { key: "AUTRE", page: 8 }));
-    expect(result.current.tabs[0].passageTarget).toEqual({ key: "A", page: 8 });
-    expect(result.current.tabs[1].passageTarget).toEqual({ key: "B", section: "2.4" });
-  });
-
-  it("préserve la cible lors d'une réouverture ordinaire et l'efface seulement sur null explicite", () => {
-    const { result } = renderHook(() => useBiblioTabs());
-    act(() => result.current.openArticle(item("A"), { key: "A", page: 5 }));
-    const target = result.current.activeTab?.passageTarget;
-
-    act(() => result.current.openArticle(item("A", "Métadonnées neuves")));
-    expect(result.current.activeTab?.passageTarget).toBe(target);
-    expect(result.current.activeTab?.item.title).toBe("Métadonnées neuves");
-
-    act(() => result.current.openArticle(item("A"), null));
-    expect(result.current.activeTab?.passageTarget).toBeNull();
-  });
-
-  it("garde le snapshot d'un article quand il disparaît de la liste filtrée du parent", () => {
-    const article = item("A", "Visible avant filtrage");
-    const { result, rerender } = renderHook(
-      ({ visible }: { visible: ZoteroItem[] }) => ({ tabs: useBiblioTabs(), visible }),
-      { initialProps: { visible: [article] } },
-    );
-    act(() => result.current.tabs.openArticle(result.current.visible[0]));
-
-    rerender({ visible: [] });
-    expect(result.current.visible).toEqual([]);
-    expect(result.current.tabs.activeTab?.item.title).toBe("Visible avant filtrage");
-  });
-
-  it("ferme l'onglet actif vers le voisin droit, puis gauche, puis Bibliothèque", () => {
-    const { result } = renderHook(() => useBiblioTabs());
-    for (const key of ["A", "B", "C"]) act(() => result.current.openArticle(item(key)));
-    act(() => result.current.activateArticle("B"));
-    act(() => result.current.closeArticle("B"));
-    expect(result.current.activeTabKey).toBe("C");
-
-    act(() => result.current.closeArticle("C"));
-    expect(result.current.activeTabKey).toBe("A");
-    act(() => result.current.closeArticle("A"));
-    expect(result.current.activeTabKey).toBeNull();
-    expect(result.current.isLibraryActive).toBe(true);
-  });
-
-  it("fermer un onglet inactif ne change pas l'article actif", () => {
-    const { result } = renderHook(() => useBiblioTabs());
-    for (const key of ["A", "B", "C"]) act(() => result.current.openArticle(item(key)));
-    act(() => result.current.closeArticle("A"));
-    expect(result.current.tabs.map((tab) => tab.key)).toEqual(["B", "C"]);
-    expect(result.current.activeTabKey).toBe("C");
-  });
+it("fermer un autre onglet ne change pas celui qu'on lit", () => {
+  const state = run(open(1), open(2), { type: "close", key: "1" });
+  expect([keys(state), state.active]).toEqual([["2"], "2"]);
+  expect(reduceTabs(state, { type: "activate", key: "inconnu" })).toBe(state);
 });

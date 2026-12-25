@@ -8,11 +8,12 @@ for (const theme of ["dark", "light"]) {
     await expect(page.locator('.biblio-list')).toBeVisible();
     await expect(page.locator('#biblio-library-tab')).toHaveCount(0);
     const title = 'Radiative forcing by light-absorbing particles in snow — a very long title';
-    await page.evaluate(title => window.dispatchEvent(new CustomEvent('zotero-items', { detail: { items: [{
-      key: 'ARTICLE1', title, creators: 'Skiles', year: '2018', publication: '', tags: [],
-      dateAdded: '2026-01-01', hasPdf: true, pdfKey: 'PDF00001', pdfFile: 'paper.pdf', fav: false,
-    }] } })), title);
-    await page.locator('.biblio-main-button').dblclick();
+    await page.evaluate(title => window.dispatchEvent(new CustomEvent('zotero-reply', { detail: {
+      type: 'zoteroLibrary', requestId: 0, revision: 'r1', collections: [], libraries: [{ id: 1, kind: 'user', name: 'Ma bibliothèque' }],
+      items: [{ id: 1, key: 'ARTICLE1', library: 1, type: 'journalArticle', title, authors: ['Skiles'], year: '2018',
+        added: '2026-01-01', modified: '', pdf: { key: 'PDF00001', file: 'paper.pdf' } }],
+    } })), title);
+    await page.locator('.biblio-row').dblclick();
     const active = page.locator('.document-tab-shell[data-active="true"]');
     await expect(active).toHaveCount(3);
     // L'onglet d'un article est posé sur la barre de sa surface : allumé, il a le

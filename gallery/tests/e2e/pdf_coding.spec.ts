@@ -58,7 +58,7 @@ async function selectSpan(page: Page, reader: ReturnType<Page['frameLocator']>, 
   await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, {steps: 8});
   await page.mouse.up();
   await reader.locator('#selPill [aria-label="Autres actions"]').click();
-  await expect(reader.locator('#selPill [role="menuitem"][aria-label="Coder"]')).toBeVisible();
+  await expect(reader.locator('#selPill [role="menuitem"][aria-label="Coder…"]')).toBeVisible();
 }
 
 test('coder une sélection, voir sa bande, garder la proposition de Claude', async ({page}) => {
@@ -68,7 +68,7 @@ test('coder une sélection, voir sa bande, garder la proposition de Claude', asy
 
   // 1. Coder → menu des codes ; Entrée sur un nom absent crée et pose le code
   await selectSpan(page, reader, 0);
-  await reader.locator('#selPill [role="menuitem"][aria-label="Coder"]').click();
+  await reader.locator('#selPill [role="menuitem"][aria-label="Coder…"]').click();
   const menu = reader.locator('#codeMenu');
   await expect(menu).toBeVisible();
   await expect(reader.locator('.pg[data-page="1"] .pdfhl.pdfcode')).not.toHaveCount(0);
@@ -116,7 +116,7 @@ test('coder une sélection, voir sa bande, garder la proposition de Claude', asy
   // 5. Coder puis fermer sans choisir : rien n'est écrit, le voile disparaît
   await page.keyboard.press('Escape');
   await selectSpan(page, reader, 3);
-  await reader.locator('#selPill [role="menuitem"][aria-label="Coder"]').click();
+  await reader.locator('#selPill [role="menuitem"][aria-label="Coder…"]').click();
   await expect(menu).toBeVisible();
   await menu.locator('.cm-search').press('Escape');
   await expect(reader.locator('.pg[data-page="1"] .pdfhl.pdfcode')).toHaveCount(

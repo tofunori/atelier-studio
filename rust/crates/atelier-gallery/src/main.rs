@@ -1,6 +1,9 @@
 mod agent;
 mod bib;
+mod bibadd;
 mod bibcheck;
+mod cited_in;
+mod citing;
 mod codes;
 mod docx;
 mod docx_versions;
@@ -58,7 +61,6 @@ use tokio::{
 };
 use tower_http::trace::TraceLayer;
 use workspace::BoardQueue;
-use zotero::ZoteroCache;
 
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -98,8 +100,6 @@ pub(crate) struct AppState {
     /// Serialize notes/board disk writes ; garde la dernière version écrite
     /// par chaque fenêtre (`writer`), voir `workspace::stale_base`.
     workspace_lock: Arc<Mutex<workspace::WorkspaceWriters>>,
-    /// Zotero readonly copy mtime cache.
-    zotero: Arc<std::sync::Mutex<ZoteroCache>>,
     /// Coquille live `/` (+`/figures_index.html`) rendue au boot depuis le
     /// template bundlé — parité Node serveLiveShell, immune au fichier disque.
     live_shell: Option<Arc<str>>,
@@ -2791,7 +2791,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chrome_sem: Arc::new(Semaphore::new(2)),
         board: Arc::new(Mutex::new(BoardQueue::default())),
         workspace_lock: Arc::new(Mutex::new(workspace::WorkspaceWriters::default())),
-        zotero: Arc::new(std::sync::Mutex::new(ZoteroCache::default())),
         started_at,
         app_version,
         bundle_hash,
@@ -2966,6 +2965,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/bibcheck/ignore", post(bibcheck::ignore))
         .route("/bibcheck/zotero", post(bibcheck::zotero))
+        // Citer depuis la Bibliothèque : l'édition du .tex revient à l'éditeur,
+        // l'entrée du .bib s'écrit ici.
+        .route(
+            "/cite/tex",
+            post(citing::tex).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/cite/copy", post(citing::copy))
+        .route("/cite/in", get(cited_in::get))
         // Phase 5 — notes + whiteboard
         .route("/notes/load", get(workspace::notes_load))
         .route("/notes/save", post(workspace::notes_save))
@@ -2978,9 +2985,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Phase 6 — Zotero
         .route("/zotero-items", get(zotero::zotero_items))
         .route("/zotero-collections", get(zotero::zotero_collections))
-        .route("/zotero-fav", post(zotero::zotero_fav))
         .route("/zotero-reading", get(zotero_reading::get).post(zotero_reading::post))
-        .route("/zotero-add", post(zotero::zotero_add))
+        .route("/pdf-position", get(zotero_reading::position).post(zotero_reading::noter_position))
+        .route("/zotero-annots", get(zotero_reading::annotations))
+        .route("/zotero-reference", post(zotero_reading::citee))
         .route("/zotero/{key}/{fname}", get(zotero::zotero_pdf))
         .route("/kb-pdf/{id}", get(zotero::kb_pdf))
         .route("/ragdoc-draft/{id}/{*asset}", get(zotero::ragdoc_draft_asset))

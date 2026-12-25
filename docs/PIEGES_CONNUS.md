@@ -1579,3 +1579,61 @@ Pour vérifier : `docx_legendes.spec.ts` et `docx_images.spec.ts` (Chromium et W
 - Limites assumées : les cellules d'un TABLEAU non détecté restent des paragraphes d'un ou deux mots (84 sur un article Copernicus de 19 pages) ; `area` et `note` ne sont ni créables ni affichées dans la colonne (elles n'ont qu'une géométrie de page) ; `#readBtn` n'est PAS désactivé quand la lecture du PDF échoue (outil `atelier-pdf` ou PDFium absent) — le bouton reste cliquable et la colonne affiche l'erreur 502.
 - La recherche en mode lecture a le BLOC pour granularité (la colonne n'a pas de spans de mots comme la couche texte des pages) : le compteur « n/m » compte des blocs, pas des occurrences, et le repère est un filet en marge — pas un aplat sur tout le paragraphe.
 - Une sélection à cheval sur deux pages garde la citation complète mais ses rects ne couvrent que la première page.
+
+## Lecteur PDF : passage cité, page laissée, surlignages de Zotero (2026-12-25)
+- **Deux ordres de texte par page.** `pageIndex(n)` suit l'ordre du FICHIER, `textLayer._passageIndex` l'ordre de LECTURE (colonnes), et n'existe que page affichée. Les indices de l'un ne valent rien dans l'autre : `locate(index)` se relit toujours sur les spans du même ordre (`_order`, ou les enfants directs de la couche texte).
+- **Une phrase entière passe avant une phrase coupée.** Un « The » qui finit une page suffisait à lire la phrase comme à cheval sur deux pages, amputée de son premier mot : `findPassage` cherche d'abord dans chacune des deux pages.
+- **Un onglet d'article inactif est en `display:none`** : toutes les pages ont `offsetTop` et `offsetHeight` à 0. Y lire la position donnerait la dernière page, y rétablir la page laissée ne ferait rien : les deux attendent une mise en page visible (`wrap.offsetHeight`).
+- **Un serveur muet n'est pas une position.** Le lecteur s'ouvre alors page 1, mais n'enregistre rien avant un vrai déplacement, sinon la page laissée serait perdue.
+- **pdf.js 6 n'a plus `convertToViewportRectangle`** : passer des points PDF à la page affichée se fait par `viewport.transform` (rotation comprise).
+- **La date d'un fichier relu n'avance qu'après une lecture réussie** (`annotStoreStamp`) : avancée avant, un surlignage posé par Claude pendant une seconde de panne ne s'affichait jamais.
+- `ZOTERO_ANNOTS` reste hors de `PDF_ANNOTS` : tout ce qui enregistre, exporte ou compte lit `PDF_ANNOTS`.
+
+Pour vérifier : `pdf_passage.test.mts`, `pdf_tools.test.mts`, `pdf_annotations.test.mts` et `pdf_zotero.spec.ts`.
+
+## Lecteur PDF : les pages restent en place (2026-12-25)
+- **Un geste ne vide jamais `#pages`.** Zoom, fenêtre et volet passent par `gesture()` : vraie taille à toutes les pages tout de suite (l'ancienne image s'étire avec elles), repeinte à part, puis échange, l'écran d'abord. `renderAll` ne sert qu'à poser un document. Ce qu'une page porte (couche texte, marques, liens, tout enfant de `.pg`) survit au zoom et n'est refait qu'à `pdf-page-text-ready`.
+- **La couche texte garde sa propre échelle** (`TEXT_SCALE`, mise à la taille de la page par `transform`) : `dataset.l/t/r` et `offsetTop` d'un morceau sont dans CETTE échelle, pas en pixels de l'écran. Diviser par la largeur de la couche, ou passer par `getBoundingClientRect`.
+- **Le point tenu se garde pendant tout le geste** (`hold`) : relu à chaque cran, il dérive des arrondis de `scrollTop`. L'ancrage du navigateur (`overflow-anchor`) est coupé, il corrigerait une seconde fois.
+- **La molette ne s'écoute que par `hearWheel`.** Dans un cadre dont la racine porte `overscroll-behavior` (la nôtre, contre le rebond qui décollait la barre), WebKit perd toute molette qui passe par la page (bogue 281300, corrigé en mai 2026 seulement : les Mac et les Linux d'avant l'ont). Sous Linux, un écouteur `wheel` y suffit, même passif ; sur le Mac, un écouteur non passif. `hearWheel` n'écoute que le temps qu'il faut, et la racine se passe de la règle pendant ce temps (`data-wheel`).
+- **Le Mac ne remarque pas qu'une page cesse d'écouter la molette.** WebKit y tient une carte des endroits qui la retiennent, et ne la refait que s'il reste un écouteur (`RenderLayerBacking::maintainsEventRegion`) : ⌘ relâché, elle passait par la page pour toujours, et le lecteur ne défilait plus. `hearWheel` met donc un écouteur passif à la place du dernier (`wheelRests`) et ne rend la règle qu'après 300 ms de silence et deux images : un geste du pavé tactile garde jusqu'au bout le chemin pris à son début. WebKitGTK n'a pas cette carte : seul l'essai du Mac de la CI le voit, dans un cadre.
+- Une peinture abandonnée garde sa file jusqu'à ce que pdf.js rende la main : `requestPage` redemande la page si elle est encore voulue, ou si l'échelle a changé entre-temps.
+- Playwright « ramène à l'écran » un bouton de la barre collante en faisant défiler la page : cliquer à la souris, à sa place, quand l'essai regarde le défilement.
+
+Pour vérifier : `pdf_zoom.test.mts`, `pdf_zoom.spec.ts`, `pdf_performance.spec.ts`.
+
+## Lecteur PDF : choisir du texte (2026-12-25)
+- **L'ordre de lecture vient de `pdf_text.ts`**, qui coupe la page par régions : une gouttière ne vaut que pour la bande qu'elle sépare. Une gouttière unique par page mêlait le résumé pleine largeur aux deux colonnes du dessous, et un tableau à la colonne voisine. `tl._order` et `tl._text` ont les mêmes rangs.
+- **Rien n'est mesuré dans la page pendant qu'on glisse** : les rectangles viennent de `dataset` et de `measureText`. Un `getClientRects` par morceau coûtait jusqu'à 70 ms par mouvement sur une page de références.
+- `pointerdown` a toujours `detail` à 0 : c'est `mousedown`, juste après, qui dit double ou triple clic, à la cadence réglée dans le système. Ne pas annuler `pointerdown` : `mousedown` ne viendrait plus, et les menus ne se fermeraient pas d'un clic dans la page.
+- **Un passage à cheval est une annotation** : `page`, `rects`, et `nextPageRects` pour la page d'après, comme dans Zotero. Tout ce qui dessine passe par `rectsOn(a, n)`, tout ce qui redessine une annotation par `redrawAnnot(a)`, tout ce qui l'écrit par `pageRef(a)` (« p. 3-4 »). La pastille reste sur la première page. L'iPhone montre la première page seulement, et ne réécrit pas l'annotation.
+- **La souris se capture au premier vrai mouvement (4 px), jamais à l'appui** : un `setPointerCapture` dans `pointerdown` envoie le clic à la couche texte, et le lien ou la marque qu'on visait perd le sien.
+- **`user-select` s'écrit deux fois.** WebKit ne connaît que `-webkit-user-select` : sans lui, la sélection du navigateur vivait sous la nôtre et « Copier » prenait la sienne, mots coupés et lignes collées.
+- **Copier passe par l'événement `copy`** : WKWebView refuse d'écrire le presse-papiers hors du geste. `beforecopy` annulé rend « Copier » possible quand la sélection est la nôtre et non celle du navigateur. Du texte choisi dans le volet ou dans une boîte garde la copie du système. Rien de choisi : la touche est annulée, WebKit viderait le presse-papiers sous Linux.
+
+Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`, `pdf_copy.spec.ts`.
+
+## Lecteur PDF : annuler et refaire (2026-12-25)
+- **Une étape naît dans `saveAnnots`**, de l'écart entre la liste et ce que `HISTORY` en connaissait (`pdf_undo.ts`). Rien à faire dans un nouveau geste : changer l'annotation, puis enregistrer. `saveAnnots(false)` pour ce qu'on ne doit pas pouvoir défaire (reprise des commentaires du PDF, réponse dans un fil : le store garde tous les messages, annotation consommée par l'app).
+- **Tout ce qui remplace `PDF_ANNOTS` sans enregistrer appelle `HISTORY.seen`** (chargement, fusion), ou `annotsPutBack()` après un enregistrement refusé. Sinon la prochaine étape porterait le travail d'un autre.
+- **Jamais une ancienne liste** : un champ n'est remis que si sa valeur est encore celle de l'étape, une annotation n'est retirée que si personne n'y a écrit. Une étape sans effet est sautée et oubliée. Le store est relu juste avant.
+- **Une annotation remise sort de `KNOWN_IDS` et de `STORE_CANON`** : connue du lecteur et absente du store, la fusion la croirait retirée ailleurs.
+
+Pour vérifier : `pdf_undo.test.mts`, `pdf_undo.spec.ts`.
+
+## Lecteur PDF : des menus à leur place (2026-12-25)
+- **Un menu de la barre passe par `dropUnder(menu, bouton)`** : tous naissaient au bord gauche de la barre, donc au même endroit. Hauteur bornée à la fenêtre : en étroit, « ⋯ » porte aussi les outils et dépassait l'écran.
+- **La capsule dit de quel côté du passage elle est** (`data-side`, posé par `sel_pill.ts` et par les éditeurs) : ses volets s'ouvrent dessous, ou au-dessus quand elle est au-dessus du passage. `under` garde leur place : sans lui, une capsule juste au-dessus du pied rouvrait ses couleurs sur le passage.
+- **Échap : `escapeCloses`**, en capture et avec `stopImmediatePropagation`. Sinon la même touche ferme le menu, efface le passage et pose l'outil. Le bouton cliqué rend le clavier : focalisé, il prendrait Espace au défilement. Ouvert au clavier, le menu le rend à son bouton.
+
+Pour vérifier : `pdf_menus.spec.ts`.
+
+## Lecteur PDF : liens, retour, recherche, références et plan (2026-12-25)
+- **Les cadres d'un mot se calculent dans la police du PDF.** `getTextContent` ne donne qu'une largeur par morceau : placer les lettres avec une police de remplacement décale de 1 à 3 points. La police embarquée est utilisable dans un canvas sous `item.fontName`, mais seulement une fois la page peinte : ne jamais garder un cadre calculé avant (`pdf_page.ts`, `share`).
+- **Une destination ne tombe pas sur sa ligne.** Elle est 5 à 16 points au-dessus, souvent sur la fin de l'entrée d'avant ; `FitH` ne dit pas la colonne, et les PDF de PLOS ont des hauteurs fausses. Pour une référence, passer par `startsOf` (`pdf_refs.ts`) : marge, ordre des numéros, puis numéro imprimé.
+- **Un nom de destination ne suffit pas** à reconnaître une référence : `Lpone….ref012` ramène de l'entrée au texte. Il faut aussi l'allure d'une entrée ou un titre « References » au-dessus.
+- **La fiche ne montre un article que s'il est sûr** (`atelier-zotero/src/reference.rs`) : DOI, sinon titre entier, premier auteur et année. Assouplir une de ces règles montre un jour le mauvais article.
+- **Rien ne se pose dans `.textLayer`** : son `transform` lui donne une échelle et son propre empilement. Un lien y passe sous les surlignages, un filet y épaissit avec le zoom. D'où `.pdf-links` et `.find-marks`, enfants de `.pg`, retirés avec le texte quand la page s'éloigne (`tend`).
+- **Un bouton de `.doc-foot` ignore `hidden`** (`display:inline-flex`) : écrire la règle `[hidden]` (voir § 13).
+
+Pour vérifier : `pdf_page`, `pdf_links`, `pdf_nav`, `pdf_find`, `pdf_refs` et `pdf_outline` (`.test.mts`), et `pdf_{links,back,find,reference,outline}.spec.ts`.

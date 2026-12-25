@@ -1,60 +1,58 @@
 import { describe, expect, it } from "vitest";
+import { reference } from "../../test/library";
+import { countTags, foldText, highlight, matches, NO_FILTER, passes, queryWords, sortItems, toggleFilter } from "./filter";
 
-import { filterItems, foldText, matchesQuery, sortItems } from "./filter";
-import type { ZoteroItem } from "./types";
+const A = reference(1, { title: "Zèbres et névés", authors: ["Émile Durand"], year: "2001", source: "Journal of Glaciology", added: "2024-01-01" });
+const B = reference(2, { title: "Albedo of <i>bare ice</i>", authors: ["Blanc"], year: "2020", source: "The Cryosphere", doi: "10.5194/tc-14-1", added: "2024-03-01", tags: ["état/lu"] });
+const C = reference(3, { title: "Melt ponds", authors: [], year: "1998", added: "2024-02-01", autoTags: ["Sea ice"] });
+const ids = (items: { id: number }[]) => items.map(({ id }) => id);
+const find = (query: string) => ids([A, B, C].filter((item) => matches(item, queryWords(query))));
 
-function item(partial: Partial<ZoteroItem> & { key: string }): ZoteroItem {
-  return {
-    dateAdded: "", title: "", creators: "", year: "", publication: "",
-    tags: [], hasPdf: false, pdfKey: null, pdfFile: null, citeKey: "", fav: false,
-    ...partial,
-  };
-}
-
-const corpus = [
-  item({ key: "A", title: "Zèbres et névés", creators: "Émile Durand", year: "2001", publication: "Journal of Glaciology", dateAdded: "2024-01-01" }),
-  item({ key: "B", title: "Albedo of ice", creators: "Ana Blanc", year: "2020", publication: "The Cryosphere", dateAdded: "2024-03-01" }),
-  item({ key: "C", title: "Melt ponds", creators: "Zoé Arctique", year: "1998", publication: "Nature", dateAdded: "2024-02-01" }),
-];
-
-describe("tri de la bibliothèque", () => {
-  it("added : le plus récemment ajouté d'abord", () => {
-    expect(sortItems(corpus, "added").map((i) => i.key)).toEqual(["B", "C", "A"]);
-  });
-  it("year : année décroissante", () => {
-    expect(sortItems(corpus, "year").map((i) => i.key)).toEqual(["B", "A", "C"]);
-  });
-  it("author : ordre alphabétique insensible à la casse et aux accents", () => {
-    expect(sortItems(corpus, "author").map((i) => i.key)).toEqual(["B", "A", "C"]);
-  });
-  it("title : ordre alphabétique du titre", () => {
-    expect(sortItems(corpus, "title").map((i) => i.key)).toEqual(["B", "C", "A"]);
-  });
-  it("ne mute pas la liste d'entrée", () => {
-    const before = corpus.map((i) => i.key);
-    sortItems(corpus, "title");
-    expect(corpus.map((i) => i.key)).toEqual(before);
+describe("tri", () => {
+  it.each([["added", [2, 3, 1]], ["year", [2, 1, 3]], ["author", [2, 1, 3]], ["title", [2, 3, 1]]] as const)("%s", (sort, order) => {
+    const items = [A, B, C];
+    expect(ids(sortItems(items, sort))).toEqual(order);
+    expect(ids(items)).toEqual([1, 2, 3]);
   });
 });
 
-describe("recherche locale", () => {
-  it("replie casse et accents", () => {
-    expect(foldText("Névé ÉTÉ")).toBe("neve ete");
+describe("recherche", () => {
+  it("replie la casse, les accents et les ligatures", () => {
+    expect(foldText("Névé ÉTÉ Sørensen œuvre")).toBe("neve ete sorensen oeuvre");
+    expect(foldText("Plain ASCII")).toBe("plain ascii");
   });
-  it("« neves » retrouve « névés » sans aller-retour serveur", () => {
-    expect(matchesQuery(corpus[0], "neves")).toBe(true);
-    expect(matchesQuery(corpus[1], "neves")).toBe(false);
+  it("veut tous les mots, où qu'ils soient", () => {
+    expect(find("neves")).toEqual([1]);
+    expect(find("cryosphere blanc")).toEqual([2]);
+    expect(find("ice durand")).toEqual([]);
+    expect(find("sea ice")).toEqual([3]);
+    expect(find("  ")).toEqual([1, 2, 3]);
   });
-  it("cherche aussi dans auteurs, année et revue", () => {
-    expect(filterItems(corpus, "emile").map((i) => i.key)).toEqual(["A"]);
-    expect(filterItems(corpus, "1998").map((i) => i.key)).toEqual(["C"]);
-    expect(filterItems(corpus, "cryosphere").map((i) => i.key)).toEqual(["B"]);
+  it("prend l'adresse d'un DOI pour le DOI, et des guillemets pour un bloc", () => {
+    expect(find("https://doi.org/10.5194/tc-14-1")).toEqual([2]);
+    expect(find("\"bare ice\"")).toEqual([2]);
+    expect(find("\"ice bare\"")).toEqual([]);
   });
-  it("tous les mots doivent apparaître (ET)", () => {
-    expect(filterItems(corpus, "ice blanc").map((i) => i.key)).toEqual(["B"]);
-    expect(filterItems(corpus, "ice durand")).toEqual([]);
+  it("montre les mots trouvés dans le texte d'origine", () => {
+    expect(highlight("Les Névés fondent", ["neves"])).toEqual([["Les ", false], ["Névés", true], [" fondent", false]]);
+    expect(highlight("œuvre", ["oeuvre"])).toEqual([["œuvre", true]]);
   });
-  it("une requête vide ne filtre rien", () => {
-    expect(filterItems(corpus, "   ")).toHaveLength(3);
+});
+
+describe("filtres", () => {
+  it("« avec PDF » et « sans PDF » s'excluent", () => {
+    const pdf = toggleFilter(NO_FILTER, "pdf");
+    expect([...toggleFilter(pdf, "noPdf")]).toEqual(["noPdf"]);
+    expect([...toggleFilter(pdf, "pdf")]).toEqual([]);
+  });
+  it("s'ajoutent les uns aux autres", () => {
+    const filters = new Set(["unread", "tag:état/lu"] as const);
+    expect(passes(B, filters)).toBe(true);
+    expect(passes({ ...B, read: true }, filters)).toBe(false);
+    expect(passes(C, new Set(["tag:Sea ice"] as const))).toBe(true);
+  });
+  it("compte les étiquettes, une sorte à la fois", () => {
+    expect(countTags([A, B, C], "tags")).toEqual([["état/lu", 1]]);
+    expect(countTags([A, B, C], "autoTags")).toEqual([["Sea ice", 1]]);
   });
 });

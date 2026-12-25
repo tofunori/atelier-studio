@@ -34,4 +34,22 @@ describe("frameVisibility", () => {
     expect(a.post).toHaveBeenCalledTimes(3);
     root.remove();
   });
+
+  it("donne le clavier au PDF montré, sauf si l'on écrit ailleurs", () => {
+    const root = document.createElement("div"), chat = document.createElement("textarea");
+    document.body.append(chat, root);
+    let shown = false;
+    const pdf = frame(root, () => shown), other = frame(root, () => shown);
+    pdf.element.src = "http://127.0.0.1:1/.fig_thumbs/pdf_viewer.html?file=a.pdf";
+    other.element.src = "http://127.0.0.1:1/latex_studio.html";
+    const focus = vi.spyOn(pdf.element, "focus"), others = vi.spyOn(other.element, "focus");
+    const show = (visible: boolean) => { shown = visible; syncFrameVisibility(root); };
+    chat.focus();
+    show(true);
+    expect(focus).not.toHaveBeenCalled();
+    chat.blur();
+    show(false); show(true);
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(others).not.toHaveBeenCalled();
+  });
 });

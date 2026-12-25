@@ -29,6 +29,18 @@ describe("relaySidecarMessage", () => {
     stop();
   });
 
+  it("regroupe les réponses de Zotero, et annonce ses changements à part", () => {
+    const replies = capture("zotero-reply");
+    const changes = capture("zotero-changed");
+    const types = ["zoteroLibrary", "zoteroArticle", "zoteroFind", "zoteroMark", "zoteroFollow"];
+    for (const type of types) relaySidecarMessage({ type, requestId: `q-${type}` });
+    relaySidecarMessage({ type: "zoteroChanged", revision: "r2" });
+    expect(replies.seen.map(({ detail }) => detail.requestId)).toEqual(types.map((type) => `q-${type}`));
+    expect(changes.seen.map(({ detail }) => detail.revision)).toEqual(["r2"]);
+    replies.stop();
+    changes.stop();
+  });
+
   it("façonne le détail quand la surface attend une autre forme", () => {
     const kb = capture("kb-source-added");
     relaySidecarMessage({ type: "kbError", message: "refus" });

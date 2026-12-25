@@ -1,4 +1,5 @@
 import {
+  createCiteHere,
   createLatexAnnotationsController,
   createPdfNoteLayer,
   type PdfNoteLayer,
@@ -764,6 +765,13 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       win.setTimeout(() => editor?.removeLineClass(null, "background", "cm-line-flash"), 2600);
     }, 60);
   };
+  const citeHere = createCiteHere({
+    path: path || "",
+    getEditor: () => editor,
+    isReading: () => Boolean(reader?.isReading()),
+    postToHost: dependencies.postToHost,
+    window: win,
+  });
   win.addEventListener("message", (event) => {
     if (event.source !== win.parent || win.parent === win) return;
     const data = event.data as {type?: string; line?: unknown} | null;
@@ -801,6 +809,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       },
     }) as LatexSurfaceEditor;
     win.cm = editor;
+    if (isTex) citeHere.follow(editor);
     if (isTex) editor.setLinks?.(createReferencePreview({
       path: path || "",
       getEditor: () => editor,

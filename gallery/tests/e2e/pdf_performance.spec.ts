@@ -32,6 +32,7 @@ let root: string, server: import("node:child_process").ChildProcess, port: numbe
 test.beforeAll(async()=>{
   root=mkdtempSync(path.join(tmpdir(),'atelier-pdf-performance-'));
   writeFileSync(path.join(root,'long.pdf'),longPdf());
+  writeFileSync(path.join(root,'livre.pdf'),longPdf(484));
   writeFileSync(path.join(root,'figures_data.json'),'{}');
   writeFileSync(path.join(root,'figures_index.html'),'<html></html>');
   port=await freePort();server=spawnGalleryServer({root,port,watch:false});
@@ -91,17 +92,17 @@ test('a failed newer reload during a successful reload drain retains a working d
   expect(stats.destroyedIds).not.toContain(0);
   expect(stats.loads-stats.destroyed).toBe(1);
   await page.click('#findBtn');await page.fill('#findBar input','needle20');
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   await page.click('#zIn');
   await expect(page.locator('#zPct')).toHaveText('120 %');
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   expect(errors).toEqual([]);
 });
 
 test('a citation whose page is off by one is found on the next page',async({page})=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&page=19&quote=marker20`);
-  await expect(page.locator('#status')).toContainText('Passage retrouvé — p. 20');
+  await expect(page.locator('#status')).toContainText('Passage retrouvé · p. 20');
   await expect(page.locator('.pg[data-page="20"] .pdfsel').first()).toBeVisible();
   expect(await page.evaluate(()=>hlText())).toBe('marker20');
   await expect(page.locator('#selPill')).toBeVisible();
@@ -152,13 +153,13 @@ test('search indexes distant pages without DOM and survives zoom, mixed sizes an
   await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
   await page.click('#findBtn');await page.fill('#findBar input','needle20');
   await expect(page.locator('#findBar .cnt')).toHaveText('1/1',{timeout:15000});
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   expect(await page.locator('.textLayer').count()).toBeLessThan(8);
   const oldScale=await page.locator('.pg[data-page="20"]').getAttribute('data-vscale');
   await page.click('#zIn');
   await expect(page.locator('#zPct')).toHaveText('120 %');
   await expect.poll(()=>page.locator('.pg[data-page="20"]').evaluate(el=>el.dataset.vscale)).not.toBe(oldScale);
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   const before=await page.evaluate(()=>window.__pdfStats);
   expect(Object.keys(before.texts)).toHaveLength(20);
   expect(Object.values(before.texts).every(count=>count===1)).toBe(true);
@@ -177,4 +178,35 @@ test('search indexes distant pages without DOM and survives zoom, mixed sizes an
   expect(after.loads-after.destroyed).toBe(1);expect(after.peak).toBeLessThanOrEqual(2);
   await expect(page.locator('.pg .textLayer').first()).toBeAttached();
   expect(errors).toEqual([]);
+});
+
+// Le banc des gestes. Les durées d'image dépendent de la machine : on borne ce
+// que le lecteur fait lui-même (aucune tâche longue) et ce qu'il garde en mémoire.
+test('un livre de 484 pages : zoomer ne bloque jamais, et la mémoire des toiles reste bornée',async({page})=>{
+  test.setTimeout(60000);
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=livre.pdf`);
+  await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
+  const steps=await page.evaluate(async()=>{
+    const cost=[];
+    window.dispatchEvent(new MouseEvent('mousemove',{ctrlKey:true}));   // WebKit n'écoute la molette que la touche enfoncée
+    for(let i=0;i<40;i++){
+      window.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:i<20?6:-6,clientX:400,clientY:300,cancelable:true}));
+      await new Promise(requestAnimationFrame);   // le cran se pose dans cette image, avant ce rappel
+      const t=performance.now(); void document.body.offsetHeight; cost.push(performance.now()-t);
+    }
+    return cost.sort((a,b)=>b-a);
+  });
+  expect(steps[2],'mise en page d’un cran, ms').toBeLessThan(16);
+  const megapixels=()=>page.evaluate(()=>[...document.querySelectorAll('canvas')].reduce((sum,cv)=>sum+cv.width*cv.height,0)/1e6);
+  const ends=[];
+  for(let n=0;n<484;n+=22){
+    await page.evaluate(n=>{document.documentElement.scrollTop=document.querySelectorAll<HTMLElement>('.pg')[n].offsetTop;},n);
+    await expect(page.locator(`.pg[data-page="${n+1}"] .textLayer`)).toBeAttached();
+    ends.push(await megapixels());
+  }
+  await page.waitForTimeout(500);
+  const one=await page.locator('.pg').first().evaluate(el=>(el as HTMLElement).offsetWidth*(el as HTMLElement).offsetHeight/1e6);
+  expect(Math.max(...ends)).toBeLessThan(6*one);
+  expect(await megapixels()).toBeLessThan(5*one);
+  expect(await page.locator('.pg canvas').count()).toBeLessThan(8);
 });

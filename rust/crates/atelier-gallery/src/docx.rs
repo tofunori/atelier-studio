@@ -714,14 +714,13 @@ pub async fn op(State(state): State<AppState>, headers: HeaderMap, Json(body): J
     }
     let sig = Signature::now(&author);
     let root = state.root.clone();
-    let zotero = state.zotero.clone();
     let mut body = body;
     let job = move || -> Result<Value, (StatusCode, String)> {
         // Citations : les notices sont lues dans Zotero et écrites dans la
         // retouche, que le journal de séance rejoue alors sans Zotero.
         let keys = atelier_docx::cite::keys_to_resolve(&body.op);
         if !keys.is_empty() {
-            let found = crate::zotero::notices(&zotero, &keys).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+            let found = crate::zotero::notices(&keys).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
             atelier_docx::cite::fill(&mut body.op, &found).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.0))?;
         }
         // De même, une figure du projet est lue ici ; une image déposée ou

@@ -9,6 +9,7 @@ description = "Files, Git, terminal PTY, Zotero, local scan (plan 033 Porte 4)"
 atelier-core = { path = "../atelier-core" }
 atelier-integrations = { workspace = true }
 atelier-cite = { workspace = true }
+atelier-zotero = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -27,4 +28,5 @@ fs2 = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
+atelier-zotero = { workspace = true, features = ["essai"] }
 tempfile = { workspace = true }

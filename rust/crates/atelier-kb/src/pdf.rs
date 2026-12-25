@@ -6,6 +6,7 @@ use crate::search::{split_pdf_pages, Page};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const CACHE_VERSION: u32 = 2;
 
@@ -26,6 +27,8 @@ struct CachedPage {
 
 pub struct Extracted {
     pub pages: Vec<Page>,
+    /// Lu dans le cache, sans relancer l'extraction.
+    pub cached: bool,
 }
 
 fn cache_path_for(pdf_path: &Path, cache_dir: &Path) -> PathBuf {
@@ -58,6 +61,7 @@ pub fn extract_pdf_pages(pdf_path: &Path, cache_dir: &Path) -> Result<Extracted,
             if cached.version == CACHE_VERSION && cached.size == size && cached.mtime_ms == mtime {
                 return Ok(Extracted {
                     pages: cached.pages.into_iter().map(|p| Page { page: p.page, text: p.text }).collect(),
+                    cached: true,
                 });
             }
         }
@@ -69,17 +73,26 @@ pub fn extract_pdf_pages(pdf_path: &Path, cache_dir: &Path) -> Result<Extracted,
         return Err("Aucun texte extractible dans ce PDF (OCR requis)".to_string());
     }
 
-    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
     let payload = PdfCache {
         version: CACHE_VERSION,
         size,
         mtime_ms: mtime,
         pages: pages.iter().map(|p| CachedPage { page: p.page, text: p.text.clone() }).collect(),
     };
-    let tmp = cache_dir.join(format!(".{}.{}.tmp", cache_path.file_name().unwrap().to_string_lossy(), std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string(&payload).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &cache_path).map_err(|e| e.to_string())?;
+    // Le texte est là : un cache qui ne s'écrit pas ne le perd pas.
+    if let Err(e) = write_cache(&cache_path, cache_dir, &payload) {
+        eprintln!("[kb] cache de texte non écrit : {e}");
+    }
 
-    Ok(Extracted { pages })
+    Ok(Extracted { pages, cached: false })
+}
+
+/// Le numéro distingue deux lectures du même PDF dans un même processus.
+fn write_cache(cache_path: &Path, cache_dir: &Path, payload: &PdfCache) -> std::io::Result<()> {
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(cache_dir)?;
+    let name = cache_path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = cache_dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&tmp, serde_json::to_string(payload)?)?;
+    std::fs::rename(&tmp, cache_path)
 }

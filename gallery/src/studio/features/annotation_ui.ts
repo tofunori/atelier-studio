@@ -24,12 +24,15 @@ const selectionColors = new WeakMap<Document, string>();
 /** Dessins partagés par la capsule et la barre du lecteur PDF (PDF-07) : la
  *  bulle ronde veut toujours dire « chat », le post-it plié « note ». Grille
  *  24, trait 1,5 ; la barre PDF les rend à 14 px avec un trait de 2,4. */
+const chat = '<path d="M21 12c0 4.5-4 7.8-9 7.8-1.2 0-2.4-.15-3.45-.6L3.75 21l1.5-3.9C3.9 15.75 3 13.95 3 12c0-4.5 4-7.8 9-7.8S21 7.5 21 12z"/>';
 export const annotationIcons = {
   hl: markIcons.hl,
   ul: markIcons.ul,
   st: markIcons.st,
   note: '<path d="M5 4h14v10l-5 5H5zM14 19v-5h5"/>',
-  chat: '<path d="M21 12c0 4.5-4 7.8-9 7.8-1.2 0-2.4-.15-3.45-.6L3.75 21l1.5-3.9C3.9 15.75 3 13.95 3 12c0-4.5 4-7.8 9-7.8S21 7.5 21 12z"/>',
+  chat,
+  ask: chat + '<path d="M9.7 9.8a2.3 2.3 0 1 1 3.3 2c-.6.3-1 .8-1 1.4v.4M12 16.3v.1"/>',
+  code: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>',
 } as const;
@@ -150,6 +153,8 @@ export function createNoteEditor(host: HTMLElement, options: {
     input.disabled=value;host.querySelectorAll("button").forEach(button=>button.disabled=value);
   }};
 }
+/** Une rangée de « ⋯ » : `sep` ouvre un groupe, `keys` se lit à droite. */
+export type SelectionRow = {label: string; icon: string; act: string; keys?: string; sep?: boolean; run(): void};
 /** La capsule d'une sélection : surligner ▾, annoter, et « ⋯ » pour le reste
  *  (souligner, barrer, coder, question rapide, joindre le passage seul). Une
  *  surface qui ne garde rien (noyau) montre directement ses gestes de chat. */
@@ -158,6 +163,8 @@ export function createSelectionActions(host: HTMLElement, options: {
   onHighlight?(color: string): void; highlightColor?: string; colors?: readonly AnnotationColor[];
   /** Souligner / barrer (éditeur .docx). */
   onMark?(kind: "ul" | "st"): void; marks?: readonly ("ul" | "st")[];
+  /** Les rangées de « ⋯ » quand la page a les siennes (lecteur PDF). */
+  rows?: readonly SelectionRow[];
 }) {
   host.classList.add("atelier-selection");host.replaceChildren();
   const doc=host.ownerDocument;
@@ -168,15 +175,19 @@ export function createSelectionActions(host: HTMLElement, options: {
     button.onmousedown=e=>e.preventDefault();button.onclick=e=>{e.stopPropagation();action();};host.appendChild(button);return button;
   };
   /** Un volet de la capsule (teintes, « ⋯ ») : ouvert au clic, fermé par Échap,
-   *  un choix ou la perte du clavier ; toujours entier dans la fenêtre. */
+   *  un choix ou la perte du clavier ; toujours entier dans la fenêtre. Il naît
+   *  dessous, ou au-dessus quand la capsule est elle-même au-dessus du passage
+   *  (`data-side="top"`, posé par qui la place) : jamais sur ce qu'on a choisi. */
   const flyout=(group:HTMLElement,toggle:HTMLButtonElement,panel:HTMLElement)=>{
     // Le clavier peut être resté dans le texte (Safari ne le donne pas à un
     // bouton cliqué) : ouvert, le volet écoute toute la page.
+    let byKeys=false;
     const away=(event:Event)=>{if(!group.contains(event.target as Node))close();};
     const escape=(event:KeyboardEvent)=>{
       if(event.key!=="Escape")return;
       event.preventDefault();event.stopPropagation();
-      if(group.contains(doc.activeElement))toggle.focus();
+      const active=doc.activeElement as HTMLElement;
+      if(group.contains(active)){if(byKeys)toggle.focus();else active.blur();}   // le clavier revient d'où il venait
       close();
     };
     const close=()=>{
@@ -187,14 +198,15 @@ export function createSelectionActions(host: HTMLElement, options: {
     toggle.onclick=event=>{
       event.stopPropagation();
       if(!panel.hidden){close();return;}
+      byKeys=event.detail===0;
       panel.hidden=false;toggle.setAttribute("aria-expanded","true");
       doc.addEventListener("pointerdown",away,true);doc.addEventListener("keydown",escape,true);
       panel.style.top="";panel.style.bottom="";panel.style.translate="0px 0";
-      const rect=panel.getBoundingClientRect(), width=doc.documentElement.clientWidth;
+      const rect=panel.getBoundingClientRect(), width=doc.documentElement.clientWidth, height=doc.defaultView?.innerHeight || Infinity;
+      const under=rect.bottom<=height-8, over=group.getBoundingClientRect().top-rect.height-8>=8;
       panel.style.translate=`${Math.max(0,8-rect.left)-Math.max(0,rect.right-width+8)}px 0`;
-      if(rect.top<8){panel.style.bottom="auto";panel.style.top="calc(100% + 8px)";}
-      else if(rect.bottom>(doc.defaultView?.innerHeight || Infinity)-8){panel.style.top="auto";panel.style.bottom="calc(100% + 8px)";}
-      if(event.detail===0)panel.querySelector("button")?.focus();
+      if(over&&(!under||toggle.closest<HTMLElement>("[data-side]")?.dataset.side==="top")){panel.style.top="auto";panel.style.bottom="calc(100% + 8px)";}
+      if(byKeys)panel.querySelector("button")?.focus();
     };
     group.addEventListener("keydown",event=>{
       if(panel.hidden)return;
@@ -231,12 +243,10 @@ export function createSelectionActions(host: HTMLElement, options: {
     group.append(mark,toggle,palette);host.append(group);paint();
   }
   if(options.onAnnotate) add(noteWords.annotate,icon24(annotationIcons.note),options.onAnnotate,"atelier-capsule","annotate");
-  const code='<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.2"/>';
-  const ask=annotationIcons.chat+'<path d="M9.7 9.8a2.3 2.3 0 1 1 3.3 2c-.6.3-1 .8-1 1.4v.4M12 16.3v.1"/>';
-  const rest: {label: string; icon: string; act: string; run(): void}[] = [];
+  const rest: SelectionRow[] = [...options.rows || []];
   if(options.onMark) for(const kind of options.marks || ["ul"] as const) rest.push({label:markLabels[kind],icon:markIcons[kind],act:kind,run:()=>options.onMark?.(kind)});
-  if(options.onCode) rest.push({label:"Coder",icon:code,act:"code",run:options.onCode});
-  if(options.onAsk) rest.push({label:"Question rapide",icon:ask,act:"ask",run:options.onAsk});
+  if(options.onCode) rest.push({label:"Coder",icon:annotationIcons.code,act:"code",run:options.onCode});
+  if(options.onAsk) rest.push({label:"Question rapide",icon:annotationIcons.ask,act:"ask",run:options.onAsk});
   if(options.onAdd) rest.push({label:noteWords.chat,icon:annotationIcons.chat,act:"add",run:options.onAdd});
   if(!options.onAnnotate && !options.onHighlight) {
     for(const item of rest.reverse()) add(item.label,icon24(item.icon),item.run,"atelier-capsule",item.act);
@@ -252,8 +262,10 @@ export function createSelectionActions(host: HTMLElement, options: {
   const menu=doc.createElement("div");menu.className="atelier-more-menu";menu.setAttribute("role","menu");
   const close=flyout(group,more,menu);
   for(const item of rest){
-    const row=add(item.label,icon24(item.icon)+"<span>"+item.label+"</span>",()=>{close();item.run();},"atelier-more-row",item.act);
-    row.setAttribute("role","menuitem");row.removeAttribute("title");menu.append(row);
+    const row=add(item.label,icon24(item.icon)+"<span>"+item.label+"</span>"+(item.keys?"<kbd data-keys>"+item.keys+"</kbd>":""),()=>{close();item.run();},"atelier-more-row",item.act);
+    row.setAttribute("role","menuitem");row.removeAttribute("title");
+    if(item.sep)menu.append(Object.assign(doc.createElement("hr"),{className:"atelier-more-sep"}));
+    menu.append(row);
   }
   group.append(more,menu);host.append(group);
 }

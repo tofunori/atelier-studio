@@ -13,14 +13,16 @@ surlignages **faits par Claude** (jamais ceux de Thierry). Deux autres,
 - `~/Library/Application Support/atelier-studio/pdf_annots.json`
   (`$ATELIER_APP_DIR`), relu à chaque appel : une annotation posée dans Atelier
   est visible tout de suite, sans relance.
-- `~/Zotero/zotero.sqlite` (`$ATELIER_ZOTERO_DIR`), lu sur une copie dans le
-  dossier temporaire : titre, auteurs et année de chaque article, et les
-  annotations faites dans Zotero (lecteur Zotero, iPad, iPhone via Atelier).
+- `~/Zotero/zotero.sqlite` (`$ATELIER_ZOTERO_DIR`), lu par la bibliothèque
+  commune de l'app (crate `atelier-zotero`) sur la copie qu'elle garde dans
+  `zotero-copie/` du dossier d'Atelier, refaite seulement quand la base change :
+  titre, auteurs et année de chaque article, et les annotations faites dans
+  Zotero (lecteur Zotero, iPad, iPhone via Atelier).
 
-La « Note » d'une annotation est le champ du haut de la bulle d'annotation
-(`memo` dans le JSON), jamais envoyé au chat. Le texte du champ du chat
-(`note`) n'est **pas** exposé, sauf pour une note libre posée sur la page
-(`kind: "note"`), qui est une note par nature. Pour Zotero, la note est le
+La « Note » d'un surlignage, d'un souligné ou d'un barré est son champ `memo`,
+jamais envoyé au chat ; leur champ `note`, celui du chat, n'est **pas** exposé.
+Un passage annoté (`kind: "comment"`), une note libre (`"note"`) et une zone
+(`"area"`) n'ont que `note` : c'est leur note. Pour Zotero, la note est le
 commentaire de l'annotation.
 
 Non lus : les stores par projet (`.fig_thumbs/pdf_annots.json`). Seules

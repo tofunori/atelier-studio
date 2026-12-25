@@ -12,7 +12,9 @@ const menuCode = html.slice(html.indexOf('let annotationEditor = null;'), html.i
 // saveAnnots retient la forme canonique de ce qu'il a écrit (STORE_CANON) :
 // il lui faut canonAnnot, chargé avec lui
 const saveCode = html.slice(html.indexOf('function canonAnnot('), html.indexOf('function applyStoreAnnots('))
-  + html.slice(html.indexOf('function saveAnnots(){'), html.indexOf('function drawAnnots'));
+  + html.slice(html.indexOf('function saveAnnots('), html.indexOf('function drawAnnots'));
+/** L'historique de ⌘Z, essayé à part (pdf_undo.test.mts). */
+const noHistory = {HISTORY: {record: () => null, seen() {}}, offerUndo() {}};
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {}) {
@@ -24,7 +26,7 @@ function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {
     annotPop: win.document.getElementById('annotPop'), HL_COLORS: ['rgba(255,213,74,.40)'],
     saveAnnots: async () => { writes.push(JSON.parse(JSON.stringify(win.annotation))); return saved; },
     drawAnnots: (..._args) => {}, sendAnnot: async (a, fail, rel, fromEditor, direct) => { sends.push({...JSON.parse(JSON.stringify(a)), ...(direct ? {direct} : {})}); return true; },
-    copyWithCitation: (..._args) => {}, annPane: {refresh(..._args){}},
+    copyWithCitation: (..._args) => {}, annotsPutBack: () => {}, annPane: {refresh(..._args){}},
     CODEBOOK: [], codeById: (_id) => undefined, codeIds: (a, key) => Array.isArray(a[key]) ? a[key] : [],
     noteNumber: (a) => a.number || 1, normalizeHighlightColor: (c) => c, redrawAllAnnots: () => {},
   });
@@ -83,7 +85,7 @@ test('clicking away saves the note without sending it; Shift+Enter is available 
 
 test('annotation writes are serialized snapshots, HTTP errors are not success', async () => {
   const calls=[];let release;const statuses: string[]=[];
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',
     KNOWN_IDS:new Set(['seen']),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,retries:0,STORE_CANON:new Map(),ANNOTS_SAVE_FAILED_MSG:'Annotation non enregistrée',ANNOTS_SAVED_AGAIN_MSG:'Annotations enregistrées.',
@@ -111,7 +113,7 @@ test('annotation writes are serialized snapshots, HTTP errors are not success', 
 
 test('only an unreachable server lets the watcher retry a failed save at once', async () => {
   let mode='down';
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',
     KNOWN_IDS:new Set(),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',STORE_CANON:new Map(),
@@ -137,7 +139,7 @@ test('only an unreachable server lets the watcher retry a failed save at once', 
 test('a store change is merged without losing local work', () => {
   const code=html.slice(html.indexOf('function canonAnnot('),html.indexOf('async function syncAnnotsFromStore('));
   const edited={id:'known-edited',page:1,memo:'old',text:'x'};
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     STORE_CANON:new Map(),
     KNOWN_IDS:new Set(['known-edited','known-kept','deleted-elsewhere','deleted-here']),
     PDF_ANNOTS:[edited,{id:'known-kept',page:1,rects:[[0.1,0.2,0.3,0.01]]},{id:'deleted-elsewhere'},
@@ -163,10 +165,10 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   // (panneau de l'app, MCP) change le store ; la fusion ne doit pas ramener
   // la note locale à la version du disque
   const code=html.slice(html.indexOf('function canonAnnot('),html.indexOf('async function annotStoreStamp('))
-    + html.slice(html.indexOf('function saveAnnots(){'),html.indexOf('function drawAnnots'));
+    + html.slice(html.indexOf('function saveAnnots('),html.indexOf('function drawAnnots'));
   let disk=[{id:'a',page:1,note:'ancienne'},{id:'c',page:1,note:'retirée ailleurs'}];
   let refuse=1;const sent: string[][]=[];
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),
     ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},annPane:{refresh(){}},
@@ -200,6 +202,28 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   assert.deepEqual(Array.from(context.PDF_ANNOTS,(a: {note: string})=>a.note),['reprise ailleurs','autre']);
 });
 
+test('chaque changement venu d’ailleurs arrive, pas seulement le premier ; un nombre relu au dernier chiffre près n’en est pas un', async () => {
+  // le serveur relit 0.09523817523300117 et rend 0.09523817523300115 : même marque
+  const code=html.slice(html.indexOf('function canonAnnot('),html.indexOf('async function annotStoreStamp('));
+  const mark=(x: number,more={})=>({id:'a',page:1,kind:'hl',rects:[[x,0.025283535378731153,0.2,0.010508247870861985]],...more});
+  let disk: unknown[]=[mark(0.09523817523300117)];const seen: boolean[]=[];
+  const context=vm.createContext({HISTORY:{seen(list: unknown[],mine:(a: unknown)=>boolean){seen.push(list.some(mine));}},
+    ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,KNOWN_IDS:new Set(['a']),STORE_CANON:new Map(),
+    fetch:async ()=>({ok:true,json:async()=>({annots:disk})})});
+  vm.runInContext(code,context);
+  context.PDF_ANNOTS=JSON.parse(JSON.stringify(disk));
+  context.STORE_CANON.set('a',context.canonAnnot(context.PDF_ANNOTS[0]));
+  const arrives=async (list: unknown[])=>{disk=list;return context.syncAnnotsFromStore();};
+  assert.equal(await arrives([mark(0.09523817523300115)]),false,'rien à redessiner');
+  assert.equal(await arrives([mark(0.09523817523300115,{note:'de Claude'})]),true);
+  assert.equal(await arrives([mark(0.09523817523300115,{note:'de Claude, corrigée'})]),true);
+  assert.equal(context.PDF_ANNOTS[0].note,'de Claude, corrigée');
+  assert.deepEqual(seen,[false,false,false],'rien de tout cela n’a été fait ici : ⌘Z n’y touche pas');
+  // retirée ailleurs après avoir changé : elle s'en va, et n'est pas renvoyée
+  assert.equal(await arrives([]),true);
+  assert.equal(context.PDF_ANNOTS.length,0);
+});
+
  test('an existing saved note can be explicitly added again, including after a prior failure', async () => {
   const m=menu(true, 'Previously saved');
   m.root.querySelector('.note-chat').click();await tick();
@@ -209,6 +233,7 @@ test('a local edit whose save failed survives a store change made elsewhere', as
 test('a comment draws a margin pin and a tinted passage (variant B)', () => {
  const dom=new JSDOM('<div id="page"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'n1',page:1,kind:'comment',number:7,rects:[[.2,.3,.4,.02]],note:'A question'}];
  let opened=null;win.annotMenu=(a)=>{opened=a.id;};
  vm.runInContext(sharedUI,dom.getInternalVMContext());
@@ -228,14 +253,14 @@ test('a comment draws a margin pin and a tinted passage (variant B)', () => {
  assert.ok(marker.classList.contains('atelier-note-pin'));
  // dans la marge gauche, jamais hors de la feuille ; centré sur la ligne
  assert.match(marker.style.left,/^max\(12px, (calc\()?12% - 18px\)?\)$/);
- assert.equal(marker.style.top,'310px');
+ assert.equal(marker.style.top,'31%');
  marker.click();assert.equal(opened,'n1');
  win.drawAnnots(page,1);assert.equal(page.querySelectorAll('.pdfcomment').length,1);
  assert.equal(page.querySelectorAll('.pdfcomment-line').length,1);
  win.PDF_ANNOTS.push({...win.PDF_ANNOTS[0],id:'n2',number:8});win.drawAnnots(page,1);
  const markers=[...page.querySelectorAll('.pdfcomment')];
  assert.deepEqual(markers.map(m=>m.textContent),['1','2']);
- assert.ok(parseFloat(markers[1].style.top)-parseFloat(markers[0].style.top)>=24);
+ assert.ok(parseFloat(markers[1].style.top)-parseFloat(markers[0].style.top)>2.39);   // 24 px sur une page de 1000
  // passage de la moitié droite : marge droite
  win.PDF_ANNOTS=[{id:'r1',page:1,kind:'comment',rects:[[.6,.5,.3,.02]],note:'droite'}];win.drawAnnots(page,1);
  assert.match(page.querySelector('.pdfcomment').style.left,/^min\((calc\()?100% - 12px\)?, (calc\()?88% \+ 18px\)?\)$/);
@@ -325,18 +350,17 @@ test('failed deletion restores the annotation and keeps the draft available for 
 
 test('color selection marks text directly; only Annoter opens the editor', () => {
  const dom=new JSDOM('<div class="pg" data-page="1"><span>Passage</span></div>',{runScripts:'outside-only'});
- const win=dom.window, page=win.document.querySelector('.pg'), span=page.querySelector('span');
+ const win=dom.window, page=win.document.querySelector('.pg');
  page.getBoundingClientRect=()=>({left:0,top:0,width:600,height:1000});
  const opened: any[]=[];
  Object.assign(win,{ANNOTS_LOADED:true,PDF_ANNOTS:[],HL_COLORS:['yellow'],
-   selectionModel:()=>({spans:[span],segments:[{index:0,text:'Passage'}]}),
-   selectionClientRects:()=>[{span,rect:{left:100,top:200,width:150,height:20}}],
-   drawAnnots(..._args){},saveAnnots(..._args){},clearHl(..._args){},selHide(..._args){},annotMenu:(a)=>opened.push(a.kind)});
+   selectionModel:()=>({text:'Passage'}),
+   selectionParts:()=>[{pg:page,page:1,rects:[[1/6,.2,.25,.02]]}],
+   redrawAnnot(..._args){},saveAnnots(..._args){},clearHl(..._args){},selHide(..._args){},annotMenu:(a)=>opened.push(a.kind)});
  vm.runInContext(pdfSelection,dom.getInternalVMContext());
  vm.runInContext(html.slice(html.indexOf('function normalizeHighlightColor('),html.indexOf('// PDF marks live')),dom.getInternalVMContext());
  win.addHighlightFromSel('hl','blue');
  assert.equal(win.PDF_ANNOTS.length,1);assert.deepEqual(opened,[]);
- // rect normalisé (page 600×1000) : 100/600, 200/1000, 150/600, 20/1000
  assert.equal(JSON.stringify(win.PDF_ANNOTS[0].rects.map((r)=>r.map((v)=>+v.toFixed(4)))),"[[0.1667,0.2,0.25,0.02]]");
  assert.equal(win.PDF_ANNOTS[0].color,'rgba(120,170,255,.40)');
  win.addHighlightFromSel('comment','yellow');
@@ -364,7 +388,7 @@ test('PDF selection routes the shared highlight action to the persistent mark pa
  Object.assign(win,{rel:'paper.pdf',selPage:3,hlText:()=> 'Selected passage',
    addHighlightFromSel:(kind,color)=>calls.push([kind,color]),
    SelPill:{attach:(opts)=>{options=opts;return{hide(..._args){}};}},
-   AtelierAnnotationUI:{createSelectionActions:(_host,opts)=>{actions=opts;}}});
+   AtelierAnnotationUI:{annotationIcons:{},noteWords:{},createSelectionActions:(_host,opts)=>{actions=opts;}}});
  vm.runInContext(html.slice(html.indexOf('const selPill ='),html.indexOf('function selPillShow(')),dom.getInternalVMContext());
  options.embedExtras(win.document.querySelector('.go'));
  assert.equal(typeof actions.onHighlight,'function');
@@ -593,9 +617,23 @@ test('the bubble of a struck-through passage offers the three mark styles', asyn
   assert.equal(m.win.annotation.kind,'hl');assert.equal(redraws.length,1);m.close();
 });
 
+test('a passage over two pages is one annotation, drawn on both, with a single margin pin', () => {
+ const dom=new JSDOM('<div class="pg" data-page="1"></div><div class="pg" data-page="2"></div><div class="pg" data-page="3"></div>',{runScripts:'outside-only'}),win=dom.window;
+ const a={id:'x',page:1,kind:'hl',color:'rgba(255,213,74,.4)',memo:'à relire',text:'passage',rects:[[.1,.9,.5,.02]],nextPageRects:[[.1,.1,.5,.02],[.1,.13,.2,.02]]},pins: any[]=[];
+ vm.runInContext(sharedUI,dom.getInternalVMContext());
+ Object.assign(win,{PDF_ANNOTS:[a],ZOTERO_ANNOTS:[],CODEBOOK:[],drawCodeStripes(..._args){},isAgentAnnot:()=>false,eraseMark:false,annotMenu(){},
+   normalizeHighlightColor:(c)=>c,AtelierPdfSelection:{mergeLineRects:(r)=>r}});
+ vm.runInContext(html.slice(html.indexOf('function drawAnnots('),html.indexOf('const HL_COLORS =')),dom.getInternalVMContext());
+ win.placeNotePins=(_pg,n,list)=>pins.push([n,list.length]);
+ win.redrawAnnot(a);
+ assert.deepEqual([1,2,3].map(n=>win.document.querySelectorAll('.pg[data-page="'+n+'"] .pdfhl[data-aid="x"]').length),[1,2,0]);
+ assert.deepEqual(pins,[[1,1],[2,0]]);win.close();
+});
+
 test('free note pins, stamps and text boxes are drawn on the page', () => {
  const dom=new JSDOM('<div id="page" class="pg" data-page="1"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'n1',page:1,kind:'note',pin:[.3,.4],note:'Idée'},
    {id:'s1',page:1,kind:'stamp',stamp:'cite',style:'pastille',pin:[.04,.5],text:'line'},
    {id:'s2',page:1,kind:'stamp',stamp:'no',style:'encre',scale:1.5,pin:[.5,.6]},
@@ -627,6 +665,7 @@ test('free note pins, stamps and text boxes are drawn on the page', () => {
 test('the eraser removes a free note or a stamp instead of opening it', () => {
  const dom=new JSDOM('<div id="page" class="pg" data-page="1"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'n1',page:1,kind:'note',pin:[.3,.4]},{id:'s1',page:1,kind:'stamp',stamp:'ok',pin:[.04,.5]}];
  const removed=[];win.removeAnnot=(a)=>removed.push(a.id);win.annotMenu=()=>{throw new Error('opened');};
  win.eraseMark=true;
@@ -644,6 +683,7 @@ test('the eraser removes a free note or a stamp instead of opening it', () => {
 test('a highlight with a personal note draws a numbered margin pin that opens the bubble', () => {
  const dom=new JSDOM('<div id="page"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'h1',page:1,kind:'hl',rects:[[.1,.2,.3,.02],[.1,.23,.5,.02]],memo:'Pour la discussion',color:'rgba(120,170,255,.40)'},
    {id:'h2',page:1,kind:'hl',rects:[[.1,.5,.3,.02]]}];
  win.normalizeHighlightColor=(c)=>c;
@@ -669,8 +709,8 @@ function pane(annots: Record<string, unknown>[], codebook: Record<string, unknow
   const win = dom.window;
   const saves = [], draws: number[] = [];
   Object.assign(win, {
-    PDF_ANNOTS: annots, HL_COLORS: ['rgba(255,213,74,.40)'], normalizeHighlightColor: (c) => c,
-    MEMO_ICON: '<svg></svg>', areaDataUrl: () => null, citeRefFor: (r) => r, citeRef: () => 'doc',
+    PDF_ANNOTS: annots, ZOTERO_ANNOTS: [], HL_COLORS: ['rgba(255,213,74,.40)'], normalizeHighlightColor: (c) => c,
+    MEMO_ICON: '<svg></svg>', areaDataUrl: () => null, citeRefFor: (r) => r, pageRef: (a) => 'p. ' + a.page, citeRef: () => 'doc',
     sendAnnot: (..._args) => {}, copyWithCitation: (..._args) => {}, removeAnnot: (..._args) => {},
     saveAnnots: () => { saves.push(JSON.parse(JSON.stringify(win.PDF_ANNOTS))); win.annPane.refresh(); },
     drawAnnots: () => { draws.push(1); }, drawReadingAnnots: (..._args) => {},
@@ -827,4 +867,60 @@ test('removing an agent note drops all its page parts in one save', async () => 
   assert.deepEqual(m.win.PDF_ANNOTS.map((a: {id: string}) => a.id), ['own']);
   assert.equal(m.root.style.display, 'none');
   m.close();
+});
+
+// ---- surlignages faits dans Zotero (2026-12-25) -----------------------------
+const fromZotero = [
+  {id:'ZH',from:'zotero',page:1,kind:'hl',text:'Glaciers darken',note:'À citer',color:'rgba(255,102,102,.40)',tint:3,rects:[[.1,.2,.3,.02]]},
+  {id:'ZU',from:'zotero',page:1,kind:'ul',text:'Snow melts',note:'',color:'rgba(46,168,229,.40)',tint:2,rects:[[.1,.6,.3,.02]]},
+  {id:'ZN',from:'zotero',page:1,kind:'note',text:'',note:'Voir la figure',color:'rgba(95,178,54,.40)',tint:1,pin:[.8,.4]},
+  {id:'ZA',from:'zotero',page:1,kind:'area',text:'',note:'',color:'rgba(162,138,229,.40)',tint:5,rects:[[.1,.7,.3,.1]]},
+  {id:'ZS',from:'zotero',page:1,kind:'hl',text:'cut in two',note:'',color:'rgba(255,212,0,.40)',tint:0,rects:[[.1,.9,.3,.02]]},
+  {id:'ZS',from:'zotero',page:2,kind:'hl',text:'cut in two',note:'',color:'rgba(255,212,0,.40)',tint:0,rects:[[.1,.05,.3,.02]]},
+];
+
+test('Zotero marks are drawn under Atelier marks, in their colour, and open a card to read', () => {
+ const dom=new JSDOM('<div id="page" class="pg" data-page="1"></div>',{runScripts:'outside-only'});
+ const win=dom.window, opened: string[]=[], said: string[]=[];
+ Object.assign(win,{ZOTERO_ANNOTS:fromZotero,PDF_ANNOTS:[{id:'mine',page:1,kind:'hl',rects:[[.1,.2,.3,.02]],memo:'Ma note'}],eraseMark:false,
+   normalizeHighlightColor:(c)=>c,drawCodeStripes(..._args){},annotMenu:()=>opened.push('editor'),zoteroCard:(a)=>opened.push(a.id),notify:(text)=>said.push(text)});
+ vm.runInContext(sharedUI,dom.getInternalVMContext());vm.runInContext(pdfSelection,dom.getInternalVMContext());
+ vm.runInContext(html.slice(html.indexOf('function drawAnnots('),html.indexOf('const HL_COLORS =')),dom.getInternalVMContext());
+ const page=win.document.getElementById('page');
+ win.drawAnnots(page,1);win.drawAnnots(page,1);
+ const ids=[...page.querySelectorAll<HTMLElement>('.pdfhl')].map(el=>el.dataset.aid);
+ assert.deepEqual(ids,['ZH','ZU','ZS','mine'],'dessinés une fois, ceux d\'Atelier par-dessus');
+ const mark=(id)=>page.querySelector<HTMLElement>('[data-aid="'+id+'"]');
+ assert.match(mark('ZH').style.background,/255, 102, 102/);
+ assert.equal(mark('ZU').style.background,'');assert.match(mark('ZU').style.borderBottom,/46, ?168, ?229/);
+ assert.ok(mark('ZN').matches('button.pdfnote'));assert.ok(mark('ZA').matches('.pdfarea'));
+ // la pastille de marge dit « Z » ; les numéros d'Atelier ne bougent pas
+ assert.deepEqual([...page.querySelectorAll('.atelier-note-pin')].map(pin=>pin.textContent).sort(),['1','Z']);
+ for(const id of ['ZH','ZN','ZA']) mark(id).click();
+ assert.deepEqual(opened,['ZH','ZN','ZA'],'jamais l\'éditeur');
+ win.eraseMark=true;mark('ZH').click();
+ assert.equal(opened.length,3);assert.match(said[0],/s’efface dans Zotero/);
+ dom.window.close();
+});
+
+test('the pane lists Zotero marks in place, read-only, and never saves them', () => {
+  const p = pane([{id:'mine',page:1,kind:'hl',color:'rgba(255,213,74,.40)',text:'Mine',rects:[[.1,.3,.3,.02]]}]);
+  p.win.ZOTERO_ANNOTS = fromZotero; p.win.annPane.refresh();
+  const rows = [...p.list.querySelectorAll('.it')];
+  assert.deepEqual(rows.map(row => row.querySelector('.src')?.textContent || 'Atelier'), ['Zotero','Atelier','Zotero','Zotero','Zotero','Zotero']);
+  assert.equal(rows[0].querySelector('.note').textContent, 'À citer');
+  const actions = (row) => [...row.querySelectorAll('.act')].map(button => button.title);
+  assert.deepEqual(actions(rows[0]), ['Envoyer au chat', 'Copier la citation et sa référence']);
+  assert.equal(actions(rows[1]).length, 4);
+  assert.equal(p.win.document.querySelector('#annPane .cn').textContent, '6');
+  assert.deepEqual(p.win.PDF_ANNOTS.map(a => a.id), ['mine']); assert.equal(p.saves.length, 0);
+  p.close();
+});
+
+test('Zotero marks live outside the list that is saved, exported and counted', () => {
+  const save = html.slice(html.indexOf('function saveAnnots('), html.indexOf('function drawAnnots'));
+  const exported = html.slice(html.indexOf('function copyAnnotationsMarkdown(){'), html.indexOf('const annotPop ='));
+  assert.doesNotMatch(save, /ZOTERO_ANNOTS/);
+  assert.match(exported, /annotationsMarkdown\(PDF_ANNOTS,/);
+  assert.doesNotMatch(html, /PDF_ANNOTS\s*=\s*[^;]*ZOTERO_ANNOTS|PDF_ANNOTS\.push\([^;]*ZOTERO/);
 });

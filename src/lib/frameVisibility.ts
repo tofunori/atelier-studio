@@ -12,6 +12,14 @@ function frameIsVisible(frame: HTMLIFrameElement): boolean {
   return frame.getClientRects().length > 0;
 }
 
+/** Un PDF qu'on vient de montrer prend le clavier : espace, page et ⌘F marchent sans
+ *  y cliquer. Jamais quand on écrit ailleurs ou qu'on parcourt l'app au clavier. */
+function takeKeyboard(frame: HTMLIFrameElement): void {
+  if (!frame.src.includes("/pdf_viewer.html")) return;
+  if (document.activeElement?.matches("input, textarea, select, iframe, [contenteditable]:not([contenteditable=false]), :focus-visible")) return;
+  frame.focus();
+}
+
 /** Poste l'état de chaque iframe d'atelier sous `root`, seulement s'il a changé. */
 export function syncFrameVisibility(root: ParentNode | null | undefined): void {
   if (!root) return;
@@ -20,6 +28,7 @@ export function syncFrameVisibility(root: ParentNode | null | undefined): void {
     if (lastSent.get(frame) === visible) continue;
     lastSent.set(frame, visible);
     frame.contentWindow?.postMessage({ type: "atelier-tab-visibility", visible }, "*");
+    if (visible) takeKeyboard(frame);
   }
 }
 

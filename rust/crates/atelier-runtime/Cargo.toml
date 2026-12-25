@@ -10,6 +10,7 @@ atelier-integrations = { workspace = true }
 atelier-protocol = { workspace = true }
 atelier-store = { workspace = true }
 atelier-workspace = { workspace = true }
+atelier-zotero = { workspace = true }
 atelier-harness = { workspace = true }
 atelier-providers = { workspace = true }
 atelier-kb = { workspace = true }
@@ -49,6 +50,7 @@ resvg = "0.48"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
+atelier-zotero = { workspace = true, features = ["essai"] }
 tokio = { workspace = true, features = ["test-util"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 png = "0.17"

@@ -20,6 +20,10 @@ declare global {
   var __committedReload: InjectedTestValue;
   var __dv: InjectedTestValue;
   var __firstReload: InjectedTestValue;
+  var HL_COLORS: InjectedTestValue;
+  var annPane: InjectedTestValue;
+  var setEraser: InjectedTestValue;
+  var __firstPlaces: InjectedTestValue;
   var __gutterDecision: InjectedTestValue;
   var __lastGoodPage: InjectedTestValue;
   var __msgs: InjectedTestValue;

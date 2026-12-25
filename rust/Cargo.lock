@@ -163,13 +163,13 @@ dependencies = [
  "atelier-integrations",
  "atelier-pdf",
  "atelier-store",
+ "atelier-zotero",
  "axum",
  "base64 0.22.1",
  "jpeg-decoder",
  "png 0.17.16",
  "rand 0.8.7",
  "roxmltree 0.20.0",
- "rusqlite",
  "serde_json",
  "sha2",
  "tempfile",
@@ -184,6 +184,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -252,6 +253,7 @@ dependencies = [
  "atelier-integrations",
  "atelier-logs",
  "atelier-pdf",
+ "atelier-zotero",
  "axum",
  "base64 0.22.1",
  "clap",
@@ -327,6 +329,7 @@ dependencies = [
  "atelier-fdlimit",
  "atelier-integrations",
  "atelier-pdf",
+ "atelier-zotero",
  "chrono",
  "hex",
  "libc",
@@ -446,6 +449,7 @@ dependencies = [
  "atelier-protocol",
  "atelier-store",
  "atelier-workspace",
+ "atelier-zotero",
  "axum",
  "futures-util",
  "hex",
@@ -453,7 +457,6 @@ dependencies = [
  "mime_guess",
  "rand 0.8.7",
  "reqwest",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -484,6 +487,7 @@ dependencies = [
  "atelier-providers",
  "atelier-store",
  "atelier-workspace",
+ "atelier-zotero",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -555,6 +559,7 @@ dependencies = [
  "atelier-cite",
  "atelier-core",
  "atelier-integrations",
+ "atelier-zotero",
  "base64 0.22.1",
  "chrono",
  "fs2",
@@ -571,6 +576,22 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "atelier-zotero"
+version = "0.1.0"
+dependencies = [
+ "atelier-integrations",
+ "atelier-pdf",
+ "atelier-store",
+ "atelier-zotero",
+ "fs2",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]

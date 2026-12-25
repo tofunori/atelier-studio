@@ -45,6 +45,12 @@ deux correctifs frais et trois contrats dont dépendent les Preuves.
 - Sortie `search --corpus` : `{ok, corpus:true, query, count, results:[{quote,
   page, score, pdfFile, zoteroKey, pdfKey, markdownLink}]}` — l'instruction
   agent (send.rs) promet ce format.
+- `--corpus` part de l'index du texte de toute la bibliothèque (crate
+  `atelier-zotero`) : aucun PDF n'a besoin d'avoir été ouvert avant.
+  `search --article <clé, DOI, « Solberg 2022 » ou mots du titre>` rend
+  `passages`, comme `--pdf`, ou `candidates` si plusieurs articles répondent.
+- Une citation est une phrase de l'article, sans les titres d'au-dessus ; sa
+  bibliographie ne répond que si rien d'autre ne répond (`citable.rs`).
 
 ## Tests qui verrouillent tout ça
 

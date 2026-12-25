@@ -44,6 +44,7 @@ pub mod server;
 pub mod state;
 mod thread_settings;
 pub mod usage;
+pub mod library_tool;
 pub mod memory;
 pub mod specialists;
 pub mod widgets;

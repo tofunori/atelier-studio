@@ -1102,6 +1102,26 @@ pub fn citations(docx: &mut Docx) -> Result<Vec<CitationInfo>> {
     Ok(out)
 }
 
+/// Chaque référence citée, dans l'ordre du document, avec l'identifiant de sa
+/// citation ; ce qu'une révision en cours supprime n'y est pas.
+pub fn cited(docx: &mut Docx) -> Result<Vec<(String, CiteItem)>> {
+    let fields = all_fields(docx)?;
+    let shown = fields.iter().filter(|f| !f.bibl && !f.deleted).filter_map(FieldLoc::json);
+    Ok(shown
+        .flat_map(|v| {
+            let id = v.get("citationID").and_then(Value::as_str).unwrap_or_default().to_string();
+            items_of(&v).into_iter().map(move |it| (id.clone(), it))
+        })
+        .collect())
+}
+
+/// Une notice CSL écrite comme dans nos bibliographies auteur-date.
+pub fn reference(data: &Value, locale: &str) -> String {
+    let style = DocStyle { id: DEFAULT_STYLE.into(), format: "author-date".into(), locale: Some(locale.into()), stored: false };
+    let item = CiteItem { data: Some(data.clone()), ..Default::default() };
+    bib_entry(&item, &style, None).into_iter().map(|(text, _)| text).collect()
+}
+
 /// Clés à charger depuis Zotero pour une retouche (JSON brut, lots compris) :
 /// les références sans notice embarquée.
 pub fn keys_to_resolve(raw: &Value) -> Vec<String> {
@@ -1217,6 +1237,7 @@ mod tests {
         assert_eq!(render_citation(&[a.clone()], &st, &n), "[3]");
         let e: String = bib_entry(&a, &apa(), None).into_iter().map(|(t, _)| t).collect();
         assert_eq!(e, "Williamson, A. B., & Menounos, A. B. (2021). Glacier albedo. The Cryosphere, 15(2), 1-20. https://doi.org/10.5194/tc-15-1-2021");
+        assert_eq!(reference(a.data.as_ref().unwrap(), "fr"), e.replace(", & ", ", et "));
         let runs = bib_entry(&a, &apa(), None);
         assert!(runs.iter().any(|(t, i)| *i && t == "The Cryosphere"));
         let e: String = bib_entry(&a, &st, Some(3)).into_iter().map(|(t, _)| t).collect();

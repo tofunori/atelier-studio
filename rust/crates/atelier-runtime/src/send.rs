@@ -220,14 +220,38 @@ fn with_gallery_tool_instruction(prompt: String, project_root: &str, server_dir:
     )
 }
 
-fn with_zotero_passage_instruction(prompt: String, server_dir: &str) -> String {
+/// Comment l'agent lit la bibliothèque Zotero. Il cherche lui-même l'article
+/// dont on lui parle : jamais « joins-le-moi ». Un agent qui a les outils
+/// d'Atelier passe par `atelier_library`, les autres par le terminal.
+fn with_zotero_passage_instruction(prompt: String, server_dir: &str, provider: &str) -> String {
     if server_dir.is_empty() {
         return prompt;
     }
-    let tool = std::path::Path::new(server_dir).join("atelier-zotero-passages-rs"); // bascule soak 065
+    let outil = if crate::agent_mcp::is_mcp_compatible_provider(provider) {
+        "read it with the MCP tool `atelier_library` (search, passages, read, annotations); for an article in \
+<zotero-reference>, pass its zotero key as `article`."
+            .to_string()
+    } else {
+        let tool = std::path::Path::new(server_dir).join("atelier-zotero-passages-rs");
+        let tool = serde_json::to_string(&tool.to_string_lossy()).unwrap_or_default();
+        format!(
+            "search it from the terminal and read the JSON on stdout. In one article: {tool} search --article \
+\"Solberg 2022\" --query \"<words of the article>\" --limit 5 (--article takes a Zotero key, a DOI, an author and year or \
+title words; when several match, call again with a key from candidates). In the whole library: {tool} search --corpus \
+--query \"<the claim>\" --limit 5."
+        )
+    };
     let base = format!(
-        "{prompt}\n\n<atelier-zotero-passages>\nWhen the user asks for important or relevant passages from an attached Zotero article, use the exact PDF metadata inside <zotero-reference> and call the terminal tool exactly once:\n{} search --pdf <absolute-pdf-path> --zotero-key <zotero-key> --pdf-key <pdf-key> --pdf-file <pdf-file> --query <user-question> --limit 5\nRead its JSON stdout. For every passage you cite, reproduce its markdownLink exactly (never shorten, translate or alter it) so the user can open the PDF at that page with automatic highlighting. The app already displays the link's quote verbatim with its source, so do not repeat the excerpt next to the link (no blockquote, no italic copy); if you quote it anywhere else, use exactly the result's quote field. You may explain it separately. Never invent a passage or link. If the article has no attached local PDF metadata, ask the user to attach it from Zotero. Do not call this tool for ordinary bibliography or metadata questions.\n\nWhen the user asks for a reference or supporting evidence for a sentence they are writing and no PARTICULAR article is in play, call the tool once with `search --corpus --query <the-claim> --limit 5` instead — do not ask them to attach anything. Asking the user to attach a PDF from Zotero applies ONLY when they name a specific article whose local PDF metadata is missing. When you present a found passage as the answer, put its markdownLink ALONE in its own paragraph (blank line before and after) so the app renders it as a passage card; keep your explanation in separate paragraphs.\n\nWhen you merely cite an attached Zotero article, or one of its numbered sections, without an exact passage, link it INTERNALLY instead of to the publisher: [Author et al. year, section 2.4](#atelier-zotero-passage?key=<zotero-key>&pdfKey=<pdf-key>&file=<pdf-file>&section=2.4), or `&page=N` for a page, or the key alone for the article itself — always with the exact values from <zotero-reference>, so the user opens the PDF in place. Never use the publisher or DOI URL as the link target for an attached article; mention the DOI as plain text if it is useful.\n</atelier-zotero-passages>",
-        serde_json::to_string(&tool.to_string_lossy()).unwrap_or_default(),
+        "{prompt}\n\n<atelier-zotero-passages>\nThe user's Zotero library, PDFs included, is open to you: {outil}\n\
+When they mention an article (an author and year, a title, a DOI, a citation in the document they are writing), ask what \
+it says, or need a reference for a sentence, look it up yourself. NEVER ask them to attach, open or paste an article. \
+If it is not in the library, or its PDF is missing, say exactly that.\n\
+To show a passage, put its markdownLink ALONE in its own paragraph (blank line before and after), reproduced exactly: \
+the app shows it as a card with the quote and its source and opens the PDF there, so do not repeat the excerpt beside \
+it; anywhere else, quote only the result's quote field. Never invent a passage, a page or a link.\n\
+To cite an article without a passage, link it INTERNALLY: [Solberg et al. 2022](#atelier-zotero-passage?key=<key>), with \
+&page=N or &section=2.4 when you know them (<key> without its group prefix). Never use the publisher or DOI URL as the \
+link target of an article of the library; give the DOI as plain text if it is useful.\n</atelier-zotero-passages>"
     );
     let ragdoc = std::path::Path::new(server_dir).join("atelier-kb-rs");
     let command = serde_json::to_string(&ragdoc.to_string_lossy()).unwrap_or_default();
@@ -411,8 +435,9 @@ fn with_tools_updated_notice(prompt: String, resumed: bool, stamp_before: Option
     }
     format!(
         "{prompt}\n\n<atelier-tools-updated>\nAtelier was updated since earlier in this conversation: its MCP tools \
-(atelier_docx, atelier_annotate, atelier_python…) may have new actions. A tool schema or description you saw \
-earlier may be outdated: reload it before saying something is impossible, and trust the current one.\n</atelier-tools-updated>"
+(atelier_docx, atelier_annotate, atelier_python, atelier_library…) may have new actions. A tool schema or description you saw \
+earlier may be outdated: reload it before saying something is impossible, and trust the current one. The user's Zotero \
+library is read with atelier_library: never ask them to attach an article.\n</atelier-tools-updated>"
     )
 }
 
@@ -1224,7 +1249,7 @@ pub fn expand_ref_command(
         );
     };
     Ok(Some(format!(
-        "Trouve dans la littérature un passage EXACT qui appuie cette affirmation{origin} :\n\n« {claim} »\n\nMéthode : cherche d'abord avec l'outil terminal atelier-zotero-passages (`search --corpus --query <l'affirmation> --limit 5`). Cherche aussi dans Ragdoc avec atelier-kb-rs ragdoc-search, puis récupère chaque passage exact avec atelier-kb-rs ragdoc-passage --chunk <chunkId> (et --hash <content_sha256> lorsque fourni). Réponds avec au plus 3 passages, le meilleur d'abord : pour chacun, son markdownLink SEUL dans son propre paragraphe (ligne vide avant et après), suivi d'un paragraphe d'une seule ligne expliquant pourquoi il appuie l'affirmation. Cite uniquement des passages réellement retournés par les outils — jamais de citation inventée. Si rien de probant n'existe, dis-le clairement."
+        "Trouve dans la littérature un passage EXACT qui appuie cette affirmation{origin} :\n\n« {claim} »\n\nMéthode : cherche d'abord dans la bibliothèque Zotero, avec l'outil atelier_library (action=passages, query=<l'affirmation>, dans la langue des articles) ou, si tu ne l'as pas, dans le terminal avec atelier-zotero-passages-rs (`search --corpus --query <l'affirmation> --limit 5`). Cherche aussi dans Ragdoc avec atelier-kb-rs ragdoc-search, puis récupère chaque passage exact avec atelier-kb-rs ragdoc-passage --chunk <chunkId> (et --hash <content_sha256> lorsque fourni). Réponds avec au plus 3 passages, le meilleur d'abord : pour chacun, son markdownLink SEUL dans son propre paragraphe (ligne vide avant et après), suivi d'un paragraphe d'une seule ligne expliquant pourquoi il appuie l'affirmation. Cite uniquement des passages réellement retournés par les outils — jamais de citation inventée. Si rien de probant n'existe, dis-le clairement."
     )))
 }
 
@@ -4032,15 +4057,22 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
         );
     }
 
+    /// Un agent qui a les outils d'Atelier lit la bibliothèque par eux ; les
+    /// autres, par la commande livrée avec l'app.
     #[test]
-    fn zotero_passage_instruction_points_to_the_bundled_tool() {
-        let enriched = with_zotero_passage_instruction(
-            "montre les passages importants".into(),
-            "/app/Resources/rust-server",
-        );
-        assert!(enriched.starts_with("montre les passages importants"));
-        assert!(enriched.contains("/app/Resources/rust-server/atelier-zotero-passages"));
-        assert!(enriched.contains("reproduce its markdownLink exactly"));
+    fn zotero_instruction_says_how_this_agent_reads_the_library() {
+        let outille = with_zotero_passage_instruction("que dit Solberg 2022 ?".into(), "/app/rust-server", "claude");
+        assert!(outille.starts_with("que dit Solberg 2022 ?"));
+        assert!(outille.contains("`atelier_library`") && !outille.contains("atelier-zotero-passages-rs"));
+        let terminal = with_zotero_passage_instruction("que dit Solberg 2022 ?".into(), "/app/rust-server", "openrouter");
+        assert!(!terminal.contains("atelier_library"));
+        assert!(terminal.contains("\"/app/rust-server/atelier-zotero-passages-rs\" search --article"), "{terminal}");
+        assert!(terminal.contains("--corpus"));
+        for consigne in [outille, terminal] {
+            assert!(consigne.contains("NEVER ask them to attach"), "{consigne}");
+            assert!(!consigne.contains("ask the user to attach"), "{consigne}");
+        }
+        assert_eq!(with_zotero_passage_instruction("x".into(), "", "claude"), "x");
     }
 
     #[test]
@@ -4088,16 +4120,13 @@ ask the user to delete one"), "l'agent retire lui-même ses bulles");
 
     #[test]
     fn zotero_instruction_couvre_le_flux_reference() {
-        let out = with_zotero_passage_instruction("p".into(), "/srv");
-        assert!(out.contains("--corpus"));
-        assert!(out.contains("its own paragraph"));
+        let out = with_zotero_passage_instruction("p".into(), "/srv", "codex");
+        assert!(out.contains("need a reference for a sentence"));
+        assert!(out.contains("its own paragraph") && out.contains("reproduced exactly"));
         assert!(out.contains("Never invent a passage"));
-        assert!(out.contains("no PARTICULAR article"));
-        assert!(out.contains("ONLY when they name a specific article"));
         // lien de citation interne par section ou page : jamais l'URL éditeur
-        // pour un article joint (l'article s'ouvre dans le lecteur d'Atelier).
-        assert!(out.contains("&section="));
-        assert!(out.contains("&page=N"));
+        // pour un article de la bibliothèque, qui s'ouvre dans Atelier.
+        assert!(out.contains("&section=2.4") && out.contains("&page=N"));
         assert!(out.contains("Never use the publisher or DOI URL"));
         // tâche 6 : second bloc pour le corpus gbrain (NAS), format de lien distinct
         assert!(out.contains("atelier-ragdoc-passages"));

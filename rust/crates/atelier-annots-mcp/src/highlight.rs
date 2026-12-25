@@ -47,7 +47,7 @@ pub struct Target {
 /// les mots de `wanted` dans la clé, la référence, le titre, les auteurs ou
 /// l'année.
 pub fn resolve(config: &Config, wanted: &str) -> Result<Target, String> {
-    let (meta, _) = zotero::read(&config.zotero_dir, &config.cache_dir)
+    let (meta, _) = zotero::read(&config.zotero_dir, &config.app_dir)
         .map_err(|e| format!("Zotero illisible : {e}"))?;
     let words: Vec<String> = fold(wanted)
         .split_whitespace()

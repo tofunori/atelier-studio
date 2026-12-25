@@ -24,12 +24,13 @@ pub enum Portee {
 }
 
 /// Outils dont toutes les actions lisent.
-pub const LECTEURS: [&str; 5] = [
+pub const LECTEURS: [&str; 6] = [
     "atelier_widget",
     "atelier_widget_guide",
     "atelier_compute",
     "atelier_notebook",
     "atelier_revision",
+    "atelier_library",
 ];
 
 /// Portée d'une action, `None` si elle n'est pas d'ici : elle se demande alors
@@ -63,6 +64,7 @@ pub fn portee(outil: &str, action: &str) -> Option<Portee> {
         ("atelier_revision", "propose" | "ask") => Lit,
         ("atelier_annotate", "list" | "pages") => Lit,
         ("atelier_annotate", "note" | "reply" | "assess" | "remove") => Modifie,
+        ("atelier_library", "search" | "passages" | "read" | "annotations") => Lit,
         _ => return None,
     })
 }

@@ -259,9 +259,8 @@ pub async fn serve_once(
     crate::notebook_tool::spawn_notebook_watch(state.clone());
     crate::kernel::spawn_usage_ticker(state.clone());
 
-    // Rafraîchissement auto de la bibliothèque Zotero (non fatal si absente).
-    let _zotero_watch =
-        crate::zotero_watch::spawn_zotero_watcher(state.clone(), atelier_workspace::zotero_dir());
+    // Bibliothèque Zotero : relue dès qu'elle change, texte des PDF indexé.
+    let _zotero_watch = crate::zotero_watch::spawn_zotero_watcher(state.clone());
     // Suivi des calculs lancés depuis une carte du fil (chantier 4) : ne
     // sonde que les tâches en cours, jamais d'hôte sans tâche.
     let _compute_watch = crate::compute_jobs::spawn_watcher(state.clone());

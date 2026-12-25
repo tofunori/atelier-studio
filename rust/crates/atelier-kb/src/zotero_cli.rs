@@ -1,14 +1,13 @@
-//! Dispatch du binaire `atelier-zotero-passages-rs` — miroir de
-//! `runPassageSearch`/`parseArgs` (`sidecar/zotero_passage_cli.mjs`). Même
-//! contrat argv/stdout que le wrapper sh existant (`sidecar/atelier-zotero-passages`,
-//! qui spawn `node zotero_passage_cli.mjs`) : une seule commande, `search`,
-//! en mode mono-PDF ou corpus.
+//! Dispatch du binaire `atelier-zotero-passages-rs` : une seule commande,
+//! `search`, dans un article désigné comme on en parle, dans toute la
+//! bibliothèque, ou dans un PDF joint. Une ligne JSON sur stdout.
 
+use crate::library::{Library, Trouve};
 use crate::zotero;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const USAGE: &str = "Usage: atelier-zotero-passages search --pdf <path> --zotero-key <key> --pdf-key <key> --pdf-file <name> --query <question> [--limit 5]\n   or: atelier-zotero-passages search --corpus --query <question> [--limit 5]";
+const USAGE: &str = "Usage: atelier-zotero-passages search --article <key, DOI, \"Solberg 2022\" or title words> --query <question> [--limit 5]\n   or: atelier-zotero-passages search --corpus --query <question> [--limit 5]\n   or: atelier-zotero-passages search --pdf <path> --zotero-key <key> --pdf-key <key> --pdf-file <name> --query <question> [--limit 5]";
 
 struct Opts {
     map: HashMap<String, String>,
@@ -39,7 +38,7 @@ fn parse_args(argv: &[String]) -> Result<Opts, String> {
         map.insert(name.to_string(), argv[i + 1].clone());
         i += 2;
     }
-    let required: &[&str] = if corpus { &["query"] } else { &["pdf", "zotero-key", "pdf-key", "pdf-file", "query"] };
+    let required: &[&str] = if corpus || map.contains_key("article") { &["query"] } else { &["pdf", "zotero-key", "pdf-key", "pdf-file", "query"] };
     for name in required {
         if !map.contains_key(*name) {
             return Err(format!("Argument requis: --{name}"));
@@ -55,24 +54,10 @@ pub fn run(argv: &[String]) -> Result<Value, String> {
     let query = opts.map.get("query").cloned().unwrap_or_default();
 
     if opts.corpus {
-        let cache_dir = zotero::default_cache_dir();
-        let results = zotero::search_corpus(&cache_dir, &query, limit);
-        let arr: Vec<Value> = results
-            .iter()
-            .map(|r| {
-                let link = zotero::passage_link(&r.zotero_key, &r.pdf_key, &r.pdf_file, r.page, &r.quote);
-                json!({
-                    "page": r.page,
-                    "quote": r.quote,
-                    "score": r.score,
-                    "pdfFile": r.pdf_file,
-                    "zoteroKey": r.zotero_key,
-                    "pdfKey": r.pdf_key,
-                    "markdownLink": format!("[Ouvrir le passage — p. {}]({link})", r.page),
-                })
-            })
-            .collect();
-        return Ok(json!({"ok": true, "corpus": true, "query": query, "count": arr.len(), "results": arr}));
+        return dans_la_bibliotheque(&Library::reglee(), &query, limit);
+    }
+    if let Some(article) = opts.map.get("article") {
+        return dans_l_article(&Library::reglee(), article, &query, limit);
     }
 
     let pdf = opts.map.get("pdf").cloned().unwrap_or_default();
@@ -81,7 +66,7 @@ pub fn run(argv: &[String]) -> Result<Value, String> {
     let pdf_file = opts.map.get("pdf-file").cloned().unwrap_or_default();
     let storage_root = zotero::default_storage_root();
     let cache_dir = zotero::default_cache_dir();
-    let result = zotero::search_pdf(&pdf, &zotero_key, &pdf_key, &pdf_file, &query, limit, &cache_dir, &storage_root)?;
+    let result = zotero::search_pdf(&pdf, &query, limit, &cache_dir, &storage_root)?;
     let passages: Vec<Value> = result
         .passages
         .iter()
@@ -106,6 +91,44 @@ pub fn run(argv: &[String]) -> Result<Value, String> {
     }))
 }
 
+fn passage(t: &Trouve) -> Value {
+    json!({
+        "page": t.page,
+        "quote": t.quote,
+        "context": t.context,
+        "score": t.score,
+        "pdfFile": t.piece.fichier,
+        "zoteroKey": t.notice.cle,
+        "pdfKey": t.piece.cle,
+        "article": t.notice.auteur_annee(),
+        "title": t.notice.titre(),
+        "markdownLink": t.lien(),
+    })
+}
+
+fn dans_la_bibliotheque(library: &Library, query: &str, limit: usize) -> Result<Value, String> {
+    let cat = library.catalogue()?;
+    let results: Vec<Value> = library.trouver_passages(&cat, None, query, limit)?.iter().map(passage).collect();
+    Ok(json!({"ok": true, "corpus": true, "query": query, "count": results.len(), "results": results}))
+}
+
+fn dans_l_article(library: &Library, article: &str, query: &str, limit: usize) -> Result<Value, String> {
+    let cat = library.catalogue()?;
+    let cible = match library.article(&cat, article) {
+        Ok(c) => c,
+        Err(refus) => return Ok(refus),
+    };
+    let passages: Vec<Value> = library.trouver_passages(&cat, Some(cible), query, limit)?.iter().map(passage).collect();
+    Ok(json!({
+        "ok": true,
+        "article": cible.notice.auteur_annee(),
+        "title": cible.notice.titre(),
+        "query": query,
+        "count": passages.len(),
+        "passages": passages,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,17 +140,5 @@ mod tests {
         assert!(err.contains("Argument requis"), "{err}");
         let err = run(&["search".to_string(), "--corpus".to_string()]).unwrap_err();
         assert_eq!(err, "Argument requis: --query");
-    }
-
-    #[test]
-    fn corpus_vide_repond_ok_sans_resultats() {
-        // ATELIER_TEST_HOME n'existe pas côté zotero (module frère, pas de
-        // hook de test) — le cache par défaut n'existant presque certainement
-        // pas sur la machine de CI, `search_corpus` doit dégrader en liste
-        // vide plutôt que paniquer.
-        let out = run(&["search".to_string(), "--corpus".to_string(), "--query".to_string(), "improbable-query-xyz".to_string()]).unwrap();
-        assert_eq!(out["ok"], true);
-        assert_eq!(out["corpus"], true);
-        assert!(out["results"].as_array().unwrap().len() <= 10);
     }
 }

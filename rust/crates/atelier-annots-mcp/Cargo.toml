@@ -14,8 +14,8 @@ atelier-integrations = { workspace = true }
 atelier-pdf = { workspace = true }
 atelier-codebook = { workspace = true }
 atelier-store = { workspace = true }
+atelier-zotero = { workspace = true }
 serde_json = { workspace = true }
-rusqlite = { version = "0.32", features = ["bundled"] }
 roxmltree = "0.20"
 unicode-normalization = "0.1"
 axum = { workspace = true }
@@ -28,4 +28,5 @@ png = "0.17"
 jpeg-decoder = { version = "0.3", default-features = false }
 
 [dev-dependencies]
+atelier-zotero = { workspace = true, features = ["essai"] }
 tempfile = { workspace = true }

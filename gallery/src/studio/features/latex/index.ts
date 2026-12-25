@@ -13,6 +13,7 @@ export * from "./reading_render";
 export * from "./reading_marge";
 export * from "./rewrap";
 export * from "./selection_pill";
+export * from "./cite_here";
 export * from "./status_bar";
 
 export * from "./reading_context";

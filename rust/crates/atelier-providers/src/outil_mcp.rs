@@ -76,6 +76,7 @@ impl<'a> Appel<'a> {
             "atelier_notebook" => "les cahiers Jupyter".into(),
             "atelier_revision" => "les révisions LaTeX".into(),
             "atelier_annotate" => "les annotations".into(),
+            "atelier_library" => "la bibliothèque Zotero".into(),
             autre => autre.to_string(),
         }
     }
@@ -147,7 +148,11 @@ impl<'a> Appel<'a> {
         }
         if self.portee() == Portee::Lit {
             let nom = self.nom();
-            let sujet = [nom.strip_prefix("les ").unwrap_or(&nom), self.arg("path")];
+            let nom = nom.strip_prefix("les ").or(nom.strip_prefix("la ")).unwrap_or(&nom);
+            let sujet = match self.outil {
+                "atelier_library" => [nom, self.arg("article"), self.arg("query")],
+                _ => [nom, self.arg("path"), ""],
+            };
             let raison = match action {
                 "report_to_parent" => "Rend compte au chat qui l'a lancé",
                 "ask" | "draft_reply" => "Te propose, sans rien changer",
@@ -371,6 +376,10 @@ mod tests {
             ]})),
             ["Annotation d'un document",
              "a.tex\nNote : À préciser\nPassage : un\nNote : Trop long\nPassage : deux\nRéécriture : 2", ""]
+        );
+        assert_eq!(
+            dit("atelier_library", json!({"action": "passages", "article": "Solberg 2022", "query": "refreezing"})),
+            ["Outil d'Atelier", "Bibliothèque Zotero · Solberg 2022 · refreezing", "Lit ou affiche, sans rien changer"]
         );
         assert_eq!(
             dit("atelier_docx", json!({"action": "read", "path": "TP2/a.docx"})),

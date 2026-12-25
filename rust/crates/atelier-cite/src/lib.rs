@@ -7,6 +7,15 @@
 //! Aussi : la liste des styles CSL installés dans Zotero ([`styles`]), qui
 //! donne l'identifiant à écrire dans les préférences du document et la
 //! famille du style (auteur-date, numérique, note).
+//!
+//! Pour LaTeX, sans disque ni réseau : l'entrée BibTeX d'une notice
+//! ([`bibtex`]), une clé faite comme celles du .bib ([`key`]), et où et
+//! comment citer dans le texte ([`tex`]).
+
+pub mod bibtex;
+pub mod key;
+mod latex;
+pub mod tex;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;

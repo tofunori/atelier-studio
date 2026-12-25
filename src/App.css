@@ -2059,7 +2059,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 pre, code, .msg pre, .msg code { font-family: var(--code-font); }
 /* densité : --pad-y est consommé À LA DÉCLARATION de chaque famille de rangées
    (.sidebar li/button, .exp-row, .set-nav-item, .git-file-row,
-   .biblio-main-button, .ledger-row, .set-row). Un `.sidebar button` global
+   .biblio-line, .ledger-row, .set-row). Un `.sidebar button` global
    vivait ici : sa spécificité (0,1,1) écrasait silencieusement
    `.pnav-row-main { padding: 0 }` et le padding des primitives ui/ — retiré au
    profit du reset ciblé du haut de fichier. */

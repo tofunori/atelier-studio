@@ -8,10 +8,12 @@
 
 pub mod article;
 pub mod article_meta;
+mod citable;
 pub mod cli;
 pub mod csv_digest;
 pub mod folder;
 pub mod gbrain;
+pub mod library;
 pub mod pdf;
 pub mod search;
 pub mod store;

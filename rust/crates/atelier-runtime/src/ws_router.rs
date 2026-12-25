@@ -19,8 +19,7 @@ use atelier_workspace::{
     restore_file_from_commit as git_restore_file_from_commit, revert_commit as git_revert_commit,
     revert_file, save_image, scan_local, stage_files, status as git_status,
     switch_branch as git_switch_branch, undo_last_commit as git_undo_last_commit, unstage_files,
-    zotero_add_pdfs, zotero_available, zotero_collections, zotero_load_favs, zotero_search,
-    zotero_toggle_fav, ComputeConfig, ComputeHost, ComputeHostError, ComputeSnapshot, NarvalError,
+    zotero_add_pdfs, ComputeConfig, ComputeHost, ComputeHostError, ComputeSnapshot, NarvalError,
     SystemExec, TermEvent,
 };
 use serde::Deserialize;
@@ -34,6 +33,7 @@ mod integrations;
 mod quick_ask;
 mod retour;
 mod vider;
+mod zotero;
 use kb::*;
 use threads::*;
 use api_providers::*;
@@ -41,6 +41,7 @@ use environment::*;
 use integrations::*;
 use quick_ask::*;
 use retour::*;
+use zotero::*;
 
 /// Exhaustive list of handled WS types (must cover Node `router.mjs` cases).
 pub const ALL_MESSAGE_TYPES: &[&str] = &[
@@ -165,6 +166,11 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "zoteroCollections",
     "zoteroFav",
     "zoteroDigest",
+    "zoteroLibrary",
+    "zoteroArticle",
+    "zoteroFind",
+    "zoteroMark",
+    "zoteroFollow",
     "fileCards",
     "zoteroAddPdf",
     "termOpen",
@@ -1677,124 +1683,8 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 }))],
             }
         }
-        "zoteroSearch" => {
-            // requestId: contract requires an exact echo, success or error
-            // branch alike, so every returned message goes through
-            // `with_request_id` below rather than being built ad hoc.
-            let request_id = msg.get("requestId").filter(|value| value.is_string() || value.is_number()).cloned();
-            let with_request_id = |mut v: Value| {
-                if let (Some(rid), Some(obj)) = (request_id.as_ref(), v.as_object_mut()) {
-                    obj.insert("requestId".into(), json!(rid));
-                }
-                v
-            };
-            if !zotero_available() {
-                return vec![json_msg(with_request_id(json!({
-                    "type": "zoteroItems",
-                    "items": [],
-                    "error": "zotero-introuvable",
-                })))];
-            }
-            // "q" is the current contract field; "query" is kept for the
-            // in-flight front transition.
-            let query = msg
-                .get("q")
-                .or_else(|| msg.get("query"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let tag = msg.get("tag").and_then(|v| v.as_str()).map(str::to_string);
-            // "collection" (contract) accepts a numeric or numeric-string
-            // collection id; "collectionId" is the legacy field name.
-            let collection_id = msg
-                .get("collection")
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-                })
-                .or_else(|| msg.get("collectionId").and_then(|v| v.as_i64()));
-            let fav_only = msg.get("fav").and_then(|v| v.as_bool()).unwrap_or(false);
-            // Cap raised 400/2000 -> 5000 so the front can load an entire
-            // collection/tag/favorites scope in one request and filter text
-            // client-side.
-            let limit = msg
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(400)
-                .min(5000) as usize;
-            let app_dir = state.app_dir().to_path_buf();
-            let items = crate::ws_dispatch::blocking(move || {
-                zotero_search(&app_dir, &query, collection_id, tag.as_deref(), limit)
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-            match items {
-                Ok(mut items) => {
-                    let favs = zotero_load_favs(state.app_dir());
-                    for it in &mut items {
-                        if let Some(obj) = it.as_object_mut() {
-                            if let Some(k) = obj.get("key").and_then(|v| v.as_str()) {
-                                obj.insert("fav".into(), json!(favs.contains(k)));
-                            }
-                        }
-                    }
-                    if fav_only {
-                        items.retain(|it| it.get("fav").and_then(|v| v.as_bool()).unwrap_or(false));
-                    }
-                    vec![json_msg(with_request_id(
-                        json!({"type":"zoteroItems","items": items}),
-                    ))]
-                }
-                Err(e) => vec![json_msg(with_request_id(
-                    json!({"type":"zoteroItems","items": [], "error": e}),
-                ))],
-            }
-        }
-        "zoteroCollections" => {
-            if !zotero_available() {
-                return vec![json_msg(json!({
-                    "type": "zoteroCollections",
-                    "collections": [],
-                    "error": "zotero-introuvable",
-                }))];
-            }
-            let app_dir = state.app_dir().to_path_buf();
-            match crate::ws_dispatch::blocking(move || zotero_collections(&app_dir))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-            {
-                Ok(c) => vec![json_msg(
-                    json!({"type":"zoteroCollections","collections": c}),
-                )],
-                Err(e) => {
-                    vec![json_msg(
-                        json!({"type":"zoteroCollections","collections": [], "error": e}),
-                    )]
-                }
-            }
-        }
-        "zoteroFav" => {
-            let key = msg.get("key").and_then(|v| v.as_str()).unwrap_or("");
-            // "fav" is the current contract field; "on" is kept for the
-            // in-flight front transition.
-            let on = msg
-                .get("fav")
-                .and_then(|v| v.as_bool())
-                .or_else(|| msg.get("on").and_then(|v| v.as_bool()))
-                .unwrap_or(true);
-            // Response now always carries "ok" (plus "error" on failure) so
-            // the front can roll back an optimistic toggle when the write
-            // fails (Zotero closed, base locked, unknown item) instead of
-            // the previous silent-failure/generic-error behavior.
-            match zotero_toggle_fav(state.app_dir(), key, on) {
-                Ok(fav) => vec![json_msg(
-                    json!({"type":"zoteroFav","key": key, "fav": fav, "ok": true}),
-                )],
-                Err(e) => vec![json_msg(
-                    json!({"type":"zoteroFav","key": key, "fav": on, "ok": false, "error": e}),
-                )],
-            }
-        }
+        "zoteroLibrary" | "zoteroArticle" | "zoteroFind" | "zoteroMark" | "zoteroFollow" | "zoteroSearch"
+        | "zoteroCollections" | "zoteroFav" | "zoteroDigest" => handle_zotero(state, msg.clone()).await,
         "fileCards" => {
             // Cartes « article » des pièces jointes du chat : taille, pages,
             // titre/revue/année (Zotero puis métadonnées du PDF). Lecture
@@ -1831,48 +1721,6 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             .await
             .unwrap_or_default();
             vec![json_msg(json!({"type": "fileCards", "cards": cards}))]
-        }
-        "zoteroDigest" => {
-            let key = msg
-                .get("key")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let cite_key = msg
-                .get("citeKey")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let slug: String = if !cite_key.is_empty() {
-                cite_key.clone()
-            } else {
-                key.clone()
-            }
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-')
-            .collect();
-            let path = if slug.is_empty() {
-                None
-            } else {
-                Some(
-                    state
-                        .app_dir()
-                        .join("paper-digests")
-                        .join(format!("{slug}.md")),
-                )
-            };
-            let digest = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
-            let pdf_key = msg.get("pdfKey").and_then(|v| v.as_str()).unwrap_or("");
-            let pdf_file = msg.get("pdfFile").and_then(|v| v.as_str()).unwrap_or("");
-            let pdf_path = pdf_absolute_path(pdf_key, pdf_file);
-            vec![json_msg(json!({
-                "type": "zoteroDigest",
-                "key": key,
-                "citeKey": cite_key,
-                "digest": digest,
-                "path": path,
-                "pdfPath": pdf_path,
-            }))]
         }
         "termOpen" => {
             let term_id = msg.get("termId").and_then(|v| v.as_str()).unwrap_or("");

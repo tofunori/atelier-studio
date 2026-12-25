@@ -88,7 +88,7 @@ test("selectionToAnnotation : rects par ligne, x interpolé aux extrémités", (
   assert.ok(Math.abs((r3[0] + r3[2]) * 600 - (60 + 140 * 4 / 17)) < 2);
 });
 
-test("selectionToAnnotation : un paragraphe fusionné rend les rects d'UNE page", () => {
+test("selectionToAnnotation : un paragraphe fusionné garde les rectangles de chaque page", () => {
   // Bloc à cheval sur deux pages (fusion inter-pages côté Rust) : la
   // sélection porte sur la 2e ligne → page 2, un seul rect, normalisé avec
   // les dimensions de la page 2.
@@ -101,15 +101,11 @@ test("selectionToAnnotation : un paragraphe fusionné rend les rects d'UNE page"
   assert.equal(a.page, 2);
   assert.equal(a.rects.length, 1);
   assert.ok(Math.abs(a.rects[0][1] * 400 - 60) < 0.01, "normalisé avec la hauteur de la page 2");
-  // sélection à cheval sur la coupure : seules les lignes de la page de la
-  // PREMIÈRE ligne couverte sont gardées.
+  // sélection à cheval sur la coupure : chaque ligne avec les dimensions de sa page
   const b2 = R.selectionToAnnotation(block, 0, t.length, doc.pages);
-  assert.equal(b2.page, 1);
-  assert.equal(b2.rects.length, 1);
-  // comportement actuel volontairement figé : `text` porte la citation
-  // SÉLECTIONNÉE en entier (les deux pages), alors que `rects` ne couvre
-  // que la page gardée (voir docs/PIEGES_CONNUS.md § Mode lecture PDF).
-  assert.equal(b2.text, t, "text = citation complète, pas tronquée à la page gardée");
+  assert.deepEqual([b2.page, b2.rects.length, b2.nextPageRects.length], [1, 1, 1]);
+  assert.ok(Math.abs(b2.nextPageRects[0][1] * 400 - 60) < 0.01);
+  assert.equal(b2.text, t);
 });
 
 test("anchorAnnotations retrouve une citation dans le bloc de sa page", () => {
@@ -271,11 +267,10 @@ test("contrat lecteur : la navigation par page quitte la colonne, outils de page
 });
 
 test("contrat css : la recherche en lecture est un repère, pas un aplat", () => {
-  // Un résultat = un BLOC entier : pas de fond pleine largeur sur le
-  // paragraphe, un filet en marge et un voile très léger.
+  // Un résultat = ses mots : un filet dessous et un voile très léger.
   const hit = css.match(/#reading \.find-hit\{[^}]*\}/);
   assert.ok(hit, "règle #reading .find-hit présente");
-  assert.match(hit[0], /box-shadow:inset 2px 0 0 var\(--accent\)/);
+  assert.match(hit[0], /box-shadow:inset 0 -2px 0 var\(--accent\)/);
   assert.match(hit[0], /background:var\(--read-hit-bg\)/);
 });
 
@@ -286,7 +281,7 @@ test("contrat lecteur : recherche, passage et annotations câblés au mode lectu
   assert.match(html, /AtelierPdfReading\.selectionToAnnotation\(/);
   assert.match(html, /atelier-reading-rendered/);
   // la recherche choisit ses spans selon le mode
-  assert.match(html, /if \(window\.__readingMode\.isOn\(\)\) \{/);
+  assert.match(html, /if \(window\.__readingMode\.isOn\(\)\) \{ searchColumn/);
   // le passage ?quote est résolu dans la colonne en mode lecture
   assert.match(html, /function revealReadingPassage\(/);
 });

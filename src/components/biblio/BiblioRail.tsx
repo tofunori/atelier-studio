@@ -1,100 +1,160 @@
-// Où l'on est dans Zotero : tout, les favoris, une collection. Un rail à
-// gauche ; dans un volet étroit, ou colonne masquée, un menu de la barre dit la
-// même chose.
-import { useMemo, useState, type ReactNode } from "react";
-import { FolderIcon, FolderOpenIcon, LibraryIcon } from "lucide-react";
-import { StarIcon } from "../icons";
+// Où l'on est dans Zotero. Une colonne ; dans un volet étroit, ou colonne
+// masquée, un menu de la barre dit la même chose.
+import { useState, type ReactNode } from "react";
+import { BookOpenIcon, CheckIcon, LibraryIcon } from "lucide-react";
+import { ChevronIcon, HighlighterIcon, StarIcon } from "../icons";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../shadcn/context-menu";
+import type { LazyDropdownMenuItem } from "../ui/LazyDropdownMenu";
 import { RailChoice, RailItem, RailMenu, RailTitle, SurfaceRail } from "../ui/SurfaceRail";
 import { strings } from "./biblioModel";
-import { buildCollectionTree, flattenCollectionTree, type CollectionTreeNode } from "./collections";
-import type { ZoteroCollection } from "./types";
+import { VIEWS, type Folder, type Place, type Places, type View } from "./places";
 
-/** « all », « fav », ou l'identifiant d'une collection. */
-export type BiblioPlace = { kind: "all" | "fav" } | { kind: "collection"; id: string };
-
-type PlaceProps = {
-  place: BiblioPlace;
-  onPlace: (place: BiblioPlace) => void;
-  collections: ZoteroCollection[];
+const RAIL_KEY = "atelier-studio.biblio.rail";
+const OPEN_KEY = "atelier-studio.biblio.open";
+const ICONS: Record<View, ReactNode> = {
+  all: <LibraryIcon />, reading: <BookOpenIcon />, annotated: <HighlighterIcon />, fav: <StarIcon />,
 };
 
-const isHere = (place: BiblioPlace, id: string) => place.kind === "collection" && place.id === id;
+/** La colonne, montrée ou masquée ; la surface s'en souvient. */
+export function useRail() {
+  const [shown, setShown] = useState(() => localStorage.getItem(RAIL_KEY) !== "0");
+  const toggle = () => {
+    localStorage.setItem(RAIL_KEY, shown ? "0" : "1");
+    setShown(!shown);
+  };
+  return { shown, toggle };
+}
 
-export function BiblioRail({ place, onPlace, collections }: PlaceProps) {
+/** Les collections dépliées ; la surface s'en souvient. */
+export function useUnfolded() {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (place: Place, on = !open.has(place)) => {
+    const next = new Set(open);
+    if (on) next.add(place); else next.delete(place);
+    localStorage.setItem(OPEN_KEY, JSON.stringify([...next]));
+    setOpen(next);
+  };
+  return { open, toggle };
+}
+
+type Props = {
+  places: Places;
+  place: Place;
+  onPlace: (place: Place) => void;
+  onFollow: (folder: Folder) => void;
+  unfolded: ReturnType<typeof useUnfolded>;
+};
+
+/** Un compte ; dans un plan, l'avancement, puis une coche. */
+const countOf = ({ ids, read, plan }: Folder): ReactNode => (
+  !plan || !ids.size ? ids.size : read === ids.size ? <CheckIcon /> : `${read}/${ids.size}`
+);
+
+export function BiblioRail({ places, place, onPlace, onFollow, unfolded: { open, toggle } }: Props) {
   const s = strings();
-  const tree = useMemo(() => buildCollectionTree(collections), [collections]);
-  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
-
-  function folder({ id, collection: { name }, children }: CollectionTreeNode, depth: number): ReactNode {
-    const open = !folded.has(id);
+  const [menu, setMenu] = useState<Folder | null>(null);
+  const branch = (folder: Folder, depth: number): ReactNode => {
+    const { place: id, name, children } = folder;
+    const unfolded = open.has(id);
     return (
-      <li key={id}>
+      <li key={id} data-place={id}>
         <RailItem
-          icon={children.length && open ? <FolderOpenIcon /> : <FolderIcon />}
+          icon={<span className="biblio-rail-gap" />}
           label={name}
           depth={depth}
-          current={isHere(place, id)}
-          onClick={() => onPlace({ kind: "collection", id })}
+          count={countOf(folder)}
+          current={place === id}
+          onClick={() => {
+            if (children.length) toggle(id, true);
+            onPlace(id);
+          }}
           fold={children.length ? {
-            open,
-            label: open ? s.collapse(name) : s.expand(name),
-            onToggle: () => setFolded((before) => {
-              const next = new Set(before);
-              if (!next.delete(id)) next.add(id);
-              return next;
-            }),
+            open: unfolded, label: unfolded ? s.collapse(name) : s.expand(name), onToggle: () => toggle(id),
           } : undefined}
         />
-        {children.length > 0 && open && <ul>{children.map((child) => folder(child, depth + 1))}</ul>}
+        {children.length > 0 && unfolded && <ul>{children.map((child) => branch(child, depth + 1))}</ul>}
       </li>
     );
-  }
-
+  };
   return (
-    <SurfaceRail aria-label={s.rail}>
-      <RailItem icon={<LibraryIcon />} label={s.all} current={place.kind === "all"} onClick={() => onPlace({ kind: "all" })} />
-      <RailItem icon={<StarIcon />} label={s.favorites} current={place.kind === "fav"} onClick={() => onPlace({ kind: "fav" })} />
-      {tree.length > 0 && (
-        <>
-          <RailTitle>{s.collections}</RailTitle>
-          <ul>{tree.map((node) => folder(node, 0))}</ul>
-        </>
+    <ContextMenu>
+      <ContextMenuTrigger
+        render={<SurfaceRail aria-label={s.places} />}
+        onContextMenuCapture={(event) => {
+          const id = (event.target as HTMLElement).closest<HTMLElement>("[data-place]")?.dataset.place as Place | undefined;
+          const folder = id && places.byPlace.get(id);
+          if (folder && folder.collection && folder.children.length) setMenu(folder);
+          else event.stopPropagation();
+        }}
+      >
+        {VIEWS.map((view) => (
+          <RailItem key={view} icon={ICONS[view]} label={s.views[view]} count={places.views[view]} current={place === view} onClick={() => onPlace(view)} />
+        ))}
+        {places.collections.length > 0 && <><RailTitle>{s.collections}</RailTitle><ul>{places.collections.map((folder) => branch(folder, 0))}</ul></>}
+        {places.groups.length > 0 && <><RailTitle>{s.groups}</RailTitle><ul>{places.groups.map((folder) => branch(folder, 0))}</ul></>}
+      </ContextMenuTrigger>
+      {menu && (
+        <ContextMenuContent className="biblio-menu">
+          <ContextMenuItem onClick={() => onFollow(menu)}>{menu.collection!.followed ? s.unfollow : s.follow}</ContextMenuItem>
+        </ContextMenuContent>
       )}
-    </SurfaceRail>
+    </ContextMenu>
   );
 }
 
-export function BiblioPlaceMenu({ place, onPlace, collections, name }: PlaceProps & { name: string }) {
+export function BiblioPlaceMenu({ places, place, onPlace, name, unfolded: { open, toggle } }: Omit<Props, "onFollow"> & { name: string }) {
   const s = strings();
-  const [open, setOpen] = useState(false);
-  const folders = useMemo(() => flattenCollectionTree(buildCollectionTree(collections)), [collections]);
-  const choice = (key: string, label: string, target: BiblioPlace, checked: boolean, depth = 0) => ({
-    key, label: <RailChoice label={label} depth={depth} />, checked, keepOpen: false, onSelect: () => onPlace(target),
-  });
+  const [shown, setShown] = useState(false);
+  const branch = (folder: Folder, depth: number): LazyDropdownMenuItem[] => {
+    const { place: id, children } = folder;
+    const unfolded = open.has(id);
+    const chevron = children.length ? (
+      <span className="biblio-fold" aria-hidden="true" onClick={(event) => { event.stopPropagation(); toggle(id); }}>
+        <ChevronIcon open={unfolded} />
+      </span>
+    ) : <span className="biblio-fold" />;
+    return [
+      {
+        key: id,
+        label: <>{chevron}<RailChoice label={folder.name} depth={0} count={countOf(folder)} /></>,
+        className: depth ? `biblio-depth-${Math.min(depth, 3)}` : undefined,
+        checked: place === id,
+        keepOpen: false,
+        onSelect: () => {
+          if (children.length) toggle(id, true);
+          onPlace(id);
+        },
+      },
+      ...(unfolded ? children.flatMap((child) => branch(child, depth + 1)) : []),
+    ];
+  };
+  const section = (key: string, label: string, folders: Folder[]) => (
+    folders.length ? [{ key, label, items: folders.flatMap((folder) => branch(folder, 0)) }] : []
+  );
   return (
     <RailMenu
-      open={open}
-      onOpenChange={setOpen}
-      label={s.rail}
-      title={s.rail}
-      icon={<LibraryIcon />}
+      open={shown}
+      onOpenChange={setShown}
+      className="biblio-menu biblio-place-menu"
+      label={s.places}
+      title={s.places}
+      icon={null}
       name={name}
-      filtered={place.kind !== "all"}
       groups={[
         {
           key: "views",
-          items: [
-            choice("all", s.all, { kind: "all" }, place.kind === "all"),
-            choice("fav", s.favorites, { kind: "fav" }, place.kind === "fav"),
-          ],
+          items: VIEWS.map((view) => ({
+            key: view, label: <RailChoice label={s.views[view]} count={places.views[view]} />, checked: place === view, keepOpen: false, onSelect: () => onPlace(view),
+          })),
         },
-        ...(folders.length ? [{
-          key: "collections",
-          label: s.collections,
-          items: folders.map(({ id, collection, depth }) => (
-            choice(`collection-${id}`, collection.name, { kind: "collection", id }, isHere(place, id), depth)
-          )),
-        }] : []),
+        ...section("collections", s.collections, places.collections),
+        ...section("groups", s.groups, places.groups),
       ]}
     />
   );

@@ -166,6 +166,7 @@ export function createLatexSelectionPill(
     }
     pill.style.left = `${position.left}px`;
     pill.style.top = `${position.top}px`;
+    pill.dataset.side = position.top < caret.top ? "top" : "bottom";
   };
   return {show, hide: api.hide, cancel: api.cancel, current: () => lastSelection, isOpen};
 }

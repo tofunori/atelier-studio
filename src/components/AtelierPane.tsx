@@ -498,7 +498,10 @@ export default function AtelierPane({
       const selector = `iframe.atelier[data-atelier-tab="${CSS.escape(tabId)}"]`;
       const frame = document.querySelector(selector) as HTMLIFrameElement | null;
       frame?.contentWindow?.postMessage({ type: "atelier-tab-activated" }, "*");
+      // Le dernier document regardé est celui où l'on cite (biblio/cite).
+      if (frame) frame.dataset.seen = String(Date.now() + Number(current.id === workspace.focusedPaneId));
     }
+    window.dispatchEvent(new Event("atelier-documents"));
   }, [workspace]);
 
   // Onglets masqués : leurs iframes restent montées mais doivent cesser de

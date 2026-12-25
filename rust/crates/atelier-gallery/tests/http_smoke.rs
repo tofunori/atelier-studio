@@ -160,14 +160,8 @@ fn server_paths() -> (PathBuf, PathBuf) {
         "assets missing at {}",
         assets.display()
     );
-    let binary = repo
-        .join("rust/target/debug/atelier-gallery-server")
-        .canonicalize()
-        .or_else(|_| {
-            repo.join("rust/target/release/atelier-gallery-server")
-                .canonicalize()
-        })
-        .expect("build atelier-gallery first (cargo build -p atelier-gallery)");
+    // Celui que cargo vient de construire, où que soit son dossier de sortie.
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_atelier-gallery-server"));
     (binary, assets)
 }
 
@@ -2155,6 +2149,72 @@ fn static_asset_etag_304_round_trip_for_non_html() {
         .send()
         .unwrap();
     assert_eq!(second.status(), 304);
+}
+
+/// Contrat HTTP du lecteur : page de reprise et annotations de Zotero ; et le
+/// sélecteur de citations du Word, sur une base encore ouverte en WAL.
+#[test]
+fn zotero_position_annotations_et_recherche() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = atelier_zotero::essai::bibliotheque(&dir.path().join("Zotero"));
+    base.executer("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+    let app = dir.path().join("app");
+    let srv = start_server_with(&[
+        ("ATELIER_ZOTERO_DIR", base.dossier.to_string_lossy().into_owned()),
+        ("ATELIER_APP_DIR", app.to_string_lossy().into_owned()),
+    ]);
+    let json = |(status, body): (u16, String)| -> serde_json::Value {
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let get = |url: &str| json(http(srv.port, "GET", url, None));
+
+    // Le PDF a un « é » et des espaces dans son nom, comme dans la vraie vie.
+    let regel = "/pdf-position?file=zotero%2FPDFREGEL%2FSolberg%20et%20Nakamura%20-%202022%20-%20Refreezing.pdf";
+    assert_eq!(get(regel), serde_json::json!({"page": 3, "pages": 12, "y": 0.0, "when": 1_767_000_000}), "la page de Zotero");
+    let autre = "/pdf-position?file=zotero%2FPDFALBED%2F%C3%A9t%C3%A9.pdf";
+    assert_eq!(get(autre), serde_json::json!({}));
+    let corps = r#"{"file":"zotero/PDFALBED/été.pdf","page":4,"pages":9,"y":0.25}"#;
+    assert_eq!(json(http(srv.port, "POST", "/pdf-position", Some(corps))), serde_json::json!({"ok": true}));
+    let lue = get(autre);
+    assert_eq!((&lue["page"], &lue["pages"], &lue["y"]), (&4.into(), &9.into(), &0.25.into()));
+    assert!(lue["when"].as_i64().unwrap() > 1_700_000_000);
+    for (corps, attendu) in [(r#"{"file":"../x.pdf","page":1}"#, 400), (r#"{"file":"zotero/PDFALBED/a.pdf","page":0}"#, 400)] {
+        assert_eq!(http(srv.port, "POST", "/pdf-position", Some(corps)).0, attendu, "{corps}");
+    }
+    assert_eq!(http(srv.port, "GET", "/pdf-position?file=chapitre.pdf", None).0, 400);
+
+    // La référence d'un article : la fiche de la bibliothèque, ou rien.
+    let citee = |texte: &str| json(http(srv.port, "POST", "/zotero-reference", Some(&serde_json::json!({"text": texte}).to_string())))["item"].clone();
+    let fiche = citee("Solberg, I. and Nakamura, H. (2022): Refreezing of meltwater in a cold firn pack, J. Glaciol.");
+    assert_eq!((&fiche["ref"], &fiche["year"], &fiche["authors"]), (&"REGEL022".into(), &"2022".into(), &serde_json::json!(["Solberg", "Nakamura"])));
+    assert!(citee("Marin, C. (2019): Un article qu'on n'a pas, J. Glaciol.").is_null());
+    let court = Some(r#"{"text":"Solberg"}"#);
+    assert_eq!(http_with_origin(srv.port, "POST", "/zotero-reference", court, Some("https://evil.example")).0, 403);
+    assert_eq!(http(srv.port, "POST", "/zotero-reference", Some(&serde_json::json!({"text": "a".repeat(5000)}).to_string())).0, 400);
+    assert_eq!(http_with_origin(srv.port, "POST", "/pdf-position", Some(corps), Some("https://evil.example")).0, 403);
+
+    let annots = get("/zotero-annots?file=zotero%2FPDFREGEL%2FSolberg%20et%20Nakamura%20-%202022%20-%20Refreezing.pdf");
+    let liste = annots["annotations"].as_array().unwrap();
+    assert_eq!(liste.len(), 3, "l'annotation muette se dessine, la jetée non");
+    assert_eq!(liste[2], serde_json::json!({
+        "id": "ANNOT001", "page": 3, "label": "3", "type": "highlight", "text": "refreezing retained 44 % of the meltwater",
+        "note": "Comparer avec nos carottes", "color": "#ffd400", "rects": [[72.0, 600.0, 300.0, 612.0]]
+    }));
+    assert_eq!(get("/zotero-annots?file=zotero%2FINCONNUE%2Fx.pdf"), serde_json::json!({"annotations": []}));
+
+    // Les auteurs dans l'ordre, puis une notice qui n'est que dans le journal.
+    let items = get("/zotero-items?q=cold%20firn");
+    let item = &items["items"][0];
+    assert_eq!((&item["creators"], &item["citeKey"], &item["fav"]), (&"Solberg, Nakamura".into(), &"solberg2022".into(), &false.into()));
+    base.notice("journalArticle", "JOURNAL1", &[("title", "Seulement dans le journal")]);
+    assert_eq!(get("/zotero-items?q=seulement")["items"][0]["key"], "JOURNAL1");
+    base.executer("PRAGMA wal_checkpoint(TRUNCATE)");
+    drop(base);
+    assert_eq!(get("/zotero-items?q=seulement")["items"].as_array().unwrap().len(), 1, "Zotero fermé");
+    assert_eq!(get("/zotero-items?collection=1")["items"].as_array().unwrap().len(), 1);
+    assert_eq!(get("/zotero-items?collection=rien")["items"], serde_json::json!([]));
+    assert_eq!(get("/zotero-collections")["collections"][0], serde_json::json!({"id": 2, "name": "Firn", "parent": 1}));
 }
 
 /// Route Zotero PDF de bout en bout : le serveur est lancé avec

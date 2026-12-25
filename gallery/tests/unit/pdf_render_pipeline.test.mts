@@ -29,16 +29,19 @@ test("le canvas est plafonné à 2x quelle que soit la densité de l'écran", ()
   // plus aucun dimensionnement de canvas sur devicePixelRatio brut
   assert.doesNotMatch(html, /cv\.width = vp\.width \* devicePixelRatio/);
   assert.doesNotMatch(html, /ctx\.scale\(devicePixelRatio/);
-  assert.match(html, /cv\.width = Math\.round\(vp\.width\) \* DPR; cv\.height = Math\.round\(vp\.height\) \* DPR;/);
-  assert.match(html, /ctx\.scale\(DPR, DPR\)/);
+  // … et sous 32 Mpx : à 400 %, une page ne prend pas un demi-gigaoctet
+  assert.match(html, /const MAX_PIXELS = 2 \*\* 25;/);
+  assert.match(html, /density = Math\.min\(DPR, Math\.sqrt\(MAX_PIXELS \/ \(w \* h\)\)\);\s*cv\.width = Math\.round\(w \* density\); cv\.height = Math\.round\(h \* density\);/);
+  assert.match(html, /ctx\.scale\(density, density\)/);
 });
 
 test("une peinture en vol est annulée et son abandon n'est pas une erreur", () => {
   assert.match(html, /slot\.task = task;/);
   assert.match(html, /function cancelRender\(slot\s*\)\{[\s\S]*?slot\.task\.cancel\(\)/);
   assert.match(html, /RenderingCancelledException/);
-  // sortie d'écran et nouvelle génération annulent toutes les deux
-  assert.match(html, /slot\.want = false;\s*\n\s*cancelRender\(slot\s*\);/);
+  // sortie d'écran, geste plus récent et nouveau document annulent tous les trois
+  assert.match(html, /if \(slot\.want\) continue;\s*\n\s*cancelRender\(slot\s*\); pdfRenderScheduler\.cancel\(slot\s*\);/);
+  assert.match(html, /for \(const slot of _slots\) if \(slot\.canvas\) \{ pdfRenderScheduler\.cancel\(slot\s*\); cancelRender\(slot\s*\); \}/);
   assert.match(html, /for \(const old of _slots\) \{[^\n]*pdfRenderScheduler\.cancel\(old\); cancelRender\(old\);/);
   assert.match(html, /if \(slot\.task === task\) slot\.task = null;/);
 });
@@ -53,24 +56,33 @@ test("deux pages en vol au plus", () => {
 });
 
 test("le canvas précède le texte, conservé hors DOM dans le cache de document", () => {
-  const paint = html.slice(html.indexOf("const paint = async function(slot"), html.indexOf("// 3) One scheduler"));
+  const paint = html.slice(html.indexOf("const paint = async function(slot"), html.indexOf("/** La page prête à l'échelle affichée"));
   assert.ok(paint.indexOf("page.render(") < paint.indexOf("cache.text("));
   assert.match(html, /createDocumentCache/);
-  assert.match(html, /activeSelection\?\.tl !== tl && dragLayer !== tl/);
+  assert.match(html, /if \(tl && !selectionLayers\(\)\.includes\(tl\)\) for \(const over of \[tl, .*\]\) over\.remove\(\)/);
 });
 
-test("onVisibleReady sonne après les pages visibles, avant l'anticipation", () => {
-  const tail = html.slice(html.indexOf("// 3) One scheduler"));
-  assert.ok(tail.indexOf("await visibleReady") < tail.indexOf("onVisibleReady()"));
-  assert.ok(tail.indexOf("onVisibleReady()") < tail.lastIndexOf("for (const n of plan.lookahead)"));
+test("pdf-rendered sonne après les pages visibles ; l'anticipation vient avec, sans être attendue", () => {
+  const tail = html.slice(html.indexOf("async function sharpen("), html.indexOf("let _arrived"));
+  const order = ["await Promise.all(plan.visible.map(", "tend(plan)", '"pdf-rendered"'].map(step => tail.indexOf(step));
+  assert.deepEqual(order, order.slice().sort((a, b) => a - b));
+  assert.ok(order.every(at => at > 0));
+  assert.doesNotMatch(tail, /await tend/);
+});
+
+test("un zoom ne vide jamais la colonne : seule la pose d'un document touche aux pages", () => {
+  assert.doesNotMatch(html, /wrap\.innerHTML/);
+  assert.equal(html.split("wrap.replaceChildren(").length, 2);
+  assert.match(html, /if \(old && canvas\) old\.replaceWith\(canvas\)/);
 });
 
 test("le squelette pose toujours toutes les pages à leur taille finale, en pixels entiers", () => {
   // Une page entre deux pixels serait étirée d'une rangée : tout son texte en sort flou.
-  assert.match(html, /function sizePage\(div, vp\)\{ div\.style\.width = Math\.round\(vp\.width\) \+ "px"; div\.style\.height = Math\.round\(vp\.height\) \+ "px"; \}/);
-  assert.match(html, /vp = known \? known\.getViewport\(\{scale\}\) : vp1;\s*sizePage\(div, vp\);/);
+  assert.match(html, /function sizePage\(slot\s*\)\{ slot\.div\.style\.width = Math\.round\(slot\.w \* SCALE\) \+ "px"; slot\.div\.style\.height = Math\.round\(slot\.h \* SCALE\) \+ "px"; \}/);
   assert.match(html, /\.pg canvas\{display:block;width:100%;height:100%\}/);
-  assert.match(html, /div\.dataset\.vscale = vp1\.scale;/);   // synctex
+  assert.match(html, /slot\.div\.dataset\.vscale = String\(scale\);/);   // synctex
+  assert.match(html, /const TEXT_SCALE = 1\.5;/);
+  assert.match(html, /transform:scale\(calc\(var\(--vscale,1\.5\) \/ 1\.5\)\)/);   // la même échelle des deux côtés
 });
 
 // ---- confort sombre -------------------------------------------------------
@@ -117,8 +129,8 @@ test("le confort sombre n'inverse que le canvas et se souvient du choix", () => 
 test("la barre de recherche est présente, comptée en chiffres tabulaires et temporisée", () => {
   assert.match(html, /<div id="findBar">/);
   assert.match(html, /#findBar \.cnt\{[^}]*font-variant-numeric:tabular-nums/);
-  assert.match(html, /e\.key\.toLowerCase\(\) === "f"/);
-  assert.match(html, /setTimeout\(\(\) => run\(input\.value\), 150\)/);
+  assert.match(html, /key === "f" && !e\.shiftKey/);
+  assert.match(html, /setTimeout\(search, 80\)/);
   assert.match(html, /if \(e\.key === "Escape"\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); close\(\); \}/);
 });
 

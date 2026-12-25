@@ -1,89 +1,91 @@
-// Une référence, sur deux lignes : son titre, puis qui et où. L'année ferme la
-// rangée ; devant elle, trois places fixes qui ne montrent au repos que ce qui
-// est vrai (lu, favori, un PDF). Le reste vient sous le pointeur.
-import { CheckIcon, FileTextIcon } from "lucide-react";
-import { frenchSpaces } from "../../lib/frenchSpaces";
-import { t } from "../../lib/i18n";
-import { StarIcon } from "../icons";
-import { ContextMenuTrigger } from "../shadcn/context-menu";
+// Une référence : son titre et son année, puis qui et où. À droite de la
+// seconde ligne, seulement ce qui est vrai ; sous le pointeur, les gestes
+// prennent la même place.
+import { memo } from "react";
+import { CheckIcon, EllipsisIcon, FileTextIcon, QuoteIcon } from "lucide-react";
+import { HighlighterIcon, StarIcon } from "../icons";
 import { IconButton } from "../ui/IconButton";
 import { RowButton } from "../ui/RowButton";
 import { strings } from "./biblioModel";
-import { BiblioRowMenu, type BiblioRowMenuActions } from "./BiblioRowMenu";
-import type { ZoteroItem } from "./types";
+import { Inline, Marked, plainText } from "./Inline";
+import { markStyle } from "./markColor";
+import type { ItemRow } from "./rows";
+import type { LibraryItem } from "./types";
 
-/** « Durand, Blanc · Journal of Glaciology ». */
-export function byline(item: ZoteroItem): string {
-  return [item.creators || t("common.unknown-author"), item.publication].filter(Boolean).join(" · ");
+/** « Solberg et al. · Nature Geoscience ». */
+function byline({ authors, source }: Pick<LibraryItem, "authors" | "source">): string {
+  const s = strings();
+  const [first, second] = authors;
+  const who = !first ? s.unknownAuthor : authors.length > 2 ? s.etAl(first) : second ? s.and(first, second) : first;
+  return source ? `${who} · ${source}` : who;
 }
 
-export type ReadMark = { on: boolean; ready: boolean; pending: boolean };
-
-export function BiblioRow({ item, selected, position, total, read, actions, onSelect, rowRef }: {
-  item: ZoteroItem;
-  selected: boolean;
-  position: number;
-  total: number;
-  read: ReadMark;
-  actions: BiblioRowMenuActions;
-  onSelect: (item: ZoteroItem) => void;
-  rowRef: (key: string, element: HTMLElement | null) => void;
-}) {
+function Marks({ item, next, reading }: { item: LibraryItem; next?: boolean; reading: boolean }) {
   const s = strings();
-  const readLabel = read.on ? s.markUnread : s.markRead;
-  const favLabel = item.fav ? t("action.remove-favorite") : t("action.add-favorite");
+  if (item.retracted) return <span className="biblio-marks is-retracted">{s.retracted}</span>;
+  if (reading && item.at) return <span className="biblio-marks">{s.page(item.at.page, item.at.pages)}</span>;
   return (
-    <BiblioRowMenu item={item} actions={actions} read={read}>
-      <ContextMenuTrigger
-        id={`biblio-row-${item.key}`}
-        role="option"
-        className="biblio-row"
-        aria-selected={selected}
-        aria-posinset={position}
-        aria-setsize={total}
-        style={{ "--marks": Number(read.on) + Number(item.fav) + Number(item.hasPdf) } as React.CSSProperties}
-        ref={(element: HTMLElement | null) => rowRef(item.key, element)}
-      >
-        <RowButton
-          className="biblio-main-button"
-          title={item.title}
-          onClick={() => onSelect(item)}
-          onDoubleClick={() => actions.openPdf(item)}
-        >
-          <span className="biblio-title">{frenchSpaces(item.title)}</span>
-          <span className="biblio-by">{byline(item)}</span>
-        </RowButton>
-        <span className="biblio-row-side">
-          <IconButton
-            size="s"
-            label={s.on(readLabel, item.title)}
-            title={readLabel}
-            aria-pressed={read.on}
-            aria-busy={read.pending}
-            disabled={!read.ready || read.pending}
-            onKeyDown={(event) => event.stopPropagation()}
-            onClick={() => actions.toggleRead(item)}
-          >
-            <CheckIcon />
-          </IconButton>
-          <IconButton
-            size="s"
-            className="biblio-star"
-            label={favLabel}
-            title={favLabel}
-            aria-pressed={item.fav}
-            onClick={() => actions.toggleFav(item)}
-          >
-            <StarIcon />
-          </IconButton>
-          {item.hasPdf ? (
-            <IconButton size="s" label={s.on(s.openPdf, item.title)} title={s.openPdf} onClick={() => actions.openPdf(item)}>
-              <FileTextIcon />
-            </IconButton>
-          ) : <span />}
-        </span>
-        <span className="biblio-row-year">{item.year}</span>
-      </ContextMenuTrigger>
-    </BiblioRowMenu>
+    <span className="biblio-marks">
+      {next && <span className="biblio-next">{s.nextUp}</span>}
+      {!!item.annots && <span className="biblio-annots"><HighlighterIcon />{item.annots}</span>}
+      {!item.pdf && <span>{s.noPdf}</span>}
+      {item.fav && <span className="biblio-star"><StarIcon /></span>}
+      {item.read && <span className="biblio-check"><CheckIcon /></span>}
+    </span>
   );
 }
+
+export const BiblioRow = memo(function BiblioRow({ row, words, reading, selected, joined, cursor, live, position, total }: {
+  row: ItemRow;
+  words: readonly string[];
+  /** Le lieu « En lecture » : la page remplace les marques. */
+  reading: boolean;
+  selected: boolean;
+  /** Choisie comme sa voisine du dessus, du dessous : un seul fond. */
+  joined?: string;
+  /** La rangée d'où part le clavier : elle seule porte le repère. */
+  cursor: boolean;
+  /** Sous le pointeur, ou son menu est ouvert : ses gestes sont là. */
+  live: boolean;
+  position: number;
+  total: number;
+}) {
+  const s = strings();
+  const { item, hits } = row;
+  return (
+    <div
+      id={`biblio-row-${row.key}`}
+      data-key={row.key}
+      role="option"
+      className="biblio-row"
+      aria-selected={selected}
+      aria-posinset={position}
+      aria-setsize={total}
+      data-read={item.read ? "" : undefined}
+      data-quiet={selected && !cursor ? "" : undefined}
+      data-cursor={cursor ? "" : undefined}
+      data-joined={joined}
+    >
+      <div className="biblio-row-head">
+        <span className="biblio-title" title={plainText(item.title)}><Inline text={item.title} words={words} /></span>
+        <span className="biblio-row-year">{item.year}</span>
+      </div>
+      <div className="biblio-row-foot">
+        <span className="biblio-by">{byline(item)}</span>
+        {live ? (
+          <span className="biblio-acts">
+            <IconButton size="s" label={s.openPdf} title={s.openPdf} disabled={!item.pdf} data-act="open"><FileTextIcon /></IconButton>
+            <IconButton size="s" label={s.cite} title={s.cite} aria-haspopup="menu" data-act="cite"><QuoteIcon /></IconButton>
+            <IconButton size="s" label={s.actions} title={s.actions} aria-haspopup="menu" data-act="all"><EllipsisIcon /></IconButton>
+          </span>
+        ) : <Marks item={item} next={row.next} reading={reading} />}
+      </div>
+      {hits?.map((hit, i) => (
+        <RowButton key={i} className="biblio-excerpt" data-hit={i} tabIndex={-1}>
+          <span className={hit.page ? "biblio-quote" : undefined} style={hit.page ? markStyle(hit.color) : undefined}><Marked parts={hit.parts} /></span>
+          {hit.page && <span className="biblio-page">{s.page(hit.page)}</span>}
+        </RowButton>
+      ))}
+    </div>
+  );
+});

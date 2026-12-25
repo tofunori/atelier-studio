@@ -605,7 +605,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       [".exp-row", /\.exp-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".set-nav-item", /\.set-nav-item\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".git-file-row", /\.git-file-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
-      [".biblio-main-button", /\.biblio-main-button\s*\{[^}]*padding:[^;]*var\(--pad-y/],
+      [".biblio-row", /\.biblio-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".ledger-row", /\.ledger-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".set-row", /\.set-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
     ] as const) {
