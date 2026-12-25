@@ -50,11 +50,12 @@ impl Atelier {
     /// `None` : rien à lire (une zone capturée sans note, par exemple).
     pub fn lire(a: &Value) -> Option<Self> {
         let genre = Some(mot(a, "kind")).filter(|k| !k.is_empty()).unwrap_or_else(|| "hl".into());
-        // Le champ `note` est celui du chat ; seule une note libre (pastille
-        // posée sur la page) est une note par nature, et le texte d'une zone
-        // de texte est ce que le lecteur a écrit sur la page.
+        // Un marquage garde sa note dans `memo` ; son champ `note` est celui du
+        // chat. Un passage annoté, une note libre et une zone n'ont que `note`
+        // (`noteField` du lecteur), et le texte d'une zone de texte est ce que
+        // le lecteur a écrit sur la page.
         let note = match genre.as_str() {
-            "note" => mot(a, "note"),
+            "comment" | "note" | "area" => Some(mot(a, "note")).filter(|n| !n.is_empty()).unwrap_or_else(|| mot(a, "memo")),
             "text" => mot(a, "text"),
             _ => mot(a, "memo"),
         };

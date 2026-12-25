@@ -93,6 +93,30 @@ test('⇧clic étend la sélection depuis son départ, dans les deux sens', asyn
   expect(await chosen(frame)).toBe('holds the surface of the ablation zone');
 });
 
+test('un surlignage laisse choisir du texte en glissant ; son clic ouvre sa carte', async ({page}) => {
+  const frame = await open(page, 'mots.pdf');
+  const mark = frame.locator('.pdfhl'), card = frame.locator('#annotPop'), menu = frame.locator('#selPill');
+  const from = await spot(frame, 'holds'), last = await spot(frame, 'surface', 6), beyond = await spot(frame, 'line.', 4);
+  await page.mouse.move(from.x - 2, from.y); await page.mouse.down();
+  await page.mouse.move(last.x + 4, last.y, {steps: 4}); await page.mouse.up();
+  expect(await chosen(frame)).toBe('holds the surface');
+  await frame.evaluate(() => (window as any).addHighlightFromSel('hl', 'green'));
+  await expect(mark).toHaveCount(1);
+  const inside = await spot(frame, 'the surface');
+  // de l'intérieur vers l'intérieur, puis vers l'extérieur
+  for (const [to, text] of [[last, 'the surface'], [beyond, 'the surface of the ablation zone and it ends with a rather short line.']] as const) {
+    await page.mouse.move(inside.x - 2, inside.y); await page.mouse.down();
+    await page.mouse.move(to.x + 4, to.y, {steps: 4}); await page.mouse.up();
+    expect(await chosen(frame)).toBe(text);
+    await expect(menu).toBeVisible(); await expect(card).toBeHidden();
+  }
+  await page.mouse.dblclick(inside.x, inside.y);
+  await expect(card).toBeVisible();
+  expect(await chosen(frame)).toBe(''); await expect(menu).toBeHidden();
+  await frame.evaluate(() => (window as any).removeAnnot({id: document.querySelector<HTMLElement>('.pdfhl')!.dataset.aid}));
+  await expect(mark).toHaveCount(0);
+});
+
 test('d’une colonne à l’autre puis à la page d’après : une seule annotation, sans titre courant ni numéro', async ({page}) => {
   const frame = await open(page, 'colonnes.pdf');
   await seen(frame, 1, .8);
@@ -148,7 +172,7 @@ test('une page dense suit la souris : moins de 8 ms par mouvement', async ({page
   const times = await frame.evaluate(({left, width, top, height}) => {
     const out: number[] = [];
     for (let i = 1; i <= 60; i++) {
-      const move = new PointerEvent('pointermove', {bubbles: true, clientX: left + width * (i % 7) / 7, clientY: top + height * i / 60});
+      const move = new PointerEvent('pointermove', {bubbles: true, buttons: 1, clientX: left + width * (i % 7) / 7, clientY: top + height * i / 60});
       const t = performance.now();
       document.dispatchEvent(move); document.documentElement.getBoundingClientRect();
       out.push(performance.now() - t);

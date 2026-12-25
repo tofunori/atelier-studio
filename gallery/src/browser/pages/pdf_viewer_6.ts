@@ -641,7 +641,7 @@ async function main(){
       if (slot.near) { if (!slot.canvas || !resting) void requestPage(slot, 1); continue; }
       // A user's active selection remains valid while dragging or annotating.
       const tl = slot.canvas && layerOf(slot);
-      if (tl && !selectionLayers().includes(tl)) tl.remove();
+      if (tl && !selectionLayers().includes(tl)) for (const over of [tl, ...slot.div.querySelectorAll(".pdf-links, .find-marks")]) over.remove();
       if (slot.want) continue;
       cancelRender(slot); pdfRenderScheduler.cancel(slot);
       if (slot.canvas) setCanvas(slot, null, 0);
@@ -995,7 +995,7 @@ const pdfLinks = (function(){
   }
   const {lay} = window.AtelierPdfLinks.attach(document.getElementById("pages"), {
     links: linksOf,
-    layer: n => pdfPageOf(n)?.querySelector<HTMLElement>(".textLayer") || null,
+    sheet: n => { const pg = pdfPageOf(n); return pg?.querySelector(".textLayer") ? pg : null; },
     release: () => { clearHl(); selHide(); },
     follow: (link, element) => { if (link.url) openPdfAddress(link.url); else void followInside(link.target, element); },
   });
@@ -1257,7 +1257,7 @@ type Reading = {layers: TextLayer[]; spans: HTMLSpanElement[]; pieces: import('.
 let layerSpans = [];   // posé par le passage cité
 let activeSelection: {tl: HTMLElement; spans: HTMLSpanElement[]; anchor: TextPoint; focus: TextPoint; reading?: Reading} | null = null;
 /** Ce qu'on a saisi en premier (une lettre, un mot, un paragraphe) : la sélection s'étend à partir de là. */
-let grip: {tl: TextLayer; at: TextPoint; unit: "char" | "word" | "para"; y: number} | null = null;
+let grip: {tl: TextLayer; at: TextPoint; unit: "char" | "word" | "para"; x: number; y: number; held?: boolean} | null = null;
 let dragging = false;
 const selectionLayers = (): TextLayer[] => activeSelection ? activeSelection.reading?.layers || [activeSelection.tl as TextLayer] : grip ? [grip.tl] : [];
 function clearHl(){
@@ -1407,38 +1407,51 @@ function scrollAtEdge(x: number, y: number){
     requestAnimationFrame(step);
   });
 }
+/** Le texte sous l'appui. Une marque et un lien le couvrent sans le retenir : le clic est à eux, le glissé choisit du texte. */
+const MARKS = ".pdfhl, .pdfarea";
+function textUnder(target: Element){
+  const over = !document.body.matches(".erase-mode, .area-mode, .place-mode") && target.closest(MARKS + ", .pdf-link");
+  return over ? over.closest(".pg")?.querySelector<TextLayer>(".textLayer") : target.closest<TextLayer>(".textLayer");
+}
 document.addEventListener("pointerdown", e => {
   if(e.button || e.ctrlKey) return;   // clic droit : le passage choisi reste
   const target = e.target as Element;
   if(target.closest<HTMLElement>("#selPill, #codeMenu, header, .pdf-mark-tools, .doc-foot, #annPane, #findBar")) return;   // les barres ne touchent pas au passage choisi
-  const tl = target.closest<TextLayer>(".textLayer");
+  const tl = textUnder(target);
   btn.style.display = "none";
   selHide();
   if(e.shiftKey && tl && activeSelection && readingOf(activeSelection)){
     const {anchor, reading} = activeSelection;
     // un passage cité n'a pas été saisi à la main : il s'étend depuis son début
-    grip ||= {tl: reading.layers[0], at: {index: reading.from[0].indexOf(anchor.index), offset: anchor.offset}, unit: "char", y: e.clientY};
-    grip.y = e.clientY; dragging = true;
-    tl.setPointerCapture?.(e.pointerId);
+    grip ||= {tl: reading.layers[0], at: {index: reading.from[0].indexOf(anchor.index), offset: anchor.offset}, unit: "char", x: e.clientX, y: e.clientY};
+    Object.assign(grip, {x: e.clientX, y: e.clientY, held: false}); dragging = true;
     extendTo(e.clientX, e.clientY);
     return;
   }
   clearHl();
   const point = tl && textPoint(tl, e.clientX, e.clientY);
   if(!point || point.away > 2) return;
-  grip = {tl, at: point, unit: "char", y: e.clientY}; dragging = true;
-  try { tl.setPointerCapture(e.pointerId); } catch(_) {}   // on garde la main hors de la fenêtre
+  grip = {tl, at: point, unit: "char", x: e.clientX, y: e.clientY}; dragging = true;
 });
 // `mousedown` suit `pointerdown` et sait, lui, compter les clics à la cadence choisie dans le système.
 document.addEventListener("mousedown", e => {
-  if(!dragging || e.shiftKey || e.detail < 2) return;
+  if(!dragging || e.shiftKey || e.detail < 2 || (e.target as Element).closest(MARKS)) return;   // une marque, elle, ouvre sa carte
   const {away, beside} = grip.at as ReturnType<typeof textPoint>;
   if(away > .6 || beside > 1) return;   // à côté du texte : rien à choisir
   grip.unit = e.detail === 2 ? "word" : "para";
   extendTo(e.clientX, e.clientY);
 });
+/** Un clic tremble : en deçà, rien n'est choisi, et un lien garde son clic. */
+const SLIP = 4;
 document.addEventListener("pointermove", e => {
   if(!dragging) return;
+  if(!e.buttons){ endDrag(); return; }   // relâché hors de la fenêtre
+  if(!grip.held){
+    if(Math.hypot(e.clientX - grip.x, e.clientY - grip.y) <= SLIP) return;
+    grip.held = true;
+    // on garde la main hors de la fenêtre ; prise dès l'appui, elle ôterait son clic au lien
+    try { grip.tl.setPointerCapture(e.pointerId); } catch(_) {}
+  }
   extendTo(e.clientX, e.clientY);
   scrollAtEdge(e.clientX, e.clientY);
 });
@@ -1453,6 +1466,8 @@ function endDrag(){
 }
 document.addEventListener("pointerup", endDrag);
 document.addEventListener("pointercancel", endDrag);
+// Un glissé fini sur une marque a choisi du texte : il n'ouvre pas sa carte.
+document.addEventListener("click", e => { if(grip?.held && (e.target as Element).closest(MARKS)) e.stopPropagation(); }, true);
 /** Bloc de la colonne contenant un nœud de plage : `parentElement` est nul
  *  quand l'ancre est l'élément <p>/<li> lui-même (fix 1, garde 2). */
 function readingBlockOf(n: Node){
@@ -2634,7 +2649,8 @@ const annPane = (function(){
 
 // ---- recherche dans le document (⌘F, pdf_find.ts) ---------------------------
 // Une page, ou la colonne de lecture (rang 0), porte ses résultats ; chacun se
-// dessine par ses cadres, au mot près, dans la couche texte qu'on voit.
+// dessine par ses cadres, au mot près. Hors de la couche texte, que le zoom
+// étire : leur filet garde son épaisseur.
 (function(){
   const bar = (document.getElementById("findBar") as HTMLDivElement);
   if (!bar) return;
@@ -2654,13 +2670,14 @@ const annPane = (function(){
   let origin: ReturnType<typeof readingPlace> = null, left = false;
   const isOpen = () => bar.style.display === "flex";
   const column = document.getElementById("readBody");
-  const layerOf = (page: number) => page ? pdfPageOf(page)?.querySelector<HTMLElement>(".textLayer") : column;
+  const sheetOf = (page: number) => page ? pdfPageOf(page) : column;
   const inOrder = () => [...hits.keys()].sort((a, b) => a - b).flatMap(page => hits.get(page));
 
   function paint(page: number){
-    const layer = layerOf(page), found = hits.get(page);
-    layer?.querySelector(".find-marks")?.remove();
-    if (!layer || !found?.length) return;
+    const sheet = sheetOf(page), found = hits.get(page);
+    sheet?.querySelector(".find-marks")?.remove();
+    // une page loin de l'écran n'a pas son texte : elle les recevra avec lui
+    if (!found?.length || page && !sheet?.querySelector(".textLayer")) return;
     const marks = document.createElement("div");
     marks.className = "find-marks";
     marks.append(...found.flatMap(hit => hit.boxes().map(box => {
@@ -2669,7 +2686,7 @@ const annPane = (function(){
       ["left", "top", "width", "height"].forEach((side, index) => { mark.style.setProperty(side, box[index] * 100 + "%"); });
       return mark;
     })));
-    layer.append(marks);
+    sheet.append(marks);
   }
   function clear(){
     run++; clearTimeout(timer); timer = 0;
@@ -2686,7 +2703,7 @@ const annPane = (function(){
   }
   /** Le premier cadre du résultat, à l'écran ; `null` si sa page n'y est pas. */
   function onScreen(hit: Hit){
-    const sheet = (hit.page ? pdfPageOf(hit.page) : column)?.getBoundingClientRect(), box = hit.boxes()[0];
+    const sheet = sheetOf(hit.page)?.getBoundingClientRect(), box = hit.boxes()[0];
     if (!sheet || !box) return null;
     const place = {left: sheet.left + box[0] * sheet.width, top: sheet.top + box[1] * sheet.height, right: sheet.left + (box[0] + box[2]) * sheet.width, bottom: sheet.top + (box[1] + box[3]) * sheet.height};
     const over = bar.getBoundingClientRect(), foot = document.querySelector(".pdf-foot")?.getBoundingClientRect().height || 0;

@@ -93,17 +93,20 @@ function createAtelierPdfLinksApi(root: typeof globalThis){
   type Host = {
     /** Les liens d'une page, prêts ou à venir. */
     links(page: number): Promise<Link[]>;
-    layer(page: number): HTMLElement | null;
+    /** La page, si son texte est là. */
+    sheet(page: number): HTMLElement | null;
     follow(link: Link, element: HTMLElement): void;
     /** Un tremblement du clic a pu choisir une lettre : on la lâche. */
     release(): void;
   };
-  /** Pose les liens des pages affichées et suit celui qu'on choisit. */
+  /** Pose les liens des pages affichées, chaque page dans son calque, et suit celui qu'on choisit. */
   function attach(pages: HTMLElement, host: Host){
     const known = new WeakMap<Element, Link>();
     async function lay(page: number){
-      const links = await host.links(page).catch(() => [] as Link[]), layer = host.layer(page);
-      if (!layer || layer.querySelector(".pdf-link")) return;
+      const links = await host.links(page).catch(() => [] as Link[]), sheet = host.sheet(page);
+      if (!links.length || !sheet || sheet.querySelector(".pdf-links")) return;
+      const layer = document.createElement("div");
+      layer.className = "pdf-links";
       let last = "";
       layer.append(...links.flatMap(link => link.boxes.map((box, part) => {
         const element = document.createElement("a"), to = link.url || JSON.stringify(link.target);
@@ -118,6 +121,7 @@ function createAtelierPdfLinksApi(root: typeof globalThis){
         known.set(element, link);
         return element;
       })));
+      sheet.append(layer);
     }
     let down = {x: 0, y: 0};
     pages.addEventListener("pointerdown", event => { down = {x: event.clientX, y: event.clientY}; }, {capture: true, passive: true});

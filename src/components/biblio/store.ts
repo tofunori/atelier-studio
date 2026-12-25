@@ -137,26 +137,27 @@ export function connectLibrary(ws: WebSocket | null): () => void {
     for (const done of [...waiting.values()]) done({ error: "offline" });
     set({ error: "offline" });
   };
+  const onOpen = () => refreshLibrary();
   refreshLibrary();
-  ws?.addEventListener("open", refreshLibrary);
+  ws?.addEventListener("open", onOpen);
   ws?.addEventListener("close", onClose);
   window.addEventListener("zotero-changed", onChanged);
   return () => {
     window.clearTimeout(slow);
-    ws?.removeEventListener("open", refreshLibrary);
+    ws?.removeEventListener("open", onOpen);
     ws?.removeEventListener("close", onClose);
     window.removeEventListener("zotero-changed", onChanged);
   };
 }
 
-/** La bibliothèque, lue au besoin : sa surface n'a pas toujours été ouverte. */
+/** La bibliothèque relue une fois, que sa surface soit ouverte ou non. */
 export async function loadedLibrary(ws: WebSocket | null): Promise<LibraryState> {
-  if (state.items.length) return state;
-  set({ error: null });
-  connectLibrary(ws);
-  while (!state.revision && !state.error) {
-    await new Promise<void>((resolve) => { const stop = subscribe(() => { stop(); resolve(); }); });
-  }
+  const answered = new Promise<void>((resolve) => {
+    const stop = subscribe(() => { stop(); resolve(); });
+  });
+  const leave = connectLibrary(ws);
+  await answered;
+  leave();
   return state;
 }
 

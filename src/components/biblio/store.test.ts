@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { librarySocket, LIBRARIES, reference } from "../../test/library";
-import { connectLibrary, findText, followCollection, keepIdentity, libraryState, loadArticle, markItems, refreshLibrary, resetLibrary, same } from "./store";
+import { connectLibrary, findText, followCollection, keepIdentity, libraryState, loadArticle, loadedLibrary, markItems, refreshLibrary, resetLibrary, same } from "./store";
 
 let server: ReturnType<typeof librarySocket>;
 let leave: () => void;
@@ -110,4 +110,18 @@ it("hors connexion et sans réponse, il le dit au lieu d'attendre", async () => 
   server.ws.dispatchEvent(new Event("close"));
   expect(await search).toBeNull();
   expect(libraryState().error).toBe("offline");
+});
+
+it("sans sa surface, elle se relit une fois et ne reste pas branchée", async () => {
+  server.serve([reference(1)], { revision: "r1" });
+  leave();
+  const read = loadedLibrary(server.ws);
+  expect(server.last("zoteroLibrary").known).toBe("r1");
+  server.serve([reference(1), reference(2)], { revision: "r2" });
+  expect((await read).items).toHaveLength(2);
+  const asked = server.all("zoteroLibrary").length;
+  window.dispatchEvent(new CustomEvent("zotero-changed", { detail: { revision: "r3" } }));
+  expect(server.all("zoteroLibrary")).toHaveLength(asked);
+  Object.assign(server.ws, { readyState: WebSocket.CLOSED });
+  expect((await loadedLibrary(server.ws)).error).toBe("offline");
 });

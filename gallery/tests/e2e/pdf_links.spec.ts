@@ -62,6 +62,17 @@ test('un glisser commencé sur un lien choisit du texte', async ({page}) => {
   expect(await scrolled(reader)).toBe(0);
 });
 
+test('un clic qui tremble suit le lien et ne choisit rien', async ({page}) => {
+  const reader = await bench.open(page, 'article.pdf');
+  const box = (await link(reader, 'Page 3').boundingBox())!, y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 6, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 9, y + 1);
+  expect(await reader.run(() => hlText())).toBe('');
+  await page.mouse.up();
+  await reads(reader, 3, 'Figure 2.');
+});
+
 test('un clic suit le lien même sous un surlignage ; un outil en main passe avant', async ({page}) => {
   const reader = await bench.open(page, 'article.pdf');
   await dragOver(page, reader, 'Page 8');

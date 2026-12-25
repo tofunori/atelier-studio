@@ -48,7 +48,7 @@ function installAtelierTooltip(): AtelierTooltipApi {
   const EDGE_PX = 4;
   /* Contenu de l'utilisateur : pas d'infobulle maison, le title reste natif. */
   const CONTENT = [
-    ".cm-content", ".CodeMirror-code", ".textLayer", ".annotationLayer",
+    ".cm-content", ".CodeMirror-code", ".textLayer", ".annotationLayer", ".pdf-links",
     ".md-body", ".markdown-body", "#prevPane #wrap", ".toastui-editor-contents", ".ProseMirror",
     ".tex-cite", ".tex-fn", ".tex-ref", ".tex-unsupported",
     "[contenteditable='true']", "[contenteditable='']", "textarea",

@@ -99,12 +99,15 @@ function createAtelierPdfLinksApi(root                   ){
 
 
 
-  /** Pose les liens des pages affichées et suit celui qu'on choisit. */
+
+  /** Pose les liens des pages affichées, chaque page dans son calque, et suit celui qu'on choisit. */
   function attach(pages             , host      ){
     const known = new WeakMap               ();
     async function lay(page        ){
-      const links = await host.links(page).catch(() => []          ), layer = host.layer(page);
-      if (!layer || layer.querySelector(".pdf-link")) return;
+      const links = await host.links(page).catch(() => []          ), sheet = host.sheet(page);
+      if (!links.length || !sheet || sheet.querySelector(".pdf-links")) return;
+      const layer = document.createElement("div");
+      layer.className = "pdf-links";
       let last = "";
       layer.append(...links.flatMap(link => link.boxes.map((box, part) => {
         const element = document.createElement("a"), to = link.url || JSON.stringify(link.target);
@@ -119,6 +122,7 @@ function createAtelierPdfLinksApi(root                   ){
         known.set(element, link);
         return element;
       })));
+      sheet.append(layer);
     }
     let down = {x: 0, y: 0};
     pages.addEventListener("pointerdown", event => { down = {x: event.clientX, y: event.clientY}; }, {capture: true, passive: true});

@@ -153,11 +153,11 @@ export function createNoteEditor(host: HTMLElement, options: {
     input.disabled=value;host.querySelectorAll("button").forEach(button=>button.disabled=value);
   }};
 }
+/** Une rangée de « ⋯ » : `sep` ouvre un groupe, `keys` se lit à droite. */
+export type SelectionRow = {label: string; icon: string; act: string; keys?: string; sep?: boolean; run(): void};
 /** La capsule d'une sélection : surligner ▾, annoter, et « ⋯ » pour le reste
  *  (souligner, barrer, coder, question rapide, joindre le passage seul). Une
  *  surface qui ne garde rien (noyau) montre directement ses gestes de chat. */
-/** Une rangée de « ⋯ » : `sep` ouvre un groupe, `keys` se lit à droite. */
-export type SelectionRow = {label: string; icon: string; act: string; keys?: string; sep?: boolean; run(): void};
 export function createSelectionActions(host: HTMLElement, options: {
   onAdd?(): void; onAnnotate?(): void; onAsk?(): void; onCode?(): void;
   onHighlight?(color: string): void; highlightColor?: string; colors?: readonly AnnotationColor[];

@@ -58,7 +58,7 @@ pub struct Annotation {
     pub by_claude: bool,
     /// `kind` du lecteur : `hl` surligné (défaut), `ul` souligné, `st` barré,
     /// `note` note libre, `area` zone capturée, `text` zone de texte écrite
-    /// sur la page, `stamp` tampon, `comment` question au chat.
+    /// sur la page, `stamp` tampon, `comment` passage annoté.
     pub kind: String,
     /// Tampon (`kind: "stamp"`) : son sens, « À vérifier », « À citer »…
     pub stamp: String,
@@ -395,10 +395,12 @@ mod tests {
             {"id": 2, "page": 4, "kind": "hl", "text": "chat only", "note": "Question au chat"},
             {"id": 3, "page": 5, "kind": "note", "text": "", "note": "Note libre posée sur la page"},
             {"id": 4, "page": 6, "kind": "area", "text": "", "note": ""},
-            {"id": 5, "page": 7, "kind": "hl", "text": "low al\u{ad} bedo values", "memo": "césure"}
+            {"id": 5, "page": 7, "kind": "hl", "text": "low al\u{ad} bedo values", "memo": "césure"},
+            {"id": 6, "page": 8, "kind": "comment", "text": "annotated passage", "note": "À comparer avec Peyto"},
+            {"id": 7, "page": 9, "kind": "area", "text": "", "note": "Le panneau du bas"}
         ]});
         let annots = atelier_annotations(&store);
-        assert_eq!(annots.len(), 4, "an empty area has nothing to show");
+        assert_eq!(annots.len(), 6, "an empty area has nothing to show");
         assert_eq!(
             annots[3].passage, "low albedo values",
             "soft hyphen rejoined"
@@ -409,6 +411,8 @@ mod tests {
         assert_eq!(annots[0].color, "jaune");
         assert_eq!(annots[1].note, "", "chat text is never exposed as a note");
         assert_eq!(annots[2].note, "Note libre posée sur la page");
+        assert_eq!(annots[4].note, "À comparer avec Peyto");
+        assert_eq!(annots[5].note, "Le panneau du bas");
     }
 
     #[test]

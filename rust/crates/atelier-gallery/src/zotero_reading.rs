@@ -115,17 +115,6 @@ pub async fn annotations(Query(q): Query<Fichier>) -> Response {
     .await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn rejects_invalid_keys_before_writing() {
-        let response = post(Json(Update { key: "../invalid".into(), read: true })).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
-}
-
 /// Une entrée de bibliographie tient en quelques lignes.
 const ENTREE_MAX: usize = 4000;
 
@@ -162,4 +151,15 @@ pub async fn citee(State(state): State<AppState>, headers: HeaderMap, Json(entre
         Ok(json!({"item": fiche}))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_invalid_keys_before_writing() {
+        let response = post(Json(Update { key: "../invalid".into(), read: true })).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 }

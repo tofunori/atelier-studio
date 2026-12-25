@@ -1604,7 +1604,7 @@ Pour vérifier : `pdf_zoom.test.mts`, `pdf_zoom.spec.ts`, `pdf_performance.spec.
 - **Rien n'est mesuré dans la page pendant qu'on glisse** : les rectangles viennent de `dataset` et de `measureText`. Un `getClientRects` par morceau coûtait jusqu'à 70 ms par mouvement sur une page de références.
 - `pointerdown` a toujours `detail` à 0 : c'est `mousedown`, juste après, qui dit double ou triple clic, à la cadence réglée dans le système. Ne pas annuler `pointerdown` : `mousedown` ne viendrait plus, et les menus ne se fermeraient pas d'un clic dans la page.
 - **Un passage à cheval est une annotation** : `page`, `rects`, et `nextPageRects` pour la page d'après, comme dans Zotero. Tout ce qui dessine passe par `rectsOn(a, n)`, tout ce qui redessine une annotation par `redrawAnnot(a)`, tout ce qui l'écrit par `pageRef(a)` (« p. 3-4 »). La pastille reste sur la première page. L'iPhone montre la première page seulement, et ne réécrit pas l'annotation.
-
+- **La souris se capture au premier vrai mouvement (4 px), jamais à l'appui** : un `setPointerCapture` dans `pointerdown` envoie le clic à la couche texte, et le lien ou la marque qu'on visait perd le sien.
 - **Copier passe par l'événement `copy`** : WKWebView refuse d'écrire le presse-papiers hors du geste. `beforecopy` annulé rend « Copier » possible quand la sélection est la nôtre et non celle du navigateur. Du texte choisi dans le volet ou dans une boîte garde la copie du système.
 
 Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`, `pdf_copy.spec.ts`.
@@ -1629,6 +1629,7 @@ Pour vérifier : `pdf_menus.spec.ts`.
 - **Une destination ne tombe pas sur sa ligne.** Elle est 5 à 16 points au-dessus, souvent sur la fin de l'entrée d'avant ; `FitH` ne dit pas la colonne, et les PDF de PLOS ont des hauteurs fausses. Pour une référence, passer par `startsOf` (`pdf_refs.ts`) : marge, ordre des numéros, puis numéro imprimé.
 - **Un nom de destination ne suffit pas** à reconnaître une référence : `Lpone….ref012` ramène de l'entrée au texte. Il faut aussi l'allure d'une entrée ou un titre « References » au-dessus.
 - **La fiche ne montre un article que s'il est sûr** (`atelier-zotero/src/reference.rs`) : DOI, sinon titre entier, premier auteur et année. Assouplir une de ces règles montre un jour le mauvais article.
+- **Rien ne se pose dans `.textLayer`** : son `transform` lui donne une échelle et son propre empilement. Un lien y passe sous les surlignages, un filet y épaissit avec le zoom. D'où `.pdf-links` et `.find-marks`, enfants de `.pg`, retirés avec le texte quand la page s'éloigne (`tend`).
 - **Un bouton de `.doc-foot` ignore `hidden`** (`display:inline-flex`) : écrire la règle `[hidden]` (voir § 13).
 
 Pour vérifier : `pdf_page`, `pdf_links`, `pdf_nav`, `pdf_find`, `pdf_refs` et `pdf_outline` (`.test.mts`), et `pdf_{links,back,find,reference,outline}.spec.ts`.
