@@ -22,6 +22,12 @@ body[data-paper="dark"] .pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil){--tr
 .pdfsel{position:absolute;background:var(--pdf-selection);border-radius:2px;pointer-events:none}
 .textLayer span.auto-hl{background:rgba(255,196,71,.58);border-radius:2px;box-shadow:0 0 0 1px rgba(184,126,20,.22)}
 .pg .pdfhl{cursor:pointer}
+/* Stylo en main : le marqueur à la teinte sur le texte et la page (liens et
+   marques gardent leur main), et la sélection de la colonne à la teinte. */
+body.pen-mode :is(.pg,.textLayer span,#readBody){cursor:var(--pen-cursor,text)}
+body.pen-mode #reading ::selection{background:rgba(var(--pen-tint),.40)}
+:root:not([data-scheme="light"]) body.pen-mode #reading ::selection{background:rgba(var(--pen-tint),.22)}
+.pg .pdfhl.is-replaced{visibility:hidden}
 /* Objets posés sur la page (note, tampon, zone de texte) : encre graphite
    sur la feuille blanche, inversée avec le confort sombre. */
 .pg{--pin-bg:#fff;--pin-ink:#24282d;--pin-on:#fff}

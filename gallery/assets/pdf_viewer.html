@@ -396,8 +396,8 @@ function createReadingMode(){
   // lecteurs d'écran (revue de branche, I5).
   const PAGE_TOOLS = '#areaBtn, header [data-tool="area"], header [data-tool="note"], header [data-tool="text"], header [data-tool="stamp"], header [data-tool="erase"]';
   function disablePageTools(off         ){
-    // un outil armé n'a plus de page où se poser : retour à la lecture
-    if (off && (TOOL || eraseMark)) { eraseMark = false; setTool(null); }
+    // un outil armé n'a plus de page où se poser : retour à la lecture (un stylo marque aussi la colonne)
+    if (off && (eraseMark || (TOOL && !penInHand()))) { eraseMark = false; setTool(null); }
     for (const el of document.querySelectorAll(PAGE_TOOLS)) (el                    ).disabled = off;
   }
   function cancelCrops(){
@@ -1350,7 +1350,7 @@ function showPassageState(text        ){
   if (text && window.__readingMode?.isOn()) notify(text);
   else if (text || Object.values(PASSAGE_WORDS).some(words => status.textContent.startsWith(words))) status.textContent = text;
   const said = window.__readingMode?.isOn() ? "Mode lecture" : text;
-  if (foot && foot.textContent !== said) foot.textContent = said;
+  if (foot) { foot.dataset.said = said; showFoot(); }
 }
 /** Cherche la citation ; `false` si une autre cible a pris la place. */
 async function searchLinkedPassage(pages        , index                                  ){
@@ -1532,6 +1532,7 @@ let dragging = false;
 const selectionLayers = ()              => activeSelection ? activeSelection.reading?.layers || [activeSelection.tl             ] : grip ? [grip.tl] : [];
 function clearHl(){
   document.querySelectorAll             (".pdfsel").forEach(el => el.remove());
+  document.querySelectorAll(".is-replaced").forEach(el => el.classList.remove("is-replaced"));
   activeSelection = grip = null;
   dragging = false;
   layerSpans = [];
@@ -1599,13 +1600,22 @@ function selectionParts(model = selectionModel()){
 }
 /** Dessine la sélection, telle que le surlignage la gardera ; rend sa place à l'écran. */
 function renderSelection(model = selectionModel()){
+  // stylo en main, le passage a déjà l'allure de sa marque : rien ne bouge au relâcher
+  const pen = dragging ? penInHand() : null, marks = window.AtelierPdfMarks;
+  const look = pen ? "pdfsel pdfhl note-c-" + window.AtelierAnnotationUI.noteColorName(LAST_COLOR) : "pdfsel";
   const old = new Set(document.querySelectorAll             (".pdfsel"));
   for(const {pg, rects} of selectionParts(model)){
     const mine = [...pg.querySelectorAll             (":scope > .pdfsel")];
-    rects.forEach(([x, y, w, h], i) => {
+    let boxes;
+    if(pen){
+      const page = marks.page(pg);
+      boxes = marks.place(window.AtelierPdfSelection.mergeLineRects(rects, {aspect: page.height / page.width}), page);
+    } else boxes = rects.map(([left, top, width, height]) => ({left, top, width, height, line: 0}));
+    boxes.forEach((box, i) => {
       const el = mine[i] || document.createElement("div");
-      el.className = "pdfsel";
-      el.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%`;
+      el.className = look;
+      if(pen) el.dataset.k = pen; else delete el.dataset.k;
+      marks.lay(el, box);
       if(mine[i]) old.delete(el); else pg.appendChild(el);
     });
   }
@@ -1655,7 +1665,8 @@ function extendTo(x        , y        ){
   const reach = T.reach(T.spread(reading, place(tl, grip.at), unit), T.spread(reading, place(over, point), unit));
   activeSelection = {tl: layers[0], spans: reading.spans, reading, ...reach};
   const model = selectionModel();
-  renderSelection(model); updateSelInfo(model);
+  renderSelection(model);
+  if(!penInHand()) updateSelInfo(model);
 }
 /** Au bord haut ou bas, la page défile : plus on s'enfonce et plus on attend, plus elle va vite. */
 const EDGE_ZONE = 40;
@@ -1705,10 +1716,14 @@ document.addEventListener("pointerdown", e => {
 });
 // `mousedown` suit `pointerdown` et sait, lui, compter les clics à la cadence choisie dans le système.
 document.addEventListener("mousedown", e => {
-  if(!dragging || e.shiftKey || e.detail < 2 || (e.target           ).closest(MARKS)) return;   // une marque, elle, ouvre sa carte
+  if(e.detail < 2) penWord = null;
+  const mark = (e.target           ).closest             (MARKS);
+  // une marque, elle, ouvre sa carte ; sauf celle que le stylo vient de poser sur ce mot
+  if(!dragging || e.shiftKey || e.detail < 2 || (mark && !(penWord && mark.dataset.aid === penWord))) return;
   const {away, beside} = grip.at                                ;
   if(away > .6 || beside > 1) return;   // à côté du texte : rien à choisir
   grip.unit = e.detail === 2 ? "word" : "para";
+  if(penWord) document.querySelectorAll('.pg [data-aid="' + penWord + '"]').forEach(el => el.classList.add("is-replaced"));
   extendTo(e.clientX, e.clientY);
 });
 /** Un clic tremble : en deçà, rien n'est choisi, et un lien garde son clic. */
@@ -1725,10 +1740,32 @@ document.addEventListener("pointermove", e => {
   extendTo(e.clientX, e.clientY);
   scrollAtEdge(e.clientX, e.clientY);
 });
-function endDrag(){
+/** La marque d'un mot que le stylo vient de poser : la troisième pression la remplace. */
+let penWord                = null;
+/** Stylo en main, le passage est marqué au relâchement. */
+function penMarks(unit                          , mark                                      ){
+  const word = unit === "para" && penWord;
+  if(word){
+    KNOWN_IDS.add(word);                    // retirée ici : le serveur ne la remet pas
+    PDF_ANNOTS = PDF_ANNOTS.filter(a => String(a.id) !== word);
+    HISTORY.seen(PDF_ANNOTS, editedHere);   // sans étape : un seul ⌘Z retire le paragraphe
+  }
+  const made = mark();
+  penWord = made && unit !== "char" ? String(made.annot.id) : null;
+  if(!made) return clearHl();
+  swallowClick = true; closeAnnotEditor();   // le clic de fin de geste n'ouvre pas de fiche
+}
+function endDrag(e        ){
   if(!dragging) return;
   dragging = false;
-  const model = selectionModel(), box = model && renderSelection(model);
+  const model = selectionModel(), pen = penInHand();
+  if(pen){
+    // un geste interrompu n'écrit rien
+    if(model && e?.type !== "pointercancel") penMarks(grip.unit, () => addHighlightFromSel(pen, LAST_COLOR));
+    else clearHl();
+    return;
+  }
+  const box = model && renderSelection(model);
   if(!box){ clearHl(); return; }
   selPage = selectionParts(model)[0].page;
   updateSelInfo(model);
@@ -1885,10 +1922,37 @@ document.getElementById("pages").addEventListener("contextmenu", e => {
   e.preventDefault();
   void (a.from === "zotero" ? zoteroCard : annotMenu)(a, e.clientX, e.clientY);
 });
+/** Un appui du stylo dans la colonne de lecture attend son relâché. */
+let penPress = false;
+document.addEventListener("mousedown", e => { penPress = !e.button && !!penInHand() && !!(e.target           ).closest("#reading"); });
+document.addEventListener("pointercancel", () => { penPress = false; });
+// Échap en plein geste : le passage est abandonné, le stylo reste en main.
+document.addEventListener("keydown", e => {
+  if(e.key !== "Escape" || !penInHand() || !(dragging || penPress)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  penPress = false; swallowClick = true;
+  clearHl(); getSelection().removeAllRanges();
+}, true);
+/** Le stylo dans la colonne : la sélection du navigateur est marquée au relâché. */
+function penReading(e            , pressed         ){
+  const selection = getSelection();
+  if(!readingSelText()) return;
+  const mark = (e.target           ).closest             ("mark.pdfhl");
+  // abandonné, ou double-clic sur une marque : rien à écrire
+  if(pressed && !(e.detail > 1 && mark && mark.dataset.annot !== penWord)){
+    // le triple clic de Chromium déborde sur le bloc suivant
+    if(e.detail > 2) selection.selectAllChildren(readingBlockOf(selection.getRangeAt(0).startContainer));
+    penMarks(e.detail > 2 ? "para" : e.detail === 2 ? "word" : "char", () => addHighlightFromReadingSel(penInHand(), LAST_COLOR));
+  }
+  selection.removeAllRanges();
+}
 // La colonne de lecture n'a pas de moteur de sélection maison : on écoute la
 // sélection native et on place la pilule sur son rectangle.
 document.addEventListener("mouseup", (e) => {
+  const pressed = penPress;
+  penPress = false;
   if(!window.__readingMode.isOn()) return;
+  if(penInHand()){ penReading(e, pressed); return; }
   if((e.target           ).closest             ("#selPill, .pdf-mark-tools")) return;
   if(!(e.target           ).closest                ("#readBody")) return;
   const text = readingSelText();
@@ -3472,7 +3536,7 @@ function saveAnnots(undoable = true){
   return ANNOT_SAVE;
 }
 function drawAnnots(pgDiv         , n        ){
-  pgDiv.querySelectorAll(".pdfhl, .pdfnote, .pdfarea, .pdfcomment, .pdfcomment-line, .pdfmemo, .pdfstamp, .pdfstripe, .atelier-note-pin, .atelier-note-veil, .pdftext:not(.editing)").forEach((el) => el.remove());
+  pgDiv.querySelectorAll(".pdfhl:not(.pdfsel), .pdfnote, .pdfarea, .pdfcomment, .pdfcomment-line, .pdfmemo, .pdfstamp, .pdfstripe, .atelier-note-pin, .atelier-note-veil, .pdftext:not(.editing)").forEach((el) => el.remove());
   drawCodeStripes(pgDiv, n);
   // Notes (variante B, 2026-11-09) : voile franc + trait de la couleur de la
   // note, pastille numérotée dans la MARGE de la page — même dessin que la
@@ -3875,7 +3939,20 @@ const TOOL_HINTS = {
   text: "Clique ou glisse sur la page pour ajouter une zone de texte.",
   stamp: "Clique dans la marge pour une pastille, dans le texte pour un tampon.",
   area: "Glisse sur une figure ou un tableau pour la capturer.",
+  hl: "Surligneur en main · Échap pour le poser",
+  ul: "Stylo en main · Échap pour le poser",
+  st: "Stylo en main · Échap pour le poser",
 };
+// Stylo en main : il marque chaque passage choisi, jusqu'à ce qu'on le pose.
+const PENS = ["hl", "ul", "st"];
+function penInHand(){ return PENS.includes(TOOL) ? TOOL : null; }
+/** Le pied : le stylo gagne tant qu'il est en main, puis rend sa place à ce qui s'y disait. */
+function showFoot(){
+  const foot = document.querySelector             (".pdf-passage-state");
+  if(!foot) return;
+  const said = penInHand() ? TOOL_HINTS[TOOL] : foot.dataset.said || "";
+  if(foot.textContent !== said) foot.textContent = said;
+}
 const ERASE_HINT = "Clique sur une annotation pour la retirer (Échap pour finir).";
 const toolWatchers                 = [];
 function toolStatus(text        ){
@@ -3888,11 +3965,20 @@ function toolStatus(text        ){
 function setTool(next        ){
   TOOL = next || null;
   if(TOOL) eraseMark = false;
+  const pen = penInHand();
   document.body.classList.toggle("area-mode", TOOL === "area");
-  document.body.classList.toggle("place-mode", !!TOOL && TOOL !== "area");
+  document.body.classList.toggle("place-mode", !!TOOL && TOOL !== "area" && !pen);
+  document.body.classList.toggle("pen-mode", !!pen);
   document.body.classList.toggle("erase-mode", eraseMark);
+  if(pen){
+    const tint = LAST_COLOR.match(/\d+/g).slice(0, 3).join(",");
+    document.body.style.setProperty("--pen-tint", tint);
+    document.body.style.setProperty("--pen-cursor", window.AtelierPdfTools.penCursor(tint));
+  }
   toolWatchers.forEach(fn => fn());
-  toolStatus(TOOL ? TOOL_HINTS[TOOL] || "" : eraseMark ? ERASE_HINT : "");
+  showFoot();
+  // dans Atelier le pied dit déjà le stylo ; seul, le lecteur le dit dans #status
+  toolStatus(pen && document.querySelector(".pdf-passage-state") ? "" : TOOL ? TOOL_HINTS[TOOL] || "" : eraseMark ? ERASE_HINT : "");
 }
 function setEraser(on         ){
   eraseMark = !!on;
@@ -3923,9 +4009,8 @@ const markTools = (function(){
     button.onclick=action;bar.appendChild(button);return button;
   };
   const sep = () => { const s=document.createElement("span");s.className="pdf-mark-sep";s.setAttribute("aria-hidden","true");bar.appendChild(s);return s; };
-  // Au repos rien n'est allumé. Un stylo agit tout de suite sur le passage
-  // choisi : il ne s'arme pas ; note, texte, tampon, zone et gomme, oui.
-  const refresh=()=>document.querySelectorAll             ("[data-tool]:not(.pdf-mark-pen)").forEach(button=>{
+  // Au repos rien n'est allumé.
+  const refresh=()=>document.querySelectorAll             ("[data-tool]").forEach(button=>{
     const t=button.dataset.tool;
     button.setAttribute("aria-pressed",String(t==="erase"?eraseMark:TOOL===t));
   });
@@ -3944,7 +4029,11 @@ const markTools = (function(){
   toolWatchers.push(refresh);
   for(const [kind,label,key] of [["hl","Surligner","H"],["ul","Souligner","U"],["st","Barrer","S"]]){
     const button=tool(kind,label,key,()=>{
-      AtelierPdfMenu.close();eraseMark=false;setTool(null);addHighlightFromSel(kind,LAST_COLOR);});
+      AtelierPdfMenu.close();eraseMark=false;
+      // un passage déjà choisi : il le marque ; sinon le stylo est pris, ou posé
+      if(!(dragging && penInHand()) && hlText()){ setTool(null); addHighlightFromSel(kind,LAST_COLOR); }
+      else { setTool(TOOL===kind?null:kind); window.focus(); }   // Échap et H répondent tout de suite
+    });
     button.classList.add("pdf-mark-pen");
   }
   const names = PT ? PT.COLOR_NAMES : ["Jaune","Vert","Bleu","Rose","Orange","Violet"];
@@ -3962,7 +4051,8 @@ const markTools = (function(){
     LAST_COLOR=color;bar.style.setProperty("--mark-current",color.replace(",.40)",",1)"));AtelierPdfMenu.close();
     eraseMark=false;setTool(TOOL);
     colorToggle.title="Couleur : "+names[i]+" · "+meanings[i]+" (1–6)";
-    addHighlightFromSel("hl",color);   // une couleur surligne, comme dans la capsule
+    if(dragging && penInHand()) renderSelection();   // le passage en cours prend la teinte
+    else addHighlightFromSel("hl",color);   // une couleur surligne, comme dans la capsule
   }
   sep();
   const placeTool=(id        ,label        ,key        )=>tool(id,label,key,()=>{AtelierPdfMenu.close();setTool(TOOL===id?null:id);});
@@ -4020,7 +4110,7 @@ function citeRef(){ return citeRefFor(rel); }
 // l'outil. Écoute en CAPTURE : le clic de pose ne doit pas aussi fermer la
 // bulle qu'il vient d'ouvrir (écouteur de fermeture de annotMenu).
 const PLACED_TARGETS = ".pdfhl, .pdfnote, .pdfarea, .pdfcomment, .pdfmemo, .pdfstamp, .pdftext, .pdfstripe";
-// Le click qui suit le relâché d'une pose (zone, boîte de texte, poignée)
+// Le click qui suit le relâché d'une pose (zone, boîte de texte, poignée, passage au stylo)
 // est avalé ; tout nouvel appui annule la consigne, sans délai à deviner.
 let swallowClick = false;
 document.addEventListener("pointerdown", () => { swallowClick = false; }, true);
@@ -4067,7 +4157,7 @@ document.addEventListener("click", (e) => {
   // forme et les menus répondent tout de suite
   if (swallowClick) {
     swallowClick = false;
-    if ((e.target           ).closest?.(".pg")) { e.stopPropagation(); return; }
+    if ((e.target           ).closest?.(".pg, #readBody")) { e.stopPropagation(); return; }
   }
   if (TOOL !== "note" && TOOL !== "stamp") return;
   const target = e.target           ;
@@ -5559,7 +5649,7 @@ if (window.self !== window.top) {
   // double-clic sur la page → saut à la ligne source dans l'onglet éditeur
   document.addEventListener("dblclick", async e => {
     const pg = (e.target           ).closest             (".pg");
-    if(!pg) return;
+    if(!pg || penInHand()) return;   // au stylo, le double-clic choisit le mot
     const sc = parseFloat(pg.dataset.vscale || "0");
     if(!sc) return;
     const r = pg.getBoundingClientRect(), page = +pg.dataset.page;

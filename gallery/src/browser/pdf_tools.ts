@@ -221,7 +221,17 @@ function createAtelierPdfToolsApi(){
     return page === 1 && !y ? null : {page, y};
   }
 
-  return {fromZotero, placeAt, savedPlace, COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
+  /** Le curseur d'un stylo en main : un marqueur dont la mine a la teinte `rgb`,
+   *  pointe en 2 17. Deux tailles : WebKit rend flou un SVG sur un écran Retina. */
+  function penCursor(rgb: string){
+    const cap = "m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4", nib = "m9 11-6 6v3h9l3-3";
+    const image = (size: number) => 'url("data:image/svg+xml,' + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">`
+      + `<g stroke="#fff" stroke-width="4"><path d="${nib}"/><path d="${cap}"/></g>`
+      + `<g stroke="#242426" stroke-width="1.5"><path d="${cap}z" fill="#fff"/><path d="${nib}z" fill="rgb(${rgb})"/></g></svg>`) + '")';
+    return `-webkit-image-set(${image(20)} 1x, ${image(40)} 2x) 2 17, text`;
+  }
+  return {penCursor, fromZotero, placeAt, savedPlace, COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
     textStyle, fontCss, shortcut, textColumn, isMargin, flattenOutline, colorIndex, annotationsMarkdown};
 }
 export type AtelierPdfToolsApi = ReturnType<typeof createAtelierPdfToolsApi>;

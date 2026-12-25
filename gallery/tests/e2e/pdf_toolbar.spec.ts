@@ -414,7 +414,9 @@ test('outils de la barre : note unique et personnelle, tampon, zone de texte, ra
   await expect.poll(async () => (await saved()).filter(a => a.kind === 'note').map(a => a.note)).toEqual(['Revoir la figure']);
   expect(await page.evaluate(() => (window as any).__chat)).toEqual([]);
 
-  // Raccourcis : 3 choisit le bleu ; H n'arme rien, il surligne le passage choisi.
+  // Raccourcis : sans passage choisi, H prend le surligneur et le repose ; 3 choisit le bleu.
+  await reader.locator('body').press('h');
+  await expect(reader.locator('.pdf-mark-tools [data-tool="hl"]')).toHaveAttribute('aria-pressed', 'true');
   await reader.locator('body').press('h');
   await expect(reader.locator('.pdf-mark-tools [aria-pressed="true"]')).toHaveCount(0);
   await reader.locator('body').press('Digit3');

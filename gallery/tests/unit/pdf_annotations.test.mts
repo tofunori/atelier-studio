@@ -433,6 +433,8 @@ function markTools(){
  const dom=new JSDOM('<header><span id="selinfo"></span><span id="status"></span></header>',{runScripts:'outside-only'}),win=dom.window,calls: any[]=[];
  win.HL_COLORS=['rgba(255,213,74,.40)','rgba(120,220,140,.40)','rgba(120,170,255,.40)','rgba(255,140,160,.40)','rgba(255,160,80,.40)','rgba(185,150,255,.40)'];
  win.addHighlightFromSel=(kind,color)=>calls.push([kind,color]);
+ // le passage choisi et le glissé vivent hors de la tranche : ici, aucun sauf si l'essai en pose un
+ win.passage='';win.hlText=()=>win.passage;win.dragging=false;win.focus=()=>{};
  // notify() (PDF-03) vit hors de la tranche chargée : même effet visible sur #status
  win.notify=(text)=>{win.document.getElementById('status').textContent=text;};
  vm.runInContext(pdfTools,dom.getInternalVMContext());vm.runInContext(pdfMenu,dom.getInternalVMContext());
@@ -449,6 +451,7 @@ test('PDF header tools apply color and underline without opening a note',()=>{
  const {win,bar,calls,rows,status}=markTools();assert.ok(bar);
  rows('.pdf-color-toggle')[2].click();
  assert.equal(win.document.querySelector('.pdf-menu'),null,'choisir ferme');
+ win.passage='un passage';   // un passage déjà choisi : les stylos le marquent
  bar.querySelector('[aria-label="Souligner"]').click();
  bar.querySelector('[aria-label="Barrer"]').click();
  assert.deepEqual(calls,[['hl',win.HL_COLORS[2]],['ul',win.HL_COLORS[2]],['st',win.HL_COLORS[2]]]);
@@ -469,14 +472,21 @@ test('the color palette names each tint by its meaning, without a caret',()=>{
  rows('.pdf-color-toggle');assert.deepEqual(said().filter(row=>row[2]==='true'),[['Désaccord','6','true']]);
  rows('.pdf-color-toggle');assert.deepEqual(said(),[],'le même bouton le ferme');win.close();
 });
-test('placement tools are one-shot modes; only one tool reads as active',()=>{
- const {bar,pressed,status,win}=markTools();
- // au repos, rien d'allumé ; un stylo agit tout de suite et ne s'arme pas
+test('un stylo sans passage choisi reste en main ; un seul outil se lit allumé',()=>{
+ const {bar,status,win,calls}=markTools();
  const lit=()=>[...bar.querySelectorAll<HTMLElement>('[aria-pressed="true"]')].map(b=>b.dataset.tool);
- assert.deepEqual(lit(),[]);
- for(const pen of ['hl','ul','st']){bar.querySelector('[data-tool="'+pen+'"]').click();assert.equal(pressed(pen),null);}
- assert.deepEqual(lit(),[]);
- bar.querySelector('[data-tool="note"]').click();
+ const press=(tool)=>bar.querySelector('[data-tool="'+tool+'"]').click();
+ assert.deepEqual(lit(),[]);   // au repos, rien d'allumé
+ for(const pen of ['hl','ul','st']){press(pen);assert.deepEqual(lit(),[pen]);}
+ assert.deepEqual(calls,[],'rien n’est marqué tant qu’aucun passage n’est choisi');
+ assert.equal(status(),'Stylo en main · Échap pour le poser');
+ assert.equal(win.document.body.classList.contains('pen-mode'),true);
+ assert.equal(win.document.body.classList.contains('place-mode'),false);
+ press('st');assert.deepEqual(lit(),[]);assert.equal(status(),'');
+ // un passage déjà choisi : le stylo le marque et rien ne reste en main
+ win.passage='un passage';press('hl');
+ assert.deepEqual(calls,[['hl',win.HL_COLORS[0]]]);assert.deepEqual(lit(),[]);
+ press('note');
  assert.deepEqual(lit(),['note']);
  assert.match(status(),/poser une note/);
  assert.equal(win.document.body.classList.contains('place-mode'),true);
@@ -488,10 +498,12 @@ test('placement tools are one-shot modes; only one tool reads as active',()=>{
 test('keyboard shortcuts pick tools, tints and stamps, and Escape returns to reading',()=>{
  const {key,pressed,calls,win,rows}=markTools();
  key({key:'s',code:'KeyS'});
- assert.deepEqual(calls.at(-1),['st',win.HL_COLORS[0]]);
+ assert.equal(pressed('st'),'true');assert.deepEqual(calls,[]);
+ key({key:'Escape',code:'Escape'});assert.equal(pressed('st'),'false');
  key({key:'3',code:'Digit3'});
- assert.deepEqual(calls.at(-1),['hl',win.HL_COLORS[2]],'une couleur surligne : rien ne reste armé');
- key({key:'t',code:'KeyT'});assert.equal(pressed('text'),'true');
+ assert.deepEqual(calls.at(-1),['hl',win.HL_COLORS[2]],'une couleur surligne le passage choisi');
+ assert.equal(pressed('hl'),'false','sans rien armer');
+ key({key:'u',code:'KeyU'});key({key:'t',code:'KeyT'});assert.equal(pressed('text'),'true');assert.equal(pressed('ul'),'false');
  key({key:'Escape',code:'Escape'});assert.equal(pressed('text'),'false');
  key({key:'!',code:'Digit5',shiftKey:true});
  assert.equal(pressed('stamp'),'true');assert.equal(win.eval('STAMP_KIND'),'cite');
@@ -503,9 +515,9 @@ test('keyboard shortcuts pick tools, tints and stamps, and Escape returns to rea
  const before=calls.length;
  const input=win.document.createElement('input');win.document.body.appendChild(input);
  input.dispatchEvent(new win.KeyboardEvent('keydown',{key:'h',code:'KeyH',bubbles:true,cancelable:true}));
- assert.equal(calls.length,before,'typing never triggers a tool');
+ assert.equal(calls.length,before,'typing never triggers a tool');assert.equal(pressed('hl'),'false');
  key({key:'h',code:'KeyH',metaKey:true});
- assert.equal(calls.length,before,'Cmd+H stays with the system');win.close();
+ assert.equal(pressed('hl'),'false','Cmd+H stays with the system');win.close();
 });
 
 test('pointerdown on header colors preserves the live PDF selection',()=>{
