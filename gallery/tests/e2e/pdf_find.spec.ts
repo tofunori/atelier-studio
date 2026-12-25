@@ -20,7 +20,7 @@ async function look(page: Page, reader: Reader, text: string) {
   await page.keyboard.press('ControlOrMeta+f');
   await box(reader).fill(text);
 }
-/** Les lettres sous chaque cadre, relues à l'écran. */
+/** Les lettres sous chaque cadre, relues à l'écran ; un blanc au bord n'est pas une lettre. */
 const covered = (reader: Reader, n: number) => reader.run((n) => {
   const sheet = document.querySelector(`.pg[data-page="${n}"]`)!, range = document.createRange();
   return [...sheet.querySelectorAll('.find-hit')].map((mark) => {
@@ -31,7 +31,7 @@ const covered = (reader: Reader, n: number) => reader.run((n) => {
       const letter = range.getBoundingClientRect(), x = letter.left + letter.width / 2, y = letter.top + letter.height / 2;
       if (x > at.left && x < at.right && y > at.top && y < at.bottom) text += span.textContent![i];
     }
-    return text;
+    return text.trim();
   });
 }, n);
 
@@ -83,10 +83,15 @@ test('le premier résultat suit l’endroit lu ; déjà à l’écran, rien ne b
 
 test('les mots choisis remplissent le champ', async ({page}) => {
   const reader = await bench.open(page, 'notes.pdf');
-  const word = (await reader.frame.locator('.pg[data-page="1"] .textLayer span', {hasText: 'of small'}).boundingBox())!;
-  await page.mouse.move(word.x + 1, word.y + word.height / 2);
+  const words = await reader.run(() => {
+    const line = [...document.querySelectorAll('.pg[data-page="1"] .textLayer span')].find((span) => span.textContent!.startsWith('of small'))!, range = document.createRange();
+    range.setStart(line.firstChild!, 0); range.setEnd(line.firstChild!, 'of small'.length);
+    const at = range.getBoundingClientRect();
+    return {left: at.left, right: at.right, y: at.top + at.height / 2};
+  });
+  await page.mouse.move(words.left + 1, words.y);
   await page.mouse.down();
-  await page.mouse.move(word.x + word.width * .33, word.y + word.height / 2, {steps: 5});
+  await page.mouse.move(words.right, words.y, {steps: 5});
   await page.mouse.up();
   await expect.poll(() => reader.run(() => hlText())).toContain('of small');
   await reader.run(() => { window.focus(); });

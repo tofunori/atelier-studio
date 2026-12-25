@@ -1586,6 +1586,7 @@ Pour vérifier : `docx_legendes.spec.ts` et `docx_images.spec.ts` (Chromium et W
 - **Un onglet d'article inactif est en `display:none`** : toutes les pages ont `offsetTop` et `offsetHeight` à 0. Y lire la position donnerait la dernière page, y rétablir la page laissée ne ferait rien : les deux attendent une mise en page visible (`wrap.offsetHeight`).
 - **Un serveur muet n'est pas une position.** Le lecteur s'ouvre alors page 1, mais n'enregistre rien avant un vrai déplacement, sinon la page laissée serait perdue.
 - **pdf.js 6 n'a plus `convertToViewportRectangle`** : passer des points PDF à la page affichée se fait par `viewport.transform` (rotation comprise).
+- **La date d'un fichier relu n'avance qu'après une lecture réussie** (`annotStoreStamp`) : avancée avant, un surlignage posé par Claude pendant une seconde de panne ne s'affichait jamais.
 - `ZOTERO_ANNOTS` reste hors de `PDF_ANNOTS` : tout ce qui enregistre, exporte ou compte lit `PDF_ANNOTS`.
 
 Pour vérifier : `pdf_passage.test.mts`, `pdf_tools.test.mts`, `pdf_annotations.test.mts` et `pdf_zotero.spec.ts`.
@@ -1594,6 +1595,7 @@ Pour vérifier : `pdf_passage.test.mts`, `pdf_tools.test.mts`, `pdf_annotations.
 - **Un geste ne vide jamais `#pages`.** Zoom, fenêtre et volet passent par `gesture()` : vraie taille à toutes les pages tout de suite (l'ancienne image s'étire avec elles), repeinte à part, puis échange, l'écran d'abord. `renderAll` ne sert qu'à poser un document. Ce qu'une page porte (couche texte, marques, liens, tout enfant de `.pg`) survit au zoom et n'est refait qu'à `pdf-page-text-ready`.
 - **La couche texte garde sa propre échelle** (`TEXT_SCALE`, mise à la taille de la page par `transform`) : `dataset.l/t/r` et `offsetTop` d'un morceau sont dans CETTE échelle, pas en pixels de l'écran. Diviser par la largeur de la couche, ou passer par `getBoundingClientRect`.
 - **Le point tenu se garde pendant tout le geste** (`hold`) : relu à chaque cran, il dérive des arrondis de `scrollTop`. L'ancrage du navigateur (`overflow-anchor`) est coupé, il corrigerait une seconde fois.
+- **La molette ne s'écoute que par `hearWheel`.** Dans un cadre dont la racine porte `overscroll-behavior` (la nôtre, contre le rebond qui décollait la barre), WebKit ne défile plus du tout dès que la page a un écouteur `wheel`, même passif (bogue 281300, corrigé en mai 2026 seulement : les Mac et les Linux d'avant l'ont). `hearWheel` n'écoute que le temps qu'il faut et retire la règle pendant ce temps. Un clic de Chromium n'en dit rien : l'essai se joue dans WebKit, et dans un cadre.
 - Une peinture abandonnée garde sa file jusqu'à ce que pdf.js rende la main : `requestPage` redemande la page si elle est encore voulue, ou si l'échelle a changé entre-temps.
 - Playwright « ramène à l'écran » un bouton de la barre collante en faisant défiler la page : cliquer à la souris, à sa place, quand l'essai regarde le défilement.
 
@@ -1605,7 +1607,8 @@ Pour vérifier : `pdf_zoom.test.mts`, `pdf_zoom.spec.ts`, `pdf_performance.spec.
 - `pointerdown` a toujours `detail` à 0 : c'est `mousedown`, juste après, qui dit double ou triple clic, à la cadence réglée dans le système. Ne pas annuler `pointerdown` : `mousedown` ne viendrait plus, et les menus ne se fermeraient pas d'un clic dans la page.
 - **Un passage à cheval est une annotation** : `page`, `rects`, et `nextPageRects` pour la page d'après, comme dans Zotero. Tout ce qui dessine passe par `rectsOn(a, n)`, tout ce qui redessine une annotation par `redrawAnnot(a)`, tout ce qui l'écrit par `pageRef(a)` (« p. 3-4 »). La pastille reste sur la première page. L'iPhone montre la première page seulement, et ne réécrit pas l'annotation.
 - **La souris se capture au premier vrai mouvement (4 px), jamais à l'appui** : un `setPointerCapture` dans `pointerdown` envoie le clic à la couche texte, et le lien ou la marque qu'on visait perd le sien.
-- **Copier passe par l'événement `copy`** : WKWebView refuse d'écrire le presse-papiers hors du geste. `beforecopy` annulé rend « Copier » possible quand la sélection est la nôtre et non celle du navigateur. Du texte choisi dans le volet ou dans une boîte garde la copie du système.
+- **`user-select` s'écrit deux fois.** WebKit ne connaît que `-webkit-user-select` : sans lui, la sélection du navigateur vivait sous la nôtre et « Copier » prenait la sienne, mots coupés et lignes collées.
+- **Copier passe par l'événement `copy`** : WKWebView refuse d'écrire le presse-papiers hors du geste. `beforecopy` annulé rend « Copier » possible quand la sélection est la nôtre et non celle du navigateur. Du texte choisi dans le volet ou dans une boîte garde la copie du système. Rien de choisi : la touche est annulée, WebKit viderait le presse-papiers sous Linux.
 
 Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`, `pdf_copy.spec.ts`.
 

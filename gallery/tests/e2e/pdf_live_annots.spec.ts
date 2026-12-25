@@ -89,6 +89,16 @@ test('un surlignage écrit dans le store apparaît en direct et survit à la sau
   expect(errors).toEqual([]);
 });
 
+test('un surlignage écrit ailleurs arrive même si sa première lecture échoue', async ({page}) => {
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}`);
+  await expect.poll(() => page.evaluate(() => ANNOTS_LOADED)).toBe(true);
+  let missed = 0;
+  await page.route(url => url.pathname === '/pdfannot', route => missed++ ? route.fallback() : route.abort());
+  writeStore([claudeHl('claude-late', 0.2)]);
+  await expect(page.locator('.pg[data-page="1"] .pdfhl[data-aid="claude-late"]').first()).toBeAttached({timeout: 8_000});
+  expect(missed).toBeGreaterThan(1);
+});
+
 test('la bulle d’un surlignage change son style (souligner) et sa teinte (orange, violet)', async ({page}) => {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));

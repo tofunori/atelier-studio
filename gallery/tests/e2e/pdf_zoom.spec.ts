@@ -97,10 +97,32 @@ test('zoomer, redimensionner, ouvrir le volet : jamais une page blanche, rien ne
   expect(gap).toBeLessThan(6);
 });
 
+test('dans son cadre, le lecteur défile toujours à la molette', async ({page}) => {
+  // ouvert sur une page demandée : le lecteur attend le premier geste
+  await page.goto(await serveHostPage(page, port, `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style><iframe src="${url()}&page=3"></iframe>`));
+  const frame = (await (await page.waitForSelector('iframe')).contentFrame())!;
+  await rest(frame);
+  const top = () => frame.evaluate(() => Math.round(scrollY));
+  const roll = async (by: number) => { const from = await top(); await page.mouse.wheel(0, by); await expect.poll(top).toBe(from + by); };
+  await page.mouse.move(700, 400);
+  await roll(200); await roll(-120);
+  // pendant une recherche
+  await frame.locator('#findBtn').click();
+  await frame.locator('#findBar input').fill('ligne 20.');
+  await expect(frame.locator('#findBar .cnt')).toHaveText(/^\d+\/12$/);
+  await page.waitForTimeout(400);
+  await page.mouse.move(700, 400);
+  await roll(160); await roll(160);
+  await page.keyboard.press('Escape');
+  // Ctrl relâché, la molette redevient la molette
+  await page.keyboard.down('Control'); await page.mouse.move(702, 402); await page.keyboard.up('Control'); await page.mouse.move(700, 400);
+  await roll(-160);
+});
+
 test('Ctrl+molette grossit ce qui est sous le pointeur', async ({page}) => {
   const frame = await open(page);
   const x = 700, y = 300, before = await under(frame, x, y);
-  await page.mouse.move(x, y);
+  await page.mouse.click(x, y);   // le clavier est au lecteur
   await page.keyboard.down('Control');
   for (let i = 0; i < 10; i++) { await page.mouse.wheel(0, -12); await page.waitForTimeout(16); }
   await expect.poll(() => zoomOf(frame)).toBeGreaterThan(200);

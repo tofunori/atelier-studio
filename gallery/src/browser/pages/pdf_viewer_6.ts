@@ -61,6 +61,17 @@ const PDF_FIT_KEY = "pdfv_fit";
 const PDF_FIT: {now: PdfFit | null; choose(fit: PdfFit): unknown; changed(): void} = {now: "width", choose: () => {}, changed: () => {}};
 try { const fit = localStorage.getItem(PDF_FIT_KEY); if (fit === "text" || fit === "page") PDF_FIT.now = fit; } catch(e){}
 function isTyping(t: EventTarget | null){ const el = t as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA)$/.test(el.tagName || "") || el.isContentEditable); }
+/** WebKit ne fait plus défiler un cadre dont la racine porte `overscroll-behavior`
+ *  dès que la page écoute la molette (docs/PIEGES_CONNUS.md, « la molette »). On ne l'écoute
+ *  donc que le temps qu'il faut, et la racine se passe alors de cette règle. */
+const WEBKIT = navigator.vendor.startsWith("Apple");
+const WHEELS = new Set<(event: WheelEvent) => void>();
+function hearWheel(heard: (event: WheelEvent) => void, on: boolean, passive = true){
+  if (on === WHEELS.has(heard)) return;
+  if (on) { WHEELS.add(heard); window.addEventListener("wheel", heard, {passive}); }
+  else { WHEELS.delete(heard); window.removeEventListener("wheel", heard); }
+  document.documentElement.toggleAttribute("data-wheel", WEBKIT && WHEELS.size > 0);
+}
 // Deux pages en vol au plus : au-delà, les rendus se disputent le worker
 // pdf.js et la première page à l'écran arrive PLUS tard.
 const RENDER_CONCURRENCY = 2;
@@ -553,11 +564,15 @@ async function main(){
     if (!aim) requestAnimationFrame(() => { const {zoom, x, y} = aim; aim = null; zoomTo(zoom, x, y); });
     aim = {zoom, x: event.clientX, y: event.clientY};
   }
-  window.addEventListener("wheel", (e) => {
+  const zoomByWheel = (e: WheelEvent) => {
     if (!(e.ctrlKey || e.metaKey) || window.__readingMode.isOn()) return;
     e.preventDefault();
     if (!pinchFrom) aimAt(window.AtelierPdfZoom.step(aim ? aim.zoom : ZOOM, window.AtelierPdfZoom.wheelFactor(e)), e);
-  }, {passive: false});
+  };
+  // Ailleurs que dans WebKit, un pincement est une molette avec Ctrl, sans touche : on écoute toujours.
+  // `mousemove` dit la touche même quand le clavier est dans un autre cadre.
+  if (!WEBKIT) hearWheel(zoomByWheel, true, false);
+  else for (const type of ["keydown", "keyup", "mousemove", "blur"]) window.addEventListener(type, (e: Event & {ctrlKey?: boolean; metaKey?: boolean}) => hearWheel(zoomByWheel, !!(e.ctrlKey || e.metaKey), false), {capture: true, passive: true});
   // WebKit (l'app sur Mac) : le pincement a ses propres événements, d'échelle cumulée.
   let pinchFrom = 0;
   type Pinch = Event & {scale: number; clientX: number; clientY: number};
@@ -1063,9 +1078,10 @@ function keepReadingPlace(numPages: () => number){
       body: JSON.stringify({file: rel, page: now.page, pages: numPages(), y: Math.round(now.y * 1e4) / 1e4})}).catch(() => { if (last === now) last = before; });
   };
   document.addEventListener("scroll", () => { clearTimeout(timer); timer = setTimeout(save, 1000); }, {capture: true, passive: true});
-  const gesture = () => { if (visiting) { visiting = false; last = readingPlace(); } };
-  for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) window.addEventListener(type, gesture, {capture: true, passive: true});
-  document.addEventListener("atelier-passage-target", () => { save(); visiting = true; });
+  const gesture = () => { hearWheel(gesture, false); if (visiting) { visiting = false; last = readingPlace(); } };
+  for (const type of ["pointerdown", "keydown", "touchstart"]) window.addEventListener(type, gesture, {capture: true, passive: true});
+  hearWheel(gesture, visiting);
+  document.addEventListener("atelier-passage-target", () => { save(); visiting = true; hearWheel(gesture, true); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
   window.addEventListener("pagehide", save, {capture: true});
 }
@@ -1591,7 +1607,10 @@ function copyPassage(cited: boolean){
   try { document.execCommand("copy"); } finally { copying = ""; }
 }
 document.addEventListener("keydown", e => {
-  if(!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() !== "c" || isTyping(e.target) || !hlText()) return;
+  if(!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "c" || isTyping(e.target)) return;
+  // rien de choisi : WebKit, sous Linux, viderait le presse-papiers
+  if(!e.shiftKey){ if(!passageToCopy() && !String(getSelection())) e.preventDefault(); return; }
+  if(!hlText()) return;
   e.preventDefault(); copyPassage(true);
 });
 /** Clic droit : sur le passage choisi, ses actions ; sur une marque, sa fiche. */
@@ -2753,6 +2772,7 @@ const annPane = (function(){
     if (!query || !window.__pdfTextSearch) return;
     if (window.__readingMode.isOn()) { searchColumn(query); return; }
     origin ??= readingPlace();
+    hearWheel(moved, true);
     const from = origin || {page: 1, y: 0};
     count(true);
     try {
@@ -2784,7 +2804,7 @@ const annPane = (function(){
     void search();
   }
   function close(){
-    clear();
+    clear(); moved();
     bar.style.display = "none";
     button.setAttribute("aria-expanded", "false");
     button.focus();
@@ -2809,7 +2829,8 @@ const annPane = (function(){
     else if (key === "g") { e.preventDefault(); if (isOpen()) step(e.shiftKey ? -1 : 1); else open(); }
   });
   // on lit ailleurs : la prochaine recherche partira de là
-  for (const type of ["wheel", "touchmove"]) window.addEventListener(type, () => { origin = null; }, {passive: true});
+  const moved = () => { origin = null; hearWheel(moved, false); };
+  window.addEventListener("touchmove", moved, {passive: true});
   window.addEventListener("pdf-page-text-ready", event => paint((event as CustomEvent).detail.page));
   // autre document, colonne de lecture ouverte ou quittée : on cherche à nouveau
   const again = () => { if (isOpen()) { origin = null; void search(); } };
@@ -2829,13 +2850,14 @@ let PDF_ANNOTS = [];
 // passage `kind: "code"` n'existe que par ses codes : voile gris, sans teinte.
 type Code = {id:string;name:string;parent:string|null;memo:string;depth:number;path:string};
 let CODEBOOK: Code[] = [];
-function loadCodebook(){
+/** Vrai si le livre a changé, `null` s'il n'a pas pu être lu. */
+function loadCodebook(): Promise<boolean | null>{
   return fetch("/codebook").then(r => r.ok ? r.json() : null).then(j => {
-    if (!j || !Array.isArray(j.codes)) return false;
+    if (!j || !Array.isArray(j.codes)) return null;
     const changed = JSON.stringify(j.codes) !== JSON.stringify(CODEBOOK);
     CODEBOOK = j.codes;
     return changed;
-  }).catch(() => false);
+  }).catch(() => null);
 }
 function codeById(id: string){ return CODEBOOK.find(c => c.id === id); }
 function codeIds(a, key: "codes"|"suggested"): string[]{ return Array.isArray(a[key]) ? a[key].map(String) : []; }
@@ -3113,18 +3135,18 @@ function applyStoreAnnots(server){
   HISTORY.seen(PDF_ANNOTS, editedHere);
   return changed;
 }
-async function syncAnnotsFromStore(){
+/** Vrai si le store a changé la liste, `null` s'il n'a pas pu être lu. */
+async function syncAnnotsFromStore(): Promise<boolean | null>{
   await ANNOT_SAVE;
   const seq = SAVE_SEQ;
   let server;
   try {
     const r = await fetch("/pdfannot?rel=" + encodeURIComponent(rel));
-    if (!r.ok) return false;
+    if (!r.ok) return null;
     server = (await r.json()).annots;
-  } catch(e) { return false; }
-  // une sauvegarde partie pendant la lecture la rend périmée : sa propre
-  // écriture change la date, le tick suivant relira
-  if (seq !== SAVE_SEQ || !Array.isArray(server)) return false;
+  } catch(e) { return null; }
+  // une sauvegarde partie pendant la lecture la rend périmée : le tick suivant relira
+  if (seq !== SAVE_SEQ || !Array.isArray(server)) return null;
   return applyStoreAnnots(server);
 }
 async function annotStoreStamp(){
@@ -3152,11 +3174,10 @@ if (rel) (async function(){
       const storeMoved = !stamp || next.store !== stamp.store;
       const bookMoved = !stamp || next.codebook !== stamp.codebook;
       if (!storeMoved && !bookMoved) return;
-      stamp = next;
-      let redraw = false;
-      if (bookMoved && await loadCodebook()) redraw = true;
-      if (storeMoved && await syncAnnotsFromStore()) redraw = true;
-      if (redraw) redrawAllAnnots();
+      const book = bookMoved && await loadCodebook(), marks = storeMoved && await syncAnnotsFromStore();
+      // ce qui n'a pas pu être lu garde sa date d'avant : le tick suivant relit
+      stamp = {store: marks === null ? stamp?.store ?? -1 : next.store, codebook: book === null ? stamp?.codebook ?? -1 : next.codebook};
+      if (book || marks) redrawAllAnnots();
     } finally { busy = false; }
   }, 2500);
 })();
@@ -5369,7 +5390,7 @@ if (window.self !== window.top) {
        Le rebond élastique (défilement lancé fort en bout de document) tirait
        tout le document, barre comprise, au-delà du bord : la barre se
        détachait. Sans rebond, le défilement s'arrête net au bout. */
-    html, body { overscroll-behavior:none; }
+    html:not([data-wheel]) { overscroll-behavior:none; }
     /* Barre masquée par html.pdf-embedded, posée dans le <head> : injectée ici,
        après la première mise en page, WebKit gardait la barre déjà construite. */
     .pdf-toolbar-nav { display:flex; align-items:center; gap:4px; flex:none; }

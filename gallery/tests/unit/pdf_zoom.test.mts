@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 
 await import("../../assets/pdf_zoom.js");
 const Z = globalThis.AtelierPdfZoom;
@@ -54,4 +55,9 @@ test("le clavier défile par écran, et ne prend aucune autre touche", () => {
   assert.equal(Z.pageKey({key: "End"}, view), 9000);
   for (const event of [{key: "a"}, {key: "ArrowDown"}, {key: " ", metaKey: true}, {key: "End", ctrlKey: true}, {key: "PageDown", altKey: true}])
     assert.equal(Z.pageKey(event, view), null);
+});
+
+test("la molette ne s'écoute que par hearWheel, sinon le lecteur ne défile plus dans WebKit", () => {
+  const source = readFileSync(new URL("../../src/browser/pages/pdf_viewer_6.ts", import.meta.url), "utf8");
+  assert.deepEqual(source.split("\n").filter(line => /["']wheel["']/.test(line)).map(line => /(\w+)\("wheel", heard/.exec(line)?.[1]), ["addEventListener", "removeEventListener"]);
 });

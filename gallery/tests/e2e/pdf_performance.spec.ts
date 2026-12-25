@@ -188,6 +188,7 @@ test('un livre de 484 pages : zoomer ne bloque jamais, et la mémoire des toiles
   await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
   const steps=await page.evaluate(async()=>{
     const cost=[];
+    window.dispatchEvent(new MouseEvent('mousemove',{ctrlKey:true}));   // WebKit n'écoute la molette que la touche enfoncée
     for(let i=0;i<40;i++){
       window.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:i<20?6:-6,clientX:400,clientY:300,cancelable:true}));
       await new Promise(requestAnimationFrame);   // le cran se pose dans cette image, avant ce rappel

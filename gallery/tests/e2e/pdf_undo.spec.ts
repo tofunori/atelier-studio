@@ -2,7 +2,7 @@
 // rien de ce que les autres écrivent pendant ce temps ne disparaît.
 import {test, expect, type Page} from '@playwright/test';
 import {spawnGalleryServer, freePort, stopGalleryServer as stop, serveHostPage} from '../gallery_server.mts';
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import type {ChildProcess} from 'node:child_process';
@@ -37,6 +37,8 @@ const elsewhere = (body: object) => fetch(`http://127.0.0.1:${port}/pdfannot`, {
 
 async function openPdf(page: Page, annots: object[]) {
   await elsewhere({annots});
+  // au début, et non là où l'essai d'avant a laissé la lecture
+  rmSync(path.join(path.dirname(store), 'pdf-positions.json'), {force: true});
   const host = await serveHostPage(page, port, `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style>
     <iframe src="/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}#atelier_nonce=test-nonce"></iframe>`);
   await page.goto(host);
@@ -63,12 +65,12 @@ test('highlight, colour, delete: each undone by the keyboard, done again, and wr
   await frame.evaluate(() => { PDF_ANNOTS[0].color = 'rgba(152,195,121,.40)'; return saveAnnots(); });
   await expect.poll(() => stored()[0]?.color).toBe('rgba(152,195,121,.40)');
 
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => stored()[0]?.color).toBe(made.color);
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(ids).toBe('');
   await expect(reader.locator('.pdfhl')).toHaveCount(0);
-  await page.keyboard.press('Control+Shift+z');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
   await expect.poll(ids).toBe(made.id);
   await page.keyboard.press('Control+y');
   await expect.poll(() => stored()[0]?.color).toBe('rgba(152,195,121,.40)');
@@ -92,7 +94,7 @@ test('after a deletion the foot offers to undo it for six seconds', async ({page
   await page.waitForTimeout(5200); await expect(offer).toBeVisible();
   await expect(offer).toBeHidden({timeout: 2000});
   await reader.locator('.pdf-foot').click({position: {x: 300, y: 10}});
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(ids).toBe('a b');
 });
 
@@ -104,11 +106,11 @@ test('what an agent writes just before ⌘Z is kept, and what it deleted stays d
   // l'agent : une note sur b, une annotation à lui, c retirée — sans attendre la veille de 2,5 s
   const [a, b] = stored();
   await elsewhere({annots: [a, {...b, note: 'De l’agent'}, hl('agent', {by: 'claude'})]});
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => stored().find(x => x.id === 'b')?.color).toBe('rgba(255,213,74,.40)');
   expect(stored().find(x => x.id === 'b').note).toBe('De l’agent');
   expect(ids()).toBe('a b agent');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => stored().find(x => x.id === 'a')?.note).toBe('');
   expect(ids()).toBe('a b agent');
 });
@@ -118,10 +120,10 @@ test('undoing shows what changes, and leaves the page still when it is in view',
   await change('far', {note: 'Loin'});
   await change('near', {note: 'Ici'});
   await page.mouse.move(400, 300);
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => stored().find(a => a.id === 'near')?.note).toBe('');
   expect(await scrollY()).toBe(0);
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => frame.evaluate(() => {
     const mark = document.querySelector('.pg[data-page="3"] .pdfhl')?.getBoundingClientRect();
     return !!mark && mark.top > 44 && mark.bottom < innerHeight - 28;
@@ -135,7 +137,7 @@ test('in a text box ⌘Z belongs to the text; outside, it moves the box back', a
   await el.dblclick();
   await page.keyboard.press('End'); await page.keyboard.type(' de plus');
   await expect(el).toHaveText('Un texte de plus');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect(el).not.toHaveText('Un texte de plus');
   expect(stored()[0].text).toBe('Un texte');
   await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
@@ -144,7 +146,7 @@ test('in a text box ⌘Z belongs to the text; outside, it moves the box back', a
   await page.mouse.move(at.x + 20, at.y + 8); await page.mouse.down();
   await page.mouse.move(at.x + 120, at.y + 60, {steps: 5}); await page.mouse.up();
   await expect.poll(() => stored()[0].rects[0][0]).toBeGreaterThan(0.25);
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => stored()[0].rects[0][0]).toBeCloseTo(0.2, 3);
   expect(Math.abs((await el.boundingBox()).x - at.x)).toBeLessThan(2);
 });
@@ -157,7 +159,7 @@ test('a deletion the store refuses is put back, with nothing left to undo', asyn
   await expect(offer).toBeHidden();
   await expect(reader.locator('.pdfhl')).toHaveCount(2);
   await page.unroute('**/pdfannot');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => stored().find(a => a.id === 'a')?.note).toBe('');
   expect(ids()).toBe('a b');
 });
