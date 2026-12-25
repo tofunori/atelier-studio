@@ -2682,6 +2682,8 @@ const KNOWN_IDS = new Set();
 // modifiée ici sans être encore écrite : la fusion avec le store la garde, au
 // lieu de la ramener à la version du disque (relecture du 2026-10-19).
 const STORE_CANON = new Map<string, string>();
+/** Ce qu'on a fait ici aux annotations, pour ⌘Z (`pdf_undo.ts`). */
+const HISTORY = window.AtelierPdfUndo.createHistory();
 let SAVE_SEQ = 0;           // sauvegardes demandées (voir syncAnnotsFromStore)
 // Un enregistrement a échoué et n'est pas encore rattrapé : le lecteur
 // retente (recul croissant, et dès que la veille revoit le serveur).
@@ -2802,6 +2804,65 @@ function flashAnnotation(pg: Element | null, id: unknown){
     setTimeout(() => els.forEach(el => el.classList.remove("flash")), 1200);
   }, 250);
 }
+/** Montre une annotation, ou la place qu'elle avait : la page ne défile que si c'est hors de l'écran. */
+function showAnnot(a){
+  const pg = document.querySelector<HTMLElement>('.pg[data-page="' + a.page + '"]');
+  if (!pg || window.__readingMode?.isOn()) return;
+  const [x, y] = a.rects?.[0] || a.pin || [0, 0], box = pg.getBoundingClientRect();
+  const left = box.left + x * box.width, top = box.top + y * box.height;
+  const foot = document.querySelector<HTMLElement>(".pdf-foot")?.offsetHeight || 0;
+  const down = top < readingEdge() || top > innerHeight - foot - 24, across = left < 0 || left > innerWidth - 24;
+  if (down || across) scrollBy({top: down ? top - readingEdge() - 90 : 0, left: across ? left - 90 : 0, behavior: pdfScrollBehavior()});
+  flashAnnotation(pg, a.id);
+}
+// ---- annuler, refaire --------------------------------------------------------
+let travelling: Promise<unknown> = Promise.resolve();
+/** La dernière chose faite ici, défaite ou refaite. Le store est relu d'abord :
+ *  ce qu'un agent ou l'iPhone vient d'écrire n'est ni défait ni écrasé. */
+function travel(way: "undo" | "redo"){
+  travelling = travelling.then(async () => {
+    if (!ANNOTS_LOADED) return;
+    if (annotationEditor && !(await annotationEditor.commit(true, true))) return;   // la fiche dit pourquoi
+    textBoxes.deselect();
+    const moved = await syncAnnotsFromStore(), done = HISTORY[way](PDF_ANNOTS);
+    if (done) {
+      PDF_ANNOTS = done.list;
+      // à nouveau à nous : la fusion ne la prendra pas pour « retirée ailleurs »
+      for (const {id} of done.restored) { KNOWN_IDS.delete(String(id)); STORE_CANON.delete(String(id)); }
+      offerUndo(null);
+      void saveAnnots();
+    }
+    if (done || moved) redrawAllAnnots();
+    if (done) showAnnot(done.touched[0]);
+  }).catch(error => notify("Annulation impossible : " + String(error?.message || error).slice(0, 90), "error"));
+}
+document.addEventListener("keydown", e => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.defaultPrevented || isTyping(e.target)) return;
+  const key = e.key.toLowerCase(), redo = key === "z" ? e.shiftKey : e.ctrlKey && !e.shiftKey;
+  if (key !== "z" && !(key === "y" && redo)) return;
+  e.preventDefault();
+  travel(redo ? "redo" : "undo");
+});
+let undoOfferTimer = 0;
+/** Après une suppression, le pied propose 6 s de l'annuler ; l'étape suivante remplace l'offre. */
+function offerUndo(step: {after: unknown; whole: boolean}[] | null){
+  const offer = document.getElementById("undoOffer"), gone = (step || []).filter(c => c.whole && !c.after).length;
+  clearTimeout(undoOfferTimer);
+  offer.replaceChildren();
+  if (!gone) return;
+  const says = document.createElement("span"), button = document.createElement("button");
+  says.textContent = gone > 1 ? gone + " annotations supprimées\u00a0· " : "Annotation supprimée\u00a0· ";
+  button.type = "button"; button.textContent = "Annuler"; button.title = "Annuler la suppression (⌘Z)";
+  button.onclick = () => travel("undo");
+  offer.append(says, button);
+  undoOfferTimer = window.setTimeout(() => offer.replaceChildren(), 6000);
+}
+/** L'enregistrement a échoué et ce qu'on venait de faire est remis : plus rien à annuler. */
+function annotsPutBack(){
+  HISTORY.seen(PDF_ANNOTS, editedHere);
+  offerUndo(null);
+  annPane.refresh();
+}
 function clearAnnotStatus(text: string){
   const el = document.getElementById("status") as HTMLSpanElement | null;
   if (el && el.textContent === text) { el.textContent = ""; el.classList.remove("annot-state"); }
@@ -2812,6 +2873,7 @@ function loadAnnots(attempt: number){
   fetch("/pdfannot?rel=" + encodeURIComponent(rel)).then(r=>{ if(!r.ok) throw new Error("Chargement impossible"); return r.json(); })
     .then(j => { PDF_ANNOTS = j.annots || []; ANNOTS_LOADED = true;
       PDF_ANNOTS.forEach((a) => { KNOWN_IDS.add(String(a.id)); STORE_CANON.set(String(a.id), canonAnnot(a)); });
+      HISTORY.seen(PDF_ANNOTS);
       clearAnnotStatus(ANNOTS_LOAD_FAILED_MSG);
       redrawAllAnnots();
       revealTargetAnnot(); })
@@ -2878,6 +2940,7 @@ function applyStoreAnnots(server){
   byId.clear();
   for (const s of server) if (s && s.id != null) KNOWN_IDS.add(String(s.id));
   PDF_ANNOTS = next;
+  HISTORY.seen(PDF_ANNOTS, editedHere);
   return changed;
 }
 async function syncAnnotsFromStore(){
@@ -2946,9 +3009,12 @@ function revealTargetAnnot(){
   sc.scrollTo({ top: (pg as HTMLElement).offsetTop + y * (pg as HTMLElement).offsetHeight - 90 });
   flashAnnotation(pg, a.id);
 }
-function saveAnnots(){
+/** Enregistre la liste ; ce qu'elle a de changé devient une étape de ⌘Z, sauf
+ *  `undoable` faux : l'app l'a voulu, ou c'est déjà parti chez l'agent. */
+function saveAnnots(undoable = true){
   annPane.refresh();
   if(!ANNOTS_LOADED) return Promise.resolve(false);
+  if(undoable) offerUndo(HISTORY.record(PDF_ANNOTS)); else HISTORY.seen(PDF_ANNOTS);
   // Snapshot and serialize writes: an older request must not overwrite a
   // newer note, even when the user saves and immediately adds it to chat.
   // `fresh` (commentaire créé mais jamais validé) vit en mémoire seulement :
@@ -4104,7 +4170,7 @@ async function removeAnnot(a){
   PDF_ANNOTS = PDF_ANNOTS.filter(x => x.id !== a.id);
   if(!(await saveAnnots())) {
     if(index >= 0 && !PDF_ANNOTS.some(x => x.id === a.id)) PDF_ANNOTS.splice(index, 0, a);
-    annPane.refresh();
+    annotsPutBack();
     return false;
   }
   document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
@@ -4172,7 +4238,7 @@ window.addEventListener("message", e => {
   }
   PDF_ANNOTS = PDF_ANNOTS.filter(a => String(a.id) !== data.id);
   // Serialize behind any note edit already being persisted by this viewer.
-  saveAnnots();
+  saveAnnots(false);
   document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
   if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
 });
@@ -4649,10 +4715,11 @@ async function annotMenu(a, x: number, y: number){
       a.thread = [...(Array.isArray(a.thread) ? a.thread : []), message];
       inp.value = ""; noteUI.fit();
       status.textContent = "Envoi…";
-      const saved = await saveAnnots();
+      const saved = await saveAnnots(false);
       saving = false;
       if(!saved) {
         a.thread = a.thread.filter(m => m !== message);
+        annotsPutBack();
         inp.value = words; noteUI.fit();
         status.textContent = "Réponse non enregistrée. Réessaie : elle reste ici.";
         return;
@@ -4675,7 +4742,7 @@ async function annotMenu(a, x: number, y: number){
       delete a.by; delete a.author;
       const saved = await saveAnnots();
       saving = false;
-      if(!saved) { Object.assign(a, before); status.textContent = "Non enregistré. Réessaie."; return; }
+      if(!saved) { Object.assign(a, before); annotsPutBack(); status.textContent = "Non enregistré. Réessaie."; return; }
       redrawAllAnnots();
       annotPop.style.display = "none"; annotationEditor = null;
       notify("Note gardée");
@@ -4693,7 +4760,7 @@ async function annotMenu(a, x: number, y: number){
       PDF_ANNOTS = PDF_ANNOTS.filter(x => !ids.has(String(x.id)));
       const saved = await saveAnnots();
       saving = false;
-      if(!saved) { PDF_ANNOTS = before; annPane.refresh(); status.textContent = "Non retiré. Réessaie."; return; }
+      if(!saved) { PDF_ANNOTS = before; annotsPutBack(); status.textContent = "Non retiré. Réessaie."; return; }
       redrawAllAnnots();
       annotPop.style.display = "none"; annotationEditor = null;
     };
@@ -5063,7 +5130,7 @@ if (window.self !== window.top) {
   // le pied dit où l'on est à gauche, l'état à droite : la citation demandée
   const passage = document.createElement("span");
   passage.className = "doc-where pdf-passage-state"; passage.setAttribute("role", "status");
-  foot.append(gap(), passage, zoom);
+  foot.append(gap(), passage, document.getElementById("undoOffer"), zoom);
   document.body.appendChild(foot);
   // Onglet PDF d'un studio LaTeX : le bouton Annotations de l'éditeur (même
   // icône, même place, juste avant ⋯) ouvre la même colonne ; le ≡ s'efface.
@@ -5109,6 +5176,12 @@ if (window.self !== window.top) {
     .pdf-toolbar-nav button { width:28px; height:28px; }
     .pdf-page-nav { display:inline-flex; align-items:center; gap:2px; }
     .pdf-foot .zoomctl { margin-left:0; }
+    .pdf-foot #undoOffer { display:flex; align-items:center; min-width:0; animation:undo-offer 120ms ease-out; }
+    .pdf-foot #undoOffer span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+    .pdf-foot #undoOffer:empty { display:none; }
+    .pdf-foot #undoOffer button { margin-left:4px; color:var(--doc-ink); }
+    @keyframes undo-offer { from { opacity:0; } }
+    @media (prefers-reduced-motion:reduce) { .pdf-foot #undoOffer { animation:none; } }
     .pdf-foot .zoomctl button { height:20px; min-width:20px; padding:0 4px; color:inherit; font-size:inherit; }
     .pdf-foot #zPct { min-width:40px; }
     .pdf-foot #pgCur { gap:4px; }
@@ -5677,7 +5750,7 @@ if (window.self !== window.top) {
     document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
     if (window.__readingMode?.isOn()) drawReadingAnnots();
   }
-  function commit(){ void saveAnnots(); redraw(); }
+  function commit(undoable = true){ void saveAnnots(undoable); redraw(); }
   /** Ce qui s'écrit ici est de l'utilisateur : plus de trace de l'agent. */
   function adopt(a){ delete a.origin; if (isAgentAnnot(a)) delete a.by; if (me) a.author = me; }
   function goTo(a){
@@ -5729,7 +5802,7 @@ if (window.self !== window.top) {
     const text = box.value.trim();
     if (!text) return;
     a.thread = [...(Array.isArray(a.thread) ? a.thread : []), {id: "m" + Date.now(), by: "user", author: me || "Moi", text, at: Date.now()}];
-    commit();
+    commit(false);   // une réponse ne se reprend pas : le store garde les messages d'un fil
   }
   function where(a){ return rel + " (p. " + a.page + ")"; }
   function passage(a){ return a.text ? " sur « " + String(a.text).replace(/\s+/g, " ").trim() + " »" : ""; }
@@ -5952,7 +6025,7 @@ if (window.self !== window.top) {
       if (!ANNOTS_LOADED) return;
       const have = new Set(PDF_ANNOTS.map(a => String(a.id)));
       PDF_ANNOTS.push(...fresh.filter(a => !have.has(a.id)));
-      if (!(await saveAnnots())) return;
+      if (!(await saveAnnots(false))) return;
       redrawAllAnnots();
       reveal();
       await fetch("/pdfannot", {method: "POST", headers: {"Content-Type": "application/json"},

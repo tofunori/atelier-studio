@@ -12,7 +12,9 @@ const menuCode = html.slice(html.indexOf('let annotationEditor = null;'), html.i
 // saveAnnots retient la forme canonique de ce qu'il a écrit (STORE_CANON) :
 // il lui faut canonAnnot, chargé avec lui
 const saveCode = html.slice(html.indexOf('function canonAnnot('), html.indexOf('function applyStoreAnnots('))
-  + html.slice(html.indexOf('function saveAnnots(){'), html.indexOf('function drawAnnots'));
+  + html.slice(html.indexOf('function saveAnnots('), html.indexOf('function drawAnnots'));
+/** L'historique de ⌘Z, essayé à part (pdf_undo.test.mts). */
+const noHistory = {HISTORY: {record: () => null, seen() {}}, offerUndo() {}};
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {}) {
@@ -24,7 +26,7 @@ function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {
     annotPop: win.document.getElementById('annotPop'), HL_COLORS: ['rgba(255,213,74,.40)'],
     saveAnnots: async () => { writes.push(JSON.parse(JSON.stringify(win.annotation))); return saved; },
     drawAnnots: (..._args) => {}, sendAnnot: async (a, fail, rel, fromEditor, direct) => { sends.push({...JSON.parse(JSON.stringify(a)), ...(direct ? {direct} : {})}); return true; },
-    copyWithCitation: (..._args) => {}, annPane: {refresh(..._args){}},
+    copyWithCitation: (..._args) => {}, annotsPutBack: () => {}, annPane: {refresh(..._args){}},
     CODEBOOK: [], codeById: (_id) => undefined, codeIds: (a, key) => Array.isArray(a[key]) ? a[key] : [],
     noteNumber: (a) => a.number || 1, normalizeHighlightColor: (c) => c, redrawAllAnnots: () => {},
   });
@@ -83,7 +85,7 @@ test('clicking away saves the note without sending it; Shift+Enter is available 
 
 test('annotation writes are serialized snapshots, HTTP errors are not success', async () => {
   const calls=[];let release;const statuses: string[]=[];
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',
     KNOWN_IDS:new Set(['seen']),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,retries:0,STORE_CANON:new Map(),ANNOTS_SAVE_FAILED_MSG:'Annotation non enregistrée',ANNOTS_SAVED_AGAIN_MSG:'Annotations enregistrées.',
@@ -111,7 +113,7 @@ test('annotation writes are serialized snapshots, HTTP errors are not success', 
 
 test('only an unreachable server lets the watcher retry a failed save at once', async () => {
   let mode='down';
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',
     KNOWN_IDS:new Set(),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',STORE_CANON:new Map(),
@@ -137,7 +139,7 @@ test('only an unreachable server lets the watcher retry a failed save at once', 
 test('a store change is merged without losing local work', () => {
   const code=html.slice(html.indexOf('function canonAnnot('),html.indexOf('async function syncAnnotsFromStore('));
   const edited={id:'known-edited',page:1,memo:'old',text:'x'};
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     STORE_CANON:new Map(),
     KNOWN_IDS:new Set(['known-edited','known-kept','deleted-elsewhere','deleted-here']),
     PDF_ANNOTS:[edited,{id:'known-kept',page:1,rects:[[0.1,0.2,0.3,0.01]]},{id:'deleted-elsewhere'},
@@ -163,10 +165,10 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   // (panneau de l'app, MCP) change le store ; la fusion ne doit pas ramener
   // la note locale à la version du disque
   const code=html.slice(html.indexOf('function canonAnnot('),html.indexOf('async function annotStoreStamp('))
-    + html.slice(html.indexOf('function saveAnnots(){'),html.indexOf('function drawAnnots'));
+    + html.slice(html.indexOf('function saveAnnots('),html.indexOf('function drawAnnots'));
   let disk=[{id:'a',page:1,note:'ancienne'},{id:'c',page:1,note:'retirée ailleurs'}];
   let refuse=1;const sent: string[][]=[];
-  const context=vm.createContext({
+  const context=vm.createContext({...noHistory,
     ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),
     ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},annPane:{refresh(){}},
@@ -894,7 +896,7 @@ test('the pane lists Zotero marks in place, read-only, and never saves them', ()
 });
 
 test('Zotero marks live outside the list that is saved, exported and counted', () => {
-  const save = html.slice(html.indexOf('function saveAnnots(){'), html.indexOf('function drawAnnots'));
+  const save = html.slice(html.indexOf('function saveAnnots('), html.indexOf('function drawAnnots'));
   const exported = html.slice(html.indexOf('function copyAnnotationsMarkdown(){'), html.indexOf('const annotPop ='));
   assert.doesNotMatch(save, /ZOTERO_ANNOTS/);
   assert.match(exported, /annotationsMarkdown\(PDF_ANNOTS,/);

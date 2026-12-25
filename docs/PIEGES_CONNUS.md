@@ -1608,3 +1608,11 @@ Pour vérifier : `pdf_zoom.test.mts`, `pdf_zoom.spec.ts`, `pdf_performance.spec.
 - **Copier passe par l'événement `copy`** : WKWebView refuse d'écrire le presse-papiers hors du geste. `beforecopy` annulé rend « Copier » possible quand la sélection est la nôtre et non celle du navigateur. Du texte choisi dans le volet ou dans une boîte garde la copie du système.
 
 Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`, `pdf_copy.spec.ts`.
+
+## Lecteur PDF : annuler et refaire (2026-12-25)
+- **Une étape naît dans `saveAnnots`**, de l'écart entre la liste et ce que `HISTORY` en connaissait (`pdf_undo.ts`). Rien à faire dans un nouveau geste : changer l'annotation, puis enregistrer. `saveAnnots(false)` pour ce qu'on ne doit pas pouvoir défaire (reprise des commentaires du PDF, réponse dans un fil : le store garde tous les messages, annotation consommée par l'app).
+- **Tout ce qui remplace `PDF_ANNOTS` sans enregistrer appelle `HISTORY.seen`** (chargement, fusion), ou `annotsPutBack()` après un enregistrement refusé. Sinon la prochaine étape porterait le travail d'un autre.
+- **Jamais une ancienne liste** : un champ n'est remis que si sa valeur est encore celle de l'étape, une annotation n'est retirée que si personne n'y a écrit. Une étape sans effet est sautée et oubliée. Le store est relu juste avant.
+- **Une annotation remise sort de `KNOWN_IDS` et de `STORE_CANON`** : connue du lecteur et absente du store, la fusion la croirait retirée ailleurs.
+
+Pour vérifier : `pdf_undo.test.mts`, `pdf_undo.spec.ts`.

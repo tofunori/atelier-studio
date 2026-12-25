@@ -65,6 +65,10 @@
       "output": "gallery/assets/pdf_text.js"
     },
     {
+      "source": "gallery/src/browser/pdf_undo.ts",
+      "output": "gallery/assets/pdf_undo.js"
+    },
+    {
       "source": "gallery/src/browser/pdf_zoom.ts",
       "output": "gallery/assets/pdf_zoom.js"
     },
