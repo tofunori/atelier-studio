@@ -33,6 +33,15 @@ const tiles = (root: Element) => [...root.querySelectorAll(".tile-words")].map((
 const button = (name: string) => screen.getByRole("button", { name });
 
 describe("une tuile par pièce", () => {
+  it("deux annotations d'un PDF sur les mêmes mots restent deux tuiles", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const text = "/p/sources/Aubry.pdf (p. 4) : « la neige fond »\nCommentaire : à citer";
+    const pinned = (id: string) => ({ name: "Aubry.pdf", lines: "4", text, pdfAnnotation: { origin: "pdf", rel: "sources/Aubry.pdf", id } });
+    const { container } = shelf([pinned("a"), pinned("b")]);
+    expect(tiles(container)).toHaveLength(2);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
   it("fichier joint sans note → son nom et ce qu'il est, clic = l'ouvrir, retrait nommé", () => {
     receiveFileCards([{ path: "/p/figs/plot.csv", size: 24_000 }]);
     const { onRemoveAttachment, onOpenPaste, container } = shelf([

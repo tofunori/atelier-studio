@@ -12,6 +12,7 @@ import { useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
 import { draftTiles, fitTiles, pageText, takesComment, type DraftTile } from "../../lib/draftTiles";
 import { formatFileSize } from "../../lib/fileSize";
 import { t } from "../../lib/i18n";
+import { isCode, passagePlace, passageSource, passageText } from "../../lib/marginNotes";
 import { pasteLineCountLabel } from "../../lib/pasteView";
 import { pictureName } from "../../lib/pictures";
 import { PictureTile } from "../Pictures";
@@ -21,7 +22,7 @@ import { cx } from "../ui/internal";
 import { Popover, PopoverContent, PopoverTrigger } from "../shadcn/popover";
 import { Textarea } from "../shadcn/textarea";
 import { XIcon } from "lucide-react";
-import { DocumentName, isCode, openPassage, passageSource, passageText } from "./MarginNotes";
+import { DocumentName } from "./MarginNotes";
 import { openFileRef } from "./md";
 import { citeLabel } from "./turnParts";
 import "./ContextShelf.css";
@@ -69,7 +70,7 @@ function NoteWhere({ card, sameDocument }: { card: AnnotationCard; sameDocument?
     passageSource(card) && <span key="source" className="tile-mark">{passageSource(card)}</span>,
   ].filter(Boolean);
   return (
-    <RowButton className="note-where" aria-label={t("action.open-file", { ref: `${card.name} ${card.location}`.trim() })} onClick={() => openPassage(card)}>
+    <RowButton className="note-where" aria-label={t("action.open-file", { ref: `${card.name} ${card.location}`.trim() })} onClick={() => openFileRef(...passagePlace(card))}>
       {parts}
     </RowButton>
   );
@@ -82,22 +83,22 @@ function replyNote(mark: Mark, onEdit?: (note: string) => void): NoteView {
   return { name: mark.text, note: mark.note ?? "", passage, whole: passage, onEdit };
 }
 
+function fitHeight(field: HTMLTextAreaElement) {
+  field.style.height = "auto";
+  field.style.height = `${field.scrollHeight}px`;
+}
+
 /** La note, dans un champ qui a la hauteur de ses mots. Ce qu'on tape compte
  *  tout de suite : fermer suffit. */
 function NoteField({ note, label, onEdit, onDone, autoFocus }: {
   note: string; label: string; onEdit: (note: string) => void; onDone: () => void; autoFocus?: boolean;
 }) {
-  const [text, setText] = useState(note);
   const field = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [text]);
-  useLayoutEffect(() => {
-    const el = field.current;
-    if (autoFocus) el?.setSelectionRange(el.value.length, el.value.length);
+    fitHeight(el);
+    if (autoFocus) el.setSelectionRange(el.value.length, el.value.length);
   }, [autoFocus]);
   function onKeyDown(event: KeyboardEvent) {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -105,9 +106,9 @@ function NoteField({ note, label, onEdit, onDone, autoFocus }: {
     onDone();
   }
   return (
-    <Textarea ref={field} variant="bare" rows={1} className="note-field" value={text} aria-label={label}
+    <Textarea ref={field} variant="bare" rows={1} className="note-field" defaultValue={note} aria-label={label}
       data-autofocus={autoFocus ? "" : undefined} placeholder={t("context.note-placeholder")}
-      onChange={(event) => { setText(event.target.value); onEdit(event.target.value); }} onKeyDown={onKeyDown} />
+      onChange={(event) => { fitHeight(event.target); onEdit(event.target.value); }} onKeyDown={onKeyDown} />
   );
 }
 
@@ -315,7 +316,7 @@ export function ContextShelf(p: {
     const key = `${tile.kind}-${index}`;
     const remove = () => onRemoveAttachment(index);
     if (tile.kind === "note") {
-      return noteItem(`note-${pageText(attachment)}`, passageNote(tile.card, onEditNote && takesComment(attachment) ? (note) => onEditNote(index, note) : undefined), remove);
+      return noteItem(`note-${attachment.pdfAnnotation?.id ?? ""}${pageText(attachment)}`, passageNote(tile.card, onEditNote && takesComment(attachment) ? (note) => onEditNote(index, note) : undefined), remove);
     }
     const file = fileThing(attachment, cardFor(attachment.path), onOpenPaste);
     if (tile.kind === "file") return thingItem(key, file, remove);

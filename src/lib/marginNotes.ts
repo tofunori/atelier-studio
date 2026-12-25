@@ -3,6 +3,8 @@
 // le repère (¶, page, lignes) va dans la marge. Ici, qui va avec qui ; le rendu
 // est dans components/chat/MarginNotes.tsx.
 import type { AnnotationCard } from "./annotationCards";
+import { quoteEdges } from "./annotations";
+import { t } from "./i18n";
 import type { LiveContextTrace } from "./liveContext";
 import type { ChatFileRef } from "./ws";
 
@@ -22,6 +24,26 @@ export function nameParts(name: string): [start: string, end: string] {
   if (chars.length <= 24 || !/\.[a-z0-9]{1,8}$/i.test(name)) return [name, ""];
   return [chars.slice(0, -16).join(""), chars.slice(-16).join("")];
 }
+
+export const isCode = (card: AnnotationCard) => !/\.(?:tex|pdf|md|markdown|docx)$/i.test(card.path);
+
+/** « … » devant un passage pris en cours de phrase, derrière s'il s'arrête avant
+ *  la fin. Sur une ligne, les retours du document n'ont pas de sens. */
+export function passageText(card: AnnotationCard, whole = false): string {
+  const text = whole ? card.quote.trim() : card.quote.replace(/\s+/g, " ").trim();
+  if (isCode(card)) return text;
+  const { open, close } = quoteEdges(card.quote);
+  return `${open ? "…" : ""}${text}${close ? "…" : ""}`;
+}
+
+/** D'où vient un passage pris dans un commentaire Word. */
+export function passageSource(card: AnnotationCard): string {
+  return card.bubble ? t(card.draft ? "chat.draft-to" : "chat.bubble-of", { name: card.bubble }) : "";
+}
+
+/** Où ouvrir le document pour retrouver le passage, dans l'ordre d'openFileRef. */
+export const passagePlace = (card: AnnotationCard): [ref: string, options: { page: number | null }] =>
+  [card.path + (card.line ? `:${card.line}` : ""), { page: card.page }];
 
 export const linesMark = (lines: string) => `L${lines.replace(/^L\.?\s*/, "").replace(/-/g, "–")}`;
 

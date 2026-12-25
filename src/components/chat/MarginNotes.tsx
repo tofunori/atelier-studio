@@ -4,11 +4,10 @@
 // dans lib/marginNotes.ts ; avant l'envoi, ce sont des tuiles (ContextShelf).
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { AnnotationCard } from "../../lib/annotationCards";
-import { quoteEdges } from "../../lib/annotations";
 import { useFileCards, type FileCardMeta } from "../../lib/chatFileCards";
 import { formatFileSize } from "../../lib/fileSize";
 import { t } from "../../lib/i18n";
-import { marginWidth, nameParts, NOTES_SHOWN, type SentDocument } from "../../lib/marginNotes";
+import { isCode, marginWidth, nameParts, NOTES_SHOWN, passagePlace, passageSource, passageText, type SentDocument } from "../../lib/marginNotes";
 import { cx } from "../ui/internal";
 import { RowButton } from "../ui";
 import { openFileRef } from "./md";
@@ -81,22 +80,6 @@ function useClipped(open: boolean) {
   return { ref, clipped };
 }
 
-export const isCode = (card: AnnotationCard) => !/\.(?:tex|pdf|md|markdown|docx)$/i.test(card.path);
-
-/** « … » devant un passage pris en cours de phrase, derrière s'il s'arrête avant
- *  la fin. Sur une ligne, les retours du document n'ont pas de sens. */
-export function passageText(card: AnnotationCard, whole = false): string {
-  const text = whole ? card.quote.trim() : card.quote.replace(/\s+/g, " ").trim();
-  if (isCode(card)) return text;
-  const { open, close } = quoteEdges(card.quote);
-  return `${open ? "…" : ""}${text}${close ? "…" : ""}`;
-}
-
-/** D'où vient un passage pris dans un commentaire Word. */
-export function passageSource(card: AnnotationCard): string {
-  return card.bubble ? t(card.draft ? "chat.draft-to" : "chat.bubble-of", { name: card.bubble }) : "";
-}
-
 function Passage({ card }: { card: AnnotationCard }) {
   const [open, setOpen] = useState(false);
   const { ref, clipped } = useClipped(open);
@@ -112,17 +95,13 @@ function Passage({ card }: { card: AnnotationCard }) {
   return <RowButton className="margin-unfold" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{line}</RowButton>;
 }
 
-/** Ouvre le document à l'endroit du passage. */
-export const openPassage = (card: AnnotationCard) =>
-  openFileRef(card.path + (card.line ? `:${card.line}` : ""), { page: card.page });
-
 function SentNote({ card, silent }: { card: AnnotationCard; silent: boolean }) {
   const placed = card.line || card.page;
   return (
     <div className="margin-row margin-note">
       {placed ? (
         <RowButton className="margin-mark" aria-label={t("action.open-file", { ref: `${card.name} ${card.location}` })}
-          onClick={() => openPassage(card)}>{card.location}</RowButton>
+          onClick={() => openFileRef(...passagePlace(card))}>{card.location}</RowButton>
       ) : <span className="margin-mark">{card.location}</span>}
       <div className="margin-body">
         <Passage card={card} />
