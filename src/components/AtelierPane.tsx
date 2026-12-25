@@ -5,6 +5,7 @@ import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useR
 import { createPortal } from "react-dom";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { useWorkspacePaneMenuHost } from "./WorkspacePaneMenuSlot";
+import { toggleSurfacePin, useSurfacePins } from "../lib/surfacePins";
 import { WORKSPACE_PANE_MENU, type WorkspacePaneMenuRequest } from "../lib/workspacePaneMenu";
 import Explorer from "./Explorer";
 const BrowserTab = lazyWithRetry(() => import("./BrowserTab"));
@@ -357,6 +358,7 @@ export default function AtelierPane({
     return ref?.kind === "document" ? relFromTabUrl(documentById.get(ref.tabId)?.url ?? "", projectRoot, url) : null;
   }, [workspace, documentById, projectRoot, url]);
   const paneMenuHost = useWorkspacePaneMenuHost();
+  const surfacePins = useSurfacePins();
   const [paneMenuOpen, setPaneMenuOpen] = useState<string | null>(null);
   // point où le clic droit a ouvert le menu du pane ; null = sous l'ancre
   const [paneMenuAt, setPaneMenuAt] = useState<{ x: number; y: number } | null>(null);
@@ -1143,6 +1145,13 @@ export default function AtelierPane({
     const headerItems: LazyDropdownMenuItem[] = [];
     if (ref.kind === "surface" && ref.surface === "atelier" && onGalleryReload) {
       headerItems.push({ key: "gallery-reload", label: t("action.refresh-hard"), onSelect: onGalleryReload });
+    }
+    if (ref.kind === "surface" && ref.surface !== "atelier") {
+      headerItems.push({
+        key: "pin-surface",
+        label: t(surfacePins.includes(ref.surface) ? "topbar.unpin-surface" : "topbar.pin-surface"),
+        onSelect: () => toggleSurfacePin(ref.surface),
+      });
     }
     menuGroups.push({ key: "header-actions", items: headerItems });
     menuGroups.push({
