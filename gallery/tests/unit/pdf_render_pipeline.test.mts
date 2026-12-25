@@ -59,7 +59,7 @@ test("le canvas précède le texte, conservé hors DOM dans le cache de document
   const paint = html.slice(html.indexOf("const paint = async function(slot"), html.indexOf("/** La page prête à l'échelle affichée"));
   assert.ok(paint.indexOf("page.render(") < paint.indexOf("cache.text("));
   assert.match(html, /createDocumentCache/);
-  assert.match(html, /if \(tl && !selectionLayers\(\)\.includes\(tl\)\) tl\.remove\(\)/);
+  assert.match(html, /if \(tl && !selectionLayers\(\)\.includes\(tl\)\) for \(const over of \[tl, .*\]\) over\.remove\(\)/);
 });
 
 test("pdf-rendered sonne après les pages visibles ; l'anticipation vient avec, sans être attendue", () => {
