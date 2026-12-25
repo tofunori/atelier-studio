@@ -574,7 +574,7 @@ async fn histories_keep_the_revision_captured_before_a_concurrent_action() {
     let (mut client, fixture) = fixture(Duration::from_secs(15)).await;
     send(
         &mut client,
-        json!({"type":"getHistory","threadId":"a","testDelay":100}),
+        json!({"type":"getHistory","threadId":"a","testGate":true}),
     )
     .await;
     wait_active(&fixture, 1).await;
@@ -584,6 +584,9 @@ async fn histories_keep_the_revision_captured_before_a_concurrent_action() {
     )
     .await;
     assert_eq!(receive(&mut client).await["type"], "threads");
+    // L'historique n'est rendu qu'une fois l'écriture répondue : avec un délai
+    // fixe, une machine lente le laissait passer devant elle.
+    fixture.gate.add_permits(1);
     let old = receive(&mut client).await;
     assert_eq!(old["type"], "history");
     send(&mut client, json!({"type":"getHistory","threadId":"a"})).await;
