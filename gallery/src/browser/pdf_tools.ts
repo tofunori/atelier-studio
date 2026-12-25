@@ -121,7 +121,7 @@ function createAtelierPdfToolsApi(){
   }
 
   type Annot = {id?: unknown; page?: unknown; kind?: string; text?: string; note?: string; memo?: string; color?: string;
-    rects?: number[][]; pin?: number[]; number?: number; stamp?: string};
+    rects?: number[][]; nextPageRects?: number[][]; pin?: number[]; number?: number; stamp?: string};
   const clean = (s: unknown) => String(s || "").replace(/­\s?/g, "").replace(/\s+/g, " ").trim();
   function sortKey(a: Annot){
     return (a.rects && a.rects[0] && a.rects[0][1]) ?? (a.pin && a.pin[1]) ?? 0;
@@ -151,7 +151,8 @@ function createAtelierPdfToolsApi(){
       else if (a.kind === "stamp") line = "- Tampon « " + stampById(a.stamp).label + " »" + (quote ? " près de : « " + quote + " »" : "");
       else {
         const style = a.kind === "ul" ? "souligné" : a.kind === "st" ? "barré" : a.kind === "comment" ? "annoté" : "surligné";
-        line = "- « " + quote + " » (" + style + (tint ? ", " + tint : "") + ")";
+        const over = a.nextPageRects?.length ? ", p. " + a.page + "-" + (Number(a.page) + 1) : "";
+        line = "- « " + quote + " » (" + style + (tint ? ", " + tint : "") + over + ")";
       }
       out.push(line);
       if (memo && a.kind !== "note") out.push("  - Note : " + memo);

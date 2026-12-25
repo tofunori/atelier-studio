@@ -94,6 +94,7 @@ test("Markdown export groups by page with quote, tint meaning and notes", () => 
     "",
   ].join("\n"));
   assert.match(T.annotationsMarkdown([], "X"), /\(aucune annotation\)/);
+  assert.match(T.annotationsMarkdown([{page: 3, kind: "ul", text: "à cheval", rects: [[0, .9, 1, .02]], nextPageRects: [[0, .1, 1, .02]]}], "X"), /« à cheval » \(souligné, .*p\. 3-4\)/);
 });
 
 // ---- surlignages faits dans Zotero (2026-12-25) ----------------------------

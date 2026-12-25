@@ -617,7 +617,7 @@ async function main(){
       return {page: n, items: tc.items, view: page.getViewport({scale: 1}).transform};
     },
   };
-  const layerOf = (slot: Slot) => slot.div.querySelector<HTMLElement>(".textLayer");
+  const layerOf = (slot: Slot) => slot.div.querySelector<TextLayer>(".textLayer");
   function setCanvas(slot: Slot, canvas: HTMLCanvasElement | null, painted: number){
     const old = slot.canvas;
     if (old && canvas) old.replaceWith(canvas); else if (canvas) slot.div.prepend(canvas); else old?.remove();
@@ -635,7 +635,7 @@ async function main(){
       if (slot.near) { if (!slot.canvas || !resting) void requestPage(slot, 1); continue; }
       // A user's active selection remains valid while dragging or annotating.
       const tl = slot.canvas && layerOf(slot);
-      if (tl && activeSelection?.tl !== tl && dragLayer !== tl) tl.remove();
+      if (tl && !selectionLayers().includes(tl)) tl.remove();
       if (slot.want) continue;
       cancelRender(slot); pdfRenderScheduler.cancel(slot);
       if (slot.canvas) setCanvas(slot, null, 0);
@@ -684,9 +684,9 @@ async function main(){
       const data = await cache.text(slot.n);
       if (!alive()) return false;
       const vp = page.getViewport({scale: TEXT_SCALE});
-      const tl = document.createElement("div"); tl.className = "textLayer";
+      const tl = document.createElement("div") as TextLayer; tl.className = "textLayer";
       tl.style.width = vp.width + "px"; tl.style.height = vp.height + "px";
-      buildTextLayer(data.tc, tl, vp); tl._order = readingOrder(tl, vp.width);
+      buildTextLayer(data.tc, tl, vp); readTextLayer(tl, vp.width, vp.height);
       tl._passageIndex = window.AtelierPdfPassage.createIndex(tl._order.map((span) => span.textContent));
       slot.div.appendChild(tl); drawAnnots(slot.div, slot.n);
       window.dispatchEvent(new CustomEvent("pdf-page-text-ready", {detail:{page:slot.n}}));
@@ -1107,99 +1107,116 @@ function buildTextLayer(tc, tl: HTMLDivElement, vp){
   }
 }
 
-// Column reading order: find the vertical gutter (an x band crossed by almost
-// no span) and sort column by column, then (y, x).
-function readingOrder(tl: HTMLDivElement, pageW: number){
-  const spans = [...tl.querySelectorAll<HTMLSpanElement>("span")].filter(s => s.textContent.trim());
-  const boxes = spans.map(s => ({s,
-    l: parseFloat(s.dataset.l), t: parseFloat(s.dataset.t), r: parseFloat(s.dataset.r)}));
-  // detection de gouttiere sur les spans etroits seulement
-  // (les lignes pleine largeur — titres, pieds de page — sont ignorees)
-  const narrow = boxes.filter(b => (b.r - b.l) <= pageW*0.55);
-  let bestX = null, bestCross = Infinity;
-  for(let x = pageW*0.35; x <= pageW*0.65; x += pageW*0.01){
-    const cross = narrow.reduce((n,b)=> n + (b.l < x-6 && b.r > x+6 ? 1 : 0), 0);
-    if(cross < bestCross){ bestCross = cross; bestX = x; }
-  }
-  const twoCols = narrow.length > 10 && bestCross <= Math.max(2, narrow.length*0.05);
-  const key = (b) => {
-    const wide = (b.r - b.l) > pageW*0.55;
-    const col = (twoCols && !wide && (b.l + b.r)/2 >= bestX) ? 1 : 0;
-    return [col, Math.round(b.t/4), b.l];
-  };
-  boxes.sort((a,b)=>{
-    const ka = key(a), kb = key(b);
-    return ka[0]-kb[0] || ka[1]-kb[1] || ka[2]-kb[2];
-  });
-  return boxes.map(b => b.s);
+/** Une page dont le texte est lu : ses morceaux dans l'ordre de lecture, et la géométrie de `pdf_text.ts`. */
+type TextLayer = HTMLDivElement & {_order: HTMLSpanElement[]; _text: import('../pdf_text').PdfPageText; _passageIndex: unknown};
+function readTextLayer(tl: TextLayer, width: number, height: number){
+  const spans = [...tl.querySelectorAll<HTMLSpanElement>("span")];
+  tl._text = window.AtelierPdfText.readPage(spans.map(({textContent: text, dataset: {l, t, r, fs, fh}}) =>
+    ({text, l: +l, t: +t, r: +r, b: +t + +fh, size: +fs})), width, height);
+  tl._order = tl._text.order.map(i => spans[i]);
 }
 
 const btn = (document.getElementById("sendBtn") as HTMLButtonElement);
-let dragLayer = null, layerSpans = [], activeSelection = null;
-function clearSelectionRects(){
-  document.querySelectorAll<HTMLElement>(".pdfsel").forEach(el => el.remove());
-}
+// ---- choisir du texte -------------------------------------------------------
+// Tout se calcule sur le texte lu (`pdf_text.ts`) : rien n'est mesuré dans la
+// page pendant qu'on glisse, sauf sa place à l'écran.
+type TextPoint = import('../pdf_text').PdfPoint;
+/** Une page, ou deux voisines lues d'un trait : entre elles, ni pied ni titre courant. */
+type Reading = {layers: TextLayer[]; spans: HTMLSpanElement[]; pieces: import('../pdf_text').PdfPiece[]; texts: string[]; joins: string[]; para: number[]; line: number[];
+  home: number[]; from: number[][]};
+let layerSpans = [];   // posé par le passage cité
+let activeSelection: {tl: HTMLElement; spans: HTMLSpanElement[]; anchor: TextPoint; focus: TextPoint; reading?: Reading} | null = null;
+/** Ce qu'on a saisi en premier (une lettre, un mot, un paragraphe) : la sélection s'étend à partir de là. */
+let grip: {tl: TextLayer; at: TextPoint; unit: "char" | "word" | "para"; y: number} | null = null;
+let dragging = false;
+const selectionLayers = (): TextLayer[] => activeSelection ? activeSelection.reading?.layers || [activeSelection.tl as TextLayer] : grip ? [grip.tl] : [];
 function clearHl(){
-  clearSelectionRects();
-  activeSelection = null;
-  dragLayer = null;
+  document.querySelectorAll<HTMLElement>(".pdfsel").forEach(el => el.remove());
+  activeSelection = grip = null;
+  dragging = false;
   layerSpans = [];
   window.__pdfTextSearch?.releaseSelection();
   (document.getElementById("selinfo") as HTMLSpanElement).textContent = "";
 }
-function selectionModel(){
-  if(!activeSelection || !window.AtelierPdfSelection) return null;
-  const model = window.AtelierPdfSelection.buildSelection(
-    activeSelection.spans.map((s) => s.textContent || ""),
-    activeSelection.anchor,
-    activeSelection.focus
-  );
-  return model ? Object.assign({tl: activeSelection.tl, spans: activeSelection.spans}, model) : null;
-}
-function selectionClientRects(model){
-  const out = [];
-  if(!model) return out;
-  for(const segment of model.segments){
-    const span = model.spans[segment.index];
-    const textNode = span && span.firstChild;
-    if(!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
-    const range = document.createRange();
-    range.setStart(textNode, segment.start);
-    range.setEnd(textNode, segment.end);
-    for(const rawRect of range.getClientRects()){
-      const rect = window.AtelierPdfSelection.fitRectToFontMetrics(
-        rawRect, parseFloat(span.dataset.fs), parseFloat(span.dataset.fh)
-      );
-      if(rect.width > .25 && rect.height > .25) out.push({rect, span, segment});
-    }
-  }
+function readLayers(layers: TextLayer[]): Reading {
+  const now = activeSelection?.reading;
+  if(now && now.layers.length === layers.length && now.layers.every((tl, i) => tl === layers[i])) return now;
+  const out: Reading = {layers, spans: [], pieces: [], texts: [], joins: [], para: [], line: [], home: [], from: []};
+  layers.forEach((tl, k) => {
+    const {pieces, joins, para, line, edge} = tl._text, start = out.texts.length;
+    const places: number[] = out.from[k] = [];   // rang dans la page → rang dans la lecture
+    let shift = 0;
+    pieces.forEach((piece, i) => {
+      places.push(out.texts.length);
+      if(k < layers.length - 1 ? edge[i] > 0 : k && edge[i] < 0) return;
+      let join = joins[i];
+      if(k && out.texts.length === start){   // la phrase continue, ou un paragraphe commence
+        join = window.AtelierPdfText.seam(out.texts.at(-1) || "", piece.text);
+        shift = (out.para.at(-1) ?? 0) + (join === "\n" ? 1 : 0) - para[i];
+      }
+      out.para.push(para[i] + shift);
+      out.line.push(line[i] + k * 10000); out.joins.push(join); out.home.push(k);
+      out.texts.push(piece.text); out.pieces.push(piece); out.spans.push(tl._order[i]);
+    });
+  });
   return out;
 }
-function renderSelection(){
-  clearSelectionRects();
-  const model = selectionModel();
-  const entries = selectionClientRects(model);
-  // même fusion par ligne que le surlignage final : la sélection montre
-  // déjà ce qu'on obtiendra (pas de trous entre les mots)
-  const byPage = new Map();
-  for(const entry of entries){
-    const pg = entry.span.closest(".pg");
-    if(!pg) continue;
-    if(!byPage.has(pg)) byPage.set(pg, []);
-    const pr = pg.getBoundingClientRect(), r = entry.rect;
-    byPage.get(pg).push([(r.left-pr.left)/pr.width, (r.top-pr.top)/pr.height, r.width/pr.width, r.height/pr.height]);
+/** Le texte de la sélection. Un passage cité, retrouvé dans l'ordre du fichier, n'apporte que ses morceaux. */
+function readingOf(sel: typeof activeSelection): Reading | null {
+  const tl = sel.tl as TextLayer;
+  return sel.reading ||= sel.spans === tl._order ? readLayers([tl]) : null;
+}
+function selectionModel(){
+  if(!activeSelection) return null;
+  const {spans, anchor, focus} = activeSelection, reading = readingOf(activeSelection);
+  const model = window.AtelierPdfSelection.buildSelection(reading?.texts || spans.map(s => s.textContent), anchor, focus);
+  if(!model) return null;
+  const copy = reading ? window.AtelierPdfText.joinText(model.segments, reading.joins) : model.text;
+  return {...model, spans, reading, copy, text: copy.replace(/\n/g, " ")};
+}
+/** Largeur d'un début de morceau, en fraction du morceau. */
+function shareOf(span: HTMLSpanElement, offset: number){
+  const text = span.textContent;
+  if(offset <= 0 || offset >= text.length) return offset <= 0 ? 0 : 1;
+  _measureCtx.font = span.style.fontSize + " sans-serif";
+  return _measureCtx.measureText(text.slice(0, offset)).width / (_measureCtx.measureText(text).width || 1);
+}
+/** Le passage choisi, page par page : un rectangle par ligne, en fractions de la page. */
+function selectionParts(model = selectionModel()){
+  const parts = new Map<HTMLElement, number[][]>();
+  for(const {index, start, end, text} of model?.segments || []){
+    const span: HTMLSpanElement = model.spans[index], tl = span.parentElement, {l, t, r, fh} = span.dataset;
+    if(!tl) continue;
+    const w = parseFloat(tl.style.width), h = parseFloat(tl.style.height), wide = +r - +l;
+    const from = shareOf(span, start), to = end - start === text.length && end === span.textContent.length ? 1 : shareOf(span, end);
+    if(!parts.has(tl)) parts.set(tl, []);
+    parts.get(tl).push([(+l + from * wide) / w, +t / h, (to - from) * wide / w, +fh / h]);
   }
-  for(const [pg, rects] of byPage){
-    const pr = pg.getBoundingClientRect();
-    for(const rc of window.AtelierPdfSelection.mergeLineRects(rects, {aspect: pr.height / pr.width})){
-      const el = document.createElement("div");
+  return [...parts].map(([tl, rects]) => {
+    const pg = tl.closest<HTMLElement>(".pg"), aspect = parseFloat(tl.style.height) / parseFloat(tl.style.width);
+    return {pg, page: +pg.dataset.page, rects: window.AtelierPdfSelection.mergeLineRects(rects, {aspect})};
+  });
+}
+/** Dessine la sélection, telle que le surlignage la gardera ; rend sa place à l'écran. */
+function renderSelection(model = selectionModel()){
+  const old = new Set(document.querySelectorAll<HTMLElement>(".pdfsel"));
+  for(const {pg, rects} of selectionParts(model)){
+    const mine = [...pg.querySelectorAll<HTMLElement>(":scope > .pdfsel")];
+    rects.forEach(([x, y, w, h], i) => {
+      const el = mine[i] || document.createElement("div");
       el.className = "pdfsel";
-      el.style.left = (rc[0]*100) + "%"; el.style.top = (rc[1]*100) + "%";
-      el.style.width = (rc[2]*100) + "%"; el.style.height = (rc[3]*100) + "%";
-      pg.appendChild(el);
-    }
+      el.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%`;
+      if(mine[i]) old.delete(el); else pg.appendChild(el);
+    });
   }
-  return entries;
+  old.forEach(el => el.remove());
+  return selectionBox();
+}
+function selectionBox(){
+  const boxes = [...document.querySelectorAll(".pdfsel")].map(el => el.getBoundingClientRect());
+  if(!boxes.length) return null;
+  const left = Math.min(...boxes.map(b => b.left));
+  return {left, width: Math.max(...boxes.map(b => b.right)) - left, top: Math.min(...boxes.map(b => b.top)), bottom: Math.max(...boxes.map(b => b.bottom))};
 }
 let _selPushT: string|number|NodeJS.Timeout = null;
 function pushSelInfo(lines: number, words, text){
@@ -1210,100 +1227,102 @@ function pushSelInfo(lines: number, words, text){
     }).catch(()=>{});
   }, 150);
 }
-function updateSelInfo(){
-  const model = selectionModel();
+function updateSelInfo(model = selectionModel()){
   if(!model) return;
-  const rows = new Set(model.segments.map((segment) => {
-    const span = model.spans[segment.index];
-    return span.closest(".pg").dataset.page + ":" + Math.round(parseFloat(span.dataset.t)/4);
-  }));
-  const words = model.text.split(/\s+/).filter(Boolean).length;
-  pushSelInfo(rows.size, words, model.text);
+  const rows = new Set(model.segments.map(({index}) => model.reading ? model.reading.line[index] : model.spans[index].dataset.t));
+  pushSelInfo(rows.size, model.text.split(/\s+/).filter(Boolean).length, model.text);
 }
-function spanAt(tl: Element, x: number, y: number){
-  // span under the pointer, else the nearest one on the same line
-  const el = document.elementFromPoint(x, y);
-  if(el && el.tagName === "SPAN" && el.closest<HTMLElement>(".textLayer") === tl && el.textContent.trim()) return el;
-  let best = null, bd = 1e9;
-  for(const s of layerSpans){
-    const b = s.getBoundingClientRect();
-    if(y < b.top - 4 || y > b.bottom + 4) continue;
-    const dx = x < b.left ? b.left - x : (x > b.right ? x - b.right : 0);
-    if(dx < bd){ bd = dx; best = s; }
-  }
-  return best;
+/** L'endroit du texte sous le pointeur, ou le plus proche dans sa colonne. */
+function textPoint(tl: TextLayer, x: number, y: number, body = false){
+  const box = tl.getBoundingClientRect(), k = parseFloat(tl.style.width) / (box.width || 1);
+  const at = (x - box.left) * k, found = window.AtelierPdfText.hit(tl._text, at, (y - box.top) * k, body);
+  if(!found) return null;
+  const {l, r, text, size} = tl._text.pieces[found.index], span = tl._order[found.index], share = (at - l) / (r - l || 1);
+  let low = 0, high = text.length;
+  while(low < high){ const mid = (low + high) >> 1; if(shareOf(span, mid) < share) low = mid + 1; else high = mid; }
+  const offset = low && share - shareOf(span, low - 1) < shareOf(span, low) - share ? low - 1 : low;
+  return {index: found.index, offset, away: found.away / size, beside: found.beside / size};
 }
-function offsetAt(span, x: number, y: number){
-  const textNode = span && span.firstChild;
-  if(!textNode || textNode.nodeType !== Node.TEXT_NODE) return 0;
-  const length = textNode.data.length;
-  try{
-    const caret = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y);
-    if(caret && caret.startContainer === textNode)
-      return Math.min(length, Math.max(0, caret.startOffset));
-  }catch(e){}
-  const box = span.getBoundingClientRect();
-  if(x <= box.left) return 0;
-  if(x >= box.right) return length;
-  const boundaryX = (offset) => {
-    if(offset <= 0) return box.left;
-    if(offset >= length) return box.right;
-    const range = document.createRange();
-    range.setStart(textNode, 0); range.setEnd(textNode, offset);
-    const rect = range.getBoundingClientRect();
-    return rect.width ? rect.right : box.left;
-  };
-  let lo = 0, hi = length;
-  while(lo < hi){
-    const mid = Math.floor((lo + hi) / 2);
-    if(boundaryX(mid) < x) lo = mid + 1;
-    else hi = mid;
-  }
-  const before = Math.max(0, lo - 1);
-  return Math.abs(boundaryX(before) - x) <= Math.abs(boundaryX(lo) - x) ? before : lo;
+/** Étend la sélection de ce qu'on a saisi jusqu'au pointeur, au plus à la page voisine. */
+function extendTo(x: number, y: number){
+  const {tl, unit} = grip, pg = tl.closest<HTMLElement>(".pg"), box = pg.getBoundingClientRect(), T = window.AtelierPdfText;
+  const next = (y < box.top ? pg.previousElementSibling : y > box.bottom ? pg.nextElementSibling : null)?.querySelector<TextLayer>(".textLayer");
+  const over = next?._text?.pieces.length ? next : tl, layers = over === tl ? [tl] : y < box.top ? [over, tl] : [tl, over];
+  const point = textPoint(over, x, y, over !== tl);
+  if(!point) return;
+  const reading = readLayers(layers), last = reading.texts.length - 1;
+  const place = (layer: TextLayer, at: TextPoint) => ({index: Math.min(last, reading.from[layers.indexOf(layer)][at.index]), offset: at.offset});
+  const reach = T.reach(T.spread(reading, place(tl, grip.at), unit), T.spread(reading, place(over, point), unit));
+  activeSelection = {tl: layers[0], spans: reading.spans, reading, ...reach};
+  const model = selectionModel();
+  renderSelection(model); updateSelInfo(model);
 }
-function pointAt(tl, x: number, y: number){
-  const span = spanAt(tl, x, y);
-  if(!span) return null;
-  const index = layerSpans.indexOf(span);
-  return index < 0 ? null : {index, offset: offsetAt(span, x, y)};
+/** Au bord haut ou bas, la page défile : plus on s'enfonce et plus on attend, plus elle va vite. */
+const EDGE_ZONE = 40;
+let _edge: {x: number; y: number; since: number; last: number} | null = null;
+function scrollAtEdge(x: number, y: number){
+  if(_edge){ _edge.x = x; _edge.y = y; return; }
+  _edge = {x, y, since: 0, last: 0};
+  requestAnimationFrame(function step(now){
+    // Partir du bord ne fait pas défiler : il faut aller vers lui.
+    const up = Math.min(readingEdge() + EDGE_ZONE, grip ? grip.y - 12 : 0);
+    const down = Math.max(innerHeight - (document.querySelector<HTMLElement>(".pdf-foot")?.offsetHeight || 0) - EDGE_ZONE, grip ? grip.y + 12 : 0);
+    const deep = _edge.y < up ? (_edge.y - up) / EDGE_ZONE : _edge.y > down ? (_edge.y - down) / EDGE_ZONE : 0;
+    if(!dragging || !deep){ _edge = null; return; }
+    _edge.since ||= now; const elapsed = Math.min(50, now - (_edge.last || now)); _edge.last = now;
+    const speed = (.15 + .9 * Math.min(2, Math.abs(deep))) * Math.min(4, 1 + (now - _edge.since) / 700);   // px par ms
+    const sc = document.scrollingElement, was = sc.scrollTop;
+    sc.scrollTop += Math.sign(deep) * speed * elapsed;
+    if(sc.scrollTop !== was) extendTo(_edge.x, _edge.y);
+    requestAnimationFrame(step);
+  });
 }
 document.addEventListener("pointerdown", e => {
-  if((e.target as Element).closest<HTMLElement>("#selPill, header, .pdf-mark-tools, .doc-foot, #annPane, #findBar")) return;   // les barres ne touchent pas au passage choisi
-  const tl = (e.target as Element).closest<HTMLElement>(".textLayer");
+  if(e.button || e.ctrlKey) return;   // clic droit : le passage choisi reste
+  const target = e.target as Element;
+  if(target.closest<HTMLElement>("#selPill, header, .pdf-mark-tools, .doc-foot, #annPane, #findBar")) return;   // les barres ne touchent pas au passage choisi
+  const tl = target.closest<TextLayer>(".textLayer");
   btn.style.display = "none";
   selHide();
+  if(e.shiftKey && tl && activeSelection && readingOf(activeSelection)){
+    const {anchor, reading} = activeSelection;
+    // un passage cité n'a pas été saisi à la main : il s'étend depuis son début
+    grip ||= {tl: reading.layers[0], at: {index: reading.from[0].indexOf(anchor.index), offset: anchor.offset}, unit: "char", y: e.clientY};
+    grip.y = e.clientY; dragging = true;
+    tl.setPointerCapture?.(e.pointerId);
+    extendTo(e.clientX, e.clientY);
+    return;
+  }
   clearHl();
-  if(!tl) return;
-  dragLayer = tl;
-  layerSpans = tl._order || [...tl.querySelectorAll<HTMLSpanElement>("span")].filter(s => s.textContent.trim());
-  const point = pointAt(tl, e.clientX, e.clientY);
-  if(!point){ dragLayer = null; return; }
-  activeSelection = {tl, spans: layerSpans, anchor: point, focus: point};
-  e.preventDefault();
+  const point = tl && textPoint(tl, e.clientX, e.clientY);
+  if(!point || point.away > 2) return;
+  grip = {tl, at: point, unit: "char", y: e.clientY}; dragging = true;
+  try { tl.setPointerCapture(e.pointerId); } catch(_) {}   // on garde la main hors de la fenêtre
+});
+// `mousedown` suit `pointerdown` et sait, lui, compter les clics à la cadence choisie dans le système.
+document.addEventListener("mousedown", e => {
+  if(!dragging || e.shiftKey || e.detail < 2) return;
+  const {away, beside} = grip.at as ReturnType<typeof textPoint>;
+  if(away > .6 || beside > 1) return;   // à côté du texte : rien à choisir
+  grip.unit = e.detail === 2 ? "word" : "para";
+  extendTo(e.clientX, e.clientY);
 });
 document.addEventListener("pointermove", e => {
-  if(!activeSelection || !dragLayer) return;
-  const point = pointAt(dragLayer, e.clientX, e.clientY);
-  if(!point) return;
-  activeSelection.focus = point;
-  renderSelection();
-  updateSelInfo();
-  e.preventDefault();
+  if(!dragging) return;
+  extendTo(e.clientX, e.clientY);
+  scrollAtEdge(e.clientX, e.clientY);
 });
-document.addEventListener("pointerup", e => {
-  if(!activeSelection || !dragLayer) return;
-  const point = pointAt(dragLayer, e.clientX, e.clientY);
-  if(point) activeSelection.focus = point;
-  const entries = renderSelection();
-  const model = selectionModel();
-  if(!model || !entries.length){ clearHl(); return; }
-  const pg = dragLayer.closest(".pg");
-  if(pg) selPage = pg.dataset.page;
-  dragLayer = null;
-  updateSelInfo();
-  selPillShow(entries);
-});
+function endDrag(){
+  if(!dragging) return;
+  dragging = false;
+  const model = selectionModel(), box = model && renderSelection(model);
+  if(!box){ clearHl(); return; }
+  selPage = selectionParts(model)[0].page;
+  updateSelInfo(model);
+  selPillShow(box);
+}
+document.addEventListener("pointerup", endDrag);
+document.addEventListener("pointercancel", endDrag);
 /** Bloc de la colonne contenant un nœud de plage : `parentElement` est nul
  *  quand l'ancre est l'élément <p>/<li> lui-même (fix 1, garde 2). */
 function readingBlockOf(n: Node){
@@ -1387,13 +1406,8 @@ const selApi = SelPill.attach({
       body: JSON.stringify({lines:0, words:0})}).catch(()=>{});
   }
 });
-function selPillShow(entries){
-  if(!hlText()){ selApi.hide(); return; }
-  // rectangle union des fragments sélectionnés (coordonnées viewport)
-  let l = Infinity, r = -Infinity, top = Infinity, bot = -Infinity;
-  entries.forEach((entry) => { const b = entry.rect;
-    l = Math.min(l, b.left); r = Math.max(r, b.right); top = Math.min(top, b.top); bot = Math.max(bot, b.bottom); });
-  selApi.placeAt({left: l, width: r - l, top, bottom: bot});
+function selPillShow(box: ReturnType<typeof selectionBox>){
+  if(box && hlText()) selApi.placeAt(box); else selApi.hide();
 }
 // La colonne de lecture n'a pas de moteur de sélection maison : on écoute la
 // sélection native et on place la pilule sur son rectangle.
@@ -1416,10 +1430,8 @@ function followSelection(){
   if (selFollowFrame || selPill.style.display !== "flex" || window.__readingMode.isOn()) return;
   selFollowFrame = requestAnimationFrame(() => {
     selFollowFrame = 0;
-    let l = Infinity, r = -Infinity, top = Infinity, bot = -Infinity;
-    document.querySelectorAll(".pdfsel").forEach(el => { const b = el.getBoundingClientRect();
-      l = Math.min(l, b.left); r = Math.max(r, b.right); top = Math.min(top, b.top); bot = Math.max(bot, b.bottom); });
-    if (l < r) selApi.move({left: l, width: r - l, top, bottom: bot});
+    const box = selectionBox();
+    if (box) selApi.move(box);
   });
 }
 window.addEventListener("scroll", followSelection, {passive: true});
@@ -1635,7 +1647,7 @@ const annPane = (function(){
     foot.className = "foot";
     const pg = document.createElement("span");
     pg.className = "pg";
-    pg.textContent = "p. " + a.page + (a.kind === "note" ? " \u00b7 note" : a.kind === "text" ? " \u00b7 texte" : "");
+    pg.textContent = pageRef(a) + (a.kind === "note" ? " \u00b7 note" : a.kind === "text" ? " \u00b7 texte" : "");
     const sp = document.createElement("span");
     sp.className = "sp";
     foot.appendChild(pg);
@@ -2179,7 +2191,7 @@ const annPane = (function(){
     body.appendChild(q);
     if (x.a.memo) body.appendChild(cvEl("div", "note", x.a.memo));
     const foot = cvEl("div", "foot");
-    foot.appendChild(cvEl("span", "pg", (pending ? citeRefFor(x.rel) + ", " : "") + "p. " + x.a.page));
+    foot.appendChild(cvEl("span", "pg", (pending ? citeRefFor(x.rel) + ", " : "") + pageRef(x.a)));
     const subs = x.ids.filter(id => id !== code.id).map(id => codeById(id)?.name).filter(Boolean);
     for (const name of subs) foot.appendChild(cvEl("span", "code-tag", name));
     foot.appendChild(cvEl("span", "sp"));
@@ -2240,7 +2252,7 @@ const annPane = (function(){
     }, "", "chat");
     const copy = cvTextBtn("Copier avec citations", () => {
       const lines = kept.map(x => "« " + String(x.a.text || "").replace(/\s+/g, " ").trim() + " » ("
-        + citeRefFor(x.rel) + ", p. " + x.a.page + ")");
+        + citeRefFor(x.rel) + ", " + pageRef(x.a) + ")");
       const out = [code.path, "", ...lines].join("\n");
       const ok = () => { copy.classList.add("ok"); setTimeout(() => copy.classList.remove("ok"), 1200); };
       navigator.clipboard?.writeText(out).then(ok).catch(() => {});
@@ -2946,11 +2958,12 @@ function drawAnnots(pgDiv: Element, n: number){
   };
   drawZoteroAnnots(pgDiv, n, pins);   // d'abord : dessous
   for(const a of PDF_ANNOTS){
-    if(+a.page !== +n) continue;
-    if(a.kind === "comment" && a.rects && a.rects.length){
+    const rects = rectsOn(a, n), own = +a.page === +n;
+    if(!own && !rects.length) continue;
+    if(a.kind === "comment" && rects.length){
       const color = notesUI.noteColorName(a.color);
-      for(const rect of a.rects) veil(rect, color, "pdfcomment-line", a);
-      pins.push({a, rect: a.rects[0], color, agent: isAgentAnnot(a), title: a.memo || a.note || "Ajouter une note",
+      for(const rect of rects) veil(rect, color, "pdfcomment-line", a);
+      if(own) pins.push({a, rect: a.rects[0], color, agent: isAgentAnnot(a), title: a.memo || a.note || "Ajouter une note",
         label: a.note ? " : " + a.note : "", cls: "pdfcomment",
         open: e => annotMenu(a, e.clientX, e.clientY)});
       continue;
@@ -2961,7 +2974,7 @@ function drawAnnots(pgDiv: Element, n: number){
     const pageAspect = (pgDiv as HTMLElement).offsetWidth > 0 ? (pgDiv as HTMLElement).offsetHeight / (pgDiv as HTMLElement).offsetWidth : 1;
     if(a.kind === "stamp"){ drawStamp(pgDiv as HTMLElement, a); continue; }
     if(a.kind === "text"){ drawTextBox(pgDiv as HTMLElement, a); continue; }
-    const drawRects = a.kind === "area" ? [] : window.AtelierPdfSelection.mergeLineRects(a.rects, {aspect: pageAspect});
+    const drawRects = a.kind === "area" ? [] : window.AtelierPdfSelection.mergeLineRects(rects, {aspect: pageAspect});
     for(const rc of drawRects){
       const el = document.createElement("div");
       el.className = "pdfhl";
@@ -2988,7 +3001,7 @@ function drawAnnots(pgDiv: Element, n: number){
       pgDiv.appendChild(el);
     }
     // note personnelle ou note de l'agent : pastille numérotée dans la marge
-    if(a.memo && (a.kind === "hl" || a.kind === "ul" || a.kind === "st" || !a.kind) && a.rects && a.rects.length){
+    if(own && a.memo && (a.kind === "hl" || a.kind === "ul" || a.kind === "st" || !a.kind) && rects.length){
       const agent = isAgentAnnot(a);
       pins.push({a, rect: a.rects[0], color: notesUI.noteColorName(a.color), agent,
         title: agent ? agentName(a) + " : " + a.memo : a.memo,
@@ -3039,6 +3052,14 @@ function drawAnnots(pgDiv: Element, n: number){
       label: extra.title ? " : " + extra.title : "", cls: "is-tex", open: () => extra.open()});
   }
   placeNotePins(pgDiv as HTMLElement, n, pins, height);
+}
+/** Les rectangles d'une annotation sur la page `n` : les siens, ou la suite d'un passage à cheval. */
+function rectsOn(a, n: number): number[][] { return (+a.page === +n ? a.rects : +a.page === n - 1 ? a.nextPageRects : null) || []; }
+function redrawAnnot(a){
+  for(const n of a.nextPageRects?.length ? [+a.page, +a.page + 1] : [+a.page]){
+    const pg = document.querySelector('.pg[data-page="' + n + '"]');
+    if(pg) drawAnnots(pg, n);
+  }
 }
 /** Surlignages de Zotero : les formes d'Atelier, dans la couleur choisie là-bas. */
 function drawZoteroAnnots(pgDiv: Element, n: number, pins: any[]){
@@ -3233,6 +3254,7 @@ function normalizeHighlightColor(color: string|number){
   };
   return names[color] || color || names.amber;
 }
+type TextAnnot = {id: string; page: number; rects: number[][]; nextPageRects?: number[][]; text: string; kind: string; color?: string; note: string; number?: number; fresh?: boolean};
 function addHighlightFromSel(kind: string, color: string){
   // Aiguillage unique de « annoter la sélection » : en mode lecture la
   // sélection est native et vit dans la colonne, pas dans la couche texte.
@@ -3242,49 +3264,25 @@ function addHighlightFromSel(kind: string, color: string){
   kind = kind || "hl"; color = normalizeHighlightColor(color || HL_COLORS[0]);
   if(window.__readingMode && window.__readingMode.isOn()) return addHighlightFromReadingSel(kind, color);
   if(!ANNOTS_LOADED){ notify("Les annotations chargent encore. Réessaie dans un instant."); return; }
-  const model = selectionModel();
-  const entries = selectionClientRects(model);
-  if(!model || !entries.length) return;
-  const byPage = new Map();
-  for(const entry of entries){
-    const pg = entry.span.closest(".pg"); if(!pg) continue;
-    const key = pg.dataset.page;
-    if(!byPage.has(key)) byPage.set(key, {pg, rects: []});
-    const pr = pg.getBoundingClientRect(), r = entry.rect;
-    byPage.get(key).rects.push([(r.left-pr.left)/pr.width, (r.top-pr.top)/pr.height,
-      r.width/pr.width, r.height/pr.height]);
-  }
-  // un rectangle par mot (spans pdf.js) → un rectangle continu par ligne
-  for(const g of byPage.values()){
-    const pr = g.pg.getBoundingClientRect();
-    g.rects = window.AtelierPdfSelection.mergeLineRects(g.rects, {aspect: pr.height / pr.width});
-  }
-  let lastA = null, lastRect = null;
-  const made = [];
-  for(const [pgNum, g] of byPage){
-    const text = model.segments.filter((segment) =>
-      model.spans[segment.index].closest(".pg") === g.pg
-    ).map((segment) => segment.text).join(" ").replace(/\s+/g," ").trim();
-    const a: {id:string;page:number;rects:number[][];text:string;kind:string;color?:string;note:string;number?:number;fresh?:boolean;pin?:number[]} = {id: Date.now() + "-" + pgNum, page: +pgNum, rects: g.rects,
-      text: text,
-      kind: kind, color: color, note: ""};
-    if(kind === "code") delete a.color;
-    made.push(a);
-    if(kind === "comment") { a.number = 1 + Math.max(0, ...PDF_ANNOTS.filter(item => item.kind === "comment").map(item => Number(item.number) || 0)); a.fresh = true; }
-    PDF_ANNOTS.push(a);
-    drawAnnots(g.pg, +pgNum);
-    lastA = a;
-    const pr = g.pg.getBoundingClientRect();
-    const rc = g.rects[g.rects.length - 1];
-    lastRect = { x: pr.left + rc[0] * pr.width, y: pr.top + (rc[1] + rc[3]) * pr.height };
-  }
+  const model = selectionModel(), [first, second] = selectionParts(model);
+  if(!first) return;
+  const a: TextAnnot = {
+    id: Date.now() + "-" + first.page, page: first.page, rects: first.rects, text: model.text, kind, color, note: ""};
+  // à cheval sur deux pages : la suite, comme dans Zotero
+  if(second) a.nextPageRects = second.rects;
+  if(kind === "code") delete a.color;
+  if(kind === "comment") { a.number = 1 + Math.max(0, ...PDF_ANNOTS.filter(item => item.kind === "comment").map(item => Number(item.number) || 0)); a.fresh = true; }
+  PDF_ANNOTS.push(a);
+  redrawAnnot(a);
+  const last = second || first, pr = last.pg.getBoundingClientRect(), [left, top, , height] = last.rects.at(-1);
+  const at = {x: pr.left + left * pr.width, y: pr.top + (top + height) * pr.height};
   // un passage à coder n'est écrit qu'une fois son premier code choisi
   if(kind !== "code") saveAnnots();
   clearHl(); selHide();
   try{ window.getSelection().removeAllRanges(); }catch(e){}
   // Only an explicit comment opens the note editor; colors mark the text directly.
-  if (kind === "comment" && lastA && lastRect) annotMenu(lastA, lastRect.x, lastRect.y);
-  return lastRect ? {annots: made, x: lastRect.x, y: lastRect.y} : null;
+  if (kind === "comment") annotMenu(a, at.x, at.y);
+  return {annot: a, ...at};
 }
 /** Sélection dans #readBody → annotation `comment` ordinaire (rects reconstitués par ligne). */
 function addHighlightFromReadingSel(kind, color){
@@ -3306,15 +3304,16 @@ function addHighlightFromReadingSel(kind, color){
   if(!doc.pages || !doc.pages[block.lines[0].page - 1]) return;
   const built = window.AtelierPdfReading.selectionToAnnotation(block, start, end, doc.pages);
   if(!built.rects.length) return;
-  const a: {id:string;page:number;rects:number[][];text:string;kind:string;color?:string;note:string;number?:number;fresh?:boolean;pin?:number[]} = {id: Date.now() + "-r" + block.page, page: built.page, rects: built.rects, text: built.text, kind: kind || "comment", color: color || LAST_COLOR, note: ""};
+  const a: TextAnnot = {id: Date.now() + "-r" + block.page, page: built.page, rects: built.rects, text: built.text, kind: kind || "comment", color: color || LAST_COLOR, note: ""};
+  if(built.nextPageRects.length) a.nextPageRects = built.nextPageRects;
   if(a.kind === "comment") { a.number = 1 + Math.max(0, ...PDF_ANNOTS.filter(item => item.kind === "comment").map(item => Number(item.number) || 0)); a.fresh = true; }
   if(a.kind === "code") delete a.color;
   PDF_ANNOTS.push(a);
   if(a.kind !== "code") saveAnnots();
-  const pg = document.querySelector('.pg[data-page="' + a.page + '"]'); if(pg) drawAnnots(pg, a.page);
+  redrawAnnot(a);
   drawReadingAnnots(); selHide(); sel.removeAllRanges();
   if(a.kind === "comment") annotMenu(a, r.left, r.bottom);
-  return {annots: [a], x: r.left, y: r.bottom};
+  return {annot: a, x: r.left, y: r.bottom};
 }
 // PDF marks live in the reader toolbar; selection capsules only target chat.
 let LAST_COLOR = HL_COLORS[0];
@@ -4028,7 +4027,7 @@ function areaDataUrl(a){
  *  d'un AUTRE article que celui qui est ouvert. */
 function copyWithCitation(a, relOverride, copied?: () => void){
   const quote = String(a.text || "").replace(/\s+/g, " ").trim();
-  const ref = citeRefFor(relOverride || rel) + (a.page ? ", p. " + a.page : "");
+  const ref = citeRefFor(relOverride || rel) + (a.page ? ", " + pageRef(a) : "");
   // une note libre de Zotero n'a pas de passage : c'est elle qu'on copie
   const own = !quote && a.from === "zotero" ? String(a.note || "").trim() + " " : "";
   const out = quote ? "« " + quote + " » (" + ref + ")" : own + "(" + ref + ")";
@@ -4131,14 +4130,16 @@ function noteBody(a){
   const field = noteField(a);
   return String(a[field] || a[field === "note" ? "memo" : "note"] || "");
 }
+/** « p. 3 », ou « p. 3-4 » pour un passage à cheval. */
+function pageRef(a){ return a.page ? "p. " + a.page + (a.nextPageRects?.length ? "-" + (+a.page + 1) : "") : ""; }
 function annotHeading(a){
   const titles = {hl:"Surlignage", ul:"Soulignement", st:"Barré", note:"Note", area:"Zone", text:"Zone de texte", stamp:"Tampon", code:"Passage codé"};
   const title = a.kind === "comment"
     ? "Annotation " + (a.number || PDF_ANNOTS.filter(item => item.kind === "comment").indexOf(a) + 1)
     : a.kind === "stamp" && window.AtelierPdfTools ? "Tampon · " + window.AtelierPdfTools.stampById(a.stamp).label
     : titles[a.kind] || "Surlignage";
-  if (isAgentAnnot(a)) return {title: agentName(a), meta: title + (a.page ? " · p. " + a.page : "")};
-  return {title, meta: a.page ? "p. " + a.page : ""};
+  if (isAgentAnnot(a)) return {title: agentName(a), meta: title + (a.page ? " · " + pageRef(a) : "")};
+  return {title, meta: pageRef(a)};
 }
 // ---- codage qualitatif : menu des codes, rangée « Codes », bandes de marge ----
 const CHECK_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>';
@@ -4328,22 +4329,22 @@ function openActionMenu(x: number, y: number, items: {label: string; danger?: bo
  *  disparaît. */
 function codeSelection(){
   const made = addHighlightFromSel("code", "");
-  if (!made || !made.annots.length) return;
-  const passages = made.annots;
+  if (!made) return;
+  const passage = made.annot;
   let stored = false;
   openCodeMenu(made.x, made.y, {
-    applied: () => new Set(codeIds(passages[0], "codes")),
+    applied: () => new Set(codeIds(passage, "codes")),
     toggle(id, on){
-      passages.forEach(a => changeCodes(a, on ? {add: id} : {remove: id}));
-      const coded = codeIds(passages[0], "codes").length > 0;
-      PDF_ANNOTS = PDF_ANNOTS.filter(a => !passages.includes(a));
-      if (coded) PDF_ANNOTS.push(...passages);
+      changeCodes(passage, on ? {add: id} : {remove: id});
+      const coded = codeIds(passage, "codes").length > 0;
+      PDF_ANNOTS = PDF_ANNOTS.filter(a => a !== passage);
+      if (coded) PDF_ANNOTS.push(passage);
       if (coded || stored) { void saveAnnots(); stored = coded; }
       redrawAllAnnots();
     },
     onClose(){
-      if (codeIds(passages[0], "codes").length) return;
-      PDF_ANNOTS = PDF_ANNOTS.filter(a => !passages.includes(a));
+      if (codeIds(passage, "codes").length) return;
+      PDF_ANNOTS = PDF_ANNOTS.filter(a => a !== passage);
       redrawAllAnnots();
     },
   });
@@ -4403,8 +4404,9 @@ function drawCodeStripes(pgDiv: Element, n: number){
   if (!SHOW_STRIPES || !CODEBOOK.length) return;
   const items = [];
   for (const a of PDF_ANNOTS) {
-    if (+a.page !== +n || !a.rects?.length) continue;
-    const top = Math.min(...a.rects.map(r => r[1])), bottom = Math.max(...a.rects.map(r => r[1] + r[3]));
+    const rects = rectsOn(a, n);
+    if (!rects.length) continue;
+    const top = Math.min(...rects.map(r => r[1])), bottom = Math.max(...rects.map(r => r[1] + r[3]));
     codeIds(a, "codes").forEach(id => items.push({a, id, top, bottom, pending: false}));
     codeIds(a, "suggested").forEach(id => items.push({a, id, top, bottom, pending: true}));
   }

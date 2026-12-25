@@ -326,18 +326,17 @@ test('failed deletion restores the annotation and keeps the draft available for 
 
 test('color selection marks text directly; only Annoter opens the editor', () => {
  const dom=new JSDOM('<div class="pg" data-page="1"><span>Passage</span></div>',{runScripts:'outside-only'});
- const win=dom.window, page=win.document.querySelector('.pg'), span=page.querySelector('span');
+ const win=dom.window, page=win.document.querySelector('.pg');
  page.getBoundingClientRect=()=>({left:0,top:0,width:600,height:1000});
  const opened: any[]=[];
  Object.assign(win,{ANNOTS_LOADED:true,PDF_ANNOTS:[],HL_COLORS:['yellow'],
-   selectionModel:()=>({spans:[span],segments:[{index:0,text:'Passage'}]}),
-   selectionClientRects:()=>[{span,rect:{left:100,top:200,width:150,height:20}}],
-   drawAnnots(..._args){},saveAnnots(..._args){},clearHl(..._args){},selHide(..._args){},annotMenu:(a)=>opened.push(a.kind)});
+   selectionModel:()=>({text:'Passage'}),
+   selectionParts:()=>[{pg:page,page:1,rects:[[1/6,.2,.25,.02]]}],
+   redrawAnnot(..._args){},saveAnnots(..._args){},clearHl(..._args){},selHide(..._args){},annotMenu:(a)=>opened.push(a.kind)});
  vm.runInContext(pdfSelection,dom.getInternalVMContext());
  vm.runInContext(html.slice(html.indexOf('function normalizeHighlightColor('),html.indexOf('// PDF marks live')),dom.getInternalVMContext());
  win.addHighlightFromSel('hl','blue');
  assert.equal(win.PDF_ANNOTS.length,1);assert.deepEqual(opened,[]);
- // rect normalisé (page 600×1000) : 100/600, 200/1000, 150/600, 20/1000
  assert.equal(JSON.stringify(win.PDF_ANNOTS[0].rects.map((r)=>r.map((v)=>+v.toFixed(4)))),"[[0.1667,0.2,0.25,0.02]]");
  assert.equal(win.PDF_ANNOTS[0].color,'rgba(120,170,255,.40)');
  win.addHighlightFromSel('comment','yellow');
@@ -594,6 +593,19 @@ test('the bubble of a struck-through passage offers the three mark styles', asyn
   assert.equal(m.win.annotation.kind,'hl');assert.equal(redraws.length,1);m.close();
 });
 
+test('a passage over two pages is one annotation, drawn on both, with a single margin pin', () => {
+ const dom=new JSDOM('<div class="pg" data-page="1"></div><div class="pg" data-page="2"></div><div class="pg" data-page="3"></div>',{runScripts:'outside-only'}),win=dom.window;
+ const a={id:'x',page:1,kind:'hl',color:'rgba(255,213,74,.4)',memo:'à relire',text:'passage',rects:[[.1,.9,.5,.02]],nextPageRects:[[.1,.1,.5,.02],[.1,.13,.2,.02]]},pins: any[]=[];
+ vm.runInContext(sharedUI,dom.getInternalVMContext());
+ Object.assign(win,{PDF_ANNOTS:[a],ZOTERO_ANNOTS:[],CODEBOOK:[],drawCodeStripes(..._args){},isAgentAnnot:()=>false,eraseMark:false,annotMenu(){},
+   normalizeHighlightColor:(c)=>c,AtelierPdfSelection:{mergeLineRects:(r)=>r}});
+ vm.runInContext(html.slice(html.indexOf('function drawAnnots('),html.indexOf('const HL_COLORS =')),dom.getInternalVMContext());
+ win.placeNotePins=(_pg,n,list)=>pins.push([n,list.length]);
+ win.redrawAnnot(a);
+ assert.deepEqual([1,2,3].map(n=>win.document.querySelectorAll('.pg[data-page="'+n+'"] .pdfhl[data-aid="x"]').length),[1,2,0]);
+ assert.deepEqual(pins,[[1,1],[2,0]]);win.close();
+});
+
 test('free note pins, stamps and text boxes are drawn on the page', () => {
  const dom=new JSDOM('<div id="page" class="pg" data-page="1"></div>',{runScripts:'outside-only'});
  const win=dom.window;
@@ -674,7 +686,7 @@ function pane(annots: Record<string, unknown>[], codebook: Record<string, unknow
   const saves = [], draws: number[] = [];
   Object.assign(win, {
     PDF_ANNOTS: annots, ZOTERO_ANNOTS: [], HL_COLORS: ['rgba(255,213,74,.40)'], normalizeHighlightColor: (c) => c,
-    MEMO_ICON: '<svg></svg>', areaDataUrl: () => null, citeRefFor: (r) => r, citeRef: () => 'doc',
+    MEMO_ICON: '<svg></svg>', areaDataUrl: () => null, citeRefFor: (r) => r, pageRef: (a) => 'p. ' + a.page, citeRef: () => 'doc',
     sendAnnot: (..._args) => {}, copyWithCitation: (..._args) => {}, removeAnnot: (..._args) => {},
     saveAnnots: () => { saves.push(JSON.parse(JSON.stringify(win.PDF_ANNOTS))); win.annPane.refresh(); },
     drawAnnots: () => { draws.push(1); }, drawReadingAnnots: (..._args) => {},

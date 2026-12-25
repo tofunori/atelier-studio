@@ -2,17 +2,22 @@
 export const PAGE_WIDTH = 520, PAGE_HEIGHT = 700, LEADING = 22;
 /** Des lignes, ou une page en paysage comme en fait `pdflscape` : une feuille
  *  debout, son texte couché dessus, et l'ordre de la tourner pour la lire. */
-type Sheet = readonly string[] | {landscape: readonly string[]};
+type Sheet = readonly string[] | {landscape: readonly string[]} | {placed: readonly Placed[]};
+/** Un morceau posé : à gauche, sous le haut de la page, le texte, sa taille (9 par défaut). */
+export type Placed = readonly [left: number, down: number, text: string, size?: number];
+const escaped = (line: string) => line.replace(/[\\()]/g, (character) => `\\${character}`);
 
 /** Une liste de lignes par page, la première à 80 points du haut. */
 export function pdfOf(pages: readonly Sheet[]): Buffer {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'];
   const kids = pages.map((sheet) => {
     const turned = 'landscape' in sheet, lines = turned ? sheet.landscape : sheet;
-    const text = lines.map((line, index) => {
-      const down = 80 + index * LEADING;
-      return `${turned ? `0 1 -1 0 ${down} 60` : `1 0 0 1 60 ${PAGE_HEIGHT - down}`} Tm (${line.replace(/[\\()]/g, (character) => `\\${character}`)}) Tj`;
-    }).join('\n');
+    const text = 'placed' in lines ? lines.placed.map(([left, down, line, size = 9]) =>
+      `/F1 ${size} Tf 1 0 0 1 ${left} ${PAGE_HEIGHT - down} Tm (${escaped(line)}) Tj`).join('\n')
+      : lines.map((line, index) => {
+        const down = 80 + index * LEADING;
+        return `${turned ? `0 1 -1 0 ${down} 60` : `1 0 0 1 60 ${PAGE_HEIGHT - down}`} Tm (${escaped(line)}) Tj`;
+      }).join('\n');
     const stream = `BT /F1 12 Tf\n${text}\nET`, number = objects.length + 1;
     objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}]${turned ? ' /Rotate 90' : ''} /Resources << /Font << /F1 3 0 R >> >> /Contents ${number + 1} 0 R >>`,
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);

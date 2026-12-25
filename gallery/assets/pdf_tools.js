@@ -152,7 +152,8 @@ function createAtelierPdfToolsApi(){
       else if (a.kind === "stamp") line = "- Tampon « " + stampById(a.stamp).label + " »" + (quote ? " près de : « " + quote + " »" : "");
       else {
         const style = a.kind === "ul" ? "souligné" : a.kind === "st" ? "barré" : a.kind === "comment" ? "annoté" : "surligné";
-        line = "- « " + quote + " » (" + style + (tint ? ", " + tint : "") + ")";
+        const over = a.nextPageRects?.length ? ", p. " + a.page + "-" + (Number(a.page) + 1) : "";
+        line = "- « " + quote + " » (" + style + (tint ? ", " + tint : "") + over + ")";
       }
       out.push(line);
       if (memo && a.kind !== "note") out.push("  - Note : " + memo);

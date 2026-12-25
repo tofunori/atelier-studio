@@ -29,6 +29,7 @@ declare global {
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;
   var AtelierPdfRuntime: import('./pdf_runtime').AtelierPdfRuntimeApi;
   var AtelierPdfTools: import('./pdf_tools').AtelierPdfToolsApi;
+  var AtelierPdfText: import('./pdf_text').AtelierPdfTextApi;
   var AtelierPdfZoom: import('./pdf_zoom').AtelierPdfZoomApi;
   var FigureAnnotationGeometry: import('./figure_annotation_geometry').FigureAnnotationGeometryApi;
   var AtelierSvgSanitize: import('./svg_sanitize').SvgSanitizeApi;

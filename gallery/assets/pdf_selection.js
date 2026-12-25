@@ -52,20 +52,6 @@ function createAtelierPdfSelectionApi(){
     return size;
   }
 
-  function fitRectToFontMetrics(rect, fontSize, fontHeight){
-    var size = Number(fontSize), height = Number(fontHeight);
-    var ratio = size > 0 && height > 0 ? height / size : 1;
-    var fittedHeight = Number(rect.height) * ratio;
-    return {
-      left:Number(rect.left),
-      right:Number(rect.right),
-      top:Number(rect.top),
-      bottom:Number(rect.top) + fittedHeight,
-      width:Number(rect.width),
-      height:fittedHeight,
-    };
-  }
-
   /** Fond les rectangles d'une même ligne en un seul rectangle continu.
    *  pdf.js pose un span par mot : un surlignage stocké tel quel montre des
    *  trous entre les mots (vécu 2026-09-19). Deux rectangles sont sur la même
@@ -140,7 +126,6 @@ function createAtelierPdfSelectionApi(){
   return {
     buildSelection:buildSelection,
     comparePoints:comparePoints,
-    fitRectToFontMetrics:fitRectToFontMetrics,
     mergeLineRects:mergeLineRects,
     scaledFontAscent:scaledFontAscent,
     scaledFontHeight:scaledFontHeight,

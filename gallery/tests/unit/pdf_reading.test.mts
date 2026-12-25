@@ -88,7 +88,7 @@ test("selectionToAnnotation : rects par ligne, x interpolé aux extrémités", (
   assert.ok(Math.abs((r3[0] + r3[2]) * 600 - (60 + 140 * 4 / 17)) < 2);
 });
 
-test("selectionToAnnotation : un paragraphe fusionné rend les rects d'UNE page", () => {
+test("selectionToAnnotation : un paragraphe fusionné garde les rectangles de chaque page", () => {
   // Bloc à cheval sur deux pages (fusion inter-pages côté Rust) : la
   // sélection porte sur la 2e ligne → page 2, un seul rect, normalisé avec
   // les dimensions de la page 2.
@@ -101,15 +101,11 @@ test("selectionToAnnotation : un paragraphe fusionné rend les rects d'UNE page"
   assert.equal(a.page, 2);
   assert.equal(a.rects.length, 1);
   assert.ok(Math.abs(a.rects[0][1] * 400 - 60) < 0.01, "normalisé avec la hauteur de la page 2");
-  // sélection à cheval sur la coupure : seules les lignes de la page de la
-  // PREMIÈRE ligne couverte sont gardées.
+  // sélection à cheval sur la coupure : chaque ligne avec les dimensions de sa page
   const b2 = R.selectionToAnnotation(block, 0, t.length, doc.pages);
-  assert.equal(b2.page, 1);
-  assert.equal(b2.rects.length, 1);
-  // comportement actuel volontairement figé : `text` porte la citation
-  // SÉLECTIONNÉE en entier (les deux pages), alors que `rects` ne couvre
-  // que la page gardée (voir docs/PIEGES_CONNUS.md § Mode lecture PDF).
-  assert.equal(b2.text, t, "text = citation complète, pas tronquée à la page gardée");
+  assert.deepEqual([b2.page, b2.rects.length, b2.nextPageRects.length], [1, 1, 1]);
+  assert.ok(Math.abs(b2.nextPageRects[0][1] * 400 - 60) < 0.01);
+  assert.equal(b2.text, t);
 });
 
 test("anchorAnnotations retrouve une citation dans le bloc de sa page", () => {

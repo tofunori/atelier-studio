@@ -1598,3 +1598,11 @@ Pour vérifier : `pdf_passage.test.mts`, `pdf_tools.test.mts`, `pdf_annotations.
 - Playwright « ramène à l'écran » un bouton de la barre collante en faisant défiler la page : cliquer à la souris, à sa place, quand l'essai regarde le défilement.
 
 Pour vérifier : `pdf_zoom.test.mts`, `pdf_zoom.spec.ts`, `pdf_performance.spec.ts`.
+
+## Lecteur PDF : choisir du texte (2026-12-25)
+- **L'ordre de lecture vient de `pdf_text.ts`**, qui coupe la page par régions : une gouttière ne vaut que pour la bande qu'elle sépare. Une gouttière unique par page mêlait le résumé pleine largeur aux deux colonnes du dessous, et un tableau à la colonne voisine. `tl._order` et `tl._text` ont les mêmes rangs.
+- **Rien n'est mesuré dans la page pendant qu'on glisse** : les rectangles viennent de `dataset` et de `measureText`. Un `getClientRects` par morceau coûtait jusqu'à 70 ms par mouvement sur une page de références.
+- `pointerdown` a toujours `detail` à 0 : c'est `mousedown`, juste après, qui dit double ou triple clic, à la cadence réglée dans le système. Ne pas annuler `pointerdown` : `mousedown` ne viendrait plus, et les menus ne se fermeraient pas d'un clic dans la page.
+- **Un passage à cheval est une annotation** : `page`, `rects`, et `nextPageRects` pour la page d'après, comme dans Zotero. Tout ce qui dessine passe par `rectsOn(a, n)`, tout ce qui redessine une annotation par `redrawAnnot(a)`, tout ce qui l'écrit par `pageRef(a)` (« p. 3-4 »). La pastille reste sur la première page. L'iPhone montre la première page seulement, et ne réécrit pas l'annotation.
+
+Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`.
