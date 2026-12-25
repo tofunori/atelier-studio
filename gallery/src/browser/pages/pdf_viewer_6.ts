@@ -581,16 +581,17 @@ async function main(){
     for (const old of _slots) { old.want = false; pdfRenderScheduler.cancel(old); cancelRender(old); }
   }
   window.__pdfTextSearch = {
-    async scan(query, onPage, cancelled){
-      const cache = textCache, source = pdf, generation = _searchGeneration;
-      for (let n = 1; n <= source.numPages; n++) {
+    /** Lit toutes les pages, depuis `from`, sans retenir l'écran plus de 8 ms. */
+    async scan(from, onPage, cancelled){
+      const cache = textCache, total = pdf.numPages, generation = _searchGeneration;
+      let since = performance.now();
+      for (let done = 0; done < total; done++) {
+        const printed = await this.printed((from - 1 + done) % total + 1);
         if (cancelled() || cache !== textCache || generation !== _searchGeneration) return false;
-        const data = await cache.text(n);
-        if (cancelled() || cache !== textCache || generation !== _searchGeneration) return false;
-        onPage(n, window.AtelierPdfPassage.findAllInIndex(data.index, query));
-        await yieldToUi();
+        onPage(printed);
+        if (performance.now() - since > 8) { await yieldToUi(); since = performance.now(); }
       }
-      return true;
+      return !cancelled();
     },
     ensurePage:async (n) => {
       const slot = _slots[n - 1]; if (!slot) return null;
@@ -609,6 +610,11 @@ async function main(){
       if (n < 1 || n > pdf.numPages) return null;
       const base = (await textCache.page(n)).getViewport({scale: 1});
       return {width: base.width, height: base.height};
+    },
+    // liens, recherche, références et plan : ce que la page porte (pdf_page.ts)
+    printed:async (n) => {
+      const [{tc}, page] = await Promise.all([textCache.text(n), textCache.page(n)]);
+      return {n, items: tc.items, styles: tc.styles, viewport: page.getViewport({scale: 1})};
     },
     // renvoi vers le .tex : le texte et la place de chaque morceau sur la page affichée
     pageText:async (n) => {
@@ -896,9 +902,140 @@ async function revealLinkedSection(){
   status.textContent = "Section " + targetSection + " — p. " + targetPage;
 }
 
+// ---- les liens (pdf_links.ts) ----------------------------------------------
+const pdfScroller = () => document.scrollingElement || document.documentElement;
+const pdfPageOf = (n: number) => document.querySelector<HTMLElement>('.pg[data-page="' + n + '"]');
+/** Montre un endroit du PDF sous l'en-tête, `above` pixels plus bas. Une page
+ *  voisine peut prendre sa vraie taille en se peignant : on se recale, sauf si
+ *  la lecture est repartie entre-temps. */
+async function showPlace(place: {page: number; y: number; x?: number | null}, above = 0){
+  if (window.__readingMode?.isOn()) window.__readingMode.leave();
+  const page = pdfPageOf(place.page), scroller = pdfScroller();
+  if (!page) return;
+  const aim = () => {
+    const top = page.offsetTop - readingEdge() - above + place.y * page.offsetHeight;
+    // page plus large que la vue : la colonne visée d'abord
+    const left = typeof place.x === "number" && scroller.scrollWidth > innerWidth + 1 ? page.offsetLeft + place.x * page.offsetWidth - 24 : scroller.scrollLeft;
+    // tout près, on voit le chemin ; loin, on y est
+    scroller.scrollTo({top, left, behavior: Math.abs(top - scroller.scrollTop) < innerHeight ? pdfScrollBehavior() : "auto"});
+    return scroller.scrollTop;
+  };
+  const there = aim();
+  await Promise.all([place.page - 1, place.page].filter(n => n > 0).map(n => window.__pdfTextSearch.ensurePage(n)));
+  if (page.isConnected && Math.abs(scroller.scrollTop - there) < 1) aim();
+}
+type PdfPlace = {page: number; y: number; x?: number | null};
+/** La cible d'un saut se montre un instant : sa ligne, sinon une bande. */
+async function showArrival(place: PdfPlace){
+  const page = window.AtelierPdfPage, printed = await window.__pdfTextSearch.printed(place.page), line = page.lineAt(printed, page.linesOf(printed), place);
+  document.querySelectorAll(".pdf-arrival").forEach(veil => veil.remove());
+  const veils = (line ? page.lineBoxes(printed, line) : [[.06, place.y, .88, .02]]).map(box => {
+    const veil = document.createElement("div");
+    veil.className = "pdf-arrival";
+    ["left", "top", "width", "height"].forEach((side, index) => { veil.style.setProperty(side, box[index] * 100 + "%"); });
+    return veil;
+  });
+  pdfPageOf(place.page)?.append(...veils);
+  setTimeout(() => veils.forEach(veil => veil.remove()), 1600);
+}
+// ---- d'où l'on vient (pdf_nav.ts) -------------------------------------------
+const pdfTrail = window.AtelierPdfNav.createTrail();
+/** Un saut voulu (lien, plan) : on garde d'où l'on part, on montre l'arrivée. */
+async function jumpTo(place: PdfPlace){
+  pdfTrail.leave(readingPlace());
+  await showPlace(place, 48);
+  await showArrival(place);
+}
+function travel(way: "back" | "forward"){
+  const here = readingPlace(), place = here && pdfTrail[way](here);
+  // en haut d'une page, avec la marge qui la précède
+  if (place) void showPlace(place, place.y ? 0 : 16);
+}
+document.addEventListener("keydown", e => {
+  const bracket = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey ? ({"[": "back", "]": "forward", BracketLeft: "back", BracketRight: "forward"} as const)[e.key === "[" || e.key === "]" ? e.key : e.code] : null;
+  const arrow = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !(e.target as Element).closest("input,textarea,[contenteditable]") ? ({ArrowLeft: "back", ArrowRight: "forward"} as const)[e.key] : null;
+  if (!bracket && !arrow) return;
+  e.preventDefault();
+  travel(bracket || arrow);
+});
+const pdfLinks = (function(){
+  let source: any = null, links = new Map<number, Promise<import("../pdf_links").PdfLink[]>>(), places = new Map<string, Promise<import("../pdf_links").PdfTarget | null>>();
+  /** Un document recompilé a d'autres liens. */
+  function fresh(){
+    if (source !== __readingPdf) { source = __readingPdf; links = new Map(); places = new Map(); named = null; }
+    return source;
+  }
+  async function resolve(pdf: any, dest: unknown): Promise<import("../pdf_links").PdfTarget | null> {
+    try {
+      const found = typeof dest === "string" ? await pdf.getDestination(dest) : dest;
+      if (!Array.isArray(found)) return null;
+      const index = typeof found[0] === "number" ? found[0] : await pdf.getPageIndex(found[0]);
+      const view = await window.__pdfTextSearch.viewport(index + 1);
+      return view && {page: index + 1, ...window.AtelierPdfPage.placeOf(view, found), name: typeof dest === "string" ? dest : ""};
+    } catch { return null; }
+  }
+  function placeOf(dest: unknown){
+    const pdf = fresh(), key = JSON.stringify(dest);
+    if (!places.has(key)) places.set(key, resolve(pdf, dest));
+    return places.get(key)!;
+  }
+  function linksOf(n: number){
+    const pdf = fresh();
+    if (!links.has(n)) links.set(n, Promise.all([window.__pdfTextSearch.printed(n), pdf.getPage(n).then(page => page.getAnnotations())])
+      .then(([printed, annotations]) => window.AtelierPdfLinks.linksOf(printed, annotations, placeOf)));
+    return links.get(n)!;
+  }
+  let named: Promise<[string, any[]][]> | null = null;
+  /** Où mènent les destinations nommées de cette page, sauf la page même. */
+  async function arrivals(n: number){
+    const pdf = fresh(), {ref} = await pdf.getPage(n);
+    const all = await (named ??= pdf.getDestinations().then((all: any) => [...(all instanceof Map ? all : Object.entries(all))]));
+    const here = all.filter(([name, dest]) => !name.startsWith("page.") && Array.isArray(dest) && dest[0]?.num === ref?.num);
+    return (await Promise.all(here.map(([name]) => placeOf(name)))).filter(place => !!place);
+  }
+  const {lay} = window.AtelierPdfLinks.attach(document.getElementById("pages"), {
+    links: linksOf,
+    layer: n => pdfPageOf(n)?.querySelector<HTMLElement>(".textLayer") || null,
+    release: () => { clearHl(); selHide(); },
+    follow: (link, element) => { if (link.url) openPdfAddress(link.url); else void followInside(link.target, element); },
+  });
+  window.addEventListener("pdf-page-text-ready", event => { void lay((event as CustomEvent).detail.page); });
+  return {placeOf, linksOf, arrivals};
+})();
+/** Une référence montre sa fiche (pdf_refs.ts) ; le reste, on y va. */
+const followInside = (function(){
+  const finder = window.AtelierPdfRefs.createFinder({printed: async n => n <= __readingPdf.numPages ? window.__pdfTextSearch.printed(n) : null, links: pdfLinks.linksOf, arrivals: pdfLinks.arrivals});
+  const card = window.AtelierPdfRefs.createCard({
+    app: window.self !== window.top,
+    find: ({text, doi}) => fetch("/zotero-reference", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: text.slice(0, 1200), doi: doi.slice(0, 300)})})
+      .then(answer => answer.ok ? answer.json() : null).then(answer => answer?.item ?? null),
+    act: (action, ref) => { __atelierPost({type: "atelier-zotero-item", action, ref}); },
+    visit: openPdfAddress,
+    jump: target => { void jumpTo(target); },
+  });
+  let asked = 0;
+  return async (target: import("../pdf_links").PdfTarget, link: HTMLElement) => {
+    const turn = ++asked, entry = await finder.entryAt(target).catch(() => null);
+    if (turn !== asked) return;
+    if (entry) void card.show(link, entry); else void jumpTo(target);
+  };
+})();
+function openPdfAddress(url: string){
+  if (window.self !== window.top) __atelierPost({type: "atelier-open-url", url});
+  else window.open(url, "_blank", "noopener");
+}
+
 // ---- où en est la lecture (articles de Zotero) --------------------------------
 /** Bas de l'en-tête : c'est là que commence ce qu'on lit. */
 function readingEdge(){ return document.querySelector<HTMLElement>("header")?.offsetHeight || 0; }
+/** Où l'on lit : la page et la part passée sous l'en-tête. */
+function readingPlace(){
+  const reading = window.__readingMode;
+  if (reading?.isOn()) { const page = reading.page(); return page ? {page, y: 0} : null; }
+  const pages = [...document.querySelectorAll<HTMLElement>("#pages .pg")];
+  if (!pages.length || !pages[0].offsetHeight) return null;   // colonne masquée
+  return window.AtelierPdfTools.placeAt(pages.map(pg => ({top: pg.offsetTop, height: pg.offsetHeight})), pdfScroller().scrollTop + readingEdge());
+}
 function askReadingPlace(): Promise<unknown> {
   const params = ["page", "quote", "section", "annot"];
   if (!inZotero || params.some(name => __passageParams.get(name))) return Promise.resolve(null);
@@ -911,21 +1048,13 @@ function askReadingPlace(): Promise<unknown> {
  *  départ. Rien ne part tant qu'on n'a pas bougé : ouvrir l'article (serveur
  *  muet compris) ne ramène jamais la position au début. */
 function keepReadingPlace(numPages: () => number){
-  const scroller = document.scrollingElement || document.documentElement;
-  const here = () => {
-    const reading = window.__readingMode;
-    if (reading?.isOn()) { const page = reading.page(); return page ? {page, y: 0} : null; }
-    const pages = [...document.querySelectorAll<HTMLElement>("#pages .pg")];
-    if (!pages.length || !pages[0].offsetHeight) return null;   // colonne masquée
-    return window.AtelierPdfTools.placeAt(pages.map(pg => ({top: pg.offsetTop, height: pg.offsetHeight})), scroller.scrollTop + readingEdge());
-  };
-  let last = here(), timer: ReturnType<typeof setTimeout> | number = 0;
+  let last = readingPlace(), timer: ReturnType<typeof setTimeout> | number = 0;
   // Ouvert sur une citation : la page montrée n'est pas la page lue, tant
   // qu'aucun geste ne dit que la lecture continue de là.
   let visiting = !!(hasTargetPage || targetQuote || targetSection || __passageParams.get("annot"));
   const save = () => {
     clearTimeout(timer); timer = 0;
-    const now = visiting ? null : here();
+    const now = visiting ? null : readingPlace();
     if (!now || !last) { last = last || now; return; }   // pas encore de repère : en prendre un
     if (now.page === last.page && (window.__readingMode?.isOn() || Math.abs(now.y - last.y) < 0.01)) return;
     const before = last;
@@ -934,7 +1063,7 @@ function keepReadingPlace(numPages: () => number){
       body: JSON.stringify({file: rel, page: now.page, pages: numPages(), y: Math.round(now.y * 1e4) / 1e4})}).catch(() => { if (last === now) last = before; });
   };
   document.addEventListener("scroll", () => { clearTimeout(timer); timer = setTimeout(save, 1000); }, {capture: true, passive: true});
-  const gesture = () => { if (visiting) { visiting = false; last = here(); } };
+  const gesture = () => { if (visiting) { visiting = false; last = readingPlace(); } };
   for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) window.addEventListener(type, gesture, {capture: true, passive: true});
   document.addEventListener("atelier-passage-target", () => { save(); visiting = true; });
   document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
@@ -1011,6 +1140,7 @@ document.getElementById("pages").addEventListener("pointerdown", () => showPassa
 async function goToLinkedPassage(page: unknown, quote: unknown){
   const search = window.__pdfTextSearch;
   if(!search?.numPages) return;
+  pdfTrail.leave(readingPlace());
   document.dispatchEvent(new CustomEvent("atelier-passage-target"));
   ++linkedPassageRun;
   if(typeof page === "number" && Number.isInteger(page) && page >= 1) targetPage = Math.min(page, search.numPages());
@@ -1526,6 +1656,7 @@ const annPane = (function(){
   function jump(a){
     // toute navigation qui vise une PAGE quitte d'abord la colonne : sans ça
     // le scroll portait sur #pages, masqué (revue de branche, I5).
+    pdfTrail.leave(readingPlace());
     if (window.__readingMode?.isOn()) window.__readingMode.leave();
     const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
     if (!pg) return;
@@ -1929,44 +2060,42 @@ const annPane = (function(){
     render();
   }
   // ---- onglet « Plan » : table des matières du PDF (getOutline de pdf.js),
-  // à défaut les titres repérés par l'analyse du mode lecture (/reflow).
+  // à défaut les titres imprimés (pdf_outline.ts).
   const tocBox = pane.querySelector<HTMLDivElement>(".toc");
   const tabs = [...pane.querySelectorAll<HTMLButtonElement>(".hd .tab")];
   let view = "ann", tocItems = null, tocFor = null, tocLoading = null;
-  async function resolveDest(pdf, dest){
-    try {
-      const d = typeof dest === "string" ? await pdf.getDestination(dest) : dest;
-      if (!Array.isArray(d) || !d.length) return null;
-      const index = typeof d[0] === "number" ? d[0] : await pdf.getPageIndex(d[0]);
-      const kind = d[1] && d[1].name;
-      const top = kind === "XYZ" ? d[3] : (kind === "FitH" || kind === "FitBH") ? d[2] : null;
-      let y = 0;
-      if (typeof top === "number") {
-        const view = (await pdf.getPage(index + 1)).view;
-        y = Math.max(0, Math.min(1, 1 - (top - view[1]) / ((view[3] - view[1]) || 1)));
-      }
-      return {page: index + 1, y};
-    } catch(e) { return null; }
+  /** Sans table des matières : les titres qu'on voit (pdf_outline.ts). */
+  async function printedOutline(pdf){
+    const {linesOf, bodyOf} = window.AtelierPdfPage, sheets = [];
+    const read = pdf && await window.__pdfTextSearch.scan(1, printed => {
+      sheets[printed.n - 1] = {lines: bodyOf(printed, linesOf(printed)), width: printed.viewport.width, height: printed.viewport.height};
+    }, () => pdf !== __readingPdf);
+    return read ? window.AtelierPdfOutline.outlineOf(sheets) : [];
   }
+  /** La section où l'on est se voit à son fond. */
+  function followToc(){
+    if (view !== "toc" || !tocItems?.length) return;
+    const place = readingPlace(), pg = place && pdfPageOf(place.page);
+    if (!place) return;
+    // un titre où l'on saute s'arrête un peu sous l'en-tête : on y est déjà
+    const here = window.AtelierPdfOutline.sectionAt(tocItems, {page: place.page, y: place.y + (pg ? 64 / pg.offsetHeight : 0)});
+    [...tocBox.children].forEach((row, i) => {
+      if (i === here === row.hasAttribute("aria-current")) return;
+      if (i === here) { row.setAttribute("aria-current", "true"); row.scrollIntoView({block: "nearest"}); }
+      else row.removeAttribute("aria-current");
+    });
+  }
+  let tocFrame = 0;
+  window.addEventListener("scroll", () => { tocFrame ||= requestAnimationFrame(() => { tocFrame = 0; followToc(); }); }, {passive: true});
   async function buildToc(pdf){
     let items = [];
     try {
       const outline = pdf ? await pdf.getOutline() : null;
       const flat = window.AtelierPdfTools ? window.AtelierPdfTools.flattenOutline(outline) : [];
-      const targets = await Promise.all(flat.map(it => resolveDest(pdf, it.dest)));
+      const targets = await Promise.all(flat.map(it => pdfLinks.placeOf(it.dest)));
       items = flat.map((it, i) => ({title: it.title, depth: it.depth, target: targets[i]}));
     } catch(e) { items = []; }
-    if (!items.some(it => it.target) && window.__readingMode) {
-      try {
-        const d = await window.__readingMode.loadDoc();
-        items = ((d && d.blocks) || []).filter(b => b.kind === "heading" && String(b.text || "").trim())
-          .map(b => {
-            const dim = (d.pages || [])[b.page - 1];
-            return {title: String(b.text).replace(/\s+/g, " ").trim().slice(0, 140), depth: 0,
-              target: {page: b.page, y: dim && b.bbox ? b.bbox[1] / dim.h : 0}};
-          });
-      } catch(e) {}
-    }
+    if (!items.some(it => it.target)) items = await printedOutline(pdf);
     return items;
   }
   function renderToc(){
@@ -1979,7 +2108,7 @@ const annPane = (function(){
     }
     if (!tocItems.length) {
       const e = document.createElement("div");
-      e.className = "empty"; e.textContent = "Cet article n\u2019a pas de plan.";
+      e.className = "empty"; e.textContent = "Pas de plan dans ce PDF.";
       tocBox.appendChild(e);
       return;
     }
@@ -1995,10 +2124,11 @@ const annPane = (function(){
         const n = document.createElement("span");
         n.className = "toc-p"; n.textContent = String(it.target.page);
         b.appendChild(n);
-        b.onclick = () => jump({page: it.target.page, rects: [[0, it.target.y, 0, 0]]});
+        b.onclick = () => { void jumpTo(it.target); };
       } else b.disabled = true;
       tocBox.appendChild(b);
     }
+    followToc();
   }
   function loadToc(){
     if (!tocBox) return;
@@ -2502,11 +2632,9 @@ const annPane = (function(){
 
 })();
 
-// ---- recherche dans le document (Cmd+F) -----------------------------------
-// La couche texte de chaque page est déjà construite par renderAll : on scanne
-// ses spans plutôt que de redemander le contenu à pdf.js. Un span qui contient
-// le terme est marqué en entier (précision du mot, pas du caractère) — assez
-// pour retrouver un passage, et sans toucher au DOM du texte sélectionnable.
+// ---- recherche dans le document (⌘F, pdf_find.ts) ---------------------------
+// Une page, ou la colonne de lecture (rang 0), porte ses résultats ; chacun se
+// dessine par ses cadres, au mot près, dans la couche texte qu'on voit.
 (function(){
   const bar = (document.getElementById("findBar") as HTMLDivElement);
   if (!bar) return;
@@ -2520,133 +2648,158 @@ const annPane = (function(){
   next.setAttribute("aria-label", "Résultat suivant");
   prev.setAttribute("aria-label", "Résultat précédent");
   bar.querySelector<HTMLButtonElement>(".fclose").setAttribute("aria-label", "Fermer la recherche");
-  let hits = [], cur = -1, queryToken = 0, stepToken = 0;
-  const hitsByPage = new Map();
-  function clearFind(){
-    queryToken++; stepToken++;
-    document.querySelectorAll<HTMLElement>(".textLayer span.find-hit, .textLayer span.find-cur, #readBody .find-hit, #readBody .find-cur")
-      .forEach(s => s.classList.remove("find-hit", "find-cur"));
-    hits = []; hitsByPage.clear(); cur = -1; cnt.textContent = "";
+  type Hit = {page: number; boxes: () => import("../pdf_page").PdfBox[]};
+  let hits = new Map<number, Hit[]>(), current: Hit | null = null, run = 0, timer: ReturnType<typeof setTimeout> | number = 0;
+  // d'où l'on cherche : l'endroit lu, gardé tant qu'on ne fait que taper
+  let origin: ReturnType<typeof readingPlace> = null, left = false;
+  const isOpen = () => bar.style.display === "flex";
+  const column = document.getElementById("readBody");
+  const layerOf = (page: number) => page ? pdfPageOf(page)?.querySelector<HTMLElement>(".textLayer") : column;
+  const inOrder = () => [...hits.keys()].sort((a, b) => a - b).flatMap(page => hits.get(page));
+
+  function paint(page: number){
+    const layer = layerOf(page), found = hits.get(page);
+    layer?.querySelector(".find-marks")?.remove();
+    if (!layer || !found?.length) return;
+    const marks = document.createElement("div");
+    marks.className = "find-marks";
+    marks.append(...found.flatMap(hit => hit.boxes().map(box => {
+      const mark = document.createElement("div");
+      mark.className = hit === current ? "find-hit find-cur" : "find-hit";
+      ["left", "top", "width", "height"].forEach((side, index) => { mark.style.setProperty(side, box[index] * 100 + "%"); });
+      return mark;
+    })));
+    layer.append(marks);
+  }
+  function clear(){
+    run++; clearTimeout(timer); timer = 0;
+    document.querySelectorAll(".find-marks").forEach(marks => marks.remove());
+    hits = new Map(); current = null; cnt.textContent = "";
     next.disabled = prev.disabled = true;
   }
-  function groupFor(hit){
-    if (hit.group) return hit.group; // reading-mode blocks
-    const tl = document.querySelector('.pg[data-page="' + hit.page + '"] .textLayer');
-    return tl ? [...tl.querySelectorAll<HTMLSpanElement>("span")].slice(hit.start, hit.end + 1) : [];
+  function count(loading = false){
+    let total = 0, before = 0;
+    for (const [page, found] of hits) { total += found.length; if (current && page < current.page) before += found.length; }
+    const rank = current ? before + hits.get(current.page).indexOf(current) + 1 : 0;
+    cnt.textContent = rank ? rank + "/" + total + (loading ? "…" : "") : loading ? "…" : "aucun";
+    next.disabled = prev.disabled = !rank;
   }
-  function paintMarks(){
-    document.querySelectorAll<HTMLElement>(".textLayer span.find-hit, .textLayer span.find-cur, #readBody .find-hit, #readBody .find-cur")
-      .forEach(s => s.classList.remove("find-hit", "find-cur"));
-    if (window.__readingMode.isOn()) {
-      hits.forEach((hit, index) => (hit.group || []).forEach((span) => {
-        span.classList.add("find-hit"); if (index === cur) span.classList.add("find-cur");
-      }));
-      return;
-    }
-    // Work is proportional to mounted pages, even for thousands of matches.
-    for (const tl of document.querySelectorAll<HTMLElement>(".pg .textLayer")) {
-      const spans = [...tl.querySelectorAll<HTMLSpanElement>("span")];
-      for (const hit of hitsByPage.get(+tl.parentElement.dataset.page) || []) {
-        for (let n = hit.start; n <= hit.end; n++) {
-          spans[n]?.classList.add("find-hit");
-          if (hits[cur] === hit) spans[n]?.classList.add("find-cur");
-        }
-      }
-    }
+  /** Le premier cadre du résultat, à l'écran ; `null` si sa page n'y est pas. */
+  function onScreen(hit: Hit){
+    const sheet = (hit.page ? pdfPageOf(hit.page) : column)?.getBoundingClientRect(), box = hit.boxes()[0];
+    if (!sheet || !box) return null;
+    const place = {left: sheet.left + box[0] * sheet.width, top: sheet.top + box[1] * sheet.height, right: sheet.left + (box[0] + box[2]) * sheet.width, bottom: sheet.top + (box[1] + box[3]) * sheet.height};
+    const over = bar.getBoundingClientRect(), foot = document.querySelector(".pdf-foot")?.getBoundingClientRect().height || 0;
+    const hidden = place.top < readingEdge() || place.bottom > innerHeight - foot || place.left < 0 || place.right > innerWidth
+      || (place.bottom > over.top && place.top < over.bottom && place.right > over.left && place.left < over.right);
+    return {...place, hidden};
   }
-  function updateCount(loading: boolean){
-    cnt.textContent = hits.length ? (cur + 1) + "/" + hits.length + (loading ? "…" : "") : (loading ? "…" : "aucun");
-    next.disabled = prev.disabled = !hits.length;
+  function show(hit: Hit){
+    const before = current;
+    current = hit;
+    if (before && before.page !== hit.page) paint(before.page);
+    paint(hit.page);
+    const place = onScreen(hit);
+    if (!place?.hidden) return;
+    // toute la recherche ne fait qu'une étape
+    if (!left) { pdfTrail.leave(readingPlace()); left = true; }
+    const [x, y] = hit.boxes()[0];
+    if (hit.page) void showPlace({page: hit.page, x, y}, innerHeight / 3 - readingEdge());
+    else pdfScroller().scrollBy({top: place.top - innerHeight / 3, behavior: pdfScrollBehavior()});
   }
-  async function run(q: string){
-    clearFind();
-    const needle = String(q || "").trim(), token = queryToken;
-    if (!needle) return;
-    if (window.__readingMode.isOn()) {
-      const spans = [...document.querySelectorAll<HTMLElement>("#readBody [data-block]:not(figure)")];
-      for (const match of window.AtelierPdfPassage.findAllSpanRanges(spans.map(s => s.textContent), needle))
-        hits.push({group:spans.slice(match.start, match.end + 1)});
-      updateCount(false); paintMarks(); if (hits.length) void step(1);
-      return;
-    }
-    if (!window.__pdfTextSearch) return;
-    updateCount(true);
+  function step(way: number){
+    const all = inOrder();
+    if (!all.length) return;
+    origin = null;
+    show(all[(all.indexOf(current) + way + all.length) % all.length]);
+    count(cnt.textContent.endsWith("…"));
+  }
+  /** Les blocs de la colonne de lecture : leurs textes mis bout à bout. */
+  function searchColumn(query: string){
+    const found = [...column.querySelectorAll<HTMLElement>("[data-block]:not(figure)")].flatMap(block => {
+      const walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), texts: Text[] = [];
+      while (walk.nextNode()) texts.push(walk.currentNode as Text);
+      return window.AtelierPdfFind.matches(window.AtelierPdfFind.createIndex(texts.map(text => text.data)), query).map((match): Hit => ({page: 0, boxes: () => {
+        const range = document.createRange(), base = column.getBoundingClientRect();
+        range.setStart(texts[match.start], match.from); range.setEnd(texts[match.end], match.to);
+        return [...range.getClientRects()].map(rect => [(rect.left - base.left) / base.width, (rect.top - base.top) / base.height, rect.width / base.width, rect.height / base.height]);
+      }}));
+    });
+    hits.set(0, found);
+    const first = found.find(hit => onScreen(hit)?.top >= readingEdge()) || found[0];
+    if (first) show(first);
+    count();
+  }
+  async function search(){
+    clear();
+    const query = input.value.trim(), mine = run;
+    if (!query || !window.__pdfTextSearch) return;
+    if (window.__readingMode.isOn()) { searchColumn(query); return; }
+    origin ??= readingPlace();
+    const from = origin || {page: 1, y: 0};
+    count(true);
     try {
-      const complete = await window.__pdfTextSearch.scan(needle, (page, matches) => {
-        const hadHits = hits.length > 0;
-        const pageHits = matches.map((match) => ({page, ...match}));
-        hitsByPage.set(page, pageHits); hits.push(...pageHits);
-        updateCount(true); paintMarks();
-        // First useful match appears while later pages are still indexed.
-        if (!hadHits && hits.length) void step(1);
-      }, () => token !== queryToken);
-      if (complete && token === queryToken) updateCount(false);
+      const complete = await window.__pdfTextSearch.scan(from.page, printed => {
+        const {n: page, items, viewport} = printed;
+        const matches = window.AtelierPdfFind.inPage(items, query);
+        // relus à chaque dessin : la police exacte arrive avec la page peinte
+        hits.set(page, matches.map((match): Hit => ({page, boxes: () => window.AtelierPdfPage.passageBoxes(printed, match)})));
+        // le premier résultat est celui d'après l'endroit où l'on lit
+        const after = page === from.page ? matches.findIndex(match => window.AtelierPdfPage.baseOf(viewport, items[match.start]) >= from.y) : 0;
+        if (!current && hits.get(page)[after]) show(hits.get(page)[after]); else paint(page);
+        count(true);
+      }, () => mine !== run);
+      if (!complete || mine !== run) return;
+      const first = current || inOrder()[0];
+      if (!current && first) show(first);
+      count();
     } catch (error) {
-      if (token === queryToken) { cnt.textContent = "Recherche indisponible"; console.warn("PDF search", error); }
+      if (mine === run) { cnt.textContent = "Recherche indisponible"; console.warn("PDF search", error); }
     }
-  }
-  async function step(dir: number){
-    if (!hits.length) return;
-    const token = ++stepToken, query = queryToken;
-    cur = (cur + dir + hits.length) % hits.length;
-    const hit = hits[cur];
-    updateCount(false);
-    if (hit.page) {
-      // Scroll to its skeleton first, then prepare just this page.
-      const pg = document.querySelector('.pg[data-page="' + hit.page + '"]');
-      pg?.scrollIntoView({block:"start"});
-      await window.__pdfTextSearch.ensurePage(hit.page);
-    }
-    if (token !== stepToken || query !== queryToken) return;
-    paintMarks();
-    const el = groupFor(hit)[0]; if (!el) return;
-    const pg = el.closest(".pg"), sc = document.scrollingElement || document.documentElement;
-    if (pg) sc.scrollTo({top:sc.scrollTop + el.getBoundingClientRect().top - window.innerHeight / 3, behavior:pdfScrollBehavior()});
-    else el.scrollIntoView({block:"center", behavior:pdfScrollBehavior()});
   }
   function open(){
+    const chosen = hlText().replace(/\s+/g, " ").trim();
+    if (chosen && chosen.length <= 120) input.value = chosen;
+    if (!isOpen()) { left = false; origin = null; }
     bar.style.display = "flex";
     button.setAttribute("aria-expanded", "true");
-    run(input.value);
     input.focus(); input.select();
+    void search();
   }
   function close(){
-    clearTimeout(_findTimer);
+    clear();
     bar.style.display = "none";
     button.setAttribute("aria-expanded", "false");
-    clearFind(); button.focus();
+    button.focus();
   }
-  button.onclick = () => { if (bar.style.display === "flex") close(); else open(); };
-  // 150 ms de repos avant de rescanner : une frappe rapide déclenchait un
-  // balayage plein document par caractère.
-  let _findTimer: ReturnType<typeof setTimeout> | number = 0;
-  const schedule = () => {
-    clearTimeout(_findTimer);
-    _findTimer = setTimeout(() => run(input.value), 150);
-  };
-  input.oninput = schedule;
+  button.onclick = () => { if (isOpen()) close(); else open(); };
+  input.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 80); };
   input.onkeydown = (e) => {
-    if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (timer) void search(); else step(e.shiftKey ? -1 : 1);
   };
   bar.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
   });
-  bar.querySelector<HTMLButtonElement>(".fnext").onclick = () => step(1);
-  bar.querySelector<HTMLButtonElement>(".fprev").onclick = () => step(-1);
+  next.onclick = () => step(1);
+  prev.onclick = () => step(-1);
   bar.querySelector<HTMLButtonElement>(".fclose").onclick = close;
   document.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") { e.preventDefault(); open(); }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === "f" && !e.shiftKey) { e.preventDefault(); open(); }
+    else if (key === "g") { e.preventDefault(); if (isOpen()) step(e.shiftKey ? -1 : 1); else open(); }
   });
-  // un re-rendu (zoom, redimensionnement) reconstruit les couches texte :
-  // les marques sont perdues, on les repose sur la recherche courante
-  window.addEventListener("pdf-rendered", paintMarks);
-  window.addEventListener("pdf-page-text-ready", paintMarks);
-  window.addEventListener("pdf-document-changed", () => { if (bar.style.display === "flex") void run(input.value); });
-  // même raison en mode lecture : la colonne est reconstruite à l'entrée
-  // (atelier-reading-rendered) et disparaît à la sortie (atelier-reading-left).
-  const rerun = () => { if (bar.style.display === "flex") run(input.value); };
-  document.addEventListener("atelier-reading-rendered", rerun);
-  document.addEventListener("atelier-reading-left", rerun);
+  // on lit ailleurs : la prochaine recherche partira de là
+  for (const type of ["wheel", "touchmove"]) window.addEventListener(type, () => { origin = null; }, {passive: true});
+  window.addEventListener("pdf-page-text-ready", event => paint((event as CustomEvent).detail.page));
+  // autre document, colonne de lecture ouverte ou quittée : on cherche à nouveau
+  const again = () => { if (isOpen()) { origin = null; void search(); } };
+  window.addEventListener("pdf-document-changed", again);
+  document.addEventListener("atelier-reading-rendered", again);
+  document.addEventListener("atelier-reading-left", again);
+  new ResizeObserver(() => paint(0)).observe(column);
 })();
 
 if(rel) main();
@@ -2816,11 +2969,11 @@ function showAnnot(a){
   flashAnnotation(pg, a.id);
 }
 // ---- annuler, refaire --------------------------------------------------------
-let travelling: Promise<unknown> = Promise.resolve();
+let replaying: Promise<unknown> = Promise.resolve();
 /** La dernière chose faite ici, défaite ou refaite. Le store est relu d'abord :
  *  ce qu'un agent ou l'iPhone vient d'écrire n'est ni défait ni écrasé. */
-function travel(way: "undo" | "redo"){
-  travelling = travelling.then(async () => {
+function replay(way: "undo" | "redo"){
+  replaying = replaying.then(async () => {
     if (!ANNOTS_LOADED) return;
     if (annotationEditor && !(await annotationEditor.commit(true, true))) return;   // la fiche dit pourquoi
     textBoxes.deselect();
@@ -2841,7 +2994,7 @@ document.addEventListener("keydown", e => {
   const key = e.key.toLowerCase(), redo = key === "z" ? e.shiftKey : e.ctrlKey && !e.shiftKey;
   if (key !== "z" && !(key === "y" && redo)) return;
   e.preventDefault();
-  travel(redo ? "redo" : "undo");
+  replay(redo ? "redo" : "undo");
 });
 let undoOfferTimer = 0;
 /** Après une suppression, le pied propose 6 s de l'annuler ; l'étape suivante remplace l'offre. */
@@ -2853,7 +3006,7 @@ function offerUndo(step: {after: unknown; whole: boolean}[] | null){
   const says = document.createElement("span"), button = document.createElement("button");
   says.textContent = gone > 1 ? gone + " annotations supprimées\u00a0· " : "Annotation supprimée\u00a0· ";
   button.type = "button"; button.textContent = "Annuler"; button.title = "Annuler la suppression (⌘Z)";
-  button.onclick = () => travel("undo");
+  button.onclick = () => replay("undo");
   offer.append(says, button);
   undoOfferTimer = window.setTimeout(() => offer.replaceChildren(), 6000);
 }
@@ -4956,6 +5109,11 @@ if (window.self !== window.top) {
     + '<input id="pgInput" type="text" inputmode="numeric" aria-label="Numéro de page" hidden>'
     + '<button id="pgNext" title="Page suivante" aria-label="Page suivante"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3l4.5 5L6 13"/></svg></button>';
   foot.appendChild(pageNav);
+  const pgBack = document.createElement("button");
+  pgBack.type = "button"; pgBack.id = "pgBack"; pgBack.hidden = true;
+  pgBack.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3 3 6l3 3"/><path d="M3 6h6.5a3.5 3.5 0 0 1 0 7H7"/></svg><span></span>';
+  pgBack.onclick = () => travel("back");
+  foot.appendChild(pgBack);
   const pgCurN = pageNav.querySelector<HTMLSpanElement>("#pgCurN"), pgTotalN = pageNav.querySelector<HTMLSpanElement>("#pgTotalN");
   const pgCur = pageNav.querySelector<HTMLButtonElement>("#pgCur"), pgInput = pageNav.querySelector<HTMLInputElement>("#pgInput");
   const pageEls = () => [...document.querySelectorAll<HTMLElement>("#pages .pg")];
@@ -5003,6 +5161,14 @@ if (window.self !== window.top) {
     const total = pageEls().length;
     pgTotalN.textContent = String(total || "–");
     pgCurN.textContent = String(total ? currentPage() : "–");
+    const here = readingPlace(), from = here && pdfTrail.origin(here), label = from ? "p. " + from.page : "";
+    // récrire un texte pareil avale un clic dans WebKit
+    if (from && pgBack.lastElementChild.textContent !== label) {
+      pgBack.lastElementChild.textContent = label;
+      pgBack.title = "Revenir à la page " + from.page + " (⌘[)";
+      pgBack.setAttribute("aria-label", "Revenir à la page " + from.page);
+    }
+    pgBack.hidden = !from;
     livePdf?.schedule();
   }
   function schedulePageNav(){ if (!pageRaf) pageRaf = requestAnimationFrame(updatePageNav); }
@@ -5024,7 +5190,7 @@ if (window.self !== window.top) {
   pgCur.onclick = (e: { stopPropagation: () => void; }) => { e.stopPropagation(); openPageInput(); };
   pgInput.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Enter") { const n = parseInt(pgInput.value, 10); closePageInput(); if (n > 0) gotoPage(n); }
+    if (e.key === "Enter") { const n = parseInt(pgInput.value, 10); closePageInput(); if (n > 0) { pdfTrail.leave(readingPlace()); gotoPage(n); } }
     else if (e.key === "Escape") closePageInput();
   });
   pgInput.addEventListener("blur", closePageInput);
@@ -5202,6 +5368,7 @@ if (window.self !== window.top) {
     .pdf-foot .zoomctl button { height:20px; min-width:20px; padding:0 4px; color:inherit; font-size:inherit; }
     .pdf-foot #zPct { min-width:40px; }
     .pdf-foot #pgCur { gap:4px; }
+    .pdf-foot #pgBack[hidden] { display:none; }
     .pdf-foot #pgInput { width:44px; height:20px; box-sizing:border-box; padding:0 6px; font:inherit; font-variant-numeric:tabular-nums; text-align:center;
       color:var(--doc-ink); background:var(--chrome-fill); border:0; border-radius:6px; outline:none; }
     .pdf-foot #pgInput:focus-visible { outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent)); outline-offset:var(--focus-ring-offset,1px); }

@@ -149,6 +149,17 @@ export function connectLibrary(ws: WebSocket | null): () => void {
   };
 }
 
+/** La bibliothèque, lue au besoin : sa surface n'a pas toujours été ouverte. */
+export async function loadedLibrary(ws: WebSocket | null): Promise<LibraryState> {
+  if (state.items.length) return state;
+  set({ error: null });
+  connectLibrary(ws);
+  while (!state.revision && !state.error) {
+    await new Promise<void>((resolve) => { const stop = subscribe(() => { stop(); resolve(); }); });
+  }
+  return state;
+}
+
 // ---- favori, lu, plan suivi : l'écran d'abord --------------------------------
 function withMarks(item: LibraryItem): LibraryItem {
   const fav = marks.fav.get(item.key);

@@ -16,6 +16,7 @@ pub mod marques;
 pub mod mots;
 pub mod nettoie;
 pub mod parallele;
+pub mod reference;
 pub mod reponse;
 pub mod retrouver;
 

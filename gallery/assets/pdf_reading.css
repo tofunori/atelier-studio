@@ -40,16 +40,17 @@ body.pdf-invert #reading figure canvas{filter:invert(1) hue-rotate(180deg)}
    du position:absolute ni du mix-blend-mode:multiply de la règle des pages
    (.pg .pdfhl dans pdf_viewer.html) — revue plan 078 T6 fix 1, constat n°1. */
 #reading mark.pdfhl{position:static;mix-blend-mode:normal;background:var(--read-mark-bg);color:inherit;border-radius:6px;cursor:pointer}
-/* Un « résultat » de recherche est ici un BLOC entier (la colonne n'a pas de
-   spans de mots) : un fond pleine largeur sur tout le paragraphe noyait le
-   texte. Repère discret en marge + voile très léger. */
 /* Soulignement et barré : mêmes marques, sans aplat — la couleur de
    l'annotation passe par --read-mark-line, posée en ligne par le lecteur. */
 #reading mark.pdfhl-ul,#reading mark.pdfhl-st{background:transparent}
 #reading mark.pdfhl-ul{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:2px;text-decoration-color:var(--read-mark-line,var(--accent))}
 #reading mark.pdfhl-st{text-decoration:line-through;text-decoration-thickness:2px;text-decoration-color:var(--read-mark-line,var(--accent))}
-#reading .find-hit{box-shadow:inset 2px 0 0 var(--accent);background:var(--read-hit-bg);border-radius:6px}
-#reading .find-cur{outline:1px solid var(--ring);outline-offset:2px;border-radius:6px}
+/* Un résultat de recherche couvre ses mots, pas son bloc. Le passage cité,
+   lui, encadre le sien. */
+#reading .find-hit{box-shadow:inset 0 -2px 0 var(--accent);background:var(--read-hit-bg);border-radius:2px}
+#reading .find-hit.find-cur{outline:1px solid var(--ring);outline-offset:1px}
+#reading [data-block].find-cur{outline:1px solid var(--ring);outline-offset:2px;border-radius:6px}
+#readBody{position:relative}
 /* top : hauteur du <header> collant du lecteur (44-46px), posée en JS via
    --read-top sur #reading à l'entrée — sinon la barre glisse sous l'en-tête
    opaque au scroll (revue plan 078 T5 fix 1, constat n°1). z-index:3 lui

@@ -2827,6 +2827,9 @@ export default function App() {
       if (data.type === "atelier-open-url") {
         void openOutside(data.url).catch((error) => void showError(String(error)));
       }
+      if (data.type === "atelier-zotero-item") {
+        void import("./components/biblio/cite/fromPage").then((page) => page.answerReference(data, atelierUrlRef.current ?? "", ws.current));
+      }
       answerWord(e, (error) => void showError(String(error)));
       if (data.type === "atelier-open-tab" || data.type === "atelier-open-pdf") {
         let openUrl: string;

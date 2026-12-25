@@ -92,10 +92,10 @@ test('a failed newer reload during a successful reload drain retains a working d
   expect(stats.destroyedIds).not.toContain(0);
   expect(stats.loads-stats.destroyed).toBe(1);
   await page.click('#findBtn');await page.fill('#findBar input','needle20');
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   await page.click('#zIn');
   await expect(page.locator('#zPct')).toHaveText('120 %');
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -153,13 +153,13 @@ test('search indexes distant pages without DOM and survives zoom, mixed sizes an
   await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
   await page.click('#findBtn');await page.fill('#findBar input','needle20');
   await expect(page.locator('#findBar .cnt')).toHaveText('1/1',{timeout:15000});
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   expect(await page.locator('.textLayer').count()).toBeLessThan(8);
   const oldScale=await page.locator('.pg[data-page="20"]').getAttribute('data-vscale');
   await page.click('#zIn');
   await expect(page.locator('#zPct')).toHaveText('120 %');
   await expect.poll(()=>page.locator('.pg[data-page="20"]').evaluate(el=>el.dataset.vscale)).not.toBe(oldScale);
-  await expect(page.locator('.pg[data-page="20"] .find-cur')).toContainText('needle20');
+  await expect(page.locator('.pg[data-page="20"] .find-cur')).toBeVisible();
   const before=await page.evaluate(()=>window.__pdfStats);
   expect(Object.keys(before.texts)).toHaveLength(20);
   expect(Object.values(before.texts).every(count=>count===1)).toBe(true);

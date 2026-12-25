@@ -2183,6 +2183,15 @@ fn zotero_position_annotations_et_recherche() {
         assert_eq!(http(srv.port, "POST", "/pdf-position", Some(corps)).0, attendu, "{corps}");
     }
     assert_eq!(http(srv.port, "GET", "/pdf-position?file=chapitre.pdf", None).0, 400);
+
+    // La référence d'un article : la fiche de la bibliothèque, ou rien.
+    let citee = |texte: &str| json(http(srv.port, "POST", "/zotero-reference", Some(&serde_json::json!({"text": texte}).to_string())))["item"].clone();
+    let fiche = citee("Solberg, I. and Nakamura, H. (2022): Refreezing of meltwater in a cold firn pack, J. Glaciol.");
+    assert_eq!((&fiche["ref"], &fiche["year"], &fiche["authors"]), (&"REGEL022".into(), &"2022".into(), &serde_json::json!(["Solberg", "Nakamura"])));
+    assert!(citee("Marin, C. (2019): Un article qu'on n'a pas, J. Glaciol.").is_null());
+    let court = Some(r#"{"text":"Solberg"}"#);
+    assert_eq!(http_with_origin(srv.port, "POST", "/zotero-reference", court, Some("https://evil.example")).0, 403);
+    assert_eq!(http(srv.port, "POST", "/zotero-reference", Some(&serde_json::json!({"text": "a".repeat(5000)}).to_string())).0, 400);
     assert_eq!(http_with_origin(srv.port, "POST", "/pdf-position", Some(corps), Some("https://evil.example")).0, 403);
 
     let annots = get("/zotero-annots?file=zotero%2FPDFREGEL%2FSolberg%20et%20Nakamura%20-%202022%20-%20Refreezing.pdf");

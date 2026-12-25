@@ -1,9 +1,10 @@
 //! Ce qu'on retient d'un PDF de Zotero en le lisant : lu ou non, page où l'on
-//! s'est arrêté, et les annotations faites dans Zotero, à dessiner sur la page.
+//! s'est arrêté, les annotations faites dans Zotero, à dessiner sur la page, et
+//! l'article de la bibliothèque qu'une de ses références cite.
 //! Partagé par tous les projets ; rien ne s'écrit chez Zotero.
 
 use crate::{AppState, request_allowed, zotero::biblio};
-use atelier_zotero::{annots, marques};
+use atelier_zotero::{annots, marques, reference, retrouver::cle_de_citation, Erreur};
 use axum::{
     Json,
     extract::{Query, State},
@@ -123,4 +124,42 @@ mod tests {
         let response = post(Json(Update { key: "../invalid".into(), read: true })).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
+}
+
+/// Une entrée de bibliographie tient en quelques lignes.
+const ENTREE_MAX: usize = 4000;
+
+#[derive(Deserialize)]
+pub struct Entree {
+    text: String,
+    #[serde(default)]
+    doi: String,
+}
+
+/// `POST /zotero-reference` : la fiche de l'article que cite cette entrée, ou
+/// `null` s'il n'est pas dans la bibliothèque, ou si l'on n'en est pas sûr.
+pub async fn citee(State(state): State<AppState>, headers: HeaderMap, Json(entree): Json<Entree>) -> Response {
+    if !request_allowed(&headers, &state) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "cross-origin blocked"}))).into_response();
+    }
+    if entree.text.len() + entree.doi.len() > ENTREE_MAX {
+        return refus("invalid-reference");
+    }
+    hors_boucle("zotero-reference", move || {
+        let cat = match biblio().catalogue() {
+            Err(Erreur::Introuvable) => return Ok(json!({"item": null})),
+            lu => lu.map_err(|e| e.to_string())?,
+        };
+        let fiche = reference::citee(&cat, &entree.text, &entree.doi).map(|n| {
+            json!({
+                "ref": cle_de_citation(&cat, n),
+                "title": n.titre(),
+                "authors": n.auteurs,
+                "source": n.source(),
+                "year": n.annee,
+            })
+        });
+        Ok(json!({"item": fiche}))
+    })
+    .await
 }

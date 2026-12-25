@@ -1224,6 +1224,21 @@ describe("orchestration App — caractérisation", () => {
     expect(said.mock.calls[0]?.[0]).toContain("aucun navigateur");
   });
 
+  it("ouvre dans la Bibliothèque l'article d'une référence citée, depuis le lecteur PDF seulement", async () => {
+    await mountApp();
+    const iframe = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get("atelier_nonce");
+    const opened = vi.fn();
+    const onOpen = (event: Event) => opened((event as CustomEvent).detail.key);
+    window.addEventListener("chat-open-zotero-passage", onOpen);
+    const say = (origin: string, ref: string) => window.dispatchEvent(new MessageEvent("message", {
+      origin, source: iframe.contentWindow, data: { type: "atelier-zotero-item", nonce, action: "open", ref },
+    }));
+    act(() => { say("https://exemple.ca", "AAAAAAAA"); say("http://127.0.0.1:18790", "555/HL2WD76H"); });
+    await vi.waitFor(() => expect(opened.mock.calls).toEqual([["HL2WD76H"]]), { timeout: 5000 });
+    window.removeEventListener("chat-open-zotero-passage", onOpen);
+  });
+
   it("colle pour le panneau Word qui a le clavier, et pour aucune autre page", async () => {
     await mountApp();
     const gallery = document.querySelector("iframe")!;

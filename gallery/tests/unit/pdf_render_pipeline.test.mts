@@ -129,8 +129,8 @@ test("le confort sombre n'inverse que le canvas et se souvient du choix", () => 
 test("la barre de recherche est présente, comptée en chiffres tabulaires et temporisée", () => {
   assert.match(html, /<div id="findBar">/);
   assert.match(html, /#findBar \.cnt\{[^}]*font-variant-numeric:tabular-nums/);
-  assert.match(html, /e\.key\.toLowerCase\(\) === "f"/);
-  assert.match(html, /setTimeout\(\(\) => run\(input\.value\), 150\)/);
+  assert.match(html, /key === "f" && !e\.shiftKey/);
+  assert.match(html, /setTimeout\(search, 80\)/);
   assert.match(html, /if \(e\.key === "Escape"\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); close\(\); \}/);
 });
 

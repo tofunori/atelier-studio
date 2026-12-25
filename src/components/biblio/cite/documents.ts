@@ -27,7 +27,7 @@ function targetOf(frame: HTMLIFrameElement, origin: string): CiteTarget | null {
 }
 
 /** Le dernier .tex regardé, puis le dernier .docx. */
-function targets(galleryUrl: string): CiteTarget[] {
+export function targets(galleryUrl: string): CiteTarget[] {
   const origin = URL.canParse(galleryUrl) ? new URL(galleryUrl).origin : "";
   const open = frames()
     .sort((a, b) => Number(b.dataset.seen ?? 0) - Number(a.dataset.seen ?? 0))

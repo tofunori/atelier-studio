@@ -1623,3 +1623,12 @@ Pour vérifier : `pdf_undo.test.mts`, `pdf_undo.spec.ts`.
 - **Échap : `escapeCloses`**, en capture et avec `stopImmediatePropagation`. Sinon la même touche ferme le menu, efface le passage et pose l'outil. Le bouton cliqué rend le clavier : focalisé, il prendrait Espace au défilement. Ouvert au clavier, le menu le rend à son bouton.
 
 Pour vérifier : `pdf_menus.spec.ts`.
+
+## Lecteur PDF : liens, retour, recherche, références et plan (2026-12-25)
+- **Les cadres d'un mot se calculent dans la police du PDF.** `getTextContent` ne donne qu'une largeur par morceau : placer les lettres avec une police de remplacement décale de 1 à 3 points. La police embarquée est utilisable dans un canvas sous `item.fontName`, mais seulement une fois la page peinte : ne jamais garder un cadre calculé avant (`pdf_page.ts`, `share`).
+- **Une destination ne tombe pas sur sa ligne.** Elle est 5 à 16 points au-dessus, souvent sur la fin de l'entrée d'avant ; `FitH` ne dit pas la colonne, et les PDF de PLOS ont des hauteurs fausses. Pour une référence, passer par `startsOf` (`pdf_refs.ts`) : marge, ordre des numéros, puis numéro imprimé.
+- **Un nom de destination ne suffit pas** à reconnaître une référence : `Lpone….ref012` ramène de l'entrée au texte. Il faut aussi l'allure d'une entrée ou un titre « References » au-dessus.
+- **La fiche ne montre un article que s'il est sûr** (`atelier-zotero/src/reference.rs`) : DOI, sinon titre entier, premier auteur et année. Assouplir une de ces règles montre un jour le mauvais article.
+- **Un bouton de `.doc-foot` ignore `hidden`** (`display:inline-flex`) : écrire la règle `[hidden]` (voir § 13).
+
+Pour vérifier : `pdf_page`, `pdf_links`, `pdf_nav`, `pdf_find`, `pdf_refs` et `pdf_outline` (`.test.mts`), et `pdf_{links,back,find,reference,outline}.spec.ts`.

@@ -14,6 +14,7 @@ const FR = french({
   copyReference: "Copier la référence",
   copyKey: "Copier la clé",
   copyBibtex: "Copier le BibTeX",
+  missing: "Cette référence n’a pas pu être lue dans ta bibliothèque Zotero.",
   inChat: (n: number) => (n > 1 ? `${n} références ajoutées au chat` : "Référence ajoutée au chat"),
   copied: {
     reference: (n: number) => (n > 1 ? `${n} références copiées` : "Référence copiée"),
@@ -46,6 +47,7 @@ const EN: typeof FR = {
   copyReference: "Copy reference",
   copyKey: "Copy key",
   copyBibtex: "Copy BibTeX",
+  missing: "This reference couldn’t be read from your Zotero library.",
   inChat: (n) => (n > 1 ? `${n} references added to the chat` : "Reference added to the chat"),
   copied: {
     reference: (n) => (n > 1 ? `${n} references copied` : "Reference copied"),

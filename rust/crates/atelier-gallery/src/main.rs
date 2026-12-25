@@ -2988,6 +2988,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/zotero-reading", get(zotero_reading::get).post(zotero_reading::post))
         .route("/pdf-position", get(zotero_reading::position).post(zotero_reading::noter_position))
         .route("/zotero-annots", get(zotero_reading::annotations))
+        .route("/zotero-reference", post(zotero_reading::citee))
         .route("/zotero/{key}/{fname}", get(zotero::zotero_pdf))
         .route("/kb-pdf/{id}", get(zotero::kb_pdf))
         .route("/ragdoc-draft/{id}/{*asset}", get(zotero::ragdoc_draft_asset))

@@ -267,11 +267,10 @@ test("contrat lecteur : la navigation par page quitte la colonne, outils de page
 });
 
 test("contrat css : la recherche en lecture est un repère, pas un aplat", () => {
-  // Un résultat = un BLOC entier : pas de fond pleine largeur sur le
-  // paragraphe, un filet en marge et un voile très léger.
+  // Un résultat = ses mots : un filet dessous et un voile très léger.
   const hit = css.match(/#reading \.find-hit\{[^}]*\}/);
   assert.ok(hit, "règle #reading .find-hit présente");
-  assert.match(hit[0], /box-shadow:inset 2px 0 0 var\(--accent\)/);
+  assert.match(hit[0], /box-shadow:inset 0 -2px 0 var\(--accent\)/);
   assert.match(hit[0], /background:var\(--read-hit-bg\)/);
 });
 
@@ -282,7 +281,7 @@ test("contrat lecteur : recherche, passage et annotations câblés au mode lectu
   assert.match(html, /AtelierPdfReading\.selectionToAnnotation\(/);
   assert.match(html, /atelier-reading-rendered/);
   // la recherche choisit ses spans selon le mode
-  assert.match(html, /if \(window\.__readingMode\.isOn\(\)\) \{/);
+  assert.match(html, /if \(window\.__readingMode\.isOn\(\)\) \{ searchColumn/);
   // le passage ?quote est résolu dans la colonne en mode lecture
   assert.match(html, /function revealReadingPassage\(/);
 });

@@ -65,6 +65,15 @@ export type AtelierOpenUrlMessage = {
   url: string;
 };
 
+/** Fiche d'une référence, dans le lecteur PDF : ouvrir l'article dans la
+ *  Bibliothèque, ou le citer. `ref` = `KEY`, ou `<groupe>/KEY`. */
+export type AtelierZoteroItemMessage = {
+  type: "atelier-zotero-item";
+  nonce: string;
+  action: "open" | "cite";
+  ref: string;
+};
+
 /** « Coller » d'un menu du panneau Word : une page ne lit pas le
  *  presse-papiers d'elle-même, l'app fait coller le système là où est le clavier. */
 export type AtelierPasteMessage = {
@@ -211,6 +220,7 @@ export type AtelierInboundMessage =
   | AtelierAttachPdfMessage
   | AtelierOpenThreadMessage
   | AtelierOpenUrlMessage
+  | AtelierZoteroItemMessage
   | AtelierPasteMessage
   | AtelierSpellingMessage
   | AtelierSpellingLearnMessage
@@ -370,6 +380,9 @@ export function isTrustedAtelierMessage(
       return hasOnlyKeys(data, ["type", "nonce", "threadId"]) && isBoundedString(data.threadId, MAX_TITLE_LENGTH);
     case "atelier-open-url":
       return hasOnlyKeys(data, ["type", "nonce", "url"]) && isOutsideUrl(data.url);
+    case "atelier-zotero-item":
+      return hasOnlyKeys(data, ["type", "nonce", "action", "ref"]) && (data.action === "open" || data.action === "cite")
+        && typeof data.ref === "string" && /^(\d{1,20}\/)?[A-Z0-9]{8}$/.test(data.ref);
     case "atelier-open-file":
       return (
         hasOnlyKeys(data, ["type", "nonce", "path", "line", "ch"]) &&
