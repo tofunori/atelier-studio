@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../lib/i18n";
 import { resetPendingPassageOpenForTests, setPendingPassageOpen } from "../lib/pendingPassageOpen";
@@ -287,6 +288,10 @@ describe("lire un article", () => {
     cite(PASSAGE);
     expect(frame().src).toBe(src);
     expect(post).toHaveBeenCalledWith({ type: "atelier-pdf-passage", page: 6, quote: PASSAGE.quote }, "*");
+    // une annotation se dit par son identifiant : une note n'a pas de texte à chercher
+    fireEvent.load(frame());
+    cite({ key: "KEY1", page: 4, annot: "NOTE1" });
+    expect(post).toHaveBeenLastCalledWith({ type: "atelier-pdf-passage", page: 4, quote: "", annot: "NOTE1" }, "*");
   });
 
   it("une citation d'un autre outil ne la concerne pas", () => {
@@ -308,5 +313,41 @@ describe("ajout de PDF à Zotero", () => {
     const say = (error: string) => summarizeZoteroAddResults([{ name: "a.pdf", ok: false, error }]);
     expect(say("zotero-off")).toBe("Zotero doit être ouvert pour ajouter des PDF.");
     expect(say("zotero-timeout")).toContain("vérifie la bibliothèque avant de réessayer");
+  });
+
+  describe("le bouton et le pied", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+    const button = () => screen.getByRole("button", { name: new RegExp(`^(${s().add}|${s().adding})$`) });
+    const add = async () => {
+      vi.mocked(pickFiles).mockResolvedValueOnce(["/a.pdf"] as never);
+      await act(async () => void fireEvent.click(button()));
+      expect(server.last("zoteroAddPdf")).toMatchObject({ paths: ["/a.pdf"] });
+      expect(button()).toBeDisabled();
+    };
+    const answer = () => act(() => void window.dispatchEvent(new CustomEvent("zotero-add-result", { detail: { results: [{ name: "a.pdf", ok: true }] } })));
+    const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+
+    it("chaque ajout dit son résultat pendant huit secondes, même juste après un autre", async () => {
+      open();
+      await add();
+      answer();
+      expect(button()).toBeEnabled();
+      wait(6000);
+      await add();
+      answer();
+      wait(6000);
+      expect(foot()).toContain(s().added(1));
+      wait(2000);
+      expect(foot()).not.toContain(s().added(1));
+    });
+
+    it("connexion coupée avant la réponse : le bouton revient, et le pied dit de vérifier", async () => {
+      open();
+      await add();
+      act(() => void server.ws.dispatchEvent(new Event("close")));
+      expect(button()).toBeEnabled();
+      expect(foot()).toContain(s().zoteroTimeout);
+    });
   });
 });

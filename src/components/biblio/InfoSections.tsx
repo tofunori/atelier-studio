@@ -129,4 +129,3 @@ export function InfoSections({ item, detail, places, galleryUrl, onPassage, onTa
     </>
   );
 }
-

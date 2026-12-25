@@ -21,7 +21,7 @@ function Reader({ tab: { item, target }, galleryUrl }: { tab: BiblioTab; gallery
     // Le même PDF est déjà là : le lecteur va au passage sans se recharger.
     if (before.pdf === pdf && (src === url || (loaded.current && !target?.section))) {
       if (target && before.target !== target) {
-        frame.current?.contentWindow?.postMessage({ type: "atelier-pdf-passage", page: target.page ?? null, quote: target.quote ?? "" }, "*");
+        frame.current?.contentWindow?.postMessage({ type: "atelier-pdf-passage", page: target.page ?? null, quote: target.quote ?? "", annot: target.annot }, "*");
       }
       return;
     }

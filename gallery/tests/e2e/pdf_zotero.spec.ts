@@ -300,6 +300,25 @@ test('un lien vers une annotation de Zotero y mène', async ({page}) => {
   await expect(page.locator('.pg[data-page="4"] .pdfnote[data-aid="ZNOTE001"]')).toBeInViewport({timeout: 15_000});
 });
 
+test('article déjà ouvert : l’annotation visée se montre elle-même ; retirée depuis, il reste son passage', async ({page}) => {
+  await withZotero(page);
+  const aim = (target: {page: number; quote: string; annot: string}) => page.evaluate(target => window.postMessage({type: 'atelier-pdf-passage', ...target}, '*'), target);
+  const quote = 'The mean albedo of the glacier';
+  // une note de la marge n'a pas de texte à chercher
+  await aim({page: 4, quote: '', annot: 'ZNOTE001'});
+  await expect(page.locator('.pdfnote[data-aid="ZNOTE001"]')).toBeInViewport();
+  await expect(page.locator('.pdfnote[data-aid="ZNOTE001"]')).toHaveClass(/\bflash\b/);
+  // un surlignage est déjà là : ni sélection ni capsule par-dessus
+  await aim({page: 1, quote, annot: 'ZHIGH001'});
+  await expect(page.locator('.pdfhl[data-aid="ZHIGH001"]')).toBeInViewport();
+  await expect(page.locator('.pdfhl[data-aid="ZHIGH001"]')).toHaveClass(/\bflash\b/);
+  expect(await page.evaluate(() => hlText())).toBe('');
+  await expect(page.locator('#selPill')).toBeHidden();
+  await aim({page: 1, quote, annot: 'RETIREE1'});
+  await expect(status(page)).toHaveText('Passage retrouvé · p. 1');
+  expect(await page.evaluate(() => hlText())).toBe(quote);
+});
+
 test('ouvert dans un onglet masqué, l’article est à sa page quand on le montre', async ({page}) => {
   const {saved} = await routes(page, {place: {page: 7, pages: 12, y: 0.4, when: 1}});
   await page.goto(await serveHostPage(page, port, `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style><iframe style="display:none" src="${url()}"></iframe>`));

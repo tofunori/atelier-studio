@@ -1948,13 +1948,14 @@ async function findLinkedPassage(shouldScroll = true){
     if (shouldScroll) spans[at.start].scrollIntoView({block:"center", behavior:pdfScrollBehavior()});
   } else offerLinkedPassage(tl, spans, at, shouldScroll);
 }
-window.addEventListener("pdf-document-changed", () => { if (targetQuote && !linkedPassageOffered) void findLinkedPassage(); });
+window.addEventListener("pdf-document-changed", () => { if (targetQuote && !linkedPassageOffered && !__annotTarget) void findLinkedPassage(); });
 // le passage est vu (clic dans la page) : le pied redevient neutre
 document.getElementById("pages").addEventListener("pointerdown", () => showPassageState(""), {passive: true});
 /** Même citation recliquée dans le chat (2026-10-10) : l'URL du lecteur ne
  *  change pas, donc l'iframe ne se recharge pas. L'hôte poste alors la cible
- *  et le passage est reproposé comme au premier chargement. */
-async function goToLinkedPassage(page         , quote         ){
+ *  et le passage est reproposé comme au premier chargement. Une annotation
+ *  (`annot`) se montre elle-même : rien à proposer, elle est déjà là. */
+async function goToLinkedPassage({page, quote, annot}                                                    ){
   const search = window.__pdfTextSearch;
   if(!search?.numPages) return;
   pdfTrail.leave(readingPlace());
@@ -1966,12 +1967,20 @@ async function goToLinkedPassage(page         , quote         ){
   readingPassageRevealed = false;
   document.querySelectorAll(".textLayer span.auto-hl").forEach(span => span.classList.remove("auto-hl"));
   clearHl(); selHide(); showPassageState("");
+  __annotTarget = typeof annot === "string" && annot || null;
+  if(!__annotTarget) { showLinkedPassage(); return; }
+  // faite à l'instant ailleurs : le lecteur ne l'a pas encore
+  if(!annotById(__annotTarget) && await syncAnnotsFromStore()) redrawAllAnnots();
+  revealTargetAnnot();
+}
+/** Mène au passage visé, dans la colonne de lecture ou dans les pages. */
+function showLinkedPassage(){
   if(window.__readingMode?.isOn()) { void revealReadingPassage(); return; }
   document.querySelector('.pg[data-page="' + targetPage + '"]')?.scrollIntoView({block:"start"});
-  await findLinkedPassage();
+  void findLinkedPassage();
 }
 window.addEventListener("message", e => {
-  if(e.source === window.parent && e.data && e.data.type === "atelier-pdf-passage") void goToLinkedPassage(e.data.page, e.data.quote);
+  if(e.source === window.parent && e.data && e.data.type === "atelier-pdf-passage") void goToLinkedPassage(e.data);
 });
 function offerLinkedPassage(tl             , spans                   , match                                                        , shouldScroll         ){
   linkedPassageOffered = true;
@@ -1999,7 +2008,7 @@ let readingPassageRevealed = false;
 async function revealReadingPassage(){
   // une seule fois par cible : le passage se révèle à la première colonne
   // rendue, pas à chaque re-rendu (fix 1, garde 3).
-  if(readingPassageRevealed || !targetQuote || !window.__readingMode.isOn()) return;
+  if(readingPassageRevealed || !targetQuote || __annotTarget || !window.__readingMode.isOn()) return;
   const doc = window.__readingMode.doc(); if(!doc) return;
   readingPassageRevealed = true;
   // lignes par page, chacune avec son bloc
@@ -3982,20 +3991,26 @@ if (rel) (async function(){
     } finally { busy = false; }
   }, 2500);
 })();
-// Arrivée d'une navigation croisée (portée Bibliothèque) : ?annot=<id> —
-// défiler jusqu'à l'annotation et la faire clignoter brièvement. Une seule
-// fois : le paramètre est consommé pour survivre aux rechargements en place.
+// Arrivée d'une navigation croisée (portée Bibliothèque, fiche de l'article) :
+// ?annot=<id> — défiler jusqu'à l'annotation et la faire clignoter brièvement.
+// Une seule fois : le paramètre est consommé pour survivre aux rechargements en place.
 let __annotTarget = new URLSearchParams(location.search).get("annot");
+const annotById = (id        ) => PDF_ANNOTS.find(a => String(a.id) === id) || ZOTERO_ANNOTS.find(a => String(a.id) === id);
 function revealTargetAnnot(){
   if (!__annotTarget) return;
-  const wanted = x => String(x.id) === __annotTarget, a = PDF_ANNOTS.find(wanted) || ZOTERO_ANNOTS.find(wanted);
-  // l'autre liste (Atelier ou Zotero) peut encore arriver
-  if (!a && !(ANNOTS_LOADED && ZOTERO_PLACED)) return;
+  const a = annotById(__annotTarget);
+  if (!a) {
+    // l'autre liste (Atelier ou Zotero) peut encore arriver ; retirée depuis, il reste son passage
+    if (!ANNOTS_LOADED || !ZOTERO_PLACED) return;
+    __annotTarget = null;
+    if (targetQuote) showLinkedPassage();
+    return;
+  }
   if (window.__readingMode?.isOn()) window.__readingMode.leave();
-  const pg = a && document.querySelector('.pg[data-page="' + a.page + '"]');
-  if (a && !pg) return;   // pages pas encore posées : `pdf-document-changed` y revient
+  const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
+  if (!pg) return;   // pages pas encore posées : `pdf-document-changed` y revient
   __annotTarget = null;
-  if (!a) return;
+  linkedPassageOffered = readingPassageRevealed = true;
   const y = (a.rects && a.rects[0] && a.rects[0][1]) || (a.pin && a.pin[1]) || 0;
   const sc = document.scrollingElement || document.documentElement;
   sc.scrollTo({ top: (pg               ).offsetTop + y * (pg               ).offsetHeight - 90 });

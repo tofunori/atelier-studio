@@ -26,14 +26,12 @@ export function useAddPdfs(ws: WebSocket | null) {
   const [note, setNote] = useState<string | null>(null);
   const timers = useRef<number[]>([]);
   useEffect(() => {
-    const later = (ms: number, run: () => void) => timers.current.push(window.setTimeout(run, ms));
     const onResult = (event: Event) => {
       const results: ZoteroAddResult[] = (event as CustomEvent).detail?.results ?? [];
       setAdding(false);
       setNote(summarizeZoteroAddResults(results));
-      later(8000, () => setNote(null));
       // Zotero met quelques secondes à reconnaître un article.
-      if (results.some((result) => result.ok)) for (const ms of [2000, 8000]) later(ms, refreshLibrary);
+      if (results.some((result) => result.ok)) for (const ms of [2000, 8000]) timers.current.push(window.setTimeout(refreshLibrary, ms));
     };
     window.addEventListener("zotero-add-result", onResult);
     return () => {
@@ -41,6 +39,19 @@ export function useAddPdfs(ws: WebSocket | null) {
       timers.current.forEach(window.clearTimeout);
     };
   }, []);
+  useEffect(() => {
+    if (!note) return;
+    const timer = window.setTimeout(() => setNote(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [note]);
+  // La réponse vient par la connexion de la demande : coupée avant, rien ne dit
+  // si Zotero a pris les PDF.
+  useEffect(() => {
+    if (!adding || !ws) return;
+    const cut = () => { setAdding(false); setNote(strings().zoteroTimeout); };
+    ws.addEventListener("close", cut);
+    return () => ws.removeEventListener("close", cut);
+  }, [adding, ws]);
   async function add() {
     const picked = await open({ multiple: true, filters: [{ name: "PDF", extensions: ["pdf"] }] });
     if (!picked?.length || ws?.readyState !== WebSocket.OPEN) return;
