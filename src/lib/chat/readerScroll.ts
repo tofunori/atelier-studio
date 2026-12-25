@@ -32,6 +32,8 @@ const REVEAL_MS = 600;
 const SCROLLBAR_PX = 16;
 /** Au-delà, ce qui se replie n'est plus la fin d'une étape : rien à garder. */
 const ROOM_PX = 160;
+/** La place gardée se rend en ≈ 150 ms une fois la réponse finie. */
+const ROOM_TAU_MS = 40;
 const CONTENT = ".legend-list-content-container";
 const ROW = ".timeline-virtual-row";
 const TEXT = "p, li, pre, h1, h2, h3, h4, tr";
@@ -188,23 +190,45 @@ export function attachReaderScroll(
     anchor.rowTop = topOf(row);
   };
 
+  /** Une bordure, parce que la liste écrit elle-même la marge intérieure de ce
+   * bloc. */
+  const setRoom = (px: number) => {
+    room = px;
+    if (list?.parentElement) list.parentElement.style.borderBottom = room ? `${room}px solid transparent` : "";
+  };
+
   /** Pendant une réponse, le fil ne rapetisse jamais : une réflexion qui se
    * replie laisse sa place à la suite, qui la remplit ; sans cela, tout ce qui
-   * est au-dessus redescendrait puis remonterait. Une bordure, parce que la
-   * liste écrit elle-même la marge intérieure de ce bloc. */
+   * est au-dessus redescendrait puis remonterait. La réponse finie, plus rien ne
+   * viendra la remplir : elle part avec ce qui se replie (le travail du tour),
+   * sinon en douceur (giveBack). */
   const keepRoom = () => {
-    const content = list?.parentElement;
-    if (!list || !content) return;
+    if (!list) return;
     const now = performance.now();
     const lost = tall - list.offsetHeight;
     tall = list.offsetHeight;
     const wanted = lost < 0 ? Math.max(0, room + lost)
-      : live && following && !held(now) && room + lost <= ROOM_PX ? room + lost : room;
+      : !following || held(now) || !lost ? room
+        : !live ? 0 : room + lost <= ROOM_PX ? room + lost : room;
     if (wanted === room) return;
-    room = wanted;
-    content.style.borderBottom = room ? `${room}px solid transparent` : "";
+    setRoom(wanted);
     // Le navigateur a déjà ramené la vue au nouveau bout.
     if (lost > 0 && scroller.scrollTop < lastTop) write(Math.min(end(), lastTop));
+  };
+
+  /** La réponse finie, rend la place gardée. Ce qui en est sous la vue part d'un
+   * coup, sans rien déplacer ; à qui lit plus haut, on n'en prend pas plus.
+   * Vrai s'il faut continuer à l'image suivante. */
+  const giveBack = (now: number, elapsed: number): boolean => {
+    if (!room || live) return false;
+    if (held(now)) return true;
+    const seen = Math.min(room, Math.max(0, room - (end() - scroller.scrollTop)));
+    const next = !following ? seen : prefersReducedMotion() ? 0 : seen * Math.exp(-elapsed / ROOM_TAU_MS);
+    if (next === room) return false;
+    setRoom(next < 1 ? 0 : next);
+    if (following && scroller.scrollTop >= end() - 1) write(end());
+    else lastGap = end() - scroller.scrollTop;
+    return following && room > 0;
   };
 
   const leave = (kept?: Anchor | null) => {
@@ -220,7 +244,7 @@ export function attachReaderScroll(
     anchor = null;
     peak = scroller.scrollTop;
     tell();
-    if (smooth(performance.now())) kick();
+    if ((room && !live) || smooth(performance.now())) kick();
   };
 
   /** Montre ce qu'on vient d'ouvrir, sans perdre la ligne cliquée. */
@@ -242,21 +266,23 @@ export function attachReaderScroll(
 
   function step(now: number) {
     frame = 0;
-    if (!following && goal == null) { lastFrame = 0; keepReading(); tell(); return; }
+    const elapsed = lastFrame ? Math.min(64, now - lastFrame) : 16;
+    const giving = giveBack(now, elapsed);
+    lastFrame = giving ? now : 0;
+    if (giving) kick();
+    if (!following && goal == null) { keepReading(); tell(); return; }
     const top = scroller.scrollTop;
     const to = Math.min(end(), goal ?? Infinity);
     if (to - top <= 1) {
       if (to > top) write(to); // le dernier pixel, que l'arrondi de WebKit retient
-      lastFrame = 0;
       goal = null;
       gliding = false;
       if (following) peak = scroller.scrollTop;
       return;
     }
     // La boucle reste en vie : ce qui a poussé entre-temps sera rattrapé.
-    if (cancelOther || (goal == null && held(now))) { lastFrame = 0; kick(); return; }
+    if (cancelOther || (goal == null && held(now))) { kick(); return; }
     if (!smooth(now)) { write(to); goal = null; return; }
-    const elapsed = lastFrame ? Math.min(64, now - lastFrame) : 16;
     lastFrame = now;
     if (Math.abs(top - exact) > 1) exact = top;
     // De très loin, on se pose près de la fin et on glisse le reste.
@@ -293,6 +319,7 @@ export function attachReaderScroll(
     } else if (hand) {
       anchor = pick();
       if (!selecting && top > lastTop && lastGap - left(now) >= 1 && left(now) <= NEAR_END_PX) back();
+      if (room && !live) kick();
     }
     lastTop = top;
     lastGap = gap;
@@ -434,6 +461,7 @@ export function attachReaderScroll(
     setLive(value) {
       if (live && !value) glideUntil = performance.now() + SETTLE_MS;
       live = value;
+      if (room && !live) kick();
     },
     takeOver(cancel) {
       cancelOther?.();

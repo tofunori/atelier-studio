@@ -1322,6 +1322,18 @@ describe("capsule résultat — honnêteté et actions", () => {
     expect(feet[1].lastElementChild).toHaveClass("msg-time");
   });
 
+  // Une rangée vide sous la réponse l'éloigne de la boîte d'écriture et cache
+  // ses actions (capture de Thierry, 2026-12-25).
+  it("une réponse qui finit par une question garde son pied, sans rangée vide dessous", () => {
+    renderUi(<Chat {...chatProps({ events: [
+      events.user("Corrige la phrase.", FIXED_TS), events.text("C'est fait. Je continue ?", FIXED_TS + 400),
+      { kind: "tool", name: "__waiting", detail: "Je continue ?" },
+      events.done({ ts: FIXED_TS + 500 }),
+    ] })} />);
+    expect(document.querySelectorAll(".timeline-virtual-row")).toHaveLength(2);
+    expect(document.querySelector(".assistant-message .msg-actions")).toHaveClass("is-latest");
+  });
+
   it("une phrase suivie d'une étape raconte le travail : ni pied ni heure, seule la réponse les a", () => {
     renderUi(<Chat {...chatProps({ workingSince: FIXED_TS, events: [
       events.user("Trace.", FIXED_TS), events.text("Je lis le script.", FIXED_TS + 100),

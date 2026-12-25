@@ -15,7 +15,7 @@ const commencer = async (page: Page, options?: { tours?: number; outils?: number
   await page.evaluate((o) => window.__essai.commencer(o), options);
   await page.waitForTimeout(400);
 };
-type Ecriture = { mots: number; paquet?: number; cadence?: number };
+type Ecriture = { mots: number; paquet?: number; cadence?: number; prefixe?: string };
 const ecrire = (page: Page, options: Ecriture) => page.evaluate((o) => window.__essai.ecrire(o), options);
 /** Lance l'écriture sans l'attendre : le lecteur agit pendant ce temps. */
 const ecrirePendant = (page: Page, options: Ecriture) => page.evaluate((o) => { void window.__essai.ecrire(o); }, options);
@@ -338,4 +338,51 @@ test("à la fin du fil, la dernière ligne respire au-dessus de la boîte et n'e
   await page.evaluate(() => window.__essai.finir());
   await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
   await expect.poll(air).toBeGreaterThanOrEqual(0);
+});
+
+for (const question of [false, true]) {
+  test(`une réponse finie${question ? " par une question" : ""} reste près de la boîte d'écriture`, async ({ page }) => {
+    // Du bas de la réponse, ses actions comprises, à la boîte : l'air de la fin
+    // du fil, 44 px, et rien d'autre.
+    const vide = () => page.evaluate(() => {
+      const pied = [...document.querySelectorAll(".assistant-message .msg-actions")].at(-1)!;
+      const boite = [...document.querySelectorAll(".composer")].at(-1)!;
+      return boite.getBoundingClientRect().top - pied.getBoundingClientRect().bottom;
+    });
+    await commencer(page, { outils: 2 });
+    // Une pensée se replie, et garde sa place pour la suite ; la réponse, trop
+    // courte, ne la remplit pas.
+    await page.evaluate(async () => {
+      const pensee = "Je relis la réponse entière avant de conclure, pour ne rien oublier. ".repeat(6);
+      for (let i = 0; i < pensee.length; i += 24) {
+        window.__essai.penser(pensee.slice(i, i + 24));
+        await new Promise((suite) => setTimeout(suite, 16));
+      }
+      window.__essai.penser(pensee, true);
+    });
+    await ecrire(page, { mots: 3 });
+    await page.evaluate((q) => window.__essai.finir(q), question);
+    await expect(page.locator(".assistant-message .msg-actions").last()).toHaveClass(/is-latest/);
+    await expect.poll(vide).toBeLessThanOrEqual(46);
+    await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+    expect(await vide()).toBeGreaterThanOrEqual(40);
+  });
+}
+
+test("une source tient sur une ligne, même avec un tiret dans son domaine", async ({ page }) => {
+  await commencer(page, { tours: 1 });
+  await page.evaluate(() => window.__essai.outil("recherche", true, 1, "WebSearch"));
+  await ecrire(page, { mots: 3, prefixe: "Voir [prolongé au-delà de sa durée prévue](https://eu-space.europa.eu/x) et [un titre](https://un-domaine-vraiment-tres-long-pour-une-pastille.example.org/y). " });
+  await page.evaluate(() => window.__essai.finir());
+  const pastilles = page.locator(".source-chip");
+  await expect(pastilles).toHaveCount(2);
+  for (const pastille of await pastilles.all()) {
+    const mesure = await pastille.evaluate((el) => ({
+      haut: el.getBoundingClientRect().height,
+      deborde: [...el.children].some((enfant) => enfant.getBoundingClientRect().right > el.getBoundingClientRect().right),
+    }));
+    expect(mesure).toEqual({ haut: 28, deborde: false });
+  }
+  const domaine = pastilles.first().locator(".source-chip-domain");
+  expect(await domaine.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

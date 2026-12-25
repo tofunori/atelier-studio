@@ -1054,10 +1054,6 @@ export default function Chat(p: {
         <PictureThumbs pictures={pictures} />
       </div>;
     }
-    // Annotation de fin de tour « bloqué » (`__waiting`) : la question de
-    // Claude est déjà la fin de la réponse visible au-dessus — afficher
-    // « Attend votre réponse » en plus n'apporte rien (demande 2026-08-23).
-    if (e.kind === "tool" && e.name === "__waiting") return null;
     // Avis du CLI (hook en échec, message bloqué, modèle de repli, mémoire
     // enregistrée) : une phrase entière, comme dans le terminal.
     if (e.kind === "tool" && e.name === "__notice") {

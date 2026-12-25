@@ -9,6 +9,7 @@ import { t } from "../../lib/i18n";
 import { harvestWebSources } from "../../lib/webSources";
 
 import { LucideGlobe } from "lucide-react";
+import "./SourcesCard.css";
 function GlobeIcon() {
   return (
     <LucideGlobe size={12} />
