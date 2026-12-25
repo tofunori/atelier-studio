@@ -26,16 +26,17 @@ export function usePastedImages({ ws, ready, updateDraft, adoptPreview, onRefuse
     if (typeof image !== "string") adoptPreview(imageUrl);
     const pending: DraftAttachment = {
       name: figure?.name || t("context.pasted-image"), lines: null, text: "", imageUrl, saving: true,
-      ...(figure?.word ? { word: figure.text } : {}),
+      ...(figure?.word ? { word: figure.text, notes: figure.notes } : {}),
     };
     const replace = (saved?: DraftAttachment) => updateDraft(draftKey, (draft) => ({
       ...draft,
       attachments: draft.attachments.flatMap((entry) => entry !== pending ? [entry] : saved ? [saved] : []),
     }));
     // La même figure du Word, jointe de nouveau, prend la place de la première :
-    // son image a pu changer.
+    // son image a pu changer, ou elle a maintenant une note.
+    const before = (entry: DraftAttachment) => !!pending.word && !!entry.word && (entry.word === pending.word || pending.word.startsWith(`${entry.word}\n`));
     updateDraft(draftKey, (draft) => ({
-      ...draft, attachments: [...draft.attachments.filter((entry) => !pending.word || entry.word !== pending.word), pending],
+      ...draft, attachments: [...draft.attachments.filter((entry) => !before(entry)), pending],
     }));
     saves.save(image).then(({ path }) => replace(savedImageAttachment(imageUrl, path, figure)), (reason: unknown) => {
       replace();

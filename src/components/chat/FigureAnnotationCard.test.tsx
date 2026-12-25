@@ -44,6 +44,13 @@ it('shows only the card, never the agent envelope', async () => {
   expect(onTogglePin).toHaveBeenCalledWith(0, 'figS_snowpack.png');
 });
 
+it('shows a note on the whole figure without a badge', async () => {
+  renderTurn({ text: 'vas-y', images: [{ name: 'Figure 2.4', src: 'http://127.0.0.1:1/x.png', notes: [{ n: 0, text: 'Agrandis la légende.' }] }] });
+  await screen.findByText('Agrandis la légende.');
+  expect(document.querySelector('.user-annot-title')?.textContent).toBe('Figure 2.4');
+  expect(document.querySelector('.user-annot-badge')).toBeNull();
+});
+
 it('edits the typed words only and sends the figure along again', async () => {
   const { onEditSend } = renderTurn({ text: `Compare avec SNOTEL.\n\n${envelope}` }, 'Compare avec ERA5.');
   await screen.findByText('est-ce que 2012 est reconnu pour une année neigeuse?');

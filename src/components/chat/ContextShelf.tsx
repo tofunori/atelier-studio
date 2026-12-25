@@ -187,13 +187,15 @@ export function ContextShelf(p: {
         if (!isPicture(attachment)) return null;
         const name = pictureName(attachment.name);
         const path = attachment.path && resolveFromProject(attachment.path, p.projectRoot ?? "");
+        const note = attachment.word && attachment.notes?.[0]?.text;
         return (
           <PicturePill key={`image-${index}`}
-            title={attachment.name} aria-busy={attachment.saving}
+            title={note ? `${attachment.name} : ${note}` : attachment.name} aria-busy={attachment.saving}
             picture={{ name, path, src: attachment.imageUrl, threadId: null }}
             onRemove={() => p.onRemoveAttachment(index)}>
             {/* « Figure 2.4 » n'est pas un fichier « .4 ». */}
             {attachment.word ? name : citeLabel(name)}
+            {note && <span className="chip-lines"> {note}</span>}
           </PicturePill>
         );
       })}

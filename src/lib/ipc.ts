@@ -40,6 +40,8 @@ export type AtelierAddToChatMessage = {
   /** Figure d'un document Word : l'image elle-même (`data:`), qui n'a pas de
    *  fichier à elle. `text` dit où elle est dans le document. */
   image?: string;
+  /** Ce que la personne a écrit sur cette figure ; `text` le dit aussi à l'agent. */
+  note?: string;
   direct?: boolean;
   requestId?: string;
   pdfAnnotation?: { rel: string; id: string };
@@ -346,7 +348,7 @@ export function isTrustedAtelierMessage(
       );
     case "atelier-add-to-chat":
       return (
-        hasOnlyKeys(data, ["type", "nonce", "text", "path", "name", "previewUrl", "image", "requestId", "pdfAnnotation", "direct"]) &&
+        hasOnlyKeys(data, ["type", "nonce", "text", "path", "name", "previewUrl", "image", "note", "requestId", "pdfAnnotation", "direct"]) &&
         (data.pdfAnnotation === undefined || (isRecord(data.pdfAnnotation) &&
           hasOnlyKeys(data.pdfAnnotation, ["rel", "id"]) &&
           isBoundedString(data.pdfAnnotation.rel, MAX_URL_LENGTH) &&
@@ -357,6 +359,7 @@ export function isTrustedAtelierMessage(
         (data.previewUrl === undefined || isValidMessageUrl(data.previewUrl)) &&
         (data.image === undefined || (isBoundedString(data.image, MAX_IMAGE_LENGTH) &&
           /^data:image\/(?:png|jpeg|gif);base64,/.test(data.image))) &&
+        isOptionalBoundedString(data.note, MAX_TEXT_LENGTH) &&
         (data.direct === undefined || typeof data.direct === "boolean") &&
         isOptionalBoundedString(data.requestId, MAX_NONCE_LENGTH)
       );

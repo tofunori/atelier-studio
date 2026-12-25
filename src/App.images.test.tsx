@@ -299,12 +299,12 @@ describe("rouvrir Atelier", () => {
 describe("une figure prise dans la page Word", () => {
   const WORD = "/Users/test/projet/these.docx (p206) : figure « Figure 2.4. Comparaison des capteurs. »\nDans le document, atelier_docx la désigne par paragraph=p206, image=1.";
   /** Ce que la page Word demande, comme le fait son iframe. */
-  async function join(image: string) {
+  async function join(image: string, note?: string) {
     const frame = document.querySelector("iframe")!;
     const nonce = new URLSearchParams(new URL(frame.src).hash.slice(1)).get("atelier_nonce");
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "atelier-add-to-chat", nonce, text: WORD, path: "/Users/test/projet/these.docx", name: "Figure 2.4", image, requestId: image },
+        data: { type: "atelier-add-to-chat", nonce, text: note ? `${WORD}\nCommentaire : ${note}` : WORD, path: "/Users/test/projet/these.docx", name: "Figure 2.4", image, ...(note ? { note } : {}), requestId: `${image}${note}` },
         origin: "http://127.0.0.1:18790", source: frame.contentWindow,
       }));
       await flushMicrotasks(6);
@@ -332,6 +332,27 @@ describe("une figure prise dans la page Word", () => {
     expect(message.prompt).toBe(`${WORD}\nSon image : /collees/coller-1.png\nLis ce fichier image (outil Read) avant de répondre.\n\nchange les couleurs`);
     expect(message.displayEvent).toMatchObject({ text: "change les couleurs", images: [{ name: "Figure 2.4" }], imagePaths: ["/collees/coller-1.png"] });
     expect(waiting()).toEqual([]);
+  });
+
+  it("montre ce qu'on en a écrit, dans la boîte puis dans le message envoyé", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    // Jointe d'abord sans un mot : la même, annotée, prend sa place.
+    await join(PNG);
+    await saved(sock, "coller-1.png");
+    await join(PNG, "agrandis la légende");
+    await saved(sock, "coller-2.png");
+    expect(names()).toEqual(["Figure 2.4 agrandis la légende"]);
+    // Une autre note sur la même figure s'ajoute.
+    await join(PNG, "et change les couleurs");
+    await saved(sock, "coller-3.png");
+    expect(names()).toEqual(["Figure 2.4 agrandis la légende", "Figure 2.4 et change les couleurs"]);
+    await type("vas-y");
+    const [message] = sent(sock, "send");
+    expect(message.prompt).toContain(`${WORD}\nCommentaire : agrandis la légende\nSon image : /collees/coller-2.png\n`);
+    expect(message.displayEvent.images).toMatchObject([
+      { name: "Figure 2.4", notes: [{ n: 0, text: "agrandis la légende" }] }, { name: "Figure 2.4", notes: [{ n: 0, text: "et change les couleurs" }] },
+    ]);
   });
 
   it("jointe de nouveau, elle prend la place de la première", async () => {

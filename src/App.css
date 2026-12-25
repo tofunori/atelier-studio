@@ -1593,6 +1593,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .user-annots li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px;
   align-items: start; font-size: var(--fs-m); color: var(--text-secondary);
   overflow-wrap: anywhere; }
+.user-annots li.is-whole { grid-template-columns: minmax(0, 1fr); }
 .user-annot-badge { display: inline-flex; align-items: center; justify-content: center;
   width: 16px; height: 16px; border-radius: var(--r-pill); background: var(--fill-primary);
   color: var(--on-fill-primary); font-size: var(--fs-xs); font-weight: 500;

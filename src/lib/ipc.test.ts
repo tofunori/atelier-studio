@@ -89,10 +89,12 @@ describe("isTrustedAtelierMessage", () => {
   });
 
   it("accepte la figure d'un Word avec son image, et rien d'autre qu'une image", () => {
-    const figure = (image: unknown) => isTrustedAtelierMessage(msg("http://127.0.0.1:19000", {
-      type: "atelier-add-to-chat", nonce, text: "/projet/these.docx (p206) : figure", path: "/projet/these.docx", name: "Figure 2.4", image,
+    const figure = (image: unknown, note?: unknown) => isTrustedAtelierMessage(msg("http://127.0.0.1:19000", {
+      type: "atelier-add-to-chat", nonce, text: "/projet/these.docx (p206) : figure", path: "/projet/these.docx", name: "Figure 2.4", image, ...(note === undefined ? {} : { note }),
     }), nonce);
     expect(figure("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
+    expect(figure("data:image/png;base64,iVBORw0KGgo=", "Agrandis la légende")).toBe(true);
+    expect(figure("data:image/png;base64,iVBORw0KGgo=", 3)).toBe(false);
     for (const image of ["http://127.0.0.1:19000/docx/media", "data:text/html;base64,PGI+", "data:image/svg+xml;base64,PHN2Zz4=", 3]) {
       expect(figure(image), String(image)).toBe(false);
     }

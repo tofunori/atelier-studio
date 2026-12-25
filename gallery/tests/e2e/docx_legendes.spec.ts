@@ -86,17 +86,20 @@ test('docx: un clic légende une image, et les numéros déjà tapés suivent', 
   expect(apart(await shown(page), was)).toEqual([]);
 });
 
-// Comme dans l'app : la page demande au chat de prendre la figure, qui la prend.
-test('docx: une figure se joint au chat avec son image et sa place, et garde son numéro tant qu\'elle y attend', async ({page, desk}) => {
-  type Asked = {type: string; text: string; name: string; image?: string};
-  await desk.open([para('Les capteurs, un par un.'), picture(), caption(1, 'Comparaison des capteurs.'), para(run('Une image ') + inline(20, 12) + run(' dans la phrase.')), para('Fin.')]);
+type Asked = {type: string; text: string; name: string; image?: string; note?: string};
+/** Comme dans l'app : la page demande au chat de prendre ce qu'elle lui donne, qui le prend. */
+async function withChat(page: Page) {
   await page.evaluate(() => {
     const w = window as any;
     w.asked = [];
     w.__atelierPost = () => {};
     w.AtelierStudioCore = {...w.AtelierStudioCore, requestChatAttachment: async (o: {payload: unknown}) => { w.asked.push(o.payload); }};
   });
-  const asked = () => page.evaluate(() => (window as any).asked as Asked[]);
+  return () => page.evaluate(() => (window as any).asked as Asked[]);
+}
+test('docx: une figure se joint au chat avec son image et sa place, et garde son numéro tant qu\'elle y attend', async ({page, desk}) => {
+  await desk.open([para('Les capteurs, un par un.'), picture(), caption(1, 'Comparaison des capteurs.'), para(run('Une image ') + inline(20, 12) + run(' dans la phrase.')), para('Fin.')]);
+  const asked = await withChat(page);
   const waiting = (texts: string[]) => page.evaluate((texts) => window.postMessage({type: 'atelier-chat-pending', texts}, '*'), texts);
   const numbers = page.locator('#chatnums i');
   const join = cap(page).getByRole('button', {name: 'Joindre au chat'});
@@ -140,6 +143,94 @@ test('docx: une figure se joint au chat avec son image et sa place, et garde son
   await row(page, 'Joindre au chat').click();
   await expect.poll(async () => (await asked()).length).toBe(3);
   expect((await asked())[2]).toEqual(figure);
+  expect(desk.sent()).toEqual([]);
+});
+
+const note = (page: Page) => page.locator('.nbox.show textarea');
+const annotate = (page: Page) => cap(page).getByRole('button', {name: 'Annoter'});
+const card = (page: Page) => page.locator('#cards .it.on');
+
+test('docx: une figure s\'annote comme un passage, et sa note reste dans le document', async ({page, desk}) => {
+  await desk.open([para(words(2)), picture(), caption(1, 'Capteurs.'), para(words(2)), para('Fin.')]);
+  const asked = await withChat(page);
+  const figure = page.locator('#paper .chip.fig').first();
+  await take(page);
+  // Un double clic ne vaut qu'un clic : rien n'est pressé dans la boîte qui s'ouvre sous la main.
+  await annotate(page).dblclick();
+  await expect(note(page)).toBeFocused();
+  expect(await asked()).toEqual([]);
+  await expect(note(page)).toHaveAttribute('aria-label', 'Ta note sur « Figure 1 »');
+  // À la place de la barre, au-dessus de l'image, qu'elle ne couvre ni ne teinte.
+  await expect(cap(page)).toBeHidden();
+  const [box, img] = [(await page.locator('.nbox.show').boundingBox())!, (await figure.locator('img').boundingBox())!];
+  expect(box.y + box.height).toBeLessThanOrEqual(img.y);
+  expect(await page.evaluate(() => (CSS as any).highlights.has('docx-note'))).toBe(false);
+  await expect(figure).toHaveClass(/\bnoting\b/);
+  await page.keyboard.type('La légende est trop petite.');
+  await page.keyboard.press('Enter');
+  await expect.poll(desk.sent).toEqual(['comment_range']);
+  await expect(card(page).locator('.tx')).toHaveText('La légende est trop petite.');
+  await expect(figure).toHaveClass(/\bcmt\b/);
+  // La figure est restée prise, le clavier avec elle ; sa fiche laisse voir sa barre.
+  await expect(cap(page)).toBeVisible();
+  const [bar, open] = [(await cap(page).boundingBox())!, (await card(page).boundingBox())!];
+  expect(open.x >= bar.x + bar.width || open.y + open.height <= bar.y || open.y >= bar.y + bar.height).toBe(true);
+  expect(await page.evaluate(() => document.activeElement!.id)).toBe('paper');
+
+  // Rien d'écrit, rien de gardé ; Échap garde ce qui l'est.
+  await annotate(page).click();
+  await page.keyboard.press('Enter');
+  await expect(note(page)).toHaveCount(0);
+  await cap(page).locator('[data-act="more"]').click();
+  await row(page, 'Annoter…').click();
+  await page.keyboard.type('Et le bleu se perd.');
+  await page.keyboard.press('Escape');
+  await expect.poll(desk.sent).toEqual(['comment_range']);
+  await expect(cap(page)).toBeVisible();
+  // « Commenter » la prend aussi.
+  await page.locator('#btnComment').click();
+  await page.locator('#cards .it[data-key="draft"] textarea').fill('Troisième.');
+  await page.keyboard.press(`${MOD}+Enter`);
+  await expect.poll(desk.sent).toEqual(['comment_range']);
+  // Une image n'a pas de mots à citer : l'agent lit son nom.
+  await card(page).locator('[data-act="propose"]').first().click();
+  await expect.poll(async () => (await asked()).map((a) => a.text.split('\n')[0])).toEqual([expect.stringMatching(/\(commentaire c\d+, p1\) — .* sur « Figure 1 » : Troisième\.$/)]);
+  const again = await desk.again();
+  await expect(again.locator('#paper .chip.fig.cmt')).toHaveCount(1);
+});
+
+test('docx: une figure part au chat avec sa note, et l\'Original aussi l\'annote', async ({page, desk}) => {
+  await desk.open([para(words(2)), picture(), caption(1, 'Capteurs.'), para('Fin.')]);
+  const asked = await withChat(page);
+  await take(page);
+  for (const said of ['Agrandis la légende.', 'Change le bleu.']) {
+    await annotate(page).click();
+    await note(page).fill(said);
+    await page.keyboard.press(`${MOD}+Enter`);
+    await expect(note(page)).toHaveCount(0);
+    await expect.poll(async () => (await asked()).at(-1)?.note).toBe(said);
+  }
+  const [first] = await asked();
+  expect(first).toMatchObject({name: 'Figure 1', image: expect.stringMatching(/^data:image\/png;base64,/)});
+  expect(first.text).toMatch(/figure « Figure 1\. Capteurs\. »\n.*image=1\.\nCommentaire : Agrandis la légende\.$/);
+  // Deux notes au même endroit se lisent toutes les deux.
+  await expect(page.locator('#chatnums i')).toHaveText(['1, 2']);
+
+  await page.keyboard.press('Escape');
+  await view(page, 'Original');
+  await page.locator('#paper .chip.fig img').first().click({button: 'right'});
+  await row(page, 'Annoter…').click();
+  // Rien ne s'y écrit : il reste le chat, et Entrée y mène.
+  await expect(page.locator('.nbox.show button:visible')).toHaveCount(1);
+  await note(page).fill('Laisse-la ainsi.');
+  await page.keyboard.press('Escape');
+  await expect(toast(page)).toContainText('annote de nouveau cette figure');
+  await page.locator('#paper .chip.fig img').first().click({button: 'right'});
+  await row(page, 'Annoter…').click();
+  await expect(note(page)).toHaveValue('Laisse-la ainsi.');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await asked()).length).toBe(3);
+  expect((await asked())[2]).toMatchObject({name: 'Figure 1', note: 'Laisse-la ainsi.', image: first.image});
   expect(desk.sent()).toEqual([]);
 });
 

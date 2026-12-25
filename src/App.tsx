@@ -2907,7 +2907,7 @@ export default function App() {
               // Figure du Word : rangée sur le disque comme un collage, pour que l'agent la voie.
               const name = data.name || t("context.pasted-image");
               const key = composerDraftKey(ensureThreadForContext(name), activeProjectRef.current);
-              pastedImages.attach(key, data.image, { name, text: data.text, word: true });
+              pastedImages.attach(key, data.image, { name, text: data.text, word: true, ...(data.note ? { notes: [{ n: 0, text: data.note }] } : {}) });
               setLayout((l) => (l === "atelier" ? "split" : l));
             } else {
               attachContextToChat(data.text, { ...data,
