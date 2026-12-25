@@ -1098,7 +1098,7 @@ describe("orchestration App — caractérisation", () => {
         await flushMicrotasks(4);
       });
     }
-    expect(screen.getAllByText("fixture")).toHaveLength(1);
+    expect(screen.getAllByText("fixture.pdf")).toHaveLength(1);
     const receipts = postMessage.mock.calls.filter(([message]) => message.type === "atelier-add-to-chat-ack");
     expect(receipts).toHaveLength(2);
     for (const [message] of receipts) expect(message).toEqual({
@@ -1130,9 +1130,9 @@ describe("orchestration App — caractérisation", () => {
     expect(sent.displayEvent.text).toContain('Passage annoté');
     expect(sent.prompt.match(/Pourquoi ce seuil \?/g)).toHaveLength(1);
     fireEvent.keyDown(window,{code:'Digit0',key:'0',metaKey:true});
-    expect(document.querySelector('.chat-annotation-comment')?.textContent).toBe('Pourquoi ce seuil ?');
+    expect(document.querySelector('.user-bubble .margin-comment')?.textContent).toBe('Pourquoi ce seuil ?');
     expect(document.querySelector('.user-bubble')?.textContent).not.toContain('Commentaire :');
-    expect(document.querySelector('.user-bubble .user-file-attachment')).toBeNull();
+    expect(document.querySelectorAll('.user-bubble .margin-document')).toHaveLength(1);
   });
 
   it("distingue brouillon et envoi direct pour un surlignage sans supprimer le marquage", async () => {
@@ -1166,7 +1166,7 @@ describe("orchestration App — caractérisation", () => {
     expect(sent.prompt).not.toContain('Autre passage');
     expect(sent.prompt).not.toContain('Mon brouillon non envoyé');
     expect(composer.value).toBe('Mon brouillon non envoyé');
-    expect(screen.getByTitle('paper.pdf (p.2) : « Autre passage gardé en brouillon »')).toBeTruthy();
+    expect(document.querySelector('.composer .margin-draft')).toHaveTextContent('p. 2Autre passage gardé en brouillon');
     await push(sock, {type:'event', threadId:'thread-A', event:{kind:'user', text, meta:{messageId:sent.clientMessageId}}});
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/pdfannot') && init?.method === 'POST')).toHaveLength(0);
   });

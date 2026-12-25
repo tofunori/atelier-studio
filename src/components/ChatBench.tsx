@@ -17,6 +17,7 @@ import { choisirSpecialiste, type Specialiste } from "../lib/specialistes";
 import type { AgentEvent } from "../lib/ws";
 import type { ProviderInfo } from "../lib/providers";
 import type { DraftAttachment, QueuedTurn } from "../lib/chatDraftStore";
+import { fileAttachment, pastedTextAttachment } from "../lib/composerAttachments";
 import { arrivalAttachments } from "../lib/inbox";
 import type { LiveContext } from "../lib/liveContext";
 import { reduceHarnessEvents, materializeHarnessHistory } from "../lib/harnessEvents";
@@ -555,6 +556,44 @@ const WORD_ATTACHMENTS: typeof CONTEXTS_ATTACHMENTS = [
   { name: "Chapitre1_brouillon_revCK.docx", lines: null, kind: "file" as const,
     text: `${WORD_DOC} (p12) : « The albedo decline of 0.0021 per summer is consistent with earlier estimates. »\nCommentaire : (voir passage)` },
   { name: "albedo_trends.csv", lines: null, text: "ctx-1", kind: "file" as const },
+];
+
+// « La marge » (2026-12-25) : des notes sur deux documents, sept sur un seul,
+// des fichiers sans note, un passage de bulle, des lignes de code.
+const NOTES_DOC = "/Users/bench/Doctorat/Projet_de_these_ENV9301_2026-12-23.docx";
+const NOTES_PDF = "/Users/bench/Doctorat/Chapitre1_albedo_glaciers_feux_de_foret_2026-12-20.pdf";
+const passage = (path: string, where: string, quote: string, note: string) => `${path} (${where}) : « ${quote} »\nCommentaire : ${note || "(voir passage)"}`;
+const NOTES = [
+  passage(NOTES_DOC, "p307", "La neige fraîche réfléchit la plus grande part du rayonnement solaire", "Ajoute une référence ici."),
+  passage(NOTES_DOC, "p308", "Plus sombre, elle absorbe davantage d'énergie et la fonte s'accélère.", "Trop vite dit, nuance avec la poussière et le carbone."),
+  passage(NOTES_PDF, "p.4", "ses grains grossissent et la surface s'assombrit", "Le docx dit autre chose, aligne les deux."),
+];
+const SEPT_NOTES = [
+  ...NOTES.slice(0, 2),
+  passage(NOTES_DOC, "p309", "on compare des images prises au même endroit, à plusieurs dates, avant de retenir la pente", "Précise quel satellite."),
+  passage(NOTES_DOC, "p311-p312", "La poussière et le carbone noir accélèrent ce passage.\nLes étés de 2017 et de 2023 en sont les exemples les plus nets.", ""),
+  passage(NOTES_DOC, "p314", "0,0021 par été", "Par été ou par an?"),
+  passage(NOTES_DOC, "p320", "Les sept autres régions restent sous 0,65 W m⁻².", "Donne l'incertitude."),
+  passage(NOTES_DOC, "p322, bulle de Christophe", "à nuancer", "Je réponds quoi?"),
+];
+const NOTES_EVENTS = [
+  { kind: "user", text: ["Traite mes notes une par une.", ...NOTES].join("\n\n"), label: "Projet_de_these_ENV9301_2026-12-23.docx", ts: ts(300) },
+  { kind: "text", text: "La référence est ajoutée au paragraphe 307 et la phrase du 308 nuance la poussière et le carbone.", ts: ts(280) },
+  { kind: "user", text: SEPT_NOTES.join("\n\n"), ts: ts(240) },
+  { kind: "text", text: "Les sept notes sont traitées.", ts: ts(220) },
+  { kind: "user", text: "Est-ce que la figure 3 dit la même chose que le texte?", ts: ts(180),
+    files: [NOTES_DOC, NOTES_PDF, "/Users/bench/Doctorat/fig3_albedo.png"].map((path) => ({ name: path.split("/").pop()!, path, kind: "file" })),
+    liveContext: { path: NOTES_DOC, name: "Projet_de_these_ENV9301_2026-12-23.docx", paragraph: 308 } },
+  { kind: "text", text: "Oui, à une nuance près : le texte arrondit la pente.", ts: ts(160) },
+  { kind: "user", text: `${passage("/Users/bench/Doctorat/scripts/tendance.R", "p.L120-134", "fit <- lmer(albedo ~ year + (1 | glacier), data = panel, REML = TRUE)", "Pourquoi REML ici?")}`, ts: ts(120),
+    liveContext: { path: NOTES_PDF, name: NOTES_PDF.split("/").pop()!, page: 12 } },
+  { kind: "text", text: "Pour estimer la variance entre glaciers sans biais.", ts: ts(100) },
+  { kind: "user", text: "", files: [{ name: "notes.md", path: "/Users/bench/Doctorat/notes.md", kind: "file" }], ts: ts(60) },
+] as AgentEvent[];
+const NOTES_ATTACHMENTS: DraftAttachment[] = [
+  ...NOTES.map((text): DraftAttachment => ({ name: text.split(" (")[0].split("/").pop()!, path: text.split(" (")[0], lines: null, kind: "file", text })),
+  fileAttachment("/Users/bench/Doctorat/fig3_albedo.png"),
+  pastedTextAttachment("Collage 1", "a\nb\nc"),
 ];
 
 // Atelier partout (lot 1, 2026-11-14) : un fichier du Finder, une sélection
@@ -1259,6 +1298,7 @@ const STATES: Record<string, BenchState> = {
   error: { events: ERROR, workingSince: null, attachments: [], usage: null },
   contexts: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: CONTEXTS_ATTACHMENTS, usage: null },
   word: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: WORD_ATTACHMENTS, usage: null },
+  notes: { events: NOTES_EVENTS, workingSince: null, attachments: NOTES_ATTACHMENTS, usage: null },
   partout: { events: MARKDOWN.slice(0, 1), workingSince: null, attachments: PARTOUT_ATTACHMENTS, usage: null },
   annotes: { events: ANNOTES_EVENTS, workingSince: null, attachments: [], usage: null },
   proposer: { events: WORD_REPLY_EVENTS, workingSince: null, attachments: [], usage: null },

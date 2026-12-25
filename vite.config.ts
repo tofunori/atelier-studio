@@ -85,6 +85,11 @@ export default defineConfig(async () => ({
             || id.includes("/node_modules/scheduler/")
           ) return "react-vendor";
           if (id.includes("/node_modules/@legendapp/list/")) return "virtual-list";
+          // L'analyseur du Markdown (noyau de micromark), même traitement :
+          // chargé au démarrage, hors du budget d'entrée (2026-12-25 :
+          // l'entrée était à 1 Ko de son plafond). Ses extensions restent où
+          // elles sont : celle des formules se charge à la demande.
+          if (/\/node_modules\/micromark(?:-core-commonmark|-util-[a-z0-9-]+|-factory-[a-z-]+)?\//.test(id)) return "markdown-vendor";
           // highlight.js du chat (noyau + 18 langages de chat/md.tsx) : même
           // traitement que les autres vendors pour garder l'entrée sous son
           // budget. Seulement ce que md.tsx atteint : les autres langages de

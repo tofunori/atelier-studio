@@ -70,7 +70,7 @@ const sources = (selector: string) =>
 const attached = () => sources(".composer .context-pill-thumb img");
 /** Images montrées dans la conversation. */
 const pictures = () => sources(".messages .picture-thumb img");
-const files = () => [...document.querySelectorAll(".messages .file-card-title")].map((node) => node.textContent);
+const files = () => [...document.querySelectorAll(".messages .margin-document .margin-name")].map((node) => node.textContent);
 
 describe("envoyer aussitôt après avoir collé", () => {
   it("le message attend son image et part avec elle", async () => {
@@ -265,7 +265,7 @@ describe("rouvrir Atelier", () => {
       text: "compare", label: "notes.pdf", files: [{ name: "notes.pdf", path: "/projet/notes.pdf", kind: "file" }],
       imagePaths: ["/collees/1.png", "/collees/2.png"],
     });
-    await act(async () => { await import("./components/chat/ChatFileCards"); await flushMicrotasks(8); });
+    await settle(8);
     expect(pictures()).toEqual(["disque:/collees/1.png", "disque:/collees/2.png"]);
     expect(files()).toEqual(["notes.pdf"]);
   });

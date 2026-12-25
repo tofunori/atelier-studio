@@ -1,12 +1,12 @@
-// ContextShelf : rangée de contexte UNIFIÉE (plan 050 P2) — chaque pièce
-// jointe éphémère (citation, image, fichier, collage, capture…) est une
-// pilule fine du même gabarit que les pilules KB : une image s'agrandit, un
-// collage s'ouvre, des citations se groupent en popover, une référence Zotero
-// a son aperçu riche, chacune se retire.
+// ContextShelf : ce qui va partir avec le message. Les notes et les fichiers se
+// rangent dans la marge, par document (MarginNotes.tsx) ; le reste (image,
+// collage, capture, lien, dossier, référence Zotero) garde une pilule fine :
+// une image s'agrandit, un collage s'ouvre, des citations se groupent en
+// popover, chacune se retire.
 import { useState } from "react";
 import {
   CameraIcon, ChevronUpIcon, ClipboardIcon,
-  FileTextIcon, FileCode2Icon, FolderIcon, GlobeIcon, MessageSquareIcon, MessageSquareTextIcon, QuoteIcon, XIcon,
+  FileTextIcon, FolderIcon, GlobeIcon, MessageSquareTextIcon, QuoteIcon, XIcon,
 } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { PicturePill } from "../Pictures";
@@ -28,18 +28,14 @@ import {
   PopoverTrigger,
 } from "../shadcn/popover";
 import { citeLabel } from "./turnParts";
-import { useFileCards } from "../../lib/chatFileCards";
 import type { Mark } from "../../lib/annotations";
-import { annotationCards, type AnnotationCard } from "../../lib/annotationCards";
+import { draftDocuments } from "../../lib/marginNotes";
+import { DraftNotes } from "./MarginNotes";
 import { isPicture, resolveFromProject } from "../../lib/chatAttachments";
 import { pictureName } from "../../lib/pictures";
 import { Button, IconButton, RowButton } from "../ui";
 
 export type ShelfAttachment = import("../../lib/chatDraftStore").DraftAttachment;
-const isLatex = (attachment: ShelfAttachment) => !isPicture(attachment) && /\.tex$/i.test(attachment.name);
-const latexScope = (attachment: ShelfAttachment) => attachment.lines
-  ? `L. ${attachment.lines.replace(/^L\.?\s*/, "")}`
-  : t(attachment.kind === "file" ? "context.whole-file" : "context.excerpt");
 
 function kindGlyph(kind?: string) {
   switch (kind) {
@@ -70,68 +66,21 @@ export function ContextShelf(p: {
   /** « Tout retirer » en tête de la liste dépliée */
   onClearAnnotations?: () => void;
 }) {
-  const [latexPreview, setLatexPreview] = useState<ShelfAttachment | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
-
-  // Fichier joint par son chemin : le titre de l'article remplace le nom brut
-  // dès qu'il est connu (Zotero ou métadonnées du PDF, 2026-11-02).
-  const cardFor = useFileCards(p.attachments.flatMap((attachment) =>
-    attachment.kind === "file" && attachment.path ? [attachment.path] : []));
-  const shelfLabel = (attachment: ShelfAttachment, name: string) => {
-    // Une adresse n'a pas d'extension à retirer (« tc.copernicus.org »).
-    if (attachment.kind === "link") return name;
-    const title = attachment.kind === "file" ? cardFor(attachment.path)?.title : undefined;
-    if (!title) return citeLabel(name);
-    return title.length > 34 ? `${title.slice(0, 33)}…` : title;
-  };
 
   const annotations = p.annotations ?? [];
   if (p.attachments.length === 0 && annotations.length === 0) return null;
-  // Passages annotés depuis l'éditeur Word : une puce par passage (¶ et
-  // note, sinon le passage), le détail s'ouvre au clic (variante 2, 2026-11-12).
-  const wordNotes = p.attachments.flatMap((attachment, index) => {
-    if (isPicture(attachment) || !/\.docx$/i.test(attachment.name)) return [];
-    const { prompt, cards } = annotationCards(attachment.text);
-    return !prompt && cards.length === 1 ? [{ index, card: cards[0] as AnnotationCard }] : [];
-  });
-  const wordIndexes = new Set(wordNotes.map((note) => note.index));
+  const { documents, taken } = draftDocuments(p.attachments);
 
   const removeLabel = (name: string, suffix = "") =>
     `${t("action.remove")} ${name}${suffix}`;
 
   return (
     <div className="chips-row context-pills" aria-label={t("context.attachments")} data-pictures="">
-      {wordNotes.map(({ index, card }) => {
-        const quote = card.quote.replace(/\s+/g, " ").trim();
-        const key = `word-${index}`;
-        // Passage pris dans une bulle Word : « Bulle ¶ 12 » et l'icône de bulle.
-        const where = card.bubble ? t("chat.bubble-at", { loc: card.location }).trim() : card.location || card.name;
-        const Glyph = card.bubble ? MessageSquareIcon : FileTextIcon;
-        return (
-          <Popover key={key} open={openGroup === key} onOpenChange={(next) => setOpenGroup(next ? key : null)}>
-            <span className="chip context-pill word-pill" title={card.name}>
-              <PopoverTrigger
-                render={<RowButton className="context-pill-main" aria-label={`${card.name} ${where}`} />}
-              >
-                <Glyph className="context-pill-glyph" aria-hidden="true" />
-                <span className="chip-lines">{where}</span>
-                <span className="chip-label">{card.comment || quote}</span>
-              </PopoverTrigger>
-              <IconButton size="s" className="ghost" label={removeLabel(card.name, ` ${where}`)}
-                title={removeLabel(card.name, ` ${where}`)}
-                onClick={() => { setOpenGroup(null); p.onRemoveAttachment(index); }}>
-                <XIcon className="context-pill-glyph" />
-              </IconButton>
-            </span>
-            <PopoverContent className="word-pill-pop" side="top" align="start">
-              <span className="word-pill-quote">« {quote} »</span>
-              <span className={`word-pill-note${card.comment ? "" : " is-empty"}`}>
-                {card.comment || t("chat.annotation-no-note")}
-              </span>
-            </PopoverContent>
-          </Popover>
-        );
-      })}
+      {documents.length > 0 && (
+        <DraftNotes documents={documents} attachments={p.attachments}
+          onRemoveAttachment={p.onRemoveAttachment} onOpenPaste={p.onOpenPaste} />
+      )}
       {annotations.length > 0 && (() => {
         const count = annotations.length === 1
           ? t("chat.annotations-one") : t("chat.annotations-count", { n: annotations.length });
@@ -197,28 +146,10 @@ export function ContextShelf(p: {
         );
       })}
 
-      {p.attachments.map((attachment, index) => isLatex(attachment) ? (
-        <span key={`latex-${index}`} className="chip context-pill context-latex-pill">
-          <RowButton className="context-pill-main" aria-label={`${attachment.name} · ${latexScope(attachment)}`} aria-expanded={latexPreview === attachment}
-            onClick={() => setLatexPreview(latexPreview === attachment ? null : attachment)}>
-            <FileCode2Icon className="context-pill-glyph" />
-            <span className="chip-label">{attachment.name}</span><span className="chip-lines">{latexScope(attachment)}</span>
-          </RowButton>
-          <IconButton size="s" className="ghost" label={removeLabel(attachment.name, ` ${latexScope(attachment)}`)} title={t("context.remove-passage")}
-            onClick={() => { setLatexPreview(null); p.onRemoveAttachment(index); }}><XIcon className="context-pill-glyph" /></IconButton>
-        </span>
-      ) : null)}
-      {latexPreview && p.attachments.includes(latexPreview) && (
-        <div className="context-latex-preview">
-          <strong>{latexPreview.name} · {latexScope(latexPreview)}</strong>
-          <pre>{latexPreview.text}</pre>
-          <RowButton onClick={() => p.onOpenPaste({name:latexPreview.name, text:latexPreview.text})}>{t("context.open-preview")}</RowButton>
-        </div>
-      )}
       {(() => {
         const groups: { name: string; indexes: number[]; first: ShelfAttachment }[] = [];
         p.attachments.forEach((attachment, index) => {
-          if (isPicture(attachment) || isLatex(attachment) || wordIndexes.has(index)) return;
+          if (isPicture(attachment) || taken.has(index)) return;
           const group = groups.find((candidate) => candidate.name === attachment.name);
           if (group) group.indexes.push(index);
           else groups.push({ name: attachment.name, indexes: [index], first: attachment });
@@ -230,7 +161,7 @@ export function ContextShelf(p: {
           const pillBody = (
             <>
               {kindGlyph(grouped ? "quote" : attachment.kind)}
-              <span className="chip-label">{grouped ? citeLabel(group.name) : shelfLabel(attachment, group.name)}</span>
+              <span className="chip-label">{!grouped && attachment.kind === "link" ? group.name /* une adresse n'a pas d'extension à retirer */ : citeLabel(group.name)}</span>
               {grouped
                 ? <span className="context-pill-count">{group.indexes.length}</span>
                 : attachment.lines

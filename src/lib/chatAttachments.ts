@@ -21,8 +21,8 @@ function isPictureFile(attachment: DraftAttachment): boolean {
 }
 
 /** Pièce qui se montre en image. Un brouillon relu a perdu son aperçu : le
- *  fichier suffit. Une image prise avec « Joindre un fichier » reste une
- *  carte, qui porte déjà sa vignette. */
+ *  fichier suffit. Une image prise avec « Joindre un fichier » reste un
+ *  fichier : son nom suffit. */
 export function isPicture(attachment: DraftAttachment): boolean {
   return !attachment.card && (Boolean(attachment.imageUrl || attachment.notes?.length)
     || (attachment.kind !== "file" && isPictureFile(attachment)));

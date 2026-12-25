@@ -1,7 +1,7 @@
-// ContextShelf — rangée de contexte unifiée (plan 050 P2) : chaque pièce
-// jointe est une pilule fine (.chip.context-pill). Les comportements métier
-// restent couverts : aperçu (paste ET fichier), images ouvertes en grand,
-// citations groupées en popover, retrait unitaire.
+// ContextShelf : les notes et les fichiers se lisent dans la marge, une ligne
+// chacun (« La marge », 2026-12-25) ; les images, les collages et les
+// références gardent leur pilule fine (.chip.context-pill). Couvert ici :
+// ouverture, images en grand, citations groupées en popover, retrait unitaire.
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { ContextShelf, type ShelfAttachment } from "./ContextShelf";
@@ -25,22 +25,34 @@ function shelf(attachments: ShelfAttachment[], projectRoot?: string) {
   return { onRemoveAttachment, onOpenPaste, ...utils };
 }
 
+const marks = (root: Element) => [...root.querySelectorAll(".margin-draft .margin-mark")].map((mark) => mark.textContent);
+
 describe("ContextShelf en pilules unifiées", () => {
-  it("référence simple → pilule fine, clic = aperçu du contenu, retrait nommé", () => {
+  it("fichier joint sans note → son nom sur une ligne, clic = l'ouvrir, retrait nommé", () => {
     const { onRemoveAttachment, onOpenPaste, container } = shelf([
-      { name: "plot.png", lines: null, kind: "file", text: "Fichier du projet : /p/figs/plot.png" },
+      { name: "plot.csv", lines: null, kind: "file", path: "/p/figs/plot.csv", text: "Fichier du projet : /p/figs/plot.csv" },
     ]);
 
-    const pill = container.querySelector(".chip.context-pill")!;
-    expect(pill).toHaveTextContent("plot");
-    expect(pill.getAttribute("title")).toContain("/p/figs/plot.png");
-    // même gabarit que les pilules KB : pas de carte deux-lignes
-    expect(container.querySelector('[data-slot="attachment"]')).toBeNull();
+    const line = screen.getByRole("button", { name: "Ouvrir plot.csv" });
+    expect(line).toHaveTextContent(/^plot\.csv$/);
+    expect(line.getAttribute("title")).toBe("/p/figs/plot.csv");
+    expect(container.querySelector(".chip.context-pill")).toBeNull();
 
+    const opened = vi.fn();
+    window.addEventListener("chat-open-file", opened, { once: true });
+    fireEvent.click(line);
+    expect((opened.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ rel: "/p/figs/plot.csv" });
+    expect(onOpenPaste).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Retirer plot.csv" }));
+    expect(onRemoveAttachment).toHaveBeenCalledWith(0);
+  });
+
+  it("fichier dont on n'a que le texte (vieux brouillon) → clic = aperçu", () => {
+    const { onOpenPaste } = shelf([
+      { name: "plot.png", lines: null, kind: "file", text: "Fichier du projet : /p/figs/plot.png" },
+    ]);
     fireEvent.click(screen.getByRole("button", { name: "Ouvrir plot.png" }));
     expect(onOpenPaste).toHaveBeenCalledWith({ name: "plot.png", text: "Fichier du projet : /p/figs/plot.png" });
-    fireEvent.click(screen.getByRole("button", { name: "Retirer plot.png" }));
-    expect(onRemoveAttachment).toHaveBeenCalledWith(0);
   });
 
   it("texte collé → clic ouvre l'aperçu existant", () => {
@@ -213,30 +225,31 @@ describe("pilule d'annotations", () => {
   });
 });
 
-it("LaTeX garde deux passages du même fichier séparés et retire seulement le passage choisi", () => {
-  const {container, onRemoveAttachment} = shelf([
-    {name:"results_en.tex", lines:"45-49", text:"Premier passage"},
-    {name:"results_en.tex", lines:"82-91", text:"Second passage"},
+it("LaTeX : deux passages sous un seul nom, chacun s'ouvre et se retire à part", () => {
+  const { container, onRemoveAttachment } = shelf([
+    { name: "results_en.tex", lines: "45-49", text: "Premier passage" },
+    { name: "results_en.tex", lines: "82-91", text: "Second passage" },
   ]);
-  expect(container.querySelectorAll(".context-latex-pill")).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", {name:"results_en.tex · L. 82-91"}));
-  expect(screen.getByText("Second passage")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", {name:"Retirer results_en.tex L. 82-91"}));
+  expect(marks(container)).toEqual(["L45–49", "L82–91"]);
+  expect(screen.getAllByText("results_en.tex")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "results_en.tex L82–91" }));
+  const peek = document.querySelector(".margin-peek")!;
+  expect(peek).toHaveTextContent("Second passage");
+  expect(peek).toHaveTextContent("sans commentaire");
+  fireEvent.click(screen.getByRole("button", { name: "Retirer results_en.tex L82–91" }));
   expect(onRemoveAttachment.mock.calls).toEqual([[1]]);
 });
 
 // Retirer une pièce jointe ne laisse aucune trace dans la boîte de prompt :
 // la ligne « … retiré. Annuler » a été supprimée (Thierry 2026-09-11).
-it("LaTeX : retirer la pièce jointe ne laisse ni mention ni bouton Annuler", () => {
+it("retirer la pièce jointe ne laisse ni mention ni bouton Annuler", () => {
   const attachment: ShelfAttachment = {name:"methods.tex", lines:null, text:"contenu", kind:"file", path:"/repo/methods.tex"};
   const onRemoveAttachment = vi.fn();
   const {container, rerender} = render(<ContextShelf attachments={[attachment]} onOpenPaste={vi.fn()} onRemoveAttachment={onRemoveAttachment} />);
-  fireEvent.click(screen.getByRole("button", {name:"Retirer methods.tex Entier"}));
+  fireEvent.click(screen.getByRole("button", {name:"Retirer methods.tex"}));
   expect(onRemoveAttachment).toHaveBeenCalledWith(0);
   rerender(<ContextShelf attachments={[]} onOpenPaste={vi.fn()} onRemoveAttachment={onRemoveAttachment} />);
-  expect(screen.queryByText(/retiré/)).toBeNull();
-  expect(screen.queryByRole("button", {name:"Annuler"})).toBeNull();
-  expect(container.querySelector(".context-latex-undo")).toBeNull();
+  expect(container).toBeEmptyDOMElement();
 });
 
 it("le contexte vivant n'occupe plus la rangée : rien à montrer, rien de rendu", () => {
@@ -244,35 +257,45 @@ it("le contexte vivant n'occupe plus la rangée : rien à montrer, rien de rendu
   expect(container.querySelector(".context-pills")).toBeNull();
 });
 
-it("passages annotés dans Word → une puce par passage (¶ et note), détail au clic, retrait unitaire", () => {
+it("notes prises dans Word → le document une fois, une ligne par note, le passage entier au clic", () => {
   const doc = "/Documents/Thèse/Chapitre1 revCK.docx";
   const { onRemoveAttachment, container } = shelf([
     { name: "Chapitre1 revCK.docx", lines: null, kind: "file", path: doc, text: `${doc} (p12) : « 0.0021/summer »\nCommentaire : Par été ou par an ?` },
-    { name: "plot.png", lines: null, kind: "file", text: "Fichier du projet : /p/figs/plot.png" },
+    { name: "Collage 1", lines: "3", kind: "paste", text: "a\nb\nc" },
     { name: "Chapitre1 revCK.docx", lines: null, kind: "file", path: doc, text: `${doc} (p16) : « 72% of the total darkening »\nCommentaire : (voir passage)` },
   ]);
-  const pills = [...container.querySelectorAll(".word-pill")];
-  // La puce montre la note, sinon le passage ; pas d'en-tête ni de numéro.
-  expect(pills.map((pill) => pill.querySelector(".context-pill-main")!.textContent)).toEqual([
-    "¶ 12Par été ou par an ?",
-    "¶ 1672% of the total darkening",
+  expect(container.querySelectorAll(".margin-group")).toHaveLength(1);
+  // La note d'abord, son passage ensuite ; sans note, le passage seul.
+  expect([...container.querySelectorAll(".margin-draft")].map((row) => row.textContent)).toEqual([
+    "¶ 12Par été ou par an ?0.0021/summer…",
+    "¶ 1672% of the total darkening…",
   ]);
-  expect(container.querySelector(".word-notes, .anno-pill-num")).toBeNull();
-  // Les passages Word ne forment pas de pilule groupée en plus.
-  expect(container.querySelectorAll(".chip.context-pill:not(.word-pill)")).toHaveLength(1);
+  expect(container.querySelectorAll(".chip.context-pill")).toHaveLength(1);
+  expect(container.querySelector(".margin-sheet svg:not(.margin-remove svg)")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Chapitre1 revCK.docx ¶ 12" }));
-  expect(screen.getByText("« 0.0021/summer »")).toBeTruthy();
-  expect(document.querySelector(".word-pill-note")!.textContent).toBe("Par été ou par an ?");
+  expect(document.querySelector(".margin-peek .margin-passage")).toHaveTextContent("0.0021/summer");
+  expect(document.querySelector(".margin-peek .margin-comment")).toHaveTextContent("Par été ou par an ?");
   fireEvent.click(screen.getByRole("button", { name: "Retirer Chapitre1 revCK.docx ¶ 16" }));
   expect(onRemoveAttachment).toHaveBeenLastCalledWith(2);
+  onRemoveAttachment.mockClear();
+  // Le ✕ du document emporte toutes ses notes, de la dernière à la première.
+  fireEvent.click(screen.getByRole("button", { name: "Retirer Chapitre1 revCK.docx" }));
+  expect(onRemoveAttachment.mock.calls).toEqual([[2], [0]]);
 });
 
-it("passage pris dans une bulle Word → puce « Bulle ¶ n » avec l'icône de bulle", () => {
+it("au-delà de quatre notes, trois se montrent et le reste attend", () => {
+  const doc = "/p/revCK.docx";
+  const { container } = shelf(Array.from({ length: 6 }, (_, i) => (
+    { name: "revCK.docx", lines: null, kind: "file" as const, path: doc, text: `${doc} (p${i + 1}) : « passage ${i} »\nCommentaire : note ${i}` })));
+  expect(marks(container)).toEqual(["¶ 1", "¶ 2", "¶ 3"]);
+  fireEvent.click(screen.getByRole("button", { name: "3 autres notes" }));
+  expect(marks(container)).toHaveLength(6);
+});
+
+it("passage pris dans une bulle Word → la ligne dit de qui elle vient", () => {
   const doc = "/Documents/GEO1063/TP6.docx";
   const { container } = shelf([
     { name: "TP6.docx", lines: null, kind: "file", path: doc, text: `${doc} (p12, bulle de Thierry) : « le schéma est celui de l'exemple »\nCommentaire : Compare avec l'énoncé` },
   ]);
-  const pill = container.querySelector(".word-pill .context-pill-main")!;
-  expect(pill.textContent).toBe("Bulle ¶ 12Compare avec l'énoncé");
-  expect(pill.querySelector(".lucide-message-square")).toBeTruthy();
+  expect(container.querySelector(".margin-draft")).toHaveTextContent("¶ 12Compare avec l'énoncéBulle de Thierry…le schéma est celui de l'exemple…");
 });
