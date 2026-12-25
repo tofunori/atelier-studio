@@ -434,7 +434,7 @@ async function main(){
     const box = document.createElement("div"); box.className = "pdf-load-err"; box.setAttribute("role", "alert");
     const title = document.createElement("p"); title.className = "t"; title.textContent = "Impossible d’ouvrir ce PDF";
     const detail = document.createElement("p"); detail.className = "d";  // textContent = XSS-safe
-    detail.textContent = (rel ? rel.split("/").pop() + " · " : "") + String((e && e.message) || e);
+    detail.textContent = (rel ? rel.split("/").pop() + " · " : "") + window.AtelierPdfRuntime.reason(e);
     box.append(title, detail); p.replaceChildren(box);
     return;
   }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 await import('../../assets/pdf_runtime.js');
 await import('../../assets/pdf_passage.js');
-const {createScheduler, createDocumentCache, createDocumentLoader} = globalThis.AtelierPdfRuntime;
+const {createScheduler, createDocumentCache, createDocumentLoader, reason} = globalThis.AtelierPdfRuntime;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => {resolve=yes; reject=no;}); return {promise, resolve, reject}; };
 
@@ -104,4 +104,13 @@ test('cached search preserves all accent, split-word and repeated-match ranges',
   assert.deepEqual(p.findAllInIndex(index,'precipitation'),[{start:2,end:3}]);
   assert.deepEqual(p.findPassageInIndex(index,'resultats albedo albedo'),{start:0,end:1});
   assert.equal(p.findPassageInIndex(index,'missing'),null);
+});
+
+test('un PDF qui ne s’ouvre pas dit pourquoi en français ; une erreur inconnue garde ses mots', () => {
+  const error = (name: string, message: string, more = {}) => Object.assign(new Error(message), {name}, more);
+  assert.match(reason(error('InvalidPDFException', 'Invalid Root reference.')), /abîmé ou incomplet/);
+  assert.match(reason(error('PasswordException', 'No password given')), /mot de passe/);
+  assert.match(reason(error('ResponseException', 'Unexpected server response (404)…', {status: 404, missing: true})), /plus à cet endroit/);
+  assert.equal(reason(error('ResponseException', 'Unexpected server response (500)', {status: 500, missing: false})), 'Unexpected server response (500)');
+  assert.equal(reason(null), 'null');
 });
