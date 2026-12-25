@@ -87,17 +87,19 @@ const ORDERS: Record<SortBy, (a: LibraryItem, b: LibraryItem) => number> = {
 export const sortItems = (items: readonly LibraryItem[], sort: SortBy): LibraryItem[] => [...items].sort(ORDERS[sort]);
 
 // ---- les filtres -------------------------------------------------------------
-export type Filter = "unread" | "annotated" | "pdf" | "noPdf" | `tag:${string}`;
+/** `sought` : celles dont on a cherché le PDF, et qui n'en ont pas encore. */
+export type Filter = "unread" | "annotated" | "pdf" | "noPdf" | "sought" | `tag:${string}`;
 export type Filters = ReadonlySet<Filter>;
 export const NO_FILTER: Filters = new Set();
 
-const OPPOSITE: Partial<Record<Filter, Filter>> = { pdf: "noPdf", noPdf: "pdf" };
+/** De ces filtres, un seul à la fois. */
+const ABOUT_PDF: readonly Filter[] = ["pdf", "noPdf", "sought"];
 
 export function toggleFilter(filters: Filters, filter: Filter): Filters {
   const next = new Set(filters);
   if (!next.delete(filter)) {
+    if (ABOUT_PDF.includes(filter)) for (const other of ABOUT_PDF) next.delete(other);
     next.add(filter);
-    next.delete(OPPOSITE[filter]!);
   }
   return next;
 }
@@ -107,7 +109,7 @@ export function passes(item: LibraryItem, filters: Filters): boolean {
     if (filter === "unread" ? item.read
       : filter === "annotated" ? !item.annots
       : filter === "pdf" ? !item.pdf
-      : filter === "noPdf" ? item.pdf
+      : filter === "noPdf" || filter === "sought" ? item.pdf
       : ![item.tags, item.autoTags].some((tags) => tags?.includes(filter.slice(4)))) return false;
   }
   return true;

@@ -228,10 +228,74 @@
 
 /* ---- le pied -------------------------------------------------------------------- */
 .biblio-left .doc-foot { padding: 0 var(--sp-5); }
-.biblio-foot-acts { flex: none; display: flex; gap: var(--sp-2); margin-right: calc(-1 * var(--sp-1)); }
+/* Trop étroit : les derniers gestes passent sous le pied ; le menu d'une rangée les a tous. */
+.biblio-foot-acts {
+  min-width: 0;
+  height: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-right: calc(-1 * var(--sp-1));
+  overflow: hidden;
+}
+
+.biblio-left .doc-where[role="status"] { flex: none; }
 .biblio-foot-acts:empty { display: none; }
 .biblio-foot-acts button { color: var(--text-secondary); font-size: inherit; }
 .biblio-foot-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.biblio-surface .biblio-foot-bare { margin: 0 calc(-1 * var(--sp-1)); color: var(--text-secondary); vertical-align: middle; }
+
+/* ---- les PDF qui manquent -------------------------------------------------------- */
+.biblio-pdfs {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-5);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-m);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+
+.biblio-pdfs p { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: var(--sp-2); margin: 0; color: var(--text-muted); }
+.biblio-pdfs b { color: var(--text-primary); font-weight: 500; }
+
+.biblio-pdfs-bar {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  border: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+}
+
+.biblio-pdfs-bar::-webkit-progress-bar { background: transparent; }
+.biblio-pdfs-bar::-webkit-progress-value { background: var(--text-secondary); transition: width var(--motion-standard) var(--ease-out); }
+
+.biblio-steps {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding-left: var(--sp-5);
+  color: var(--text-secondary);
+  font-size: var(--fs-m);
+  line-height: 1.5;
+}
+
+.biblio-steps li::marker { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+.biblio-rail-what { margin-left: auto; padding-right: var(--sp-3); font-weight: 400; }
+.biblio-row .biblio-doi { width: fit-content; margin-top: 2px; }
+.biblio-doi.is-none { text-decoration: none; }
 
 /* ---- la fiche --------------------------------------------------------------------- */
 .biblio-information {

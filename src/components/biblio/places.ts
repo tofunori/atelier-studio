@@ -19,12 +19,16 @@ export type Folder = {
   /** Ses articles et ceux de ses sous-collections. */
   ids: Set<number>;
   read: number;
+  /** Sans PDF. */
+  bare: number;
   /** Suivie comme plan de lecture, ou étape d'un plan. */
   plan: boolean;
 };
 
 export type Places = {
   views: Record<View, number>;
+  /** Ce que chaque vue compte de références sans PDF. */
+  bare: Record<View, number>;
   collections: Folder[];
   groups: Folder[];
   byPlace: Map<Place, Folder>;
@@ -41,7 +45,7 @@ export function isReading({ at, read }: LibraryItem, now = Date.now()): boolean 
 export function buildPlaces({ items, collections, libraries }: Pick<LibraryState, "items" | "collections" | "libraries">): Places {
   const byPlace = new Map<Place, Folder>();
   const add = (place: Place, name: string, collection?: LibraryCollection) => {
-    const folder: Folder = { place, name, collection, children: [], ids: new Set(), read: 0, plan: collection?.followed === true };
+    const folder: Folder = { place, name, collection, children: [], ids: new Set(), read: 0, bare: 0, plan: collection?.followed === true };
     byPlace.set(place, folder);
     return folder;
   };
@@ -59,15 +63,20 @@ export function buildPlaces({ items, collections, libraries }: Pick<LibraryState
   }
 
   const views: Places["views"] = { all: items.length, reading: 0, annotated: 0, fav: 0 };
+  const bare: Places["bare"] = { all: 0, reading: 0, annotated: 0, fav: 0 };
   for (const item of items) {
-    if (isReading(item)) views.reading++;
-    if (item.annots) views.annotated++;
-    if (item.fav) views.fav++;
+    const seen: View[] = [];
+    if (isReading(item)) seen.push("reading");
+    if (item.annots) seen.push("annotated");
+    if (item.fav) seen.push("fav");
+    for (const view of seen) views[view]++;
+    if (!item.pdf) for (const view of ["all", ...seen] as const) bare[view]++;
     const inside: Place[] = [`library:${item.library}`, ...(item.collections ?? []).map((id): Place => `collection:${id}`)];
     for (const place of inside) {
       for (let folder = byPlace.get(place); folder && !folder.ids.has(item.id); folder = folder.parent) {
         folder.ids.add(item.id);
         if (item.read) folder.read++;
+        if (!item.pdf) folder.bare++;
       }
     }
   }
@@ -80,7 +89,7 @@ export function buildPlaces({ items, collections, libraries }: Pick<LibraryState
   };
   settle(roots, false);
   settle(groups, false);
-  return { views, collections: roots, groups, byPlace };
+  return { views, bare, collections: roots, groups, byPlace };
 }
 
 /** « Albédo et énergie », « Modèles d'albédo » : de la plus haute à celle-ci. */

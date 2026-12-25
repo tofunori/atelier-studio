@@ -14,7 +14,10 @@ import { BiblioPlaceMenu, BiblioRail, useRail, useUnfolded } from "./biblio/Bibl
 import { BiblioReaders } from "./biblio/BiblioReaders";
 import { BiblioTabs } from "./biblio/BiblioTabs";
 import type { BiblioActions } from "./biblio/menu";
-import type { Folder, Place } from "./biblio/places";
+import { BiblioPdfs } from "./biblio/BiblioPdfs";
+import { findPdfs, usePdfSearch, type How } from "./biblio/pdfSearch";
+import { PdfsSetup } from "./biblio/PdfsSetup";
+import { itemsOf, type Folder, type Place } from "./biblio/places";
 import type { ItemRow } from "./biblio/rows";
 import { click, only } from "./biblio/selection";
 import { connectLibrary, followCollection, markItems, useLibrary } from "./biblio/store";
@@ -44,7 +47,9 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const s = strings();
   useEffect(() => connectLibrary(ws), [ws]);
   const library = useLibrary();
-  const view = useView(library);
+  const search = usePdfSearch();
+  const seeking = search?.state === "running";
+  const view = useView(library, search);
   const picked = useSelection(view.itemRows, library.items);
   const [{ tabs, active }, dispatch] = useBiblioTabs();
   const unfolded = useUnfolded();
@@ -52,9 +57,12 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const pin = usePinToKb(ws);
   const rail = useRail();
   const [infoOpen, setInfoOpen] = useState(false);
+  /** Ce qu'on cherchera une fois l'extension posée dans Zotero. */
+  const [setup, setSetup] = useState<{ items: readonly LibraryItem[]; place: Place } | null>(null);
+  if (setup && seeking) setSetup(null);
 
   const surface = useRef<HTMLDivElement>(null);
-  const search = useRef<HTMLInputElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const list = useRef<ListHandle>(null);
 
   // L'article dont on parle : celui qu'on lit, sinon celui qu'on a choisi.
@@ -84,6 +92,13 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     showList();
   }
 
+  /** Les cherche, et montre ce qui reste à trouver, là d'où elles viennent. */
+  const seek = (items: readonly LibraryItem[], place: Place = view.place, how?: How) => void findPdfs(items, place, how).then((error) => {
+    if (error === "extension") return setSetup({ items, place });
+    if (error) return void showError(s.findFailed);
+    view.only("sought", place);
+    showList();
+  });
   const actions: BiblioActions = {
     open: (one) => (one.pdf ? read(one) : actions.showInfo(one)),
     showInfo: (one) => {
@@ -94,6 +109,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
       if (!ok) void showError(kind === "fav" ? s.favFailed : s.readFailed);
     }),
     pin,
+    findPdfs: (items) => seek(items),
     reveal: (one) => void openUrl(zoteroLink(one, library.libraries)).catch(() => {}),
   };
   const follow = (folder: Folder) => void followCollection(folder.collection!, !folder.collection!.followed).then((ok) => {
@@ -127,10 +143,11 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     setInfoOpen(!info);
   };
   const onKeyDown = useKeyboard({
-    surface, search, list, visible, reading: !!active, view, picked, actions, onLibrary: toLibrary,
+    surface, search: searchField, list, visible, reading: !!active, view, picked, actions, onLibrary: toLibrary,
     info: { open: info, covers, toggle: toggleInfo },
   });
-  const lieu = { places: view.places, place: view.place, unfolded };
+  const bare = view.filters.has("noPdf") || view.filters.has("sought");
+  const lieu = { places: view.places, place: view.place, bare, unfolded };
 
   return (
     <div ref={surface} className="biblio-surface" data-rail={rail.shown ? undefined : "off"} data-info={info ? "" : undefined} onKeyDown={onKeyDown}>
@@ -142,16 +159,18 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
               <IconButton label={s.toggleRail} title={s.toggleRail} aria-pressed={rail.shown} onClick={rail.toggle}><SidebarIcon /></IconButton>
             </span>
             <BiblioPlaceMenu {...lieu} onPlace={view.goTo} name={placeName(view)} />
-            <BiblioSearch view={view} inputRef={search} />
+            <BiblioSearch view={view} inputRef={searchField} />
             <BiblioTools view={view} adding={adding} onAdd={add} info={{ open: info, disabled: !item && !view.itemRows.length, onToggle: toggleInfo }} />
           </SurfaceBar>
           <div className="biblio-main">
-            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} />
+            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onFind={(folder) => seek(itemsOf(view.places, folder.place, library.items), folder.place)} />
             <div className="biblio-left">
+              <BiblioPdfs view={view} search={search} onFind={seek} />
               {view.rows.length > 0 ? (
                 <BiblioList
                   handle={list}
                   view={view}
+                  search={search}
                   selected={picked.lit}
                   cursor={picked.selection.cursor}
                   actions={actions}
@@ -165,7 +184,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
                   <BiblioNothing library={library} view={view} adding={adding} onAdd={add} />
                 </div>
               )}
-              <BiblioFoot library={library} view={view} chosen={chosen} note={note} actions={actions} galleryUrl={galleryUrl} onFollow={follow} />
+              <BiblioFoot library={library} view={view} chosen={chosen} note={note} actions={actions} galleryUrl={galleryUrl} seeking={seeking} onFollow={follow} />
             </div>
           </div>
         </section>
@@ -188,6 +207,13 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
           />
         )}
       </div>
+      {setup && (
+        <PdfsSetup
+          count={setup.items.filter((one) => !one.pdf).length}
+          onHow={(how) => seek(setup.items, setup.place, how)}
+          onClose={() => setSetup(null)}
+        />
+      )}
     </div>
   );
 }

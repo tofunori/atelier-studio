@@ -9,6 +9,7 @@ import { RowButton } from "../ui/RowButton";
 import { strings } from "./biblioModel";
 import { Inline, Marked, plainText } from "./Inline";
 import { markStyle } from "./markColor";
+import type { PdfSearch } from "./pdfSearch";
 import type { ItemRow } from "./rows";
 import type { LibraryItem } from "./types";
 
@@ -20,8 +21,15 @@ function byline({ authors, source }: Pick<LibraryItem, "authors" | "source">): s
   return source ? `${who} · ${source}` : who;
 }
 
-function Marks({ item, next, reading }: { item: LibraryItem; next?: boolean; reading: boolean }) {
+/** Où en est cette référence dans la recherche des PDF. */
+function soughtMark({ id }: LibraryItem, { state, current, missed }: PdfSearch): string {
   const s = strings();
+  return missed.has(id) ? s.missed : state !== "running" ? s.noPdf : current === id ? s.seekingThis : s.waiting;
+}
+
+function Marks({ item, next, reading, sought }: { item: LibraryItem; next?: boolean; reading: boolean; sought: PdfSearch | null }) {
+  const s = strings();
+  if (sought) return <span className="biblio-marks">{soughtMark(item, sought)}</span>;
   if (item.retracted) return <span className="biblio-marks is-retracted">{s.retracted}</span>;
   if (reading && item.at) return <span className="biblio-marks">{s.page(item.at.page, item.at.pages)}</span>;
   return (
@@ -35,11 +43,13 @@ function Marks({ item, next, reading }: { item: LibraryItem; next?: boolean; rea
   );
 }
 
-export const BiblioRow = memo(function BiblioRow({ row, words, reading, selected, joined, cursor, live, position, total }: {
+export const BiblioRow = memo(function BiblioRow({ row, words, reading, sought, selected, joined, cursor, live, position, total }: {
   row: ItemRow;
   words: readonly string[];
   /** Le lieu « En lecture » : la page remplace les marques. */
   reading: boolean;
+  /** La liste des PDF cherchés : où en est chacun, et son DOI. */
+  sought: PdfSearch | null;
   selected: boolean;
   /** Choisie comme sa voisine du dessus, du dessous : un seul fond. */
   joined?: string;
@@ -78,8 +88,11 @@ export const BiblioRow = memo(function BiblioRow({ row, words, reading, selected
             <IconButton size="s" label={s.cite} title={s.cite} aria-haspopup="menu" data-act="cite"><QuoteIcon /></IconButton>
             <IconButton size="s" label={s.actions} title={s.actions} aria-haspopup="menu" data-act="all"><EllipsisIcon /></IconButton>
           </span>
-        ) : <Marks item={item} next={row.next} reading={reading} />}
+        ) : <Marks item={item} next={row.next} reading={reading} sought={sought} />}
       </div>
+      {sought && (item.doi
+        ? <RowButton className="biblio-doi" title={s.openDoi} data-doi={item.doi} tabIndex={-1}>{item.doi}</RowButton>
+        : <span className="biblio-doi is-none">{s.noDoi}</span>)}
       {hits?.map((hit, i) => (
         <RowButton key={i} className="biblio-excerpt" data-hit={i} tabIndex={-1}>
           <span className={hit.page ? "biblio-quote" : undefined} style={hit.page ? markStyle(hit.color) : undefined}><Marked parts={hit.parts} /></span>
