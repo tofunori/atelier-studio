@@ -175,15 +175,19 @@ export function createSelectionActions(host: HTMLElement, options: {
     button.onmousedown=e=>e.preventDefault();button.onclick=e=>{e.stopPropagation();action();};host.appendChild(button);return button;
   };
   /** Un volet de la capsule (teintes, « ⋯ ») : ouvert au clic, fermé par Échap,
-   *  un choix ou la perte du clavier ; toujours entier dans la fenêtre. */
+   *  un choix ou la perte du clavier ; toujours entier dans la fenêtre. Il naît
+   *  dessous, ou au-dessus quand la capsule est elle-même au-dessus du passage
+   *  (`data-side="top"`, posé par qui la place) : jamais sur ce qu'on a choisi. */
   const flyout=(group:HTMLElement,toggle:HTMLButtonElement,panel:HTMLElement)=>{
     // Le clavier peut être resté dans le texte (Safari ne le donne pas à un
     // bouton cliqué) : ouvert, le volet écoute toute la page.
+    let byKeys=false;
     const away=(event:Event)=>{if(!group.contains(event.target as Node))close();};
     const escape=(event:KeyboardEvent)=>{
       if(event.key!=="Escape")return;
       event.preventDefault();event.stopPropagation();
-      if(group.contains(doc.activeElement))toggle.focus();
+      const active=doc.activeElement as HTMLElement;
+      if(group.contains(active)){if(byKeys)toggle.focus();else active.blur();}   // le clavier revient d'où il venait
       close();
     };
     const close=()=>{
@@ -194,14 +198,15 @@ export function createSelectionActions(host: HTMLElement, options: {
     toggle.onclick=event=>{
       event.stopPropagation();
       if(!panel.hidden){close();return;}
+      byKeys=event.detail===0;
       panel.hidden=false;toggle.setAttribute("aria-expanded","true");
       doc.addEventListener("pointerdown",away,true);doc.addEventListener("keydown",escape,true);
       panel.style.top="";panel.style.bottom="";panel.style.translate="0px 0";
-      const rect=panel.getBoundingClientRect(), width=doc.documentElement.clientWidth;
+      const rect=panel.getBoundingClientRect(), width=doc.documentElement.clientWidth, height=doc.defaultView?.innerHeight || Infinity;
+      const under=rect.bottom<=height-8, over=group.getBoundingClientRect().top-rect.height-8>=8;
       panel.style.translate=`${Math.max(0,8-rect.left)-Math.max(0,rect.right-width+8)}px 0`;
-      if(rect.top<8){panel.style.bottom="auto";panel.style.top="calc(100% + 8px)";}
-      else if(rect.bottom>(doc.defaultView?.innerHeight || Infinity)-8){panel.style.top="auto";panel.style.bottom="calc(100% + 8px)";}
-      if(event.detail===0)panel.querySelector("button")?.focus();
+      if(over&&(!under||toggle.closest<HTMLElement>("[data-side]")?.dataset.side==="top")){panel.style.top="auto";panel.style.bottom="calc(100% + 8px)";}
+      if(byKeys)panel.querySelector("button")?.focus();
     };
     group.addEventListener("keydown",event=>{
       if(panel.hidden)return;

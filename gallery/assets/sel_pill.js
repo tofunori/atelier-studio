@@ -8,13 +8,14 @@
    L'hôte garde ce qui lui est propre : capture de la sélection, payload
    (rel/page/text), nettoyage à l'annulation, positionnement spécifique.
 
-   API : SelPill.attach({pill, menu, getQuote, onSent?, onCancel?, embedExtras?})
+   API : SelPill.attach({pill, menu, getQuote, onSent?, onCancel?, embedExtras?, under?})
      pill        élément pilule (textarea + .go, et si présents .del/.tgt/.nb)
      menu        élément menu du picker de cible (peut être null : picker inactif)
      getQuote()  → {rel, page, text} ou null (rien à envoyer)
      onSent(j)   après un envoi réussi (nettoyer marques/surlignage hôte)
      onCancel()  après annulation (nettoyer sélection hôte + /selinfo)
      embedExtras(go)  mode embarqué : boutons supplémentaires à côté de .go
+     under       px gardés sous la pilule pour ce qu'elle ouvre dessous
      onState(état, message?)  envoi en cours / réussi / échoué / repos, pour
                  l'hôte qui masque .go et montre son propre bouton
    → {send, cancel, hide, placeAt(rect), move(rect), renewSelection(), ta, go, embedded}
@@ -85,7 +86,11 @@ function installSelPillApi() {
       const w = pill.offsetWidth, h = pill.offsetHeight;
       const x = Math.min(Math.max(8, rect.left + rect.width / 2 - w / 2), innerWidth - w - 8);
       let y = rect.bottom + 10;
-      if (y + h > innerHeight - 8) y = rect.top - h - 10;
+      // `under` : la place de ce que la capsule ouvre dessous ; à défaut, tout passe au-dessus du passage
+      const fits = (under        ) => y + h + under <= innerHeight - 8;
+      const above = !fits(opts.under || 0) && (rect.top - h - 10 >= 8 || !fits(0));
+      if (above) y = rect.top - h - 10;
+      pill.dataset.side = above ? "top" : "bottom";
       pill.style.left = x + "px"; pill.style.top = Math.max(8, y) + "px";
     }
     function cancel(){

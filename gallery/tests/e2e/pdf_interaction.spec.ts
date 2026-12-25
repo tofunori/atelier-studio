@@ -68,7 +68,9 @@ for (const activation of ['pointer', 'accessible']) test(`PDF palette takes focu
   expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
   await page.keyboard.press('Escape');
   await expect(palette).toHaveAttribute('aria-expanded', 'false');
-  await expect(palette).toBeFocused();
+  // le clavier revient d'où il venait : la page après un clic, le bouton sinon
+  await expect(activation === 'pointer' ? reader.locator('body') : palette).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
   expect(await reader.locator('body').evaluate(() => hlText())).toBe(selected);
   expect(await reader.locator('.pdf-current-color').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(color);
   await expect(reader.locator('#selPill')).toBeVisible();

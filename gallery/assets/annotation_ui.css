@@ -15,7 +15,7 @@
 .atelier-selection .atelier-highlight-actions>.atelier-capsule:not(.atelier-color-toggle)::after{content:"";position:absolute;bottom:4px;left:8px;right:8px;height:2px;border-radius:999px;background:var(--annotation-color)}
 .atelier-selection .atelier-color-toggle{width:16px}
 .atelier-selection .atelier-color-toggle svg{width:12px;height:12px}
-.atelier-selection .atelier-color-palette{position:absolute;z-index:5;right:0;bottom:calc(100% + 8px);display:flex;gap:4px;padding:4px;border:0;border-radius:10px;background:var(--selection-surface);box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px #0004))}
+.atelier-selection .atelier-color-palette{position:absolute;z-index:5;right:0;top:calc(100% + 8px);display:flex;gap:4px;padding:4px;border:0;border-radius:10px;background:var(--selection-surface);box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px #0004))}
 .atelier-selection .atelier-color-palette[hidden]{display:none}
 /* « ⋯ » : le menu commun, sans bordure, rangées de 28 px. */
 .atelier-selection .atelier-more-menu{position:absolute;z-index:5;right:0;top:calc(100% + 8px);display:flex;flex-direction:column;min-width:176px;padding:4px;border:0;border-radius:10px;background:var(--selection-surface);box-shadow:var(--elevation-overlay,var(--elev,0 4px 16px #0004))}

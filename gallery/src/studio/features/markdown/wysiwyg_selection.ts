@@ -183,8 +183,9 @@ export function createMarkdownWysiwygSelection(
     const width = element.offsetWidth;
     const height = element.offsetHeight;
     element.style.left = `${Math.max(8, Math.min(win.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2))}px`;
-    const below = rect.bottom + 8;
-    element.style.top = `${below + height < win.innerHeight - 8 ? below : Math.max(8, rect.top - height - 8)}px`;
+    const below = rect.bottom + 8, fits = below + height < win.innerHeight - 8;
+    element.style.top = `${fits ? below : Math.max(8, rect.top - height - 8)}px`;
+    element.dataset.side = fits ? "bottom" : "top";
   };
   /** Le passage reste allumé pendant qu'on écrit sa note : la sélection du
    *  navigateur s'éteint dès que le champ prend le clavier. */

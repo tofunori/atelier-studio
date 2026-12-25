@@ -1616,3 +1616,10 @@ Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`, `pdf_copy.spec.ts
 - **Une annotation remise sort de `KNOWN_IDS` et de `STORE_CANON`** : connue du lecteur et absente du store, la fusion la croirait retirée ailleurs.
 
 Pour vérifier : `pdf_undo.test.mts`, `pdf_undo.spec.ts`.
+
+## Lecteur PDF : des menus à leur place (2026-12-25)
+- **Un menu de la barre passe par `dropUnder(menu, bouton)`** : tous naissaient au bord gauche de la barre, donc au même endroit. Hauteur bornée à la fenêtre : en étroit, « ⋯ » porte aussi les outils et dépassait l'écran.
+- **La capsule dit de quel côté du passage elle est** (`data-side`, posé par `sel_pill.ts` et par les éditeurs) : ses volets s'ouvrent dessous, ou au-dessus quand elle est au-dessus du passage. `under` garde leur place : sans lui, une capsule juste au-dessus du pied rouvrait ses couleurs sur le passage.
+- **Échap : `escapeCloses`**, en capture et avec `stopImmediatePropagation`. Sinon la même touche ferme le menu, efface le passage et pose l'outil. Le bouton cliqué rend le clavier : focalisé, il prendrait Espace au défilement. Ouvert au clavier, le menu le rend à son bouton.
+
+Pour vérifier : `pdf_menus.spec.ts`.

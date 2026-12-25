@@ -1370,7 +1370,7 @@ btn.onclick = async () => {
 const selPill = (document.getElementById("selPill") as HTMLDivElement);
 const selTa = selPill.querySelector<HTMLTextAreaElement>("textarea");
 const selApi = SelPill.attach({
-  pill: selPill,
+  pill: selPill, under: 72,   // ses couleurs (36 px et 8 d'écart) et le pied (28)
   menu: (document.getElementById("tgMenu") as HTMLDivElement),
   getQuote(){ const text = hlText(); return text ? {rel, page: selPage, text} : null; },
   embedExtras(go){
@@ -3438,6 +3438,18 @@ function addHighlightFromReadingSel(kind, color){
 let LAST_COLOR = HL_COLORS[0];
 let markKind = "hl";
 let eraseMark = false;
+/** Échap ferme ce menu avant tout le reste (le passage choisi, l'outil), et rend
+ *  le clavier à la page ; ou à son bouton, si c'est le clavier qui l'a ouvert. */
+function escapeCloses(button: HTMLElement, isOpen: () => boolean, close: () => void){
+  let byKeys = false;
+  button.addEventListener("click", e => { byKeys = e.detail === 0; });
+  document.addEventListener("keydown", e => {
+    if(e.key !== "Escape" || !isOpen()) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    close();
+    if(byKeys) button.focus(); else (document.activeElement as HTMLElement)?.blur();
+  }, true);
+}
 // Outil à POSER (barre complétée, 2026-09-28) : note, zone de texte, tampon,
 // zone capturée. Un clic sur la page = une pose, puis retour à la lecture ;
 // seule la gomme reste active jusqu'à Échap (on efface souvent en série).
@@ -3516,11 +3528,19 @@ const markTools = (function(){
   colorToggle.title = "Couleur du surlignage (1–6)"; colorToggle.setAttribute("aria-label", "Couleur du surlignage");
   colorToggle.setAttribute("aria-expanded", "false"); colorToggle.setAttribute("aria-controls", "pdf-color-palette");
   colorToggle.innerHTML = '<span class="pdf-current-color"></span>';
-  const setPalette = (open) => { bar.classList.toggle("palette-open", open); colorToggle.setAttribute("aria-expanded", String(open)); if(open) setStampMenu(false); };
+  const setPalette = (open) => {
+    bar.classList.toggle("palette-open", open); colorToggle.setAttribute("aria-expanded", String(open));
+    if(open){ setStampMenu(false); dropUnder(palette, colorToggle); }
+  };
+  /** Un menu de la barre naît sous son bouton, sans sortir de la fenêtre. */
+  const dropUnder = (menu: HTMLElement, button: HTMLElement) => {
+    const at = button.getBoundingClientRect().left, room = document.documentElement.clientWidth - 8 - menu.offsetWidth;
+    menu.style.left = Math.max(8, Math.min(at, room)) - bar.getBoundingClientRect().left + "px";
+  };
   colorToggle.onclick = () => {
     // Pointer and accessibility activation must move keyboard handling into the
     // reader iframe, while mousedown still preserves the selected PDF text.
-    // WebKit ne donne pas le focus au clic : Échap doit pouvoir y revenir.
+    // WebKit ne donne pas le focus au clic.
     // Pas d'anneau de focus pour un clic de souris.
     colorToggle.focus({preventScroll:true, focusVisible:false} as FocusOptions);
     setPalette(!bar.classList.contains("palette-open"));
@@ -3570,7 +3590,7 @@ const markTools = (function(){
   function paintStamps(){ stampMenu.querySelectorAll<HTMLElement>("[data-stamp]").forEach(r=>r.setAttribute("aria-checked",String(r.dataset.stamp===STAMP_KIND))); }
   function setStampMenu(open: boolean){
     bar.classList.toggle("stamps-open",open);stampBtn.setAttribute("aria-expanded",String(open));
-    if(open){paintStamps();bar.classList.remove("palette-open");colorToggle.setAttribute("aria-expanded","false");}
+    if(open){paintStamps();setPalette(false);dropUnder(stampMenu,stampBtn);}
   }
   function pickStamp(i: number){
     const s=PT && PT.STAMPS[i];if(!s||stampBtn.disabled)return;
@@ -3582,12 +3602,9 @@ const markTools = (function(){
   bar.onmousedown=e=>e.preventDefault();
   bar.style.setProperty("--mark-current",HL_COLORS[0].replace(",.40)",",1)"));
   document.addEventListener("pointerdown",e=>{ if(!(e.target as Element).closest<HTMLElement>(".pdf-mark-tools")){ setPalette(false); setStampMenu(false); } });
-  document.addEventListener("keydown", e => {
-    if(e.key !== "Escape") return;
-    // Handle the upper palette before the document-level selection cancel.
-    if(bar.classList.contains("palette-open")){ e.preventDefault(); e.stopImmediatePropagation(); setPalette(false); colorToggle.focus(); }
-    else if(bar.classList.contains("stamps-open")){ e.preventDefault(); e.stopImmediatePropagation(); setStampMenu(false); stampBtn.focus(); }
-  }, true);
+  window.addEventListener("resize", () => { setPalette(false); setStampMenu(false); });
+  escapeCloses(colorToggle, () => bar.classList.contains("palette-open"), () => setPalette(false));
+  escapeCloses(stampBtn, () => bar.classList.contains("stamps-open"), () => setStampMenu(false));
   // Raccourcis : H U S (stylos, appliqués aussi à la sélection en cours),
   // N T Z E (outils), 1–6 (teintes), Maj+1–6 (tampons), Échap (lecture).
   // R reste au mode lecture. Jamais pendant une saisie.
@@ -5149,7 +5166,7 @@ if (window.self !== window.top) {
   }
   header.appendChild(more);
   document.addEventListener("pointerdown", e => { if(!more.contains(e.target as Node)) more.open = false; });
-  document.addEventListener("keydown", e => { if(e.key === "Escape" && more.open) { more.open = false; summary.focus(); } });
+  escapeCloses(summary, () => more.open, () => { more.open = false; });
   const css = document.createElement("style");
   css.textContent = `
     /* Barre et pied : gabarit commun des documents (studio_bar.css). */
@@ -5224,7 +5241,7 @@ if (window.self !== window.top) {
        #invBtn et #readBtn gardent leurs règles d'identifiant (26 px, centré,
        marge 8) pour la barre autonome : ici les !important les battent, sinon
        leur libellé se coupait sur deux lignes et l'icône se décalait. */
-    .pdf-toolbar-menu { position:absolute; right:0; top:34px; width:260px; max-width:calc(100vw - 20px); display:flex; flex-direction:column; align-items:stretch; padding:4px; background:var(--surface-overlay,var(--card)); border-radius:10px; box-shadow:var(--elev, 0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18)); }
+    .pdf-toolbar-menu { position:absolute; right:0; top:34px; width:260px; max-width:calc(100vw - 20px); max-height:calc(100vh - 50px); box-sizing:border-box; overflow-y:auto; overscroll-behavior:contain; display:flex; flex-direction:column; align-items:stretch; padding:4px; background:var(--surface-overlay,var(--card)); border-radius:10px; box-shadow:var(--elev, 0 4px 18px rgba(0,0,0,.28), 0 1px 4px rgba(0,0,0,.18)); }
     .pdf-toolbar-more[open] .pdf-toolbar-menu { animation:pdfMenuIn 140ms ease-out; }
     @keyframes pdfMenuIn { from { opacity:0; transform:translateY(-4px); } }
     header.pdf-compact-toolbar .pdf-toolbar-menu button { width:100%!important; height:auto!important; min-height:32px; margin:0!important; display:flex; align-items:center; justify-content:flex-start!important; gap:12px; padding:8px 12px!important; text-align:left; white-space:nowrap; font-size:var(--fs-body-s,12px)!important; font-weight:400; }
@@ -5243,7 +5260,7 @@ if (window.self !== window.top) {
     header.pdf-compact-toolbar button:focus-visible, .pdf-toolbar-more summary:focus-visible { outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent)); outline-offset:var(--focus-ring-offset,1px); }
     header.pdf-compact-toolbar .pdf-tool-pop button:hover:not(:disabled) { background:var(--card2)!important; }
     header.pdf-compact-toolbar .pdf-tool-pop button[aria-pressed="true"], header.pdf-compact-toolbar .pdf-tool-pop button[aria-checked="true"] { background:transparent!important; }
-    header.pdf-compact-toolbar .pdf-tool-pop button { color:var(--txt)!important; }
+    header.pdf-compact-toolbar .pdf-tool-pop button { padding:8px 12px!important; color:var(--txt)!important; }
     .pdf-menu-hr { height:1px; margin:4px 8px; background:var(--border); flex:none; }
     header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrow, header.pdf-compact-toolbar .pdf-toolbar-menu .pdf-menu-narrower { display:none; }
     .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrow, .pdf-toolbar-menu .pdf-menu-hr.pdf-menu-narrower { display:none; }
