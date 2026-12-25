@@ -4,14 +4,18 @@ import { Button } from "../ui/Button";
 import { DialogSurface } from "../ui/DialogSurface";
 import { strings } from "./biblioModel";
 
-export function PdfsSetup({ count, waiting, onShow, onClose }: {
-  count: number;
-  /** Le fichier est montré : Atelier guette l'extension. */
-  waiting: boolean;
-  onShow: () => void;
-  onClose: () => void;
+export function PdfsSetup({ setup }: {
+  setup: {
+    count: number;
+    /** Le fichier est montré : Atelier guette l'extension. */
+    waiting: boolean;
+    onShow: () => void;
+    onClose: () => void;
+  } | null;
 }) {
   const s = strings();
+  if (!setup) return null;
+  const { count, waiting, onShow, onClose } = setup;
   return (
     <DialogSurface
       open

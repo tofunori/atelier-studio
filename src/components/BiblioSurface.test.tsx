@@ -417,6 +417,18 @@ describe("les PDF qui manquent", () => {
     expect(server.last("zoteroPdfs")).not.toHaveProperty("stop");
   });
 
+  it("l'extension posée entre-temps : la recherche peut partir avant la réponse", async () => {
+    open();
+    showBare();
+    fireEvent.click(button(s().findPdfs));
+    await answer({ ok: false, error: "extension" });
+    fireEvent.click(button(s().setupFile, await screen.findByRole("dialog")));
+    say({});
+    await answer({ ok: true });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(strip()!.textContent).toContain(s().seeking);
+  });
+
   it("fermer cette fenêtre n'attend plus l'extension", async () => {
     open();
     showBare();

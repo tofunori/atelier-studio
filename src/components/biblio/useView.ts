@@ -100,6 +100,8 @@ export function useView(library: LibraryState, sought: PdfSearch | null) {
     /** Ce que montre la liste : quand il change, elle repart du haut. */
     where: [place, sort, showAll, search, ...filters].join("\n"),
     places, place, folder, sort, filters, search, words, searching, pending, rows, itemRows, elsewhere,
+    /** On regarde celles qui n'ont pas de PDF : les lieux comptent celles-là. */
+    bare: filters.has("noPdf") || filters.has("sought"),
     index: found?.index, inPlace, scope, count: list.count,
     goTo,
     /** Tout, sans rien chercher ni filtrer. */
