@@ -28,9 +28,13 @@ const NOT_TEXT: &[(&str, usize)] = &[
 ];
 const NEVER_TEXT: &[&str] = &[
     "label", "ref", "eqref", "autoref", "cref", "Cref", "pageref", "nameref", "nocite", "input", "include", "subfile", "includegraphics", "includepdf", "graphicspath", "bibliography",
-    "bibliographystyle", "addbibresource", "url", "path", "begin", "end", "usepackage", "documentclass", "vspace", "hspace", "setlength", "addtolength", "setcounter", "newcommand", "renewcommand",
-    "providecommand", "newenvironment", "def", "si", "SI", "qty", "num", "unit", "ang", "ce", "color", "hypersetup", "ensuremath", "lstinputlisting", "hyperref", "bibitem", "verb",
+    "bibliographystyle", "addbibresource", "url", "nolinkurl", "path", "begin", "end", "usepackage", "documentclass", "vspace", "hspace", "setlength", "addtolength", "setcounter", "si", "SI",
+    "qty", "num", "unit", "ang", "ce", "color", "hypersetup", "ensuremath", "lstinputlisting", "hyperref", "bibitem", "verb",
 ];
+/// Pas du texte non plus, et leurs arguments passent un paragraphe.
+const DEFINITIONS: &[&str] = &["newcommand", "renewcommand", "providecommand", "newenvironment", "renewenvironment", "def"];
+/// Une adresse, où `%` est un signe comme un autre.
+const ADDRESSES: &[&str] = &["url", "nolinkurl", "path", "href"];
 
 /// Un texte où commentaires et contenus bruts sont blanchis, à longueur égale.
 pub struct Source<'a> {
@@ -180,6 +184,8 @@ fn hidden(text: &str) -> Vec<Range<usize>> {
             let line = text[inner..].find('\n').unwrap_or(text.len() - inner);
             at = text[inner..inner + line].find(mark).map_or(inner + line, |n| inner + n + mark.len_utf8());
             out.push(start..at);
+        } else if ADDRESSES.contains(&name) {
+            at = first_argument(text, end).map_or(end, |inner| inner.end + 1);
         } else if let Some(inner) = environment(text, name, end).filter(|inner| name == "begin" && named(RAW, &text[inner.clone()])) {
             let close = format!("\\end{{{}}}", &text[inner.clone()]);
             at = text[inner.end..].find(&close).map_or(text.len(), |n| inner.end + n);
@@ -357,8 +363,9 @@ impl<'a> Source<'a> {
                     owner = stack.pop().filter(|open| !open.owner.is_empty()).map(|open| (open.owner, open.rank + usize::from(c == '}')));
                 }
                 '\n' if text[next..].trim_start_matches([' ', '\t']).starts_with('\n') => {
-                    // Une formule ne passe jamais un paragraphe.
+                    // Ni une formule, ni un renvoi mal fermé ne passent un paragraphe.
                     (math, owner) = (false, None);
+                    stack.retain(|open| !NEVER_TEXT.contains(&open.owner));
                 }
                 _ if c.is_whitespace() => {}
                 _ => owner = None,
@@ -366,7 +373,9 @@ impl<'a> Source<'a> {
             i = next;
         }
         let refused = |open: &Open| {
-            NEVER_TEXT.contains(&open.owner) || (open.close == ']' && open.owner != "item") || NOT_TEXT.iter().any(|(name, count)| *name == open.owner && open.rank < *count)
+            [NEVER_TEXT, DEFINITIONS].iter().any(|list| list.contains(&open.owner))
+                || (open.close == ']' && open.owner != "item")
+                || NOT_TEXT.iter().any(|(name, count)| *name == open.owner && open.rank < *count)
         };
         let between_arguments = owner.is_some() && text[at..].trim_start_matches([' ', '\t']).starts_with(['{', '[']);
         !math && !displayed && math_environments <= 0 && !between_arguments && !stack.iter().any(refused)
@@ -459,7 +468,8 @@ mod tests {
             ("\\textit{glace|}", "\\textit{glace \\citep{x}|}"),
             ("\\caption{Albédo|.}", "\\caption{Albédo \\citep{x}|.}"),
             ("à 5\\,\\% |et $x$", "à 5\\,\\% \\citep{x}| et $x$"),
-            ("\\href{a}{lien|}", "\\href{a}{lien \\citep{x}|}"),
+            ("\\href{a%20b}{lien|}", "\\href{a%20b}{lien \\citep{x}|}"),
+            ("\\url{a%20b} fond|", "\\url{a%20b} fond \\citep{x}|"),
             ("\\item[|] un", "\\item[\\citep{x}|] un"),
             ("|", "\\citep{x}|"),
         ] {
@@ -495,6 +505,8 @@ mod tests {
             "\\begin{align*}x|\\end{align*}",
             "\\[ x | \\]",
             "voir \\ref{fig:|a}",
+            "voir \\ref{fig: puis|",
+            "\\newcommand{\\a}{un\n\ndeux|}",
             "\\tex|tit{a}",
             "\\textit|{a}",
             "\\includegraphics[width=|2cm]{a}",
@@ -511,11 +523,12 @@ mod tests {
         }
         assert!(put("prix : 5\\$ |et", &["x"]).is_some());
         assert!(put("$x$ \n\n seul $ ici\n\n puis |", &["x"]).is_some());
+        assert!(put("voir \\ref{fig: puis\n\n la glace |", &["x"]).is_some());
     }
 
     #[test]
     fn cles_citees_sans_les_commentaires() {
-        let text = "\\documentclass{article}\\newcommand{\\c}{\\cite{non}}\\begin{document}\nà \\citep[p. 3]{a, b} % \\citep{c}\n\\nocite{*}\\nocite{d} \\citet*{a}\\citestyle{agu}\\footcites{e}{f} \\% \\cite{g}\\end{document}\\cite{h}";
+        let text = "\\documentclass{article}\\newcommand{\\c}{\\cite{non}}\\begin{document}\nà \\citep[p. 3]{a, b} % \\citep{c}\n\\nocite{*}\\nocite{d} \\url{a%20b}\\citet*{a}\\citestyle{agu}\\footcites{e}{f} \\% \\cite{g}\\end{document}\\cite{h}";
         let source = Source::new(text);
         assert_eq!(source.cited().iter().map(|(key, _)| *key).collect::<Vec<_>>(), ["a", "b", "a", "e", "f", "g"]);
         assert!(text[source.cited()[0].1..].starts_with("\\citep[p. 3]"));

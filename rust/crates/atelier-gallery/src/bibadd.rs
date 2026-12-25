@@ -4,12 +4,15 @@
 use crate::bib::{self, BibEntry};
 use atelier_cite::{
     bibtex::{self, Layout},
-    key::{Form, Parts, Taken, plain},
+    key::{Form, Parts, Taken, plain, usable},
 };
 use atelier_zotero::Notice;
 use regex::Regex;
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::LazyLock,
+};
 
 /// Ce qui dit qu'une entrée et une notice sont le même travail.
 #[derive(Debug, Clone, Default)]
@@ -65,7 +68,13 @@ fn family(name: &str) -> String {
     match comma {
         Some((at, _)) => bib::delatex(&name[..at]),
         None if whole => bib::delatex(name),
-        None => bib::delatex(name).split_whitespace().next_back().unwrap_or_default().into(),
+        None => {
+            // « Michiel van den Broeke » : dès le premier mot sans majuscule.
+            let name = bib::delatex(name);
+            let words: Vec<&str> = name.split_whitespace().collect();
+            let start = words.iter().position(|word| word.starts_with(char::is_lowercase));
+            words[start.unwrap_or(words.len().saturating_sub(1))..].join(" ")
+        }
     }
 }
 
@@ -78,7 +87,7 @@ impl From<&BibEntry> for Known {
             title: entry.value("title").map(bib::delatex).unwrap_or_default(),
             year: date.get(..4).and_then(|year| year.parse().ok()),
             family: names.first().map(|name| family(name)).unwrap_or_default(),
-            several: names.len() > 2,
+            several: names.len() > 2 || names.last().is_some_and(|name| name == "others"),
         };
         Self { key: entry.key.clone(), work }
     }
@@ -125,15 +134,19 @@ pub struct Plan<'a> {
 pub fn plan<'a>(references: &'a [Reference], all: &[Known], home: &[Known], cited: impl Iterator<Item = impl AsRef<str>>) -> Plan<'a> {
     let mut taken = Taken::default();
     all.iter().for_each(|known| taken.add(&known.key));
-    cited.for_each(|key| taken.add(key.as_ref()));
+    // Citées à la main, sans entrée : seule les prend la notice à qui Zotero
+    // donne cette clé-là.
+    let mut waiting: HashSet<String> = cited.map(|key| key.as_ref().to_string()).filter(|key| !taken.has(key)).collect();
+    waiting.iter().for_each(|key| taken.add(key));
     let form = LazyLock::new(|| Form::dominant(home.iter().map(|known| (known.key.as_str(), known.work.parts()))));
     let mut plan = Plan { keys: Vec::new(), missing: Vec::new() };
     for reference in references {
         let there = all.iter().find(|known| known.work.same(&reference.work)).map(|known| known.key.clone());
         let twice = || plan.missing.iter().find(|(_, other)| other.work.same(&reference.work)).map(|(key, _)| key.clone());
         let key = there.or_else(twice).unwrap_or_else(|| {
-            let usable = atelier_cite::key::usable(&reference.key) && !taken.has(&reference.key);
-            let key = taken.free(&if usable { reference.key.clone() } else { form.key(&reference.work.parts()) });
+            let own = usable(&reference.key) && (!taken.has(&reference.key) || waiting.remove(&reference.key));
+            let key = if own { reference.key.clone() } else { taken.free(&form.key(&reference.work.parts())) };
+            taken.add(&key);
             plan.missing.push((key.clone(), reference));
             key
         });
@@ -256,8 +269,29 @@ pub mod tests {
         assert_eq!(keys(&[kept.clone()], BIB).0, ["solbergBare2022"]);
         kept.key = "tremblay2019".into();
         assert_eq!(keys(&[kept], BIB).0, ["Solberg2022"]);
-        // Citée à la main, sans entrée : la clé n'est pas à nous.
-        assert_eq!(keys(&[reference("Cite", "Bare ice", 2020, "")], BIB).0, ["Cite2020a"]);
+        // Citée à la main, sans entrée : la clé n'est pas à nous, sauf si
+        // c'est celle que Zotero donne à cette notice.
+        let mut cited = reference("Cite", "Bare ice", 2020, "");
+        assert_eq!(keys(&[cited.clone()], BIB).0, ["Cite2020a"]);
+        cited.key = "cite2020".into();
+        assert_eq!(keys(&[cited.clone()], BIB).0, ["Cite2020a"]);
+        cited.key = "Cite2020".into();
+        assert_eq!(keys(&[cited], BIB), (vec!["Cite2020".into()], 1));
+    }
+
+    #[test]
+    fn premier_auteur_ecrit_de_toutes_les_facons() {
+        let first = |author: &str| known(&format!("@misc{{a, title={{T}}, author={{{author}}}}}")).remove(0).work;
+        for (author, family) in [
+            ("van den Broeke, Michiel R. and Li, Bo", "van den Broeke"),
+            ("Michiel R. van den Broeke", "van den Broeke"),
+            ("Ingrid Solberg and others", "Solberg"),
+            ("{NASA Earth Observatory}", "NASA Earth Observatory"),
+            ("", ""),
+        ] {
+            assert_eq!(first(author).family, family);
+        }
+        assert!(first("Ingrid Solberg and others").several && !first("Solberg, Ingrid and Li, Bo").several);
     }
 
     #[test]
