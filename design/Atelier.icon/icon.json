@@ -1,37 +1,116 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "display-p3:0.137,0.137,0.180,1.000",
-      "display-p3:0.055,0.055,0.078,1.000"
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.20000,0.21569,0.23529,1.00000",
+      "srgb:0.10588,0.11765,0.12941,1.00000"
     ]
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "layers": [
         {
-          "image-name" : "tiles.png",
-          "name" : "tiles"
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.90588,0.92549,0.94510,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.55294,0.56863,0.58824,1.00000"
+              }
+            }
+          ],
+          "glass": true,
+          "image-name": "1-neige.svg",
+          "name": "1-neige"
+        },
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.73333,0.77255,0.81569,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.46667,0.48235,0.50196,1.00000"
+              }
+            }
+          ],
+          "glass": true,
+          "image-name": "2-neve.svg",
+          "name": "2-neve"
+        },
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.91373,0.56863,0.34118,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.94510,0.94902,0.95294,1.00000"
+              }
+            }
+          ],
+          "glass": true,
+          "image-name": "3-cuivre.svg",
+          "name": "3-cuivre"
+        },
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.48627,0.54118,0.59216,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.39216,0.40784,0.42745,1.00000"
+              }
+            }
+          ],
+          "glass": true,
+          "image-name": "4-glace.svg",
+          "name": "4-glace"
+        },
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.31373,0.35686,0.40000,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.31373,0.32941,0.34510,1.00000"
+              }
+            }
+          ],
+          "glass": true,
+          "image-name": "5-fond.svg",
+          "name": "5-fond"
         }
       ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.4
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
       },
-      "specular" : true
-    },
-    {
-      "layers" : [
-        {
-          "image-name" : "glyphs.png",
-          "name" : "glyphs"
-        }
-      ]
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
     }
   ],
-  "supported-platforms" : {
-    "circles" : [
-      "watchOS"
-    ],
-    "squares" : "shared"
+  "supported-platforms": {
+    "squares": "shared"
   }
 }
