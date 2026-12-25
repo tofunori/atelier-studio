@@ -3,12 +3,16 @@ on:
   push:
     branches: [main]
     paths: ['website/**', '.github/workflows/pages.yml']
+  # Sur une PR, le site est construit et essayé, jamais publié : une panne se
+  # voit avant la fusion, pas des semaines après sur main.
+  pull_request:
+    paths: ['website/**', 'docs/media/public/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: github-pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('website-{0}', github.ref) || 'github-pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,10 +30,12 @@ jobs:
       - run: npm run lint
         working-directory: website
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: website/out
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pages: write

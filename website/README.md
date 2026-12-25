@@ -23,7 +23,7 @@ The build uses Next.js static export and writes `out/`. Tests verify the exporte
 
 ## Publication
 
-The `pages.yml` GitHub Actions workflow builds, tests, and publishes `website/out/` when website changes reach `main`, or when manually dispatched. GitHub Pages must use GitHub Actions as its publishing source.
+The `pages.yml` GitHub Actions workflow builds, tests, and publishes `website/out/` when website changes reach `main`, or when manually dispatched. On a pull request that touches the website or its captures, the same workflow builds and tests the site without publishing it. GitHub Pages must use GitHub Actions as its publishing source.
 
 Public address: https://tofunori.github.io/atelier-studio/
 
