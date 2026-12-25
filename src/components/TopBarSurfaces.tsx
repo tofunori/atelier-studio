@@ -212,7 +212,7 @@ export default function TopBarSurfaces(p: SurfaceProps & { documentActive?: bool
     {/* hors de la barre, qui rogne : même ancre invisible que le menu du pane */}
     {menu && createPortal(<span className="workspace-pane-controls" data-pane-controls="anchor">
       <LazyDropdownMenu open onOpenChange={(next) => { if (!next) setMenu(null); }} align="start" sideOffset={2}
-        header={targets.find((target) => target.id === menu.id)!.label}
+        header={targets.find((target) => target.id === menu.id)?.label}
         trigger={<IconButton className="workspace-pane-menu-anchor" label={t("topbar.surfaces")} size="s" tabIndex={-1}
           style={{ left: menu.x, top: menu.y }}><span /></IconButton>}
         items={[{ key: "unpin", label: t("topbar.unpin-surface"), onSelect: () => toggleSurfacePin(menu.id) }]} />
