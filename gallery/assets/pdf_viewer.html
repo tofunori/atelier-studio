@@ -30,7 +30,7 @@
 <script type="module" data-atelier-source="gallery/src/browser/pages/pdf_viewer_3.ts">
   import * as pdfjsLib from "/.fig_thumbs/pdfjs/pdf.min.mjs";
   window.pdfjsLib = pdfjsLib;
-  pdfjsLib.GlobalWorkerOptions.workerSrc = "/.fig_thumbs/pdfjs/pdf.worker.min.mjs";
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "/.fig_thumbs/pdf_worker.mjs";
   window.__pdfjsResolve(pdfjsLib);
 </script>
 <script type="module" data-atelier-source="gallery/src/browser/pages/pdf_viewer_4.ts">
@@ -243,12 +243,17 @@ const PDF_HIDDEN_ANNOTS = new Set        ();
 function pdfAnnotationParams(){
   return PDF_HIDDEN_ANNOTS.size ? {annotationMode: pdfjsLib.AnnotationMode.ENABLE_STORAGE} : {};
 }
-/** Avant la première peinture d'un document : ses commentaires repris sont
- *  masqués (plafonné à 1,5 s ; au-delà, la page se dessine sans attendre). */
-function pdfHideEmbedded(doc){
-  if (!window.__pdfEmbedded) return Promise.resolve();
-  return Promise.race([window.__pdfEmbedded(doc).catch(error => console.warn("commentaires du PDF :", error)),
+/** Avant de peindre une page : ses commentaires repris en cartes sont masqués. Page par page,
+ *  pour que la première n'attende pas la lecture de tout le document (plafonné à 1,5 s ;
+ *  au-delà, la page se dessine sans attendre). */
+function pdfHideEmbedded(doc, page){
+  if (!window.__pdfEmbeddedPage) return Promise.resolve();
+  return Promise.race([window.__pdfEmbeddedPage(doc, page).catch(error => console.warn("commentaires du PDF :", error)),
     new Promise(resolve => setTimeout(resolve, 1500))]);
+}
+/** Reprend en cartes les commentaires d'un document, sans retenir la peinture. */
+function pdfAdoptEmbedded(doc){
+  window.__pdfEmbedded?.(doc).catch(error => console.warn("commentaires du PDF :", error));
 }
 // ---- pipeline de rendu : plafond de densité, priorités, annulation --------
 // Au-delà de 2x le gain visuel est nul alors que le canvas (mémoire ET temps
@@ -491,6 +496,7 @@ function createReadingMode(){
     return pdfRenderScheduler.enqueue(entry, async (job) => {
       if (!entry.visible || job.cancelled || source !== __readingPdf || generation !== gen) return;
       const page = await source.getPage(entry.block.page);
+      await pdfHideEmbedded(source, page);
       if (!entry.visible || job.cancelled || source !== __readingPdf || generation !== gen) return;
       const cv = R.cropViewport(page, entry.block, 1.5, DPR);
       entry.canvas.width = cv.canvasWidth; entry.canvas.height = cv.canvasHeight;
@@ -676,7 +682,7 @@ async function main(){
     if (!await loaded.commit((doc) => { pdf = doc; textCache = newTextCache(doc); })) return;
     if (hasTargetPage) targetPage = Math.min(targetPage, pdf.numPages);
     __readingPdf = pdf;
-    await pdfHideEmbedded(pdf);
+    pdfAdoptEmbedded(pdf);
     resume = window.AtelierPdfTools.savedPlace(await saved, pdf.numPages);
     // la vraie taille des pages voisines, pour que la peinture ne décale rien
     if (resume) await Promise.all([resume.page - 1, resume.page, resume.page + 1]
@@ -921,10 +927,12 @@ async function main(){
    *  Onglet masqué : une petite aussi, pour revenir sur la page et non sur du blanc. */
   function tend(plan = pdfRenderOrder(_slots.map(s => ({n: s.n, top: s.div.offsetTop, height: s.div.offsetHeight})), scroller.scrollTop, window.innerHeight)){
     const around = new Set(wrap.offsetHeight ? plan.order : _slots.filter(s => s.canvas).map(s => s.n));
-    for (const slot of _slots) {
+    // L'écran d'abord : des voisines servies avant lui gardaient les deux places du rendu à l'attendre.
+    const seen = new Set(_slots.filter(onScreen));
+    for (const slot of [...seen, ..._slots.filter(s => !seen.has(s))]) {
       slot.near = slot.visible || _asked.includes(slot);
       slot.want = slot.near || around.has(slot.n);
-      if (slot.near) { if (!slot.canvas || !resting) void requestPage(slot, 1); continue; }
+      if (slot.near) { if (!slot.canvas || !resting) void requestPage(slot, seen.has(slot) ? 0 : 1); continue; }
       // A user's active selection remains valid while dragging or annotating.
       const tl = slot.canvas && layerOf(slot);
       if (tl && !selectionLayers().includes(tl)) for (const over of [tl, ...slot.div.querySelectorAll(".pdf-links, .find-marks")]) over.remove();
@@ -936,6 +944,8 @@ async function main(){
     _reserve = setTimeout(() => { for (const slot of _slots) if (slot.want && !slot.near && !resting) keepSmall(slot); }, 300);
   }
   const smallScale = (slot      ) => Math.min(SCALE, SMALL_WIDTH / DPR / slot.w);
+  /** À l'écran pour de bon (`slot.visible`, lui, dit « à un écran près »). */
+  const onScreen = (slot      ) => slot.div.offsetTop < scroller.scrollTop + window.innerHeight && slot.div.offsetTop + slot.div.offsetHeight > scroller.scrollTop;
   function keepSmall(slot      ){
     if (!slot.canvas) { void requestPage(slot, 3); return; }
     if (slot.canvas.width <= SMALL_WIDTH) return;
@@ -949,6 +959,11 @@ async function main(){
     const alive = () => slots === _slots && !job.cancelled && slot.want;
     if (!alive()) return false;
     const page = slot.page = await cache.page(slot.n);
+    await pdfHideEmbedded(pdf, page);
+    // Une voisine laisse d'abord peindre les pages à l'écran encore blanches, 600 ms au plus :
+    // préparée en même temps, elle leur disputait le processeur, à l'ouverture comme après un saut.
+    for (const since = performance.now(); alive() && !onScreen(slot) && performance.now() - since < 600 && _slots.some(s => !s.canvas && onScreen(s));)
+      await new Promise(resolve => setTimeout(resolve, 30));
     if (!alive()) return false;
     const real = page.getViewport({scale: 1});
     if (real.width !== slot.w || real.height !== slot.h) {   // supposée comme la première : la place lue ne bouge pas
@@ -1094,8 +1109,7 @@ async function main(){
         return;
       }
       if (closed || pdf !== loaded.doc) return;
-      await pdfHideEmbedded(pdf);
-      if (closed || pdf !== loaded.doc) return;
+      pdfAdoptEmbedded(pdf);
       if (hasTargetPage) targetPage = Math.min(targetPage, pdf.numPages);
       await renderAll();
       if (!closed && pdf === loaded.doc) window.dispatchEvent(new CustomEvent("pdf-document-changed"));
@@ -2821,7 +2835,8 @@ const annPane = (function(){
   const pagesBox = pane.querySelector                (".pages");
   const sheets = pagesBox && window.AtelierPdfThumbs.createThumbs(pagesBox, {
     scheduler: pdfRenderScheduler, sheets: () => [...document.querySelectorAll             ("#pages .pg")],
-    page: n => __readingPdf.getPage(n), params: pdfAnnotationParams, cancelled: isRenderCancel,
+    page: async n => { const doc = __readingPdf, page = await doc.getPage(n); await pdfHideEmbedded(doc, page); return page; },
+    params: pdfAnnotationParams, cancelled: isRenderCancel,
     // la page que dit le pied ; sans pied (mode lecture, lecteur seul dans sa fenêtre), celle qu'on lit
     current: () => !window.__readingMode?.isOn() && window.__pdfCurrentPage?.() || readingPlace()?.page || 1,
     marks: n => [...PDF_ANNOTS, ...ZOTERO_ANNOTS].map(a => window.AtelierPdfThumbs.markOf(+a.page === n && !a.rects?.length && a.pin ? [a.pin] : rectsOn(a, n), inkOf(a))).filter(Boolean),
@@ -6264,6 +6279,18 @@ if (window.self !== window.top) {
   // une carte supprimée ne revient pas), puis masqués au rendu (noView).
   const seenKey = "pdf-embedded:" + rel;
   const KINDS = {Highlight: "hl", Underline: "ul", Squiggly: "ul", StrikeOut: "st", Text: "note"};
+  const hidden = new WeakMap                        (), PAGES_READ = 120;
+  /** Les commentaires écrits dans une page, masqués au rendu ; rend ceux à reprendre. */
+  window.__pdfEmbeddedPage = (pdf, page) => {
+    if (!hidden.has(page)) hidden.set(page, info.then(async j => {
+      // au-delà, pas de carte : le commentaire reste dessiné par le fichier
+      if (!j || j.library || j.corrected || page.pageNumber > PAGES_READ) return [];
+      const found = (await page.getAnnotations({intent: "display"})).filter(x => KINDS[x.subtype] && String(x.contentsObj?.str || x.contents || "").trim());
+      for (const x of found) { PDF_HIDDEN_ANNOTS.add(String(x.id)); pdf.annotationStorage?.setValue(x.id, {noView: true}); }
+      return found;
+    }));
+    return hidden.get(page);
+  };
   window.__pdfEmbedded = async (pdf) => {
     const j = await info;
     if (!j || j.library || j.corrected) return;
@@ -6271,7 +6298,7 @@ if (window.self !== window.top) {
     const seen = new Set        ((stored?.annots || []).map(x => String(x.id)));
     const fresh = [];
     const dateMs = (s         ) => { try { return pdfjsLib.PDFDateString.toDateObject(s          )?.getTime() || 0; } catch (_) { return 0; } };
-    for (let n = 1; n <= Math.min(pdf.numPages, 120); n++) {
+    for (let n = 1; n <= Math.min(pdf.numPages, PAGES_READ); n++) {
       const page = await pdf.getPage(n);
       const vp = page.getViewport({scale: 1});
       let words                                                                 = null;
@@ -6288,10 +6315,8 @@ if (window.self !== window.top) {
         return words.filter(w => rects.some(r => w.y >= r[1] - 0.004 && w.y <= r[1] + r[3] + 0.008 && w.x1 > r[0] && w.x0 < r[0] + r[2]))
           .map(w => w.str).join(" ").replace(/\s+/g, " ").trim().slice(0, 400);
       };
-      for (const x of await page.getAnnotations({intent: "display"})) {
+      for (const x of await window.__pdfEmbeddedPage(pdf, page)) {
         const kind = KINDS[x.subtype], text = String(x.contentsObj?.str || x.contents || "").trim();
-        if (!kind || !text) continue;
-        PDF_HIDDEN_ANNOTS.add(String(x.id));
         const id = "emb-" + x.id;
         if (seen.has(id)) continue;
         seen.add(id);
@@ -6316,9 +6341,7 @@ if (window.self !== window.top) {
         if (author && author !== j.author) a.author = author;
         fresh.push(a);
       }
-      page.cleanup?.();
     }
-    for (const id of PDF_HIDDEN_ANNOTS) pdf.annotationStorage?.setValue(id, {noView: true});
     if (!fresh.length) return;
     // les cartes s'ajoutent une fois les annotations du store chargées
     void (async () => {

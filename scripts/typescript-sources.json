@@ -49,6 +49,10 @@
       "output": "gallery/assets/gallery_viewer_toolbar.js"
     },
     {
+      "source": "gallery/src/browser/pdf_decoder.ts",
+      "output": "gallery/assets/pdf_decoder.js"
+    },
+    {
       "source": "gallery/src/browser/pdf_find.ts",
       "output": "gallery/assets/pdf_find.js"
     },

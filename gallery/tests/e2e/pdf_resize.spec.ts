@@ -90,6 +90,8 @@ async function choose(page: Page, reader: Reader, n: number, row: number) {
 
 test('panneau tiré par à-coups : la page lue ne saute pas et rien ne blanchit', async ({page}) => {
   const reader = await open(page, REL, 900, 6, 8);
+  // rétrécir découvre la page suivante : elle est déjà prête, comme quand on lit
+  await expect.poll(() => reader.run(() => document.querySelector<HTMLCanvasElement>('.pg[data-page="7"] canvas')?.width ?? 0)).toBeGreaterThan(4);
   // à chaque image : où en est le haut de la vue, et s'il y a une page sans image
   await reader.run(() => {
     const seen = ((window as any).seen = {places: [] as number[], blank: 0});

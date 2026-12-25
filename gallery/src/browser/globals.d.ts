@@ -179,6 +179,7 @@ declare global {
     /** Reprend en cartes les commentaires écrits dans le fichier et les masque au rendu. */
     __pdfCurrentPage?: () => number;
     __pdfEmbedded?: (pdf: any) => Promise<void>;
+    __pdfEmbeddedPage?: (pdf: any, page: any) => Promise<any[]>;
   }
   interface Navigator {
     userAgentData?: {platform?: string;brands?: {brand:string;version:string}[]}; virtualKeyboard?: {overlaysContent: boolean} }
