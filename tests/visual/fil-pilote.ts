@@ -22,10 +22,11 @@ export type Piloteur = {
   /** Le texte écrit est une narration : la suite du tour vient après. */
   poser(): void;
   /** Une commande, en cours ou finie, avec `lignes` lignes de sortie. */
-  outil(id: string, fin?: boolean, lignes?: number): void;
+  outil(id: string, fin?: boolean, lignes?: number, nom?: string): void;
   /** Une pensée : en direct, puis entière quand elle est finie. */
   penser(texte: string, fin?: boolean): void;
-  finir(): void;
+  /** Fin du tour ; `question` : la réponse attend une réponse, comme Claude le note. */
+  finir(question?: boolean): void;
   /** Relève chaque image PEINTE jusqu'à `arreter()`, avec la place d'un repère :
    * le texte donné, ou « lecture » : le premier paragraphe entier de la vue. */
   relever(repere?: string): void;
@@ -102,9 +103,9 @@ export function installerPiloteur() {
       if (ecrit) recevoir({ kind: "text", text: ecrit, ts: Date.now(), meta: meta() });
       ecrit = "";
     },
-    outil(id, fin = false, lignes = fin ? 3 : 0) {
+    outil(id, fin = false, lignes = fin ? 3 : 0, nom = "Bash") {
       recevoir({
-        kind: "tool_update", id, name: "Bash", detail: `commande ${id}`, input: { command: `commande ${id}` }, source: null,
+        kind: "tool_update", id, name: nom, detail: `commande ${id}`, input: { command: `commande ${id}` }, source: null,
         status: fin ? "completed" : "running",
         output: Array.from({ length: lignes }, (_, i) => `ligne ${i + 1} de ${id}`).join("\n"),
         ...(fin ? { durationMs: 800 } : {}), ts: Date.now(), meta: { ...meta(), itemId: id },
@@ -113,8 +114,9 @@ export function installerPiloteur() {
     penser(texte, fin = false) {
       recevoir({ kind: fin ? "thinking" : "thinking_delta", text: texte, ts: Date.now(), meta: meta(fin) });
     },
-    finir() {
+    finir(question = false) {
       essai.poser();
+      if (question) recevoir({ kind: "tool", name: "__waiting", detail: "Je continue ?", ts: Date.now(), meta: meta() });
       recevoir({ kind: "done", ok: true, stopped: false, ts: Date.now(), meta: meta() });
       window.__fil!.enCours(null);
     },

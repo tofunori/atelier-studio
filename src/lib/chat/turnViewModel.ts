@@ -106,13 +106,16 @@ function isReasoning(event: AgentEvent) {
     event.kind === "thinking_delta" || event.kind === "thinking_progress" || isThinkingMarker(event);
 }
 
+/** « Attend votre réponse », posé par le serveur après une réponse qui finit par
+ * une question (« en attente : … » dans les journaux du 13 au 15 août 2026). La
+ * question se lit déjà au-dessus : une annotation, ni du travail ni une rangée. */
+function isWaitingNote(event: AgentEvent) {
+  return event.kind === "tool" && (event.name === "__waiting" || event.name.startsWith("en attente : "));
+}
+
 function isToolAction(event: AgentEvent): event is ToolAction {
   if (event.kind === "tool_update") return true;
-  // compat : nom historique du marqueur d'attente (émis 2026-08-13→15 avant
-  // `__waiting`) — comme lui, une annotation, pas du travail : il ne doit pas
-  // retirer à la réponse finale son statut détaché (elle disparaissait dans
-  // le repli du tour).
-  if (event.kind === "tool" && event.name.startsWith("en attente : ")) return false;
+  if (isWaitingNote(event)) return false;
   return event.kind === "tool" && (
     event.name === "__compacted" || event.name.startsWith("__edits:") || !event.name.startsWith("__")
   );
@@ -578,8 +581,9 @@ export function projectChatTimeline(
     // Ces événements pilotent le tour mais n'ont aucun rendu propre. Les
     // conserver comme lignes LegendList leur donne malgré tout une hauteur
     // estimée, puis 0 px après mesure — exactement le saut observé au premier
-    // `started` reçu du provider.
-    if (NON_VISUAL_TIMELINE_KINDS.has(event.kind) || isCodexSupervision(event)) continue;
+    // `started` reçu du provider. Sous une réponse, une rangée vide l'éloigne de
+    // la boîte d'écriture et lui retire ses actions, gardées pour la dernière.
+    if (NON_VISUAL_TIMELINE_KINDS.has(event.kind) || isWaitingNote(event) || isCodexSupervision(event)) continue;
     const turn = turnByIndex.get(index);
     const turnKey = turn?.key ?? "orphan";
     const suffix = rankByIndex.get(index) ?? eventKey(event, index);

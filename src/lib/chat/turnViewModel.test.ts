@@ -634,6 +634,9 @@ describe("chat turn view model", () => {
       const turn = buildChatTurnViewModels(events, null)[0];
       expect(turn.finalAssistantIndex).toBe(2);
       expect(turn.fold).toMatchObject({ start: 1, end: 2 });
+      // … et ne laisse aucune rangée, même vide, entre la réponse et la fin.
+      expect(projectChatTimeline(events, [turn], new Set()).map((row) => (row.type === "event" ? row.event.kind : row.type)))
+        .toEqual(["user", "fold", "text", "done"]);
     }
   });
 

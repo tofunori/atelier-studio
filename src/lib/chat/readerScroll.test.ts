@@ -348,6 +348,46 @@ describe("pendant une réponse, le fil ne rapetisse pas", () => {
     expect(room()).toBe(0);
   });
 
+  it("la réponse finie, la place est rendue en moins de 200 ms, sans à-coup", async () => {
+    open([1000, 1000], true);
+    await measure(1, -100);
+    reader.setLive(false);
+    const steps = Array.from({ length: 12 }, () => { const before = top; images(1); return before - top; });
+    expect([room(), top]).toEqual([0, 1500]);
+    expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...steps)).toBeLessThan(50);
+  });
+
+  it("« réduire les animations » : la place est rendue d'un coup", async () => {
+    reduced = true;
+    open([1000, 1000], true);
+    await measure(1, -100);
+    reader.setLive(false);
+    images(1);
+    expect([room(), top]).toEqual([0, 1500]);
+  });
+
+  it("le travail qui se replie à la fin emporte la place gardée : un seul mouvement", async () => {
+    open([1000, 1000], true);
+    await measure(1, -60);
+    reader.setLive(false);
+    await measure(0, -300);
+    expect([room(), top]).toEqual([0, 1240]);
+  });
+
+  it("à qui lit plus haut, la place n'est rendue que sous la vue : rien ne bouge", async () => {
+    open([1000, 1000], true);
+    await measure(1, -100);
+    scroll(-60);
+    expect([room(), top]).toEqual([100, 1540]);
+    reader.setLive(false);
+    images(20);
+    // 60 px étaient sous la vue ; les 40 autres se verraient partir
+    expect([room(), top]).toEqual([40, 1540]);
+    scroll(-60);
+    expect([room(), top]).toEqual([0, 1480]);
+  });
+
   it("la place rendue avec le fil : rien ne reste après son départ", async () => {
     open([1000, 1000], true);
     await measure(1, -60);

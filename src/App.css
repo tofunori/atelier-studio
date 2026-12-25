@@ -692,23 +692,6 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .tool-output-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-output-summary { color: var(--text-muted); white-space: nowrap;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* carte Sources (maquette « Narration du tour ») : chips domaine, SVG monochrome */
-.sources-card { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border);
-  display: flex; flex-direction: column; gap: 6px; }
-.sources-card-label { font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
-  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
-.sources-card-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.sources-card-more { font-size: var(--fs-s); color: var(--text-muted);
-  align-self: center; font-variant-numeric: tabular-nums; }
-.source-chip { display: inline-flex; align-items: center; gap: 6px;
-  font-size: var(--fs-m); color: var(--text-muted); background: var(--bg-card);
-  border: 1px solid var(--border); border-radius: var(--r-pill); padding: 4px 12px 4px 8px;
-  max-width: 34ch; text-decoration: none;
-  transition: color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
-.source-chip:hover { color: var(--text-primary); border-color: var(--border-strong); }
-.source-chip svg { width: 12px; height: 12px; flex: none; color: var(--text-disabled); }
-.source-chip-domain { font-weight: 500; color: var(--text-primary); }
-.source-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* pilules de requêtes d'une recherche web (maquette « Narration du tour ») */
 .tool-query-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 2px 24px; }
 .tool-query-chip { font-size: var(--fs-s); color: var(--text-muted);

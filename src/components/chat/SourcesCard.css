@@ -1,0 +1,18 @@
+/* Carte Sources sous une réponse : une pastille par page, le domaine d'abord. */
+.sources-card { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.sources-card-label { font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight);
+  letter-spacing: var(--eyebrow-tracking); color: var(--eyebrow-color); }
+.sources-card-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.sources-card-more { align-self: center; font-size: var(--fs-s); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.source-chip { display: inline-flex; align-items: center; gap: 8px; max-width: min(34ch, 100%); padding: 4px 12px 4px 8px;
+  font-size: var(--fs-m); color: var(--text-muted); background: var(--bg-card);
+  border: 1px solid var(--border); border-radius: var(--r-pill); text-decoration: none;
+  transition: color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+.source-chip:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.source-chip svg { width: 12px; height: 12px; flex: none; color: var(--text-disabled); }
+/* Une seule ligne : le titre de la page cède d'abord. Un domaine se couperait
+   sinon à son tiret ; plus long que la pastille (icône et espace ôtés), il finit
+   en points de suspension. */
+.source-chip-domain, .source-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-chip-domain { flex: none; max-width: calc(100% - 20px); font-weight: 500; color: var(--text-primary); }
+.source-chip-label { min-width: 0; }
