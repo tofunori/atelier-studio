@@ -61,6 +61,10 @@
       "output": "gallery/assets/pdf_runtime.js"
     },
     {
+      "source": "gallery/src/browser/pdf_zoom.ts",
+      "output": "gallery/assets/pdf_zoom.js"
+    },
+    {
       "source": "gallery/src/browser/pdf_selection.ts",
       "output": "gallery/assets/pdf_selection.js"
     },

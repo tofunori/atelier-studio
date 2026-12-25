@@ -1589,3 +1589,12 @@ Pour vérifier : `docx_legendes.spec.ts` et `docx_images.spec.ts` (Chromium et W
 - `ZOTERO_ANNOTS` reste hors de `PDF_ANNOTS` : tout ce qui enregistre, exporte ou compte lit `PDF_ANNOTS`.
 
 Pour vérifier : `pdf_passage.test.mts`, `pdf_tools.test.mts`, `pdf_annotations.test.mts` et `pdf_zotero.spec.ts`.
+
+## Lecteur PDF : les pages restent en place (2026-12-25)
+- **Un geste ne vide jamais `#pages`.** Zoom, fenêtre et volet passent par `gesture()` : vraie taille à toutes les pages tout de suite (l'ancienne image s'étire avec elles), repeinte à part, puis échange, l'écran d'abord. `renderAll` ne sert qu'à poser un document. Ce qu'une page porte (couche texte, marques, liens, tout enfant de `.pg`) survit au zoom et n'est refait qu'à `pdf-page-text-ready`.
+- **La couche texte garde sa propre échelle** (`TEXT_SCALE`, mise à la taille de la page par `transform`) : `dataset.l/t/r` et `offsetTop` d'un morceau sont dans CETTE échelle, pas en pixels de l'écran. Diviser par la largeur de la couche, ou passer par `getBoundingClientRect`.
+- **Le point tenu se garde pendant tout le geste** (`hold`) : relu à chaque cran, il dérive des arrondis de `scrollTop`. L'ancrage du navigateur (`overflow-anchor`) est coupé, il corrigerait une seconde fois.
+- Une peinture abandonnée garde sa file jusqu'à ce que pdf.js rende la main : `requestPage` redemande la page si elle est encore voulue, ou si l'échelle a changé entre-temps.
+- Playwright « ramène à l'écran » un bouton de la barre collante en faisant défiler la page : cliquer à la souris, à sa place, quand l'essai regarde le défilement.
+
+Pour vérifier : `pdf_zoom.test.mts`, `pdf_zoom.spec.ts`, `pdf_performance.spec.ts`.

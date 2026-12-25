@@ -229,14 +229,14 @@ test('a comment draws a margin pin and a tinted passage (variant B)', () => {
  assert.ok(marker.classList.contains('atelier-note-pin'));
  // dans la marge gauche, jamais hors de la feuille ; centré sur la ligne
  assert.match(marker.style.left,/^max\(12px, (calc\()?12% - 18px\)?\)$/);
- assert.equal(marker.style.top,'310px');
+ assert.equal(marker.style.top,'31%');
  marker.click();assert.equal(opened,'n1');
  win.drawAnnots(page,1);assert.equal(page.querySelectorAll('.pdfcomment').length,1);
  assert.equal(page.querySelectorAll('.pdfcomment-line').length,1);
  win.PDF_ANNOTS.push({...win.PDF_ANNOTS[0],id:'n2',number:8});win.drawAnnots(page,1);
  const markers=[...page.querySelectorAll('.pdfcomment')];
  assert.deepEqual(markers.map(m=>m.textContent),['1','2']);
- assert.ok(parseFloat(markers[1].style.top)-parseFloat(markers[0].style.top)>=24);
+ assert.ok(parseFloat(markers[1].style.top)-parseFloat(markers[0].style.top)>2.39);   // 24 px sur une page de 1000
  // passage de la moitié droite : marge droite
  win.PDF_ANNOTS=[{id:'r1',page:1,kind:'comment',rects:[[.6,.5,.3,.02]],note:'droite'}];win.drawAnnots(page,1);
  assert.match(page.querySelector('.pdfcomment').style.left,/^min\((calc\()?100% - 12px\)?, (calc\()?88% \+ 18px\)?\)$/);

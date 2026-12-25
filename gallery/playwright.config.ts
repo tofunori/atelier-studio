@@ -39,7 +39,7 @@ export default defineConfig({
     },
     {
       name: 'webkit-reading',
-      testMatch: /pdf_(reading|toolbar|performance|interaction|zotero)\.spec\.ts/,
+      testMatch: /pdf_(reading|toolbar|performance|interaction|zotero|zoom)\.spec\.ts/,
       use: {browserName: 'webkit'},
     },
     {

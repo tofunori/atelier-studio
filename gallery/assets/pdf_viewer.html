@@ -44,6 +44,7 @@
 <link rel="stylesheet" href="annotation_ui.css">
 <script src="pdf_passage.js"></script>
 <script src="pdf_runtime.js"></script>
+<script src="pdf_zoom.js"></script>
 <script src="pdf_selection.js"></script>
 <script src="pdf_reading.js"></script>
 <script src="pdf_tools.js"></script>
@@ -122,7 +123,10 @@
          padding:10px 16px;display:flex;gap:12px;align-items:center;font-size:var(--fs-body, 13px)}
   /* Grow with zoomed pages: centering inside a narrower column puts the
      left edge at a negative, unreachable scroll position. */
-  #pages{display:flex;flex-direction:column;align-items:center;gap:16px;padding:16px 16px calc(16px + var(--pdf-foot,0px));
+  /* Le lecteur tient lui-même la place lue ; l'ancrage du navigateur s'y ajouterait. */
+  html,body{overflow-anchor:none}
+  /* La colonne s'élargit avec une page agrandie : on en atteint les deux bords. */
+  #pages{display:flex;flex-direction:column;align-items:center;gap:16px;width:max-content;min-width:100%;box-sizing:border-box;padding:16px 16px calc(16px + var(--pdf-foot,0px));
     width:max-content;min-width:100%;box-sizing:border-box}
   .pg{position:relative;background:var(--pdf-paper);
     box-shadow:0 1px 2px rgba(0,0,0,.30),0 2px 8px rgba(0,0,0,.35);
@@ -132,7 +136,8 @@
   .pg{--pdf-selection:color-mix(in srgb,Highlight 42%,transparent);--pdf-find-hit:var(--pin-ink);--pdf-find-cur:var(--accent,#e77f3e)}
   .pg,.pg canvas{border-radius:6px}
   .pg canvas{display:block;width:100%;height:100%}
-  .textLayer{position:absolute;inset:0;overflow:hidden;line-height:1;opacity:1;user-select:none}
+  /* Posée une fois à l'échelle 1,5 (TEXT_SCALE) ; seule sa taille suit le zoom. */
+  .textLayer{position:absolute;left:0;top:0;transform-origin:0 0;transform:scale(calc(var(--vscale,1.5) / 1.5));overflow:hidden;line-height:1;opacity:1;user-select:none}
   .textLayer span{position:absolute;color:transparent;white-space:pre;transform-origin:0 0;cursor:text}
   .pdfsel{position:absolute;background:var(--pdf-selection);border-radius:2px;pointer-events:none}
   .textLayer span.auto-hl{background:rgba(255,196,71,.58);border-radius:2px;box-shadow:0 0 0 1px rgba(184,126,20,.22)}
@@ -813,6 +818,21 @@ function pdfHideEmbedded(doc){
 // de peinture) grandit comme le CARRÉ du facteur : un écran à devicePixelRatio
 // 3 payait 2,25x le prix d'une page pour rien.
 const DPR = Math.min(2, window.devicePixelRatio || 1);
+/** Une page très agrandie reste sous 32 Mpx (128 Mo) : au-delà, sa densité baisse. */
+const MAX_PIXELS = 2 ** 25;
+/** Repos après le dernier cran d'un geste, avant de repeindre net. */
+const SETTLE_MS = 100;
+/** Largeur, en pixels, de la petite image gardée par une page voisine de l'écran. */
+const SMALL_WIDTH = 480;
+/** La couche texte se construit une fois, à cette échelle ; le CSS la met à la
+ *  taille de la page (.textLayer). L'ordre de lecture ne dépend plus du zoom. */
+const TEXT_SCALE = 1.5;
+
+/** Ajustement choisi (retenu d'une ouverture à l'autre) ; null pendant un zoom à la main. */
+const PDF_FIT_KEY = "pdfv_fit";
+const PDF_FIT                                                                      = {now: "width", choose: () => {}, changed: () => {}};
+try { const fit = localStorage.getItem(PDF_FIT_KEY); if (fit === "text" || fit === "page") PDF_FIT.now = fit; } catch(e){}
+function isTyping(t                    ){ const el = t                      ; return !!el && (/^(INPUT|TEXTAREA)$/.test(el.tagName || "") || el.isContentEditable); }
 // Deux pages en vol au plus : au-delà, les rendus se disputent le worker
 // pdf.js et la première page à l'écran arrive PLUS tard.
 const RENDER_CONCURRENCY = 2;
@@ -1199,85 +1219,133 @@ async function main(){
   // (28) laissait la page déborder de 4 px : le document défilait alors de
   // côté sous le trackpad, et la page « glissait » (vécu 2026-09-28).
   const PAGE_GUTTER = 32;
-  let RENDER_W = availW();
-  let ZOOM = 1; // 1 = ajusté à la largeur ; +/- multiplient
-  let RENDER_Z = 1;
-  // resize du panneau, façon vraie app :
-  // - PENDANT le drag : transform:scale() CSS sur la colonne (GPU — canvas, texte
-  //   et annotations restent parfaitement alignés, zéro re-layout, 60 fps)
-  // - une fois la largeur STABLE : re-rendu net EN PLACE (pas de location.reload)
-  (function(){
-    let lastW = window.innerWidth, stableTicks = 0, rendering = false;
-    // SUIVI À LA FRAME (fix 2026-08-16) : le scale CSS suivait le drag via le
-    // poll de 150 ms → ~6 mises à jour/s, saccade visible. La boucle rAF suit
-    // à 60 fps ; l'interval ne garde que la détection de stabilité.
-    // La boucle ne tourne que pendant un geste (300 ms après le dernier
-    // changement) : permanente, elle lisait la mise en page à chaque frame
-    // dans chaque onglet PDF, même immobile.
-    let followUntil = 0, followOn = false;
-    function kickFollow(){
-      followUntil = performance.now() + 300;
-      if (followOn) return;
-      followOn = true;
-      requestAnimationFrame(follow);
-    }
-    function follow(){
-      if (!rendering) {
-        const w = availW();
-        const k = ((w - PAGE_GUTTER) / Math.max(1, RENDER_W - PAGE_GUTTER)) * (ZOOM / RENDER_Z);
-        if (Math.abs(w - RENDER_W) < 8 && Math.abs(ZOOM - RENDER_Z) < 0.01) {
-          wrap.style.transform = "";
-        } else {
-          wrap.style.transformOrigin = "top center";
-          wrap.style.transform = "scale(" + k + ")";
-        }
-      }
-      if (performance.now() < followUntil) requestAnimationFrame(follow);
-      else followOn = false;
-    }
-    // Fin de geste connue À L'INSTANT MÊME : ResizeObserver horodate chaque
-    // changement de taille ; on rend net 160 ms après le DERNIER. L'ancien
-    // comptage de ticks (3 × 150 ms) ajoutait jusqu'à 450 ms d'attente.
-    let lastChangeAt = 0, lastZ = ZOOM;
-    if (window.ResizeObserver) {
-      try {
-        new ResizeObserver(function(){ lastChangeAt = performance.now(); kickFollow(); })
-          .observe(document.documentElement);
-      } catch(e){}
-    }
-    setInterval(async function(){
-      // onglet masqué : ni lecture de mise en page ni rendu (atelier_theme.js
-      // fait refléter l'onglet à document.hidden) ; le retour est détecté ici
-      if (document.hidden) return;
-      const w = availW();   // suit aussi l'ouverture/fermeture du panneau
-      if (w !== lastW || ZOOM !== lastZ) { lastW = w; lastZ = ZOOM; lastChangeAt = performance.now(); kickFollow(); }
-      if (rendering) return;
-      if (Math.abs(w - RENDER_W) < 8 && Math.abs(ZOOM - RENDER_Z) < 0.01) return;
-      if (performance.now() - lastChangeAt < 160) return;   // le geste continue
-      rendering = true;
-      const el = document.scrollingElement || document.documentElement;
-      try {
-        // le transform tombe dès que les pages À L'ÉCRAN sont nettes ;
-        // le reste se peint derrière (cf. renderAll)
-        await renderAll(function(){
-          wrap.style.transform = "";
-          rendering = false;   // un nouveau geste peut reprendre la main
-        });
-      } catch(e){}
-      wrap.style.transform = "";
-      rendering = false;
-    }, 60);
-  })();
-  // Génération de rendu : un geste plus récent annule la peinture en cours
-  // (sinon des canvas à l'ancienne échelle atterriraient dans la nouvelle mise
-  // en page). `onVisibleReady` est appelé dès que les pages À L'ÉCRAN sont
-  // nettes — c'est là que l'appelant peut retirer le transform de suivi.
+  const scroller = document.scrollingElement || document.documentElement;
+
+
+
+  let _slots         = [];
+  let ZOOM = 1;                 // 1 = la page à la largeur ; +/- multiplient
+  let SCALE = 0, LAID = "";     // échelle affichée, et la place (fenêtre, volet) qui l'a donnée
+  let TEXT_EDGES                          = null;
+
+  // ---- les pages restent en place --------------------------------------------
+  // Un geste (zoom, redimensionnement, volet) donne tout de suite sa vraie
+  // taille à chaque page : l'ancienne image s'étire avec elle, le texte, les
+  // marques et la sélection suivent. Le geste fini, chaque page est repeinte à
+  // part puis échangée, celles de l'écran d'abord. Rien n'est jamais vidé.
+  let held              = null, resting                                         = 0;
+  let still                = Promise.resolve(), rest = () => {};
+  const viewHeight = () => window.innerHeight - readingEdge() - (document.querySelector             (".pdf-foot")?.offsetHeight || 0);
+  const place = () => availW() + "×" + (PDF_FIT.now === "page" ? viewHeight() : 0);
+  /** Le point du document sous (x, y) de la fenêtre : une page, et où dans la page. */
+  function pointUnder(x        , y        )       {
+    const slot = _slots.filter(s => s.div.offsetTop <= scroller.scrollTop + y).at(-1) || _slots[0];
+    const box = slot.div.getBoundingClientRect();
+    return {slot, fx: (x - box.left) / box.width, fy: (y - box.top) / box.height, x, y, top: 0, left: 0};
+  }
+  /** Le même point pendant tout un geste : relu à chaque cran, il dériverait des arrondis. */
+  function hold(x        , y        ){
+    const same = held && Math.abs(held.x - x) < 3 && Math.abs(held.y - y) < 3
+      && held.top === scroller.scrollTop && held.left === scroller.scrollLeft;
+    return same ? held : (held = pointUnder(x, y));
+  }
+  function putBack(at      ){
+    if (!wrap.offsetHeight) return;   // onglet masqué : rien n'a de place
+    const box = at.slot.div.getBoundingClientRect();
+    scroller.scrollTop += box.top + at.fy * box.height - at.y;
+    scroller.scrollLeft += PDF_FIT.now === "text" && TEXT_EDGES
+      ? box.left + (TEXT_EDGES[0] + TEXT_EDGES[1]) / 2 * box.width - availW() / 2
+      : box.left + at.fx * box.width - at.x;
+    at.top = scroller.scrollTop; at.left = scroller.scrollLeft;
+  }
+  // En pixels entiers : sinon le navigateur étire d'une rangée la page qui tombe
+  // entre deux pixels, et tout son texte en sort flou.
+  function sizePage(slot      ){ slot.div.style.width = Math.round(slot.w * SCALE) + "px"; slot.div.style.height = Math.round(slot.h * SCALE) + "px"; }
+  /** Pose l'échelle voulue sur toutes les pages. */
+  function rescale(){
+    const width = availW(), page = {width: _slots[0].w, height: _slots[0].h};
+    LAID = place();
+    if (PDF_FIT.now) ZOOM = window.AtelierPdfZoom.fitZoom(PDF_FIT.now, {page, text: TEXT_EDGES, width, height: viewHeight() - 24, gutter: PAGE_GUTTER});
+    (document.getElementById("zPct")                     ).textContent = Math.round(ZOOM * 100) + " %";
+    const scale = Math.max(0.3, (width - PAGE_GUTTER) / page.width * ZOOM);
+    if (scale === SCALE) return;
+    SCALE = scale;
+    // zones de texte et tampons encreurs : tailles en points PDF (suivent le zoom)
+    wrap.style.setProperty("--vscale", String(scale));
+    for (const slot of _slots) { sizePage(slot); slot.div.dataset.vscale = String(scale); }
+  }
+  /** Un cran de geste. Les repeintes en cours sont abandonnées (une page encore
+   *  sans image garde la sienne) ; le net vient après le dernier cran. */
+  function gesture(at      ){
+    if (!resting) still = new Promise(done => { rest = done; });
+    clearTimeout(resting);
+    for (const slot of _slots) if (slot.canvas) { pdfRenderScheduler.cancel(slot); cancelRender(slot); }
+    rescale(); putBack(at); followSelection();
+    resting = setTimeout(() => { resting = 0; rest(); void sharpen(); }, SETTLE_MS);
+  }
+  /** Zoom autour d'un point : le pointeur, ou à défaut le centre de la vue. */
+  function zoomTo(zoom        , x = availW() / 2, y = readingEdge() + viewHeight() / 2){
+    if (!_slots.length || zoom === ZOOM) return;
+    ZOOM = zoom; PDF_FIT.now = null; PDF_FIT.changed();
+    gesture(hold(x, y));
+  }
+  const zoomBy = (factor        ) => zoomTo(window.AtelierPdfZoom.step(ZOOM, factor));
+  PDF_FIT.choose = async function(fit        ){
+    try { localStorage.setItem(PDF_FIT_KEY, fit); } catch(e){}
+    if (fit === "text") await readTextEdges();
+    PDF_FIT.now = fit; PDF_FIT.changed();
+    if (_slots.length) gesture(hold(availW() / 2, readingEdge() + viewHeight() / 2));
+  };
+  /** Les marges à rogner : la place du texte sur quelques pages du document. */
+  async function readTextEdges(){
+    const total = pdf.numPages, cache = textCache, middle = Math.ceil(total / 2);
+    const picks = [...new Set([2, 3, middle, middle + 1, 1])].filter(n => n <= total).slice(0, 4);
+    const columns = await Promise.all(picks.map(async (n) => {
+      const [{tc}, page] = await Promise.all([cache.text(n), cache.page(n)]), vp = page.getViewport({scale: 1});
+      return window.AtelierPdfTools.textColumn(tc.items.map(item => [pdfjsLib.Util.transform(vp.transform, item.transform), item.width])
+        .filter(([tx]) => Math.abs(tx[1]) < 0.01).map(([tx, w]) => [tx[4] / vp.width, (tx[4] + w) / vp.width]));
+    })).catch(() => []);
+    TEXT_EDGES = window.AtelierPdfZoom.textSpread(columns);
+  }
+  // Fenêtre et volet : la page suit à l'image près, le haut de la vue ne bouge pas.
+  let followFrame = 0;
+  function follow(){
+    if (!_slots.length || !wrap.offsetHeight || place() === LAID) return;   // onglet masqué : au retour, rien n'aura bougé
+    gesture(hold(0, readingEdge()));
+    arrive();   // ouvert masqué : c'est maintenant qu'on arrive à sa page
+  }
+  window.addEventListener("resize", follow);
+  if (window.ResizeObserver) {
+    const watcher = new ResizeObserver(() => { followFrame ||= requestAnimationFrame(() => { followFrame = 0; follow(); }); });
+    for (const el of [document.documentElement, document.getElementById("annPane")]) if (el) watcher.observe(el);
+  }
+  // ⌘/Ctrl + molette et pincement. Plusieurs événements par image : un seul cran.
+  let aim                                              = null;
+  function aimAt(zoom        , event                                    ){
+    if (!aim) requestAnimationFrame(() => { const {zoom, x, y} = aim; aim = null; zoomTo(zoom, x, y); });
+    aim = {zoom, x: event.clientX, y: event.clientY};
+  }
+  window.addEventListener("wheel", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || window.__readingMode.isOn()) return;
+    e.preventDefault();
+    if (!pinchFrom) aimAt(window.AtelierPdfZoom.step(aim ? aim.zoom : ZOOM, window.AtelierPdfZoom.wheelFactor(e)), e);
+  }, {passive: false});
+  // WebKit (l'app sur Mac) : le pincement a ses propres événements, d'échelle cumulée.
+  let pinchFrom = 0;
+
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) window.addEventListener(type, (e       ) => {
+    if (window.__readingMode.isOn()) return;
+    e.preventDefault();
+    if (type === "gesturestart") pinchFrom = ZOOM;
+    else if (type === "gestureend") pinchFrom = 0;
+    else if (pinchFrom) aimAt(window.AtelierPdfZoom.step(pinchFrom, e.scale), e);
+  }, {passive: false});
+  // Génération de rendu : un geste plus récent rend caduque la fin du précédent.
   let _renderGen = 0;
   let _pageObserver                       = null;
-  let _slots = [];
-  let _ensurePage                                  = async () => null;
-  let _releaseSelection = () => {};
-  let _firstLayout = true;
+  /** Pages demandées par la recherche ou une citation : gardées même hors de l'écran, les dernières seulement. */
+  let _asked         = [];
+  let _reserve                                         = 0;
   let _searchGeneration = 0;
   const yieldToUi = () => new Promise(resolve => setTimeout(resolve, 0));
   function cancelPages(){
@@ -1296,8 +1364,13 @@ async function main(){
       }
       return true;
     },
-    ensurePage:(n) => _ensurePage(n),
-    releaseSelection:() => _releaseSelection(),
+    ensurePage:async (n) => {
+      const slot = _slots[n - 1]; if (!slot) return null;
+      _asked = [slot, ..._asked.filter(other => other !== slot)].slice(0, 6);
+      slot.near = slot.want = true;
+      return requestPage(slot, -1);
+    },
+    releaseSelection:() => { if (_slots.length) tend(); },
     numPages:() => pdf.numPages,
     pageIndex:async (n) => (n >= 1 && n <= pdf.numPages ? (await textCache.text(n)).index : null),
     // notes du studio LaTeX (onglet PDF compilé) : texte et taille d'une page
@@ -1316,158 +1389,165 @@ async function main(){
       return {page: n, items: tc.items, view: page.getViewport({scale: 1}).transform};
     },
   };
-  // En pixels entiers : sinon le navigateur étire d'une rangée la page qui tombe
-  // entre deux pixels, et tout son texte en sort flou.
-  function sizePage(div, vp){ div.style.width = Math.round(vp.width) + "px"; div.style.height = Math.round(vp.height) + "px"; }
-  async function renderAll(onVisibleReady                                    ){
-    clearHl(); selHide();
-    const gen = ++_renderGen, cache = textCache;
-    const scrolling = document.scrollingElement || document.documentElement;
-    const anchor = _slots.filter(slot => slot.div.offsetTop <= scrolling.scrollTop + 1).at(-1);
-    const anchorOffset = anchor ? (scrolling.scrollTop - anchor.div.offsetTop) / Math.max(1, anchor.div.offsetHeight) : 0;
-    cancelPages();
-    _slots = [];
-    RENDER_W = availW(); RENDER_Z = ZOOM;
-    const page1 = await cache.page(1);
-    if (gen !== _renderGen) return;
-    const scale = Math.max(0.3, ((RENDER_W - PAGE_GUTTER) / page1.getViewport({scale:1}).width) * ZOOM);
-    const vp1 = page1.getViewport({scale});
-    wrap.innerHTML = "";
-    const slots = [];
-    for(let n = 1; n <= pdf.numPages; n++){
-      const div = document.createElement("div");
-      div.className = "pg"; div.dataset.page = String(n);
-      div.dataset.vscale = vp1.scale;
-      // zones de texte et tampons encreurs : tailles en points PDF (suivent le zoom)
-      div.style.setProperty("--vscale", String(vp1.scale));
-      const known = cache.peekPage(n), vp = known ? known.getViewport({scale}) : vp1;
-      sizePage(div, vp);
-      wrap.appendChild(div);
-      slots.push({n, page:known, vp, div, visible:false, want:false, task:null});
+  const layerOf = (slot      ) => slot.div.querySelector             (".textLayer");
+  function setCanvas(slot      , canvas                          , painted        ){
+    const old = slot.canvas;
+    if (old && canvas) old.replaceWith(canvas); else if (canvas) slot.div.prepend(canvas); else old?.remove();
+    if (old) old.width = old.height = 0;   // WebKit ne rend la mémoire qu'ainsi
+    slot.canvas = canvas; slot.painted = painted;
+  }
+  /** Qui garde une image : tout près de l'écran, la vraie ; une page plus loin,
+   *  une petite, pour qu'un zoom arrière ne découvre jamais de feuille blanche.
+   *  Onglet masqué : une petite aussi, pour revenir sur la page et non sur du blanc. */
+  function tend(plan = pdfRenderOrder(_slots.map(s => ({n: s.n, top: s.div.offsetTop, height: s.div.offsetHeight})), scroller.scrollTop, window.innerHeight)){
+    const around = new Set(wrap.offsetHeight ? plan.order : _slots.filter(s => s.canvas).map(s => s.n));
+    for (const slot of _slots) {
+      slot.near = slot.visible || _asked.includes(slot);
+      slot.want = slot.near || around.has(slot.n);
+      if (slot.near) { if (!slot.canvas || !resting) void requestPage(slot, 1); continue; }
+      // A user's active selection remains valid while dragging or annotating.
+      const tl = slot.canvas && layerOf(slot);
+      if (tl && activeSelection?.tl !== tl && dragLayer !== tl) tl.remove();
+      if (slot.want) continue;
+      cancelRender(slot); pdfRenderScheduler.cancel(slot);
+      if (slot.canvas) setCanvas(slot, null, 0);
     }
-    _slots = slots;
-    // A document-height ratio includes the transient CSS zoom transform and
-    // shifts long documents several pages. Keep a page and local offset.
-    wrap.style.transform = "";
-    if (anchor) {
-      const next = slots[Math.min(anchor.n, slots.length) - 1];
-      scrolling.scrollTop = next.div.offsetTop + anchorOffset * next.div.offsetHeight;
+    clearTimeout(_reserve);
+    _reserve = setTimeout(() => { for (const slot of _slots) if (slot.want && !slot.near && !resting) keepSmall(slot); }, 300);
+  }
+  const smallScale = (slot      ) => Math.min(SCALE, SMALL_WIDTH / DPR / slot.w);
+  function keepSmall(slot      ){
+    if (!slot.canvas) { void requestPage(slot, 3); return; }
+    if (slot.canvas.width <= SMALL_WIDTH) return;
+    const small = document.createElement("canvas"), scale = smallScale(slot);
+    small.width = Math.round(slot.w * scale * DPR); small.height = Math.round(slot.h * scale * DPR);
+    small.getContext("2d").drawImage(slot.canvas, 0, 0, small.width, small.height);
+    setCanvas(slot, small, scale);
+  }
+  const paint = async function(slot      , job){
+    const slots = _slots, cache = textCache;
+    const alive = () => slots === _slots && !job.cancelled && slot.want;
+    if (!alive()) return false;
+    const page = slot.page = await cache.page(slot.n);
+    if (!alive()) return false;
+    const real = page.getViewport({scale: 1});
+    if (real.width !== slot.w || real.height !== slot.h) {   // supposée comme la première : la place lue ne bouge pas
+      const at = pointUnder(0, readingEdge());
+      slot.w = real.width; slot.h = real.height;
+      sizePage(slot); putBack(at);
     }
+    const scale = slot.near ? SCALE : smallScale(slot);
+    if (slot.painted !== scale && (slot.near || !slot.canvas)) {
+      const vp = page.getViewport({scale}), cv = document.createElement("canvas");
+      const w = Math.round(vp.width), h = Math.round(vp.height), density = Math.min(DPR, Math.sqrt(MAX_PIXELS / (w * h)));
+      cv.width = Math.round(w * density); cv.height = Math.round(h * density);
+      const ctx = cv.getContext("2d"); ctx.scale(density, density);
+      const task = page.render({canvas: cv, canvasContext: ctx, viewport: vp, intent: "display", ...pdfAnnotationParams()});
+      slot.task = task;
+      let failed = false;
+      try { await task.promise; }
+      catch (error) { failed = true; if (!isRenderCancel(error)) { slot.painted = scale; console.warn("PDF page", slot.n, error); } }
+      finally { if (slot.task === task) slot.task = null; }
+      if (alive() && !failed) setCanvas(slot, cv, scale);
+      else cv.width = cv.height = 0;
+    }
+    if (!alive()) return false;
+    if (slot.near && !layerOf(slot)) {
+      const data = await cache.text(slot.n);
+      if (!alive()) return false;
+      const vp = page.getViewport({scale: TEXT_SCALE});
+      const tl = document.createElement("div"); tl.className = "textLayer";
+      tl.style.width = vp.width + "px"; tl.style.height = vp.height + "px";
+      buildTextLayer(data.tc, tl, vp); tl._order = readingOrder(tl, vp.width);
+      tl._passageIndex = window.AtelierPdfPassage.createIndex(tl._order.map((span) => span.textContent));
+      slot.div.appendChild(tl); drawAnnots(slot.div, slot.n);
+      window.dispatchEvent(new CustomEvent("pdf-page-text-ready", {detail:{page:slot.n}}));
+    }
+    return true;
+  };
+  /** La page prête à l'échelle affichée. Un geste l'interrompt : elle reprend quand il finit. */
+  function requestPage(slot      , priority = 0)                              {
+    const slots = _slots;
+    return pdfRenderScheduler.enqueue(slot, (job) => paint(slot, job), priority, () => cancelRender(slot)).then((ready) => {
+      if (slots !== _slots || !slot.want) return null;
+      return ready && (!slot.near || slot.painted === SCALE) ? slot.div : still.then(() => requestPage(slot, priority));
+    }).catch((error) => { if (slots === _slots) console.warn("PDF page", slot.n, error); return null; });
+  }
+  /** Tout net : les pages de l'écran, puis `pdf-rendered`, puis les voisines. */
+  async function sharpen(){
+    const gen = ++_renderGen, slots = _slots;
+    const plan = pdfRenderOrder(slots.map(s => ({n: s.n, top: s.div.offsetTop, height: s.div.offsetHeight})), scroller.scrollTop, window.innerHeight);
+    for (const n of plan.visible) { const slot = slots[n - 1]; slot.visible = slot.near = slot.want = true; }
+    await Promise.all(plan.visible.map(n => requestPage(slots[n - 1], 0)));
+    if (gen !== _renderGen || resting) return;
+    tend(plan);
+    // les pastilles gardent leur taille : leur écart se recalcule
+    for (const slot of slots) if (slot.near && slot.div.querySelector(".atelier-note-pin")) drawAnnots(slot.div, slot.n);
+    window.dispatchEvent(new CustomEvent("pdf-rendered"));
+  }
+  /** Où commencer, une fois les pages posées et visibles : la page demandée, ou celle qu'on lisait. */
+  let _arrived = false;
+  function arrive(){
     // Navigate before painting: a link to page 80 must not wait for pages 1–79.
-    if (_firstLayout) {
-      _firstLayout = false;
-      if (hasTargetPage || targetQuote) slots[targetPage - 1]?.div.scrollIntoView({block:"start"});
+    if (!_arrived) {
+      _arrived = true;
+      if (hasTargetPage || targetQuote) _slots[targetPage - 1]?.div.scrollIntoView({block:"start"});
       else try {
         const k = "pdfv_scroll_" + location.search, ratio = parseFloat(sessionStorage.getItem(k));
         if (ratio > 0 && !targetSection) {
           sessionStorage.removeItem(k);
-          const sc = document.scrollingElement || document.documentElement;
-          sc.scrollTop = ratio * sc.scrollHeight;
+          scroller.scrollTop = ratio * scroller.scrollHeight;
         }
       } catch (_) {}
     }
-    // Onglet d'article encore masqué : rien n'a de place, la reprise attend la
-    // mise en page qui suit son affichage.
-    if (inZotero && wrap.offsetHeight) {
-      if (resume) {
-        const div = slots[resume.page - 1].div;
-        // début de page : la même marge que « Aller à la page »
-        scrolling.scrollTop = div.offsetTop - readingEdge() + (resume.y ? resume.y * div.offsetHeight : -12);
-        resume = null;
-      }
-      if (!keptPlace) { keptPlace = true; keepReadingPlace(() => pdf.numPages); }
+    // Onglet d'article encore masqué : rien n'a de place, la reprise attend son affichage.
+    if (!inZotero || !wrap.offsetHeight) return;
+    if (resume) {
+      const div = _slots[resume.page - 1].div;
+      // début de page : la même marge que « Aller à la page »
+      scroller.scrollTop = div.offsetTop - readingEdge() + (resume.y ? resume.y * div.offsetHeight : -12);
+      resume = null;
     }
+    if (!keptPlace) { keptPlace = true; keepReadingPlace(() => pdf.numPages); }
+  }
+  /** Pose un document : ouverture, ou rechargement après compilation. Une page
+   *  déjà là garde son image jusqu'à la nouvelle ; ce qui la couvre est refait. */
+  async function renderAll(){
+    clearHl(); selHide();
+    const gen = ++_renderGen, cache = textCache, old = _slots;
+    const page1 = await cache.page(1);
+    if (PDF_FIT.now === "text") await readTextEdges();
+    if (gen !== _renderGen) return;
+    const first = page1.getViewport({scale: 1}), at = old.length ? pointUnder(0, readingEdge()) : null;
+    cancelPages();
+    _slots = Array.from({length: pdf.numPages}, (_, i) => {
+      const n = i + 1, page = cache.peekPage(n), {width: w, height: h} = page ? page.getViewport({scale: 1}) : first;
+      const div = old[i]?.div || document.createElement("div"), canvas = old[i]?.canvas || null;
+      div.className = "pg"; div.dataset.page = String(n);
+      if (canvas) div.replaceChildren(canvas); else div.replaceChildren();
+      return {n, page, w, h, div, canvas, painted: 0, visible: false, near: false, want: false, task: null};
+    });
+    wrap.replaceChildren(..._slots.map(slot => slot.div));
+    SCALE = 0; _asked = []; rescale();
+    if (at) at.slot = _slots[Math.min(at.slot.n, _slots.length) - 1];
+    putBack(at || pointUnder(0, readingEdge()));
+    arrive();
     try { document.dispatchEvent(new CustomEvent("pdf-pages-laid")); } catch(e){}
-    function releaseDistant(slot){
-      for (const cv of slot.div.querySelectorAll("canvas")) { cv.remove(); cv.width = cv.height = 0; }
-      const tl = slot.div.querySelector(".textLayer");
-      // A user's active selection remains valid while dragging or annotating.
-      if (tl && activeSelection?.tl !== tl && dragLayer !== tl) tl.remove();
-    }
-    _releaseSelection = () => { for (const slot of slots) if (!slot.want) releaseDistant(slot); };
-    const paint = async function(slot, job){
-      const alive = () => gen === _renderGen && !job.cancelled && slot.want;
-      if (!alive()) return false;
-      const page = slot.page = await cache.page(slot.n);
-      if (!alive()) return false;
-      const vp = slot.vp = page.getViewport({scale});
-      sizePage(slot.div, vp);
-      slot.div.dataset.vscale = vp.scale;
-      slot.div.style.setProperty("--vscale", String(vp.scale));
-      if (!slot.div.querySelector("canvas")) {
-        const cv = document.createElement("canvas");
-        cv.width = Math.round(vp.width) * DPR; cv.height = Math.round(vp.height) * DPR;
-        const ctx = cv.getContext("2d"); ctx.scale(DPR, DPR);
-        const task = page.render({canvas: cv, canvasContext: ctx, viewport: vp, intent: "display", ...pdfAnnotationParams()});
-        slot.task = task;
-        try { await task.promise; }
-        catch (error) { cv.width = cv.height = 0; if (!isRenderCancel(error)) console.warn("PDF page", slot.n, error); }
-        finally { if (slot.task === task) slot.task = null; }
-        if (alive() && cv.width) slot.div.prepend(cv);
-        else cv.width = cv.height = 0;
-      }
-      if (!alive()) return false;
-      if (!slot.div.querySelector(".textLayer")) {
-        const data = await cache.text(slot.n);
-        if (!alive()) return false;
-        const tl = document.createElement("div"); tl.className = "textLayer";
-        buildTextLayer(data.tc, tl, vp); tl._order = readingOrder(tl, vp.width);
-        tl._passageIndex = window.AtelierPdfPassage.createIndex(tl._order.map((span) => span.textContent));
-        slot.div.appendChild(tl); drawAnnots(slot.div, slot.n);
-        window.dispatchEvent(new CustomEvent("pdf-page-text-ready", {detail:{page:slot.n}}));
-      }
-      return true;
-    };
-    function requestPage(slot, priority = 0){
-      return pdfRenderScheduler.enqueue(slot, (job) => paint(slot, job), priority, () => cancelRender(slot))
-        .then((ready) => {
-          if (!ready && slot.want && gen === _renderGen) return requestPage(slot, priority);
-          return ready ? slot.div : null;
-        }).catch((error) => { if (gen === _renderGen) console.warn("PDF page", slot.n, error); return null; });
-    }
-    _ensurePage = async (n) => {
-      const slot = slots[n - 1]; if (!slot || gen !== _renderGen) return null;
-      slot.want = true;
-      return requestPage(slot, -1);
-    };
-    // 3) One scheduler, including observer callbacks and reading-mode crops.
-    const sc = document.scrollingElement || document.documentElement;
-    const plan = pdfRenderOrder(slots.map(s => ({n:s.n, top:s.div.offsetTop, height:s.vp.height})), sc.scrollTop, window.innerHeight);
-    for (const n of plan.visible) { slots[n - 1].visible = true; slots[n - 1].want = true; }
-    for (const n of plan.lookahead) slots[n - 1].want = true;
-    const visibleReady = Promise.all(plan.visible.map(n => requestPage(slots[n - 1], 0)));
     if (typeof IntersectionObserver === "function") {
       _pageObserver = new IntersectionObserver(entries => {
         for (const entry of entries) {
-          const slot = slots[Number((entry.target               ).dataset.page) - 1];
-          slot.visible = entry.isIntersecting;
-          if (slot.visible) { slot.want = true; void requestPage(slot, 1); }
-          else {
-            slot.want = false;
-            cancelRender(slot);
-            pdfRenderScheduler.cancel(slot);
-            releaseDistant(slot);
-          }
+          const slot = _slots[Number((entry.target               ).dataset.page) - 1];
+          if (slot?.div === entry.target) slot.visible = entry.isIntersecting;
         }
+        tend();
       }, {rootMargin:"100% 0px"});
-      for (const slot of slots) _pageObserver.observe(slot.div);
+      for (const slot of _slots) _pageObserver.observe(slot.div);
     }
-    await visibleReady;
-    if (gen !== _renderGen) return;
-    if (onVisibleReady) onVisibleReady();
-    // Only neighbouring text layers are materialized. Search extracts/cache text
-    // on demand without putting distant pages into the DOM.
-    for (const n of plan.lookahead) if (slots[n - 1].want) void requestPage(slots[n - 1], 2);
-    window.dispatchEvent(new CustomEvent("pdf-rendered"));
+    await sharpen();
   }
-  function setZoom(z        ){
-    ZOOM = Math.min(4, Math.max(0.4, z));
-    (document.getElementById("zPct")                     ).textContent = Math.round(ZOOM * 100) + " %";
-    // le poller applique le transform fluide puis re-rend net
-  }
-  (document.getElementById("zIn")                     ).onclick = () => setZoom(ZOOM * 1.2);
-  (document.getElementById("zOut")                     ).onclick = () => setZoom(ZOOM / 1.2);
-  (document.getElementById("zPct")                     ).onclick = () => setZoom(1); // retour fit-width
+  (document.getElementById("zIn")                     ).onclick = () => zoomBy(1.2);
+  (document.getElementById("zOut")                     ).onclick = () => zoomBy(1 / 1.2);
+  (document.getElementById("zPct")                     ).onclick = () => PDF_FIT.choose("width");
   // rechargement en place (compile LaTeX) : nouveau document, mêmes annotations —
   // jeton anti-course : deux getDocument() concurrents peuvent deadlocker le worker
   __reloadPdf = async function(){
@@ -1496,8 +1576,7 @@ async function main(){
       await pdfHideEmbedded(pdf);
       if (closed || pdf !== loaded.doc) return;
       if (hasTargetPage) targetPage = Math.min(targetPage, pdf.numPages);
-      const el = document.scrollingElement || document.documentElement, st = el.scrollTop;
-      await renderAll(() => { el.scrollTop = st; });
+      await renderAll();
       if (!closed && pdf === loaded.doc) window.dispatchEvent(new CustomEvent("pdf-document-changed"));
     } catch(e) { console.warn("reloadPdf:", e); }
   };
@@ -1506,10 +1585,28 @@ async function main(){
     ++_renderGen; ++_searchGeneration; cancelPages(); window.__readingMode.reset();
   });
   window.addEventListener("keydown", (e) => {
-    if (!(e.metaKey || e.ctrlKey)) return;
-    if (e.key === "=" || e.key === "+") { e.preventDefault(); setZoom(ZOOM * 1.2); }
-    if (e.key === "-") { e.preventDefault(); setZoom(ZOOM / 1.2); }
-    if (e.key === "0") { e.preventDefault(); setZoom(1); }
+    if (!(e.metaKey || e.ctrlKey) || window.__readingMode.isOn()) return;
+    const run = {"=": () => zoomBy(1.2), "+": () => zoomBy(1.2), "-": () => zoomBy(1 / 1.2),
+      "0": () => PDF_FIT.choose("width"), "9": () => PDF_FIT.choose("page")}[e.key];
+    if (run) { e.preventDefault(); void run(); }
+  });
+  // Espace, page, début, fin : par écran, sans avoir à cliquer dans la page.
+  let pageAim = 0, pageAimAt = -1e9;
+  window.addEventListener("keydown", (e) => {
+    const t = e.target               ;
+    if (e.defaultPrevented || window.__readingMode.isOn() || isTyping(t) || t.closest?.("button, a, summary, select, #annPane, #selPill, #annotPop")) return;
+    // touche tenue : on part de là où l'on va, pas d'un défilement à mi-chemin
+    const top = performance.now() - pageAimAt < 400 ? pageAim : scroller.scrollTop;
+    const next = window.AtelierPdfZoom.pageKey(e, {top, view: viewHeight(), total: scroller.scrollHeight - window.innerHeight});
+    if (next === null) return;
+    e.preventDefault();
+    pageAim = next; pageAimAt = performance.now();
+    scroller.scrollTo({top: next, behavior: e.key === "Home" || e.key === "End" ? "auto" : pdfScrollBehavior()});
+  });
+  // Un bouton cliqué à la souris rend le clavier à la page : espace défile, il ne reclique pas.
+  document.addEventListener("click", (e) => {
+    const button = (e.target           ).closest?.             (":is(header, .doc-foot) button:not([aria-expanded])");
+    if (e.detail && button && button === document.activeElement) button.blur();
   });
   // Recompilation EXTERNE (agent, script) : le message « compiled » ne sonne
   // que pour la compilation interne du studio. On veille le mtime et on
@@ -1944,7 +2041,7 @@ function pointAt(tl, x        , y        ){
   return index < 0 ? null : {index, offset: offsetAt(span, x, y)};
 }
 document.addEventListener("pointerdown", e => {
-  if((e.target           ).closest             ("#selPill, .pdf-mark-tools")) return;  // Keep the selected range while using either toolbar.
+  if((e.target           ).closest             ("#selPill, header, .pdf-mark-tools, .doc-foot, #annPane, #findBar")) return;   // les barres ne touchent pas au passage choisi
   const tl = (e.target           ).closest             (".textLayer");
   btn.style.display = "none";
   selHide();
@@ -2087,7 +2184,7 @@ document.addEventListener("mouseup", (e) => {
 // PDF-18 : la capsule suit le passage sélectionné quand on fait défiler les
 // pages, au lieu de rester plantée au même endroit de l'écran.
 let selFollowFrame = 0;
-window.addEventListener("scroll", () => {
+function followSelection(){
   if (selFollowFrame || selPill.style.display !== "flex" || window.__readingMode.isOn()) return;
   selFollowFrame = requestAnimationFrame(() => {
     selFollowFrame = 0;
@@ -2096,7 +2193,8 @@ window.addEventListener("scroll", () => {
       l = Math.min(l, b.left); r = Math.max(r, b.right); top = Math.min(top, b.top); bot = Math.max(bot, b.bottom); });
     if (l < r) selApi.move({left: l, width: r - l, top, bottom: bot});
   });
-}, {passive: true});
+}
+window.addEventListener("scroll", followSelection, {passive: true});
 function selHide(){ selApi.hide(); }
 function selCancel(){ selApi.cancel(); }
 const __EMB = SelPill.embedded;
@@ -3210,7 +3308,7 @@ const annPane = (function(){
     paintMarks();
     const el = groupFor(hit)[0]; if (!el) return;
     const pg = el.closest(".pg"), sc = document.scrollingElement || document.documentElement;
-    if (pg) sc.scrollTo({top:pg.offsetTop + el.offsetTop - window.innerHeight / 3, behavior:pdfScrollBehavior()});
+    if (pg) sc.scrollTo({top:sc.scrollTop + el.getBoundingClientRect().top - window.innerHeight / 3, behavior:pdfScrollBehavior()});
     else el.scrollIntoView({block:"center", behavior:pdfScrollBehavior()});
   }
   function open(){
@@ -3759,7 +3857,7 @@ function pageTextBounds(pgDiv             , n        ){
     .filter(span => (span.textContent || "").trim().length > 2)
     .map(span => ({left: parseFloat(span.dataset.l), right: parseFloat(span.dataset.r)}));
   if(spans.length){
-    const width = pgDiv.clientWidth || pgDiv.getBoundingClientRect().width;
+    const width = parseFloat(pgDiv.querySelector             (".textLayer").style.width);   // la couche a sa propre échelle
     PAGE_TEXT_BOUNDS.set(n, window.AtelierAnnotationUI.textBounds(spans, width));
   }
   return PAGE_TEXT_BOUNDS.get(n) || {min: 0.12, max: 0.88};
@@ -3797,7 +3895,7 @@ function placeNotePins(pgDiv             , n        , pins, height        ){
       button.style.left = side === "left"
         ? "max(12px, calc(" + (edge.min * 100) + "% - 18px))"
         : "min(calc(100% - 12px), calc(" + (edge.max * 100) + "% + 18px))";
-      button.style.top = tops[i] + "px";
+      button.style.top = tops[i] / height * 100 + "%";   // suit un zoom en cours
       button.onclick = e => { e.stopPropagation(); pin.open(e); };
       pgDiv.appendChild(button);
     });
@@ -5588,6 +5686,16 @@ if (window.self !== window.top) {
   if(areaBtn) proxy("pdf-menu-narrow", "area", "Capturer une zone", svgOf(areaBtn), () => areaBtn.click()).id = "menuAreaBtn";
   if(eraser) proxy("pdf-menu-narrow", "erase", "Effacer un marquage", svgOf(eraser), () => eraser.click()).id = "menuEraseBtn";
   if(areaBtn || eraser) hr("pdf-menu-narrow");
+  // Ajustement de la page : un seul des trois, coché ; aucun après un zoom à la main.
+  ([["width", "Largeur de la page", "0", "M2 3v10M14 3v10M4.5 8h7M6.5 6l-2 2 2 2M9.5 6l2 2-2 2"], ["text", "Largeur du texte", "", "M2 3v10M14 3v10M5 5.5h6M5 8h6M5 10.5h4"],
+    ["page", "Page entière", "9", "M4 2.5h8v11H4zM8 5v6M6.6 6.4L8 5l1.4 1.4M6.6 9.6L8 11l1.4-1.4"]]                                      ).forEach(([fit, label, key, d]) => {
+    const row = proxy("", "", label, '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '"/></svg>', () => PDF_FIT.choose(fit));
+    row.dataset.fit = fit;
+    if (key) row.title = label + " (⌘" + key + ")";   // l'infobulle le traduit hors du Mac
+  });
+  hr();
+  PDF_FIT.changed = () => menu.querySelectorAll             ("[data-fit]").forEach(row => row.setAttribute("aria-pressed", String(row.dataset.fit === PDF_FIT.now)));
+  PDF_FIT.changed();
   ["readBtn", "invBtn", "compileBtn"].forEach(id => move(id, menu));
   // Bandes de codage dans la marge : affichées par défaut, mémorisées.
   const stripeBtn = document.createElement("button"); stripeBtn.type = "button"; stripeBtn.id = "stripeBtn";
@@ -5617,8 +5725,8 @@ if (window.self !== window.top) {
     button.appendChild(label);
   });
   // Rangées bascule : l'état actif se lit à un ✓ à droite (modèle de menu commun).
-  ["menuAreaBtn", "menuEraseBtn", "invBtn", "readBtn", "stripeBtn"].forEach(id => {
-    const button = menu.querySelector("#" + id);
+  ["#menuAreaBtn", "#menuEraseBtn", "#invBtn", "#readBtn", "#stripeBtn", '[data-fit="width"]', '[data-fit="text"]', '[data-fit="page"]'].forEach(which => {
+    const button = menu.querySelector(which);
     if(button) button.insertAdjacentHTML("beforeend", '<svg class="pdf-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.4l3.2 3.2L13 5"/></svg>');
   });
   toolWatchers.forEach(fn => fn());

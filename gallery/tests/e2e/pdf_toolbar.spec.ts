@@ -293,8 +293,10 @@ test('zoom PDF : les deux bords restent accessibles et la barre reste visible', 
   await reader.locator('#zIn').click();
   await expect(reader.locator('#zPct')).toHaveText('144 %');
   await expect.poll(() => pg.evaluate(el => (el as HTMLElement).offsetWidth)).toBeGreaterThan(1000);
-  await expect.poll(() => reader.locator('#pages').evaluate(el => el.style.transform)).toBe('');
-  expect(await pg.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
+  // le centre de la vue n'a pas bougé ; le bord gauche reste à portée
+  expect(await pg.evaluate(el => { const b = el.getBoundingClientRect(); return Math.round(b.left + b.width / 2); })).toBe(400);
+  await page.mouse.wheel(-1400, 0);
+  await expect.poll(() => pg.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
   // A horizontal trackpad gesture must reach the right column without
   // moving the toolbar off screen; vertical reading still works afterwards.
   await page.mouse.move(400, 400);
