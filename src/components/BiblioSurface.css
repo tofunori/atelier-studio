@@ -279,7 +279,7 @@
 }
 
 .biblio-pdfs-bar::-webkit-progress-bar { background: transparent; }
-.biblio-pdfs-bar::-webkit-progress-value { background: var(--text-secondary); transition: width var(--motion-standard) var(--ease-out); }
+.biblio-pdfs-bar::-webkit-progress-value { background: var(--text-secondary); }
 
 .biblio-steps {
   display: grid;
