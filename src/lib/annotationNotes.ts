@@ -12,7 +12,8 @@
 // Les notes partaient donc bien à l'agent, mais restaient invisibles à l'écran :
 // le chat n'affichait que le nom du fichier généré (2026-09-04).
 
-/** Une note = un badge numéroté dessiné sur l'image. */
+/** Une note = un badge numéroté dessiné sur l'image ; `n` vaut 0 pour une note
+ *  sur la figure entière, qui n'a pas de badge. */
 export type AnnotationNote = { n: number; text: string };
 
 /** Au-delà, la carte du fil deviendrait un pavé — le texte complet reste dans

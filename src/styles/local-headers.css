@@ -139,6 +139,29 @@
 .topbar-gallery-main.ui-rowbtn, .topbar-surface-main.ui-rowbtn { display: inline-flex; align-items: center; gap: 6px;
   height: 100%; padding: 0 12px; border-radius: inherit; color: inherit; font: inherit; }
 .topbar-gallery-main svg { width: 14px; height: 14px; }
+/* Surfaces épinglées à côté d'elle : la même icône seule, un peu plus serrées.
+   Les icônes gardent leur gris, l'ouverte prend le ton du texte. */
+.topbar-pinned-tab { position: relative; display: inline-flex; align-items: center; flex: none; }
+.topbar-pinned-icon { display: inline-flex; }
+/* même pas de la Galerie à la première épingle que d'une épingle à l'autre */
+.topbar-gallery-tab + .topbar-pinned-tab { margin-left: -4px; }
+.topbar-pinned-tab .topbar-gallery-main.ui-rowbtn { padding: 0 8px; }
+/* bascule ouverte (explorateur) : un fond, comme les contrôles du bord */
+.topbar-pinned-tab[data-active="false"] [aria-pressed="true"] { color: var(--text-primary); }
+.topbar-pinned-tab[data-active="false"] [aria-pressed="true"] .topbar-pinned-icon {
+  padding: 4px; margin: -4px; border-radius: var(--r-s); background: var(--bg-ctl); }
+/* L'épingle au bout d'une rangée du ⌄ : au survol, et tant qu'elle est posée.
+   La coche de la surface ouverte lui laisse le bord. */
+.topbar-surfaces-list [data-slot="dropdown-menu-checkbox-item"] { padding-right: 56px; }
+.topbar-surfaces-list [data-slot="dropdown-menu-checkbox-item-indicator"] { right: 36px; }
+.topbar-menu-pin.ui-rowbtn { position: absolute; right: 4px; top: 50%; width: 24px; height: 24px; margin-top: -12px;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-s);
+  color: var(--text-muted); opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out); }
+[data-slot="dropdown-menu-checkbox-item"]:is(:hover, [data-highlighted]) > .topbar-menu-pin.ui-rowbtn,
+.topbar-menu-pin.ui-rowbtn[data-pinned] { opacity: 1; }
+/* sur la rangée déjà visée, le fond de contrôle ne se verrait pas en clair */
+.topbar-menu-pin.ui-rowbtn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--fg) 10%, transparent); }
 .topbar-surface-icon { display: inline-flex; color: var(--text-muted); }
 .topbar-surface-icon svg { width: 14px; height: 14px; }
 .topbar-surface-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -267,7 +290,7 @@
 .topbar:not([data-atelier-attached]) .topbar-right { box-sizing: border-box; padding-top: 8px; }
 .topbar:not([data-atelier-attached]) .topbar-tabs .topbar-tab-more { align-self: center; margin-bottom: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .topbar .document-tab-shell { transition: none; }
+  .topbar .document-tab-shell, .topbar-menu-pin.ui-rowbtn { transition: none; }
 }
 
 /* renommer sur place (double-clic ou clic droit → Renommer) */

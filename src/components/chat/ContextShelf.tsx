@@ -323,12 +323,14 @@ export function ContextShelf(p: {
     const name = pictureName(attachment.name);
     const notes = attachment.notes ?? [];
     const picture = { name, path: attachment.path && resolveFromProject(attachment.path, p.projectRoot ?? ""), src: attachment.imageUrl, threadId: null };
-    const words = notes.length > 0 && (
-      <TileWords top={<span className="tile-line">{notes[0].text}</span>}
-        sub={<span className="tile-line">{[notes.length > 1 && t("context.notes", { n: notes.length }), name].filter(Boolean).join(" · ")}</span>} />
-    );
+    // Une figure du Word a un nom à dire, même sans note : « Figure 2.4 ».
+    const from = attachment.word && /([^/\n]+\.docx) \(/i.exec(attachment.word)?.[1];
+    const [top, sub] = notes.length
+      ? [notes[0].text, [notes.length > 1 && t("context.notes", { n: notes.length }), name].filter(Boolean).join(" · ")]
+      : [attachment.word && name, from];
+    const words = top && <TileWords top={<span className="tile-line">{top}</span>} sub={sub && <span className="tile-line">{sub}</span>} />;
     const drawn = (
-      <PictureTile picture={picture} words={words} title={attachment.name} aria-busy={attachment.saving} onRemove={remove}
+      <PictureTile picture={picture} words={words} title={[attachment.name, ...notes.map((note) => note.text)].join("\n")} aria-busy={attachment.saving} onRemove={remove}
         // Un fichier dont l'image ne se lit pas garde son nom.
         lost={attachment.kind === "file" ? <ThingTile thing={file} onRemove={remove} /> : undefined} />
     );

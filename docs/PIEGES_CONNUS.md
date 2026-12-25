@@ -1526,6 +1526,42 @@ Pour vérifier : `cargo test -p atelier-docx --test styles --test seance_en_memo
 `docx_styles.spec.ts` (Chromium et WebKit). Un essai qui compte les écritures ignore les
 demandes `dry` (`Desk.sent`).
 
+## 46. Une figure du Word part au chat en image, s'annote, et n'a pas de bulle (2026-12-25)
+
+« Joindre au chat » (capsule de la figure, son menu, clic droit, même dans l'Original) :
+`figJoin` dans `docx_studio.ts`, `shown` dans `docx_pictures.ts`.
+
+- Une figure d'un .docx n'a pas de fichier à elle. La page envoie donc l'image
+  (`atelier-add-to-chat`, champ `image`, une adresse `data:`), et l'app la range comme un
+  collage (`usePastedImages`) : l'agent la voit sans rien demander. Un chemin de .docx avec une
+  vignette (`previewUrl`) ne lui montrerait rien.
+- La page affiche les graphiques d'Excel et les EMF en SVG, qu'un agent ne lit pas : ils
+  partent en PNG, dessinés sur du blanc (l'encre noire sur du transparent ne se voit pas).
+- `text` dit où est la figure (`paragraph`, `image`, les noms d'`atelier_docx`). La pièce le
+  garde dans `word`, à part du texte qui part : c'est lui que l'app rend à la page
+  (`atelier-chat-pending`) pour que le numéro reste au coin de la figure tant qu'elle attend.
+- « Figure 2.4 » n'est pas un fichier « .4 » : `citeLabel` couperait son nom.
+- Pas de `title` sur une figure. Dans la page (`contenteditable`), la bulle maison se tait et
+  le `title` reste natif : il s'ouvre par-dessus tout, menu compris, et WebKit ne le ferme
+  pas. Le texte de remplacement est dans `img.alt` et dans « Texte de remplacement… ».
+
+**L'annoter** (`figNote`, `figSend`) : la boîte de note des passages, sur une sélection d'un
+seul caractère, U+FFFC, celui de l'image (`figOf`). ✓ ou Entrée la garde en commentaire Word,
+la bulle ou ⌘Entrée joint la figure et la note au chat.
+
+- Une figure ne prend jamais la teinte d'une note (`tints`) : `::highlight` se peint par-dessus
+  l'image dans Chromium et en fausse les couleurs. Elle a un contour (`ringFigs`, `.cmt`,
+  `.noting`).
+- Rien ne couvre l'image : la boîte se pose au-dessus, à la place de la barre, et la fiche
+  au-dessus de la barre ou sous la légende (`placePop`).
+- Son « passage » est « ￼ » : partout où l'on cite des mots, `about` met son nom.
+- Un double clic sur « Annoter » ouvre la boîte sous la main : le second clic y est ignoré.
+- Côté app, la note est `notes: [{n: 0}]` : 0 veut dire la figure entière, donc sans pastille
+  numérotée. Une figure annotée remplace la même, jointe sans note.
+
+Pour vérifier : `docx_legendes.spec.ts` et `docx_images.spec.ts` (Chromium et WebKit),
+`src/App.images.test.tsx`, `src/components/chat/FigureAnnotationCard.test.tsx`.
+
 ## pdf.js ≥ 4 et le WebKit système (vécu 2026-09-06)
 - **`getTextContent()` de pdf.js 6 itère un `ReadableStream` avec `for await`** ; le WebKit livré avec macOS (Safari/WKWebView `Version/26.6`) n'a pas `ReadableStream.prototype[Symbol.asyncIterator]` → `TypeError` avalé par le pipeline, **aucune couche texte, aucune sélection dans l'app**, alors que Playwright WebKit (trunk) passe. La variante `legacy` de pdf.js a le même `for await`. Correctif : `gallery/assets/pdfjs_compat.js` (polyfill `values()`/`[Symbol.asyncIterator]`) chargé AVANT le shim module dans `pdf_viewer.html` et `latex_studio.html` (contrat : `pdfjs_compat.test.mjs`). Toute nouvelle page qui charge pdf.js doit l'inclure. Leçon : un test WebKit Playwright ne prouve pas le WebKit système — bissecter avec Safari (`open -a Safari`) et une page de diagnostic qui POSTe sur `/selinfo`.
 

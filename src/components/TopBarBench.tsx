@@ -15,6 +15,7 @@ export function TopBarBench() {
   // surfaces vivantes : le lanceur de la barre (2026-11-01) se vérifie au clic
   const [surface, setSurface] = useState<Surface>("atelier");
   const [ide, setIde] = useState(true);
+  const [explorer, setExplorer] = useState(false);
   const host = useChatHeaderHost();
   const chats = [{id:"a",title:"Analyse albédo"},{id:"b",title:"Données Copernicus"},{id:"c",title:"Discussion et conclusions du chapitre"}];
   const chatTabs = useOpenChatTabs("/bench-chats", active, chats);
@@ -30,10 +31,10 @@ export function TopBarBench() {
     <TopBar activeProject="/Chapitre1-Albedo"
       layout={layout} onSetLayout={setLayout}
       onOpenPalette={noop} onQuickAsk={noop} activeSurface={surface} showAtelier={layout !== "chat"}
-      showExplorer={false} onToggleExplorer={noop} onToggleAnnots={noop}
+      showExplorer={explorer} onToggleExplorer={() => setExplorer(!explorer)} onToggleAnnots={noop}
       onSelectSurface={(next) => { setSurface(next); setIde(false); }} onSelectIde={() => setIde(true)} ideActive={ide}
       tabs={docTabs}
-      activeTab={many ? "d4" : "tex"} onSelectTab={noop} onCloseTab={noop}
+      activeTab={!ide ? null : many ? "d4" : "tex"} onSelectTab={() => setIde(true)} onCloseTab={noop}
       chatTabControls={{openChats:chatTabs.openChats,pinnedIds:chatTabs.pinnedIds,onTogglePin:chatTabs.togglePin,onClose:ids=>setActive(chatTabs.close(ids))}}
       chatTabActions={{ onRename: noop, transcriptView: "normal", onTranscriptViewChange: noop,
         linkedFor: (id) => id === "a" ? [{ id: "kimi-1", provider: "Kimi", title: "Analyse initiale", paused: false, direction: "parent" }] : [] }}

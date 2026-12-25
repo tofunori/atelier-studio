@@ -250,8 +250,11 @@ export default function TopBarTabs(p: {
     if (!same(known, sizes.widths)) { setSizes({ widths: known, fits }); return; }
     // une barre très étroite masque les onglets inactifs (@container dans
     // local-headers.css) : masqué compte comme « ne tient pas »
+    // la marge invisible de la bande est au pied de l'onglet actif, pas aux
+    // onglets : comptée comme place libre, elle les laissait mordre sur le ⌄
+    const edge = bounds.right - parseFloat(getComputedStyle(element).paddingRight || "0");
     const outside = (node: Element) => getComputedStyle(node).display === "none"
-      || node.getBoundingClientRect().right > bounds.right + 1;
+      || node.getBoundingClientRect().right > edge + 1;
     const first = tabs.findIndex(outside);
     const more = element.querySelector(".topbar-tab-more");
     const next = first >= 0 ? first : more && outside(more) ? tabs.length - 1 : tabs.length;
@@ -267,9 +270,12 @@ export default function TopBarTabs(p: {
     const element = strip.current;
     const host = element?.closest(".topbar-right") ?? element?.parentElement;
     if (!host) return;
+    // la tête de la bande (Galerie, épingles, surface ouverte) prend sa place
+    // sur la leur : une épingle de plus, et on remesure
+    const lead = host.querySelector(".topbar-surfaces");
     let width = -1;
     const observer = new ResizeObserver(() => {
-      const next = host.getBoundingClientRect().width;
+      const next = host.getBoundingClientRect().width - (lead?.getBoundingClientRect().width ?? 0);
       if (Math.abs(next - width) < 1) return;
       width = next;
       // `fit` peut déjà valoir le maximum : le compteur force quand même un
@@ -278,6 +284,7 @@ export default function TopBarTabs(p: {
       setResized(count => count + 1);
     });
     observer.observe(host);
+    if (lead) observer.observe(lead);
     return () => observer.disconnect();
   }, [empty]);
 

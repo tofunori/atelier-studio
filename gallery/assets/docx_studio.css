@@ -411,6 +411,11 @@ body.cells-on #caret{visibility:hidden}
 .cmt.hov{background:color-mix(in srgb,var(--doc-note-on) 60%,transparent)}
 .cmt.on{background:var(--doc-note-on)}
 .cmt.done{background:none;box-shadow:none;cursor:text}
+/* Derrière une image, une teinte ne se voit pas : une figure commentée, ou qu'on annote, porte un anneau. */
+.chip.fig.cmt{background:none;box-shadow:none}
+.chip.fig img{transition:box-shadow 140ms ease-out}
+.chip.fig.cmt:not(.done) img{box-shadow:0 0 0 1px color-mix(in srgb,var(--doc-note-line) 60%,transparent)}
+.chip.fig:is(.cmt.hov,.cmt.on,.noting) img{box-shadow:0 0 0 2px var(--doc-note-line)}
 /* Projecteur (2026-11-16) : une fiche ouverte, les autres passages pâlissent */
 body.c-spot:not(.no-margin) .cmt:not(.on):not(.done){background:color-mix(in srgb,var(--doc-note) 45%,transparent);box-shadow:none}
 ::highlight(docx-find){background-color:var(--doc-find)}
@@ -1126,6 +1131,8 @@ body.lane-drag,body.lane-drag *{cursor:col-resize!important;user-select:none;-we
 #figui.on{visibility:visible;opacity:1;transition:opacity 120ms ease-out}
 body.blanche #figui{--fg-ink:var(--doc-ink)}
 #figui>*{position:absolute;left:0;top:0}
+/* La boîte de note prend la place de la barre (docx_studio.ts, askNote). */
+#figui.noting :is(.fg-cap,.fg-box){visibility:hidden}
 .fg-frame,.fg-was{display:none}
 .fg-frame.on,.fg-was.on{display:block}
 .fg-frame,.fg-box{box-shadow:0 0 0 1px color-mix(in srgb,var(--fg-ink) 55%,transparent)}

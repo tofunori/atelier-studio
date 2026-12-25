@@ -1570,7 +1570,7 @@ test("docx: une figure prise à la main : taille par un coin, texte de remplacem
 
   // Menu de la figure : texte de remplacement.
   await page.locator('#figui .fg-cap [data-act="more"]').click();
-  await expect(page.locator('.menu.show .mi')).toHaveCount(4);
+  await expect(page.locator('.menu.show .mi')).toHaveText([/^Annoter…/, /^Joindre au chat/, /^Remplacer par un fichier…/, /^Remplacer par une figure du projet…/, /^Texte de remplacement…/, /^Supprimer l'image/]);
   await page.locator('.menu.show .mi', {hasText: 'Texte de remplacement'}).click();
   await page.getByRole('textbox', {name: /Texte de remplacement/}).fill('Fraction de glace par zone, 2019');
   await page.keyboard.press('Enter');

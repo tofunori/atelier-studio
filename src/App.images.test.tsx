@@ -295,3 +295,77 @@ describe("rouvrir Atelier", () => {
     expect(sent(next.sock, "send")[0].displayEvent.imagePaths).toEqual(["/collees/coller-1787605830634.png"]);
   });
 });
+
+describe("une figure prise dans la page Word", () => {
+  const WORD = "/Users/test/projet/these.docx (p206) : figure « Figure 2.4. Comparaison des capteurs. »\nDans le document, atelier_docx la désigne par paragraph=p206, image=1.";
+  /** Ce que la page Word demande, comme le fait son iframe. */
+  async function join(image: string, note?: string) {
+    const frame = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(frame.src).hash.slice(1)).get("atelier_nonce");
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "atelier-add-to-chat", nonce, text: note ? `${WORD}\nCommentaire : ${note}` : WORD, path: "/Users/test/projet/these.docx", name: "Figure 2.4", image, ...(note ? { note } : {}), requestId: `${image}${note}` },
+        origin: "http://127.0.0.1:18790", source: frame.contentWindow,
+      }));
+      await flushMicrotasks(6);
+    });
+  }
+  const PNG = "data:image/png;base64,iVBORw0KGgo=", AFTER = "data:image/png;base64,iVBORw0KGgoAAAA=";
+  /** Les deux lignes de chaque tuile : la note puis la figure, sinon la figure et son document. */
+  const tiles = () => [...document.querySelectorAll(".composer .tile.is-picture")].map((tile) =>
+    [".tile-top", ".tile-sub"].map((line) => tile.querySelector(line)?.textContent));
+
+  it("attend dans la boîte du chat, puis part avec son image et sa place", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    const told = vi.spyOn(document.querySelector("iframe")!.contentWindow!, "postMessage");
+    const waiting = () => told.mock.calls.map(([message]) => message).filter((m) => m.type === "atelier-chat-pending").pop()?.texts;
+    await join(PNG);
+    expect(tiles()).toEqual([["Figure 2.4", "these.docx"]]);
+    expect(attached()).toEqual([PNG]);
+    expect(sent(sock, "send")).toEqual([]);
+    // La page garde le numéro de la figure, avant même que l'image soit rangée.
+    expect(waiting()).toEqual([WORD]);
+    expect(lastSave(sock).dataURL).toBe(PNG);
+    await saved(sock, "coller-1.png");
+    expect(waiting()).toEqual([WORD]);
+    await type("change les couleurs");
+    const [message] = sent(sock, "send");
+    expect(message.prompt).toBe(`${WORD}\nSon image : /collees/coller-1.png\nLis ce fichier image (outil Read) avant de répondre.\n\nchange les couleurs`);
+    expect(message.displayEvent).toMatchObject({ text: "change les couleurs", images: [{ name: "Figure 2.4" }], imagePaths: ["/collees/coller-1.png"] });
+    expect(waiting()).toEqual([]);
+  });
+
+  it("montre ce qu'on en a écrit, dans la boîte puis dans le message envoyé", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    // Jointe d'abord sans un mot : la même, annotée, prend sa place.
+    await join(PNG);
+    await saved(sock, "coller-1.png");
+    await join(PNG, "agrandis la légende");
+    await saved(sock, "coller-2.png");
+    expect(tiles()).toEqual([["agrandis la légende", "Figure 2.4"]]);
+    // Une autre note sur la même figure s'ajoute.
+    await join(PNG, "et change les couleurs");
+    await saved(sock, "coller-3.png");
+    expect(tiles()).toEqual([["agrandis la légende", "Figure 2.4"], ["et change les couleurs", "Figure 2.4"]]);
+    await type("vas-y");
+    const [message] = sent(sock, "send");
+    expect(message.prompt).toContain(`${WORD}\nCommentaire : agrandis la légende\nSon image : /collees/coller-2.png\n`);
+    expect(message.displayEvent.images).toMatchObject([
+      { name: "Figure 2.4", notes: [{ n: 0, text: "agrandis la légende" }] }, { name: "Figure 2.4", notes: [{ n: 0, text: "et change les couleurs" }] },
+    ]);
+  });
+
+  it("jointe de nouveau, elle prend la place de la première", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await join(PNG);
+    await saved(sock, "coller-1.png");
+    await join(AFTER);
+    await saved(sock, "coller-2.png");
+    expect(attached()).toEqual([AFTER]);
+    await type("et maintenant ?");
+    expect(sent(sock, "send")[0].displayEvent.imagePaths).toEqual(["/collees/coller-2.png"]);
+  });
+});

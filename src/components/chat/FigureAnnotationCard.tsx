@@ -22,8 +22,8 @@ export function FigureAnnotationCard({ figure }: { figure: SentFigure }) {
         {notes.length > 0 && (
           <ul className="user-annots">
             {notes.map((note) => (
-              <li key={note.n}>
-                <span className="user-annot-badge">{note.n}</span>
+              <li key={note.n} className={note.n ? undefined : "is-whole"}>
+                {note.n > 0 && <span className="user-annot-badge">{note.n}</span>}
                 <span>{note.text}</span>
               </li>
             ))}
