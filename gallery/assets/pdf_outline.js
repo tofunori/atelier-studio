@@ -65,8 +65,9 @@ function createAtelierPdfOutlineApi(){
     const body = most(count(lines, inkOf, line => line.text.length)), titles = titlesOf(sheets, body);
     const core = titles.filter(({text}) => CORE.test(bare(text)));
     const main = most(count(core, title => title.style));
-    if (core.filter(({style}) => style === main).length < 2) return [];
-    const start = core.find(({style}) => style === main) .order;
+    const [first, ...others] = core.filter(({style}) => style === main);
+    if (!others.length) return [];
+    const start = first.order;
     const sections = titles.filter(({text, style, order}) => style === main ? order >= start || EDGE.test(bare(text)) : EDGE.test(bare(text)));
     const end = sections.find(({text}) => /^(references|références|bibliograph(y|ie)|literature cited)$/i.test(bare(text)) )?.order ?? Infinity;
     const margins = new Set(sections.map(({first}) => Math.round(first.x0)));

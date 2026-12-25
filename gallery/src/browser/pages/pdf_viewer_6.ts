@@ -63,14 +63,17 @@ try { const fit = localStorage.getItem(PDF_FIT_KEY); if (fit === "text" || fit =
 function isTyping(t: EventTarget | null){ const el = t as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA)$/.test(el.tagName || "") || el.isContentEditable); }
 /** WebKit ne fait plus défiler un cadre dont la racine porte `overscroll-behavior`
  *  dès que la page écoute la molette (docs/PIEGES_CONNUS.md, « la molette »). On ne l'écoute
- *  donc que le temps qu'il faut, et la racine se passe alors de cette règle. */
+ *  donc que le temps qu'il faut, et la racine se passe alors de cette règle. Elle ne la reprend
+ *  que deux images après : WebKit croit encore à l'écouteur jusque-là, et perdrait le cran. */
 const WEBKIT = navigator.vendor.startsWith("Apple");
 const WHEELS = new Set<(event: WheelEvent) => void>();
 function hearWheel(heard: (event: WheelEvent) => void, on: boolean, passive = true){
   if (on === WHEELS.has(heard)) return;
   if (on) { WHEELS.add(heard); window.addEventListener("wheel", heard, {passive}); }
   else { WHEELS.delete(heard); window.removeEventListener("wheel", heard); }
-  document.documentElement.toggleAttribute("data-wheel", WEBKIT && WHEELS.size > 0);
+  if (!WEBKIT) return;
+  const mark = () => document.documentElement.toggleAttribute("data-wheel", WHEELS.size > 0);
+  if (on) mark(); else requestAnimationFrame(() => requestAnimationFrame(mark));
 }
 // Deux pages en vol au plus : au-delà, les rendus se disputent le worker
 // pdf.js et la première page à l'écran arrive PLUS tard.

@@ -114,9 +114,11 @@ test('dans son cadre, le lecteur défile toujours à la molette', async ({page})
   await page.mouse.move(700, 400);
   await roll(160); await roll(160);
   await page.keyboard.press('Escape');
-  // Ctrl relâché, la molette redevient la molette
-  await page.keyboard.down('Control'); await page.mouse.move(702, 402); await page.keyboard.up('Control'); await page.mouse.move(700, 400);
-  await roll(-160);
+  // Ctrl relâché, la molette redevient la molette, dès le premier cran
+  for (const by of [-160, 160, -160, 160]) {
+    await page.keyboard.down('Control'); await page.mouse.move(702, 402); await page.keyboard.up('Control'); await page.mouse.move(700, 400);
+    await roll(by);
+  }
 });
 
 test('Ctrl+molette grossit ce qui est sous le pointeur', async ({page}) => {

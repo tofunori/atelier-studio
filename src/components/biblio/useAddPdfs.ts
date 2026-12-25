@@ -1,5 +1,5 @@
 // Ajouter des PDF à Zotero : les choisir, les envoyer, dire ce qu'il en est.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { strings } from "./biblioModel";
 import { refreshLibrary } from "./store";
@@ -24,19 +24,19 @@ export function summarizeZoteroAddResults(results: readonly ZoteroAddResult[]): 
 export function useAddPdfs(ws: WebSocket | null) {
   const [adding, setAdding] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const timers = useRef<number[]>([]);
   useEffect(() => {
+    const timers: number[] = [];
     const onResult = (event: Event) => {
       const results: ZoteroAddResult[] = (event as CustomEvent).detail?.results ?? [];
       setAdding(false);
       setNote(summarizeZoteroAddResults(results));
       // Zotero met quelques secondes à reconnaître un article.
-      if (results.some((result) => result.ok)) for (const ms of [2000, 8000]) timers.current.push(window.setTimeout(refreshLibrary, ms));
+      if (results.some((result) => result.ok)) for (const ms of [2000, 8000]) timers.push(window.setTimeout(refreshLibrary, ms));
     };
     window.addEventListener("zotero-add-result", onResult);
     return () => {
       window.removeEventListener("zotero-add-result", onResult);
-      timers.current.forEach(window.clearTimeout);
+      for (const timer of timers) window.clearTimeout(timer);
     };
   }, []);
   useEffect(() => {

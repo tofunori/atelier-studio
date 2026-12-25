@@ -135,7 +135,8 @@ test('in a text box ⌘Z belongs to the text; outside, it moves the box back', a
   const {reader} = await openPdf(page, [box]);
   const el = reader.locator('.pdftext[data-aid="t"]');
   await el.dblclick();
-  await page.keyboard.press('End'); await page.keyboard.type(' de plus');
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End');   // « Fin » fait défiler la page, sur un Mac
+  await page.keyboard.type(' de plus');
   await expect(el).toHaveText('Un texte de plus');
   await page.keyboard.press('ControlOrMeta+z');
   await expect(el).not.toHaveText('Un texte de plus');

@@ -24,7 +24,7 @@ const usable = (target: unknown): target is PassageTarget => typeof (target as P
 export function usePassages(library: LibraryState, onFound: (item: LibraryItem, target?: PassageTarget) => void) {
   const [wanted, setWanted] = useState<{ target: PassageTarget; passage: boolean } | null>(null);
   const found = useRef(onFound);
-  found.current = onFound;
+  useEffect(() => { found.current = onFound; });
 
   useEffect(() => {
     const pending = consumePendingPassageOpen();

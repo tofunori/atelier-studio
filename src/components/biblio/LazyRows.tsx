@@ -104,7 +104,7 @@ export function LazyRows<R extends { key: string }>({ rows, where, guess, render
   };
 
   const latest = useRef({ settle, follow });
-  latest.current = { settle, follow };
+  useLayoutEffect(() => { latest.current = { settle, follow }; });
   useLayoutEffect(() => {
     const watch = new ResizeObserver(() => {
       latest.current.settle();

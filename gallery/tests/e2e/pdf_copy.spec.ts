@@ -54,9 +54,9 @@ const spot = (frame: Frame, text: string) => frame.evaluate((text) => {
   throw new Error(text);
 }, text);
 const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
-const mod = 'Control';
+const MAC = process.platform === 'darwin', mod = MAC ? 'Meta' : 'Control';
 
-test('Ctrl+C copie le passage recousu ; rien sans passage, ni quand on écrit', async ({page}) => {
+test('⌘C ou Ctrl+C copie le passage recousu ; rien sans passage, ni quand on écrit', async ({page}) => {
   const frame = await open(page);
   const blank = await at(frame, 'A lone line', .5);
   await page.mouse.click(blank.x, blank.y);
@@ -82,7 +82,7 @@ test('« ⋯ » de la capsule : les actions, dans l’ordre, avec leur touche', 
   await frame.locator('#selPill [data-act="more"]').click();
   const menu = frame.locator('.atelier-more-menu');
   expect(await menu.locator('[role=menuitem] span').allInnerTexts()).toEqual(ORDER);
-  expect(await menu.locator('kbd').allInnerTexts()).toEqual(['U', 'S', 'Ctrl+C', 'Ctrl+Maj+C']);
+  expect(await menu.locator('kbd').allInnerTexts()).toEqual(['U', 'S', ...(MAC ? ['⌘C', '⇧⌘C'] : ['Ctrl+C', 'Ctrl+Maj+C'])]);
   expect(await menu.evaluate(el => [...el.children].map(x => x.tagName === 'HR' ? '|' : '.').join(''))).toBe('..|.|..|..');
   await menu.getByText('Copier', {exact: true}).click();
   await expect.poll(() => clipboard(page)).toBe(TEXT);
