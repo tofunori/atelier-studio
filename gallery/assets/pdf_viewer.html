@@ -277,6 +277,12 @@
   body.pdf-invert .pdfcomment-line,body.pdf-invert .pg .atelier-note-veil{mix-blend-mode:screen}
   body.pdf-invert .pg .atelier-note-pin{--pin-paper:20,20,20;--pin-text:218,222,227}
   #annotPop{position:fixed;z-index:9999;display:none}
+  /* Fait dans Zotero : la couleur vient de Zotero (--note-ink), rien ne se déplace. */
+  .pg .pdfnote.is-zotero{cursor:pointer;box-shadow:inset 0 0 0 2px rgb(var(--note-ink)),0 1px 4px rgba(0,0,0,.18)}
+  .pdfarea.is-zotero{border-color:rgba(var(--note-ink),.95);background:rgba(var(--note-ink),.10)}
+  /* fiche à lire : Entrée n'y fait rien, aucun bouton n'est mis en avant */
+  .atelier-note .atelier-note-head .atelier-note-actions button:last-child:not(:hover){background:transparent;color:var(--text-secondary,var(--muted))}
+  .atelier-note .atelier-zotero-note{white-space:pre-wrap;overflow-wrap:anywhere;max-height:248px;overflow-y:auto;font-size:var(--fs-body-s,12px);line-height:1.5}
   /* Codage qualitatif : voile graphite neutre (aucune des six teintes), propositions
      de Claude en pointillé, bandes de codage dans la marge droite de la page. */
   .pg{--pdf-code-veil:rgba(36,40,45,.11);--pdf-code-ink:rgba(36,40,45,.6)}
@@ -639,6 +645,7 @@
   .atelier-note .atelier-agent-acts .atelier-agent-drop:hover{color:var(--status-error,#e06c75)}
   #annPane .foot{display:flex;align-items:center;gap:4px;margin-top:4px;min-height:24px}
   #annPane .foot .pg{background:none;box-shadow:none;color:var(--muted);font-size:var(--fs-label, 11px);font-variant-numeric:tabular-nums}
+  #annPane .foot .src{color:var(--muted2,var(--muted));font-size:var(--fs-label,11px)}
   #annPane .foot .sp{flex:1}
   #annPane .foot .act{background:none;border:none;cursor:pointer;width:24px;height:24px;
     border-radius:6px;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;
@@ -775,9 +782,16 @@ const hasTargetPage = targetPageParam !== null && /^[1-9]\d{0,5}$/.test(targetPa
 // (numérotation résolue plus bas sur l'analyse du mode lecture, qui POSE
 // alors page et citation) — d'où des `let` et non des `const`.
 let targetPage = hasTargetPage ? Number(targetPageParam) : 1;
-let targetQuote = (__passageParams.get("quote") || "").slice(0, 900);
+/** Au plus 900 caractères, sans mot coupé : un bout de mot ne se retrouve pas. */
+function linkedQuote(value         ){
+  const quote = typeof value === "string" ? value : "";
+  return quote.length > 900 ? quote.slice(0, 900).replace(/\S*$/, "") : quote;
+}
+let targetQuote = linkedQuote(__passageParams.get("quote"));
 const targetSection = (__passageParams.get("section") || "").slice(0, 12);
-let targetRevealed = false;
+// Article de la bibliothèque Zotero : sa position de lecture et les
+// surlignages faits dans Zotero viennent du serveur.
+const inZotero = !!rel && rel.startsWith("zotero/") && !__passageParams.get("tex") && !__passageParams.get("texpdf");
 document.getElementById("fname").textContent = rel ? rel.split("/").pop() : "(no file)";
 let selPage = 1;
 let __reloadPdf             = null;  // posé par main() — rechargement en place après compile LaTeX
@@ -1103,12 +1117,18 @@ function createReadingMode(){
   // Chargement PARTAGÉ de l'analyse /reflow : le saut de section (?section=)
   // s'en sert sans ouvrir le mode lecture et sans second fetch — même cache,
   // même jeton de génération.
-  return {enter, leave, isOn: () => on, doc: () => doc, loadDoc: () => load(gen), reset, host, crops};
+  /** Page du bloc lu en haut de la colonne (`null` tant qu'elle n'est pas rendue). */
+  const page = () => on && doc && host.querySelector("[data-block]") ? R.pageForBlock(doc, currentBlockId()) : null;
+  return {enter, leave, isOn: () => on, doc: () => doc, loadDoc: () => load(gen), page, reset, host, crops};
 }
 
 
 async function main(){
   let pdf                       , textCache;
+  // La position part en même temps que le PDF : elle est là avant la première
+  // mise en page. Muette ou lente (plus de 300 ms), l'article s'ouvre au début.
+  const saved = askReadingPlace();
+  let resume                                   = null, keptPlace = false;
   const loader = window.AtelierPdfRuntime.createDocumentLoader((options) => pdfjsLib.getDocument(options));
   let closed = false;
   window.addEventListener("pagehide", event => {
@@ -1142,6 +1162,10 @@ async function main(){
     if (hasTargetPage) targetPage = Math.min(targetPage, pdf.numPages);
     __readingPdf = pdf;
     await pdfHideEmbedded(pdf);
+    resume = window.AtelierPdfTools.savedPlace(await saved, pdf.numPages);
+    // la vraie taille des pages voisines, pour que la peinture ne décale rien
+    if (resume) await Promise.all([resume.page - 1, resume.page, resume.page + 1]
+      .filter(n => n >= 1 && n <= pdf.numPages).map(n => textCache.page(n).catch(() => null)));
   } catch(e) {
     // PDF-17 : un fichier introuvable est un cas normal, pas une alarme rouge
     const p = (document.getElementById("pages")                  );
@@ -1278,6 +1302,8 @@ async function main(){
     pageIndex:async (n) => (n >= 1 && n <= pdf.numPages ? (await textCache.text(n)).index : null),
     // notes du studio LaTeX (onglet PDF compilé) : texte et taille d'une page
     pageItems:async (n) => (n >= 1 && n <= pdf.numPages ? (await textCache.text(n)).tc.items : null),
+    // surlignages de Zotero : la vue de la page (rotation comprise), à l'échelle 1
+    viewport:async (n) => (n >= 1 && n <= pdf.numPages ? (await textCache.page(n)).getViewport({scale: 1}) : null),
     pageSize:async (n) => {
       if (n < 1 || n > pdf.numPages) return null;
       const base = (await textCache.page(n)).getViewport({scale: 1});
@@ -1340,6 +1366,17 @@ async function main(){
         }
       } catch (_) {}
     }
+    // Onglet d'article encore masqué : rien n'a de place, la reprise attend la
+    // mise en page qui suit son affichage.
+    if (inZotero && wrap.offsetHeight) {
+      if (resume) {
+        const div = slots[resume.page - 1].div;
+        // début de page : la même marge que « Aller à la page »
+        scrolling.scrollTop = div.offsetTop - readingEdge() + (resume.y ? resume.y * div.offsetHeight : -12);
+        resume = null;
+      }
+      if (!keptPlace) { keptPlace = true; keepReadingPlace(() => pdf.numPages); }
+    }
     try { document.dispatchEvent(new CustomEvent("pdf-pages-laid")); } catch(e){}
     function releaseDistant(slot){
       for (const cv of slot.div.querySelectorAll("canvas")) { cv.remove(); cv.width = cv.height = 0; }
@@ -1378,7 +1415,6 @@ async function main(){
         tl._passageIndex = window.AtelierPdfPassage.createIndex(tl._order.map((span) => span.textContent));
         slot.div.appendChild(tl); drawAnnots(slot.div, slot.n);
         window.dispatchEvent(new CustomEvent("pdf-page-text-ready", {detail:{page:slot.n}}));
-        if (slot.n === targetPage && targetQuote) revealLinkedPassage(!targetRevealed);
       }
       return true;
     };
@@ -1528,12 +1564,56 @@ async function revealLinkedSection(){
   if(!hit){ notify("Section " + targetSection + " introuvable", "error"); return; }
   targetPage = hit.page;
   targetQuote = hit.text;
-  targetRevealed = false;
   const pg = document.querySelector('.pg[data-page="' + targetPage + '"]');
   if (pg) pg.scrollIntoView({block:"start"});
   await window.__pdfTextSearch?.ensurePage(targetPage);
-  revealLinkedPassage(true);
+  await findLinkedPassage(false);
   status.textContent = "Section " + targetSection + " — p. " + targetPage;
+}
+
+// ---- où en est la lecture (articles de Zotero) --------------------------------
+/** Bas de l'en-tête : c'est là que commence ce qu'on lit. */
+function readingEdge(){ return document.querySelector             ("header")?.offsetHeight || 0; }
+function askReadingPlace()                   {
+  const params = ["page", "quote", "section", "annot"];
+  if (!inZotero || params.some(name => __passageParams.get(name))) return Promise.resolve(null);
+  // la reprise de session, plus fraîche, garde la main
+  try { if (parseFloat(sessionStorage.getItem("pdfv_scroll_" + location.search)) > 0) return Promise.resolve(null); } catch(_) {}
+  const answer = fetch("/pdf-position?file=" + encodeURIComponent(rel)).then(r => r.ok ? r.json() : null).catch(() => null);
+  return Promise.race([answer, new Promise(done => setTimeout(() => setTimeout(() => done(null), 0), 300))]);
+}
+/** Enregistre l'endroit lu une seconde après la fin du défilement, et au
+ *  départ. Rien ne part tant qu'on n'a pas bougé : ouvrir l'article (serveur
+ *  muet compris) ne ramène jamais la position au début. */
+function keepReadingPlace(numPages              ){
+  const scroller = document.scrollingElement || document.documentElement;
+  const here = () => {
+    const reading = window.__readingMode;
+    if (reading?.isOn()) { const page = reading.page(); return page ? {page, y: 0} : null; }
+    const pages = [...document.querySelectorAll             ("#pages .pg")];
+    if (!pages.length || !pages[0].offsetHeight) return null;   // colonne masquée
+    return window.AtelierPdfTools.placeAt(pages.map(pg => ({top: pg.offsetTop, height: pg.offsetHeight})), scroller.scrollTop + readingEdge());
+  };
+  let last = here(), timer                                         = 0;
+  // Ouvert sur une citation : la page montrée n'est pas la page lue, tant
+  // qu'aucun geste ne dit que la lecture continue de là.
+  let visiting = !!(hasTargetPage || targetQuote || targetSection || __passageParams.get("annot"));
+  const save = () => {
+    clearTimeout(timer); timer = 0;
+    const now = visiting ? null : here();
+    if (!now || !last) { last = last || now; return; }   // pas encore de repère : en prendre un
+    if (now.page === last.page && (window.__readingMode?.isOn() || Math.abs(now.y - last.y) < 0.01)) return;
+    const before = last;
+    last = now;
+    void fetch("/pdf-position", {method: "POST", keepalive: true, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({file: rel, page: now.page, pages: numPages(), y: Math.round(now.y * 1e4) / 1e4})}).catch(() => { if (last === now) last = before; });
+  };
+  document.addEventListener("scroll", () => { clearTimeout(timer); timer = setTimeout(save, 1000); }, {capture: true, passive: true});
+  const gesture = () => { if (visiting) { visiting = false; last = here(); } };
+  for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) window.addEventListener(type, gesture, {capture: true, passive: true});
+  document.addEventListener("atelier-passage-target", () => { save(); visiting = true; });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
+  window.addEventListener("pagehide", save, {capture: true});
 }
 
 // Passage cité depuis le chat (2026-10-09) : à la PREMIÈRE révélation, la
@@ -1542,112 +1622,89 @@ async function revealLinkedSection(){
 // barrer restent dans la barre d'outils). Rien n'est enregistré tant que
 // Thierry ne choisit pas ; un clic ailleurs ou Échap efface la sélection, et
 // le passage n'est plus remarqué aux reconstructions suivantes de la page.
+//
+// « Passage retrouvé » est vrai (2026-12-25) : toute la citation, en mots
+// entiers (page annoncée, voisines, puis tout le PDF). À défaut, l'extrait le
+// plus proche se montre sous le nom d'approchant ; sinon la page annoncée et
+// « introuvable ». Une nouvelle cible annule la recherche en cours.
 let linkedPassageOffered = false;
-let linkedPassageRelocating = false;
-let linkedPassageRelocated = "";
-/** La page donnée par l'agent peut être décalée d'une ou deux (couverture,
- *  citation à cheval sur deux pages) : si le passage n'est pas sur la page
- *  annoncée, on le cherche sur les voisines avant de dire « non localisé ». */
-async function relocateLinkedPassage(){
-  const search = window.__pdfTextSearch;
-  if(!search?.pageIndex || !targetQuote) return;
-  // une seule recherche par cible : une reconstruction de page (zoom) ne la relance pas
-  const key = targetPage + "\n" + targetQuote;
-  if(key === linkedPassageRelocated) return;
-  linkedPassageRelocated = key;
-  linkedPassageRelocating = true;
-  const quote = targetQuote, from = targetPage, total = search.numPages();
-  try {
-    for(const delta of [-1, 1, -2, 2]){
-      const n = from + delta;
-      if(n < 1 || n > total) continue;
-      const index = await search.pageIndex(n);
-      if(quote !== targetQuote || from !== targetPage) return;
-      if(!index || !window.AtelierPdfPassage.findPassageInIndex(index, quote)) continue;
-      targetPage = n;
-      targetRevealed = false;
-      document.querySelector('.pg[data-page="' + n + '"]')?.scrollIntoView({block:"start"});
-      await search.ensurePage(n);
-      if(quote === targetQuote && targetPage === n && !targetRevealed) revealLinkedPassage(true);
-      return;
-    }
-  } catch(_) {
-    // document remplacé pendant la recherche : le nouveau rendu repart de zéro
-  } finally {
-    linkedPassageRelocating = false;
-  }
+let linkedPassageRun = 0;
+const PASSAGE_WORDS = {exact: "Passage retrouvé · p. ", near: "Passage approchant · p. ", none: "Passage introuvable dans ce PDF"};
+/** État de la citation : #status (lecteur seul) et pied (dans Atelier). En mode
+ *  Lecture le pied est masqué : le message passe par l'avis habituel. */
+function showPassageState(text        ){
+  const status = document.getElementById("status")                   , foot = document.querySelector             (".pdf-passage-state");
+  if (text && window.__readingMode?.isOn()) notify(text);
+  else if (text || Object.values(PASSAGE_WORDS).some(words => status.textContent.startsWith(words))) status.textContent = text;
+  if (foot) foot.textContent = text;
 }
+/** Cherche la citation ; `false` si une autre cible a pris la place. */
+async function searchLinkedPassage(pages        , index                                  ){
+  const run = ++linkedPassageRun, gone = () => run !== linkedPassageRun;
+  showPassageState("");
+  const slow = setTimeout(() => { if (!gone()) showPassageState("Recherche du passage…"); }, 400);
+  try {
+    const found = await window.AtelierPdfPassage.findPassage({quote: targetQuote, page: targetPage, pages, index, cancelled: gone});
+    return found && {...found, gone, show: () => showPassageState(PASSAGE_WORDS[found.kind] + (found.kind === "none" ? "" : found.page))};
+  } catch(_) {
+    // document remplacé pendant la recherche : son `pdf-document-changed` la relance
+    if (!gone()) showPassageState("");
+    return null;
+  } finally { clearTimeout(slow); }
+}
+async function findLinkedPassage(shouldScroll = true){
+  const search = window.__pdfTextSearch;
+  if (!search || !targetQuote || window.__readingMode?.isOn()) return;
+  const pageOf = (n        ) => document.querySelector             ('.pg[data-page="' + n + '"]');
+  const layer = (n        ) => pageOf(n)?.querySelector             (".textLayer");
+  // l'ordre du fichier, et l'ordre de lecture quand la page est à l'écran
+  const found = await searchLinkedPassage(search.numPages(), async n => [await search.pageIndex(n), layer(n)?._passageIndex]);
+  if (!found) return;
+  if (found.kind === "none") { linkedPassageOffered = true; found.show(); return; }
+  if (found.page !== targetPage) { targetPage = found.page; pageOf(targetPage)?.scrollIntoView({block:"start"}); }
+  await search.ensurePage(targetPage);
+  const index = await search.pageIndex(targetPage).catch(() => null);
+  const tl = layer(targetPage);
+  if (found.gone() || !tl) return;
+  let spans = tl._order || [], at = found.locate(tl._passageIndex);
+  if (!at) { spans = [...tl.querySelectorAll                 (":scope > span")]; at = found.locate(index); }
+  found.show();
+  if (!at || !spans[at.start] || !spans[at.end]) return;
+  // une sélection faite pendant la recherche reste à Thierry : le passage est seulement marqué
+  if (activeSelection) {
+    linkedPassageOffered = true;
+    spans.slice(at.start, at.end + 1).forEach(span => span.classList.add("auto-hl"));
+    if (shouldScroll) spans[at.start].scrollIntoView({block:"center", behavior:pdfScrollBehavior()});
+  } else offerLinkedPassage(tl, spans, at, shouldScroll);
+}
+window.addEventListener("pdf-document-changed", () => { if (targetQuote && !linkedPassageOffered) void findLinkedPassage(); });
+// le passage est vu (clic dans la page) : le pied redevient neutre
+document.getElementById("pages").addEventListener("pointerdown", () => showPassageState(""), {passive: true});
 /** Même citation recliquée dans le chat (2026-10-10) : l'URL du lecteur ne
  *  change pas, donc l'iframe ne se recharge pas. L'hôte poste alors la cible
  *  et le passage est reproposé comme au premier chargement. */
 async function goToLinkedPassage(page         , quote         ){
   const search = window.__pdfTextSearch;
   if(!search?.numPages) return;
-  const total = search.numPages();
-  if(typeof page === "number" && Number.isInteger(page) && page >= 1) targetPage = Math.min(page, total);
-  targetQuote = (typeof quote === "string" ? quote : "").slice(0, 900);
-  targetRevealed = false;
+  document.dispatchEvent(new CustomEvent("atelier-passage-target"));
+  ++linkedPassageRun;
+  if(typeof page === "number" && Number.isInteger(page) && page >= 1) targetPage = Math.min(page, search.numPages());
+  targetQuote = linkedQuote(quote);
   linkedPassageOffered = false;
-  linkedPassageRelocated = "";
-  clearHl(); selHide();
+  readingPassageRevealed = false;
+  document.querySelectorAll(".textLayer span.auto-hl").forEach(span => span.classList.remove("auto-hl"));
+  clearHl(); selHide(); showPassageState("");
+  if(window.__readingMode?.isOn()) { void revealReadingPassage(); return; }
   document.querySelector('.pg[data-page="' + targetPage + '"]')?.scrollIntoView({block:"start"});
-  if(!targetQuote) return;
-  await search.ensurePage(targetPage);
-  if(!targetRevealed) revealLinkedPassage(true);
+  await findLinkedPassage();
 }
 window.addEventListener("message", e => {
   if(e.source === window.parent && e.data && e.data.type === "atelier-pdf-passage") void goToLinkedPassage(e.data.page, e.data.quote);
 });
-function revealLinkedPassage(shouldScroll         ){
-  if(!targetQuote) return;
-  document.querySelectorAll                 (".textLayer span.auto-hl").forEach(function(span){ span.classList.remove("auto-hl"); });
-  const pg = document.querySelector('.pg[data-page="' + targetPage + '"]');
-  if(!pg) return;
-  const tl = pg.querySelector             (".textLayer");
-  const spans = (tl && tl._order) || (tl ? [...tl.querySelectorAll                 ("span")] : []);
-  if (!tl) return;
-  const match = window.AtelierPdfPassage.findPassageInIndex(tl._passageIndex
-    || window.AtelierPdfPassage.createIndex(spans.map((span) => span.textContent || "")), targetQuote);
-  if(match){
-    (document.getElementById("status")                   ).textContent = "Passage retrouvé — p. " + targetPage;
-    if(!linkedPassageOffered && !activeSelection) offerLinkedPassage(tl, spans, match, shouldScroll);
-    else if(!linkedPassageOffered) spans.slice(match.start, match.end + 1).forEach(function(span                 ){ span.classList.add("auto-hl"); });
-  } else if(!linkedPassageRelocating){
-    (document.getElementById("status")                   ).textContent = "Page " + targetPage + " — extrait non localisé";
-    void relocateLinkedPassage();
-  }
-  if(shouldScroll && !(match && linkedPassageOffered)){
-    const target = match ? spans[match.start] : pg;
-    setTimeout(function(){ target.scrollIntoView({block:"center", behavior:pdfScrollBehavior()}); }, 0);
-  }
-  targetRevealed = true;
-}
-/** Bornes en caractères de la citation dans ses spans extrêmes : la
- *  correspondance de pdf_passage est au span près, la sélection au mot près. */
-function linkedPassageBounds(spans                   , match                              , quote        ){
-  const norm = window.AtelierPdfPassage.normalize, nq = norm(quote);
-  const isWord = (ch        ) => /[\p{L}\p{N}]/u.test(ch || "");
-  const first = spans[match.start].textContent || "", last = spans[match.end].textContent || "";
-  let anchor = 0;
-  for(let i = 0; i < first.length; i++){
-    if(!isWord(first[i]) || (i > 0 && isWord(first[i - 1]))) continue;
-    const ns = norm(first.slice(i));
-    if(ns && (nq.startsWith(ns) || ns.startsWith(nq))){ anchor = i; break; }
-  }
-  const single = match.start === match.end, from = single ? anchor : 0;
-  let focus = last.length;
-  for(let j = last.length; j > from; j--){
-    if(j < last.length && isWord(last[j])) continue;
-    const ne = norm(last.slice(from, j));
-    if(ne && (single ? nq.startsWith(ne) : nq.endsWith(ne))){ focus = j; break; }
-  }
-  return {anchor: {index: match.start, offset: anchor}, focus: {index: match.end, offset: focus}};
-}
-function offerLinkedPassage(tl             , spans                   , match                              , shouldScroll         ){
+function offerLinkedPassage(tl             , spans                   , match                                                        , shouldScroll         ){
   linkedPassageOffered = true;
-  const bounds = linkedPassageBounds(spans, match, targetQuote);
   layerSpans = spans;
-  activeSelection = {tl, spans, anchor: bounds.anchor, focus: bounds.focus};
+  activeSelection = {tl, spans, anchor: {index: match.start, offset: match.from}, focus: {index: match.end, offset: match.to}};
   selPage = targetPage;
   const mine = activeSelection;
   renderSelection();
@@ -1664,26 +1721,36 @@ function offerLinkedPassage(tl             , spans                   , match    
   }, 0);
 }
 
-/** Même lien ?page=&quote= résolu dans la colonne de lecture : l'ancrage
- *  passe par les blocs recomposés, pas par la couche texte des pages. */
+/** Même lien ?page=&quote= résolu dans la colonne de lecture : la même
+ *  recherche, sur les lignes des blocs recomposés au lieu de la couche texte. */
 let readingPassageRevealed = false;
-function revealReadingPassage(){
-  // une seule fois, comme `targetRevealed` côté pages : le passage se révèle
-  // à la première colonne rendue, pas à chaque re-rendu (fix 1, garde 3).
-  if(readingPassageRevealed) return false;
-  if(!targetQuote || !window.__readingMode.isOn()) return false;
-  const doc = window.__readingMode.doc(); if(!doc) return false;
-  const hit = window.AtelierPdfReading.anchorAnnotations(doc, [{id:"__q", kind:"comment", page:targetPage, text:targetQuote}])[0];
-  if(!hit) return false;
-  const el = document.querySelector('#readBody [data-block="' + hit.blockId + '"]');
-  if(!el) return false;
+async function revealReadingPassage(){
+  // une seule fois par cible : le passage se révèle à la première colonne
+  // rendue, pas à chaque re-rendu (fix 1, garde 3).
+  if(readingPassageRevealed || !targetQuote || !window.__readingMode.isOn()) return;
+  const doc = window.__readingMode.doc(); if(!doc) return;
   readingPassageRevealed = true;
+  // lignes par page, chacune avec son bloc
+  const lines = new Map                                         ();
+  for (const block of doc.blocks || []) for (const line of block.lines?.length ? block.lines : [{text: block.text}]) {
+    const page = line.page || block.page;
+    if (!lines.has(page)) lines.set(page, []);
+    lines.get(page).push({text: line.text || "", block: block.id});
+  }
+  const indexes = new Map([...lines].map(([page, rows]) => [page, window.AtelierPdfPassage.createIndex(rows.map(row => row.text))]         ));
+  const found = await searchLinkedPassage((doc.pages || []).length || Math.max(1, ...lines.keys()), async n => [indexes.get(n)]);
+  if(!found || !window.__readingMode.isOn()) return;
+  found.show();
+  // vu ici : les pages ne le reproposent pas en quittant la colonne
+  linkedPassageOffered = true;
+  const at = found.locate(indexes.get(found.page));
+  const el = document.querySelector('#readBody [data-block="' + (at ? lines.get(found.page)[at.start].block : "") + '"]');
+  if(!el) return;
+  targetPage = found.page;
   el.scrollIntoView({block:"center"});
   el.classList.add("find-cur"); setTimeout(() => el.classList.remove("find-cur"), 2000);
-  (document.getElementById("status")                   ).textContent = "Passage retrouvé — p. " + doc.blocks.find((b) => b.id === hit.blockId).page;
-  return true;
 }
-document.addEventListener("atelier-reading-rendered", () => { revealReadingPassage(); });
+document.addEventListener("atelier-reading-rendered", () => { void revealReadingPassage(); });
 
 // Couche texte maison : un span par item, largeur EXACTE tiree du PDF
 // (item.width), glyphes etires par scaleX — plus de boites trop larges.
@@ -2058,7 +2125,10 @@ const annPane = (function(){
   let onlyCode         = null;    // code filtré (sous-codes compris), null = tous
   const thumbs = new Map();   // id d'annotation → dataURL de la vignette
   function sorted(){
-    return [...PDF_ANNOTS].sort((a, b) =>
+    // un passage de Zotero à cheval sur deux pages n'a qu'une rangée
+    const seen = new Set();
+    const zotero = ZOTERO_ANNOTS.filter(a => !seen.has(a.id) && seen.add(a.id));
+    return [...PDF_ANNOTS, ...zotero].sort((a, b) =>
       (+a.page - +b.page) ||
       ((a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0) - (b.rects?.[0]?.[1] ?? b.pin?.[1] ?? 0)));
   }
@@ -2114,7 +2184,7 @@ const annPane = (function(){
     if (onlyStamp) return list.filter((a) => a.kind === "stamp" && (a.stamp || "verif") === onlyStamp);
     // les teintes ne concernent que les marquages : ni tampons ni zones de texte
     return only ? list.filter((a) => a.kind !== "stamp" && a.kind !== "text" && a.kind !== "code"
-      && normalizeHighlightColor(a.color || HL_COLORS[0]) === only) : list;
+      && (a.from === "zotero" ? HL_COLORS[a.tint] : normalizeHighlightColor(a.color || HL_COLORS[0])) === only) : list;
   }
   function stampOf(a){ return window.AtelierPdfTools ? window.AtelierPdfTools.stampById(a.stamp) : null; }
   // rangée d'annotation — partagée par les deux portées. Hors article ouvert :
@@ -2242,14 +2312,22 @@ const annPane = (function(){
     pg.textContent = "p. " + a.page + (a.kind === "note" ? " \u00b7 note" : a.kind === "text" ? " \u00b7 texte" : "");
     const sp = document.createElement("span");
     sp.className = "sp";
-    foot.appendChild(pg); foot.appendChild(sp);
+    foot.appendChild(pg);
+    // fait dans Zotero : se lit, se copie, se cite ; ne se change que là-bas
+    const zotero = a.from === "zotero";
+    if (zotero) {
+      const src = document.createElement("span");
+      src.className = "src"; src.textContent = "Zotero"; src.title = "Fait dans Zotero : il se modifie dans Zotero";
+      foot.appendChild(src);
+    }
+    foot.appendChild(sp);
     const mkAct = (cls        , title        , svg        , fn) => {
       const b = document.createElement("button");
       b.className = "act" + (cls ? " " + cls : ""); b.title = title; b.setAttribute("aria-label", title); b.innerHTML = svg;
       b.onclick = (e) => { e.stopPropagation(); fn(); };
       foot.appendChild(b);
     };
-    mkAct("", a.kind === "text" ? "Modifier le texte" : a[memoField(a)] ? "Modifier la note" : "Ajouter une note",
+    if (!zotero) mkAct("", a.kind === "text" ? "Modifier le texte" : a[memoField(a)] ? "Modifier la note" : "Ajouter une note",
       '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
       () => startEdit(relX, a));
     if (!(a.kind === "area" && !here)) mkAct("", "Envoyer au chat",
@@ -2258,7 +2336,7 @@ const annPane = (function(){
     if (a.kind !== "area" && a.kind !== "stamp") mkAct("", "Copier la citation et sa r\u00e9f\u00e9rence",
       '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M10.8 5.2V3.6A1.6 1.6 0 0 0 9.2 2H3.6A1.6 1.6 0 0 0 2 3.6v5.6a1.6 1.6 0 0 0 1.6 1.6h1.6"/></svg>',
       () => copyWithCitation(a, relX));
-    mkAct("danger", "Supprimer",
+    if (!zotero) mkAct("danger", "Supprimer",
       '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6 4V2.6h4V4M4 4l.6 9.2h6.8L12 4M6.6 6.4v4.4M9.4 6.4v4.4"/></svg>',
       () => removeAnnotIn(relX, a));
     body.appendChild(foot);
@@ -3243,6 +3321,49 @@ window.addEventListener("pagehide", () => {
       body: JSON.stringify({rel, annots: sent, known: [...KNOWN_IDS]})}).catch(() => {});
   } catch(e) { /* corps trop gros pour keepalive : rien de plus possible à la fermeture */ }
 });
+// ---- surlignages faits dans Zotero (2026-12-25) -------------------------------
+// Lus dans Zotero (GET /zotero-annots), dessinés sous ceux d'Atelier et listés
+// avec eux. Liste À PART : rien de ce qui enregistre, exporte ou compte
+// PDF_ANNOTS ne les voit. Ils se lisent, se copient et se citent, c'est tout.
+let ZOTERO_ANNOTS = [];
+let ZOTERO_RAW        = [];
+let ZOTERO_LOADED = !inZotero;   // la réponse est là
+let ZOTERO_PLACED = !inZotero;   // et ses annotations ont leur place dans les pages
+let zoteroAskedAt = 0;
+async function loadZoteroAnnots(){
+  if (!inZotero) return;
+  zoteroAskedAt = Date.now();
+  try {
+    const answer = await fetch("/zotero-annots?file=" + encodeURIComponent(rel));
+    const list = answer.ok ? (await answer.json()).annotations : null;
+    if (Array.isArray(list)) ZOTERO_RAW = list;
+  } catch(_) { /* serveur ou Zotero absent : on garde ce qu'on a */ }
+  ZOTERO_LOADED = true;
+  await placeZoteroAnnots();
+}
+/** Points PDF → fractions de page : il faut la vue de chaque page annotée. */
+async function placeZoteroAnnots(){
+  const raw = ZOTERO_RAW, search = window.__pdfTextSearch;
+  if (!search?.viewport || !ZOTERO_LOADED) return;
+  const next = [];
+  try {
+    for (const item of raw) {
+      const mark = window.AtelierPdfTools.fromZotero(item, await search.viewport(Number(item && item.page)));
+      if (mark) next.push(mark);
+    }
+  } catch(_) { return; }   // document remplacé : `pdf-document-changed` recommence
+  if (raw !== ZOTERO_RAW) return;
+  ZOTERO_PLACED = true;
+  next.sort((a, b) => a.page - b.page);
+  if (JSON.stringify(next) !== JSON.stringify(ZOTERO_ANNOTS)) { ZOTERO_ANNOTS = next; redrawAllAnnots(); }
+  revealTargetAnnot();
+}
+window.addEventListener("pdf-document-changed", () => void placeZoteroAnnots());
+void loadZoteroAnnots();
+// de retour de Zotero : ce qu'on vient d'y surligner est là
+const refreshZotero = () => { if (!document.hidden && Date.now() - zoteroAskedAt > 10_000) void loadZoteroAnnots(); };
+window.addEventListener("focus", refreshZotero);
+document.addEventListener("visibilitychange", refreshZotero);
 function redrawAllAnnots(){
   document.querySelectorAll             (".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
   if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
@@ -3421,12 +3542,14 @@ if (rel) (async function(){
 let __annotTarget = new URLSearchParams(location.search).get("annot");
 function revealTargetAnnot(){
   if (!__annotTarget) return;
+  const wanted = x => String(x.id) === __annotTarget, a = PDF_ANNOTS.find(wanted) || ZOTERO_ANNOTS.find(wanted);
+  // l'autre liste (Atelier ou Zotero) peut encore arriver
+  if (!a && !(ANNOTS_LOADED && ZOTERO_PLACED)) return;
   if (window.__readingMode?.isOn()) window.__readingMode.leave();
-  const a = PDF_ANNOTS.find(x => String(x.id) === __annotTarget);
+  const pg = a && document.querySelector('.pg[data-page="' + a.page + '"]');
+  if (a && !pg) return;   // pages pas encore posées : `pdf-document-changed` y revient
   __annotTarget = null;
   if (!a) return;
-  const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
-  if (!pg) return;
   const y = (a.rects && a.rects[0] && a.rects[0][1]) || (a.pin && a.pin[1]) || 0;
   const sc = document.scrollingElement || document.documentElement;
   sc.scrollTo({ top: (pg               ).offsetTop + y * (pg               ).offsetHeight - 90 });
@@ -3495,6 +3618,7 @@ function drawAnnots(pgDiv         , n        ){
     el.style.width = rect[2] * 100 + "%"; el.style.height = rect[3] * 100 + "%";
     pgDiv.appendChild(el);
   };
+  drawZoteroAnnots(pgDiv, n, pins);   // d'abord : dessous
   for(const a of PDF_ANNOTS){
     if(+a.page !== +n) continue;
     if(a.kind === "comment" && a.rects && a.rects.length){
@@ -3570,7 +3694,7 @@ function drawAnnots(pgDiv         , n        ){
       pin.className = "pdfnote";
       pin.dataset.aid = String(a.id);
       pin.style.left = (a.pin[0]*100)+"%"; pin.style.top = (a.pin[1]*100)+"%";
-      pin.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h10v8H8l-3 3v-3H3v-8z"/></svg>';
+      pin.innerHTML = NOTE_ICON;
       pin.title = a.note || "Note";
       pin.setAttribute("aria-label", "Note" + (a.note ? " : " + a.note : ""));
       pin.onclick = (e) => {
@@ -3590,6 +3714,43 @@ function drawAnnots(pgDiv         , n        ){
   }
   placeNotePins(pgDiv               , n, pins, height);
 }
+/** Surlignages de Zotero : les formes d'Atelier, dans la couleur choisie là-bas. */
+function drawZoteroAnnots(pgDiv         , n        , pins       ){
+  for(const a of ZOTERO_ANNOTS){
+    if(a.page !== +n) continue;
+    const open = (e            ) => {
+      e.stopPropagation();
+      if(eraseMark) notify("Fait dans Zotero : il s’efface dans Zotero.");
+      else void zoteroCard(a, e.clientX, e.clientY);
+    };
+    const ink = a.color.replace(/^rgba\(|,[^,]*\)$/g, "");
+    const place = (tag        , cls        , left        , top        ) => {
+      const el = document.createElement(tag);
+      el.className = cls + " is-zotero"; el.dataset.aid = a.id;
+      el.style.setProperty("--note-ink", ink);
+      el.style.left = left * 100 + "%"; el.style.top = top * 100 + "%";
+      el.title = a.note || ""; el.onclick = open;
+      pgDiv.appendChild(el);
+      return el;
+    };
+    if(a.kind === "note"){
+      const pin = place("button", "pdfnote", a.pin[0], a.pin[1])                     ;
+      pin.type = "button"; pin.innerHTML = NOTE_ICON;
+      pin.setAttribute("aria-label", "Note de Zotero" + (a.note ? " : " + a.note : ""));
+      continue;
+    }
+    for(const [x, y, w, h] of a.rects){
+      const el = place("div", a.kind === "area" ? "pdfarea" : "pdfhl", x, y);
+      el.style.width = w * 100 + "%"; el.style.height = h * 100 + "%";
+      if(a.kind === "ul") el.style.borderBottom = "2px solid rgba(" + ink + ",.95)";
+      else if(a.kind === "hl") { el.style.background = a.color; el.classList.add("is-inked"); }
+    }
+    // un commentaire posé dans Zotero : la pastille de marge, « Z » au lieu d'un numéro
+    if(a.note) pins.push({a: {id: a.id, __number: "Z"}, rect: a.rects[0], color: "zotero", agent: false, ink, title: a.note,
+      label: " (Zotero) : " + a.note, cls: "pdfmemo", open});
+  }
+}
+const NOTE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h10v8H8l-3 3v-3H3v-8z"/></svg>';
 /** Bords du texte de la page (fractions), lus sur la couche texte quand elle
  *  existe, retenus pour quand elle est libérée. */
 const PAGE_TEXT_BOUNDS = new Map                                    ();
@@ -3628,6 +3789,7 @@ function placeNotePins(pgDiv             , n        , pins, height        ){
       button.type = "button";
       button.className = pin.cls + " atelier-note-pin note-c-" + pin.color + (pin.agent ? " is-agent" : "");
       button.dataset.aid = String(pin.a.id);
+      if(pin.ink) button.style.setProperty("--note-ink", pin.ink);
       button.textContent = String(pin.a.__number || noteNumber(pin.a));
       button.title = pin.title;
       button.setAttribute("aria-label", "Annotation " + button.textContent + pin.label);
@@ -3696,12 +3858,17 @@ function drawReadingAnnots(){
   const host = window.__readingMode.host;
   for (const m of host.querySelectorAll             ("mark.pdfhl")) m.replaceWith(...m.childNodes);
   host.normalize();
-  const anchored = window.AtelierPdfReading.anchorAnnotations(doc, PDF_ANNOTS);
+  // ceux d'Atelier d'abord : à la même place, c'est sa marque qui reste
+  const seen = new Set();
+  for (const list of [PDF_ANNOTS, ZOTERO_ANNOTS.filter(a => !seen.has(a.id) && seen.add(a.id))]) markReadingAnnots(doc, host, list);
+}
+function markReadingAnnots(doc, host             , list){
+  const anchored = window.AtelierPdfReading.anchorAnnotations(doc, list);
   // du dernier au premier dans chaque bloc pour garder les offsets valides
   anchored.sort((a                                     , b                                     ) => a.blockId - b.blockId || b.start - a.start);
   for (const h of anchored) {
     const el = host.querySelector('[data-block="' + h.blockId + '"]'); if(!el || el.tagName === "FIGURE") continue;
-    const a = PDF_ANNOTS.find(x => String(x.id) === String(h.annotId)); if(!a) continue;
+    const a = list.find(x => String(x.id) === String(h.annotId)); if(!a) continue;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let pos = 0, range = document.createRange(), s = null, e = null;
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const len = n.textContent.length;
@@ -3710,6 +3877,8 @@ function drawReadingAnnots(){
       pos += len;
     }
     if (!s || !e) continue;
+    const zotero = a.from === "zotero";
+    if (zotero && s[0].parentElement.closest("mark.pdfhl")) continue;
     range.setStart(s[0], s[1]); range.setEnd(e[0], e[1]);
     const mark = document.createElement("mark"); mark.className = "pdfhl" + (a.kind === "ul" || a.kind === "st" ? " pdfhl-" + a.kind : "");
     mark.dataset.annot = String(a.id);
@@ -3720,7 +3889,7 @@ function drawReadingAnnots(){
     else if (a.kind === "code") mark.style.background = "color-mix(in srgb, currentColor 14%, transparent)";
     else if (a.color) mark.style.setProperty(a.kind === "ul" || a.kind === "st" ? "--read-mark-line" : "background", normalizeHighlightColor(a.color));
     try { range.surroundContents(mark); } catch(_) { /* plage à cheval sur des nœuds : ignorée, l'annotation reste visible en vue pages */ continue; }
-    mark.onclick = (ev) => { ev.stopPropagation(); annotMenu(a, ev.clientX, ev.clientY); };
+    mark.onclick = (ev) => { ev.stopPropagation(); void (zotero ? zoteroCard : annotMenu)(a, ev.clientX, ev.clientY); };
   }
 }
 document.addEventListener("atelier-reading-rendered", drawReadingAnnots);
@@ -4531,11 +4700,13 @@ function areaDataUrl(a){
  *  dans le manuscrit — l'équivalent du « copier avec citation » de Zotero.
  *  `relOverride` : depuis la portée Bibliothèque, l'annotation peut venir
  *  d'un AUTRE article que celui qui est ouvert. */
-function copyWithCitation(a, relOverride){
+function copyWithCitation(a, relOverride, copied             ){
   const quote = String(a.text || "").replace(/\s+/g, " ").trim();
   const ref = citeRefFor(relOverride || rel) + (a.page ? ", p. " + a.page : "");
-  const out = quote ? "« " + quote + " » (" + ref + ")" : "(" + ref + ")";
-  const done = () => { const el = annotPop.querySelector             (".cpy"); if (el) el.classList.add("ok"); };
+  // une note libre de Zotero n'a pas de passage : c'est elle qu'on copie
+  const own = !quote && a.from === "zotero" ? String(a.note || "").trim() + " " : "";
+  const out = quote ? "« " + quote + " » (" + ref + ")" : own + "(" + ref + ")";
+  const done = () => { const el = annotPop.querySelector             (".cpy"); if (el) el.classList.add("ok"); copied?.(); };
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(out).then(done).catch(()=>{});
   } else {
@@ -4932,6 +5103,34 @@ function drawCodeStripes(pgDiv         , n        ){
     pgDiv.appendChild(s);
   }
 }
+/** Fiche d'une annotation de Zotero : à lire. La note, copier, citer. */
+async function zoteroCard(a, x        , y        ){
+  if(annotationEditor && !(await annotationEditor.commit(true, true))) return;
+  annotationEditor = null;
+  annotPop.classList.add("atelier-note"); annotPop.classList.remove("is-agent");
+  const el = (tag        , cls        , text = "") => { const node = document.createElement(tag); node.className = cls; node.textContent = text; return node; };
+  const head = el("div", "atelier-note-head atelier-note-row"), heading = annotHeading(a);
+  const actions = el("div", "atelier-note-actions");
+  const act = (cls        , label        , svg        , run            ) => {
+    const button = el("button", cls)                     ;
+    button.type = "button"; button.title = label; button.setAttribute("aria-label", label); button.innerHTML = svg;
+    button.onclick = e => { e.stopPropagation(); run(); };
+    actions.appendChild(button);
+  };
+  if(a.kind !== "area") act("cpy", "Copier la citation et sa référence", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M10.8 5.2V3.6A1.6 1.6 0 0 0 9.2 2H3.6A1.6 1.6 0 0 0 2 3.6v5.6a1.6 1.6 0 0 0 1.6 1.6h1.6"/></svg>',
+    () => copyWithCitation(a, rel, () => notify("Citation copiée")));
+  act("note-chat", "Citer dans le chat", '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8c0 3-2.7 5.2-6 5.2-.8 0-1.6-.1-2.3-.4L2.5 14l1-2.6C2.6 10.5 2 9.3 2 8c0-3 2.7-5.2 6-5.2S14 5 14 8z"/></svg>',
+    () => void sendAnnot(a, null, rel).then(sent => { if(sent) annotPop.style.display = "none"; }));
+  head.append(el("span", "atelier-note-title", heading.title), el("span", "atelier-note-meta", "Zotero · " + heading.meta), el("span", "atelier-mark-gap"), actions);
+  annotPop.replaceChildren(head);
+  if(a.note) annotPop.appendChild(el("div", "atelier-zotero-note", a.note));
+  annotPop.style.display = "block"; annotPop.style.transform = "";
+  annotPop.style.left = Math.max(8, Math.min(x, innerWidth - annotPop.offsetWidth - 8)) + "px";
+  annotPop.style.top = Math.max(8, Math.min(y + 10, innerHeight - annotPop.offsetHeight - 8)) + "px";
+}
+document.addEventListener("keydown", e => {
+  if(e.key === "Escape" && !annotationEditor && annotPop.style.display === "block" && annotPop.querySelector(".atelier-note-head")) annotPop.style.display = "none";
+});
 async function annotMenu(a, x        , y        ){
   if(annotationEditor && !(await annotationEditor.commit(false, true))) return;
   // copie de TP : le commentaire s'ouvre en carte, comme dans Word
@@ -5145,14 +5344,14 @@ if(window.self !== window.top){
   let annIdx = -1;
   function gotoAnn(dir        ){
     if (window.__readingMode?.isOn()) window.__readingMode.leave();
-    const sorted = [...PDF_ANNOTS].sort((a, b) =>
-      (+a.page - +b.page) || ((a.rects[0]?.[1] ?? (a.pin?.[1] ?? 0)) - (b.rects[0]?.[1] ?? (b.pin?.[1] ?? 0))));
+    const height = a => a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0;
+    const sorted = [...PDF_ANNOTS, ...ZOTERO_ANNOTS].sort((a, b) => (+a.page - +b.page) || (height(a) - height(b)));
     if (!sorted.length) return;
     annIdx = (annIdx + dir + sorted.length) % sorted.length;
     const a = sorted[annIdx];
     const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
     if (!pg) return;
-    const rel = a.rects[0]?.[1] ?? a.pin?.[1] ?? 0;
+    const rel = height(a);
     const el = document.scrollingElement || document.documentElement;
     el.scrollTo({ top: (pg               ).offsetTop + rel * (pg               ).offsetHeight - 90, behavior: pdfScrollBehavior() });
     drawAnnots(pg, +a.page);
@@ -5459,7 +5658,10 @@ if (window.self !== window.top) {
   zoom.querySelector("#zOut").innerHTML = icon("M3.5 8h9");
   zoom.querySelector("#zPct").classList.add("doc-pct");
   zoom.querySelector("#zIn").innerHTML = icon("M3.5 8h9M8 3.5v9");
-  foot.append(gap(), zoom);
+  // le pied dit où l'on est à gauche, l'état à droite : la citation demandée
+  const passage = document.createElement("span");
+  passage.className = "doc-where pdf-passage-state"; passage.setAttribute("role", "status");
+  foot.append(gap(), passage, zoom);
   document.body.appendChild(foot);
   // Onglet PDF d'un studio LaTeX : le bouton Annotations de l'éditeur (même
   // icône, même place, juste avant ⋯) ouvre la même colonne ; le ≡ s'efface.

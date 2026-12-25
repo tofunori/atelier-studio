@@ -101,7 +101,7 @@ test('a failed newer reload during a successful reload drain retains a working d
 test('a citation whose page is off by one is found on the next page',async({page})=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&page=19&quote=marker20`);
-  await expect(page.locator('#status')).toContainText('Passage retrouvé — p. 20');
+  await expect(page.locator('#status')).toContainText('Passage retrouvé · p. 20');
   await expect(page.locator('.pg[data-page="20"] .pdfsel').first()).toBeVisible();
   expect(await page.evaluate(()=>hlText())).toBe('marker20');
   await expect(page.locator('#selPill')).toBeVisible();

@@ -209,6 +209,7 @@ test('a local edit whose save failed survives a store change made elsewhere', as
 test('a comment draws a margin pin and a tinted passage (variant B)', () => {
  const dom=new JSDOM('<div id="page"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'n1',page:1,kind:'comment',number:7,rects:[[.2,.3,.4,.02]],note:'A question'}];
  let opened=null;win.annotMenu=(a)=>{opened=a.id;};
  vm.runInContext(sharedUI,dom.getInternalVMContext());
@@ -596,6 +597,7 @@ test('the bubble of a struck-through passage offers the three mark styles', asyn
 test('free note pins, stamps and text boxes are drawn on the page', () => {
  const dom=new JSDOM('<div id="page" class="pg" data-page="1"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'n1',page:1,kind:'note',pin:[.3,.4],note:'Idée'},
    {id:'s1',page:1,kind:'stamp',stamp:'cite',style:'pastille',pin:[.04,.5],text:'line'},
    {id:'s2',page:1,kind:'stamp',stamp:'no',style:'encre',scale:1.5,pin:[.5,.6]},
@@ -627,6 +629,7 @@ test('free note pins, stamps and text boxes are drawn on the page', () => {
 test('the eraser removes a free note or a stamp instead of opening it', () => {
  const dom=new JSDOM('<div id="page" class="pg" data-page="1"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'n1',page:1,kind:'note',pin:[.3,.4]},{id:'s1',page:1,kind:'stamp',stamp:'ok',pin:[.04,.5]}];
  const removed=[];win.removeAnnot=(a)=>removed.push(a.id);win.annotMenu=()=>{throw new Error('opened');};
  win.eraseMark=true;
@@ -644,6 +647,7 @@ test('the eraser removes a free note or a stamp instead of opening it', () => {
 test('a highlight with a personal note draws a numbered margin pin that opens the bubble', () => {
  const dom=new JSDOM('<div id="page"></div>',{runScripts:'outside-only'});
  const win=dom.window;
+ win.ZOTERO_ANNOTS=[];
  win.PDF_ANNOTS=[{id:'h1',page:1,kind:'hl',rects:[[.1,.2,.3,.02],[.1,.23,.5,.02]],memo:'Pour la discussion',color:'rgba(120,170,255,.40)'},
    {id:'h2',page:1,kind:'hl',rects:[[.1,.5,.3,.02]]}];
  win.normalizeHighlightColor=(c)=>c;
@@ -669,7 +673,7 @@ function pane(annots: Record<string, unknown>[], codebook: Record<string, unknow
   const win = dom.window;
   const saves = [], draws: number[] = [];
   Object.assign(win, {
-    PDF_ANNOTS: annots, HL_COLORS: ['rgba(255,213,74,.40)'], normalizeHighlightColor: (c) => c,
+    PDF_ANNOTS: annots, ZOTERO_ANNOTS: [], HL_COLORS: ['rgba(255,213,74,.40)'], normalizeHighlightColor: (c) => c,
     MEMO_ICON: '<svg></svg>', areaDataUrl: () => null, citeRefFor: (r) => r, citeRef: () => 'doc',
     sendAnnot: (..._args) => {}, copyWithCitation: (..._args) => {}, removeAnnot: (..._args) => {},
     saveAnnots: () => { saves.push(JSON.parse(JSON.stringify(win.PDF_ANNOTS))); win.annPane.refresh(); },
@@ -827,4 +831,60 @@ test('removing an agent note drops all its page parts in one save', async () => 
   assert.deepEqual(m.win.PDF_ANNOTS.map((a: {id: string}) => a.id), ['own']);
   assert.equal(m.root.style.display, 'none');
   m.close();
+});
+
+// ---- surlignages faits dans Zotero (2026-12-25) -----------------------------
+const fromZotero = [
+  {id:'ZH',from:'zotero',page:1,kind:'hl',text:'Glaciers darken',note:'À citer',color:'rgba(255,102,102,.40)',tint:3,rects:[[.1,.2,.3,.02]]},
+  {id:'ZU',from:'zotero',page:1,kind:'ul',text:'Snow melts',note:'',color:'rgba(46,168,229,.40)',tint:2,rects:[[.1,.6,.3,.02]]},
+  {id:'ZN',from:'zotero',page:1,kind:'note',text:'',note:'Voir la figure',color:'rgba(95,178,54,.40)',tint:1,pin:[.8,.4]},
+  {id:'ZA',from:'zotero',page:1,kind:'area',text:'',note:'',color:'rgba(162,138,229,.40)',tint:5,rects:[[.1,.7,.3,.1]]},
+  {id:'ZS',from:'zotero',page:1,kind:'hl',text:'cut in two',note:'',color:'rgba(255,212,0,.40)',tint:0,rects:[[.1,.9,.3,.02]]},
+  {id:'ZS',from:'zotero',page:2,kind:'hl',text:'cut in two',note:'',color:'rgba(255,212,0,.40)',tint:0,rects:[[.1,.05,.3,.02]]},
+];
+
+test('Zotero marks are drawn under Atelier marks, in their colour, and open a card to read', () => {
+ const dom=new JSDOM('<div id="page" class="pg" data-page="1"></div>',{runScripts:'outside-only'});
+ const win=dom.window, opened: string[]=[], said: string[]=[];
+ Object.assign(win,{ZOTERO_ANNOTS:fromZotero,PDF_ANNOTS:[{id:'mine',page:1,kind:'hl',rects:[[.1,.2,.3,.02]],memo:'Ma note'}],eraseMark:false,
+   normalizeHighlightColor:(c)=>c,drawCodeStripes(..._args){},annotMenu:()=>opened.push('editor'),zoteroCard:(a)=>opened.push(a.id),notify:(text)=>said.push(text)});
+ vm.runInContext(sharedUI,dom.getInternalVMContext());vm.runInContext(pdfSelection,dom.getInternalVMContext());
+ vm.runInContext(html.slice(html.indexOf('function drawAnnots('),html.indexOf('const HL_COLORS =')),dom.getInternalVMContext());
+ const page=win.document.getElementById('page');
+ win.drawAnnots(page,1);win.drawAnnots(page,1);
+ const ids=[...page.querySelectorAll<HTMLElement>('.pdfhl')].map(el=>el.dataset.aid);
+ assert.deepEqual(ids,['ZH','ZU','ZS','mine'],'dessinés une fois, ceux d\'Atelier par-dessus');
+ const mark=(id)=>page.querySelector<HTMLElement>('[data-aid="'+id+'"]');
+ assert.match(mark('ZH').style.background,/255, 102, 102/);
+ assert.equal(mark('ZU').style.background,'');assert.match(mark('ZU').style.borderBottom,/46, ?168, ?229/);
+ assert.ok(mark('ZN').matches('button.pdfnote'));assert.ok(mark('ZA').matches('.pdfarea'));
+ // la pastille de marge dit « Z » ; les numéros d'Atelier ne bougent pas
+ assert.deepEqual([...page.querySelectorAll('.atelier-note-pin')].map(pin=>pin.textContent).sort(),['1','Z']);
+ for(const id of ['ZH','ZN','ZA']) mark(id).click();
+ assert.deepEqual(opened,['ZH','ZN','ZA'],'jamais l\'éditeur');
+ win.eraseMark=true;mark('ZH').click();
+ assert.equal(opened.length,3);assert.match(said[0],/s’efface dans Zotero/);
+ dom.window.close();
+});
+
+test('the pane lists Zotero marks in place, read-only, and never saves them', () => {
+  const p = pane([{id:'mine',page:1,kind:'hl',color:'rgba(255,213,74,.40)',text:'Mine',rects:[[.1,.3,.3,.02]]}]);
+  p.win.ZOTERO_ANNOTS = fromZotero; p.win.annPane.refresh();
+  const rows = [...p.list.querySelectorAll('.it')];
+  assert.deepEqual(rows.map(row => row.querySelector('.src')?.textContent || 'Atelier'), ['Zotero','Atelier','Zotero','Zotero','Zotero','Zotero']);
+  assert.equal(rows[0].querySelector('.note').textContent, 'À citer');
+  const actions = (row) => [...row.querySelectorAll('.act')].map(button => button.title);
+  assert.deepEqual(actions(rows[0]), ['Envoyer au chat', 'Copier la citation et sa référence']);
+  assert.equal(actions(rows[1]).length, 4);
+  assert.equal(p.win.document.querySelector('#annPane .cn').textContent, '6');
+  assert.deepEqual(p.win.PDF_ANNOTS.map(a => a.id), ['mine']); assert.equal(p.saves.length, 0);
+  p.close();
+});
+
+test('Zotero marks live outside the list that is saved, exported and counted', () => {
+  const save = html.slice(html.indexOf('function saveAnnots(){'), html.indexOf('function drawAnnots'));
+  const exported = html.slice(html.indexOf('function copyAnnotationsMarkdown(){'), html.indexOf('const annotPop ='));
+  assert.doesNotMatch(save, /ZOTERO_ANNOTS/);
+  assert.match(exported, /annotationsMarkdown\(PDF_ANNOTS,/);
+  assert.doesNotMatch(html, /PDF_ANNOTS\s*=\s*[^;]*ZOTERO_ANNOTS|PDF_ANNOTS\.push\([^;]*ZOTERO/);
 });

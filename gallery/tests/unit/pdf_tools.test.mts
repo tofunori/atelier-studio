@@ -95,3 +95,45 @@ test("Markdown export groups by page with quote, tint meaning and notes", () => 
   ].join("\n"));
   assert.match(T.annotationsMarkdown([], "X"), /\(aucune annotation\)/);
 });
+
+// ---- surlignages faits dans Zotero (2026-12-25) ----------------------------
+// La vue pdf.js d'une page de 600 × 800 points, droite ou tournée d'un quart.
+const upright = {width: 600, height: 800, transform: [1, 0, 0, -1, 0, 800]};
+const turned = {width: 800, height: 600, transform: [0, 1, 1, 0, 0, 0]};
+const round = (rects: number[][]) => rects.map(r => r.map(v => Math.round(v * 1000) / 1000));
+
+test("Zotero annotations take Atelier's shapes, in page fractions, rotation included", () => {
+  const T = globalThis.AtelierPdfTools;
+  const raw = {id: "AB12CD34", page: 2, type: "highlight", text: "Passage", note: "Une note", color: "#ffd400", rects: [[60, 700, 300, 716]]};
+  const hl = T.fromZotero(raw, upright);
+  assert.deepEqual({...hl, rects: round(hl.rects)}, {id: "AB12CD34", from: "zotero", page: 2, kind: "hl", text: "Passage", note: "Une note",
+    color: "rgba(255,212,0,.40)", tint: 0, rects: [[0.1, 0.105, 0.4, 0.02]]});
+  assert.deepEqual(round(T.fromZotero(raw, turned).rects), [[0.875, 0.1, 0.02, 0.4]]);
+  assert.deepEqual(["underline", "image", "ink", "text"].map(type => T.fromZotero({...raw, type}, upright).kind), ["ul", "area", "area", "area"]);
+  const note = T.fromZotero({id: "N", page: 1, type: "note", note: "Voir", color: "#5fb236", rects: [[100, 400, 122, 422]]}, upright);
+  assert.deepEqual([note.kind, round([note.pin]), note.tint], ["note", [[0.185, 0.486]], 1]);
+});
+
+test("a Zotero annotation without a usable place is left out, never drawn at random", () => {
+  const T = globalThis.AtelierPdfTools;
+  for (const bad of [null, {id: "A", page: 1, type: "highlight", rects: []}, {id: "A", page: 0, type: "highlight", rects: [[0, 0, 1, 1]]},
+    {id: "A", page: 1, type: "highlight", rects: [["x", 0, 1, 1]]}, {page: 1, type: "highlight", rects: [[0, 0, 9, 9]]}])
+    assert.equal(T.fromZotero(bad, upright), null);
+  assert.equal(T.fromZotero({id: "A", page: 1, type: "highlight", color: "url(x)", rects: [[0, 0, 9, 9]]}, upright).color, "rgba(255,212,0,.40)");
+  // les huit couleurs de Zotero tombent sur les six filtres d'Atelier (le gris, sur aucun)
+  assert.deepEqual(["#ffd400", "#ff6666", "#5fb236", "#2ea8e5", "#a28ae5", "#e56eee", "#f19837", "#aaaaaa"].map(color =>
+    T.fromZotero({id: "A", page: 1, type: "highlight", color, rects: [[0, 0, 9, 9]]}, upright).tint), [0, 3, 1, 2, 5, 5, 4, -1]);
+});
+
+test("the reading place: page under the top edge and the share already passed", () => {
+  const T = globalThis.AtelierPdfTools, pages = [{top: 60, height: 800}, {top: 876, height: 800}, {top: 1692, height: 400}];
+  assert.deepEqual(T.placeAt(pages, 44), {page: 1, y: 0});
+  assert.deepEqual(T.placeAt(pages, 60 + 200), {page: 1, y: 0.25});
+  assert.deepEqual(T.placeAt(pages, 868), {page: 2, y: 0}, "entre deux feuilles : la suivante");
+  assert.deepEqual(T.placeAt(pages, 1692 + 300), {page: 3, y: 0.75});
+  assert.deepEqual(T.placeAt(pages, 9999), {page: 3, y: 1});
+  assert.equal(T.placeAt([], 44), null);
+  assert.deepEqual(T.savedPlace({page: 7, pages: 12, y: 0.4, when: 1}, 12), {page: 7, y: 0.4});
+  assert.deepEqual(T.savedPlace({page: 7, pages: 12}, 5), {page: 5, y: 0}, "un PDF remplacé par un plus court");
+  for (const bad of [null, {}, {page: 0}, {page: "3"}, {page: 1, y: 0}]) assert.equal(T.savedPlace(bad, 12), null);
+});

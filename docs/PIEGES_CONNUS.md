@@ -1579,3 +1579,13 @@ Pour vérifier : `docx_legendes.spec.ts` et `docx_images.spec.ts` (Chromium et W
 - Limites assumées : les cellules d'un TABLEAU non détecté restent des paragraphes d'un ou deux mots (84 sur un article Copernicus de 19 pages) ; `area` et `note` ne sont ni créables ni affichées dans la colonne (elles n'ont qu'une géométrie de page) ; `#readBtn` n'est PAS désactivé quand la lecture du PDF échoue (outil `atelier-pdf` ou PDFium absent) — le bouton reste cliquable et la colonne affiche l'erreur 502.
 - La recherche en mode lecture a le BLOC pour granularité (la colonne n'a pas de spans de mots comme la couche texte des pages) : le compteur « n/m » compte des blocs, pas des occurrences, et le repère est un filet en marge — pas un aplat sur tout le paragraphe.
 - Une sélection à cheval sur deux pages garde la citation complète mais ses rects ne couvrent que la première page.
+
+## Lecteur PDF : passage cité, page laissée, surlignages de Zotero (2026-12-25)
+- **Deux ordres de texte par page.** `pageIndex(n)` suit l'ordre du FICHIER, `textLayer._passageIndex` l'ordre de LECTURE (colonnes), et n'existe que page affichée. Les indices de l'un ne valent rien dans l'autre : `locate(index)` se relit toujours sur les spans du même ordre (`_order`, ou les enfants directs de la couche texte).
+- **Une phrase entière passe avant une phrase coupée.** Un « The » qui finit une page suffisait à lire la phrase comme à cheval sur deux pages, amputée de son premier mot : `findPassage` cherche d'abord dans chacune des deux pages.
+- **Un onglet d'article inactif est en `display:none`** : toutes les pages ont `offsetTop` et `offsetHeight` à 0. Y lire la position donnerait la dernière page, y rétablir la page laissée ne ferait rien : les deux attendent une mise en page visible (`wrap.offsetHeight`).
+- **Un serveur muet n'est pas une position.** Le lecteur s'ouvre alors page 1, mais n'enregistre rien avant un vrai déplacement, sinon la page laissée serait perdue.
+- **pdf.js 6 n'a plus `convertToViewportRectangle`** : passer des points PDF à la page affichée se fait par `viewport.transform` (rotation comprise).
+- `ZOTERO_ANNOTS` reste hors de `PDF_ANNOTS` : tout ce qui enregistre, exporte ou compte lit `PDF_ANNOTS`.
+
+Pour vérifier : `pdf_passage.test.mts`, `pdf_tools.test.mts`, `pdf_annotations.test.mts` et `pdf_zotero.spec.ts`.

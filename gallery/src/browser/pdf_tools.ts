@@ -161,7 +161,66 @@ function createAtelierPdfToolsApi(){
     return out.join("\n") + "\n";
   }
 
-  return {COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
+  // ---- un article de la bibliothèque Zotero ---------------------------------
+  /** `transform` : la matrice pdf.js des points PDF vers la page affichée. */
+  type Viewport = {width: number; height: number; transform: number[]};
+  type ZoteroMark = {id: string; from: "zotero"; page: number; kind: "hl" | "ul" | "note" | "area"; text: string; note: string;
+    /** teinte dessinée, et rang du filtre du volet dont elle est la plus proche (-1 : aucun) */
+    color: string; tint: number; rects?: number[][]; pin?: number[]};
+  const ZOTERO_KINDS: Record<string, ZoteroMark["kind"]> = {highlight: "hl", underline: "ul", note: "note", image: "area", ink: "area", text: "area"};
+  /** Rang du filtre d'une couleur, d'après sa teinte ; un gris n'en a pas. */
+  function nearestTint(rgb: number[]){
+    const max = Math.max(...rgb), min = Math.min(...rgb), span = max - min;
+    if (span < 24) return -1;
+    const [r, g, b] = rgb;
+    const hue = 60 * (max === r ? ((g - b) / span + 6) % 6 : max === g ? (b - r) / span + 2 : (r - g) / span + 4);
+    // rouge, orange, jaune, vert, bleu, violet (jusqu'au magenta), rouge
+    return hue < 15 ? 3 : hue < 40 ? 4 : hue < 70 ? 0 : hue < 170 ? 1 : hue < 235 ? 2 : hue < 325 ? 5 : 3;
+  }
+  /** Annotation de Zotero (points PDF, origine en bas à gauche) → forme du
+   *  lecteur (fractions de la page affichée, rotation comprise). `null` si sa
+   *  place est inutilisable : mieux vaut l'omettre que la dessiner au hasard. */
+  function fromZotero(raw: any, viewport: Viewport): ZoteroMark | null {
+    const kind = raw && ZOTERO_KINDS[raw.type], page = Number(raw && raw.page);
+    if (!kind || !raw.id || !Number.isInteger(page) || page < 1 || !viewport || !(viewport.width > 0) || !(viewport.height > 0)) return null;
+    const [a, b, c, d, e, f] = viewport.transform, shown = (x: number, y: number) => [a * x + c * y + e, b * x + d * y + f];
+    const rects: number[][] = [];
+    for (const rect of Array.isArray(raw.rects) ? raw.rects : []) {
+      if (!Array.isArray(rect) || rect.length < 4 || !rect.slice(0, 4).every(Number.isFinite)) continue;
+      const [ax, ay] = shown(rect[0], rect[1]), [bx, by] = shown(rect[2], rect[3]);
+      const box = [Math.min(ax, bx) / viewport.width, Math.min(ay, by) / viewport.height, Math.abs(bx - ax) / viewport.width, Math.abs(by - ay) / viewport.height];
+      if (box[2] > 0 && box[3] > 0 && box[0] < 1 && box[1] < 1 && box[0] + box[2] > 0 && box[1] + box[3] > 0) rects.push(box);
+    }
+    if (!rects.length) return null;
+    const hex = /^#([0-9a-f]{6})$/i.exec(String(raw.color || "")), value = parseInt(hex ? hex[1] : "ffd400", 16);
+    const rgb = [value >> 16, (value >> 8) & 255, value & 255];
+    const mark = {id: String(raw.id), from: "zotero" as const, page, kind, text: String(raw.text || ""), note: String(raw.note || ""),
+      color: "rgba(" + rgb.join(",") + ",.40)", tint: nearestTint(rgb)};
+    if (kind === "note") { const [x, y, w, h] = rects[0]; return {...mark, pin: [x + w / 2, y + h / 2]}; }
+    return {...mark, rects};
+  }
+
+  /** Où en est la lecture : la page sous le bord haut de la vue et la part déjà
+   *  passée. Entre deux feuilles, c'est le début de la suivante. */
+  function placeAt(pages: {top: number; height: number}[], edge: number){
+    if (!pages.length) return null;
+    for (let i = 0; i < pages.length; i++) {
+      const {top, height} = pages[i];
+      if (edge < top + height && height > 0) return {page: i + 1, y: Math.max(0, (edge - top) / height)};
+    }
+    return {page: pages.length, y: 1};
+  }
+  /** Réponse de `/pdf-position` → endroit où ouvrir ; `null` : le début. */
+  function savedPlace(answer: any, numPages: number){
+    const page = answer && answer.page;
+    if (!Number.isInteger(page) || page < 1 || !(numPages > 0)) return null;
+    // le fichier a été remplacé par un plus court : sa dernière page
+    if (page > numPages) return {page: numPages, y: 0};
+    const y = Number.isFinite(answer.y) ? Math.min(1, Math.max(0, answer.y)) : 0;
+    return page === 1 && !y ? null : {page, y};
+  }
+
+  return {fromZotero, placeAt, savedPlace, COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
     textStyle, fontCss, shortcut, textColumn, isMargin, flattenOutline, colorIndex, annotationsMarkdown};
 }
 export type AtelierPdfToolsApi = ReturnType<typeof createAtelierPdfToolsApi>;
