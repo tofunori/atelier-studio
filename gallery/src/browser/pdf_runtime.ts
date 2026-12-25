@@ -6,6 +6,8 @@
 function createAtelierPdfRuntimeApi(){
   /** Shared by page and reading-mode canvases. Cancellation retains its lane
    * until PDF.js actually settles; a new generation cannot exceed the limit. */
+  /** Dès cette priorité, un travail attend que plus rien d'autre ne tourne : les vignettes du volet. */
+  const SPARE = 9;
   function createScheduler(limit = 2){
     const jobs = new Map();
     let running = 0, sequence = 0, paused = false;
@@ -13,7 +15,7 @@ function createAtelierPdfRuntimeApi(){
       while (!paused && running < limit) {
         const job = [...jobs.values()].filter(j => !j.running && !j.cancelled)
           .sort((a, b) => a.priority - b.priority || a.sequence - b.sequence)[0];
-        if (!job) break;
+        if (!job || job.priority >= SPARE && running) break;
         job.running = true; running++;
         Promise.resolve().then(() => job.cancelled ? false : job.work(job))
           .then(value => finish(job, value), error => finish(job, false, error));

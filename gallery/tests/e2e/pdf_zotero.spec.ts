@@ -238,8 +238,8 @@ test('les surlignages de Zotero se dessinent à leur place, dans leur couleur, z
   const mark = page.locator('.pg[data-page="1"] .pdfhl[data-aid="ZHIGH001"]');
   await painted(page, 1);
   expect(await over(1, 'ZHIGH001', 'The mean albedo')).toBe(true);
-  expect(await mark.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgba(255, 102, 102, 0.4)');
-  await expect(page.locator('.pg[data-page="1"] .pdfhl[data-aid="ZUNDER01"]')).toHaveCSS('border-bottom-color', /rgba\(46, 168, 229, 0\.9/);
+  expect(await mark.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgba(255, 102, 102, 0.42)');
+  expect(await page.locator('.pg[data-page="1"] .pdfhl[data-aid="ZUNDER01"]').first().evaluate(el => getComputedStyle(el, '::after').backgroundColor)).toBe('rgb(37, 134, 183)');
   await expect(page.locator('.pg[data-page="2"] .pdfarea[data-aid="ZZONE001"]')).toBeAttached();
   await expect(page.locator('.pg[data-page="4"] .pdfnote[data-aid="ZNOTE001"]')).toBeAttached();
   await expect(page.locator('[data-aid="ZSPLIT01"]')).toHaveCount(2);
@@ -257,10 +257,11 @@ test('le volet les liste à leur place, marqués Zotero, sans bouton pour les ch
   await page.evaluate(() => new Promise(done => { window.addEventListener('pdf-rendered', done, {once: true}); annPane.toggle(); }));
   const rows = page.locator('#annPane .it');
   await expect(rows).toHaveCount(7);
-  expect(await rows.evaluateAll(all => all.map(row => row.querySelector('.foot')!.textContent))).toEqual(
-    ['p. 1Zotero', 'p. 1', 'p. 1Zotero', 'p. 2Zotero', 'p. 2Zotero', 'p. 4 · noteZotero', 'p. 6Zotero']);
+  // groupées par page ; ce qui vient de Zotero le dit
+  expect(await page.locator('#annPane .list > *').evaluateAll(all => all.map(row => row.matches('.pg-t') ? row.textContent : row.querySelector('.src')?.textContent || 'Atelier'))).toEqual(
+    ['Page 1', 'Zotero', 'Atelier', 'Zotero', 'Page 2', 'Zotero', 'Zotero', 'Page 4', 'Zotero', 'Page 6', 'Zotero']);
   await expect(rows.nth(0)).toContainText('À citer dans l’introduction');
-  expect(await rows.nth(0).locator('.act').evaluateAll(all => all.map(b => (b as HTMLElement).title))).toEqual(['Envoyer au chat', 'Copier la citation et sa référence']);
+  expect(await rows.nth(0).locator('.act').evaluateAll(all => all.map(b => (b as HTMLElement).title))).toEqual(['Joindre au chat', 'Copier avec la référence']);
   expect(await rows.nth(1).locator('.act').count()).toBe(4);
   await rows.nth(5).click();
   await expect(page.locator('.pg[data-page="4"] .pdfnote[data-aid="ZNOTE001"]')).toBeInViewport();

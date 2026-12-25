@@ -103,7 +103,7 @@ test('les mots choisis remplissent le champ', async ({page}) => {
 test('en mode Lecture aussi, le mot et lui seul', async ({page}) => {
   await page.route('**/reflow*', (route) => route.fulfill({json: REFLOW}));
   const reader = await bench.open(page, 'notes.pdf');
-  await reader.run(() => { document.getElementById('readBtn')!.click(); });
+  await reader.run(() => { void window.__readingMode!.enter(); });
   await expect(reader.frame.locator('#readBody [data-block]')).toHaveCount(2);
   await look(page, reader, 'glaciers');
   await expect(count(reader)).toHaveText('1/2');
@@ -118,4 +118,38 @@ test('en mode Lecture aussi, le mot et lui seul', async ({page}) => {
   expect(await fit()).toBeLessThan(1);
   await page.setViewportSize({width: 620, height: 700});
   await expect.poll(fit, {message: 'la colonne change de largeur, le repère suit'}).toBeLessThan(1);
+});
+
+test('un voile d’encre sur chaque mot, un anneau sur le courant, lisibles sur les trois papiers', async ({page}) => {
+  const reader = await bench.open(page, 'notes.pdf');
+  await look(page, reader, 'albedo');
+  await expect(count(reader)).toHaveText('1/3');
+  for (const paper of ['white', 'cream', 'dark']) {
+    const seen = await reader.run((paper) => {
+      document.body.dataset.paper = paper;
+      const sheet = document.querySelector<HTMLElement>('.pg[data-page="1"]')!, ink = getComputedStyle(sheet).getPropertyValue('--pg-ink').replace(/\s/g, '');
+      const style = (mark: Element) => { const s = getComputedStyle(mark); return {veil: s.backgroundColor.replace(/\s/g, ''), ring: s.boxShadow.replace(/\s/g, ''), outline: s.outlineStyle, corner: s.borderRadius}; };
+      return {ink, current: style(sheet.querySelector('.find-cur')!), other: style(sheet.querySelector('.find-hit:not(.find-cur)')!)};
+    }, paper);
+    expect(seen.current, paper).toEqual({veil: `rgba(${seen.ink},0.24)`, ring: `rgb(${seen.ink})0px0px0px1px`, outline: 'none', corner: '2px'});
+    expect(seen.other, paper).toEqual({veil: `rgba(${seen.ink},0.11)`, ring: 'none', outline: 'none', corner: '2px'});
+  }
+});
+
+test('le champ se pose sous la barre, au coin ; le compte ne fait rien bouger', async ({page}) => {
+  const reader = await bench.open(page, 'notes.pdf');
+  const places = () => reader.run(() => {
+    const bar = document.getElementById('findBar')!, at = bar.getBoundingClientRect();
+    return {top: at.top, right: document.documentElement.clientWidth - at.right,
+      inside: [...bar.querySelectorAll('input, button')].map((part) => part.getBoundingClientRect().left)};
+  });
+  await look(page, reader, '');
+  await reader.run(() => Promise.all(document.getElementById('findBar')!.getAnimations().map((a) => a.finished)).then(() => {}));
+  const empty = await places();
+  expect([empty.top, empty.right]).toEqual([52, 8]);
+  for (const [text, says] of [['albedo', '1/3'], ['glaciers', '1/4'], ['zzz', 'aucun'], ['', '']] as const) {
+    await box(reader).fill(text);
+    await expect(count(reader)).toHaveText(says);
+    expect(await places(), text).toEqual(empty);
+  }
 });

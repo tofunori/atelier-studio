@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
-const html = fs.readFileSync(new URL("../../assets/pdf_viewer.html", import.meta.url), "utf8");
+// la page et ses feuilles
+const html = ["pdf_viewer.html", "pdf_page.css", "pdf_pane.css", "pdf_marks.css"].map(name => fs.readFileSync(new URL("../../assets/" + name, import.meta.url), "utf8")).join("\n");
 
 /** pdfRenderOrder est une fonction PURE : on l'extrait du source et on
  *  l'exécute telle quelle, sans DOM ni pdf.js. */
@@ -85,43 +86,49 @@ test("le squelette pose toujours toutes les pages à leur taille finale, en pixe
   assert.match(html, /transform:scale\(calc\(var\(--vscale,1\.5\) \/ 1\.5\)\)/);   // la même échelle des deux côtés
 });
 
-// ---- confort sombre -------------------------------------------------------
+// ---- papier de la page ----------------------------------------------------
 
-test("le confort sombre n'inverse que le canvas et se souvient du choix", () => {
-  assert.match(html, /const KEY = "pdf_invert";/);
-  assert.match(html, /body\.pdf-invert \.pg canvas\{filter:invert\(1\) hue-rotate\(180deg\)\}/);
-  assert.doesNotMatch(html, /body\.pdf-invert \.textLayer/);
-  assert.doesNotMatch(html, /body\.pdf-invert \.pdfhl/);
-  // Surlignages : jamais inversés, mais fusionnés en screen sur la page
-  // inversée (un multiply sur du quasi-noir les rendait invisibles).
-  assert.match(html, /body\.pdf-invert \.pg \.pdfhl\{mix-blend-mode:screen\}/);
-  assert.doesNotMatch(html, /body\.pdf-invert \.pg \.pdfhl\{[^}]*filter/);
-  // Le voile des tampons suit --pin-bg (noir en inversion), pas un blanc figé.
+test("le papier ne touche que l'image de la page, jamais son texte ni ses marques", () => {
+  // l'enfant direct : les images recopiées par-dessus gardent leurs couleurs
+  assert.match(html, /body\[data-paper="dark"\] #pages \.pg>canvas\{filter:var\(--pg-dim\)\}/);
+  assert.match(html, /body\[data-paper="cream"\] #pages \.pg>canvas\{mix-blend-mode:multiply\}/);
+  assert.doesNotMatch(html, /data-paper="[a-z]+"\][^{]*\.textLayer/);
+  // Sur le papier sombre, un voile en multiply disparaîtrait : il s'ajoute.
+  assert.match(html, /body\[data-paper="dark"\] \.pg :is\(\.pdfhl,[^{]*\{[^}]*mix-blend-mode:screen\}/);
+  assert.doesNotMatch(html, /body\[data-paper="dark"\] \.pg :is\(\.pdfhl,[^{]*\{[^}]*filter/);
+  // Le voile des tampons suit --pin-bg, pas un blanc figé.
   assert.match(html, /\.pdfstamp-ink\{[^}]*background:color-mix\(in srgb,var\(--pin-bg\) 60%,transparent\)/);
-  assert.match(html, /id="invBtn"[^>]*aria-pressed="false"/);
-  assert.match(html, /#invBtn\{[^}]*border-radius:6px/);
-  assert.doesNotMatch(html.slice(html.indexOf('<button id="invBtn"'), html.indexOf('<span id="selinfo"')), /[\u{1F300}-\u{1FAFF}]/u);
-  const section = html.slice(html.indexOf("// ---- confort sombre"), html.indexOf("// ---- recherche dans le document"));
-  let inverted;
-  let saved: unknown = null;
-  const button: Record<string, any> = { setAttribute(..._args) {} };
-  const listeners = [];
-  vm.runInNewContext(section, {
-    document: { getElementById: () => button,
-      documentElement: { dataset: { theme: "dark" }, style: { colorScheme: "dark" } },
-      body: { classList: { toggle: (_, value) => { inverted = value; } } } },
-    localStorage: { getItem: () => saved, setItem: (_, value) => { saved = value; } },
-    window: { __atelierTheme: { colorScheme: "dark" }, addEventListener: (_, fn) => listeners.push(fn) },
-  });
-  assert.equal(inverted, false);
-  listeners.forEach(fn => fn());
-  assert.equal(inverted, false);
-  button.onclick();
-  assert.equal(inverted, true);
-  assert.equal(saved, "1");
-  button.onclick();
-  assert.equal(inverted, false);
+});
 
+/** La page, avec ce que le navigateur avait retenu d'une fois précédente. */
+function paper(kept: Record<string, string>){
+  const section = html.slice(html.indexOf("// ---- papier de la page"), html.indexOf("// ---- les menus de la barre"));
+  const body = {dataset: {} as Record<string, string>};
+  const heard: Record<string, (event: object) => void> = {};
+  const page: Record<string, any> = {
+    document: {body, dispatchEvent() {}}, window: {addEventListener: (name: string, fn: (event: object) => void) => { heard[name] = fn; }},
+    CustomEvent: class {}, localStorage: {getItem: (key: string) => kept[key] ?? null, setItem: (key: string, value: string) => { kept[key] = value; }},
+  };
+  vm.runInNewContext(section, page);
+  return {body, choose: page.setPaper as (paper: string) => void, kept, elsewhere: (key: string) => heard.storage({key})};
+}
+test("le papier choisi revient à l'ouverture suivante ; blanc sans choix", () => {
+  const {body, choose, kept} = paper({});
+  assert.equal(body.dataset.paper, "white");
+  choose("dark");
+  assert.equal(body.dataset.paper, "dark");
+  assert.equal(paper(kept).body.dataset.paper, "dark");
+  assert.equal(paper({pdfv_paper: "cream"}).body.dataset.paper, "cream");
+});
+test("le papier choisi dans un autre lecteur se voit aussitôt ici, et rien d'autre ne le change", () => {
+  const {body, kept, elsewhere} = paper({});
+  kept.pdfv_paper = "cream";
+  elsewhere("pdfv_fit"); assert.equal(body.dataset.paper, "white");
+  elsewhere("pdfv_paper"); assert.equal(body.dataset.paper, "cream");
+});
+test("l'ancien « Confort sombre » devient le papier sombre, et un choix fait depuis l'emporte", () => {
+  assert.equal(paper({pdf_invert: "1"}).body.dataset.paper, "dark");
+  assert.equal(paper({pdf_invert: "1", pdfv_paper: "white"}).body.dataset.paper, "white");
 });
 
 // ---- recherche ------------------------------------------------------------

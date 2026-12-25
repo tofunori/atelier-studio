@@ -1,8 +1,11 @@
-// « Ouvrir » et « Citer » de la fiche d'une référence, dans le lecteur PDF.
+// Ce que le lecteur PDF demande d'un article Zotero : « Ouvrir » et « Citer »
+// d'une référence, « Montrer dans Zotero » de celui qu'on lit.
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AtelierZoteroItemMessage } from "../../../lib/ipc";
 import { openZoteroPassage } from "../../chat/md";
 import { showError } from "../../ui";
 import { loadedLibrary } from "../store";
+import { zoteroLink } from "../viewer";
 import { citeInChat } from "./chat";
 import { citeInto, targets } from "./documents";
 import { refOf } from "./gallery";
@@ -12,6 +15,11 @@ import { strings } from "./strings";
 export async function answerReference({ action, ref }: AtelierZoteroItemMessage, galleryUrl: string, ws: WebSocket | null): Promise<void> {
   if (action === "open") {
     return openZoteroPassage({ kind: "zotero", key: ref.split("/").pop()!, pdfKey: "", pdfFile: "", page: null, quote: "", section: "" });
+  }
+  if (action === "reveal") {
+    const { items, libraries } = await loadedLibrary(ws);
+    const open = items.find((candidate) => candidate.pdf?.key === ref);
+    return open ? openUrl(zoteroLink(open, libraries)).catch(() => {}) : void showError(strings().missing);
   }
   const [document] = targets(galleryUrl);
   if (document) return citeInto(document, [ref]);

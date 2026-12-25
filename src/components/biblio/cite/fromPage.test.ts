@@ -4,17 +4,18 @@ import type { LibraryItem } from "../types";
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(), citeInto: vi.fn(), citeInChat: vi.fn(), showError: vi.fn(),
-  targets: vi.fn(() => [] as unknown[]), items: [] as unknown[],
+  targets: vi.fn(() => [] as unknown[]), items: [] as unknown[], openUrl: vi.fn(async () => {}),
 }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
 vi.mock("../../chat/md", () => ({ openZoteroPassage: mocks.open }));
 vi.mock("../../ui", () => ({ showError: mocks.showError }));
-vi.mock("../store", () => ({ loadedLibrary: async () => ({ items: mocks.items }), libraryState: () => ({ libraries: [{ id: 1 }, { id: 2, group: 555 }] }) }));
+vi.mock("../store", () => ({ loadedLibrary: async () => ({ items: mocks.items, libraries: [{ id: 1 }, { id: 2, group: 555 }] }), libraryState: () => ({ libraries: [{ id: 1 }, { id: 2, group: 555 }] }) }));
 vi.mock("./chat", () => ({ citeInChat: mocks.citeInChat }));
 vi.mock("./documents", () => ({ citeInto: mocks.citeInto, targets: mocks.targets }));
 
 import { answerReference } from "./fromPage";
 
-const say = (action: "open" | "cite", ref: string) => answerReference({ type: "atelier-zotero-item", nonce: "n", action, ref }, "http://127.0.0.1:1", null);
+const say = (action: "open" | "cite" | "reveal", ref: string) => answerReference({ type: "atelier-zotero-item", nonce: "n", action, ref }, "http://127.0.0.1:1", null);
 afterEach(() => { vi.clearAllMocks(); mocks.items = []; mocks.targets.mockReturnValue([]); });
 
 describe("la fiche d'une référence", () => {
@@ -35,6 +36,15 @@ describe("la fiche d'une référence", () => {
     expect(mocks.citeInChat.mock.calls).toEqual([[[group]]]);
     mocks.items = [];
     await say("cite", "HL2WD76H");
+    expect(mocks.showError).toHaveBeenCalledTimes(1);
+  });
+
+  it("montre dans Zotero l'article dont le lecteur a le PDF ouvert", async () => {
+    mocks.items = [{ key: "HL2WD76H", library: 2, pdf: { key: "PDFA1234", file: "a.pdf" } }];
+    await say("reveal", "PDFA1234");
+    expect(mocks.openUrl).toHaveBeenCalledWith("zotero://select/groups/555/items/HL2WD76H");
+    await say("reveal", "PDFB1234");
+    expect(mocks.openUrl).toHaveBeenCalledTimes(1);
     expect(mocks.showError).toHaveBeenCalledTimes(1);
   });
 });

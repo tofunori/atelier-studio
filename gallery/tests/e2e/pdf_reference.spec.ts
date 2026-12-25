@@ -24,7 +24,7 @@ test('hors de sa bibliothèque : l’entrée imprimée, son DOI, et le chemin de
   const [box, link] = [(await card(reader).boundingBox())!, (await cite(reader).boundingBox())!];
   expect(Math.round(box.width)).toBe(320);
   expect(box.y).toBeGreaterThanOrEqual(link.y + link.height);
-  expect(box.y - link.y - link.height).toBeLessThan(8);
+  expect(box.y - link.y - link.height).toBeLessThanOrEqual(12);   // 8 px, et 4 px de fondu d'entrée
   expect(await top(reader)).toBe(0);
   await card(reader).getByRole('button', {name: 'Ouvrir le DOI'}).click();
   await expect(card(reader)).toHaveCount(0);
@@ -64,6 +64,36 @@ test('Échap, un clic à côté ou le défilement la ferment ; Échap rend le cl
   await expect(card(reader)).toBeVisible();
   await reader.frame.locator('.pg[data-page="1"]').click({position: {x: 5, y: 300}});
   await expect(card(reader)).toHaveCount(0);
+});
+
+test('zoomer ou redimensionner la ferme : la citation n’est plus là où elle montrait', async ({page}) => {
+  await owned(page, null);
+  const reader = await bench.open(page, 'article.pdf');
+  await cite(reader).click();
+  await expect(card(reader)).toBeVisible();
+  await expect(cite(reader)).toHaveClass(/is-open/);
+  // sans la souris : c'est le zoom qui ferme, pas un clic à côté
+  await reader.run(() => document.getElementById('zIn')!.click());
+  await expect(card(reader)).toHaveCount(0);
+  await expect(cite(reader)).not.toHaveClass(/is-open/);
+  await reader.run(() => document.getElementById('zOut')!.click());
+  await cite(reader).click();
+  await expect(card(reader)).toBeVisible();
+  // la page peut changer de taille sans qu'un clic l'ait demandé (volet, ajustement)
+  await reader.run(() => { document.querySelector<HTMLElement>('.pg[data-page="1"]')!.style.width = '300px'; });
+  await expect(card(reader)).toHaveCount(0);
+});
+
+test('un long titre tient sur deux lignes, et se lit en entier au survol', async ({page}) => {
+  const title = 'Early fade of snow albedo on small glaciers of the western cordillera under repeated wildfire smoke and dust deposition since the beginning of the satellite record';
+  await owned(page, {ref: '555/MARIN019', title, authors: ['Marin'], source: 'Cryosphere', year: '2019'});
+  const reader = await bench.open(page, 'article.pdf');
+  await cite(reader).click();
+  await expect(card(reader).locator('.ref-title')).toHaveAttribute('title', title);
+  expect((await card(reader).locator('.ref-title').boundingBox())!.height).toBeCloseTo(36, 1);
+  // une seule action pleine, la première
+  const fills = await card(reader).getByRole('button').evaluateAll(all => all.map(b => getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)'));
+  expect(fills).toEqual([true, false, false]);
 });
 
 test('une figure n’a pas de fiche : on y va, même si Zotero se tait', async ({page}) => {

@@ -7,8 +7,10 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfZoomApi);
 export type PdfFit = "width" | "text" | "page";
 function createAtelierPdfZoomApi(){
-  /** Bornes du zoom à la main. 1 = la page à la largeur de la fenêtre. */
+  /** Bornes du zoom à la main. 1 = la page à la largeur (`sheetWidth`). */
   const MIN = 0.4, MAX = 4;
+  /** Une page à la largeur ne va pas plus loin : au-delà, les lignes sont trop longues. */
+  const SHEET = 880;
   /** De chaque côté du texte : la place d'une pastille de note. */
   const PIN_ROOM = 28;
   /** Ce qui reste à l'écran d'un écran au suivant, pour ne pas perdre sa ligne. */
@@ -25,10 +27,12 @@ function createAtelierPdfZoomApi(){
     const px = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
     return Math.exp(-px * (event.ctrlKey && Math.abs(px) < 40 ? 0.01 : 0.0018));
   }
+  /** La largeur d'une page à 100 %. */
+  const sheetWidth = (width: number, gutter: number) => Math.min(SHEET, width - gutter);
   /** Le zoom d'un ajustement. `height` : la vue sans barre ni pied ; `text` :
    *  bords du texte, en fractions de la largeur de la page. */
   function fitZoom(fit: PdfFit, box: {page: {width: number; height: number}; text: [number, number] | null; width: number; height: number; gutter: number}){
-    const wide = (box.width - box.gutter) / box.page.width;   // échelle de la page à la largeur
+    const wide = sheetWidth(box.width, box.gutter) / box.page.width;   // échelle de la page à la largeur
     if (fit === "page") return Math.min(1, box.height / box.page.height / wide);
     if (fit === "text" && box.text)
       return Math.max(1, (box.width - 2 * PIN_ROOM) / ((box.text[1] - box.text[0]) * box.page.width) / wide);
@@ -50,6 +54,6 @@ function createAtelierPdfZoomApi(){
     if (!down && !up) return null;
     return Math.min(total, Math.max(0, top + (down ? 1 : -1) * (view - OVERLAP)));
   }
-  return {MIN, MAX, step, wheelFactor, fitZoom, textSpread, pageKey};
+  return {MIN, MAX, step, wheelFactor, sheetWidth, fitZoom, textSpread, pageKey};
 }
 export type AtelierPdfZoomApi = ReturnType<typeof createAtelierPdfZoomApi>;

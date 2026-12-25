@@ -32,6 +32,9 @@ const CHROME_FILES = [
   "assets/scrollbars.css",
   "assets/gallery_viewer_toolbar.css",
   "assets/pdf_reading.css",
+  "assets/pdf_page.css",
+  "assets/pdf_pane.css",
+  "assets/pdf_marks.css",
   "assets/docx_studio.css",
   "assets/docx_studio.html",
   "assets/docx_versions.css",
@@ -80,18 +83,19 @@ const RADIUS_2PX: Record<string, string[]> = {
     ".pdf-review .pdf-new-words",
     ".pdf-review .pdf-line,.pdf-review .pdf-seam",
   ],
-  "assets/pdf_viewer.html": [
+  "assets/pdf_viewer.html": [".pdf-link", ".pdf-arrival"],
+  "assets/pdf_marks.css": [
     ".pdfsel",
     ".textLayer span.auto-hl",
-    ".pdf-link",
-    ".pdf-arrival",
-    ".pg .pdfhl",
-    ".pdfcomment-line",
+    ".pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil)",
+    ".pg :is(.pdfhl,.pdfcomment-line,.atelier-note-veil)::after",
     ".pg .find-hit",
-    ".pg .find-cur",
+    ".pg .pdf-link.is-open::after",
     ".pdfarea",
   ],
-  "assets/pdf_reading.css": ["#reading .find-hit"],
+  "assets/pdf_reading.css": ["#reading .find-hit", "#reading mark.pdfhl"],
+  // une feuille de 136 px : un coin de 6 px mordrait sur la page
+  "assets/pdf_pane.css": ["#annPane .th-p"],
   "assets/code_editor.css": [".CodeMirror-selectedtext", ".cm-clsel"],
   "assets/md_viewer.css": [".CodeMirror-selectedtext", ".cm-clsel"],
   // .txtedit : posé sur un libellé, à sa taille ; un coin de 6 px mordrait sur la première lettre
@@ -270,7 +274,7 @@ test("aucun bouton des éditeurs ne prend l'encre comme fond : jetons --fill-*",
   // marques non cliquables : carets du .docx, trait de lecture LaTeX, barre
   // d'atterrissage d'une figure qu'on glisse (.docx)
   const allowed = new Set(["#caret", ".eq-ink>.eq-caret", ".tr-mark[data-here] .tr-mark-sign", ".fg-bar", ".fg-bar::before,.fg-bar::after", ".fg-cur"]);
-  const files = ["assets/latex_studio.css", "assets/pdf_viewer.html", "assets/docx_studio.css",
+  const files = ["assets/latex_studio.css", "assets/pdf_viewer.html", "assets/pdf_page.css", "assets/pdf_pane.css", "assets/pdf_marks.css", "assets/docx_studio.css",
     "assets/docx_versions.css", "assets/annotation_ui.css", "assets/studio_bar.css", "src/browser/diff_versions.ts", "react-ui/styles.css"];
   const offenders: string[] = [];
   for (const rel of files) {
@@ -282,7 +286,7 @@ test("aucun bouton des éditeurs ne prend l'encre comme fond : jetons --fill-*",
     }
   }
   assert.deepEqual(offenders, []);
-  for (const [rel, sel] of [["assets/latex_studio.css", "#selPill .go"], ["assets/pdf_viewer.html", "#selPill .go"],
+  for (const [rel, sel] of [["assets/latex_studio.css", "#selPill .go"], ["assets/pdf_marks.css", "#selPill .go"],
     ["assets/annotation_ui.css", ".atelier-draw .atelier-draw-send"], ["src/browser/diff_versions.ts", ".dvCommitDo"],
     ["assets/docx_studio.css", ".btn.primary"]]) {
     const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -64,7 +64,7 @@ for (const activation of ['pointer', 'accessible']) test(`PDF palette takes focu
   if (activation === 'accessible') await palette.evaluate((button) => (button as HTMLElement).click());
   else await palette.click();
   await expect(palette).toHaveAttribute('aria-expanded', 'true');
-  await expect(palette).toBeFocused();
+  await expect(reader.locator('.pdf-menu')).toBeFocused();
   expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME');
   await page.keyboard.press('Escape');
   await expect(palette).toHaveAttribute('aria-expanded', 'false');
@@ -198,29 +198,32 @@ test('PDF and shared annotations inherit light/dark colors and the host UI scale
     document.body.appendChild(note);
     window.AtelierAnnotationUI.createNoteEditor(note, {onKeep(..._args) {}, onDelete(..._args) {}, placeholder: 'Note'});
   });
-  for (const [scheme, base, bg, ink] of [['light', 12, '#ffffff', '#202124'], ['dark', 18, '#242930', '#dadee3']] as [string,number,string,string][]) {
-    await page.evaluate(({scheme, base, bg, ink}) => document.querySelector('iframe').contentWindow.postMessage({
+  for (const [scheme, base, bg, ink, head] of [['light', 12, '#ffffff', '#202124', '#f8f7f3'], ['dark', 18, '#242930', '#dadee3', '#1c2026']] as [string,number,string,string,string][]) {
+    await page.evaluate(({scheme, base, bg, ink, head}) => document.querySelector('iframe').contentWindow.postMessage({
       type: 'atelier-theme', nonce: 'test-nonce', version: base, colorScheme: scheme, vars: {
         '--ui-base-size': `${base}px`, '--fs-body': `${Math.max(12, 13 * base / 15)}px`,
         '--fs-body-s': `${Math.max(11, 12 * base / 15)}px`, '--fs-label': `${Math.max(11, 11 * base / 15)}px`,
-        '--surface-overlay': bg, '--text-primary': ink, '--control-height': `${30 * base / 15}px`,
-      }}, '*'), {scheme, base, bg, ink});
+        '--surface-overlay': bg, '--surface-header': head, '--text-primary': ink, '--control-height': `${30 * base / 15}px`,
+      }}, '*'), {scheme, base, bg, ink, head});
     await expect(reader.locator('html')).toHaveAttribute('data-atelier-theme', String(base));
+    await reader.locator('#viewBtn').click();
     const values = await reader.locator('body').evaluate(() => {
       const style = (selector) => getComputedStyle(document.querySelector(selector));
       return {note: style('#test-note').backgroundColor, ink: style('#test-note').color,
         noteFont: parseFloat(style('#test-note textarea').fontSize), navFont: parseFloat(style('#pgCur').fontSize),
-        pane: style('#annPane').backgroundColor, readingControls: parseFloat(style('#readBar button').fontSize),
+        pane: style('#annPane').backgroundColor, menu: parseFloat(style('.pdf-menu .mi').fontSize),
         capsule: style('#selPill .atelier-selection').backgroundColor,
         capsuleHeight: parseFloat(style('#selPill .atelier-capsule').height)};
     });
+    await reader.locator('#viewBtn').click();
     expect(values.note).toBe(scheme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(36, 41, 48)');
     expect(values.capsule).toBe(values.note);
-    expect(values.pane).toBe(values.note);
+    // le volet prend le fond de la barre, dont il est la suite
+    expect(values.pane).toBe(scheme === 'light' ? 'rgb(248, 247, 243)' : 'rgb(28, 32, 38)');
     expect(values.ink).toBe(scheme === 'light' ? 'rgb(32, 33, 36)' : 'rgb(218, 222, 227)');
     expect(values.noteFont).toBeCloseTo(Math.max(12, 13 * base / 15), 1);
     expect(values.navFont).toBeCloseTo(Math.max(11, 11 * base / 15), 1);
-    expect(values.readingControls).toBeCloseTo(Math.max(11, 12 * base / 15), 1);
+    expect(values.menu).toBeCloseTo(Math.max(11, 12 * base / 15), 1);
     // boutons de 28 px à l’échelle 100 % (2026-12-23), qui suivent l’échelle de l’app
     expect(values.capsuleHeight).toBe(Math.max(28, 30 * base / 15 - 2));
   }

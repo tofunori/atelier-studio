@@ -54,7 +54,8 @@ test('corriger une note d’un autre article ne réécrit pas son instantané p�
   await expect.poll(() => page.evaluate(() => ANNOTS_LOADED), {timeout: 15_000}).toBe(true);
   await page.evaluate('annPane.toggle()'); // const du script de page, hors des globals typés
   const pane = page.locator('#annPane');
-  await pane.locator('.scope button[data-s="lib"]').click();
+  await pane.locator('.where').click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
   await pane.locator('.art', {hasText: 'autre'}).click();
   await expect(pane.locator('.memo', {hasText: 'note à corriger'})).toBeVisible();
 
@@ -83,12 +84,14 @@ test('une suppression ratée depuis la Bibliothèque remet la ligne et se signal
   await expect.poll(() => page.evaluate(() => ANNOTS_LOADED), {timeout: 15_000}).toBe(true);
   await page.evaluate('annPane.toggle()'); // const du script de page, hors des globals typés
   const pane = page.locator('#annPane');
-  await pane.locator('.scope button[data-s="lib"]').click();
+  await pane.locator('.where').click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
   await pane.locator('.art', {hasText: 'autre'}).click();
   await expect(pane.locator('.memo', {hasText: 'à garder'})).toBeVisible();
   await page.route(url => url.pathname === '/pdfannot', route =>
     route.request().method() === 'POST' ? route.fulfill({status: 500, body: '{"error":"disque"}'}) : route.continue());
   const row = pane.locator('.it', {hasText: 'à garder'});
+  await row.hover();
   await row.locator('.act.danger').click();
   await expect(pane.locator('.memo', {hasText: 'à garder'})).toBeVisible();
   await expect(page.locator('#status')).toContainText('Suppression non enregistrée');

@@ -6,7 +6,8 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   root.AtelierPdfText = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfTextApi);
-export type PdfPiece = {text: string; l: number; t: number; r: number; b: number; size: number};
+/** `y` : la ligne où il est écrit (sa base) ; rien pour un texte tourné. */
+export type PdfPiece = {text: string; l: number; t: number; r: number; b: number; size: number; y?: number};
 type Box = {l: number; r: number; t: number; b: number};
 type Line = {pieces: PdfPiece[]; core: PdfPiece; l: number; r: number; edge: -1 | 0 | 1};
 /** Une page lue : `pieces` dans l'ordre de lecture, et, pour chaque morceau, ce

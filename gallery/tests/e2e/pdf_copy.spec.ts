@@ -95,12 +95,12 @@ test('clic droit : le menu du passage au pointeur, la fiche d’une marque, rien
   await choose(page, frame);
   const inside = await at(frame, 'tion zone', .3);
   await page.mouse.click(inside.x, inside.y - 12, {button: 'right'});   // dans l'interligne
-  const menu = frame.locator('#codeMenu');
+  const menu = frame.getByRole('menu', {name: 'Passage choisi'});
   await expect(menu).toBeVisible();
-  expect(await menu.locator('.cm-name').allInnerTexts()).toEqual(ORDER);
+  expect(await menu.locator('.mi-name').allInnerTexts()).toEqual(ORDER);
   const box = (await menu.boundingBox())!;
   expect(Math.abs(box.x - inside.x) + Math.abs(box.y - inside.y + 12)).toBeLessThan(12);
-  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
   await expect(menu.locator('.mi', {hasText: 'Barrer'})).toBeFocused();
   await menu.getByText('Souligner').click();
   const mark = frame.locator('.pdfhl').first();

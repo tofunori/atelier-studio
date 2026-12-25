@@ -24,19 +24,28 @@ declare global {
   var AtelierDocxCaptions: import('./docx_captions').DocxCaptionsApi;
   var AtelierDocxPage: import('./docx_page').DocxPageApi;
   var AtelierDocxToc: import('./docx_toc').DocxTocApi;
+  var AtelierPdfColumn: import('./pdf_column').AtelierPdfColumnApi;
+  var AtelierPdfFigures: import('./pdf_figures').AtelierPdfFiguresApi;
   var AtelierPdfFind: import('./pdf_find').AtelierPdfFindApi;
   var AtelierPdfLinks: import('./pdf_links').AtelierPdfLinksApi;
+  var AtelierPdfCard: import('./pdf_card').AtelierPdfCardApi;
+  var AtelierPdfMarks: import('./pdf_marks').AtelierPdfMarksApi;
+  var AtelierPdfMenu: import('./pdf_menu').AtelierPdfMenuApi;
   var AtelierPdfNav: import('./pdf_nav').AtelierPdfNavApi;
   var AtelierPdfOutline: import('./pdf_outline').AtelierPdfOutlineApi;
   var AtelierPdfRefs: import('./pdf_refs').AtelierPdfRefsApi;
   var AtelierPdfPage: import('./pdf_page').AtelierPdfPageApi;
+  var AtelierPdfPane: import('./pdf_pane').AtelierPdfPaneApi;
+  var AtelierPdfPaneList: import('./pdf_pane_list').AtelierPdfPaneListApi;
   var AtelierPdfPassage: import('./pdf_passage').AtelierPdfPassageApi;
   var AtelierPdfReading: import('./pdf_reading').AtelierPdfReadingApi;
   var AtelierPdfSelection: import('./pdf_selection').AtelierPdfSelectionApi;
   var AtelierPdfRuntime: import('./pdf_runtime').AtelierPdfRuntimeApi;
   var AtelierPdfTools: import('./pdf_tools').AtelierPdfToolsApi;
   var AtelierPdfText: import('./pdf_text').AtelierPdfTextApi;
+  var AtelierPdfThumbs: import('./pdf_thumbs').AtelierPdfThumbsApi;
   var AtelierPdfUndo: import('./pdf_undo').AtelierPdfUndoApi;
+  var AtelierPdfView: import('./pdf_view').AtelierPdfViewApi;
   var AtelierPdfZoom: import('./pdf_zoom').AtelierPdfZoomApi;
   var FigureAnnotationGeometry: import('./figure_annotation_geometry').FigureAnnotationGeometryApi;
   var AtelierSvgSanitize: import('./svg_sanitize').SvgSanitizeApi;
@@ -152,6 +161,8 @@ declare global {
     webkitRequestFullscreen?: () => Promise<void>;
   }
   interface Window {
+    /** Le plan du PDF ouvert, déclaré ou lu dans ses pages. */
+    __pdfOutline?: (pdf: unknown) => Promise<{title: string; depth: number; target: {page: number; y: number; x?: number | null} | null}[]>;
     __readingMode?: import('./pages/pdf_viewer_6').ReadingMode;
     __pdfTextSearch?: {scan(from:number,onPage:(printed:import('./pdf_page').PdfPrinted)=>void,cancelled:()=>boolean):Promise<boolean>;ensurePage(page:number):Promise<unknown>;releaseSelection():void;numPages():number;pageIndex(page:number):Promise<ReturnType<typeof AtelierPdfPassage.createIndex>|null>;
       pageItems?(page:number):Promise<Array<{str?:string;transform?:number[];width?:number;height?:number}>|null>;pageSize?(page:number):Promise<{width:number;height:number}|null>;viewport?(page:number):Promise<import('./pdf_page').PdfPrinted['viewport']|null>;printed(page:number):Promise<import('./pdf_page').PdfPrinted>;pageText?(page:number):Promise<{page:number;items:Array<{str?:string;transform?:number[];width?:number;height?:number}>;view:number[]}|null>};
@@ -166,7 +177,9 @@ declare global {
     /** PDF du projet (copies de TP) : la colonne de commentaires façon Word. */
     __pdfComments?: {render(pane: HTMLElement, list: HTMLElement, count: HTMLElement): void; open(a: any): boolean; adopt(a: any): void};
     /** Reprend en cartes les commentaires écrits dans le fichier et les masque au rendu. */
+    __pdfCurrentPage?: () => number;
     __pdfEmbedded?: (pdf: any) => Promise<void>;
+    __pdfEmbeddedPage?: (pdf: any, page: any) => Promise<any[]>;
   }
   interface Navigator {
     userAgentData?: {platform?: string;brands?: {brand:string;version:string}[]}; virtualKeyboard?: {overlaysContent: boolean} }

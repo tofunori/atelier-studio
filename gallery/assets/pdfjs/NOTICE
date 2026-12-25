@@ -9,6 +9,11 @@ Since pdf.js 4.x the build is ESM only: pdf.min.mjs is loaded by a small
 <script type="module"> shim in pdf_viewer.html that exposes it as
 window.pdfjsLib for the classic inline script.
 
+One local change, to carry over on upgrade, marked /*atelier:srgb*/ in
+pdf.worker.min.mjs: an ICC profile that converts colours like sRGB does is read
+as DeviceRGB, so that its JPEG images can be decoded by the browser (see
+tests/e2e/pdf_fluid.spec.ts).
+
 pdf.js is licensed under the Apache License, Version 2.0 (see LICENSE).
 Full text: https://www.apache.org/licenses/LICENSE-2.0
 Source: https://github.com/mozilla/pdf.js

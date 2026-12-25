@@ -90,7 +90,7 @@ test('barre PDF imbriquée : 44 px, palette, menu et contrôles fonctionnels', a
     scrollbar: getComputedStyle(document.documentElement).scrollbarWidth,
     overscroll: getComputedStyle(document.documentElement).overscrollBehaviorY,
     gutter: window.innerWidth - document.documentElement.clientWidth,
-    moreRight: document.querySelector('.pdf-toolbar-more summary').getBoundingClientRect().right,
+    moreRight: document.querySelector('#moreBtn').getBoundingClientRect().right,
     visibleRight: document.documentElement.clientWidth,
   }));
   expect(fit.scrollbar).toBe('none');
@@ -121,52 +121,33 @@ test('barre PDF imbriquée : 44 px, palette, menu et contrôles fonctionnels', a
   await pgInput.fill('1');
   await pgInput.press('Enter');
   await expect(reader.locator('#pgCurN')).toHaveText('1');
-  // les flèches d'annotations vivent désormais dans le menu ⋯
-  expect(await reader.locator('.pdf-toolbar-nav #annPrev').count()).toBe(0);
-  expect(await reader.locator('.pdf-toolbar-menu #annPrev').count()).toBe(1);
+  // les flèches d'annotations vivent dans le menu ⋯, pas dans la barre
+  await expect(reader.locator('#annPrev, #annNext')).toHaveCount(0);
 
   const colorToggle = reader.getByRole('button', { name: 'Couleur du surlignage' });
-  const palette = reader.locator('#pdf-color-palette');
+  const palette = reader.getByRole('menu', { name: 'Couleurs de surlignage' });
   await expect(colorToggle).toHaveAttribute('aria-expanded', 'false');
   await expect(palette).toBeHidden();
   await colorToggle.click();
   await expect(colorToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(palette).toBeVisible();
-  const blue = reader.locator('.pdf-mark-color[aria-label="Bleu, Contexte et lacune"]');
-  await blue.click();
-  await expect(blue).toHaveAttribute('aria-pressed', 'true');
+  await expect(palette.locator('[aria-checked="true"]')).toHaveText('Résultats1');
+  await palette.getByRole('menuitemcheckbox', { name: 'Contexte et lacune' }).click();
+  await expect(colorToggle.locator('.pdf-current-color')).toHaveCSS('background-color', 'rgb(120, 170, 255)');
   await expect(colorToggle).toHaveAttribute('aria-expanded', 'false');
   await expect(palette).toBeHidden();
 
-  const more = reader.locator('.pdf-toolbar-more');
-  await more.locator('summary').click();
-  await expect(more).toHaveAttribute('open', '');
-  // Chaque rangée du menu tient sur une ligne, icône à gauche : #invBtn et
-  // #readBtn gardaient leur gabarit 26 px de la barre autonome (libellé coupé).
-  const menuRows = await reader.locator('.pdf-toolbar-menu button').evaluateAll(buttons => buttons
-    .filter(button => (button as HTMLElement).offsetParent)
-    .map(button => {
-      const rect = button.getBoundingClientRect();
-      const label = button.querySelector('span');
-      const icon = button.querySelector('svg');
-      return { id: button.id, width: rect.width, height: rect.height,
-        labelLines: label.getClientRects().length, labelHeight: label.getBoundingClientRect().height,
-        iconOffset: icon.getBoundingClientRect().left - rect.left };
-    }));
-  expect(menuRows.map(row => row.id)).toEqual(expect.arrayContaining(['invBtn', 'readBtn']));
-  const rowWidth = menuRows[0].width;
-  for (const row of menuRows) {
-    // toBeCloseTo : le zoom de la page donne des hauteurs à 31.999996 px.
-    expect(row.width, row.id).toBeCloseTo(rowWidth, 1);
-    expect(row.height, row.id).toBeCloseTo(32, 1);
-    expect(row.labelLines, row.id).toBe(1);
-    expect(row.labelHeight, row.id).toBeLessThan(20);
-    expect(row.iconOffset, row.id).toBeCloseTo(menuRows[0].iconOffset, 1);
-  }
-  await reader.locator('#readBtn').click();
+  const more = reader.locator('#moreBtn'), menu = reader.locator('.pdf-menu');
+  await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await more.click();
+  await expect(menu).toHaveCount(0);
+  // « Affichage » porte le mode lecture, le bouton de la page seule n'est plus là
+  await expect(reader.locator('#readBtn')).toHaveCount(0);
+  await reader.locator('#viewBtn').click();
+  await reader.locator('.pdf-menu .mi', {hasText: 'Mode lecture'}).click();
   await expect(reader.locator('body')).toHaveClass(/read-mode/);
-  await expect(reader.locator('#readBar')).toBeVisible();
-  await reader.locator('#readBtn').click();
+  await reader.locator('body').press('r');
   await expect(reader.locator('body')).not.toHaveClass(/read-mode/);
 
   // « Joindre le PDF au chat » : un seul message à l'hôte, avec le chemin du lecteur.
@@ -207,10 +188,10 @@ test('barre PDF imbriquée : 44 px, palette, menu et contrôles fonctionnels', a
   await expect(reader.locator('#areaBtn')).toBeVisible();
   await page.setViewportSize({ width: 480, height: 760 });
   await expect(reader.locator('#areaBtn')).toBeHidden();
-  await more.locator('summary').click();
-  await expect(reader.locator('#menuAreaBtn')).toBeVisible();
-  await expect(reader.locator('#menuEraseBtn')).toBeVisible();
-  await more.locator('summary').click();
+  await more.click();
+  await expect(menu.getByText('Capturer une zone')).toBeVisible();
+  await expect(menu.getByText('Effacer un marquage')).toBeVisible();
+  await more.click();
 
   await page.setViewportSize({ width: 360, height: 760 });
   await expect.poll(() => header.evaluate(element => element.getBoundingClientRect().width)).toBe(360);
@@ -250,8 +231,13 @@ test('recherche PDF : loupe, navigation, réouverture et raccourcis', async ({ p
   await expect(reader.locator('.find-cur').first()).toBeInViewport();
   await input.press('Escape');
   await expect(input).toBeHidden();
-  await expect(button).toBeFocused();
+  // ouverte à la souris, elle rend le clavier à la page ; ouverte au clavier, au bouton
+  await expect(button).not.toBeFocused();
   await expect(reader.locator('.find-hit, .find-cur')).toHaveCount(0);
+  await button.press('Enter');
+  await expect(count).toHaveText(`1/${total}`);
+  await input.press('Escape');
+  await expect(button).toBeFocused();
   await button.click();
   await expect(input).toHaveValue('glaciers');
   await expect(count).toHaveText(`1/${total}`);
@@ -342,7 +328,7 @@ test('sélection PDF : le surlignage partagé conserve le texte et persiste apr�
   await expect(actions).toBeHidden();
   await expect.poll(() => reader.locator('.pdfhl').count(), { timeout: 5_000 }).toBeGreaterThan(0);
   await expect.poll(() => reader.locator('.pdfhl').first().evaluate(element => getComputedStyle(element).backgroundColor).catch(() => ''),
-    { timeout: 5_000 }).toMatch(/rgba\(120,\s*170,\s*255,\s*0\.4\)/);
+    { timeout: 5_000 }).toMatch(/rgba\(120,\s*170,\s*255,\s*0\.42\)/);
 
   // Reload the iframe with a cache-busting query so the viewer runs its
   // annotation GET again.
@@ -356,7 +342,7 @@ test('sélection PDF : le surlignage partagé conserve le texte et persiste apr�
     { timeout: 15_000 }).toBeGreaterThan(0);
   await expect.poll(() => reloaded.locator('.pdfhl').count(), { timeout: 10_000 }).toBeGreaterThan(0);
   await expect.poll(() => reloaded.locator('.pdfhl').first().evaluate(element => getComputedStyle(element).backgroundColor).catch(() => ''),
-    { timeout: 5_000 }).toMatch(/rgba\(120,\s*170,\s*255,\s*0\.4\)/);
+    { timeout: 5_000 }).toMatch(/rgba\(120,\s*170,\s*255,\s*0\.42\)/);
 });
 
 test('sélection PDF : le bouton Surligner applique directement la couleur ambre', async ({ page }) => {
@@ -381,7 +367,7 @@ test('sélection PDF : le bouton Surligner applique directement la couleur ambre
   await actions.getByRole('button', { name: 'Surligner' }).click();
   await expect.poll(() => reader.locator('.pdfhl').count(), { timeout: 5_000 }).toBeGreaterThan(0);
   await expect.poll(() => reader.locator('.pdfhl').first().evaluate(element => getComputedStyle(element).backgroundColor).catch(() => ''),
-    { timeout: 5_000 }).toMatch(/rgba\(255,\s*213,\s*74,\s*0\.4\)/);
+    { timeout: 5_000 }).toMatch(/rgba\(255,\s*213,\s*74,\s*0\.42\)/);
 });
 
 test('outils de la barre : note unique et personnelle, tampon, zone de texte, raccourcis, plan, export', async ({ page }) => {
@@ -428,11 +414,13 @@ test('outils de la barre : note unique et personnelle, tampon, zone de texte, ra
   await expect.poll(async () => (await saved()).filter(a => a.kind === 'note').map(a => a.note)).toEqual(['Revoir la figure']);
   expect(await page.evaluate(() => (window as any).__chat)).toEqual([]);
 
-  // Raccourcis : H active Surligner, 3 choisit le bleu, Échap rend la main.
+  // Raccourcis : sans passage choisi, H prend le surligneur et le repose ; 3 choisit le bleu.
   await reader.locator('body').press('h');
   await expect(reader.locator('.pdf-mark-tools [data-tool="hl"]')).toHaveAttribute('aria-pressed', 'true');
+  await reader.locator('body').press('h');
+  await expect(reader.locator('.pdf-mark-tools [aria-pressed="true"]')).toHaveCount(0);
   await reader.locator('body').press('Digit3');
-  await expect(reader.locator('.pdf-mark-color[data-index="2"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(reader.locator('.pdf-current-color')).toHaveCSS('background-color', 'rgb(120, 170, 255)');
   await reader.locator('body').press('Escape');
 
   // Tampon (Maj+1 = À vérifier) : pastille dans la marge, tampon encreur dans le texte.
@@ -441,7 +429,7 @@ test('outils de la barre : note unique et personnelle, tampon, zone de texte, ra
   await page.mouse.click(box.x + 6, box.y + 240);
   await expect(reader.locator('.pdfstamp-dot')).toHaveCount(1);
   await reader.locator('.pdf-mark-tools [data-tool="stamp"]').click();
-  await reader.locator('.pdf-stamp-row[data-stamp="ok"]').click();
+  await reader.getByRole('menuitemcheckbox', { name: "D'accord" }).click();
   const span = reader.locator('.textLayer span').filter({ hasText: /\S{4}/ }).nth(8);
   const sb = await span.boundingBox();
   await page.mouse.click(sb.x + sb.width / 2, sb.y + sb.height / 2);
@@ -502,8 +490,8 @@ test('outils de la barre : note unique et personnelle, tampon, zone de texte, ra
 
   // Export Markdown depuis ⋯.
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
-  await reader.locator('.pdf-toolbar-more summary').click();
-  await reader.locator('#mdExportBtn').click();
+  await reader.locator('#moreBtn').click();
+  await reader.locator('.pdf-menu').getByText('Copier les annotations').click();
   await expect(reader.locator('#status')).toHaveText(/annotations? copiées? en Markdown/);
   // Plan dans ≡ (repli sur les titres du mode lecture quand le PDF n'a pas de plan).
   await reader.locator('#paneBtn').click();

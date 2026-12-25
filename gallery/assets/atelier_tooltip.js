@@ -143,8 +143,10 @@ function installAtelierTooltip()                    {
     const h = bubble.offsetHeight;
     const vw = document.documentElement.clientWidth || window.innerWidth;
     const vh = document.documentElement.clientHeight || window.innerHeight;
-    let top = r.bottom + GAP_PX;
-    if (top + h > vh - EDGE_PX && r.top - GAP_PX - h >= EDGE_PX) top = r.top - GAP_PX - h;
+    // dans une rangée serrée (`data-tooltip-edge`, son écart), la bulle naît au bord de la rangée : elle ne couvre pas ses voisins
+    const row = current.closest             ("[data-tooltip-edge]"), box = row?.getBoundingClientRect() || r, gap = GAP_PX + (Number(row?.dataset.tooltipEdge) || 0);
+    let top = box.bottom + gap;
+    if (top + h > vh - EDGE_PX && box.top - gap - h >= EDGE_PX) top = box.top - gap - h;
     top = Math.max(EDGE_PX, Math.min(top, vh - h - EDGE_PX));
     const left = Math.max(EDGE_PX, Math.min(r.left + r.width / 2 - w / 2, vw - w - EDGE_PX));
     bubble.style.left = `${Math.round(left)}px`;
