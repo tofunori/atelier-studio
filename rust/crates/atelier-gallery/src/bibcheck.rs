@@ -314,7 +314,7 @@ pub fn check_entry(text: &str, entry: &BibEntry) -> Value {
 // Manuscrit : .bib utilisées, clés citées
 // ---------------------------------------------------------------------------
 
-fn strip_tex_comments(text: &str) -> String {
+pub(crate) fn strip_tex_comments(text: &str) -> String {
     text.lines()
         .map(|line| {
             let bytes = line.as_bytes();
@@ -331,11 +331,11 @@ fn strip_tex_comments(text: &str) -> String {
         .join("\n")
 }
 
-fn input_re() -> &'static Regex {
+pub(crate) fn input_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\\(?:input|include|subfile)\s*\{([^}]+)\}").unwrap())
 }
-fn bibliography_re() -> &'static Regex {
+pub(crate) fn bibliography_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
@@ -353,15 +353,15 @@ fn cite_re() -> &'static Regex {
 }
 
 #[derive(Default)]
-struct Manuscript {
-    tex_files: Vec<PathBuf>,
-    bibs: Vec<PathBuf>,
+pub(crate) struct Manuscript {
+    pub tex_files: Vec<PathBuf>,
+    pub bibs: Vec<PathBuf>,
     /// clé → (fichier, ligne) de la première citation.
-    cited: BTreeMap<String, (PathBuf, usize)>,
-    cite_all: bool,
+    pub cited: BTreeMap<String, (PathBuf, usize)>,
+    pub cite_all: bool,
 }
 
-fn with_ext(raw: &str, ext: &str) -> String {
+pub(crate) fn with_ext(raw: &str, ext: &str) -> String {
     let raw = raw.trim();
     if Path::new(raw)
         .extension()
@@ -375,7 +375,7 @@ fn with_ext(raw: &str, ext: &str) -> String {
 
 /// Parcourt le manuscrit à partir de sa racine (`\input`, `\include`) ;
 /// `overrides` remplace le texte disque d'un fichier ouvert non enregistré.
-fn read_manuscript(root: &Path, overrides: &HashMap<PathBuf, String>) -> Manuscript {
+pub(crate) fn read_manuscript(root: &Path, overrides: &HashMap<PathBuf, String>) -> Manuscript {
     let mut manuscript = Manuscript::default();
     let base = root.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut queue = vec![root.to_path_buf()];
@@ -491,7 +491,7 @@ fn manuscripts_using(bib_path: &Path) -> Vec<PathBuf> {
 
 /// La .bib est-elle tenue par un export automatique de Zotero ? Registre de
 /// Better BibTeX si lisible, sinon des indices dans le fichier.
-fn exported_by_zotero(bib_path: &Path, text: &str) -> bool {
+pub(crate) fn exported_by_zotero(bib_path: &Path, text: &str) -> bool {
     let head: String = text
         .chars()
         .take(2000)
@@ -699,7 +699,7 @@ fn build_plan(project: &Path, path: &Path, text: Option<String>) -> Result<Value
     }))
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default()

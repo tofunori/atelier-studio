@@ -288,6 +288,7 @@ button.tb-row:hover,button.tb-row:focus-visible{background:var(--surface-hover,v
   .cm-editor .cm-content,#texread,.pdfpage{--cm-selection:rgba(232,130,58,.38)}
   /* Repère de saut (TRANS-28) : même teinte que .tr-jump et le diff. */
   .cm-line-flash{background:color-mix(in srgb,var(--accent) 18%,transparent) !important}
+  .cm-cite-flash{background:color-mix(in srgb,var(--accent) 18%,transparent);border-radius:6px}
   .cm-line{transition:background-color var(--motion-panel,150ms) ease-out}
   @media (prefers-reduced-motion:reduce){.cm-line{transition:none}}
   .cm-ghost-suggest{color:var(--text-muted,var(--muted));opacity:.72;pointer-events:none}

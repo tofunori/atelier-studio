@@ -1,6 +1,9 @@
 mod agent;
 mod bib;
+mod bibadd;
 mod bibcheck;
+mod cited_in;
+mod citing;
 mod codes;
 mod docx;
 mod docx_versions;
@@ -2962,6 +2965,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/bibcheck/ignore", post(bibcheck::ignore))
         .route("/bibcheck/zotero", post(bibcheck::zotero))
+        // Citer depuis la Bibliothèque : l'édition du .tex revient à l'éditeur,
+        // l'entrée du .bib s'écrit ici.
+        .route(
+            "/cite/tex",
+            post(citing::tex).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/cite/copy", post(citing::copy))
+        .route("/cite/in", get(cited_in::get))
         // Phase 5 — notes + whiteboard
         .route("/notes/load", get(workspace::notes_load))
         .route("/notes/save", post(workspace::notes_save))
