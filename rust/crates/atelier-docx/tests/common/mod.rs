@@ -13,14 +13,17 @@ pub fn fixture_dir(name: &str) -> PathBuf {
 }
 
 /// Zippe un dossier de fixture dans l'ordre de Word ([Content_Types] d'abord).
+/// La date des entrées est fixe : zippé deux fois, le même dossier donne les
+/// mêmes octets, même quand l'horloge a changé de seconde entre les deux.
 pub fn build(name: &str) -> Vec<u8> {
     let dir = fixture_dir(name);
     let mut files = Vec::new();
     collect(&dir, &dir, &mut files);
     files.sort_by_key(|(rel, _)| (rel != "[Content_Types].xml", rel.clone()));
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).last_modified_time(zip::DateTime::default());
     for (rel, path) in files {
-        out.start_file(rel, SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        out.start_file(rel, options).unwrap();
         out.write_all(&std::fs::read(path).unwrap()).unwrap();
     }
     out.finish().unwrap().into_inner()
