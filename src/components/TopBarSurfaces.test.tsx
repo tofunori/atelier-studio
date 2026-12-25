@@ -153,3 +153,70 @@ describe("TopBarSurfaces — clic droit = actions du pane", () => {
     expect(requests).toEqual([{ surface: "terminal", x: 5, y: 6 }]);
   });
 });
+
+describe("surfaces épinglées à côté de la Galerie", () => {
+  const pin = (label: string) => item(label).querySelector<HTMLElement>(".topbar-menu-pin")!;
+  const names = () => [...document.querySelectorAll(".topbar-surfaces button")].map((button) => button.getAttribute("aria-label"));
+
+  it("l'épingle d'une rangée pose l'icône, sans ouvrir la surface ni fermer le menu", async () => {
+    const onSelectSurface = vi.fn();
+    renderUi(<><TopBarSurfaces {...props({ onSelectSurface })} /><SurfacesMenu {...props({ onSelectSurface })} /></>);
+    await openLauncher();
+    for (const label of [t("atelier.terminal"), t("atelier.biblio")]) {
+      const toggle = pin(label);
+      fireEvent.mouseDown(toggle);
+      fireEvent.mouseUp(toggle);
+      fireEvent.click(toggle);
+    }
+    // dans l'ordre où on les épingle, pas dans celui du menu
+    expect(names()).toEqual([GALLERY(), t("atelier.terminal"), t("atelier.biblio")]);
+    expect(onSelectSurface).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    // un second clic la retire
+    fireEvent.click(pin(t("atelier.terminal")));
+    expect(names()).toEqual([GALLERY(), t("atelier.biblio")]);
+  });
+
+  it("garde les épingles d'une ouverture à l'autre et ignore une liste abîmée", () => {
+    localStorage.setItem("atelier-studio.surface-pins:v1", JSON.stringify(["git", "git", "atelier", "disparue", 4]));
+    const { unmount } = renderUi(<TopBarSurfaces {...props()} />);
+    expect(names()).toEqual([GALLERY(), t("atelier.git")]);
+    unmount();
+    localStorage.setItem("atelier-studio.surface-pins:v1", "{oups");
+    renderUi(<TopBarSurfaces {...props()} />);
+    expect(names()).toEqual([GALLERY()]);
+  });
+
+  it("ouverte, l'icône est l'onglet : pas de second onglet nommé", () => {
+    localStorage.setItem("atelier-studio.surface-pins:v1", JSON.stringify(["biblio", "terminal"]));
+    const onSelectSurface = vi.fn();
+    renderUi(<TopBarSurfaces {...props({ activeSurface: "biblio", onSelectSurface })} />);
+    const biblio = screen.getByRole("button", { name: t("atelier.biblio") });
+    expect(biblio.closest(".document-tab-shell")).toHaveAttribute("data-active", "true");
+    expect(document.querySelectorAll('.document-tab-shell[data-active="true"]')).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: t("atelier.terminal") }));
+    expect(onSelectSurface).toHaveBeenCalledWith("terminal");
+  });
+
+  it("l'explorateur épinglé reste une bascule : enfoncé, jamais onglet", () => {
+    localStorage.setItem("atelier-studio.surface-pins:v1", JSON.stringify(["explorer"]));
+    renderUi(<TopBarSurfaces {...props({ showExplorer: true })} />);
+    const explorer = screen.getByRole("button", { name: t("atelier.file-explorer") });
+    expect(explorer).toHaveAttribute("aria-pressed", "true");
+    expect(explorer.closest(".document-tab-shell")).toHaveAttribute("data-active", "false");
+  });
+
+  it("clic droit : retirer de la barre, ou les actions du pane si elle est ouverte", async () => {
+    localStorage.setItem("atelier-studio.surface-pins:v1", JSON.stringify(["biblio", "terminal"]));
+    const requests: unknown[] = [];
+    const listen = (event: Event) => requests.push((event as CustomEvent).detail);
+    window.addEventListener(WORKSPACE_PANE_MENU, listen);
+    renderUi(<TopBarSurfaces {...props({ activeSurface: "biblio" })} />);
+    fireEvent.contextMenu(screen.getByRole("button", { name: t("atelier.biblio") }), { clientX: 5, clientY: 6 });
+    window.removeEventListener(WORKSPACE_PANE_MENU, listen);
+    expect(requests).toEqual([{ surface: "biblio", x: 5, y: 6 }]);
+    fireEvent.contextMenu(screen.getByRole("button", { name: t("atelier.terminal") }), { clientX: 5, clientY: 6 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("topbar.unpin-surface") }));
+    expect(names()).toEqual([GALLERY(), t("atelier.biblio")]);
+  });
+});

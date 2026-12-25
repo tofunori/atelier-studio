@@ -112,6 +112,20 @@ describe("AtelierPane — workspace modulaire", () => {
     expect(anchor.style.top).toBe("36px");
   });
 
+  it("le menu d'une surface l'épingle à côté de la Galerie, puis l'en retire", async () => {
+    renderWorkspace();
+    act(() => { window.dispatchEvent(new CustomEvent("switch-surface", { detail: { surface: "terminal" } })); });
+    const open = () => act(() => {
+      window.dispatchEvent(new CustomEvent(WORKSPACE_PANE_MENU, { detail: { surface: "terminal", x: 140, y: 36 } }));
+    });
+    open();
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("topbar.pin-surface") }));
+    expect(localStorage.getItem("atelier-studio.surface-pins:v1")).toBe('["terminal"]');
+    open();
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("topbar.unpin-surface") }));
+    expect(localStorage.getItem("atelier-studio.surface-pins:v1")).toBe("[]");
+  });
+
   it("scinde un onglet de code à droite et garde un document actif dans chaque pane", () => {
     const { container } = renderWorkspace();
     const originalMainFrame = container.querySelector<HTMLIFrameElement>('iframe[data-atelier-tab="main"]');

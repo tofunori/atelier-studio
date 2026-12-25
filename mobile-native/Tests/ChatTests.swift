@@ -132,7 +132,8 @@ final class ChatTests: XCTestCase {
         view.onQuote = { value in XCTAssertEqual(value, passage); received.fulfill() }
         view.selectedPassage = ""
         view.quoteSelection(fallback: passage)
-        await fulfillment(of: [received], timeout: 2)
+        // premier WKWebView du lot : sur la CI, WebKit met jusqu'à 15 s à démarrer et retient le fil principal
+        await fulfillment(of: [received], timeout: 30)
     }
 
     @MainActor func testAnnotationSelectionPreservesOccurrenceAfterMenuDismissal() async {
@@ -144,7 +145,7 @@ final class ChatTests: XCTestCase {
         }
         view.onQuote = { _ in XCTFail("Annoter must not add a direct quote") }
         view.quoteSelection(fallback: "neige", detail: .init(text: "neige", occurrence: 1, occurrences: 2), annotate: true)
-        await fulfillment(of: [received], timeout: 2)
+        await fulfillment(of: [received], timeout: 30)
     }
     @MainActor func testSelectedQuotePreservesUnicodeDraftAndThreadOwnership() async throws {
         let source = "Un été 🌲 et de la neige"
