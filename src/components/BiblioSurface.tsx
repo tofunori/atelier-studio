@@ -15,7 +15,7 @@ import { BiblioReaders } from "./biblio/BiblioReaders";
 import { BiblioTabs } from "./biblio/BiblioTabs";
 import type { BiblioActions } from "./biblio/menu";
 import { BiblioPdfs } from "./biblio/BiblioPdfs";
-import { findPdfs, recallPdfs, stopPdfs, usePdfSearch } from "./biblio/pdfSearch";
+import { usePdfSearch } from "./biblio/pdfSearch";
 import { PdfsSetup } from "./biblio/PdfsSetup";
 import { itemsOf, type Folder, type Place } from "./biblio/places";
 import type { ItemRow } from "./biblio/rows";
@@ -29,6 +29,7 @@ import { useKeyboard } from "./biblio/useKeyboard";
 import { useLiveArticle } from "./biblio/useLiveArticle";
 import { usePassages } from "./biblio/usePassages";
 import { usePinToKb } from "./biblio/usePinToKb";
+import { useSeekPdfs } from "./biblio/useSeekPdfs";
 import { useSelection } from "./biblio/useSelection";
 import { useView } from "./biblio/useView";
 import { zoteroLink } from "./biblio/viewer";
@@ -48,7 +49,6 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   useEffect(() => connectLibrary(ws), [ws]);
   const library = useLibrary();
   const search = usePdfSearch();
-  const seeking = search?.state === "running";
   const view = useView(library, search);
   const picked = useSelection(view.itemRows, library.items);
   const [{ tabs, active }, dispatch] = useBiblioTabs();
@@ -57,10 +57,6 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const pin = usePinToKb(ws);
   const rail = useRail();
   const [infoOpen, setInfoOpen] = useState(false);
-  /** Ce qu'on cherchera une fois l'extension posée dans Zotero. */
-  const [setup, setSetup] = useState<{ items: readonly LibraryItem[]; place: Place; waiting?: boolean } | null>(null);
-  const offline = library.error === "offline";
-  useEffect(() => { if (!offline) recallPdfs(); }, [ws, offline]);
 
   const surface = useRef<HTMLDivElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
@@ -93,24 +89,11 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     showList();
   }
 
-  /** Les cherche, et montre ce qui reste à trouver, là d'où elles viennent. */
-  const showSought = (place: Place) => {
+  /** Cherche leurs PDF, et montre ce qui reste à trouver, là d'où elles viennent. */
+  const { seek, setup } = useSeekPdfs(ws, library.error === "offline", (place) => {
     view.only("sought", place);
     showList();
-  };
-  const seek = (items: readonly LibraryItem[], place: Place = view.place, installing = false) => void findPdfs(items, place, installing).then((error) => {
-    if (error === "extension") return setSetup({ items, place });
-    if (error) return void showError(error === "zotero-off" ? s.openZotero : s.findFailed);
-    if (installing) setSetup({ items, place, waiting: true });
-    else showSought(place);
   });
-  // L'extension vient d'arriver : la recherche est partie d'elle-même.
-  useEffect(() => {
-    if (!setup?.waiting || !seeking) return;
-    setSetup(null);
-    showSought(setup.place);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- une seule fois, quand elle part
-  }, [setup, seeking]);
   const actions: BiblioActions = {
     open: (one) => (one.pdf ? read(one) : actions.showInfo(one)),
     showInfo: (one) => {
@@ -121,7 +104,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
       if (!ok) void showError(kind === "fav" ? s.favFailed : s.readFailed);
     }),
     pin,
-    findPdfs: seeking ? undefined : (items) => seek(items),
+    findPdfs: seek && ((items) => void seek(items, view.place)),
     reveal: (one) => void openUrl(zoteroLink(one, library.libraries)).catch(() => {}),
   };
   const follow = (folder: Folder) => void followCollection(folder.collection!, !folder.collection!.followed).then((ok) => {
@@ -175,9 +158,9 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
             <BiblioTools view={view} adding={adding} onAdd={add} info={{ open: info, disabled: !item && !view.itemRows.length, onToggle: toggleInfo }} />
           </SurfaceBar>
           <div className="biblio-main">
-            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onFind={seeking ? undefined : (folder) => seek(itemsOf(view.places, folder.place, library.items), folder.place)} />
+            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onFind={seek && ((folder) => void seek(itemsOf(view.places, folder.place, library.items), folder.place))} />
             <div className="biblio-left">
-              <BiblioPdfs view={view} items={library.items} search={search} onFind={seek} />
+              <BiblioPdfs view={view} items={library.items} search={search} onFind={actions.findPdfs} />
               {view.rows.length > 0 ? (
                 <BiblioList
                   handle={list}
@@ -219,17 +202,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
           />
         )}
       </div>
-      {setup && (
-        <PdfsSetup
-          count={setup.items.filter((one) => !one.pdf).length}
-          waiting={!!setup.waiting}
-          onShow={() => seek(setup.items, setup.place, true)}
-          onClose={() => {
-            if (setup.waiting) stopPdfs();
-            setSetup(null);
-          }}
-        />
-      )}
+      {setup && <PdfsSetup {...setup} />}
     </div>
   );
 }

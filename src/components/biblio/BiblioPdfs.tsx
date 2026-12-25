@@ -45,7 +45,7 @@ export function BiblioPdfs({ view, items, search, onFind }: {
   /** Toute la bibliothèque : la recherche continue où qu'on soit. */
   items: readonly LibraryItem[];
   search: PdfSearch | null;
-  onFind: (items: readonly LibraryItem[]) => void;
+  onFind?: (items: readonly LibraryItem[]) => void;
 }) {
   const s = strings();
   if (search) return <Search search={search} items={items} view={view} />;
@@ -58,7 +58,7 @@ export function BiblioPdfs({ view, items, search, onFind }: {
         <b>{s.bareRefs(shown.length)}</b>
         {noDoi > 0 && <span>{s.noDoiCount(noDoi)}</span>}
       </p>
-      <Button onClick={() => onFind(shown)}>{shown.length > 1 ? s.findPdfs : s.findPdf}</Button>
+      <Button onClick={() => onFind?.(shown)}>{shown.length > 1 ? s.findPdfs : s.findPdf}</Button>
     </section>
   );
 }
