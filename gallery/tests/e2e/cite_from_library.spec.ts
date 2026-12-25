@@ -28,8 +28,8 @@ class Library {
     this.project = project;
   }
 
-  tab(shown: boolean) {
-    return this.page.evaluate((on) => { document.getElementById('tab')!.style.display = on ? 'block' : 'none'; }, shown);
+  hide() {
+    return this.page.evaluate(() => { document.getElementById('tab')!.style.display = 'none'; });
   }
 
   async send(message: Record<string, unknown>): Promise<Done> {
@@ -41,10 +41,13 @@ class Library {
 
   cite = (...items: string[]) => this.send({type: 'atelier-cite', items, dirty: []});
   read = (name: string) => readFileSync(path.join(this.project, name), 'utf8');
-  /** L'app montre l'onglet et lui donne le clavier. */
-  async show() {
-    await this.tab(true);
-    await this.page.evaluate(() => document.querySelector('iframe')!.focus());
+  /** L'app montre l'onglet et lui donne le clavier dans la même image (`bringForward`) :
+   *  en deux appels, une machine lente laisse le document le prendre d'abord, puis le perdre. */
+  show() {
+    return this.page.evaluate(() => {
+      document.getElementById('tab')!.style.display = 'block';
+      document.querySelector('iframe')!.focus();
+    });
   }
 }
 
@@ -89,7 +92,7 @@ test('latex: au curseur laissé là, visible et éclairée, défaite d\'un ⌘Z'
     const {cm} = window as unknown as {cm: {getValue(): string; posFromIndex(at: number): object; setCursor(place: object): void}};
     cm.setCursor(cm.posFromIndex(cm.getValue().indexOf('relevé 70 du glacier') + 'relevé 70 du glacier'.length));
   });
-  await library.tab(false);
+  await library.hide();
   expect((await library.cite('WILL2021', 'AUBR2022')).refused).toBeUndefined();
   const cited = ARTICLE.replace('relevé 70 du glacier', 'relevé 70 du glacier \\citep{Williamson2021,AubryWake2022}');
   expect(await text()).toBe(cited);
@@ -128,7 +131,7 @@ test('word: au curseur laissé là, puis dans la même citation, défaite d\'un 
     }
   });
   const before = await paragraph.innerText();
-  await library.tab(false);
+  await library.hide();
   expect((await library.cite('WILL2021')).refused).toBeUndefined();
   await library.show();
   const chip = paragraph.locator('.chip.cite', {hasText: 'Williamson'});
