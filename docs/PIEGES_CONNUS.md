@@ -1605,4 +1605,6 @@ Pour vérifier : `pdf_zoom.test.mts`, `pdf_zoom.spec.ts`, `pdf_performance.spec.
 - `pointerdown` a toujours `detail` à 0 : c'est `mousedown`, juste après, qui dit double ou triple clic, à la cadence réglée dans le système. Ne pas annuler `pointerdown` : `mousedown` ne viendrait plus, et les menus ne se fermeraient pas d'un clic dans la page.
 - **Un passage à cheval est une annotation** : `page`, `rects`, et `nextPageRects` pour la page d'après, comme dans Zotero. Tout ce qui dessine passe par `rectsOn(a, n)`, tout ce qui redessine une annotation par `redrawAnnot(a)`, tout ce qui l'écrit par `pageRef(a)` (« p. 3-4 »). La pastille reste sur la première page. L'iPhone montre la première page seulement, et ne réécrit pas l'annotation.
 
-Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`.
+- **Copier passe par l'événement `copy`** : WKWebView refuse d'écrire le presse-papiers hors du geste. `beforecopy` annulé rend « Copier » possible quand la sélection est la nôtre et non celle du navigateur. Du texte choisi dans le volet ou dans une boîte garde la copie du système.
+
+Pour vérifier : `pdf_text.test.mts`, `pdf_selection.spec.ts`, `pdf_copy.spec.ts`.

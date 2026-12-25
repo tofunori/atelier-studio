@@ -364,7 +364,7 @@ test('PDF selection routes the shared highlight action to the persistent mark pa
  Object.assign(win,{rel:'paper.pdf',selPage:3,hlText:()=> 'Selected passage',
    addHighlightFromSel:(kind,color)=>calls.push([kind,color]),
    SelPill:{attach:(opts)=>{options=opts;return{hide(..._args){}};}},
-   AtelierAnnotationUI:{createSelectionActions:(_host,opts)=>{actions=opts;}}});
+   AtelierAnnotationUI:{annotationIcons:{},noteWords:{},createSelectionActions:(_host,opts)=>{actions=opts;}}});
  vm.runInContext(html.slice(html.indexOf('const selPill ='),html.indexOf('function selPillShow(')),dom.getInternalVMContext());
  options.embedExtras(win.document.querySelector('.go'));
  assert.equal(typeof actions.onHighlight,'function');

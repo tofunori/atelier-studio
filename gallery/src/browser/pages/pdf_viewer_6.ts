@@ -1280,7 +1280,7 @@ function scrollAtEdge(x: number, y: number){
 document.addEventListener("pointerdown", e => {
   if(e.button || e.ctrlKey) return;   // clic droit : le passage choisi reste
   const target = e.target as Element;
-  if(target.closest<HTMLElement>("#selPill, header, .pdf-mark-tools, .doc-foot, #annPane, #findBar")) return;   // les barres ne touchent pas au passage choisi
+  if(target.closest<HTMLElement>("#selPill, #codeMenu, header, .pdf-mark-tools, .doc-foot, #annPane, #findBar")) return;   // les barres ne touchent pas au passage choisi
   const tl = target.closest<TextLayer>(".textLayer");
   btn.style.display = "none";
   selHide();
@@ -1380,16 +1380,10 @@ const selApi = SelPill.attach({
     const legacyColors = selPill.querySelector<HTMLSpanElement>(".hlbar");
     if(legacyColors) legacyColors.style.display = "none";
     AtelierAnnotationUI.createSelectionActions(actions, {
-      onAdd: () => { if(!go.disabled) go.click(); },
       onAnnotate: () => addHighlightFromSel("comment", LAST_COLOR),
       onHighlight: (color) => addHighlightFromSel("hl", color),
-      onCode: () => codeSelection(),
       colors: AtelierAnnotationUI.pdfAnnotationColors,
-      onAsk: () => {
-        const text = hlText(); if(!text) return;
-        __atelierPost({type:"atelier-quick-ask",text,path:rel,page:String(selPage)});
-        selApi.hide();
-      }
+      rows: selectionRows()
     });
   },
   onState(next, message){
@@ -1406,9 +1400,68 @@ const selApi = SelPill.attach({
       body: JSON.stringify({lines:0, words:0})}).catch(()=>{});
   }
 });
+/** Ce qu'on fait d'un passage choisi : « ⋯ » de la capsule, et clic droit. */
+function selectionRows(){
+  const icons = AtelierAnnotationUI.annotationIcons;
+  const copy = '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>';
+  const cite = '<path d="M10 7H5v6h5zM10 13c0 2.4-1.4 3.8-4 4M19 7h-5v6h5zM19 13c0 2.4-1.4 3.8-4 4"/>';
+  const row = (act: string, label: string, icon: string, run: () => void, keys = "", sep = false) => ({act, label, icon, run, keys, sep});
+  return [
+    row("ul", "Souligner", icons.ul, () => addHighlightFromSel("ul", LAST_COLOR), "U"),
+    row("st", "Barrer", icons.st, () => addHighlightFromSel("st", LAST_COLOR), "S"),
+    row("code", "Coder…", icons.code, () => codeSelection(), "", true),
+    row("copy", "Copier", copy, () => copyPassage(false), "⌘C", true),
+    row("cite", "Copier avec la référence", cite, () => copyPassage(true), "⇧⌘C"),
+    row("ask", "Question rapide", icons.ask, () => {
+      const text = hlText(); if(!text) return;
+      __atelierPost({type:"atelier-quick-ask",text,path:rel,page:String(selPage)});
+      selApi.hide();
+    }, "", true),
+    row("add", AtelierAnnotationUI.noteWords.chat, icons.chat, () => { const go = selPill.querySelector<HTMLButtonElement>(".go"); if(!go.disabled) go.click(); }),
+  ];
+}
 function selPillShow(box: ReturnType<typeof selectionBox>){
   if(box && hlText()) selApi.placeAt(box); else selApi.hide();
 }
+// ---- copier -----------------------------------------------------------------
+// WKWebView n'écrit le presse-papiers que dans le geste : tout passe par
+// l'événement `copy`, que ⌘C, le menu Édition et `execCommand` déclenchent.
+let copying = "";
+/** Ce qu'une copie emporte ; rien quand on écrit, ou quand du texte est choisi ailleurs dans la page. */
+function passageToCopy(){
+  if(copying) return copying;
+  return isTyping(document.activeElement) || String(window.getSelection()) ? "" : selectionModel()?.copy || "";
+}
+document.addEventListener("beforecopy", e => { if(passageToCopy()) e.preventDefault(); });   // WebKit : « Copier » devient possible
+document.addEventListener("copy", e => {
+  const text = passageToCopy();
+  if(!text) return;
+  e.clipboardData.setData("text/plain", text); e.preventDefault();
+  notify(copying ? "Copié avec sa référence" : "Copié");
+});
+function copyPassage(cited: boolean){
+  const quote = hlText(), [first, second] = selectionParts();
+  if(!quote) return;
+  copying = cited ? citedText({text: quote, page: first?.page || selPage, nextPageRects: second?.rects}) : "";
+  try { document.execCommand("copy"); } finally { copying = ""; }
+}
+document.addEventListener("keydown", e => {
+  if(!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() !== "c" || isTyping(e.target) || !hlText()) return;
+  e.preventDefault(); copyPassage(true);
+});
+/** Clic droit : sur le passage choisi, ses actions ; sur une marque, sa fiche. */
+document.getElementById("pages").addEventListener("contextmenu", e => {
+  if(window.__readingMode.isOn()) return;
+  const under = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].filter(el => {
+    const b = el.getBoundingClientRect(), gap = Math.min(8, b.height / 2);   // l'interligne fait partie du passage
+    return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top - gap && e.clientY <= b.bottom + gap;
+  }).at(-1);
+  if(under(".pdfsel")){ e.preventDefault(); openActionMenu(e.clientX, e.clientY, selectionRows()); return; }
+  const id = under(".pg [data-aid]")?.dataset.aid, a = id && [...PDF_ANNOTS, ...ZOTERO_ANNOTS].find(x => String(x.id) === id);
+  if(!a || a.kind === "text") return;
+  e.preventDefault();
+  void (a.from === "zotero" ? zoteroCard : annotMenu)(a, e.clientX, e.clientY);
+});
 // La colonne de lecture n'a pas de moteur de sélection maison : on écoute la
 // sélection native et on place la pilule sur son rectangle.
 document.addEventListener("mouseup", (e) => {
@@ -4025,12 +4078,15 @@ function areaDataUrl(a){
  *  dans le manuscrit — l'équivalent du « copier avec citation » de Zotero.
  *  `relOverride` : depuis la portée Bibliothèque, l'annotation peut venir
  *  d'un AUTRE article que celui qui est ouvert. */
-function copyWithCitation(a, relOverride, copied?: () => void){
+function citedText(a, relOverride?: string){
   const quote = String(a.text || "").replace(/\s+/g, " ").trim();
   const ref = citeRefFor(relOverride || rel) + (a.page ? ", " + pageRef(a) : "");
   // une note libre de Zotero n'a pas de passage : c'est elle qu'on copie
   const own = !quote && a.from === "zotero" ? String(a.note || "").trim() + " " : "";
-  const out = quote ? "« " + quote + " » (" + ref + ")" : own + "(" + ref + ")";
+  return quote ? "« " + quote + " » (" + ref + ")" : own + "(" + ref + ")";
+}
+function copyWithCitation(a, relOverride, copied?: () => void){
+  const out = citedText(a, relOverride);
   const done = () => { const el = annotPop.querySelector<HTMLElement>(".cpy"); if (el) el.classList.add("ok"); copied?.(); };
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(out).then(done).catch(()=>{});
@@ -4291,7 +4347,7 @@ function openCodeMenu(x: number, y: number, opts: {applied(): Set<string>; toggl
 }
 /** Petit menu d'actions (modèle `.menu`, dans #codeMenu) : ouverture au clic,
  *  Échap ou clic à côté le ferment, destructif en rouge. */
-function openActionMenu(x: number, y: number, items: {label: string; danger?: boolean; sep?: boolean; run(): unknown}[]){
+function openActionMenu(x: number, y: number, items: {label: string; icon?: string; keys?: string; danger?: boolean; sep?: boolean; run(): unknown}[]){
   closeCodeMenu();
   const menu = document.getElementById("codeMenu") as HTMLDivElement;
   const list = document.createElement("div");
@@ -4300,7 +4356,9 @@ function openActionMenu(x: number, y: number, items: {label: string; danger?: bo
     if (it.sep) { const s = document.createElement("div"); s.className = "cm-sep"; list.appendChild(s); }
     const b = document.createElement("button");
     b.type = "button"; b.className = "mi" + (it.danger ? " danger" : ""); b.setAttribute("role", "menuitem");
+    if (it.icon) b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + it.icon + "</svg>";
     const t = document.createElement("span"); t.className = "cm-name"; t.textContent = it.label; b.appendChild(t);
+    if (it.keys) { const k = document.createElement("kbd"); k.textContent = window.__atelierKeys?.(it.keys) || it.keys; b.appendChild(k); }
     b.onmousedown = e => e.preventDefault();
     b.onclick = e => { e.stopPropagation(); closeCodeMenu(); it.run(); };
     list.appendChild(b);
@@ -4308,7 +4366,13 @@ function openActionMenu(x: number, y: number, items: {label: string; danger?: bo
   menu.replaceChildren(list);
   menu.classList.add("is-actions");
   const outside = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) closeCodeMenu(); };
-  const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeCodeMenu(); } };
+  const esc = (e: KeyboardEvent) => {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0, rows = [...list.querySelectorAll<HTMLButtonElement>(".mi")];
+    if (e.key === "Escape") closeCodeMenu();
+    else if (step) rows[(rows.indexOf(document.activeElement as HTMLButtonElement) + step + rows.length) % rows.length].focus();
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  };
   closeCodeMenu = () => {
     closeCodeMenu = () => {};
     document.removeEventListener("mousedown", outside, true);
