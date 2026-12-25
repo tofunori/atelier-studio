@@ -57,7 +57,43 @@ test("le clavier défile par écran, et ne prend aucune autre touche", () => {
     assert.equal(Z.pageKey(event, view), null);
 });
 
+const WHEEL = /const WEBKIT = [^]*?(?=\/\/ Deux pages en vol)/;
 test("la molette ne s'écoute que par hearWheel, sinon le lecteur ne défile plus dans WebKit", () => {
   const source = readFileSync(new URL("../../src/browser/pages/pdf_viewer_6.ts", import.meta.url), "utf8");
-  assert.deepEqual(source.split("\n").filter(line => /["']wheel["']/.test(line)).map(line => /(\w+)\("wheel", heard/.exec(line)?.[1]), ["addEventListener", "removeEventListener"]);
+  assert.match(source, WHEEL);
+  assert.doesNotMatch(source.replace(WHEEL, ""), /["']wheel["']/);
+});
+
+test("dans WebKit, le dernier écouteur laisse sa place à un écouteur passif, jusqu'au silence", () => {
+  const heard = new Map<unknown, boolean>(), root = new Set<string>(), frames: (() => void)[] = [];
+  let rest: (() => void) | null = null;
+  const source = WHEEL.exec(readFileSync(new URL("../../assets/pdf_viewer.html", import.meta.url), "utf8"))![0];
+  const window = {
+    addEventListener: (_type: string, listener: unknown, {passive}: {passive: boolean}) => { heard.set(listener, passive); },
+    removeEventListener: (_type: string, listener: unknown) => { heard.delete(listener); },
+    setTimeout: (run: () => void) => { rest = run; return 1; },
+  };
+  const hearWheel = new Function("window", "document", "navigator", "clearTimeout", "requestAnimationFrame", source + "return hearWheel;")(
+    window, {documentElement: {setAttribute: (name: string) => root.add(name), removeAttribute: (name: string) => root.delete(name)}},
+    {vendor: "Apple Computer, Inc."}, () => { rest = null; }, (run: () => void) => frames.push(run));
+  const zoom = () => {}, frame = () => frames.splice(0).forEach(run => run());
+
+  hearWheel(zoom, true, false);
+  assert.deepEqual([[...heard.values()], root.size], [[false], 1]);
+  hearWheel(zoom, false);
+  // le Mac relit les écouteurs, et ne trouve plus personne qui retienne la molette
+  assert.deepEqual([[...heard.values()], root.size], [[true], 1]);
+  const [resting] = heard.keys() as Iterable<() => void>;
+  let before = rest;
+  resting();
+  assert.notEqual(rest, before, "un cran de plus : on attend encore");
+  // repris avant la fin : rien ne part
+  before = rest;
+  before!(); hearWheel(zoom, true, false); frame(); frame();
+  assert.deepEqual([heard.get(zoom), root.size], [false, 1]);
+  hearWheel(zoom, false);
+  rest!(); frame();
+  assert.deepEqual([heard.size, root.size], [1, 1]);
+  frame();
+  assert.deepEqual([heard.size, root.size], [0, 0]);
 });

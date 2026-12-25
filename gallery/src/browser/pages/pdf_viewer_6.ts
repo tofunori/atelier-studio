@@ -61,10 +61,9 @@ const PDF_FIT_KEY = "pdfv_fit";
 const PDF_FIT: {now: PdfFit | null; choose(fit: PdfFit): unknown; changed(): void} = {now: "width", choose: () => {}, changed: () => {}};
 try { const fit = localStorage.getItem(PDF_FIT_KEY); if (fit === "text" || fit === "page") PDF_FIT.now = fit; } catch(e){}
 function isTyping(t: EventTarget | null){ const el = t as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA)$/.test(el.tagName || "") || el.isContentEditable); }
-/** WebKit ne fait plus défiler un cadre dont la racine porte `overscroll-behavior`
- *  dès que la page écoute la molette (docs/PIEGES_CONNUS.md, « la molette »). On ne l'écoute
- *  donc que le temps qu'il faut, et la racine se passe alors de cette règle. Elle ne la reprend
- *  que deux images après : WebKit croit encore à l'écouteur jusque-là, et perdrait le cran. */
+/** Quand la racine d'un cadre porte `overscroll-behavior`, WebKit perd toute molette qui passe par la
+ *  page (docs/PIEGES_CONNUS.md, « la molette »). On n'écoute donc que le temps qu'il faut, et la racine
+ *  se passe de cette règle jusqu'à ce que la molette se taise : un geste commencé garde son chemin. */
 const WEBKIT = navigator.vendor.startsWith("Apple");
 const WHEELS = new Set<(event: WheelEvent) => void>();
 function hearWheel(heard: (event: WheelEvent) => void, on: boolean, passive = true){
@@ -72,8 +71,19 @@ function hearWheel(heard: (event: WheelEvent) => void, on: boolean, passive = tr
   if (on) { WHEELS.add(heard); window.addEventListener("wheel", heard, {passive}); }
   else { WHEELS.delete(heard); window.removeEventListener("wheel", heard); }
   if (!WEBKIT) return;
-  const mark = () => document.documentElement.toggleAttribute("data-wheel", WHEELS.size > 0);
-  if (on) mark(); else requestAnimationFrame(() => requestAnimationFrame(mark));
+  document.documentElement.setAttribute("data-wheel", "");
+  // Le Mac ne remarque pas le départ du dernier écouteur, et la molette passerait par la page pour
+  // toujours : un autre prend sa place le temps qu'il relise, un qui laisse défiler.
+  if (!WHEELS.size) { window.addEventListener("wheel", wheelRests, {passive: true}); wheelRests(); }
+}
+let wheelTimer = 0;
+function wheelRests(){
+  clearTimeout(wheelTimer);
+  wheelTimer = window.setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (WHEELS.size) return;
+    window.removeEventListener("wheel", wheelRests);
+    document.documentElement.removeAttribute("data-wheel");
+  })), 300);
 }
 // Deux pages en vol au plus : au-delà, les rendus se disputent le worker
 // pdf.js et la première page à l'écran arrive PLUS tard.
