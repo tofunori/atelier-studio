@@ -1,11 +1,12 @@
 // Aperçus d'images de l'app. Un clic sur n'importe lequel ouvre la même
 // visionneuse, sur les images du même ensemble (lib/pictures).
 import { useContext, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode } from "react";
-import { ImageIcon, ImageOffIcon, Maximize2Icon, XIcon } from "lucide-react";
+import { ImageIcon, ImageOffIcon, Maximize2Icon } from "lucide-react";
 import { useLocalImage } from "../hooks/useLocalImage";
 import { t } from "../lib/i18n";
 import { declarePicture, openPicture, type Picture } from "../lib/pictures";
 import { MdThreadContext } from "./chat/mdThread";
+import { Tile } from "./Tile";
 import { IconButton, RowButton } from "./ui";
 import "./Pictures.css";
 
@@ -71,30 +72,29 @@ export function PictureThumbs({ pictures, whole, end }: { pictures: Picture[]; w
   );
 }
 
-/** Image jointe au message qu'on écrit : une pilule, reconnue à sa vignette.
- *  `children` : le nom, abrégé comme dans les autres pilules. */
-export function PicturePill({ picture, onRemove, children, ...rest }: HTMLAttributes<HTMLSpanElement> & {
+/** Image jointe au message qu'on écrit. `words` : ce qu'on en a noté, à côté.
+ *  `lost` : la tuile à montrer quand l'image ne se lit plus. */
+export function PictureTile({ picture, onRemove, words, lost, ...rest }: Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
   picture: Picture;
   onRemove: () => void;
+  words?: ReactNode;
+  lost?: ReactNode;
 }) {
   const { url, failed, broken } = useLocalImage(picture.path, picture.src);
-  const remove = `${t("action.remove")} ${picture.name}`;
+  if (failed && lost) return lost;
   const body = (
     <>
-      <span className="context-pill-thumb">
+      <span className="tile-thumb">
         {url ? <img src={url} alt="" draggable={false} onError={broken} />
-          : failed ? <ImageIcon className="context-pill-glyph" aria-hidden="true" /> : null}
+          : failed ? <ImageIcon size={16} aria-hidden="true" /> : null}
       </span>
-      <span className="chip-label">{children ?? picture.name}</span>
+      {words}
     </>
   );
   return (
-    <span {...rest} className="chip context-pill picture-pill">
-      {url ? <PictureButton picture={picture} className="context-pill-main">{body}</PictureButton>
-        : <span className="context-pill-main">{body}</span>}
-      <IconButton size="s" className="ghost" label={remove} title={remove} onClick={onRemove}>
-        <XIcon className="context-pill-glyph" />
-      </IconButton>
-    </span>
+    <Tile title={picture.name} {...rest} name={picture.name} className="is-picture" onRemove={onRemove}>
+      {url ? <PictureButton picture={picture} className="tile-main">{body}</PictureButton>
+        : <span className="tile-main">{body}</span>}
+    </Tile>
   );
 }

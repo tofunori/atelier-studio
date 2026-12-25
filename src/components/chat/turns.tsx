@@ -6,8 +6,8 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useS
 import { activeTurnStatus, isQuietStatus } from "./activeTurnStatus";
 import { useSmoothedStream } from "./useSmoothedStream";
 import { useLiveLabel, useLiveTailText } from "../../hooks/useThreadEvents";
-import { BookIcon, CheckIcon, ClockIcon, EyeIcon, FileTextIcon, Undo2Icon } from "lucide-react";
-import { AgentEvent } from "../../lib/ws";
+import { BookIcon, CheckIcon, ClockIcon, FileTextIcon, Undo2Icon } from "lucide-react";
+import type { AgentEvent, ChatFileRef } from "../../lib/ws";
 import type { ChatTurnViewModel, ToolAction } from "../../lib/chat/turnViewModel";
 import { isUnfinished, type TurnEnd } from "../../lib/chat/turnEnd";
 import type { PluginCatalogEntry } from "../../lib/plugins";
@@ -31,13 +31,14 @@ import { Bubble, BubbleContent } from "../shadcn/bubble";
 import { Message, MessageContent, MessageFooter } from "../shadcn/message";
 import { Textarea } from "../shadcn/textarea";
 import { passageQuestion, rewordedText, sentMessage, sentMessageName, type UserEvent } from "../../lib/sentMessage";
-import { AnnotationCard } from "./AnnotationCard";
+import { sentDocuments } from "../../lib/marginNotes";
+import { DocumentName, SentNotes } from "./MarginNotes";
 import { PictureThumbs } from "../Pictures";
 import { sendMotion } from "../../lib/chat/sendMotion";
 // Chunk à part : le budget de l'entrée (scripts/check_entry_budget.mts) est
 // plein, et la carte ne sert qu'aux tours qui portent une figure annotée.
 const FigureAnnotationCard = lazy(() => import("./FigureAnnotationCard").then((m) => ({ default: m.FigureAnnotationCard })));
-const ChatFileCards = lazy(() => import("./ChatFileCards").then((m) => ({ default: m.ChatFileCards })));
+const ReviewCards = lazy(() => import("./ReviewCards").then((m) => ({ default: m.ReviewCards })));
 import { RevertConfirmDialog } from "./RevertConfirmDialog";
 import "./turns.css";
 
@@ -164,10 +165,17 @@ export const UserTurn = memo(function UserTurn(p: {
     if (!resendable || p.editingText == null) return;
     if (p.onEditSend(i, e.text, rewordedText(e.text, p.editingText)) !== false) p.onEditingChange(null);
   };
-  // La question d'un passage se retouche dans le champ : sa carte ne la répète pas.
-  const passages = sent.passages.map((passage, index) => (
-    <AnnotationCard key={index} annotation={question && p.editingText != null ? { ...passage, comment: "" } : passage} />
-  ));
+  const { reviews, documents, traced } = useMemo(() => {
+    const isReview = (file: (typeof sent.files)[number]): file is ChatFileRef => typeof file === "object" && Boolean(file.reply || file.review);
+    return {
+      reviews: sent.files.filter(isReview),
+      ...sentDocuments(sent.passages, sent.files.filter((file) => !isReview(file)), e.liveContext),
+    };
+  }, [sent, e.liveContext]);
+  // Des notes suivent les mots tapés, qui les annoncent ; de simples fichiers
+  // les précèdent, dans la même colonne.
+  const noted = sent.passages.length > 0;
+  const words = sent.text.trim() ? p.renderBubbleText(sent.text) : null;
   return (
     <Message id={`msg-${i}`} align="end" className="chat-message user-message" data-pictures="">
     <MessageContent className="user-wrap">
@@ -203,8 +211,7 @@ export const UserTurn = memo(function UserTurn(p: {
         </RowButton>
         );
       })}
-      {/* Cartes « article » HORS de la bulle (2026-11-02). */}
-      {sent.files.length > 0 && <Suspense fallback={null}><ChatFileCards items={sent.files} /></Suspense>}
+      {reviews.length > 0 && <Suspense fallback={null}><ReviewCards items={reviews} /></Suspense>}
       {p.editingText != null ? (
         <div className="edit-box-shell">
           <form className="edit-box" onSubmit={(ev) => { ev.preventDefault(); submitEdit(); }}>
@@ -232,7 +239,8 @@ export const UserTurn = memo(function UserTurn(p: {
                   }
                 }}
               />
-              {passages}
+              {/* La question d'un passage se retouche dans le champ : elle ne se répète pas. */}
+              {documents.length > 0 && <SentNotes documents={documents} silent={question !== null} />}
             </div>
             <div className="edit-actions">
               <Button
@@ -256,30 +264,30 @@ export const UserTurn = memo(function UserTurn(p: {
             </div>
           </form>
         </div>
-      ) : passages.length > 0 || sent.text.trim() ? (
+      ) : documents.length > 0 || words ? (
         <Bubble ref={bubbleShellRef} variant="secondary" align="end" className="user-bubble-shell">
           <BubbleContent className="user-bubble tw:rounded-[var(--radius-surface)]">
-            {passages.length > 0 ? <>
-              {sent.text && <div className="chat-annotation-prompt">{p.renderBubbleText(sent.text)}</div>}
-              {passages}
-            </> : p.renderBubbleText(sent.text)}
+            {documents.length > 0 ? <>
+              {noted && words && <div className="margin-prompt">{words}</div>}
+              <SentNotes documents={documents}>{noted ? null : words}</SentNotes>
+            </> : words}
           </BubbleContent>
         </Bubble>
-      ) : null /* pièces jointes seules : leurs cartes, pas de bulle vide */}
+      ) : null /* une image ou une demande de l'éditeur Word : sa carte, pas de bulle vide */}
       {sent.automated && (
         <div className="user-live-context" role="note">
           <ClockIcon className="user-live-context-glyph" aria-hidden="true" />
           {t("chat.sent-by-automation")}
         </div>
       )}
-      {p.editingText == null && e.liveContext?.name && !e.files?.some((file) => file.reply) && (() => {
+      {p.editingText == null && e.liveContext?.name && !traced && !e.files?.some((file) => file.reply) && (() => {
         // Contexte vivant parti avec ce message : trace grise, sans le texte.
+        // Un document déjà nommé dans la bulle ne l'est pas une seconde fois.
         const where = liveContextWhere(e.liveContext);
         return (
           <div className="user-live-context" role="note" title={e.liveContext.path}
             aria-label={t("live-context.trace", { name: e.liveContext.name, where })}>
-            <EyeIcon className="user-live-context-glyph" aria-hidden="true" />
-            <span className="user-live-context-name">{e.liveContext.name}</span>
+            <span className="user-live-context-name"><DocumentName name={e.liveContext.name} /></span>
             {where && <span className="user-live-context-where">{` · ${where}`}</span>}
           </div>
         );

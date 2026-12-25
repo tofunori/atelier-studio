@@ -1059,9 +1059,8 @@ describe("orchestration App — caractérisation", () => {
       await flushMicrotasks(4);
     });
 
-    // la pilule du composer affiche le nom sans extension (citeLabel) ; un
-    // clic ouvre la figure en grand dans la visionneuse de l'app
-    expect(screen.getByText("fig3_spatial")).toBeTruthy();
+    // sa vignette attend dans la boîte ; un clic ouvre la figure en grand dans
+    // la visionneuse de l'app
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: t("picture.enlarge-name", { name: "fig3_spatial.png" }) }));
       await vi.dynamicImportSettled();
@@ -1098,7 +1097,7 @@ describe("orchestration App — caractérisation", () => {
         await flushMicrotasks(4);
       });
     }
-    expect(screen.getAllByText("fixture")).toHaveLength(1);
+    expect(screen.getAllByText("fixture.pdf")).toHaveLength(1);
     const receipts = postMessage.mock.calls.filter(([message]) => message.type === "atelier-add-to-chat-ack");
     expect(receipts).toHaveLength(2);
     for (const [message] of receipts) expect(message).toEqual({
@@ -1130,9 +1129,9 @@ describe("orchestration App — caractérisation", () => {
     expect(sent.displayEvent.text).toContain('Passage annoté');
     expect(sent.prompt.match(/Pourquoi ce seuil \?/g)).toHaveLength(1);
     fireEvent.keyDown(window,{code:'Digit0',key:'0',metaKey:true});
-    expect(document.querySelector('.chat-annotation-comment')?.textContent).toBe('Pourquoi ce seuil ?');
+    expect(document.querySelector('.user-bubble .margin-comment')?.textContent).toBe('Pourquoi ce seuil ?');
     expect(document.querySelector('.user-bubble')?.textContent).not.toContain('Commentaire :');
-    expect(document.querySelector('.user-bubble .user-file-attachment')).toBeNull();
+    expect(document.querySelectorAll('.user-bubble .margin-document')).toHaveLength(1);
   });
 
   it("distingue brouillon et envoi direct pour un surlignage sans supprimer le marquage", async () => {
@@ -1166,9 +1165,42 @@ describe("orchestration App — caractérisation", () => {
     expect(sent.prompt).not.toContain('Autre passage');
     expect(sent.prompt).not.toContain('Mon brouillon non envoyé');
     expect(composer.value).toBe('Mon brouillon non envoyé');
-    expect(screen.getByTitle('paper.pdf (p.2) : « Autre passage gardé en brouillon »')).toBeTruthy();
+    expect(document.querySelector('.composer .tile')).toHaveTextContent('Autre passage gardé en brouillon');
     await push(sock, {type:'event', threadId:'thread-A', event:{kind:'user', text, meta:{messageId:sent.clientMessageId}}});
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/pdfannot') && init?.method === 'POST')).toHaveLength(0);
+  });
+
+  it("note de Word retouchée dans la boîte : c'est elle qui part, et la page reconnaît toujours la sienne", async () => {
+    const { sock } = await mountApp();
+    await pushThreads(sock);
+    await selectThread(sock, "Fil A — albédo");
+    await act(async () => { await flushMicrotasks(10); });
+    const iframe = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get("atelier_nonce");
+    const postMessage = vi.spyOn(iframe.contentWindow!, "postMessage");
+    const pending = () => postMessage.mock.calls.map(([data]) => data as { type: string; texts?: string[] })
+      .filter((data) => data.type === "atelier-chat-pending").slice(-1)[0]?.texts;
+    const said = "/p/revCK.docx (p12) : « 0,0021 par été »\nCommentaire : Par été ?";
+    const join = () => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { origin: "http://127.0.0.1:18790", source: iframe.contentWindow,
+        data: { type: "atelier-add-to-chat", nonce, text: said, path: "/p/revCK.docx", name: "revCK.docx" } }));
+      await flushMicrotasks(8);
+    });
+    await join();
+    fireEvent.click(document.querySelector(".composer .tile-main")!);
+    fireEvent.change(document.querySelector(".note-card textarea")!, { target: { value: "Par été ou par an ?" } });
+    await act(async () => { await flushMicrotasks(4); });
+    expect(pending()).toEqual([said]);
+    // La même note rejointe depuis la page ne fait pas une deuxième tuile.
+    await join();
+    expect(document.querySelectorAll(".composer .tile")).toHaveLength(1);
+    fireEvent.change(document.querySelector(".composer textarea")!, { target: { value: "Réponds." } });
+    fireEvent.submit(document.querySelector("form.composer")!);
+    await act(async () => { await flushMicrotasks(8); });
+    const sent = sock.sent.map((value) => JSON.parse(value)).find((message) => message.type === "send");
+    expect(sent.prompt).toContain("Commentaire : Par été ou par an ?");
+    expect(sent.prompt).not.toContain("Commentaire : Par été ?");
+    expect(pending()).toEqual([]);
   });
 
   it("ouvre le lien d'un document dans le navigateur de l'ordinateur, et dit pourquoi s'il ne s'ouvre pas", async () => {

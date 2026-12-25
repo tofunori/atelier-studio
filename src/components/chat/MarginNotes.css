@@ -1,0 +1,49 @@
+/* « La marge » (Thierry, 2026-12-25) : le repère dans la marge, le passage en
+   gris, la note dessous, le nom du document une seule fois. Ni icône, ni filet,
+   ni cadre : l'air et deux encres suffisent. */
+.margin-sheet { display: flex; flex-direction: column; gap: 20px; min-width: 0;
+  font-size: var(--fs-s); line-height: 20px; white-space: normal; text-align: left; }
+.margin-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* Des fichiers sans note se suivent comme une liste ; les mots viennent après. */
+.margin-group.is-file + .margin-group.is-file { margin-top: -20px; }
+.margin-group.is-file + .margin-row { margin-top: -12px; }
+
+/* 1ch vient du repère (11 px) : la marge suit le plus long, et reste la même
+   d'une note à l'autre. */
+.margin-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: baseline; min-width: 0; }
+.margin-sheet:not(.has-margin) .margin-mark { display: none; }
+.has-margin .margin-row { grid-template-columns: max(40px, calc(var(--margin-chars) * 1ch)) minmax(0, 1fr); column-gap: 8px; }
+.margin-mark { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.margin-name { display: flex; min-width: 0; max-width: 100%; justify-self: start; color: var(--text-secondary);
+  font-size: var(--fs-m); line-height: 20px; white-space: pre; }
+.margin-group:not(.is-file) .margin-name { color: var(--text-muted); }
+.margin-name-start { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.margin-name-end { flex: none; }
+.margin-missing { flex: none; margin-left: 8px; color: var(--text-muted); }
+.margin-group:not(.is-file) > .margin-document { margin-bottom: -4px; }
+
+.margin-body { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
+.margin-unfold { display: block; width: 100%; min-width: 0; border-radius: var(--radius-control); }
+/* Le serif paraît plus petit que la police du chat : jamais sous 15 px. */
+.margin-passage { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-muted); font-family: var(--quote-font); font-size: max(var(--fs-xl), var(--chat-fs, var(--fs-xl))); line-height: 1.4; }
+.margin-passage.is-open { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.margin-passage.is-code { font-family: var(--code-font); font-size: var(--fs-m); line-height: 1.5; }
+.margin-source { margin-right: 8px; color: var(--text-muted); font-family: var(--ui-font); font-size: var(--fs-s); }
+.margin-comment { color: var(--text-primary); font-size: var(--chat-fs, var(--fs-xl)); line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.margin-more { justify-self: start; color: var(--text-muted); font-size: var(--fs-m); line-height: 20px; }
+
+/* Ce qui s'ouvre fonce d'un ton, sans souligné. */
+.margin-sheet .ui-rowbtn { transition: color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out); }
+.margin-sheet :is(button.margin-mark, button.margin-name, .margin-more):hover { color: var(--text-primary); }
+.margin-unfold .margin-passage { transition: color var(--motion-fast) var(--ease-out); }
+.margin-unfold:hover .margin-passage { color: var(--text-secondary); }
+.margin-sheet .ui-rowbtn:focus-visible { border-radius: var(--radius-control); outline-offset: 2px; }
+
+/* Dans la bulle : les mots d'abord quand des notes les suivent. */
+.margin-prompt { margin-bottom: 12px; }
+.margin-words { min-width: 0; color: var(--text-primary); font-size: var(--chat-fs, var(--fs-xl)); line-height: var(--chat-lh, 1.7);
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.edit-message-body > .margin-sheet { margin-top: 8px; padding-bottom: 4px; }

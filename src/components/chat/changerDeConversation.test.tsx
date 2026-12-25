@@ -106,12 +106,12 @@ describe("changer de conversation", () => {
 
     view.rerender(chat("B"));
     expect(document.querySelector(".atelier-chat-note")).toBeNull();
-    expect(document.querySelector(".anno-pill")).toBeNull();
+    expect(document.querySelector(".context-tiles .tile")).toBeNull();
     expect(marksOf("B")).toEqual([]);
     expect(marksOf("A")).toMatchObject([{ text: "seuil hypsométrique", note: "à quelle altitude ?" }]);
 
     view.rerender(chat("A"));
-    expect(document.querySelector(".anno-pill")).toBeTruthy();
+    expect(document.querySelector(".context-tiles .tile")).toBeTruthy();
   });
 
   it("une bulle de note ouverte sans rien écrire ne laisse pas de trace", async () => {
@@ -137,7 +137,7 @@ describe("changer de conversation", () => {
 
     expect(marksOf("A")).toEqual([]);
     expect(marksOf("B")).toMatchObject([{ text: "Peyto", note: "quelle année ?" }]);
-    expect(document.querySelector(".anno-pill")).toBeNull();
+    expect(document.querySelector(".context-tiles .tile")).toBeNull();
   });
 
   it("après un redémarrage, une note déjà livrée ne repart pas avec le message suivant", async () => {
@@ -145,7 +145,7 @@ describe("changer de conversation", () => {
     keep("A", [mark]);
     const sent = events.user(`${buildAnnotationBlock([mark])}\n\nPrécise.`, FIXED_TS + 2000);
     renderUi(chat("A", { events: [...FILS.A, sent] }));
-    expect(document.querySelector(".anno-pill")).toBeNull();
+    expect(document.querySelector(".context-tiles .tile")).toBeNull();
     await waitFor(() => expect(marksOf("A")).toEqual([]));
   });
 
@@ -154,7 +154,7 @@ describe("changer de conversation", () => {
     keep("A", [mark]);
     const sent = events.user(`${buildAnnotationBlock([mark])}\n\nPrécise.`, FIXED_TS + 2000);
     renderUi(chat("A", { events: [...FILS.A, sent] }));
-    expect(document.querySelector(".anno-pill")).toBeTruthy();
+    expect(document.querySelector(".context-tiles .tile")).toBeTruthy();
   });
 
   it("l'objectif qu'on rédige ou qu'on corrige reste dans la sienne", () => {

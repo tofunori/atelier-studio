@@ -98,7 +98,7 @@ describe("popover d'annotation — annoter et envoyer", () => {
 
     // le commentaire attend le prochain message : pilule dans le composer,
     // aucun tour parti
-    await waitFor(() => expect(document.querySelector(".anno-pill")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".context-tiles .tile")).toBeTruthy());
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -108,7 +108,7 @@ describe("popover d'annotation — annoter et envoyer", () => {
     const field=await openEditor("seuil hypsométrique");
     fireEvent.input(field,{target:{value:"brouillon"}});
     fireEvent.keyDown(field,{key:"Escape"});
-    await waitFor(()=>expect(document.querySelector(".anno-pill")).toBeTruthy());
+    await waitFor(()=>expect(document.querySelector(".context-tiles .tile")).toBeTruthy());
     expect(document.querySelector(".atelier-chat-note")).toBeNull();
     expect(localStorage.getItem("atelier-studio.marks.thread-A")).toContain("brouillon");
     expect(onSubmit).not.toHaveBeenCalled();
@@ -119,14 +119,14 @@ describe("popover d'annotation — annoter et envoyer", () => {
     const field=await openEditor("seuil hypsométrique");
     fireEvent.keyDown(field,{key:"Escape"});
     await waitFor(()=>expect(document.querySelector(".atelier-chat-note")).toBeNull());
-    expect(document.querySelector(".anno-pill")).toBeNull();
+    expect(document.querySelector(".context-tiles .tile")).toBeNull();
   });
 
   it("la bulle joint la note au brouillon sans lancer de tour", async()=>{
     const onSubmit=vi.fn();renderUi(<Chat {...chatProps({onSubmit})}/>);
     const field=await openEditor("seuil hypsométrique");fireEvent.input(field,{target:{value:"précise la référence"}});
     fireEvent.click(within(screen.getByRole("dialog",{name:t("chat.annotate")})).getByRole("button",{name:"Joindre au chat"}));
-    await waitFor(()=>expect(document.querySelector(".anno-pill")).toBeTruthy());
+    await waitFor(()=>expect(document.querySelector(".context-tiles .tile")).toBeTruthy());
     expect(onSubmit).not.toHaveBeenCalled();
     expect(localStorage.getItem("atelier-studio.marks.thread-A")).toContain("précise la référence");
   });

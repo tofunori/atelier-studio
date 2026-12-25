@@ -667,6 +667,35 @@ test("docx: une note sur un passage part dans la boîte du chat, le passage gard
   expect(errors).toEqual([]);
 });
 
+// Un passage pris au vol commençait et finissait au milieu d'un mot, dans le
+// chat comme dans le commentaire gardé.
+test("docx: un passage commencé ou fini au milieu d'un mot part au chat et se garde en mots entiers", async ({page, project}) => {
+  await open(page, project);
+  await page.evaluate(() => {
+    const w = window as unknown as {__atelierPost: (d: Record<string, unknown>) => void; __sent?: Record<string, unknown>[]; AtelierStudioCore?: Record<string, unknown>};
+    w.__sent = [];
+    w.__atelierPost = (d) => { if (d.type === 'atelier-quick-ask') w.__sent!.push(d); };
+    w.AtelierStudioCore = {...(w.AtelierStudioCore || {}), requestChatAttachment: (o: {payload: Record<string, unknown>}) => { w.__sent!.push(o.payload); return Promise.resolve(); }};
+  });
+  const last = () => page.evaluate(() => (window as unknown as {__sent: {text: string}[]}).__sent.at(-1)?.text);
+  for (const [name, text] of [['Joindre au chat', /« compromis »\nCommentaire : \(voir passage\)$/], ['Question rapide', /^compromis$/]] as const) {
+    await select(page, 2, 'promi');
+    await page.locator('#selbar [aria-label="Autres actions"]').click();
+    await page.locator('.menu.show .mi', {hasText: name}).click();
+    await expect.poll(last).toMatch(text);
+  }
+  // Un bout déjà posé au bord d'un mot ne bouge pas.
+  await select(page, 4, "fin d'été");
+  await page.locator('#selbar [aria-label="Autres actions"]').click();
+  await page.locator('.menu.show .mi', {hasText: 'Question rapide'}).click();
+  await expect.poll(last).toBe("fin d'été");
+  await select(page, 2, 'promi');
+  await page.locator('#selbar [aria-label="Annoter"]').click();
+  await page.locator('.nbox.show textarea').fill('Lequel ?');
+  await page.locator('.nbox.show textarea').press('Enter');
+  await expect.poll(async () => (await disk(page, project)).comments.find(c => c.text === 'Lequel ?')?.quote).toBe('compromis');
+});
+
 // Le curseur allait au début du document : la frappe suivante s'y écrivait.
 test("docx: Échap dans la boîte de note rend le curseur au bout du passage", async ({page, project}) => {
   const errors: string[] = [];

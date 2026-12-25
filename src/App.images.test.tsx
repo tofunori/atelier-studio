@@ -67,10 +67,10 @@ async function refused(sock: FakeWS, message: string) {
 const sources = (selector: string) =>
   [...document.querySelectorAll<HTMLImageElement>(selector)].map((element) => element.getAttribute("src"));
 /** Aperçus des images jointes au message qu'on écrit. */
-const attached = () => sources(".composer .context-pill-thumb img");
+const attached = () => sources(".composer .tile-thumb img");
 /** Images montrées dans la conversation. */
 const pictures = () => sources(".messages .picture-thumb img");
-const files = () => [...document.querySelectorAll(".messages .file-card-title")].map((node) => node.textContent);
+const files = () => [...document.querySelectorAll(".messages .margin-document .margin-name")].map((node) => node.textContent);
 
 describe("envoyer aussitôt après avoir collé", () => {
   it("le message attend son image et part avec elle", async () => {
@@ -117,7 +117,7 @@ describe("envoyer aussitôt après avoir collé", () => {
     await openThread(sock);
     await paste(image());
     await type("décris cette carte");
-    fireEvent.click(document.querySelector(".composer .context-pill .icon-btn, .composer .context-pill button:last-child")!);
+    fireEvent.click(document.querySelector(".composer .tile-remove")!);
     await settle();
     await saved(sock, "carte.png");
     expect(sent(sock, "send")).toEqual([]);
@@ -265,7 +265,7 @@ describe("rouvrir Atelier", () => {
       text: "compare", label: "notes.pdf", files: [{ name: "notes.pdf", path: "/projet/notes.pdf", kind: "file" }],
       imagePaths: ["/collees/1.png", "/collees/2.png"],
     });
-    await act(async () => { await import("./components/chat/ChatFileCards"); await flushMicrotasks(8); });
+    await settle(8);
     expect(pictures()).toEqual(["disque:/collees/1.png", "disque:/collees/2.png"]);
     expect(files()).toEqual(["notes.pdf"]);
   });
@@ -311,7 +311,9 @@ describe("une figure prise dans la page Word", () => {
     });
   }
   const PNG = "data:image/png;base64,iVBORw0KGgo=", AFTER = "data:image/png;base64,iVBORw0KGgoAAAA=";
-  const names = () => [...document.querySelectorAll(".composer .picture-pill .chip-label")].map((node) => node.textContent);
+  /** Les deux lignes de chaque tuile : la note puis la figure, sinon la figure et son document. */
+  const tiles = () => [...document.querySelectorAll(".composer .tile.is-picture")].map((tile) =>
+    [".tile-top", ".tile-sub"].map((line) => tile.querySelector(line)?.textContent));
 
   it("attend dans la boîte du chat, puis part avec son image et sa place", async () => {
     const { sock } = await mountApp();
@@ -319,7 +321,7 @@ describe("une figure prise dans la page Word", () => {
     const told = vi.spyOn(document.querySelector("iframe")!.contentWindow!, "postMessage");
     const waiting = () => told.mock.calls.map(([message]) => message).filter((m) => m.type === "atelier-chat-pending").pop()?.texts;
     await join(PNG);
-    expect(names()).toEqual(["Figure 2.4"]);
+    expect(tiles()).toEqual([["Figure 2.4", "these.docx"]]);
     expect(attached()).toEqual([PNG]);
     expect(sent(sock, "send")).toEqual([]);
     // La page garde le numéro de la figure, avant même que l'image soit rangée.
@@ -342,11 +344,11 @@ describe("une figure prise dans la page Word", () => {
     await saved(sock, "coller-1.png");
     await join(PNG, "agrandis la légende");
     await saved(sock, "coller-2.png");
-    expect(names()).toEqual(["Figure 2.4 agrandis la légende"]);
+    expect(tiles()).toEqual([["agrandis la légende", "Figure 2.4"]]);
     // Une autre note sur la même figure s'ajoute.
     await join(PNG, "et change les couleurs");
     await saved(sock, "coller-3.png");
-    expect(names()).toEqual(["Figure 2.4 agrandis la légende", "Figure 2.4 et change les couleurs"]);
+    expect(tiles()).toEqual([["agrandis la légende", "Figure 2.4"], ["et change les couleurs", "Figure 2.4"]]);
     await type("vas-y");
     const [message] = sent(sock, "send");
     expect(message.prompt).toContain(`${WORD}\nCommentaire : agrandis la légende\nSon image : /collees/coller-2.png\n`);

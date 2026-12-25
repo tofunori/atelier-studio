@@ -576,7 +576,7 @@ describe("capture collée", () => {
     URL.revokeObjectURL = () => {};
   });
   const sources = (selector: string) => [...document.querySelectorAll(`${selector} img`)].map((img) => img.getAttribute("src"));
-  const vignettes = () => sources(".qa-composer .context-pill");
+  const vignettes = () => sources(".qa-composer .tile");
 
   it("transforme le collage en vignettes au lieu d'un chemin dans le champ", () => {
     const { saveImage, demandes } = serveur();
@@ -594,7 +594,7 @@ describe("capture collée", () => {
     ask("c'est quoi ce bug ?");
     expect(wsSendMock).not.toHaveBeenCalled();
     expect(field().value).toBe("c'est quoi ce bug ?");
-    expect(document.querySelector(".context-pill")?.getAttribute("aria-busy")).toBe("true");
+    expect(document.querySelector(".tile")?.getAttribute("aria-busy")).toBe("true");
 
     await demandes[0].ecrite("/tmp/pasted/shot.png");
     expect(wsSendMock).toHaveBeenCalledTimes(1);

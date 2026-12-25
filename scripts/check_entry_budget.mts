@@ -21,6 +21,8 @@ const ASSETS = join(process.cwd(), "dist", "assets");
 // `i18n` (vite.config.ts, comme `themes`) : entrée à 857 KB. Budget
 // re-calibré à la baisse pour garder ~55 KB de marge sur le code applicatif.
 // Le découpage par locale (ne charger que fr OU en) reste possible ensuite.
+// 2026-12-25 : 911 KB. L'analyseur du Markdown (noyau de micromark) sort dans
+// le chunk `markdown-vendor` (vite.config.ts) : 866 KB, budget inchangé.
 const BUDGET_KB = 912;
 
 const assetFiles = readdirSync(ASSETS);

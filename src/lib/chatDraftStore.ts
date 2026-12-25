@@ -12,6 +12,8 @@ export type DraftAttachment = {
   name: string;
   lines: string | null;
   text: string;
+  /** Texte d'avant une retouche faite dans la boîte (lib/draftTiles). */
+  said?: string;
   imageUrl?: string;
   /** Image collée que le serveur enregistre : elle n'a pas encore de fichier. */
   saving?: true;

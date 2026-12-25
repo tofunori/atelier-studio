@@ -1,5 +1,5 @@
 // Ce qu'un message envoyé montre dans le fil : les mots tapés, les passages
-// cités, les figures annotées, les images et les cartes de fichiers. Les
+// cités, les figures annotées, les images et les fichiers. Les
 // formes anciennes (archives d'avant le 2026-12-23) et celles de l'iPhone ou
 // des automatisations se lisent ici, nulle part ailleurs.
 import { annotationCards, isAnnotationLabel, NO_COMMENT, type AnnotationCard } from "./annotationCards";
@@ -56,7 +56,7 @@ export function sentMessage(event: UserEvent): SentMessage {
   if (!event.images) {
     // Un ancien message range aussi ses images parmi ses fichiers. Une figure
     // annotée, un collage ou un simple nom se montre en image ; un fichier
-    // joint garde sa carte, qui porte déjà la vignette.
+    // joint se lit par son nom.
     const shown = new Set([
       ...envelopes.flatMap((envelope) => [envelope.name, baseName(envelope.preview)]),
       ...(event.files ? [] : rest.map((image) => image.name)),

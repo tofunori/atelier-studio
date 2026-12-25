@@ -23,6 +23,13 @@
 .user-wrap > .msg-actions { position: absolute; top: 100%; right: -7px; }
 .user-wrap:is(:hover, :focus-within) > .msg-actions { opacity: 1; }
 
+/* Trace sous la bulle : ce qui est parti avec elle, à droite comme l'heure. */
+.user-live-context { display: inline-flex; align-items: center; gap: 4px; max-width: 85%;
+  font-size: var(--fs-s); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.user-live-context .user-live-context-glyph { width: 12px; height: 12px; flex: none; color: var(--text-muted); }
+.user-live-context .user-live-context-name { display: flex; min-width: 0; white-space: pre; }
+.user-live-context .user-live-context-where { flex: none; white-space: nowrap; }
+
 /* Pied d'une réponse : ce qu'elle a changé d'abord, ses actions, puis l'heure.
    Le trait de la première icône tombe sur la colonne du texte. La dernière
    réponse garde ses actions ; les autres les montrent au survol. */

@@ -252,7 +252,7 @@ describe("composer — caractérisation", () => {
     );
   });
 
-  it("attachments : pilules unifiées et suppression accessible", () => {
+  it("attachments : une tuile par pièce et suppression accessible", () => {
     const onRemoveAttachment = vi.fn();
     renderUi(<Chat {...chatProps({
       onRemoveAttachment,
@@ -265,8 +265,7 @@ describe("composer — caractérisation", () => {
     expect(screen.getByText("fig3_spatial")).toBeTruthy();
     expect(screen.getByText("notes")).toBeTruthy();
 
-    // plan 050 P2 : plus de cartes shadcn — des pilules fines uniformes
-    expect(document.querySelectorAll(".context-pills .context-pill").length).toBe(2);
+    expect(document.querySelectorAll(".context-tiles .tile").length).toBe(2);
     const removeButtons = screen.getAllByRole("button", {
       name: new RegExp(`^${t("action.remove")} `),
     });
@@ -316,7 +315,7 @@ describe("composer — caractérisation", () => {
     };
     for (const command of ["/compact", "/clear", "/goal clear"]) expect(submitted(command)).toBe(command);
     // elle attend toujours le message suivant
-    expect(document.querySelector(".anno-pill")).toBeTruthy();
+    expect(document.querySelector(".context-tiles .tile")).toBeTruthy();
     for (const message of ["Précise.", "/goal Finir le chapitre"]) {
       expect(submitted(message)).toBe(`${buildAnnotationBlock([mark as Mark])}\n\n${message}`);
     }

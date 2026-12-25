@@ -75,7 +75,7 @@ it('rebuilds the card from a reloaded turn and keeps the typed prompt in the bub
     imagePaths: [`/Users/tofunori/Doctorat/${preview}`] });
   await screen.findByText('est-ce que 2012 est reconnu pour une année neigeuse?');
   expect(document.querySelector('.user-bubble')?.textContent).toBe('Compare avec SNOTEL.');
-  expect(document.querySelector('.user-file-attachment')).toBeNull();
+  expect(document.querySelector('.margin-document')).toBeNull();
   expect(document.querySelector('.user-annot-title')?.textContent).toBe('figS_snowpack.png');
   expect(document.querySelectorAll('.user-annot-badge')).toHaveLength(1);
 });

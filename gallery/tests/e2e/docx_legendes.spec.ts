@@ -516,7 +516,9 @@ test('docx: les équations se numérotent à la suite, et un renvoi à l\'une d\
   await equation(page, 'b=2', 'Numérotée');
   await page.keyboard.press('Enter');
   await expect.poll(desk.sent).toEqual(['insert_math']);
-  await select(page, await line('Voir'), -1);
+  // L'équation prend sa place quand le document répond : le rang lu avant désignerait l'équation.
+  await expect.poll(() => line('Voir')).toBe(3);
+  await select(page, 3, -1);
   await askRef(page);
   await expect(refs(page).locator('.mi-head')).toHaveText(['Équations']);
   await expect(refs(page).getByRole('radio')).toHaveText(['Équation (1)', 'Éq. (1)', '(1)']);

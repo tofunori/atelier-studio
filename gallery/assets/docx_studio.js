@@ -5812,6 +5812,17 @@
     return [s, e];
   }
 
+  /** Un bout posé au milieu d'un mot va jusqu'à son bord, comme dans le chat :
+   *  un passage pris au vol garde « rapporte », pas « pporte ». */
+  function wholeWords(sel     )      {
+    if (TableUi.paras(sel)) return sel;
+    const edge = ({ idx, off }     , last         )      => {
+      const [s, e] = wordBounds(virtualText(idx), off);
+      return s < off && off < e ? { idx, off: last ? e : s } : { idx, off };
+    };
+    return { a: edge(sel.a, false), b: edge(sel.b, true) };
+  }
+
   /** Deux paragraphes voisins du même texte, ou de la même cellule : ils se joignent. */
   const together = (p       , q       ) => !!p && !!q && (p.story || "") === (q.story || "") && String(p.cell) === String(q.cell);
   /** Jointure du paragraphe `idx` au précédent, montrée d'avance. */
@@ -12152,7 +12163,7 @@
     const sel = readSel();
     if (!sel || collapsed(sel) || !model) return;
     hideSelbar();
-    W.__atelierPost?.({ type: "atelier-quick-ask", text: selectionText(sel), path: PATH, page: model.paragraphs[sel.a.idx].id });
+    W.__atelierPost?.({ type: "atelier-quick-ask", text: selectionText(wholeWords(sel)), path: PATH, page: model.paragraphs[sel.a.idx].id });
   }
   tool("cpNote", openNote);
   // « ⋯ », comme dans les autres documents : le passage part au chat sans note.
@@ -12660,11 +12671,11 @@
     bubbar.classList.remove("show");
     getSelection()?.removeAllRanges();
   }
-  /** Le passage choisi dans la page, avec son rectangle, ou rien. */
+  /** Le passage choisi dans la page, en mots entiers, avec son rectangle, ou rien. */
   function passageAt()                                                {
-    const s = getSelection(), sel = readSel();
-    if (!s || !s.rangeCount || !sel || collapsed(sel) || !model || peek) return null;
-    const segs = segsOf(sel);
+    const s = getSelection(), held = readSel();
+    if (!s || !s.rangeCount || !held || collapsed(held) || !model || peek) return null;
+    const sel = wholeWords(held), segs = segsOf(sel);
     return segs.length ? { sel, segs, rect: s.getRangeAt(0).getBoundingClientRect() } : null;
   }
   const noteText = () => nbox.querySelector("textarea")?.value.trim() || "";

@@ -16,13 +16,13 @@ export function isLocalImageAttachment(attachment: DraftAttachment): boolean {
 }
 
 /** Image que l'app sait montrer : celles que lit un agent, et le SVG. */
-function isPictureFile(attachment: DraftAttachment): boolean {
+export function isPictureFile(attachment: DraftAttachment): boolean {
   return isLocalImageAttachment(attachment) || extension(attachment.path ?? "") === "svg";
 }
 
 /** Pièce qui se montre en image. Un brouillon relu a perdu son aperçu : le
- *  fichier suffit. Une image prise avec « Joindre un fichier » reste une
- *  carte, qui porte déjà sa vignette. */
+ *  fichier suffit. Une image prise avec « Joindre un fichier » reste un
+ *  fichier : son nom suffit. */
 export function isPicture(attachment: DraftAttachment): boolean {
   return !attachment.card && (Boolean(attachment.imageUrl || attachment.notes?.length)
     || (attachment.kind !== "file" && isPictureFile(attachment)));

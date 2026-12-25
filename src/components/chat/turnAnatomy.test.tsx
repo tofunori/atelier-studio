@@ -1115,59 +1115,30 @@ describe("anatomie du tour — header d'activité", () => {
 });
 
 describe("figure annotée envoyée depuis la galerie", () => {
-  // 2026-11-02 : les fichiers sortent de la bulle, en cartes « article ».
-  it("met les fichiers en cartes au-dessus de la bulle et les garde pendant la modification", async () => {
+  // 2026-12-25 : les fichiers reviennent dans la bulle, un nom par ligne.
+  const named = () => [...document.querySelectorAll(".user-wrap .margin-document .margin-name")].map((el) => el.textContent);
+  it("nomme les fichiers au-dessus de la phrase et les garde pendant la modification", () => {
     renderUi(<Chat {...chatProps({events:[{kind:"user",text:"Relis ceci",label:"results_en.tex · methods_en.tex",ts:FIXED_TS}] as AgentEvent[]})} />);
-    await waitFor(() => expect(document.querySelectorAll(".user-wrap .user-file-attachment")).toHaveLength(2));
-    const titles = document.querySelectorAll(".user-wrap .user-file-attachment .file-card-title");
-    expect([...titles].map(el=>el.textContent)).toEqual(["results_en.tex","methods_en.tex"]);
-    expect(document.querySelectorAll(".user-wrap .file-card-tag")[0]?.textContent).toBe("TEX");
-    expect(document.querySelector(".user-bubble .user-file-attachment")).toBeNull();
-    expect(document.querySelector(".user-bubble")?.textContent).toBe("Relis ceci");
+    expect(named()).toEqual(["results_en.tex","methods_en.tex"]);
+    expect(document.querySelector(".user-bubble")?.textContent).toBe("results_en.texmethods_en.texRelis ceci");
+    expect(document.querySelector(".user-bubble svg, .user-bubble img")).toBeNull();
     expect(document.querySelector(".user-label")).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:t("action.edit-resend")}));
-    expect(document.querySelectorAll(".user-wrap .user-file-attachment")).toHaveLength(2);
+    expect(named()).toHaveLength(2);
     expect(document.querySelector(".edit-box-shell")).toBeTruthy();
   });
-  it("affiche un fichier envoyé sans texte en carte seule, sans bulle vide", async () => {
+  it("affiche un fichier envoyé sans texte par son nom seul", () => {
     renderUi(<Chat {...chatProps({events:[{kind:"user",text:"",label:"results_en.tex",ts:FIXED_TS}] as AgentEvent[]})} />);
-    await waitFor(() => expect(document.querySelector(".user-file-attachment .file-card-title")?.textContent).toBe("results_en.tex"));
-    expect(document.querySelector(".user-bubble")).toBeNull();
+    expect(document.querySelector(".user-bubble")?.textContent).toBe("results_en.tex");
   });
-  it("une carte de PDF montre titre, revue et pages, et ouvre le fichier", async () => {
+  it("un article joint se nomme par son titre dès que le serveur le connaît", async () => {
     const { receiveFileCards, resetFileCards } = await import("../../lib/chatFileCards");
     resetFileCards();
-    receiveFileCards([{ path: "/u/Downloads/s41561.pdf", size: 3_100_000, pages: 14,
-      title: "Wildfire smoke darkens glacier ice", journal: "Nature Geoscience", year: "2026" }]);
     renderUi(<Chat {...chatProps({events:[{kind:"user",text:"",label:"s41561.pdf",ts:FIXED_TS,
       files:[{name:"s41561.pdf",path:"/u/Downloads/s41561.pdf",kind:"file"}]}] as AgentEvent[]})} />);
-    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("Wildfire smoke darkens glacier ice"));
-    expect(document.querySelector(".file-card-meta")?.textContent).toBe(`Nature Geoscience·2026·${t("chat.file-pages", { n: 14 })}`);
-    const opened = vi.fn();
-    window.addEventListener("chat-open-file", opened, { once: true });
-    fireEvent.click(document.querySelector(".file-card.is-openable") as HTMLButtonElement);
-    expect((opened.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ rel: "/u/Downloads/s41561.pdf", line: null });
-    resetFileCards();
-  });
-  it("une image jointe montre sa vignette à la place du carreau de type", async () => {
-    renderUi(<Chat {...chatProps({events:[{kind:"user",text:"Mets-la à jour",label:"fig1.png",ts:FIXED_TS,
-      files:[{name:"fig1.png",path:"/u/figures/fig1.png",kind:"file"}]}] as AgentEvent[]})} />);
-    await waitFor(() => expect(document.querySelector(".file-card-tile.is-picture img")).toBeTruthy());
-    expect(document.querySelector(".file-card-tag")).toBeNull();
-    // illisible : le carreau revient, la carte reste
-    fireEvent.error(document.querySelector(".file-card-tile.is-picture img") as HTMLImageElement);
-    expect(document.querySelector(".file-card-tile.is-picture svg")).toBeTruthy();
-    expect(document.querySelector(".file-card-title")?.textContent).toBe("fig1.png");
-  });
-  it("sans titre connu, la carte montre le nom et la taille : le carreau dit déjà le type", async () => {
-    const { receiveFileCards, resetFileCards } = await import("../../lib/chatFileCards");
-    resetFileCards();
-    receiveFileCards([{ path: "/u/data/obs.csv", size: 24_000 }]);
-    renderUi(<Chat {...chatProps({events:[{kind:"user",text:"",label:"obs.csv",ts:FIXED_TS,
-      files:[{name:"obs.csv",path:"/u/data/obs.csv",kind:"file"}]}] as AgentEvent[]})} />);
-    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("obs.csv"));
-    expect(document.querySelector(".file-card-tag")?.textContent).toBe("CSV");
-    expect(document.querySelector(".file-card-meta")?.textContent).toMatch(/^24 (KB|Ko)$/);
+    expect(named()).toEqual(["s41561.pdf"]);
+    act(() => receiveFileCards([{ path: "/u/Downloads/s41561.pdf", size: 3_100_000, pages: 14, title: "Wildfire smoke darkens glacier ice" }]));
+    expect(named()).toEqual(["Wildfire smoke darkens glacier ice"]);
     resetFileCards();
   });
   // 2026-09-04 : le fil n'affichait que le nom du fichier généré (horodaté)
@@ -1202,14 +1173,14 @@ describe("figure annotée envoyée depuis la galerie", () => {
     expect(document.querySelector(".user-bubble")).toBeNull();
   });
 
-  it("un message sans notes montre chacune de ses images, et ses fichiers en cartes", async () => {
+  it("un message sans notes montre chacune de ses images, et nomme ses fichiers", () => {
     const src = "data:image/png;base64,iVBORw0KGgo=";
     renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "regarde", ts: FIXED_TS,
       images: [{ name: "coller-1787605830634.png", src }, { name: "carte.png", src }],
       label: "obs.csv", files: [{ name: "obs.csv" }] }] })} />);
     expect(document.querySelectorAll(".picture-thumb img")).toHaveLength(2);
     expect(screen.getByRole("button", { name: t("picture.enlarge-name", { name: t("context.pasted-image") }) })).toBeTruthy();
-    await waitFor(() => expect(document.querySelector(".file-card-title")?.textContent).toBe("obs.csv"));
+    expect(named()).toEqual(["obs.csv"]);
     expect(document.querySelector(".user-annots")).toBeNull();
   });
 
@@ -1269,7 +1240,7 @@ describe("figure annotée envoyée depuis la galerie", () => {
   it("dit en une ligne qu'une automatisation a écrit le message, sans carte de fichier", () => {
     renderUi(<Chat {...chatProps({ events: [{ kind: "user", text: "Résume la nuit", ts: FIXED_TS, label: "Automatisation" }] })} />);
     expect(screen.getByText(t("chat.sent-by-automation"))).toBeTruthy();
-    expect(document.querySelector(".user-file-attachment")).toBeNull();
+    expect(document.querySelector(".margin-document")).toBeNull();
   });
 });
 
