@@ -1384,7 +1384,9 @@
           node.setAttribute("aria-label", `Équation${s.tag ? ` ${s.tag}` : ""} : ${s.latex}`);
         } else if (s.shape !== undefined && shapes[s.shape]) {
           node.title = "Zone de texte ou forme : à modifier dans Word";
-        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : s.refers || label === "toc" ? "" : label === "seq" && p.legend?.label ? "Numéro automatique : clic pour régler la légende" : `Champ ${label}`) : (isNote ? (label === "note" ? "Note de bas de page" : "Note de fin") : s.media ? (s.alt || "Figure") : label);
+        } else node.title = s.kind === "field" ? (s.cite ? "Citation Zotero : clic pour la modifier" : label === "zotero-bibliographie" ? "Bibliographie Zotero : clic pour l'actualiser ou changer de style" : label.startsWith("zotero") ? "Citation Zotero" : s.refers || label === "toc" ? "" : label === "seq" && p.legend?.label ? "Numéro automatique : clic pour régler la légende" : `Champ ${label}`) : isNote ? (label === "note" ? "Note de bas de page" : "Note de fin")
+            // Une figure n'a pas de bulle : grande comme elle est, la sienne couvrirait son propre menu. Son texte de remplacement est dans l'image.
+            : s.media ? "" : label;
       } else {
         node = document.createElement("span");
         node.appendChild(styled(s, p.look, cutTabs(s)));
@@ -8681,7 +8683,12 @@
     if (seen.has(c.id)) return "";
     // Le modèle ne cite pas un passage tout barré : la page l'a encore.
     const at = w.com.get(c.id), segs = at ? model .paragraphs[at.idx].segments : [];
-    return oneLine(c.quote || segs.filter((g) => g.comments?.includes(c.id)).map((g) => g.text).join(""));
+    return oneLine(about(c, c.quote || segs.filter((g) => g.comments?.includes(c.id)).map((g) => g.text).join("")));
+  }
+  /** Ce que désigne un commentaire : son passage, ou le nom de sa figure (« Figure 2.4 »), qui n'a pas de mots. */
+  function about(c         , words = c.quote)         {
+    const idx = words.trim() === FIG && c.paragraph ? idxOfRef(model , c.paragraph) : -1;
+    return model .paragraphs[idx]?.segments.some((g) => g.media && g.comments?.includes(c.id)) ? figCalled(idx).name : words;
   }
   function commentHTML(c         , on         )         {
     if (c.done && !on) return `<div class="cc dn" role="button" tabindex="0" aria-label="Commentaire réglé de ${esc(firstName(c.author))} : ${esc(clip(oneLine(c.text), 80))}">${ic("circleCheck", 14)}<span>${esc(oneLine(c.text))}</span></div>`;
@@ -9263,8 +9270,13 @@
     if (!on) return;
     const w = Math.min(312, innerWidth - 32);
     const h = cardsEl.offsetHeight;
-    let y = q .bottom + 8;
-    if (y + h > sr.bottom - 8 && q .top - h - 8 > sr.top) y = q .top - h - 8;
+    // D'une figure, ni la légende ni la barre ne se couvrent ; plus haute que
+    // la vue, elle laisse sa fiche au bas de celle-ci.
+    const spot = it .kind === "draft" ? null : anchorOf(it ), f = spot ? figAt(spot) : draft && figOf([draft]), wall = f && figWall(f);
+    const top = wall ? Math.min(q .top, wall.top, fig && figLayer.classList.contains("on") ? figCap.getBoundingClientRect().top : Infinity) : q .top;
+    let y = Math.max(q .bottom, wall ? wall.bottom : 0) + 8;
+    if (y + h > sr.bottom - 8 && top - h - 8 > sr.top) y = top - h - 8;
+    else if (f) y = Math.min(y, sr.bottom - h - 8);
     cardsEl.style.width = `${w}px`;
     cardsEl.style.left = `${Math.max(16, Math.min(innerWidth - w - 16, q .left + q .width / 2 - w / 2))}px`;
     cardsEl.style.top = `${Math.max(sr.top + 8, y)}px`;
@@ -9336,7 +9348,7 @@
   /** Le fil entier part au chat : commentaire, passage et réponses. */
   function threadToChat(c         ) {
     const replies = model .comments.filter((r) => r.parent === c.id).map((r) => `\n  ↳ ${r.author} : ${r.text}`).join("");
-    toChat(`${PATH} (commentaire c${c.id}${c.paragraph ? `, ${c.paragraph}` : ""}) — ${c.author} sur « ${c.quote} » : ${c.text}${replies}`);
+    toChat(`${PATH} (commentaire c${c.id}${c.paragraph ? `, ${c.paragraph}` : ""}) — ${c.author} sur « ${about(c)} » : ${c.text}${replies}`);
   }
   /** Supprime un message de la carte (une réponse seule, ou le commentaire de
    *  tête et tout son fil). Rien ne demande confirmation : le toast (ou ⌘Z) annule. */
@@ -9795,7 +9807,7 @@
   function replyPrompt(c         , previous         , note         , retouch = false)         {
     const replies = model .comments.filter((r) => r.parent === c.id).map((r) => `\n  ↳ ${r.author} : ${r.text}`).join("");
     const who = firstName(c.author);
-    return `${PATH} (commentaire c${c.id}${c.paragraph ? `, ${c.paragraph}` : ""}) — ${c.author} sur « ${c.quote} » : ${c.text}${replies}\n\n`
+    return `${PATH} (commentaire c${c.id}${c.paragraph ? `, ${c.paragraph}` : ""}) — ${c.author} sur « ${about(c)} » : ${c.text}${replies}\n\n`
       + `Propose-moi une réponse à ${who} : courte, en français, que je relirai et enverrai sous mon nom. `
       + `Pose-la avec atelier_docx action=draft_reply (comment=${c.id}), jamais reply ; la réponse ne recopie pas de texte corrigé. `
       + `Si le passage mérite une correction, montre-la-moi ici dans le chat (avant / après) sans toucher au document : `
@@ -9834,7 +9846,7 @@
    *  confronte au document puis le corrige lui-même s'il le faut (edit_comment). */
   function checkPrompt(c         )         {
     const replies = model .comments.filter((r) => r.parent === c.id).map((r) => `\n  ↳ ${r.author} : ${r.text}`).join("");
-    return `${PATH} (commentaire c${c.id}${c.paragraph ? `, ${c.paragraph}` : ""}) — mon commentaire sur « ${c.quote} » : ${c.text}${replies}\n\n`
+    return `${PATH} (commentaire c${c.id}${c.paragraph ? `, ${c.paragraph}` : ""}) — mon commentaire sur « ${about(c)} » : ${c.text}${replies}\n\n`
       + `Vérifie mon commentaire contre le document (atelier_docx action=read) : chiffres, unités, renvois et ce qu'il dit du texte. `
       + `Réponds-moi en une ou deux phrases : juste, ou ce qui cloche. `
       + `S'il y a une erreur, corrige-le toi-même avec atelier_docx action=edit_comment (comment=${c.id}), en gardant mon ton et sa longueur ; ne touche pas au texte du document. `
@@ -9957,7 +9969,7 @@
       else if (act === "ask" && draft) {
         const note = (host.querySelector("textarea")                              )?.value.trim() || "";
         const q = `${PATH} (${model .paragraphs[draft.idx]?.id ?? `p${draft.idx}`}) : « ${draft.quote} »`;
-        toChat(note ? `${q}\n${note}` : q);
+        if (figOf([draft])) figSend({ segs: [draft] }, note); else toChat(note ? `${q}\n${note}` : q);
         cancelDraft();
       }
       return;
@@ -10113,9 +10125,21 @@
     return r;
   }
   const draftRange = () => (draft && !draft.lost ? rangeAt(draft.idx, draft.s, draft.e) : null);
+  /** Une teinte ne se voit pas derrière une image : pendant qu'on écrit sur
+   *  un passage, celles qu'il contient portent un anneau. */
+  let ringed            = [];
+  function ringFigs() {
+    for (const el of ringed) el.classList.remove("noting");
+    ringed = [...(noting?.segs || []), ...(draft ? [draft] : [])].flatMap((g) => {
+      const p = g.lost || !g.quote.includes(FIG) ? null : paraNode(g.idx);
+      return p ? figChips(p).filter((c) => Number(c.dataset.off) >= g.s && Number(c.dataset.off) < g.e) : [];
+    });
+    for (const el of ringed) el.classList.add("noting");
+  }
   function paintDraft() {
+    ringFigs();
     if (!HL) return;
-    const r = draftRange();
+    const r = draft && figOf([draft]) ? null : draftRange();
     if (r) highlights().set("docx-draft", makeHighlight([r])); else highlights().delete("docx-draft");
   }
   function cancelDraft() {
@@ -10327,7 +10351,7 @@
     }).join("")}</span>` : "";
     const wrap = figWraps(fig.idx) ? `<button class="mini" data-act="wrap" aria-label="Habillage" aria-haspopup="menu" data-tooltip="Habillage : ${WRAPS.find((w) => w.way === (f?.wrap || "inline")) .label.toLowerCase()}">${ic("wrapSquare", 14)}</button>` : "";
     const name = p.story || AtelierDocxCaptions.captioned(model, fig.idx) ? "" : `<button class="mini" data-act="caption" aria-label="Légende" data-tooltip="Légende">${ic("caption", 14)}</button>`;
-    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i>${wrap}${name}${wrap || name ? '<i class="fg-vs"></i>' : ""}<button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
+    const html = `<span class="fg-grip" data-tooltip="${how}">${ic("grip", 14)}</span><span class="fg-lb">${figPair(blk) ? "Figure et légende" : "Image"}</span>${aligns}<i class="fg-vs"></i>${wrap}${name}${wrap || name ? '<i class="fg-vs"></i>' : ""}<button class="mini" data-act="note" aria-label="Annoter" data-tooltip="Annoter">${ic("note", 14)}</button><button class="mini" data-act="chat" aria-label="${JOIN}" data-tooltip="${JOIN}">${ic("bubble", 14)}</button><button class="mini" data-act="more" aria-label="Actions sur l'image" aria-haspopup="menu" data-tooltip="Actions sur l'image">${ic("more", 14)}</button>`;
     if (figCap.dataset.html !== html) { figCap.innerHTML = html; figCap.dataset.html = html; }
   }
   let figRaf = 0;
@@ -10708,10 +10732,70 @@
     untold("Image déplacée", "cette place");
   }
 
-  // Menu de la figure : remplacer, texte de remplacement, supprimer.
+  // Joindre au chat : la figure elle-même, que l'agent regarde, et sa place
+  // dans le document, où il sait la commenter ou la remplacer. Rien ne part :
+  // elle attend dans la boîte du chat, avec ce qu'on voudra en dire.
+  const JOIN = "Joindre au chat";
+  /** Le signe qui tient la place d'une image dans le texte, comme de tout objet. */
+  const FIG = "\uFFFC";
+  /** Sa légende, telle qu'elle est écrite, et le nom qu'elle lui donne (« Figure 2.4 »). */
+  function figCalled(idx        )                                  {
+    const P = model .paragraphs, blk = figBlock(idx);
+    const cap = [idx, idx - 1, idx + 1].find((k) => P[k]?.legend && AtelierDocxCaptions.named(model , k)?.at === idx)
+      ?? (blk ? (blk.first < idx ? blk.first : blk.last) : -1);
+    const words = cap < 0 ? "" : P[cap].text.replace(/[\s\uFFFC]+/g, " ").trim(), at = /^p(\d+)$/.exec(P[idx].id);
+    return { name: P[cap]?.legend?.cite.full || (at ? `Image ¶ ${at[1]}` : "Image"), words };
+  }
+  /** La place d'une figure dans son paragraphe : un seul signe, comme une lettre. */
+  function figSpan(f               )              {
+    const off = Number((f && figChip(f)?.dataset.off) ?? NaN);
+    return f && !Number.isNaN(off) ? { idx: f.idx, was: model .paragraphs, s: off, e: off + 1, quote: FIG } : null;
+  }
+  /** La figure que ces passages désignent, s'ils ne tiennent qu'elle. */
+  function figOf(segs        )                {
+    const g = segs.length === 1 && segs[0].quote === FIG && !segs[0].lost ? segs[0] : null, p = g && paraNode(g.idx);
+    const index = p ? figChips(p).findIndex((c) => Number(c.dataset.off) === g.s) : -1;
+    return index < 0 ? null : { idx: g .idx, index, key: figKey(g .idx) };
+  }
+  /** `at` : une figure de l'Original, où rien ne se prend ; sinon, celle qui est prise. */
+  function figJoin(at         ) {
+    if (waits(() => figJoin(at))) return;
+    const g = model && figSpan(at || fig);
+    if (g) figSend({ segs: [g] }, "");
+  }
+  /** La figure et ce qu'on en dit, dans la boîte du chat. */
+  function figSend(t        , note        ) {
+    if (waits(() => figSend(t, note))) return;
+    rebaseSeg(t.segs[0]);
+    const f = figOf(t.segs), img = f && figChip(f)?.querySelector("img"), seg = f && figSeg(f);
+    if (!f || !img || !seg) { if (note) { holdNote(t, note, true); status("La figure a changé : annote-la de nouveau, ta note t'attend.", true); } return; }
+    const p = model .paragraphs[f.idx], { name, words } = figCalled(f.idx), said = words || (seg.alt || "").trim();
+    const text = `${PATH} (${p.id}) : ${words ? "figure" : "image"}${said ? ` « ${said} »` : ""}\nDans le document, atelier_docx la désigne par paragraph=${p.id}, image=${f.index + 1}.${note ? `\nCommentaire : ${note}` : ""}`;
+    Pictures.shown(img.dataset.src || img.src).then((image) => {
+      if (!toChatList.some((it) => it.text === text)) toChatList.push({ text, segs: t.segs.map((g) => ({ ...g })) });
+      paintNotes();
+      toChat(text, { name, image, ...(note ? { note } : {}) });
+    }, (e       ) => { holdNote(t, note); status(e.message, true); });
+  }
+  /** Annoter la figure prise : la boîte de note d'un passage. */
+  function figNote() {
+    if (waits(figNote)) return;
+    const g = model && figSpan(fig);
+    if (!g) return;
+    letGo();
+    hideBubble();
+    askNote({ segs: [g] }, null, { onKeep: () => commitNote("doc") });
+  }
+  /** Ce que la boîte de note ne doit pas couvrir : la figure, et sa légende quand elles sont prises ensemble. */
+  const figWall = (f        )          => (fig?.key === f.key && fig.index === f.index ? figFrame.classList.contains("on") ? figFrame : figBox : figChip(f) .querySelector("img") ).getBoundingClientRect();
+
+  // Menu de la figure : annoter, joindre au chat, remplacer, texte de remplacement, supprimer.
   function figMenu(at        , more         = []) {
     showMenu(at, [
       ...more,
+      { label: "Annoter…", run: figNote },
+      { label: JOIN, run: () => figJoin() },
+      { label: "", sep: true },
       { label: "Remplacer par un fichier…", run: () => pickPictures(false, (files) => figSwap(() => Pictures.read(files))) },
       { label: "Remplacer par une figure du projet…", run: () => void projectPictures(at, (path) => figSwap(async () => [{ path }])) },
       { label: "", sep: true },
@@ -10830,13 +10914,13 @@
   });
   figCap.addEventListener("click", (e) => {
     const b = (e.target               ).closest             ("button");
-    if (b?.dataset.align) figAlign(b.dataset.align); else if (b?.dataset.act === "wrap") wrapMenu(b); else if (b?.dataset.act === "caption") figName(); else if (b) figMenu(b);
+    if (b?.dataset.align) figAlign(b.dataset.align); else if (b?.dataset.act === "wrap") wrapMenu(b); else if (b?.dataset.act === "caption") figName(); else if (b?.dataset.act === "note") figNote(); else if (b?.dataset.act === "chat") figJoin(); else if (b) figMenu(b);
   });
   // Un clic ailleurs dans la page ou la marge la lâche.
   document.addEventListener("mousedown", (e) => {
     if (!fig) return;
     const t = e.target               ;
-    if (figChipAt(t) || t.closest("#figui,.menu,.pop,#bub,#toast")) return;
+    if (figChipAt(t) || t.closest("#figui,.menu,.pop,#bub,#toast,#btnComment")) return;
     figClear();
   });
   // Clavier : Échap lâche, ⌥↑ ⌥↓ déplacent, ⌫ supprime ; dans le texte, les
@@ -11841,13 +11925,13 @@
   }, { passive: true });
 
   // ---------------------------------------------- chat, commentaire, signature
-  function toChat(text        ) {
+  function toChat(text        , figure                                                 ) {
     const core = W.AtelierStudioCore;
     if (!W.__atelierPost || !core || !core.requestChatAttachment) {
       status("Le chat d'Atelier n'est pas joignable depuis cette page.", true);
       return;
     }
-    core.requestChatAttachment({ postToHost: W.__atelierPost, payload: { type: "atelier-add-to-chat", text, path: PATH, name: NAME } })
+    core.requestChatAttachment({ postToHost: W.__atelierPost, payload: { type: "atelier-add-to-chat", text, path: PATH, name: NAME, ...figure } })
       .then(() => status("Ajouté au chat"))
       .catch((e       ) => status(e.message, true));
   }
@@ -11950,8 +12034,10 @@
   function quoteOf(sel     ) {
     return `${PATH} (${model .paragraphs[sel.a.idx].id}${sel.b.idx !== sel.a.idx ? `-${model .paragraphs[sel.b.idx].id}` : ""}) : « ${selectionText(sel)} »`;
   }
-  /** Le passage à commenter : ce qui est choisi, sinon le mot où est le curseur, comme dans Word ; `null` : rien. */
+  /** Le passage à commenter : la figure prise, ce qui est choisi, sinon le mot où est le curseur, comme dans Word ; `null` : rien. */
   function toComment()                                               {
+    const held = model && figSpan(fig);
+    if (held) return held;
     const sel = model && !locked() ? readSel() : null;
     if (!sel) return null;
     // Un commentaire Word ne couvre pas plus d'un paragraphe : le premier où quelque chose est choisi.
@@ -12072,7 +12158,7 @@
   // « ⋯ », comme dans les autres documents : le passage part au chat sans note.
   tool("cpMore", (at) => showMenu(at, [
     { label: "Question rapide", icon: ic("ask", 14), run: askClaude },
-    { label: "Joindre au chat", icon: ic("bubble", 14), run: () => { const t = passageAt(); if (t) { letGo(); joinChat(t, ""); } } },
+    { label: JOIN, icon: ic("bubble", 14), run: () => { const t = passageAt(); if (t) { letGo(); joinChat(t, ""); } } },
   ]));
   // ---------------------------------------------------------- clic droit
   // Ce qu'on peut faire de ce qui est sous la main : l'objet d'abord
@@ -12272,7 +12358,7 @@
   }
   /** Les rangées du clic droit, par groupes. */
   function pageItems(t         , sel     , bad                 )         {
-    const off = locked(), bare = collapsed(sel), { idx } = sel.a, p = model .paragraphs[idx];
+    const off = locked(), bare = collapsed(sel), { idx } = sel.a, p = model .paragraphs[idx], figure = off && !peek ? figAt(t) : null;
     const link = linkAt(virtualSegments(idx), sel.a.off, sel.b.idx === idx ? sel.b.off : sel.a.off, true);
     const cite = citeChip(t);
     if (off && bare && !link) return [];
@@ -12295,6 +12381,7 @@
       [
         // Dans l'Original, la note ne peut aller qu'au chat.
         ...(peek || (off && bare) ? [] : [{ label: "Annoter…", icon: ic("note", 14), disabled: bare && !toComment(), run: noteHere }]),
+        ...(figure ? [{ label: JOIN, icon: ic("bubble", 14), run: () => figJoin(figure) }] : []),
       ],
       decisions(t, sel),
       [
@@ -12394,6 +12481,8 @@
     if (best < 0) { d.lost = true; return; }
     d.idx = idx; d.was = model.paragraphs; d.s = best; d.e = best + cp(d.quote); d.lost = false;
   }
+  /** Les mêmes à teinter, sans les figures : une teinte en fausserait les couleurs. */
+  const tints = (segs        ) => segRanges(segs.filter((g) => !figOf([g])));
   const segRanges = (segs        ) => segs.filter((g) => !g.lost).map((g) => rangeAt(g.idx, g.s, g.e)).filter(Boolean)           ;
   // ------------------------------------------- texte des bulles (variante A)
   // Le texte d'une bulle ouverte se sélectionne comme la page : même capsule
@@ -12526,16 +12615,17 @@
       return;
     }
     for (const g of noting ? noting.segs : []) rebaseSeg(g);
+    ringFigs();
     for (const it of toChatList) for (const g of it.segs) rebaseSeg(g);
     if (HL) {
-      const pending = noting ? [...segRanges(noting.segs), ...bubRanges(noting.bub)] : [];
+      const pending = noting ? [...tints(noting.segs), ...bubRanges(noting.bub)] : [];
       if (pending.length) highlights().set("docx-note", makeHighlight(pending)); else highlights().delete("docx-note");
-      const sent = toChatList.flatMap((it) => [...segRanges(it.segs), ...bubRanges(it.bub)]);
+      const sent = toChatList.flatMap((it) => [...tints(it.segs), ...bubRanges(it.bub)]);
       if (sent.length) highlights().set("docx-tochat", makeHighlight(sent)); else highlights().delete("docx-tochat");
     }
     // Numéro de la rangée du chat, en exposant au bout du passage.
     const host = scroller.getBoundingClientRect();
-    const frag = document.createDocumentFragment();
+    const spots = new Map                     ();
     toChatList.forEach((it, i) => {
       // Marge en fenêtre (fixe) : le numéro ne suivrait pas la bulle.
       if (it.bub && document.body.classList.contains("no-lane")) return;
@@ -12545,17 +12635,22 @@
       const rects = last && !chunkOf(last.endContainer)?.off ? last.getClientRects() : null;
       const r = rects && rects.length ? rects[rects.length - 1] : null;
       if (!r) return;
-      const n = document.createElement("i");
-      n.textContent = String(i + 1);
-      n.style.transform = `translate(${Math.round(r.right - host.left + scroller.scrollLeft)}px, ${Math.round(r.top - host.top + scroller.scrollTop - 6)}px)`;
-      frag.appendChild(n);
+      // Celui d'une figure s'écarte de sa poignée de coin et de son cadre.
+      const clear = it.segs[0]?.quote === FIG ? 10 : 0;
+      const at = `translate(${Math.round(r.right - host.left + scroller.scrollLeft) + clear}px, ${Math.round(r.top - host.top + scroller.scrollTop - 6)}px)`;
+      // Deux notes sur le même passage : « 1, 2 », pas l'un sur l'autre.
+      const n = spots.get(at) || document.createElement("i");
+      n.textContent = n.textContent ? `${n.textContent}, ${i + 1}` : String(i + 1);
+      n.style.transform = at;
+      spots.set(at, n);
     });
-    chatNums.replaceChildren(frag);
+    chatNums.replaceChildren(...spots.values());
   }
   function closeNote() {
     if (!noting) return;
     noting = null;
     nbox.classList.remove("show");
+    figLayer.classList.remove("noting");
     paintNotes();
     paintDraftMarks();
   }
@@ -12573,7 +12668,10 @@
     return segs.length ? { sel, segs, rect: s.getRangeAt(0).getBoundingClientRect() } : null;
   }
   const noteText = () => nbox.querySelector("textarea")?.value.trim() || "";
-  const noteQuote = (t        ) => t.bub ? t.bub.quote : t.segs.map((g) => g.quote).join("\n");
+  /** Une figure, prise ou choisie, plutôt qu'un passage : elle n'a pas de mots à citer. */
+  const onFig = (t        ) => !t.bub && (!t.sel || !!figOf(t.segs));
+  /** Le passage noté ; d'une figure, son rang, qui la distingue de ses voisines. */
+  const noteQuote = (t        ) => t.bub ? t.bub.quote : t.segs.map((g) => g.quote).join("\n") + (figOf(t.segs)?.index ?? "");
   /** Où vit la note : le message d'une bulle, ou le paragraphe du passage. */
   function noteHome(t        )         {
     if (t.bub) return `c${t.bub.cid}`;
@@ -12599,7 +12697,7 @@
     if (text && keep && !noting.bub && !locked() && !noting.segs[0].lost) { keepNote(noting, text, true); return; }
     if (text) {
       holdNote(noting, text, noting.segs.some((g) => g.lost));
-      status("Note mise de côté : annote de nouveau ce passage pour la reprendre.");
+      status(`Note mise de côté : annote de nouveau ${onFig(noting) ? "cette figure" : "ce passage"} pour la reprendre.`);
     }
     closeNote();
   }
@@ -12609,6 +12707,8 @@
   function quitNote() {
     if (!noting) return;
     const { segs, bub } = noting, end = segs.at(-1), field = bub?.draft ? agentField(bub.cid) : null;
+    // La figure prise le reste, avec son clavier.
+    if (fig && figOf(segs)) { figCaret(); return; }
     if (field) { field.focus({ preventScroll: true }); field.setSelectionRange(field.selectionEnd, field.selectionEnd); }
     if (!end) return;
     rebaseSeg(end);
@@ -12616,19 +12716,22 @@
     backToText(end.lost ? heldSel() : { a: p, b: p });
   }
   function escapeNote() { quitNote(); leaveNote(); }
-  /** La boîte commune, sous le passage. */
-  function askNote(t        , rect         , o                                         ) {
+  /** La boîte commune, sous le passage `rect` ; d'une figure, elle prend la
+   *  place de sa barre, au-dessus. */
+  function askNote(t        , rect                , o                                         ) {
     noting = t;
     nbox.classList.remove("line");
+    const f = figOf(t.segs), seat = f ? figWall(f) : rect ;
+    figLayer.classList.toggle("noting", !!f);
     const editor = UI .createNoteEditor(nbox, {
       value: takeHeld(t),
-      label: `Ta note sur « ${clip(oneLine(noteQuote(t)), 60)} »`,
+      label: `Ta note sur « ${f ? figCalled(f.idx).name : clip(oneLine(noteQuote(t)), 60)} »`,
       keepLabel: o.keepLabel,
       onKeep: o.onKeep,
       onChat: () => commitNote("chat"),
       onDismiss: escapeNote,
     });
-    showNbox(rect);
+    showNbox(seat, !!f);
     editor.focus();
   }
   /** Annoter depuis le clic droit : ce qui est choisi, sinon le mot où est le curseur. */
@@ -12645,11 +12748,12 @@
     askNote({ sel: at.sel, segs: at.segs }, at.rect, { onKeep: locked() ? undefined : () => commitNote("doc") });
   }
   /** Sous le passage ; faute de place, au-dessus, le bas fixe : la boîte
-   *  grandit alors vers le haut sans couvrir le passage. */
-  function showNbox(rect         ) {
+   *  grandit alors vers le haut sans couvrir le passage. `over` : au-dessus
+   *  d'abord, tant que la page s'y voit. */
+  function showNbox(rect         , over = false) {
     nbox.classList.add("show");
     const h = nbox.offsetHeight, w = nbox.offsetWidth;
-    const above = rect.bottom + h + 16 > innerHeight && rect.top - h - 16 > 0;
+    const above = over ? rect.top - h - 16 > scroller.getBoundingClientRect().top : rect.bottom + h + 16 > innerHeight && rect.top - h - 16 > 0;
     nbox.style.top = above ? "auto" : `${Math.min(rect.bottom + 8, innerHeight - h - 8)}px`;
     nbox.style.bottom = above ? `${innerHeight - rect.top + 8}px` : "auto";
     nbox.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, rect.left))}px`;
@@ -12691,7 +12795,7 @@
     closeNote();
     structural(async () => {
       rebaseSeg(g);
-      if (g.lost) { holdNote(t, note, true); status("Le passage a changé : sélectionne-le de nouveau, ta note t'attend.", true); return; }
+      if (g.lost) { holdNote(t, note, true); status(onFig(t) ? "La figure a changé : annote-la de nouveau, ta note t'attend." : "Le passage a changé : sélectionne-le de nouveau, ta note t'attend.", true); return; }
       const before = new Set(model .comments.map((c) => c.id));
       const ok = await sendOp({ op: "comment_range", paragraph: ref(g.idx), start: g.s, end: g.e, text: note });
       if (!ok) { holdNote(t, note, true); return; }
@@ -12703,6 +12807,7 @@
   }
   /** Le passage, sa note et leur repère, dans la boîte du chat. */
   function joinChat(t        , note        ) {
+    if (onFig(t)) { figSend(t, note); return; }
     const c = t.bub ? commentMap.get(t.bub.cid) : undefined;
     if (t.bub ? !c : !t.sel) return;
     const para = c ? bubPara(c) : "";
@@ -12746,7 +12851,11 @@
       status("Réponse ajoutée");
     });
   }
-  nbox.addEventListener("mousedown", (e) => e.stopPropagation());
+  // Un bouton pressé laisse le clavier au champ.
+  nbox.addEventListener("mousedown", (e) => { e.stopPropagation(); if ((e.target           ).closest("button")) e.preventDefault(); });
+  // Elle s'ouvre sous la main, à la place de la barre d'une figure : le second
+  // clic d'un double clic sur « Annoter » n'y presse rien.
+  nbox.addEventListener("click", (e) => { if (e.detail > 1 && (e.target           ).closest("button")) { e.preventDefault(); e.stopPropagation(); } }, true);
   nbox.addEventListener("click", (e) => {
     const act = (e.target               ).closest             ("[data-act]")?.dataset.act;
     if (act === "doc" || act === "chat") commitNote(act);
@@ -14191,7 +14300,7 @@
       const sel = peek ? null : readSel();
       const inPaper = !!sel && paper.contains(getSelection()?.anchorNode ?? null);
       const open = m.comments.filter((c) => !c.done && (c.parent === undefined || c.parent === null) && c.text.trim());
-      const comments = open.slice(0, 10).map((c) => ({ text: c.text.slice(0, 600), ...(c.quote ? { quote: c.quote.slice(0, 300) } : {}) }));
+      const comments = open.slice(0, 10).map((c) => ({ text: c.text.slice(0, 600), ...(c.quote ? { quote: (m === model ? about(c) : c.quote).slice(0, 300) } : {}) }));
       return {
         path: PATH, name: NAME, kind: "docx",
         ...(inPaper && sel ? { paragraph: sel.a.idx + 1 } : {}),

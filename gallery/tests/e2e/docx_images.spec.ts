@@ -271,6 +271,25 @@ test('docx: un SVG, un WebP ou une photo couchée se posent droits, à leur tail
   expect(kinds).toEqual(['image/png', 'image/png', 'image/jpeg']);
 });
 
+// Un graphique d'Excel ou un EMF : la page les montre en SVG, qu'un agent ne lit pas.
+test('docx: un dessin part au chat en PNG net, sur le blanc de la page, et une image perdue le dit', async ({page, project}) => {
+  await open(page, project);
+  const shown = (src: string) => page.evaluate(async (src) => {
+    const url: string = await (window as any).AtelierDocxPictures.shown(src).catch((e: Error) => e.message);
+    if (!url.startsWith('data:')) return url;
+    const img = new Image(), c = document.createElement('canvas'), pen = c.getContext('2d')!;
+    img.src = url;
+    await img.decode();
+    [c.width, c.height] = [img.naturalWidth, img.naturalHeight];
+    pen.drawImage(img, 0, 0);
+    const at = (x: number, y: number) => Array.from(pen.getImageData(x, y, 1, 1).data).join();
+    return [url.slice(0, 22), c.width, c.height, at(2, 2), at(c.width / 2, c.height / 2)];
+  }, src);
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect x="40" y="20" width="40" height="40" fill="#0000ff"/></svg>';
+  expect(await shown(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`)).toEqual(['data:image/png;base64,', 360, 240, '255,255,255,255', '0,0,255,255']);
+  expect(await shown('/docx/media?path=rien.docx&para=p0&rel=rId1')).toBe('Cette image ne se lit pas ici.');
+});
+
 test('docx: une petite image se glisse entre deux mots, se copie, ou change de cellule', async ({page, project}) => {
   await open(page, project, false);
   await select(page, 1, 10);
