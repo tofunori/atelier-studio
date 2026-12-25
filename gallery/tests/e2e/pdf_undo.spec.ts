@@ -50,7 +50,7 @@ async function openPdf(page: Page, annots: object[]) {
   const change = (id: string, fields: object) => frame.evaluate(([id, fields]) => {
     Object.assign(PDF_ANNOTS.find(a => a.id === id), fields); redrawAllAnnots(); return saveAnnots();
   }, [id, fields] as const);
-  const scrollY = () => frame.evaluate(() => Math.round(scrollY));
+  const scrollY = () => frame.evaluate(() => Math.round(window.scrollY));
   return {reader, frame, change, scrollY, offer: reader.locator('.pdf-foot #undoOffer')};
 }
 

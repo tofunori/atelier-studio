@@ -94,6 +94,9 @@ declare global {
   var hlText: import('./pages/pdf_viewer_6').PageGlobals['hlText'];
   var PDF_ANNOTS: import('./pages/pdf_viewer_6').PageGlobals['PDF_ANNOTS'];
   var ANNOTS_LOADED: import('./pages/pdf_viewer_6').PageGlobals['ANNOTS_LOADED'];
+  var redrawAllAnnots: import('./pages/pdf_viewer_6').PageGlobals['redrawAllAnnots'];
+  var addHighlightFromSel: import('./pages/pdf_viewer_6').PageGlobals['addHighlightFromSel'];
+  var setTool: import('./pages/pdf_viewer_6').PageGlobals['setTool'];
   var __atelierNonce: string | undefined;
   var __pdfjsReady: Promise<typeof import('pdfjs-dist')>;
   var __pdfjsResolve: (library: typeof import('pdfjs-dist')) => void;

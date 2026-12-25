@@ -19,7 +19,14 @@ const ARTICLE = ['\\documentclass{article}\n\\begin{document}\nVu avant \\citep{
 const REFS = '@article{Roy2018,\n  title = {Neige},\n  author = {Roy, Al},\n  year = {2018}\n}\n';
 
 class Library {
-  constructor(readonly page: Page, readonly frame: Frame, readonly project: string) {}
+  readonly page: Page;
+  readonly frame: Frame;
+  readonly project: string;
+  constructor(page: Page, frame: Frame, project: string) {
+    this.page = page;
+    this.frame = frame;
+    this.project = project;
+  }
 
   tab(shown: boolean) {
     return this.page.evaluate((on) => { document.getElementById('tab')!.style.display = on ? 'block' : 'none'; }, shown);

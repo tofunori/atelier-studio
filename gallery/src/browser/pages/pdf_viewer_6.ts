@@ -3195,16 +3195,17 @@ if (rel) (async function(){
 // Une seule fois : le paramètre est consommé pour survivre aux rechargements en place.
 let __annotTarget = new URLSearchParams(location.search).get("annot");
 const annotById = (id: string) => PDF_ANNOTS.find(a => String(a.id) === id) || ZOTERO_ANNOTS.find(a => String(a.id) === id);
+/** Introuvable : l'autre liste (Atelier ou Zotero) peut encore arriver ; retirée
+ *  depuis, il reste son passage. */
+function targetAnnotMissing(){
+  if (!ANNOTS_LOADED || !ZOTERO_PLACED) return;
+  __annotTarget = null;
+  if (targetQuote) showLinkedPassage();
+}
 function revealTargetAnnot(){
   if (!__annotTarget) return;
   const a = annotById(__annotTarget);
-  if (!a) {
-    // l'autre liste (Atelier ou Zotero) peut encore arriver ; retirée depuis, il reste son passage
-    if (!ANNOTS_LOADED || !ZOTERO_PLACED) return;
-    __annotTarget = null;
-    if (targetQuote) showLinkedPassage();
-    return;
-  }
+  if (!a) { targetAnnotMissing(); return; }
   if (window.__readingMode?.isOn()) window.__readingMode.leave();
   const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
   if (!pg) return;   // pages pas encore posées : `pdf-document-changed` y revient
@@ -6282,4 +6283,7 @@ export type PageGlobals = {
   hlText: typeof hlText;
   PDF_ANNOTS: typeof PDF_ANNOTS;
   ANNOTS_LOADED: typeof ANNOTS_LOADED;
+  redrawAllAnnots: typeof redrawAllAnnots;
+  addHighlightFromSel: typeof addHighlightFromSel;
+  setTool: typeof setTool;
 };
