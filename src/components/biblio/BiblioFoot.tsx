@@ -75,14 +75,12 @@ export function BiblioFoot({ library, view, chosen, note, actions, galleryUrl, o
   const trouble = library.revision !== null && (library.stale ? s.stale : library.error === "offline" ? s.offline : library.error && s.timeout[0]);
   return (
     <SurfaceFoot>
-      <span className="doc-where">
-        {where}
-        {offerBare && <> · <RowButton className="biblio-foot-bare" onClick={() => view.only("noPdf")}>{s.bare(bare)}</RowButton></>}
-      </span>
+      <span className="doc-where">{where}</span>
+      {offerBare && <span className="biblio-foot-bare">· <RowButton onClick={() => view.only("noPdf")}>{s.bare(bare)}</RowButton></span>}
       <BarGap />
       {(note || trouble) && <span className="biblio-foot-note" role="status">{note || trouble}</span>}
       <span className="biblio-foot-acts">
-        {folder && looksLikePlan(folder) && <RowButton onClick={() => onFollow(folder)}>{s.follow}</RowButton>}
+        {folder && !filters.size && looksLikePlan(folder) && <RowButton onClick={() => onFollow(folder)}>{s.follow}</RowButton>}
         {filters.size > 0 && <RowButton onClick={view.clearFilters}>{s.clearFilters}</RowButton>}
       </span>
     </SurfaceFoot>

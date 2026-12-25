@@ -241,10 +241,13 @@
 }
 
 .biblio-left .doc-where[role="status"] { flex: none; }
+/* sans largeur, elle tient toujours sur la première ligne : un geste trop long passe dessous en entier */
+.biblio-foot-acts:not(:empty)::before { content: ""; height: 20px; }
 .biblio-foot-acts:empty { display: none; }
 .biblio-foot-acts button { color: var(--text-secondary); font-size: inherit; }
 .biblio-foot-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.biblio-surface .biblio-foot-bare { margin: 0 calc(-1 * var(--sp-1)); color: var(--text-secondary); vertical-align: middle; }
+.biblio-foot-bare { flex: none; display: flex; align-items: center; margin-left: calc(-1 * var(--sp-3)); }
+.biblio-foot-bare button { color: var(--text-secondary); font-size: inherit; }
 
 /* ---- les PDF qui manquent -------------------------------------------------------- */
 .biblio-pdfs {
