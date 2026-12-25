@@ -291,8 +291,7 @@ mod tests {
         let mut bus = state.subscribe_bus();
 
         let _handle =
-            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false))
-;
+            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false));
 
         let wal_path = zotero_dir.path().join("zotero.sqlite-wal");
         for size in 1..=3 {
@@ -356,8 +355,7 @@ mod tests {
         };
 
         let _handle =
-            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), config)
-;
+            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), config);
         fs::write(zotero_dir.path().join("zotero.sqlite-wal"), "wal").unwrap();
 
         assert!(
@@ -374,8 +372,7 @@ mod tests {
         let mut bus = state.subscribe_bus();
 
         let _handle =
-            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(true))
-;
+            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(true));
 
         fs::write(zotero_dir.path().join("notes.txt"), "hello").unwrap();
         fs::write(zotero_dir.path().join("zotero.sqlite.bak"), "hello").unwrap();
@@ -401,8 +398,7 @@ mod tests {
         let mut bus = state.subscribe_bus();
 
         let _handle =
-            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false))
-;
+            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false));
         tokio::time::sleep(StdDuration::from_millis(150)).await;
         assert!(
             !recv_zotero_changed(&mut bus, StdDuration::from_millis(400)).await,
@@ -430,8 +426,7 @@ mod tests {
         let mut bus = state.subscribe_bus();
 
         let _handle =
-            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false))
-;
+            spawn_zotero_watcher_with(state.clone(), zotero_dir.path().to_path_buf(), fast(false));
 
         let db_path = zotero_dir.path().join("zotero.sqlite");
         let writer = tokio::spawn(async move {
