@@ -18,15 +18,16 @@ const REL = 'zotero/ABCD1234/paper.pdf';
 
 let root: string, appDir: string, zoteroDir, server: import("node:child_process").ChildProcess, port: number;
 
-function writeStore(annots) {
-  // même forme que l'écriture du MCP : le fichier entier remplacé d'un bloc
+/** Même forme que l'écriture du MCP : le fichier entier remplacé d'un bloc. */
+function rewrite(change: (list: any[]) => any[]) {
   const store = path.join(appDir, 'pdf_annots.json');
   let current: Record<string, any> = {};
   try { current = JSON.parse(readFileSync(store, 'utf8')); } catch {}
-  current[REL] = [...(current[REL] || []), ...annots];
+  current[REL] = change(current[REL] || []);
   writeFileSync(store + '.tmp', JSON.stringify(current));
   renameSync(store + '.tmp', store);
 }
+const writeStore = (annots) => rewrite(list => [...list, ...annots]);
 
 const claudeHl = (id: string, y: number) => ({id, page: 1, kind: 'hl', by: 'claude', color: 'rgba(120,220,140,.40)',
   note: '', text: 'passage ' + id, rects: [[0.1, y, 0.3, 0.012]]});
@@ -97,6 +98,35 @@ test('un surlignage écrit ailleurs arrive même si sa première lecture échoue
   writeStore([claudeHl('claude-late', 0.2)]);
   await expect(page.locator('.pg[data-page="1"] .pdfhl[data-aid="claude-late"]').first()).toBeAttached({timeout: 8_000});
   expect(missed).toBeGreaterThan(1);
+});
+
+test('un surlignage écrit pendant que l’article s’ouvre n’attend pas le suivant pour paraître', async ({page}) => {
+  // la liste est lue, Claude écrit, puis seulement le lecteur demande la date du fichier
+  let written = () => {};
+  const once = new Promise<void>(done => { written = done; });
+  let first = true;
+  await page.route(url => url.pathname === '/pdfannot', async route => {
+    const response = await route.fetch();
+    if (first) { first = false; writeStore([claudeHl('claude-entre', 0.8)]); written(); }
+    await route.fulfill({response});
+  });
+  await page.route(url => url.pathname === '/pdfannot-stamp', async route => { await once; await route.continue(); });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}`);
+  await expect(page.locator('.pg[data-page="1"] .pdfhl[data-aid="claude-entre"]').first()).toBeAttached({timeout: 8_000});
+});
+
+test('Claude reprend sa note puis retire son surlignage : le lecteur ouvert suit à chaque fois', async ({page}) => {
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}`);
+  await expect.poll(() => page.evaluate(() => ANNOTS_LOADED)).toBe(true);
+  const mark = page.locator('.pg[data-page="1"] .pdfhl[data-aid="claude-suivi"]').first();
+  rewrite(list => [...list, claudeHl('claude-suivi', 0.6)]);
+  await expect(mark).toBeAttached({timeout: 8_000});
+  for (const note of ['Première lecture', 'Deuxième lecture']) {
+    rewrite(list => list.map(a => a.id === 'claude-suivi' ? {...a, note} : a));
+    await expect(mark).toHaveAttribute('title', note, {timeout: 8_000});
+  }
+  rewrite(list => list.filter(a => a.id !== 'claude-suivi'));
+  await expect(mark).toHaveCount(0, {timeout: 8_000});
 });
 
 test('la bulle d’un surlignage change son style (souligner) et sa teinte (orange, violet)', async ({page}) => {

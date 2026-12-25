@@ -202,6 +202,28 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   assert.deepEqual(Array.from(context.PDF_ANNOTS,(a: {note: string})=>a.note),['reprise ailleurs','autre']);
 });
 
+test('chaque changement venu d’ailleurs arrive, pas seulement le premier ; un nombre relu au dernier chiffre près n’en est pas un', async () => {
+  // le serveur relit 0.09523817523300117 et rend 0.09523817523300115 : même marque
+  const code=html.slice(html.indexOf('function canonAnnot('),html.indexOf('async function annotStoreStamp('));
+  const mark=(x: number,more={})=>({id:'a',page:1,kind:'hl',rects:[[x,0.025283535378731153,0.2,0.010508247870861985]],...more});
+  let disk: unknown[]=[mark(0.09523817523300117)];const seen: boolean[]=[];
+  const context=vm.createContext({HISTORY:{seen(list: unknown[],mine:(a: unknown)=>boolean){seen.push(list.some(mine));}},
+    ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,KNOWN_IDS:new Set(['a']),STORE_CANON:new Map(),
+    fetch:async ()=>({ok:true,json:async()=>({annots:disk})})});
+  vm.runInContext(code,context);
+  context.PDF_ANNOTS=JSON.parse(JSON.stringify(disk));
+  context.STORE_CANON.set('a',context.canonAnnot(context.PDF_ANNOTS[0]));
+  const arrives=async (list: unknown[])=>{disk=list;return context.syncAnnotsFromStore();};
+  assert.equal(await arrives([mark(0.09523817523300115)]),false,'rien à redessiner');
+  assert.equal(await arrives([mark(0.09523817523300115,{note:'de Claude'})]),true);
+  assert.equal(await arrives([mark(0.09523817523300115,{note:'de Claude, corrigée'})]),true);
+  assert.equal(context.PDF_ANNOTS[0].note,'de Claude, corrigée');
+  assert.deepEqual(seen,[false,false,false],'rien de tout cela n’a été fait ici : ⌘Z n’y touche pas');
+  // retirée ailleurs après avoir changé : elle s'en va, et n'est pas renvoyée
+  assert.equal(await arrives([]),true);
+  assert.equal(context.PDF_ANNOTS.length,0);
+});
+
  test('an existing saved note can be explicitly added again, including after a prior failure', async () => {
   const m=menu(true, 'Previously saved');
   m.root.querySelector('.note-chat').click();await tick();
