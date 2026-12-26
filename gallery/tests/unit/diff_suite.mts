@@ -1658,8 +1658,8 @@ function commitComposerContractTests() {
     && /__reloadPdf/.test(pdfViewer));
   // Un PDF SANS source LaTeX (article Zotero, rapport téléchargé, figure
   // exportée) ne montre rien : findTexSource rend null, le bloc s'arrête.
-  contractOk("PDF sans source LaTeX : aucun bouton",
-    /const texPath = await findTexSource\(\);\s*\n\s*if\(!texPath\) return;/.test(pdfViewer));
+  contractOk("PDF sans source LaTeX ou lecteur déjà fermé : aucun bouton",
+    /const texPath = await findTexSource\(\);\s*\n\s*if\(!texPath \|\| readSignal\.aborted\) return;/.test(pdfViewer));
   // Icône seule (2026-08-24) : le libellé texte alourdissait la barre et
   // l'ancienne icône (flèche vers un plateau) disait « télécharger ».
   contractOk("bouton Compiler = icône seule, flèche circulaire, sans libellé",
