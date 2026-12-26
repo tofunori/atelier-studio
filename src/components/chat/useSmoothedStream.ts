@@ -1,6 +1,7 @@
 // Typewriter du streaming : moteur pur de débit + hook React.
 // Partagé par la réponse (turns.tsx) et la pensée (ActivityBatch.tsx).
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { prefersReducedMotion } from "../../lib/motion";
 
 /** Moteur pur du typewriter (2026-08-24) : révélation à DÉBIT CONSTANT
  * ADAPTATIF au lieu du drainage proportionnel. Le 12 %/tick accélérait
@@ -53,7 +54,7 @@ const FINISH_CATCHUP_MS = 300;
 const handoffs = new Map<string, number>();
 const MAX_HANDOFFS = 256;
 
-/** Cadence du typewriter : une minuterie de 40 ms, PAS requestAnimationFrame.
+/** Cadence du typewriter : une minuterie de 40 à 64 ms, PAS requestAnimationFrame.
  * Les publications étaient déjà bornées à 25 Hz ; en rAF, la boucle tournait
  * à la fréquence de l'écran (120 Hz sur ProMotion) pour ne rien publier 4
  * frames sur 5 — et chaque frame d'animation coûte à WebKit une passe de
@@ -61,8 +62,21 @@ const MAX_HANDOFFS = 256;
  * boucle rAF VIDE sur cette page). Exporté pour que les tests pilotent le
  * temps sans toucher aux minuteries globales de React. */
 export const STREAM_TICK_MS = 40;
+// Pendant une rafale, regrouper quelques mots par rendu Markdown. Le
+// moteur consomme toujours le temps réellement écoulé. Aucune attente
+// supplémentaire pour le premier mot, un delta isolé ou la finition.
+const BATCH_MS = 64;
+const BATCH_CHARS = 20;
+function nextTick(p: StreamPace, length: number, finishing: boolean): number {
+  const backlog = length - p.revealed;
+  if (finishing || backlog < BATCH_CHARS) return STREAM_TICK_MS;
+  const speed = Math.max(p.rate, (backlog * 1000) / PACE_CATCHUP_MS);
+  return Math.max(STREAM_TICK_MS, Math.min(BATCH_MS, Math.floor(BATCH_CHARS * 1000 / speed)));
+}
+// Garder la hauteur du fil à jour quand on en lit une autre partie.
+const OUT_OF_VIEW_MS = 250;
 export const streamTickTimer = {
-  schedule: (tick: () => void): number => window.setTimeout(tick, STREAM_TICK_MS),
+  schedule: (tick: () => void, delay = STREAM_TICK_MS): number => window.setTimeout(tick, delay),
   cancel: (id: number): void => window.clearTimeout(id),
 };
 export function publishStreamHandoff(key: string, revealed: number): void {
@@ -169,13 +183,12 @@ function splitsPair(text: string, end: number): boolean {
  * --include-partial-messages) — affichés bruts, ils donnent une impression de
  * sauts, pas de streaming. On découple donc le rythme réseau du rythme visuel
  * (même principe que smoothStream du Vercel AI SDK) : le texte cible
- * s'accumule, une boucle rAF révèle le retard au débit d'arrivée estimé
+ * s'accumule, une minuterie révèle le retard au débit d'arrivée estimé
  * (voir paceStep). Fin de tour : finition progressive. Au montage, le texte déjà
  * présent s'affiche sans replay (reprise de fil). Sous
  * prefers-reduced-motion, aucun typewriter : le texte brut passe tel quel. */
-export function useSmoothedStream(text: string, working: boolean, handoffKey?: string): string {
-  const reduceMotion = typeof matchMedia === "function"
-    && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export function useSmoothedStream(text: string, working: boolean, handoffKey?: string, visible = true): string {
+  const reduceMotion = prefersReducedMotion();
   const pace = useRef<StreamPace | null>(null);
   if (pace.current == null) {
     // Bulle de réponse (elle seule porte une clé de relais) : queue bornée
@@ -206,22 +219,48 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
   // à taper. Avant l'affichage, pour qu'il ne rétrécisse pas le temps d'une image.
   const seen = useRef(text);
   useLayoutEffect(() => {
-    const rewritten = !text.startsWith(seen.current);
+    const rewritten = working && !text.startsWith(seen.current);
     seen.current = text;
-    if (!rewritten || !working) return;
+    if (!rewritten) return;
     const p = pace.current!;
     p.revealed = Math.max(p.revealed, shownAtOnce(text, working, handoffKey));
     p.lastLen = text.length;
     setPublished(p.revealed);
   }, [text, working, handoffKey]);
 
-  useEffect(() => () => {
-    if (frame.current != null) { streamTickTimer.cancel(frame.current); frame.current = null; }
-  }, []);
+  const wasHidden = useRef(false);
+  useLayoutEffect(() => {
+    if (!visible || reduceMotion) {
+      // Une réponse terminée hors champ se relit entière, sans relais périmé.
+      if (handoffKey != null) handoffs.delete(handoffKey);
+      pendingPublish.current = false;
+      lastPublishAt.current = null;
+      wasHidden.current = true;
+    } else if (wasHidden.current) {
+      // Au retour le texte reçu est déjà là avant la première peinture.
+      // Seuls les nouveaux deltas se taperont.
+      wasHidden.current = false;
+      pace.current = newStreamPace(target.current.length);
+      setPublished(target.current.length);
+    }
+    return () => {
+      if (frame.current != null) { streamTickTimer.cancel(frame.current); frame.current = null; }
+    };
+  }, [visible, reduceMotion, handoffKey]);
 
   useEffect(() => {
     if (reduceMotion) return;
     const p = pace.current!;
+    if (!visible) {
+      if (frame.current == null && p.revealed !== text.length) {
+        frame.current = streamTickTimer.schedule(() => {
+          frame.current = null;
+          p.revealed = target.current.length;
+          setPublished(p.revealed);
+        }, OUT_OF_VIEW_MS);
+      }
+      return;
+    }
     // Un snapshot corrigé peut raccourcir la cible entre deux publications.
     // Le moteur l'a alors déjà atteinte et n'aura aucun pas pour la publier.
     if (p.revealed >= text.length) {
@@ -245,7 +284,7 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
       // la publier « tout de suite » doublait les rendus sur des paquets fins).
       // Le premier pas et la fin du tour passent sans attendre.
       if (advanced) pendingPublish.current = true;
-      const canPublish = lastPublishAt.current == null || time - lastPublishAt.current >= 40
+      const canPublish = lastPublishAt.current == null || time - lastPublishAt.current >= STREAM_TICK_MS
         || (finishing && reached);
       if (pendingPublish.current && canPublish) {
         pendingPublish.current = false;
@@ -254,7 +293,7 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
         setPublished(p.revealed);
       }
       if (!reached || pendingPublish.current) {
-        frame.current = streamTickTimer.schedule(tick);
+        frame.current = streamTickTimer.schedule(tick, nextTick(p, target.current.length, finishing));
       } else if (finishing && handoffKey != null) {
         handoffs.delete(handoffKey);
       }
@@ -264,9 +303,9 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
       p.lastTickAt = performance.now();
       frame.current = streamTickTimer.schedule(tick);
     }
-  }, [text, working, reduceMotion, handoffKey]);
+  }, [text, working, reduceMotion, handoffKey, visible]);
 
-  if (reduceMotion) return text;
+  if (reduceMotion || (visible && wasHidden.current)) return text;
   const end = Math.min(published, text.length);
   // Le montage d'une longue réponse et le relais entre bulles s'expriment
   // aussi en unités UTF-16. Ne jamais montrer la moitié d'un caractère.

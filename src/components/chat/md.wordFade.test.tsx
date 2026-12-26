@@ -48,8 +48,33 @@ describe("MdBody — fade par mots du bloc de queue (plan 067)", () => {
     expect(container.textContent).toBe(first + " et pluie");
   });
 
+  it("en avançant d’un mot, ne déplace ni les mots lus ni leurs espaces", () => {
+    const start = "une  phrase   ".repeat(30) + "fin";
+    const { container, rerender } = render(stream(start));
+    const p = container.querySelector("p")!;
+    const words = [...p.querySelectorAll("span.sw")];
+    const spaces = words.slice(1).map(word => word.previousSibling);
+    const observer = new MutationObserver(() => {});
+    observer.observe(p, { childList: true });
+    rerender(stream(start + "   suite"));
+    const records = observer.takeRecords();
+    observer.disconnect();
+    const removed = records.flatMap(record => [...record.removedNodes]);
+    const inserted = records.flatMap(record => [...record.addedNodes]);
+    expect(removed).toHaveLength(2); // le blanc et le mot absorbés dans le préfixe
+    expect(inserted).toHaveLength(2);
+    expect(p.querySelectorAll(".sw")).toHaveLength(40);
+    expect(words.slice(1).every((word, i) => word.isConnected && word.previousSibling === spaces[i])).toBe(true);
+    expect(p.textContent).toBe(start + "   suite");
+  });
+
   it.each([
     "  Le texte   s’écrit ainsi, « près » ou loin…  ",
+    "Le vent (nord-ouest) — 3,5\u00a0°C à 10\u202f%… 🌨️",
+    "Résumé «\u00a0fonte\u00a0» en 2025–2026, ± 12 % (voir aussi “neige”).",
+    "Équipe 👩🏽‍🔬 et suivi\u00a0 ", "Température \u202f", "A\u00a0\u202f\u00a0B",
+    "Un lien (www.example.org)", "Attention (https://exemple.fr)",
+    "Test (avec *italiques*)", "Une formule (x ≤ 3) et $y$",
     "Pluie et soleil au nord-est : de 2 à 10.",
     "De\u0301but  fin", "你好 世界", "Un lien WWW.exemple.fr ou www.example.net",
     "Extrait https://example.org", "   1. liste", "    code", "Une *emphase*",
@@ -58,6 +83,13 @@ describe("MdBody — fade par mots du bloc de queue (plan 067)", () => {
     const a = render(stream(text));
     const b = render(stream(text, false));
     expect(a.container.innerHTML).toBe(b.container.innerHTML);
+  });
+
+  it("garde une fenêtre bornée pour la prose scientifique française", () => {
+    const text = "Température (au sol) — 3\u202f°C, 8\u00a0% et nuages 🌦️. ".repeat(250).trim();
+    const {container} = render(stream(text));
+    expect(container.querySelectorAll("p span")).toHaveLength(40);
+    expect(container.textContent).toBe(text);
   });
 
   it("conserve les éléments des mots quand la fenêtre de fondu avance", () => {

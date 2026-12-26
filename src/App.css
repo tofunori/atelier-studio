@@ -1098,7 +1098,7 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 }
 .turn-tail-row.is-settled .turn-activity-glyph { color: var(--text-muted); }
 .turn-tail-row.is-settled .turn-working-shimmer,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-working-shimmer {
+.messages[data-activity-motion] .turn-working-shimmer {
   animation: none; background: none; color: var(--text-secondary); -webkit-text-fill-color: currentColor; }
 @media (prefers-reduced-motion: reduce) {
   .turn-working-shimmer { animation: none; background: none; color: var(--text-primary); -webkit-text-fill-color: currentColor; }
@@ -1162,12 +1162,15 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
 .turn-tail-row .turn-activity-glyph .tg-layer, .turn-tail-row .turn-activity-glyph .tg-dot,
 .ui-scroll-to-bottom .turn-activity-glyph .tg-layer, .ui-scroll-to-bottom .turn-activity-glyph .tg-dot,
 .ui-activity-icon .turn-activity-glyph .tg-layer, .ui-activity-icon .turn-activity-glyph .tg-dot { animation-iteration-count: infinite; }
+/* Les couches transparentes continuent de tourner dans le moteur SVG.
+   Seuls les trois points du geste en cours ont besoin de bouger. */
+.turn-activity-glyph .tg-layer:not([data-playing]) .tg-dot { animation-play-state: paused; }
 /* Figé avec le reflet : grains fixes (une animation masquée ne tourne pas).
    Ceux d'une ligne d'étape, eux, vont avec le reflet de son libellé. */
 .turn-tail-row.is-settled .turn-activity-glyph .tg-moving,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-moving { display: none; }
+.messages[data-activity-motion] .turn-tail-row .turn-activity-glyph .tg-moving { display: none; }
 .turn-tail-row.is-settled .turn-activity-glyph .tg-still,
-.messages:has(.ui-activity-state .tool-run-ring, .tool-status .tool-run-ring, .ui-activity-label.is-shimmering) .turn-tail-row .turn-activity-glyph .tg-still { display: inline; }
+.messages[data-activity-motion] .turn-tail-row .turn-activity-glyph .tg-still { display: inline; }
 @media (prefers-reduced-motion: reduce) {
   .turn-activity-glyph .tg-moving { display: none; }
   .turn-activity-glyph .tg-still { display: inline; }
@@ -2530,8 +2533,7 @@ body.dragging iframe { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .ui-activity-detail, .tool-output-body, .activity-thought-body, .turn-diff-body,
   .turn-diff-files, .passage-card.open,
-  .msg.is-streaming > *,
-  .msg.is-streaming .sw, .activity-thought-body .sw { animation: none; }
+  .msg.is-streaming > * { animation: none; }
 }
 
 /* actions révélées au hover : visibles aussi au focus clavier (audit §4) */
@@ -3002,11 +3004,11 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 .msg.is-streaming > * { animation: none; }
 /* fade par mots (plan 067) : chaque mot du bloc de queue (span .sw posé par
    rehypeWordFade) entre en fondu une seule fois à son montage — opacity
-   seule, `both` fige l'état final. One-shot par mot, pas de boucle (§9). */
+   seule. L'opacité normale vaut déjà 1. Libérer l'animation à la fin. One-shot par mot, pas de boucle (§9). */
 /* Durée et courbe par TOKEN, jamais en dur : les deux usages (réponse et
    pensée) divergeaient sans que rien ne le signale, et 220 ms dépassait le
    plafond de 150 ms que --motion-panel désigne comme absolu. */
-.msg.is-streaming .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
+.msg.is-streaming .sw { animation: word-in var(--motion-panel) var(--ease-stream); }
 @keyframes word-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -3015,8 +3017,11 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 /* Même fade pour la pensée EN DIRECT (ThinkingProse fade) : le typewriter y
    révèle plusieurs mots par image quand le CLI livre par blocs — sans fondu,
    ils apparaissaient d'un coup, secs. Un seul jeu par mot, pas de boucle (§9). */
-.activity-thought-body .sw { animation: word-in var(--motion-panel) var(--ease-stream) both; }
+.activity-thought-body .sw { animation: word-in var(--motion-panel) var(--ease-stream); }
 .no-stream-fade .activity-thought-body .sw { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .msg.is-streaming .sw, .activity-thought-body .sw { animation: none; }
+}
 /* détail d'outil (Bash(git status)) */
 .tool-detail { color: var(--text-muted); font-family: var(--code-font); font-size: var(--fs-s);
   margin-left: 6px; }

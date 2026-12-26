@@ -82,7 +82,7 @@ beforeEach(() => {
   following = true;
   away = false;
   reduced = false;
-  vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
+  vi.stubGlobal("matchMedia", () => ({ get matches() { return reduced; } }));
   vi.stubGlobal("ResizeObserver", class {
     constructor(callback: () => void) { resized = callback; }
     observe() {}
@@ -117,6 +117,33 @@ describe("la vue suit la fin", () => {
     images(60);
     expect(top).toBe(1800);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("une ligne de texte monte en plusieurs pas sans traîner sur les derniers pixels", () => {
+    open([1000, 1000], true);
+    grow(1, 23);
+    const steps: number[] = [];
+    while (top < end() && steps.length < 20) {
+      const before = top;
+      images(1);
+      steps.push(top - before);
+    }
+    expect(top).toBe(end());
+    expect(steps.length).toBeLessThanOrEqual(9);
+    expect(steps.every(step => step > 0 && step <= 6)).toBe(true);
+    images(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("un mot ajouté à une bulle ne redemande pas la liste des rangées", async () => {
+    open([1000, 1000], true);
+    const scan = vi.spyOn(thread, "querySelectorAll");
+    row(1).querySelector("p")!.append(" mot", document.createElement("span"));
+    await Promise.resolve();
+    expect(scan).not.toHaveBeenCalledWith(".timeline-virtual-row");
+    list.appendChild(document.createElement("div"));
+    await Promise.resolve();
+    expect(scan).toHaveBeenCalledWith(".timeline-virtual-row");
   });
 
   it("au repos, ou sans animations, elle reste collée avant l'image suivante", () => {

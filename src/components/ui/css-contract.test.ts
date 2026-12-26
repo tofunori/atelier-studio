@@ -525,12 +525,14 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       // sous reduced-motion
       ".ui-activity-state .tool-run-ring, .tool-status .tool-run-ring",
     ]);
+    // Aucun :has sur tout le fil, y compris quand le statut est silencieux.
+    expect(appCss).not.toMatch(/\.messages:has\(/);
     // La ligne du bas se fige aussi quand une grappe vivante balaie (variante
     // B, 2026-11-01) : jamais deux reflets en même temps.
-    expect(appCss).toMatch(/\.messages:has\(\.ui-activity-state \.tool-run-ring, \.tool-status \.tool-run-ring, \.ui-activity-label\.is-shimmering\) \.turn-working-shimmer/);
+    expect(appCss).toMatch(/\.messages\[data-activity-motion\] \.turn-working-shimmer/);
     // Les grains de la ligne du bas se figent dans les mêmes cas que le reflet
     // (grains fixes), et toutes leurs durées dérivent de --sweep-period.
-    expect(appCss).toMatch(/\.messages:has\(\.ui-activity-state \.tool-run-ring, \.tool-status \.tool-run-ring, \.ui-activity-label\.is-shimmering\) \.turn-tail-row \.turn-activity-glyph \.tg-moving/);
+    expect(appCss).toMatch(/\.messages\[data-activity-motion\] \.turn-tail-row \.turn-activity-glyph \.tg-moving/);
     const grainRules = rules.filter((r) => /\.tg-/.test(r.selector) && /animation(-duration)?:/.test(r.body));
     expect(grainRules.length).toBeGreaterThan(0);
     for (const r of grainRules) expect(r.body, r.selector).toMatch(/var\(--(sweep-period|grain-hold)\)/);
@@ -610,6 +612,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       expect(corps, `durée en dur dans « ${corps.trim()} »`).not.toMatch(/\d+ms/);
       expect(corps).toContain("var(--motion-panel)");
       expect(corps).toContain("var(--ease-stream)");
+      expect(corps).not.toMatch(/\b(both|forwards)\b/);
     }
     expect(tokens).toContain("--ease-stream:");
   });

@@ -463,3 +463,91 @@ it("une pensée rattrapée se montre entière tout de suite", () => {
   expect(view.result.current).toBe(entiere);
   view.unmount();
 });
+
+describe("lissage hors de la vue", () => {
+  it("regroupe les deltas cachés et rejoint la fin avant le retour à l'écran", () => {
+    vi.useFakeTimers();
+    const key = "stream-background";
+    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible), {
+      initialProps: { text: "Une réponse progressivement révélée. ".repeat(10), visible: true },
+    });
+    try {
+      act(() => { vi.advanceTimersByTime(80); });
+      const initial = view.result.current;
+      expect(initial.length).toBeGreaterThan(0);
+      let text = "Une réponse progressivement révélée. ".repeat(10);
+      for (let i = 0; i < 5; i++) {
+        text += "texte ";
+        view.rerender({ text, visible: false });
+        act(() => { vi.advanceTimersByTime(48); });
+      }
+      expect(view.result.current).toBe(initial);
+      act(() => { vi.advanceTimersByTime(10); });
+      expect(view.result.current).toBe(text);
+      expect(takeStreamHandoff(key)).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      text += "suite 🐋 ".repeat(200);
+      view.rerender({ text, visible: false });
+      expect(vi.getTimerCount()).toBe(1);
+      view.rerender({ text, visible: true });
+      expect(view.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      view.rerender({ text: text + "encore ".repeat(60), visible: true });
+      act(() => { vi.advanceTimersByTime(80); });
+      expect(view.result.current.length).toBeGreaterThan(text.length);
+      expect(view.result.current.length).toBeLessThan(text.length + 60);
+    } finally {
+      view.unmount();
+      takeStreamHandoff(key);
+      vi.useRealTimers();
+    }
+  });
+
+  it("une fin de réponse hors champ se lit en entier et ne laisse aucune minuterie", () => {
+    vi.useFakeTimers();
+    const key = "end-background";
+    const text = "Bonjour ".repeat(60);
+    try {
+      const live = renderHook(({visible}) => useSmoothedStream(text, true, key, visible), {
+        initialProps: {visible: true},
+      });
+      act(() => { vi.advanceTimersByTime(80); });
+      live.rerender({visible: false});
+      live.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+      const done = renderHook(() => useSmoothedStream(text, false, key));
+      expect(done.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      done.unmount();
+    } finally {
+      takeStreamHandoff(key);
+      vi.useRealTimers();
+    }
+  });
+});
+
+it("groupe les mots d'une rafale sans retarder le début ni la fin", () => {
+  vi.useFakeTimers();
+  const key = "batched-words";
+  const text = "glace ".repeat(26);
+  const view = renderHook(({working}) => useSmoothedStream(text, working, key), {initialProps: {working: true}});
+  try {
+    act(() => { vi.advanceTimersByTime(40); });
+    const first = view.result.current;
+    expect(first.length).toBeGreaterThan(0);
+    expect(first.length).toBeLessThan(20);
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(view.result.current).toBe(first);
+    act(() => { vi.advanceTimersByTime(24); });
+    expect(view.result.current.length).toBeGreaterThan(first.length);
+    expect(view.result.current.length - first.length).toBeLessThanOrEqual(24);
+    view.rerender({working: false});
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(view.result.current).toBe(text);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    view.unmount();
+    takeStreamHandoff(key);
+    vi.useRealTimers();
+  }
+});

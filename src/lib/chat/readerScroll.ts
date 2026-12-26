@@ -287,7 +287,13 @@ export function attachReaderScroll(
     if (Math.abs(top - exact) > 1) exact = top;
     // De très loin, on se pose près de la fin et on glisse le reste.
     if (to - exact > 2 * scroller.clientHeight) exact = to - 1.5 * scroller.clientHeight;
-    exact = Math.min(to, exact + Math.max(1, (to - exact) * (1 - Math.exp(-elapsed / TAU_MS))));
+    // Pendant la frappe, les derniers pixels d'une ligne relançaient les
+    // mesures de la liste un pixel par image. Terminer la ligne à 320 px/s,
+    // avec un pas borné même si une image tarde. Les sauts demandés par la
+    // personne et le suivi au repos gardent leur amortissement.
+    const floor = live && following && !gliding && goal == null
+      ? Math.max(1, Math.min(6, elapsed * 0.32)) : 1;
+    exact = Math.min(to, exact + Math.max(floor, (to - exact) * (1 - Math.exp(-elapsed / TAU_MS))));
     write(exact);
     kick();
   }
@@ -432,7 +438,12 @@ export function attachReaderScroll(
       observer?.observe(box);
     }
   };
-  const rows = new MutationObserver(track);
+  const rows = new MutationObserver(records => {
+    // Le ResizeObserver suit déjà tout changement de taille dans une
+    // rangée. L'ajout d'un mot ne crée pas de conteneur à observer.
+    if (records.some(({target, addedNodes}) => addedNodes.length
+      && !(target instanceof Element && target.closest(ROW)))) track();
+  });
   observer?.observe(scroller);
   rows.observe(scroller, { childList: true, subtree: true });
   track();

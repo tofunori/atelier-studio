@@ -4,6 +4,7 @@ import {
   PencilIcon, SearchIcon, ShieldCheckIcon, ShrinkIcon, SquareTerminalIcon, type LucideIcon,
 } from "lucide-react";
 import { cx } from "../ui/internal";
+import { claimRingMotion } from "./activityMotion";
 import type { ToolOutcome } from "./toolVerdicts";
 
 export type ToolCat =
@@ -25,7 +26,7 @@ export function ToolStateGlyph({ outcome }: { outcome: ToolOutcome | "setback" |
   if (outcome === "running") {
     // anneau de progression : dessin propre à l'app, hors famille d'icônes
     return (
-      <svg className="tool-run-ring" width={12} height={12} viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      <svg ref={claimRingMotion} className="tool-run-ring" width={12} height={12} viewBox="0 0 16 16" fill="none" stroke="currentColor"
         strokeWidth={1.4} strokeLinecap="round" aria-hidden="true">
         <circle cx="8" cy="8" r="5.5" opacity=".28" /><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" />
       </svg>

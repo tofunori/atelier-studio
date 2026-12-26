@@ -2,8 +2,9 @@
 // depuis le dispatcher de Chat.tsx. Chaque composant est memoizable : état
 // (editing, plis) et callbacks restent dans Chat, passés en props.
 // Clés et classes inchangées : le streaming et l'ancrage ne bougent pas.
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type AnimationEvent, type ReactNode } from "react";
 import { activeTurnStatus, isQuietStatus } from "./activeTurnStatus";
+import { useStreamVisibility } from "./useStreamVisibility";
 import { useSmoothedStream } from "./useSmoothedStream";
 import { useLiveLabel, useLiveTailText } from "../../hooks/useThreadEvents";
 import { BookIcon, CheckIcon, ClockIcon, FileTextIcon, Undo2Icon } from "lucide-react";
@@ -337,17 +338,20 @@ export function StreamingText(p: { text: string; working: boolean; streamKey?: s
   // Le texte vient du canal live du store (la liste committed ne bouge pas
   // pendant le streaming) ; `p.text` sert de repli sans store.
   const liveText = useLiveTailText(p.threadId ?? null, "streaming", p.text);
-  const text = useSmoothedStream(liveText, p.working, p.streamKey);
-  return <StreamingMessage text={text} working={p.working} />;
+  const {visible, observe} = useStreamVisibility();
+  const text = useSmoothedStream(liveText, p.working, p.streamKey, visible || !p.working);
+  return <StreamingMessage text={text} working={p.working} visible={visible} observe={observe} />;
 }
 
 // Le canal live peut avancer plusieurs fois avant que le texte visible change.
 // Conserver alors la bulle, ses références et son Markdown.
-const StreamingMessage = memo(function StreamingMessage({ text, working }: { text: string; working: boolean }) {
+const StreamingMessage = memo(function StreamingMessage({ text, working, visible, observe }: {
+  text: string; working: boolean;
+} & ReturnType<typeof useStreamVisibility>) {
   const plugins = useMdPlugins();
   const kbCiteSources = useKbCiteSources(text);
   return (
-    <Message align="start" className="chat-message assistant-message" data-pictures="">
+    <Message ref={observe} align="start" className={cx("chat-message assistant-message", !visible && "no-stream-fade")} data-pictures="">
     <MessageContent className="msg-wrap">
       <Bubble variant="ghost" className="tw:w-full">
       <BubbleContent className="msg chat-md is-streaming tw:w-full">
@@ -582,12 +586,23 @@ const GRAIN_LAYERS: ReadonlyArray<{ name: string; xs: readonly number[]; y: numb
   { name: "slide", xs: [1, 1, 1], y: 10.5 },
 ];
 
+// tg-turn donne déjà la cadence du changement de geste. Son événement
+// prend le relais tous les deux battements, sans horloge JS ni rendu React.
+// Les points sortants restent dans leur dernière pose pendant le fondu.
+function onGrainTurn(event: AnimationEvent<SVGGElement>) {
+  if (event.animationName !== "tg-turn" || !(event.target instanceof Element)) return;
+  const previous = event.currentTarget.querySelector("[data-playing]");
+  if (previous === event.target) return;
+  previous?.removeAttribute("data-playing");
+  event.target.setAttribute("data-playing", "");
+}
+
 // Le groupe SVG masqué par CSS garde ses animations dans Chromium.
 // Ne monter les cinq couches que si elles ont quelque chose à montrer.
 export function GrainGlyph({ moving = true }: { moving?: boolean }) {
   return (
     <svg className="turn-activity-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      {moving && <g className="tg-moving">
+      {moving && <g className="tg-moving" onAnimationStart={onGrainTurn} onAnimationIteration={onGrainTurn}>
         {GRAIN_LAYERS.map((layer) => (
           <g key={layer.name} className={`tg-layer tg-${layer.name}`}>
             {layer.xs.map((x, i) => <circle key={i} className="tg-dot" cx={x} cy={layer.y} r="2.1" />)}

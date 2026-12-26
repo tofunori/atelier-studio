@@ -2,7 +2,7 @@
 // fichier:ligne, coloration hljs, blocs code (streaming ou non), Mermaid,
 // KaTeX, découpage en blocs mémoïsés + réparation du bloc de queue pendant
 // le streaming (MdBody/MdBlock).
-import { lazy, memo, Suspense, useContext, useMemo, type ReactNode } from "react";
+import { Fragment, lazy, memo, Suspense, useContext, useMemo, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { useLocalImage } from "../../hooks/useLocalImage";
 import { pictureName } from "../../lib/pictures";
@@ -625,22 +625,36 @@ export function normalizeMathFences(markdown: string): string {
 
 // Un seul paragraphe sans syntaxe Markdown, HTML, maths ni lien GFM.
 // Les marqueurs de liste et les quatre espaces d'un bloc de code sont exclus.
-const PLAIN_PROSE = /^ {0,3}\p{L}[\p{L}\p{M}\p{N} .,:;!?…'’«»-]*$/u;
+// La ponctuation française (y compris les espaces insécables), les
+// parenthèses et les pictogrammes ne nécessitent pas de reparcourir le
+// Markdown à chaque mot. Garder une liste positive, exclure www. plus bas.
+const PLAIN_PROSE = /^ {0,3}\p{L}[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d \u00a0\u202f.,:;!?…'’«»"“”()–—%°±−×≤≥-]*$/u;
+const wordSpace = (c: string) => c === " " || c === "\u00a0" || c === "\u202f";
 
 /** Le texte déjà lu tient dans un nœud. Les clés sont les positions dans
  * le paragraphe, pour conserver les mots animés quand la fenêtre avance. */
 const PlainParagraph = memo(function PlainParagraph({ text: block }: { text: string }) {
-  const text = block.trim();
+  // CommonMark retire les espaces ASCII autour du paragraphe, mais une
+  // espace insécable après le dernier mot fait partie du texte à copier.
+  const text = block.trimStart();
   const words: ReactNode[] = [];
   let end = text.length;
+  while (end && text[end - 1] === " ") end--;
+  const stop = end;
+  while (end && wordSpace(text[end - 1])) end--;
+  const trailing = text.slice(end, stop);
   for (let n = 0; end && n < FADE_WINDOW; n++) {
-    const start = text.lastIndexOf(" ", end - 1) + 1;
-    words.push(<span className="sw" key={start}>{text.slice(start, end)}</span>);
-    end = start;
-    while (end && text[end - 1] === " ") end--;
-    if (end < start) words.push(text.slice(end, start));
+    const after = end;
+    while (end && !wordSpace(text[end - 1])) end--;
+    const start = end;
+    const word = text.slice(start, after);
+    while (end && wordSpace(text[end - 1])) end--;
+    // Avec une clé sur le mot seul, React repositionne les espaces entre
+    // TOUS les mots dès que le premier sort de la fenêtre. Lier le blanc
+    // au mot qui le suit conserve les deux nœuds, y compris la sélection.
+    words.push(<Fragment key={start}>{text.slice(end, start)}<span className="sw">{word}</span></Fragment>);
   }
-  return <p>{text.slice(0, end)}{words.reverse()}</p>;
+  return <p>{text.slice(0, end)}{words.reverse()}{trailing}</p>;
 });
 
 const MdBlock = memo(

@@ -564,17 +564,20 @@ export function ChatTimeline(p: {
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const hostTop = host.getBoundingClientRect().top;
+      // Au bas du fil, la dernière marque gagne sans avoir à mesurer les
+      // anciennes bulles à chaque image du suivi automatique.
+      const height = host.clientHeight;
+      const atBottom = host.scrollHeight - height - host.scrollTop <= 32;
       const tops: Record<number, number> = {};
-      for (const entry of margeEntries) {
-        const row = document.getElementById(`message-${entry.index}`);
-        if (row) tops[entry.index] = row.getBoundingClientRect().top - hostTop;
+      if (!atBottom) {
+        const hostTop = host.getBoundingClientRect().top;
+        for (const entry of margeEntries) {
+          const row = document.getElementById(`message-${entry.index}`);
+          if (row) tops[entry.index] = row.getBoundingClientRect().top - hostTop;
+        }
       }
-      // ligne de lecture au tiers de la fenêtre (le bord haut désignait la
-      // question précédente pendant la lecture de la réponse) ; au bas du
-      // fil, la dernière entrée est active — le lecteur est à la fin.
-      const atBottom = host.scrollHeight - host.clientHeight - host.scrollTop <= 32;
-      setHereIndex(activeMargeIndex(margeEntries, tops, Math.max(8, host.clientHeight / 3), atBottom));
+      // Ligne de lecture au tiers de la fenêtre pendant la remontée du fil.
+      setHereIndex(activeMargeIndex(margeEntries, tops, Math.max(8, height / 3), atBottom));
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     schedule();

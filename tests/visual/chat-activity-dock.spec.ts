@@ -152,3 +152,32 @@ test('short action labels end before the fade, including accented final letters'
     }
   }
 });
+
+test('les trois grains passent la main sans animer les couches transparentes', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/#chatbench-livestream-attente');
+  const glyph = page.locator('.active-turn-tail .turn-activity-glyph');
+  await expect(glyph).toBeVisible();
+  const gestures = await glyph.evaluate(async el => {
+    // Avancer l'horloge CSS jusqu'au second geste puis au tour suivant.
+    // Ne pas attendre 16 secondes et ne pas simuler les événements.
+    const turns = el.getAnimations({subtree: true})
+      .filter(animation => 'animationName' in animation && animation.animationName === 'tg-turn');
+    const sample = async (ms: number) => {
+      for (const turn of turns) {
+        turn.pause();
+        turn.currentTime = ms;
+      }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return Array.from(el.querySelectorAll('.tg-dot'))
+        .filter(dot => getComputedStyle(dot).animationPlayState === 'running')
+        .map(dot => dot.parentElement!.classList[1]);
+    };
+    return [await sample(3600), await sample(6800), await sample(10000), await sample(13200), await sample(16400)];
+  });
+  expect(gestures).toEqual(['tg-bounce', 'tg-pulse', 'tg-gather', 'tg-slide', 'tg-wave']
+    .map(name => [name, name, name]));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(glyph.locator('.tg-moving')).toBeHidden();
+  await expect(glyph.locator('.tg-still')).toBeVisible();
+});
