@@ -16,7 +16,8 @@ use crate::durable;
 use crate::{iso_now, write_file_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// Un souvenir ne doit pas devenir un document : au-delà, la saisie est
@@ -103,9 +104,36 @@ pub struct ImportReport {
     pub forgotten: usize,
 }
 
+/// Version lue avant d'ouvrir la fiche. Une réaffectation de projet doit
+/// être détectée même quand les deux textes sont identiques.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpectedMemory<'a> {
+    pub project_root: &'a str,
+    pub text: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+fn stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok()?,
+        #[cfg(unix)]
+        inode: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+}
+
 #[derive(Debug)]
 pub struct MemoryStore {
     file_path: PathBuf,
+    observed: Option<FileStamp>,
     items: Vec<Memory>,
     /// Traces d'effacement : `source_id` Claude Science des souvenirs
     /// effacés un à un. Sans elles, l'import (qui ne reconnaît un souvenir
@@ -140,13 +168,16 @@ fn clean_text(text: &str) -> Result<String, String> {
 impl MemoryStore {
     pub fn open(file_path: impl Into<PathBuf>) -> Self {
         let file_path = file_path.into();
-        let forgotten = std::fs::read_to_string(forgotten_path(&file_path))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|id| !id.is_empty())
-            .collect();
+        // Prendre l'empreinte avant la lecture pour ne pas marquer comme
+        // déjà vue une version arrivée pendant le chargement.
+        let observed = stamp(&file_path);
+        let deleted = durable::load_with(&forgotten_path(&file_path), |bytes| {
+            serde_json::from_slice::<HashSet<String>>(bytes).map_err(|e| e.to_string())
+        });
+        let (forgotten, trace_error) = match deleted {
+            Ok(ids) => (ids.unwrap_or_default(), None),
+            Err(e) => (HashSet::new(), Some(e.to_string())),
+        };
         let loaded = durable::load_list(&file_path, |v| {
             serde_json::from_value::<Memory>(v.clone())
                 .ok()
@@ -158,9 +189,10 @@ impl MemoryStore {
         };
         Self {
             file_path,
+            observed,
             items: entries.items,
             kept: entries.kept,
-            load_error,
+            load_error: load_error.or(trace_error),
             forgotten,
         }
     }
@@ -175,19 +207,41 @@ impl MemoryStore {
         self.load_error.as_deref()
     }
 
-    /// Fichier illisible à l'ouverture : on le relit, au cas où il a été
-    /// réparé depuis (sans relancer l'app). Encore illisible : l'erreur reste,
-    /// et la copie de côté identique est réutilisée. Lisible : le magasin
-    /// repart de son contenu et accepte de nouveau les écritures.
+    /// Relire les réparations et les changements des autres fenêtres,
+    /// notamment avant de choisir les souvenirs à joindre à un message.
     pub fn refresh(&mut self) {
-        if self.load_error.is_some() {
+        if self.load_error.is_some() || self.observed != stamp(&self.file_path) {
             *self = Self::open(self.file_path.clone());
         }
     }
 
-    fn writable(&mut self) -> Result<(), String> {
-        self.refresh();
-        durable::writable(&self.load_error)
+    /// Tous les écrivains coopèrent sur un fichier stable distinct du JSON
+    /// remplacé. L'empreinte sert uniquement à accélérer les lectures.
+    fn begin_write(&mut self) -> Result<File, String> {
+        if let Some(dir) = self.file_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.file_path.with_extension("json.lock"))
+            .map_err(|e| e.to_string())?;
+        lock.lock().map_err(|e| e.to_string())?;
+        *self = Self::open(self.file_path.clone());
+        durable::writable(&self.load_error)?;
+        Ok(lock)
+    }
+
+    fn check(&self, id: &str, expected: ExpectedMemory<'_>) -> Result<(), String> {
+        match self.get(id) {
+            Some(m)
+                if m.is_active()
+                    && m.project_root == expected.project_root
+                    && m.text == expected.text => Ok(()),
+            _ => Err("memory_conflict".into()),
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&Memory> {
@@ -249,7 +303,7 @@ impl MemoryStore {
         text: &str,
         origin: MemoryOrigin,
     ) -> Result<Memory, String> {
-        self.writable()?;
+        let _lock = self.begin_write()?;
         let text = clean_text(text)?;
         let now = iso_now();
         let memory = Memory {
@@ -274,7 +328,20 @@ impl MemoryStore {
         text: &str,
         project_root: Option<&str>,
     ) -> Result<Memory, String> {
-        self.writable()?;
+        self.update_if_current(id, text, project_root, None)
+    }
+
+    pub fn update_if_current(
+        &mut self,
+        id: &str,
+        text: &str,
+        project_root: Option<&str>,
+        expected: Option<ExpectedMemory<'_>>,
+    ) -> Result<Memory, String> {
+        let _lock = self.begin_write()?;
+        if let Some(expected) = expected {
+            self.check(id, expected)?;
+        }
         let text = clean_text(text)?;
         let memory = self
             .items
@@ -303,11 +370,14 @@ impl MemoryStore {
         text: &str,
         origin: MemoryOrigin,
     ) -> Result<Memory, String> {
-        self.writable()?;
-        let root = self
+        let _lock = self.begin_write()?;
+        let old = self
             .get(old_id)
-            .map(|m| m.project_root.clone())
             .ok_or_else(|| "memory_unknown".to_string())?;
+        if !old.is_active() {
+            return Err("memory_conflict".into());
+        }
+        let root = old.project_root.clone();
         let text = clean_text(text)?;
         let now = iso_now();
         let memory = Memory {
@@ -332,11 +402,21 @@ impl MemoryStore {
     /// Efface des souvenirs. Un souvenir importé laisse une trace
     /// d'effacement (son `source_id`) : un nouvel import ne le recrée pas.
     pub fn remove(&mut self, ids: &[String]) -> Result<usize, String> {
+        let _lock = self.begin_write()?;
         self.remove_inner(ids, true)
     }
 
+    pub fn remove_if_current(
+        &mut self,
+        id: &str,
+        expected: ExpectedMemory<'_>,
+    ) -> Result<usize, String> {
+        let _lock = self.begin_write()?;
+        self.check(id, expected)?;
+        self.remove_inner(&[id.to_owned()], true)
+    }
+
     fn remove_inner(&mut self, ids: &[String], leave_trace: bool) -> Result<usize, String> {
-        self.writable()?;
         let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
         if leave_trace {
             let traces: Vec<String> = self
@@ -378,6 +458,7 @@ impl MemoryStore {
     /// souvenir faux : pas de trace d'effacement, un nouvel import les
     /// ramène — sauf ceux déjà effacés un à un, dont la trace reste.
     pub fn remove_imported(&mut self, source_project: Option<&str>) -> Result<usize, String> {
+        let _lock = self.begin_write()?;
         let ids: Vec<String> = self
             .items
             .iter()
@@ -411,9 +492,9 @@ impl MemoryStore {
     /// dans Atelier depuis (`edited`) n'est pas écrasé ; un souvenir effacé
     /// à la main (trace d'effacement) n'est pas recréé.
     pub fn import(&mut self, batch: Vec<ImportedMemory>) -> Result<ImportReport, String> {
-        self.writable()?;
+        let _lock = self.begin_write()?;
         let mut report = ImportReport::default();
-        let index: HashMap<String, usize> = self
+        let mut index: HashMap<String, usize> = self
             .items
             .iter()
             .enumerate()
@@ -445,6 +526,7 @@ impl MemoryStore {
                     report.updated += 1;
                 }
                 None => {
+                    index.insert(item.source_id.clone(), self.items.len());
                     self.items.push(Memory {
                         id: new_id(),
                         project_root: item.project_root,
@@ -543,10 +625,17 @@ impl MemoryStore {
             .collect()
     }
 
-    fn persist(&self) -> Result<(), String> {
-        durable::writable(&self.load_error)?;
-        let list = durable::with_kept(&self.items, &self.kept)?;
-        durable::save_json_compact(&self.file_path, &list).map_err(|e| e.to_string())
+    fn persist(&mut self) -> Result<(), String> {
+        let saved = durable::with_kept(&self.items, &self.kept).and_then(|list| {
+            durable::save_json_compact(&self.file_path, &list).map_err(|e| e.to_string())
+        });
+        if saved.is_ok() {
+            self.observed = stamp(&self.file_path);
+        } else {
+            // Une entrée refusée ne doit pas partir dans le prochain tour.
+            *self = Self::open(self.file_path.clone());
+        }
+        saved
     }
 }
 
@@ -618,6 +707,98 @@ mod tests {
             kind: "manual".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn deux_fenetres_conservent_les_ajouts_et_refusent_les_corrections_perimees() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("memories.json");
+        let mut a = MemoryStore::open(&path);
+        let mut b = MemoryStore::open(&path);
+        let item = a.add("A", "saison humide", manual()).unwrap();
+        let other = b.add("B", "saison sèche", manual()).unwrap();
+        let old = ExpectedMemory { project_root: "A", text: "saison humide" };
+        a.update_if_current(&item.id, old.text, Some("B"), Some(old)).unwrap();
+        assert!(a.get(&other.id).is_some());
+        assert_eq!(b.remove_if_current(&item.id, old).unwrap_err(), "memory_conflict");
+        assert_eq!(b.update_if_current(&item.id, "modifié", Some("A"), Some(old)).unwrap_err(), "memory_conflict");
+        assert_eq!(b.get(&item.id).unwrap().project_root, "B");
+        let moved = ExpectedMemory { project_root: "B", ..old };
+        b.update_if_current(&item.id, "texte changé", None, Some(moved)).unwrap();
+        assert_eq!(a.remove_if_current(&item.id, moved).unwrap_err(), "memory_conflict");
+        b.remove(&[item.id.clone()]).unwrap();
+        a.refresh();
+        assert!(a.get(&item.id).is_none());
+        assert!(a.get(&other.id).is_some());
+    }
+
+    #[test]
+    fn une_fiche_remplacee_ne_peut_plus_etre_modifiee_depuis_une_autre_fenetre() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("memories.json");
+        let mut a = MemoryStore::open(&path);
+        let original = a.add("A", "ancienne", manual()).unwrap();
+        let mut b = MemoryStore::open(&path);
+        let expected = ExpectedMemory {
+            project_root: &original.project_root,
+            text: &original.text,
+        };
+        let id = &original.id;
+        let current = a.supersede(id, "actuelle", manual()).unwrap();
+        assert_eq!(
+            b.update_if_current(id, "périmée", None, Some(expected)).unwrap_err(),
+            "memory_conflict"
+        );
+        assert_eq!(b.remove_if_current(id, expected).unwrap_err(), "memory_conflict");
+        assert_eq!(b.supersede(id, "autre", manual()).unwrap_err(), "memory_conflict");
+        let store = MemoryStore::open(&path);
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.list(&MemoryQuery::default()).0, vec![current]);
+    }
+
+    #[test]
+    fn des_ecritures_simultanees_sur_le_meme_fichier_conservent_chaque_ajout() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("memories.json");
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for n in 0..4 {
+                let mut store = MemoryStore::open(&path);
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    store.add("", &format!("fiche {n}"), manual()).unwrap();
+                });
+            }
+        });
+        assert_eq!(MemoryStore::open(path).len(), 4);
+    }
+
+    #[test]
+    fn une_ecriture_refusee_ne_reste_pas_en_memoire() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("memories.json");
+        let mut s = MemoryStore::open(&path);
+        let original = s.add("", "premier", manual()).unwrap();
+        std::fs::write(dir.path().join(durable::BACKUP_DIR), "indisponible").unwrap();
+        assert!(s.update(&original.id, "refusé", None).is_err());
+        assert_eq!(s.get(&original.id), Some(&original));
+        assert_eq!(MemoryStore::open(path).get(&original.id), Some(&original));
+    }
+
+    #[test]
+    fn des_traces_illisibles_bloquent_la_reimportation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("memories.json");
+        let mut s = MemoryStore::open(&path);
+        std::fs::write(forgotten_path(&path), r#"["a""#).unwrap();
+        assert!(s.import(vec![cs("a", "oublié", "")]).is_err());
+        assert!(s.is_empty());
+        std::fs::write(forgotten_path(&path), r#"["a"]"#).unwrap();
+        assert_eq!(s.import(vec![cs("a", "oublié", "")]).unwrap().forgotten, 1);
+        let batch = vec![cs("b", "ancien", ""), cs("b", "nouveau", "")];
+        assert_eq!(s.import(batch).unwrap().added, 1);
+        assert_eq!(s.len(), 1);
     }
 
     #[test]

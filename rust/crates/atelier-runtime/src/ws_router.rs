@@ -4087,6 +4087,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memories_reject_stale_edits_and_deletes_across_windows() {
+        let dir = tempdir().unwrap();
+        let a = state(dir.path());
+        let b = state(dir.path());
+        let send = |state: AppState, msg: Value| async move {
+            let answer = route_ws(&state, &msg.to_string()).await;
+            serde_json::from_str::<Value>(&answer[0]).unwrap()
+        };
+        let add = |text: &str| json!({"type":"memorySave","memory":{"projectRoot":"","text":text}});
+        let (first, other) = tokio::join!(
+            send(a.clone(), add("Premier")),
+            send(b.clone(), add("Autre")),
+        );
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(other["ok"], true, "{other}");
+        let id = &first["memory"]["id"];
+        let expected = json!({"projectRoot":null,"text":"Premier"});
+        let edit = json!({"type":"memorySave","requestId":"changer","expected":expected,
+            "memory":{"id":id,"text":"Nouveau","projectRoot":"dossier"}});
+        let ok = send(a.clone(), edit.clone()).await;
+        assert_eq!(ok["ok"], true, "{ok}");
+        for stale in [
+            edit,
+            json!({"type":"memoryDelete","ids":[id],"expected":expected}),
+            json!({"type":"memoryDelete","ids":[id],"expected":null}),
+            json!({"type":"memorySave","memory":{"id":id,"text":"incomplet"},"expected":{"text":"Nouveau"}}),
+            json!({"type":"memorySave","memory":{"text":"fausse création"},"expected":expected}),
+        ] {
+            let mut request = stale;
+            request["requestId"] = json!("conflit");
+            let error = send(b.clone(), request).await;
+            assert_eq!(error["requestId"], "conflit", "{error}");
+            assert_eq!(error["error"], "memory_conflict", "{error}");
+        }
+        let list = send(b.clone(), json!({"type":"memoryList"})).await;
+        assert_eq!(list["total"], 2);
+        assert!(list["items"].as_array().unwrap().contains(&ok["memory"]));
+        let deleted = send(b, json!({"type":"memoryDelete","ids":[id],
+            "expected":{"projectRoot":"dossier","text":"Nouveau"}})).await;
+        assert_eq!(deleted["removed"], 1);
+        let list = send(a, json!({"type":"memoryList"})).await;
+        assert_eq!(list["items"], json!([other["memory"]]));
+    }
+
+    #[tokio::test]
     async fn a_repaired_memories_file_is_accepted_without_restart() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("memories.json");
