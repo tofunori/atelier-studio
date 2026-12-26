@@ -12,9 +12,9 @@ use fs2::FileExt;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -104,11 +104,35 @@ fn outil_present() -> bool {
 
 /// Écrit le texte d'un PDF à sa place ; `false` : rien à en tirer.
 fn extraire(app: &Path, cle: &str, pdf: &Path) -> io::Result<bool> {
-    let vers = texte_de_pdfium(app, cle);
-    let en_cours = vers.with_extension("tmp");
-    fs::create_dir_all(app.join(TEXTES))?;
-    let (mut commande, _) = tool::command(Output::Text, pdf);
-    let mut enfant = commande.stdin(Stdio::null()).stderr(Stdio::null()).stdout(fs::File::create(&en_cours)?).spawn()?;
+    let (commande, _) = tool::command(Output::Text, pdf);
+    extraire_avec(app, cle, commande)
+}
+
+/// Le texte entier sera lu une fois pour l'index. Pour distinguer un scan
+/// vide d'un document lisible, s'arrêter au premier bloc qui le prouve.
+fn contient_du_texte(mut source: impl Read) -> io::Result<bool> {
+    let mut bloc = [0; 16 * 1024];
+    loop {
+        match source.read(&mut bloc) {
+            Ok(0) => return Ok(false),
+            Ok(n) if bloc[..n].iter().any(u8::is_ascii_alphanumeric) => return Ok(true),
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn extraire_avec(app: &Path, cle: &str, mut commande: Command) -> io::Result<bool> {
+    let dossier = app.join(TEXTES);
+    fs::create_dir_all(&dossier)?;
+    let mut en_cours = tempfile::Builder::new().prefix(".atelier-zotero-").tempfile_in(dossier)?;
+    let mut enfant = commande
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(en_cours.as_file().try_clone()?)
+        .spawn()?;
+    drop(commande);
     let debut = Instant::now();
     let fini = loop {
         match enfant.try_wait()? {
@@ -121,13 +145,15 @@ fn extraire(app: &Path, cle: &str, pdf: &Path) -> io::Result<bool> {
             }
         }
     };
-    let lisible = fini && fs::read(&en_cours)?.iter().any(|o| o.is_ascii_alphanumeric());
-    if lisible {
-        fs::rename(&en_cours, vers)?;
-    } else {
-        fs::remove_file(&en_cours)?;
+    if !fini {
+        return Ok(false);
     }
-    Ok(lisible)
+    en_cours.rewind()?;
+    if !contient_du_texte(en_cours.as_file())? {
+        return Ok(false);
+    }
+    en_cours.persist(texte_de_pdfium(app, cle)).map_err(|e| e.error)?;
+    Ok(true)
 }
 
 /// Où en est l'index : `done` PDF lus sur `total`.
@@ -381,5 +407,45 @@ impl Fond {
         // Ne pas empiler une copie de chaque bibliothèque à chaque notification.
         *self.attente.lock().unwrap_or_else(|e| e.into_inner()) = Some(biblio.clone());
         let _ = self.reveil.try_send(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_sonde_sarrete_au_premier_bloc_lisible() {
+        let mut texte = vec![b' '; 4 * 1024 * 1024];
+        assert!(!contient_du_texte(&texte[..]).unwrap());
+        *texte.last_mut().unwrap() = b'8';
+        assert!(contient_du_texte(&texte[..]).unwrap());
+        texte[0] = b'a';
+        let mut source = io::Cursor::new(texte);
+        assert!(contient_du_texte(&mut source).unwrap());
+        assert!(source.position() <= 16 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publication_uniquement_apres_extraction_valide_sans_toucher_au_tmp_existant() {
+        let dir = tempfile::tempdir().unwrap();
+        let texte = texte_de_pdfium(dir.path(), "ABCD1234");
+        let tiers = texte.with_extension("tmp");
+        fs::create_dir_all(dir.path().join(TEXTES)).unwrap();
+        fs::write(&tiers, "un autre logiciel").unwrap();
+        fs::write(&texte, "ancienne version").unwrap();
+        let lancer = |script: &str| {
+            let mut commande = Command::new("sh");
+            commande.args(["-c", script]);
+            extraire_avec(dir.path(), "ABCD1234", commande).unwrap()
+        };
+        assert!(!lancer("printf incomplet; exit 1"));
+        assert!(!lancer("printf '   '"));
+        assert_eq!(fs::read_to_string(&texte).unwrap(), "ancienne version");
+        assert!(lancer("printf nouveau"));
+        assert_eq!(fs::read_to_string(&texte).unwrap(), "nouveau");
+        assert_eq!(fs::read_to_string(&tiers).unwrap(), "un autre logiciel");
+        assert_eq!(fs::read_dir(dir.path().join(TEXTES)).unwrap().count(), 2);
     }
 }
