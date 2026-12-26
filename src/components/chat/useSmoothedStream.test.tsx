@@ -5,7 +5,107 @@
 import { describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { publishStreamHandoff, StreamHandoffs, streamTickTimer, takeStreamHandoff, useSmoothedStream } from "./useSmoothedStream";
+import { publishStreamHandoff, StreamHandoffs, streamTickTimer, takeStreamHandoff, useSmoothedAnswer, useSmoothedStream } from "./useSmoothedStream";
+import { ThreadEventStoreContext } from "../../hooks/useThreadEvents";
+import { createThreadEventStore } from "../../lib/threadEventStore";
+
+describe("arrivées du canal vivant", () => {
+  const events = (text: string) => [{ kind: "streaming" as const, text, ts: 1 }];
+  const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+
+  it.each([[3, 25], [20, 1]])("à %i arrivées/s, le débit visible reste celui du moteur seul", (hz, words) => {
+    vi.useFakeTimers();
+    const first = "Un ";
+    const store = createThreadEventStore({ fil: events(first) });
+    const handoffs = new Map<string, number>();
+    const updates = vi.fn();
+    const live = renderHook(() => {
+      const result = useSmoothedAnswer("fil", first, true, "fil");
+      updates(result);
+      return result;
+    }, { wrapper: ({children}) => <ThreadEventStoreContext.Provider value={store}>
+      <StreamHandoffs.Provider value={handoffs}>{children}</StreamHandoffs.Provider>
+    </ThreadEventStoreContext.Provider> });
+    const reference = renderHook(({text}) => useSmoothedStream(text, true, "témoin"), {initialProps: {text: first}});
+    try {
+      let text = first;
+      for (let i = 0; i < hz; i++) {
+        const before = updates.mock.calls.length;
+        text += "mot ".repeat(words);
+        act(() => store.update({ fil: events(text) }));
+        expect(updates).toHaveBeenCalledTimes(before);
+        reference.rerender({text});
+        let left = Math.floor(1000 / hz);
+        while (left > 0) {
+          const delta = Math.min(left, 10);
+          advance(delta);
+          left -= delta;
+          expect(live.result.current).toBe(reference.result.current);
+        }
+      }
+      advance(2000);
+      expect(live.result.current).toBe(text);
+      expect(handoffs.get("fil")).toBe(text.length);
+      act(() => store.update({ fil: [{ kind: "text", text }] }));
+      live.rerender();
+      expect(live.result.current).toBe(text);
+      expect(handoffs.get("fil")).toBe(text.length);
+    } finally {
+      live.unmount();
+      reference.unmount();
+      takeStreamHandoff("témoin");
+      vi.useRealTimers();
+    }
+  });
+
+  it("garde les corrections, les lots hors champ et le retour au direct en mouvement réduit", () => {
+    vi.useFakeTimers();
+    let reduce = false;
+    vi.stubGlobal("matchMedia", () => ({ get matches() { return reduce; } }));
+    const store = createThreadEventStore({ fil: events("Début") });
+    const write = (text: string) => act(() => store.update({ fil: events(text) }));
+    const view = renderHook(({visible}) => useSmoothedAnswer("fil", "Début", true, "direct-fil", visible), {
+      initialProps: { visible: true },
+      wrapper: ({children}) => <StrictMode><ThreadEventStoreContext.Provider value={store}>
+        {children}
+      </ThreadEventStoreContext.Provider></StrictMode>,
+    });
+    try {
+      advance(100);
+      expect(view.result.current).toBe("Début");
+      write("Autre");
+      expect(view.result.current).toBe("Autre");
+      write("Ici");
+      expect(view.result.current).toBe("Ici");
+      view.rerender({visible: false});
+      write("Ici, un ");
+      advance(200);
+      write("Ici, un second mot");
+      advance(49);
+      expect(view.result.current).toBe("Ici");
+      advance(1);
+      expect(view.result.current).toBe("Ici, un second mot");
+      write("Ici, un second mot 🐋");
+      reduce = true;
+      view.rerender({visible: true});
+      expect(view.result.current).toBe("Ici, un second mot 🐋");
+      write("Puis la suite, en direct.");
+      expect(view.result.current).toBe("Puis la suite, en direct.");
+      expect(vi.getTimerCount()).toBe(0);
+      view.rerender({visible: false});
+      write("Puis la suite, en direct. Encore.");
+      expect(vi.getTimerCount()).toBe(1);
+      view.unmount();
+      write("Après démontage");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      view.unmount();
+      takeStreamHandoff("direct-fil");
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("useSmoothedStream — typewriter du flux", () => {
   it("les deltas alimentent la même boucle, y compris lors de la finition", () => {

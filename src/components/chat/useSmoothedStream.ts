@@ -1,6 +1,7 @@
 // Typewriter du streaming : moteur pur de débit + hook React.
 // Partagé par la réponse (turns.tsx) et la pensée (ActivityBatch.tsx).
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type LiveAnswer, useLiveAnswer } from "../../hooks/useThreadEvents";
 import { prefersReducedMotion } from "../../lib/motion";
 
 /** Moteur pur du typewriter (2026-08-24) : révélation à DÉBIT CONSTANT
@@ -188,14 +189,15 @@ function splitsPair(text: string, end: number): boolean {
  * (voir paceStep). Fin de tour : finition progressive. Au montage, le texte déjà
  * présent s'affiche sans replay (reprise de fil). Sous
  * prefers-reduced-motion, aucun typewriter : le texte brut passe tel quel. */
-export function useSmoothedStream(text: string, working: boolean, handoffKey?: string, visible = true): string {
+function useStreamClock(
+  text: string, working: boolean, handoffKey: string | undefined, visible: boolean, live: LiveAnswer | null,
+) {
   const handoffs = useContext(StreamHandoffs);
   // La préférence ne concerne que la frappe visible. Hors champ, regrouper
   // toujours les deltas, même si le réglage change au milieu d'un lot.
   const mode = !visible ? "hidden" : prefersReducedMotion() ? "direct" : "paced";
-  const previousMode = useRef(mode);
-  const pace = useRef<StreamPace | null>(null);
-  if (pace.current == null) {
+  const [previousMode, setPreviousMode] = useState(mode);
+  const [published, setPublished] = useState(() => {
     // Bulle de réponse (elle seule porte une clé de relais) : queue bornée
     // (reprise) ou début (tour frais). La pensée vivante, SANS clé, garde le
     // montage sans replay — elle se démonte/remonte au passage par les outils
@@ -205,65 +207,32 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
     // Read without consuming during render: StrictMode can render twice,
     // and virtualization can remount a live row with the same identity.
     const previous = handoffKey != null ? handoffs.get(handoffKey) : undefined;
-    pace.current = newStreamPace(
-      previous != null ? Math.min(previous, text.length) : shownAtOnce(text, working, handoffKey));
-  }
-  const target = useRef(text);
+    const full = live?.read() ?? text;
+    return previous != null ? Math.min(previous, full.length) : shownAtOnce(full, working, handoffKey);
+  });
+  const pace = useRef<StreamPace | null>(null);
+  if (pace.current == null) pace.current = newStreamPace(published);
+  const target = useRef("");
   const active = useRef(working);
-  active.current = working;
   const frame = useRef<number | null>(null);
-  const [published, setPublished] = useState(pace.current.revealed);
   const lastPublishAt = useRef<number | null>(null);
-  // pas révélé mais pas encore publié (limite de cadence) : la boucle rAF
-  // continue jusqu'à la publication, sans attendre le prochain delta
+  // Un pas déjà révélé attend son échéance de publication. La minuterie
+  // continue jusque-là, sans attendre le prochain delta.
   const pendingPublish = useRef(false);
-  target.current = text;
 
-  // Ouverte en pleine réponse, une conversation reçoit d'abord les derniers
-  // mots, puis tout ce qui les précède : ce texte réécrit n'est pas une arrivée
-  // à taper. Avant l'affichage, pour qu'il ne rétrécisse pas le temps d'une image.
-  const seen = useRef(text);
-  const leavingDirect = mode === "hidden" && previousMode.current === "direct";
-  useLayoutEffect(() => {
-    const previous = seen.current;
-    seen.current = text;
-    if (leavingDirect) {
-      // En mode direct, aucun tick n'a publié la longueur déjà affichée.
-      // Garder celle-ci jusqu'au premier lot, sans faire rétrécir la bulle.
-      const length = Math.min(previous.length, text.length);
-      pace.current!.revealed = length;
-      setPublished(length);
-    }
-    if (mode !== "paced" || !working || text.startsWith(previous)) return;
-    const p = pace.current!;
-    p.revealed = Math.max(p.revealed, shownAtOnce(text, working, handoffKey));
-    p.lastLen = text.length;
-    setPublished(p.revealed);
-  }, [text, working, handoffKey, mode, leavingDirect]);
-
-  useLayoutEffect(() => {
-    if (mode !== "paced") {
-      // Une réponse terminée hors champ se relit entière, sans relais périmé.
-      if (handoffKey != null) handoffs.delete(handoffKey);
-      pendingPublish.current = false;
-      lastPublishAt.current = null;
-    } else if (previousMode.current !== "paced") {
-      // Au retour le texte reçu est déjà là avant la première peinture.
-      // Seuls les nouveaux deltas se taperont.
-      pace.current = newStreamPace(target.current.length);
-      setPublished(target.current.length);
-    }
-    previousMode.current = mode;
-    return () => {
-      if (frame.current != null) { streamTickTimer.cancel(frame.current); frame.current = null; }
-    };
+  useLayoutEffect(() => () => {
+    if (frame.current != null) { streamTickTimer.cancel(frame.current); frame.current = null; }
   }, [mode, handoffKey, handoffs]);
 
-  useEffect(() => {
+  // Les fragments alimentent directement l'horloge. Seul le préfixe publié
+  // est lu par React, même quand un lot contient plusieurs arrivées.
+  const receive = useCallback((full: string) => {
+    const previous = target.current;
+    target.current = full;
     if (mode === "direct") return;
     const p = pace.current!;
     if (mode === "hidden") {
-      if (frame.current == null && p.revealed !== text.length) {
+      if (frame.current == null && p.revealed !== full.length) {
         frame.current = streamTickTimer.schedule(() => {
           frame.current = null;
           p.revealed = target.current.length;
@@ -272,18 +241,26 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
       }
       return;
     }
+    // Au rattrapage d'un historique, les derniers mots précèdent parfois le
+    // début de la réponse. Ce texte réécrit n'est pas une arrivée à taper.
+    if (working && !full.startsWith(previous)) {
+      p.revealed = Math.max(p.revealed, shownAtOnce(full, working, handoffKey));
+      p.lastLen = full.length;
+      setPublished(p.revealed);
+    }
     // Un snapshot corrigé peut raccourcir la cible entre deux publications.
     // Le moteur l'a alors déjà atteinte et n'aura aucun pas pour la publier.
-    if (p.revealed >= text.length) {
-      p.revealed = text.length;
+    if (p.revealed >= full.length) {
+      p.revealed = full.length;
       p.fractional = 0;
-      setPublished(text.length);
+      setPublished(full.length);
       if (handoffKey != null) {
-        if (working) publishStreamHandoff(handoffKey, text.length, handoffs);
+        if (working) publishStreamHandoff(handoffKey, full.length, handoffs);
         else handoffs.delete(handoffKey);
       }
     }
-    if (working) paceGrowth(p, text.length, performance.now());
+    if (working) paceGrowth(p, full.length, performance.now());
+    if (frame.current != null || p.revealed >= full.length) return;
     const tick = () => {
       const time = performance.now();
       frame.current = null;
@@ -309,16 +286,70 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
         handoffs.delete(handoffKey);
       }
     };
-    if (frame.current == null && p.revealed < target.current.length) {
-      // Une pause réseau n'est pas du temps de frappe à rattraper d'un coup.
-      p.lastTickAt = performance.now();
-      frame.current = streamTickTimer.schedule(tick);
-    }
-  }, [text, working, mode, handoffKey, handoffs]);
+    // Une pause réseau n'est pas du temps de frappe à rattraper d'un coup.
+    p.lastTickAt = performance.now();
+    frame.current = streamTickTimer.schedule(tick);
+  }, [working, mode, handoffKey, handoffs]);
 
-  if (mode === "direct" || (mode === "paced" && previousMode.current !== "paced")) return text;
-  const end = Math.min(leavingDirect ? seen.current.length : published, text.length);
+  useLayoutEffect(() => {
+    active.current = working;
+    const full = live?.read() ?? text;
+    if (mode === "hidden" && previousMode === "direct") {
+      // Le mode direct n'a pas publié de longueur. Conserver la dernière
+      // valeur affichée jusqu'au premier lot hors champ.
+      const length = Math.min(target.current.length, full.length);
+      pace.current!.revealed = length;
+      setPublished(length);
+    }
+    if (mode !== "paced") {
+      // Une réponse terminée hors champ se relit entière, sans relais périmé.
+      if (handoffKey != null) handoffs.delete(handoffKey);
+      pendingPublish.current = false;
+      lastPublishAt.current = null;
+    } else if (previousMode !== "paced") {
+      // Au retour le texte reçu est déjà là avant la première peinture.
+      // Seuls les nouveaux deltas se taperont.
+      pace.current = newStreamPace(full.length);
+      setPublished(full.length);
+    }
+    if (mode !== previousMode) setPreviousMode(mode);
+    receive(full);
+  }, [text, working, mode, previousMode, handoffKey, handoffs, live, receive]);
+
+  const immediate = mode === "direct" || (mode === "paced" && previousMode !== "paced");
+  return { receive, limit: immediate ? Infinity : published };
+}
+
+function prefix(full: string, limit: number) {
+  if (limit >= full.length) return full;
   // Le montage d'une longue réponse et le relais entre bulles s'expriment
   // aussi en unités UTF-16. Ne jamais montrer la moitié d'un caractère.
-  return text.slice(0, splitsPair(text, end) ? end - 1 : end);
+  return full.slice(0, splitsPair(full, limit) ? limit - 1 : limit);
+}
+
+/** Les pensées et les réponses terminées reçoivent leur texte en prop. */
+export function useSmoothedStream(text: string, working: boolean, handoffKey?: string, visible = true): string {
+  const { limit } = useStreamClock(text, working, handoffKey, visible, null);
+  return prefix(text, limit);
+}
+
+/** Un ajout au-delà du préfixe publié alimente le moteur sans changer
+ * l'instantané de React. Une correction du préfixe reste immédiate. */
+export function useSmoothedAnswer(
+  threadId: string | null, text: string, working: boolean, handoffKey?: string, visible = true,
+): string {
+  const live = useLiveAnswer(threadId, text);
+  const { receive, limit } = useStreamClock(text, working, handoffKey, visible, live);
+  const subscribe = useCallback((notify: () => void) => {
+    if (!live) return () => {};
+    return live.subscribe(full => {
+      receive(full);
+      notify();
+    });
+  }, [live, receive]);
+  const snapshot = () => {
+    const full = live?.read() ?? text;
+    return visible && prefersReducedMotion() ? full : prefix(full, limit);
+  };
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

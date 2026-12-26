@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ThreadEventStore } from "../lib/threadEventStore";
 
 /** La timeline lit l'instantané COMMITTED : un delta de streaming qui ne fait
@@ -19,8 +19,42 @@ export function useHomeThreadEvents(store: ThreadEventStore, visible: boolean) {
  * bulles vivantes retombent sur le texte de leur événement. */
 export const ThreadEventStoreContext = createContext<ThreadEventStore | null>(null);
 
+/** La frappe et la ligne de statut ont leur propre cadence de publication.
+ * Leur donner accès aux arrivées sans abonner le rendu au texte brut. */
+export type LiveAnswer = {
+  read: () => string;
+  subscribe: (notify: (text: string) => void) => () => void;
+};
+
+export function useLiveAnswer(threadId: string | null, fallback: string): LiveAnswer | null {
+  const store = useContext(ThreadEventStoreContext);
+  return useMemo<LiveAnswer | null>(() => {
+    if (!store || threadId == null) return null;
+    const current = () => store.liveText(threadId, "streaming");
+    // Au remplacement par le texte final, la dernière notification arrive
+    // avant le démontage. Ne jamais revenir au premier fragment du fil.
+    let last = current() ?? fallback;
+    return {
+      read: () => current() ?? last,
+      subscribe(notify) {
+        let seen = last;
+        const changed = () => {
+          const text = current();
+          if (text == null || text === seen) return;
+          seen = text;
+          last = text;
+          notify(text);
+        };
+        const stop = store.subscribeLive(threadId, changed);
+        changed();
+        return stop;
+      },
+    };
+  }, [store, threadId, fallback]);
+}
+
 /** Texte courant d'une bulle vivante (streaming / pensée), abonné au canal
- * live du fil : c'est la SEULE chose qui se re-rend à chaque delta. `index`
+ * live du fil : chaque nouvelle valeur provoque un rendu. `index`
  * désigne la bulle quand le fil peut en porter plusieurs. Sans store, sans fil
  * ou sans cette bulle : `fallback`.
  *

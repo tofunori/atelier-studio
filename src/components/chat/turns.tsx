@@ -5,8 +5,8 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type AnimationEvent, type ReactNode } from "react";
 import { activeTurnStatus, isQuietStatus } from "./activeTurnStatus";
 import { useStreamVisibility } from "./useStreamVisibility";
-import { useSmoothedStream } from "./useSmoothedStream";
-import { useLiveLabel, useLiveTailText } from "../../hooks/useThreadEvents";
+import { useSmoothedAnswer, useSmoothedStream } from "./useSmoothedStream";
+import { useLiveAnswer, useLiveLabel } from "../../hooks/useThreadEvents";
 import { BookIcon, CheckIcon, ClockIcon, FileTextIcon, Undo2Icon } from "lucide-react";
 import type { AgentEvent, ChatFileRef } from "../../lib/ws";
 import type { ChatTurnViewModel, ToolAction } from "../../lib/chat/turnViewModel";
@@ -337,14 +337,13 @@ function useKbCiteSources(text: string) {
 export function StreamingText(p: { text: string; working: boolean; streamKey?: string; threadId?: string | null }) {
   // Le texte vient du canal live du store (la liste committed ne bouge pas
   // pendant le streaming) ; `p.text` sert de repli sans store.
-  const liveText = useLiveTailText(p.threadId ?? null, "streaming", p.text);
   const {visible, observe} = useStreamVisibility();
-  const text = useSmoothedStream(liveText, p.working, p.streamKey, visible || !p.working);
+  const text = useSmoothedAnswer(p.threadId ?? null, p.text, p.working, p.streamKey, visible || !p.working);
   return <StreamingMessage text={text} working={p.working} visible={visible} observe={observe} />;
 }
 
-// Le canal live peut avancer plusieurs fois avant que le texte visible change.
-// Conserver alors la bulle, ses références et son Markdown.
+// Conserver la bulle, ses références et son Markdown si le parent change
+// avant la prochaine publication.
 const StreamingMessage = memo(function StreamingMessage({ text, working, visible, observe }: {
   text: string; working: boolean;
 } & ReturnType<typeof useStreamVisibility>) {
@@ -541,9 +540,8 @@ export function ActiveTurnTail(p: {
   const fallbackSince = useRef(Date.now());
   const status = activeTurnStatus(p.turn, p.events);
   const last = p.events[p.events.length - 1];
-  const written = useLiveTailText(p.underText ? p.threadId ?? null : null, "streaming",
-    last?.kind === "streaming" || last?.kind === "text" ? last.text : "");
-  const still = useStill(p.underText ? written : null);
+  const written = last?.kind === "streaming" || last?.kind === "text" ? last.text : "";
+  const still = useStill(p.threadId ?? null, p.underText ? written : null);
   // Cette ligne n'est seule que si les outils et les agents en cours ont leur
   // rangée plus haut : les redire faisait lire deux fois la même commande.
   const told = p.turn.lifecycle != null && p.turn.lifecycle.runningTools.length + p.turn.lifecycle.runningAgents.length > 0;
@@ -563,14 +561,51 @@ export function ActiveTurnTail(p: {
 const STILL_MS = 800;
 
 /** Le texte surveillé n'a pas bougé depuis un moment ; `null` : rien à attendre. */
-function useStill(text: string | null): boolean {
-  const [settled, setSettled] = useState<string | null>(null);
-  useEffect(() => {
-    if (text == null) return;
-    const timer = setTimeout(() => setSettled(text), STILL_MS);
-    return () => clearTimeout(timer);
-  }, [text]);
-  return text == null || settled === text;
+function useStill(threadId: string | null, text: string | null): boolean {
+  const live = useLiveAnswer(text == null ? null : threadId, text ?? "");
+  const [settled, setSettled] = useState(false);
+  const showing = useRef(false);
+  const last = useRef<{ threadId: string | null; text: string; at: number } | null>(null);
+  useLayoutEffect(() => {
+    if (text == null) {
+      last.current = null;
+      return;
+    }
+    // L'arrivée d'un mot déplace l'échéance, sans reconstruire le statut
+    // déjà silencieux ni réarmer une minuterie à chaque fragment.
+    let timer: number | null = null;
+    const show = (next: boolean) => {
+      if (showing.current === next) return;
+      showing.current = next;
+      setSettled(next);
+    };
+    const check = () => {
+      if (!last.current) return;
+      const remaining = STILL_MS - (performance.now() - last.current.at);
+      if (remaining > 0) {
+        timer = window.setTimeout(check, Math.ceil(remaining));
+        return;
+      }
+      timer = null;
+      show(true);
+    };
+    const observe = (value: string) => {
+      // Le texte définitif peut remplacer le flux pendant cette attente.
+      // Conserver l'échéance si les mots affichés sont les mêmes.
+      if (!last.current || last.current.threadId !== threadId || last.current.text !== value) {
+        last.current = { threadId, text: value, at: performance.now() };
+        show(false);
+      }
+      if (timer == null) check();
+    };
+    observe(live?.read() ?? text);
+    const stop = live?.subscribe(observe);
+    return () => {
+      stop?.();
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [threadId, text, live]);
+  return text == null || settled;
 }
 
 /** Trois grains en enchaînement (choix de Thierry, 2026-11-16 ; maquette
