@@ -676,15 +676,27 @@ async fn compile_document(root: &Path, force: bool) -> Value {
                 String::from_utf8_lossy(&stdout),
                 String::from_utf8_lossy(&stderr)
             );
-            let ok = status.success() && pdf.is_file();
+            // Une sortie 0 ne garantit pas que le PDF a fini d'être écrit.
+            // Ne pas publier un fragment ni jeter la dernière copie lisible.
+            let ok = status.success() && {
+                let output = pdf.clone();
+                matches!(
+                    tokio::task::spawn_blocking(move || tex_outputs::pdf_complet(&output)).await,
+                    Ok(Ok(true))
+                )
+            };
             if ok {
                 prewarm_synctex(pdf.clone());
             }
             let issues = read_issues(root, &log, latexmk, !ok).await;
-            json!({"ok": ok, "pdf": if ok {json!(pdf.to_string_lossy())} else {Value::Null},
+            let mut result = json!({"ok": ok, "pdf": if ok {json!(pdf.to_string_lossy())} else {Value::Null},
                 "root": root.to_string_lossy(), "log": log,
                 "issues": issues.iter().map(issue_json).collect::<Vec<_>>(),
-                "error": errors_text(&issues)})
+                "error": errors_text(&issues)});
+            if status.success() && !ok {
+                signaler_recuperation(&mut result, "Compilation terminée sans PDF complet et lisible.");
+            }
+            result
         }
         Ok(Err(error)) => json!({"ok": false, "error": error.to_string()}),
         Err(_) => {

@@ -2618,7 +2618,7 @@ fn synctex_edit_opens_the_project_file_when_the_pdf_sits_in_a_subfolder() {
 /// Archive au format des releases tectonic : une seule entrée `tectonic`.
 fn fake_tectonic_archive() -> Vec<u8> {
     // Faux tectonic : note ses arguments et écrit un PDF.
-    let script = b"#!/bin/sh\necho \"$@\" > tectonic-args.txt\necho '%PDF-1.4' > main.pdf\n";
+    let script = b"#!/bin/sh\necho \"$@\" > tectonic-args.txt\necho '%PDF-1.4' > main.pdf\necho '%%EOF' >> main.pdf\n";
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     {
         let mut builder = tar::Builder::new(&mut gz);
@@ -2732,10 +2732,40 @@ fn fake_latexmk(bin: &std::path::Path) {
            printf \"$log\" > main.log; printf \"$log\"\n\
            echo 'Transcript written on main.log.'; exit 12\n\
          fi\n\
-         printf '%%PDF-1.4' > main.pdf\n",
+         echo '%PDF-1.4' > main.pdf\n\
+         if [ ! -e truncated ]; then echo '%%EOF' >> main.pdf; fi\n",
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn un_succes_du_compilateur_ne_valide_pas_un_pdf_tronque() {
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let Some(path) = path_without_tex(&bin) else {
+        return;
+    };
+    fake_latexmk(&bin);
+    let srv = start_server_with(&[("PATH", path)]);
+    fs::write(srv.root.join("main.tex"), "\\documentclass{article}\n").unwrap();
+    let original = b"%PDF-1.7\nancienne edition\n%%EOF\n";
+    fs::write(srv.root.join("main.pdf"), original).unwrap();
+    fs::write(srv.root.join("main.synctex.gz"), b"reperes").unwrap();
+    fs::write(srv.root.join("truncated"), "").unwrap();
+    let (st, body) = http(srv.port, "POST", "/compile", Some(r#"{"path":"main.tex"}"#));
+    assert_eq!(st, 200, "{body}");
+    let got: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(got["ok"], false, "{body}");
+    assert!(got["pdf"].is_null(), "{body}");
+    assert_ne!(got["stale"], true, "{body}");
+    assert!(got["error"].as_str().unwrap().contains("sans PDF complet"), "{body}");
+    let diagnostic = got["issues"].as_array().unwrap().last().unwrap();
+    let (_, dir) = diagnostic["message"].as_str().unwrap().split_once("conservée dans ").unwrap();
+    let dir = std::path::Path::new(dir);
+    assert_eq!(fs::read(dir.join("main.pdf")).unwrap(), original);
+    assert_eq!(fs::read(dir.join("main.synctex.gz")).unwrap(), b"reperes");
 }
 
 #[cfg(unix)]

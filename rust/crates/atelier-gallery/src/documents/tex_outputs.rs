@@ -48,7 +48,7 @@ fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
 
 /// Détection des troncatures évidentes d'une sortie TeX, et non validation
 /// du PDF. Ne lire que les deux extrémités, même pour une thèse volumineuse.
-fn pdf_complet(path: &Path) -> io::Result<bool> {
+pub(super) fn pdf_complet(path: &Path) -> io::Result<bool> {
     let Some(meta) = stamp(path)? else {
         return Ok(false);
     };
