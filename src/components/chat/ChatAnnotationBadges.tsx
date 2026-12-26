@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { findTextRanges } from "../../lib/markRanges";
+import { createTextRangeFinder } from "../../lib/markRanges";
 import type { Mark } from "../../lib/annotations";
 import { t } from "../../lib/i18n";
 import { RowButton } from "../ui";
@@ -17,7 +17,8 @@ export function ChatAnnotationBadges({ hostRef, marks, revision, onOpen }: {
   const [badges, setBadges] = useState<Badge[]>([]);
   useLayoutEffect(() => {
     const host = hostRef.current?.querySelector<HTMLDivElement>(".messages") ?? hostRef.current;
-    if (!host || !marks.length) { setBadges([]); return; }
+    const notes = marks.filter(mark => !mark.color);
+    if (!host || !notes.length) { setBadges(previous => previous.length ? [] : previous); return; }
     let frame = 0;
     const observed = new Set<HTMLElement>();
     const schedule = () => { if (!frame) frame = requestAnimationFrame(compute); };
@@ -27,8 +28,9 @@ export function ChatAnnotationBadges({ hostRef, marks, revision, onOpen }: {
       frame = 0;
       const next: Badge[] = [];
       const rows = new Set<HTMLElement>();
-      marks.filter(mark => !mark.color).forEach((mark, i) => {
-        const ranges = findTextRanges(host!, mark.text);
+      const find = createTextRangeFinder(host!);
+      notes.forEach((mark, i) => {
+        const ranges = find(mark.text);
         const range = ranges[ranges.length - 1];
         if (!range) return;
         const end = range.endContainer;

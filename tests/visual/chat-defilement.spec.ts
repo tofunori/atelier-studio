@@ -386,3 +386,50 @@ test("une source tient sur une ligne, même avec un tiret dans son domaine", asy
   const domaine = pastilles.first().locator(".source-chip-domain");
   expect(await domaine.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
+
+test("relire le début du fil arrête le fondu hors champ et le retour retrouve toute la réponse", async ({ page }) => {
+  await commencer(page, { tours: 8 });
+  await ecrire(page, { mots: 36, cadence: 12 });
+  const live = messages(page).locator(".assistant-message .is-streaming");
+  await expect(live).toContainText("Paragraphe-1");
+  await versLeHaut(page, 1500);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(1);
+  await ecrire(page, { mots: 165, paquet: 5, cadence: 14 });
+  await ecrire(page, { mots: 1, prefixe: "DernierRelevé " });
+  await expect(live).toContainText("DernierRelevé");
+  const received = await live.textContent();
+  expect(await live.evaluate(el => el.getAnimations({ subtree: true })
+    .filter(animation => "animationName" in animation && animation.animationName === "word-in").length)).toBe(0);
+  expect(await reste(page)).toBeGreaterThan(500);
+  await revenirEnBas(page);
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(0);
+  expect(await live.textContent()).toBe(received);
+  await page.evaluate(() => window.__essai.finir());
+  await expect(live).toHaveCount(0);
+  await expect(messages(page).locator(".assistant-message .chat-md").last()).toContainText("DernierRelevé");
+});
+
+test("la saisie garde une ligne stable, grandit avec la consigne et redescend après effacement", async ({ page }) => {
+  await commencer(page);
+  const field = page.locator(".composer .ta-wrap textarea").last();
+  const height = () => field.evaluate(el => el.clientHeight);
+  const initial = await height();
+  expect(initial).toBeGreaterThan(0);
+  await field.pressSequentially("Glacier");
+  expect(await height()).toBe(initial);
+  await field.fill("Glacier\nAlbédo");
+  expect(await height()).toBeGreaterThan(initial * 1.5);
+  await field.fill("Glacier\n".repeat(40));
+  await expect(field).toHaveCSS("overflow-y", "auto");
+  expect(await height()).toBeLessThanOrEqual(220);
+  await field.press("ControlOrMeta+End");
+  await field.press("x");
+  expect(await field.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+  await field.fill("Glacier");
+  expect(await height()).toBe(initial);
+  await expect(field).toHaveCSS("overflow-y", "hidden");
+  await field.clear();
+  expect(await height()).toBe(initial);
+});

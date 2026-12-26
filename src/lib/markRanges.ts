@@ -64,14 +64,29 @@ function normalize(needle: string): string {
 }
 
 export function findTextRanges(root: HTMLElement, needle: string): Range[] {
-  const target = normalize(needle);
-  if (!target) return [];
-  const exact = rangesIn(flatten(root), target);
-  if (exact.length || !root.querySelector(".katex")) return exact;
-  // Browser selection inserts layout whitespace around superscripts. Only
-  // accept this fallback for ranges actually crossing a rendered formula.
-  const math = [...root.querySelectorAll(".katex")];
-  const projected = flatten(root, true);
+  return createTextRangeFinder(root)(needle);
+}
+
+/** Plusieurs marques, une seule lecture du DOM. Le chercheur ne vaut que
+ * le temps d'une passe synchrone, jamais au-delà d'une mutation du fil. */
+export function createTextRangeFinder(root: HTMLElement) {
+  let plain: ReturnType<typeof flatten> | undefined;
+  let math: Element[] | undefined;
+  let projected: ReturnType<typeof flatten> | undefined;
+  return (needle: string): Range[] => {
+    const target = normalize(needle);
+    if (!target) return [];
+    const exact = rangesIn(plain ??= flatten(root), target);
+    if (exact.length) return exact;
+    math ??= [...root.querySelectorAll(".katex")];
+    if (!math.length) return exact;
+    return mathRanges(projected ??= flatten(root, true), target, math);
+  };
+}
+
+// Browser selection inserts layout whitespace around superscripts. Only
+// accept this fallback for ranges actually crossing a rendered formula.
+function mathRanges(projected: ReturnType<typeof flatten>, target: string, math: Element[]): Range[] {
   const indices = [...target.matchAll(/\S/g)].map(match => match.index!);
   return rangesIn(projected, target.replace(/\s/g, ""), at => {
     // Ignore layout whitespace only at a formula. Prose still distinguishes

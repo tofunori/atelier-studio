@@ -357,6 +357,26 @@ describe("composer — caractérisation", () => {
     expect(ta().disabled).toBe(true);
   });
 
+  it("la première ligne ne réécrit pas la hauteur du champ à chaque caractère", () => {
+    renderUi(<Chat {...chatProps()} />);
+    const field = ta();
+    Object.defineProperties(field, {
+      clientHeight: {value: 24, configurable: true},
+      scrollHeight: {value: 25, configurable: true},
+    });
+    const changes = new MutationObserver(() => {});
+    changes.observe(field.parentElement!, {subtree: true, attributes: true, attributeFilter: ["style"]});
+    for (const value of ["u", "un", "une"]) fireEvent.change(field, {target: {value}});
+    expect(changes.takeRecords()).toHaveLength(0);
+    changes.disconnect();
+    Object.defineProperty(field, "scrollHeight", {value: 48, configurable: true});
+    fireEvent.change(field, {target: {value: "une\nsuite"}});
+    expect(field.style.height).toBe("48px");
+    Object.defineProperty(field, "scrollHeight", {value: 24, configurable: true});
+    fireEvent.change(field, {target: {value: "une"}});
+    expect(field.style.height).toBe("");
+  });
+
   it("auto-resize : suit le contenu puis plafonne à 220 px avec scroll", () => {
     renderUi(<Chat {...chatProps()} />);
     Object.defineProperty(ta(), "scrollHeight", { value: 96, configurable: true });

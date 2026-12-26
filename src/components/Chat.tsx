@@ -20,7 +20,7 @@ import { buildHighlightContext } from "../lib/highlightContext";
 import { annotationCarried, buildAnnotationBlock, snapSelectionToWords, undeliveredMarks } from "../lib/annotations";
 import { changeThreadMarks, subscribeThreadMarks, threadMarks } from "../lib/threadMarks";
 import { useThreadOverlay, useThreadState } from "../hooks/useThreadState";
-import { findTextRanges } from "../lib/markRanges";
+import { useChatHighlights } from "./chat/useChatHighlights";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
 import { RowButton } from "./ui";
@@ -255,64 +255,6 @@ export default function Chat(p: {
   const text = p.draftSource ? sourcedText : (p.draftText ?? localText);
   const setText = p.draftSource?.set ?? p.onDraftTextChange ?? setLocalText;
   const taRef = useRef<HTMLTextAreaElement>(null);
-  // resync la hauteur quand le texte change autrement que par frappe
-  // (suggestion appliquée, envoi qui vide la boîte…)
-  useLayoutEffect(() => {
-    const ta = taRef.current;
-    if (!ta) return;
-    const resize = () => {
-      const previousScrollTop = ta.scrollTop;
-      const followCaretToEnd = ta.dataset.composerFollowCaret === "end";
-      delete ta.dataset.composerFollowCaret;
-      // champ vide : hauteur CSS fixe, sans mesure — sous WebKit le placeholder
-      // compte dans scrollHeight et gonfle la boîte au montage (largeur pas prête)
-      if (text === "") {
-        const before = ta.offsetHeight;
-        ta.style.height = "";
-        ta.style.overflowY = "";
-        ta.scrollTop = 0;
-        sendMotion()?.collapseComposer(ta, before);
-        return;
-      }
-      // Mesure sous hauteur extérieure FIGÉE : le passage par height:auto
-      // rétrécit le textarea un instant, le fil au-dessus grandit, son
-      // scrollTop est clampé, puis le filet re-scrollait en animé — le
-      // transcript oscillait à chaque frappe d'un prompt multi-ligne (mesuré
-      // Playwright 2026-08-23 : amplitude 53 px, motif clamp→remontée).
-      const wrap = ta.parentElement;
-      const lockHeight = wrap?.offsetHeight;
-      if (wrap && lockHeight) wrap.style.minHeight = `${lockHeight}px`;
-      ta.style.height = "auto";
-      ta.style.height = Math.min(ta.scrollHeight, 220) + "px";
-      if (wrap) wrap.style.minHeight = "";
-      // au plafond 220px : réactiver le scroll (le CSS le cache pour éviter la
-      // scrollbar fantôme due à l'arrondi WebKit d'1px)
-      const overflows = ta.scrollHeight > 220;
-      ta.style.overflowY = overflows ? "auto" : "";
-      if (overflows) {
-        // Le passage temporaire par height:auto peut remettre WebKit en haut du
-        // textarea. Pendant une frappe en fin de prompt, garder le curseur et les
-        // dernières lignes visibles; pendant une édition au milieu, préserver la
-        // position choisie par l'utilisateur.
-        ta.scrollTop = followCaretToEnd ? ta.scrollHeight : previousScrollTop;
-        const backdrop = ta.parentElement?.querySelector<HTMLElement>(".ta-backdrop");
-        if (backdrop) backdrop.scrollTop = ta.scrollTop;
-      }
-    };
-    resize();
-    window.addEventListener("app-theme-changed", resize);
-    let width = ta.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (ta.clientWidth === width) return;
-      width = ta.clientWidth;
-      resize();
-    });
-    observer.observe(ta);
-    return () => {
-      window.removeEventListener("app-theme-changed", resize);
-      observer.disconnect();
-    };
-  }, [text]);
   const [provider, setProvider] = useState<string>("claude");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
@@ -559,35 +501,7 @@ export default function Chat(p: {
       if (h.threadId === p.threadId && texts.has(h.text)) wsSend({ type: "removeHighlight", id: h.id });
     }
   }
-  // applique les marques via la CSS Custom Highlight API (aucune chirurgie DOM)
-  useEffect(() => {
-    const H = (window as any).Highlight;
-    const reg = (CSS as any).highlights;
-    if (!H || !reg || !messagesRef.current) return;
-    // recherche aplatie (src/lib/markRanges.ts) : un passage qui traverse du
-    // gras, un lien ou deux paragraphes DOIT matcher — la recherche nœud par
-    // nœud d'origine ne trouvait que les sélections d'un seul nœud texte.
-    const find = (needle: string) => findTextRanges(messagesRef.current!, needle);
-    const colors=["amber","green","blue","red"];
-    const refresh = () => {
-      const an = new H();
-      const colored=Object.fromEntries(colors.map(color=>[color,new H()]));
-      for (const m of marks) for (const r of find(m.text)) (m.color&&colored[m.color]?colored[m.color]:an).add(r);
-      reg.set("chat-an", an);
-      for(const color of colors)reg.set(`chat-highlight-${color}`,colored[color]);
-    };
-    let frame = 0;
-    const observer = new MutationObserver(() => {
-      if (!frame) frame = requestAnimationFrame(() => { frame=0; refresh(); });
-    });
-    observer.observe(messagesRef.current, {childList:true, subtree:true, characterData:true});
-    refresh();
-    return () => {
-      observer.disconnect();
-      if(frame) cancelAnimationFrame(frame);
-      reg.delete("chat-an");for(const color of colors)reg.delete(`chat-highlight-${color}`);
-    };
-  }, [marks, p.events]);
+  useChatHighlights(messagesRef, marks, p.events);
   const [menuOpen, setMenuOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
