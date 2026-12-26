@@ -332,3 +332,29 @@ it("confie au typewriter un gros paquet en un seul rendu, sans perdre la suite",
   store.flush("a");
   expect(batches[1]).toEqual([delta]);
 });
+
+it("publie au plus une fois par paquet quand la vue lisse déjà les 40 fragments", () => {
+  function replay(pace: boolean) {
+    let time = 0;
+    let rows: AgentEvent[] = Array.from({ length: 2000 }, (_, ts) => ({ kind: "text", text: String(ts), ts }));
+    let count = 0;
+    const frames: (() => void)[] = [];
+    const stream = createStreamCoalescer(vi.fn(), cb => frames.push(cb), vi.fn(), () => time,
+      (_, batch) => {
+        rows = batch.reduce(reduceHarnessEvent, rows);
+        count++;
+      }, pace);
+    const chunk = "a".repeat(110);
+    for (let frame = 0; frame < 60 * 16; frame++) {
+      time = 1000 * frame / 60;
+      if (frame % 24 === 0) stream.push("chat", { kind: "delta", text: chunk, ts: time });
+      frames.splice(0).forEach(cb => cb());
+    }
+    stream.flush("chat");
+    expect(rows[rows.length - 1]).toMatchObject({ text: chunk.repeat(40) });
+    return count;
+  }
+  const visible = replay(false);
+  expect(visible).toBe(40);
+  expect(visible).toBeLessThan(replay(true));
+});

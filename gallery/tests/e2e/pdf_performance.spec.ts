@@ -210,3 +210,23 @@ test('un livre de 484 pages : zoomer ne bloque jamais, et la mémoire des toiles
   expect(await megapixels()).toBeLessThan(5*one);
   expect(await page.locator('.pg canvas').count()).toBeLessThan(8);
 });
+
+test("un onglet PDF inactif libère les images puis reprend sans rouvrir le document", async ({page}) => {
+  await page.clock.install();
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  const first = page.locator('.pg[data-page="1"] > canvas');
+  await expect(first).toBeVisible();
+  const before = await first.evaluate((canvas: HTMLCanvasElement) => canvas.width);
+  expect(before).toBeGreaterThan(0);
+  const visibility = async (visible: boolean) => {
+    await page.evaluate(visible => window.postMessage({ type: "atelier-tab-visibility", visible }, location.origin), visible);
+    await expect.poll(() => page.evaluate(() => document.hidden)).toBe(!visible);
+  };
+  await visibility(false);
+  await page.clock.fastForward(61_000);
+  await expect(page.locator(".pg > canvas")).toHaveCount(0);
+  await visibility(true);
+  await expect(first).toBeVisible();
+  expect(await first.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBe(before);
+  expect(await page.evaluate(() => window.__pdfStats.loads)).toBe(1);
+});
