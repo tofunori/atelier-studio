@@ -347,8 +347,9 @@ async function loadDocument(){
     setState("", "");
     loadState.hidden = true;
     const restored = await drafts.restore((draft) => {
-      const plan = studioCore.planDraftRestore(draft, {text: j.text, mtime: j.mtime});
+      const plan = studioCore.planDraftRestore(draft, {text: j.text, mtime: j.mtime, revision: j.revision});
       if(plan.outcome === "none") return "none";
+      if(dirty) return "deferred";
       loading = true;
       editor.setMarkdown(plan.text, false);
       loading = false;

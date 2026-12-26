@@ -120,7 +120,9 @@ export function planDraftRestore(
   const hasBase = typeof draft.base === "string";
   const sameBase = hasBase
     ? draft.base === disk.text
-    : Number.isFinite(baseMtime) && Math.abs(baseMtime - disk.mtime) <= epsilon;
+    : typeof draft.baseRevision === "string" && disk.revision !== undefined
+      ? draft.baseRevision === disk.revision
+      : Number.isFinite(baseMtime) && Math.abs(baseMtime - disk.mtime) <= epsilon;
   if (sameBase) return {outcome: "restored", text: draft.text, base: disk.text, baseMtime: disk.mtime};
   if (hasBase && typeof merge === "function") {
     let merged: string | null = null;
@@ -189,7 +191,8 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     try { options.onDirtyChange?.(dirty); } catch { /* un observateur ne bloque jamais la session */ }
   }
 
-  const known = (mtime: number): boolean => Math.abs(mtime - state.mtime) <= epsilon;
+  const known = (mtime: number): boolean => state.revision !== undefined
+    ? mtime === state.mtime : Math.abs(mtime - state.mtime) <= epsilon;
 
   async function read(): Promise<DocumentSnapshot> {
     const {text, mtime, revision} = validSnapshot(await options.read());
@@ -456,13 +459,15 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   /** Brouillon de secours relu après le chargement : le texte revient comme
    * tampon MODIFIÉ, jamais écrit dans le fichier. À appeler juste après
    * `load()`. */
-  function adoptDraft(draft: DocumentDraft | null | undefined): DraftOutcome {
+  function adoptDraft(draft: DocumentDraft | null | undefined): DraftOutcome | "deferred" {
     if (state.baseline === null) return "none";
-    const plan = planDraftRestore(draft, {text: state.baseline, mtime: state.mtime}, options.merge, epsilon);
+    const plan = planDraftRestore(draft, {text: state.baseline, mtime: state.mtime, revision: state.revision}, options.merge, epsilon);
     if (plan.outcome === "none") return "none";
     // Des mots déjà tapés depuis l'ouverture rejoignent le brouillon.
     const typed = options.getText();
-    const text = typed === state.baseline ? plan.text : safeMerge(state.baseline, typed, plan.text) ?? plan.text;
+    const text = typed === state.baseline ? plan.text : safeMerge(state.baseline, typed, plan.text);
+    // Le gardien conserve alors le brouillon distant et la frappe reste ici.
+    if (text === null) return "deferred";
     options.applyText(text, "draft");
     state.baseline = plan.base;
     state.mtime = plan.baseMtime;

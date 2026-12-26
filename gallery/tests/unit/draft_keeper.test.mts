@@ -307,3 +307,60 @@ test("la révision du brouillon protège l'écriture et l'effacement, même en c
   assert.equal(bodies(h.requests)[1].baseRevision, "file");
   assert.equal(bodies(h.requests)[1].text, "typed");
 });
+
+test("une frappe incompatible pendant la restauration préserve la copie locale et le brouillon distant", async () => {
+  const h = harness({draft: {text: "distant", base: "disk", baseMtime: 7}});
+  let text = "";
+  const session = createDocumentSession({
+    read: async () => ({text: "disk", mtime: 7}),
+    getText: () => text,
+    applyText: (next: string) => { text = next; },
+  });
+  const errors: string[] = [];
+  const keeper = createDraftKeeper({
+    path: "/p/a.tex", getText: () => text, getBase: () => ({text: "disk", mtime: 7}),
+    isDirty: () => session.state.dirty, window: h.win, fetchImpl: h.fetchImpl,
+    onFailure: (message: string) => errors.push(message),
+  });
+  await session.load();
+  const pending = keeper.restore((draft: unknown) => session.adoptDraft(draft));
+  text = "local";
+  session.markDirty();
+  await pending;
+  assert.equal(text, "local");
+  assert.match(errors[0], /conflit/);
+  assert.deepEqual(bodies(h.requests), []);
+  await keeper.flush();
+  assert.equal(bodies(h.requests)[0].revision, "", "aucun droit d'écraser le brouillon non fusionné");
+});
+
+test("après l'échec de l'effacement, enregistrer une seconde fois retente l'effacement avant de fermer", async () => {
+  const h = harness();
+  let dirty = true;
+  let fail = true;
+  const keeper = createDraftKeeper({
+    path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "disk", mtime: 7}),
+    isDirty: () => dirty, window: h.win,
+    postToHost: (payload: unknown) => h.posted.push(payload),
+    save: async () => {
+      if (dirty) { dirty = false; keeper.setDirty(false); }
+      return true;
+    },
+    fetchImpl: async (url: string, init?: Request["init"]) => {
+      if (JSON.parse(init!.body!).clear && fail) return {ok: false, status: 500};
+      return h.fetchImpl(url, init);
+    },
+  });
+  keeper.setDirty(true);
+  await keeper.flush();
+  const ask = () => h.fire("message", {source: h.parent, data: {type: "atelier-save-document"}});
+  ask();
+  await h.settle();
+  assert.equal(h.posted.at(-1).ok, false);
+  assert.equal(h.posted.some((reply) => reply.dirty === false), false);
+  fail = false;
+  ask();
+  await h.settle();
+  assert.equal(h.posted.at(-2).dirty, false);
+  assert.equal(h.posted.at(-1).ok, true);
+});

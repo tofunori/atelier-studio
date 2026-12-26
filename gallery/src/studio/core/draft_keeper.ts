@@ -54,7 +54,7 @@ export interface DraftKeeper {
   /** Transition modifié ↔ enregistré : publiée à l'hôte, brouillon effacé au retour au propre. */
   setDirty(dirty: boolean): void;
   /** Relit le brouillon du serveur et le confie à `adopt` (la session). */
-  restore(adopt: (draft: DocumentDraft | null) => DraftOutcome): Promise<DraftRestoreResult>;
+  restore(adopt: (draft: DocumentDraft | null) => DraftOutcome | "deferred"): Promise<DraftRestoreResult>;
   /** Écrit tout de suite (sortie de page). */
   flush(): Promise<DraftReply>;
   /** Abandon assumé : efface le brouillon et n'en écrit plus. */
@@ -99,7 +99,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     const message = status === 413 ? "Brouillon trop volumineux (HTTP 413). Enregistre le fichier avant de fermer."
       : status === 409 ? "Brouillon en conflit avec une autre version. Enregistre le fichier avant de fermer."
       : "Brouillon non confirmé. Enregistre le fichier avant de fermer.";
-    options.onFailure?.(message);
+    try { options.onFailure?.(message); } catch { /* l’accusé négatif doit partir malgré tout */ }
     return {ok: false, status};
   };
 
@@ -123,7 +123,12 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         body: clear ? JSON.stringify({path, clear: true, revision}) : payload(),
         signal: stop?.signal,
       });
-      if (!response.ok) return report(response.status);
+      if (!response.ok) {
+        // Une révision périmée n'autorise pas l'effacement du brouillon d'autrui
+        // après l'enregistrement du fichier dans cette vue.
+        if (response.status === 409) mayExist = false;
+        return report(response.status);
+      }
       const result = await response.json();
       if (result?.ok !== true || typeof result.revision !== "string" || (result.revision === "") !== clear) return report();
       revision = result.revision;
@@ -147,9 +152,15 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   // Vrai seulement si le fichier porte exactement ce qui est à l'écran.
   const save = async (): Promise<boolean> => {
     try {
+      const previous = queue;
       if (!await options.save?.() || options.isDirty()) return false;
-      await queue;
-      return !options.isDirty() && !mayExist;
+      // Un premier effacement a pu échouer alors que le fichier était déjà
+      // enregistré. Dans ce cas la session ne republie pas la transition.
+      if (queue === previous && mayExist) await enqueue(true);
+      const result = await queue;
+      if (options.isDirty() || mayExist || (queue !== previous && !result.ok)) return false;
+      if (lastPublished === true) publish(false);
+      return true;
     } catch { return false; }
   };
 
@@ -192,20 +203,33 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     },
     async restore(adopt): Promise<DraftRestoreResult> {
       let draft: DocumentDraft | null = null;
+      const initial = revision;
+      let restoredRevision = "";
       if (path) {
         try {
           const response = await fetchImpl(`/draft?path=${encodeURIComponent(path)}`);
           if (!response.ok) { report(response.status); return {outcome: "none", savedAt: null}; }
           const result = await response.json();
-          if (result?.ok !== true || typeof result.revision !== "string") throw new Error("Invalid draft");
-          revision = result.revision;
-          draft = typeof result.draft?.text === "string" ? result.draft : null;
+          if (result?.ok !== true || typeof result.revision !== "string"
+            || (result.revision === "" ? result.draft !== null : typeof result.draft?.text !== "string")) {
+            throw new Error("Invalid draft");
+          }
+          // Une écriture locale a pu être confirmée avant cette lecture.
+          if (revision !== initial) return {outcome: "none", savedAt: null};
+          restoredRevision = result.revision;
+          draft = result.draft;
         } catch {
           report();
           return {outcome: "none", savedAt: null};
         }
       }
       const outcome = adopt(draft);
+      if (outcome === "deferred") {
+        report(409);
+        publish(options.isDirty());
+        return {outcome: "none", savedAt: null};
+      }
+      revision = restoredRevision;
       if (draft) mayExist = true;
       if (outcome === "none" && draft) void enqueue(true);
       publish(options.isDirty());
