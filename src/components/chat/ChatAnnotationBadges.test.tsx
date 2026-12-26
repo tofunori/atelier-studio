@@ -9,7 +9,22 @@ function Harness({ onOpen = vi.fn() }: { onOpen?: (draft: { x: number; y: number
   const hostRef = useRef<HTMLDivElement>(null);
   return <><div ref={hostRef}><div className="messages"><div className="timeline-virtual-row"><p><strong>ERA5-Land.</strong> Calibration prévue</p></div></div></div><ChatAnnotationBadges hostRef={hostRef} marks={marks} revision={0} onOpen={onOpen}/></>;
 }
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("la note et sa couleur suivent le même passage en une seule traversée du fil", async () => {
+  const registry = new Map<string, Set<Range>>();
+  vi.stubGlobal("Highlight", Set);
+  vi.stubGlobal("CSS", { highlights: registry });
+  const walk = vi.spyOn(document, "createTreeWalker");
+  Range.prototype.getClientRects = () => [new DOMRect(90, 60, 40, 20)] as unknown as DOMRectList;
+  const { container, unmount } = render(<Harness/>);
+  const host = container.querySelector(".messages")!;
+  await waitFor(() => expect(host.querySelector(".anno-badge")).not.toBeNull());
+  expect([...registry.get("chat-an") ?? []].map(r => r.toString())).toEqual([marks[0].text]);
+  expect(walk.mock.calls.filter(([root, what]) => root === host && what === NodeFilter.SHOW_TEXT)).toHaveLength(1);
+  unmount();
+  expect(registry.size).toBe(0);
+});
 
 it("anchors to the message row across scrolling and opens at the current viewport position", async () => {
   let scroll = 0;

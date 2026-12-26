@@ -20,7 +20,6 @@ import { buildHighlightContext } from "../lib/highlightContext";
 import { annotationCarried, buildAnnotationBlock, snapSelectionToWords, undeliveredMarks } from "../lib/annotations";
 import { changeThreadMarks, subscribeThreadMarks, threadMarks } from "../lib/threadMarks";
 import { useThreadOverlay, useThreadState } from "../hooks/useThreadState";
-import { useChatHighlights } from "./chat/useChatHighlights";
 import { messageIndexFromNode, quoteContext } from "../lib/quickAskContext";
 import type { HighlightEntry } from "./Rail";
 import { RowButton } from "./ui";
@@ -501,7 +500,6 @@ export default function Chat(p: {
       if (h.threadId === p.threadId && texts.has(h.text)) wsSend({ type: "removeHighlight", id: h.id });
     }
   }
-  useChatHighlights(messagesRef, marks, p.events);
   const [menuOpen, setMenuOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
