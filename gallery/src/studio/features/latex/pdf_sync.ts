@@ -223,6 +223,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   let drawnWidth = 0, nextWidth = 0;
   let activeLayoutToken = 0;
   const pageCache = new WeakMap<PdfDocument, Map<number, Promise<PdfPage>>>();
+  // Six feuilles peintes, leur voisinage de révision et les allers-retours
+  // récents. Le texte de chaque page contient aussi les matrices des glyphes.
+  const MAX_TEXT_PAGES = 32;
   const textCache = new WeakMap<PdfDocument, Map<number, Promise<unknown>>>();
   const dimensions = new Map<number, PdfViewport>();
   const renders = new WeakMap<PdfDocument, Set<Promise<unknown>>>();
@@ -251,7 +254,11 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         options.onNewDocument?.();
       }
     }
-    if (sideDocument) { const side = sideDocument; sideDocument = null; void side.document.then(pdf => pdf.destroy?.()).catch(() => undefined); }
+    if (sideDocument) {
+      const side = sideDocument;
+      sideDocument = null;
+      void side.document.then(pdf => { if (pdf !== next) destroyDocument(pdf); }).catch(() => undefined);
+    }
   };
   const pageFor = (pdf: PdfDocument, number: number): Promise<PdfPage> => {
     let cache = pageCache.get(pdf);
@@ -317,6 +324,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     const pdfPath = options.getPdfPath();
     if (!pdfPath) return null;
     if (sideDocument?.path !== pdfPath) {
+      const previous = sideDocument;
       const opened = options.pdfjs.getDocument({
         url: `/raw?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`,
         standardFontDataUrl: "/.fig_thumbs/pdfjs/standard_fonts/", wasmUrl: "/.fig_thumbs/pdfjs/wasm/",
@@ -324,6 +332,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       }).promise;
       opened.catch(() => { if (sideDocument?.document === opened) sideDocument = null; });
       sideDocument = {path: pdfPath, document: opened};
+      if (previous) void previous.document.then(pdf => {
+        if (pdf !== pdfDocument && previous.document !== opened) destroyDocument(pdf);
+      }).catch(() => undefined);
     }
     return sideDocument.document;
   };
@@ -335,19 +346,30 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     if (!pdf || page < 1 || page > pdf.numPages) return null;
     return (await pageFor(pdf, page)).getViewport({scale: 1});
   };
-  const itemsIn = async (pdf: PdfDocument, page: number): Promise<PageItem[] | null> => {
-    if (page < 1 || page > pdf.numPages) return null;
+  /** Publier la promesse avant toute attente. La couche de sélection, les
+   *  renvois et les notes peuvent demander la même page au même instant. */
+  const textFor = (pdf: PdfDocument, page: number): Promise<unknown> => {
     let cache = textCache.get(pdf);
     if (!cache) { cache = new Map(); textCache.set(pdf, cache); }
-    let pending = cache.get(page);
-    if (!pending) {
-      const proxy = await pageFor(pdf, page);
-      if (!proxy.getTextContent) return null;
-      pending = proxy.getTextContent().catch(error => { cache!.delete(page); throw error; });
-      cache.set(page, pending);
+    const hit = cache.get(page);
+    if (hit) {
+      cache.delete(page);
+      cache.set(page, hit);
+      return hit;
     }
-    const {items} = await pending as {items?: PageItem[]};
-    return Array.isArray(items) ? items : null;
+    const pending = pageFor(pdf, page).then(proxy => proxy.getTextContent?.());
+    cache.set(page, pending);
+    if (cache.size > MAX_TEXT_PAGES) cache.delete(cache.keys().next().value!);
+    void pending.catch(() => {
+      // Une erreur tardive ne doit pas évincer l'essai suivant.
+      if (cache.get(page) === pending) cache.delete(page);
+    });
+    return pending;
+  };
+  const itemsIn = async (pdf: PdfDocument, page: number): Promise<PageItem[] | null> => {
+    if (page < 1 || page > pdf.numPages) return null;
+    const text = await textFor(pdf, page) as {items?: PageItem[]} | undefined;
+    return Array.isArray(text?.items) ? text.items : null;
   };
   const itemsOf = async (page: number): Promise<PageItem[] | null> => {
     const pdf = await documentForNotes();
@@ -761,14 +783,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
             layer.style.setProperty("--total-scale-factor", String(info.scale));
             element.appendChild(layer);
             try {
-              let cache = textCache.get(nextDocument);
-              if (!cache) {cache = new Map(); textCache.set(nextDocument, cache);}
-              let pending = cache.get(pageNumber);
-              if (!pending) {
-                pending = page.getTextContent().catch(error => {cache!.delete(pageNumber); throw error;});
-                cache.set(pageNumber, pending);
-              }
-              const text = await pending;
+              const text = await textFor(nextDocument, pageNumber);
               if (!current()) return;
               // pdf.js >= 4 : renderTextLayer() a disparu, TextLayer le remplace.
               if (TextLayerClass) {

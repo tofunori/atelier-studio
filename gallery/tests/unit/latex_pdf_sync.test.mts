@@ -100,6 +100,50 @@ const PARAGRAPH = "La neige fraîche renvoie presque toute la lumière du soleil
 const PRINTED = ["La neige fraîche renvoie presque toute la lumière du soleil. Une fine",
   "couche de suie suffit pourtant à l’assombrir, et la fonte commence alors", "plus tôt dans la saison."];
 
+test("les lectures concurrentes partagent une extraction et seuls les textes récents restent", async (t) => {
+  const calls = new Map<number, number>();
+  const {sync} = await open(t, {
+    printed: Array.from({length: 90}, (_, i) => ["Chapitre " + i]), answer: () => ({}),
+    async readPage(page, items) {
+      calls.set(page, (calls.get(page) ?? 0) + 1);
+      if (page === 90 && calls.get(page) === 1) throw new Error("lecture interrompue");
+      return {items};
+    },
+  });
+  const results = await Promise.all(Array.from({length: 20}, () => sync.pageText(18)));
+  assert.equal(calls.get(18), 1);
+  assert.ok(results.every(items => items?.[0]?.str === "Chapitre 17"));
+  for (let page = 19; page <= 70; page++) {
+    await sync.pageText(page);
+    await sync.pageText(19);
+  }
+  assert.equal(calls.get(19), 1, "le texte encore demandé reste en cache");
+  assert.equal((await sync.pageText(18))[0].str, "Chapitre 17");
+  assert.equal(calls.get(18), 2, "une ancienne page peut se relire");
+  assert.equal(await sync.pageText(90), null);
+  assert.equal((await sync.pageText(90))[0].str, "Chapitre 89");
+  assert.equal(calls.get(90), 2);
+});
+
+test("la lecture de notes pour un autre PDF libère le document auxiliaire précédent", async (t) => {
+  let path = "", destroyed = 0;
+  const {sync} = await open(t, {printed: [], answer: () => ({}), options: {
+    getPdfPath: () => path,
+    pdfjs: {getDocument: () => ({promise: Promise.resolve({
+      numPages: 1, destroy() { destroyed++; },
+      getPage: async () => ({getTextContent: async () => ({items: [{str: path}]})}),
+    })})},
+  }});
+  path = "premier.pdf";
+  assert.equal((await sync.pageText(1))[0].str, path);
+  assert.equal(destroyed, 0);
+  path = "second.pdf";
+  assert.equal((await sync.pageText(1))[0].str, path);
+  assert.equal(destroyed, 1);
+  await sync.pageText(1);
+  assert.equal(destroyed, 1);
+});
+
 test("clic dans le PDF : au mot, à sa ligne d'aujourd'hui", async (t) => {
   // Quarante lignes ajoutées en tête depuis la compilation : SyncTeX dit encore 3.
   const added = Array.from({length: 40}, (_, index) => `% note ${index}`);
