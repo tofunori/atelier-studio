@@ -113,6 +113,7 @@ struct Inner {
     interaction_waiters: Mutex<HashMap<String, InteractionWaiter>>,
     approval_sessions: Mutex<HashSet<String>>,
     qa_sessions: Mutex<HashMap<String, QaSession>>,
+    qa_recents: std::sync::Mutex<std::collections::VecDeque<String>>,
     /// Transcript éphémère par qaId. Mutex std : il est alimenté depuis le
     /// callback synchrone `on_event` du provider, qui ne peut pas `.await`.
     qa_transcripts: std::sync::Mutex<HashMap<String, Vec<QaLine>>>,
@@ -241,6 +242,7 @@ impl AppState {
                 interaction_waiters: Mutex::new(HashMap::new()),
                 approval_sessions: Mutex::new(HashSet::new()),
                 qa_sessions: Mutex::new(HashMap::new()),
+                qa_recents: Default::default(),
                 qa_transcripts: std::sync::Mutex::new(HashMap::new()),
                 qa_turns: std::sync::Mutex::new(HashMap::new()),
                 retitle_running: AtomicBool::new(false),
@@ -606,6 +608,10 @@ impl AppState {
 
     pub fn qa_sessions(&self) -> &Mutex<HashMap<String, QaSession>> {
         &self.inner.qa_sessions
+    }
+
+    pub fn qa_recents(&self) -> &std::sync::Mutex<std::collections::VecDeque<String>> {
+        &self.inner.qa_recents
     }
 
     pub fn qa_transcripts(&self) -> &std::sync::Mutex<HashMap<String, Vec<QaLine>>> {

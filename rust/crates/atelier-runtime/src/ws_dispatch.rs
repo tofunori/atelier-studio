@@ -731,6 +731,8 @@ mod tests {
             "goalClear",
             "setPermissionMode",
             "forgetPermission",
+            "kernelStop",
+            "kernelCommand",
             "pinPassage",
             "unpinPassage",
             "memorySave",
@@ -753,6 +755,24 @@ mod tests {
         }
         assert_eq!(classify("futureUnknownMutation"), Class::Ordered);
     }
+    #[test]
+    fn route_inventory_matches_every_top_level_match_arm() {
+        use std::collections::BTreeSet;
+        let source = include_str!("ws_router.rs");
+        let arms = source.split_once("let mut out = match msg_type {").unwrap().1
+            .split_once("other =>").unwrap().0;
+        let routed: BTreeSet<_> = arms.lines()
+            .filter_map(|line| line.strip_prefix("        "))
+            .map(|line| line.strip_prefix("| ").unwrap_or(line))
+            .filter(|line| line.starts_with('"'))
+            .flat_map(|line| line.split("=>").next().unwrap().split('|'))
+            .map(|name| name.trim().trim_matches('"'))
+            .collect();
+        let declared: BTreeSet<_> = crate::ws_router::ALL_MESSAGE_TYPES.iter().copied().collect();
+        assert_eq!(declared.len(), crate::ws_router::ALL_MESSAGE_TYPES.len());
+        assert_eq!(routed, declared);
+    }
+
     #[tokio::test]
     async fn ragdoc_ingestion_does_not_block_chat_through_global_barriers() {
         let budget = Arc::new(Budget::default());

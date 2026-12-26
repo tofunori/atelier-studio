@@ -38,6 +38,7 @@ import SwiftUI
     private var threadQuotes: [String: Quote] = [:]
     /// Highest journal sequence applied per thread: a resumed conversation asks the
     /// gateway only for what it is missing instead of re-downloading its history.
+    private(set) var historyCursor: ChatHistoryCursor?
     private(set) var lastSequences: [String: Int] = [:]
     func quotePassage(_ text: String, from rowID: String) {
         guard selected != nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -194,10 +195,12 @@ import SwiftUI
         let durableRows = rows.filter { !$0.id.hasPrefix("pending:") }
         return ChatTranscriptSnapshot(threadID: selected.id, rows: durableRows, seen: seen, liveRows: liveRows,
                                       completedTurns: completedTurns, failedTurns: failedTurns,
-                                      activeTurns: activeTurns, interactionStates: interactionStates, running: !activeTurns.isEmpty)
+                                      activeTurns: activeTurns, interactionStates: interactionStates, running: !activeTurns.isEmpty,
+                                      historyCursor: historyCursor)
     }
     private func restoreTranscript(_ transcript: ChatTranscriptSnapshot?, for thread: Thread) {
         let saved = transcript.flatMap { $0.threadID == thread.id ? $0 : nil }
+        historyCursor = saved?.historyCursor
         rows = saved?.rows.filter { !$0.id.hasPrefix("pending:") } ?? []; seen = saved?.seen ?? []; liveRows = saved?.liveRows ?? [:]
         completedTurns = saved?.completedTurns ?? []; failedTurns = saved?.failedTurns ?? []
         activeTurns = saved?.activeTurns ?? []; interactionStates = saved?.interactionStates ?? [:]
@@ -354,7 +357,7 @@ import SwiftUI
                 try await withTaskCancellationHandler {
                     // Only what the transcript is missing: a resumed phone must not
                     // download its whole journal again.
-                    let replayAfter = lastSequences[id] ?? 0
+                    let replayAfter = historyCursor?.sequence ?? lastSequences[id] ?? 0
                     var replayingDelta = replayAfter > 0
                     var envelope = try await historyEnvelope(using: gateway, thread: id, after: replayAfter)
                     guard current() else { return }
@@ -374,10 +377,26 @@ import SwiftUI
                     } else {
                         applyHistorySnapshot(envelope.events[...])
                     }
+                    historyCursor = envelope.cursor
                     attempt = 0
                     for try await line in bytes.lines {
                         guard current() else { return }
-                        if let data = line.data(using: .utf8), let event = try JSONSerialization.jsonObject(with: data) as? [String: Any] { apply(event) }
+                        if let data = line.data(using: .utf8), let event = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                            let meta = event["meta"] as? [String: Any] ?? [:]
+                            // A previously unseen durable event below our head
+                            // must be replayed in journal order with the other rows.
+                            let late = meta["durable"] as? Bool == true &&
+                                (meta["sequence"] as? Int ?? Int.max) <= (historyCursor?.sequence ?? 0) &&
+                                (meta["eventId"] as? String).map { !seen.contains($0) } == true
+                            if event["kind"] as? String == "historyChanged" || late {
+                                historyCursor = nil
+                                lastSequences.removeValue(forKey: id)
+                                scheduleSave()
+                                break
+                            }
+                            historyCursor = historyCursor?.advanced(by: meta)
+                            apply(event)
+                        }
                     }
                 } onCancel: { streamTask.cancel() }
             } catch {
@@ -398,7 +417,9 @@ import SwiftUI
     }
 
     private func historyEnvelope(using gateway: GalleryModel, thread: String, after: Int) async throws -> ChatHistoryEnvelope {
-        let query = after > 0 ? [URLQueryItem(name: "afterSequence", value: String(after))] : []
+        // Older transcripts only have a numeric watermark. A recent gateway
+        // asks for a snapshot instead of trusting that unverified position.
+        let query = after > 0 ? (historyCursor?.query ?? [URLQueryItem(name: "afterSequence", value: String(after))]) : []
         let history = try await gateway.chatRequest(["threads", thread, "history"], query: query)
         return try await ChatHistoryEnvelope.decode(history)
     }
@@ -441,6 +462,7 @@ import SwiftUI
         rows = []; seen = []; interactionStates = [:]; liveRows = [:]
         completedTurns = []; failedTurns = []; activeTurns = []; running = false
         activityDisclosure = [:]
+        historyCursor = nil
         if let selected { lastSequences.removeValue(forKey: selected.id) }
         applyHistoryBatch(events, notifyCompletion: notifyCompletion)
         var preservedPending = false
@@ -661,7 +683,7 @@ import SwiftUI
             let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             guard result?["proxied"] as? Bool == true else { throw ChatError.notSent }
             if result?["replay"] as? Bool == true, selected?.id == thread.id {
-                let replayAfter = lastSequences[thread.id] ?? 0
+                let replayAfter = historyCursor?.sequence ?? lastSequences[thread.id] ?? 0
                 do {
                     var envelope = try await historyEnvelope(using: gateway, thread: thread.id, after: replayAfter)
                     var fullSnapshot = replayAfter == 0
@@ -673,6 +695,7 @@ import SwiftUI
                         let wasLive = live; live = false
                         if fullSnapshot { applyHistorySnapshot(envelope.events[...], notifyCompletion: true) }
                         else { applyHistoryBatch(envelope.events[...], notifyCompletion: true) }
+                        historyCursor = envelope.cursor
                         live = wasLive
                         reconcileReplay(requestID: request)
                     }

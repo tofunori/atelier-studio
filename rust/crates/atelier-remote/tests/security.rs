@@ -1599,6 +1599,11 @@ async fn live_subscribers_share_one_loopback_and_revoke_independently() {
     assert!(tokio::time::timeout(Duration::from_secs(1),first.chunk()).await.unwrap().unwrap().is_none());
     let chunk = tokio::time::timeout(Duration::from_secs(1),second.chunk()).await.unwrap().unwrap().unwrap();
     assert!(String::from_utf8_lossy(&chunk).contains("hello"));
+    events.send(json!({"type":"historyChanged","threadId":"other"}).to_string()).unwrap();
+    events.send(json!({"type":"historyChanged","threadId":"shared"}).to_string()).unwrap();
+    let chunk = tokio::time::timeout(Duration::from_secs(2), second.chunk()).await.unwrap().unwrap().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&chunk).unwrap(), json!({"kind":"historyChanged"}));
+    assert!(tokio::time::timeout(Duration::from_secs(2), second.chunk()).await.unwrap().unwrap().is_none());
     drop(second);
     sidecar.abort();
     handle.shutdown().await;
@@ -1766,5 +1771,54 @@ async fn refused_or_unconfirmed_sends_can_be_sent_again() {
     assert_eq!(replay["replay"], true, "{replay}");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert_eq!(seen.lock().unwrap().iter().filter(|(_, value)| value["type"] == "receiptStatus").count(), 2);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn mobile_replay_validates_epoch_identity_rewind_and_late_writes() {
+    let (h, admin, host) = boot().await;
+    let base = h.base_url();
+    let (_, token) = pair_device(&base, &admin, &host, "replay").await;
+    let journal = h.state.inner.lock().await.journal.clone();
+    let append = |thread: &str, seq: usize| {
+        assert!(journal.append(&json!({"kind":"text","text":format!("{seq}"), "meta":{
+            "threadId":thread,"turnId":"t","sequence":seq,"eventId":format!("ev{seq}"),"durable":true
+        }})));
+    };
+    let fetch = |thread: &str, query: &str| {
+        let request = client().get(format!("{base}/remote/v1/threads/{thread}/history?{query}"))
+            .header("host", &host).header("x-atelier-device-token", &token);
+        async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+    };
+    for thread in ["rewind", "late"] {
+        append(thread, 1);
+        let snapshot = fetch(thread, "").await;
+        let epoch = snapshot["historyCursor"]["epoch"].as_str().unwrap();
+        assert_eq!(snapshot["historyCursor"]["eventId"], "ev1");
+        append(thread, 3); // an ephemeral 2 is perfectly valid
+        let query = format!("afterSequence=1&epoch={epoch}&eventId=ev1");
+        let delta = fetch(thread, &query).await;
+        assert_eq!(delta["historyCursor"]["sequence"], 3);
+        assert_eq!(delta["events"][0]["meta"]["eventId"], "ev3");
+        assert_eq!(delta["complete"], true);
+        for invalid in ["afterSequence=1", "afterSequence=1&epoch=old&eventId=ev1",
+                        &format!("afterSequence=1&epoch={epoch}&eventId=wrong")] {
+            assert_eq!(fetch(thread, invalid).await["snapshotRequired"], true);
+        }
+        let at_head = format!("afterSequence=3&epoch={epoch}&eventId=ev3");
+        let empty = fetch(thread, &at_head).await;
+        assert_eq!(empty["events"], json!([]));
+        assert_eq!(empty["historyCursor"], delta["historyCursor"]);
+        if thread == "rewind" {
+            assert!(journal.truncate_from(thread, "ev3"));
+        } else {
+            append(thread, 2);
+        }
+        let invalid = fetch(thread, &at_head).await;
+        assert_eq!(invalid["snapshotRequired"], true);
+        assert_eq!(invalid["complete"], false);
+        let snapshot = fetch(thread, "").await;
+        assert_eq!(snapshot["events"], json!(journal.materialize(thread)));
+    }
     h.shutdown().await;
 }

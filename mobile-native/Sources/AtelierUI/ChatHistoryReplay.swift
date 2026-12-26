@@ -1,5 +1,35 @@
 import Foundation
 
+/// The gateway establishes the generation. Advance only on a durable live
+/// event with an identity that the gateway can verify after disconnection.
+struct ChatHistoryCursor: Codable, Sendable, Equatable {
+    let epoch: String
+    let sequence: Int
+    let eventID: String
+
+    init?(_ raw: [String: Any]?) {
+        guard let epoch = raw?["epoch"] as? String, !epoch.isEmpty,
+              let sequence = raw?["sequence"] as? Int, sequence > 0,
+              let eventID = raw?["eventId"] as? String, !eventID.isEmpty else { return nil }
+        self.epoch = epoch
+        self.sequence = sequence
+        self.eventID = eventID
+    }
+
+    func advanced(by meta: [String: Any]) -> Self {
+        guard meta["durable"] as? Bool == true,
+              let next = meta["sequence"] as? Int, next > sequence,
+              let id = meta["eventId"] as? String else { return self }
+        return Self(["epoch": epoch, "sequence": next, "eventId": id]) ?? self
+    }
+
+    var query: [URLQueryItem] {
+        [URLQueryItem(name: "afterSequence", value: String(sequence)),
+         URLQueryItem(name: "epoch", value: epoch),
+         URLQueryItem(name: "eventId", value: eventID)]
+    }
+}
+
 /// JSONSerialization returns immutable Foundation containers by default. The
 /// decoded envelope is transferred once and only read on the main actor.
 struct ChatHistoryEnvelope: @unchecked Sendable {
@@ -7,13 +37,15 @@ struct ChatHistoryEnvelope: @unchecked Sendable {
     /// A delta the gateway cannot serve completely has to be replaced by a snapshot.
     let complete: Bool
     let snapshotRequired: Bool
+    let cursor: ChatHistoryCursor?
     static func decode(_ data: Data) async throws -> Self {
         try await Task.detached(priority: .userInitiated) {
             guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let events = body["events"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
             return Self(events: events,
                         complete: body["complete"] as? Bool ?? true,
-                        snapshotRequired: body["snapshotRequired"] as? Bool ?? false)
+                        snapshotRequired: body["snapshotRequired"] as? Bool ?? false,
+                        cursor: ChatHistoryCursor(body["historyCursor"] as? [String: Any]))
         }.value
     }
 }

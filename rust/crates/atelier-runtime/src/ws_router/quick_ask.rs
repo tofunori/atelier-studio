@@ -190,6 +190,7 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
                 turns.remove(&qa_id);
             }
         }
+        remember_completed(&state, &qa_id).await;
         // La fenêtre attend une fin : elle en reçoit toujours une.
         let stopped = turn.written.lock().is_ok_and(|written| written.is_none());
         if !stopped && !ended.load(Ordering::SeqCst) {
@@ -224,6 +225,25 @@ pub(super) fn handle_quick_ask_stop(state: &AppState, msg: &Value) -> Vec<String
 /// promotion garde les répliques les plus récentes (la mémoire du provider,
 /// elle, reste complète via `sessionId`).
 pub(super) const QA_TRANSCRIPT_MAX: usize = 200;
+pub(super) const QA_TRANSCRIPT_BYTES: usize = 512 * 1024;
+// Même fenêtre que quickAskRecents.ts. Un tour actif reste toujours reprenable.
+pub(super) const QA_RECENT_MAX: usize = 20;
+
+pub(super) async fn remember_completed(state: &AppState, qa_id: &str) {
+    let mut sessions = state.qa_sessions().lock().await;
+    let turns = state.qa_turns().lock().unwrap_or_else(|e| e.into_inner());
+    let mut recent = state.qa_recents().lock().unwrap_or_else(|e| e.into_inner());
+    let mut transcripts = state.qa_transcripts().lock().unwrap_or_else(|e| e.into_inner());
+    recent.retain(|key| key != qa_id && !turns.contains_key(key));
+    if !turns.contains_key(qa_id) && (sessions.contains_key(qa_id) || transcripts.contains_key(qa_id)) {
+        recent.push_back(qa_id.to_owned());
+    }
+    while recent.len() > QA_RECENT_MAX {
+        let Some(oldest) = recent.pop_front() else { break };
+        transcripts.remove(&oldest);
+        sessions.remove(&oldest);
+    }
+}
 
 /// Ajoute une réplique au transcript éphémère d'un Quick Ask.
 pub(super) fn push_qa_line(state: &AppState, qa_id: &str, role: &str, text: &str) {
@@ -234,20 +254,34 @@ pub(super) fn push_qa_line(state: &AppState, qa_id: &str, role: &str, text: &str
         return;
     };
     let lines = map.entry(qa_id.to_string()).or_default();
-    lines.push(QaLine {
-        role: role.to_string(),
-        text: text.to_string(),
-    });
-    if lines.len() > QA_TRANSCRIPT_MAX {
-        let excess = lines.len() - QA_TRANSCRIPT_MAX;
-        lines.drain(0..excess);
-    }
+    let role = match role {
+        "user" | "assistant" | "error" => role,
+        _ => return,
+    };
+    // Keep a visible marker if one response alone exceeds the whole budget.
+    let text = if text.len() > QA_TRANSCRIPT_BYTES {
+        let marker = "\n[… réponse abrégée dans la copie de la question rapide …]";
+        let end = text.floor_char_boundary(QA_TRANSCRIPT_BYTES - marker.len());
+        format!("{}{marker}", &text[..end])
+    } else {
+        text.to_owned()
+    };
+    lines.push(QaLine { role: role.to_string(), text });
+    let mut remaining = QA_TRANSCRIPT_BYTES;
+    let keep = lines.iter().rev().take(QA_TRANSCRIPT_MAX)
+        .take_while(|line| {
+            let Some(left) = remaining.checked_sub(line.text.len()) else { return false };
+            remaining = left;
+            true
+        }).count();
+    lines.drain(..lines.len() - keep);
+
 }
 
 /// Recopie la conversation éphémère dans le journal du fil promu. Sans ça le
 /// chat naît vide : le provider reprend bien la session, mais l'app n'a
 /// jamais rien écrit pour les tours joués dans la fenêtre Quick Ask.
-pub(super) fn seed_journal_from_qa(state: &AppState, thread_id: &str, provider: &str, lines: &[QaLine]) {
+fn seed_journal_from_qa(state: &AppState, thread_id: &str, provider: &str, lines: &[QaLine]) -> Result<(), atelier_store::JournalError> {
     let mut turn_id = uuid_v4();
     for line in lines {
         let user = line.role == "user";
@@ -275,12 +309,13 @@ pub(super) fn seed_journal_from_qa(state: &AppState, thread_id: &str, provider: 
                 obj.insert("messageId".into(), json!(uuid_v4()));
             }
         }
-        let _ = state.journal().append(&match line.role.as_str() {
+        state.journal().try_append(&match line.role.as_str() {
             "user" => json!({"kind": "user", "text": line.text, "meta": meta}),
             "error" => json!({"kind": "error", "message": line.text, "meta": meta}),
             _ => json!({"kind": "text", "text": line.text, "meta": meta}),
-        });
+        })?;
     }
+    Ok(())
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -334,20 +369,27 @@ pub(super) async fn handle_qa_promote(state: &AppState, msg: &Value) -> Vec<Stri
         "sessionId": s.session_id,
         "status": "idle",
     });
+    // Keep the recoverable transcript until the new journal and thread are
+    // both committed. Never overwrite an unrelated thread on a retried id.
+    let lines = state.qa_transcripts().lock().unwrap_or_else(|e| e.into_inner())
+        .get(qa_id).cloned().unwrap_or_default();
     {
         let mut store = state.threads().lock().await;
+        if new_id.trim().is_empty() || store.get(new_id).is_some() || state.journal().has_journal(new_id) {
+            return refused("store", "Identifiant du nouveau fil absent ou déjà utilisé.".into());
+        }
+        if let Err(e) = seed_journal_from_qa(state, new_id, &s.provider, &lines) {
+            state.journal().delete_thread(new_id);
+            return refused("journal", e.to_string());
+        }
         if let Err(e) = store.upsert(patch, false) {
+            state.journal().delete_thread(new_id);
             return refused("store", e.to_string());
         }
     }
-    let lines = state
-        .qa_transcripts()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(qa_id))
-        .unwrap_or_default();
-    seed_journal_from_qa(state, new_id, &s.provider, &lines);
+    state.qa_transcripts().lock().unwrap_or_else(|e| e.into_inner()).remove(qa_id);
     state.qa_sessions().lock().await.remove(qa_id);
+    state.qa_recents().lock().unwrap_or_else(|e| e.into_inner()).retain(|key| key != qa_id);
     let mut out = broadcast_threads(state).await;
     out.push(json_msg(json!({
         "type": "qaPromoted",

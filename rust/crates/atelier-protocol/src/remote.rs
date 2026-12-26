@@ -176,6 +176,7 @@ pub fn validate_event_meta(event: &Value) -> Result<HarnessEventMeta, ProtocolEr
 pub struct SequenceCursor {
     pub last_sequence: u64,
     pub seen_event_ids: std::collections::HashSet<String>,
+    pub pending_sequences: std::collections::BTreeSet<u64>,
 }
 
 pub struct ApplyBatchResult {
@@ -188,7 +189,7 @@ pub struct ApplyBatchResult {
 pub fn apply_event_batch(mut cursor: SequenceCursor, events: &[Value]) -> ApplyBatchResult {
     let mut duplicates = 0usize;
     let mut applied = 0usize;
-    let mut seqs: Vec<u64> = Vec::new();
+    // Dense simulation feed only. The durable journal can skip ephemeral numbers.
 
     for ev in events {
         if let Some(meta) = ev.get("meta") {
@@ -199,34 +200,26 @@ pub fn apply_event_batch(mut cursor: SequenceCursor, events: &[Value]) -> ApplyB
                 }
             }
             if let Some(seq) = meta.get("sequence").and_then(|v| v.as_u64()) {
-                seqs.push(seq);
+                if seq > cursor.last_sequence {
+                    cursor.pending_sequences.insert(seq);
+                }
             }
         }
         applied += 1;
     }
 
-    seqs.sort_unstable();
-    let max = seqs.last().copied().unwrap_or(cursor.last_sequence);
-    let mut gaps = Vec::new();
-    for s in (cursor.last_sequence + 1)..=max {
-        if !seqs.contains(&s) {
-            gaps.push(s);
-        }
-    }
-
-    // Contiguous advance
-    let mut last = cursor.last_sequence;
-    for s in &seqs {
-        if *s == last + 1 {
-            last = *s;
-        } else if *s > last + 1 {
+    while let Some(next) = cursor.last_sequence.checked_add(1) {
+        if !cursor.pending_sequences.remove(&next) {
             break;
         }
+        cursor.last_sequence = next;
     }
-    if gaps.is_empty() && !seqs.is_empty() {
-        last = max;
+    let mut gaps = Vec::new();
+    let mut preceding = cursor.last_sequence;
+    for &sequence in &cursor.pending_sequences {
+        gaps.extend((preceding + 1)..sequence);
+        preceding = sequence;
     }
-    cursor.last_sequence = last;
 
     ApplyBatchResult {
         cursor,
@@ -332,6 +325,15 @@ mod tests {
         assert_eq!(r.duplicates, 1);
         assert_eq!(r.gaps, vec![2]);
         assert_eq!(r.cursor.last_sequence, 1);
+        let event = |n: u64| json!({"meta":{"sequence":n,"eventId":format!("e{n}")}});
+        let r = apply_event_batch(r.cursor, &[event(2), event(3)]);
+        assert_eq!(r.duplicates, 1);
+        assert_eq!(r.cursor.last_sequence, 3);
+        let r = apply_event_batch(r.cursor, &[event(4)]);
+        assert!(r.gaps.is_empty() && r.cursor.pending_sequences.is_empty());
+        assert_eq!(r.cursor.last_sequence, 4);
+        let r = apply_event_batch(r.cursor, &[json!({"meta":{"sequence":1,"eventId":"older"}})]);
+        assert_eq!(r.cursor.last_sequence, 4);
     }
 
     #[test]

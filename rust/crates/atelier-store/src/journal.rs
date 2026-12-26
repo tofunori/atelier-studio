@@ -300,12 +300,15 @@ impl HarnessJournal {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread_id);
-        let p = self.path_of(thread_id);
-        match std::fs::remove_file(&p) {
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(_) => false,
+        self.head_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(thread_id);
+        let removed = std::fs::remove_file(self.path_of(thread_id)).is_ok();
+        // Check under the registry lock. A queued writer must keep using this
+        // same mutex, even if another writer opens the id again after deletion.
+        let mut registry = self.write_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&write_lock) == 2 {
+            registry.remove(thread_id);
         }
+        removed
     }
 
     /// Parse journal text: header, events, apply tombstones (Node parseJournalText).
@@ -992,6 +995,19 @@ mod tests {
                 "durable": true,
             }
         })
+    }
+
+    #[test]
+    fn deletion_releases_idle_write_locks_but_keeps_queued_owners() {
+        let dir = tempdir().unwrap();
+        let j = HarnessJournal::new(dir.path());
+        j.append(&ev("user", 1, "a"));
+        let waiting = j.write_lock("t1");
+        assert!(j.delete_thread("t1"));
+        assert!(std::sync::Arc::ptr_eq(&waiting, &j.write_lock("t1")));
+        drop(waiting);
+        assert!(!j.delete_thread("t1"));
+        assert!(j.write_locks.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -2,6 +2,23 @@ import XCTest
 @testable import AtelierUI
 
 final class ChatTests: XCTestCase {
+    @MainActor func testHistoryCursorKeepsDurableIdentityAcrossRestoration() async throws {
+        let data = Data(#"{"events":[],"historyCursor":{"epoch":"generation-1","sequence":3,"eventId":"durable-3"}}"#.utf8)
+        let envelope = try await ChatHistoryEnvelope.decode(data)
+        let cursor = try XCTUnwrap(envelope.cursor)
+        XCTAssertEqual(cursor.query.map(\.name), ["afterSequence", "epoch", "eventId"])
+        XCTAssertEqual(cursor.query.compactMap(\.value), ["3", "generation-1", "durable-3"])
+        XCTAssertEqual(try JSONDecoder().decode(ChatHistoryCursor.self, from: JSONEncoder().encode(cursor)), cursor)
+        let ephemeral = ["sequence": 4, "durable": false, "eventId": "ephemeral"] as [String: Any]
+        XCTAssertEqual(cursor.advanced(by: ephemeral), cursor)
+        let head = cursor.advanced(by: ["sequence": 5, "durable": true, "eventId": "durable-5"])
+        XCTAssertEqual(head.query.compactMap(\.value), ["5", "generation-1", "durable-5"])
+        XCTAssertEqual(head.advanced(by: ["sequence": 2, "durable": true, "eventId": "old"]), head)
+        XCTAssertNil(ChatHistoryCursor(["sequence": 3, "epoch": "generation-1"]))
+        let native = try await ChatHistoryEnvelope.decode(Data(#"{"events":[],"historyCursor":null}"#.utf8))
+        XCTAssertNil(native.cursor)
+    }
+
     @MainActor func testUploadStageRestartKeepsRetryStateWithoutPhantomRunningMessage() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
