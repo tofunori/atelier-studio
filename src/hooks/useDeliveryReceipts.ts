@@ -39,6 +39,7 @@ export function useDeliveryReceipts(
     /** Vrai quand la liste des conversations de cette connexion est arrivée :
      *  une conversation née hors ligne se publie avant que son message reparte. */
     canResend: () => boolean;
+    deleting: (threadId: string) => boolean;
     /** Message qui n'a ouvert aucun tour et ne repartira pas tout seul. */
     onRefused: (message: OutgoingMessage, reason: string | null) => void;
     /** Message perdu avec l'ancienne connexion, reparti sur celle-ci. */
@@ -163,6 +164,11 @@ export function useDeliveryReceipts(
   function resend(clientMessageId: string): boolean {
     const message = outgoing.get(clientMessageId);
     if (!message || message.resends >= MAX_RESENDS || !ws.current) return false;
+    // Includes delayed REQUEST_BUSY retries that outlive their original socket.
+    if (handlersRef.current.deleting(message.threadId) || !handlersRef.current.canResend()) {
+      lostRef.current.add(clientMessageId);
+      return true;
+    }
     if (!sendPrompt(ws.current, message.payload)) return false;
     message.resends += 1;
     lostRef.current.delete(clientMessageId);

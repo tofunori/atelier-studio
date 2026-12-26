@@ -322,10 +322,50 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     await askToDelete(THREAD_A.title);
     expect(sent(sock, "deleteThread")).toEqual([expect.objectContaining({ threadId: THREAD_A.id })]);
     expect(composer().value).toBe("À conserver");
+    expect(composer().disabled).toBe(true);
     await push(sock, { type: "error", requestType: "deleteThread", threadId: THREAD_A.id, message: "Catalogue en lecture seule" });
     await push(sock, { type: "threads", threads: [THREAD_A, THREAD_B] });
     expect(notice()).toBe("Catalogue en lecture seule");
+    expect(composer().disabled).toBe(false);
     expect(composer().value).toBe("À conserver");
+  });
+
+  it("une suppression en attente bloque la file et le premier catalogue après coupure ne la relance pas", async () => {
+    keepQueued(THREAD_A.id, [{ prompt: "reste en pause" }]);
+    const { sock } = await mountApp();
+    await openThread(sock, THREAD_A, [{ ...THREAD_A, status: "running" }, THREAD_B]);
+    await askToDelete(THREAD_A.title);
+    await pushEvent(sock, THREAD_A.id, { kind: "done", ok: true, result: "" });
+    await push(sock, { type: "threads", threads: [THREAD_A, THREAD_B] });
+    expect(sent(sock, "send")).toEqual([]);
+    await cut(sock);
+    const next = await comeBack([THREAD_A, THREAD_B]);
+    expect(sent(next, "send")).toEqual([]);
+    expect(sent(next, "deleteThread")).toEqual([]);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    await push(next, { type: "threads", threads: [{ ...THREAD_A, status: "running" }, THREAD_B] });
+    await type("texte après la coupure");
+    expect(composer().value).toBe("texte après la coupure");
+    await push(next, { type: "threads", threads: [THREAD_B] });
+    expect(composer().value).toBe("texte après la coupure");
+    expect(sent(next, "send")).toEqual([]);
+  });
+
+  it("un envoi occupé ou inconnu ne recrée pas le fil après suppression et relance", async () => {
+    const { sock, utils } = await mountApp();
+    await openThread(sock);
+    await type("ancien envoi");
+    const { clientMessageId } = sent(sock, "send")[0];
+    await push(sock, { type: "error", requestType: "send", code: "REQUEST_BUSY", clientMessageId, threadId: THREAD_A.id });
+    await askToDelete(THREAD_A.title);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(sent(sock, "send")).toHaveLength(1);
+    sessionStorage.clear();
+    const { sock: next } = await relaunch(utils, [THREAD_B]);
+    await push(next, { type: "sendReceipt", clientMessageId, status: "unknown", accepted: false });
+    expect(sent(next, "send")).toEqual([]);
+    expect(sent(next, "deleteThread")).toEqual([]);
+    expect(localStorage.getItem("atelier-studio.pending-deletions:v1")).toBeNull();
   });
 
   it("supprimer ou renommer une conversation hors ligne ne fait pas semblant", async () => {

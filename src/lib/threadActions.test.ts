@@ -30,7 +30,9 @@ function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
     requestHistory: vi.fn(),
     refuseOffline: refuseOffline(),
     knownToServer: () => false,
-    pendingDeletes: { current: new Set() },
+    pendingDeletes: new Map(),
+    onDeletesChanged: vi.fn(),
+    onDeleteUnconfirmed: vi.fn(),
     editedTurn: (_threadId, _original, prompt) => ({ id: "m-1", prompt } as QueuedTurn),
     stopLater: vi.fn(),
     stopResending: vi.fn(),
@@ -109,7 +111,7 @@ describe("gestion des fils", () => {
     expect(h.ctx.forget).toHaveBeenCalledExactlyOnceWith("t1");
     expect(Object.keys(h.events())).toEqual(["t2"]);
     expect(h.ctx.setActiveId).not.toHaveBeenCalled();
-    expect(h.ctx.pendingDeletes.current.size).toBe(0);
+    expect(h.ctx.pendingDeletes.size).toBe(0);
   });
 
   it("ne détruit aucun brouillon si l'envoi échoue ou si le serveur refuse", () => {
@@ -117,7 +119,7 @@ describe("gestion des fils", () => {
     const previous = [makeThread({ id: "t1" })];
     h.setDrafts(previous);
     h.actions.deleteThread("t1");
-    h.ctx.pendingDeletes.current.delete("t1");
+    h.actions.rejectDelete("t1");
     h.ctx.ws.current!.send = () => { throw new Error("closed"); };
     h.actions.deleteThread("t1");
     h.actions.reconcileDeletes(previous, new Set());
