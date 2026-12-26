@@ -65,6 +65,7 @@ import { CheckIcon, ListChecksIcon, TriangleAlertIcon } from "lucide-react";
 import "./ChatTimeline.css";
 import { ActivityStep } from './ActivityBatch';
 import { activeTurnStatus } from './activeTurnStatus';
+import { StreamHandoffs } from "./useSmoothedStream";
 // Carte de calcul (rare) : chargée à la première tâche proposée, hors de l'entrée.
 const ComputeJobCard = lazy(() => import("./ComputeJobCard").then((m) => ({ default: m.ComputeJobCard })));
 // Ligne « Relecture » (variante B) : chargée à la première relecture du fil.
@@ -206,6 +207,9 @@ export function ChatTimeline(p: {
   };
 }) {
   const { threadId, events, workingSince, latestTurnSettled } = p.thread;
+  // Une rangée virtualisée peut reprendre sa frappe dans la même liste.
+  // Quitter le fil abandonne ses relais, même si on y revient aussitôt.
+  const streamHandoffs = useMemo(() => new Map<string, number>(), [threadId]);
   // Bornes du DERNIER tour terminé : c'est le seul qui porte une carte
   // « fichiers modifiés », donc le seul dont les lignes `edit` inline
   // feraient doublon avec elle. Un tour en échec compte s'il a des fichiers à
@@ -758,6 +762,7 @@ export function ChatTimeline(p: {
   return (
     <>
       <div ref={timelineWrapRef} className="timeline-scroll-wrap">
+      <StreamHandoffs.Provider value={streamHandoffs}>
       <LegendList
         key={threadId ?? "atelier-home"}
         ref={timelineListRef}
@@ -955,7 +960,7 @@ export function ChatTimeline(p: {
               />
             );
           if (e.kind === "streaming")
-            return <StreamingText key={i} text={e.text} threadId={threadId} working={workingSince != null} streamKey={`${threadId ?? "home"}:${item.key}`} />;
+            return <StreamingText key={i} text={e.text} threadId={threadId} working={workingSince != null} streamKey={item.key} />;
           if (e.kind === "text") {
             const closing = row.done;
             const isLastDone = closing != null && closing.index === lastDoneIndex;
@@ -966,7 +971,7 @@ export function ChatTimeline(p: {
                 showActions={!row.narration && (activeMessageStart == null || activeMessageEnd == null || i < activeMessageStart || i >= activeMessageEnd)}
                 latest={row.key === latestAnswerKey}
                 index={i}
-                streamKey={`${threadId ?? "home"}:${item.key}`}
+                streamKey={item.key}
                 timeFormat={defaults.timeFormat}
                 pinned={pins.some((c) => c.index === i)}
                 onFork={onFork}
@@ -1059,6 +1064,7 @@ export function ChatTimeline(p: {
           );
         }}
       />
+      </StreamHandoffs.Provider>
       {promptCount > 0 && (
         <Suspense fallback={null}><QuestionRecall key={threadId} scrollerRef={messagesRef} rows={virtualItems} onJump={jumpToEvent} /></Suspense>
       )}

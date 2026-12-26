@@ -2,6 +2,7 @@
 // l'extraction : streaming, ordre outils/texte, running→done, changement de
 // thread, ancrage du scroll, markdown/Mermaid, review/usage par tour.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
@@ -92,6 +93,58 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     // la cadence est lissée (~90 ms, useSmoothedStream) : le delta s'affiche
     // au prochain flush, pas au re-render — d'où l'attente.
     await waitFor(() => expect(streamBlocks()[0].textContent).toContain("données d'albédo"));
+  });
+
+  const conversation = (threadId: string, text: string, working = true) => (
+    <StrictMode>
+      <Chat {...chatProps({
+        threadId,
+        workingSince: working ? FIXED_TS : null,
+        events: working
+          ? [events.user(), { kind: "streaming", text, ts: FIXED_TS + 100 }]
+          : [events.user(), events.text(text), events.done()],
+      })} />
+    </StrictMode>
+  );
+  const answer = () => document.querySelector(".assistant-message .chat-md")?.textContent;
+
+  it.each([true, false])("au retour dans un fil, ne rejoue pas le texte reçu ailleurs (en cours = %s)", working => {
+    const id = `projet:fil:${working}`;
+    const initial = "Départ";
+    const full = initial + "a".repeat(3000);
+    vi.useFakeTimers();
+    try {
+      const { rerender } = renderUi(conversation(id, initial));
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(answer()).toBe(initial);
+      rerender(conversation("projet:fil", "Autre conversation", false));
+      expect(answer()).toBe("Autre conversation");
+      rerender(conversation(id, full, working));
+      expect(answer()).toBe(working ? full.slice(0, -600) : full);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("dans le même fil, garde le relais au remplacement de la bulle par le texte final", () => {
+    const id = "projet:fil:local";
+    const initial = "Départ";
+    const full = initial + " puis la suite.";
+    vi.useFakeTimers();
+    try {
+      const { rerender } = renderUi(conversation(id, initial));
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(answer()).toBe(initial);
+      rerender(conversation(id, full, false));
+      expect(document.querySelector(".is-streaming")).toBeNull();
+      expect(answer()).toBe(initial);
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(answer()).toBe(full);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("compose la timeline virtualisée LegendList avec des lignes stables", () => {

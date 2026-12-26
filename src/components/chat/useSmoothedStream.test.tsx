@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { publishStreamHandoff, streamTickTimer, takeStreamHandoff, useSmoothedStream } from "./useSmoothedStream";
+import { publishStreamHandoff, StreamHandoffs, streamTickTimer, takeStreamHandoff, useSmoothedStream } from "./useSmoothedStream";
 
 describe("useSmoothedStream — typewriter du flux", () => {
   it("les deltas alimentent la même boucle, y compris lors de la finition", () => {
@@ -418,18 +418,26 @@ it("une cible raccourcie entre deux publications finit de s'afficher", () => {
 });
 
 
-it("un remontage de la même bulle ne retire pas les mots déjà visibles", () => {
+it("un remontage de la même bulle virtualisée ne retire pas les mots déjà visibles", () => {
   // Éprouver le relais à temps égal, même si la CI partage son processeur.
   vi.useFakeTimers();
   const text = "Il faudrait dimensionner et valider le traitement avant de lancer l’ensemble.";
   const full = text + " Puis vérifier les résultats.";
   const key = "remount-live";
-  const mount = (value: string) => renderHook(() => useSmoothedStream(value, true, key));
+  const handoffs = new Map<string, number>();
+  const mount = (value: string) => renderHook(() => useSmoothedStream(value, true, key), {
+    wrapper: ({ children }) => (
+      <StrictMode>
+        <StreamHandoffs.Provider value={handoffs}>{children}</StreamHandoffs.Provider>
+      </StrictMode>
+    ),
+  });
   let view = mount(text);
   try {
     act(() => { vi.advanceTimersByTime(1000); });
     expect(view.result.current).toBe(text);
     view.unmount();
+    expect(handoffs.get(key)).toBe(text.length);
     view = mount(full);
     expect(view.result.current).toBe(text);
     act(() => { vi.advanceTimersByTime(1000); });
@@ -437,7 +445,6 @@ it("un remontage de la même bulle ne retire pas les mots déjà visibles", () =
     expect(vi.getTimerCount()).toBe(0);
   } finally {
     view.unmount();
-    takeStreamHandoff(key);
     vi.useRealTimers();
   }
 });
@@ -478,6 +485,92 @@ it("une pensée rattrapée se montre entière tout de suite", () => {
 });
 
 describe("lissage hors de la vue", () => {
+  it("avec animations réduites, publie les 40 deltas hors champ en huit lots et affiche le direct sans délai", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const key = "direct-background";
+    let text = "Début de la réponse. ";
+    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible), {
+      initialProps: { text, visible: true }, wrapper: StrictMode,
+    });
+    try {
+      expect(view.result.current).toBe(text);
+      text += "Un paragraphe déjà affiché. ".repeat(40);
+      view.rerender({ text, visible: true });
+      expect(view.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+
+      let last = text;
+      for (let i = 1; i <= 40; i++) {
+        text += "suite ";
+        view.rerender({ text, visible: false });
+        expect(view.result.current).toBe(last);
+        act(() => { vi.advanceTimersByTime(50); });
+        if (i % 5 === 0) last = text;
+        expect(view.result.current).toBe(last);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+      text += "Dernier lot en attente 🐋";
+      view.rerender({ text, visible: false });
+      expect(vi.getTimerCount()).toBe(1);
+      view.rerender({ text, visible: true });
+      expect(view.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(takeStreamHandoff(key)).toBeNull();
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("changer la préférence interrompt la frappe sans décaler un lot hors champ ni rejouer les mots lus", () => {
+    vi.useFakeTimers();
+    let reduce = false;
+    vi.stubGlobal("matchMedia", () => ({ get matches() { return reduce; } }));
+    const key = "toggle-reduced-motion";
+    let text = "Une phrase. ".repeat(20);
+    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible), {
+      initialProps: { text, visible: true },
+    });
+    try {
+      act(() => { vi.advanceTimersByTime(80); });
+      expect(view.result.current.length).toBeLessThan(text.length);
+      reduce = true;
+      view.rerender({ text, visible: true });
+      expect(view.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(takeStreamHandoff(key)).toBeNull();
+
+      const last = text;
+      text += "Premier ajout. ";
+      view.rerender({ text, visible: false });
+      act(() => { vi.advanceTimersByTime(200); });
+      reduce = false;
+      text += "Deuxième ajout. ";
+      view.rerender({ text, visible: false });
+      expect(view.result.current).toBe(last);
+      act(() => { vi.advanceTimersByTime(50); });
+      expect(view.result.current).toBe(text);
+      text += "En attente. ";
+      view.rerender({ text, visible: false });
+      view.rerender({ text, visible: true });
+      expect(view.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      const next = text + "Suite. ".repeat(30);
+      view.rerender({ text: next, visible: true });
+      expect(view.result.current).toBe(text);
+      act(() => { vi.advanceTimersByTime(80); });
+      expect(view.result.current.length).toBeGreaterThan(text.length);
+      expect(view.result.current.length).toBeLessThan(next.length);
+    } finally {
+      view.unmount();
+      takeStreamHandoff(key);
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("regroupe les deltas cachés et rejoint la fin avant le retour à l'écran", () => {
     vi.useFakeTimers();
     const key = "stream-background";
