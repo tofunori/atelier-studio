@@ -4,7 +4,7 @@ import { useEffect, useState, type RefObject } from "react";
 import { t } from "../../lib/i18n";
 import { RowButton } from "../ui";
 import type { TimelineVirtualItem } from "./ChatTimeline";
-import { questionToRecall, recallPositions, type Question } from "./recalledQuestion";
+import { questionToRecall, recallPositions, type Question, type RecallHint } from "./recalledQuestion";
 import "./QuestionRecall.css";
 
 export default function QuestionRecall({ scrollerRef, rows, onJump }: {
@@ -19,10 +19,11 @@ export default function QuestionRecall({ scrollerRef, rows, onJump }: {
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const places = recallPositions(rows);
+    const hint: RecallHint = {};
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const found = questionToRecall(scroller, rows, places);
+      const found = questionToRecall(scroller, rows, places, hint);
       const same = (old: Question | null) => (old?.index === found?.index && old?.text === found?.text ? old : found);
       setQuestion(same);
       if (found) setShown(same);
