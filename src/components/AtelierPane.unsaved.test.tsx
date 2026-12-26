@@ -241,4 +241,28 @@ describe("AtelierPane — documents non enregistrés", () => {
     await act(async () => { flushed(); });
     await waitFor(() => expect(documentFrame(container).getAttribute("src")).toBe(`${MAIN_URL}&diff=1`));
   });
+
+  it.each([
+    { modified: true, ok: true }, { modified: false, ok: true }, { modified: true, ok: false },
+  ])("fermeture Word sans abandon, avec confirmation de synchronisation ($modified, $ok)", async ({ modified, ok }) => {
+    const url = MAIN_URL.replace("latex_studio", "docx_studio").replace("main.tex", "main.docx");
+    const { container, props } = renderPane([{ id: "main", title: "main.docx", url }]);
+    const frame = documentFrame(container);
+    fireEvent.load(frame);
+    if (modified) fromFrame(frame, { type: "atelier-dirty", dirty: true, path: `${ROOT}/main.docx` });
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    act(() => { window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } })); });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(props.onCloseTab).not.toHaveBeenCalled();
+    expect(posted).toHaveBeenCalledWith({ type: "atelier-flush-draft", requestId: expect.any(String) }, ORIGIN);
+    const { requestId } = posted.mock.calls[0][0] as { requestId: string };
+    if (modified && ok) fromFrame(frame, { type: "atelier-dirty", dirty: false, path: `${ROOT}/main.docx` });
+    fromFrame(frame, { type: "atelier-draft-flushed", requestId, ok });
+    if (ok) await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("main"));
+    else {
+      await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.save-failed", { name: "main.docx" })));
+      expect(props.onCloseTab).not.toHaveBeenCalled();
+      expect(isDocumentUnsaved("main")).toBe(true);
+    }
+  });
 });

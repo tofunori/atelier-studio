@@ -37,6 +37,28 @@ function notify() {
   }
 }
 
+// Quitter et redémarrer après une mise à jour doivent s'exclure. Retenir
+// aussi la fermeture native pendant le dernier aller-retour, même si Word
+// vient d'annoncer « propre » avant l'accusé de synchronisation.
+let exiting = false;
+export function documentExitInProgress(): boolean {
+  return exiting;
+}
+
+export function beginDocumentExit(): (() => void) | null {
+  if (exiting) return null;
+  exiting = true;
+  const body = document.body;
+  const locked = !body.hasAttribute("inert");
+  if (locked) body.setAttribute("inert", "");
+  notify();
+  return () => {
+    if (locked) body.removeAttribute("inert");
+    exiting = false;
+    notify();
+  };
+}
+
 export function setDocumentUnsaved(document: UnsavedDocument, unsaved: boolean): void {
   const current = entries.get(document.tabId);
   if (unsaved) {
@@ -82,6 +104,9 @@ export function subscribeUnsavedDocuments(listener: () => void): () => void {
  * première est refusée. « Enregistrer » (`onSave`) refuse aussi l'abandon :
  * la suite appartient à l'appelant. */
 export function confirmDiscard(kind: DiscardKind, documents: UnsavedDocument[], onSave?: () => void): Promise<boolean> {
+  // Word synchronise directement le document. Il ne propose pas d'abandon
+  // de brouillon, mais participe à la validation obligatoire avant sortie.
+  if (kind === "quit") documents = documents.filter((doc) => !isWordEditor(doc.url));
   if (!documents.length) return Promise.resolve(true);
   if (!requestListeners.size) return Promise.resolve(false); // aucun dialogue : ne jamais jeter en silence
   pendingRequest?.resolve(false);
@@ -116,7 +141,7 @@ export function resetUnsavedDocumentsForTests(): void {
   requestListeners.clear();
 }
 
-const EDITOR_PAGES = /\/\.fig_thumbs\/(?:latex_studio|code_editor|md_studio|md_viewer|svg_viewer)\.html$/;
+const EDITOR_PAGES = /\/\.fig_thumbs\/(?:latex_studio|code_editor|md_studio|md_viewer|svg_viewer|docx_studio)\.html$/;
 
 /** Serveur et chemin du brouillon de secours d'un onglet d'éditeur. */
 export function editorDraftTarget(url: string): { origin: string; path: string } | null {
@@ -128,6 +153,10 @@ export function editorDraftTarget(url: string): { origin: string; path: string }
   } catch {
     return null;
   }
+}
+
+export function isWordEditor(url: string): boolean {
+  return !!editorDraftTarget(url) && new URL(url).pathname.endsWith("/.fig_thumbs/docx_studio.html");
 }
 
 const IGNORED_FOR_IDENTITY = new Set(["line"]);
@@ -208,9 +237,10 @@ export function requestFrame(
   win: Window = window,
 ): Promise<FrameReply> {
   const target = frame.contentWindow;
-  const editor = editorDraftTarget(frame.src);
+  const src = frame.src;
+  const editor = editorDraftTarget(src);
   if (!target || !editor) return Promise.resolve({ ok: false });
-  const nonce = new URLSearchParams(new URL(frame.src).hash.slice(1)).get("atelier_nonce");
+  const nonce = new URLSearchParams(new URL(src).hash.slice(1)).get("atelier_nonce");
   const requestId = crypto.randomUUID();
   return new Promise<FrameReply>((resolve) => {
     const finish = (reply: FrameReply) => {
@@ -222,7 +252,7 @@ export function requestFrame(
       if (event.source !== target || event.origin !== editor.origin || frame.contentWindow !== target) return;
       const data = event.data;
       if (data?.type !== ackType || data.requestId !== requestId || (nonce && data.nonce !== nonce)) return;
-      finish({ ok: data.ok === true, status: data.status });
+      finish({ ok: frame.src === src && data.ok === true, status: data.status });
     };
     const timer = win.setTimeout(() => finish({ ok: false }), timeoutMs);
     win.addEventListener("message", onMessage);
@@ -234,16 +264,43 @@ export function requestFrame(
  * brouillon. Un éditeur démonté ne peut pas confirmer son dernier tampon. */
 export async function flushUnsavedFrames(root: ParentNode = document, timeoutMs = 5_000): Promise<string | null> {
   const frames = [...root.querySelectorAll<HTMLIFrameElement>("iframe.atelier[data-atelier-tab]")];
-  const documents = unsavedDocuments();
-  const replies = await Promise.all(documents.map(async (doc) => {
-    const frame = frames.find((candidate) => candidate.dataset.atelierTab === doc.tabId);
-    if (!frame) return { ok: false };
-    return requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", timeoutMs);
-  }));
-  for (const doc of unsavedDocuments()) {
-    const index = documents.indexOf(doc);
-    const reply = replies[index];
-    if (!reply?.ok) return draftFailureMessage(doc.title, reply?.status);
+  const byTab = new Map(frames.map((frame) => [frame.dataset.atelierTab, frame]));
+  const targets = unsavedDocuments().map((doc) => {
+    const frame = byTab.get(doc.tabId);
+    return { doc, frame, src: frame?.src, target: frame?.contentWindow, invalidated: false };
+  });
+  // Un onglet déjà modifié ne republie pas « dirty » à chaque frappe. Si le
+  // tampon change après son accusé pendant qu'un autre éditeur répond, celui-ci
+  // ne suffit plus à autoriser la fermeture de tous les onglets.
+  const onMessage = (event: MessageEvent) => {
+    if (event.data?.type !== "atelier-draft-invalidated") return;
+    const item = targets.find(({ target }) => target && target === event.source);
+    if (!item?.src || editorDraftTarget(item.src)?.origin !== event.origin) return;
+    const nonce = new URLSearchParams(new URL(item.src).hash.slice(1)).get("atelier_nonce");
+    if (nonce && event.data.nonce !== nonce) return;
+    item.invalidated = true;
+  };
+  window.addEventListener("message", onMessage);
+  try {
+    const replies = await Promise.all(targets.map(({ frame }): Promise<FrameReply> => frame
+      ? requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", timeoutMs)
+      : Promise.resolve({ ok: false })));
+    const remaining = new Set(unsavedDocuments());
+    for (const [index, item] of targets.entries()) {
+      const reply = replies[index];
+      const confirmed = reply?.ok && !item.invalidated && item.frame
+        && item.frame.src === item.src && item.target === item.frame.contentWindow;
+      // Word peut publier « propre » avant la réponse de /docx/flush.
+      // Exiger les deux, même si l'entrée a déjà quitté la liste.
+      if (isWordEditor(item.doc.url) && (!confirmed || isDocumentUnsaved(item.doc.tabId))) {
+        return t("unsaved.save-failed", { name: item.doc.title });
+      }
+      if (remaining.delete(item.doc) && !confirmed) return draftFailureMessage(item.doc.title, reply?.status);
+    }
+    // Document apparu ou remplacé depuis l'envoi des demandes.
+    const [late] = remaining;
+    return late ? draftFailureMessage(late.title) : null;
+  } finally {
+    window.removeEventListener("message", onMessage);
   }
-  return null;
 }

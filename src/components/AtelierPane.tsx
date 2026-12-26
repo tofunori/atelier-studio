@@ -36,6 +36,7 @@ import type { ThreadEventStore } from "../lib/threadEventStore";
 import type { AgentEvent } from "../lib/ws";
 import { LazyDropdownMenu, type LazyDropdownMenuGroup, type LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
 import { showError } from "./ui/toast";
+import type { AtelierTab } from "../lib/atelierDocumentTabs";
 import { SURFACES, type Surface } from "./surfaces";
 import { resetFrameVisibility, syncFrameVisibility } from "../lib/frameVisibility";
 import {
@@ -48,6 +49,7 @@ import {
   confirmDiscard,
   draftFailureMessage,
   isDocumentUnsaved,
+  isWordEditor,
   reconcileFrameSource,
   requestFrame,
   setDocumentUnsaved,
@@ -82,16 +84,7 @@ import {
   type WorkspacePointerDragStartDetail,
 } from "../lib/workspaceDrag";
 
-export type AtelierTab = {
-  id: string;
-  url: string;
-  title: string;
-  color?: string;
-  pinned?: boolean;
-  kind?: "term";
-  cwd?: string;
-  projectRoot?: string;
-};
+export type { AtelierTab } from "../lib/atelierDocumentTabs";
 
 const TAB_COLORS = ["#e05d5d", "#e8823a", "#8b5cf6", "#3b82f6", "#22b07d", "#e0b74a"];
 // Nom lu par VoiceOver à la place du code hex (SURF-30).
@@ -333,7 +326,8 @@ export default function AtelierPane({
       const previous = frameSourcesRef.current.get(tab.id);
       const update = reconcileFrameSource(previous, tab.url, loadedFramesRef.current.has(tab.id));
       let source = update.source;
-      if (update.reload && previous && isDocumentUnsaved(tab.id)) {
+      if (update.reload && previous && (isDocumentUnsaved(tab.id)
+        || (loadedFramesRef.current.has(tab.id) && isWordEditor(previous.src)))) {
         source = { src: previous.src, url: tab.url, pendingSrc: tab.url };
       } else if (update.reload) {
         unloaded.push(tab.id);
@@ -745,8 +739,24 @@ export default function AtelierPane({
       if (ref.kind === "agent") onCloseAgent?.();
     };
     const unsaved = ref.kind === "document" ? unsavedDocument(ref.tabId) : null;
+    const frame = ref.kind === "document" ? documentFrame(ref.tabId) : null;
+    if (ref.kind === "document" && isWordEditor(unsaved?.url ?? frame?.src ?? "")
+      && (unsaved || loadedFramesRef.current.has(ref.tabId))) {
+      // La première frappe peut avoir précédé son message « modifié ». Word
+      // n'a pas de brouillon à abandonner, attendre son écriture effective.
+      const { tabId } = ref;
+      const failed = () => {
+        onSelectTab(tabId);
+        void showError(t("unsaved.save-failed", { name: documentById.get(tabId)?.title ?? tabId }));
+      };
+      if (!frame) { failed(); return; }
+      void requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", SAVE_TIMEOUT_MS).then((reply) => {
+        if (reply.ok && !isDocumentUnsaved(tabId) && frame === documentFrame(tabId)) close();
+        else failed();
+      });
+      return;
+    }
     if (!unsaved) { close(); return; }
-    const frame = documentFrame(unsaved.tabId);
     // « Enregistrer » : l'éditeur enregistre comme sur ⌘S. L'onglet
     // ne part que s'il répond que c'est fait et se dit propre ; sinon il reste,
     // au premier plan, avec le motif que l'éditeur affiche.
@@ -762,7 +772,7 @@ export default function AtelierPane({
     void confirmDiscard("close", [unsaved], frame ? () => void saveAndClose(frame) : undefined).then(async (ok) => {
       if (!ok) return;
       const cleared = frame && await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
-      if (!cleared?.ok) {
+      if (!cleared?.ok || frame !== documentFrame(unsaved.tabId) || unsavedDocument(unsaved.tabId) !== unsaved) {
         onSelectTab(unsaved.tabId);
         void showError(draftFailureMessage(unsaved.title, cleared?.status));
         return;
@@ -770,7 +780,7 @@ export default function AtelierPane({
       setDocumentUnsaved(unsaved, false);
       close();
     });
-  }, [documentFrame, onCloseAgent, onCloseTab, onSelectTab, updateWorkspaceWithFlip]);
+  }, [documentById, documentFrame, onCloseAgent, onCloseTab, onSelectTab, updateWorkspaceWithFlip]);
 
   // La même ligne demandée une deuxième fois (même pilule du chat, même mot du
   // PDF) : l'URL de l'onglet n'a pas changé, le lecteur a pu s'en éloigner.
@@ -807,7 +817,7 @@ export default function AtelierPane({
         flushingFramesRef.current.delete(tabId);
         const entry = frameSourcesRef.current.get(tabId);
         if (entry?.pendingSrc === undefined) return;
-        if (!reply.ok) {
+        if (!reply.ok || frame !== documentFrame(tabId) || (isWordEditor(entry.src) && isDocumentUnsaved(tabId))) {
           // Garder la source chargée. Ne pas boucler sur la même URL refusée.
           frameSourcesRef.current.set(tabId, { src: entry.src, url: entry.url });
           void showError(draftFailureMessage(unsavedDocument(tabId)?.title ?? tabId, reply.status));

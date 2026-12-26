@@ -65,7 +65,7 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
   });
 
   it("ne quitte qu'après confirmation du brouillon par l'éditeur", async () => {
-    const { container } = render(<><UnsavedDocumentsGuard /><iframe className="atelier" data-atelier-tab="t1" src={doc.url} /></>);
+    const { container } = render(<><UnsavedDocumentsGuard /><iframe className="atelier" data-atelier-tab="t1" title={doc.title} src={doc.url} /></>);
     const frame = container.querySelector("iframe")!;
     vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(({ requestId }) => {
       const data = { type: "atelier-draft-flushed", requestId, ok: true };
@@ -86,5 +86,31 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
     await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("set_unsaved_documents", { count: 1 }));
     unmount();
     expect(invoke).toHaveBeenLastCalledWith("set_unsaved_documents", { count: 0 });
+  });
+
+  it("un deuxième ⌘Q ne dépasse pas la réponse finale de Word", async () => {
+    const word = { ...doc, title: "a.docx", path: "/p/a.docx", url: doc.url.replace("latex_studio", "docx_studio").replace("main.tex", "a.docx") };
+    const { container } = render(<><UnsavedDocumentsGuard /><iframe className="atelier" data-atelier-tab="t1" title={word.title} src={word.url} /></>);
+    const frame = container.querySelector("iframe")!;
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    act(() => setDocumentUnsaved(word, true));
+    await waitFor(() => expect(quitRequested).not.toBeNull());
+    act(() => { quitRequested!(); });
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    act(() => { setDocumentUnsaved(word, false); quitRequested!(); });
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    expect(invoke.mock.calls.filter(([name]) => name === "ack_quit_request")).toHaveLength(2);
+    expect(invoke.mock.calls.filter(([name]) => name === "set_unsaved_documents").pop()?.[1]).toEqual({ count: 1 });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    const { requestId } = posted.mock.calls[0][0] as { requestId: string };
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "atelier-draft-flushed", requestId, ok: true },
+        origin: new URL(word.url).origin, source: frame.contentWindow,
+      }));
+    });
+    await waitFor(() => expect(document.body.hasAttribute("inert")).toBe(false));
+    expect(invoke.mock.calls.filter(([name]) => name === "confirm_quit")).toHaveLength(1);
+    expect(posted).toHaveBeenCalledTimes(1);
   });
 });

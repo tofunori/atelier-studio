@@ -178,8 +178,9 @@ export default function Sidebar(p: {
   // -- état local ------------------------------------------------------------
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false); // « afficher plus », global
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const selAnchor = useRef<string | null>(null);
+  const [{ ids: selected, anchor: selAnchor }, setSelection] = useState(
+    () => ({ ids: new Set<string>(), anchor: null as string | null }),
+  );
   const confirmingDelete = useRef<{ cancelled: boolean } | null>(null);
   // La boîte native peut répondre après un changement de contexte. Son
   // accord ne vaut que pour la sélection qui l'a ouverte.
@@ -235,8 +236,7 @@ export default function Sidebar(p: {
   // sélection gardée sous une vue serait supprimée par Suppr sans être visible.
   useEffect(() => {
     setQuery("");
-    setSelected(new Set());
-    selAnchor.current = null;
+    setSelection({ ids: new Set(), anchor: null });
     setMenu(null);
     setProjMenu(null);
     setEditingId(null);
@@ -244,16 +244,13 @@ export default function Sidebar(p: {
     setChildToggles({});
   }, [p.activeProject, p.view?.id]);
 
-  // Un filtre, un repli ou la disparition d'un fil ne doivent jamais laisser
-  // une sélection destructible sous une liste qui ne la montre plus.
-  useEffect(() => {
-    if (!selected.size) return;
-    const visible = new Set(model.visibleThreadIds);
-    if ([...selected].some((id) => !visible.has(id))) {
-      setSelected(new Set([...selected].filter((id) => visible.has(id))));
-      selAnchor.current = null;
-    }
-  }, [model.visibleThreadIds, selected]);
+  // Seules les lignes encore présentes peuvent appartenir à la sélection.
+  // La réduire avant le commit empêche une confirmation native en attente
+  // de viser des fils masqués, même si le filtre est aussitôt retiré.
+  const visible = useMemo(() => new Set(model.visibleThreadIds), [model.visibleThreadIds]);
+  if (selected.size && [...selected].some((id) => !visible.has(id))) {
+    setSelection({ ids: new Set([...selected].filter((id) => visible.has(id))), anchor: null });
+  }
 
   // -- reprise de session (contrat conservé : événements globaux) ------------
   useEffect(() => {
@@ -303,26 +300,22 @@ export default function Sidebar(p: {
     if (e.shiftKey) {
       e.preventDefault();
       const ids = model.visibleThreadIds;
-      const anchor = selAnchor.current && ids.includes(selAnchor.current) ? selAnchor.current : th.id;
+      const anchor = selAnchor && visible.has(selAnchor) ? selAnchor : th.id;
       const a = ids.indexOf(anchor);
       const b = ids.indexOf(th.id);
       const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
-      setSelected((prev) => new Set([...prev, ...range]));
+      setSelection({ ids: new Set([...selected, ...range]), anchor });
       return;
     }
     if (e.metaKey || e.ctrlKey) {
       e.preventDefault();
-      selAnchor.current = th.id;
-      setSelected((prev) => {
-        const next = new Set(prev);
-        if (next.has(th.id)) next.delete(th.id);
-        else next.add(th.id);
-        return next;
-      });
+      const next = new Set(selected);
+      if (next.has(th.id)) next.delete(th.id);
+      else next.add(th.id);
+      setSelection({ ids: next, anchor: th.id });
       return;
     }
-    selAnchor.current = th.id;
-    if (selected.size) setSelected(new Set());
+    setSelection({ ids: new Set(), anchor: th.id });
     p.onSelect(th.id, threadRoot(th));
   }
 
@@ -334,7 +327,7 @@ export default function Sidebar(p: {
     if (confirmingDelete.current) return;
     const group = selected.has(fallbackId);
     const ids = group ? [...selected] : [fallbackId];
-    if (group && ids.some((id) => !model.visibleThreadIds.includes(id))) return;
+    if (group && ids.some((id) => !visible.has(id))) return;
     if (ids.length > 1) {
       const request = { cancelled: false };
       confirmingDelete.current = request;
@@ -349,15 +342,14 @@ export default function Sidebar(p: {
       }
     }
     for (const id of ids) p.onDelete(id);
-    setSelected(new Set());
-    selAnchor.current = null;
+    setSelection({ ids: new Set(), anchor: null });
   }
 
   // La suppression appartient à une ligne sélectionnée, jamais à la fenêtre
   // entière (champ de recherche, nouveau chat, menu, autre panneau…).
   function onListKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (!selected.size || e.defaultPrevented || e.nativeEvent.isComposing || menu || projMenu || resumeOpen || editingId) return;
-    if (e.key === "Escape") { setSelected(new Set()); return; }
+    if (e.key === "Escape") { setSelection({ ids: new Set(), anchor: null }); return; }
     if (e.key !== "Delete" && e.key !== "Backspace") return;
     const target = e.target;
     if (!(target instanceof HTMLElement) || !target.matches(".pnav-row.multi-sel .pnav-row-main")

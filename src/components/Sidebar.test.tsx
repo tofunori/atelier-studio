@@ -431,6 +431,51 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     expect(p.onDelete).not.toHaveBeenCalled();
   });
 
+  it("un filtre partiel écarte définitivement les lignes masquées de la plage", () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
+    fireEvent.click(screen.getByText("Notes méthodo"), { shiftKey: true });
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "Révision" } });
+    expect(document.querySelectorAll(".multi-sel")).toHaveLength(1);
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
+    expect(p.onDelete).not.toHaveBeenCalled();
+    fireEvent.keyDown(focusRow("Révision figure"), { key: "Delete" });
+    expect(p.onDelete).toHaveBeenCalledTimes(1);
+    expect(p.onDelete).toHaveBeenCalledWith("th-b");
+    expect(confirmDialog).not.toHaveBeenCalled();
+  });
+
+  it("replier puis rouvrir une liste ne réactive pas une sélection masquée", () => {
+    const threads = Array.from({ length: 9 }, (_, i) => makeThread({ id: `t${i}`, title: `Conversation ${i}` }));
+    const p = makeProps({ threads, activeId: "t0" });
+    renderUi(<Sidebar {...p} />);
+    const expand = () => fireEvent.click(screen.getByText(t("sidebar.older-count", { count: 4 })));
+    expand();
+    fireEvent.click(screen.getByText("Conversation 8"), { metaKey: true });
+    fireEvent.click(screen.getByText(t("sidebar.show-less")));
+    expand();
+    fireEvent.keyDown(focusRow("Conversation 8"), { key: "Backspace" });
+    expect(p.onDelete).not.toHaveBeenCalled();
+  });
+
+  it("la disparition, même temporaire, d'un fil invalide une confirmation déjà ouverte", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    const { rerender } = renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
+    fireEvent.click(screen.getByText("Révision figure"), { metaKey: true });
+    let approve!: (ok: boolean) => void;
+    vi.mocked(confirmDialog).mockImplementationOnce(() => new Promise<boolean>((resolve) => { approve = resolve; }));
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
+    rerender(<Sidebar {...p} threads={p.threads.filter((thread) => thread.id !== "th-b")} />);
+    rerender(<Sidebar {...p} />);
+    await act(async () => { approve(true); });
+    expect(p.onDelete).not.toHaveBeenCalled();
+    expect(document.querySelectorAll(".multi-sel")).toHaveLength(1);
+  });
+
   it("refuse la suppression si la confirmation échoue ou est annulée et ignore les répétitions", async () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);

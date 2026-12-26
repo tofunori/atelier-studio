@@ -11,7 +11,9 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { t } from "../lib/i18n";
 import {
   answerDiscard,
+  beginDocumentExit,
   confirmDiscard,
+  documentExitInProgress,
   flushUnsavedFrames,
   subscribeDiscardRequests,
   subscribeUnsavedDocuments,
@@ -34,7 +36,7 @@ export function UnsavedDocumentsGuard() {
     if (!inTauri()) return;
     let last = -1;
     const publish = () => {
-      const count = unsavedDocuments().length;
+      const count = Math.max(documentExitInProgress() ? 1 : 0, unsavedDocuments().length);
       if (count === last) return;
       last = count;
       void invoke("set_unsaved_documents", { count }).catch(() => { /* coquille ancienne : rien à retenir */ });
@@ -43,19 +45,32 @@ export function UnsavedDocumentsGuard() {
     const unsubscribe = subscribeUnsavedDocuments(publish);
     let unlisten: UnlistenFn | null = null;
     let alive = true;
-    void listen(QUIT_REQUESTED_EVENT, () => {
+    let asking = false;
+    const handleQuit = async () => {
       // accusé de réception : sans lui, la coquille laisse passer la demande
       // suivante (interface qui n'écoute plus, voir QuitGuard)
       void invoke("ack_quit_request").catch(() => {});
-      void confirmDiscard("quit", unsavedDocuments()).then(async (ok) => {
-        if (!ok) return;
+      if (!alive || asking || documentExitInProgress()) return;
+      asking = true;
+      let release: (() => void) | null = null;
+      try {
+        if (!await confirmDiscard("quit", unsavedDocuments()) || !alive) return;
+        release = beginDocumentExit();
+        if (!release) return;
         // Les brouillons partent sur le serveur AVANT la sortie : le
         // `pagehide` d'une WebView qu'on ferme n'est pas garanti.
         const failure = await flushUnsavedFrames();
+        if (!alive) return;
         if (failure) { void showError(failure); return; }
-        void invoke("confirm_quit").catch(() => {});
-      });
-    }).then((fn) => {
+        await invoke("confirm_quit");
+      } catch (error) {
+        if (alive) void showError(String(error));
+      } finally {
+        release?.();
+        asking = false;
+      }
+    };
+    void listen(QUIT_REQUESTED_EVENT, () => { void handleQuit(); }).then((fn) => {
       if (alive) unlisten = fn;
       else fn();
     }).catch(() => {});

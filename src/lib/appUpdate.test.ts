@@ -91,13 +91,37 @@ describe("vérification", () => {
 });
 
 describe("installation", () => {
+  it.each([INFO.version, "2.6.0", null])("attend la vérification en cours et ne télécharge que la version choisie (%s)", async (version) => {
+    core.invoke.mockResolvedValueOnce(INFO);
+    await checkForUpdate();
+    let resolve!: (info: typeof INFO | null) => void;
+    core.invoke.mockImplementationOnce(() => new Promise<typeof INFO | null>((done) => { resolve = done; }));
+    const checking = checkForUpdate();
+    const installing = installUpdate();
+    expect(installUpdate()).toBe(installing);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(getUpdateState().phase.kind).toBe("available");
+    expect(core.invoke).not.toHaveBeenCalledWith("update_install", expect.anything());
+    if (version === INFO.version) core.invoke.mockResolvedValueOnce(undefined);
+    resolve(version ? { ...INFO, version } : null);
+    await Promise.all([checking, installing]);
+    if (version === INFO.version) {
+      expect(core.invoke).toHaveBeenCalledWith("update_install", { requestId: expect.any(String), version });
+      expect(getUpdateState().phase.kind).toBe("downloading");
+    } else {
+      expect(core.invoke).not.toHaveBeenCalledWith("update_install", expect.anything());
+      expect(getUpdateState().phase).toMatchObject(version ? { kind: "available", info: { version } } : { kind: "idle" });
+    }
+  });
+
   it("suit le téléchargement puis l'installation", async () => {
     core.invoke.mockResolvedValueOnce(INFO);
     await checkForUpdate();
     let finish!: () => void;
     core.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     const done = installUpdate();
-    await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("update_install"));
+    await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("update_install",
+      { requestId: expect.any(String), version: INFO.version }));
     events.handlers.get("atelier-update-progress")?.({ payload: { downloaded: 10, total: 40 } });
     expect(getUpdateState().phase).toMatchObject({ kind: "downloading", downloaded: 10, total: 40 });
     events.handlers.get("atelier-update-installing")?.({ payload: null });
@@ -121,7 +145,7 @@ describe("installation", () => {
     const off = subscribeDiscardRequests((request) => { if (request) answerDiscard(false); });
     await installUpdate();
     off();
-    expect(core.invoke).not.toHaveBeenCalledWith("update_install");
+    expect(core.invoke).not.toHaveBeenCalledWith("update_install", expect.anything());
     expect(getUpdateState().phase.kind).toBe("available");
   });
 
@@ -132,7 +156,39 @@ describe("installation", () => {
     const off = subscribeDiscardRequests((request) => { if (request) answerDiscard(true); });
     await installUpdate();
     off();
-    expect(core.invoke).not.toHaveBeenCalledWith("update_install");
+    expect(core.invoke).not.toHaveBeenCalledWith("update_install", expect.anything());
     expect(getUpdateState()).toMatchObject({ phase: { kind: "error", info: INFO }, cardOpen: true });
+  });
+
+  it.each([true, false])("le redémarrage dépend d'une seconde validation après le téléchargement (succès %s)", async (ok) => {
+    core.invoke.mockResolvedValueOnce(INFO);
+    await checkForUpdate();
+    let finish!: () => void;
+    let fail!: (error: string) => void;
+    core.invoke.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    }));
+    const done = installUpdate();
+    expect(installUpdate()).toBe(done);
+    await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("update_install", expect.anything()));
+    const { requestId } = core.invoke.mock.calls.find(([name]) => name === "update_install")![1];
+    const ready = events.handlers.get("atelier-update-ready")!;
+    ready({ payload: "tentative-précédente" });
+    expect(document.body.hasAttribute("inert")).toBe(false);
+    expect(core.invoke).not.toHaveBeenCalledWith("update_confirm_install", expect.anything());
+    if (!ok) setDocumentUnsaved({ tabId: "doc", title: "tardif.tex", path: "/tardif.tex", url: "http://127.0.0.1:1/e" }, true);
+    core.invoke.mockResolvedValueOnce(undefined);
+    ready({ payload: requestId });
+    ready({ payload: requestId });
+    expect(document.body.hasAttribute("inert")).toBe(true);
+    await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("update_confirm_install", { requestId, confirmed: ok }));
+    expect(core.invoke.mock.calls.filter(([name]) => name === "update_confirm_install")).toHaveLength(1);
+    if (ok) finish();
+    else fail("installation annulée");
+    await done;
+    expect(document.body.hasAttribute("inert")).toBe(false);
+    expect(events.handlers.has("atelier-update-ready")).toBe(false);
+    if (!ok) expect(getUpdateState().phase).toMatchObject({ kind: "error", message: expect.stringContaining("tardif.tex") });
   });
 });
