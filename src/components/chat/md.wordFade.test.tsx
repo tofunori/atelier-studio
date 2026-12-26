@@ -35,6 +35,20 @@ describe("MdBody — fade par mots du bloc de queue (plan 067)", () => {
       rehypePlugins={BASE_PLUGINS.rehype} />
   );
 
+  it("en mouvement réduit, conserve les mots et les styles sans les nœuds d'animation", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)" }));
+    try {
+      const { container, rerender } = render(stream("Nuage  et pluie"));
+      const paragraph = container.querySelector("p")!;
+      expect(paragraph.textContent).toBe("Nuage  et pluie");
+      expect(paragraph.childNodes).toHaveLength(1);
+      rerender(stream("Nuage  et **pluie** puis `neige`"));
+      expect(container.querySelector("strong")?.textContent).toBe("pluie");
+      expect(container.querySelector("code")?.textContent).toBe("neige");
+      expect(container.querySelectorAll(".sw")).toHaveLength(0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("ne construit que les mots récents d'un long paragraphe et conserve leurs éléments", () => {
     const first = "Intro " + "nuage  ".repeat(60_000) + "soleil";
     const {container, rerender} = render(stream(first));

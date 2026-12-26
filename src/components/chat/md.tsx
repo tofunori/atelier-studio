@@ -39,6 +39,7 @@ import { LruCache } from "../../lib/lruCache";
 import { hardenPartialMarkdown, normalizeMathDelimiters } from "../../lib/markdown";
 import { splitInsightBlocks } from "../../lib/insightBlocks";
 import rehypeWordFade from "../../lib/rehypeWordFade";
+import { prefersReducedMotion } from "../../lib/motion";
 import { fadeStart, fadingWords } from "./wordFade";
 import { MermaidBlock } from "../MermaidBlock";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -630,13 +631,13 @@ export function normalizeMathFences(markdown: string): string {
 // parenthèses et les pictogrammes ne nécessitent pas de reparcourir le
 // Markdown à chaque mot. Garder une liste positive, exclure www. plus bas.
 const PLAIN_PROSE = /^ {0,3}\p{L}[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d \u00a0\u202f.,:;!?…'’«»"“”()–—%°±−×≤≥-]*$/u;
-const PlainParagraph = memo(function PlainParagraph({ text: block }: { text: string }) {
+const PlainParagraph = memo(function PlainParagraph({ text: block, fade }: { text: string; fade: boolean }) {
   // CommonMark retire les espaces ASCII autour du paragraphe, mais une
   // espace insécable après le dernier mot fait partie du texte à copier.
   let end = block.length;
   while (end && block[end - 1] === " ") end--;
   const text = block.slice(0, end).trimStart();
-  return <p>{fadingWords(text, fadeStart(text))}</p>;
+  return <p>{fade ? fadingWords(text, fadeStart(text)) : text}</p>;
 });
 
 const MdBlock = memo(
@@ -677,6 +678,9 @@ export type MdBodyProps = {
  */
 function MarkdownBlocks({ text, streaming, components, remarkPlugins, rehypePlugins }: MdBodyProps) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
+  // En mouvement réduit la réponse reste en cours (Markdown à compléter)
+  // mais les nœuds de fondu ne seront jamais animés.
+  const fade = streaming && !prefersReducedMotion();
   // Fade par mots (plan 067) : le bloc de queue — le seul dont le texte change
   // pendant le streaming — reçoit rehypeWordFade en plus des plugins courants.
   // Mémoïsé pour garder une identité stable (MdBlock compare par référence).
@@ -691,7 +695,7 @@ function MarkdownBlocks({ text, streaming, components, remarkPlugins, rehypePlug
         if (streaming && isLast && components === MD_COMPONENTS_STREAMING
           && usesDefaultMarkdown(remarkPlugins, rehypePlugins)
           && PLAIN_PROSE.test(block) && !/www\./i.test(block)) {
-          return <PlainParagraph key={index} text={block} />;
+          return <PlainParagraph key={index} text={block} fade={fade} />;
         }
         const content = streaming && isLast ? hardenPartialMarkdown(block) : block;
         return (
@@ -700,7 +704,7 @@ function MarkdownBlocks({ text, streaming, components, remarkPlugins, rehypePlug
             text={content}
             components={components}
             remarkPlugins={remarkPlugins}
-            rehypePlugins={streaming && isLast ? tailRehypePlugins : rehypePlugins}
+            rehypePlugins={fade && isLast ? tailRehypePlugins : rehypePlugins}
           />
         );
       })}

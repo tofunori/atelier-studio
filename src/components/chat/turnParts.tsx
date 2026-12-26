@@ -6,6 +6,7 @@ import { AgentEvent } from "../../lib/ws";
 import { wsSend } from "../../lib/wsBus";
 import { t } from "../../lib/i18n";
 import { openFileRef } from "./md";
+import { prefersReducedMotion } from "../../lib/motion";
 import { fadeStart, fadingWords } from "./wordFade";
 import { Tick } from "./toolPresentation";
 
@@ -509,7 +510,7 @@ export const ThinkingProse = memo(function ThinkingProse(
      * typewriter en révèle plusieurs par image, ils sautaient à l'écran) */
     fade?: boolean },
 ) {
-  const from = fade ? fadeStart(text) : text.length;
+  const from = fade && !prefersReducedMotion() ? fadeStart(text) : text.length;
   let offset = 0;
   const lines = text.split("\n").map((line, index) => {
     // Les lignes déjà lues reçoivent toujours null et restent mémoïsées.

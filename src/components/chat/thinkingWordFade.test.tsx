@@ -1,7 +1,7 @@
 // Fade par mots de la pensée EN DIRECT : ThinkingProse fade enveloppe chaque
 // mot dans <span class="sw"> (même contrat que rehypeWordFade côté réponse),
 // sans toucher au texte lu ni au rendu des blocs terminés.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { ThinkingProse } from "./turnParts";
 
@@ -28,6 +28,16 @@ describe("ThinkingProse — fade par mots", () => {
     const { container } = render(<ThinkingProse text={"Je vérifie d'abord."} />);
     expect(container.querySelectorAll("span.sw")).toHaveLength(0);
     expect(container.textContent).toBe("Je vérifie d'abord.");
+  });
+
+  it("respecte le mouvement réduit même pendant la pensée en direct", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)" }));
+    try {
+      const { container } = render(<ThinkingProse fade text="Je vérifie **aussi** les notes" />);
+      expect(container.querySelector("strong")?.textContent).toBe("aussi");
+      expect(container.textContent).toBe("Je vérifie aussi les notes");
+      expect(container.querySelectorAll(".sw")).toHaveLength(0);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("avec fade : un span par mot, blancs et texte préservés", () => {
