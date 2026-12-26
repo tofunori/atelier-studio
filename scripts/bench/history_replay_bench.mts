@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // CPU only, synthetic data: no app, provider, disk history or DOM.
 // node scripts/bench/history_replay_bench.mts
-import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { transform } from "esbuild";
+import { build } from "esbuild";
 
-const { code } = await transform(readFileSync(new URL("../../src/lib/harnessEvents.ts", import.meta.url), "utf8"), { loader: "ts", format: "esm" });
+const { outputFiles } = await build({
+  entryPoints: [fileURLToPath(new URL("../../src/lib/harnessEvents.ts", import.meta.url))],
+  bundle: true, write: false, platform: "node", format: "esm",
+});
+const code = outputFiles[0].text;
 const { materializeHarnessHistory, reduceHarnessEvent } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 const sequential = (events) => events.reduce(reduceHarnessEvent, []);
 function fixture(n: number, tools: boolean) {
@@ -20,7 +24,7 @@ function fixture(n: number, tools: boolean) {
       : { kind: "done", ok: true, result: "", ts: i, meta };
   });
 }
-function measure(fn, events: ({ kind: string; text: string; ts: number; meta: { schemaVersion: number; eventId: string; threadId: string; turnId: string; sequence: number; durable: boolean; origin: string; provider: string; ts: number; }; id?: undefined; name?: undefined; status?: undefined; output?: undefined; ok?: undefined; result?: undefined; }|{ kind: string; id: string; name: string; status: string; output: string; ts: number; meta: { schemaVersion: number; eventId: string; threadId: string; turnId: string; sequence: number; durable: boolean; origin: string; provider: string; ts: number; }; text?: undefined; ok?: undefined; result?: undefined; }|{ kind: string; ok: boolean; result: string; ts: number; meta: { schemaVersion: number; eventId: string; threadId: string; turnId: string; sequence: number; durable: boolean; origin: string; provider: string; ts: number; }; text?: undefined; id?: undefined; name?: undefined; status?: undefined; output?: undefined; })[]) {
+function measure(fn, events: ReturnType<typeof fixture>) {
   const samples = [];
   let result;
   for (let i = 0; i < 5; i++) {
@@ -39,6 +43,17 @@ for (const tools of [false, true]) {
     const before = measure(sequential, trace);
     const after = measure(materializeHarnessHistory, trace);
     assert.deepEqual(after.result, before.result);
+    if (events === 12000 && process.argv.includes("--check")) {
+      assert.ok(after.medianMs < before.medianMs, "indexed replay should beat sequential replay");
+      assert.ok(global.gc, "run with --expose-gc");
+      global.gc();
+      const baseline = process.memoryUsage().heapUsed;
+      for (let pass = 0; pass < 20; pass++) materializeHarnessHistory(trace);
+      global.gc();
+      const retained = process.memoryUsage().heapUsed - baseline;
+      console.log(JSON.stringify({ tools, retained }));
+      assert.ok(retained < 8 * 1024 * 1024, "replay retained over 8 MiB");
+    }
     console.log(JSON.stringify({ events, tools, sequentialMs: +before.medianMs.toFixed(2), indexedMs: +after.medianMs.toFixed(2), speedup: +(before.medianMs / after.medianMs).toFixed(1) }));
   }
 }

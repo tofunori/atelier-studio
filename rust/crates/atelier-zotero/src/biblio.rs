@@ -29,6 +29,36 @@ fn tenir<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 type Tenues = HashMap<(PathBuf, PathBuf), Arc<Tenue>>;
 static TENUES: LazyLock<Mutex<Tenues>> = LazyLock::new(Default::default);
 
+// Garder le partage des lectures actives, y compris au-delà du budget.
+// Une insertion après leur fermeture libère les catalogues excédentaires.
+fn bibliotheque(tenues: &mut Tenues, cle: (PathBuf, PathBuf)) -> Arc<Tenue> {
+    let tenue = tenues.entry(cle).or_default().clone();
+    let mut libres = 3;
+    tenues.retain(|_, autre| {
+        if Arc::strong_count(autre) > 1 {
+            return true;
+        }
+        if libres == 0 {
+            return false;
+        }
+        libres -= 1;
+        true
+    });
+    tenue
+}
+
+#[test]
+fn limite_les_catalogues_sans_doubler_les_lectures_actives() {
+    let mut cache = Tenues::new();
+    let cle = |i: usize| (PathBuf::from(i.to_string()), PathBuf::new());
+    let actif = bibliotheque(&mut cache, cle(0));
+    for i in 1..100 {
+        bibliotheque(&mut cache, cle(i));
+    }
+    assert!(Arc::ptr_eq(&actif, &bibliotheque(&mut cache, cle(0))));
+    assert!(cache.len() <= 4);
+}
+
 /// Une bibliothèque Zotero vue depuis un dossier d'Atelier.
 #[derive(Clone)]
 pub struct Biblio {
@@ -49,7 +79,7 @@ pub struct Etat {
 impl Biblio {
     pub fn new(zotero: &Path, app: &Path) -> Self {
         let cle = (zotero.to_path_buf(), app.to_path_buf());
-        let tenue = tenir(&TENUES).entry(cle).or_default().clone();
+        let tenue = bibliotheque(&mut tenir(&TENUES), cle);
         Self { zotero: zotero.to_path_buf(), app: app.to_path_buf(), copies: Copies::new(zotero, app), tenue }
     }
 

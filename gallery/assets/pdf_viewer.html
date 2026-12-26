@@ -898,6 +898,32 @@ async function main(){
     },
   };
   const layerOf = (slot      ) => slot.div.querySelector           (".textLayer");
+  // Le masque de l'onglet suspend déjà la file de dessins. Au repos, rendre
+  // aussi les tampons WebKit, sans démonter le texte ni les éditeurs de notes.
+  let sleeping = false;
+  let idleTimer                               ;
+  function readerVisibility() {
+    clearTimeout(idleTimer);
+    if (document.hidden) {
+      idleTimer = setTimeout(() => {
+        if (!document.hidden) return;
+        sleeping = true;
+        clearTimeout(_reserve);
+        for (const slot of _slots) {
+          slot.want = false;
+          pdfRenderScheduler.cancel(slot);
+          cancelRender(slot);
+          if (slot.canvas) setCanvas(slot, null, 0);
+        }
+      }, 60_000);
+    } else if (sleeping) {
+      sleeping = false;
+      if (_slots.length) void sharpen();
+    }
+  }
+  document.addEventListener("visibilitychange", readerVisibility);
+  readerVisibility();
+
   function setCanvas(slot      , canvas                          , painted        ){
     const old = slot.canvas;
     if (old && canvas) old.replaceWith(canvas); else if (canvas) slot.div.prepend(canvas); else old?.remove();
@@ -926,6 +952,7 @@ async function main(){
    *  une petite, pour qu'un zoom arrière ne découvre jamais de feuille blanche.
    *  Onglet masqué : une petite aussi, pour revenir sur la page et non sur du blanc. */
   function tend(plan = pdfRenderOrder(_slots.map(s => ({n: s.n, top: s.div.offsetTop, height: s.div.offsetHeight})), scroller.scrollTop, window.innerHeight)){
+    if (sleeping) return;
     const around = new Set(wrap.offsetHeight ? plan.order : _slots.filter(s => s.canvas).map(s => s.n));
     // L'écran d'abord : des voisines servies avant lui gardaient les deux places du rendu à l'attendre.
     const seen = new Set(_slots.filter(onScreen));
@@ -1011,6 +1038,7 @@ async function main(){
   }
   /** Tout net : les pages de l'écran, puis `pdf-rendered`, puis les voisines. */
   async function sharpen(){
+    if (sleeping) return;
     const gen = ++_renderGen, slots = _slots;
     const plan = pdfRenderOrder(slots.map(s => ({n: s.n, top: s.div.offsetTop, height: s.div.offsetHeight})), scroller.scrollTop, window.innerHeight);
     for (const n of plan.visible) { const slot = slots[n - 1]; slot.visible = slot.near = slot.want = true; }

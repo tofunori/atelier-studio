@@ -99,6 +99,27 @@ async fn repondre(champ: &'static str, lire: impl FnOnce(&Biblio) -> Result<Vec<
 pub struct ItemsQuery {
     q: Option<String>,
     collection: Option<String>,
+    compact: Option<String>,
+    exclude: Option<String>,
+}
+
+/// Les huit propositions du sélecteur : filtrer avant de limiter et ne
+/// charger ni PDF, ni résumés, ni favoris pour des champs jamais affichés.
+fn suggestions(biblio: &Biblio, question: &str, collection: Option<i64>, exclude: &str) -> Result<Vec<Value>, Erreur> {
+    let excluded: std::collections::HashSet<_> = exclude.split(',').map(str::trim).collect();
+    let catalogue = biblio.catalogue()?;
+    Ok(ancien::notices(&catalogue, question).into_iter()
+        .filter(|n| collection.is_none_or(|c| n.collections.contains(&c)))
+        .filter(|n| !excluded.contains(n.cle.as_str()))
+        .take(8)
+        .map(|n| json!({
+            "key": n.cle,
+            "creators": n.auteurs.join(", "),
+            "year": n.annee,
+            "title": if n.titre().is_empty() { "(sans titre)" } else { n.titre() },
+            "publication": n.source(),
+        }))
+        .collect())
 }
 
 /// Sélecteur de citations du Word : l'ancienne forme, plus `citeKey` et `fav`.
@@ -106,7 +127,11 @@ pub async fn zotero_items(Query(query): Query<ItemsQuery>) -> Response {
     repondre("items", move |biblio| {
         // Une collection qui n'est pas un nombre n'existe pas.
         let collection = query.collection.as_deref().filter(|c| !c.is_empty()).map(|c| c.parse().unwrap_or(-1));
-        let items = ancien::chercher(biblio, query.q.as_deref().unwrap_or(""), collection, None, 400)?;
+        let question = query.q.as_deref().unwrap_or("");
+        if query.compact.as_deref() == Some("1") {
+            return suggestions(biblio, question, collection, query.exclude.as_deref().unwrap_or(""));
+        }
+        let items = ancien::chercher(biblio, question, collection, None, 400)?;
         let favoris = biblio.marques().favoris.clone();
         Ok(items
             .iter()
@@ -224,6 +249,25 @@ pub async fn zotero_pdf(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huit_suggestions_compactes_apres_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = atelier_zotero::essai::bibliotheque(&dir.path().join("Zotero"));
+        for i in 0..10 {
+            base.notice_de(1, "journalArticle", &format!("CITE{i:04}"), &[("title", "Sérac")]);
+        }
+        let b = Biblio::new(&base.dossier, &dir.path().join("app"));
+        let full = ancien::chercher(&b, "Sérac", None, None, 400).unwrap();
+        let exclude = format!("{}, {}", full[0].key, full[1].key);
+        let short = suggestions(&b, "Sérac", None, &exclude).unwrap();
+        assert_eq!(short.len(), 8);
+        for (s, i) in short.iter().zip(&full[2..]) {
+            assert_eq!(*s, json!({"key":i.key, "title":i.title, "creators":i.creators,
+                "year":i.year, "publication":i.publication}));
+        }
+        assert!(suggestions(&b, "Sérac", Some(-1), "").unwrap().is_empty());
+    }
 
     #[test]
     fn lien_par_doi_puis_par_titre_dans_la_bonne_bibliotheque() {

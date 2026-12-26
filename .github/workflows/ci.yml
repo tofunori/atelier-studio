@@ -32,6 +32,8 @@ jobs:
         run: |
           node scripts/check-mobile-secrets.mts
           node --test scripts/release-security.test.mjs
+      - name: History replay performance and heap regression
+        run: node --expose-gc scripts/bench/history_replay_bench.mts --check
       - name: Backend policy (Rust default, soak gates)
         run: npm run check:backend-policy
       # Vrai ipykernel pour rust/crates/atelier-notebook/tests/ipykernel_reel.rs :

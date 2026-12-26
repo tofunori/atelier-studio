@@ -11366,6 +11366,13 @@
   let foundHl = 0;
   let citeInfo                  = null;
   let citeSeq = 0;
+  let citeRequest                             ;
+  function invalidateSearch() {
+    citeSeq++;
+    citeRequest?.abort();
+    if (citeTimer) clearTimeout(citeTimer);
+    citeTimer = 0;
+  }
   let citeTimer = 0;
   /** Étiquette d'une notice : premier auteur, « et al. » au-delà de deux. */
   function zLabel(it       )         {
@@ -11459,22 +11466,25 @@
   /** Ajout en attente de sa recherche : ⌘↵ l'attend avant d'insérer. */
   let citePending                       = null;
   async function search() {
-    if (citeTimer) clearTimeout(citeTimer);
-    citeTimer = 0;
-    const seq = ++citeSeq;
+    invalidateSearch();
+    const seq = citeSeq;
+    citeRequest = new AbortController();
     const q = citeQ.value.trim();
     let items          = [];
     try {
-      const x = await fetch(`/zotero-items?q=${enc(q)}`);
+      const exclude = picks.map(p => p.key).join(",");
+      const x = await fetch(`/zotero-items?q=${enc(q)}&compact=1&exclude=${enc(exclude)}`, { signal: citeRequest.signal });
+      if (seq !== citeSeq || !citeAt) return false;
       // Zotero absent ou en erreur : liste vide, la palette le dit.
       items = x.ok ? (((await x.json()).items || [])           ) : [];
     } catch { items = []; }
-    if (seq !== citeSeq || !citeAt) return;
+    if (seq !== citeSeq || !citeAt) return false;
     foundFor = q;
     found = items.filter((it) => !picks.some((p) => p.key === it.key)).slice(0, 8);
     foundHl = 0;
     renderFound();
     placeCite();
+    return true;
   }
   function addPick(it       ) {
     if (!picks.some((p) => p.key === it.key)) picks.push({ key: it.key, label: zLabel(it) });
@@ -11555,6 +11565,7 @@
     void search();
   }
   function closeCite(back         ) {
+    invalidateSearch();
     const t = citeAt;
     if (!t) return;
     citeAt = null;
@@ -11715,7 +11726,7 @@
   }
   citeQ.addEventListener("input", () => {
     if (pickOn >= 0) selectPick(-1);
-    if (citeTimer) clearTimeout(citeTimer);
+    invalidateSearch();
     citeTimer = window.setTimeout(search, 150);
   });
   citePop.addEventListener("keydown", (e) => {
@@ -11734,7 +11745,7 @@
         if (!citeQ.value.trim() && picks.length) submitCite();
         // Frappe plus rapide que la recherche : on attend la liste à jour.
         else if (foundFor !== citeQ.value.trim()) {
-          citePending = search().then(() => { if (found[foundHl]) addPick(found[foundHl]); }).finally(() => { citePending = null; });
+          citePending = search().then(current => { if (current && found[foundHl]) addPick(found[foundHl]); }).finally(() => { citePending = null; });
         }
         else if (found[foundHl]) addPick(found[foundHl]);
       } else if (e.key === "Backspace" && !citeQ.value && picks.length) {

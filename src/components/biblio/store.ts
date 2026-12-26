@@ -28,7 +28,22 @@ let state = EMPTY;
 let socket: WebSocket | null = null;
 let served = new Map<number, LibraryItem>();
 const marks = { fav: new Map<string, Mark>(), read: new Map<string, Mark>() };
-const details = new Map<number, { revision: string | null; asked: Promise<ArticleDetail | null>; got?: ArticleDetail }>();
+// Budget estimé en octets UTF-16 sérialisés, indépendant de la taille de la bibliothèque.
+const MAX_DETAILS = 64;
+const DETAIL_BUDGET = 8 * 1024 * 1024;
+const details = new Map<number, { identity: string; bytes: number; revision: string | null; asked: Promise<ArticleDetail | null>; got?: ArticleDetail }>();
+const identityOf = (item: LibraryItem) => JSON.stringify([item.library, item.key]);
+
+function trimDetails() {
+  let bytes = 0;
+  for (const entry of details.values()) bytes += entry.bytes;
+  for (const [id, entry] of details) {
+    if (details.size <= MAX_DETAILS && bytes <= DETAIL_BUDGET) break;
+    details.delete(id);
+    bytes -= entry.bytes;
+  }
+}
+
 
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
@@ -109,6 +124,10 @@ function receiveLibrary(reply: Reply) {
   }
   const items: LibraryItem[] = reply.items ?? [];
   served = new Map(items.map((item) => [item.id, item]));
+  for (const [id, entry] of details) {
+    const item = served.get(id);
+    if (!item || identityOf(item) !== entry.identity) details.delete(id);
+  }
   set({
     revision: reply.revision,
     items: keepIdentity(state.items, items.map(withMarks)),
@@ -203,34 +222,48 @@ export async function followCollection(collection: LibraryCollection, on: boolea
 // ---- une fiche, une recherche ------------------------------------------------
 /** Résumé, annotations, notes, fichiers… `null` si le serveur ne les a pas. */
 export function loadArticle(item: LibraryItem): Promise<ArticleDetail | null> {
-  const known = details.get(item.id);
-  if (known?.revision === state.revision) return known.asked;
-  const entry = { revision: state.revision, got: known?.got } as NonNullable<typeof known>;
+  const identity = identityOf(item);
+  const cached = details.get(item.id);
+  const known = cached?.identity === identity ? cached : undefined;
+  details.delete(item.id);
+  if (known?.revision === state.revision) {
+    details.set(item.id, known);
+    return known.asked;
+  }
+  const entry = { identity, bytes: known?.bytes ?? 0, revision: state.revision, got: known?.got } as NonNullable<typeof known>;
   entry.asked = ask({ type: "zoteroArticle", key: item.key, library: item.library }).then((reply) => {
     if (reply.error) {
       if (details.get(item.id) === entry) details.delete(item.id);
       return null;
     }
     entry.got = reply as unknown as ArticleDetail;
+    if (details.get(item.id) === entry) {
+      entry.bytes = JSON.stringify(reply).length * 2;
+      if (entry.bytes > DETAIL_BUDGET) details.delete(item.id);
+      else trimDetails();
+    }
     return entry.got;
   });
   details.set(item.id, entry);
+  trimDetails();
   return entry.asked;
 }
 
 /** La fiche, relue à chaque révision ; la dernière connue reste en attendant.
  *  `undefined` : elle arrive. `null` : le serveur ne l'a pas. */
 export function useArticle(item: LibraryItem, revision: string | null): ArticleDetail | null | undefined {
-  const [loaded, setLoaded] = useState<{ id: number; detail: ArticleDetail | null } | null>(null);
+  const identity = identityOf(item);
+  const [loaded, setLoaded] = useState<{ identity: string; detail: ArticleDetail | null } | null>(null);
   useEffect(() => {
     let current = true;
     void loadArticle(item).then((detail) => {
-      if (current) setLoaded((before) => (detail || before?.id !== item.id ? { id: item.id, detail } : before));
+      if (current) setLoaded((before) => (detail || before?.identity !== identity ? { identity, detail } : before));
     });
     return () => { current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- une étoile ne relit pas la fiche
-  }, [item.id, revision]);
-  return loaded?.id === item.id ? loaded.detail : details.get(item.id)?.got;
+  }, [item.id, identity, revision]);
+  const cached = details.get(item.id);
+  return loaded?.identity === identity ? loaded.detail : cached?.identity === identity ? cached.got : undefined;
 }
 
 export async function findText(q: string, limit: number): Promise<Found | null> {

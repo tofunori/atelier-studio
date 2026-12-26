@@ -125,3 +125,27 @@ it("sans sa surface, elle se relit une fois et ne reste pas branchée", async ()
   Object.assign(server.ws, { readyState: WebSocket.CLOSED });
   expect((await loadedLibrary(server.ws)).error).toBe("offline");
 });
+
+it("évince la fiche la moins récemment consultée après 64 articles", async () => {
+  const read = async (id: number) => {
+    const request = loadArticle(reference(id));
+    server.reply("zoteroArticle", { title: String(id) });
+    await request;
+  };
+  for (let i = 1; i <= 64; i++) await read(i);
+  await loadArticle(reference(1));
+  await read(65);
+  await loadArticle(reference(1));
+  expect(server.all("zoteroArticle")).toHaveLength(65);
+  await read(2);
+  expect(server.all("zoteroArticle")).toHaveLength(66);
+});
+
+it("sert une fiche hors budget sans la retenir", async () => {
+  const item = reference(1);
+  const first = loadArticle(item);
+  server.reply("zoteroArticle", { title: "a".repeat(4 * 1024 * 1024) });
+  expect(await first).toBeTruthy();
+  expect(loadArticle(item)).not.toBe(first);
+  server.reply("zoteroArticle", { error: "absent" });
+});
