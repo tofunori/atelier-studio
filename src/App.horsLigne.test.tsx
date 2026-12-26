@@ -304,11 +304,8 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     expect(notice()).toBe(t("app.answer-not-sent"));
   });
 
-  it("supprimer ou renommer une conversation hors ligne ne fait pas semblant", async () => {
-    const { sock } = await mountApp();
-    await openThread(sock);
-    await cut(sock);
-    const row = within(sidebar()).getAllByText(THREAD_B.title)[0];
+  async function askToDelete(title: string) {
+    const row = within(sidebar()).getAllByText(title)[0];
     fireEvent.contextMenu(row);
     await act(async () => { await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(300); await flushMicrotasks(6); });
     const remove = screen.getAllByRole("menuitem").find((item) => /supprimer|delete/i.test(item.textContent ?? ""));
@@ -316,6 +313,26 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     await act(async () => { fireEvent.click(remove!); await vi.advanceTimersByTimeAsync(300); await flushMicrotasks(8); });
     const confirmButton = screen.queryAllByRole("button").find((item) => /^(supprimer|delete)/i.test(item.textContent ?? ""));
     if (confirmButton) await act(async () => { fireEvent.click(confirmButton); await vi.advanceTimersByTimeAsync(300); await flushMicrotasks(8); });
+  }
+
+  it("un refus de suppression conserve le texte et la sélection du chat actif", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    fireEvent.change(composer(), { target: { value: "À conserver" } });
+    await askToDelete(THREAD_A.title);
+    expect(sent(sock, "deleteThread")).toEqual([expect.objectContaining({ threadId: THREAD_A.id })]);
+    expect(composer().value).toBe("À conserver");
+    await push(sock, { type: "error", requestType: "deleteThread", threadId: THREAD_A.id, message: "Catalogue en lecture seule" });
+    await push(sock, { type: "threads", threads: [THREAD_A, THREAD_B] });
+    expect(notice()).toBe("Catalogue en lecture seule");
+    expect(composer().value).toBe("À conserver");
+  });
+
+  it("supprimer ou renommer une conversation hors ligne ne fait pas semblant", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await cut(sock);
+    await askToDelete(THREAD_B.title);
     expect(notice()).toBe(t("app.offline-action"));
     // renommer : le nouveau titre n'est écrit nulle part, l'ancien reste
     fireEvent.doubleClick(within(sidebar()).getAllByText(THREAD_B.title)[0]);

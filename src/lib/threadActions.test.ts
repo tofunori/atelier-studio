@@ -30,6 +30,7 @@ function setup(over: Partial<ThreadActionsContext> = {}, open = true) {
     requestHistory: vi.fn(),
     refuseOffline: refuseOffline(),
     knownToServer: () => false,
+    pendingDeletes: { current: new Set() },
     editedTurn: (_threadId, _original, prompt) => ({ id: "m-1", prompt } as QueuedTurn),
     stopLater: vi.fn(),
     stopResending: vi.fn(),
@@ -91,6 +92,38 @@ describe("gestion des fils", () => {
     expect(h.ctx.setActiveId).toHaveBeenCalledWith(null);
     expect(h.ctx.forget).toHaveBeenCalledWith("t1");
     expect(h.sent).toEqual([]);
+  });
+
+  it("attend la disparition confirmée sans fermer le fil ouvert entre-temps", () => {
+    const h = setup({ knownToServer: () => true });
+    const previous = [makeThread({ id: "t1" }), makeThread({ id: "t2" })];
+    h.setEventsValue({ t1: [user("important")], t2: [] });
+    h.actions.deleteThread("t1");
+    expect(h.sent).toEqual([{ type: "deleteThread", threadId: "t1" }]);
+    h.actions.reconcileDeletes([], new Set());
+    h.actions.reconcileDeletes(previous, new Set(["t1", "t2"]));
+    expect(h.events().t1).toEqual([user("important")]);
+    expect(h.ctx.forget).not.toHaveBeenCalled();
+    h.ctx.activeIdRef.current = "t2";
+    h.actions.reconcileDeletes(previous, new Set());
+    expect(h.ctx.forget).toHaveBeenCalledExactlyOnceWith("t1");
+    expect(Object.keys(h.events())).toEqual(["t2"]);
+    expect(h.ctx.setActiveId).not.toHaveBeenCalled();
+    expect(h.ctx.pendingDeletes.current.size).toBe(0);
+  });
+
+  it("ne détruit aucun brouillon si l'envoi échoue ou si le serveur refuse", () => {
+    const h = setup({ knownToServer: () => true });
+    const previous = [makeThread({ id: "t1" })];
+    h.setDrafts(previous);
+    h.actions.deleteThread("t1");
+    h.ctx.pendingDeletes.current.delete("t1");
+    h.ctx.ws.current!.send = () => { throw new Error("closed"); };
+    h.actions.deleteThread("t1");
+    h.actions.reconcileDeletes(previous, new Set());
+    expect(h.ctx.refuseOffline).toHaveBeenCalledOnce();
+    expect(h.ctx.forget).not.toHaveBeenCalled();
+    expect(h.drafts()).toEqual(previous);
   });
 
   it("hors connexion, une conversation du serveur ne se supprime pas et ne se renomme pas", () => {

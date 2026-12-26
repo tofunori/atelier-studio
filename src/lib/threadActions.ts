@@ -59,6 +59,7 @@ export type ThreadActionsContext = {
   refuseOffline: () => false;
   /** La conversation est écrite côté serveur (et pas seulement ici). */
   knownToServer: (threadId: string) => boolean;
+  pendingDeletes: Ref<Set<string>>;
   /** Prépare le renvoi d'un message corrigé. */
   editedTurn: (threadId: string, original: AgentEvent | undefined, text: string, settings?: TurnSettings) => QueuedTurn;
   /** Stop demandé sans connexion : il part au retour, pour ce tour-là. */
@@ -80,6 +81,16 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   const { ws } = ctx;
   const open = () => ws.current?.readyState === 1;
   const send = (payload: unknown) => ws.current!.send(JSON.stringify(payload));
+
+  function forgetDeletedThread(threadId: string) {
+    ctx.forget(threadId);
+    ctx.setDraftThreads((p) => p.filter((t) => t.id !== threadId));
+    ctx.setEvents((p) => {
+      const { [threadId]: _, ...rest } = p;
+      return rest;
+    });
+    if (ctx.activeIdRef.current === threadId) ctx.setActiveId(null);
+  }
 
   /** Le serveur crée le fil de façon asynchrone : on l'ouvre, historique
    * compris, un court instant après la demande. */
@@ -119,15 +130,27 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     },
 
     deleteThread(threadId: string) {
-      if (!open() && ctx.knownToServer(threadId)) { ctx.refuseOffline(); return; }
-      ctx.forget(threadId);
-      ctx.setDraftThreads((p) => p.filter((t) => t.id !== threadId));
-      ctx.setEvents((p) => {
-        const { [threadId]: _, ...rest } = p;
-        return rest;
-      });
-      if (ctx.activeId === threadId) ctx.setActiveId(null);
-      if (open()) send({ type: "deleteThread", threadId });
+      if (!ctx.knownToServer(threadId)) {
+        forgetDeletedThread(threadId);
+        return;
+      }
+      if (!open()) { ctx.refuseOffline(); return; }
+      try {
+        send({ type: "deleteThread", threadId });
+        ctx.pendingDeletes.current.add(threadId);
+      } catch {
+        ctx.refuseOffline();
+      }
+    },
+
+    /** Une liste antérieure à la création du fil ne confirme rien. Seule
+     * sa disparition de deux listes ordonnées confirme la suppression. */
+    reconcileDeletes(previous: readonly Thread[], currentIds: ReadonlySet<string>) {
+      const pending = ctx.pendingDeletes.current;
+      if (!pending.size) return;
+      for (const { id } of previous) {
+        if (!currentIds.has(id) && pending.delete(id)) forgetDeletedThread(id);
+      }
     },
 
     renameThread(threadId: string, title: string) {

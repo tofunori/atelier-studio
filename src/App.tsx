@@ -293,6 +293,7 @@ export default function App() {
   const historySnapshotRefs = useRef(new Map<string, { epoch: string; revision: number }>());
   const historyCursorsRef = useRef(new Map<string, HistoryCursor>());
   const threadsSnapshotRef = useRef<{ epoch: string; revision: number } | null>(null);
+  const pendingThreadDeletes = useRef(new Set<string>());
   const allThreadsRef = useRef<Thread[]>([]);
   // threads locaux (pas encore connus du sidecar) — nouveaux chats vides. Ceux
   // qu'une coupure a retenus survivent à la fermeture de l'app.
@@ -1630,6 +1631,7 @@ export default function App() {
         // A successful ws.send only queues bytes. Keep locally created chats
         // visible until the server actually includes them in its thread list.
         const acknowledgedIds = new Set<string>(msg.threads.map((thread: Thread) => thread.id));
+        threadActions.reconcileDeletes(prevThreads, acknowledgedIds);
         for (const id of acknowledgedIds) branchRequests.current.delete(id);
         setDraftThreads((current) => {
           const pending = current.filter((thread) => !acknowledgedIds.has(thread.id));
@@ -2045,6 +2047,7 @@ export default function App() {
           text: t("permission.next-message", { agent, mode: permissionName(msg.permissionMode) }) });
       }
       if (msg.type === "error") {
+        if (msg.requestType === "deleteThread") pendingThreadDeletes.current.delete(msg.threadId);
         // Un message suivi par ses accusés : rendu au champ, ou reparti seul.
         if (msg.requestType === "send" && handleSendError(msg)) return;
         // Un serveur plus ancien que l'app : le mode part avec le message suivant.
@@ -4041,6 +4044,7 @@ export default function App() {
     setActiveId, setEvents, setDraftThreads, setInjectText, requestHistory,
     refuseOffline, editedTurn, stopResending,
     knownToServer: (id) => threadsRef.current.some((thread) => thread.id === id) || Boolean(publishedOn.get(id)),
+    pendingDeletes: pendingThreadDeletes,
     stopLater: (id) => {
       pendingStops.current.set(id, liveTurns.current[id]);
       sayOffline(t("app.stop-waiting"));
