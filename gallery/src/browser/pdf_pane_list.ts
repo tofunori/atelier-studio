@@ -6,6 +6,39 @@
   root.AtelierPdfPaneList = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfPaneListApi);
 function createAtelierPdfPaneListApi(){
+  /** Un instantané partagé entre les deux vues du volet. Une requête déjà
+   * résolue peut encore livrer son JSON après abandon ou réouverture. */
+  function createLibrary<T>(read: (signal: AbortSignal) => Promise<T>, changed: () => void){
+    let value: T | null = null, failed = false, generation = 0;
+    let current: AbortController | null = null;
+    function release(){
+      generation++;
+      current?.abort();
+      current = null;
+      value = null;
+      failed = false;
+    }
+    async function load(force = false){
+      if (!force && (current || value !== null || failed)) return;
+      generation++;
+      current?.abort();
+      const request = current = new AbortController();
+      failed = false;
+      try {
+        const data = await read(request.signal);
+        if (current !== request) return;
+        value = data;
+      } catch {
+        if (current !== request) return;
+        value = null;
+        failed = true;
+      }
+      current = null;
+      changed();
+    }
+    return {release, load, get value(){ return value; }, get failed(){ return failed; }, get generation(){ return generation; }};
+  }
+
   /** Ce qu'on peut choisir au filtre : le sens d'une couleur, un tampon, un code. */
   type Choice = {key: string; kind: "color" | "stamp" | "code"; label: string; icon(): string | Element};
 
@@ -145,6 +178,6 @@ function createAtelierPdfPaneListApi(){
     return {settle};
   }
 
-  return {createFilter, countText, rowOf, reveal, arrows, ICONS};
+  return {createLibrary, createFilter, countText, rowOf, reveal, arrows, ICONS};
 }
 export type AtelierPdfPaneListApi = ReturnType<typeof createAtelierPdfPaneListApi>;

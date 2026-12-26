@@ -47,6 +47,63 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => { await stop(server); await removeTempRoot(root); });
 
+test('la portée mémorisée charge une fois, relâche les lignes puis relit les modifications externes', async ({page}) => {
+  writeStore({[REL]: [hl('mine')], [OTHER]: [hl('o1', {memo: 'première note'})]});
+  let reads = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/pdfannot-all') reads++; });
+  await page.addInitScript(() => localStorage.setItem('pdfv_pane_scope', 'lib'));
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}`);
+  await expect.poll(() => page.evaluate(() => ANNOTS_LOADED), {timeout: 15_000}).toBe(true);
+  expect(reads).toBe(0);
+  await page.evaluate(() => annPane.toggle());
+  const pane = page.locator('#annPane');
+  const other = pane.locator('.art', {hasText: 'autre'});
+  await expect(other).toBeVisible();
+  await other.click();
+  await expect(pane.locator('.memo', {hasText: 'première note'})).toBeVisible();
+  await page.evaluate(() => { annPane.refresh(); annPane.refresh(); });
+  expect(reads).toBe(1);
+  await pane.locator('.pclose').click();
+  await expect(pane.locator('.art, .it')).toHaveCount(0);
+  writeStore({[REL]: [hl('mine')], [OTHER]: [hl('o2', {memo: 'note actualisée'})]});
+  await page.evaluate(() => annPane.toggle());
+  await expect(pane.locator('.memo', {hasText: 'note actualisée'})).toBeVisible();
+  await expect(pane.locator('.memo', {hasText: 'première note'})).toHaveCount(0);
+  expect(reads).toBe(2);
+});
+
+test('fermer le volet annule sa lecture et une réponse tardive ne périme pas la suivante', async ({page}) => {
+  writeStore({[REL]: [hl('mine')], [OTHER]: [hl('o1', {memo: 'plus récente'})]});
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}`);
+  await expect.poll(() => page.evaluate(() => ANNOTS_LOADED), {timeout: 15_000}).toBe(true);
+  await page.evaluate(() => {
+    let count = 0;
+    const send = window.fetch.bind(window);
+    window.fetch = (url, options) => {
+      if (url !== '/pdfannot-all' || ++count > 1) return send(url, options);
+      options?.signal?.addEventListener('abort', () => document.body.dataset.cancelled = 'yes');
+      return new Promise<Response>(resolve => Object.assign(window, {
+        release: () => resolve(new Response('{"annots":{}}')),
+      }));
+    };
+    annPane.toggle();
+  });
+  const pane = page.locator('#annPane');
+  await pane.locator('.where').click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await expect(pane).toContainText('Chargement');
+  await pane.locator('.pclose').click();
+  await expect(page.locator('body')).toHaveAttribute('data-cancelled', 'yes');
+  await page.evaluate(() => annPane.toggle());
+  await pane.locator('.art', {hasText: 'autre'}).click();
+  await expect(pane.locator('.memo', {hasText: 'plus récente'})).toBeVisible();
+  await page.evaluate(async () => {
+    window.release();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await expect(pane.locator('.memo', {hasText: 'plus récente'})).toBeVisible();
+});
+
 test('corriger une note d’un autre article ne réécrit pas son instantané périmé', async ({page}) => {
   writeStore({[REL]: [hl('mine')], [OTHER]: [
     hl('o1', {memo: 'note à corriger'}), hl('o2', {memo: 'ancienne note'}), hl('o3', {memo: 'à retirer ailleurs'})]});
@@ -96,4 +153,74 @@ test('une suppression ratée depuis la Bibliothèque remet la ligne et se signal
   await expect(pane.locator('.memo', {hasText: 'à garder'})).toBeVisible();
   await expect(page.locator('#status')).toContainText('Suppression non enregistrée');
   expect(readStore()[OTHER].map((a: {id: string}) => a.id)).toEqual(['o1']);
+});
+
+test('refermer puis rouvrir pendant une sauvegarde ne perd ni la note ni son accusé', async ({page}) => {
+  writeStore({[REL]: [hl('mine')], [OTHER]: [hl('o1', {memo: 'avant'})]});
+  await page.addInitScript(() => localStorage.setItem('pdfv_pane_scope', 'lib'));
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}`);
+  await expect.poll(() => page.evaluate(() => ANNOTS_LOADED), {timeout: 15_000}).toBe(true);
+  await page.evaluate(() => annPane.toggle());
+  const pane = page.locator('#annPane');
+  await pane.locator('.art', {hasText: 'autre'}).click();
+  await pane.locator('.memo', {hasText: 'avant'}).click();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let saves = 0;
+  await page.route(url => url.pathname === '/pdfannot', async route => {
+    if (route.request().method() === 'POST') {
+      saves++;
+      await gate;
+    }
+    await route.continue();
+  });
+  const editor = pane.locator('.memo-edit');
+  await editor.fill('durable');
+  try {
+    // La fermeture par la barre hôte fait perdre le focus à l'éditeur.
+    await page.evaluate(() => annPane.toggle());
+    await expect.poll(() => saves).toBe(1);
+    await page.evaluate(() => annPane.toggle());
+    await expect(pane.locator('.memo', {hasText: 'avant'})).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect.poll(() => readStore()[OTHER][0].memo).toBe('durable');
+  await expect(pane.locator('.memo', {hasText: 'durable'})).toBeVisible();
+  await expect(page.locator('#status')).not.toContainText('non enregistrée');
+  expect(saves).toBe(1);
+});
+
+test('le volet réduit la vignette, le chat reçoit les pixels de la zone originale', async ({page}) => {
+  writeStore({[REL]: [{...hl('large'), kind: 'area', page: 999, rects: [[0, 0, 1, 1]]}]});
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(REL)}`);
+  await expect.poll(() => page.evaluate(() => ANNOTS_LOADED), {timeout: 15_000}).toBe(true);
+  const sizes = await page.evaluate(async () => {
+    const tile = document.createElement('div');
+    tile.className = 'pg';
+    tile.dataset.page = '999';
+    const canvas = document.createElement('canvas');
+    canvas.width = 2400; canvas.height = 1200;
+    canvas.getContext('2d')!.fillRect(0, 0, 2400, 1200);
+    tile.append(canvas);
+    document.body.append(tile);
+    annPane.toggle();
+    const image = document.querySelector<HTMLImageElement>('#annPane .thumb img')!;
+    await image.decode();
+    const send = window.fetch.bind(window);
+    let payload = '';
+    window.fetch = (url, options) => {
+      if (url !== '/save') return send(url, options);
+      payload = JSON.parse(String(options.body)).dataURL;
+      return Promise.resolve(new Response('{}'));
+    };
+    await sendAnnot(PDF_ANNOTS[0], () => {}, '');
+    const capture = new Image();
+    capture.src = payload;
+    await capture.decode();
+    return [[image.naturalWidth, image.naturalHeight], [capture.naturalWidth, capture.naturalHeight]];
+  });
+  expect(sizes).toEqual([[1040, 520], [2400, 1200]]);
+  await page.evaluate(() => annPane.toggle());
+  await expect(page.locator('#annPane .thumb img')).toHaveCount(0);
 });

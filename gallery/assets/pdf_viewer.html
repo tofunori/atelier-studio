@@ -2203,7 +2203,7 @@ const annPane = (function(){
   const list = pane.querySelector                (".list"), cn = pane.querySelector                 (".cn"),
         where = pane.querySelector                   (".where"), funnel = pane.querySelector                   (".funnel");
   const filter = window.AtelierPdfPaneList.createFilter();
-  const thumbs = new Map();   // id d'annotation → dataURL de la vignette
+  let thumbs = new WeakMap                ();
   function sorted(){
     // un passage de Zotero à cheval sur deux pages n'a qu'une rangée
     const seen = new Set();
@@ -2233,14 +2233,21 @@ const annPane = (function(){
   }
   // portée : "doc" = l'article ouvert ; "lib" = toute la bibliothèque
   let scope = localStorage.getItem("pdfv_pane_scope") === "lib" ? "lib" : "doc";
-  let LIB = null;                       // rel → annots (store commun, via /pdfannot-all)
+  const library = window.AtelierPdfPaneList.createLibrary(async signal => {
+    const response = await fetch("/pdfannot-all", {signal});
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const {annots} = await response.json();
+    if (!annots || typeof annots !== "object" || Array.isArray(annots)) throw new Error("Bibliothèque illisible");
+    return annots                                     ;
+  }, refresh);
+  const unavailable = "Bibliothèque indisponible. Rouvre le volet pour réessayer.";
   const expanded = new Set([rel]);      // sections dépliées (l'ouvert par défaut)
-  function loadLib(){
-    fetch("/pdfannot-all", {signal: readSignal}).then(r => r.json()).then(j => {
-      if (readSignal.aborted) return;
-      LIB = (j && j.annots && typeof j.annots === "object") ? j.annots : {};
-      refresh();
-    }).catch(() => { if (!readSignal.aborted) { LIB = {}; refresh(); } });
+  function usesLibrary(){
+    return !readSignal.aborted && pane.style.display === "flex" && (view === "codes" ||
+      (view === "ann" && scope === "lib" && !window.__texNotes && !window.__pdfComments));
+  }
+  function reloadLibrary(){
+    if (usesLibrary()) void library.load(true);
   }
   function maxTs(list){
     let best = 0;
@@ -2277,7 +2284,7 @@ const annPane = (function(){
     const {noteColorName} = window.AtelierAnnotationUI, name = noteColorName(normalizeHighlightColor(a.color || HL_COLORS[0]));
     return Math.max(0, HL_COLORS.findIndex(color => noteColorName(color) === name));
   }
-  const filtered = (list       ) => list.filter(a => filter.passes(keysOf(a)));
+  const filtered = (list       ) => filter.on() ? list.filter(a => filter.passes(keysOf(a))) : list;
   /** Le filtre nomme ce qu'on peut choisir : le sens des couleurs, les tampons, le livre de codes. */
   function choices(){
     const tools = window.AtelierPdfTools;
@@ -2292,20 +2299,19 @@ const annPane = (function(){
   /** Les annotations de la portée : l'article ouvert, ou toute la bibliothèque. */
   function inScope()        {
     if (scope !== "lib") return sorted();
-    return [...Object.entries(LIB || {}).filter(([r]) => r !== rel).flatMap(([, l]) => Array.isArray(l) ? l : []), ...PDF_ANNOTS];
+    return [...Object.entries(library.value || {}).filter(([r]) => r !== rel).flatMap(([, l]) => Array.isArray(l) ? l : []), ...PDF_ANNOTS];
   }
-  function renderHead(){
-    const all = inScope(), shown = filtered(all).length;
+  function renderHead(shown        , total        ){
     where.querySelector("span").textContent = scope === "lib" ? "Toute la bibliothèque" : "Cet article";
-    cn.textContent = scope === "lib" && LIB === null ? "" : window.AtelierPdfPaneList.countText(shown, all.length);
+    cn.textContent = scope === "lib" && library.value === null ? "" : window.AtelierPdfPaneList.countText(shown, total);
     funnel.setAttribute("aria-pressed", String(filter.on()));
-    funnel.disabled = !all.length && !filter.on();
+    funnel.disabled = !total && !filter.on();
   }
   where.onclick = () => {
     const to = (next               ) => () => {
       scope = next;
       try { localStorage.setItem("pdfv_pane_scope", scope); } catch(e){}
-      if (scope === "lib" && LIB === null) loadLib();
+      if (scope !== "lib") library.release();
       refresh();
     };
     AtelierPdfMenu.open(where, [{label: "Cet article", on: scope !== "lib", run: to("doc")}, {label: "Toute la bibliothèque", on: scope === "lib", run: to("lib")}], {label: "Portée"});
@@ -2325,8 +2331,8 @@ const annPane = (function(){
     const own = a.kind === "note" || a.kind === "text", writing = isEditing(a, relX), stamp = a.kind === "stamp" ? stampOf(a) : null;
     let image = "";
     if (a.kind === "area" && here) {
-      image = thumbs.get(a.id) || areaDataUrl(a) || "";
-      if (image) thumbs.set(a.id, image);
+      image = thumbs.get(a) || areaDataUrl(a, true) || "";
+      if (image) thumbs.set(a, image);
     }
     const quote = a.kind === "note" ? a.note || a.text || "\u2026" : a.kind === "area" ? (image ? "" : "Zone") : a.text || (own ? "\u2026" : "");
     const dot = document.createElement("span");
@@ -2443,16 +2449,21 @@ const annPane = (function(){
       if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
       return;
     }
-    if (!LIB || !Array.isArray(LIB[relX])) return;
+    if (!library.value || !Array.isArray(library.value[relX])) return;
     void commitLibField(relX, a, field, value, before);
   }
-  // Autre article, depuis la portée Bibliothèque : LIB est un instantané
-  // chargé une fois. Réécrire LIB[relX] tel quel ramenait en arrière ce que
+  // Autre article, depuis la portée Bibliothèque : library.value est un instantané
+  // chargé une fois. Réécrire library.value[relX] tel quel ramenait en arrière ce que
   // l'onglet de l'article, le MCP ou l'iPhone avaient changé depuis, et
   // recréait ce qu'ils avaient retiré (audit du 2026-10-18, problème 7).
   // On relit donc l'article, on n'y change que ce champ, puis on écrit la
   // liste relue (son `known` est à jour).
   async function commitLibField(relX        , a, field        , value        , before        ){
+    const generation = library.generation;
+    const publish = fresh => {
+      if (generation === library.generation && library.value) library.value[relX] = fresh;
+      else reloadLibrary();
+    };
     const restore = () => {
       if (field === "memo" && !before) delete a.memo; else a[field] = before;
     };
@@ -2463,7 +2474,7 @@ const annPane = (function(){
       if (!Array.isArray(fresh)) throw new Error("réponse sans annots");
       const target = fresh.find(x => String(x.id) === String(a.id));
       if (!target) {
-        LIB[relX] = fresh;
+        publish(fresh);
         annotStatus("Annotation retirée ailleurs — note non enregistrée.");
         refresh();
         return;
@@ -2473,7 +2484,7 @@ const annPane = (function(){
       const w = await fetch("/pdfannot", {method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({rel: relX, annots: fresh, known: fresh.map(x => String(x.id))})});
       if (!w.ok) throw new Error("HTTP " + w.status);
-      LIB[relX] = fresh;
+      publish(fresh);
       refresh();
     } catch(e) {
       restore();
@@ -2483,16 +2494,20 @@ const annPane = (function(){
   }
   function removeAnnotIn(relX        , a){
     if (!relX || relX === rel) { removeAnnot(a); return; }
-    if (!LIB || !Array.isArray(LIB[relX])) return;
-    const index = LIB[relX].findIndex(x => x.id === a.id);
-    LIB[relX] = LIB[relX].filter(x => x.id !== a.id);
+    const generation = library.generation;
+    if (!library.value || !Array.isArray(library.value[relX])) return;
+    const index = library.value[relX].findIndex(x => x.id === a.id);
+    library.value[relX] = library.value[relX].filter(x => x.id !== a.id);
     // retrait ciblé (removeIds) ; un échec remet la ligne et se signale
     fetch("/pdfannot", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({rel: relX, removeIds: [String(a.id)]})})
-      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); })
+      .then(r => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        if (generation !== library.generation) reloadLibrary();
+      })
       .catch(() => {
-        if (LIB && Array.isArray(LIB[relX]) && !LIB[relX].some(x => x.id === a.id)) {
-          LIB[relX].splice(Math.max(0, index), 0, a);
+        if (generation === library.generation && library.value && Array.isArray(library.value[relX]) && !library.value[relX].some(x => x.id === a.id)) {
+          library.value[relX].splice(Math.max(0, index), 0, a);
         }
         annotStatus("Suppression non enregistrée — réessaie.");
         refresh();
@@ -2502,6 +2517,7 @@ const annPane = (function(){
   function renderDoc(){
     const all = sorted();
     const shown = filtered(all);
+    renderHead(shown.length, all.length);
     if (!shown.length) {
       const e = document.createElement("div");
       e.className = "empty";
@@ -2521,19 +2537,30 @@ const annPane = (function(){
     }
   }
   function renderLib(){
-    if (LIB === null) {
+    if (library.value === null) {
+      void library.load();
+      renderHead(0, 0);
       const e = document.createElement("div");
-      e.className = "empty"; e.textContent = "Chargement\u2026";
+      e.className = "empty"; e.textContent = library.failed ? unavailable : "Chargement\u2026";
       list.appendChild(e);
       return;
     }
-    const lib = Object.assign({}, LIB);
+    const lib = {...library.value};
     if (rel) lib[rel] = PDF_ANNOTS;   // l'article ouvert : toujours l'état vivant
+    // Une seule passe pour les comptes et la date de chaque article. Les
+    // passages des sections repliées n'ont pas besoin d'être triés par page.
+    let shown = 0, total = 0;
     const arts = Object.entries(lib)
-      .map(([r, l]) => ({ rel: r, rows: filtered((Array.isArray(l) ? l : []).slice()
-        .sort((a, b) => (+a.page - +b.page) || 0)) }))
+      .map(([r, entries]) => {
+        const all = Array.isArray(entries) ? entries : [];
+        const rows = filtered(all);
+        total += all.length;
+        shown += rows.length;
+        return {rel: r, rows, last: maxTs(rows)};
+      })
       .filter(e => e.rows.length)
-      .sort((x, y) => (Number(y.rel === rel) - Number(x.rel === rel)) || (maxTs(y.rows) - maxTs(x.rows)));
+      .sort((x, y) => (Number(y.rel === rel) - Number(x.rel === rel)) || y.last - x.last);
+    renderHead(shown, total);
     if (!arts.length) {
       const e = document.createElement("div");
       e.className = "empty";
@@ -2564,7 +2591,10 @@ const annPane = (function(){
         refresh();
       };
       list.appendChild(hd2);
-      if (open) for (const a of art.rows) list.appendChild(buildRow(a, art.rel));
+      if (open) {
+        const ordered = art.rows.slice().sort((a, b) => (+a.page - +b.page) || 0);
+        for (const a of ordered) list.appendChild(buildRow(a, art.rel));
+      }
     }
   }
   function refresh(){
@@ -2698,7 +2728,7 @@ const annPane = (function(){
   }
   /** Toute la bibliothèque, l'article ouvert dans son état vivant. */
   function cvLib()                       {
-    const lib = Object.assign({}, LIB || {});
+    const lib = Object.assign({}, library.value || {});
     if (rel) lib[rel] = PDF_ANNOTS;
     return lib;
   }
@@ -2739,11 +2769,11 @@ const annPane = (function(){
   async function cvReload(){
     await loadCodebook();
     if (rel) await syncAnnotsFromStore();
-    loadLib();
+    reloadLibrary();
     redrawAllAnnots();
   }
   function openCodes(){
-    if (LIB === null) loadLib();
+    void library.load();
     loadCodebook().then(changed => { if (changed) refresh(); });
   }
   // une saisie en cours (recherche, nom, mémo) n'est pas détruite par un
@@ -2753,7 +2783,7 @@ const annPane = (function(){
     return !!el && codesBox.contains(el) && (el.tagName === "INPUT" || el.tagName === "TEXTAREA");
   }
   function renderCodes(){
-    if (!codesBox) return;
+    if (!codesBox || view !== "codes" || pane.style.display !== "flex" || readSignal.aborted) return;
     const code = openCode ? codeById(openCode) : null;
     if (openCode && !code) openCode = null;
     codesBox.replaceChildren();
@@ -2805,7 +2835,7 @@ const annPane = (function(){
   }
   function fillTree(body             ){
     body.replaceChildren();
-    if (cvError) body.appendChild(cvEl("div", "empty cv-err", cvError));
+    if (cvError || library.failed) body.appendChild(cvEl("div", "empty cv-err", cvError || unavailable));
     if (cvDraft && cvDraft.mode === "new" && cvDraft.id === null) body.appendChild(cvDraftInput(0));
     if (!CODEBOOK.length) {
       if (!cvDraft) body.appendChild(cvEl("div", "empty",
@@ -2869,7 +2899,7 @@ const annPane = (function(){
       x.ids.forEach(id => changeCodes(a, {[change]: id}));
       await saveCodes(a);
     } else if (await cvPost("/pdfannot-codes", {rel: x.rel, id: String(x.a.id), [change]: x.ids})) {
-      loadLib();
+      reloadLibrary();
       return;
     }
     renderCodes();
@@ -2946,13 +2976,13 @@ const annPane = (function(){
     send.disabled = copy.disabled = !kept.length;
     acts.appendChild(send); acts.appendChild(copy);
     body.appendChild(acts);
-    if (cvError) body.appendChild(cvEl("div", "empty cv-err", cvError));
-    if (LIB === null) body.appendChild(cvEl("div", "empty", "Chargement de la bibliothèque…"));
+    if (cvError || library.failed) body.appendChild(cvEl("div", "empty cv-err", cvError || unavailable));
+    if (library.value === null && !library.failed) body.appendChild(cvEl("div", "empty", "Chargement de la bibliothèque…"));
     if (pending.length) {
       body.appendChild(cvEl("div", "cv-sec", "Proposés par Claude · " + pending.length));
       for (const x of pending) body.appendChild(cvPassageRow(code, x, true));
     }
-    if (!kept.length && !pending.length && LIB !== null) body.appendChild(cvEl("div", "empty", "Aucun passage pour ce code."));
+    if (!kept.length && !pending.length && library.value !== null) body.appendChild(cvEl("div", "empty", "Aucun passage pour ce code."));
     let last = "";
     for (const x of kept) {
       if (x.rel !== last) {
@@ -2967,8 +2997,29 @@ const annPane = (function(){
       body.appendChild(cvPassageRow(code, x, false));
     }
   }
+  // Les rangées et leurs gestionnaires capturent les passages et les images.
+  // Garder la position si la personne revient, sans épingler toute la liste.
+  let listTop                = null;
+  function releaseRows(){
+    if (window.__texNotes || window.__pdfComments) return;
+    if (list.childElementCount && listTop === null) listTop = list.scrollTop;
+    list.replaceChildren();
+    thumbs = new WeakMap();
+  }
+  function leavePane(){
+    if (pane.contains(document.activeElement)) (document.activeElement               ).blur();
+    sheets?.hide();
+    clearTimeout(tocWait); tocWait = 0;
+    library.release();
+    releaseRows();
+    codesBox?.replaceChildren();
+  }
   function showView(next        ){
+    if (readSignal.aborted) return;
     view = next === "toc" && tocBox ? "toc" : next === "codes" && codesBox ? "codes" : next === "pages" && sheets ? "pages" : "ann";
+    if (!usesLibrary()) library.release();
+    if (view !== "ann") releaseRows();
+    if (view !== "codes") codesBox?.replaceChildren();
     tabs.forEach(t => { const on = t.dataset.v === view; t.classList.toggle("on", on); t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; });
     pane.classList.toggle("toc-on", view === "toc");
     pane.classList.toggle("tex-notes", Boolean(window.__texNotes || window.__pdfComments) && view === "ann");
@@ -2988,7 +3039,11 @@ const annPane = (function(){
     showView(tab.dataset.v); tab.focus({preventScroll: true});
   });
   // un PDF rechargé (compilation LaTeX) périme son plan
-  window.addEventListener("pdf-document-changed", () => { tocItems = null; tocFor = null; if (view === "toc" && pane.style.display === "flex") loadToc(); });
+  window.addEventListener("pdf-document-changed", () => {
+    thumbs = new WeakMap();
+    tocItems = tocFor = tocLoading = null;
+    if (view === "toc" && pane.style.display === "flex" && !readSignal.aborted) loadToc();
+  });
   // ---- onglet « Pages » : les pages en petit, la page lue cerclée (pdf_thumbs.ts)
   const inkOf = a => a.kind === "stamp" ? window.AtelierPdfTools.stampById(a.stamp).color : a.kind === "text" && a.from !== "zotero" || a.kind === "code"
     ? "var(--text-muted,var(--muted))" : "note-c-" + window.AtelierAnnotationUI.noteColorName(HL_COLORS[tintOf(a)]);
@@ -3004,13 +3059,14 @@ const annPane = (function(){
     reveal: window.AtelierPdfPaneList.reveal, arrows: window.AtelierPdfPaneList.arrows,
   });
   window.addEventListener("pdf-document-changed", () => sheets?.reset());
-  window.addEventListener("pagehide", event => {
-    if (event.persisted) return;
-    sheets?.hide();
+  readSignal.addEventListener("abort", () => {
+    leavePane();
+    tocItems = tocFor = tocLoading = null;
+    tocBox?.replaceChildren();
     sheets?.reset();
-  }, {capture: true});
+  }, {once: true});
   function render(){
-    if (pane.style.display !== "flex") return;
+    if (readSignal.aborted || pane.style.display !== "flex" || view === "toc") return;
     if (view === "pages") { sheets.marks(); return; }
     if (view === "codes") { if (!cvTyping()) renderCodes(); return; }
     // onglet PDF d'un studio LaTeX : la colonne commune (notes .tex + PDF)
@@ -3018,12 +3074,12 @@ const annPane = (function(){
     pane.classList.toggle("tex-notes", Boolean(column) && view === "ann");
     pane.classList.toggle("pdf-comments-on", Boolean(window.__pdfComments) && view === "ann");
     if (column && view === "ann") { column.render(pane, list, cn); return; }
-    renderHead();
     // la place, et la rangée du clavier, survivent au rendu
-    const top = list.scrollTop, held = list.contains(document.activeElement) ? document.activeElement.closest             ("[data-aid]")?.dataset.aid : null;
+    const top = listTop ?? list.scrollTop, held = list.contains(document.activeElement) ? document.activeElement.closest             ("[data-aid]")?.dataset.aid : null;
     list.innerHTML = "";
     if (scope === "lib") renderLib(); else renderDoc();
     list.scrollTop = top;
+    if (scope !== "lib" || library.value !== null || library.failed) listTop = null;
     const row = held && rowOf(held);
     if (row && !editing) row.focus({preventScroll: true});
     rows.settle(row || null);
@@ -3042,7 +3098,7 @@ const annPane = (function(){
       window.AtelierPdfPaneList.reveal(list, row);
     }
   });
-  document.addEventListener("pdf-pane", event => { if (!(event               ).detail) sheets?.hide(); });
+  document.addEventListener("pdf-pane", event => { if (!(event               ).detail) leavePane(); });
   /** `byKeys` : ouvert au clavier, il le prend. */
   function toggle(byKeys = false){
     if (pane.style.display === "flex") { paneFrame.close(); return; }
@@ -3074,7 +3130,7 @@ const annPane = (function(){
     if (next) showView(next);
   }
   return { refresh, toggle, step, fromHost, consumed(relX               , id        ){
-    if(LIB && Array.isArray(LIB[relX])) LIB[relX] = LIB[relX].filter(a => String(a.id) !== id);
+    if(library.value && Array.isArray(library.value[relX])) library.value[relX] = library.value[relX].filter(a => String(a.id) !== id);
     refresh();
   } };
 })();
@@ -4851,7 +4907,7 @@ function copyAnnotationsMarkdown(){
 }
 /** Image d'une zone capturée : redécoupée du canvas de la page à la demande
  *  (le sidecar JSON ne garde que le rectangle, jamais des pixels). */
-function areaDataUrl(a){
+function areaDataUrl(a, thumbnail = false){
   const pg = document.querySelector('.pg[data-page="' + a.page + '"]');
   const src = pg && pg.querySelector                   ("canvas");
   const rc = a.rects && a.rects[0];
@@ -4859,11 +4915,16 @@ function areaDataUrl(a){
   const sx = Math.round(rc[0] * src.width), sy = Math.round(rc[1] * src.height);
   const sw = Math.max(1, Math.round(rc[2] * src.width)), sh = Math.max(1, Math.round(rc[3] * src.height));
   const out = document.createElement("canvas");
-  out.width = sw; out.height = sh;
+  // Le volet fait au plus 520 px. Garder deux pixels de source par point
+  // sur sa plus grande dimension. Les envois au chat gardent tous les pixels.
+  const scale = thumbnail ? Math.min(1, 1040 / Math.max(sw, sh)) : 1;
+  out.width = Math.max(1, Math.round(sw * scale));
+  out.height = Math.max(1, Math.round(sh * scale));
   try {
-    out.getContext("2d").drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
+    out.getContext("2d").drawImage(src, sx, sy, sw, sh, 0, 0, out.width, out.height);
     return out.toDataURL("image/png");
   } catch(e){ return null; }
+  finally { out.width = out.height = 0; }
 }
 /** Presse-papier : la citation exacte suivie de sa référence, prête à coller
  *  dans le manuscrit — l'équivalent du « copier avec citation » de Zotero.

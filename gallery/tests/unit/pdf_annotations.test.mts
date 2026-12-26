@@ -801,7 +801,7 @@ function pane(annots: Record<string, unknown>[], codebook: Record<string, unknow
     codeIds: (a, key) => Array.isArray(a[key]) ? a[key] : [],
     // le cadre et son menu, tels quels ; la page, sans ses feuilles
     pdfScroller: () => win.document.documentElement, readingPlace: () => null, pdfPageOf: () => null, ACTIVE_ANNOT: null, setActiveAnnot: () => {}, showAnnot: async () => {},
-    pdfRenderScheduler: null, pdfAnnotationParams: () => ({}), isRenderCancel: () => false,
+    pdfRenderScheduler: null, pdfAnnotationParams: () => ({}), isRenderCancel: () => false, readSignal: new win.AbortController().signal,
     AtelierAnnotationUI: {noteColorName: () => 'amber'},
   });
   win.requestAnimationFrame = (fn) => win.setTimeout(fn, 0);
