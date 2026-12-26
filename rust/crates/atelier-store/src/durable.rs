@@ -139,19 +139,33 @@ fn file_name(path: &Path) -> String {
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// `.<nom>.<pid>.<nanos>.<n>.tmp` : le motif que `atelier_core::clean_stale_tmp`
+/// `.<nom>.atelier-write.<pid>.<nanos>.<n>.tmp` : le motif que `atelier_core::clean_stale_tmp`
 /// balaie après une écriture interrompue.
-pub(crate) fn tmp_path(path: &Path) -> PathBuf {
+pub fn tmp_path(path: &Path) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     parent_dir(path).join(format!(
-        ".{}.{}.{nanos}.{seq}.tmp",
+        ".{}.atelier-write.{}.{nanos}.{seq}.tmp",
         file_name(path),
         std::process::id()
     ))
+}
+
+/// Seuls les temporaires explicitement signés par Atelier sont nettoyables.
+/// Les anciens noms sans marque sont impossibles à distinguer de tiers.
+pub fn is_own_tmp(name: &str) -> bool {
+    let Some((base, suffix)) = name.strip_prefix('.')
+        .and_then(|s| s.strip_suffix(".tmp"))
+        .and_then(|s| s.rsplit_once(".atelier-write.")) else {
+        return false;
+    };
+    let mut fields = suffix.split('.');
+    !base.is_empty()
+        && (0..3).all(|_| fields.next().is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+        && fields.next().is_none()
 }
 
 /// fsync du dossier : rend le rename durable. Le rename a déjà eu lieu, donc

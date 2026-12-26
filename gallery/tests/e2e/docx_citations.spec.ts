@@ -66,7 +66,13 @@ test('docx: citer depuis Zotero au curseur, modifier la citation, poser la bibli
   // ⇧⌘C au curseur : la palette cherche dans Zotero.
   await page.locator(`.d-p[data-idx="${k}"]`).click();
   await caretAfter(page, k, 'réflectances de surface');
+  const suggestions = page.waitForResponse(r => {
+    const url = new URL(r.url());
+    return url.pathname === "/zotero-items" && url.searchParams.get("compact") === "1";
+  });
   await page.keyboard.press('ControlOrMeta+Shift+KeyC');
+  const { items } = await (await suggestions).json();
+  expect(Object.keys(items[0]).sort()).toEqual(["creators", "key", "publication", "title", "year"]);
   const pal = page.locator('#citepal');
   await expect(pal).toHaveClass(/show/);
   await expect(pal.locator('.cmi')).toHaveCount(3);

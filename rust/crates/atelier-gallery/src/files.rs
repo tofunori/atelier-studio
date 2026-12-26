@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use crate::{AppState, request_allowed};
+use crate::{AppState, request_allowed, workspace::content_version};
 
 // ---------------------------------------------------------------------------
 // Query / body types
@@ -56,6 +56,7 @@ pub struct CodeSaveBody {
     path: String,
     text: String,
     mtime: Option<f64>,
+    revision: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +67,7 @@ pub struct SaveSvgBody {
     edits: Option<Value>,
     /// Date de la figure que l'éditeur a ouverte (celle de `/svg-layer`).
     mtime: Option<f64>,
+    revision: Option<String>,
 }
 
 /// Plafond du corps JSON de `/save-svg` et `/export-png` : les 64 Mo acceptés
@@ -352,13 +354,18 @@ pub async fn code(
     // bon sur l'ancien texte.
     let mtime = file_mtime_secs(&path).unwrap_or(0.0);
     let text = match tokio::fs::read(&path).await {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => return encoding_error(),
+        },
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
+    let revision = content_version(text.as_bytes());
     (
         StatusCode::OK,
         Json(json!({
             "text": text,
+            "revision": revision,
             "mtime": mtime,
             "path": path.to_string_lossy(),
         })),
@@ -546,32 +553,85 @@ async fn run_rg_find(project: &Path, stem: &str) -> Option<String> {
     None
 }
 
+/// Verrou coopératif entre serveurs. Le fichier de verrou reste en place :
+/// le supprimer ou verrouiller la cible elle-même casserait la sérialisation
+/// au prochain renommage atomique. Fermer le descripteur libère le verrou.
+pub(crate) async fn write_guard(
+    project: &Path,
+    path: &Path,
+) -> Result<std::fs::File, axum::response::Response> {
+    let dir = project.join(".fig_thumbs/locks");
+    let key = content_version(path.as_os_str().as_encoded_bytes());
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false)
+            .open(dir.join(format!("{key}.lock")))?;
+        file.lock()?;
+        Ok::<_, std::io::Error>(file)
+    }).await.map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+fn encoding_error() -> axum::response::Response {
+    json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8. Convertissez une copie avant de le modifier.")
+}
+
+/// La même date peut couvrir deux contenus. Vérifier aussi juste avant le
+/// renommage, pour les programmes externes qui ne prennent pas notre verrou.
+fn text_revision(path: &Path) -> Result<String, axum::response::Response> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(content_version(text.as_bytes())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(encoding_error()),
+        Err(e) => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
+}
+
 /// `POST /codesave` — write text with optional mtime conflict detection.
 pub async fn codesave(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<CodeSaveBody>,
+    body: Result<Json<CodeSaveBody>, axum::extract::rejection::JsonRejection>,
 ) -> impl IntoResponse {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(e) => return json_error(e.status(), e.body_text()),
+    };
     if !request_allowed(&headers, &state) {
         return json_error(StatusCode::FORBIDDEN, "cross-origin blocked");
     }
     let Ok(path) = safe_project_path(&state.root, &body.path) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
-    let unchanged = || is_known_version(&path, body.mtime);
-    if !unchanged() {
+    let _guard = match write_guard(&state.root, &path).await {
+        Ok(guard) => guard,
+        Err(e) => return e,
+    };
+    let current = match text_revision(&path) {
+        Ok(revision) => revision,
+        Err(e) => return e,
+    };
+    let unchanged = || text_revision(&path).is_ok_and(|rev| rev == current);
+    if !is_known_version(&path, body.mtime, body.revision.as_deref(), &current) {
         return changed_elsewhere(&path);
     }
     match atomic_replace_text(&path, &body.text, unchanged) {
-        Ok(Some(mtime)) => (StatusCode::OK, Json(json!({"mtime": mtime}))).into_response(),
+        Ok(Some(mtime)) => Json(json!({
+            "mtime": mtime,
+            "revision": content_version(body.text.as_bytes()),
+        })).into_response(),
         Ok(None) => changed_elsewhere(&path),
         Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }
 
 /// Le fichier est-il encore celui que l'éditeur avait lu (`known`, sa date) ?
-fn is_known_version(path: &Path, known: Option<f64>) -> bool {
-    known.is_none_or(|known| (file_mtime_secs(path).unwrap_or(0.0) - known).abs() <= 0.001)
+fn is_known_version(path: &Path, known: Option<f64>, revision: Option<&str>, current: &str) -> bool {
+    if let Some(revision) = revision {
+        return revision == current;
+    }
+    // Anciennes fenêtres : tolérer uniquement l’arrondi du nombre JSON.
+    known.is_none_or(|known| (file_mtime_secs(path).unwrap_or(0.0) - known).abs() <= 0.000001)
 }
 
 /// 409 : un autre programme a écrit le fichier, l'éditeur va le relire.
@@ -649,10 +709,14 @@ pub async fn svg_layer(
     let Ok(mtime) = file_mtime_secs(&path) else {
         return json_error(StatusCode::NOT_FOUND, "not found");
     };
+    let revision = match text_revision(&path) {
+        Ok(revision) => revision,
+        Err(e) => return e,
+    };
     let layer = std::fs::read(edits_path(&path))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    (StatusCode::OK, Json(json!({"mtime": mtime, "layer": layer}))).into_response()
+    (StatusCode::OK, Json(json!({"mtime": mtime, "revision": revision, "layer": layer}))).into_response()
 }
 
 /// `POST /save-svg` — overwrite in-project SVG + one-time `.orig.bak` + edits sidecar.
@@ -695,9 +759,24 @@ pub async fn save_svg(
     if !is_svg || !dst.is_file() || dst.is_symlink() {
         return json_error(StatusCode::BAD_REQUEST, "bad/non-svg/symlink path");
     }
-    let unchanged = || is_known_version(&dst, body.mtime);
-    if !unchanged() {
+    let _guard = match write_guard(&state.root, &dst).await {
+        Ok(guard) => guard,
+        Err(e) => return e,
+    };
+    let current = match text_revision(&dst) {
+        Ok(revision) if !revision.is_empty() => revision,
+        Ok(_) => return changed_elsewhere(&dst),
+        Err(e) => return e,
+    };
+    let unchanged = || text_revision(&dst).is_ok_and(|rev| rev == current);
+    if !is_known_version(&dst, body.mtime, body.revision.as_deref(), &current) {
         return changed_elsewhere(&dst);
+    }
+    let svg_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let layer = body.edits.as_ref().and_then(|edits| edits_sidecar(svg_name, edits));
+    let ep = edits_path(&dst);
+    if layer.is_some() && (ep.is_symlink() || (ep.exists() && !ep.is_file())) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Chemin du calque inutilisable");
     }
     if let Err(error) = ensure_orig_backup(&dst) {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
@@ -708,17 +787,12 @@ pub async fn save_svg(
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
     // Durable edit layer sidecar (same path logic as Python).
-    let svg_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    if let Some(layer) = body
-        .edits
-        .as_ref()
-        .and_then(|edits| edits_sidecar(svg_name, edits))
-    {
-        let ep = edits_path(&dst);
+    if let Some(layer) = layer {
         match layer {
             EditsSidecar::Remove => {
-                if ep.exists() && !ep.is_symlink() {
-                    let _ = std::fs::remove_file(&ep);
+                if let Err(e) = std::fs::remove_file(&ep)
+                    && e.kind() != std::io::ErrorKind::NotFound {
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
                 }
             }
             EditsSidecar::Write(payload) => {
@@ -735,6 +809,7 @@ pub async fn save_svg(
         Json(json!({
             "ok": true,
             "path": project_rel(&state.root, &dst),
+            "revision": content_version(body.svg.as_bytes()),
             "mtime": mtime,
         })),
     )

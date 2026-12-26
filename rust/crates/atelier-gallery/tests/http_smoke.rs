@@ -193,6 +193,16 @@ fn start_server_opts(extra_env: &[(&str, String)], seed_index: bool) -> Server {
         fs::write(root.join("figures_index.html"), b"<html></html>\n").unwrap();
     }
 
+    let (child, port) = launch_server(&root, extra_env);
+    Server {
+        child,
+        port,
+        root,
+        _test_guard: test_guard,
+    }
+}
+
+fn launch_server(root: &std::path::Path, extra_env: &[(&str, String)]) -> (Child, u16) {
     let (binary, assets) = server_paths();
 
     let port = free_port();
@@ -242,12 +252,7 @@ fn start_server_opts(extra_env: &[(&str, String)], seed_index: bool) -> Server {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Server {
-        child,
-        port,
-        root,
-        _test_guard: test_guard,
-    }
+    (child, port)
 }
 
 #[test]
@@ -3871,4 +3876,104 @@ fn lire_ne_rend_jamais_une_date_plus_neuve_que_le_texte() {
     done.store(true, Ordering::Relaxed);
     agent.join().unwrap();
     assert_eq!(late, 0, "lectures datées d'une version plus neuve que leur texte");
+}
+
+#[test]
+fn durabilite_deux_serveurs_une_seule_ecriture_par_revision() {
+    struct Peer(Child);
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let server = start_server();
+    let (child, other) = launch_server(&server.root, &[]);
+    let _peer = Peer(child);
+    for (file, route) in SAVES {
+        let read = if route == "/codesave" { "/code" } else { "/svg-layer" };
+        let load = || {
+            let (status, text) = http(server.port, "GET", &format!("{read}?path={file}"), None);
+            assert_eq!(status, 200, "{text}");
+            json_of(&text)
+        };
+        let path = server.root.join(file);
+        fs::write(&path, "<svg/>").unwrap();
+        for (round, port) in [other, server.port].into_iter().enumerate() {
+            let opened = load();
+            assert!(opened["revision"].is_string());
+            let barrier = std::sync::Barrier::new(2);
+            let write = |port, label: &str| {
+                let text = format!("<svg>{round}{label}{}</svg>", "x".repeat(128 * 1024));
+                let body = serde_json::json!({
+                    "path": file, "rel": file, "text": text, "svg": text,
+                    "revision": opened["revision"], "mtime": opened["mtime"],
+                }).to_string();
+                barrier.wait();
+                http(port, "POST", route, Some(&body))
+            };
+            let mut replies = thread::scope(|scope| {
+                let a = scope.spawn(|| write(server.port, "A"));
+                let b = write(port, "B");
+                [a.join().unwrap(), b]
+            });
+            replies.sort_by_key(|r| r.0);
+            assert_eq!([replies[0].0, replies[1].0], [200, 409], "{route} {replies:?}");
+            let saved = load();
+            assert_eq!(json_of(&replies[0].1)["revision"], saved["revision"]);
+            assert_ne!(saved["revision"], opened["revision"]);
+        }
+
+        let opened = load();
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, AGENT).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+        let body = serde_json::json!({
+            "path":file, "rel":file, "text":"<svg/>", "svg":"<svg/>",
+            "revision":opened["revision"], "mtime":opened["mtime"],
+        }).to_string();
+        assert_eq!(http(other, "POST", route, Some(&body)).0, 409);
+        assert_eq!(fs::read_to_string(&path).unwrap(), AGENT);
+    }
+}
+
+#[test]
+fn durabilite_anciens_textes_et_conflits_de_brouillons() {
+    let s = start_server();
+    let post = |route, data: serde_json::Value| http(s.port, "POST", route, Some(&data.to_string()));
+    let bad = s.root.join("latin.tex");
+    fs::write(&bad, b"caf\xe9").unwrap();
+    assert_eq!(http(s.port, "GET", "/code?path=latin.tex", None).0, 422);
+    assert_eq!(post("/codesave", serde_json::json!({"path":"latin.tex","text":"autre"})).0, 422);
+    assert_eq!(fs::read(&bad).unwrap(), b"caf\xe9");
+    let draft = |rev, text| post("/draft", serde_json::json!({
+        "path":"notes.md", "revision":rev, "baseRevision":"ab", "text":text,
+    }));
+    let get = || json_of(&http(s.port, "GET", "/draft?path=notes.md", None).1);
+    let clear = |rev| post("/draft", serde_json::json!({"path":"notes.md","revision":rev,"clear":true}));
+    assert_eq!(get()["revision"], "");
+    let (code, reply) = draft("", "un");
+    assert_eq!(code, 200, "{reply}");
+    let first = json_of(&reply);
+    assert_eq!(get()["revision"], first["revision"]);
+    assert_eq!(get()["draft"]["baseRevision"], "ab");
+    assert_eq!(draft("", "écrasement").0, 409);
+    assert_eq!(draft(first["revision"].as_str().unwrap(), "deux").0, 200);
+    assert_eq!(clear(first["revision"].clone()).0, 409);
+    assert_eq!(get()["draft"]["text"], "deux");
+    assert_eq!(clear(get()["revision"].clone()).0, 200);
+    assert_eq!(get()["revision"], "");
+}
+
+#[test]
+fn durabilite_une_copie_impossible_bloque_le_remplacement() {
+    let s = start_server();
+    fs::create_dir(s.root.join("notes.md.bak")).unwrap();
+    assert_eq!(http(s.port, "POST", "/notes/save", Some(r#"{"markdown":"test"}"#)).0, 500);
+    assert_eq!(fs::read_to_string(s.root.join("notes.md")).unwrap(), "# notes\n");
+    fs::create_dir(s.root.join("plot.edits.json")).unwrap();
+    fs::write(s.root.join("plot.svg"), AGENT).unwrap();
+    let data = r#"{"rel":"plot.svg","svg":"<svg/>","edits":[{}]}"#;
+    assert_eq!(http(s.port, "POST", "/save-svg", Some(data)).0, 500);
+    assert_eq!(fs::read_to_string(s.root.join("plot.svg")).unwrap(), AGENT);
 }

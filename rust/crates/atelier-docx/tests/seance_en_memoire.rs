@@ -474,3 +474,52 @@ fn un_titre_de_plus_au_debut_ne_renvoie_que_les_numeros() {
         shown = next;
     }
 }
+
+#[test]
+fn reprise_partielle_conserve_le_journal_entier_y_compris_la_suite() {
+    for unknown in [false, true] {
+        let (_dir, path) = temp_doc(&build("christophe"));
+        let mut s = Session::open(&path).unwrap();
+        for word in ["Neige ", "Glace ", "Eau "] {
+            s.apply(None, &json!({"op":"insert","paragraph":"p1","at":0,"with":word}), true, &sig("Thierry")).unwrap();
+        }
+        drop(s);
+        let dir = history::dir_for(&path);
+        let journal = dir.join("seance.jsonl");
+        let mut lines: Vec<Vec<u8>> = std::fs::read(&journal).unwrap().split(|&c| c == b'\n').map(Vec::from).collect();
+        if unknown {
+            let mut entry: Value = serde_json::from_slice(&lines[2]).unwrap();
+            entry["op"]["op"] = json!("operation_future");
+            lines[2] = serde_json::to_vec(&entry).unwrap();
+        } else {
+            lines[2] = vec![0xff, b'{'];
+        }
+        let damaged = lines.join(&b'\n');
+        std::fs::write(&journal, &damaged).unwrap();
+        let reopened = Session::open(&path).unwrap();
+        assert!(mem_text(&reopened)[1].starts_with("Neige "));
+        assert!(!journal.exists());
+        assert!(std::fs::read_dir(dir).unwrap().flatten().any(|file|
+            file.file_name().to_string_lossy().starts_with("seance-mise-de-cote-")
+                && std::fs::read(file.path()).unwrap() == damaged));
+    }
+}
+
+#[test]
+fn deux_seances_ouvertes_avant_la_premiere_frappe_respectent_le_journal() {
+    let (_dir, path) = temp_doc(&build("christophe"));
+    let mut a = Session::open(&path).unwrap();
+    let mut b = Session::open(&path).unwrap();
+    let rev = a.revision().to_owned();
+    let op = |word| json!({"op":"insert","paragraph":"p1","at":0,"with":word});
+    a.apply(Some(&rev), &op("Neige "), true, &sig("A")).unwrap();
+    assert!(a.evictable_bytes().is_none());
+    assert!(b.apply(Some(&rev), &op("Eau "), true, &sig("B")).unwrap_err().is_conflict());
+    let new_rev = b.revision().to_owned();
+    b.apply(Some(&new_rev), &op("Eau "), true, &sig("B")).unwrap();
+    a.flush().unwrap();
+    drop(b);
+    let reopened = Session::open(&path).unwrap();
+    assert!(mem_text(&reopened)[1].starts_with("Eau Neige "));
+    assert!(reopened.evictable_bytes().is_some());
+}

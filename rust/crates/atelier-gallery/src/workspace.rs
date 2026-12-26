@@ -22,8 +22,8 @@ use tokio::process::Command;
 use crate::{AppState, request_allowed};
 
 pub const BOARD_QUEUE_MAX: usize = 500;
-const NOTES_MAX: u64 = 16 * 1024 * 1024;
-const BOARD_MAX: u64 = 64 * 1024 * 1024;
+pub const NOTES_MAX: u64 = 16 * 1024 * 1024;
+pub const BOARD_MAX: u64 = 64 * 1024 * 1024;
 const COMMAND_MAX: u64 = 8 * 1024 * 1024;
 
 #[derive(Default)]
@@ -71,11 +71,18 @@ fn agent_or_no_push(state: &AppState) -> bool {
         || std::env::var("CLAUDE_PREVIEW").as_deref() == Ok("1")
 }
 
-fn keep_previous(path: &Path) {
-    if path.is_file() {
+fn keep_previous(path: &Path) -> Result<(), axum::response::Response> {
+    let current = read_current(path)
+        .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(bytes) = current {
+        if std::str::from_utf8(&bytes).is_err() {
+            return Err(json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8"));
+        }
         let bak = PathBuf::from(format!("{}.bak", path.display()));
-        let _ = fs::copy(path, bak);
+        atomic_write(&bak, &bytes)
+            .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
+    Ok(())
 }
 
 /// Version d'un fichier de l'atelier (notes.md, tableau blanc) : empreinte
@@ -157,7 +164,10 @@ fn stale_base(
 /// fichier (`<fichier>.conflit`), qui n'est jamais relu en silence. Ainsi la
 /// frappe envoyée à la fermeture d'un onglet en conflit survit.
 fn keep_rejected(path: &Path, bytes: &[u8]) -> Option<String> {
-    let rescue = PathBuf::from(format!("{}.conflit", path.display()));
+    let mut rescue = PathBuf::from(format!("{}.conflit", path.display()));
+    if rescue.exists() {
+        rescue = PathBuf::from(format!("{}.conflit.{}", path.display(), content_version(bytes)));
+    }
     atomic_write(&rescue, bytes).ok()?;
     rescue
         .file_name()
@@ -172,8 +182,10 @@ pub async fn notes_load(State(state): State<AppState>) -> impl IntoResponse {
     let path = state.root.join("notes.md");
     match tokio::fs::read(&path).await {
         Ok(bytes) => {
-            let markdown = String::from_utf8_lossy(&bytes).into_owned();
             let version = content_version(&bytes);
+            let Ok(markdown) = String::from_utf8(bytes) else {
+                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8");
+            };
             (
                 StatusCode::OK,
                 Json(json!({"markdown": markdown, "version": version})),
@@ -223,6 +235,10 @@ pub async fn notes_save(
         return json_error(StatusCode::BAD_REQUEST, "markdown must be a string");
     };
     let path = state.root.join("notes.md");
+    let _guard = match crate::files::write_guard(&state.root, &path).await {
+        Ok(guard) => guard,
+        Err(e) => return e,
+    };
     let writer = body.writer.as_deref();
     let mut writers = state.workspace_lock.lock().await;
     match stale_base(
@@ -247,7 +263,9 @@ pub async fn notes_save(
         }
         Ok(None) => {}
     }
-    keep_previous(&path);
+    if let Err(e) = keep_previous(&path) {
+        return e;
+    }
     match atomic_write_text(&path, md) {
         Ok(()) => {
             let version = content_version(md.as_bytes());
@@ -317,6 +335,10 @@ pub async fn board_save(
     }
     let dir = state.root.join(".fig_thumbs");
     let path = dir.join("board.tldr.json");
+    let _guard = match crate::files::write_guard(&state.root, &path).await {
+        Ok(guard) => guard,
+        Err(e) => return e,
+    };
     let writer = body.writer.as_deref();
     let mut writers = state.workspace_lock.lock().await;
     if let Err(error) = fs::create_dir_all(&dir) {
@@ -346,7 +368,9 @@ pub async fn board_save(
         }
         Ok(None) => {}
     }
-    keep_previous(&path);
+    if let Err(e) = keep_previous(&path) {
+        return e;
+    }
     match atomic_write(&path, &payload) {
         Ok(()) => {
             let version = content_version(&payload);

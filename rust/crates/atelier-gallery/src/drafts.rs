@@ -52,6 +52,9 @@ pub struct DraftBody {
     base: Option<String>,
     #[serde(default, rename = "baseMtime")]
     base_mtime: Option<f64>,
+    #[serde(rename = "baseRevision")]
+    base_revision: Option<String>,
+    revision: Option<String>,
     #[serde(default)]
     clear: bool,
 }
@@ -87,7 +90,11 @@ pub fn draft_file(project: &Path, path: &Path) -> PathBuf {
 /// restaure jamais un texte dont on n'est pas sûr.
 pub fn read_draft(file: &Path, path: &Path) -> Option<Value> {
     let raw = fs::read(file).ok()?;
-    let value: Value = serde_json::from_slice(&raw).ok()?;
+    decode_draft(&raw, path)
+}
+
+fn decode_draft(raw: &[u8], path: &Path) -> Option<Value> {
+    let value: Value = serde_json::from_slice(raw).ok()?;
     let stored = value.get("path").and_then(Value::as_str)?;
     if stored != path.to_string_lossy() && real_path(Path::new(stored)) != real_path(path) {
         return None;
@@ -96,9 +103,22 @@ pub fn read_draft(file: &Path, path: &Path) -> Option<Value> {
     Some(json!({
         "text": text,
         "base": value.get("base").cloned().unwrap_or(Value::Null),
+        "baseRevision": value.get("baseRevision"),
         "baseMtime": value.get("baseMtime").cloned().unwrap_or(Value::Null),
         "savedAt": value.get("savedAt").cloned().unwrap_or(Value::Null),
     }))
+}
+
+// Une révision vide signifie « créer seulement si absent ». Un brouillon
+// endommagé doit rester récupérable, même si le client tente de l’effacer.
+fn current_draft(file: &Path, path: &Path) -> Result<(Value, String), axum::response::Response> {
+    match fs::read(file) {
+        Ok(raw) => decode_draft(&raw, path)
+            .map(|draft| (draft, crate::workspace::content_version(&raw)))
+            .ok_or_else(|| json_error(StatusCode::CONFLICT, "Brouillon illisible, copie conservée")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Value::Null, String::new())),
+        Err(e) => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    }
 }
 
 fn now_secs() -> f64 {
@@ -116,8 +136,10 @@ pub async fn get_draft(
     let Ok(path) = safe_project_path(&state.root, &query.path) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
-    let draft = read_draft(&draft_file(&state.root, &path), &path).unwrap_or(Value::Null);
-    (StatusCode::OK, Json(json!({"ok": true, "draft": draft}))).into_response()
+    match current_draft(&draft_file(&state.root, &path), &path) {
+        Ok((draft, revision)) => Json(json!({"ok": true, "draft": draft, "revision": revision})).into_response(),
+        Err(e) => e,
+    }
 }
 
 /// `POST /draft`
@@ -133,11 +155,21 @@ pub async fn post_draft(
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
     let file = draft_file(&state.root, &path);
+    let _guard = match crate::files::write_guard(&state.root, &file).await {
+        Ok(guard) => guard,
+        Err(e) => return e,
+    };
+    match current_draft(&file, &path) {
+        Err(e) => return e,
+        Ok((_, current)) if body.revision.as_ref().is_some_and(|rev| rev != &current) =>
+            return json_error(StatusCode::CONFLICT, "Brouillon modifié dans une autre fenêtre"),
+        Ok(_) => {}
+    }
     if body.clear {
         return match fs::remove_file(&file) {
-            Ok(()) => (StatusCode::OK, Json(json!({"ok": true, "cleared": true}))).into_response(),
+            Ok(()) => (StatusCode::OK, Json(json!({"ok": true, "revision": "", "cleared": true}))).into_response(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (StatusCode::OK, Json(json!({"ok": true, "cleared": false}))).into_response()
+                (StatusCode::OK, Json(json!({"ok": true, "revision": "", "cleared": false}))).into_response()
             }
             Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
         };
@@ -156,6 +188,7 @@ pub async fn post_draft(
         "text": text,
         "base": body.base,
         "baseMtime": base_mtime,
+        "baseRevision": body.base_revision,
         "savedAt": now_secs(),
     });
     let payload = match serde_json::to_vec(&record) {
@@ -163,7 +196,7 @@ pub async fn post_draft(
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
     match atomic_write(&file, &payload) {
-        Ok(()) => (StatusCode::OK, Json(json!({"ok": true}))).into_response(),
+        Ok(()) => (StatusCode::OK, Json(json!({"ok": true, "revision": crate::workspace::content_version(&payload)}))).into_response(),
         Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }

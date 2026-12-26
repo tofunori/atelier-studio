@@ -71,7 +71,77 @@ pub(crate) type Shared = Arc<Mutex<Session>>;
 /// Séances ouvertes, par chemin canonique du document.
 static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, Shared>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Une séance sans appel depuis tout ce temps (panneau fermé) est refermée.
-const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
+const SESSION_IDLE: Duration = Duration::from_secs(5 * 60);
+/// Le panneau actif vérifie régulièrement sa révision. Ne pas retirer sa
+/// séance au milieu d’un geste, même si son paquet est à lui seul très gros.
+const ACTIVE: Duration = Duration::from_secs(5);
+const MAX_CLEAN: usize = 8;
+const MAX_ARCHIVES: usize = 64 * 1024 * 1024;
+
+/// Budget des séances propres, examinées de la plus récente à la plus ancienne.
+#[derive(Default)]
+struct SessionBudget {
+    count: usize,
+    bytes: usize,
+}
+
+impl SessionBudget {
+    fn keep(&mut self, idle: Duration, size: usize) -> bool {
+        let total = self.bytes.saturating_add(size);
+        if idle >= SESSION_IDLE || (idle >= ACTIVE && (self.count >= MAX_CLEAN || total > MAX_ARCHIVES)) {
+            return false;
+        }
+        self.bytes = total;
+        self.count += 1;
+        true
+    }
+}
+
+#[test]
+fn seules_les_seances_inactives_et_propres_sont_limitees() {
+    let mut budget = SessionBudget::default();
+    for _ in 0..MAX_CLEAN {
+        assert!(budget.keep(ACTIVE, 100));
+    }
+    assert!(!budget.keep(ACTIVE, 100));
+    let mut budget = SessionBudget::default();
+    assert!(!budget.keep(SESSION_IDLE, 100));
+    assert!(budget.keep(Duration::ZERO, MAX_ARCHIVES + 1));
+    assert!(!budget.keep(ACTIVE, 100));
+}
+
+fn flush_and_trim(now: Instant) {
+    let all: Vec<_> = SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
+        .iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut clean = Vec::new();
+    for (key, session) in all {
+        let Ok(mut g) = session.try_lock() else { continue };
+        if g.due(now) && let Err(e) = g.flush() {
+            eprintln!("[docx] séance de {} non écrite : {e}", key.display());
+        }
+        if let Some(bytes) = g.evictable_bytes() {
+            let idle = g.idle_for(now);
+            drop(g);
+            clean.push((idle, bytes, key, session));
+        }
+    }
+    clean.sort_unstable_by_key(|(idle, ..)| *idle);
+    let mut budget = SessionBudget::default();
+    for (idle, bytes, key, session) in clean {
+        if budget.keep(idle, bytes) {
+            continue;
+        }
+        // Revalider sous le verrou de table : aucune requête ne doit avoir
+        // commencé, ni déposé une retouche, pendant le tri.
+        let mut map = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&session) == 2
+            && let Ok(g) = session.try_lock()
+            && g.idle_for(now) == idle && g.evictable_bytes() == Some(bytes)
+        {
+            map.remove(&key);
+        }
+    }
+}
 
 fn sessions_enabled() -> bool {
     std::env::var("ATELIER_DOCX_SESSION").map(|v| v != "0").unwrap_or(true)
@@ -143,27 +213,9 @@ fn start_flusher() {
                 atelier_docx::session::recover_all();
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
-                    let all: Vec<(PathBuf, Shared)> = SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                     let now = Instant::now();
                     crate::docx_versions::cool(now);
-                    for (k, s) in all {
-                        let Ok(mut g) = s.try_lock() else { continue };
-                        if g.due(now)
-                            && let Err(e) = g.flush()
-                        {
-                            eprintln!("[docx] séance de {} non écrite : {e}", k.display());
-                        }
-                        if g.pending() == 0 && g.idle_for(now) > SESSION_IDLE {
-                            drop(g);
-                            // Sous le verrou de la table : refermée seulement si
-                            // aucune requête n'en tient une copie (sinon son
-                            // geste partirait dans une séance hors table).
-                            let mut map = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-                            if Arc::strong_count(&s) <= 2 {
-                                map.remove(&k);
-                            }
-                        }
-                    }
+                    flush_and_trim(now);
                 }
             })
             .ok();
@@ -685,8 +737,14 @@ pub async fn clear_draft(State(state): State<AppState>, headers: HeaderMap, Json
 /// Ce que montrerait la page après la retouche `body.op`, sans la faire.
 fn dry_run(path: &Path, body: &OpBody, sig: &Signature) -> atelier_docx::Result<Value> {
     if sessions_enabled() {
-        let s = session_for(path)?;
-        let a = lock_session(&s).preview(body.revision.as_deref(), &body.op, body.tracked, sig)?;
+        // Un aperçu seul ne laisse ni archive, ni modèle, ni descripteur
+        // ouvert. Garder néanmoins les retouches de la séance si elle existe.
+        let preview = |s: &mut Session| s.preview(body.revision.as_deref(), &body.op, body.tracked, sig);
+        let a = if let Some(s) = existing(path) {
+            preview(&mut lock_session(&s))?
+        } else {
+            preview(&mut Session::open(path)?)?
+        };
         return Ok(json!({"ok": true, "result": a.result, "revision": a.revision, "delta": a.delta}));
     }
     let op: Op = serde_json::from_value(body.op.clone()).map_err(|e| atelier_docx::DocxError(format!("retouche illisible : {e}")))?;

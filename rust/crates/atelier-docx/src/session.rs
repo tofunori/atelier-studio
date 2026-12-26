@@ -73,19 +73,42 @@ fn journal_of(path: &Path) -> PathBuf {
     history::dir_for(path).join(JOURNAL)
 }
 
-fn read_journal(path: &Path) -> Option<Vec<Entry>> {
-    let text = std::fs::read_to_string(journal_of(path)).ok()?;
-    // Une dernière ligne coupée (arrêt pendant l'ajout) n'avait pas été
-    // confirmée : on s'arrête à la première ligne illisible.
-    Some(text.lines().map_while(|l| serde_json::from_str::<Entry>(l).ok()).collect())
+/// Seul le préfixe lisible peut être rejoué. Le reste, même non UTF-8,
+/// peut contenir d’autres opérations déjà confirmées au panneau.
+fn read_journal(path: &Path) -> Result<Option<(Vec<Entry>, bool)>> {
+    use std::io::{BufRead, BufReader, ErrorKind};
+    let file = match File::open(journal_of(path)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut entries = Vec::new();
+    for line in BufReader::new(file).split(b'\n') {
+        match serde_json::from_slice(&line?) {
+            Ok(entry) => entries.push(entry),
+            Err(_) => return Ok(Some((entries, true))),
+        }
+    }
+    Ok(Some((entries, false)))
 }
 
-/// Met le journal de côté (`seance-mise-de-cote-<date>.jsonl`), jamais
-/// effacé : ses retouches restent lisibles à la main.
-fn set_aside(path: &Path) {
+/// La sauvegarde doit réussir avant de modifier le journal. Deux reprises
+/// la même seconde gardent chacune leur exemplaire, octet pour octet.
+fn archive_journal(path: &Path) -> Result<()> {
     let j = journal_of(path);
-    let stamp = crate::iso_now().replace([':', '-'], "");
-    let _ = std::fs::rename(&j, j.with_file_name(format!("seance-mise-de-cote-{stamp}.jsonl")));
+    let mut src = File::open(&j)?;
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let target = j.with_file_name(format!("seance-mise-de-cote-{stamp}.jsonl"));
+    let mut copy = File::options().create_new(true).write(true).open(&target)?;
+    std::io::copy(&mut src, &mut copy)?;
+    copy.sync_all()?;
+    Ok(())
+}
+
+fn set_aside(path: &Path) -> Result<()> {
+    archive_journal(path)?;
+    std::fs::remove_file(journal_of(path))?;
+    Ok(())
 }
 
 fn drop_journal(path: &Path) {
@@ -176,7 +199,7 @@ impl Session {
         settle(&path)?;
         let (bytes, st) = read_stamped(&path)?;
         drop(held);
-        let mut docx = Docx::from_bytes(bytes.to_vec())?;
+        let mut docx = Docx::from_shared(bytes.clone())?;
         let model = docx.model()?;
         let disk_rev = model.revision.clone();
         let styles = styles_of(&mut docx)?;
@@ -233,6 +256,12 @@ impl Session {
 
     pub fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Une séance présentant une erreur attend que le panneau l’ait lue.
+    /// Le poids du paquet sur disque est un plancher, pas une mesure de RSS.
+    pub fn evictable_bytes(&self) -> Option<usize> {
+        (self.pending.is_empty() && self.error.is_none()).then_some(self.disk.len())
     }
 
     /// Ce qu'Annuler et Rétablir feraient maintenant (`None` : rien).
@@ -301,7 +330,7 @@ impl Session {
         let rev = self.next_rev();
         let built = self.docx.model().and_then(|mut m| {
             m.revision = rev.clone();
-            let styles = if self.docx.same_sheet(&before) { self.styles.clone() } else { styles_of(&mut self.docx)? };
+            let styles = if self.docx.same_sheet(&before) { None } else { Some(styles_of(&mut self.docx)?) };
             Ok((m, styles))
         });
         let (model, styles) = match built {
@@ -324,9 +353,9 @@ impl Session {
             self.docx = before;
             return Err(e);
         }
-        let delta = delta(&self.model, &model, &self.styles, &styles, &base);
+        let delta = delta(&self.model, &model, &self.styles, styles.as_ref().unwrap_or(&self.styles), &base);
         self.model = model;
-        self.styles = styles;
+        if let Some(styles) = styles { self.styles = styles; }
         self.rev = rev.clone();
         push(&mut self.pending, Pending { docx: self.docx.clone(), rev: rev.clone(), label: op.label().to_string(), author: sig.author.clone() }, &op);
         let now = Instant::now();
@@ -350,8 +379,8 @@ impl Session {
         let result = ops::apply(&mut tried, &op, tracked, sig)?;
         let mut model = tried.model()?;
         model.revision = self.rev.clone();
-        let styles = if tried.same_sheet(&self.docx) { self.styles.clone() } else { styles_of(&mut tried)? };
-        let delta = delta(&self.model, &model, &self.styles, &styles, &self.rev);
+        let styles = if tried.same_sheet(&self.docx) { &self.styles } else { &styles_of(&mut tried)? };
+        let delta = delta(&self.model, &model, &self.styles, styles, &self.rev);
         Ok(Applied { result, revision: self.rev.clone(), delta })
     }
 
@@ -396,34 +425,39 @@ impl Session {
         let lock = self.lock.try_clone()?;
         let _held = Held::new(&lock)?;
         let base = self.rev.clone();
-        let (old_model, old_styles) = (self.model.clone(), self.styles.clone());
-        if !self.sync_locked()? {
+        let Some((old_model, old_styles)) = self.sync_locked()? else {
             return Ok(None);
-        }
-        Ok(Some(delta(&old_model, &self.model, &old_styles, &self.styles, &base)))
+        };
+        Ok(Some(delta(&old_model, &self.model, old_styles.as_ref().unwrap_or(&self.styles), &self.styles, &base)))
     }
 
-    /// Sous le verrou : relit le fichier s'il a changé ; `true` si relu.
-    fn sync_locked(&mut self) -> Result<bool> {
+    /// Sous le verrou, rend le modèle précédent en cas de relecture.
+    fn sync_locked(&mut self) -> Result<Option<(DocModel, Option<Value>)>> {
+        // Deux serveurs peuvent avoir ouvert le même document avant la
+        // première frappe. Ne jamais tronquer le journal de l’autre.
+        if self.pending.is_empty() && journal_of(&self.path).try_exists()? {
+            settle(&self.path)?;
+        }
         let now = stamp(&self.path);
         if now == self.stamp {
-            return Ok(false);
+            return Ok(None);
         }
         let bytes = std::fs::read(&self.path)?;
         let rev = revision_of(&bytes);
         if rev == self.disk_rev {
             self.stamp = now;
-            return Ok(false);
+            return Ok(None);
         }
         if !self.pending.is_empty() {
             // Nos retouches en attente : écrites par un autre (journal
             // rejoué), ou perdues sous l'écriture d'un autre programme.
-            let settled = match read_journal(&self.path) {
+            let settled = match read_journal(&self.path)? {
                 None => true,
-                Some(entries) => !entries.iter().any(|e| matches!(e, Entry::Op { .. })),
+                Some((entries, partial)) => !partial && !entries.iter()
+                    .any(|e| matches!(e, Entry::Op { rev, .. } if rev == &self.rev)),
             };
             if !settled {
-                set_aside(&self.path);
+                set_aside(&self.path)?;
                 self.error = Some(format!(
                     "le document a été remplacé (Word ou un autre programme) alors que {} retouche(s) attendaient d'être écrites : elles sont gardées à part dans {} ; le document est relu.",
                     self.pending.len(),
@@ -432,30 +466,29 @@ impl Session {
             }
         }
         history::arrive(&self.path, &bytes, &rev, false).unwrap_or_else(|e| untold(&self.path, e));
-        self.restart(Docx::from_bytes(bytes)?, now)?;
-        Ok(true)
+        self.restart(Docx::from_bytes(bytes)?, now).map(Some)
     }
 
-    /// Les styles à montrer pour `docx` : ceux d'avant s'il a gardé les mêmes.
-    fn styles_for(&self, docx: &mut Docx) -> Result<Value> {
-        if docx.same_sheet(&self.docx) { Ok(self.styles.clone()) } else { styles_of(docx) }
-    }
-
-    /// Repart de `docx`, tel que le fichier le contient maintenant.
-    fn restart(&mut self, mut docx: Docx, st: Option<Stamp>) -> Result<()> {
+    /// Repart de `docx` et transfère l’ancien modèle au calcul du delta :
+    /// annuler une frappe ne demande pas une copie de tous les paragraphes.
+    fn restart(&mut self, mut docx: Docx, st: Option<Stamp>) -> Result<(DocModel, Option<Value>)> {
         docx.share_sheet(&mut self.docx)?;
         let model = docx.model()?;
         let rev = model.revision.clone();
-        self.styles = self.styles_for(&mut docx)?;
+        let previous_styles = if docx.same_sheet(&self.docx) {
+            None
+        } else {
+            Some(std::mem::replace(&mut self.styles, styles_of(&mut docx)?))
+        };
         self.disk = docx.bytes.clone();
         self.disk_rev = rev.clone();
         self.stamp = st;
         self.docx = docx;
-        self.model = model;
+        let previous = std::mem::replace(&mut self.model, model);
         self.rev = rev;
         self.pending.clear();
         self.first_pending = None;
-        Ok(())
+        Ok((previous, previous_styles))
     }
 
     /// Écrit les retouches en attente (contrôle complet, écriture atomique,
@@ -504,7 +537,9 @@ impl Session {
                 self.disk = fresh.bytes.clone();
                 self.disk_rev = fresh.revision();
                 fresh.share_sheet(&mut self.docx)?;
-                self.styles = self.styles_for(&mut fresh)?;
+                if !fresh.same_sheet(&self.docx) {
+                    self.styles = styles_of(&mut fresh)?;
+                }
                 self.docx = fresh;
                 self.stamp = own;
                 self.pending.clear();
@@ -512,7 +547,7 @@ impl Session {
             }
             None => {
                 self.error = Some(format!("aucune des {n} retouche(s) en attente ne passait le contrôle : le document est revenu à la version enregistrée."));
-                set_aside(&self.path);
+                set_aside(&self.path)?;
                 let (bytes, st) = read_stamped(&self.path)?;
                 self.restart(Docx::from_shared(bytes)?, st)?;
             }
@@ -555,9 +590,8 @@ impl Session {
         }
         // Le fichier est celui que la séance tient : inutile de le relire.
         let (label, docx, own) = f(self)?;
-        let (model, styles) = (self.model.clone(), self.styles.clone());
-        self.restart(docx, own)?;
-        Ok((label, delta(&model, &self.model, &styles, &self.styles, expected)))
+        let (model, styles) = self.restart(docx, own)?;
+        Ok((label, delta(&model, &self.model, styles.as_ref().unwrap_or(&self.styles), &self.styles, expected)))
     }
 
     /// Le fichier, tel que la séance l'a lu ou écrit.
@@ -618,7 +652,7 @@ fn write_states(path: &Path, disk: Seen, states: &[Pending]) -> Result<Option<(u
     })?;
     // Retouches retirées (refusées par le contrôle) : leur journal est gardé
     // à part, jamais effacé, pour qu'aucune frappe ne se perde.
-    if k < states.len() { set_aside(path) } else { drop_journal(path) }
+    if k < states.len() { set_aside(path)? } else { drop_journal(path) }
     Ok(Some((k, fresh, model, own)))
 }
 
@@ -632,29 +666,32 @@ pub fn settle(path: &Path) -> Result<()> {
     if crate::open_in_word(path) {
         return Ok(());
     }
-    let Some(entries) = read_journal(path) else { return Ok(()) };
+    let Some((entries, partial)) = read_journal(path)? else { return Ok(()) };
     let ops: Vec<&Entry> = entries.iter().filter(|e| matches!(e, Entry::Op { .. })).collect();
     let (bytes, st) = read_stamped(path)?;
     let rev = revision_of(&bytes);
     let base = entries.iter().find_map(|e| if let Entry::Base { rev, .. } = e { Some(rev.clone()) } else { None });
     let flushed = matches!(entries.last(), Some(Entry::Flush { rev: r }) if *r == rev);
     if ops.is_empty() || flushed {
-        drop_journal(path);
+        if partial { set_aside(path)? } else { drop_journal(path) }
         return Ok(());
     }
     if base.as_deref() != Some(rev.as_str()) {
         eprintln!("atelier-docx : {} a changé depuis la séance interrompue : journal mis de côté", path.display());
-        set_aside(path);
+        set_aside(path)?;
         return Ok(());
     }
     let mut docx = Docx::from_shared(bytes.clone())?;
     let mut states: Vec<Pending> = Vec::new();
-    let mut set_aside_after = false;
+    let mut set_aside_after = partial;
     for e in ops {
         let Entry::Op { op, tracked, author, initials, date, date_utc, rev } = e else { continue };
         let sig = Signature { author: author.clone(), initials: initials.clone(), date: date.clone(), date_utc: date_utc.clone() };
         let parsed: Option<Op> = serde_json::from_value(op.clone()).ok();
-        let Some(parsed) = parsed else { break };
+        let Some(parsed) = parsed else {
+            set_aside_after = true;
+            break;
+        };
         // Rejouée à l'identique, une retouche ne devrait pas échouer : sinon
         // on garde ce qui précède (le journal entier est mis de côté).
         if ops::apply(&mut docx, &parsed, *tracked, &sig).is_err() {
@@ -664,19 +701,19 @@ pub fn settle(path: &Path) -> Result<()> {
         push(&mut states, Pending { docx: docx.clone(), rev: rev.clone(), label: parsed.label().to_string(), author: author.clone() }, &parsed);
     }
     if states.is_empty() {
-        set_aside(path);
+        set_aside(path)?;
         return Ok(());
     }
     if set_aside_after {
-        let j = journal_of(path);
-        let _ = std::fs::copy(&j, j.with_file_name(format!("seance-mise-de-cote-{}.jsonl", crate::iso_now().replace([':', '-'], ""))));
+        archive_journal(path)?;
+        eprintln!("atelier-docx : journal partiellement rejoué pour {}, copie intégrale conservée", path.display());
     }
     match write_states(path, Seen { bytes: &bytes, rev: &rev, stamp: &st }, &states) {
         Ok(Some(_)) => Ok(()),
         Err(e) if !e.is_conflict() => Err(e),
         // Aucun état ne passe, ou un autre vient d'enregistrer le document.
         _ => {
-            set_aside(path);
+            set_aside(path)?;
             Ok(())
         }
     }
@@ -687,8 +724,10 @@ pub fn recover_all() {
     let Ok(dirs) = std::fs::read_dir(history::root()) else { return };
     for d in dirs.flatten() {
         let j = d.path().join(JOURNAL);
-        let Ok(text) = std::fs::read_to_string(&j) else { continue };
-        let Some(Ok(Entry::Base { path, .. })) = text.lines().next().map(serde_json::from_str::<Entry>) else { continue };
+        use std::io::{BufRead, BufReader};
+        let Ok(file) = File::open(&j) else { continue };
+        let Some(Ok(first)) = BufReader::new(file).lines().next() else { continue };
+        let Ok(Entry::Base { path, .. }) = serde_json::from_str(&first) else { continue };
         let path = PathBuf::from(path);
         if !path.is_file() {
             continue;
