@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 // Documents ouverts dans un éditeur de l'atelier (LaTeX, Markdown, code, SVG) dont
 // le tampon n'est pas enregistré. L'état « modifié » vit dans l'iframe de
 // l'éditeur ; il est publié ici par postMessage (`atelier-dirty`) pour que
@@ -128,25 +130,6 @@ export function editorDraftTarget(url: string): { origin: string; path: string }
   }
 }
 
-/** Efface le brouillon de secours côté serveur (« Fermer sans enregistrer »). */
-export async function discardServerDraft(
-  url: string,
-  fetchImpl: (input: string, init?: RequestInit) => Promise<Response> = fetch,
-): Promise<boolean> {
-  const target = editorDraftTarget(url);
-  if (!target) return false;
-  try {
-    const response = await fetchImpl(`${target.origin}/draft`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: target.path, clear: true }),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
 const IGNORED_FOR_IDENTITY = new Set(["line"]);
 
 /** Deux URLs d'onglet qui ne diffèrent que par `line` désignent le même
@@ -206,48 +189,61 @@ export function reconcileFrameSource(previous: FrameSource | undefined, url: str
   return { source: { src: url, url }, gotoLine: null, reload: true };
 }
 
-function frameOrigin(frame: HTMLIFrameElement): string {
-  try { return new URL(frame.src).origin; } catch { return "*"; }
+export interface FrameReply {
+  ok: boolean;
+  status?: number;
 }
 
-/** Envoie une demande à l'éditeur d'une iframe et attend son accusé
- * (`ackType`, venant de cette iframe et de son origine). `false` si l'accusé
- * dit `ok: false`, ou après `timeoutMs` : page figée, pas un éditeur, ou
- * ancienne version. */
+export function draftFailureMessage(name: string, status?: number): string {
+  return t(status === 413 ? "unsaved.draft-too-large" : "unsaved.draft-failed", { name });
+}
+
+/** L'accusé doit être explicite et répondre à cette demande. Une réponse
+ * tardive de la même iframe ne valide jamais une tentative ultérieure. */
 export function requestFrame(
   frame: HTMLIFrameElement,
   type: string,
   ackType: string,
-  timeoutMs = 800,
+  timeoutMs = 5_000,
   win: Window = window,
-): Promise<boolean> {
+): Promise<FrameReply> {
   const target = frame.contentWindow;
-  if (!target) return Promise.resolve(false);
-  const origin = frameOrigin(frame);
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
+  const editor = editorDraftTarget(frame.src);
+  if (!target || !editor) return Promise.resolve({ ok: false });
+  const nonce = new URLSearchParams(new URL(frame.src).hash.slice(1)).get("atelier_nonce");
+  const requestId = crypto.randomUUID();
+  return new Promise<FrameReply>((resolve) => {
+    const finish = (reply: FrameReply) => {
       win.removeEventListener("message", onMessage);
       win.clearTimeout(timer);
-      resolve(ok);
+      resolve(reply);
     };
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== target || (origin !== "*" && event.origin !== origin)) return;
-      const data = event.data as { type?: string; ok?: boolean } | null;
-      if (data?.type === ackType) finish(data.ok !== false);
+      if (event.source !== target || event.origin !== editor.origin || frame.contentWindow !== target) return;
+      const data = event.data;
+      if (data?.type !== ackType || data.requestId !== requestId || (nonce && data.nonce !== nonce)) return;
+      finish({ ok: data.ok === true, status: data.status });
     };
-    const timer = win.setTimeout(() => finish(false), timeoutMs);
+    const timer = win.setTimeout(() => finish({ ok: false }), timeoutMs);
     win.addEventListener("message", onMessage);
-    try { target.postMessage({ type }, origin); } catch { finish(false); }
+    try { target.postMessage({ type, requestId }, editor.origin); } catch { finish({ ok: false }); }
   });
 }
 
-/** Avant de quitter : chaque éditeur modifié encore monté écrit son
- * brouillon tout de suite (le `pagehide` de sortie n'est pas garanti). */
-export async function flushUnsavedFrames(root: ParentNode = document, timeoutMs = 800): Promise<void> {
-  const frames = [...root.querySelectorAll<HTMLIFrameElement>("iframe.atelier[data-atelier-tab]")]
-    .filter((frame) => isDocumentUnsaved(frame.dataset.atelierTab ?? ""));
-  await Promise.all(frames.map((frame) => requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", timeoutMs)));
+/** Ne promettre la reprise que si chaque document modifié a confirmé son
+ * brouillon. Un éditeur démonté ne peut pas confirmer son dernier tampon. */
+export async function flushUnsavedFrames(root: ParentNode = document, timeoutMs = 5_000): Promise<string | null> {
+  const frames = [...root.querySelectorAll<HTMLIFrameElement>("iframe.atelier[data-atelier-tab]")];
+  const documents = unsavedDocuments();
+  const replies = await Promise.all(documents.map(async (doc) => {
+    const frame = frames.find((candidate) => candidate.dataset.atelierTab === doc.tabId);
+    if (!frame) return { ok: false };
+    return requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", timeoutMs);
+  }));
+  for (const doc of unsavedDocuments()) {
+    const index = documents.indexOf(doc);
+    const reply = replies[index];
+    if (!reply?.ok) return draftFailureMessage(doc.title, reply?.status);
+  }
+  return null;
 }

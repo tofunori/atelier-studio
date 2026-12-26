@@ -124,4 +124,15 @@ describe("installation", () => {
     expect(core.invoke).not.toHaveBeenCalledWith("update_install");
     expect(getUpdateState().phase.kind).toBe("available");
   });
+
+  it("bloque l'installation si un brouillon reste sans confirmation", async () => {
+    core.invoke.mockResolvedValueOnce(INFO);
+    await checkForUpdate();
+    setDocumentUnsaved({ tabId: "doc", title: "chapitre.tex", path: "/c.tex", url: "http://127.0.0.1:1/e" }, true);
+    const off = subscribeDiscardRequests((request) => { if (request) answerDiscard(true); });
+    await installUpdate();
+    off();
+    expect(core.invoke).not.toHaveBeenCalledWith("update_install");
+    expect(getUpdateState()).toMatchObject({ phase: { kind: "error", info: INFO }, cardOpen: true });
+  });
 });

@@ -4,6 +4,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const showError = vi.hoisted(() => vi.fn());
+vi.mock("./ui/toast", () => ({ showError }));
 const invoke = vi.fn(async (..._args: unknown[]) => undefined);
 let quitRequested: (() => void) | null = null;
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
@@ -56,6 +58,23 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
     await waitFor(() => expect(screen.queryByText(t("unsaved.quit-title"))).toBeNull());
     expect(invoke).not.toHaveBeenCalledWith("confirm_quit");
 
+    act(() => quitRequested!());
+    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.quit-confirm") }));
+    await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.draft-failed", { name: doc.title })));
+    expect(invoke).not.toHaveBeenCalledWith("confirm_quit");
+  });
+
+  it("ne quitte qu'après confirmation du brouillon par l'éditeur", async () => {
+    const { container } = render(<><UnsavedDocumentsGuard /><iframe className="atelier" data-atelier-tab="t1" src={doc.url} /></>);
+    const frame = container.querySelector("iframe")!;
+    vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(({ requestId }) => {
+      const data = { type: "atelier-draft-flushed", requestId, ok: true };
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+        data, origin: new URL(doc.url).origin, source: frame.contentWindow,
+      })));
+    });
+    act(() => setDocumentUnsaved(doc, true));
+    await waitFor(() => expect(quitRequested).not.toBeNull());
     act(() => quitRequested!());
     fireEvent.click(await screen.findByRole("button", { name: t("unsaved.quit-confirm") }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_quit"));

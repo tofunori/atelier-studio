@@ -344,3 +344,31 @@ test('latex: a mouse button released elsewhere never costs a typed word', async 
     await expect.poll(() => readFileSync(target, 'utf8')).toBe(text);
   });
 });
+
+test('code_editor: un refus 413 bloque le rechargement et un nouvel essai confirme le même texte', async ({page}) => {
+  await withProject({'sample.py': 'value = 1\n'}, async ({root, port, url}) => {
+    const target = path.join(root, 'sample.py');
+    await withHost(page, url('code_editor.html', 'sample.py'), async () => {
+      const inner = page.frames().find((candidate) => candidate.url().includes('code_editor.html'))!;
+      await expect.poll(() => buffer(inner)).toBe('value = 1\n');
+      const ask = async (requestId: string) => {
+        await page.evaluate((id) => {
+          const frame = document.getElementById('doc') as HTMLIFrameElement;
+          frame.contentWindow!.postMessage({type: 'atelier-flush-draft', requestId: id}, '*');
+        }, requestId);
+        return () => page.evaluate((id) => window.__msgs.find((m) =>
+          m.type === 'atelier-draft-flushed' && m.requestId === id), requestId);
+      };
+      await page.route('**/draft', (route) => route.fulfill({status: 413, body: 'too large'}));
+      await typeAtEnd(inner, 'local');
+      await expect.poll(await ask('first')).toMatchObject({ok: false, status: 413});
+      await expect(inner.locator('#state')).toContainText('413');
+      expect(await buffer(inner)).toContain('local');
+      expect(await serverDraft(port, target)).toBeNull();
+      await page.unroute('**/draft');
+      await expect.poll(await ask('retry')).toMatchObject({ok: true});
+      expect((await serverDraft(port, target)).text).toEqual(await buffer(inner));
+      expect(readFileSync(target, 'utf8')).toBe('value = 1\n');
+    });
+  });
+});

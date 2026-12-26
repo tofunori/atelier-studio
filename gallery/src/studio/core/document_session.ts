@@ -1,9 +1,11 @@
 export interface DocumentSnapshot {
+  revision?: string;
   text: string;
   mtime: number;
 }
 
 export interface DocumentWriteResult {
+  revision?: string;
   mtime?: number;
   error?: string;
 }
@@ -34,6 +36,7 @@ export interface DocumentDraft {
   /** Version disque sur laquelle le brouillon a été tapé. */
   base: string | null;
   baseMtime: number | null;
+  baseRevision?: string;
   savedAt?: number | null;
 }
 
@@ -48,7 +51,7 @@ export interface DocumentSessionOptions {
   /** Sonde légère : mtime seul (route /statfile). Quand fournie, pollOnce ne
    * télécharge le texte complet que si le mtime a réellement bougé. */
   stat?: () => Promise<number | null>;
-  write(text: string, mtime: number): Promise<DocumentWriteResult>;
+  write(text: string, mtime: number, revision?: string): Promise<DocumentWriteResult>;
   /** Le document tel qu'il sera enregistré, même quand l'éditeur en montre une
    * vieille version. */
   getText(): string;
@@ -79,6 +82,7 @@ export interface DocumentSessionOptions {
 }
 
 export interface DocumentSessionState {
+  revision?: string;
   dirty: boolean;
   mtime: number;
   baseline: string | null;
@@ -139,7 +143,7 @@ function validSnapshot(value: DocumentSnapshot): DocumentSnapshot {
   if (!value || typeof value.text !== "string" || !Number.isFinite(Number(value.mtime))) {
     throw new Error("Invalid document snapshot");
   }
-  return {text: value.text, mtime: Number(value.mtime)};
+  return {text: value.text, mtime: Number(value.mtime), revision: value.revision};
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -188,16 +192,17 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   const known = (mtime: number): boolean => Math.abs(mtime - state.mtime) <= epsilon;
 
   async function read(): Promise<DocumentSnapshot> {
-    const {text, mtime} = validSnapshot(await options.read());
+    const {text, mtime, revision} = validSnapshot(await options.read());
     const breaks = text.match(/\r\n?|\n/g) ?? [];
     newline = breaks.filter((mark) => mark === "\r\n").length * 2 > breaks.length ? "\r\n" : "\n";
-    return {text: text.replace(/\r\n?/g, "\n"), mtime};
+    return {text: text.replace(/\r\n?/g, "\n"), mtime, revision};
   }
 
   function apply(snapshot: DocumentSnapshot, reason: "load" | "external-reload"): void {
     const previousText = state.baseline ?? options.getText();
     options.applyText(snapshot.text, reason);
     state.mtime = snapshot.mtime;
+    state.revision = snapshot.revision;
     state.baseline = snapshot.text;
     setDirty(false);
     if (reason === "load") options.onEvent?.({kind: "loaded", snapshot});
@@ -245,6 +250,7 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   function landed(snapshot: DocumentSnapshot): void {
     const previousText = state.baseline;
     state.mtime = snapshot.mtime;
+    state.revision = snapshot.revision;
     state.baseline = snapshot.text;
     unanswered = [];
     conflictReported = null;
@@ -265,19 +271,20 @@ export function createDocumentSession(options: DocumentSessionOptions) {
       if (far < best) [origin, best] = [text, far];
     }
     if (origin === state.baseline) return false;
-    landed({text: origin, mtime: origin === disk.text ? disk.mtime : state.mtime});
+    landed({text: origin, mtime: origin === disk.text ? disk.mtime : state.mtime,
+      revision: origin === disk.text ? disk.revision : state.revision});
     return true;
   }
 
   async function send(text: string): Promise<DocumentWriteResult> {
     try {
-      const result = await options.write(newline === "\n" ? text : text.replaceAll("\n", newline), state.mtime);
+      const result = await options.write(newline === "\n" ? text : text.replaceAll("\n", newline), state.mtime, state.revision);
       if (!result.error && !Number.isFinite(Number(result.mtime))) throw new Error("Invalid save response");
       return result;
     } catch (error) {
       unanswered.push(text);
       const disk = await read().catch(() => null);
-      if (disk?.text === text) return {mtime: disk.mtime};
+      if (disk?.text === text) return {mtime: disk.mtime, revision: disk.revision};
       throw error;
     }
   }
@@ -287,6 +294,7 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     conflictReported = null;
     options.applyText(merged, "external-reload");
     state.mtime = disk.mtime;
+    state.revision = disk.revision;
     state.baseline = disk.text;
     setDirty(merged !== disk.text);
     options.onEvent?.({kind: "external-merge", snapshot: disk, previousText: local, text: merged});
@@ -306,11 +314,21 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     const mtime = Number(result.mtime);
     if (mtime === 0) {
       state.mtime = 0;
+      state.revision = undefined;
       options.onEvent?.({kind: "conflict", message: FILE_GONE_MESSAGE, mtime});
       return false;
     }
     if (conflictPolicy !== "merge") {
-      if (Number.isFinite(mtime)) state.mtime = mtime;
+      // Un second enregistrement volontaire doit rester conditionné à la
+      // version qui a déclenché le conflit, même à date identique.
+      if (state.revision !== undefined) {
+        const disk = await read().catch(() => null);
+        if (disk) {
+          state.mtime = disk.mtime;
+          state.revision = disk.revision;
+          state.baseline = disk.text;
+        }
+      } else if (Number.isFinite(mtime)) state.mtime = mtime;
       options.onEvent?.({kind: "conflict", message: String(result.error), mtime: result.mtime});
       return false;
     }
@@ -335,6 +353,7 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     }
     reportConflict(CONFLICT_KEPT_MESSAGE, disk);
     state.mtime = disk.mtime;
+    state.revision = disk.revision;
     state.baseline = disk.text;
     return false;
   }
@@ -347,7 +366,7 @@ export function createDocumentSession(options: DocumentSessionOptions) {
         options.onEvent?.({kind: "error", message: result.error});
         return false;
       }
-      landed({text, mtime: Number(result.mtime)});
+      landed({text, mtime: Number(result.mtime), revision: result.revision});
       return true;
     } catch (error) {
       options.onEvent?.({kind: "error", message: messageOf(error)});
@@ -381,6 +400,7 @@ export function createDocumentSession(options: DocumentSessionOptions) {
       if (result.error) return false;
       options.applyText(text, "load");
       state.mtime = Number(result.mtime);
+      state.revision = result.revision;
       state.baseline = text;
       unanswered = [];
       conflictReported = null;
@@ -414,10 +434,12 @@ export function createDocumentSession(options: DocumentSessionOptions) {
         if (mtime == null || known(mtime)) return false;
       }
       const disk = await read();
-      if (seen !== turn || !ready() || !disk.mtime || known(disk.mtime)) return false;
+      const unchanged = disk.revision !== undefined && disk.revision === state.revision;
+      if (seen !== turn || !ready() || !disk.mtime || (known(disk.mtime) && (unchanged || disk.revision === undefined))) return false;
       recognize(disk);
       if (disk.text === state.baseline) {
         state.mtime = disk.mtime;
+        state.revision = disk.revision;
         if (options.getText() === disk.text) setDirty(false);
         return false;
       }
@@ -444,6 +466,9 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     options.applyText(text, "draft");
     state.baseline = plan.base;
     state.mtime = plan.baseMtime;
+    // Un ancien brouillon sans révision ne doit pas hériter de la révision
+    // d'un disque divergent, ce qui autoriserait son écrasement.
+    if (plan.outcome === "conflict") state.revision = draft?.baseRevision ?? "";
     setDirty(true);
     return plan.outcome;
   }

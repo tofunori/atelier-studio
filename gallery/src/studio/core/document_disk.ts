@@ -1,6 +1,6 @@
 import type {DocumentSessionOptions, DocumentWriteResult} from "./document_session";
 
-interface Reply {text?: unknown; mtime?: unknown; error?: string}
+interface Reply {text?: unknown; mtime?: unknown; revision?: string; error?: string; ok?: boolean}
 
 /** Le fichier d'un éditeur, par le serveur de la galerie.
  *
@@ -17,7 +17,13 @@ export function createDocumentDisk(
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(), seconds * 1000);
     try {
       const response = await fetchImpl(url, {...init, signal: stop.signal});
-      return {status: response.status, reply: await response.json()};
+      const status = response.status;
+      if (status === 413) return {status, reply: {error: "Document trop volumineux pour le serveur (HTTP 413). Ton texte reste dans l’éditeur."}};
+      const reply: Reply | null = await response.json().catch(() => null);
+      if (!reply || typeof reply !== "object" || ((status >= 400 || reply.ok === false) && !reply.error)) {
+        return {status, reply: {error: `Réponse invalide (HTTP ${status})`}};
+      }
+      return {status, reply};
     } finally {
       clearTimeout(timer);
     }
@@ -26,17 +32,18 @@ export function createDocumentDisk(
     async read() {
       const {status, reply} = await ask(at("code"), 30).catch(() => { throw new Error("le serveur de l'app ne répond pas"); });
       if (reply.error || typeof reply.text !== "string") throw new Error(reply.error || `HTTP ${status}`);
-      return {text: reply.text, mtime: Number(reply.mtime)};
+      return {text: reply.text, mtime: Number(reply.mtime),
+        ...(typeof reply.revision === "string" ? {revision: reply.revision} : {})};
     },
     async stat() {
       const mtime = Number((await ask(at("statfile"), 10)).reply.mtime);
       return Number.isFinite(mtime) ? mtime : null;
     },
-    async write(text, mtime) {
+    async write(text, mtime, revision) {
       const {reply} = await ask("/codesave", 60, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({path, text, mtime}),
+        body: JSON.stringify({path, text, mtime, revision}),
       }).catch(() => { throw new Error("non enregistré : le serveur de l'app ne répond pas. Ton texte reste ici, enregistre de nouveau"); });
       return reply as DocumentWriteResult;
     },

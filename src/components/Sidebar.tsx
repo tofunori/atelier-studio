@@ -4,10 +4,11 @@ import { isDiscussionContext, isDiscussionRoot } from "../lib/discussions";
 // travail reprendre et quelles conversations ouvrir ? ». Le changement de
 // projet reste GLOBAL (rail / top bar) — le nom local n'est pas un sélecteur.
 // Sans projet actif, le même panneau devient « Chats sans projet ».
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { confirm as tauriConfirm, message as tauriMessage } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import { Thread } from "../lib/ws";
+import { showError } from "./ui/toast";
 import { wsSend } from "../lib/wsBus";
 import { clockText, dayText } from "../lib/dateText";
 import { t } from "../lib/i18n";
@@ -179,6 +180,12 @@ export default function Sidebar(p: {
   const [expanded, setExpanded] = useState(false); // « afficher plus », global
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selAnchor = useRef<string | null>(null);
+  const confirmingDelete = useRef<{ cancelled: boolean } | null>(null);
+  // La boîte native peut répondre après un changement de contexte. Son
+  // accord ne vaut que pour la sélection qui l'a ouverte.
+  useLayoutEffect(() => () => {
+    if (confirmingDelete.current) confirmingDelete.current.cancelled = true;
+  }, [selected, p.activeProject, p.view?.id]);
   const [menu, setMenu] = useState<ThreadMenu | null>(null);
   const [projMenu, setProjMenu] = useState<{ root: string; anchor: ProjectStyleAnchor } | null>(null);
   const [resumeOpen, setResumeOpen] = useState(false);
@@ -236,6 +243,17 @@ export default function Sidebar(p: {
     setPreviewFamilyId(null);
     setChildToggles({});
   }, [p.activeProject, p.view?.id]);
+
+  // Un filtre, un repli ou la disparition d'un fil ne doivent jamais laisser
+  // une sélection destructible sous une liste qui ne la montre plus.
+  useEffect(() => {
+    if (!selected.size) return;
+    const visible = new Set(model.visibleThreadIds);
+    if ([...selected].some((id) => !visible.has(id))) {
+      setSelected(new Set([...selected].filter((id) => visible.has(id))));
+      selAnchor.current = null;
+    }
+  }, [model.visibleThreadIds, selected]);
 
   // -- reprise de session (contrat conservé : événements globaux) ------------
   useEffect(() => {
@@ -313,30 +331,40 @@ export default function Sidebar(p: {
     // un clic droit (ou ⋯) sur un autre fil ne vide pas la sélection, et sans
     // cette garde la suppression frappait les fils sélectionnés — déjà
     // supprimés ou pas — et jamais celui qu'on venait de viser.
-    const ids = selected.size && selected.has(fallbackId) ? [...selected] : [fallbackId];
+    if (confirmingDelete.current) return;
+    const group = selected.has(fallbackId);
+    const ids = group ? [...selected] : [fallbackId];
+    if (group && ids.some((id) => !model.visibleThreadIds.includes(id))) return;
     if (ids.length > 1) {
-      const ok = await tauriConfirm(tr("sidebar.delete-many-confirm", { count: ids.length }), { kind: "warning" }).catch(() => true);
-      if (!ok) return;
+      const request = { cancelled: false };
+      confirmingDelete.current = request;
+      try {
+        const accepted = await tauriConfirm(tr("sidebar.delete-many-confirm", { count: ids.length }), { kind: "warning" });
+        if (accepted !== true || request.cancelled) return;
+      } catch {
+        void showError(t("sidebar.delete-confirm-failed"));
+        return;
+      } finally {
+        confirmingDelete.current = null;
+      }
     }
     for (const id of ids) p.onDelete(id);
     setSelected(new Set());
     selAnchor.current = null;
   }
 
-  useEffect(() => {
-    if (!selected.size) return;
-    const onKey = (e: KeyboardEvent) => {
-      const el = document.activeElement;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || (el as HTMLElement).isContentEditable)) return;
-      if (e.key === "Escape") setSelected(new Set());
-      if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        void deleteSelected([...selected][0]);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selected]);
+  // La suppression appartient à une ligne sélectionnée, jamais à la fenêtre
+  // entière (champ de recherche, nouveau chat, menu, autre panneau…).
+  function onListKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (!selected.size || e.defaultPrevented || e.nativeEvent.isComposing || menu || projMenu || resumeOpen || editingId) return;
+    if (e.key === "Escape") { setSelected(new Set()); return; }
+    if (e.key !== "Delete" && e.key !== "Backspace") return;
+    const target = e.target;
+    if (!(target instanceof HTMLElement) || !target.matches(".pnav-row.multi-sel .pnav-row-main")
+      || !e.currentTarget.contains(target) || target !== document.activeElement) return;
+    e.preventDefault();
+    if (!e.repeat) void deleteSelected([...selected][0]);
+  }
 
   // -- menu de conversation (bouton ⋯, clic droit) -----------------------------
   function openThreadMenu(threadId: string, source: string) {
@@ -614,7 +642,7 @@ export default function Sidebar(p: {
             <div className="side-view pnav-scroll" key={p.view.id}>{p.view.render(query)}</div>
           ) : (
           // key = contexte : remount + fondu 140 ms au changement de projet
-          <div className="side-scroll pnav-scroll" key={isDiscussionContext(p.activeProject) ? "@sans-projet" : p.activeProject!}>
+          <div className="side-scroll pnav-scroll" onKeyDown={onListKeyDown} key={isDiscussionContext(p.activeProject) ? "@sans-projet" : p.activeProject!}>
         {contextEmpty && (
           <p className="pnav-empty">
             {t(model.mode === "project" ? "sidebar.empty-project" : "sidebar.empty-unscoped")}

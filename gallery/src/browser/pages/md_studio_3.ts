@@ -5,6 +5,7 @@ const stateEl = (document.getElementById("state") as HTMLSpanElement);
 let diskMtime = 0, dirty = false, editor = null, loading = true, selectionActions: { refresh: () => void; } = null, saving = false, polling = false, localRevision = 0;
 /* Version disque sur laquelle le tampon est tapé (base du brouillon de secours). */
 let baseText: string = null;
+let diskRevision: string | undefined;
 
 // EDIT-20 : gris pour la routine (point de 6 px pour « Modifié »), couleur
 // d'erreur pour les échecs et les conflits, heure en fr-CA.
@@ -29,7 +30,8 @@ const studioCore = typeof AtelierStudioCore === "undefined" ? null : AtelierStud
 const drafts = studioCore ? studioCore.createDraftKeeper({
   path,
   getText: () => editor ? editor.getMarkdown() : "",
-  getBase: () => ({text: baseText, mtime: diskMtime}),
+  onFailure: (message) => setState("dirty err", message),
+  getBase: () => ({text: baseText, mtime: diskMtime, revision: diskRevision}),
   isDirty: () => dirty,
   save: () => save(),
   postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
@@ -115,7 +117,7 @@ async function loadDocument(){
       throw new Error(j.error || ("Réponse invalide (HTTP " + r.status + ")"));
     }
     (document.getElementById("ed") as HTMLDivElement).hidden = false;
-    diskMtime = j.mtime;
+    diskMtime = j.mtime; diskRevision = j.revision;
     baseText = j.text;
     editor = new toastui.Editor({
       el: (document.getElementById("ed") as HTMLDivElement),
@@ -161,6 +163,7 @@ async function loadDocument(){
       editor.setMarkdown(plan.text, false);
       loading = false;
       baseText = plan.base; diskMtime = plan.baseMtime; localRevision += 1;
+      if(plan.outcome === "conflict") diskRevision = draft?.baseRevision ?? "";
       setDirty(true); countWords();
       return plan.outcome;
     });
@@ -189,14 +192,18 @@ async function save(): Promise<boolean> {
   const timeout = setTimeout(() => controller.abort(), 20000);
   try {
     const r = await fetch("/codesave", {method:"POST", signal:controller.signal, headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({path, text, mtime: diskMtime})});
+      body: JSON.stringify({path, text, mtime: diskMtime, revision: diskRevision})});
+    if(r.status === 413) throw new Error("document trop volumineux (HTTP 413). Ton texte reste ici.");
     const j = await r.json();
     if(j.error === "conflit"){
-      if(Number.isFinite(j.mtime)) diskMtime = j.mtime;
+      const current = await fetch("/code?path=" + encodeURIComponent(path), {signal: controller.signal});
+      const disk = await current.json();
+      if(!current.ok || typeof disk.text !== "string" || !Number.isFinite(disk.mtime)) throw new Error(disk.error || "Conflit avec le disque");
+      diskMtime = disk.mtime; diskRevision = disk.revision; baseText = disk.text;
       setDirty(true); setState("dirty err", "Conflit avec le disque — ⌘S pour écraser"); return false;
     }
     if(!r.ok || j.error || !Number.isFinite(j.mtime)) throw new Error(j.error || ("Réponse invalide (HTTP " + r.status + ")"));
-    diskMtime = j.mtime; localRevision += 1; baseText = text;
+    diskMtime = j.mtime; diskRevision = j.revision; localRevision += 1; baseText = text;
     // Une retouche faite pendant l'écriture n'appartient pas au texte confirmé.
     setDirty(editor.getMarkdown() !== text);
     setState(dirty ? "dirty" : "", dirty ? "Modifié" : "Enregistré à " + savedAt());
@@ -235,7 +242,7 @@ setInterval(async () => {
       const full = await (await fetch("/code?path=" + encodeURIComponent(path))).json();
       if(revision !== localRevision || dirty || saving || typeof full.text !== "string" || !Number.isFinite(full.mtime)) return;
       loading = true;
-      diskMtime = full.mtime; baseText = full.text;
+      diskMtime = full.mtime; diskRevision = full.revision; baseText = full.text;
       editor.setMarkdown(full.text, false);
       if(selectionActions) selectionActions.refresh();
       loading = false; countWords();

@@ -27,6 +27,16 @@ vi.mock("../lib/wsBus", () => ({
 }));
 
 import { wsSend } from "../lib/wsBus";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { showError } from "./ui/toast";
+
+vi.mock("./ui/toast", async (original) => ({ ...await original<typeof import("./ui/toast")>(), showError: vi.fn() }));
+
+function focusRow(title: string) {
+  const row = screen.getByText(title).closest("button")!;
+  row.focus();
+  return row;
+}
 
 function makeProps(over: Partial<React.ComponentProps<typeof Sidebar>> = {}) {
   return {
@@ -361,7 +371,7 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
     fireEvent.click(screen.getByText("Notes méthodo"), { shiftKey: true });
-    fireEvent.keyDown(window, { key: "Delete" });
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
     await vi.waitFor(() => expect(p.onDelete).toHaveBeenCalledTimes(3));
     expect(p.onDelete).toHaveBeenCalledWith("th-a");
     expect(p.onDelete).toHaveBeenCalledWith("th-b");
@@ -383,8 +393,59 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
-    fireEvent.keyDown(window, { key: "Escape" });
-    fireEvent.keyDown(window, { key: "Delete" });
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Escape" });
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
+    expect(p.onDelete).not.toHaveBeenCalled();
+  });
+
+  it.each(["Backspace", "Delete"])("%s ne supprime pas un chat masqué ni une sélection hors focus", async (key) => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
+    const other = screen.getByRole("button", { name: t("action.new-chat") });
+    other.focus();
+    fireEvent.keyDown(other, { key });
+    fireEvent.keyDown(focusRow("Révision figure"), { key });
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "zzzzzz" } });
+    expect(screen.queryByText("Analyse albédo")).toBeNull();
+    other.focus();
+    fireEvent.keyDown(other, { key });
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key });
+    await act(async () => {});
+    expect(confirmDialog).not.toHaveBeenCalled();
+    expect(p.onDelete).not.toHaveBeenCalled();
+  });
+
+  it("ignore une ancienne confirmation si la recherche a masqué la sélection entre-temps", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
+    fireEvent.click(screen.getByText("Notes méthodo"), { shiftKey: true });
+    let approve!: (ok: boolean) => void;
+    vi.mocked(confirmDialog).mockImplementationOnce(() => new Promise<boolean>((resolve) => { approve = resolve; }));
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "zzzzzz" } });
+    await act(async () => { approve(true); });
+    expect(p.onDelete).not.toHaveBeenCalled();
+  });
+
+  it("refuse la suppression si la confirmation échoue ou est annulée et ignore les répétitions", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
+    fireEvent.click(screen.getByText("Notes méthodo"), { shiftKey: true });
+    vi.mocked(confirmDialog).mockRejectedValueOnce(new Error("dialog unavailable")).mockResolvedValueOnce(false);
+    const row = focusRow("Analyse albédo");
+    fireEvent.keyDown(row, { key: "Delete" });
+    fireEvent.keyDown(row, { key: "Delete" });
+    await waitFor(() => expect(showError).toHaveBeenCalledWith(t("sidebar.delete-confirm-failed")));
+    expect(confirmDialog).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(row, { key: "Delete", repeat: true });
+    fireEvent.keyDown(row, { key: "Delete" });
+    await act(async () => {});
+    expect(confirmDialog).toHaveBeenCalledTimes(2);
     expect(p.onDelete).not.toHaveBeenCalled();
   });
 

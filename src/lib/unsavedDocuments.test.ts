@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   confirmDiscard,
   answerDiscard,
-  discardServerDraft,
+  flushUnsavedFrames,
   editorDraftTarget,
   isDocumentUnsaved,
   lineOnlyChange,
@@ -66,14 +66,6 @@ describe("cible du brouillon de secours", () => {
     expect(editorDraftTarget("pas une url")).toBeNull();
   });
 
-  it("efface le brouillon côté serveur", async () => {
-    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
-    await expect(discardServerDraft(LATEX, fetchImpl)).resolves.toBe(true);
-    expect(fetchImpl).toHaveBeenCalledWith(`${ORIGIN}/draft`, expect.objectContaining({
-      method: "POST",
-      body: JSON.stringify({ path: "/p/main.tex", clear: true }),
-    }));
-  });
 });
 
 describe("source de l'iframe d'un onglet", () => {
@@ -108,24 +100,46 @@ describe("source de l'iframe d'un onglet", () => {
 });
 
 describe("demandes à l'éditeur d'une iframe", () => {
-  it("attend l'accusé de cette iframe seulement, ou abandonne après le délai", async () => {
+  it("exige un succès explicite de cette iframe pour cette demande précise", async () => {
     vi.useFakeTimers();
     try {
-      const target = { postMessage: vi.fn() } as unknown as Window;
-      const frame = { contentWindow: target, src: LATEX } as unknown as HTMLIFrameElement;
-      const pending = requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", 500);
-      expect(target.postMessage).toHaveBeenCalledWith({ type: "atelier-flush-draft" }, ORIGIN);
-      window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-draft-flushed" }, origin: "https://ailleurs.example", source: target as unknown as MessageEventSource }));
-      window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-draft-flushed" }, origin: ORIGIN, source: target as unknown as MessageEventSource }));
-      await expect(pending).resolves.toBe(true);
-      const refused = requestFrame(frame, "atelier-save-document", "atelier-document-saved", 500);
-      window.dispatchEvent(new MessageEvent("message", { data: { type: "atelier-document-saved", ok: false }, origin: ORIGIN, source: target as unknown as MessageEventSource }));
-      await expect(refused).resolves.toBe(false);
-      const late = requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", 500);
+      const postMessage = vi.fn();
+      const target = { postMessage } as unknown as Window;
+      const frame = { contentWindow: target, src: LATEX + "#atelier_nonce=unique" } as HTMLIFrameElement;
+      const request = () => requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", 500);
+      const answer = (requestId: string, fields: object, origin = ORIGIN, source = target) => {
+        const data = { type: "atelier-draft-flushed", requestId, nonce: "unique", ...fields };
+        window.dispatchEvent(new MessageEvent("message", { data, origin, source }));
+      };
+      const late = request();
+      expect(postMessage).toHaveBeenCalledWith({ type: "atelier-flush-draft", requestId: expect.any(String) }, ORIGIN);
       vi.advanceTimersByTime(500);
-      await expect(late).resolves.toBe(false);
+      await expect(late).resolves.toMatchObject({ ok: false });
+      const pending = request();
+      const id = postMessage.mock.calls[1][0].requestId;
+      answer(postMessage.mock.calls[0][0].requestId, { ok: true });
+      answer(id, { ok: true }, "https://ailleurs.example");
+      answer(id, { ok: true }, ORIGIN, window);
+      answer(id, { ok: true, nonce: "autre" });
+      answer(id, { ok: false, status: 413 });
+      await expect(pending).resolves.toMatchObject({ ok: false, status: 413 });
+      const missing = request();
+      answer(postMessage.mock.calls[2][0].requestId, {});
+      await expect(missing).resolves.toMatchObject({ ok: false });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("retient la sortie si un autre document devient modifié pendant l'attente", async () => {
+    setDocumentUnsaved(doc, true);
+    const postMessage = vi.fn();
+    const target = { postMessage } as unknown as Window;
+    const frame = { contentWindow: target, src: LATEX, dataset: { atelierTab: "t1" } };
+    const pending = flushUnsavedFrames({ querySelectorAll: () => [frame] } as unknown as ParentNode);
+    setDocumentUnsaved({ ...doc, tabId: "t2", title: "autre.tex" }, true);
+    const data = { type: "atelier-draft-flushed", requestId: postMessage.mock.calls[0][0].requestId, ok: true };
+    window.dispatchEvent(new MessageEvent("message", { data, origin: ORIGIN, source: target }));
+    await expect(pending).resolves.toContain("autre.tex");
   });
 });

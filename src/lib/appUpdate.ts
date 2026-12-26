@@ -137,7 +137,11 @@ export async function installUpdate(): Promise<void> {
   if (!info) return;
   const ok = await confirmDiscard("quit", unsavedDocuments());
   if (!ok) return;
-  await flushUnsavedFrames();
+  const failure = await flushUnsavedFrames();
+  if (failure) {
+    set({ phase: { kind: "error", info, message: failure }, cardOpen: true });
+    return;
+  }
   set({ phase: { kind: "downloading", info, downloaded: 0, total: null }, cardOpen: true });
   const [offProgress, offInstalling] = await Promise.all([
     listen<{ downloaded: number; total: number | null }>("atelier-update-progress", (event) => {

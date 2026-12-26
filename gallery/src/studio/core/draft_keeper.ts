@@ -25,7 +25,8 @@ export interface DraftKeeperOptions {
   path: string | null;
   getText(): string;
   /** Version disque sur laquelle le tampon est tapé. */
-  getBase(): {text: string | null; mtime: number};
+  getBase(): {text: string | null; mtime: number; revision?: string};
+  onFailure?(message: string): void;
   isDirty(): boolean;
   /** Le ⌘S de l'éditeur ; faux si le fichier n'a pas été écrit. */
   save?(): Promise<boolean>;
@@ -41,6 +42,12 @@ export interface DraftRestoreResult {
   savedAt: number | null;
 }
 
+interface DraftReply {
+  ok: boolean;
+  status?: number;
+  revision?: string;
+}
+
 export interface DraftKeeper {
   /** Le tampon vient de changer : brouillon écrit au plus tard dans `delayMs`. */
   noteChange(): void;
@@ -49,9 +56,9 @@ export interface DraftKeeper {
   /** Relit le brouillon du serveur et le confie à `adopt` (la session). */
   restore(adopt: (draft: DocumentDraft | null) => DraftOutcome): Promise<DraftRestoreResult>;
   /** Écrit tout de suite (sortie de page). */
-  flush(): Promise<void>;
+  flush(): Promise<DraftReply>;
   /** Abandon assumé : efface le brouillon et n'en écrit plus. */
-  discard(): Promise<void>;
+  discard(): Promise<DraftReply>;
   /** Republie l'état courant à l'hôte. */
   announce(): void;
 }
@@ -81,44 +88,69 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   let lastPublished: boolean | null = null;
   // Les écritures et effacements partent dans l'ordre : un effacement ne doit
   // jamais doubler une écriture encore en vol.
-  let queue: Promise<unknown> = Promise.resolve();
+  let queue: Promise<DraftReply> = Promise.resolve({ok: true});
+  // La chaîne vide autorise uniquement la création. Chaque écriture suivante
+  // dépend de la dernière version lue ou effectivement confirmée par le serveur.
+  let revision = "";
+  let change = 0;
+  let confirmed = -1;
 
-  const enqueue = (task: () => Promise<unknown>): Promise<void> => {
-    const next = queue.then(task, task).catch(() => undefined);
-    queue = next;
-    return next.then(() => undefined);
+  const report = (status?: number): DraftReply => {
+    const message = status === 413 ? "Brouillon trop volumineux (HTTP 413). Enregistre le fichier avant de fermer."
+      : status === 409 ? "Brouillon en conflit avec une autre version. Enregistre le fichier avant de fermer."
+      : "Brouillon non confirmé. Enregistre le fichier avant de fermer.";
+    options.onFailure?.(message);
+    return {ok: false, status};
   };
 
   const payload = (): string => {
     const base = options.getBase();
-    return JSON.stringify({path, text: options.getText(), base: base.text, baseMtime: base.mtime});
+    return JSON.stringify({path, text: options.getText(), base: base.text,
+      baseMtime: base.mtime, baseRevision: base.revision, revision});
   };
 
-  const write = (): Promise<void> => enqueue(async () => {
-    if (!path || discarded || !options.isDirty()) return;
-    // Dès l'envoi, pas à la réponse : un enregistrement fait pendant le trajet
-    // doit effacer ce brouillon, sinon il reviendrait à la prochaine ouverture.
-    mayExist = true;
-    await fetchImpl("/draft", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: payload(),
-    });
-  });
+  async function send(clear: boolean): Promise<DraftReply> {
+    if (!path) return {ok: false};
+    if (!clear && (discarded || !options.isDirty())) return {ok: !options.isDirty()};
+    const sent = change;
+    const stop = typeof AbortController === "undefined" ? null : new AbortController();
+    const timer = stop && win.setTimeout(() => stop.abort(), 10_000);
+    try {
+      if (!clear) mayExist = true;
+      const response = await fetchImpl("/draft", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: clear ? JSON.stringify({path, clear: true, revision}) : payload(),
+        signal: stop?.signal,
+      });
+      if (!response.ok) return report(response.status);
+      const result = await response.json();
+      if (result?.ok !== true || typeof result.revision !== "string" || (result.revision === "") !== clear) return report();
+      revision = result.revision;
+      mayExist = !clear;
+      confirmed = clear ? -1 : sent;
+      // L'utilisateur peut continuer de taper pendant le trajet. Cet accusé
+      // prouve alors l'écriture du texte précédent, pas du tampon affiché.
+      return {ok: sent === change, revision};
+    } catch {
+      return report();
+    } finally {
+      if (timer != null) win.clearTimeout(timer);
+    }
+  }
 
-  const clear = (): Promise<void> => enqueue(async () => {
-    if (!path) return;
-    const response = await fetchImpl("/draft", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({path, clear: true}),
-    });
-    if (response.ok) mayExist = false;
-  });
+  const enqueue = (clear: boolean) => {
+    queue = queue.then(() => send(clear));
+    return queue;
+  };
 
   // Vrai seulement si le fichier porte exactement ce qui est à l'écran.
   const save = async (): Promise<boolean> => {
-    try { return Boolean(await options.save?.()) && !options.isDirty(); } catch { return false; }
+    try {
+      if (!await options.save?.() || options.isDirty()) return false;
+      await queue;
+      return !options.isDirty() && !mayExist;
+    } catch { return false; }
   };
 
   const cancelTimer = (): void => {
@@ -134,15 +166,18 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
 
   const keeper: DraftKeeper = {
     noteChange(): void {
-      if (!path || discarded || timer !== null) return;
+      if (!path || !options.isDirty()) return;
+      change++;
+      discarded = false;
+      if (timer !== null) return;
       timer = win.setTimeout(() => {
         timer = null;
-        void write();
+        void enqueue(false);
       }, delayMs);
     },
     setDirty(dirty: boolean): void {
-      publish(dirty);
       if (dirty) {
+        publish(true);
         // Une nouvelle frappe après « Fermer sans enregistrer » (onglet
         // finalement gardé) rouvre le filet.
         discarded = false;
@@ -150,33 +185,43 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         return;
       }
       cancelTimer();
-      if (mayExist) void clear();
+      if (!mayExist) { publish(false); return; }
+      void enqueue(true).then((reply) => {
+        if (reply.ok && !options.isDirty()) publish(false);
+      });
     },
     async restore(adopt): Promise<DraftRestoreResult> {
       let draft: DocumentDraft | null = null;
       if (path) {
         try {
           const response = await fetchImpl(`/draft?path=${encodeURIComponent(path)}`);
-          const result = await response.json() as {draft?: DocumentDraft | null};
-          draft = response.ok && result?.draft && typeof result.draft.text === "string" ? result.draft : null;
+          if (!response.ok) { report(response.status); return {outcome: "none", savedAt: null}; }
+          const result = await response.json();
+          if (result?.ok !== true || typeof result.revision !== "string") throw new Error("Invalid draft");
+          revision = result.revision;
+          draft = typeof result.draft?.text === "string" ? result.draft : null;
         } catch {
-          draft = null;
+          report();
+          return {outcome: "none", savedAt: null};
         }
       }
       const outcome = adopt(draft);
       if (draft) mayExist = true;
-      if (outcome === "none" && draft) void clear();
+      if (outcome === "none" && draft) void enqueue(true);
       publish(options.isDirty());
       return {outcome, savedAt: draft && Number.isFinite(Number(draft.savedAt)) ? Number(draft.savedAt) : null};
     },
-    async flush(): Promise<void> {
+    async flush(): Promise<DraftReply> {
       cancelTimer();
-      await write();
+      if (!options.isDirty() && mayExist) return enqueue(true);
+      return enqueue(false);
     },
-    async discard(): Promise<void> {
+    async discard(): Promise<DraftReply> {
       discarded = true;
       cancelTimer();
-      await clear();
+      const reply = await enqueue(true);
+      if (!reply.ok) discarded = false;
+      return reply;
     },
     announce(): void {
       lastPublished = null;
@@ -186,7 +231,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
 
   // Dernière chance quand l'iframe est démontée ou la page quittée.
   win.addEventListener("pagehide", () => {
-    if (!path || discarded || !options.isDirty()) return;
+    if (!path || discarded || !options.isDirty() || change === confirmed) return;
     cancelTimer();
     const body = payload();
     try {
@@ -212,13 +257,13 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   //   suivante qui le relit).
   win.addEventListener("message", (event) => {
     if (event.source !== win.parent || win.parent === win) return;
-    const data = event.data as {type?: string} | null;
-    const reply = (type: string, extra?: Record<string, unknown>): void => {
-      try { options.postToHost?.({type, path, ...extra}); } catch { /* hôte parti */ }
+    const data = event.data as {type?: string; requestId?: string} | null;
+    const reply = (type: string, extra: DraftReply): void => {
+      try { options.postToHost?.({type, path, requestId: data?.requestId, ...extra}); } catch { /* hôte parti */ }
     };
     if (data?.type === "atelier-save-document") void save().then((ok) => reply("atelier-document-saved", {ok}));
-    else if (data?.type === "atelier-discard-draft") void keeper.discard().then(() => reply("atelier-draft-discarded"));
-    else if (data?.type === "atelier-flush-draft") void keeper.flush().then(() => reply("atelier-draft-flushed"));
+    else if (data?.type === "atelier-discard-draft") void keeper.discard().then((result) => reply("atelier-draft-discarded", result));
+    else if (data?.type === "atelier-flush-draft") void keeper.flush().then((result) => reply("atelier-draft-flushed", result));
   });
   return keeper;
 }

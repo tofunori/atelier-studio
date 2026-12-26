@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { showError } from "./ui/toast";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { t } from "../lib/i18n";
 import {
@@ -50,7 +51,8 @@ export function UnsavedDocumentsGuard() {
         if (!ok) return;
         // Les brouillons partent sur le serveur AVANT la sortie : le
         // `pagehide` d'une WebView qu'on ferme n'est pas garanti.
-        await flushUnsavedFrames();
+        const failure = await flushUnsavedFrames();
+        if (failure) { void showError(failure); return; }
         void invoke("confirm_quit").catch(() => {});
       });
     }).then((fn) => {

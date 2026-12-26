@@ -672,3 +672,28 @@ test("words typed before the draft arrives join it", async () => {
   assert.equal(view.text, "un tapé\ndeux brouillon");
   assert.equal(session.state.dirty, true);
 });
+
+test("un conflit à date identique conserve le tampon et exige la révision relue au prochain enregistrement", async () => {
+  let text = "";
+  let disk = {text: "base", mtime: 7, revision: "r1"};
+  const revisions: string[] = [];
+  const session = createDocumentSession({
+    read: async () => disk,
+    write: async (_next: string, mtime: number, revision: string) => {
+      revisions.push(revision);
+      return revision !== disk.revision ? {error: "conflit", mtime} : {mtime, revision: "r3"};
+    },
+    getText: () => text,
+    applyText: (next: string) => { text = next; },
+  });
+  await session.load();
+  text = "local";
+  session.markDirty();
+  disk = {text: "agent", mtime: 7, revision: "r2"};
+  assert.equal(await session.save(), false);
+  assert.equal(text, "local");
+  assert.equal(session.state.dirty, true);
+  assert.equal(await session.save(), true);
+  assert.deepEqual(revisions, ["r1", "r2"]);
+  assert.equal(session.state.revision, "r3");
+});

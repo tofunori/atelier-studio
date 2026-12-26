@@ -66,3 +66,21 @@ test("un serveur muet : la demande est abandonnée et le dit", async () => {
     await waiting;
   }
 });
+
+test("la révision accompagne la date, de la lecture à la sauvegarde", async () => {
+  const {disk} = open(async (url, init) => {
+    if (url !== "/codesave") return {body: {text: "a", mtime: 7, revision: "r1"}};
+    assert.deepEqual(JSON.parse(String(init.body)), {path: "/thèse/ch 1.tex", text: "b", mtime: 7, revision: "r1"});
+    return {body: {ok: true, mtime: 7, revision: "r2"}};
+  });
+  const first = await disk.read();
+  assert.equal(first.revision, "r1");
+  assert.equal((await disk.write("b", first.mtime, first.revision)).revision, "r2");
+});
+
+test("les erreurs de taille et d'encodage restent explicites", async () => {
+  const {disk} = open(async (url) => url === "/codesave"
+    ? {status: 413, body: "too large"} : {status: 422, body: {error: "Texte non UTF-8"}});
+  await assert.rejects(disk.read(), /UTF-8/);
+  assert.match((await disk.write("b", 7)).error!, /413/);
+});

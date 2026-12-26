@@ -59,19 +59,20 @@ function fromFrame(frame: HTMLIFrameElement, data: unknown, origin = ORIGIN) {
 
 /** L'éditeur de l'iframe répond aux demandes de l'app comme le vrai gardien.
  * `onSave` : ce qu'il publie quand l'app lui demande d'enregistrer. */
-function answerRequests(frame: HTMLIFrameElement, onSave: object[] = []) {
+function answerRequests(frame: HTMLIFrameElement, onSave: object[] = [], result = { ok: true, status: 200 }) {
   return vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
-    const type = (message as { type?: string }).type;
-    if (type === "atelier-save-document") queueMicrotask(() => { for (const reply of onSave) fromFrame(frame, reply); });
+    const { type, requestId } = message as { type?: string; requestId: string };
+    if (type === "atelier-save-document") queueMicrotask(() => { for (const reply of onSave) fromFrame(frame, { ...reply, requestId }); });
     const ack = type === "atelier-discard-draft" ? "atelier-draft-discarded"
       : type === "atelier-flush-draft" ? "atelier-draft-flushed" : null;
-    if (ack) queueMicrotask(() => fromFrame(frame, { type: ack }));
+    if (ack) queueMicrotask(() => fromFrame(frame, { type: ack, requestId, ...result }));
   });
 }
 
 describe("AtelierPane — documents non enregistrés", () => {
   beforeEach(() => {
     setLanguage("fr");
+    showError.mockClear();
     localStorage.clear();
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })));
   });
@@ -92,6 +93,8 @@ describe("AtelierPane — documents non enregistrés", () => {
     });
     expect(isDocumentUnsaved("main")).toBe(false);
     fromFrame(frame, { type: "atelier-dirty", dirty: true, path: `${ROOT}/main.tex` });
+    expect(isDocumentUnsaved("main")).toBe(true);
+    fromFrame(frame, { type: "atelier-dirty" });
     expect(isDocumentUnsaved("main")).toBe(true);
     fromFrame(frame, { type: "atelier-dirty", dirty: false, path: `${ROOT}/main.tex` });
     expect(isDocumentUnsaved("main")).toBe(false);
@@ -126,11 +129,34 @@ describe("AtelierPane — documents non enregistrés", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: t("unsaved.dont-save") }));
     await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("main"));
-    expect(posted).toHaveBeenCalledWith({ type: "atelier-discard-draft" }, ORIGIN);
+    expect(posted).toHaveBeenCalledWith({ type: "atelier-discard-draft", requestId: expect.any(String) }, ORIGIN);
     expect(isDocumentUnsaved("main")).toBe(false);
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith(`${ORIGIN}/draft`, expect.objectContaining({
-      body: JSON.stringify({ path: `${ROOT}/main.tex`, clear: true }),
-    })));
+    expect(fetch).not.toHaveBeenCalledWith(`${ORIGIN}/draft`, expect.anything());
+  });
+
+  it("un abandon refusé laisse le tampon ouvert, sans effacement forcé", async () => {
+    const { container, props } = renderPane();
+    const frame = documentFrame(container);
+    answerRequests(frame, [], { ok: false, status: 409 });
+    fromFrame(frame, { type: "atelier-dirty", dirty: true });
+    act(() => { window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } })); });
+    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.dont-save") }));
+    await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.draft-failed", { name: "main.tex" })));
+    expect(props.onCloseTab).not.toHaveBeenCalled();
+    expect(isDocumentUnsaved("main")).toBe(true);
+    expect(fetch).not.toHaveBeenCalledWith(`${ORIGIN}/draft`, expect.anything());
+  });
+
+  it("un brouillon refusé (413) bloque le rechargement et en indique la cause", async () => {
+    const { container, setTabs } = renderPane();
+    const frame = documentFrame(container);
+    fireEvent.load(frame);
+    answerRequests(frame, [], { ok: false, status: 413 });
+    fromFrame(frame, { type: "atelier-dirty", dirty: true });
+    setTabs([{ ...TABS[0], url: `${MAIN_URL}&diff=1` }]);
+    await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.draft-too-large", { name: "main.tex" })));
+    expect(documentFrame(container).getAttribute("src")).toBe(MAIN_URL);
+    expect(isDocumentUnsaved("main")).toBe(true);
   });
 
   /** Ferme l'onglet modifié en choisissant « Enregistrer ». */
@@ -145,7 +171,7 @@ describe("AtelierPane — documents non enregistrés", () => {
     const save = await screen.findByRole("button", { name: t("action.save") });
     await waitFor(() => expect(save).toHaveFocus());
     fireEvent.click(save);
-    await waitFor(() => expect(posted).toHaveBeenCalledWith({ type: "atelier-save-document" }, ORIGIN));
+    await waitFor(() => expect(posted).toHaveBeenCalledWith({ type: "atelier-save-document", requestId: expect.any(String) }, ORIGIN));
     return { props, posted };
   }
 
@@ -155,7 +181,7 @@ describe("AtelierPane — documents non enregistrés", () => {
       { type: "atelier-document-saved", ok: true },
     ]);
     await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("main"));
-    expect(posted).not.toHaveBeenCalledWith({ type: "atelier-discard-draft" }, ORIGIN);
+    expect(posted).not.toHaveBeenCalledWith({ type: "atelier-discard-draft", requestId: expect.any(String) }, ORIGIN);
     expect(showError).not.toHaveBeenCalled();
   });
 
@@ -168,7 +194,7 @@ describe("AtelierPane — documents non enregistrés", () => {
     expect(props.onCloseTab).not.toHaveBeenCalled();
     expect(props.onSelectTab).toHaveBeenLastCalledWith("main");
     expect(isDocumentUnsaved("main")).toBe(true);
-    expect(posted).not.toHaveBeenCalledWith({ type: "atelier-discard-draft" }, ORIGIN);
+    expect(posted).not.toHaveBeenCalledWith({ type: "atelier-discard-draft", requestId: expect.any(String) }, ORIGIN);
   });
 
   it("recibler une ligne garde la page de l'iframe et lui envoie la ligne", () => {
@@ -206,7 +232,7 @@ describe("AtelierPane — documents non enregistrés", () => {
     let flushed: () => void = () => {};
     vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((message: unknown) => {
       if ((message as { type?: string }).type === "atelier-flush-draft") {
-        flushed = () => fromFrame(frame, { type: "atelier-draft-flushed" });
+        flushed = () => fromFrame(frame, { type: "atelier-draft-flushed", ok: true, requestId: (message as { requestId: string }).requestId });
       }
     });
     fromFrame(frame, { type: "atelier-dirty", dirty: true, path: `${ROOT}/main.tex` });

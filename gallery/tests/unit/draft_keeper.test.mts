@@ -33,7 +33,9 @@ function harness(options: {standalone?: boolean; draft?: unknown} = {}) {
   const posted: any[] = [];
   const fetchImpl = async (url: string, init?: Request["init"]) => {
     requests.push({url, init});
-    const body = url.startsWith("/draft?") ? {ok: true, draft: options.draft ?? null} : {ok: true};
+    const body = url.startsWith("/draft?")
+      ? {ok: true, draft: options.draft ?? null, revision: options.draft ? "restored" : ""}
+      : {ok: true, revision: JSON.parse(init!.body!).clear ? "" : "written"};
     return {ok: true, json: async () => body};
   };
   const fire = (type: string, event: any = {}) => {
@@ -68,7 +70,7 @@ test("a dirty buffer is written as a draft after the delay, never more than once
   assert.equal(h.timers.size, 1, "une seule écriture programmée pendant la frappe");
   h.runTimers();
   await h.settle();
-  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests))), [{path: "/p/a.tex", text: "typed", base: "base", baseMtime: 7}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests))), [{path: "/p/a.tex", text: "typed", base: "base", baseMtime: 7, revision: ""}]);
   assert.deepEqual(JSON.parse(JSON.stringify(h.posted)), [{type: "atelier-dirty", dirty: true, path: "/p/a.tex"}]);
 });
 
@@ -89,7 +91,7 @@ test("returning to a clean buffer clears the draft and tells the host", async ()
   await h.settle();
   const sent = JSON.parse(JSON.stringify(bodies(h.requests)));
   assert.equal(sent.length, 2);
-  assert.deepEqual(sent[1], {path: "/p/a.tex", clear: true});
+  assert.deepEqual(sent[1], {path: "/p/a.tex", clear: true, revision: "written"});
   assert.deepEqual(JSON.parse(JSON.stringify(h.posted.map((payload) => payload.dirty))), [true, false]);
 });
 
@@ -116,7 +118,7 @@ test("saving while the first draft is still on its way clears it once it has lan
   land();
   await h.settle();
   await h.settle();
-  assert.deepEqual(bodies(h.requests)[1], {path: "/p/a.svg", clear: true},
+  assert.deepEqual(bodies(h.requests)[1], {path: "/p/a.svg", clear: true, revision: "written"},
     "sinon le brouillon périmé reviendrait à la prochaine ouverture");
 });
 
@@ -149,7 +151,7 @@ test("the host can discard the draft (close without saving) and is acknowledged"
   h.fire("message", {source: h.parent, data: {type: "atelier-discard-draft"}});
   await h.settle();
   await h.settle();
-  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests))), [{path: "/p/a.tex", clear: true}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests))), [{path: "/p/a.tex", clear: true, revision: ""}]);
   assert.ok(h.posted.some((payload) => payload.type === "atelier-draft-discarded"));
   h.runTimers();
   h.fire("pagehide");
@@ -233,7 +235,7 @@ test("a stale draft identical to the disk is cleared on restore", async () => {
   await h.settle();
   await h.settle();
   assert.equal(result.outcome, "none");
-  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests))), [{path: "/p/a.tex", clear: true}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(bodies(h.requests))), [{path: "/p/a.tex", clear: true, revision: "restored"}]);
   assert.deepEqual(JSON.parse(JSON.stringify(h.posted)), [{type: "atelier-dirty", dirty: false, path: "/p/a.tex"}]);
 });
 
@@ -248,4 +250,60 @@ test("a standalone page asks the browser before leaving a dirty buffer, an embed
     h.fire("beforeunload", {preventDefault: () => { prevented = true; }});
     assert.equal(prevented, standalone);
   }
+});
+
+test("pas d'accusé positif après refus, réponse incomplète ou panne du serveur", async () => {
+  for (const failure of [413, 409, 500, 200, 0]) {
+    const h = harness();
+    const errors: string[] = [];
+    const keeper = createDraftKeeper({
+      path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
+      isDirty: () => true, postToHost: (payload: unknown) => h.posted.push(payload),
+      onFailure: (message: string) => errors.push(message), window: h.win,
+      fetchImpl: async () => {
+        if (!failure) throw new Error("network");
+        return {ok: failure === 200, status: failure, json: async () => ({ok: true})};
+      },
+    });
+    keeper.setDirty(true);
+    for (const action of ["flush", "discard"]) {
+      h.fire("message", {source: h.parent, data: {type: `atelier-${action}-draft`, requestId: action}});
+      await h.settle();
+      const response = h.posted.at(-1);
+      assert.equal(response.requestId, action);
+      assert.equal(response.ok, false);
+      if (failure === 413) assert.match(errors.at(-1)!, /413/);
+    }
+    keeper.noteChange();
+    assert.equal(h.timers.size, 1, "la sauvegarde automatique reprend après un abandon refusé");
+  }
+});
+
+test("la révision du brouillon protège l'écriture et l'effacement, même en cas de frappe pendant le trajet", async () => {
+  const h = harness({draft: {text: "draft", base: "disk"}});
+  let text = "draft";
+  let land = () => {};
+  const keeper = createDraftKeeper({
+    path: "/p/a.tex", getText: () => text, getBase: () => ({text: "disk", mtime: 7, revision: "file"}),
+    isDirty: () => true, window: h.win,
+    fetchImpl: async (url: string, init?: Request["init"]) => {
+      const result = await h.fetchImpl(url, init);
+      if (bodies(h.requests).length === 1) await new Promise<void>((resolve) => { land = resolve; });
+      return result;
+    },
+  });
+  await keeper.restore(() => "restored");
+  const pending = keeper.flush();
+  await h.settle();
+  text = "typed";
+  keeper.noteChange();
+  land();
+  assert.equal((await pending).ok, false);
+  assert.equal((await keeper.flush()).ok, true);
+  h.fire("pagehide");
+  assert.equal(bodies(h.requests).length, 2, "aucun doublon après confirmation");
+  assert.equal((await keeper.discard()).ok, true);
+  assert.deepEqual(bodies(h.requests).map(({revision}) => revision), ["restored", "written", "written"]);
+  assert.equal(bodies(h.requests)[1].baseRevision, "file");
+  assert.equal(bodies(h.requests)[1].text, "typed");
 });

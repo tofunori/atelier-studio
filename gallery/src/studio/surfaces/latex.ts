@@ -677,7 +677,8 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   const drafts = createDraftKeeper({
     path,
     getText: documentText,
-    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
+    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0, revision: session?.state.revision}),
+    onFailure: (message) => setState("err", message),
     isDirty: () => Boolean(session?.state.dirty),
     save: () => save(),
     postToHost: dependencies.postToHost,

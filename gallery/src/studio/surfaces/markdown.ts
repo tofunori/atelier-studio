@@ -77,8 +77,9 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
   // Brouillon de secours (audit 2026-10-18, problème 1).
   const drafts = createDraftKeeper({
     path,
-    getText: () => editor?.getValue() || preview.source(),
-    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
+    getText: () => editor?.getValue() ?? preview.source(),
+    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0, revision: session?.state.revision}),
+    onFailure: (message) => setState("conflict", message),
     isDirty: () => Boolean(session?.state.dirty),
     save: () => save(),
     postToHost: (payload) => (win as Window & {__atelierPost?(p: Record<string, unknown>): void}).__atelierPost?.(payload),
@@ -89,7 +90,7 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     if (!path) throw new Error("No editable Markdown path");
     session = createDocumentSession({
       ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
-      getText: () => editor?.getValue() || preview.source(),
+      getText: () => editor?.getValue() ?? preview.source(),
       applyText: (text) => {
         preview.render(text);
         editor?.setValue(text);

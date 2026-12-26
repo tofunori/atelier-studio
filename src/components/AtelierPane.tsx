@@ -46,7 +46,7 @@ import {
 const GALLERY_LIVE_KEY = "surface:atelier";
 import {
   confirmDiscard,
-  discardServerDraft,
+  draftFailureMessage,
   isDocumentUnsaved,
   reconcileFrameSource,
   requestFrame,
@@ -752,20 +752,23 @@ export default function AtelierPane({
     // au premier plan, avec le motif que l'éditeur affiche.
     const saveAndClose = async (editor: HTMLIFrameElement) => {
       const saved = await requestFrame(editor, "atelier-save-document", "atelier-document-saved", SAVE_TIMEOUT_MS);
-      if (saved && !isDocumentUnsaved(unsaved.tabId)) { close(); return; }
+      if (saved.ok && !isDocumentUnsaved(unsaved.tabId)) { close(); return; }
       setWorkspace((current) => activateWorkspaceTab(current, ref));
       onSelectTab(unsaved.tabId);
       void showError(t("unsaved.save-failed", { name: unsaved.title }));
     };
-    // Document modifié : confirmation (audit 2026-10-18, problème 1). « Fermer
-    // sans enregistrer » efface aussi son brouillon de secours — l'éditeur
-    // d'abord (il cesse d'en écrire), le serveur ensuite en filet.
+    // Seul l'éditeur connaît la révision qu'il peut effacer. Un second
+    // effacement différé pourrait supprimer le brouillon d'une autre vue.
     void confirmDiscard("close", [unsaved], frame ? () => void saveAndClose(frame) : undefined).then(async (ok) => {
       if (!ok) return;
-      if (frame) await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
+      const cleared = frame && await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
+      if (!cleared?.ok) {
+        onSelectTab(unsaved.tabId);
+        void showError(draftFailureMessage(unsaved.title, cleared?.status));
+        return;
+      }
       setDocumentUnsaved(unsaved, false);
       close();
-      window.setTimeout(() => { void discardServerDraft(unsaved.url); }, 300);
     });
   }, [documentFrame, onCloseAgent, onCloseTab, onSelectTab, updateWorkspaceWithFlip]);
 
@@ -800,16 +803,23 @@ export default function AtelierPane({
       if (source.pendingSrc === undefined || flushingFramesRef.current.has(tabId)) continue;
       flushingFramesRef.current.add(tabId);
       const frame = documentFrame(tabId);
-      const release = () => {
+      const release = (reply: { ok: boolean; status?: number }) => {
         flushingFramesRef.current.delete(tabId);
         const entry = frameSourcesRef.current.get(tabId);
         if (entry?.pendingSrc === undefined) return;
+        if (!reply.ok) {
+          // Garder la source chargée. Ne pas boucler sur la même URL refusée.
+          frameSourcesRef.current.set(tabId, { src: entry.src, url: entry.url });
+          void showError(draftFailureMessage(unsavedDocument(tabId)?.title ?? tabId, reply.status));
+          bumpFrameEpoch();
+          return;
+        }
         frameSourcesRef.current.set(tabId, { src: entry.pendingSrc, url: entry.url });
         loadedFramesRef.current.delete(tabId);
         bumpFrameEpoch();
       };
       if (frame) void requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed").then(release);
-      else release();
+      else release({ ok: false });
     }
   }, [documentFrame, frameSources]);
 
@@ -852,7 +862,7 @@ export default function AtelierPane({
   useEffect(() => {
     const onDirty = (event: MessageEvent) => {
       const data = event.data as { type?: string; dirty?: unknown; path?: unknown; nonce?: unknown } | null;
-      if (data?.type !== "atelier-dirty") return;
+      if (data?.type !== "atelier-dirty" || typeof data.dirty !== "boolean") return;
       const frames = workspaceRootRef.current?.querySelectorAll<HTMLIFrameElement>("iframe.atelier[data-atelier-tab]");
       const frame = [...(frames ?? [])].find((candidate) => candidate.contentWindow === event.source);
       if (!frame) return;
