@@ -21,14 +21,13 @@
 //!   texte ou celui d'une voisine (voir [`Synctex::left_behind`]) ;
 //! - un fichier tronqué rend ce qui a été lu au lieu de rien.
 
-use flate2::read::MultiGzDecoder;
+mod cache;
 use std::{
     collections::HashMap,
     fs,
-    io::Read,
+    io::{self, BufRead, Read},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
-    time::SystemTime,
+    sync::Arc,
 };
 
 /// Nombre de listes « friends » (`scanner->number_of_lists`).
@@ -83,10 +82,35 @@ struct Node {
     width: i64,
     height: i64,
     depth: i64,
-    visible: Visible,
+    container: Option<Box<Container>>,
     parent: Option<usize>,
-    children: Vec<usize>,
     page: i32,
+}
+
+/// Un nœud de texte, de crénage ou de ponctuation n'a ni enfants ni
+/// boîte visible. Ne payer ces deux champs que pour les conteneurs.
+#[derive(Clone, Debug, Default)]
+struct Container {
+    visible: Visible,
+    children: Vec<usize>,
+}
+
+impl Node {
+    fn children(&self) -> &[usize] {
+        self.container
+            .as_ref()
+            .map_or(&[], |c| c.children.as_slice())
+    }
+
+    fn visible(&self) -> Visible {
+        self.container
+            .as_ref()
+            .map_or_else(Visible::default, |c| c.visible)
+    }
+
+    fn contents(&mut self) -> &mut Container {
+        self.container.get_or_insert_with(Default::default)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -165,53 +189,10 @@ pub fn synctex_path_for(pdf: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Documents dont l'analyse SyncTeX reste en mémoire : la thèse, un article
-/// et un chapitre ouverts côte à côte ne se chassent plus l'un l'autre.
-const SYNCTEX_CACHE_ENTRIES: usize = 4;
-
-/// Analyse du SyncTeX d'un PDF, mise en cache tant que le fichier ne change
-/// pas : la recherche avant suit le curseur, un reparse par requête serait
-/// du travail jeté. La compilation la préchauffe (`documents::prewarm_synctex`).
+/// Un seul arbre par édition. Un premier clic peut arriver pendant le
+/// préchauffage du serveur et partager son travail.
 pub fn load_for_pdf(pdf: &Path) -> Result<Arc<Synctex>, String> {
-    type Entry = (PathBuf, Option<SystemTime>, u64, Arc<Synctex>);
-    static CACHE: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
-    let path = synctex_path_for(pdf).ok_or("pas de fichier SyncTeX à côté du PDF")?;
-    let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
-    let (mtime, len) = (meta.modified().ok(), meta.len());
-    let cache = CACHE.get_or_init(Default::default);
-    {
-        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = entries
-            .iter()
-            .position(|(p, m, l, _)| *p == path && *m == mtime && *l == len)
-        {
-            // Le plus récent en tête : l'éviction retire le plus ancien.
-            let entry = entries.remove(i);
-            let parsed = entry.3.clone();
-            entries.insert(0, entry);
-            return Ok(parsed);
-        }
-    }
-    let raw = fs::read(&path).map_err(|e| e.to_string())?;
-    let bytes = if raw.starts_with(&[0x1f, 0x8b]) {
-        let mut out = Vec::new();
-        MultiGzDecoder::new(raw.as_slice())
-            .read_to_end(&mut out)
-            .map_err(|e| format!("SyncTeX illisible : {e}"))?;
-        out
-    } else {
-        raw
-    };
-    let dir = path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    let parsed = Arc::new(Synctex::parse(&bytes, &dir));
-    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
-    entries.retain(|(p, ..)| *p != path);
-    entries.insert(0, (path, mtime, len, parsed.clone()));
-    entries.truncate(SYNCTEX_CACHE_ENTRIES);
-    Ok(parsed)
+    cache::load(pdf)
 }
 
 /// Curseur façon `_synctex_decode_int` sur une ligne d'enregistrement.
@@ -443,9 +424,8 @@ impl Builder {
             width: 0,
             height: 0,
             depth: 0,
-            visible: Visible::default(),
+            container: None,
             parent: None,
-            children: Vec::new(),
             page: self.page(),
         });
         self.nodes.len() - 1
@@ -464,9 +444,8 @@ impl Builder {
             width: 0,
             height: 0,
             depth: 0,
-            visible: Visible::default(),
+            container: None,
             parent: None,
-            children: Vec::new(),
             page: self.page(),
         };
         n.tag = c.int()? as i32;
@@ -489,7 +468,7 @@ impl Builder {
             }
         }
         if kind == Kind::Hbox {
-            n.visible = Visible {
+            n.contents().visible = Visible {
                 h: n.h,
                 v: n.v,
                 width: n.width,
@@ -504,7 +483,7 @@ impl Builder {
     fn attach(&mut self, id: usize) {
         if let Some(parent) = self.parent {
             self.nodes[id].parent = Some(parent);
-            self.nodes[parent].children.push(id);
+            self.nodes[parent].contents().children.push(id);
         }
     }
 
@@ -571,7 +550,7 @@ impl Builder {
         let Some(parent) = parent.filter(|&p| self.nodes[p].kind == Kind::Hbox) else {
             return;
         };
-        let vis = &mut self.nodes[parent].visible;
+        let vis = &mut self.nodes[parent].contents().visible;
         let n = vis.width;
         if n < 0 {
             let max = vis.h;
@@ -620,7 +599,7 @@ impl Builder {
     }
 
     fn visible_box(&self, id: usize) -> ((i64, i64), (i64, i64)) {
-        let vis = self.nodes[id].visible;
+        let vis = self.nodes[id].visible();
         let h = if vis.width < 0 {
             (vis.h + vis.width, vis.h)
         } else {
@@ -693,7 +672,7 @@ impl Builder {
             b']' if in_sheet => {
                 if let Some(id) = self.parent.filter(|&p| self.nodes[p].kind == Kind::Vbox) {
                     // Seules les vbox vides sont « friends ».
-                    if self.nodes[id].children.is_empty() {
+                    if self.nodes[id].children().is_empty() {
                         self.make_friend(id);
                     }
                     self.child = Some(id);
@@ -840,13 +819,14 @@ impl Builder {
             self.sheets[sheet].hboxes.push(id);
         }
         // La borne d'ouverture prend la ligne du premier vrai enfant.
-        let kids = self.nodes[id].children.clone();
-        if let (Some(&first), Some(&second)) = (kids.first(), kids.get(1)) {
+        let first = self.nodes[id].children().first().copied();
+        if let (Some(first), Some(&second)) = (first, self.nodes[id].children().get(1)) {
             self.nodes[first].line = self.nodes[second].line;
         }
         // Borne de fermeture : ligne du dernier enfant (hors références),
         // posée au bord droit de la boîte visible.
         let mut last = self.child.unwrap_or(id);
+        let kids = self.nodes[id].children();
         if let Some(pos) = kids.iter().position(|&k| k == last) {
             let mut p = pos;
             while self.nodes[kids[p]].kind == Kind::Ref && p > 0 {
@@ -856,18 +836,18 @@ impl Builder {
         }
         let closing = self.new_node(Kind::BoxBdry);
         self.set_tlc(closing, last);
-        let vis = self.nodes[id].visible;
+        let vis = self.nodes[id].visible();
         self.nodes[closing].h = vis.h + vis.width;
         self.nodes[closing].v = vis.v;
         self.nodes[closing].parent = Some(id);
-        self.nodes[id].children.push(closing);
-        if let Some(&first) = kids.first() {
+        self.nodes[id].contents().children.push(closing);
+        if let Some(first) = first {
             self.nodes[first].h = vis.h;
             self.nodes[first].v = vis.v;
         }
         // Crénage + ressort finaux : la ligne du nœud qui précède le crénage.
         if let (Some(k), Some(g)) = (self.last_k, self.last_g) {
-            let kids = &self.nodes[id].children;
+            let kids = self.nodes[id].children();
             if let Some(pos) = kids.windows(2).position(|w| w[1] == k) {
                 let before = kids[pos];
                 self.set_tlc(k, before);
@@ -889,13 +869,70 @@ impl Builder {
 impl Synctex {
     /// Analyse le contenu (décompressé) d'un fichier SyncTeX. `dir` est le
     /// dossier du fichier, base des noms d'entrée relatifs.
-    pub fn parse(bytes: &[u8], dir: &Path) -> Self {
+    #[cfg(test)]
+    fn parse(bytes: &[u8], dir: &Path) -> Self {
+        Self::from_lines(bytes, dir).unwrap()
+    }
+
+    /// Estimation à partir des capacités réellement réservées par chaque
+    /// vecteur. Les allocations du lecteur gzip sont temporaires.
+    fn estimated_bytes(&self) -> usize {
+        fn allocated<T>(v: &Vec<T>) -> usize {
+            v.capacity() * std::mem::size_of::<T>()
+        }
+        let containers = self.nodes.iter().filter_map(|n| n.container.as_ref());
+        allocated(&self.nodes)
+            + containers
+                .map(|c| std::mem::size_of::<Container>() + allocated(&c.children))
+                .sum::<usize>()
+            + allocated(&self.friends)
+            + self.friends.iter().map(allocated).sum::<usize>()
+            + allocated(&self.sheets)
+            + self
+                .sheets
+                .iter()
+                .map(|s| allocated(&s.hboxes))
+                .sum::<usize>()
+            + allocated(&self.inputs)
+            + self.inputs.iter().map(|i| i.name.capacity()).sum::<usize>()
+    }
+
+    /// Décoder par lignes. Une archive compacte peut se déployer en centaines
+    /// de Mo. Le refus de synchronisation n'empêche pas la lecture du PDF.
+    fn from_lines(mut input: impl BufRead, dir: &Path) -> io::Result<Self> {
+        const LINE_LIMIT: u64 = 1024 * 1024;
+        const BYTE_LIMIT: usize = 128 * 1024 * 1024;
+        const NODE_LIMIT: usize = 2 * 1024 * 1024;
+        let mut record = Vec::new();
+        let mut decoded = 0;
         let mut b = Builder::new();
         let mut phase = Phase::Preamble;
         let (mut pre_mag, mut pre_unit, mut pre_x, mut pre_y) = (1000i64, 8192i64, 578i64, 578i64);
         let mut post_mag: Option<f32> = None;
         let (mut post_x, mut post_y): (Option<f32>, Option<f32>) = (None, None);
-        for line in bytes.split(|&c| c == b'\n') {
+        loop {
+            record.clear();
+            let n = input
+                .by_ref()
+                .take(LINE_LIMIT + 1)
+                .read_until(b'\n', &mut record)?;
+            if n == 0 {
+                break;
+            }
+            decoded += n;
+            if n as u64 > LINE_LIMIT
+                || decoded > BYTE_LIMIT
+                || b.nodes.len() >= NODE_LIMIT
+                || b.pending.len() > 512
+                || b.inputs.len() > 65_536
+                || b.sheets.len() > 65_536
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "limite de taille ou d'imbrication dépassée",
+                ));
+            }
+            let line = record.strip_suffix(b"\n").unwrap_or(&record);
             match phase {
                 Phase::Preamble => {
                     let int_after = |prefix: &[u8]| Cursor::new(&line[prefix.len()..]).int();
@@ -946,15 +983,13 @@ impl Synctex {
         }
         // Les références de formulaire ne servent qu'à la lecture.
         for i in 0..b.nodes.len() {
-            if b.nodes[i].kind != Kind::Ref && !b.nodes[i].children.is_empty() {
-                let kids = std::mem::take(&mut b.nodes[i].children);
-                let nodes = &b.nodes;
-                b.nodes[i].children = kids
-                    .into_iter()
-                    .filter(|&k| nodes[k].kind != Kind::Ref)
-                    .collect();
+            if b.nodes[i].kind != Kind::Ref && !b.nodes[i].children().is_empty() {
+                let mut kids = std::mem::take(&mut b.nodes[i].contents().children);
+                kids.retain(|&k| b.nodes[k].kind != Kind::Ref);
+                b.nodes[i].contents().children = kids;
             }
         }
+        b.nodes.shrink_to_fit();
         // Réglages finaux de `synctex_scanner_parse`, en flottants simples
         // comme le C, pour tomber sur les mêmes arrondis.
         let pre_unit = if pre_unit <= 0 { 8192 } else { pre_unit };
@@ -972,7 +1007,7 @@ impl Synctex {
             ),
             Some(x) => (x / 65781.76f32, post_y.unwrap_or(6.027e23f32) / 65781.76f32),
         };
-        Self {
+        Ok(Self {
             inputs: b.inputs,
             nodes: b.nodes,
             sheets: b.sheets,
@@ -981,7 +1016,7 @@ impl Synctex {
             x_offset,
             y_offset,
             dir: dir.to_path_buf(),
-        }
+        })
     }
 
     fn input_with_tag(&self, tag: i32) -> Option<&Input> {
@@ -1244,7 +1279,7 @@ impl Synctex {
     fn page_body(&self, page: i32) -> Option<(usize, usize)> {
         let sheet = self.sheets.iter().find(|sheet| sheet.page == page)?;
         let vboxes = |id: usize| {
-            let children = self.nodes[id].children.iter().copied();
+            let children = self.nodes[id].children().iter().copied();
             children.filter(|&child| self.nodes[child].kind == Kind::Vbox)
         };
         let size = |id: usize| self.nodes[id].height + self.nodes[id].depth;
@@ -1275,7 +1310,7 @@ impl Synctex {
                 continue;
             }
             let weight = self.nodes[parent]
-                .children
+                .children()
                 .iter()
                 .filter(|&&c| self.nodes[c].tag == tag && self.nodes[c].line == line)
                 .count();
@@ -1357,20 +1392,19 @@ impl Synctex {
             h: (((x as f32) - self.x_offset) / self.unit) as i64,
             v: (((y as f32) - self.y_offset) / self.unit) as i64,
         };
-        let hboxes: Vec<usize> = sheet.hboxes.iter().rev().copied().collect();
-        let (node, nds) = if let Some(pos) = hboxes.iter().position(|&h| self.point_in_box(hit, h))
-        {
+        let mut hboxes = sheet
+            .hboxes
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&h| self.point_in_box(hit, h));
+        let (node, nds) = if let Some(first) = hboxes.next() {
             // Boîtes qui se chevauchent : la plus petite qui contient le clic.
-            let mut node = hboxes[pos];
-            for &next in &hboxes[pos + 1..] {
-                if self.point_in_box(hit, next) {
-                    node = self.smallest_container(next, node);
-                }
-            }
+            let node = hboxes.fold(first, |node, next| self.smallest_container(next, node));
             let node = self.deepest_container_v2(hit, node).unwrap_or(node);
             (node, self.closest_children_in_box(hit, node))
         } else {
-            let node = *self.nodes[sheet.node].children.first()?;
+            let node = *self.nodes[sheet.node].children().first()?;
             let l = self.closest_deep_child(hit, node);
             (node, Lr { l, r: Nd::NONE })
         };
@@ -1418,7 +1452,7 @@ impl Synctex {
         };
         match n.kind {
             Kind::Vbox | Kind::VoidVbox | Kind::VoidHbox => span(n.h, n.width),
-            Kind::Hbox => span(n.visible.h, n.visible.width),
+            Kind::Hbox => span(n.visible().h, n.visible().width),
             Kind::Kern => {
                 // Position enregistrée APRÈS le déplacement.
                 let (min, max) = if n.width < 0 {
@@ -1450,8 +1484,8 @@ impl Synctex {
                 (n.v - n.height.abs(), n.v + n.depth.abs())
             }
             Kind::Hbox => (
-                n.visible.v - n.visible.height.abs(),
-                n.visible.v + n.visible.depth.abs(),
+                n.visible().v - n.visible().height.abs(),
+                n.visible().v + n.visible().depth.abs(),
             ),
             Kind::Rule | Kind::Kern | Kind::Glue | Kind::Math => (
                 n.v - self.parent_height(id).abs(),
@@ -1476,8 +1510,8 @@ impl Synctex {
     fn smallest_container(&self, node: usize, other: usize) -> usize {
         let (a, b) = (&self.nodes[node], &self.nodes[other]);
         let size = |n: &Node| {
-            let height = n.visible.depth.abs() + n.visible.height.abs();
-            (n.visible.width.abs(), height)
+            let height = n.visible().depth.abs() + n.visible().height.abs();
+            (n.visible().width.abs(), height)
         };
         let ((wa, ha), (wb, hb)) = (size(a), size(b));
         let (area, other_area) = (ha as i128 * wa as i128, hb as i128 * wb as i128);
@@ -1508,7 +1542,7 @@ impl Synctex {
                 n.v + n.depth.abs(),
             ),
             Kind::Hbox => {
-                let vis = n.visible;
+                let vis = n.visible();
                 rect(
                     vis.h,
                     vis.h + vis.width.abs(),
@@ -1537,7 +1571,7 @@ impl Synctex {
 
     /// `_synctex_eq_deepest_container_v2`.
     fn deepest_container_v2(&self, hit: Point, id: usize) -> Option<usize> {
-        let children = &self.nodes[id].children;
+        let children = self.nodes[id].children();
         if children.is_empty() {
             return None;
         }
@@ -1551,7 +1585,7 @@ impl Synctex {
         if self.nodes[id].kind == Kind::Vbox {
             let mut best = Nd::NONE;
             for &child in children {
-                if !self.nodes[child].children.is_empty() {
+                if !self.nodes[child].children().is_empty() {
                     let d = self.point_node_distance(hit, child);
                     if d <= best.distance {
                         best = Nd {
@@ -1570,7 +1604,7 @@ impl Synctex {
 
     /// `_synctex_eq_deepest_container_v3`.
     fn deepest_container_v3(&self, hit: Point, id: usize) -> Nd {
-        let children = &self.nodes[id].children;
+        let children = self.nodes[id].children();
         if children.is_empty() {
             return Nd::NONE;
         }
@@ -1583,7 +1617,7 @@ impl Synctex {
         if self.nodes[id].kind == Kind::Vbox {
             let mut best = Nd::NONE;
             for &child in children {
-                if !self.nodes[child].children.is_empty() {
+                if !self.nodes[child].children().is_empty() {
                     let d = self.point_node_distance(hit, child);
                     if d < best.distance {
                         best = Nd {
@@ -1609,7 +1643,7 @@ impl Synctex {
     /// `__synctex_closest_deep_child_v2`.
     fn closest_deep_child(&self, hit: Point, id: usize) -> Nd {
         let mut best = Nd::NONE;
-        for &child in &self.nodes[id].children {
+        for &child in self.nodes[id].children() {
             let nd = if self.nodes[child].kind.is_box() {
                 self.closest_deep_child(hit, child)
             } else {
@@ -1652,7 +1686,7 @@ impl Synctex {
                 a.tag == b.tag && (a.line > b.line || (a.line == b.line && a.column > b.column))
             })
         };
-        for &child in &self.nodes[id].children {
+        for &child in self.nodes[id].children() {
             let distance = self.h_ordered_distance(hit, child);
             if distance > 0 {
                 if nds.r.distance > distance
@@ -1664,7 +1698,7 @@ impl Synctex {
                     };
                 }
             } else if distance == 0 {
-                if !self.nodes[child].children.is_empty() {
+                if !self.nodes[child].children().is_empty() {
                     return self.closest_children_in_box(hit, child);
                 }
                 nds.l = Nd {
@@ -1781,6 +1815,21 @@ fn components(path: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::read::MultiGzDecoder;
+
+    #[test]
+    fn les_noeuds_de_texte_ne_paient_pas_les_boites_de_contenu() {
+        // Plusieurs centaines de milliers de nœuds pour une thèse.
+        assert!(std::mem::size_of::<Node>() <= 96);
+    }
+
+    #[test]
+    fn la_lecture_refuse_une_ligne_gigantesque_ou_un_arbre_trop_profond() {
+        let long = vec![b'a'; (1 << 20) + 1];
+        assert!(Synctex::from_lines(&long[..], Path::new(".")).is_err());
+        let deep = format!("Content:\n{{1\n{}", "[1,1:0,0:1,1,0\n".repeat(530));
+        assert!(Synctex::from_lines(deep.as_bytes(), Path::new(".")).is_err());
+    }
 
     /// `tests/fixtures/synctex` : deux fichiers sources (`\input`), le même
     /// document compilé par pdfLaTeX et par tectonic, et les réponses du CLI.
