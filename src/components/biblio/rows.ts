@@ -2,7 +2,7 @@
 // dates, par les étapes d'un plan ou par ce que la recherche a trouvé.
 import { dateLocale } from "../../lib/dateText";
 import { strings } from "./biblioModel";
-import { byName, passes, type Filters } from "./filter";
+import { byName } from "./filter";
 import type { Folder } from "./places";
 import type { Found, Hit, LibraryItem } from "./types";
 
@@ -69,7 +69,7 @@ export function plainRows(items: readonly LibraryItem[], dated: boolean, now?: D
 
 // ---- par étape -------------------------------------------------------------------
 /** Le plan entier dit où en est chaque étape ; les filtres n'ôtent que des rangées. */
-export function planRows(plan: Folder, items: readonly LibraryItem[], filters: Filters): Row[] {
+export function planRows(plan: Folder, items: readonly LibraryItem[], keep: (item: LibraryItem) => boolean): Row[] {
   const s = strings();
   const steps = [...plan.children].sort((a, b) => byName(a.name, b.name)).map(({ place, name, ids, read }) => ({
     place: place as string, name, read, items: items.filter((item) => ids.has(item.id)),
@@ -81,7 +81,7 @@ export function planRows(plan: Folder, items: readonly LibraryItem[], filters: F
   const current = steps.find((step) => step.read < step.items.length);
   const next = current?.items.find((item) => !item.read);
   return steps.flatMap((step): Row[] => {
-    const shown = step.items.filter((item) => passes(item, filters));
+    const shown = step.items.filter(keep);
     if (!shown.length) return [];
     return [
       { kind: "step", key: step.place, label: step.name, note: s.readOf(step.read, step.items.length) },

@@ -59,6 +59,12 @@ pub(super) async fn handle_zotero(state: &AppState, msg: Value) -> Vec<String> {
     vec![crate::ws_dispatch::blocking(travail).await.unwrap_or_else(|e| envoi(&panne.0, panne.1.as_ref(), json!({"error": e.to_string()})))]
 }
 
+/// Les PDF qui manquent : Zotero les cherche, `zotero_pdfs` le suit.
+pub(super) async fn handle_zotero_pdfs(state: &AppState, msg: &Value) -> Vec<String> {
+    let echo = msg.get("requestId").filter(|v| v.is_string() || v.is_number());
+    vec![envoi("zoteroPdfs", echo, crate::zotero_pdfs::demander(state, msg).await)]
+}
+
 fn article(biblio: &Biblio, msg: &Value, echo: Option<&Value>) -> String {
     let cle = mot(msg, "key");
     let bibliotheque = msg.get("library").and_then(Value::as_i64);

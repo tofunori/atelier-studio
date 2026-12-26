@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "name": "Atelier Studio",
+  "version": "1.0.0",
+  "description": "Lets Atelier Studio run Zotero's own “Find Full Text” on the references it asks for.",
+  "homepage_url": "https://github.com/tofunori/atelier-studio",
+  "icons": { "48": "icon.svg", "96": "icon.svg" },
+  "applications": {
+    "zotero": {
+      "id": "atelier-studio@tofunori.github.io",
+      "update_url": "https://raw.githubusercontent.com/tofunori/atelier-studio/main/zotero-extension/updates.json",
+      "strict_min_version": "10.0",
+      "strict_max_version": "10.*"
+    }
+  }
+}

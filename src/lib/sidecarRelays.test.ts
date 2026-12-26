@@ -32,13 +32,21 @@ describe("relaySidecarMessage", () => {
   it("regroupe les réponses de Zotero, et annonce ses changements à part", () => {
     const replies = capture("zotero-reply");
     const changes = capture("zotero-changed");
-    const types = ["zoteroLibrary", "zoteroArticle", "zoteroFind", "zoteroMark", "zoteroFollow"];
+    const types = ["zoteroLibrary", "zoteroArticle", "zoteroFind", "zoteroMark", "zoteroFollow", "zoteroPdfs"];
     for (const type of types) relaySidecarMessage({ type, requestId: `q-${type}` });
     relaySidecarMessage({ type: "zoteroChanged", revision: "r2" });
     expect(replies.seen.map(({ detail }) => detail.requestId)).toEqual(types.map((type) => `q-${type}`));
     expect(changes.seen.map(({ detail }) => detail.revision)).toEqual(["r2"]);
     replies.stop();
     changes.stop();
+  });
+
+  it("la recherche des PDF s'annonce sans qu'on l'ait demandée", () => {
+    const { seen, stop } = capture("zotero-pdfs");
+    relaySidecarMessage({ type: "zoteroPdfsState", search: { state: "running" } });
+    relaySidecarMessage({ type: "zoteroPdfsState", search: null });
+    expect(seen.map(({ detail }) => detail)).toEqual([{ state: "running" }, null]);
+    stop();
   });
 
   it("façonne le détail quand la surface attend une autre forme", () => {

@@ -1,8 +1,9 @@
 // Où l'on est, ce que l'on cherche, et les rangées qui en découlent. Rien
 // n'attend le serveur, sauf ce qu'il trouve dans les annotations et les PDF.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { matches, NO_FILTER, passes, prepareSearch, queryWords, sortItems, toggleFilter, type Filter, type Filters } from "./filter";
 import { buildPlaces, itemsOf, VIEWS, type Place } from "./places";
+import type { PdfSearch } from "./pdfSearch";
 import { planRows, plainRows, searchRows, type ItemRow, type Row } from "./rows";
 import { findText, type LibraryState } from "./store";
 import type { Found, LibraryItem, SortBy } from "./types";
@@ -46,7 +47,7 @@ function useFound(search: string): { found: Found | null; pending: boolean } {
 
 const byId = (items: readonly LibraryItem[]) => new Map(items.map((item) => [item.id, item]));
 
-export function useView(library: LibraryState) {
+export function useView(library: LibraryState, sought: PdfSearch | null) {
   const [wanted, setWanted] = useState<Place>(() => (localStorage.getItem(PLACE_KEY) ?? "all") as Place);
   const [sort, setSort] = useState<SortBy>(() => SORTS.find((by) => by === localStorage.getItem(SORT_KEY)) ?? "added");
   const [filters, setFilters] = useState<Filters>(NO_FILTER);
@@ -59,7 +60,9 @@ export function useView(library: LibraryState) {
   const place: Place = folder || VIEWS.some((view) => view === wanted) ? wanted : "all";
   const ordered = sorted(items, sort);
   const inPlace = useMemo(() => itemsOf(places, place, ordered), [places, place, ordered]);
-  const scope = useMemo(() => (filters.size ? inPlace.filter((item) => passes(item, filters)) : inPlace), [inPlace, filters]);
+  const about = filters.has("sought") ? sought?.ids : undefined;
+  const keep = useCallback((item: LibraryItem) => passes(item, filters) && (!about || about.has(item.id)), [filters, about]);
+  const scope = useMemo(() => (filters.size ? inPlace.filter(keep) : inPlace), [inPlace, filters, keep]);
 
   useEffect(() => prepareSearch(items), [items]);
   const words = useMemo(() => queryWords(search), [search]);
@@ -69,18 +72,18 @@ export function useView(library: LibraryState) {
   const list = useMemo((): { rows: Row[]; count: number } => {
     if (searching) return searchRows(scope.filter((item) => matches(item, words)), found, byId(scope), whole, showAll);
     if (folder?.collection?.followed && folder.children.length) {
-      return { rows: planRows(folder, inPlace, filters), count: scope.length };
+      return { rows: planRows(folder, inPlace, keep), count: scope.length };
     }
     return { rows: plainRows(scope, sort === "added" && place !== "reading"), count: scope.length };
-  }, [searching, words, scope, found, whole, showAll, folder, inPlace, filters, sort, place]);
+  }, [searching, words, scope, found, whole, showAll, folder, inPlace, keep, sort, place]);
 
   // Trouvé ailleurs que dans ce lieu, avec les mêmes filtres.
   const elsewhere = useMemo(() => {
     if (!searching || place === "all") return 0;
-    const everywhere = filters.size ? ordered.filter((item) => passes(item, filters)) : ordered;
+    const everywhere = filters.size ? ordered.filter(keep) : ordered;
     const { count } = searchRows(everywhere.filter((item) => matches(item, words)), found, byId(everywhere), !filters.size, false);
     return count - list.count;
-  }, [searching, place, filters, ordered, words, found, list.count]);
+  }, [searching, place, filters, keep, ordered, words, found, list.count]);
 
   const rows = useMemo(
     () => (elsewhere > 0 && list.rows.length ? [...list.rows, { kind: "elsewhere", key: "elsewhere", count: elsewhere } as Row] : list.rows),
@@ -97,7 +100,9 @@ export function useView(library: LibraryState) {
     /** Ce que montre la liste : quand il change, elle repart du haut. */
     where: [place, sort, showAll, search, ...filters].join("\n"),
     places, place, folder, sort, filters, search, words, searching, pending, rows, itemRows, elsewhere,
-    index: found?.index, inPlace, count: list.count,
+    /** On regarde celles qui n'ont pas de PDF : les lieux comptent celles-là. */
+    bare: filters.has("noPdf") || filters.has("sought"),
+    index: found?.index, inPlace, scope, count: list.count,
     goTo,
     /** Tout, sans rien chercher ni filtrer. */
     showEverything() {
@@ -112,6 +117,12 @@ export function useView(library: LibraryState) {
     changeSearch(next: string) {
       setSearch(next);
       setShowAll(false);
+    },
+    /** Ce filtre seul, dans ce lieu. */
+    only(filter: Filter, next: Place = place) {
+      if (next !== place) goTo(next);
+      setSearch("");
+      setFilters(new Set([filter]));
     },
     toggle: (filter: Filter) => setFilters((before) => toggleFilter(before, filter)),
     clearFilters: () => setFilters(NO_FILTER),

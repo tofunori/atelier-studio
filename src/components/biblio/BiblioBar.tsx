@@ -71,7 +71,7 @@ function FilterMenu({ view }: { view: BiblioView }) {
   });
   const [only] = filters;
   const name = filters.size > 1 ? s.filters(filters.size)
-    : only?.startsWith("tag:") ? only.slice(4) : s[FIXED.find(([filter]) => filter === only)?.[1] ?? "filter"];
+    : only?.startsWith("tag:") ? only.slice(4) : only === "sought" ? s.sought : s[FIXED.find(([filter]) => filter === only)?.[1] ?? "filter"];
   const hasAuto = open && inPlace.some((item) => item.autoTags);
   return (
     <>

@@ -51,6 +51,7 @@ pub mod widgets;
 pub mod ws_router;
 mod ws_dispatch;
 mod ws_connection;
+mod zotero_pdfs;
 pub mod zotero_watch;
 
 pub use atomic::write_file_atomic;
