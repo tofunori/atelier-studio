@@ -114,7 +114,13 @@ function createAtelierPdfRuntimeApi(){
       }
       return partial(rel, notes, [...keys], sequence, anchors);
     }
-    return {observe, prepare, saved, departure, pending: () => latest > confirmed};
+    function release(){
+      // Les paquets mis en file ont leur propre instantané. Ils continuent
+      // de tenir compte des accusés précédents, même après le retrait.
+      changes.clear();
+      introduced.clear();
+    }
+    return {observe, prepare, saved, departure, release, pending: () => latest > confirmed};
   }
 
   /** Les lectures et réveils périodiques appartiennent au lecteur, les

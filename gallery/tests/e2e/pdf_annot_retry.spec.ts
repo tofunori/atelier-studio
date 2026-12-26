@@ -10,6 +10,8 @@ import path from 'node:path';
 import {removeTempRoot} from './temp-root.ts';
 
 declare const ANNOT_SAVE: Promise<boolean>;
+declare const KNOWN_IDS: Set<string>, STORE_CANON: Map<string, string>;
+declare const ZOTERO_RAW: unknown[], ZOTERO_ANNOTS: unknown[], CODEBOOK: unknown[];
 
 const GALLERY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const REPO = path.resolve(GALLERY, '..');
@@ -197,8 +199,13 @@ test('à la fermeture la dernière note passe devant un envoi bloqué, qui ne pe
     void saveAnnots();
     window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false}));
   });
+  // Garder le cadre accessible simule une requête qui le retient. Même si
+  // son accusé tarde, aucune liste de travail ne doit rester ni se repeupler.
+  const remaining = () => frame.evaluate(() => [PDF_ANNOTS.length, KNOWN_IDS.size, STORE_CANON.size, ZOTERO_RAW.length,
+    ZOTERO_ANNOTS.length, CODEBOOK.length]);
   try {
     await expect.poll(noteOnDisk).toBe('dernière');
+    expect(await remaining()).toEqual([0, 0, 0, 0, 0, 0]);
   } finally {
     await frame.evaluate(async () => {
       (window as unknown as {unblock(): void}).unblock();
@@ -206,6 +213,8 @@ test('à la fermeture la dernière note passe devant un envoi bloqué, qui ne pe
     });
   }
   expect(noteOnDisk()).toBe('dernière');
+  expect(await remaining()).toEqual([0, 0, 0, 0, 0, 0]);
+  expect(await frame.evaluate(() => saveAnnots())).toBe(false);
 });
 
 test('le retour du cache garde un seul envoi de reprise et la fermeture arrête les relances', async ({page}) => {

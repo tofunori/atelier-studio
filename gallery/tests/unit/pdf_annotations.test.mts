@@ -93,7 +93,7 @@ test('clicking away saves the note without sending it; Shift+Enter is available 
 test('annotation writes are serialized snapshots, HTTP errors are not success', async () => {
   const calls=[];let release;const statuses: string[]=[];
   const context=vm.createContext({...noHistory,
-    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',readSignal:new AbortController().signal,
     KNOWN_IDS:new Set(['seen']),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,retries:0,STORE_CANON:new Map(),ANNOTS_SAVE_FAILED_MSG:'Annotation non enregistrée',ANNOTS_SAVED_AGAIN_MSG:'Annotations enregistrées.',
     annotStatus(text){statuses.push(text);},clearAnnotStatus(){},scheduleAnnotRetry(){context.retries++;},
@@ -122,7 +122,7 @@ test('annotation writes are serialized snapshots, HTTP errors are not success', 
 test('only an unreachable server lets the watcher retry a failed save at once', async () => {
   let mode='down';
   const context=vm.createContext({...noHistory,
-    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',readSignal:new AbortController().signal,
     KNOWN_IDS:new Set(),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',STORE_CANON:new Map(),
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},

@@ -152,6 +152,20 @@ test('a change still in hand here is not mistaken for one seen elsewhere', () =>
   me.go('undo'); assert.equal('pin' in me.get('a'), false);
 });
 
+test('fermer le lecteur libère les deux sens de l’historique et le dernier état observé', () => {
+  const history = createHistory(), list = [{id:'a', note:'papier'}];
+  history.seen([]);
+  history.record(list);
+  list[0].note = 'corrigé';
+  history.record(list);
+  const current = history.undo(list)!.list;
+  assert.equal(current[0].note, 'papier');
+  history.clear();
+  assert.equal(history.undo(current), null);
+  assert.equal(history.redo(current), null);
+  assert.equal(history.record([]), null);
+});
+
 test('two hundred steps at most', () => {
   const me = reader(hl('a'));
   for (let i = 0; i < 230; i++) { me.get('a').note = 'n' + i; me.save(); }

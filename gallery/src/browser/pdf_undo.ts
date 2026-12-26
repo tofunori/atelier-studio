@@ -92,7 +92,11 @@ function createAtelierPdfUndoApi(){
       }
       return null;
     }
-    return {record, seen, undo: (list: Annot[]) => travel(list, true), redo: (list: Annot[]) => travel(list, false)};
+    function clear(){
+      base.clear();
+      past.length = future.length = 0;
+    }
+    return {record, seen, clear, undo: (list: Annot[]) => travel(list, true), redo: (list: Annot[]) => travel(list, false)};
   }
   return {createHistory};
 }

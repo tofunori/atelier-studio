@@ -3320,6 +3320,21 @@ let ZOTERO_RAW: any[] = [];
 let ZOTERO_LOADED = !inZotero;   // la réponse est là
 let ZOTERO_PLACED = !inZotero;   // et ses annotations ont leur place dans les pages
 let zoteroAskedAt = 0;
+// saveDepartingAnnotations est enregistré en premier et a déjà figé le
+// dernier brouillon. Une écriture HTTP peut encore retenir cette fenêtre.
+// Ne lui laisser que son paquet, y compris si le serveur tarde à répondre.
+readSignal.addEventListener("abort", () => {
+  ANNOTS_LOADED = false;
+  ANNOT_WRITER.release();
+  HISTORY.clear();
+  KNOWN_IDS.clear();
+  STORE_CANON.clear();
+  PDF_ANNOTS = [];
+  ZOTERO_RAW = [];
+  ZOTERO_ANNOTS = [];
+  CODEBOOK = [];
+  offerUndo(null);
+}, {once: true});
 async function loadZoteroAnnots(){
   if (!inZotero || readSignal.aborted) return;
   zoteroAskedAt = Date.now();
@@ -3446,7 +3461,9 @@ function replay(way: "undo" | "redo"){
     if (!ANNOTS_LOADED) return;
     if (annotationEditor && !(await annotationEditor.commit(true, true))) return;   // la fiche dit pourquoi
     textBoxes.deselect();
-    const moved = await syncAnnotsFromStore(), done = HISTORY[way](PDF_ANNOTS);
+    const moved = await syncAnnotsFromStore();
+    if (readSignal.aborted) return;
+    const done = HISTORY[way](PDF_ANNOTS);
     if (done) {
       PDF_ANNOTS = done.list;
       // à nouveau à nous : la fusion ne la prendra pas pour « retirée ailleurs »
@@ -3653,8 +3670,8 @@ function revealTargetAnnot(){
 /** Enregistre la liste ; ce qu'elle a de changé devient une étape de ⌘Z, sauf
  *  `undoable` faux : l'app l'a voulu, ou c'est déjà parti chez l'agent. */
 function saveAnnots(undoable = true){
+  if(readSignal.aborted || !ANNOTS_LOADED) return Promise.resolve(false);
   annPane.refresh();
-  if(!ANNOTS_LOADED) return Promise.resolve(false);
   if(undoable) offerUndo(HISTORY.record(PDF_ANNOTS)); else HISTORY.seen(PDF_ANNOTS);
   // Snapshot and serialize writes: an older request must not overwrite a
   // newer note, even when the user saves and immediately adds it to chat.
@@ -3664,6 +3681,10 @@ function saveAnnots(undoable = true){
   for (const a of PDF_ANNOTS) sentCanon.set(String(a.id), canonAnnot(a));
   const sequence = ++SAVE_SEQ;
   const packet = ANNOT_WRITER.prepare(rel, PDF_ANNOTS, KNOWN_IDS, sequence, STORE_CANON, sentCanon);
+  // Un envoi en attente conserve sinon une deuxième copie canonique
+  // de chaque note. Seul un lecteur encore ouvert se sert de cet index.
+  const release = () => sentCanon.clear();
+  readSignal.addEventListener("abort", release, {once: true});
   ANNOT_SAVE = ANNOT_SAVE.then(async () => {
     ANNOT_FAIL_UNREACHABLE = false;
     try {
@@ -3678,6 +3699,7 @@ function saveAnnots(undoable = true){
       const result = await response.json();
       if(result.error) throw new Error(result.error);
       ANNOT_WRITER.saved(sequence);
+      if(readSignal.aborted) return true;
       STORE_CANON.clear();
       for (const [id, c] of sentCanon) {
         KNOWN_IDS.add(id);
@@ -3693,10 +3715,13 @@ function saveAnnots(undoable = true){
       }
       return true;
     } catch(error) {
+      if(readSignal.aborted) return false;
       ANNOTS_UNSAVED = true;
       annotStatus(ANNOTS_SAVE_FAILED_MSG);
       scheduleAnnotRetry();
       return false;
+    } finally {
+      readSignal.removeEventListener("abort", release);
     }
   });
   return ANNOT_SAVE;
