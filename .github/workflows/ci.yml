@@ -53,6 +53,7 @@ jobs:
         run: |
           npm run build:web
           node scripts/check_entry_budget.mts
+          node --test scripts/entry-budget.test.mjs
       - name: Frontend tests
         run: npm run test:frontend
       - name: Gallery unit tests

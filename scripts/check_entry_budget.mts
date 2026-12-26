@@ -4,6 +4,7 @@
 // Usage : node scripts/check_entry_budget.mts
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { JSDOM } from "jsdom";
 
 const ASSETS = join(process.cwd(), "dist", "assets");
 // Re-calibré le 2026-08-27 APRÈS optimisation, jamais à la place : le passage
@@ -24,6 +25,10 @@ const ASSETS = join(process.cwd(), "dist", "assets");
 // 2026-12-25 : 911 KB. L'analyseur du Markdown (noyau de micromark) sort dans
 // le chunk `markdown-vendor` (vite.config.ts) : 866 KB, budget inchangé.
 const BUDGET_KB = 912;
+// Script, préchargements et styles déclarés par le HTML de production.
+// Référence de l'audit : 2 383 917 octets bruts, marge de 5 %. Les modules
+// chargés plus tard et les polices ne font pas partie de cette mesure.
+const STARTUP_BYTES = Math.ceil(2_383_917 * 1.05);
 
 const assetFiles = readdirSync(ASSETS);
 const entries = assetFiles.filter((f) => /^index-.*\.js$/.test(f));
@@ -35,7 +40,31 @@ if (!entry) { console.error("check_entry_budget: aucun index-*.js dans dist/asse
 
 const kb = Math.round(entry.size / 1024);
 const src = readFileSync(join(ASSETS, entry.f), "utf8");
-const errors = [];
+const errors: string[] = [];
+const page = JSDOM.fragment(readFileSync(join(process.cwd(), "dist", "index.html"), "utf8"));
+const files = new Set<string>();
+const origin = "https://vite.invalid";
+let total = 0;
+for (const tag of page.querySelectorAll("script[src], link[href]")) {
+  const link = tag.localName === "link";
+  if (link) {
+    const rel = tag.getAttribute("rel")?.toLowerCase().split(/\s+/) ?? [];
+    const preload = rel.includes("preload") && ["script", "style"].includes(tag.getAttribute("as") ?? "");
+    if (!preload && !rel.includes("modulepreload") && !rel.includes("stylesheet")) continue;
+  }
+  const url = new URL(tag.getAttribute(link ? "href" : "src")!, origin);
+  if (url.origin !== origin || !url.pathname.startsWith("/assets/")) {
+    errors.push("Ressource initiale hors du répertoire des assets " + url.pathname);
+    continue;
+  }
+  const name = url.pathname.slice("/assets/".length);
+  if (files.has(name)) continue;
+  files.add(name);
+  total += statSync(join(ASSETS, name)).size;
+}
+if (!files.has(entry.f)) errors.push("Entrée absente du HTML " + entry.f);
+if (total > STARTUP_BYTES) errors.push(`JS et CSS initiaux = ${total} octets > ${STARTUP_BYTES} octets`);
+console.log(`Démarrage JS et CSS, ${files.size} fichiers, ${total} octets sur ${STARTUP_BYTES}`);
 // signatures de modules qui doivent rester en chunks lazy/idle
 for (const [name, sig] of [
   ["xterm", "xterm"],
@@ -44,7 +73,7 @@ for (const [name, sig] of [
 ]) {
   if (src.includes(sig)) errors.push(`${name} est revenu dans l'entrée (${entry.f})`);
 }
-if (kb > BUDGET_KB) errors.push(`entrée ${entry.f} = ${kb} KB > budget ${BUDGET_KB} KB`);
+if (entry.size > BUDGET_KB * 1024) errors.push(`entrée ${entry.f} = ${kb} KB > budget ${BUDGET_KB} KB`);
 const benchChunks = assetFiles.filter((f) => /(?:Ui|Home|Ws|Nav|Chat|Set)Bench-/.test(f));
 if (benchChunks.length) errors.push(`fixtures visuelles présentes dans le build release: ${benchChunks.join(", ")}`);
 
