@@ -2,7 +2,8 @@
 //! dépôt sans le cloner soi-même, sur Mac comme sur Linux.
 //!
 //! - `account` : le compte relié. Le jeton vient d'Atelier (code collé sur
-//!   GitHub, rangé dans le trousseau du système) ou, à défaut, de `gh`.
+//!   GitHub, rangé dans le trousseau du système, renouvelé avant sa fin) ou, à
+//!   défaut, de `gh`.
 //! - `repos` : les dépôts de ce compte, et ceux déjà sur l'ordinateur.
 //! - `clone` : la copie d'un dépôt, avec son avancement.
 //! - `auth` : ce que Git reçoit pour parler à GitHub. Le jeton passe par
@@ -26,7 +27,7 @@ pub use failure::Failure;
 
 /// Identifiant public de l'app OAuth « Atelier Studio ». Ce n'est pas un
 /// secret : la connexion par code n'en demande aucun.
-pub(crate) const CLIENT_ID: &str = "";
+pub(crate) const CLIENT_ID: &str = "Ov23li7wXFj6TxVMSOYN";
 
 /// Les deux adresses de GitHub. Un essai (build de développement seulement)
 /// peut viser un faux GitHub local.

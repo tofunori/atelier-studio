@@ -2,6 +2,7 @@
 
 use atelier_github::Failure;
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::io::Read;
@@ -138,19 +139,25 @@ fn exchange(root: &Path, args: &[&str]) -> Result<String> {
 /// d'agir, le système peut lui demander d'ouvrir son trousseau.
 pub(crate) fn with_remote(root: &Path, args: &[&str], ask: bool, timeout: Duration) -> Result<std::process::Output> {
     let url = remote_url(root).unwrap_or_default();
-    let mut ways = atelier_github::auth::attempts(&atelier_github::Hosts::current(), &url, ask).into_iter().peekable();
+    let hosts = atelier_github::Hosts::current();
+    let mut ways = VecDeque::from(atelier_github::auth::attempts(&hosts, &url, ask));
     loop {
-        let auth = ways.next().unwrap_or_default();
+        let auth = ways.pop_front().unwrap_or_default();
         let mut cmd = Command::new("git");
         cmd.args(["-c", "core.quotepath=off"]).args(&auth.args).args(args).current_dir(root).env("LC_ALL", "C");
         cmd.envs(auth.env.iter().map(|(key, value)| (key, value)));
         let out = bounded_output(&mut cmd, timeout)?;
-        if out.status.success() || ways.peek().is_none() {
+        if out.status.success() || ways.is_empty() {
             return Ok(out);
         }
         // Le compte relié n'ouvre pas ce dépôt : un autre réglage le peut.
         match Failure::from_git(&String::from_utf8_lossy(&out.stderr)) {
-            Failure::NoAccess | Failure::Workflow => {}
+            Failure::NoAccess => {
+                if let Some(auth) = atelier_github::auth::refreshed(&hosts, &auth, ask) {
+                    ways.push_front(auth);
+                }
+            }
+            Failure::Workflow => {}
             _ => return Ok(out),
         }
     }

@@ -26,10 +26,20 @@ pub fn attempts(hosts: &Hosts, url: &str, ask: bool) -> Vec<GitAuth> {
     }
     // Par SSH, c'est la clé de l'utilisateur qui compte, pas un jeton.
     let by_token = url.starts_with("http") && crate::address::of_remote(url).is_some();
-    match by_token.then(|| account::token(ask)).flatten() {
-        Some(token) => vec![with_token(hosts, &token.value), own],
-        None => vec![own],
+    match by_token.then(|| account::token(hosts, ask)) {
+        Some(Ok(token)) => vec![with_token(hosts, token.value()), own],
+        _ => vec![own],
     }
+}
+
+/// Une autre façon d'essayer après un refus d'accès, si c'est le jeton que
+/// GitHub ne reconnaît plus : renouvelé ailleurs avant l'heure, ou retiré. Le
+/// demander à GitHub le renouvelle, ou oublie un compte qui ne vaut plus.
+pub fn refreshed(hosts: &Hosts, refused: &GitAuth, ask: bool) -> Option<GitAuth> {
+    let (_, tried) = refused.env.iter().find(|(key, _)| *key == TOKEN_ENV)?;
+    account::get(hosts, ask, "/user", &[]).ok()?;
+    let token = account::token(hosts, ask).ok()?;
+    (token.value() != tried).then(|| with_token(hosts, token.value()))
 }
 
 /// La clé SSH de l'utilisateur, sans jamais ouvrir de fenêtre.

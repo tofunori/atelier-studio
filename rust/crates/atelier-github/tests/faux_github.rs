@@ -1,7 +1,7 @@
 //! Le compte, les dépôts et la copie, contre un faux GitHub local.
 #![cfg(debug_assertions)]
 
-use atelier_github::{account, address, clone, repos, Failure, Hosts, RepoName};
+use atelier_github::{account, address, auth, clone, repos, Failure, Hosts, RepoName};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -150,6 +150,129 @@ fn a_token_removed_on_github_unlinks_the_account() {
     let gone = serve(|_, _, _| (401, r#"{"message":"Bad credentials"}"#.into()));
     assert_eq!(repos::list(&gone).unwrap_err(), Failure::Expired);
     assert_eq!(repos::list(&gone).unwrap_err(), Failure::Unlinked);
+}
+
+/// Un GitHub dont les jetons expirent : `gho_essai-0`, puis `-1` après le
+/// premier renouvellement. Un jeton ou un renouvellement déjà échangé ne vaut
+/// plus rien.
+struct Expiring {
+    hosts: Hosts,
+    /// Combien de renouvellements ont réussi.
+    renewed: Arc<AtomicUsize>,
+    /// Ce que GitHub répond à la place d'un renouvellement.
+    refuses: Arc<Mutex<Option<(u16, &'static str)>>>,
+}
+
+/// `first` : durée du premier jeton, en secondes ; les suivants tiennent huit
+/// heures.
+fn expiring(first: u64) -> Expiring {
+    let renewed = Arc::new(AtomicUsize::new(0));
+    let refuses = Arc::new(Mutex::new(None::<(u16, &str)>));
+    let (count, refusal) = (renewed.clone(), refuses.clone());
+    let grant = |n: usize, lasts: u64| {
+        format!(r#"{{"access_token":"gho_essai-{n}","expires_in":{lasts},"refresh_token":"ghr_essai-{n}","refresh_token_expires_in":15897600,"token_type":"bearer","scope":"repo"}}"#)
+    };
+    let hosts = serve(move |line, head, body| {
+        let now = count.load(Ordering::SeqCst);
+        match line {
+            "POST /login/device/code" => {
+                let host = head.lines().find_map(|line| line.strip_prefix("Host: ")).unwrap();
+                (200, format!(r#"{{"device_code":"d","user_code":"A-B","verification_uri":"http://{host}/login/device","interval":0}}"#))
+            }
+            "POST /login/oauth/access_token" if body.contains("device_code=d") => (200, grant(0, first)),
+            "POST /login/oauth/access_token" => {
+                assert!(body.contains("client_id=Iv1.essai") && body.contains("grant_type=refresh_token"), "{body}");
+                assert!(!body.contains("secret") && !body.contains("scope"), "{body}");
+                if let Some((status, json)) = *refusal.lock().unwrap() {
+                    return (status, json.into());
+                }
+                if !body.ends_with(&format!("refresh_token=ghr_essai-{now}")) {
+                    return (200, r#"{"error":"bad_refresh_token"}"#.into());
+                }
+                count.store(now + 1, Ordering::SeqCst);
+                (200, grant(now + 1, 28800))
+            }
+            _ if !head.contains(&format!("Bearer gho_essai-{now}\r\n")) => (401, r#"{"message":"Bad credentials"}"#.into()),
+            "GET /user" => (200, USER.into()),
+            _ => (200, "[]".into()),
+        }
+    });
+    let (_, pending) = account::ask_code(&hosts).unwrap();
+    account::wait(&hosts, pending, &AtomicBool::new(false)).unwrap();
+    Expiring { hosts, renewed, refuses }
+}
+
+/// Le jeton que Git recevrait pour un dépôt de GitHub.
+fn for_git(hosts: &Hosts) -> Option<String> {
+    let auth = auth::attempts(hosts, "https://github.com/moi/glacier.git", false).swap_remove(0);
+    auth.env.into_iter().find(|(key, _)| *key == "ATELIER_GITHUB_TOKEN").map(|(_, token)| token)
+}
+
+#[test]
+fn a_token_near_its_end_is_renewed_once_for_everyone() {
+    let _turn = alone();
+    let github = expiring(300);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| assert_eq!(repos::list(&github.hosts).unwrap().len(), 0));
+            scope.spawn(|| assert_eq!(for_git(&github.hosts).as_deref(), Some("gho_essai-1")));
+        }
+    });
+    assert_eq!(github.renewed.load(Ordering::SeqCst), 1);
+    assert_eq!(account::current(&github.hosts, false).unwrap().login, "moi");
+}
+
+#[test]
+fn a_token_that_still_lasts_is_left_alone() {
+    let _turn = alone();
+    let github = expiring(28800);
+    repos::list(&github.hosts).unwrap();
+    assert_eq!(for_git(&github.hosts).as_deref(), Some("gho_essai-0"));
+    assert_eq!(github.renewed.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_unreachable_github_never_unlinks_the_account() {
+    let _turn = alone();
+    for (lasts, listed) in [(300, Ok(0)), (0, Err(Failure::Offline))] {
+        let github = expiring(lasts);
+        *github.refuses.lock().unwrap() = Some((503, "{}"));
+        assert_eq!(repos::list(&github.hosts).map(|repos| repos.len()), listed, "{lasts} s");
+        *github.refuses.lock().unwrap() = None;
+        assert_eq!(repos::list(&github.hosts).map(|repos| repos.len()), Ok(0));
+        assert_eq!(for_git(&github.hosts).as_deref(), Some("gho_essai-1"));
+    }
+}
+
+#[test]
+fn an_account_that_cannot_be_renewed_is_to_link_again() {
+    let _turn = alone();
+    let github = expiring(300);
+    *github.refuses.lock().unwrap() = Some((200, r#"{"error":"bad_refresh_token"}"#));
+    assert_eq!(repos::list(&github.hosts).unwrap_err(), Failure::Expired);
+    assert_eq!(account::known(), None);
+    assert_eq!(for_git(&github.hosts), None);
+}
+
+#[test]
+fn a_token_refused_before_its_end_is_renewed_and_git_tries_again() {
+    let _turn = alone();
+    let github = expiring(28800);
+    let gone = |tokens: usize| github.renewed.store(tokens, Ordering::SeqCst);
+    // GitHub a éteint `-0` sans nous le dire ; `ghr_essai-0` ne vaut plus.
+    let refused = auth::attempts(&github.hosts, "https://github.com/moi/glacier.git", false).swap_remove(0);
+    assert!(auth::refreshed(&github.hosts, &refused, false).is_none(), "le jeton vaut toujours : c'est le dépôt qui est fermé");
+    *github.refuses.lock().unwrap() =
+        Some((200, r#"{"access_token":"gho_essai-7","expires_in":28800,"refresh_token":"ghr_essai-7"}"#));
+    gone(7);
+    let again = auth::refreshed(&github.hosts, &refused, false).unwrap();
+    assert!(again.env.iter().any(|(_, value)| value == "gho_essai-7"));
+    // Retiré sur GitHub pour de bon : le compte ne se dit plus relié.
+    *github.refuses.lock().unwrap() = Some((200, r#"{"error":"bad_refresh_token"}"#));
+    gone(8);
+    assert!(auth::refreshed(&github.hosts, &again, false).is_none());
+    assert_eq!(account::known(), None);
+    assert!(auth::refreshed(&github.hosts, &auth::GitAuth::default(), false).is_none(), "sans jeton, rien à renouveler");
 }
 
 fn git(root: &Path, args: &[&str]) {

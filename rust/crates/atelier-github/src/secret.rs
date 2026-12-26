@@ -1,23 +1,59 @@
-//! Le jeton GitHub dans le trousseau du système : Trousseau d'accès sur Mac,
-//! Secret Service (GNOME, KDE) sur Linux. Jamais dans un fichier : sans
-//! trousseau, il reste en mémoire et le compte est à relier au prochain
-//! lancement.
+//! Le jeton GitHub, et de quoi le renouveler, dans le trousseau du système :
+//! Trousseau d'accès sur Mac, Secret Service (GNOME, KDE) sur Linux. Jamais
+//! dans un fichier : sans trousseau, ils restent en mémoire et le compte est à
+//! relier au prochain lancement.
 
 const SERVICE: &str = "Atelier Studio GitHub";
 const ACCOUNT: &str = "github.com";
 
+/// Ce que GitHub accorde : un jeton et, s'il expire, de quoi en avoir un autre.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Grant {
+    pub access: String,
+    pub renewal: Option<Renewal>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Renewal {
+    pub token: String,
+    /// Fin du jeton d'accès, en secondes depuis 1970.
+    pub ends: u64,
+}
+
+impl Grant {
+    /// Une seule entrée du trousseau : l'un sans l'autre ne vaudrait rien.
+    fn line(&self) -> String {
+        match &self.renewal {
+            Some(renewal) => format!("{}:{}:{}", self.access, renewal.token, renewal.ends),
+            None => self.access.clone(),
+        }
+    }
+
+    fn read(line: &str) -> Option<Self> {
+        let parts: Vec<&str> = line.split(':').collect();
+        let (access, renewal) = match parts[..] {
+            [access] => (access, None),
+            [access, token, ends] => (access, Some(Renewal { token: token.into(), ends: ends.parse().ok()? })),
+            _ => return None,
+        };
+        let sound = |token: &str| looks_like_a_token(token);
+        (sound(access) && renewal.as_ref().is_none_or(|renewal| sound(&renewal.token)))
+            .then(|| Self { access: access.into(), renewal })
+    }
+}
+
 /// `ask` : l'utilisateur vient d'agir, le système peut lui demander d'ouvrir
 /// son trousseau. Sinon un trousseau fermé vaut « pas de jeton ».
-pub(crate) fn read(ask: bool) -> Option<String> {
+pub(crate) fn read(ask: bool) -> Option<Grant> {
     if crate::alone() {
         return None;
     }
-    system::read(ask).filter(|token| looks_like_a_token(token))
+    Grant::read(&system::read(ask)?)
 }
 
-/// Rend vrai si le jeton est bien rangé (relu après écriture).
-pub(crate) fn write(token: &str) -> bool {
-    !crate::alone() && looks_like_a_token(token) && system::write(token) && system::read(true).as_deref() == Some(token)
+/// Rend vrai si tout est bien rangé (relu après écriture).
+pub(crate) fn write(grant: &Grant) -> bool {
+    !crate::alone() && system::write(&grant.line()) && read(true).as_ref() == Some(grant)
 }
 
 pub(crate) fn delete() {
@@ -26,9 +62,11 @@ pub(crate) fn delete() {
     }
 }
 
-/// Lettres, chiffres et `_` : rien à échapper nulle part.
+/// Lettres, chiffres, `_`, `-` et `.` : rien à échapper nulle part. GitHub a
+/// déjà allongé une partie de ses jetons à 520 signes ; deux de 1024 tiennent
+/// encore dans une commande de `security` (4096).
 pub(crate) fn looks_like_a_token(token: &str) -> bool {
-    (10..=255).contains(&token.len()) && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    (10..=1024).contains(&token.len()) && token.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
 }
 
 /// Par `/usr/bin/security`, comme `gh` : un jeton rangé par l'app elle-même
@@ -53,7 +91,7 @@ mod system {
 
     /// La commande passe par l'entrée standard : un argument se lit dans la
     /// liste des processus.
-    pub fn write(token: &str) -> bool {
+    pub fn write(secret: &str) -> bool {
         let Ok(mut child) = Command::new(TOOL)
             .arg("-i")
             .stdin(Stdio::piped())
@@ -63,7 +101,7 @@ mod system {
         else {
             return false;
         };
-        let line = format!("add-generic-password -U -s '{SERVICE}' -a '{ACCOUNT}' -w '{token}'\n");
+        let line = format!("add-generic-password -U -s '{SERVICE}' -a '{ACCOUNT}' -w '{secret}'\n");
         let sent = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(line.as_bytes()).is_ok());
         child.wait().is_ok_and(|status| status.success()) && sent
     }
@@ -117,12 +155,12 @@ mod system {
         })
     }
 
-    pub fn write(token: &str) -> bool {
-        let token = token.to_string();
+    pub fn write(secret: &str) -> bool {
+        let secret = secret.to_string();
         on_bus(Duration::from_secs(120), move |service| {
             let collection = service.get_default_collection().or_else(|_| service.get_any_collection())?;
             collection.unlock()?;
-            collection.create_item(SERVICE, attributes(), token.as_bytes(), true, "text/plain").map(|_| ())
+            collection.create_item(SERVICE, attributes(), secret.as_bytes(), true, "text/plain").map(|_| ())
         })
         .is_some()
     }
@@ -144,34 +182,59 @@ mod system {
     pub fn read(_ask: bool) -> Option<String> {
         None
     }
-    pub fn write(_token: &str) -> bool {
+    pub fn write(_secret: &str) -> bool {
         false
     }
     pub fn delete() {}
 }
 
+/// Le trousseau est commun aux essais : un à la fois.
+#[cfg(test)]
+pub(crate) static ONE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn grant(access: &str, renewal: Option<(&str, u64)>) -> Grant {
+        Grant { access: access.into(), renewal: renewal.map(|(token, ends)| Renewal { token: token.into(), ends }) }
+    }
+
     #[test]
-    fn only_a_plain_token_reaches_the_keychain() {
+    fn only_plain_tokens_reach_the_keychain() {
         assert!(looks_like_a_token("gho_essaiAtelier0123456789"));
-        for text in ["", "court", "gho_abc'; rm -rf ~ #", "gho_abcdef ghijkl", "gho_abcdef\nghijkl"] {
+        assert!(looks_like_a_token(&format!("gho_{}.a-b_c.d", "x".repeat(520))));
+        for text in ["", "court", "gho_abc'; rm -rf ~ #", "gho_abcdef ghijkl", "gho_abcdef\nghijkl", "gho_abcdef:ghijkl"] {
             assert!(!looks_like_a_token(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_grant_is_kept_in_one_line() {
+        for (kept, line) in [
+            (grant("gho_essai0123456789", None), "gho_essai0123456789"),
+            (grant("gho_essai0123456789", Some(("ghr_essai0123456789", 1_798_300_000))), "gho_essai0123456789:ghr_essai0123456789:1798300000"),
+        ] {
+            assert_eq!(kept.line(), line);
+            assert!(Grant::read(line) == Some(kept), "{line}");
+        }
+        for broken in ["", "gho_essai0123456789:ghr_essai0123456789", "gho_essai0123456789:court:12", "gho_essai0123456789:ghr_essai0123456789:demain"] {
+            assert!(Grant::read(broken).is_none(), "{broken}");
         }
     }
 
     /// Demande un vrai trousseau : `cargo test -p atelier-github -- --ignored`.
     #[test]
     #[ignore = "écrit dans le trousseau du système"]
-    fn a_token_comes_back_from_the_system_keychain() {
-        let token = "gho_essaiAtelier0123456789";
-        assert!(write(token));
-        assert_eq!(read(false).as_deref(), Some(token));
-        assert!(write("gho_essaiAtelier9876543210"), "un second jeton remplace le premier");
-        assert_eq!(read(false).as_deref(), Some("gho_essaiAtelier9876543210"));
+    fn a_grant_comes_back_from_the_system_keychain() {
+        let _turn = ONE_TEST.lock().unwrap();
+        let first = grant("gho_essaiAtelier0123456789", Some(("ghr_essaiAtelier0123456789", 1_798_300_000)));
+        assert!(write(&first));
+        assert!(read(false) == Some(first));
+        let second = grant("gho_essaiAtelier9876543210", None);
+        assert!(write(&second), "le suivant remplace le premier");
+        assert!(read(false) == Some(second));
         delete();
-        assert_eq!(read(false), None);
+        assert!(read(false).is_none());
     }
 }

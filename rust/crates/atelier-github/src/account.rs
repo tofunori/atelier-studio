@@ -1,12 +1,13 @@
 //! Le compte GitHub relié à Atelier.
 
+use crate::secret::{Grant, Renewal};
 use crate::{secret, tool, Failure, Hosts};
 use serde::Serialize;
 use serde_json::Value;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// D'où vient le jeton.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -29,11 +30,42 @@ pub struct Account {
     pub kept: bool,
 }
 
+/// Un jeton se remplace un peu avant sa fin : une copie commencée à la
+/// dernière seconde serait refusée en route.
+const EARLY: u64 = 10 * 60;
+/// `gh` tient le sien à jour : on le lui redemande.
+const GH_FOR: u64 = 5 * 60;
+
 #[derive(Clone)]
 pub(crate) struct Token {
-    pub value: String,
-    pub source: Source,
-    pub kept: bool,
+    grant: Grant,
+    source: Source,
+    kept: bool,
+    /// Quand le remplacer, en secondes depuis 1970.
+    due: u64,
+}
+
+impl Token {
+    fn atelier(grant: Grant, kept: bool) -> Self {
+        let due = grant.renewal.as_ref().map_or(u64::MAX, |renewal| renewal.ends.saturating_sub(EARLY));
+        Self { grant, source: Source::Atelier, kept, due }
+    }
+
+    fn gh(access: String) -> Self {
+        Self { grant: Grant { access, renewal: None }, source: Source::Gh, kept: true, due: now() + GH_FOR }
+    }
+
+    pub fn value(&self) -> &str {
+        &self.grant.access
+    }
+
+    fn is_over(&self) -> bool {
+        self.grant.renewal.as_ref().is_some_and(|renewal| now() >= renewal.ends)
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// Le jeton et le compte, relus du trousseau une seule fois par lancement.
@@ -43,16 +75,105 @@ fn held() -> std::sync::MutexGuard<'static, (Option<Token>, Option<Account>)> {
     HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Un seul à la fois change le jeton : renouveler, relier et délier se
+/// suivent, sinon un compte délié reviendrait avec la réponse de GitHub.
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Le jeton à présenter à GitHub, renouvelé s'il arrive à sa fin.
 /// `ask` : voir `secret::read`.
-pub(crate) fn token(ask: bool) -> Option<Token> {
-    if let Some(token) = held().0.clone() {
-        return Some(token);
+pub(crate) fn token(hosts: &Hosts, ask: bool) -> Result<Token, Failure> {
+    let known = held().0.clone();
+    let token = match known {
+        Some(token) => token,
+        None => {
+            let found = secret::read(ask).map(|grant| Token::atelier(grant, true));
+            let found = found.or_else(|| gh_token().map(Token::gh)).ok_or(Failure::Unlinked)?;
+            held().0 = Some(found.clone());
+            found
+        }
+    };
+    if now() < token.due {
+        return Ok(token);
     }
-    let token = secret::read(ask)
-        .map(|value| Token { value, source: Source::Atelier, kept: true })
-        .or_else(|| gh_token().map(|value| Token { value, source: Source::Gh, kept: true }))?;
-    held().0 = Some(token.clone());
-    Some(token)
+    let replaced = replace(hosts, &token, ask);
+    // Toujours relié, et bon encore quelques minutes : une coupure ou un
+    // trousseau fermé n'arrête rien.
+    if replaced.is_err() && !token.is_over() && held().0.is_some() { Ok(token) } else { replaced }
+}
+
+/// Un jeton neuf à la place de `old`, à sa fin ou refusé par GitHub.
+fn replace(hosts: &Hosts, old: &Token, ask: bool) -> Result<Token, Failure> {
+    let _turn = turn();
+    let current = held().0.clone().ok_or(Failure::Unlinked)?;
+    if current.grant != old.grant || current.due != old.due {
+        return Ok(current); // déjà fait pendant l'attente
+    }
+    let replaced = match old.source {
+        Source::Atelier => renew(hosts, old, ask),
+        Source::Gh => gh_token().map(Token::gh).ok_or(Failure::Expired),
+    };
+    match &replaced {
+        Ok(token) => {
+            let mut held = held();
+            if old.source == Source::Gh && token.grant != old.grant {
+                held.1 = None; // `gh` a pu changer de compte
+            }
+            if let Some(account) = &mut held.1 {
+                account.kept = token.kept;
+            }
+            held.0 = Some(token.clone());
+        }
+        Err(Failure::Expired) => forget(old.source),
+        Err(_) => {}
+    }
+    replaced
+}
+
+/// Échange le jeton contre un neuf. GitHub ne demande aucun secret pour un
+/// compte relié par code, et éteint aussitôt l'ancien jeton avec ce qui
+/// servait à le renouveler : ce qu'on reçoit doit pouvoir être rangé.
+fn renew(hosts: &Hosts, old: &Token, ask: bool) -> Result<Token, Failure> {
+    let mut grant = old.grant.clone();
+    if old.kept {
+        // Un trousseau fermé pendant un geste automatique : au prochain clic.
+        let stored = secret::read(ask).ok_or(Failure::Unlinked)?;
+        // Un autre Atelier ouvert sur cet ordinateur a pu passer avant.
+        if stored != grant {
+            let token = Token::atelier(stored, true);
+            if now() < token.due {
+                return Ok(token);
+            }
+            grant = token.grant;
+        }
+    }
+    let renewal = grant.renewal.as_ref().ok_or(Failure::Expired)?;
+    let said = post(hosts, "/login/oauth/access_token", &[
+        ("client_id", &crate::client_id()),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &renewal.token),
+    ])?;
+    if let Some(fresh) = granted(&said) {
+        let kept = secret::write(&fresh);
+        return Ok(Token::atelier(fresh, kept));
+    }
+    match said["error"].as_str().unwrap_or("") {
+        "bad_refresh_token" => {
+            let stored = old.kept.then(|| secret::read(ask)).flatten().filter(|stored| *stored != grant);
+            stored.map(|stored| Token::atelier(stored, true)).ok_or(Failure::Expired)
+        }
+        other => Err(Failure::Refused(said["error_description"].as_str().unwrap_or(other).to_string())),
+    }
+}
+
+/// Le jeton d'une réponse de GitHub et, s'il expire, de quoi le renouveler.
+fn granted(said: &Value) -> Option<Grant> {
+    let token = |key: &str| said[key].as_str().filter(|token| secret::looks_like_a_token(token)).map(str::to_string);
+    let renewal = token("refresh_token")
+        .map(|token| Renewal { token, ends: now().saturating_add(said["expires_in"].as_u64().unwrap_or(8 * 3600)) });
+    Some(Grant { access: token("access_token")?, renewal })
 }
 
 fn gh_token() -> Option<String> {
@@ -81,9 +202,10 @@ pub fn current(hosts: &Hosts, ask: bool) -> Result<Account, Failure> {
     if let (Some(_), Some(account)) = &*held() {
         return Ok(account.clone());
     }
-    let token = token(ask).ok_or(Failure::Unlinked)?;
-    let account = describe(hosts, &token)?;
-    held().1 = Some(account.clone());
+    let user = get(hosts, ask, "/user", &[])?;
+    let mut held = held();
+    let account = describe(&user, held.0.as_ref().ok_or(Failure::Unlinked)?)?;
+    held.1 = Some(account.clone());
     Ok(account)
 }
 
@@ -92,8 +214,7 @@ pub fn known() -> Option<Account> {
     held().1.clone()
 }
 
-fn describe(hosts: &Hosts, token: &Token) -> Result<Account, Failure> {
-    let user = get(hosts, token, "/user", &[])?;
+fn describe(user: &Value, token: &Token) -> Result<Account, Failure> {
     let login = user["login"].as_str().filter(|login| !login.is_empty());
     let login = login.ok_or_else(|| Failure::Refused("réponse de GitHub illisible".into()))?.to_string();
     Ok(Account {
@@ -105,13 +226,29 @@ fn describe(hosts: &Hosts, token: &Token) -> Result<Account, Failure> {
     })
 }
 
-/// Lecture d'une page de l'API avec le jeton du compte.
-pub(crate) fn get(hosts: &Hosts, token: &Token, path: &str, query: &[(&str, &str)]) -> Result<Value, Failure> {
+/// Lecture d'une page de l'API avec le compte relié. Un jeton refusé avant
+/// l'heure est renouvelé une fois ; refusé encore, le compte est à relier.
+pub(crate) fn get(hosts: &Hosts, ask: bool, path: &str, query: &[(&str, &str)]) -> Result<Value, Failure> {
+    let token = token(hosts, ask)?;
+    let said = call(hosts, &token, path, query);
+    if said != Err(Failure::Expired) {
+        return said;
+    }
+    let fresh = replace(hosts, &token, ask)?;
+    let said = if fresh.grant == token.grant { said } else { call(hosts, &fresh, path, query) };
+    if said == Err(Failure::Expired) {
+        let _turn = turn();
+        forget(fresh.source);
+    }
+    said
+}
+
+fn call(hosts: &Hosts, token: &Token, path: &str, query: &[(&str, &str)]) -> Result<Value, Failure> {
     let url = format!("{}{path}", hosts.api);
     let mut request = atelier_integrations::fetch::agent_for(&url)
         .get(&url)
         .timeout(Duration::from_secs(30))
-        .set("Authorization", &format!("Bearer {}", token.value))
+        .set("Authorization", &format!("Bearer {}", token.value()))
         .set("Accept", "application/vnd.github+json")
         .set("X-GitHub-Api-Version", "2022-11-28");
     for (key, value) in query {
@@ -119,10 +256,7 @@ pub(crate) fn get(hosts: &Hosts, token: &Token, path: &str, query: &[(&str, &str
     }
     match request.call() {
         Ok(response) => response.into_json().map_err(|error| Failure::Refused(error.to_string())),
-        Err(ureq::Error::Status(401, _)) => {
-            forget(token.source);
-            Err(Failure::Expired)
-        }
+        Err(ureq::Error::Status(401, _)) => Err(Failure::Expired),
         Err(ureq::Error::Status(code, response)) => {
             let said = response.into_json::<Value>().ok();
             let said = said.as_ref().and_then(|body| body["message"].as_str()).unwrap_or("");
@@ -194,7 +328,7 @@ pub fn ask_code(hosts: &Hosts) -> Result<(Code, Pending), Failure> {
 /// Attend que le code soit accepté, puis garde le jeton. Bloquant.
 pub fn wait(hosts: &Hosts, mut pending: Pending, cancelled: &AtomicBool) -> Result<Account, Failure> {
     let client = crate::client_id();
-    let value = loop {
+    let grant = loop {
         let next = Instant::now() + pending.interval;
         loop {
             if cancelled.load(Ordering::SeqCst) {
@@ -219,8 +353,8 @@ pub fn wait(hosts: &Hosts, mut pending: Pending, cancelled: &AtomicBool) -> Resu
             Err(Failure::Offline) => continue,
             Err(other) => return Err(other),
         };
-        if let Some(token) = said["access_token"].as_str().filter(|token| secret::looks_like_a_token(token)) {
-            break token.to_string();
+        if let Some(grant) = granted(&said) {
+            break grant;
         }
         match said["error"].as_str().unwrap_or("") {
             "authorization_pending" => {}
@@ -239,9 +373,10 @@ pub fn wait(hosts: &Hosts, mut pending: Pending, cancelled: &AtomicBool) -> Resu
     if cancelled.load(Ordering::SeqCst) {
         return Err(Failure::Cancelled);
     }
-    let mut token = Token { value, source: Source::Atelier, kept: false };
-    let mut account = describe(hosts, &token)?;
-    token.kept = secret::write(&token.value);
+    let mut token = Token::atelier(grant, false);
+    let mut account = describe(&call(hosts, &token, "/user", &[])?, &token)?;
+    let _turn = turn();
+    token.kept = secret::write(&token.grant);
     account.kept = token.kept;
     *held() = (Some(token), Some(account.clone()));
     Ok(account)
@@ -249,5 +384,38 @@ pub fn wait(hosts: &Hosts, mut pending: Pending, cancelled: &AtomicBool) -> Resu
 
 /// Délie le compte : le jeton quitte cet ordinateur.
 pub fn unlink() {
+    let _turn = turn();
     forget(Source::Atelier);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(name: &str, ends: u64) -> Grant {
+        Grant { access: format!("gho_essai{name}"), renewal: Some(Renewal { token: format!("ghr_essai{name}"), ends }) }
+    }
+
+    /// Demande un vrai trousseau : `cargo test -p atelier-github -- --ignored`.
+    #[test]
+    #[ignore = "écrit dans le trousseau du système"]
+    fn the_keychain_decides_before_a_token_is_exchanged() {
+        let _turn = secret::ONE_TEST.lock().unwrap();
+        // Personne ne répond à cette adresse : rien ne doit partir vers elle.
+        let nowhere = Hosts { web: "http://127.0.0.1:9".into(), api: "http://127.0.0.1:9".into() };
+        let (old, new) = (grant("Ancien01", now()), grant("Nouveau1", now() + 28_800));
+        assert!(secret::write(&old));
+        *held() = (Some(Token::atelier(old, true)), None);
+        assert!(secret::write(&new), "un autre Atelier l'a renouvelé");
+        assert_eq!(token(&nowhere, false).ok().map(|token| token.value().to_string()).as_deref(), Some("gho_essaiNouveau1"));
+
+        // Trousseau fermé : on n'échange pas ce qu'on ne pourrait pas ranger.
+        secret::delete();
+        for (left, expected) in [(0, Err(Failure::Unlinked)), (300, Ok("gho_essaiAncien01".to_string()))] {
+            *held() = (Some(Token::atelier(grant("Ancien01", now() + left), true)), None);
+            assert_eq!(token(&nowhere, false).map(|token| token.value().to_string()), expected);
+            assert!(held().0.is_some(), "le compte reste relié");
+        }
+        *held() = (None, None);
+    }
 }

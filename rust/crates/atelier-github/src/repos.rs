@@ -25,9 +25,8 @@ pub struct Repo {
 
 pub fn list(hosts: &Hosts) -> Result<Vec<Repo>, Failure> {
     let mut repos = Vec::new();
-    let token = account::token(true).ok_or(Failure::Unlinked)?;
     for page in 1..=PAGES {
-        let found = account::get(hosts, &token, "/user/repos", &[
+        let found = account::get(hosts, true, "/user/repos", &[
             ("affiliation", "owner,collaborator,organization_member"),
             ("sort", "pushed"),
             ("per_page", &PER_PAGE.to_string()),

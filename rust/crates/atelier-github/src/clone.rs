@@ -4,6 +4,7 @@
 //! coup : un arrêt en route ne laisse jamais un projet à moitié là.
 
 use crate::{auth, auth::GitAuth, repos, Failure, Hosts, RepoName};
+use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -61,15 +62,15 @@ pub fn clone(
     )));
 
     let https = format!("{}/{}.git", hosts.web, repo.full());
-    let mut ways: Vec<(String, GitAuth)> =
+    let mut ways: VecDeque<(String, GitAuth)> =
         auth::attempts(hosts, &https, true).into_iter().map(|auth| (https.clone(), auth)).collect();
     if hosts.web == "https://github.com" {
         // Une clé SSH suffit à qui n'a relié aucun compte.
-        ways.push((format!("git@github.com:{}.git", repo.full()), auth::key_only()));
+        ways.push_back((format!("git@github.com:{}.git", repo.full()), auth::key_only()));
     }
 
     let mut refusal = None;
-    for (url, auth) in ways {
+    while let Some((url, auth)) = ways.pop_front() {
         let _ = std::fs::remove_dir_all(&aside.0);
         match run(&url, &auth, &aside.0, cancelled, on_progress) {
             Ok(()) => {
@@ -78,6 +79,9 @@ pub fn clone(
             }
             Err(Failure::NoAccess) => {
                 refusal.get_or_insert(Failure::NoAccess);
+                if let Some(auth) = auth::refreshed(hosts, &auth, true) {
+                    ways.push_front((url, auth));
+                }
             }
             // Après un refus d'accès, l'échec d'un autre chemin n'apprend rien.
             Err(other) => return Err(if other == Failure::Cancelled { other } else { refusal.unwrap_or(other) }),
