@@ -56,6 +56,47 @@ test("deux sauts rapprochés ou une fermeture en plein trajet retrouvent l'origi
   assert.equal(box.scrollLeft, 20);
 });
 
+test("une page qui change de hauteur en cours de retour ne vole pas la colonne d'origine", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 389, top: 1600});
+  advance(150);
+  frame.close();
+  advance(35);
+  assert.ok(box.scrollLeft > 20 && box.scrollLeft < 389);
+  // WebKit recale la hauteur après le dessin de la page tournée.
+  box.scrollTop -= 372;
+  advance(120);
+  assert.equal(box.scrollLeft, 20);
+  assert.equal(box.scrollTop, 1228);
+  assert.ok(!window.document.body.classList.contains("pane-room"));
+});
+
+test("seule la colonne bouge après un saut lointain, même si la hauteur change", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 389, top: 1600});
+  advance(35);
+  box.scrollTop -= 372;
+  advance(120);
+  assert.equal(box.scrollLeft, 389);
+  assert.equal(box.scrollTop, 1228);
+  box.scrollTop = 1228.5;
+  frame.close();
+  advance(150);
+  assert.equal(box.scrollTop, 1228.5);
+});
+
+test("pendant un déplacement vertical animé, la lecture à la main garde sa place", t => {
+  const {frame, advance, box, window} = gliding();
+  t.after(() => window.close());
+  frame.glide({left: 200, top: 300});
+  advance(35);
+  box.scrollTop = 87;
+  advance(120);
+  assert.equal(box.scrollTop, 87);
+});
+
 test("un vrai déplacement manuel devient le point de retour du saut suivant", t => {
   const {frame, advance, box, window} = gliding();
   t.after(() => window.close());

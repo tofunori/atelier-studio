@@ -101,14 +101,18 @@ function createAtelierPdfPaneApi(){
     function glide(to: {left?: number; top?: number}, done?: () => void){
       const box = options.scroller(), mine = ++turn, from = {left: box.scrollLeft, top: box.scrollTop};
       const most = {left: box.scrollWidth - box.clientWidth, top: box.scrollHeight - box.clientHeight};
-      const end = {left: Math.max(0, Math.min(most.left, Math.round(to.left ?? from.left))), top: Math.max(0, Math.min(most.top, Math.round(to.top ?? from.top)))};
+      const end = {
+        left: to.left == null ? from.left : Math.max(0, Math.min(most.left, Math.round(to.left))),
+        top: to.top == null ? from.top : Math.max(0, Math.min(most.top, Math.round(to.top))),
+      };
       // Un autre passage peut être choisi en pleine glisse. Comparer à la
       // dernière position appliquée par le lecteur, jamais à la destination.
       if (movedByHand(from.left)) home = from.left;
       const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       // loin, on y est ; tout près, on voit le chemin
-      if (still || Math.abs(end.top - from.top) > window.innerHeight) { from.top = end.top; box.scrollTop = end.top; }
-      if (still || (from.left === end.left && from.top === end.top)) {
+      if (to.top != null && (still || Math.abs(end.top - from.top) > window.innerHeight)) { from.top = end.top; box.scrollTop = end.top; }
+      const vertical = from.top !== end.top;
+      if (still || (from.left === end.left && !vertical)) {
         box.scrollLeft = end.left; put = box.scrollLeft; done?.(); return;
       }
       const began = performance.now();
@@ -116,10 +120,12 @@ function createAtelierPdfPaneApi(){
       let lastTop = box.scrollTop;
       const step = (now: number) => {
         if (mine !== turn) return;
-        // la main a repris le défilement : elle garde la place
-        if (movedByHand(box.scrollLeft) || Math.abs(box.scrollTop - lastTop) > 1) { done?.(); return; }
+        // La main garde la priorité sur le trajet en cours. Pendant un
+        // retour horizontal, WebKit peut recaler la hauteur d'une page
+        // encore en chargement. Laisser cette hauteur et finir le retour.
+        if (movedByHand(box.scrollLeft) || (vertical && Math.abs(box.scrollTop - lastTop) > 1)) { done?.(); return; }
         const part = Math.min(1, Math.max(0, (now - began) / GLIDE_MS)), eased = 1 - (1 - part) ** 3;
-        if (from.top !== end.top) box.scrollTop = Math.round(from.top + (end.top - from.top) * eased);
+        if (vertical) box.scrollTop = Math.round(from.top + (end.top - from.top) * eased);
         if (from.left !== end.left) box.scrollLeft = Math.round(from.left + (end.left - from.left) * eased);
         put = box.scrollLeft;
         lastTop = box.scrollTop;
