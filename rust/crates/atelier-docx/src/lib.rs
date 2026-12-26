@@ -124,7 +124,6 @@ use std::fmt;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::SystemTime;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -673,7 +672,7 @@ fn edit_locked<T>(path: &Path, expected: Option<&str>, origin: &history::Origin,
     // (dans un autre processus, ou laissées par un arrêt brutal) : elles
     // passent d'abord.
     session::settle(path)?;
-    let (bytes, seen) = read_stamped(path)?;
+    let bytes = Arc::new(std::fs::read(path)?);
     let mut docx = Docx::from_shared(bytes.clone())?;
     let before_rev = docx.revision();
     if expected.is_some_and(|e| e != before_rev) {
@@ -683,7 +682,7 @@ fn edit_locked<T>(path: &Path, expected: Option<&str>, origin: &history::Origin,
     if !docx.is_dirty() {
         return Ok((value, before_rev, docx, None));
     }
-    let before = Seen { bytes: &bytes, rev: &before_rev, stamp: &seen };
+    let before = Seen { bytes: &bytes, rev: &before_rev };
     let (rev, fresh, model) = commit(path, &docx, before, origin)?;
     Ok((value, rev, fresh, Some(model)))
 }
@@ -745,104 +744,8 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File> {
     Ok(std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(std::env::temp_dir().join(name))?)
 }
 
-/// Identité d'un fichier sur le disque : un autre écrivain la change.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    ino: u64,
-}
-
-pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
-    let m = std::fs::metadata(path).ok()?;
-    #[cfg(unix)]
-    let ino = std::os::unix::fs::MetadataExt::ino(&m);
-    #[cfg(not(unix))]
-    let ino = 0;
-    Some(Stamp { len: m.len(), modified: m.modified().ok(), ino })
-}
-
-/// Lit un document, et l'identité de son fichier D'ABORD : dans l'autre
-/// ordre, un enregistrement venu entre les deux passerait pour lu, et le
-/// suivant d'Atelier l'effacerait.
-pub(crate) fn read_stamped(path: &Path) -> Result<(Arc<Vec<u8>>, Option<Stamp>)> {
-    let seen = stamp(path);
-    Ok((Arc::new(std::fs::read(path)?), seen))
-}
-
-/// Le document qu'une écriture remplace, tel qu'on l'a lu.
-#[derive(Clone, Copy)]
-pub(crate) struct Seen<'a> {
-    pub bytes: &'a Arc<Vec<u8>>,
-    pub rev: &'a str,
-    pub stamp: &'a Option<Stamp>,
-}
-
-impl Seen<'_> {
-    /// Met `bytes` à sa place, et rend l'identité du fichier écrit. Si un
-    /// autre programme l'a enregistré depuis (Word, un script, une
-    /// synchronisation), rien n'est remplacé : c'est un conflit.
-    pub(crate) fn replace(&self, path: &Path, bytes: &[u8]) -> Result<Option<Stamp>> {
-        put(path, bytes, true, || stamp(path) == *self.stamp || std::fs::read(path).is_ok_and(|b| revision_of(&b) == self.rev))
-    }
-}
-
-/// Écrit à côté, force l'écriture sur le disque, recopie droits et
-/// attributs étendus (étiquettes du Finder…) de l'original, puis remplace
-/// d'un seul geste : après une coupure, on retrouve l'ancien fichier ou le
-/// nouveau, jamais un fichier vide ou à moitié écrit.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_as(path, bytes, true)
-}
-
-/// `durable = false` : même remplacement d'un seul geste, sans forcer le
-/// disque (copies de l'historique qui doublent un fichier déjà forcé).
-pub(crate) fn write_atomic_as(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
-    put(path, bytes, durable, || true).map(drop)
-}
-
-/// Le geste de [`write_atomic`]. `unchanged` est demandé une fois tout sur le
-/// disque, juste avant de remplacer : contrôler puis écrire un document prend
-/// assez de temps pour qu'un autre l'enregistre. L'identité rendue est relevée
-/// avant le renommage, qui la garde : après, ce serait parfois celle d'un
-/// enregistrement venu aussitôt, pris alors pour le nôtre.
-///
-/// Un seul `sync_all` par écriture forcée : sur macOS c'est un
-/// `F_FULLFSYNC` (le cache du disque entier), et APFS valide le renommage
-/// dans une transaction : une coupure rend l'ancien fichier ou le nouveau.
-/// Ailleurs, le dossier est aussi forcé (un `fsync` y est bon marché).
-fn put(path: &Path, bytes: &[u8], durable: bool, unchanged: impl FnOnce() -> bool) -> Result<Option<Stamp>> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("document.docx");
-    let tmp = dir.join(format!(".{name}.atelier-tmp"));
-    let result = (|| -> Result<Option<Stamp>> {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        if durable {
-            f.sync_all()?;
-        }
-        drop(f);
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
-            copy_xattrs(path, &tmp);
-        }
-        let own = stamp(&tmp);
-        if !unchanged() {
-            return err(CONFLICT);
-        }
-        std::fs::rename(&tmp, path)?;
-        // Le renommage lui-même doit survivre à une coupure.
-        #[cfg(all(unix, not(target_vendor = "apple")))]
-        if durable && let Ok(d) = std::fs::File::open(dir) {
-            let _ = d.sync_all();
-        }
-        Ok(own)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
+mod atomic;
+pub(crate) use atomic::{Seen, Stamp, read_stamped, stamp, write_atomic, write_atomic_as};
 
 /// Force un fichier vers le disque à petit prix (journaux, parties d'un état).
 /// Sur macOS, `fsync` simple (le contenu part vers le disque ; survit à
@@ -860,21 +763,6 @@ pub(crate) fn sync_light(f: &std::fs::File) -> std::io::Result<()> {
     #[cfg(not(target_vendor = "apple"))]
     f.sync_data()
 }
-
-/// Recopie les attributs étendus (étiquettes et commentaires du Finder,
-/// provenance) : un fichier neuf les perdrait au renommage.
-#[cfg(unix)]
-fn copy_xattrs(from: &Path, to: &Path) {
-    let Ok(names) = xattr::list(from) else { return };
-    for name in names {
-        if let Ok(Some(value)) = xattr::get(from, &name) {
-            let _ = xattr::set(to, &name, &value);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn copy_xattrs(_: &Path, _: &Path) {}
 
 /// `word/document.xml` → `word/_rels/document.xml.rels`.
 pub(crate) fn rels_of(part: &str) -> String {

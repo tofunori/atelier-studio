@@ -536,7 +536,12 @@ impl Session {
         let written = match write_states(&self.path, self.seen(), &self.pending) {
             // Un autre l'a enregistré pendant le contrôle : son fichier reste,
             // et la séance le relit.
-            Err(e) if e.is_conflict() => return self.sync_locked().map(drop),
+            Err(e) if e.is_conflict() => {
+                // L'écriture a comparé les octets. Même si les dates sont
+                // restées identiques, la relecture doit aller jusqu'au bout.
+                self.stamp = None;
+                return self.sync_locked().map(drop);
+            }
             written => written?,
         };
         let n = self.pending.len();
@@ -631,7 +636,7 @@ impl Session {
 
     /// Le fichier, tel que la séance l'a lu ou écrit.
     fn seen(&self) -> Seen<'_> {
-        Seen { bytes: &self.disk, rev: &self.disk_rev, stamp: &self.stamp }
+        Seen { bytes: &self.disk, rev: &self.disk_rev }
     }
 
     /// Révision du fichier, une fois les retouches en attente écrites.
@@ -700,7 +705,7 @@ pub fn settle(path: &Path) -> Result<()> {
     }
     let Some((entries, partial)) = read_journal(path)? else { return Ok(()) };
     let ops: Vec<&Entry> = entries.iter().filter(|e| matches!(e, Entry::Op { .. })).collect();
-    let (bytes, st) = read_stamped(path)?;
+    let bytes = Arc::new(std::fs::read(path)?);
     let rev = revision_of(&bytes);
     let base = entries.iter().find_map(|e| if let Entry::Base { rev, .. } = e { Some(rev.clone()) } else { None });
     let flushed = matches!(entries.last(), Some(Entry::Flush { rev: r }) if *r == rev);
@@ -740,7 +745,7 @@ pub fn settle(path: &Path) -> Result<()> {
         archive_journal(path)?;
         eprintln!("atelier-docx : journal partiellement rejoué pour {}, copie intégrale conservée", path.display());
     }
-    match write_states(path, Seen { bytes: &bytes, rev: &rev, stamp: &st }, &states) {
+    match write_states(path, Seen { bytes: &bytes, rev: &rev }, &states) {
         Ok(Some(_)) => Ok(()),
         Err(e) if !e.is_conflict() => Err(e),
         // Aucun état ne passe, ou un autre vient d'enregistrer le document.

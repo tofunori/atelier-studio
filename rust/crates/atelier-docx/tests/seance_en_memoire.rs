@@ -671,3 +671,21 @@ fn une_reprise_par_un_autre_panneau_ne_masque_pas_un_remplacement_externe() {
     b.flush().unwrap();
     assert!(disk_text(&path)[1].starts_with("Neige "));
 }
+
+#[test]
+fn annuler_sans_seance_ne_passe_pas_devant_une_frappe_confirmee_ailleurs() {
+    let (_dir, path) = temp_doc(&build("christophe"));
+    let mut a = Session::open(&path).unwrap();
+    let op = |word| json!({"op":"insert","paragraph":"p1","at":0,"with":word});
+    a.apply(None, &op("Glace "), false, &sig("A")).unwrap();
+    a.flush().unwrap();
+    let first = a.disk_revision().to_owned();
+    a.apply(None, &op("Neige "), false, &sig("A")).unwrap();
+    let error = history::undo(&path, &first, false).unwrap_err();
+    assert!(error.is_conflict());
+    assert!(disk_text(&path)[1].starts_with("Neige Glace "));
+    a.flush().unwrap();
+    assert_eq!(a.pending_error(), None);
+    assert_eq!(a.pending(), 0);
+    assert_eq!(mem_text(&a), disk_text(&path));
+}
