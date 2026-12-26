@@ -13,6 +13,8 @@ export default defineConfig({
   use: {trace: 'retain-on-failure'},
   projects: [
     {name: 'webkit-standalone-editors', testMatch: /standalone_editors\.spec\.ts/, use: {browserName: 'webkit'}},
+    // Garder le parcours clavier CSV sous WebKit sans remplacer le moteur du projet Chromium.
+    {name: 'webkit-csv', testMatch: /editor_ui\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-subagents', testMatch: /subagent_ui\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-pdf-refresh', testMatch: /latex_(pdf_(refresh|sync|selection)|reading_rest)\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-chat-notice', testMatch: /chat_notice\.spec\.ts/, use: {browserName: 'webkit'}},
@@ -40,7 +42,7 @@ export default defineConfig({
     {
       name: 'webkit-reading',
       // cite_from_library : une page cachée y garde sa taille, à l'inverse de Chromium.
-      testMatch: /(cite_from_library|pdf_(reading|toolbar|performance|interaction|zotero|links|back|find|reference|outline|zoom|selection|menus|undo|live_annots|pen|resize|fluid))\.spec\.ts/,
+      testMatch: /(cite_from_library|pdf_(reading|toolbar|performance|interaction|zotero|links|back|find|reference|outline|zoom|selection|menus|undo|live_annots|annot_retry|library_stale|pane|coding|pen|resize|fluid))\.spec\.ts/,
       use: {browserName: 'webkit'},
     },
     {

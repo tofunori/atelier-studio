@@ -2,7 +2,6 @@ import {test, expect, type Page} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 
-test.use({browserName:'webkit'});
 const assets = new URL('../../assets/', import.meta.url);
 const html = await readFile(new URL('code_editor.html', assets), 'utf8');
 const css = (await Promise.all(['studio_bar.css','code_editor.css','csv_table.css'].map(file => readFile(new URL(file, assets),'utf8')))).join('\n').replace(/@import[^;]+;/g,'');
