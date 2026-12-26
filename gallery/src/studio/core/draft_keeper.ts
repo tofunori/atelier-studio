@@ -111,8 +111,12 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   };
 
   const payload = (): string => {
-    const base = options.getBase();
-    return JSON.stringify({path, text: options.getText(), base: base.text,
+    const base = options.getBase(), text = options.getText();
+    // Annulation pendant l’écriture du fichier. Après une interruption avant
+    // l’accusé, une fusion avec l’ancienne base identique au texte conclurait
+    // à tort que le tampon n’a pas changé. Garder la révision pour le conflit.
+    const reverting = options.pendingWrite?.() && text === base.text;
+    return JSON.stringify({path, text, base: reverting ? null : base.text,
       baseMtime: base.mtime, baseRevision: base.revision, revision});
   };
 

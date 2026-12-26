@@ -117,19 +117,29 @@ for (const [asset, file, initial] of [
   });
 }
 
-for (const [asset, file] of [
-  ['latex_studio.html', 'main.tex'],
-  ['code_editor.html', 'sample.py'],
-  ['md_viewer.html', 'note.md'],
+for (const [asset, file, interrupted] of [
+  ['latex_studio.html', 'main.tex', false],
+  ['code_editor.html', 'sample.py', false],
+  ['md_viewer.html', 'note.md', false],
+  ['md_studio.html', 'note.md', false],
+  ['latex_studio.html', 'main.tex', true],
+  ['code_editor.html', 'sample.py', true],
+  ['md_viewer.html', 'note.md', true],
+  ['md_studio.html', 'note.md', true],
 ] as const) {
-  test(`${asset}: une annulation pendant la sauvegarde survit au rechargement`, async ({page}) => {
-    const initial = 'Alpha\n';
-    await withProject({[file]: initial}, async ({root, port, url}) => {
+  const when = interrupted ? 'avant l’accusé' : 'après l’accusé';
+  test(`${asset}: une annulation pendant la sauvegarde survit au rechargement ${when}`, async ({page}) => {
+    const initial = 'Alpha\n\nBeta';
+    const disk = '\uFEFF' + initial.replaceAll('\n', '\r\n');
+    const rich = asset === 'md_studio.html';
+    await withProject({[file]: disk}, async ({root, port, url}) => {
       const target = path.join(root, file);
+      const text = () => rich
+        ? page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown())
+        : buffer(page);
       const edit = async () => {
         if (asset === 'md_viewer.html') await page.locator('#mEdit').click();
-        await expect(page.locator('.cm-content')).toBeVisible();
-        await expect.poll(() => buffer(page)).toBe(initial);
+        await expect.poll(text).toBe(initial);
       };
       await page.goto(url(asset, file, '&engine=cm6'));
       await edit();
@@ -139,20 +149,40 @@ for (const [asset, file] of [
         const response = await route.fetch();
         await held;
         await route.fulfill({response});
-      });
+      }, {times: 1});
       try {
-        await typeAtEnd(page, 'X');
+        if (rich) {
+          await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+          await page.keyboard.press('ControlOrMeta+End');
+          await page.keyboard.type('X');
+        } else await typeAtEnd(page, 'X');
         await page.keyboard.press(SAVE);
-        await expect.poll(() => readFileSync(target, 'utf8')).toBe(initial + 'X');
+        await expect.poll(() => readFileSync(target, 'utf8')).toBe(disk + 'X');
         await page.keyboard.press('ControlOrMeta+z');
-        await expect.poll(() => buffer(page)).toBe(initial);
-        // Le premier brouillon est déjà écrit quand l'accusé arrive.
-        await expect.poll(() => serverDraft(port, target)).toMatchObject({base: initial, text: initial});
+        await expect.poll(text).toBe(initial);
+        // Le serveur a reçu le brouillon, mais l'accusé du fichier tarde.
+        await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(initial);
+        if (interrupted) {
+          const journal = asset === 'latex_studio.html' || asset === 'code_editor.html'
+            ? page.waitForResponse(r => r.url().includes('/githead')) : null;
+          await page.reload();
+          await journal;
+        }
       } finally { release(); }
-      await expect.poll(() => serverDraft(port, target)).toMatchObject({base: initial + 'X', text: initial});
-      await page.reload();
+      if (!interrupted) {
+        await expect.poll(() => serverDraft(port, target)).toMatchObject({base: initial + 'X', text: initial});
+        await page.reload();
+      }
       await edit();
-      expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+      expect(readFileSync(target, 'utf8')).toBe(disk + 'X');
+      if (interrupted) await expect(page.locator('#state')).toContainText(/conflit/i);
+      else {
+        const saved = page.waitForResponse(r => r.url().endsWith('/codesave'));
+        await page.keyboard.press(SAVE);
+        expect((await saved).ok()).toBe(true);
+        await expect.poll(() => serverDraft(port, target)).toBeNull();
+        expect(readFileSync(target, 'utf8')).toBe(disk);
+      }
     });
   });
 }

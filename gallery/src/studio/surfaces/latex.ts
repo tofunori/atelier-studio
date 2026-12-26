@@ -1117,6 +1117,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     factory: dependencies.diffFactory,
     getEditor: () => editor,
     getSaved: () => opened ? session?.state.baseline ?? null : null,
+    isDirty: () => Boolean(session?.state.dirty),
     path,
     notify: (message) => {
       if (message.startsWith("Historique récupéré")) showStickyNotice("err", message);

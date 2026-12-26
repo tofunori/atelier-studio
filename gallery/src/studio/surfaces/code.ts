@@ -241,6 +241,7 @@ export function bootstrapCodeSurface(dependencies: CodeSurfaceDependencies): Cod
     factory: dependencies.diffFactory,
     getEditor: () => editor,
     getSaved: () => opened ? session?.state.baseline ?? null : null,
+    isDirty: () => Boolean(session?.state.dirty),
     path,
     notify: (message) => setState("saved", message),
     restoreText: async (text) => {

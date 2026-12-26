@@ -473,7 +473,10 @@ test("annuler pendant une sauvegarde renouvelle la base du brouillon déjà conf
   keeper.noteChange();
   h.runTimers();
   await h.settle();
-  assert.equal(bodies(h.requests)[0].base, "avant");
+  const provisional = bodies(h.requests)[0];
+  assert.deepEqual(provisional, {
+    path: "a.tex", text: "avant", base: null, baseMtime: 1, baseRevision: "r1", revision: "",
+  });
   land();
   assert.equal(await save, true);
   assert.equal(session.state.dirty, true);
@@ -485,8 +488,13 @@ test("annuler pendant une sauvegarde renouvelle la base du brouillon déjà conf
   assert.equal(h.posted.length, 1, "pas de faux passage au propre");
   const restored = createDocumentSession({
     read: async () => disk, write: async () => { throw new Error("écriture inattendue"); },
+    merge: (base: string, local: string, remote: string) => local === base ? remote : null,
     applyText: (next: string) => { text = next; }, getText: () => text,
   });
+  await restored.load();
+  assert.equal(restored.adoptDraft(provisional), "conflict", "l’annulation survit même à un arrêt avant l’accusé");
+  assert.equal(text, "avant");
+  assert.equal(restored.state.revision, "r1");
   await restored.load();
   assert.equal(restored.adoptDraft(bodies(h.requests)[1]), "restored");
   assert.equal(text, "avant");
@@ -525,4 +533,24 @@ test("la confirmation hôte attend aussi la sauvegarde suivante en file", async 
   assert.deepEqual(bodies(h.requests).map(r => r.base), ["3"]);
   keeper.baseChanged();
   assert.equal(h.posted.at(-1).type, "atelier-draft-invalidated");
+});
+
+test("une sauvegarde tardive ne rétablit pas un brouillon volontairement abandonné", async () => {
+  const h = harness();
+  let pending: Promise<void> | null = new Promise(() => {});
+  const keeper = createDraftKeeper({
+    path: "a.tex", window: h.win, getText: () => "avant",
+    getBase: () => ({text: "avant", mtime: 1, revision: "r1"}),
+    isDirty: () => true, fetchImpl: h.fetchImpl, pendingWrite: () => pending,
+  });
+  keeper.setDirty(true);
+  h.runTimers();
+  await h.settle();
+  assert.equal((await keeper.discard()).ok, true);
+  pending = null;
+  keeper.baseChanged();
+  h.runTimers();
+  await h.settle();
+  h.fire("pagehide");
+  assert.deepEqual(bodies(h.requests).map(body => body.clear ?? false), [false, true]);
 });

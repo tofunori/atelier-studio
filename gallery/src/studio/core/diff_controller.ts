@@ -33,6 +33,7 @@ export interface StudioDiffFactoryOptions {
   /** Texte du fichier sur le disque ; `null` tant qu'il n'est pas lu. Le tampon
    *  peut porter un brouillon pas encore enregistré. */
   getSaved?(): string | null;
+  isDirty?(): boolean;
   /** Marques du diff en termes de source, pour les vues sans éditeur. */
   /** `at` : place de la marque dans `text`, le texte comparé. */
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
@@ -57,6 +58,7 @@ export interface StudioDiffControllerOptions {
   notify(message: string): void;
   restoreText(text: string): Promise<boolean>;
   getSaved?(): string | null;
+  isDirty?(): boolean;
   /** `at` : place de la marque dans `text`, le texte comparé. */
   onMarks?(marks: ReadonlyArray<{kind: string; line: number; at: number; text: string}>, text: string): void;
   onNavigate?(line: number, index: number, total: number): boolean;
@@ -105,6 +107,7 @@ export function createStudioDiffController(options: StudioDiffControllerOptions)
     restoreText: options.restoreText,
     createJournal: () => new VersionJournal(),
     getSaved: options.getSaved,
+    isDirty: options.isDirty,
     onMarks: options.onMarks,
     onNavigate: options.onNavigate,
     onShow: options.onShow,
