@@ -6522,18 +6522,24 @@
     }
     return esc(display ? `\\[${latex}\\]` : `\\(${latex}\\)`);
   }
+  /** Les bornes de la sélection comptent les points de code. On peut
+   *  découper le texte directement tant qu'il ne contient pas de paire UTF-16. */
+  const selectionChars = (text: string) => surrogatePair.test(text) ? Array.from(text) : text;
+  const selectionSlice = (chars: string | string[], start: number, end: number) =>
+    typeof chars === "string" ? chars.slice(start, end) : chars.slice(start, end).join("");
   /** Le passage [s0, e0) d'un paragraphe en HTML. */
   function paraHtml(idx: number, s0 = 0, e0 = Infinity): string {
     let off = 0;
     let html = "";
     for (const g of virtualSegments(idx)) {
       if (g.rev === "del" || g.rev === "moveFrom") continue;
-      const chars = Array.from(g.text);
+      if (off >= e0) break;
+      const chars = selectionChars(g.text);
       const s = Math.max(s0, off), e = Math.min(e0, off + chars.length);
       if (e > s) {
         if (g.latex !== undefined) html += eqHtml(g.latex, !!g.display);
         else {
-          let t = esc(chars.slice(s - off, e - off).join(""));
+          let t = esc(selectionSlice(chars, s - off, e - off));
           if (g.sub) t = `<sub>${t}</sub>`;
           if (g.sup) t = `<sup>${t}</sup>`;
           if (g.strike) t = `<s>${t}</s>`;
@@ -6558,7 +6564,10 @@
   paper.addEventListener("drop", (e) => e.preventDefault());
 
   const selectionText = (sel: Sel): string => TableUi.text(sel)
-    ?? [...spansOf(sel)].map((x) => Array.from(virtualText(x.idx)).slice(x.s, x.e).join("")).join("\n");
+    ?? [...spansOf(sel)].map(({ idx, s, e }) => {
+      const text = virtualText(idx);
+      return !s && e >= text.length ? text : selectionSlice(selectionChars(text), s, e);
+    }).join("\n");
 
   async function undo(redo: boolean) {
     Toc.forget();
@@ -8065,7 +8074,7 @@
       { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
       { label: "", sep: true },
       { label: "Citation Zotero…", icon: ic("quote", 14), key: "⇧⌘C", disabled: off, run: () => openCite(null) },
-      { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: () => void insertBibliography() },
+      { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: insertBibliography },
       { label: "Table des matières", icon: ic("toc", 14), disabled: off || note || cell, run: () => insertToc("contents") },
       { label: "Liste des figures", disabled: off || note || cell, run: () => insertToc("figure") },
       { label: "Liste des tableaux", disabled: off || note || cell, run: () => insertToc("table") },
@@ -11624,6 +11633,7 @@
   }
   function addPick(it: ZItem) {
     if (!picks.some((p) => p.key === it.key)) picks.push({ key: it.key, label: zLabel(it) });
+    if (citePop.inert) return; // La validation en cours reprend les références.
     citeQ.value = "";
     pickOn = -1;
     renderPills();
@@ -11661,7 +11671,7 @@
   }
   /** Ouvre la palette : au curseur (`el` absent) ou sur une citation. */
   async function openCite(el: HTMLElement | null) {
-    if (!model || locked()) return;
+    if (!model || locked() || citePop.inert) return;
     closeMenu();
     hideBubble();
     let at: { idx: number; off: number } | null = null;
@@ -11718,6 +11728,7 @@
     const t = citeAt;
     if (!t) return;
     citeAt = null;
+    citePop.inert = false;
     citePop.classList.remove("show");
     for (const o of Array.from(paper.querySelectorAll(".chip.cite.on"))) o.classList.remove("on");
     if (back) { paper.focus({ preventScroll: true }); setCaret({ idx: t.idx, off: t.off }); }
@@ -11725,13 +11736,37 @@
   const pickOps = () => picks.map(({ label: _l, ...rest }) => rest);
   function submitCite(remove = false) {
     const t = citeAt;
-    if (!t?.ready || !model || (remove ? !t.citation : !picks.length)) return;
-    const items = remove ? [] : pickOps();
-    // La page a le clavier avant le geste : la suite s'écrira après la citation.
-    closeCite(true);
+    if (!t?.ready || !model || citePop.inert) return;
+    const pending = remove ? null : citePending;
+    if (remove ? !t.citation : !pending && !picks.length) return;
+    // Entrée puis ⌘Entrée avant le retour de Zotero : la page reprend
+    // aussitôt le clavier. Échap peut encore annuler cette validation.
+    let items = remove ? [] : pickOps();
+    if (pending) {
+      citePop.inert = true;
+      citeList.textContent = "Recherche en cours… Échap pour annuler.";
+      backToText({ a: t, b: t });
+    } else closeCite(true);
     structural(async () => {
-      if (t.citation) {
-        const ok = await sendOp({ op: "edit_citation", citation: t.citation, items } as Op, () => ({ a: { idx: t.idx, off: t.off }, b: { idx: t.idx, off: t.off } }));
+      if (pending) {
+        const added = await pending;
+        if (citeAt !== t) return;
+        if (!added) {
+          failures++;
+          citePop.inert = false;
+          if (observe() || backlog.length) closeCite(false);
+          else citeQ.focus();
+          status("Référence introuvable. La citation reste inchangée.", true);
+          return;
+        }
+        items = pickOps();
+        closeCite(false);
+      }
+      const citation = t.citation;
+      if (citation) {
+        const ok = await sendOp({ op: "edit_citation", citation, items } as Op, (m) => remove
+          ? { a: { idx: t.idx, off: t.off }, b: { idx: t.idx, off: t.off } }
+          : afterCite(m, t.idx, citation));
         if (ok) status(remove ? "Citation retirée" : "Citation mise à jour");
         return;
       }
@@ -11759,15 +11794,20 @@
       return { a: { idx: at.idx, off: end }, b: { idx: at.idx, off: end } };
     });
   }
-  async function insertBibliography() {
+  function insertBibliography() {
     const sel = readSel();
     if (!sel || !model) return;
-    const info = citeInfo || await loadCiteInfo();
-    if (info && !info.citations.length) { status("Aucune citation Zotero dans le document : la bibliographie viendrait vide.", true); }
-    const at = sel.b;
+    const was = model.paragraphs;
     structural(async () => {
-      const ok = await sendOp({ op: "insert_bibliography", after: ref(at.idx) } as Op, () => null);
-      if (ok) status("Bibliographie Zotero posée (hors suivi : Zotero la refait)");
+      // Le moteur compte les entrées au moment de l'insertion. Une lecture
+      // préalable laisserait passer une fermeture ou une annulation.
+      const at = selFrom(was, model!.paragraphs, sel).b;
+      let empty = false;
+      const ok = await sendOp({ op: "insert_bibliography", after: ref(at.idx) } as Op, (_m, result) => {
+        empty = result?.entries === 0;
+        return null;
+      });
+      if (ok) status(empty ? "Bibliographie vide. Ajoute une citation Zotero puis actualise-la." : "Bibliographie Zotero posée (hors suivi : Zotero la refait)", empty);
     });
   }
   // ---- citer depuis la Bibliothèque de l'app ----
@@ -11790,8 +11830,13 @@
     return end < 0 ? null : { a: { idx, off: end }, b: { idx, off: end } };
   }
   /** L'onglet peut être derrière la Bibliothèque : une page sans taille ne se met pas en pages. */
-  const whenShown = () => new Promise<void>((done) => {
-    const watch = new ResizeObserver(() => { if (scroller.clientHeight) { watch.disconnect(); requestAnimationFrame(() => done()); } });
+  const whenShown = (limit = 0) => new Promise<void>((done) => {
+    let frame = 0, timer = 0;
+    const finish = () => { watch.disconnect(); clearTimeout(timer); cancelAnimationFrame(frame); done(); };
+    const watch = new ResizeObserver(() => { if (scroller.clientHeight) { watch.disconnect(); frame = requestAnimationFrame(finish); } });
+    // Si l'onglet est resté caché, le geste accepté doit quand même partir
+    // avant sa fermeture. Seul le renvoi visuel attend sans limite.
+    if (limit) timer = window.setTimeout(finish, limit);
     watch.observe(scroller);
   });
   function flashCite(chip: Element | null) {
@@ -11800,26 +11845,36 @@
     chip.classList.add("on");
     setTimeout(() => chip.classList.remove("on"), 2000);
   }
-  async function citeHere(at: Pos, keys: string[]) {
-    await whenShown();
-    const near = citeAround(at);
-    const there = near ? (await loadCiteInfo())?.citations.find((c) => c.citation === near.id) : null;
-    if (near && !there?.items?.length) {
-      status("Références indisponibles. La citation reste inchangée.", true);
-      return;
-    }
-    const known = there?.items || [];
-    const items = keys.filter((key) => !known.some((it) => it.key === key.split("/").pop())).map((key) => ({ key }));
-    const after = near?.at || at;
-    backToText({ a: after, b: after });
+  function citeHere(at: Pos, keys: string[]) {
+    // L'accusé à la Bibliothèque active l'onglet. Dès ce moment, la fermeture
+    // et les gestes suivants doivent attendre la citation, lecture comprise.
+    const was = model!.paragraphs;
     structural(async () => {
+      await whenShown(1000);
+      const pos = selFrom(was, model!.paragraphs, { a: at, b: at }).a;
+      const near = citeAround(pos);
+      const after = near?.at || pos;
+      if (scroller.clientHeight && !observe() && !backlog.some((t) => t.at)) {
+        backToText({ a: after, b: after });
+        stay();
+      }
+      const there = near ? (await loadCiteInfo())?.citations.find((c) => c.citation === near.id) : null;
+      if (near && !there?.items?.length) {
+        failures++;
+        status("Références indisponibles. La citation reste inchangée.", true);
+        return;
+      }
+      const known = there?.items || [];
+      const items = keys.filter((key) => !known.some((it) => it.key === key.split("/").pop())).map((key) => ({ key }));
       const ok = !items.length || (near && there
-        ? await sendOp({ op: "edit_citation", citation: near.id, items: [...known, ...items] } as Op, (m) => afterCite(m, at.idx, near.id))
-        : await poseCite(at, items));
+        ? await sendOp({ op: "edit_citation", citation: near.id, items: [...known, ...items] } as Op, (m) => afterCite(m, pos.idx, near.id))
+        : await poseCite(pos, items));
       if (!ok) return;
-      const now = readSel();
-      const id = near?.id || (now && citeAround(now.a)?.id);
-      flashCite(id ? paper.querySelector(`.chip.cite[data-cite="${CSS.escape(id)}"]`) : null);
+      if (scroller.clientHeight && !observe() && !backlog.some((t) => t.at)) {
+        const now = readSel();
+        const id = near?.id || (now && citeAround(now.a)?.id);
+        flashCite(id ? paper.querySelector(`.chip.cite[data-cite="${CSS.escape(id)}"]`) : null);
+      }
       if (items.length) status("Citation Zotero insérée");
     });
   }
@@ -11829,7 +11884,7 @@
     if (d?.type === "atelier-cite" && Array.isArray(d.items)) {
       const sel = locked() ? null : heldSel();
       parent.postMessage({ type: "atelier-cite-done", nonce: LANE_NONCE, id: d.id, refused: sel ? undefined : "place" }, "*");
-      if (sel) void citeHere(sel.b, d.items);
+      if (sel) citeHere(sel.b, d.items);
     }
     // « Cité dans » : la première citation d'un article.
     if (d?.type === "atelier-cite-show" && d.citation) {
@@ -11881,6 +11936,11 @@
     invalidateSearch();
     citeTimer = window.setTimeout(search, 150);
   });
+  paper.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !citePop.inert) return;
+    e.preventDefault(); e.stopPropagation();
+    closeCite(false);
+  });
   citePop.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault(); e.stopPropagation();
@@ -11890,9 +11950,7 @@
     if (!citeAt?.ready) return;
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      const target = citeAt;
-      if (citePending) void citePending.then((added) => { if (added && target === citeAt) submitCite(); });
-      else submitCite();
+      submitCite();
       return;
     }
     if (e.target === citeQ) {
@@ -11935,7 +11993,7 @@
   });
   document.addEventListener("mousedown", (e) => {
     const t = e.target as HTMLElement;
-    if (citeAt && !t.closest("#citepal") && !t.closest(".menu") && !citeChip(t)) closeCite(false);
+    if (citeAt && !citePop.inert && !t.closest("#citepal") && !t.closest(".menu") && !citeChip(t)) closeCite(false);
   });
   // ⇧⌘C : citer au curseur, comme Ajouter/Modifier une citation de Zotero.
   document.addEventListener("keydown", (e) => {

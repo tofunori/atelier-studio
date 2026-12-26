@@ -152,6 +152,48 @@ test('docx: un manuscrit de plusieurs centaines de pages ne dessine que ce qui e
   expect(media.size).toBeLessThan(SECTIONS / 2);
 });
 
+test('docx: copier tout le manuscrit préserve le texte sans décomposer ses paragraphes en caractères', async ({page, project}) => {
+  const file = path.join(project.root, NAME);
+  const passage = '𝑥 & <🧊>';
+  const inserted = await page.request.post(project.url + '/docx/op', {data: {
+    path: file, author: 'Test', tracked: false,
+    op: {op: 'insert', paragraph: 'p0', at: 0, with: '🌊' + passage + '💧'},
+  }});
+  expect(inserted.ok()).toBe(true);
+  await open(page, project);
+  const model = await (await page.request.get(project.url + '/docx/model?path=' + encodeURIComponent(file))).json() as {paragraphs: {text: string}[]};
+  const copy = () => page.evaluate(() => {
+    const data = new DataTransfer();
+    const from = Array.from;
+    let chars = 0;
+    // Les positions du moteur sont en points de code. La copie ne doit pas
+    // allouer un tableau de caractères pour chaque paragraphe et chaque segment.
+    Array.from = function (value: unknown, ...args: unknown[]) {
+      if (typeof value === 'string') chars += value.length;
+      return Reflect.apply(from, this, [value, ...args]);
+    } as typeof Array.from;
+    try {
+      document.getElementById('paper')!.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, cancelable: true, bubbles: true}));
+    } finally { Array.from = from; }
+    return {text: data.getData('text/plain'), html: data.getData('text/html'), chars};
+  });
+  await page.evaluate(passage => {
+    const p = document.querySelector('.d-p[data-idx="0"]')!;
+    const text = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode()!;
+    const start = text.textContent!.indexOf(passage);
+    document.getElementById('paper')!.focus();
+    getSelection()!.setBaseAndExtent(text, start, text, start + passage.length);
+  }, passage);
+  const partial = await copy();
+  expect(partial.text).toBe(passage);
+  expect(partial.html).toBe('𝑥 &amp; &lt;🧊&gt;');
+  await page.keyboard.press('ControlOrMeta+a');
+  const all = await copy();
+  expect(all.text).toBe(model.paragraphs.map(p => p.text).join('\n'));
+  expect(all.html).toContain('Figure 130. Albédo moyen du bassin 130');
+  expect(all.chars).toBeLessThan(all.text.length / 10);
+});
+
 test('docx: dans un long manuscrit, une frappe ou une Entrée ne redessinent que leur passage', async ({page, project}) => {
   await open(page, project);
   const pages = await sheets(page);
