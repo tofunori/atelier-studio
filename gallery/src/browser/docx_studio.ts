@@ -450,11 +450,11 @@
   relay.port1.onmessage = () => relayed.shift()?.();
   const freshTask = () => new Promise<void>((go) => { relayed.push(go); relay.port2.postMessage(0); });
   /** `dry`, dans une retouche : la base dit ce qu'elle donnerait, sans la faire. */
-  async function api(url: string, body?: unknown, current?: () => boolean): Promise<any> {
+  async function api(url: string, body?: unknown, current?: () => boolean, signal?: AbortSignal): Promise<any> {
     if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body as object), delta: true } : body;
-    const [res, data]: [Response, any] = await fetch(url, sent === undefined ? undefined : {
+    const [res, data]: [Response, any] = await fetch(url, sent === undefined ? {signal} : {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sent),
     }).then(async (r): Promise<[Response, any]> => [r, await r.json().catch(() => null /* corps vide */)])
       .finally(async () => { await freshTask(); await letterDone(); });
@@ -14550,18 +14550,40 @@
       if (Date.now() - since > ASK_TIMEOUT_MS) { asking.delete(id); renderCards(); status("Aucun brouillon reçu : voir la réponse dans le chat", true); }
     }
   }
+  // Une seule lecture en vol, même si le disque met plus de 1,5 s à
+  // répondre. Aucun réveil périodique dans un onglet masqué. Les écritures
+  // et les demandes de fermeture ont leur propre file et restent actives.
+  let pollTimer: number | undefined;
+  let reading: AbortController | null = null;
+  function schedulePoll(delay = POLL_MS) {
+    if (!model || document.hidden || reading || pollTimer !== undefined) return;
+    pollTimer = window.setTimeout(() => {
+      pollTimer = undefined;
+      void poll().finally(() => schedulePoll());
+    }, delay);
+  }
+  function pausePoll() {
+    clearTimeout(pollTimer);
+    pollTimer = undefined;
+    reading?.abort();
+    reading = null;
+  }
   async function poll() {
     // Une équation en composition suit sa phrase lors de la relecture.
     // Elle empêche la fermeture et l’acquittement du document, pas la
     // réception d’une modification concurrente du reste de la page.
-    if (document.hidden || !model || hasPendingOps() || stretch) return;
+    if (document.hidden || !model || reading || hasPendingOps() || stretch) return;
+    const read = new AbortController();
+    reading = read;
+    const timeout = window.setTimeout(() => read.abort(), 30_000);
     try {
       // Une retouche peut commencer et finir pendant la lecture. Même si
       // la file est à nouveau vide, le document d’alors ne fait plus foi.
       const here = () => (peek ? peek.next ?? peek.live : model!);
       const turn = generation, seen = here(), warning = saveWarning;
-      const current = () => turn === generation && here() === seen && warning === saveWarning && !hasPendingOps();
-      const s = await api(`/docx/stat?path=${enc(PATH)}`);
+      const current = () => !read.signal.aborted && !document.hidden
+        && turn === generation && here() === seen && warning === saveWarning && !hasPendingOps();
+      const s = await api(`/docx/stat?path=${enc(PATH)}`, undefined, current, read.signal);
       if (!current()) return;
       if (!peek) pollCards(s);
       if (typeof s.saveError === "string" && s.saveError && s.saveError !== saveWarning) {
@@ -14583,13 +14605,17 @@
       // En séance, le serveur donne sa révision : le fichier réécrit d'un
       // coup (nouvelle date) n'est pas un document changé.
       if ((typeof s.revision === "string" ? s.revision === here().revision : s.mtime === here().mtime) && s.openInWord === here().openInWord) return;
-      const fresh: Model | null = await api(`/docx/model?path=${enc(PATH)}`, undefined, current);
+      const fresh: Model | null = await api(`/docx/model?path=${enc(PATH)}`, undefined, current, read.signal);
       if (!fresh || !current()) return;
       const now = here();
       if (fresh.revision === now.revision) { now.mtime = fresh.mtime; now.openInWord = fresh.openInWord; if (!peek) notice.classList.toggle("show", fresh.openInWord); return; }
       applyModel(fresh, "keep", true);
       if (!peek && !saveWarning) status("Document relu : modifié par l'agent ou par Word");
     } catch { /* fichier momentanément remplacé : on réessaie */ }
+    finally {
+      clearTimeout(timeout);
+      if (reading === read) reading = null;
+    }
   }
 
   // ------------------------------------------------------------- départ
@@ -14633,7 +14659,7 @@
       if (Number.isInteger(goto) && goto >= 0) revealPara(goto);
       live?.schedule();
       status("Enregistré dans le .docx");
-      setInterval(poll, POLL_MS);
+      schedulePoll();
     } catch (e: any) {
       paper.innerHTML = `<div class="loading">Ce document ne s'ouvre pas ici : ${esc(e.message || String(e))}</div>`;
     }
@@ -14727,10 +14753,17 @@
     event.returnValue = "";
   });
   window.addEventListener("pagehide", (event) => {
+    pausePoll();
     if (event.persisted) void ship().then(flushSession);
     else { flushOnExit(); flushSession(); }
   });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) { void ship().then(flushSession); } });
+  window.addEventListener("pageshow", (event) => { if (event.persisted) schedulePoll(0); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      pausePoll();
+      void ship().then(flushSession);
+    } else schedulePoll(0);
+  });
   window.addEventListener("blur", flushSession);
   boot();
 })();

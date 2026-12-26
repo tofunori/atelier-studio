@@ -41,6 +41,9 @@ const test = base.extend<{word: Word}>({
       const text = async () => (await (await page.request.get(`${url}/docx/model?path=${encodeURIComponent(doc)}`)).json()).paragraphs[0].text;
       await use({frame, doc, url, text});
     } finally {
+      // Une sonde peut encore attendre route.fetch() au dernier contrôle.
+      // Laisser finir sa lecture avant de couper le serveur du scénario.
+      await page.unrouteAll({behavior: 'wait'});
       await stopGalleryServer(server);
       await removeTempRoot(dir);
     }
@@ -251,6 +254,48 @@ test('docx: un collage refusé garde ses lignes et empêche la fermeture silenci
   await check(page, 'collage', false);
   await expect(word.frame.getByLabel('Texte à récupérer')).toHaveValue(text);
   expect(await word.text()).toBe('Bassin 1');
+});
+
+test('docx: les lectures ne se chevauchent pas et reprennent au retour de l’onglet', async ({page, word}) => {
+  const visible = async (show: boolean) => {
+    await page.locator('#word').evaluate((el, visible) => {
+      el.style.display = visible ? 'block' : 'none';
+      (el as HTMLIFrameElement).contentWindow!.postMessage({type: 'atelier-tab-visibility', visible}, location.origin);
+    }, show);
+    await expect.poll(() => word.frame.evaluate(() => document.hidden)).toBe(!show);
+  };
+  await visible(false);
+  await word.frame.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = (url, init) => {
+      if (!String(url).startsWith('/docx/stat?')) return original(url, init);
+      const data = document.body.dataset;
+      data.polls = String(Number(data.polls ?? 0) + 1);
+      if (data.polls !== '1') return original(url, init);
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          data.interrupted = 'true';
+          reject(new DOMException('Onglet masqué', 'AbortError'));
+        }, {once: true});
+      });
+    };
+  });
+  const body = word.frame.locator('body');
+  await visible(true);
+  await expect(body).toHaveAttribute('data-polls', '1');
+  // Une seconde échéance complète, avec la première réponse encore en attente.
+  await page.waitForTimeout(1800);
+  await expect(body).toHaveAttribute('data-polls', '1');
+  await visible(false);
+  await expect(body).toHaveAttribute('data-interrupted', 'true');
+  await page.waitForTimeout(1800);
+  await expect(body).toHaveAttribute('data-polls', '1');
+  const resumed = page.waitForResponse(r => r.url().includes('/docx/stat?'));
+  await visible(true);
+  expect((await resumed).ok()).toBe(true);
+  await expect(body).toHaveAttribute('data-polls', '2');
+  await flush(page, 'après-retour');
+  await check(page, 'après-retour', true);
 });
 
 test('docx: une relecture retardée ne remplace pas une frappe déjà enregistrée', async ({page, word}) => {
