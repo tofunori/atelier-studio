@@ -337,8 +337,9 @@ function useKbCiteSources(text: string) {
 export function StreamingText(p: { text: string; working: boolean; streamKey?: string; threadId?: string | null; position?: LivePosition }) {
   // Le texte vient du canal live du store (la liste committed ne bouge pas
   // pendant le streaming) ; `p.text` sert de repli sans store.
-  const {visible, observe} = useStreamVisibility();
-  const text = useSmoothedAnswer(p.threadId ?? null, p.text, p.working, p.streamKey, visible || !p.working, p.position);
+  const {visible, visibility, observe} = useStreamVisibility();
+  const text = useSmoothedAnswer(p.threadId ?? null, p.text, p.working, p.streamKey,
+    p.working ? visibility : "visible", p.position);
   return <StreamingMessage text={text} working={p.working} visible={visible} observe={observe} />;
 }
 
@@ -346,7 +347,7 @@ export function StreamingText(p: { text: string; working: boolean; streamKey?: s
 // avant la prochaine publication.
 const StreamingMessage = memo(function StreamingMessage({ text, working, visible, observe }: {
   text: string; working: boolean;
-} & ReturnType<typeof useStreamVisibility>) {
+} & Pick<ReturnType<typeof useStreamVisibility>, "visible" | "observe">) {
   const plugins = useMdPlugins();
   const kbCiteSources = useKbCiteSources(text);
   return (

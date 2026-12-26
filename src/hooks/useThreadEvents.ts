@@ -78,11 +78,12 @@ export function useLiveTailText(
   kind: "streaming" | "thinking_live",
   fallback: string,
   index?: number,
+  suspended = false,
 ): string {
   const store = useContext(ThreadEventStoreContext);
   const subscribe = useCallback(
-    (notify: () => void) => (store ? store.subscribeLive(threadId, notify) : noSubscription()),
-    [store, threadId],
+    (notify: () => void) => (store && !suspended ? store.subscribeLive(threadId, notify) : noSubscription()),
+    [store, threadId, suspended],
   );
   // dernier texte vivant reçu, et ce que la liste affichait à ce moment-là
   const last = useRef<{ threadId: string | null; fallback: string; text: string } | null>(null);

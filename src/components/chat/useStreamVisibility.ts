@@ -1,9 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
+export type StreamVisibility = "visible" | "offscreen" | "suspended";
+
 /** LegendList garde les dernières rangées montées même quand on relit le
  * début du fil. Une bulle hors champ n'a pas besoin d'une animation par mot. */
 export function useStreamVisibility() {
-  const [visible, setVisible] = useState(true);
+  const [visibility, setVisibility] = useState<StreamVisibility>("visible");
+  const visible = visibility === "visible";
   const message = useRef<HTMLDivElement | null>(null);
   const previous = useRef(true);
   useLayoutEffect(() => {
@@ -21,7 +24,9 @@ export function useStreamVisibility() {
     message.current = node;
     const doc = node.ownerDocument;
     let inView = true;
-    const update = () => setVisible(inView && !doc.hidden);
+    // Une fenêtre masquée n'a même pas de hauteur de fil à entretenir.
+    // La rouvrir hors champ doit réactiver les lots, sans défilement.
+    const update = () => setVisibility(doc.hidden ? "suspended" : inView ? "visible" : "offscreen");
     const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
       const latest = entries[entries.length - 1];
       if (!latest || message.current !== node) return;
@@ -39,5 +44,5 @@ export function useStreamVisibility() {
       doc.removeEventListener("visibilitychange", update);
     };
   }, []);
-  return {visible, observe};
+  return {visible, visibility, observe};
 }

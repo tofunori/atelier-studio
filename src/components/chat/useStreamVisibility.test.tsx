@@ -3,8 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useStreamVisibility } from "./useStreamVisibility";
 
 function Row() {
-  const {visible, observe} = useStreamVisibility();
-  return <div ref={observe} data-active={visible} />;
+  const {visible, observe, visibility} = useStreamVisibility();
+  return <div ref={observe} data-active={visible} data-visibility={visibility} />;
 }
 
 afterEach(() => {
@@ -35,6 +35,12 @@ it("le défilement et la fenêtre masquée suspendent la frappe indépendamment"
   expect(el).toHaveAttribute("data-active", "true");
   act(() => intersect(false));
   expect(el).toHaveAttribute("data-active", "false");
+  hidden.mockReturnValue(true);
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(el).toHaveAttribute("data-visibility", "suspended");
+  hidden.mockReturnValue(false);
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(el).toHaveAttribute("data-visibility", "offscreen");
   hidden.mockReturnValue(true);
   act(() => {
     document.dispatchEvent(new Event("visibilitychange"));

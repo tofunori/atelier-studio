@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityDisclosure, RowButton } from "../ui";
 import type { ToolAction } from '../../lib/chat/turnViewModel';
 import type { AgentEvent } from '../../lib/ws';
@@ -82,11 +82,13 @@ export function ActivityBatch({ actions, view = 'normal', bare = false, ...p }: 
 /** Le texte d'une pensée. Pendant qu'elle s'écrit, la liste ne se publie pas :
  * il se lit au canal vivant du fil, ou dans la transcription d'un sous-agent
  * (`index` négatif). */
-function useThoughtText(action: ActivityAction | undefined, threadId: string | null): string {
-  const live = action?.live;
-  const tail = useLiveTailText(live && live.index >= 0 ? threadId : null, 'thinking_live', live?.text ?? '', live?.index);
-  if (live) return collerPensee(live.before, tail).trim();
-  return action && 'detail' in action ? action.detail?.trim() ?? '' : '';
+function useThoughtText(action: ActivityAction, threadId: string | null, suspended: boolean): string {
+  const live = action.live;
+  const tail = useLiveTailText(live && live.index >= 0 ? threadId : null, 'thinking_live', live?.text ?? '', live?.index, suspended);
+  return useMemo(() => {
+    if (live) return collerPensee(live.before, tail).trim();
+    return 'detail' in action ? action.detail?.trim() ?? '' : '';
+  }, [action, live, tail]);
 }
 
 /** Le temps qu'elle a pris, collé à « Réflexion ». Rien sous une seconde, ni
@@ -102,7 +104,6 @@ function ThoughtLeaf({ action, threadId, unfolded, bare }: {
   action: ActivityAction; threadId: string | null; unfolded: boolean; bare: boolean;
 }) {
   const [opened, setOpened] = useState(unfolded || bare);
-  const text = useThoughtText(action, threadId);
   const { live } = action;
   const open = bare || opened;
   const time = thoughtTime(action.thoughtMs);
@@ -117,15 +118,17 @@ function ThoughtLeaf({ action, threadId, unfolded, bare }: {
           <Tick open={open} />
         </RowButton>
       )}
-      {open && <ThoughtBody text={text} live={live != null} />}
+      {open && <ThoughtBody action={action} threadId={threadId} />}
     </div>
   );
 }
 
 /** Le texte de la pensée, au débit où il se lit : un agent le livre par blocs. */
-function ThoughtBody({ text, live }: { text: string; live: boolean }) {
-  const {visible, observe} = useStreamVisibility();
-  const shown = useSmoothedStream(text, live, undefined, !live || visible);
+function ThoughtBody({ action, threadId }: { action: ActivityAction; threadId: string | null }) {
+  const {visible, visibility, observe} = useStreamVisibility();
+  const live = action.live != null;
+  const text = useThoughtText(action, threadId, visibility === 'suspended');
+  const shown = useSmoothedStream(text, live, undefined, live ? visibility : 'visible');
   return (
     <div className="activity-thought-body" ref={live ? observe : undefined}>
       <ThinkingProse text={shown} fade={visible && (live || shown.length < text.length)} />
@@ -137,8 +140,9 @@ function ThoughtBody({ text, live }: { text: string; live: boolean }) {
 /** La pensée qui s'écrit, sous « Réflexion » : trois lignes au plus, la fin
  * toujours visible. Ce qui précède glisse vers le haut et s'efface. */
 function ThoughtWindow({ action, threadId }: { action: ActivityAction; threadId: string | null }) {
-  const {visible, observe} = useStreamVisibility();
-  const text = useSmoothedStream(useThoughtText(action, threadId), true, undefined, visible);
+  const {visibility, observe} = useStreamVisibility();
+  const raw = useThoughtText(action, threadId, visibility === 'suspended');
+  const text = useSmoothedStream(raw, true, undefined, visibility);
   const said = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const inner = said.current, box = inner?.parentElement;

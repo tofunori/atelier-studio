@@ -7,11 +7,68 @@ import { StrictMode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { publishStreamHandoff, StreamHandoffs, streamTickTimer, takeStreamHandoff, useSmoothedAnswer, useSmoothedStream } from "./useSmoothedStream";
 import { ThreadEventStoreContext, useLiveAnswer } from "../../hooks/useThreadEvents";
+import type { StreamVisibility } from "./useStreamVisibility";
 import { createThreadEventStore } from "../../lib/threadEventStore";
 
 describe("arrivées du canal vivant", () => {
   const events = (text: string) => [{ kind: "streaming" as const, text, ts: 1 }];
   const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+
+  it.each([false, true])("une fenêtre masquée suspend aussi les lots hors champ (mouvement réduit %s)", reduced => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
+    const store = createThreadEventStore({fil: events("Cap")});
+    const read = vi.spyOn(store, "liveText"), renders = vi.fn();
+    const handoffs = new Map<string, number>();
+    const view = renderHook(({visibility}: {visibility: StreamVisibility}) => {
+      renders();
+      return useSmoothedAnswer("fil", "Cap", true, "survol", visibility);
+    }, {
+      initialProps: {visibility: "visible" as StreamVisibility},
+      wrapper: ({children}) => <StrictMode>
+        <ThreadEventStoreContext.Provider value={store}>
+          <StreamHandoffs.Provider value={handoffs}>{children}</StreamHandoffs.Provider>
+        </ThreadEventStoreContext.Provider>
+      </StrictMode>,
+    });
+    const write = (s: string) => act(() => store.update({fil: events(s)}));
+    try {
+      advance(500);
+      expect(view.result.current).toBe("Cap");
+      view.rerender({visibility: "offscreen"});
+      write("Cap en vue");
+      view.rerender({visibility: "suspended"});
+      const atRest = view.result.current;
+      read.mockClear(); renders.mockClear();
+      let text = "Lac en vue";
+      write(text);
+      for (let i = 0; i < 40; i++) {
+        text += " 🌊";
+        write(text);
+        advance(50);
+      }
+      expect(view.result.current).toBe(atRest);
+      expect(renders).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(handoffs.size).toBe(0);
+      // La fenêtre revient alors que son dernier mot reste hors champ.
+      view.rerender({visibility: "offscreen"});
+      expect(view.result.current).toBe(text);
+      write(text + " !");
+      advance(249);
+      expect(view.result.current).toBe(text);
+      advance(1);
+      expect(view.result.current).toBe(text + " !");
+      view.rerender({visibility: "suspended"});
+      write("Texte corrigé 🧭");
+      view.rerender({visibility: "visible"});
+      expect(view.result.current).toBe("Texte corrigé 🧭");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      view.unmount(); vi.useRealTimers(); vi.unstubAllGlobals();
+    }
+  });
 
   it("une ancienne bulle sans identifiant ne lit pas celle qui prend sa place", () => {
     const original = events("Île")[0];
@@ -88,7 +145,7 @@ describe("arrivées du canal vivant", () => {
     vi.stubGlobal("matchMedia", () => ({ get matches() { return reduce; } }));
     const store = createThreadEventStore({ fil: events("Début") });
     const write = (text: string) => act(() => store.update({ fil: events(text) }));
-    const view = renderHook(({visible}) => useSmoothedAnswer("fil", "Début", true, "direct-fil", visible), {
+    const view = renderHook(({visible}) => useSmoothedAnswer("fil", "Début", true, "direct-fil", visible ? "visible" : "offscreen"), {
       initialProps: { visible: true },
       wrapper: ({children}) => <StrictMode><ThreadEventStoreContext.Provider value={store}>
         {children}
@@ -614,7 +671,7 @@ describe("lissage hors de la vue", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     const key = "direct-background";
     let text = "Début de la réponse. ";
-    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible), {
+    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible ? "visible" : "offscreen"), {
       initialProps: { text, visible: true }, wrapper: StrictMode,
     });
     try {
@@ -654,7 +711,7 @@ describe("lissage hors de la vue", () => {
     vi.stubGlobal("matchMedia", () => ({ get matches() { return reduce; } }));
     const key = "toggle-reduced-motion";
     let text = "Une phrase. ".repeat(20);
-    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible), {
+    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible ? "visible" : "offscreen"), {
       initialProps: { text, visible: true },
     });
     try {
@@ -698,7 +755,7 @@ describe("lissage hors de la vue", () => {
   it("regroupe les deltas cachés et rejoint la fin avant le retour à l'écran", () => {
     vi.useFakeTimers();
     const key = "stream-background";
-    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible), {
+    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible ? "visible" : "offscreen"), {
       initialProps: { text: "Une réponse progressivement révélée. ".repeat(10), visible: true },
     });
     try {
@@ -733,12 +790,12 @@ describe("lissage hors de la vue", () => {
     }
   });
 
-  it("une fin de réponse hors champ se lit en entier et ne laisse aucune minuterie", () => {
+  it.each(["offscreen", "suspended"] as const)("une fin de réponse hors champ (%s) se lit en entier et ne laisse aucune minuterie", (mode) => {
     vi.useFakeTimers();
     const key = "end-background";
     const text = "Bonjour ".repeat(60);
     try {
-      const live = renderHook(({visible}) => useSmoothedStream(text, true, key, visible), {
+      const live = renderHook(({visible}) => useSmoothedStream(text, true, key, visible ? "visible" : mode), {
         initialProps: {visible: true},
       });
       act(() => { vi.advanceTimersByTime(80); });
