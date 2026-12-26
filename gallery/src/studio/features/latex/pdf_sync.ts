@@ -1,4 +1,5 @@
 import type {StudioEditor} from "../../core/editor_contract";
+import {createPdfLoads, type PdfLoadingTask} from "./pdf_loads";
 import {createPdfSelection} from "./pdf_selection";
 import {linesOf, passageAt, placeInPages, placeInSource, type PageItem, type PagePlace, type PageText, type Passage, type SourcePlace} from "./sync_words";
 
@@ -17,7 +18,7 @@ interface PdfViewport {
 interface PdfPage {
   getTextContent?(): Promise<unknown>;
   getViewport(options: {scale: number}): PdfViewport;
-  render(options: {canvasContext: CanvasRenderingContext2D; viewport: PdfViewport; intent: string}): {promise: Promise<unknown>};
+  render(options: {canvasContext: CanvasRenderingContext2D; viewport: PdfViewport; intent: string}): {promise: Promise<unknown>; cancel?(): void};
   /** Les polices du document, au fur et à mesure que ses pages se peignent. */
   commonObjs?: {has(name: string): boolean; get(name: string): PdfFont | null};
 }
@@ -40,7 +41,7 @@ export interface PdfJs {
   renderTextLayer?(options: Record<string, unknown>): {promise: Promise<unknown>};
   /** pdf.js >= 4 : remplaçant de renderTextLayer(). */
   TextLayer?: new (options: Record<string, unknown>) => {render(): Promise<unknown>};
-  getDocument(options: Record<string, unknown>): {promise: Promise<PdfDocument>};
+  getDocument(options: Record<string, unknown>): PdfLoadingTask<PdfDocument>;
 }
 
 /** Un PDF ouvert, pour qui a besoin de ses mots et de leur place. */
@@ -190,6 +191,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // évincé au-delà de MAX_LIVE_PAGES — un article de 40 pages ne garde plus
   // des centaines de Mo de canvas résidents (audit perf 2026-08-28).
   const MAX_LIVE_PAGES = 6;
+  // Une page très agrandie ou très longue peut dépasser à elle seule le
+  // plafond d'un canvas WebKit. Seule la définition du bitmap est réduite.
+  const MAX_PIXELS = 2 ** 24;
   const choosing = createPdfSelection({pane: options.right, window: win, shown: () => pdfOnScreen(options.right)});
   const status = doc.createElement("div");
   status.className = "pdf-load-status";
@@ -203,6 +207,32 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     if (retry) {
       const button = doc.createElement("button"); button.textContent = "Réessayer";
       button.onclick = () => { void loadPdf(); }; status.appendChild(button);
+    }
+  };
+  let closed = false;
+  const loads = createPdfLoads<PdfDocument>();
+  const openDocument = (use: "preview" | "notes", url: string) => loads.load(use, options.pdfjs.getDocument({
+    url, standardFontDataUrl: "/.fig_thumbs/pdfjs/standard_fonts/",
+    // JPEG2000 et les profils ICC se décodent en WebAssembly.
+    wasmUrl: "/.fig_thumbs/pdfjs/wasm/", iccUrl: "/.fig_thumbs/pdfjs/iccs/",
+    cMapUrl: "/.fig_thumbs/pdfjs/cmaps/", cMapPacked: true,
+    // Largeur et lettres des codes de police pour repérer les mots.
+    fontExtraProperties: true,
+  }));
+  let discardPreview: (() => void) | null = null;
+  const draws = new Map<HTMLCanvasElement, {token: number; task: ReturnType<PdfPage["render"]>}>();
+  const cancelDraws = (layout: number) => {
+    for (const [canvas, {token, task}] of draws) {
+      if (token !== layout) continue;
+      draws.delete(canvas);
+      try { task.cancel?.(); } catch { /* le rendu a pu se terminer entre-temps */ }
+      canvas.width = canvas.height = 0;
+    }
+  };
+  const releaseCanvases = (root: HTMLElement) => {
+    for (const canvas of root.querySelectorAll<HTMLCanvasElement>(".pdfpage > canvas")) {
+      canvas.width = canvas.height = 0;
+      canvas.remove();
     }
   };
   let pdfDocument: PdfDocument | null = null;
@@ -232,13 +262,24 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   const destroyDocument = (pdf: PdfDocument): void => {
     // A previous layout can still be finishing its canvas/text task when the
     // new preview swaps in. Release PDF.js only after those consumers drain.
-    void Promise.allSettled([...(renders.get(pdf) || [])]).then(() => pdf.destroy?.()).catch(() => undefined);
+    void Promise.allSettled([...(renders.get(pdf) || [])]).then(() => loads.retire(pdf));
   };
   /** Des feuilles dessinées à cette largeur vont à ce volet. Au pixel : celles
    *  qu'on se contente d'étirer restent floues. */
   const suits = (sheets: number, pane: number): boolean => Math.abs(sheetWidth(pane, options.getZoom()) - sheets) < .5;
   /** Les feuilles du volet sont bien celles de ce PDF, à cette largeur. */
-  const fits = (pane: number): boolean => laidOut === pdfDocument && suits(drawnWidth, pane);
+  const fits = (pane: number): boolean => activeLayoutToken !== 0 && laidOut === pdfDocument && suits(drawnWidth, pane);
+  // Le volet reste monté une fois refermé ou remplacé par la Lecture.
+  // Garder ses gabarits pour retrouver exactement la page et le document
+  // pour les notes. Les pixels seront redessinés à la réouverture.
+  const suspendLayout = (): void => {
+    cancelDraws(activeLayoutToken);
+    activeLayoutToken = 0;
+    pageObserver?.disconnect();
+    pageObserver = null;
+    resumeDimensions = () => {};
+    releaseCanvases(options.right);
+  };
   /** Le PDF dont on se sert désormais, qu'il soit déjà mis en page ou non. */
   const adopt = (next: PdfDocument, path: string, revision: number | null, sizes: ReadonlyMap<number, PdfViewport>): void => {
     const previous = pdfDocument;
@@ -249,6 +290,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       dimensions.clear();
       for (const [number, size] of sizes) dimensions.set(number, size);
       if (previous) {
+        if (laidOut === previous) laidOut = null;
         destroyDocument(previous);
         marked = null;
         options.onNewDocument?.();
@@ -320,16 +362,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // notes du PDF en ont besoin pour leur taille de page et leur texte.
   let sideDocument: {path: string; document: Promise<PdfDocument>} | null = null;
   const documentForNotes = (): Promise<PdfDocument> | null => {
+    if (closed) return null;
     if (pdfDocument) return Promise.resolve(pdfDocument);
     const pdfPath = options.getPdfPath();
     if (!pdfPath) return null;
     if (sideDocument?.path !== pdfPath) {
       const previous = sideDocument;
-      const opened = options.pdfjs.getDocument({
-        url: `/raw?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`,
-        standardFontDataUrl: "/.fig_thumbs/pdfjs/standard_fonts/", wasmUrl: "/.fig_thumbs/pdfjs/wasm/",
-        iccUrl: "/.fig_thumbs/pdfjs/iccs/", cMapUrl: "/.fig_thumbs/pdfjs/cmaps/", cMapPacked: true, fontExtraProperties: true,
-      }).promise;
+      const opened = openDocument("notes", `/raw?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`);
       opened.catch(() => { if (sideDocument?.document === opened) sideDocument = null; });
       sideDocument = {path: pdfPath, document: opened};
       if (previous) void previous.document.then(pdf => {
@@ -578,7 +617,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   });
 
   const loadPdf = async (): Promise<void> => {
+    if (closed) return;
     const token = ++loadToken;
+    discardPreview?.();
+    loads.cancelPending("preview");
     loading = false;
     const pdfPath = options.getPdfPath();
     const candidates = options.getPdfCandidates?.() || [];
@@ -615,6 +657,21 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     let committed = false;
     let abandoned = false;
     let staging: HTMLElement | null = null;
+    // Une préparation peut rester bloquée sur getPage ou render. Au
+    // remplacement, libérer aussi son document et ses images hors écran,
+    // sans toucher au document que l'on lit (partagé en cas de zoom).
+    const discard = () => {
+      if (abandoned || committed) return;
+      abandoned = true;
+      discardPreview = null;
+      cancelDraws(token);
+      if (staging) {
+        releaseCanvases(staging);
+        staging.remove();
+      }
+      if (loaded && loaded !== pdfDocument) loads.retire(loaded);
+    };
+    discardPreview = discard;
     try {
       // Capture the revision before fetching bytes. A later file change must
       // remain detectable; sampling after rendering could swallow that change.
@@ -622,37 +679,30 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         .then(response => response.ok ? response.json() as Promise<{mtime?: number}> : null)
         .catch(() => null);
       if (token !== loadToken) return;
-      const revision = typeof stat?.mtime === "number" ? stat.mtime : null;
-      const reuse = pdfDocument !== null && watchedPath === pdfPath && revision !== null && revision === watchedMtime;
+      // Si le serveur est momentanément indisponible au retour, la version
+      // gardée en mémoire permet quand même de redessiner les pages.
+      const resuming = !activeLayoutToken && pages.length > 0 && watchedPath === pdfPath && pdfOnScreen(options.right);
+      const revision = typeof stat?.mtime === "number" ? stat.mtime : resuming ? watchedMtime : null;
+      const reuse = pdfDocument !== null && watchedPath === pdfPath && (revision !== null || resuming) && revision === watchedMtime;
       if (reuse && (fits(options.right.clientWidth) || !pdfOnScreen(options.right))) return;
-      const nextDocument = reuse ? pdfDocument! : await options.pdfjs.getDocument({
-        url: `/raw?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}&revision=${revision ?? Date.now()}`,
-        standardFontDataUrl: "/.fig_thumbs/pdfjs/standard_fonts/",
-        // pdf.js >= 5 décode JPEG2000/ICC en WebAssembly : sans ces deux URL
-        // il va chercher les modules à la racine du site et échoue.
-        wasmUrl: "/.fig_thumbs/pdfjs/wasm/",
-        iccUrl: "/.fig_thumbs/pdfjs/iccs/",
-        cMapUrl: "/.fig_thumbs/pdfjs/cmaps/",
-        cMapPacked: true,
-        // Les lettres que valent les codes d'une police : de quoi savoir où
-        // commence un mot au milieu d'une ligne.
-        fontExtraProperties: true,
-      }).promise;
+      const nextDocument = reuse ? pdfDocument! : await openDocument("preview",
+        `/raw?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}&revision=${revision ?? Date.now()}`);
+      if (token !== loadToken) {
+        if (nextDocument !== pdfDocument) loads.retire(nextDocument);
+        return;
+      }
       loaded = nextDocument;
-      if (token !== loadToken) return;
       const keepForLater = (): void => {
         // Les pages d'avant restent, telles quelles : ce sont elles qui tiennent
         // la place. Celles qui manquent ne se peindront qu'avec le PDF neuf.
-        activeLayoutToken = token;
-        pageObserver?.disconnect();
-        pageObserver = null;
+        suspendLayout();
         showStatus("");
         adopt(nextDocument, pdfPath, revision, new Map());
       };
       if (!pdfOnScreen(options.right)) { keepForLater(); return; }
       /** Le PDF paraît avant qu'on sache où est le mot du curseur. */
       let early = false;
-      if (!laidOut) {
+      if (!pages.length) {
         // Première mise en page : le PDF paraît d'emblée au passage du curseur,
         // sans montrer la page 1 en attendant la réponse.
         if (!pdfDocument) adopt(nextDocument, pdfPath, revision, new Map());
@@ -715,7 +765,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         // Sans ce retrait, chaque page visitée gardait des centaines de spans
         // et le DOM du volet grossissait au fil du défilement ; la couche se
         // recrée depuis textCache au retour de la page.
-        victimCanvas?.remove();
+        if (victimCanvas) {
+          victimCanvas.remove();
+          victimCanvas.width = victimCanvas.height = 0;
+        }
         const layer = nextPages[victim]?.querySelector(".textLayer");
         // Du texte y est choisi : sans la couche il ne se copierait plus, et la
         // page entière se retrouverait choisie à son retour.
@@ -758,14 +811,27 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
           const canvas = doc.createElement("canvas");
           // Plafonnée à 2 comme dans le lecteur PDF : au-delà, plus de pixels
           // à peindre pour rien de visible.
-          const pixelRatio = Math.min(2, win.devicePixelRatio || 1);
-          canvas.width = Math.round(viewport.width) * pixelRatio;
-          canvas.height = Math.round(viewport.height) * pixelRatio;
-          const context = canvas.getContext("2d");
-          if (!context) throw new Error("PDF canvas context unavailable");
-          context.scale(pixelRatio, pixelRatio);
-          await page.render({canvasContext: context, viewport, intent: "print"}).promise;
-          if (!current()) return;
+          const w = Math.max(1, Math.round(viewport.width)), h = Math.max(1, Math.round(viewport.height));
+          const pixelRatio = Math.min(2, win.devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (w * h)));
+          canvas.width = Math.max(1, Math.floor(w * pixelRatio));
+          canvas.height = Math.max(1, Math.floor(h * pixelRatio));
+          // Avant prepend(), le canevas en cours de dessin est hors du DOM.
+          // Une compilation concurrente ou la fermeture peut le périmer ici.
+          let painted = false;
+          try {
+            const context = canvas.getContext("2d");
+            if (!context) throw new Error("PDF canvas context unavailable");
+            context.scale(pixelRatio, pixelRatio);
+            const task = page.render({canvasContext: context, viewport, intent: "print"});
+            draws.set(canvas, {token, task});
+            try { await task.promise; }
+            catch (error) { if (!current()) return; throw error; }
+            if (!current()) return;
+            painted = true;
+          } finally {
+            draws.delete(canvas);
+            if (!painted) canvas.width = canvas.height = 0;
+          }
           // prepend, jamais replaceChildren : le gabarit peut déjà porter le
           // marqueur synctex partagé (options.marker) posé par showMarker()
           // avant que cette page n'ait fini de se rendre — ne pas l'effacer.
@@ -867,7 +933,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         // Le volet s'est fermé, ou la Lecture s'est ouverte entre-temps.
         if (!pdfOnScreen(options.right)) { keepForLater(); return; }
         let targetScroll = options.right.scrollTop;
-        const aim = laidOut ? null : awaited, aimed = aim && nextPages[aim.page];
+        const aim = pages.length ? null : awaited, aimed = aim && nextPages[aim.page];
         if (aimed) {
           targetScroll = Math.max(0, aimed.offsetTop + aim.y * nextViewports[aim.page]!.scale - options.right.clientHeight / 2);
         } else {
@@ -892,12 +958,11 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         await Promise.all(missing.map(element => renderPage(Number(element.dataset.page))));
       }
       if (!current()) return;
-      pageObserver?.disconnect();
-      pageObserver = null;
+      suspendLayout();
       options.marker.style.display = "none";
       // Preserve the shared marker when its old page is removed.
       options.right.appendChild(options.marker);
-      options.right.querySelectorAll(".pdfpage").forEach(element => element.remove());
+      options.right.querySelectorAll<HTMLElement>(".pdfpage").forEach(element => element.remove());
       showStatus("");
       const fragment = doc.createDocumentFragment();
       for (const element of nextPages) if (element) fragment.appendChild(element);
@@ -906,6 +971,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       viewports = nextViewports;
       laidOut = nextDocument;
       committed = true;
+      discardPreview = null;
+      staging.remove();
       activeLayoutToken = token;
       drawnWidth = width;
       options.right.scrollTop = scroll;
@@ -957,14 +1024,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       if (token === loadToken) {
         if (pdfDocument) options.setState("err", "Actualisation du PDF impossible — la dernière version reste affichée.");
         else showStatus("PDF indisponible. Compile le document, puis réessaie.", true);
+        console.warn("loadPdf:", error);
       }
-      console.warn("loadPdf:", error);
     } finally {
-      staging?.remove();
-      if (!committed) {
-        abandoned = true;
-        if (loaded && loaded !== pdfDocument) destroyDocument(loaded);
-      }
+      discard();
       if (token === loadToken) loading = false;
     }
   };
@@ -1003,7 +1066,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // affiche une image périmée pendant que synctex répond pour le PDF neuf sur
   // disque — les sauts tombent « à côté ».
   // Les harnais de test montent ce contrôleur avec un `window` minimal.
-  if (typeof win.setInterval === "function") win.setInterval(() => {
+  const pollTimer = typeof win.setInterval !== "function" ? null : win.setInterval(() => {
     const pdfPath = options.getPdfPath();
     if (!pdfPath || !pdfDocument || doc.hidden || loading || statInFlight) return;
     statInFlight = true;
@@ -1034,7 +1097,20 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     cancelNavigation();
   }, true);
   win.addEventListener("blur", cancelNavigation);
-  win.addEventListener("pagehide", cancelNavigation);
+  win.addEventListener("pagehide", (event) => {
+    cancelNavigation();
+    if (event.persisted || closed) return;
+    closed = true;
+    loadToken++;
+    discardPreview?.();
+    suspendLayout();
+    if (pollTimer !== null) win.clearInterval(pollTimer);
+    if (markerTimer !== null) win.clearTimeout(markerTimer);
+    loads.close();
+    pdfDocument = laidOut = sideDocument = null;
+    pages = []; viewports = []; dimensions.clear();
+    layoutListeners.length = 0;
+  });
   doc.addEventListener("visibilitychange", () => {
     if (doc.hidden) cancelNavigation();
     else {resumeDimensions(); if (options.isPdfMode) requestView();}
@@ -1083,8 +1159,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       cancelNavigation();
     },
     handleResize: (width: number, back = false) => {
+      if (closed || !pdfDocument) return;
       returning ||= back;
-      if (!pdfDocument || !pdfOnScreen(options.right)) return;
+      if (!pdfOnScreen(options.right)) { suspendLayout(); return; }
       if (fits(width)) { resumeDimensions(); rejoin(); }
       // Une mise en page est en route pour cette largeur, ou va la mesurer.
       else if (!loading || (nextWidth && !suits(nextWidth, width))) void loadPdf();

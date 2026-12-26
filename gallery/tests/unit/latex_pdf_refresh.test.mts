@@ -28,22 +28,22 @@ function harness(t: test.TestContext) {
     offsetHeight: {configurable: true, get() {return this.classList.contains('pdfpage') ? 1000 : 0;}},
     offsetTop: {configurable: true, get() {return 0;}},
   });
-  win.HTMLCanvasElement.prototype.getContext = () => ({scale(..._args) {}});
+  win.HTMLCanvasElement.prototype.getContext = function () { return {canvas: this, scale(..._args) {}}; };
   let poll: () => void, mtime = 1, zoom = 1;
   win.setInterval = (callback) => {poll = callback; return 1;};
   win.fetch = async () => ({ok: true, json: async () => ({mtime})});
-  const queue = [], requests = [];
+  const queue = [], requests = [], destroyed: number[] = [];
   const controller = context.PdfSync.createLatexPdfSyncController({
     path: 'main.tex', isPdfMode: false, getPdfPath: () => 'main.pdf', getZoom: () => zoom,
     getEditor: () => null, right, marker: win.document.getElementById('marker'),
-    pdfjs: {getDocument(options) {requests.push(options.url); assert.ok(queue.length, 'unexpected PDF reload'); return {promise: queue.shift()};}},
+    pdfjs: {getDocument(options) {requests.push(options.url); assert.ok(queue.length, 'unexpected PDF reload'); const id = requests.length; return {promise: queue.shift(), destroy() {destroyed.push(id);}};}},
     channel: null, setState(..._args) {}, revealLine(..._args) {}, document: win.document, window: win,
   });
   function document({pageGate, renderGate}: Record<string, any> = {}) {
     const page = {getViewport: ({scale}) => ({width: 600 * scale, height: 1000 * scale}), render: () => ({promise: renderGate?.promise || Promise.resolve()})};
     return {numPages: 1, getPage: async () => {if (pageGate) await pageGate.promise; return page;}};
   }
-  return {right, controller, requests, queue, document, setZoom(value: number) {zoom = value;}, setMtime(value: number) {mtime = value;}, async poll() {poll(); await flush();}, async initial() {queue.push(Promise.resolve(document())); await controller.loadPdf(); assert.ok(right.querySelector('canvas')); return right.querySelector('.pdfpage');}};
+  return {right, controller, requests, queue, document, win, destroyed, setZoom(value: number) {zoom = value;}, setMtime(value: number) {mtime = value;}, async poll() {poll(); await flush();}, async initial() {queue.push(Promise.resolve(document())); await controller.loadPdf(); assert.ok(right.querySelector('canvas')); return right.querySelector('.pdfpage');}};
 }
 
 test('refresh retains the old page through download, page decoding and rendering, then swaps', async t => {
@@ -197,4 +197,63 @@ test('un clic dans un fichier inclus ouvre ce fichier, pas l’onglet courant', 
   assert.match(hints.at(-1) || '', /hors du projet/);
 
   dom.window.close();
+});
+
+test("une compilation de plus annule un dessin bloqué hors du volet, même si le téléchargement suivant échoue", async t => {
+  const h = harness(t);
+  const old = await h.initial();
+  h.setMtime(2);
+  const late = deferred(), start = deferred(), canvases: HTMLCanvasElement[] = [];
+  let cancelled = 0;
+  h.queue.push(Promise.resolve({numPages: 1, getPage: async () => ({
+    getViewport: () => ({width: 600, height: 1000}),
+    render: ({canvasContext}) => {
+      canvases.push(canvasContext.canvas);
+      start.resolve();
+      return {promise: late.promise, cancel() {cancelled++;}};
+    },
+  })}));
+  const pending = h.controller.loadPdf();
+  await start.promise;
+  assert.equal(canvases.length, 1);
+  assert.ok(canvases[0].width > 0 && !canvases[0].isConnected);
+  const next = deferred();
+  h.queue.push(next.promise);
+  h.setMtime(3);
+  const failed = h.controller.loadPdf();
+  assert.equal(cancelled, 1);
+  assert.deepEqual(h.destroyed, [2]);
+  assert.equal(canvases[0].width * canvases[0].height, 0);
+  await flush();
+  next.reject(new Error("PDF indisponible"));
+  await failed;
+  late.resolve();
+  await pending;
+  assert.deepEqual(h.destroyed, [2, 3]);
+  assert.equal(h.right.querySelector(".pdfpage"), old);
+  assert.ok(old.querySelector("canvas").width > 0);
+});
+
+test("pagehide garde le cache de navigation mais libère les deux versions à la fermeture", async t => {
+  const h = harness(t);
+  const first = await h.initial();
+  const canvas = first.querySelector("canvas");
+  const late = deferred();
+  h.setMtime(2);
+  h.queue.push(late.promise);
+  const pending = h.controller.loadPdf();
+  await flush();
+  h.win.dispatchEvent(new h.win.PageTransitionEvent("pagehide", {persisted: true}));
+  assert.ok(canvas.width > 0);
+  assert.equal(h.destroyed.length, 0);
+  h.win.dispatchEvent(new h.win.PageTransitionEvent("pagehide"));
+  assert.equal(canvas.width * canvas.height, 0);
+  assert.deepEqual([...h.destroyed].sort(), [1, 2]);
+  late.resolve(h.document());
+  await pending;
+  await h.controller.loadPdf();
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.destroyed.length, 2);
+  assert.equal(h.controller.hasDocument(), false);
+  assert.equal(h.right.querySelector("canvas"), null);
 });

@@ -4,7 +4,7 @@
 // SyncTeX répondrait : la ligne où le paragraphe commence, rien de plus.
 import {test, expect, type Page} from '@playwright/test';
 import {spawnGalleryServer, serveHostPage, freePort, waitForServer, stopGalleryServer} from '../gallery_server.mts';
-import {mkdirSync, mkdtempSync, realpathSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {removeTempRoot} from './temp-root.ts';
@@ -21,7 +21,7 @@ const CHAPTER = ['\\section{Glace}', '', ICE, ''].join('\n');
 type HostMessage = {type: string; path?: string; line?: number; ch?: number};
 type Editor = {getCursor(): {line: number; ch: number}; setCursor(place: {line: number; ch: number}): void; getLine(line: number): string;
   replaceRange(text: string, at: {line: number; ch: number}): void};
-type StudioWindow = Window & {cm: Editor; synctexEdit(page: number, x: number, y: number): Promise<void>};
+type StudioWindow = Window & {cm: Editor; loadPdf(): Promise<void>; synctexEdit(page: number, x: number, y: number): Promise<void>};
 
 async function withManuscript(page: Page, run: (manuscript: {
   root: string;
@@ -233,4 +233,45 @@ test('latex pdf sync: un double-clic dans la source suit le mot sélectionné', 
     await expect.poll(() => inEditor(win => win.getSelection()?.toString(), null)).toBe('neige');
     await expect.poll(() => queries.filter(q => q.dir === 'view' && q.line === 5).length).toBe(1);
   });
+});
+
+test("les recompilations LaTeX gardent un seul worker PDF et la fermeture le libère", async ({page}) => {
+  test.setTimeout(45_000);
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const workers = () => page.workers().filter(worker => worker.url().includes("pdf.worker.min.mjs")).length;
+  await withManuscript(page, async ({root, inEditor}) => {
+    const editor = page.frameLocator("#e");
+    await expect.poll(workers).toBe(1);
+    const pdf = path.join(root, "main.pdf");
+    const start = Date.now() / 1000;
+    for (let i = 1; i <= 4; i++) {
+      const label = `Compilation ${i}`;
+      writeFileSync(pdf, pdfOf([[label, ...SNOW_PRINTED], ICE_PRINTED]));
+      utimesSync(pdf, start + i, start + i);
+      await inEditor(win => win.loadPdf(), null);
+      await expect(editor.locator('.pdfpage[data-page="1"] .textLayer')).toContainText(label);
+      await expect.poll(workers).toBe(1);
+    }
+    const split = editor.locator("#togglePdf");
+    await editor.locator("#editBtn").click();
+    await expect(editor.locator(".pdfpage canvas")).toHaveCount(0);
+    expect(workers()).toBe(1); // le source et les notes restent ouverts
+    await split.click();
+    await expect(editor.locator(".pdfpage canvas").first()).toBeVisible();
+    await expect(editor.locator('.pdfpage[data-page="1"] .textLayer')).toContainText("Compilation 4");
+    await expect.poll(workers).toBe(1);
+    const pixels = await page.evaluate(() => {
+      const frame = document.querySelector<HTMLIFrameElement>("#e")!;
+      const canvases = [...frame.contentDocument!.querySelectorAll<HTMLCanvasElement>(".pdfpage canvas")];
+      const size = () => canvases.reduce((sum, canvas) => sum + canvas.width * canvas.height, 0);
+      const before = size();
+      frame.remove();
+      return {before, after: size()};
+    });
+    expect(pixels.before).toBeGreaterThan(0);
+    expect(pixels.after).toBe(0);
+    await expect.poll(workers).toBe(0);
+  });
+  expect(errors).toEqual([]);
 });
