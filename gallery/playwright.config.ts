@@ -15,6 +15,9 @@ export default defineConfig({
     {name: 'webkit-standalone-editors', testMatch: /standalone_editors\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-subagents', testMatch: /subagent_ui\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-pdf-refresh', testMatch: /latex_(pdf_(refresh|sync|selection)|reading_rest)\.spec\.ts/, use: {browserName: 'webkit'}},
+    // Le retrait d'une iframe et la visibilité d'un onglet dépendent du moteur.
+    {name: 'webkit-pdf-lifecycle', testMatch: /pdf_(performance|zotero)\.spec\.ts/,
+      grep: /un onglet PDF inactif|retirer le cadre|un lecteur de Zotero endormi/, use: {browserName: 'webkit'}},
     {name: 'webkit-chat-notice', testMatch: /chat_notice\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-markdown-selection', testMatch: /markdown_selection\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-reading-chat', testMatch: /reading_chat_overlay\.spec\.ts/, use: {browserName: 'webkit'}},
