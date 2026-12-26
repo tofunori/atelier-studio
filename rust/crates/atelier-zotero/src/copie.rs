@@ -4,20 +4,25 @@
 //! Une copie porte dans son nom la signature de sa source. Elle existe donc
 //! entière ou pas du tout, plusieurs processus la partagent, et l'ouvrir ne
 //! demande aucun verrou. Une copie ratée laisse la précédente en place.
+//!
+//! Zotero écrit pendant qu'on copie. En WAL (Zotero 10), cela ne gêne pas tant
+//! qu'il allonge le même journal ; sinon, on recommence. Voir `Prise::tient`.
 
 use fs2::FileExt;
 use rusqlite::{Connection, OpenFlags};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Dossier des copies, dans celui d'Atelier.
 pub const DOSSIER: &str = "zotero-copie";
 const ESSAIS: u32 = 3;
+/// Sans copie plus ancienne à montrer, on insiste tant que la base bouge.
+const INSISTER: Duration = Duration::from_secs(4);
 /// Deux écritures plus proches que cela peuvent porter la même date.
 const GRAIN: Duration = Duration::from_millis(12);
 
@@ -117,6 +122,70 @@ impl Signature {
     }
 }
 
+/// La source au moment où l'on commence à la copier.
+struct Prise {
+    signature: Signature,
+    /// En-tête du `-wal`. SQLite en change le sel chaque fois qu'il reprend ce
+    /// journal du début, après l'avoir versé en entier dans la base.
+    entete: Option<[u8; 32]>,
+}
+
+impl Prise {
+    fn viser(source: &Path) -> Result<Self, Erreur> {
+        // L'en-tête d'abord : `tient` le relit en dernier.
+        let entete = entete_wal(source);
+        Ok(Self { signature: Signature::lire(source)?, entete })
+    }
+
+    /// Vise une source dont les dates ne trompent plus : tout ce qui les porte
+    /// est déjà écrit. `None` : elle bouge sans arrêt.
+    fn posee(source: &Path) -> Result<Option<Self>, Erreur> {
+        for _ in 0..ESSAIS {
+            let prise = Self::viser(source)?;
+            if !prise.signature.trop_fraiche() {
+                return Ok(Some(prise));
+            }
+            std::thread::sleep(GRAIN);
+            if prise.tient(source)? {
+                return Ok(Some(prise));
+            }
+        }
+        Ok(None)
+    }
+
+    /// La base, puis ses journaux.
+    fn copier(&self, source: &Path, vers: &Path) -> io::Result<()> {
+        copier_fichier(source, vers)?;
+        for (suffixe, present) in [("-wal", self.signature.0[1].is_some()), ("-journal", self.signature.0[2].is_some())] {
+            if present {
+                copier_fichier(&voisin(source, suffixe), &voisin(vers, suffixe))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ce qu'on a copié depuis la prise fait-il un état entier ?
+    ///
+    /// Avec un journal WAL, oui tant qu'il n'est pas reparti du début : copié
+    /// après la base, il redonne toutes les pages qu'elle a pu recevoir de lui
+    /// entre-temps, et SQLite s'arrête à sa dernière écriture entière. Sans
+    /// lui, rien ne doit avoir bougé.
+    fn tient(&self, source: &Path) -> Result<bool, Erreur> {
+        let (avant, apres) = (&self.signature, Signature::lire(source)?);
+        if self.entete.is_none() {
+            return Ok(apres == *avant);
+        }
+        let numeros = |s: &Signature| s.0.map(|f| f.map(|(_, _, numero)| numero));
+        Ok(numeros(&apres) == numeros(avant) && entete_wal(source) == self.entete)
+    }
+}
+
+fn entete_wal(source: &Path) -> Option<[u8; 32]> {
+    let mut entete = [0; 32];
+    File::open(voisin(source, "-wal")).ok()?.read_exact(&mut entete).ok()?;
+    Some(entete)
+}
+
 /// Copies d'une base Zotero dans un dossier partagé.
 #[derive(Debug, Clone)]
 pub struct Copies {
@@ -179,44 +248,41 @@ impl Copies {
         fs::create_dir_all(&self.dossier)?;
         let verrou = OpenOptions::new().create(true).truncate(false).write(true).open(self.dossier.join("verrou"))?;
         FileExt::lock_exclusive(&verrou)?;
-        let mut erreur = Erreur::Illisible("base occupée".into());
-        for essai in 0..ESSAIS {
-            if essai > 0 {
-                std::thread::sleep(Duration::from_millis(40 * u64::from(essai)));
-            }
-            match self.copier(&mut lire) {
-                Ok(fait) => return Ok(fait),
+        let debut = Instant::now();
+        let seule = self.derniere().is_none();
+        let mut essai = 0;
+        loop {
+            essai += 1;
+            let (erreur, bouge) = match self.copier(&mut lire) {
+                Ok(Some(fait)) => return Ok(fait),
+                Ok(None) => (Erreur::Illisible("la base changeait pendant la copie".into()), true),
                 Err(Erreur::Introuvable) => return Err(Erreur::Introuvable),
-                Err(e) => erreur = e,
+                Err(e) => (e, false),
+            };
+            if essai >= ESSAIS && !(bouge && seule && debut.elapsed() < INSISTER) {
+                return Err(erreur);
             }
+            std::thread::sleep(Duration::from_millis(40 * u64::from(essai.min(ESSAIS - 1))));
         }
-        Err(erreur)
     }
 
-    /// Un essai, sous le verrou.
-    fn copier<T>(&self, lire: &mut impl FnMut(&Connection) -> Result<T, Erreur>) -> Result<(String, T), Erreur> {
-        let mut avant = Signature::lire(&self.source)?;
-        if avant.trop_fraiche() {
-            std::thread::sleep(GRAIN);
-            avant = Signature::lire(&self.source)?;
-        }
-        let marque = avant.marque();
+    /// Un essai, sous le verrou. `None` : la base a bougé, rien n'est gardé.
+    fn copier<T>(&self, lire: &mut impl FnMut(&Connection) -> Result<T, Erreur>) -> Result<Option<(String, T)>, Erreur> {
+        let Some(prise) = Prise::posee(&self.source)? else { return Ok(None) };
+        let marque = prise.signature.marque();
         let finie = self.chemin(&marque);
         if finie.is_file() {
             if let Ok(lu) = self.ouvrir(&marque).and_then(|db| lire(&db)) {
-                return Ok((marque, lu));
+                return Ok(Some((marque, lu)));
             }
         }
         let provisoire = Provisoire::new(&self.dossier);
-        copier_fichier(&self.source, &provisoire.0)?;
-        for (suffixe, present) in [("-wal", avant.0[1].is_some()), ("-journal", avant.0[2].is_some())] {
-            if present {
-                copier_fichier(&voisin(&self.source, suffixe), &voisin(&provisoire.0, suffixe))?;
-            }
+        let copiee = prise.copier(&self.source, &provisoire.0);
+        // D'abord ceci : un journal effacé en chemin n'est pas une panne.
+        if !prise.tient(&self.source)? {
+            return Ok(None);
         }
-        if Signature::lire(&self.source)? != avant {
-            return Err(Erreur::Illisible("la base changeait pendant la copie".into()));
-        }
+        copiee?;
         replier(&provisoire.0)?;
         let lu = {
             let uri = format!("file:{}?immutable=1", pour_uri(&provisoire.0));
@@ -225,7 +291,7 @@ impl Copies {
         };
         fs::rename(&provisoire.0, &finie)?;
         self.menage(&finie);
-        Ok((marque, lu))
+        Ok(Some((marque, lu)))
     }
 
     /// Efface les générations passées (un lecteur en cours garde la sienne :
@@ -286,7 +352,7 @@ fn copier_fichier(de: &Path, vers: &Path) -> io::Result<()> {
 fn replier(copie: &Path) -> Result<(), Erreur> {
     let journal = voisin(copie, "-wal").exists() || voisin(copie, "-journal").exists();
     let mut tete = [0u8; 20];
-    io::Read::read_exact(&mut File::open(copie)?, &mut tete)?;
+    File::open(copie)?.read_exact(&mut tete)?;
     // Octets 18 et 19 : 2 = base en WAL, même sans journal à côté.
     if !journal && tete[18] != 2 && tete[19] != 2 {
         return Ok(());
@@ -306,4 +372,64 @@ fn replier(copie: &Path) -> Result<(), Erreur> {
 /// `%`, `?` et `#` ont un sens dans une adresse `file:`.
 fn pour_uri(chemin: &Path) -> String {
     chemin.to_string_lossy().replace('%', "%25").replace('?', "%3f").replace('#', "%23")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::essai::{self, Base};
+
+    fn bibliotheque(reglages: &str) -> (tempfile::TempDir, Base, PathBuf) {
+        let dossier = tempfile::tempdir().unwrap();
+        let base = essai::bibliotheque(&dossier.path().join("Zotero"));
+        base.executer(reglages);
+        let source = base.dossier.join("zotero.sqlite");
+        (dossier, base, source)
+    }
+
+    fn noter(base: &Base, cle: &str) {
+        base.notice("journalArticle", cle, &[("title", "Écrite pendant la copie")]);
+    }
+
+    /// Le pire moment : Zotero écrit, puis verse son journal dans la base alors
+    /// qu'elle n'est copiée qu'à moitié. Le journal copié ensuite la répare.
+    #[test]
+    fn une_base_copiee_pendant_que_le_journal_s_y_verse_est_entiere() {
+        let (dossier, base, source) = bibliotheque("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA locking_mode=EXCLUSIVE;");
+        noter(&base, "AVANT001");
+        let prise = Prise::viser(&source).unwrap();
+        let ancienne = fs::read(&source).unwrap();
+        noter(&base, "PENDANT1");
+        base.executer("PRAGMA wal_checkpoint(PASSIVE)");
+        let mut melee = fs::read(&source).unwrap();
+        assert_ne!(ancienne, melee[..ancienne.len()], "le journal est entré dans la base");
+        for (i, page) in ancienne.chunks(4096).enumerate().filter(|(i, _)| i % 2 == 0) {
+            melee[i * 4096..][..page.len()].copy_from_slice(page);
+        }
+        let copie = dossier.path().join("copie.sqlite");
+        fs::write(&copie, melee).unwrap();
+        copier_fichier(&voisin(&source, "-wal"), &voisin(&copie, "-wal")).unwrap();
+        assert!(prise.tient(&source).unwrap(), "le même journal a seulement reçu la suite");
+
+        replier(&copie).unwrap();
+        let db = Connection::open(&copie).unwrap();
+        assert_eq!(db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        let lues = db.query_row("SELECT count(*) FROM items WHERE key IN ('AVANT001', 'PENDANT1')", [], |r| r.get::<_, i64>(0));
+        assert_eq!(lues.unwrap(), 2);
+
+        // Tout est versé : l'écriture suivante reprend le journal du début.
+        noter(&base, "APRES001");
+        assert!(!prise.tient(&source).unwrap(), "ce n'est plus le même journal");
+    }
+
+    /// Zotero 7 à 9 écrivent dans la base elle-même.
+    #[test]
+    fn sans_journal_wal_la_moindre_ecriture_fait_recommencer() {
+        let (_dossier, base, source) = bibliotheque("PRAGMA journal_mode=DELETE;");
+        std::thread::sleep(GRAIN);
+        let prise = Prise::posee(&source).unwrap().expect("la base est au repos");
+        assert!(prise.tient(&source).unwrap());
+        noter(&base, "PENDANT1");
+        assert!(!prise.tient(&source).unwrap());
+    }
 }
