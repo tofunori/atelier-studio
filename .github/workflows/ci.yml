@@ -62,7 +62,9 @@ jobs:
       - name: Knowledge base parity
         run: npm run test:kb:parity
       - name: Rust tests (app, protocol, workspace)
-        run: npm run test:rust-all
+        run: |
+          echo "::add-matcher::.github/rust-diagnostics.json"
+          npm run test:rust-all
       - name: Backend policy after build
         run: npm run check:backend-policy
       - name: Relaunch script tests
@@ -166,7 +168,9 @@ jobs:
           bash scripts/stage-appsnap.sh
           npm run build:web
       - name: Rust tests on Linux (app, protocol, rust/ workspace)
-        run: npm run test:rust-all
+        run: |
+          echo "::add-matcher::.github/rust-diagnostics.json"
+          npm run test:rust-all
 
   # App iPhone SwiftUI (mobile-native/). Swift ne compile pas sur Linux : ce job
   # est la seule vérification automatique du client mobile. Indépendant de
