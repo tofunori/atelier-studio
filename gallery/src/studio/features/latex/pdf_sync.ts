@@ -289,6 +289,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // Garder ses gabarits pour retrouver exactement la page et le document
   // pour les notes. Les pixels seront redessinés à la réouverture.
   const suspendLayout = (releaseText = false): void => {
+    choosing.cancel();
     cancelDraws(activeLayoutToken);
     activeLayoutToken = 0;
     pageObserver?.disconnect();
