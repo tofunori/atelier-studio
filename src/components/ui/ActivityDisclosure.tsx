@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Tick, ToolGlyph, ToolStateGlyph, type ActivityIcon } from "../chat/toolPresentation";
+import { Tick, ToolGlyph, ToolStateGlyph, type ActivityIcon } from "../chat/toolGlyphs";
 import { cx } from "./internal";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../shadcn/collapsible";
 

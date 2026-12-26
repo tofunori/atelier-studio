@@ -448,13 +448,7 @@ export function PencilIcon() {
 // bloc `pre` du message final : language-mermaid → diagramme (jamais en
 // streaming, cf. MD_COMPONENTS_STREAMING plus bas), sinon bloc de code coloré
 // habituel.
-/** « Williamson et al. - 2025 - Temperature… .pdf » → « Williamson et al. 2025 » ; sinon nom court. */
-export function citeLabel(name: string): string {
-  const base = name.replace(/\.[a-z0-9]+$/i, "");
-  const m = /^(.{2,60}?)\s+-\s+(\d{4})\s+-\s+/.exec(base);
-  if (m) return `${m[1]} ${m[2]}`;
-  return base.length > 34 ? base.slice(0, 33) + "…" : base;
-}
+export { citeLabel } from "./passages";
 
 /** Puce ou numéro en tête de ligne — le raisonnement des modèles est écrit en
  * listes, et les rendre en bloc brut laissait les marqueurs traîner dans le

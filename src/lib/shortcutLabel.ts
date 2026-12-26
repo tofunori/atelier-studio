@@ -3,13 +3,9 @@
 // dans App.tsx (primaryMod : ⌘ sur Mac, Ctrl sous Linux et Windows).
 import { t } from "./i18n";
 
-export const onMac = () => typeof navigator === "undefined" || !/Linux|Win/i.test(navigator.platform);
+import { formatShortcut, onMac } from "./formatShortcut";
+export { onMac };
 
 export function shortcutLabel(keys: string, mac = onMac()): string {
-  const parts = keys.split("+");
-  const key = parts.pop() ?? "";
-  const has = (mod: string) => parts.includes(mod);
-  if (mac) return `${has("alt") ? "⌥" : ""}${has("shift") ? "⇧" : ""}${has("mod") ? "⌘" : ""}${key}`;
-  return [has("mod") && "Ctrl", has("alt") && "Alt", has("shift") && t("shortcut.shift"), key]
-    .filter(Boolean).join("+");
+  return formatShortcut(keys, mac, t("shortcut.shift"));
 }

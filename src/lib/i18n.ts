@@ -1,5 +1,5 @@
 import { frenchSpaces } from "./frenchSpaces";
-import { onMac, shortcutLabel } from "./shortcutLabel";
+import { onMac, formatShortcut } from "./formatShortcut";
 
 export type LanguageSetting = "fr" | "en" | "system";
 type Lang = "fr" | "en";
@@ -33,7 +33,11 @@ const fr = {
   "unsaved.close-help": "Ce document a des modifications non enregistrées. Elles seront perdues si tu fermes l’onglet maintenant.",
   "unsaved.close-confirm": "Fermer sans enregistrer",
   "unsaved.quit-title": "Quitter Atelier ?",
-  "unsaved.quit-help": "Modifications non enregistrées : {names}. Leur brouillon est gardé et reviendra à la prochaine ouverture du fichier.",
+  "unsaved.quit-help": "Modifications non enregistrées pour {names}. La fermeture nécessite la confirmation des brouillons.",
+  "unsaved.draft-failed": "Brouillon non confirmé pour {name}. L’éditeur reste ouvert. Enregistre le document avant de réessayer.",
+  "unsaved.draft-too-large": "{name} est trop volumineux pour une sauvegarde de secours. Enregistre le document avant de réessayer.",
+  "sidebar.delete-confirm-failed": "Confirmation indisponible. Aucune conversation supprimée.",
+  "sidebar.rename": "Renommer la conversation",
   "unsaved.quit-confirm": "Quitter",
   "update.available-title": "Atelier {version} est disponible",
   "update.available-current": "Tu as la {version}.",
@@ -2351,7 +2355,11 @@ const en: Record<keyof typeof fr, string> = {
   "unsaved.close-help": "This document has unsaved changes. They will be lost if you close the tab now.",
   "unsaved.close-confirm": "Close without saving",
   "unsaved.quit-title": "Quit Atelier?",
-  "unsaved.quit-help": "Unsaved changes: {names}. Their draft is kept and comes back the next time the file is opened.",
+  "unsaved.quit-help": "Unsaved changes in {names}. Closing requires confirmation that drafts were saved.",
+  "unsaved.draft-failed": "Draft not confirmed for {name}. The editor stays open. Save the document before trying again.",
+  "unsaved.draft-too-large": "{name} is too large for a backup draft. Save the document before trying again.",
+  "sidebar.delete-confirm-failed": "Confirmation unavailable. No conversations were deleted.",
+  "sidebar.rename": "Rename conversation",
   "unsaved.quit-confirm": "Quit",
   "update.available-title": "Atelier {version} is available",
   "update.available-current": "You have {version}.",
@@ -4708,7 +4716,7 @@ const MACHINE: Record<Lang, Record<string, readonly [mac: string, elsewhere: str
 export function machineText(text: string): string {
   if (!text.includes("{@")) return text;
   return text.replace(/\{@([^}]+)\}/g, (_, word: string) =>
-    MACHINE[currentLanguage][word]?.[onMac() ? 0 : 1] ?? shortcutLabel(word));
+    MACHINE[currentLanguage][word]?.[onMac() ? 0 : 1] ?? formatShortcut(word, onMac(), t("shortcut.shift")));
 }
 
 /** Un texte français prend ses espaces insécables à sa première lecture. */

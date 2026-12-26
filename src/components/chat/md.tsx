@@ -2,7 +2,7 @@
 // fichier:ligne, coloration hljs, blocs code (streaming ou non), Mermaid,
 // KaTeX, découpage en blocs mémoïsés + réparation du bloc de queue pendant
 // le streaming (MdBody/MdBlock).
-import { lazy, memo, Suspense, useContext, useEffect, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useContext, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import { useLocalImage } from "../../hooks/useLocalImage";
 import { pictureName } from "../../lib/pictures";
@@ -34,20 +34,20 @@ import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
-import remarkGfm from "remark-gfm";
-import remarkInlineHtml from "../../lib/remarkInlineHtml";
 import { t } from "../../lib/i18n";
 import { LruCache } from "../../lib/lruCache";
 import { hardenPartialMarkdown, normalizeMathDelimiters } from "../../lib/markdown";
 import { splitInsightBlocks } from "../../lib/insightBlocks";
-import rehypeTableLabels from "../../lib/rehypeTableLabels";
 import rehypeWordFade from "../../lib/rehypeWordFade";
 import { MermaidBlock } from "../MermaidBlock";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CopyButton, RowButton } from "../ui";
 import { PassageCard } from "./PassageCard";
 import { fileRefFromLink } from "./fileRefLink";
-import { setPendingPassageOpen } from "../../lib/pendingPassageOpen";
+import { parseZoteroPassageRef, zoteroPassageTitle, openZoteroPassage, type PassageRef, parseRagdocPassageRef, openRagdocPassage, parseGbrainPassageRef, openGbrainPassage } from "./passages";
+export * from "./passages";
+import { BASE_PLUGINS, MarkdownTable, useMdPlugins } from "./mdPlugins";
+export { useMdPlugins } from "./mdPlugins";
 
 import { ArrowUpIcon, BookIcon, FileIcon, FileTextIcon, WaypointsIcon } from "lucide-react";
 for (const [nom, def] of [
@@ -89,163 +89,6 @@ export function pdfPageFromLink(label: string, ref: string): number | null {
   if (!match) return null;
   const page = Number(match[1]);
   return Number.isInteger(page) && page >= 1 && page <= 100_000 ? page : null;
-}
-
-// Deux niveaux de lien interne (citation par section ou page) : seule la clé
-// Zotero est obligatoire. `pdfKey`/`file` (le PDF joint), `page`, `quote` et
-// `section` sont facultatifs — un lien à clé seule ouvre l'article page 1,
-// `section=2.4` se résout dans le lecteur via l'analyse du mode lecture.
-// Champ absent = chaîne vide (`page` = null), pour ne pas multiplier les
-// gardes chez les consommateurs.
-export type ZoteroPassageRef = {
-  kind: "zotero";
-  key: string;
-  pdfKey: string;
-  pdfFile: string;
-  page: number | null;
-  quote: string;
-  section: string;
-};
-
-export function parseZoteroPassageRef(href: string): ZoteroPassageRef | null {
-  const prefix = "#atelier-zotero-passage?";
-  if (!href.startsWith(prefix)) return null;
-  const params = new URLSearchParams(href.slice(prefix.length));
-  const key = params.get("key") ?? "";
-  const pdfKey = params.get("pdfKey") ?? "";
-  const pdfFile = params.get("file") ?? "";
-  const rawPage = params.get("page");
-  const quote = (params.get("quote") ?? "").slice(0, 900);
-  const section = params.get("section") ?? "";
-  if (!/^[A-Za-z0-9_-]{1,80}$/.test(key)) return null;
-  if (pdfKey && !/^[A-Za-z0-9_-]{1,80}$/.test(pdfKey)) return null;
-  if (pdfFile && (pdfFile.length > 255 || /[/\\]/.test(pdfFile) || !pdfFile.toLowerCase().endsWith(".pdf"))) return null;
-  let page: number | null = null;
-  if (rawPage !== null && rawPage !== "") {
-    page = Number(rawPage);
-    if (!Number.isInteger(page) || page < 1 || page > 100_000) return null;
-  }
-  if (section && (section.length > 12 || !/^\d+(\.\d+)*$/.test(section))) return null;
-  return { kind: "zotero", key, pdfKey, pdfFile, page, quote, section };
-}
-
-/** Le lien dit où il mène : une section numérotée, une page, ou l'article
- *  entier quand il ne porte que sa clé Zotero. */
-export function zoteroPassageTitle(ref: ZoteroPassageRef): string {
-  if (ref.section) return t("passage.open-section", { section: ref.section });
-  if (ref.page) return t("passage.open-page", { page: ref.page });
-  return t("passage.open");
-}
-
-export function openZoteroPassage(ref: ZoteroPassageRef) {
-  // Filet de rattrapage du premier clic perdu (revue finale de branche,
-  // finding 1) : posé AVANT le dispatch — cf. src/lib/pendingPassageOpen.ts.
-  setPendingPassageOpen({ kind: "zotero", detail: ref, ts: Date.now() });
-  window.dispatchEvent(new CustomEvent("chat-open-zotero-passage", { detail: ref }));
-}
-
-// Deuxième source de cartes passage (tâche 6, plan Preuves) : une page du
-// dépôt gbrain (corpus NAS) au lieu d'un PDF Zotero — pas de page ni de
-// fichier, juste un slug de page et une citation exacte. `key` et `page`
-// n'ont pas d'équivalent gbrain : la carte s'ouvre dans le SourceReader
-// (surface Connaissances), défilé et surligné sur la citation, plutôt que
-// dans un PDF.
-export type GbrainPassageRef = {
-  kind: "gbrain";
-  slug: string;
-  quote: string;
-};
-
-export type RagdocPassageRef = { kind: "ragdoc"; slug: string; quote: string; page?: number };
-export type PassageRef = ZoteroPassageRef | GbrainPassageRef | RagdocPassageRef;
-
-export function parseRagdocPassageRef(href: string): RagdocPassageRef | null {
-  const prefix = "#atelier-ragdoc-passage?";
-  if (!href.startsWith(prefix)) return null;
-  const params = new URLSearchParams(href.slice(prefix.length));
-  const slug = params.get("source") ?? "";
-  const quote = params.get("quote") ?? "";
-  if (!isValidGbrainSlug(slug) || slug.includes("/") || !quote.trim() || quote.length > 50000) return null;
-  const rawPage = params.get("page");
-  if (rawPage !== null && !/^[1-9][0-9]*$/.test(rawPage)) return null;
-  const page = rawPage ? Number(rawPage) : undefined;
-  if (page !== undefined && (!Number.isSafeInteger(page) || page > 4294967295)) return null;
-  return {kind:"ragdoc",slug,quote,...(page === undefined ? {} : {page})};
-}
-
-export function openRagdocPassage(ref: RagdocPassageRef) {
-  const detail = {slug:ref.slug,quote:ref.quote};
-  setPendingPassageOpen({kind:"ragdoc",detail,ts:Date.now()});
-  window.dispatchEvent(new CustomEvent("kb-open-ragdoc-passage",{detail}));
-}
-
-const GBRAIN_SLUG_SEGMENT = /^[A-Za-z0-9._-]+$/;
-
-/** Slug de page gbrain, TEL QU'IL EXISTE réellement dans le dépôt : hiérarchique
- * (`papers/acp-19-1393-2019`) et parfois riche en points (`articles/bair-e.-h.-
- * stillinger`) — pas le simple identifiant plat d'une clé Zotero. Segments
- * `[A-Za-z0-9._-]+` séparés par `/`, sans slash de tête ni de queue, aucun
- * segment vide, aucun segment `.`/`..` (garde anti-traversée — ce store
- * n'ouvre jamais un chemin, mais un backend Rust identique valide le même
- * champ, cf. ws_router::handle_pin_passage), longueur totale ≤ 200. */
-function isValidGbrainSlug(slug: string): boolean {
-  if (!slug || slug.length > 200) return false;
-  if (slug.startsWith("/") || slug.endsWith("/")) return false;
-  return slug.split("/").every((seg) => seg !== "." && seg !== ".." && GBRAIN_SLUG_SEGMENT.test(seg));
-}
-
-export function parseGbrainPassageRef(href: string): GbrainPassageRef | null {
-  const prefix = "#atelier-gbrain-passage?";
-  if (!href.startsWith(prefix)) return null;
-  const params = new URLSearchParams(href.slice(prefix.length));
-  const slug = params.get("slug") ?? "";
-  const quote = (params.get("quote") ?? "").slice(0, 900);
-  if (!isValidGbrainSlug(slug)) return null;
-  if (!quote.trim()) return null;
-  return { kind: "gbrain", slug, quote };
-}
-
-/** Bascule sur la surface Connaissances et ouvre le SourceReader défilé/surligné
- * sur cette citation — écouté à la fois par App.tsx (bascule de surface) et
- * KbSurface.tsx (ouverture du lecteur), même schéma que
- * chat-open-zotero-passage / BiblioSurface. */
-export function openGbrainPassage(ref: GbrainPassageRef) {
-  // Filet de rattrapage du premier clic perdu (revue finale de branche,
-  // finding 1) : posé AVANT le dispatch — cf. src/lib/pendingPassageOpen.ts.
-  const detail = { slug: ref.slug, quote: ref.quote };
-  setPendingPassageOpen({ kind: "gbrain", detail, ts: Date.now() });
-  window.dispatchEvent(new CustomEvent("kb-open-gbrain-passage", { detail }));
-}
-
-/** « williamson-2021-fire-aerosol » → « Williamson 2021 Fire Aerosol » —
- * libellé source d'une carte gbrain (pas de citeLabel/page comme Zotero).
- * Slug hiérarchique (« papers/acp-19-1393-2019 ») : seul le DERNIER segment
- * s'humanise — le préfixe (papers/, articles/…) est du classement de dépôt,
- * pas l'identité de l'article que la carte veut montrer. */
-export function humanizeGbrainSlug(slug: string): string {
-  const last = slug.split("/").pop() || slug;
-  return last
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
-}
-
-/** Libellé COURT d'une source gbrain (redesign « Filet éditorial », 2026-08-22) :
- * la ligne méta d'une carte n'a la place que de l'identité — « Stroeve 2006 » —
- * pas du titre entier, qui s'y tronquait sans rien apprendre. Le titre complet
- * reste accessible au survol (humanizeGbrainSlug). Même grammaire que citeLabel
- * côté Zotero, pour que les deux sources se citent pareil. */
-export function gbrainCiteLabel(slug: string): string {
-  const full = humanizeGbrainSlug(slug);
-  const m = /^(.+?)\s+((?:1[89]|20)\d{2})(?:\b|$)/.exec(full);
-  if (m) {
-    // « Williamson Et Al. 2025 » : le « et al. » est du bruit dans une pilule
-    // de 11px — l'année suffit à lever l'ambiguïté entre deux articles.
-    const who = m[1].replace(/\s+Et\s+Al\.?$/i, "");
-    return `${who} ${m[2]}`;
-  }
-  return full.length > 34 ? full.slice(0, 33) + "\u2026" : full;
 }
 
 // Carte passage (tâche 5) : un paragraphe dont l'UNIQUE enfant significatif
@@ -607,9 +450,7 @@ const linkKernelCells = (text: string) => (text.includes("](atelier-cell:") ? te
 export const MD_COMPONENTS = {
   img: MarkdownImage,
   pre: PreBlock,
-  table: (props: any) => (
-    <div className="md-table"><table data-even={props["data-even"]} style={props.style}>{props.children}</table></div>
-  ),
+  table: MarkdownTable,
   p: (props: any) => {
     const ref = lonePassageRef(props.children);
     return ref ? <PassageCard refData={ref} /> : <p>{props.children}</p>;
@@ -868,53 +709,6 @@ export function MdBody(props: MdBodyProps) {
       </aside>
     );
   })}</>;
-}
-
-// ---- maths HORS du chemin critique (plan 022) -----------------------------
-// KaTeX + remark-math (273 KB min / 82 KB gzip) se chargent à l'IDLE du boot,
-// jamais dans l'entrée. Avant chargement, $x^2$ s'affiche en texte brut puis
-// s'upgrade au chargement — aucun contenu perdu, aucun blocage du premier
-// rendu. remark-math : singleDollarTextMath au défaut (usage scientifique).
-// throwOnError:false — un LaTeX invalide ne fait jamais planter le rendu.
-type MdPlugins = { remark: any[]; rehype: any[] };
-let mathPlugins: MdPlugins | null = null;
-const mathListeners = new Set<() => void>();
-
-function loadMath() {
-  if (mathPlugins) return;
-  Promise.all([
-    import("remark-math"),
-    import("rehype-katex"),
-    import("katex/dist/katex.min.css"),
-  ]).then(([rm, rk]) => {
-    mathPlugins = {
-      remark: [GFM_PLUGIN, rm.default, remarkInlineHtml],
-      rehype: [[rk.default, { throwOnError: false }], rehypeTableLabels],
-    };
-    mathListeners.forEach((cb) => cb());
-    mathListeners.clear();
-  }).catch(() => { /* offline : le markdown reste fonctionnel sans maths */ });
-}
-if (typeof requestIdleCallback === "function") requestIdleCallback(() => loadMath());
-else setTimeout(loadMath, 400);
-
-// singleTilde:false — GFM accepte `~mot~` comme barré, mais dans un chat
-// scientifique le tilde SEUL est l'espace insécable LaTeX (« 10~m … 20~m ») :
-// tout le texte entre deux tildes se faisait rayer (capture Thierry
-// 2026-08-22). Le barré volontaire reste disponible via `~~texte~~`.
-const GFM_PLUGIN = [remarkGfm, { singleTilde: false }] as const;
-const BASE_PLUGINS: MdPlugins = { remark: [GFM_PLUGIN, remarkInlineHtml], rehype: [rehypeTableLabels] };
-
-/** Plugins markdown courants — se mettent à jour une fois KaTeX chargé. */
-export function useMdPlugins(): MdPlugins {
-  const [plugins, setPlugins] = useState<MdPlugins>(mathPlugins ?? BASE_PLUGINS);
-  useEffect(() => {
-    if (mathPlugins) { setPlugins(mathPlugins); return; }
-    const cb = () => setPlugins(mathPlugins!);
-    mathListeners.add(cb);
-    return () => { mathListeners.delete(cb); };
-  }, []);
-  return plugins;
 }
 
 /** Prose de l'agent hors du fil (plan proposé, plan à valider, Quick Ask) :
