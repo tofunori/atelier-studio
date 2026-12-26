@@ -227,6 +227,7 @@ export async function startUpdateChecks(): Promise<void> {
 export function resetUpdateStateForTests() {
   state = { phase: { kind: "idle" }, cardOpen: false, lastCheck: null, upToDate: false };
   inflight = null;
+  installation = null;
   started = false;
   listeners.clear();
 }
