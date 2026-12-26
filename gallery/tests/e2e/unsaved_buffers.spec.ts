@@ -172,82 +172,95 @@ for (const [asset, file, phase] of [
         typed += 'X';
       }
 
-      // Le serveur accepte réellement la première opération. Seul son
-      // accusé tarde, si bien que pagehide connaît encore la révision précédente.
-      let release!: () => void;
-      const held = new Promise<void>(go => { release = go; });
-      await page.route('**/draft', async route => {
-        const response = await route.fetch();
-        await held;
-        await route.fulfill({response});
-      }, {times: 1});
-      try {
-        if (phase === 'effacement') {
-          await page.keyboard.press(SAVE);
-          await expect.poll(() => serverDraft(port, target)).toBeNull();
-        } else {
-          if (rich) {
-            await page.locator('.toastui-editor-ww-container .ProseMirror').click();
-            await page.keyboard.press('ControlOrMeta+End');
-            await page.keyboard.type('A');
-          } else await typeAtEnd(page, 'A');
-          typed += 'A';
-          await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(typed);
-        }
-        await page.keyboard.type('B');
-        await expect.poll(text).toBe(typed + 'B');
-        await page.reload();
-      } finally { release(); }
+      // Retenir uniquement l'accusé dans la page qui va disparaître. Le
+      // navigateur envoie lui-même les deux requêtes au serveur, y compris
+      // le keepalive de pagehide, sans interception réseau au rechargement.
+      await page.evaluate(() => {
+        const send = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          if (input !== '/draft' || init?.method !== 'POST' || init.keepalive) return send(input, init);
+          window.fetch = send;
+          const reply = await send(input, init);
+          document.documentElement.dataset.draftAck = String(reply.status);
+          return new Promise<Response>(() => {});
+        };
+      });
+      if (phase === 'effacement') {
+        await page.keyboard.press(SAVE);
+        await expect.poll(() => serverDraft(port, target)).toBeNull();
+      } else {
+        if (rich) {
+          await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+          await page.keyboard.press('ControlOrMeta+End');
+          await page.keyboard.type('A');
+        } else await typeAtEnd(page, 'A');
+        typed += 'A';
+        await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(typed);
+      }
+      await expect(page.locator('html')).toHaveAttribute('data-draft-ack', /^2\d\d$/);
+      await page.keyboard.type('B');
+      await expect.poll(text).toBe(typed + 'B');
+      await page.reload();
       await edit();
       await expect.poll(text).toBe(typed + 'B');
+      await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(typed + 'B');
       expect(readFileSync(target, 'utf8')).toBe(phase === 'effacement' ? typed : initial);
     });
   });
 }
 
-test('LaTeX relit la dernière frappe quand la lecture du brouillon devance son écriture de sortie', async ({page}) => {
-  await withProject({'main.tex': 'Alpha'}, async ({root, port, url}) => {
-    const target = path.join(root, 'main.tex');
-    // Reproduire l'ordre inverse sans délai arbitraire. Le GET lit réellement
-    // l'ancien état. Le POST de sortie arrive ensuite, avant que le gardien
-    // ne reçoive ce premier GET. Seul ce simulateur transporte le texte.
-    await page.addInitScript(() => {
-      const send = window.fetch.bind(window);
-      const held = 'test-draft-in-transit';
-      window.fetch = async (input, init) => {
-        if (input === '/draft' && init?.keepalive && typeof init.body === 'string') {
-          sessionStorage.setItem(held, init.body);
-          return new Promise<Response>(() => {});
-        }
-        const response = await send(input, init);
-        if (typeof input === 'string' && input.startsWith('/draft?')) {
-          const body = sessionStorage.getItem(held);
-          if (body) {
-            sessionStorage.removeItem(held);
-            const applied = await send('/draft', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
-            if (!applied.ok) throw new Error('Brouillon de sortie refusé');
+for (const [surface, asset, file] of [
+  ['LaTeX', 'latex_studio.html', 'main.tex'],
+  ['Markdown', 'md_viewer.html', 'note.md'],
+] as const) {
+  test(`${surface} relit la dernière frappe quand la lecture du brouillon devance son écriture de sortie`, async ({page}) => {
+    await withProject({[file]: 'Alpha'}, async ({root, port, url}) => {
+      const target = path.join(root, file);
+      const edit = async () => { if (asset === 'md_viewer.html') await page.locator('#mEdit').click(); };
+      // Reproduire l'ordre inverse sans délai arbitraire. Le GET lit réellement
+      // l'ancien état. Le POST de sortie arrive ensuite, avant que le gardien
+      // ne reçoive ce premier GET. Seul ce simulateur transporte le texte.
+      await page.addInitScript(() => {
+        const send = window.fetch.bind(window);
+        const held = 'test-draft-in-transit';
+        window.fetch = async (input, init) => {
+          if (input === '/draft' && init?.keepalive && typeof init.body === 'string') {
+            sessionStorage.setItem(held, init.body);
+            return new Promise<Response>(() => {});
           }
-        }
-        return response;
-      };
+          const response = await send(input, init);
+          if (typeof input === 'string' && input.startsWith('/draft?')) {
+            const body = sessionStorage.getItem(held);
+            if (body) {
+              sessionStorage.removeItem(held);
+              const applied = await send('/draft', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
+              if (!applied.ok) throw new Error('Brouillon de sortie refusé');
+            }
+          }
+          return response;
+        };
+      });
+      const first = page.waitForResponse(r => r.url().includes('/draft?'));
+      await page.goto(url(asset, file, '&engine=cm6'));
+      await first;
+      await edit();
+      await expect.poll(() => buffer(page)).toBe('Alpha');
+      const written = draftWritten(page, 'AlphaX');
+      await typeAtEnd(page, 'X');
+      expect((await written).ok()).toBe(true);
+      await page.keyboard.press(SAVE);
+      await expect.poll(() => serverDraft(port, target)).toBeNull();
+      await page.evaluate(() => { cm.replaceRange('B', {line: 0, ch: 6}); });
+      await page.reload();
+      await edit();
+      await expect.poll(async () => (await serverDraft(port, target))?.text).toBe('AlphaXB');
+      await expect.poll(() => buffer(page)).toBe('AlphaXB');
+      if (asset === 'latex_studio.html') await expect(page.locator('#ddot')).toBeVisible();
+      else await expect(page.locator('#state')).toContainText(/brouillon non enregistré/i);
+      expect(readFileSync(target, 'utf8')).toBe('AlphaX');
     });
-    const first = page.waitForResponse(r => r.url().includes('/draft?'));
-    await page.goto(url('latex_studio.html', 'main.tex', '&engine=cm6'));
-    await first;
-    await expect.poll(() => buffer(page)).toBe('Alpha');
-    const written = draftWritten(page, 'AlphaX');
-    await typeAtEnd(page, 'X');
-    expect((await written).ok()).toBe(true);
-    await page.keyboard.press(SAVE);
-    await expect.poll(() => serverDraft(port, target)).toBeNull();
-    await page.evaluate(() => { cm.replaceRange('B', {line: 0, ch: 6}); });
-    await page.reload();
-    await expect.poll(async () => (await serverDraft(port, target))?.text).toBe('AlphaXB');
-    await expect.poll(() => buffer(page)).toBe('AlphaXB');
-    await expect(page.locator('#ddot')).toBeVisible();
-    expect(readFileSync(target, 'utf8')).toBe('AlphaX');
   });
-});
+}
 
 for (const [asset, file] of [
   ['latex_studio.html', 'main.tex'],
