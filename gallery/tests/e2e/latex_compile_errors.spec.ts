@@ -64,7 +64,16 @@ async function withOpenChapter(page: Page, run: (project: {
       caret: () => frame.evaluate(() => { const {line, ch} = cm.getCursor(); return {line, ch}; }),
       line: (index) => frame.evaluate((index) => cm.getLine(index), index),
     });
-  } finally { await stopGalleryServer(server); await removeTempRoot(root); }
+  } finally {
+    // La vérification des fichiers du projet peut encore faire un route.fetch
+    // après l'affichage du chapitre. Lui laisser son serveur jusqu'à la réponse.
+    try {
+      await page.unrouteAll({behavior: 'wait'});
+    } finally {
+      await stopGalleryServer(server);
+      await removeTempRoot(root);
+    }
+  }
 }
 
 test('latex compile errors: each one is shown in its own file, and a click opens that file', async ({page}) => {
