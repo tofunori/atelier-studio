@@ -316,6 +316,33 @@ it("livre une rafale identifiée en un seul lot, puis flushe avant le terminal",
   expect(batch.mock.calls[1][1][0].text).toBe("fin");
 });
 
+it("borne les lots sans animation, y compris lorsque plusieurs fils écrivent en arrière-plan", () => {
+  const frames = new Map<number, () => void>();
+  const perThread = new Map<string, number[][]>();
+  let id = 0;
+  const coalescer = createStreamCoalescer(vi.fn(),
+    cb => { frames.set(++id, cb); return id; }, key => { frames.delete(key); },
+    () => 0, (key, batch) => {
+      const lots = perThread.get(key) ?? [];
+      lots.push(batch.map(e => e.ts));
+      perThread.set(key, lots);
+    }, false);
+  const indices = Array.from({length: 2027}, (_, i) => i);
+  coalescer.push("b", {kind: "delta", text: "B", ts: 0});
+  for (const ts of indices) {
+    coalescer.push("a", {kind: ts % 5 ? "delta" : "thinking_delta", text: "🧭", ts});
+  }
+  expect(perThread.has("b")).toBe(false);
+  expect(perThread.get("a")?.length ?? 0).toBeGreaterThan(0);
+  expect(frames.size).toBeLessThanOrEqual(2);
+  coalescer.flushAll();
+  const lots = perThread.get("a")!;
+  expect(Math.max(...lots.map(lot => lot.length))).toBeLessThanOrEqual(256);
+  expect(lots.flat()).toEqual(indices);
+  expect(perThread.get("b")).toEqual([[0]]);
+  expect(frames.size).toBe(0);
+});
+
 it("confie au typewriter un gros paquet en un seul rendu, sans perdre la suite", () => {
   const frames: (() => void)[] = [];
   const batches: unknown[][] = [];

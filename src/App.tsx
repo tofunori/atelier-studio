@@ -361,6 +361,7 @@ export default function App() {
     );
   }
   const streamCoalescer = streamCoalescerRef.current;
+  useEffect(() => streamCoalescer.watchVisibility(document), [streamCoalescer]);
   const [workingSince, setWorkingSince] = useState<Record<string, number | null>>({});
   // Dernier événement reçu par fil : une ref, jamais un état — le lire au
   // rendu ferait re-rendre TOUT App à chaque delta de streaming (banc

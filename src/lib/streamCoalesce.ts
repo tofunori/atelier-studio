@@ -29,6 +29,9 @@ type Now = () => number;
 
 // -- Constantes de rythme (choisies empiriquement, voir streamCoalesce.test.ts) --
 const RATE_WINDOW = 4; // nb de paquets gardés pour estimer le débit d'un fil
+// Une fenêtre réduite peut ne plus recevoir de frame pendant tout un tour.
+// Lorsque seule la vue lisse le texte, borner le lot en attente par fil.
+const MAX_RAW_BATCH = 256;
 const SAFETY_FACTOR = 1.15; // léger rattrapage pour que le tampon ne grossisse pas
 const MIN_BUDGET_CHARS = 2; // progression minimale garantie par frame
 const NO_HISTORY_REVEAL_MS = 250; // durée cible de révélation sans historique de débit
@@ -181,6 +184,11 @@ export function createStreamCoalescer(
       scheduleFrame(threadId);
       return;
     }
+    if (!paceDeltas) {
+      lastFrameAt.set(threadId, t);
+      flushDrain(threadId);
+      return;
+    }
     const dt = last == null ? NOMINAL_FRAME_MS : clamp(t - last, MIN_FRAME_DT_MS, MAX_FRAME_DT_MS);
     lastFrameAt.set(threadId, t);
     const rate = estimateRate(threadId);
@@ -244,6 +252,23 @@ export function createStreamCoalescer(
     emit(threadId, events);
   }
 
+  // Avant un événement non-stream du même fil, appliquer le tampon en
+  // entier. Le tour suivant repart sans débit ni horloge hérités.
+  function flush(threadId: string) {
+    const frame = frames.get(threadId);
+    if (frame != null) {
+      caf(frame);
+      frames.delete(threadId);
+    }
+    rateHistory.delete(threadId);
+    lastFrameAt.delete(threadId);
+    flushDrain(threadId);
+  }
+
+  function flushAll() {
+    for (const threadId of [...queues.keys()]) flush(threadId);
+  }
+
   return {
     push(threadId: string, event: any) {
       const queue = queues.get(threadId) ?? [];
@@ -256,25 +281,20 @@ export function createStreamCoalescer(
         queue.push({ type: "raw", event });
       }
       queues.set(threadId, queue);
-      scheduleFrame(threadId);
+      if (!paceDeltas && queue.length >= MAX_RAW_BATCH) flush(threadId);
+      else scheduleFrame(threadId);
     },
-    // flush immédiat (synchrone) avant tout événement non-stream du même fil,
-    // pour ne jamais changer l'ordre d'arrivée : tout le tampon est appliqué
-    // d'un coup, sans rythme, et le rAF en attente est annulé.
-    flush(threadId: string) {
-      const frame = frames.get(threadId);
-      if (frame != null) {
-        caf(frame);
-        frames.delete(threadId);
-      }
-      flushDrain(threadId);
-      // Un flush ferme un tour (text/done/error) : le tour suivant repart
-      // sans débit hérité ni dt mesuré contre une frame d'il y a une minute.
-      rateHistory.delete(threadId);
-      lastFrameAt.delete(threadId);
-    },
-    flushAll() {
-      for (const threadId of [...queues.keys()]) this.flush(threadId);
+    flush,
+    flushAll,
+    watchVisibility(doc: Document) {
+      // En capture, la bulle qui se réabonne lit déjà tout le texte
+      // arrivé pendant la suspension de requestAnimationFrame.
+      const resume = () => { if (!doc.hidden) flushAll(); };
+      doc.addEventListener("visibilitychange", resume, true);
+      return () => {
+        doc.removeEventListener("visibilitychange", resume, true);
+        flushAll();
+      };
     },
   };
 }
