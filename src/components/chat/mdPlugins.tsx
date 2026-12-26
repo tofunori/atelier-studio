@@ -38,6 +38,12 @@ else setTimeout(loadMath, 400);
 const GFM_PLUGIN = [remarkGfm, { singleTilde: false }] as const;
 export const BASE_PLUGINS: MdPlugins = { remark: [GFM_PLUGIN, remarkInlineHtml], rehype: [rehypeTableLabels] };
 
+/** Les extensions fournies par un appelant doivent toujours voir le texte. */
+export function usesDefaultMarkdown(remark: any[], rehype: any[]): boolean {
+  return (remark === BASE_PLUGINS.remark && rehype === BASE_PLUGINS.rehype)
+    || (mathPlugins !== null && remark === mathPlugins.remark && rehype === mathPlugins.rehype);
+}
+
 /** Plugins markdown courants — se mettent à jour une fois KaTeX chargé. */
 export function useMdPlugins(): MdPlugins {
   const [plugins, setPlugins] = useState<MdPlugins>(mathPlugins ?? BASE_PLUGINS);

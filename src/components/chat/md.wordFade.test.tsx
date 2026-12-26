@@ -9,6 +9,7 @@ import remarkGfm from "remark-gfm";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 
 import { MD_COMPONENTS, MD_COMPONENTS_STREAMING, MdBody } from "./md";
+import { BASE_PLUGINS } from "./mdPlugins";
 
 afterEach(cleanup);
 
@@ -28,6 +29,37 @@ function renderBody(text: string, streaming: boolean) {
 }
 
 describe("MdBody — fade par mots du bloc de queue (plan 067)", () => {
+  const stream = (text: string, normal = true) => (
+    <MdBody text={text} streaming components={MD_COMPONENTS_STREAMING}
+      remarkPlugins={normal ? BASE_PLUGINS.remark : [...BASE_PLUGINS.remark]}
+      rehypePlugins={BASE_PLUGINS.rehype} />
+  );
+
+  it("ne construit que les mots récents d'un long paragraphe et conserve leurs éléments", () => {
+    const first = "Intro " + "nuage  ".repeat(60_000) + "soleil";
+    const {container, rerender} = render(stream(first));
+    const node = container.querySelector("span.sw:last-child");
+    expect(node?.textContent).toBe("soleil");
+    expect(container.textContent).toBe(first);
+    rerender(stream(first + " et pluie"));
+    expect(container.querySelectorAll("p span")).toHaveLength(40);
+    expect(node?.isConnected).toBe(true);
+    expect(node?.textContent).toBe("soleil");
+    expect(container.textContent).toBe(first + " et pluie");
+  });
+
+  it.each([
+    "  Le texte   s’écrit ainsi, « près » ou loin…  ",
+    "Pluie et soleil au nord-est : de 2 à 10.",
+    "De\u0301but  fin", "你好 世界", "Un lien WWW.exemple.fr ou www.example.net",
+    "Extrait https://example.org", "   1. liste", "    code", "Une *emphase*",
+    "Deux\nlignes", "Soit $x$ ou <sup>2</sup>", "Écrire &amp; copier",
+  ])("conserve le rendu Markdown de %s", text => {
+    const a = render(stream(text));
+    const b = render(stream(text, false));
+    expect(a.container.innerHTML).toBe(b.container.innerHTML);
+  });
+
   it("conserve les éléments des mots quand la fenêtre de fondu avance", () => {
     const words = Array.from({ length: 65 }, (_, i) => `mot${i}`);
     const body = (count: number) => <MdBody text={words.slice(0, count).join(" ")}

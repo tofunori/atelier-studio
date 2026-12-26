@@ -2,7 +2,7 @@
 // fichier:ligne, coloration hljs, blocs code (streaming ou non), Mermaid,
 // KaTeX, découpage en blocs mémoïsés + réparation du bloc de queue pendant
 // le streaming (MdBody/MdBlock).
-import { lazy, memo, Suspense, useContext, useMemo } from "react";
+import { lazy, memo, Suspense, useContext, useMemo, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { useLocalImage } from "../../hooks/useLocalImage";
 import { pictureName } from "../../lib/pictures";
@@ -38,7 +38,7 @@ import { t } from "../../lib/i18n";
 import { LruCache } from "../../lib/lruCache";
 import { hardenPartialMarkdown, normalizeMathDelimiters } from "../../lib/markdown";
 import { splitInsightBlocks } from "../../lib/insightBlocks";
-import rehypeWordFade from "../../lib/rehypeWordFade";
+import rehypeWordFade, { FADE_WINDOW } from "../../lib/rehypeWordFade";
 import { MermaidBlock } from "../MermaidBlock";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CopyButton, RowButton } from "../ui";
@@ -46,7 +46,7 @@ import { PassageCard } from "./PassageCard";
 import { fileRefFromLink } from "./fileRefLink";
 import { parseZoteroPassageRef, zoteroPassageTitle, openZoteroPassage, type PassageRef, parseRagdocPassageRef, openRagdocPassage, parseGbrainPassageRef, openGbrainPassage } from "./passages";
 export * from "./passages";
-import { BASE_PLUGINS, MarkdownTable, useMdPlugins } from "./mdPlugins";
+import { BASE_PLUGINS, MarkdownTable, useMdPlugins, usesDefaultMarkdown } from "./mdPlugins";
 export { useMdPlugins } from "./mdPlugins";
 
 import { ArrowUpIcon, BookIcon, FileIcon, FileTextIcon, WaypointsIcon } from "lucide-react";
@@ -623,6 +623,26 @@ export function normalizeMathFences(markdown: string): string {
   return out.join(eol);
 }
 
+// Un seul paragraphe sans syntaxe Markdown, HTML, maths ni lien GFM.
+// Les marqueurs de liste et les quatre espaces d'un bloc de code sont exclus.
+const PLAIN_PROSE = /^ {0,3}\p{L}[\p{L}\p{M}\p{N} .,:;!?…'’«»-]*$/u;
+
+/** Le texte déjà lu tient dans un nœud. Les clés sont les positions dans
+ * le paragraphe, pour conserver les mots animés quand la fenêtre avance. */
+const PlainParagraph = memo(function PlainParagraph({ text: block }: { text: string }) {
+  const text = block.trim();
+  const words: ReactNode[] = [];
+  let end = text.length;
+  for (let n = 0; end && n < FADE_WINDOW; n++) {
+    const start = text.lastIndexOf(" ", end - 1) + 1;
+    words.push(<span className="sw" key={start}>{text.slice(start, end)}</span>);
+    end = start;
+    while (end && text[end - 1] === " ") end--;
+    if (end < start) words.push(text.slice(end, start));
+  }
+  return <p>{text.slice(0, end)}{words.reverse()}</p>;
+});
+
 const MdBlock = memo(
   function MdBlock({ text, components, remarkPlugins, rehypePlugins }: {
     text: string;
@@ -672,6 +692,11 @@ function MarkdownBlocks({ text, streaming, components, remarkPlugins, rehypePlug
     <>
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1;
+        if (streaming && isLast && components === MD_COMPONENTS_STREAMING
+          && usesDefaultMarkdown(remarkPlugins, rehypePlugins)
+          && PLAIN_PROSE.test(block) && !/www\./i.test(block)) {
+          return <PlainParagraph key={index} text={block} />;
+        }
         const content = streaming && isLast ? hardenPartialMarkdown(block) : block;
         return (
           <MdBlock

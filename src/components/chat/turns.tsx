@@ -334,11 +334,17 @@ function useKbCiteSources(text: string) {
 }
 
 export function StreamingText(p: { text: string; working: boolean; streamKey?: string; threadId?: string | null }) {
-  const plugins = useMdPlugins();
   // Le texte vient du canal live du store (la liste committed ne bouge pas
   // pendant le streaming) ; `p.text` sert de repli sans store.
   const liveText = useLiveTailText(p.threadId ?? null, "streaming", p.text);
   const text = useSmoothedStream(liveText, p.working, p.streamKey);
+  return <StreamingMessage text={text} working={p.working} />;
+}
+
+// Le canal live peut avancer plusieurs fois avant que le texte visible change.
+// Conserver alors la bulle, ses références et son Markdown.
+const StreamingMessage = memo(function StreamingMessage({ text, working }: { text: string; working: boolean }) {
+  const plugins = useMdPlugins();
   const kbCiteSources = useKbCiteSources(text);
   return (
     <Message align="start" className="chat-message assistant-message" data-pictures="">
@@ -347,7 +353,7 @@ export function StreamingText(p: { text: string; working: boolean; streamKey?: s
       <BubbleContent className="msg chat-md is-streaming tw:w-full">
         <MdBody
           text={decorateKbCites(normalizeMathDelimiters(text), kbCiteSources)}
-          streaming={p.working}
+          streaming={working}
           components={MD_COMPONENTS_STREAMING as any}
           remarkPlugins={plugins.remark}
           rehypePlugins={plugins.rehype}
@@ -357,7 +363,7 @@ export function StreamingText(p: { text: string; working: boolean; streamKey?: s
     </MessageContent>
     </Message>
   );
-}
+});
 
 export const AssistantText = memo(function AssistantText(p: {
   event: Extract<AgentEvent, { kind: "text" }>;
