@@ -2529,6 +2529,10 @@ function lbNav(dir        ){
 async function lbClose(){
   if(!(await annotGuard()))return;
   if(lb().classList.contains('fs')||fsActiveEl()) await lbFsLeave();
+  // Cacher la visionneuse ne déclenche pas pagehide. Décharger le PDF,
+  // même en cours d'ouverture, sans toucher aux éditeurs du même cadre.
+  const frame=document.getElementById('lbPdf');
+  if(frame?.getAttribute('src')?.startsWith('/.fig_thumbs/pdf_viewer.html?')) frame.removeAttribute('src');
   const v=(document.getElementById('lbVid')                    );if(v){v.pause();v.removeAttribute('src');v.load();}
   lb().classList.remove('show');annotLeave();lb().classList.remove('prov');lbIdx=-1;
   lbVersionsReset(null);

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { removeTempRoot } from './temp-root.ts';
+import {ARTICLE} from './linked_article.ts';
+import {linkedPdf} from './linked_pdf.ts';
 import { type ChildProcessWithoutNullStreams,type ChildProcessByStdio,ChildProcess } from 'node:child_process';
 import { Writable,Readable } from 'node:stream';
 
@@ -335,6 +337,64 @@ test('view: opens an SVG artifact in the lightbox viewer', async ({ page }) => {
     await expect(page.locator('#lbCap')).toContainText('plot-alpha.svg');
     await expect(page.locator('#lbPdf')).toHaveAttribute('src', /\.fig_thumbs\/svg_viewer\.html\?file=plot-alpha\.svg/);
   });
+});
+
+test('galerie autonome : fermer le PDF décharge le lecteur et permet de le rouvrir', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    await page.goto(url);
+    await page.getByRole('button', {name: 'Rechercher'}).click();
+    await page.locator('[data-gallery-command="search"]').fill('article.pdf');
+    const frame = page.locator('#lbPdf');
+    const card = page.locator('[data-act="lb"][data-rel="article.pdf"]');
+    const count = () => page.workers().filter(worker => worker.url().includes('/pdf_worker.mjs')).length;
+    for (let i = 1; i <= 2; i++) {
+      await card.dblclick();
+      await expect(frame).toBeVisible();
+      await expect(frame.contentFrame().locator('.pg[data-page="1"] .textLayer span').first()).toBeAttached();
+      await frame.evaluate((el: HTMLIFrameElement) => {
+        el.contentWindow!.addEventListener('pagehide', () => {
+          el.dataset.departures = String(Number(el.dataset.departures ?? 0) + 1);
+        }, {once: true});
+      });
+      await expect.poll(count).toBe(1);
+      // Le focus peut être dans le lecteur. Demander le retour par le
+      // même canal que le bouton Galerie de la barre de l’application.
+      await page.evaluate(() => window.postMessage({type: 'atelier-gallery-grid'}, location.origin));
+      await expect(page.locator('#lb')).not.toHaveClass(/show/);
+      await expect(frame).toHaveAttribute('data-departures', String(i));
+      await expect.poll(() => frame.evaluate((el: HTMLIFrameElement) => el.contentWindow?.location.href)).toBe('about:blank');
+      await expect.poll(count).toBe(0);
+    }
+  }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
+});
+
+test('galerie autonome : revenir à la grille interrompt aussi l’ouverture du PDF', async ({ page }) => {
+  await withGallery(async ({url}) => {
+    await page.goto(url);
+    await page.getByRole('button', {name: 'Rechercher'}).click();
+    await page.locator('[data-gallery-command="search"]').fill('article.pdf');
+    const viewer = '**/.fig_thumbs/pdf_viewer.html?*';
+    const {promise, resolve} = Promise.withResolvers<void>();
+    await page.route(viewer, async route => {
+      await promise;
+      await route.continue();
+    });
+    try {
+      await Promise.all([
+        page.waitForRequest(viewer),
+        page.locator('[data-act="lb"][data-rel="article.pdf"]').dblclick(),
+      ]);
+      const frame = page.locator('#lbPdf');
+      await expect(frame).toBeVisible();
+      await page.evaluate(() => window.postMessage({type: 'atelier-gallery-grid'}, location.origin));
+      await expect(page.locator('#lb')).not.toHaveClass(/show/);
+      await expect(frame).not.toHaveAttribute('src');
+    } finally {
+      resolve();
+      await page.unrouteAll({behavior: 'wait'});
+    }
+    await expect.poll(() => page.locator('#lbPdf').evaluate((el: HTMLIFrameElement) => el.contentWindow?.location.href)).toBe('about:blank');
+  }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
 });
 
 test('export and delete use selected files without mutating disk when endpoints are mocked', async ({ page }) => {
