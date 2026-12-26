@@ -123,18 +123,38 @@ test('dans son cadre, le lecteur défile toujours à la molette', async ({page})
   }
 });
 
-test('Ctrl+molette grossit ce qui est sous le pointeur', async ({page}) => {
+test('Ctrl+molette grossit ce qui est sous le pointeur', async ({page, browserName}) => {
   const frame = await open(page);
   const x = 700, y = 300, before = await under(frame, x, y);
   await page.mouse.click(x, y);   // le clavier est au lecteur
   await page.keyboard.down('Control');
-  for (let i = 0; i < 10; i++) { await page.mouse.wheel(0, -12); await page.waitForTimeout(16); }
+  // Sur le Mac, WebKit refait sa carte des gestes à la peinture qui suit
+  // l'ajout de l'écouteur. Attendre cette peinture avant le premier cran.
+  if (browserName === 'webkit') {
+    await expect(frame.locator('html')).toHaveAttribute('data-wheel', '');
+    await frame.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  }
+  // mouse.wheel rend la main avant la livraison. Un cran par image, même
+  // si une image dépasse 16 ms. On contrôle aussi les vingt pas intermédiaires.
+  const turn = async (delta: number) => {
+    let zoom = await zoomOf(frame);
+    for (let i = 0; i < 10; i++) {
+      await page.mouse.wheel(0, delta);
+      const next = await frame.waitForFunction(({zoom, delta}) => {
+        const value = parseInt(document.getElementById('zPct')!.textContent!, 10);
+        return (zoom - value) * delta > 0 && value;
+      }, {zoom, delta}, {timeout: 5000});
+      zoom = Number(await next.jsonValue());
+      await next.dispose();
+    }
+  };
+  await turn(-12);
   await expect.poll(() => zoomOf(frame)).toBeGreaterThan(200);
   let now = await under(frame, x, y);
   expect(now.page).toBe(before.page);
   expect(now.x).toBeCloseTo(before.x, 2); expect(now.y).toBeCloseTo(before.y, 2);
   await rest(frame);
-  for (let i = 0; i < 10; i++) { await page.mouse.wheel(0, 12); await page.waitForTimeout(16); }
+  await turn(12);
   await expect.poll(() => zoomOf(frame)).toBe(100);
   now = await under(frame, x, y);
   expect(now.y).toBeCloseTo(before.y, 2);
