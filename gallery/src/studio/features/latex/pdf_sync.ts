@@ -1011,7 +1011,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // Le début du glissé précède la sélection du PDF. Une iframe masquée par
   // l'hôte peut perdre le focus sans visibilitychange. Ne pas exiger le focus
   // au départ : le clic lui-même peut activer le lecteur.
-  doc.addEventListener("pointerdown", cancelNavigation, true);
+  doc.addEventListener("pointerdown", (event) => {
+    // Le second clic sélectionne souvent un mot du même passage. Il ne
+    // relancerait pas le minuteur du premier clic. Garder le suivi automatique
+    // dans la source, où un changement de passage le remplace déjà.
+    if (!underway && options.getEditor()?.getWrapperElement().contains(event.target as Node)) return;
+    cancelNavigation();
+  }, true);
   win.addEventListener("blur", cancelNavigation);
   win.addEventListener("pagehide", cancelNavigation);
   doc.addEventListener("visibilitychange", () => {

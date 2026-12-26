@@ -35,7 +35,7 @@ interface Setup {
 }
 
 async function open(t: test.TestContext, setup: Setup) {
-  const dom = new JSDOM('<div id="right"></div><div id="marker"></div>', {pretendToBeVisual: true}), win = dom.window;
+  const dom = new JSDOM('<div id="left"></div><div id="right"></div><div id="marker"></div>', {pretendToBeVisual: true}), win = dom.window;
   t.after(() => win.close());
   const right = win.document.getElementById("right")!, marker = win.document.getElementById("marker")!;
   Object.defineProperties(right, {clientWidth: {value: PAGE.width + 56}, clientHeight: {value: 800}});
@@ -58,6 +58,7 @@ async function open(t: test.TestContext, setup: Setup) {
   }) as unknown as typeof win.fetch;
   const lines = (setup.source ?? "").split("\n");
   const editor = setup.source === undefined ? null : {
+    getWrapperElement: () => win.document.getElementById("left")!,
     getCursor: () => place ?? setup.cursor ?? {line: 0, ch: 0}, lineCount: () => lines.length, getLine: (line: number) => lines[line] ?? "",
     addLineClass: (line: number) => { marked.push(line); }, removeLineClass: (line: number | null) => { if (line === null) marked.length = 0; },
   };
@@ -81,6 +82,7 @@ async function open(t: test.TestContext, setup: Setup) {
   await flush();
   return {sync, right, marker, queries, hints, opened, posted, marked, channel,
     place: () => place,
+    pressInSource() { editor!.getWrapperElement().dispatchEvent(new win.Event("pointerdown", {bubbles: true})); },
     /** Le curseur bouge dans le texte, comme sous un clic. */
     moveTo(line: number, ch: number) { place = {line, ch}; sync.autoForwardSync(); },
     /** Ce que lit l'auteur à droite du curseur. */
@@ -210,10 +212,19 @@ test("revenir au PDF après un clic garde la page lue si le curseur est resté a
   assert.equal(h.right.scrollTop, PAGE.height);
 });
 
+test("un appui dans la source annule un renvoi explicite avant même le déplacement du curseur", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({line: 1, sameFile: true})});
+  const late = h.click("suie");
+  h.pressInSource();
+  await late;
+  assert.equal(h.place(), null);
+});
+
 test("un petit mouvement conserve le suivi automatique du même passage", async (t) => {
   const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({page: 1, y: 60})});
   h.posted.length = 0;
   const late = h.sync.synctexView(true);
+  h.pressInSource();
   h.moveTo(0, 4);
   await late;
   assert.deepEqual(h.posted.map(({t}) => t), ["view"]);

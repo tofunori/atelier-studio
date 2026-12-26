@@ -211,3 +211,26 @@ test('latex pdf sync: la frappe reprise annule un renvoi PDF tardif, y compris v
     }
   });
 });
+
+test('latex pdf sync: un double-clic dans la source suit le mot sélectionné', async ({page}) => {
+  await withManuscript(page, async ({queries, inEditor}) => {
+    const line = page.frameLocator('#e').locator('.cm-line', {hasText: 'La neige fraîche'}).first();
+    const position = await line.evaluate(el => {
+      const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+        const offset = node.textContent!.indexOf('neige');
+        if (offset < 0) continue;
+        const word = document.createRange();
+        word.setStart(node, offset);
+        word.setEnd(node, offset + 5);
+        const box = el.getBoundingClientRect(), r = word.getBoundingClientRect();
+        return {x: r.left + r.width / 2 - box.left, y: r.top + r.height / 2 - box.top};
+      }
+      throw new Error('Mot introuvable dans la source');
+    });
+    queries.length = 0;
+    await line.dblclick({position});
+    await expect.poll(() => inEditor(win => win.getSelection()?.toString(), null)).toBe('neige');
+    await expect.poll(() => queries.filter(q => q.dir === 'view' && q.line === 5).length).toBe(1);
+  });
+});
