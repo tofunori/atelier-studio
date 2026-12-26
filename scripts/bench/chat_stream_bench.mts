@@ -207,12 +207,14 @@ if ("no-transitions" in args) await page.addStyleTag({ content: "*, *::before, *
 try {
   const home = page.locator(".ph-card-open").first();
   const thread = page.locator(".sidebar").getByText(THREAD.title).first();
-  await home.or(thread).first().waitFor({ state: "visible", timeout: 15000 });
-  if (await home.isVisible()) {
-    await home.click();
+  // La barre latérale peut apparaître avant que l'accueil ne la recouvre.
+  // Traiter ce dernier pendant la recherche du fil, y compris au clic.
+  await page.addLocatorHandler(home, async open => {
+    await open.click();
     await page.locator(".ph-screen").waitFor({ state: "hidden" });
-  }
+  }, { times: 1 });
   await thread.click({ timeout: 15000 });
+  await page.removeLocatorHandler(home);
 } catch (e) {
   await page.screenshot({ path: "/tmp/chat_stream_bench_fail.png" });
   console.error("sélection du fil impossible — capture /tmp/chat_stream_bench_fail.png ; body:", (await page.evaluate(() => document.body.innerText.slice(0, 400))));
