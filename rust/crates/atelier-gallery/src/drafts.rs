@@ -11,6 +11,8 @@
 //! ne survit pas au redémarrage de l'app (docs/PIEGES_CONNUS.md §1).
 //!
 //! - `GET /draft?path=` : `{ok:true, draft:{text, base, baseMtime, savedAt} | null}`
+//!   Si `X-Atelier-Draft-Write: éditeur/séquence` est fourni, `writeMatched`
+//!   indique si cette écriture précise était présente lors de la lecture.
 //! - `POST /draft {path, text, base, baseMtime, revision}` : création ou remplacement conditionnel
 //!   Après un reçu `reuseBase:true`, la base inchangée peut être désignée par
 //!   `{fromDraft:revision}`. Le fichier écrit reste autonome et au format v1.
@@ -177,13 +179,21 @@ fn now_secs() -> f64 {
 pub async fn get_draft(
     State(state): State<AppState>,
     Query(query): Query<DraftQuery>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
     let Ok(path) = safe_project_path(&state.root, &query.path) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
     crate::files::disk_task(move || match current_draft(&draft_file(&state.root, &path), &path) {
-        Ok((draft, revision, _)) => {
+        Ok((draft, revision, written)) => {
             let mut reply = json!({"ok": true, "revision": revision});
+            // Un GET lancé au rechargement peut dépasser le POST keepalive.
+            // Vérifier ce reçu sans révéler l'identifiant de la vue qui a écrit.
+            if let Some(expected) = headers.get("x-atelier-draft-write") {
+                reply["writeMatched"] = json!(written.is_some_and(|last| {
+                    expected.as_bytes() == format!("{}/{}", last.order.editor, last.order.sequence).as_bytes()
+                }));
+            }
             reply["draft"] = draft;
             Json(reply).into_response()
         }

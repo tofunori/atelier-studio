@@ -45,13 +45,23 @@ fn http_with_origin(
     body: Option<&str>,
     origin: Option<&str>,
 ) -> (u16, String) {
+    http_with_header(port, method, path, body, origin.map(|value| ("Origin", value)))
+}
+
+fn http_with_header(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    header: Option<(&str, &str)>,
+) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
     let body_bytes = body.unwrap_or("").as_bytes();
     let mut req =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
-    if let Some(origin) = origin {
-        req.push_str(&format!("Origin: {origin}\r\n"));
+    if let Some((name, value)) = header {
+        req.push_str(&format!("{name}: {value}\r\n"));
     }
     if body.is_some() {
         req.push_str(&format!(
@@ -3984,13 +3994,27 @@ fn la_derniere_frappe_peut_devancer_l_accuse_de_son_propre_editeur() {
     let get = || json_of(&http(s.port, "GET", "/draft?path=a.tex", None).1);
     let a = "00000000-0000-4000-8000-000000000001";
     let b = "00000000-0000-4000-8000-000000000002";
+    let matched = |editor: &str, sequence: u32| {
+        let expected = format!("{editor}/{sequence}");
+        let (status, reply) = http_with_header(
+            s.port, "GET", "/draft?path=a.tex", None, Some(("X-Atelier-Draft-Write", &expected)),
+        );
+        assert_eq!(status, 200);
+        assert!(!reply.contains(a) && !reply.contains(b));
+        json_of(&reply)["writeMatched"].as_bool().unwrap()
+    };
     let draft = |editor: &str, sequence: u32, revision: &str, text: &str| {
         serde_json::json!({"path":"a.tex", "revision":revision, "text":text,
             "write":{"editor":editor,"sequence":sequence}})
     };
+    assert!(!matched(a, 1));
     assert_eq!(send(draft(a, 1, "", "A")), 200);
     let first = get();
     assert!(!first.to_string().contains(a));
+    assert!(first.get("writeMatched").is_none());
+    assert!(matched(a, 1));
+    assert!(!matched(a, 2));
+    assert!(!matched(b, 1));
     assert_eq!(send(draft(b, 2, "", "autre onglet")), 409);
     assert_eq!(send(draft(b, 2, "", "A")), 409);
     assert_eq!(send(draft(a, 1, "", "A")), 200);
@@ -4000,11 +4024,14 @@ fn la_derniere_frappe_peut_devancer_l_accuse_de_son_propre_editeur() {
     clear["clear"] = true.into();
     assert_eq!(send(clear), 409);
     assert_eq!(send(draft(a, 2, "", "AB")), 200);
+    assert!(!matched(a, 1));
+    assert!(matched(a, 2));
     assert_eq!(send(draft(a, 1, "", "A")), 409);
     assert_eq!(send(draft(a, 2, "", "autre")), 409);
     assert_eq!(get()["draft"]["text"], "AB");
     let revision = get()["revision"].as_str().unwrap().to_owned();
     assert_eq!(send(serde_json::json!({"path":"a.tex","clear":true,"revision":revision})), 200);
+    assert!(!matched(a, 2));
     let mut next = draft(a, 4, &revision, "après enregistrement");
     assert_eq!(send(next.clone()), 409);
     next["afterClear"] = true.into();

@@ -141,6 +141,33 @@ test("défiler dans ce qui dort : rien d'endormi à l'écran, et le bloc qu'on l
   assert.ok(page.said.includes("montré"), "les surlignages de ce qui vient d'arriver se reposent");
 });
 
+test("un grand défilement vers une figure garde sa place quand son image arrive", (t) => {
+  for (const wholePixels of [true, false]) {
+    const heights = THESIS.slice(0, 90);
+    heights[67] = 78;
+    const page = openProse(t, heights, {wholePixels});
+    const figure = page.nodes()[67]!, start = page.nodes()[20]!;
+    figure.classList.add("has-image");
+    page.rest.look();
+    page.rest.arrive(page.nodes(), page.source);
+    page.rest.around(start);
+    page.pane.scrollTop += Math.round(page.top(start) - 300);
+    page.place.note();
+    page.rest.near();
+    page.rest.start();
+    // La figure est estimée à 384 px. Le réveil n'affiche que la légende.
+    assert.ok(page.asleep().includes(figure));
+    page.scrollTo(page.pane.scrollTop + page.top(figure) - PANE_TOP + 20);
+    const was = page.top(figure);
+    assert.ok(was > PANE_TOP && was < PANE_TOP + SCREEN);
+    assert.ok(!page.asleep().includes(figure));
+    // Le haut, maintenant visible, reste le repère pendant le décodage.
+    page.sizes.set(figure, 468);
+    page.place.settle();
+    assert.ok(Math.abs(page.top(figure) - was) < 1, `déplacement de ${page.top(figure) - was} px`);
+  }
+});
+
 test("la main sur la page, le réveil attend ; il ne s'attend pas lui-même", (t) => {
   const {asleep, frame, pane, choose, scrollTo} = openAt(t, 200);
   frame();

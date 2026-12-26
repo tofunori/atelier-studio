@@ -1,4 +1,5 @@
 import type {DocumentDraft, DraftOutcome} from "./document_session";
+import {exitReceipt, readDraft} from "./draft_receipt";
 
 /** Brouillon de secours d'un éditeur (LaTeX, Markdown, code).
  *
@@ -265,19 +266,16 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
       let draft: DocumentDraft | null = null;
       const initial = revision;
       let restoredRevision = "";
+      let unconfirmed = false;
       if (path) {
         try {
-          const response = await fetchImpl(`/draft?path=${encodeURIComponent(path)}`);
-          if (!response.ok) { report(response.status); return {outcome: "none", savedAt: null}; }
-          const result = await response.json();
-          if (result?.ok !== true || typeof result.revision !== "string"
-            || (result.revision === "" ? result.draft !== null : typeof result.draft?.text !== "string")) {
-            throw new Error("Invalid draft");
-          }
+          const reply = await readDraft(win, path, fetchImpl, () => revision === initial);
           // Une écriture locale a pu être confirmée avant cette lecture.
-          if (revision !== initial) return {outcome: "none", savedAt: null};
-          restoredRevision = result.revision;
-          draft = result.draft;
+          if (!reply || revision !== initial) return {outcome: "none", savedAt: null};
+          if ("error" in reply) { report(reply.error); return {outcome: "none", savedAt: null}; }
+          restoredRevision = reply.revision;
+          draft = reply.draft;
+          unconfirmed = reply.unconfirmed;
         } catch {
           report();
           return {outcome: "none", savedAt: null};
@@ -292,7 +290,8 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
       revision = restoredRevision;
       confirmedBase = null;
       if (draft) mayExist = true;
-      if (outcome === "none" && draft) void enqueue(true);
+      if (unconfirmed) report();
+      else if (outcome === "none" && draft) void enqueue(true);
       publish(options.isDirty());
       return {outcome, savedAt: draft && Number.isFinite(Number(draft.savedAt)) ? Number(draft.savedAt) : null};
     },
@@ -327,17 +326,20 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     if (!path || discarded || !options.isDirty() || change === confirmed) return;
     cancelTimer();
     // Aucune possibilité de réessayer à la sortie. Envoyer une copie autonome.
-    const body = JSON.stringify(snapshot());
+    const draft = snapshot();
+    const body = JSON.stringify(draft);
+    // Au plus trois octets par unité UTF-16. Ne mesurer que les cas ambigus.
+    const keepalive = body.length * 3 < KEEPALIVE_LIMIT || (
+      body.length < KEEPALIVE_LIMIT && typeof TextEncoder !== "undefined"
+      && new TextEncoder().encode(body).byteLength < KEEPALIVE_LIMIT
+    );
+    if (keepalive && draft.write) exitReceipt(win, path, draft.write);
     try {
       void fetchImpl("/draft", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body,
-        // Au plus trois octets par unité UTF-16. Ne mesurer que les cas ambigus.
-        keepalive: body.length * 3 < KEEPALIVE_LIMIT || (
-          body.length < KEEPALIVE_LIMIT && typeof TextEncoder !== "undefined"
-          && new TextEncoder().encode(body).byteLength < KEEPALIVE_LIMIT
-        ),
+        keepalive,
       }).catch(() => undefined);
     } catch { /* la page part : rien d'autre à faire */ }
   });

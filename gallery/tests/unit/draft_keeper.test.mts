@@ -12,7 +12,7 @@ const context = vm.createContext({console, TextEncoder});
 vm.runInContext(bundle, context);
 const {createDraftKeeper, createDocumentSession} = context.AtelierStudioCore;
 
-type Request = {url: string; init?: {method?: string; body?: string; keepalive?: boolean}};
+type Request = {url: string; init?: {method?: string; body?: string; keepalive?: boolean; headers?: Record<string, string>; cache?: string}};
 
 function harness(options: {standalone?: boolean; draft?: unknown} = {}) {
   const listeners = new Map<string, Array<(event: any) => void>>();
@@ -238,6 +238,142 @@ test("pagehide ordonne la nouvelle frappe après le POST encore sans réponse de
   assert.equal(next.revision, first.revision);
   assert.equal(next.text, "AB");
   assert.equal(next.afterClear, undefined);
+});
+
+const exitEditor = "00000000-0000-4000-8000-000000000012";
+const exitDocument = "/p/reprise.tex";
+function afterPageHide(blocked = false) {
+  const values = new Map<string, string>();
+  const tab = () => {
+    const h = harness();
+    h.win.crypto = {randomUUID: () => exitEditor};
+    const storage = {
+      setItem: (k: string, v: string) => values.set(k, v),
+      getItem: (k: string) => values.get(k) ?? null,
+      removeItem: (k: string) => values.delete(k),
+    };
+    Object.defineProperty(h.win, "sessionStorage", {get() {
+      if (blocked) throw new Error("storage denied");
+      return storage;
+    }});
+    return h;
+  };
+  const leave = (path = exitDocument, text = "après") => {
+    const h = tab();
+    const keeper = createDraftKeeper({
+      path, window: h.win, isDirty: () => true, fetchImpl: h.fetchImpl,
+      getText: () => text, getBase: () => ({text: "avant", mtime: 3}),
+    });
+    keeper.noteChange();
+    h.fire("pagehide");
+    assert.equal(h.requests.length, 1);
+    return h.requests[0]!.init!;
+  };
+  return {tab, leave, values};
+}
+
+test("la lecture qui devance pagehide attend le bon reçu, même à longueur de texte égale", async () => {
+  const {tab, leave, values} = afterPageHide();
+  const request = leave();
+  const order = JSON.parse(request.body!).write;
+  assert.equal(values.size, 1);
+  assert.doesNotMatch([...values.values()].join(""), /avant|après/);
+  const h = tab(), adopted: string[] = [];
+  const keeper = createDraftKeeper({
+    path: exitDocument, window: h.win, isDirty: () => false,
+    fetchImpl: async (url: string, init: Request["init"]) => {
+      h.requests.push({url, init});
+      const latest = h.requests.length === 2;
+      return {ok: true, json: async () => ({ok: true, revision: latest ? "new" : "old",
+        draft: {text: latest ? "après" : "avant"}, writeMatched: latest})};
+    },
+  });
+  const pending = keeper.restore((draft: any) => { adopted.push(draft.text); return "restored"; });
+  await h.settle();
+  assert.deepEqual(adopted, []);
+  assert.equal(h.timers.size, 1);
+  h.runTimers();
+  assert.equal((await pending).outcome, "restored");
+  assert.deepEqual(adopted, ["après"]);
+  assert.equal(h.requests.length, 2);
+  for (const {url, init} of h.requests) {
+    assert.equal(url, "/draft?path=%2Fp%2Freprise.tex");
+    assert.equal(init?.cache, "no-store");
+    assert.equal(init?.headers?.["X-Atelier-Draft-Write"], `${exitEditor}/${order.sequence}`);
+  }
+  assert.equal(values.size, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test("une autre version n'est ni effacée ni écrasée après les relectures bornées", async () => {
+  const {tab, leave} = afterPageHide();
+  leave();
+  const h = tab(), failures: string[] = [], adopted: string[] = [];
+  const keeper = createDraftKeeper({
+    path: exitDocument, window: h.win, isDirty: () => false,
+    onFailure: (message: string) => failures.push(message),
+    fetchImpl: async (url: string, init: Request["init"]) => {
+      h.requests.push({url, init});
+      return {ok: true, json: async () => ({ok: true, revision: "ailleurs",
+        draft: {text: "autre fenêtre"}, writeMatched: false})};
+    },
+  });
+  const pending = keeper.restore((draft: any) => { adopted.push(draft.text); return "none"; });
+  for (let i = 0; i < 5; i++) { await h.settle(); h.runTimers(); }
+  await pending;
+  await h.settle();
+  assert.deepEqual(adopted, ["autre fenêtre"]);
+  assert.equal(failures.length, 1);
+  assert.equal(h.requests.length, 5);
+  assert.deepEqual(bodies(h.requests), []);
+  assert.equal(h.timers.size, 0);
+});
+
+test("la confirmation d'une frappe locale pendant l'attente interrompt la reprise distante", async () => {
+  const {tab, leave} = afterPageHide();
+  leave();
+  const h = tab();
+  const keeper = createDraftKeeper({
+    path: exitDocument, window: h.win, isDirty: () => true,
+    getText: () => "local", getBase: () => ({text: "avant", mtime: 3}),
+    fetchImpl: async (url: string, init: Request["init"]) => {
+      if (init?.method === "POST") return h.fetchImpl(url, init);
+      h.requests.push({url, init});
+      return {ok: true, json: async () => ({ok: true, revision: "", draft: null, writeMatched: false})};
+    },
+  });
+  const pending = keeper.restore(() => assert.fail("le texte local doit rester à l'écran"));
+  await h.settle();
+  keeper.noteChange();
+  assert.ok((await keeper.flush()).ok);
+  h.runTimers();
+  assert.equal((await pending).outcome, "none");
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(bodies(h.requests).map(r => r.text), ["local"]);
+});
+
+test("un reçu est limité à sa vue, à son document et aux dernières sorties récentes", async () => {
+  for (const scenario of ["refus", "volumineux", "ancien serveur", "autre document", "périmé", "plafond"]) {
+    const {tab, leave, values} = afterPageHide(scenario === "refus");
+    const request = leave(exitDocument, scenario === "volumineux" ? "a".repeat(65_000) : undefined);
+    assert.equal(request.keepalive, scenario !== "volumineux");
+    if (scenario === "plafond") {
+      for (let i = 0; i < 9; i++) leave(`/p/${i}.md`);
+      assert.equal(JSON.parse([...values.values()][0]!).length, 8);
+    }
+    if (scenario === "périmé") {
+      for (const [key, raw] of values) values.set(key, JSON.stringify([{...JSON.parse(raw)[0], time: Date.now() - 60_000}]));
+    }
+    const h = tab();
+    const keeper = createDraftKeeper({
+      path: scenario === "autre document" ? "/p/autre.tex" : exitDocument,
+      window: h.win, isDirty: () => false, fetchImpl: h.fetchImpl,
+    });
+    await keeper.restore(() => "none");
+    assert.equal(h.requests.length, 1, scenario);
+    assert.equal(!!h.requests[0]?.init?.headers?.["X-Atelier-Draft-Write"], scenario === "ancien serveur", scenario);
+    assert.equal(h.timers.size, 0);
+  }
 });
 
 test("pagehide sends the last draft with keepalive", async () => {

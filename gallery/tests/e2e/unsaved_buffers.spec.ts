@@ -205,6 +205,50 @@ for (const [asset, file, phase] of [
   });
 }
 
+test('LaTeX relit la dernière frappe quand la lecture du brouillon devance son écriture de sortie', async ({page}) => {
+  await withProject({'main.tex': 'Alpha'}, async ({root, port, url}) => {
+    const target = path.join(root, 'main.tex');
+    // Reproduire l'ordre inverse sans délai arbitraire. Le GET lit réellement
+    // l'ancien état. Le POST de sortie arrive ensuite, avant que le gardien
+    // ne reçoive ce premier GET. Seul ce simulateur transporte le texte.
+    await page.addInitScript(() => {
+      const send = window.fetch.bind(window);
+      const held = 'test-draft-in-transit';
+      window.fetch = async (input, init) => {
+        if (input === '/draft' && init?.keepalive && typeof init.body === 'string') {
+          sessionStorage.setItem(held, init.body);
+          return new Promise<Response>(() => {});
+        }
+        const response = await send(input, init);
+        if (typeof input === 'string' && input.startsWith('/draft?')) {
+          const body = sessionStorage.getItem(held);
+          if (body) {
+            sessionStorage.removeItem(held);
+            const applied = await send('/draft', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
+            if (!applied.ok) throw new Error('Brouillon de sortie refusé');
+          }
+        }
+        return response;
+      };
+    });
+    const first = page.waitForResponse(r => r.url().includes('/draft?'));
+    await page.goto(url('latex_studio.html', 'main.tex', '&engine=cm6'));
+    await first;
+    await expect.poll(() => buffer(page)).toBe('Alpha');
+    const written = draftWritten(page, 'AlphaX');
+    await typeAtEnd(page, 'X');
+    expect((await written).ok()).toBe(true);
+    await page.keyboard.press(SAVE);
+    await expect.poll(() => serverDraft(port, target)).toBeNull();
+    await page.evaluate(() => { cm.replaceRange('B', {line: 0, ch: 6}); });
+    await page.reload();
+    await expect.poll(async () => (await serverDraft(port, target))?.text).toBe('AlphaXB');
+    await expect.poll(() => buffer(page)).toBe('AlphaXB');
+    await expect(page.locator('#ddot')).toBeVisible();
+    expect(readFileSync(target, 'utf8')).toBe('AlphaX');
+  });
+});
+
 for (const [asset, file] of [
   ['latex_studio.html', 'main.tex'],
   ['code_editor.html', 'sample.py'],
