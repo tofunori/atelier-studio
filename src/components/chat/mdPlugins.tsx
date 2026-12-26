@@ -10,19 +10,20 @@ import rehypeTableLabels from "../../lib/rehypeTableLabels";
 // rendu. remark-math : singleDollarTextMath au défaut (usage scientifique).
 // throwOnError:false — un LaTeX invalide ne fait jamais planter le rendu.
 type MdPlugins = { remark: any[]; rehype: any[] };
-let mathPlugins: MdPlugins | null = null;
+let mathPlugins: (MdPlugins & { formulas: typeof import("./mdStreamingMath") }) | null = null;
 const mathListeners = new Set<() => void>();
 
 function loadMath() {
   if (mathPlugins) return;
   Promise.all([
     import("remark-math"),
-    import("rehype-katex"),
+    import("./mdStreamingMath"),
     import("katex/dist/katex.min.css"),
-  ]).then(([rm, rk]) => {
+  ]).then(([rm, formulas]) => {
     mathPlugins = {
       remark: [GFM_PLUGIN, rm.default, remarkInlineHtml],
-      rehype: [[rk.default, { throwOnError: false }], rehypeTableLabels],
+      rehype: [formulas.renderMath, rehypeTableLabels],
+      formulas,
     };
     mathListeners.forEach((cb) => cb());
     mathListeners.clear();
@@ -41,7 +42,11 @@ export const BASE_PLUGINS: MdPlugins = { remark: [GFM_PLUGIN, remarkInlineHtml],
 /** Les extensions fournies par un appelant doivent toujours voir le texte. */
 export function usesDefaultMarkdown(remark: any[], rehype: any[]): boolean {
   return (remark === BASE_PLUGINS.remark && rehype === BASE_PLUGINS.rehype)
-    || (mathPlugins !== null && remark === mathPlugins.remark && rehype === mathPlugins.rehype);
+    || !!streamingMath(remark, rehype);
+}
+
+export function streamingMath(remark: any[], rehype: any[]) {
+  return mathPlugins && remark === mathPlugins.remark && rehype === mathPlugins.rehype ? mathPlugins.formulas : null;
 }
 
 /** Plugins markdown courants — se mettent à jour une fois KaTeX chargé. */

@@ -48,7 +48,7 @@ import { PassageCard } from "./PassageCard";
 import { fileRefFromLink } from "./fileRefLink";
 import { parseZoteroPassageRef, zoteroPassageTitle, openZoteroPassage, type PassageRef, parseRagdocPassageRef, openRagdocPassage, parseGbrainPassageRef, openGbrainPassage } from "./passages";
 export * from "./passages";
-import { BASE_PLUGINS, MarkdownTable, useMdPlugins, usesDefaultMarkdown } from "./mdPlugins";
+import { BASE_PLUGINS, MarkdownTable, streamingMath, useMdPlugins, usesDefaultMarkdown } from "./mdPlugins";
 export { useMdPlugins } from "./mdPlugins";
 
 import { ArrowUpIcon, BookIcon, FileIcon, FileTextIcon, WaypointsIcon } from "lucide-react";
@@ -625,14 +625,20 @@ const PlainParagraph = memo(function PlainParagraph({ text: block, fade }: { tex
 });
 
 const MdBlock = memo(
-  function MdBlock({ text, components, remarkPlugins, rehypePlugins }: {
+  function MdBlock({ text, components, remarkPlugins, rehypePlugins, formulas }: {
     text: string;
     components: any;
     remarkPlugins: any[];
     rehypePlugins: any[];
+    formulas: ReturnType<typeof streamingMath>;
   }) {
+    // Garder le même composant de formule lorsque le bloc cesse d'être
+    // celui de queue. La disparition du fondu ne brise pas sa sélection.
+    const math = formulas && (text.includes("$") || text.includes("math")) ? formulas : null;
     return (
-      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}
+      <ReactMarkdown remarkPlugins={remarkPlugins}
+        rehypePlugins={math ? [math.isolateFormulas, ...rehypePlugins] : rehypePlugins}
+        components={math ? { ...components, ...math.formulaComponents } : components}
         remarkRehypeOptions={{ footnoteLabel: t("chat.footnotes"), footnoteBackLabel: t("chat.footnote-back") }}>
         {normalizeMathFences(text)}
       </ReactMarkdown>
@@ -640,6 +646,7 @@ const MdBlock = memo(
   },
   (prev, next) => prev.text === next.text
     && prev.components === next.components
+    && prev.formulas === next.formulas
     && prev.remarkPlugins === next.remarkPlugins
     && prev.rehypePlugins === next.rehypePlugins,
 );
@@ -672,6 +679,8 @@ function MarkdownBlocks({ text, streaming, components, remarkPlugins, rehypePlug
     () => [...rehypePlugins, rehypeWordFade],
     [rehypePlugins],
   );
+  const formulas = streaming && components === MD_COMPONENTS_STREAMING
+    ? streamingMath(remarkPlugins, rehypePlugins) : null;
   return (
     <>
       {blocks.map((block, index) => {
@@ -687,6 +696,7 @@ function MarkdownBlocks({ text, streaming, components, remarkPlugins, rehypePlug
             key={index}
             text={content}
             components={components}
+            formulas={formulas}
             remarkPlugins={remarkPlugins}
             rehypePlugins={fade && isLast ? tailRehypePlugins : rehypePlugins}
           />
