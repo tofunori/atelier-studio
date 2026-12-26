@@ -29,6 +29,7 @@ mod kb;
 mod threads;
 mod api_providers;
 mod environment;
+mod github;
 mod integrations;
 mod quick_ask;
 mod retour;
@@ -38,6 +39,7 @@ use kb::*;
 use threads::*;
 use api_providers::*;
 use environment::*;
+use github::*;
 use integrations::*;
 use quick_ask::*;
 use retour::*;
@@ -55,6 +57,8 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "saveIntegrations",
     "refreshProviders",
     "environmentStatus",
+    "github",
+    "gitSync",
     "listThreads",
     "renameThread",
     "moveThread",
@@ -1766,6 +1770,8 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         "saveIntegrations" => handle_save_integrations(state, &msg).await,
         "refreshProviders" => handle_refresh_providers(state).await,
         "environmentStatus" => handle_environment_status(state).await,
+        "github" => handle_github(state, &msg),
+        "gitSync" => handle_git_sync(state, &msg).await,
         "listApiModels" => handle_list_api_models(state, &msg).await,
         "exportThread" => handle_export_thread(state, &msg).await,
         "savePlan" => handle_save_plan(state, &msg, false).await,
@@ -2012,17 +2018,19 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 .get("scope")
                 .and_then(Value::as_str)
                 .unwrap_or("changes");
-            if scope != "staged" && scope != "changes" {
+            // « all » : tout ce qu'un envoi vers GitHub prendrait.
+            if !matches!(scope, "staged" | "changes" | "all") {
                 return vec![json_msg(json!({
                     "type": "commitMsg",
                     "projectRoot": root,
                     "error": "Portée de génération Git invalide.",
                 }))];
             }
-            let diff = match if scope == "staged" {
-                git_diff_staged(&root, None)
-            } else {
-                git_diff(&root, None)
+            let diff = match match scope {
+                "staged" => git_diff_staged(&root, None),
+                "all" => git_diff_staged(&root, None)
+                    .and_then(|staged| Ok(staged + &git_diff(&root, None)?)),
+                _ => git_diff(&root, None),
             } {
                 Ok(diff) => diff,
                 Err(error) => {

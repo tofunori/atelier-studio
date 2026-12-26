@@ -23,6 +23,7 @@ pub use mcp_du_mac::{
     cle_mcp, definition_codex, mcp_du_mac, noms_mcp_codex, serveurs_mcp_claude, McpDuMac, ServeurMcp,
 };
 mod git;
+pub mod git_sync;
 mod history;
 pub use history::{
     decode_text as history_decode_text, delete_history_version, history_commits, history_base, history_compare,

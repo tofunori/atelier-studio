@@ -1,0 +1,21 @@
+[package]
+name = "atelier-github"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GitHub vu d'Atelier : compte relié, dépôts, copie sur l'ordinateur"
+
+[dependencies]
+atelier-integrations = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = "0.2"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+# Le trousseau de Linux (GNOME, KDE) : bus de session, en Rust pur. Celui de
+# macOS passe par /usr/bin/security (voir secret.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5", default-features = false, features = ["rt-tokio-crypto-rust"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

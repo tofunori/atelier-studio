@@ -133,6 +133,25 @@ describe("écran d'ouverture", () => {
     expect([...cards[3].querySelectorAll(".ph-file-name")].map((el) => el.textContent)).toEqual(["docs", "README.md"]);
   });
 
+  it("« Depuis GitHub » ouvre une copie nouvelle, ou retrouve un projet déjà là", async () => {
+    const props = setup();
+    const github = (detail: object) => act(() => {
+      window.dispatchEvent(new CustomEvent("github-event", { detail: { requestId: sent[sent.length - 1].requestId, ...detail } }));
+    });
+    for (const root of ["/p/GEO1063", "/d/glacier"]) {
+      fireEvent.click(screen.getByRole("button", { name: "Depuis GitHub" }));
+      await screen.findByRole("dialog", { name: "Ouvrir un projet GitHub" });
+      // ⌘1 et Échap sont à la fenêtre tant qu'elle est là
+      fireEvent.keyDown(window, { code: "Digit1", key: "1", metaKey: true });
+      expect(sent[sent.length - 1]).toMatchObject({ type: "github", action: "status" });
+      github({ event: "cloned", root });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    expect(vi.mocked(props.onOpen).mock.calls).toEqual([["/p/GEO1063"]]);
+    expect(vi.mocked(props.onCreated).mock.calls).toEqual([["/d/glacier", null, null]]);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
   it("« ⋯ » ouvre au clic les réglages, le Finder et le retrait du projet", async () => {
     const props = setup({ onProjectSettings: vi.fn(), onRemoveProject: vi.fn() });
     expect(more()).toHaveLength(4);
