@@ -11,6 +11,7 @@ function createAtelierPdfRuntimeApi(){
 
 
 
+
     let latest = 0, confirmed = 0;
     let introduced = new Set        ();
     const changes = new Map                ();
@@ -38,8 +39,9 @@ function createAtelierPdfRuntimeApi(){
       introduced = next;
       return JSON.stringify({rel, annots: annots.map(withoutFlag), known: [...known], pdfWriter: {reader, sequence}});
     }
-    function partial(rel        , annots        , known          , sequence        ){
-      return JSON.stringify({rel, annots, known, pdfWriter: {reader, sequence, partial: true}});
+    function partial(rel        , annots        , known          , sequence        , anchors                     ){
+      const insertBefore = anchors.size ? Object.fromEntries(anchors) : undefined;
+      return JSON.stringify({rel, annots, known, pdfWriter: {reader, sequence, partial: true, insertBefore}});
     }
     /** Ne pas renvoyer les notes intactes : un autre lecteur a pu les
      * modifier depuis la dernière relève. Comparer chaque envoi au dernier
@@ -51,29 +53,40 @@ function createAtelierPdfRuntimeApi(){
         const body = packet(rel, annots, known, sequence);
         return () => body;
       }
-      for (const a of annots) {
+      // L'ordre d'édition n'est pas celui du document. Après ⌘Z, ne
+      // transmettre que l'identifiant de la voisine, jamais son contenu.
+      const snapshot          = [];
+      for (let index = 0; index < annots.length; index++) {
+        const a = annots[index];
         const id = String(a.id), pending = changes.get(id), canon = after.get(id);
+        let change = pending;
         if (canon !== (pending ? pending.canon : before.get(id))) {
           // La fiche, ses réponses et ses rectangles restent modifiables
           // pendant la requête précédente. Figer uniquement la version utile.
           const note = JSON.parse(JSON.stringify(withoutFlag(a)));
-          changes.set(id, {sequence, canon, note});
+          const insert = pending ? !pending.note || pending.insert : !before.has(id);
+          change = {sequence, canon, note, insert};
+          changes.set(id, change);
         }
+        if (change) snapshot.push({id, change, nextId: change.insert && annots[index + 1] ? String(annots[index + 1].id) : undefined});
       }
       for (const id of before.keys()) if (!after.has(id) && !changes.has(id)) changes.set(id, {sequence});
       for (const [id, pending] of changes) {
-        if (pending.note && !after.has(id)) changes.set(id, {sequence});
+        if (after.has(id)) continue;
+        const change = pending.note ? {sequence} : pending;
+        if (change !== pending) changes.set(id, change);
+        snapshot.push({id, change});
       }
-      const snapshot = [...changes];
       // Une confirmation peut être arrivée entre la saisie et l'envoi.
       return () => {
-        const keys = [], notes = [];
-        for (const [id, change] of snapshot) {
+        const keys = [], notes = [], anchors = new Map                ();
+        for (const {id, change, nextId} of snapshot) {
           if (change.sequence <= confirmed) continue;
           keys.push(id);
           if (change.note) notes.push(change.note);
+          if (nextId !== undefined) anchors.set(id, nextId);
         }
-        return partial(rel, notes, keys, sequence);
+        return partial(rel, notes, keys, sequence, anchors);
       };
     }
     function saved(sequence        ){
@@ -92,7 +105,14 @@ function createAtelierPdfRuntimeApi(){
       if (complete) return packet(rel, annots, known, sequence);
       const keys = new Set(changes.keys());
       for (const id of draftIds) keys.add(id);
-      return partial(rel, annots.filter(a => keys.has(String(a.id))).map(withoutFlag), [...keys], sequence);
+      const notes = [], anchors = new Map                ();
+      for (let index = 0; index < annots.length; index++) {
+        const a = annots[index], id = String(a.id);
+        if (!keys.has(id)) continue;
+        notes.push(withoutFlag(a));
+        if (changes.get(id)?.insert && annots[index + 1]) anchors.set(id, String(annots[index + 1].id));
+      }
+      return partial(rel, notes, [...keys], sequence, anchors);
     }
     return {observe, prepare, saved, departure, pending: () => latest > confirmed};
   }

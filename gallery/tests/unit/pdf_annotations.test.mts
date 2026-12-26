@@ -193,6 +193,29 @@ test('le paquet de départ garde les retraits et les annulations même si une r�
   assert.deepEqual(next.annots, [{id:'b', note:'fin'}]);
 });
 
+test('annuler plusieurs retraits conserve les voisines sans les réécrire, même au départ', () => {
+  const queue = writer(), known = new Set(['a', '2', 'b', 'c']);
+  const [a, n, b, c] = [{id:'a'}, {id:2}, {id:'b', memo:'x'.repeat(130_000)}, {id:'c'}];
+  const state = (notes: {id:string|number}[]) => new Map(notes.map(note => [String(note.id), JSON.stringify(note)]));
+  const all = [a, n, b, c], reduced = [b, c], before = state(all);
+  queue.prepare('f', reduced, known, 1, before, state(reduced));
+  const pending = queue.prepare('f', all, known, 2, before, state(all));
+  queue.saved(1); // le retrait est arrivé sur disque pendant l'annulation
+  const edit = {...a, memo:'nouveau'};
+  const next = queue.prepare('f', [edit, n, b, c], known, 3, state(reduced), state([edit, n, b, c]));
+  for (const [body, restored] of [[pending(), a], [next(), edit], [queue.departure('f', [edit, n, b, c], known, 4), edit]] as const) {
+    assert.ok(body.length < 500);
+    const sent = JSON.parse(body);
+    assert.deepEqual(sent.annots, [restored, n]);
+    assert.deepEqual(sent.known, ['a', '2']);
+    assert.deepEqual(sent.pdfWriter.insertBefore, {a:'2', '2':'b'});
+  }
+  queue.saved(2);
+  const tail = JSON.parse(next());
+  assert.deepEqual(tail.annots, [edit]);
+  assert.deepEqual(tail.pdfWriter.insertBefore, {a:'2'});
+});
+
 test('une note déjà acquittée libère le quota pour les saisies suivantes et le départ', () => {
   const queue = writer(), known = new Set(['a', 'b']);
   const before = new Map([['a','A0'],['b','B0']]);

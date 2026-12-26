@@ -283,7 +283,17 @@ impl PdfStore {
                 return Err(INVALID_PATCH.into());
             }
         }
-        self.update_ids(rel, ids, Some(body))
+        let mut insert_before = HashMap::new();
+        if let Some(anchors) = body["pdfWriter"].get("insertBefore") {
+            for (id, next) in anchors.as_object().ok_or(INVALID_PATCH)? {
+                let next = next.as_str().ok_or(INVALID_PATCH)?;
+                if !sent.contains(id) || id == next {
+                    return Err(INVALID_PATCH.into());
+                }
+                insert_before.insert(id.as_str(), next);
+            }
+        }
+        self.update_ids(rel, ids, Some(body), insert_before)
     }
 
     /// Commun aux suppressions ciblées et au paquet de départ. Une note
@@ -295,6 +305,7 @@ impl PdfStore {
         rel: &str,
         ids: HashSet<&str>,
         patch: Option<&Value>,
+        insert_before: HashMap<&str, &str>,
     ) -> Result<(), String> {
         #[derive(serde::Serialize)]
         #[serde(untagged)]
@@ -307,19 +318,24 @@ impl PdfStore {
         }
         let raw = self.section(rel).map_or("[]", RawValue::get);
         let notes: Vec<&RawValue> = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let neighbours: HashSet<_> = insert_before.values().copied().collect();
         let mut positions = HashMap::new();
         let mut targeted = Vec::new();
         let mut kept = Vec::with_capacity(notes.len());
         for note in &notes {
-            if let Some(id) = stored_id(note)?.filter(|id| ids.contains(id.as_str())) {
+            let id = stored_id(note)?;
+            if let Some(id) = id.as_ref().filter(|id| ids.contains(id.as_str())) {
                 if patch.is_some() {
-                    if positions.insert(id, kept.len()).is_some() {
+                    if positions.insert(id.clone(), kept.len()).is_some() {
                         return Err(super::pdf_writes::INVALID_PATCH.into());
                     }
                     targeted.push(serde_json::from_str(note.get()).map_err(|e| e.to_string())?);
                 }
                 kept.push(None);
             } else {
+                if let Some(id) = id.filter(|id| neighbours.contains(id.as_str())) {
+                    positions.entry(id).or_insert(kept.len());
+                }
                 kept.push(Some(Slot::Stored(note)));
             }
         }
@@ -328,14 +344,43 @@ impl PdfStore {
             let Value::Array(updated) = super::updated_annotations(&context, rel, body)? else {
                 return Err(super::pdf_writes::INVALID_PATCH.into());
             };
+            let mut added = Vec::new();
             for note in updated {
                 let id = super::annotation_id(&note).ok_or(super::pdf_writes::INVALID_PATCH)?;
                 let slot = Some(Slot::Edited(note));
-                if let Some(at) = positions.remove(&id) {
+                if let Some(&at) = positions.get(&id) {
                     kept[at] = slot;
-                } else {
+                } else if insert_before.is_empty() {
                     kept.push(slot);
+                } else {
+                    added.push((id, slot));
                 }
+            }
+            if !added.is_empty() {
+                // Annuler un retrait peut rétablir plusieurs notes voisines.
+                // En remontant la liste on connaît déjà la place de la suivante.
+                // Une voisine disparue ne revient pas, la note va alors à la fin.
+                let mut ordered = Vec::with_capacity(kept.len() + added.len());
+                let mut at = HashMap::new();
+                for (id, slot) in added.into_iter().rev() {
+                    let index = insert_before
+                        .get(id.as_str())
+                        .and_then(|next| positions.get(*next))
+                        .copied()
+                        .unwrap_or(kept.len());
+                    positions.insert(id, index);
+                    at.entry(index).or_insert_with(Vec::new).push(slot);
+                }
+                for (index, slot) in kept.into_iter().enumerate() {
+                    if let Some(group) = at.remove(&index) {
+                        ordered.extend(group.into_iter().rev());
+                    }
+                    ordered.push(slot);
+                }
+                if let Some(group) = at.remove(&notes.len()) {
+                    ordered.extend(group.into_iter().rev());
+                }
+                kept = ordered;
             }
         }
         kept.retain(Option::is_some);
@@ -353,7 +398,12 @@ impl PdfStore {
             return self.partial(rel, body);
         }
         if let Some(ids) = body.get("removeIds") {
-            return self.update_ids(rel, super::annotation_ids(ids, "removeIds")?, None);
+            return self.update_ids(
+                rel,
+                super::annotation_ids(ids, "removeIds")?,
+                None,
+                HashMap::new(),
+            );
         }
         let context = self.merge_context(rel, body, self.document(rel)?)?;
         let updated = super::updated_annotations(&context, rel, body)?;
@@ -558,6 +608,52 @@ mod pdf_store_cache_tests {
         change["known"] = json!([]);
         view.update_document("a.pdf", &change).unwrap();
         assert!(view.pending.is_empty());
+    }
+
+    #[test]
+    fn restoring_annotations_keeps_neighbours_and_concurrent_writes_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pdf_annots.json");
+        let neighbour = r#"{"id":"b", "future":0.43300000000000005}"#;
+        fs::write(
+            &path,
+            format!(r#"{{"a.pdf":[{{"id":"tiers"}},{neighbour},{{"id":"z"}}]}}"#),
+        )
+        .unwrap();
+        let mut store = PdfStore::read(&path).unwrap();
+        let change = json!({
+            "pdfWriter":{"reader":"moi","sequence":3,"partial":true,
+                "insertBefore":{"a":"2","2":"b","z":"tiers","d":"supprimée"}},
+            "known":["a","2","z","d"],"annots":[{"id":"a"},{"id":2},{"id":"z","memo":"suite"},{"id":"d"}]
+        });
+        for bad in [
+            json!(["a", "b"]),
+            json!({"autre":"b"}),
+            json!({"a":null}),
+            json!({"a":"a"}),
+        ] {
+            let mut invalid = change.clone();
+            invalid["pdfWriter"]["insertBefore"] = bad;
+            assert!(store.update_document("a.pdf", &invalid).is_err());
+            assert!(store.pending.is_empty());
+        }
+        store.update_document("a.pdf", &change).unwrap();
+        store.commit().unwrap();
+        // La réponse s'est perdue. Même avec une seconde livraison, z reste
+        // à sa place et la voisine n'est jamais décodée puis réécrite.
+        let mut store = PdfStore::read(&path).unwrap();
+        store.update_document("a.pdf", &change).unwrap();
+        store.commit().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(neighbour));
+        let notes = PdfStore::read(&path).unwrap().document("a.pdf").unwrap();
+        let order: Vec<_> = notes
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(super::super::annotation_id)
+            .collect();
+        assert_eq!(order, ["tiers", "a", "2", "b", "z", "d"]);
+        assert_eq!(notes[4]["memo"], "suite");
     }
 
     #[test]
