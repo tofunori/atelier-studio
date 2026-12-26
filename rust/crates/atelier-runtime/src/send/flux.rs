@@ -43,6 +43,25 @@ struct Attente {
 }
 
 impl Attente {
+    /// On remplace un état provisoire sans payer les deux exemplaires. Le
+    /// dernier état d'une commande reste soumis au même plafond que le texte.
+    /// Attendre avant de modifier la file, jamais entre le tri et l'annonce.
+    fn recevable(&self, event: &Value, octets: usize, max: usize) -> bool {
+        let assez = |pris: usize| pris == 0 || pris.saturating_add(octets) <= max;
+        let place = self.file.len() < MAX_EVENEMENTS;
+        if place && assez(self.octets) {
+            return true;
+        }
+        if event["kind"] != "tool_update" {
+            return false;
+        }
+        let Some(commande) = self.commandes.iter().find(|c| event["id"] == c.id.as_str()) else {
+            return false;
+        };
+        let ancien = commande.etat.as_ref().map_or(0, |(_, taille)| *taille);
+        (place || en_cours(event)) && assez(self.octets - ancien)
+    }
+
     /// Met de côté ce qu'une commande écrit en chemin. Rend ce qui va dans la
     /// file.
     fn trier(&mut self, event: Value, octets: usize) -> Option<Value> {
@@ -151,29 +170,29 @@ impl EventSender {
         self.partage.change.notify_all();
     }
 
-    pub(super) fn send(&self, event: Value) -> Result<(), ()> {
-        let octets = poids(&event);
+    pub(super) fn send(&self, mut event: Value) -> Result<(), ()> {
+        let octets = poids_en_file(&mut event);
         let mut attente = self.partage.verrou();
+        if !attente.ferme && !attente.recevable(&event, octets, self.partage.max) {
+            // Seule la saturation nécessite un fil de remplacement Tokio.
+            let patienter = || {
+                while !attente.ferme && !attente.recevable(&event, octets, self.partage.max) {
+                    attente = self.partage.change.wait(attente).unwrap_or_else(|e| e.into_inner());
+                }
+                attente
+            };
+            attente = if tokio::runtime::Handle::try_current()
+                .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+            {
+                tokio::task::block_in_place(patienter)
+            } else {
+                patienter()
+            };
+        }
         if attente.ferme {
             return Err(());
         }
-        let Some(event) = attente.trier(event, octets) else {
-            drop(attente);
-            self.partage.change.notify_all();
-            return Ok(());
-        };
-        drop(attente);
-        let enfiler = || {
-            let mut attente = self.partage.verrou();
-            while !attente.ferme
-                && (attente.file.len() >= MAX_EVENEMENTS
-                    || (attente.octets > 0 && attente.octets.saturating_add(octets) > self.partage.max))
-            {
-                attente = self.partage.change.wait(attente).unwrap_or_else(|e| e.into_inner());
-            }
-            if attente.ferme {
-                return Err(());
-            }
+        if let Some(event) = attente.trier(event, octets) {
             attente.octets += octets;
             let suite = attente.file.back_mut().is_some_and(|(precedent, poids)| {
                 let suite = coalesce_provider_delta(precedent, &event);
@@ -186,16 +205,25 @@ impl EventSender {
                 attente.file.push_back((event, octets));
             }
             tracing::trace!(queued_bytes = attente.octets, queued_events = attente.file.len(), event_bytes = octets, "provider event queue");
-            self.partage.change.notify_all();
-            Ok(())
-        };
-        if tokio::runtime::Handle::try_current()
-            .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-        {
-            tokio::task::block_in_place(enfiler)
-        } else {
-            enfiler()
         }
+        drop(attente);
+        self.partage.change.notify_all();
+        Ok(())
+    }
+}
+
+/// Les sorties provisoires souvent remplacées ne sont pas encore du JSON
+/// sur le fil. Facturer leur allocation réelle et les guillemets déjà
+/// comptés par poids, sans scanner plusieurs Mo à chaque ligne de terminal.
+/// Les états définitifs et les autres événements conservent leur poids exact.
+fn poids_en_file(event: &mut Value) -> usize {
+    if en_cours(event) && let Some(Value::String(texte)) = event.get_mut("output") {
+        let sortie = std::mem::take(texte);
+        let n = poids(event).saturating_add(sortie.capacity());
+        event["output"] = Value::String(sortie);
+        n
+    } else {
+        poids(event)
     }
 }
 
@@ -358,6 +386,41 @@ mod tests {
 
     fn etat(statut: &str, sortie: &str) -> Value {
         json!({"kind":"tool_update","id":"c1","name":"Bash","status":statut,"output":sortie})
+    }
+
+    #[test]
+    fn une_sortie_provisoire_compte_son_allocation_sans_alterer_les_donnees() {
+        let mut sortie = String::with_capacity(65536);
+        sortie.push_str("éè\n\t\u{0}🙂");
+        let reserve = sortie.capacity();
+        let mut event = etat("inProgress", "");
+        event["output"] = Value::String(sortie);
+        let attendu = event.clone();
+        assert_eq!(poids_en_file(&mut event), poids(&etat("inProgress", "")) + reserve);
+        assert_eq!(event, attendu);
+        event["status"] = json!("completed");
+        assert_eq!(poids_en_file(&mut event), serde_json::to_vec(&event).unwrap().len());
+    }
+
+    #[test]
+    fn les_sorties_provisoires_partagent_aussi_le_budget_sans_double_comptage() {
+        let (tx, rx) = provider_event_queue(512);
+        tx.send(etat("inProgress", "")).unwrap();
+        tx.send(etat("inProgress", &"A".repeat(300))).unwrap();
+        tx.send(etat("inProgress", &"B".repeat(300))).unwrap();
+        let producer = tx.clone();
+        let (signal, received) = std::sync::mpsc::channel();
+        let team = std::thread::spawn(move || {
+            producer.send(etat("inProgress", &"C".repeat(1024))).unwrap();
+            signal.send(()).unwrap();
+        });
+        assert!(received.recv_timeout(Duration::from_millis(30)).is_err());
+        assert_eq!(suivant(&rx).unwrap()["output"], "");
+        received.recv_timeout(Duration::from_secs(1)).unwrap();
+        team.join().unwrap();
+        tx.close();
+        assert_eq!(suivant(&rx).unwrap()["output"], "C".repeat(1024));
+        assert!(suivant(&rx).is_none());
     }
 
     /// Lance `agent` sur son propre fil : un agent bloqué fait échouer l'essai
