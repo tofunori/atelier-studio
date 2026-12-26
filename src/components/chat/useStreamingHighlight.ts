@@ -31,9 +31,9 @@ export function useStreamingHighlight(raw: string, language: string, active: boo
   }, []);
   if (!active) return raw;
   if (language !== sample.language) return "";
-  if (raw.startsWith(sample.raw)) return sample.raw;
   // ReactMarkdown ferme une fence partielle par un saut de ligne synthétique.
-  // Le token suivant s'insère avant ce saut : garder la couleur du préfixe.
+  // Le laisser dans le suffixe dès le premier affichage évite de recolorer
+  // tout le bloc quand le fragment suivant s'insère juste avant ce saut.
   const prefix = sample.raw.replace(/\n$/, "");
   return raw.startsWith(prefix) ? prefix : "";
 }

@@ -342,10 +342,11 @@ export function renderCodeBlock(props: any, allowAuto: boolean, transient = fals
   const languageClass = label.replace(/[^\w-]/g, "");
   const canHighlight = allowAuto || hasRegisteredLanguage(lang);
   const sampled = useStreamingHighlight(raw, lang, transient && canHighlight);
-  const coloredPrefix = useMemo(() => canHighlight
-    ? highlightCode(sampled, lang, { transient })
-    : escapeHtml(sampled), [sampled, lang, transient, canHighlight]);
-  const highlighted = coloredPrefix + escapeHtml(raw.slice(sampled.length));
+  // Le préfixe peut contenir des milliers de nœuds. Conserver le même HTML
+  // entre deux colorations et laisser React écrire le reste en texte seul.
+  const colored = useMemo(() => canHighlight
+    ? { __html: highlightCode(sampled, lang, { transient }) }
+    : undefined, [sampled, lang, transient, canHighlight]);
   return (
     <div className="codeblock not-typeset">
       <div className="codeblock-bar">
@@ -353,10 +354,12 @@ export function renderCodeBlock(props: any, allowAuto: boolean, transient = fals
         <CopyButton text={raw} />
       </div>
       <pre>
-        <code
-          className={`hljs language-${languageClass}`}
-          dangerouslySetInnerHTML={{ __html: highlighted }}
-        />
+        {transient || !colored ? (
+          <code className={`hljs language-${languageClass}`}>
+            {colored && <span dangerouslySetInnerHTML={colored} />}
+            {colored ? raw.slice(sampled.length) : raw}
+          </code>
+        ) : <code className={`hljs language-${languageClass}`} dangerouslySetInnerHTML={colored} />}
       </pre>
     </div>
   );
