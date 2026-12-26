@@ -11,9 +11,11 @@
 //! ne survit pas au redémarrage de l'app (docs/PIEGES_CONNUS.md §1).
 //!
 //! - `GET /draft?path=` : `{ok:true, draft:{text, base, baseMtime, savedAt} | null}`
-//! - `POST /draft {path, text, base, baseMtime}` : écrit le brouillon
-//! - `POST /draft {path, clear:true}` : l'efface (tampon enregistré ou abandonné)
+//! - `POST /draft {path, text, base, baseMtime, revision}` : création ou remplacement conditionnel
+//! - `POST /draft {path, clear:true, revision}` : l'efface (tampon enregistré ou abandonné)
 //!
+//! La révision rendue par GET ou POST doit accompagner l’écriture suivante.
+//! Sans révision, seule la création d’un nouveau brouillon est possible.
 //! Fichier : `.fig_thumbs/drafts/<md5(realpath)>.json`, écrit atomiquement.
 
 use atelier_core::{atomic_write, safe_project_path};
@@ -24,7 +26,7 @@ use axum::{
     response::IntoResponse,
 };
 use md5::{Digest as Md5Digest, Md5};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -34,9 +36,9 @@ use std::{
 
 use crate::{AppState, request_allowed};
 
-/// Plafond d'un brouillon (texte + base) : un chapitre de thèse tient
-/// largement dedans ; au-delà, l'éditeur garde seulement son tampon.
-pub const DRAFT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Un brouillon garde à la fois la base et le texte courant, chacun devant
+/// pouvoir contenir un document dont /codesave accepte le corps.
+pub const DRAFT_MAX_BYTES: usize = 2 * crate::files::CODE_BODY_MAX;
 
 #[derive(Deserialize)]
 pub struct DraftQuery {
@@ -94,19 +96,18 @@ pub fn read_draft(file: &Path, path: &Path) -> Option<Value> {
 }
 
 fn decode_draft(raw: &[u8], path: &Path) -> Option<Value> {
-    let value: Value = serde_json::from_slice(raw).ok()?;
+    let mut value: Value = serde_json::from_slice(raw).ok()?;
     let stored = value.get("path").and_then(Value::as_str)?;
     if stored != path.to_string_lossy() && real_path(Path::new(stored)) != real_path(path) {
         return None;
     }
-    let text = value.get("text").and_then(Value::as_str)?;
-    Some(json!({
-        "text": text,
-        "base": value.get("base").cloned().unwrap_or(Value::Null),
-        "baseRevision": value.get("baseRevision"),
-        "baseMtime": value.get("baseMtime").cloned().unwrap_or(Value::Null),
-        "savedAt": value.get("savedAt").cloned().unwrap_or(Value::Null),
-    }))
+    value.get("text")?.as_str()?;
+    let object = value.as_object_mut()?;
+    object.retain(|key, _| matches!(key.as_str(), "text" | "base" | "baseRevision" | "baseMtime" | "savedAt"));
+    for field in ["base", "baseRevision", "baseMtime", "savedAt"] {
+        object.entry(field).or_insert(Value::Null);
+    }
+    Some(value)
 }
 
 // Une révision vide signifie « créer seulement si absent ». Un brouillon
@@ -136,10 +137,14 @@ pub async fn get_draft(
     let Ok(path) = safe_project_path(&state.root, &query.path) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
-    match current_draft(&draft_file(&state.root, &path), &path) {
-        Ok((draft, revision)) => Json(json!({"ok": true, "draft": draft, "revision": revision})).into_response(),
+    crate::files::disk_task(move || match current_draft(&draft_file(&state.root, &path), &path) {
+        Ok((draft, revision)) => {
+            let mut reply = json!({"ok": true, "revision": revision});
+            reply["draft"] = draft;
+            Json(reply).into_response()
+        }
         Err(e) => e,
-    }
+    }).await
 }
 
 /// `POST /draft`
@@ -155,18 +160,46 @@ pub async fn post_draft(
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
     let file = draft_file(&state.root, &path);
-    let _guard = match crate::files::write_guard(&state.root, &file).await {
-        Ok(guard) => guard,
+    crate::files::with_file_lock(&state.root, file, move |file| write_draft(file, &path, body)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DraftRecord<'a> {
+    v: u8,
+    path: std::borrow::Cow<'a, str>,
+    text: String,
+    base: Option<String>,
+    base_mtime: Option<f64>,
+    base_revision: Option<String>,
+    saved_at: f64,
+}
+
+fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Response {
+    let (draft, current) = match current_draft(file, path) {
+        Ok(pair) => pair,
         Err(e) => return e,
     };
-    match current_draft(&file, &path) {
-        Err(e) => return e,
-        Ok((_, current)) if body.revision.as_ref().is_some_and(|rev| rev != &current) =>
-            return json_error(StatusCode::CONFLICT, "Brouillon modifié dans une autre fenêtre"),
-        Ok(_) => {}
+    if body.clear && current.is_empty() {
+        return Json(json!({"ok": true, "revision": "", "cleared": false})).into_response();
     }
+    if body.revision.as_deref().unwrap_or_default() != current {
+        // Une réponse perdue après le renommage ne doit pas bloquer le client.
+        // Renvoyer le reçu de la même copie, sans la réécrire ni changer sa date.
+        if !body.clear && body.revision.is_some() && body.text.is_some()
+            && draft["text"].as_str() == body.text.as_deref()
+            && draft["base"].as_str() == body.base.as_deref()
+            && draft["baseRevision"].as_str() == body.base_revision.as_deref()
+            && draft["baseMtime"].as_f64() == body.base_mtime
+        {
+            return Json(json!({"ok": true, "revision": current})).into_response();
+        }
+        return json_error(StatusCode::CONFLICT, "Brouillon modifié dans une autre fenêtre");
+    }
+    // Le brouillon précédent peut peser deux fois le document.
+    drop(draft);
     if body.clear {
-        return match fs::remove_file(&file) {
+        return match fs::remove_file(file) {
             Ok(()) => (StatusCode::OK, Json(json!({"ok": true, "revision": "", "cleared": true}))).into_response(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 (StatusCode::OK, Json(json!({"ok": true, "revision": "", "cleared": false}))).into_response()
@@ -181,21 +214,21 @@ pub async fn post_draft(
     if size > DRAFT_MAX_BYTES {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "draft too large");
     }
-    let base_mtime = body.base_mtime.filter(|value| value.is_finite());
-    let record = json!({
-        "v": 1,
-        "path": path.to_string_lossy(),
-        "text": text,
-        "base": body.base,
-        "baseMtime": base_mtime,
-        "baseRevision": body.base_revision,
-        "savedAt": now_secs(),
-    });
-    let payload = match serde_json::to_vec(&record) {
-        Ok(bytes) => bytes,
-        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    let record = DraftRecord {
+        v: 1,
+        path: path.to_string_lossy(),
+        text,
+        base: body.base,
+        base_mtime: body.base_mtime.filter(|value| value.is_finite()),
+        base_revision: body.base_revision,
+        saved_at: now_secs(),
     };
-    match atomic_write(&file, &payload) {
+    let mut payload = Vec::with_capacity(size + 256);
+    if let Err(error) = serde_json::to_writer(&mut payload, &record) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+    }
+    drop(record);
+    match atomic_write(file, &payload) {
         Ok(()) => (StatusCode::OK, Json(json!({"ok": true, "revision": crate::workspace::content_version(&payload)}))).into_response(),
         Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }

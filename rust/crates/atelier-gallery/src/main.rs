@@ -2827,7 +2827,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/findfile", get(files::findfile))
         .route(
             "/codesave",
-            post(files::codesave).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+            post(files::codesave).layer(axum::extract::DefaultBodyLimit::max(files::CODE_BODY_MAX)),
         )
         // Éditeur SVG : figure et calque de retouches. Une figure de plus de
         // 2 Mio ne s'enregistrait pas, faute de plafond propre à ces routes.

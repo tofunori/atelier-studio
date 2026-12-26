@@ -204,6 +204,30 @@ test('la figure refaite pendant qu’elle est ouverte se relit seule, mais jamai
   });
 });
 
+test('une retouche faite pendant la relecture du SVG reste dans le tampon', async ({ page }) => {
+  const source = matplotlibSvg(SUMMER), redone = matplotlibSvg(REDONE);
+  await withFigure(source, async (figure) => {
+    await open(page, figure);
+    const reading = page.waitForRequest((r) => new URL(r.url()).pathname === '/albedo.svg');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/albedo.svg?*', async (route) => { await held; await route.continue(); }, { times: 1 });
+    figure.redo(redone);
+    try {
+      await reading;
+      await nudge(page, page, labelId(source, TITLE), 'ArrowRight', 3);
+    } finally { release(); }
+    await expect(note(page)).toContainText('Figure refaite par son script');
+    await expectShift(group(page, labelId(source, TITLE)), 3);
+    await dirty(page);
+    await save(page, 409);
+    await expectShift(group(page, labelId(redone, TITLE)), 3);
+    await save(page);
+    await clean(page);
+    expect(moves(figure)).toEqual([[TITLE, 'translate(3,0)']]);
+  });
+});
+
 test('un texte corrigé revient sur la figure refaite', async ({ page }) => {
   const source = matplotlibSvg([{ title: 'Albedo d’été' }], { live: true });
   await withFigure(source, async (figure) => {

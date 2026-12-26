@@ -11,6 +11,7 @@ let layer: import('../svg_layer').SvgLayerTracker = null;  // les retouches de l
 let diskRevision: string | undefined;
 let diskMtime = 0, readMtime = 0;                          // date de la figure affichée ; date de la dernière lecture tentée
 let loading = false, saving = false;
+let gesture = 0;                                          // les flèches peuvent modifier plusieurs fois la même entrée d'historique
 const CONTAINER = /^(figure|axes|matplotlib\.axis|xtick|ytick)_/;   // frames you grab INTO, not themselves
 function meaningful(el){
   let g = el && el.closest ? el.closest("[id]") : null;
@@ -274,7 +275,7 @@ const drafts = studioCore ? studioCore.createDraftKeeper({
   setDirty(_dirty: boolean){},
   restore: async (_adopt: unknown) => ({ outcome: "none" as const, savedAt: null as number | null }),
 };
-function settleDirty(v: boolean){ setDirty(v); drafts.setDirty(unsavedWork()); }   // à la fin d'un geste, jamais pendant : le brouillon relit toute la figure
+function settleDirty(v: boolean){ gesture++; setDirty(v); drafts.setDirty(unsavedWork()); }   // à la fin d'un geste, jamais pendant : le brouillon relit toute la figure
 function pushUndo(entry){                                   // any new action clears redo + breaks nudge burst
   entry.was = tracked; entry.now = tracked = layer.snapshot();
   undoStack.push(entry); redoStack.length = 0; nudgeState = null; updateHist();
@@ -831,7 +832,7 @@ async function postJSON(url: string, body: object){
   }catch(e){ return { error: "serveur injoignable" }; }
 }
 async function saveSVG(){
-  if(!svg || saving || !(dirty || notes.sanitized)) return;   // une figure inchangée n'est pas réécrite, sauf pour en ôter le contenu actif
+  if(!svg || loading || saving || !(dirty || notes.sanitized)) return;   // une figure inchangée n'est pas réécrite, sauf pour en ôter le contenu actif
   showSaveState("busy", "Enregistrement…");
   saving = true; nudgeState = null;
   const edits = layer.collect(), sent = lastEntry();
@@ -939,12 +940,13 @@ window.addEventListener("pointerup", onUp);
  *  pas encore enregistrées, à remettre sur la figure relue. Une figure
  *  illisible (en cours d'écriture) laisse à l'écran celle qui y est. */
 async function load(mine = null): Promise<boolean> {
+  if(loading || saving) return false;
+  const before = gesture;
   loading = true;
   try{
     const r = await fetch("/svg-layer?path=" + encodeURIComponent(file));
     if(!r.ok) throw new Error(String(r.status));
     const disk = await r.json();
-    readMtime = disk.mtime;
     let draft: { svg: string; edits: object; mtime: number; revision?: string } = null, when = "";
     if(!svg){                                              // première ouverture : un brouillon attend peut-être
       const restored = await drafts.restore(found => {
@@ -954,8 +956,15 @@ async function load(mine = null): Promise<boolean> {
       when = draft && studioCore ? studioCore.formatDraftTime(restored.savedAt) : "";
     }
     const same = draft && (draft.revision !== undefined ? draft.revision === disk.revision : Math.abs(draft.mtime - disk.mtime) <= 0.001);   // la figure n'a pas changé depuis le brouillon
-    showFigure(same ? draft.svg : await readFigure(disk.mtime));
-    diskMtime = disk.mtime; diskRevision = disk.revision; showNote("disk");
+    const next = same ? draft.svg : await readFigure(disk.mtime);
+    // Une retouche commencée pendant la lecture n'est pas dans le calque
+    // capturé au départ. La garder et retenter sur la prochaine sonde ou ⌘S.
+    if(svg && (gesture !== before || rangeGesture || drag || resizing || editing || lasso || annotOn)){
+      if(unsavedWork()) showNote("disk", "Figure refaite par son script", "Enregistrer la relit et y remet tes retouches.");
+      return false;
+    }
+    showFigure(next);
+    diskMtime = readMtime = disk.mtime; diskRevision = disk.revision; showNote("disk");
     const unsaved = draft ? draft.edits : mine;
     // Enregistrée par l'éditeur, la figure porte déjà ses retouches ; refaite
     // par son script, elle les a perdues : elles sont à remettre, avec les
@@ -967,10 +976,10 @@ async function load(mine = null): Promise<boolean> {
     savedEntry = null;
     if(put && put.applied) pushUndo({ type: "retouches", undo: put.undo, redo: put.redo, note: retouchNote(put), kept: !unsaved });
     else tracked = layer.snapshot();
-    if(unsaved || (put && put.applied)) savedEntry = {};   // rien de tout cela n'est dans le fichier, même une fois tout annulé
+    if(disk.recovered || unsaved || (put && put.applied)) savedEntry = {};   // rien de tout cela n'est dans le fichier, même une fois tout annulé
     settleDirty(!!savedEntry);
     showNote("retouches", ...(put && (put.applied || put.missing.length) ? retouchNote(put) : []));
-    showNote("draft", draft ? "Brouillon non enregistré" + (when ? " du " + when : "") + " restauré" : "");
+    showNote("draft", draft ? "Brouillon non enregistré" + (when ? " du " + when : "") + " restauré" : disk.recovered ? "Calque récupéré après interruption. Vérifie et enregistre la figure." : "");
     return true;
   }catch(e){
     if(!svg) plot.innerHTML = '<div id="err" class="state"><b>Impossible de charger ' + esc(file) + '</b><span>' + esc(e.message) + '</span></div>';

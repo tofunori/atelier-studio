@@ -877,25 +877,39 @@ impl JournalFiles {
     /// aucun fichier lisible, le journal est vide. Sans verrou : chaque
     /// écriture remplace le fichier d'un bloc.
     pub fn read(&self, path: &str) -> Journal {
-        let decode = |raw: &[u8]| Journal::from_slice(&inflate(raw));
-        let Some(mut journal) = load(&self.main(), decode).or_else(|| load(&self.backup(), decode)) else {
-            return self.read_legacy(path).unwrap_or_else(|| Journal::empty(path));
-        };
-        // La version d'avant de l'app a servi depuis : reprendre ses pas.
-        if modified(&self.legacy()) > modified(&self.main()) {
-            if let Some(old) = self.read_legacy(path) {
-                journal.absorb_newer(&old);
-            }
-        }
-        journal
+        self.read_checked(path).map(|(journal, _)| journal).unwrap_or_else(|_| Journal::empty(path))
     }
 
-    fn read_legacy(&self, path: &str) -> Option<Journal> {
-        let decode = |raw: &[u8]| {
-            let value: Value = serde_json::from_slice(&inflate(raw)).map_err(|error| error.to_string())?;
-            Journal::from_legacy(value, path)
-        };
-        load(&self.legacy(), decode).or_else(|| load(&self.legacy_backup(), decode))
+    /// Distinguer une récupération de l'absence normale de journal. Les
+    /// erreurs d'E/S et de copie interdisent une écriture sur une base vide.
+    pub fn read_checked(&self, path: &str) -> Result<(Journal, bool), String> {
+        let mut recovered = false;
+        let decode = |raw: &[u8]| Journal::from_slice(&inflate(raw));
+        let mut journal = load(&self.main(), decode, &mut recovered)?;
+        if journal.is_none() {
+            journal = load(&self.backup(), decode, &mut recovered)?;
+            recovered |= journal.is_some();
+        }
+        // Une ancienne version de l'app a éventuellement servi depuis.
+        if journal.is_none() || modified(&self.legacy()) > modified(&self.main()) {
+            let legacy = |raw: &[u8]| {
+                let value: Value = serde_json::from_slice(&inflate(raw)).map_err(|e| e.to_string())?;
+                Journal::from_legacy(value, path)
+            };
+            let mut old = load(&self.legacy(), legacy, &mut recovered)?;
+            if old.is_none() {
+                old = load(&self.legacy_backup(), legacy, &mut recovered)?;
+                recovered |= old.is_some();
+            }
+            if let Some(old) = old {
+                if let Some(current) = &mut journal {
+                    current.absorb_newer(&old);
+                } else {
+                    journal = Some(old);
+                }
+            }
+        }
+        Ok((journal.unwrap_or_else(|| Journal::empty(path)), recovered))
     }
 
     /// Lit le journal, laisse `change` le modifier et l'écrit si elle réussit,
@@ -917,9 +931,9 @@ impl JournalFiles {
             .open(self.lock())
             .map_err(|error| error.to_string())?;
         lock.lock_exclusive().map_err(|error| error.to_string())?;
-        let mut journal = self.read(path);
+        let (mut journal, recovered) = self.read_checked(path)?;
         let out = match change(&mut journal) {
-            Ok(value) => self.write(&journal).map(|()| Ok(value)),
+            Ok(value) => self.write(&journal, recovered).map(|()| Ok(value)),
             Err(error) => Ok(Err(error)),
         };
         let _ = FileExt::unlock(&lock);
@@ -927,29 +941,36 @@ impl JournalFiles {
     }
 
     /// Écrit le journal ; l'écriture d'avant reste en `.bak`.
-    fn write(&self, journal: &Journal) -> Result<(), String> {
+    fn write(&self, journal: &Journal, recovered: bool) -> Result<(), String> {
         let encoder = GzEncoder::new(Vec::new(), Compression::fast());
         let mut out = BufWriter::with_capacity(64 * 1024, encoder);
         serde_json::to_writer(&mut out, journal).map_err(|error| error.to_string())?;
         let encoder = out.into_inner().map_err(|error| error.to_string())?;
         let data = encoder.finish().map_err(|error| error.to_string())?;
-        self.keep_previous();
+        // Une archive gzip intacte peut contenir un journal JSON invalide.
+        // Ne jamais remplacer la bonne sauvegarde par cette archive.
+        if !recovered {
+            self.keep_previous()?;
+        }
         durable::write_durable(&self.main(), &data).map_err(|error| error.to_string())
     }
 
-    /// Le fichier actuel devient aussi le `.bak`, sans jamais manquer à un
-    /// lecteur. Un fichier illisible (sa copie est déjà de côté) n'écrase pas
-    /// la bonne écriture d'avant. Au mieux : l'écriture qui suit compte plus.
-    fn keep_previous(&self) {
+    /// Le fichier courant a déjà été validé sous le même verrou. Le
+    /// sauvegarder sans le décompresser une deuxième fois. En cas d'échec
+    /// de la copie, laisser les deux versions en place.
+    fn keep_previous(&self) -> Result<(), String> {
         let main = self.main();
-        if !fs::read(&main).is_ok_and(|raw| intact(&raw)) {
-            return;
+        if !main.try_exists().map_err(|e| e.to_string())? {
+            return Ok(());
         }
-        let tmp = durable::tmp_path(&self.backup());
+        let backup = self.backup();
+        let tmp = durable::tmp_path(&backup);
         let copied = fs::hard_link(&main, &tmp).or_else(|_| fs::copy(&main, &tmp).map(drop));
-        if copied.and_then(|()| fs::rename(&tmp, self.backup())).is_err() {
+        if let Err(error) = copied.and_then(|()| fs::rename(&tmp, &backup)) {
             let _ = fs::remove_file(&tmp);
+            return Err(error.to_string());
         }
+        Ok(())
     }
 }
 
@@ -971,13 +992,25 @@ pub fn journal_keys(dir: &Path) -> Vec<String> {
 }
 
 /// Lit et décode un fichier. Illisible : copie de côté, et `None`.
-fn load(file: &Path, decode: impl Fn(&[u8]) -> Result<Journal, String>) -> Option<Journal> {
-    let raw = fs::read(file).ok()?;
+fn load(
+    file: &Path,
+    decode: impl Fn(&[u8]) -> Result<Journal, String>,
+    recovered: &mut bool,
+) -> Result<Option<Journal>, String> {
+    let raw = match fs::read(file) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
     match decode(&raw) {
-        Ok(journal) => Some(journal),
+        Ok(journal) => Ok(Some(journal)),
         Err(reason) => {
-            durable::unreadable(file, &raw, reason);
-            None
+            let error = durable::unreadable(file, &raw, reason);
+            if matches!(error, durable::StoreError::Unreadable { copy: None, .. }) {
+                return Err(error.to_string());
+            }
+            *recovered = true;
+            Ok(None)
         }
     }
 }
@@ -989,11 +1022,6 @@ fn inflate(raw: &[u8]) -> Vec<u8> {
         Ok(_) => out,
         Err(_) => raw.to_vec(),
     }
-}
-
-/// Fichier gzip complet : sa somme de contrôle est bonne.
-fn intact(raw: &[u8]) -> bool {
-    std::io::copy(&mut GzDecoder::new(raw), &mut std::io::sink()).is_ok()
 }
 
 fn modified(file: &Path) -> Option<std::time::SystemTime> {
@@ -1483,6 +1511,36 @@ mod tests {
         write(&files, &json!([begin("neuf\n"), save("i-4", "neuf\n", "dix\n", 4.0, "user-save")]));
         assert_eq!(files.read("/x/a.tex").steps.len(), 1);
         assert_eq!(aside(), 3);
+    }
+
+    #[test]
+    fn un_gzip_valide_au_json_invalide_ne_remplace_pas_la_derniere_copie_valide() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        assert!(!files.read_checked("/x/a.tex").unwrap().1);
+        write(&files, &json!([begin("un")]));
+        write(&files, &json!([save("i-1", "un", "deux", 1.0, "user-save")]));
+        let good = fs::read(files.backup()).unwrap();
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(b"{").unwrap();
+        fs::write(files.main(), encoder.finish().unwrap()).unwrap();
+        let (saved, recovered) = files.read_checked("/x/a.tex").unwrap();
+        assert!(recovered);
+        assert_eq!(saved.revision, 1);
+        write(&files, &json!([save("i-2", "un", "trois", 2.0, "user-save")]));
+        assert_eq!(fs::read(files.backup()).unwrap(), good);
+        assert!(!files.read_checked("/x/a.tex").unwrap().1);
+    }
+
+    #[test]
+    fn la_copie_impossible_refuse_le_pas_sans_avancer_la_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        write(&files, &json!([begin("un")]));
+        fs::create_dir(files.backup()).unwrap();
+        let step = json!([save("i-1", "un", "deux", 1.0, "user-save")]);
+        assert!(files.update("/x/a.tex", |j| j.apply(&step)).is_err());
+        assert_eq!(files.read("/x/a.tex").revision, 1);
     }
 
     #[test]

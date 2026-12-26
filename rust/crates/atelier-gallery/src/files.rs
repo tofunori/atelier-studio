@@ -3,8 +3,12 @@
 //! Comportement aligné sur `fig_annotate_server.py` (chemins pinnés, mtime float,
 //! `.orig.bak` SVG, conflit codesave, `rg` pour findscript).
 
+mod figure_save;
+mod locking;
+pub(crate) use locking::{disk_task, with_file_lock};
+
 use atelier_core::{
-    atomic_replace_text, atomic_write, ensure_orig_backup, file_mtime_secs, find_tex_root,
+    atomic_replace_text, file_mtime_secs, find_tex_root,
     safe_project_path, svg_edits,
 };
 use axum::{
@@ -69,6 +73,9 @@ pub struct SaveSvgBody {
     mtime: Option<f64>,
     revision: Option<String>,
 }
+
+/// Plafond du corps JSON de `/codesave`.
+pub const CODE_BODY_MAX: usize = 16 * 1024 * 1024;
 
 /// Plafond du corps JSON de `/save-svg` et `/export-png` : les 64 Mo acceptés
 /// pour la figure, plus l'échappement JSON. Sans lui, axum coupait à 2 Mio.
@@ -349,28 +356,42 @@ pub async fn code(
             "file not found or outside the project",
         );
     }
+    disk_task(move || read_document(&path)).await
+}
+
+// Une seule sérialisation. Construire un Value intermédiaire dupliquerait
+// chaque document juste avant de remplir les octets de la réponse.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodeDocument<'a> {
+    text: String,
+    revision: String,
+    mtime: f64,
+    path: std::borrow::Cow<'a, str>,
+    max_save_bytes: usize,
+    max_history_bytes: usize,
+    max_draft_bytes: usize,
+}
+
+fn read_document(path: &Path) -> axum::response::Response {
     // La date d'abord : un fichier réécrit entre les deux rend un texte plus
     // neuf que sa date, que l'éditeur relira. L'inverse le laisserait pour de
     // bon sur l'ancien texte.
-    let mtime = file_mtime_secs(&path).unwrap_or(0.0);
-    let text = match tokio::fs::read(&path).await {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(_) => return encoding_error(),
-        },
-        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    let mtime = file_mtime_secs(path).unwrap_or(0.0);
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return encoding_error(),
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    let revision = content_version(text.as_bytes());
-    (
-        StatusCode::OK,
-        Json(json!({
-            "text": text,
-            "revision": revision,
-            "mtime": mtime,
-            "path": path.to_string_lossy(),
-        })),
-    )
-        .into_response()
+    Json(CodeDocument {
+        revision: content_version(text.as_bytes()),
+        text,
+        mtime,
+        path: path.to_string_lossy(),
+        max_save_bytes: CODE_BODY_MAX,
+        max_history_bytes: atelier_core::versions_journal::TEXT_LIMIT,
+        max_draft_bytes: crate::drafts::DRAFT_MAX_BYTES,
+    }).into_response()
 }
 
 /// `GET /statfile?path=` — mtime seul, sans lire le fichier. Les panes PDF
@@ -553,25 +574,6 @@ async fn run_rg_find(project: &Path, stem: &str) -> Option<String> {
     None
 }
 
-/// Verrou coopératif entre serveurs. Le fichier de verrou reste en place :
-/// le supprimer ou verrouiller la cible elle-même casserait la sérialisation
-/// au prochain renommage atomique. Fermer le descripteur libère le verrou.
-pub(crate) async fn write_guard(
-    project: &Path,
-    path: &Path,
-) -> Result<std::fs::File, axum::response::Response> {
-    let dir = project.join(".fig_thumbs/locks");
-    let key = content_version(path.as_os_str().as_encoded_bytes());
-    tokio::task::spawn_blocking(move || {
-        std::fs::create_dir_all(&dir)?;
-        let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false)
-            .open(dir.join(format!("{key}.lock")))?;
-        file.lock()?;
-        Ok::<_, std::io::Error>(file)
-    }).await.map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
-}
-
 fn encoding_error() -> axum::response::Response {
     json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8. Convertissez une copie avant de le modifier.")
 }
@@ -603,24 +605,24 @@ pub async fn codesave(
     let Ok(path) = safe_project_path(&state.root, &body.path) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
-    let _guard = match write_guard(&state.root, &path).await {
-        Ok(guard) => guard,
-        Err(e) => return e,
-    };
-    let current = match text_revision(&path) {
+    with_file_lock(&state.root, path, move |path| save_text(path, body)).await
+}
+
+fn save_text(path: &Path, body: CodeSaveBody) -> axum::response::Response {
+    let current = match text_revision(path) {
         Ok(revision) => revision,
         Err(e) => return e,
     };
-    let unchanged = || text_revision(&path).is_ok_and(|rev| rev == current);
-    if !is_known_version(&path, body.mtime, body.revision.as_deref(), &current) {
-        return changed_elsewhere(&path);
+    let unchanged = || text_revision(path).is_ok_and(|rev| rev == current);
+    if !is_known_version(path, body.mtime, body.revision.as_deref(), &current) {
+        return changed_elsewhere(path);
     }
-    match atomic_replace_text(&path, &body.text, unchanged) {
+    match atomic_replace_text(path, &body.text, unchanged) {
         Ok(Some(mtime)) => Json(json!({
             "mtime": mtime,
             "revision": content_version(body.text.as_bytes()),
         })).into_response(),
-        Ok(None) => changed_elsewhere(&path),
+        Ok(None) => changed_elsewhere(path),
         Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }
@@ -706,17 +708,7 @@ pub async fn svg_layer(
     let Ok(path) = safe_project_path(&state.root, &query.path) else {
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
-    let Ok(mtime) = file_mtime_secs(&path) else {
-        return json_error(StatusCode::NOT_FOUND, "not found");
-    };
-    let revision = match text_revision(&path) {
-        Ok(revision) => revision,
-        Err(e) => return e,
-    };
-    let layer = std::fs::read(edits_path(&path))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    (StatusCode::OK, Json(json!({"mtime": mtime, "revision": revision, "layer": layer}))).into_response()
+    disk_task(move || figure_save::load(&state.root, &path)).await
 }
 
 /// `POST /save-svg` — overwrite in-project SVG + one-time `.orig.bak` + edits sidecar.
@@ -759,61 +751,8 @@ pub async fn save_svg(
     if !is_svg || !dst.is_file() || dst.is_symlink() {
         return json_error(StatusCode::BAD_REQUEST, "bad/non-svg/symlink path");
     }
-    let _guard = match write_guard(&state.root, &dst).await {
-        Ok(guard) => guard,
-        Err(e) => return e,
-    };
-    let current = match text_revision(&dst) {
-        Ok(revision) if !revision.is_empty() => revision,
-        Ok(_) => return changed_elsewhere(&dst),
-        Err(e) => return e,
-    };
-    let unchanged = || text_revision(&dst).is_ok_and(|rev| rev == current);
-    if !is_known_version(&dst, body.mtime, body.revision.as_deref(), &current) {
-        return changed_elsewhere(&dst);
-    }
-    let svg_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let layer = body.edits.as_ref().and_then(|edits| edits_sidecar(svg_name, edits));
-    let ep = edits_path(&dst);
-    if layer.is_some() && (ep.is_symlink() || (ep.exists() && !ep.is_file())) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Chemin du calque inutilisable");
-    }
-    if let Err(error) = ensure_orig_backup(&dst) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-    }
-    let mtime = match atomic_replace_text(&dst, &body.svg, unchanged) {
-        Ok(Some(mtime)) => mtime,
-        Ok(None) => return changed_elsewhere(&dst),
-        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    };
-    // Durable edit layer sidecar (same path logic as Python).
-    if let Some(layer) = layer {
-        match layer {
-            EditsSidecar::Remove => {
-                if let Err(e) = std::fs::remove_file(&ep)
-                    && e.kind() != std::io::ErrorKind::NotFound {
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-                }
-            }
-            EditsSidecar::Write(payload) => {
-                if let Ok(bytes) = serde_json::to_vec_pretty(&payload)
-                    && let Err(error) = atomic_write(&ep, &bytes)
-                {
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-                }
-            }
-        }
-    }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "path": project_rel(&state.root, &dst),
-            "revision": content_version(body.svg.as_bytes()),
-            "mtime": mtime,
-        })),
-    )
-        .into_response()
+    let root = state.root.clone();
+    with_file_lock(&state.root, dst, move |dst| figure_save::save(&root, dst, body)).await
 }
 
 /// `POST /selinfo` — live selection for agents (`~/.claude/fig-selection.json`).

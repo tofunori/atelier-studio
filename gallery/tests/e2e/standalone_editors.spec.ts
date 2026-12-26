@@ -153,8 +153,13 @@ test('Notes: text typed during a conflict survives the tab being hidden', async 
   await expect(page.locator('#save-indicator')).toContainText('a changé ailleurs', {timeout: 5_000});
   // l'utilisateur continue sans choisir, puis la fenêtre se ferme
   await page.locator('#source').fill('# Notes\n\nDébut.\n\nAvant le choix.\n\nTapé après.\n');
+  const rescued = page.waitForResponse(r => r.url().endsWith('/notes/save') && r.status() === 409);
   await hideOnce(page);
-  await expect.poll(() => readFile(notes + '.conflit', 'utf8').catch(() => '')).toContain('Tapé après.');
+  const {rescue} = await (await rescued).json();
+  expect(rescue).toMatch(/^notes[.]md[.]conflit[.][a-f0-9]+$/);
+  expect(await readFile(path.join(project.root, rescue), 'utf8')).toContain('Tapé après.');
+  expect(await readFile(notes + '.conflit', 'utf8')).toContain('Avant le choix.');
+  expect(await readFile(notes + '.conflit', 'utf8')).not.toContain('Tapé après.');
   expect(await readFile(notes, 'utf8')).toBe('# Notes\n\nVersion de l’agent.\n');
 });
 
@@ -189,4 +194,106 @@ test('whiteboard: a conflict offers to keep this board instead of a reload', asy
   await expect.poll(disk).toContain('Mien');
   await expect(notice).toHaveCount(0);
   expect(await readFile(path.join(project.root, '.fig_thumbs', 'board.tldr.json.bak'), 'utf8')).toContain('fenêtre');
+});
+
+test('Notes: a delayed previous save cannot revert the last text or show a false conflict', async ({page, project}) => {
+  const notes = path.join(project.root, 'notes.md');
+  await writeFile(notes, 'Début.');
+  await page.goto(project.url + '/.fig_thumbs/notes/index.html');
+  await expect(page.locator('.milkdown .ProseMirror')).toContainText('Début.');
+  await page.locator('[data-mode="source"]').click();
+  let release: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/notes/save', async route => {
+    if (route.request().postDataJSON().markdown === 'Première') await gate;
+    await route.continue();
+  });
+  const pending = page.waitForRequest('**/notes/save');
+  await page.locator('#source').fill('Première');
+  await pending;
+  await page.locator('#source').fill('Deuxième');
+  await hideOnce(page);
+  await expect.poll(() => readFile(notes, 'utf8')).toBe('Deuxième');
+  const late = page.waitForResponse(r => r.url().endsWith('/notes/save') && r.status() === 409);
+  release!();
+  await late;
+  expect(await readFile(notes, 'utf8')).toBe('Deuxième');
+  await expect(page.locator('#save-indicator')).toBeHidden();
+  await page.locator('#source').fill('Troisième');
+  await expect.poll(() => readFile(notes, 'utf8')).toBe('Troisième');
+});
+
+test('Notes: a 200 without a receipt leaves a large document protected until a retry succeeds', async ({page, project}) => {
+  const notes = path.join(project.root, 'notes.md');
+  await writeFile(notes, 'Début.');
+  await page.goto(project.url + '/.fig_thumbs/notes/index.html');
+  await expect(page.locator('.milkdown .ProseMirror')).toContainText('Début.');
+  await page.locator('[data-mode="source"]').click();
+  await page.route('**/notes/save', route => route.fulfill({json: {ok: true}}), {times: 1});
+  const value = 'élévation '.repeat(8000);
+  await page.locator('#source').fill(value);
+  await hideOnce(page);
+  await expect(page.locator('#save-indicator')).toContainText('non enregistrées');
+  expect(await readFile(notes, 'utf8')).toBe('Début.');
+  await hideOnce(page);
+  await expect.poll(async () => (await readFile(notes, 'utf8')) === value).toBe(true);
+  await expect(page.locator('#save-indicator')).toBeHidden();
+});
+
+test('Notes: an oversized save stops resending the same bytes and a smaller edit can still save', async ({page, project}) => {
+  const notes = path.join(project.root, 'notes.md');
+  await writeFile(notes, 'Début.');
+  await page.goto(project.url + '/.fig_thumbs/notes/index.html');
+  await expect(page.locator('.milkdown .ProseMirror')).toContainText('Début.');
+  await page.locator('[data-mode="source"]').click();
+  let attempts = 0;
+  await page.route('**/notes/save', route => ++attempts === 1
+    ? route.fulfill({status: 413, body: 'request body too large'}) : route.continue());
+  await page.locator('#source').fill('Trop grand pour le serveur.');
+  await hideOnce(page);
+  await expect(page.locator('#save-indicator')).toContainText('trop volumineux');
+  await hideOnce(page);
+  await expect(page.locator('#source')).toHaveValue('Trop grand pour le serveur.');
+  expect(await readFile(notes, 'utf8')).toBe('Début.');
+  await page.locator('#source').fill('Court.');
+  await hideOnce(page);
+  await expect.poll(() => readFile(notes, 'utf8')).toBe('Court.');
+  await expect(page.locator('#save-indicator')).toBeHidden();
+  expect(attempts).toBe(2);
+});
+
+test('Notes: a non UTF-8 document stays intact and is not opened as a blank note', async ({page, project}) => {
+  const notes = path.join(project.root, 'notes.md');
+  const original = Buffer.from('été', 'latin1');
+  await writeFile(notes, original);
+  await page.goto(project.url + '/.fig_thumbs/notes/index.html');
+  await expect(page.locator('#save-indicator')).toContainText('UTF-8');
+  await expect(page.locator('.milkdown .ProseMirror')).toHaveCount(0);
+  expect(await readFile(notes)).toEqual(original);
+});
+
+test('whiteboard waits for the saved file before consuming queued commands', async ({page, project, request}) => {
+  let release!: () => void, polls = 0;
+  const pending = new Promise<void>(done => { release = done; });
+  await page.route('**/board/load', async route => {
+    await pending;
+    await route.continue();
+  });
+  page.on('request', req => { if (req.url().endsWith('/board/poll')) polls++; });
+  const loading = page.waitForRequest('**/board/load');
+  await page.goto(project.url + '/.fig_thumbs/whiteboard/index.html');
+  await loading;
+  try {
+    const response = await request.post(project.url + '/board/command', {
+      data: {type: 'create_rectangle', x: 0, y: 0, w: 200, h: 120, label: 'En attente'},
+    });
+    expect(response.ok()).toBe(true);
+    // L'ancien cadenceur vidait la file une fois par seconde, même avant le chargement.
+    await page.waitForTimeout(1200);
+    expect(polls).toBe(0);
+  } finally {
+    release();
+  }
+  await expect(page.locator('.tl-shape')).toContainText('En attente');
+  await expect.poll(async () => JSON.stringify((await (await request.get(project.url + '/board/load')).json()).snapshot)).toContain('En attente');
 });
