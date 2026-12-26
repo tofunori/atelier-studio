@@ -73,6 +73,33 @@ test('docx: l’hôte peut vérifier la fermeture avant la première frappe', as
   expect((await messages(page)).some(m => m.type === 'atelier-dirty')).toBe(false);
 });
 
+test('docx: le dernier état sur disque ne confirme pas une équation encore en composition', async ({page, word}) => {
+  // Une première écriture ouvre la séance et lui donne une révision.
+  await page.keyboard.type('A');
+  await flush(page, 'titre');
+  await check(page, 'titre', true);
+  const before = (await messages(page)).length;
+  await page.keyboard.press(process.platform === 'darwin' ? 'Control+=' : 'Alt+=');
+  await expect(word.frame.locator('.eqcard.show')).toBeVisible();
+  await page.keyboard.type('x+y');
+  await expect(word.frame.locator('#eqSrc')).toHaveValue('x+y');
+  const dirty = async () => (await messages(page)).slice(before).filter(m => m.type === 'atelier-dirty').map(m => m.dirty);
+  await expect.poll(dirty).toEqual([true]);
+  // Une deuxième sonde garantit que la première réponse a été traitée.
+  for (let i = 0; i < 2; i++) {
+    const response = await page.waitForResponse(r => r.url().includes('/docx/stat?'));
+    expect(await response.json()).toMatchObject({pending: 0, saveError: null});
+  }
+  expect(await dirty()).toEqual([true]);
+  const written = page.waitForResponse(r => r.url().endsWith('/docx/op'));
+  await flush(page, 'equation');
+  expect((await written).ok()).toBe(true);
+  await check(page, 'equation', true);
+  await expect.poll(dirty).toEqual([true, false]);
+  const model = await (await page.request.get(word.url + '/docx/model?path=' + encodeURIComponent(word.doc))).json();
+  expect(model.paragraphs[0].segments).toContainEqual(expect.objectContaining({latex: 'x+y'}));
+});
+
 test('docx: la fermeture attend les frappes dans l’ordre, même si la page est cachée', async ({page, word}) => {
   const first = hold(), sent: {revision: string; op: {with: string}}[] = [];
   await page.route('**/docx/op', async route => {

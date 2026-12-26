@@ -512,8 +512,11 @@
     }
     setWordDirty(true);
   }
+  function hasPendingOps() {
+    return !!(pend.length || inflight || structBusy || composing || backlog.length || pushed);
+  }
   function hasWork() {
-    return !!(pend.length || inflight || structBusy || composing || backlog.length || pushed || Equation.now()?.same === false);
+    return hasPendingOps() || Equation.now()?.same === false;
   }
   /** Écrit tout de suite la séance du serveur (page cachée ou quittée). */
   function flushSession() {
@@ -14491,13 +14494,16 @@
     }
   }
   async function poll() {
-    if (document.hidden || !model || hasWork() || stretch) return;
+    // Une équation en composition suit sa phrase lors de la relecture.
+    // Elle empêche la fermeture et l’acquittement du document, pas la
+    // réception d’une modification concurrente du reste de la page.
+    if (document.hidden || !model || hasPendingOps() || stretch) return;
     try {
       // Une retouche peut commencer et finir pendant la lecture. Même si
       // la file est à nouveau vide, le document d’alors ne fait plus foi.
       const here = () => (peek ? peek.next ?? peek.live : model );
       const turn = generation, seen = here(), warning = saveWarning;
-      const current = () => turn === generation && here() === seen && warning === saveWarning && !hasWork();
+      const current = () => turn === generation && here() === seen && warning === saveWarning && !hasPendingOps();
       const s = await api(`/docx/stat?path=${enc(PATH)}`);
       if (!current()) return;
       if (!peek) pollCards(s);
@@ -14513,7 +14519,7 @@
       }
       if (s.revision === seen.revision && s.pending === 0 && s.saveError === null) {
         if (statWarning) { statWarning = false; saveWarning = ""; status(SAVED); }
-        if (wordDirty && !recovery && !saveWarning && !unsentComments()) setWordDirty(false);
+        if (wordDirty && !hasWork() && !recovery && !saveWarning && !unsentComments()) setWordDirty(false);
       }
       // La liste des versions suit ce qui est enregistré, pas chaque frappe.
       if (verOn && !(s.pending > 0)) versions.saved(typeof s.revision === "string" ? s.revision : here().revision);
