@@ -282,6 +282,12 @@ for (const [asset, file, interrupted] of [
         if (asset === 'md_viewer.html') await page.locator('#mEdit').click();
         await expect.poll(text).toBe(initial);
       };
+      const undoWritten = (base: string | null) => page.waitForResponse(response => {
+        const request = response.request();
+        if (!response.url().endsWith('/draft') || request.method() !== 'POST') return false;
+        const draft = request.postDataJSON();
+        return draft?.text === initial && draft.base === base;
+      });
       await page.goto(url(asset, file, '&engine=cm6'));
       await edit();
       let release!: () => void;
@@ -301,7 +307,10 @@ for (const [asset, file, interrupted] of [
         } else await typeAtEnd(page, 'X');
         await page.keyboard.press(SAVE);
         await expect.poll(() => readFileSync(target, 'utf8')).toBe(disk + 'X');
-        await page.keyboard.press('ControlOrMeta+z');
+        // La frappe X a pu déclencher son propre POST. Attendre celui de
+        // l'annulation avant de relire le serveur, même si le disque tarde.
+        const [undo] = await Promise.all([undoWritten(null), page.keyboard.press('ControlOrMeta+z')]);
+        expect(undo.ok()).toBe(true);
         await expect.poll(text).toBe(initial);
         // Le serveur a reçu le brouillon, mais l'accusé du fichier tarde.
         await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(initial);
@@ -310,6 +319,10 @@ for (const [asset, file, interrupted] of [
             ? page.waitForResponse(r => r.url().includes('/githead')) : null;
           await page.reload();
           await journal;
+        } else {
+          const rebased = undoWritten(initial + 'X');
+          release();
+          expect((await rebased).ok()).toBe(true);
         }
       } finally { release(); }
       if (!interrupted) {
