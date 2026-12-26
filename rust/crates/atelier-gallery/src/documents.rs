@@ -707,13 +707,34 @@ async fn compile_document(root: &Path, force: bool) -> Value {
         match restored {
             Ok(true) => mark_stale_pdf(&mut response, &pdf, pdf_mtime_before),
             Ok(false) => {}
-            Err(message) => {
-                let cause = response["error"].as_str().unwrap_or_default();
-                response["error"] = json!(format!("{cause}\n{message}"));
-            }
+            Err(message) => signaler_recuperation(&mut response, &message),
         }
     }
     response
+}
+
+/// L'onglet PDF lit `error`, l'éditeur préfère les problèmes structurés.
+/// Conserver le journal original et aussi la cause d'un arrêt sans diagnostic
+/// TeX (délai dépassé, par exemple).
+fn signaler_recuperation(response: &mut Value, message: &str) {
+    let cause = response["error"].as_str().unwrap_or_default();
+    let combined = if cause.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{cause}\n{message}")
+    };
+    if !response["issues"].is_array() {
+        response["issues"] = json!([]);
+    }
+    if let Some(issues) = response["issues"].as_array_mut() {
+        let detail = if issues.iter().any(|issue| issue["severity"] == "error") {
+            message
+        } else {
+            &combined
+        };
+        issues.push(json!({"severity": "error", "message": detail, "text": [detail]}));
+    }
+    response["error"] = Value::String(combined);
 }
 
 /// Échec avec un PDF d'avant resté intact (`-halt-on-error` ne le réécrit
@@ -1880,6 +1901,27 @@ mod tests {
         assert_eq!(stopped["ok"], false);
         let next = coordinated_compile_with(root, false, |_, _| async { json!({"ok":true}) }).await;
         assert_eq!(next["ok"], true);
+    }
+
+    #[test]
+    fn la_recuperation_est_visible() {
+        let message = "Copie précédente conservée dans /projet/.fig_thumbs/tex-recuperation";
+        let mut response = json!({
+            "ok": false, "error": "Erreur TeX", "log": "journal intégral\n",
+            "issues": [{"severity": "error", "message": "Erreur TeX", "line": 2}]
+        });
+        signaler_recuperation(&mut response, message);
+        assert_eq!(response["log"], "journal intégral\n");
+        assert_eq!(response["error"], format!("Erreur TeX\n{message}"));
+        assert_eq!(response["issues"][0]["line"], 2);
+        assert_eq!(response["issues"][1]["severity"], "error");
+        assert_eq!(response["issues"][1]["message"], message);
+        assert_eq!(response["issues"][1]["text"][0], message);
+
+        let mut timeout = json!({"ok": false, "error": "compilation > 180 s"});
+        signaler_recuperation(&mut timeout, message);
+        assert_eq!(timeout["issues"][0]["message"], format!("compilation > 180 s\n{message}"));
+        assert_eq!(timeout["error"], timeout["issues"][0]["message"]);
     }
 
     #[test]
