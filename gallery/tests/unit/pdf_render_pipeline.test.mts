@@ -41,7 +41,8 @@ test("une peinture en vol est annulée et son abandon n'est pas une erreur", () 
   assert.match(html, /function cancelRender\(slot\s*\)\{[\s\S]*?slot\.task\.cancel\(\)/);
   assert.match(html, /RenderingCancelledException/);
   // sortie d'écran, geste plus récent et nouveau document annulent tous les trois
-  assert.match(html, /if \(slot\.want\) continue;\s*\n\s*cancelRender\(slot\s*\); pdfRenderScheduler\.cancel\(slot\s*\);/);
+  assert.match(html, /if \(slot\.want\) continue;\s*releasePaint\(slot\);/);
+  assert.match(html, /function releasePaint\(slot\s*\)\{[^}]*cancelRender\(slot\);\s*pdfRenderScheduler\.cancel\(slot\);/);
   assert.match(html, /for \(const slot of _slots\) if \(slot\.canvas\) \{ pdfRenderScheduler\.cancel\(slot\s*\); cancelRender\(slot\s*\); \}/);
   assert.match(html, /for \(const old of _slots\) \{[^\n]*pdfRenderScheduler\.cancel\(old\); cancelRender\(old\);/);
   assert.match(html, /if \(slot\.task === task\) slot\.task = null;/);
@@ -176,13 +177,17 @@ test("une mesure prise avant la mise en page retombe sur les deux premières pag
 });
 
 test("un lecteur caché libère ses images après une minute et repeint au retour", () => {
-  const source = html.slice(html.indexOf("let sleeping = false;"), html.indexOf("function setCanvas(slot"));
-  const slot = { canvas: {}, want: true };
+  const source = html.slice(html.indexOf("let sleeping = false;"), html.indexOf("function setCanvas(slot"))
+    + html.slice(html.indexOf("function releasePaint(slot"), html.indexOf("function dressFigures(slot"));
+  const slot = { canvas: {}, want: true, page: {} };
+  const images = new Set([slot.page]);
+  const paintedBy = new WeakMap([[slot.page, {}]]);
   const document = { hidden: true, addEventListener() {} };
   let timer, paints = 0;
   const idle: boolean[] = [];
   const update = vm.runInNewContext(source + "\nreaderVisibility", {
-    document, closed: false, _slots: [slot], _reserve: 0,
+    document, closed: false, _slots: [slot], _reserve: 0, paintedBy,
+    window: { AtelierPdfRuntime: { releasePage(page) { assert.ok(images.delete(page)); } } },
     textCache: { setIdle(value: boolean) { idle.push(value); } },
     setTimeout(fn, delay) { assert.equal(delay, 60000); timer = fn; return 1; },
     clearTimeout(id) { if (id === 1) timer = undefined; },
@@ -194,15 +199,59 @@ test("un lecteur caché libère ses images après une minute et repeint au retou
   update();
   assert.equal(timer, undefined);
   assert.ok(slot.canvas);
+  assert.equal(images.size, 1);
   document.hidden = true;
   update();
   timer();
   assert.deepEqual(idle, [true]);
   assert.equal(slot.canvas, null);
+  assert.equal(images.size, 0);
+  assert.equal(paintedBy.has(slot.page), false);
   assert.equal(slot.want, false);
   document.hidden = false;
   update();
   update();
   assert.equal(paints, 1);
   assert.deepEqual(idle, [true, false]);
+});
+
+test("le papier sombre abandonne l'analyse des figures sorties de la réserve", async () => {
+  await import("../../assets/pdf_runtime.js");
+  const runtime = globalThis.AtelierPdfRuntime;
+  const scheduler = runtime.createScheduler(1);
+  const source = html.slice(html.indexOf("function releasePaint(slot"), html.indexOf('document.addEventListener("pdf-paper", () => { for (const slot'));
+  let reads = 0, analyses = 0, cleanups = 0;
+  let finish!: () => void;
+  const waiting = new Promise<void>(resolve => { finish = resolve; });
+  const page = {
+    getOperatorList() { reads++; return waiting; },
+    cleanup() { cleanups++; return true; },
+    getViewport() { return {}; },
+  };
+  const slot = {page, n: 1, canvas: {}, div: {querySelector: () => null}};
+  const {dressFigures, releasePaint} = vm.runInNewContext(source + "\n({dressFigures, releasePaint})", {
+    PAPER: "dark", closed: false, sleeping: false, _slots: [slot], pdfRenderScheduler: scheduler,
+    paintedBy: new WeakMap(), figureBoxes: new WeakMap(), opsOf() {}, pdfjsLib: {OPS: {}},
+    window: {AtelierPdfRuntime: runtime}, AtelierPdfFigures: {imageBoxes() { analyses++; return []; }},
+    cancelRender() {}, setCanvas(row, canvas) { row.canvas = canvas; },
+  });
+  scheduler.pause(true);
+  dressFigures(slot);
+  releasePaint(slot);
+  scheduler.pause(false);
+  await scheduler.drain([page]);
+  assert.equal(reads, 0, "une page déjà partie n'est pas décodée");
+  slot.canvas = {};
+  dressFigures(slot);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  releasePaint(slot);
+  finish();
+  await scheduler.drain([page]);
+  assert.equal(analyses, 0, "le résultat tardif n'est pas analysé");
+  assert.equal(cleanups, 2);
+  slot.canvas = {};
+  dressFigures(slot);
+  await scheduler.drain([page]);
+  assert.equal(analyses, 1, "le retour sur la page reste fonctionnel");
 });

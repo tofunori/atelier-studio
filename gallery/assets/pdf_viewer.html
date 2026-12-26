@@ -405,12 +405,23 @@ function createReadingMode(){
     if (off && (eraseMark || (TOOL && !penInHand()))) { eraseMark = false; setTool(null); }
     for (const el of document.querySelectorAll(PAGE_TOOLS)) (el                    ).disabled = off;
   }
-  function cancelCrops(){
-    for (const entry of crops.values()) {
-      entry.visible = false; pdfRenderScheduler.cancel(entry);
-      if (entry.task) { try { entry.task.cancel(); } catch(_){} }
-      if (!entry.task) entry.canvas.width = entry.canvas.height = 0;
+  function releaseCrop(entry){
+    entry.visible = false;
+    pdfRenderScheduler.cancel(entry);
+    // Le finally du rendu en vol rendra sa propre toile.
+    if (!entry.task) entry.canvas.width = entry.canvas.height = 0;
+    delete entry.canvas.dataset.done;
+    if (entry.page) {
+      window.AtelierPdfRuntime.releasePage(entry.page);
+      entry.page = null;
     }
+  }
+  function cancelCrops(){
+    cropObserver?.disconnect();
+    cropObserver = null;
+    for (const entry of crops.values()) releaseCrop(entry);
+    crops.clear();
+    host.replaceChildren();
   }
 
 
@@ -474,12 +485,16 @@ function createReadingMode(){
     if (!loading) loading = fetch("/reflow?path=" + encodeURIComponent(rel)).then(async r => {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
-      // Ne réinstalle le document que si cette génération est toujours la
-      // courante : reset()/leave() ont pu être appelés pendant le fetch.
-      if (gen === g) doc = j;
       return j;
-    }).finally(() => { loading = null; });
-    return loading;
+    });
+    // Une seconde entrée peut rejoindre l'analyse que la première a lancée.
+    // Chaque lecteur valide sa propre génération, même si le premier a quitté.
+    const request = loading;
+    try {
+      const result = await request;
+      if (gen === g) doc = result;
+      return result;
+    } finally { if (loading === request) loading = null; }
   }
   function makeFigure(block){
     const c = document.createElement("canvas");
@@ -487,7 +502,7 @@ function createReadingMode(){
     const w = block.bbox[2] - block.bbox[0], h = block.bbox[3] - block.bbox[1];
     c.style.aspectRatio = w + " / " + h; c.style.width = "min(100%, " + Math.round(w * 1.5) + "px)";
     if (block.kind === "figure") c.dataset.figure = "";
-    crops.set(block.id, {canvas: c, task: null, block});
+    crops.set(block.id, {canvas: c, task: null, page: null, block});
     return c;
   }
   function paintCrop(entry){
@@ -496,6 +511,11 @@ function createReadingMode(){
     return pdfRenderScheduler.enqueue(entry, async (job) => {
       if (!entry.visible || job.cancelled || source !== __readingPdf || generation !== gen) return;
       const page = await source.getPage(entry.block.page);
+      if (!entry.visible || job.cancelled || source !== __readingPdf || generation !== gen) {
+        window.AtelierPdfRuntime.releasePage(page);
+        return;
+      }
+      entry.page = page;
       await pdfHideEmbedded(source, page);
       if (!entry.visible || job.cancelled || source !== __readingPdf || generation !== gen) return;
       const cv = R.cropViewport(page, entry.block, 1.5, DPR);
@@ -526,15 +546,11 @@ function createReadingMode(){
     if (cropObserver) cropObserver.disconnect();
     cropObserver = new IntersectionObserver(entries => {
       for (const e of entries) {
-        const entry = crops.get(Number((e.target               ).dataset.crop)); if (!entry) continue;
+        const entry = crops.get(Number((e.target               ).dataset.crop));
+        if (!entry || entry.canvas !== e.target) continue;
         entry.visible = e.isIntersecting;
         if (entry.visible) void paintCrop(entry);
-        else {
-          pdfRenderScheduler.cancel(entry);
-          // An active canvas is released only after its RenderTask settles.
-          if (!entry.task) entry.canvas.width = entry.canvas.height = 0;
-          delete entry.canvas.dataset.done;
-        }
+        else releaseCrop(entry);
       }
     }, {rootMargin: "100% 0px"});
     for (const {canvas} of crops.values()) cropObserver.observe(canvas);
@@ -610,7 +626,7 @@ function createReadingMode(){
     // `loading` n'est PAS remis à null ici : le fetch en vol reste partagé
     // (le jeton de génération suffit à le périmer), sinon une entrée/sortie
     // rapide relançait une analyse par aller-retour. Seul reset() le coupe.
-    gen++; cancelCrops(); crops.clear(); kept = null;
+    gen++; cancelCrops(); kept = null;
     on = false; btn.setAttribute("aria-pressed", "false"); body.classList.remove("read-mode"); section.hidden = true;
     disablePageTools(false); showPassageState(""); READ_VIEW.changed();
     const pg = document.querySelector('#pages .pg[data-page="' + page + '"]');
@@ -621,9 +637,7 @@ function createReadingMode(){
    *  (compile LaTeX, mtime) le périme — __reloadPdf appelle reset(). */
   function reset(){
     gen++; loading = null; doc = null; kept = null;
-    if (cropObserver) { cropObserver.disconnect(); cropObserver = null; }
-    cancelCrops(); crops.clear();
-    host.innerHTML = "";
+    cancelCrops();
   }
   btn.onclick = () => on ? leave() : enter();
   window.addEventListener("keydown", e => {
@@ -933,9 +947,7 @@ async function main(){
         clearTimeout(_reserve);
         for (const slot of _slots) {
           slot.want = false;
-          pdfRenderScheduler.cancel(slot);
-          cancelRender(slot);
-          if (slot.canvas) setCanvas(slot, null, 0);
+          releasePaint(slot);
         }
       }, 60_000);
     } else if (sleeping) {
@@ -958,17 +970,39 @@ async function main(){
   // restent telles quelles (pdf_figures.ts). Rien à faire sur les autres papiers.
   const figureBoxes = new WeakMap                                                         (), paintedBy = new WeakMap             ();
   const {opsOf} = AtelierPdfFigures;
+  /** Ne rendre les images qu'en quittant la réserve de pages ou au repos.
+   * Le texte, la sélection et la géométrie restent utilisables au retour. */
+  function releasePaint(slot      ){
+    const painted = slot.canvas || slot.task;
+    cancelRender(slot);
+    pdfRenderScheduler.cancel(slot);
+    if (slot.canvas) setCanvas(slot, null, 0);
+    if (painted && slot.page) {
+      pdfRenderScheduler.cancel(slot.page);
+      paintedBy.delete(slot.page);
+      window.AtelierPdfRuntime.releasePage(slot.page);
+    }
+  }
   function dressFigures(slot      ){
     const old = slot.div.querySelector             (":scope > .pdf-figures"), page = slot.page, boxes = page && figureBoxes.get(page);
     if (old) AtelierPdfFigures.drop(old);
     if (PAPER !== "dark" || !slot.canvas || !page) return;
     if (boxes) { if (boxes.length) slot.canvas.after(AtelierPdfFigures.layer(slot.canvas, boxes)); return; }
-    // après toutes les pages demandées, jamais devant
-    pdfRenderScheduler.enqueue(page, async () => {
+    // Le repérage d'images est différé. Ne pas redécoder une page que le
+    // défilement, le changement de papier ou la fermeture vient de libérer.
+    const current = () => !closed && !sleeping && PAPER === "dark" && slot.canvas
+      && slot.page === page && _slots[slot.n - 1] === slot;
+    pdfRenderScheduler.enqueue(page, async job => {
+      if (!current()) return false;
       const seen = [paintedBy.get(page), opsOf(page)].find(list => list?.lastChunk) || await page.getOperatorList();
+      if (job.cancelled || !current()) return false;
       paintedBy.delete(page);
       figureBoxes.set(page, AtelierPdfFigures.imageBoxes(seen, pdfjsLib.OPS, page.getViewport({scale: 1})));
-    }, 4).then(() => { if (figureBoxes.has(page) && slot.page === page) dressFigures(slot); }).catch(() => {});
+      return true;
+    }, 4).then(ready => {
+      // Une reprise rapide a pu rejoindre le travail de la page précédente.
+      if (current() && (ready === false || figureBoxes.has(page))) dressFigures(slot);
+    }).catch(() => {});
   }
   document.addEventListener("pdf-paper", () => { for (const slot of _slots) dressFigures(slot); });
   /** Qui garde une image : tout près de l'écran, la vraie ; une page plus loin,
@@ -987,8 +1021,7 @@ async function main(){
       const tl = slot.canvas && layerOf(slot);
       if (tl && !selectionLayers().includes(tl)) for (const over of [tl, ...slot.div.querySelectorAll(".pdf-links, .find-marks")]) over.remove();
       if (slot.want) continue;
-      cancelRender(slot); pdfRenderScheduler.cancel(slot);
-      if (slot.canvas) setCanvas(slot, null, 0);
+      releasePaint(slot);
     }
     clearTimeout(_reserve);
     _reserve = setTimeout(() => { for (const slot of _slots) if (slot.want && !slot.near && !resting) keepSmall(slot); }, 300);

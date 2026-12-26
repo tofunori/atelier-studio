@@ -233,6 +233,40 @@ test("une page livrée en retard ne repeuple pas le cache du lecteur fermé", as
   await assert.rejects(cache.text(1), {name: "AbortError"});
 });
 
+test("fermer rend aussi les images décodées des pages, même en cas d'échec ou d'arrivée tardive", async () => {
+  const attempts: number[] = [];
+  const late = deferred();
+  const page = (n: number) => ({cleanup() {
+    attempts.push(n);
+    if (n === 1) throw new Error("page déjà détruite");
+  }});
+  const cache = createDocumentCache({getPage: n => n === 3 ? late.promise : page(n)}, data => data);
+  await Promise.all([cache.page(1), cache.page(2), cache.page(2)]);
+  const arriving = cache.page(3);
+  await tick();
+  cache.close();
+  cache.close();
+  assert.deepEqual(attempts, [1, 2]);
+  late.resolve(page(3));
+  await arriving;
+  assert.deepEqual(attempts, [1, 2, 3]);
+  assert.equal(cache.peekPage(3), undefined);
+});
+
+test("fermer interrompt la recherche avant l'extraction du texte ou son indexation", async () => {
+  for (const beforeText of [true, false]) {
+    const gate = deferred(), calls: string[] = [];
+    const proxy = {getTextContent() { calls.push("extraction"); return gate.promise; }};
+    const cache = createDocumentCache({getPage: () => beforeText ? gate.promise : proxy}, () => calls.push("index"));
+    const reading = cache.text(1);
+    await tick();
+    cache.close();
+    gate.resolve(beforeText ? proxy : {items: []});
+    await assert.rejects(reading, {name: "AbortError"});
+    assert.deepEqual(calls, beforeText ? [] : ["extraction"]);
+  }
+});
+
 test("fermer détruit le document courant et son remplaçant sans attendre de microtâche", async () => {
   const calls: number[] = [];
   const loader = createDocumentLoader((id: number) => ({

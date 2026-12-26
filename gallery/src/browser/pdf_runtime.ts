@@ -62,12 +62,19 @@ function createAtelierPdfRuntimeApi(){
       drain(keys){ return Promise.allSettled(keys.map((key) => jobs.get(key)?.promise)); }};
   }
 
+  /** Une page peut garder ses images décodées après le retrait du canvas.
+   * PDF.js attend lui-même la fin d'un éventuel rendu encore en cours. */
+  function releasePage(page: {cleanup?(): boolean}){
+    try { page.cleanup?.(); } catch { /* une page déjà détruite ne bloque pas la fermeture */ }
+  }
+
   /** Per-document promises survive zoom, but never a document replacement. */
   function createDocumentCache(pdf, makeText){
     const pages = new Map(), texts = new Map(), resolvedPages = new Map();
     let closed = false;
+    const abort = () => new DOMException("Lecteur fermé", "AbortError");
     function memo(map, n, load){
-      if (closed) return Promise.reject(new DOMException("Lecteur fermé", "AbortError"));
+      if (closed) return Promise.reject(abort());
       if (!map.has(n)) {
         const promise = Promise.resolve().then(load).catch(error => { map.delete(n); throw error; });
         map.set(n, promise);
@@ -76,7 +83,8 @@ function createAtelierPdfRuntimeApi(){
     }
     const page = (n) => memo(pages, n, async () => {
       const proxy = await pdf.getPage(n);
-      if (!closed) resolvedPages.set(n, proxy);
+      if (closed) releasePage(proxy);
+      else resolvedPages.set(n, proxy);
       return proxy;
     });
     // Ne pas confondre les opérations en cours et le texte réutilisable.
@@ -101,7 +109,9 @@ function createAtelierPdfRuntimeApi(){
       }
       return memo(texts, n, async () => {
         const proxy = await page(n);
+        if (closed) throw abort();
         const content = await proxy.getTextContent();
+        if (closed) throw abort();
         const value = makeText(content, proxy);
         // Estimation par bloc, caractères UTF-16 et tableaux de recherche.
         let size = 512;
@@ -120,6 +130,7 @@ function createAtelierPdfRuntimeApi(){
       setIdle(value: boolean){ idle = value; trim(); },
       close(){
         closed = true;
+        for (const proxy of resolvedPages.values()) releasePage(proxy);
         pages.clear(); resolvedPages.clear(); texts.clear(); ready.clear(); bytes = 0;
       },
       drain:() => Promise.allSettled([...pages.values(), ...texts.values()])};
@@ -177,7 +188,7 @@ function createAtelierPdfRuntimeApi(){
     if (error?.missing) return "Le fichier n’est plus à cet endroit.";
     return String(error?.message || error);
   }
-  return {createScheduler, createDocumentCache, createDocumentLoader, reason};
+  return {createScheduler, createDocumentCache, createDocumentLoader, releasePage, reason};
 }
 export type AtelierPdfRuntimeApi = ReturnType<typeof createAtelierPdfRuntimeApi>;
 

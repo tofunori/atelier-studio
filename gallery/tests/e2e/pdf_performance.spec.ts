@@ -41,7 +41,7 @@ test.beforeAll(async()=>{
 test.afterAll(async()=>{await stopGalleryServer(server);await removeTempRoot(root);});
 test.beforeEach(async({page})=>{
   await page.addInitScript(()=>{
-    const stats: Record<string,any>=window.__pdfStats={loads:0,destroyed:0,destroyedIds:[],texts:{} as Record<string, any>,active:0,peak:0};
+    const stats: Record<string,any>=window.__pdfStats={loads:0,destroyed:0,destroyedIds:[],texts:{} as Record<string, any>,released:[],active:0,peak:0};
     let currentLib;
     Object.defineProperty(window,'pdfjsLib',{configurable:true,get:()=>currentLib,set(lib){
       const wrapped={...lib,getDocument(options){
@@ -53,6 +53,12 @@ test.beforeEach(async({page})=>{
             const proxy=await getPage(n);
             if(!proxy.__instrumented){
               proxy.__instrumented=true;
+              const cleanup=proxy.cleanup.bind(proxy);
+              proxy.cleanup=(...args)=>{
+                const released=cleanup(...args);
+                if(released)stats.released.push(n);
+                return released;
+              };
               const text=proxy.getTextContent.bind(proxy),render=proxy.render.bind(proxy);
               proxy.getTextContent=(...args)=>{stats.texts[n]=(stats.texts[n]||0)+1;return text(...args);};
               proxy.render=(...args)=>{
@@ -209,6 +215,80 @@ test('un livre de 484 pages : zoomer ne bloque jamais, et la mémoire des toiles
   expect(Math.max(...ends)).toBeLessThan(6*one);
   expect(await megapixels()).toBeLessThan(5*one);
   expect(await page.locator('.pg canvas').count()).toBeLessThan(8);
+});
+
+const illustratedColumn = {
+  composed: true,
+  pages: Array.from({length: 20}, () => ({w: 600, h: 800})),
+  blocks: [{id: 1, page: 18, kind: "figure", bbox: [20, 20, 550, 280], lines: []}],
+};
+
+test("quitter puis reprendre la lecture pendant l'analyse partage la même réponse", async ({page}) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let analyses = 0;
+  await page.route('**/reflow*', async route => {
+    analyses++;
+    await held;
+    await route.fulfill({json: illustratedColumn});
+  });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  await expect(page.locator('.pg > canvas').first()).toBeVisible();
+  const request = page.waitForRequest(r => new URL(r.url()).pathname === "/reflow");
+  try {
+    await page.evaluate(() => { void window.__readingMode!.enter(); });
+    await request;
+    await page.evaluate(() => {
+      window.__readingMode!.leave();
+      void window.__readingMode!.enter();
+    });
+  } finally { release(); }
+  await expect(page.locator('#readBody canvas[data-done]')).toHaveCount(1);
+  expect(analyses).toBe(1);
+});
+
+test("la sortie de lecture libère les images de la colonne et autorise une nouvelle lecture", async ({page}) => {
+  await page.route('**/reflow*', route => route.fulfill({json: illustratedColumn}));
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  await expect(page.locator('.pg > canvas').first()).toBeVisible();
+  const crop = page.locator('#readBody canvas[data-done]');
+  await page.evaluate(() => window.__readingMode!.enter());
+  await expect(crop).toHaveCount(1);
+  const result = await crop.evaluate((el: HTMLCanvasElement) => {
+    const before = el.width;
+    window.__pdfStats.released.length = 0;
+    window.__readingMode!.leave();
+    return {before, after: el.width, released: window.__pdfStats.released.slice(), attached: el.isConnected};
+  });
+  expect(result.before).toBeGreaterThan(0);
+  expect(result.after).toBe(0);
+  expect(result.released).toContain(18);
+  expect(result.attached).toBe(false);
+  await page.evaluate(() => window.__readingMode!.enter());
+  await expect(crop).toHaveCount(1);
+  expect(await crop.evaluate((el: HTMLCanvasElement) => el.width)).toBe(result.before);
+});
+
+test("une page éloignée rend ses images à PDF.js et se redessine au retour sans relire le texte", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  const first = page.locator('.pg[data-page="1"]');
+  const far = page.locator('.pg[data-page="17"]');
+  await expect(first.locator('.textLayer')).toContainText("marker1");
+  const pixels = await first.locator(':scope > canvas').evaluate((c: HTMLCanvasElement) => c.width * c.height);
+  expect(pixels).toBeGreaterThan(0);
+  await far.evaluate(el => el.scrollIntoView());
+  await expect(far.locator('.textLayer')).toContainText("marker17");
+  await expect(first.locator(':scope > canvas')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__pdfStats.released)).toContain(1);
+  await first.evaluate(el => el.scrollIntoView());
+  await expect(first.locator('.textLayer')).toContainText("marker1");
+  await expect.poll(() => first.locator(':scope > canvas').evaluate((c: HTMLCanvasElement) => c.width * c.height)).toBe(pixels);
+  const stats = await page.evaluate(() => window.__pdfStats);
+  expect(stats.texts[1]).toBe(1);
+  expect(stats.loads).toBe(1);
+  expect(errors).toEqual([]);
 });
 
 test("un onglet PDF inactif libère les images puis reprend sans rouvrir le document", async ({page}) => {
