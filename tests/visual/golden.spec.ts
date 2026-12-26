@@ -14,6 +14,14 @@ async function shoot(page: Page, opts: {
   await page.setViewportSize({ width: opts.width, height: opts.height });
   await page.goto(`/${opts.hash}`, { waitUntil: "networkidle" });
   await page.waitForTimeout(opts.settle ?? 500);
+  // Le réseau peut être au repos avant la première mesure de la liste.
+  // La rangée existe alors, mais un de ses parents est encore à opacité 0.
+  if (opts.hash.startsWith("#chatbench") || opts.hash === "") {
+    const row = page.locator(".messages .timeline-virtual-row").last();
+    await expect(row).toBeVisible();
+    await expect.poll(() => row.evaluate(el => el.checkVisibility({ checkOpacity: true }))).toBe(true);
+  }
+  if (opts.hash === "#setbench") await expect(page.locator(".set-sub").first()).toBeVisible();
   await expect(page).toHaveScreenshot(`${opts.name}.png`);
 }
 
