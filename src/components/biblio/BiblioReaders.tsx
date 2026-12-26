@@ -1,16 +1,16 @@
 // Les onglets survivent à leurs lecteurs. Une lecture simple peut rendre sa
 // mémoire, un lecteur avec du travail en cours reste monté.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { resetFrameVisibility, syncFrameVisibility } from "../../lib/frameVisibility";
 import { EmptyState } from "../ui/EmptyState";
 import { strings } from "./biblioModel";
 import { plainText } from "./Inline";
 import type { BiblioTab } from "./useBiblioTabs";
 import { pdfOf, pdfViewerUrl } from "./viewer";
-import { scheduleReaderSleep } from "./readerSleep";
+import { createReaderPool } from "./readerSleep";
 
-function Reader({ tab: { key, item, target }, galleryUrl, active, recent }: {
-  tab: BiblioTab; galleryUrl: string; active: boolean; recent: (key: string) => boolean;
+function Reader({ tab: { item, target }, galleryUrl, active, track }: {
+  tab: BiblioTab; galleryUrl: string; active: boolean; track: ReturnType<typeof createReaderPool>;
 }) {
   const url = pdfViewerUrl(item, galleryUrl, target)!;
   const pdf = `${new URL(url).origin}/${pdfOf(item, target)!.key}`;
@@ -20,13 +20,13 @@ function Reader({ tab: { key, item, target }, galleryUrl, active, recent }: {
   const [src, setSrc] = useState(url);
   const [asleep, setAsleep] = useState(false);
   useEffect(() => {
-    if (active || asleep || !frame.current) return;
-    return scheduleReaderSleep(frame.current, url, () => recent(key), (resumeUrl) => {
+    if (!frame.current) return;
+    return track(frame.current, active, url, (resumeUrl) => {
       loaded.current = false;
       setSrc(resumeUrl);
       setAsleep(true);
     });
-  }, [active, asleep, key, recent, src, url]);
+  }, [active, asleep, track, src, url]);
   useEffect(() => {
     const before = shown.current;
     shown.current = { pdf, target };
@@ -62,12 +62,7 @@ function Reader({ tab: { key, item, target }, galleryUrl, active, recent }: {
 
 export function BiblioReaders({ tabs, active, galleryUrl }: { tabs: readonly BiblioTab[]; active: string | null; galleryUrl: string }) {
   const s = strings();
-  // Conserver plus longtemps les deux articles qu'on compare.
-  const latest = useRef<string[]>([]);
-  useEffect(() => {
-    if (active) latest.current = [active, ...latest.current.filter((key) => key !== active)].slice(0, 2);
-  }, [active]);
-  const recent = useCallback((key: string) => latest.current.includes(key), []);
+  const [track] = useState(createReaderPool);
   return tabs.map((tab) => {
     const pdf = pdfOf(tab.item, tab.target);
     const readable = pdf && galleryUrl;
@@ -80,7 +75,7 @@ export function BiblioReaders({ tabs, active, galleryUrl }: { tabs: readonly Bib
         aria-labelledby={`biblio-tab-${tab.key}`}
         hidden={active !== tab.key}
       >
-        {readable ? <Reader tab={tab} galleryUrl={galleryUrl} active={active === tab.key} recent={recent} />
+        {readable ? <Reader tab={tab} galleryUrl={galleryUrl} active={active === tab.key} track={track} />
           : pdf ? <EmptyState title={s.noProject} /> : <EmptyState title={s.noPdfAttached} description={s.noPdfText} />}
       </section>
     );
