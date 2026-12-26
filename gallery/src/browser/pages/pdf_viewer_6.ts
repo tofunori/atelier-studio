@@ -439,7 +439,10 @@ async function main(){
   let pdf: { numPages: number; }, textCache;
   // La position part en même temps que le PDF : elle est là avant la première
   // mise en page. Muette ou lente (plus de 300 ms), l'article s'ouvre au début.
-  const saved = askReadingPlace();
+  // Les destinations explicites sont prioritaires sur une reprise.
+  const bookmark = inZotero && !hasTargetPage && !targetQuote && !targetSection && !__passageParams.has("annot")
+    ? window.AtelierPdfTools.sleepingPlace(new URLSearchParams(location.hash.slice(1)).get("atelier_pdf_place")) : null;
+  const saved = bookmark ? Promise.resolve(bookmark) : askReadingPlace();
   let resume: {page: number; y: number} | null = null, keptPlace = false;
   const loader = window.AtelierPdfRuntime.createDocumentLoader((options) => pdfjsLib.getDocument(options));
   let closed = false;
@@ -504,7 +507,8 @@ async function main(){
     visible: boolean; near: boolean; want: boolean; task: {promise: Promise<unknown>; cancel(): void} | null};
   type Held = {slot: Slot; fx: number; fy: number; dy: number; x: number; y: number; top: number; left: number};
   let _slots: Slot[] = [];
-  let ZOOM = 1;                 // 1 = la page à la largeur, 880 px au plus ; +/- multiplient
+  if (bookmark) PDF_FIT.now = typeof bookmark.zoom === "number" ? null : bookmark.zoom;
+  let ZOOM = typeof bookmark?.zoom === "number" ? bookmark.zoom : 1;                 // 1 = la page à la largeur, 880 px au plus ; +/- multiplient
   let SCALE = 0, LAID = "";     // échelle affichée, et la place (fenêtre, volet) qui l'a donnée
   let TEXT_EDGES: [number, number] | null = null;
 
@@ -842,6 +846,7 @@ async function main(){
   }
   /** Où commencer, une fois les pages posées et visibles : la page demandée, ou celle qu'on lisait. */
   let _arrived = false;
+  let resumed = false;
   function arrive(){
     // Navigate before painting: a link to page 80 must not wait for pages 1–79.
     if (!_arrived) {
@@ -863,7 +868,16 @@ async function main(){
       scroller.scrollTop = div.offsetTop - readingEdge() + (resume.y ? resume.y * div.offsetHeight : -12);
       resume = null;
     }
-    if (!keptPlace) { keptPlace = true; keepReadingPlace(() => pdf.numPages); }
+    if (bookmark && !resumed) {
+      resumed = true;
+      scroller.scrollLeft = bookmark.left;
+    }
+    if (!keptPlace) {
+      keptPlace = true;
+      keepReadingPlace(() => pdf.numPages);
+      if (window.parent !== window && !hasTargetPage && !targetQuote && !targetSection && !__passageParams.has("annot"))
+        allowReaderSleep(() => PDF_FIT.now ?? ZOOM);
+    }
   }
   /** Pose un document : ouverture, ou rechargement après compilation. Une page
    *  déjà là garde son image jusqu'à la nouvelle ; ce qui la couvre est refait. */
@@ -1152,9 +1166,12 @@ function readingEdge(){ return document.querySelector<HTMLElement>("header")?.of
 function readingPlace(){
   const reading = window.__readingMode;
   if (reading?.isOn()) { const page = reading.page(); return page ? {page, y: 0} : null; }
-  const pages = [...document.querySelectorAll<HTMLElement>("#pages .pg")];
+  const pages = document.getElementById("pages").getElementsByClassName("pg") as HTMLCollectionOf<HTMLElement>;
   if (!pages.length || !pages[0].offsetHeight) return null;   // colonne masquée
-  return window.AtelierPdfTools.placeAt(pages.map(pg => ({top: pg.offsetTop, height: pg.offsetHeight})), pdfScroller().scrollTop + readingEdge());
+  return window.AtelierPdfTools.indexedPlaceAt(pages.length, pdfScroller().scrollTop + readingEdge(), i => {
+    const pg = pages[i];
+    return {top: pg.offsetTop, height: pg.offsetHeight};
+  });
 }
 function askReadingPlace(): Promise<unknown> {
   const params = ["page", "quote", "section", "annot"];
@@ -1164,6 +1181,47 @@ function askReadingPlace(): Promise<unknown> {
   const answer = fetch("/pdf-position?file=" + encodeURIComponent(rel)).then(r => r.ok ? r.json() : null).catch(() => null);
   return Promise.race([answer, new Promise(done => setTimeout(() => setTimeout(() => done(null), 0), 300))]);
 }
+/** Un article simplement lu (défilement et zoom) peut être déchargé. Tout
+ *  autre geste peut laisser sélection, navigation, brouillon ou annulation
+ *  dans ce cadre : dans le doute, conserver la séance entière. */
+function allowReaderSleep(zoom: () => PdfFit | number){
+  const events = new AbortController();
+  const options = {capture: true, passive: true, signal: events.signal};
+  const retain = () => events.abort();
+  let place = readingPlace(), left = pdfScroller().scrollLeft;
+  // display:none peut déjà avoir annulé les dimensions au moment où le
+  // message arrive. Conserver le dernier repère visible, y compris à la page 1.
+  let queued = false;
+  const remember = () => {
+    queued = false;
+    const now = readingPlace();
+    if (now) { place = now; left = pdfScroller().scrollLeft; }
+  };
+  document.addEventListener("scroll", () => {
+    if (!queued) { queued = true; requestAnimationFrame(remember); }
+  }, options);
+  document.addEventListener("visibilitychange", remember, options);
+  document.addEventListener("atelier-passage-target", retain, options);
+  window.addEventListener("input", retain, options);
+  window.addEventListener("pointerdown", e => {
+    if (!(e.target as Element)?.closest?.("#zIn,#zOut,#zPct")) retain();
+  }, options);
+  window.addEventListener("keydown", e => {
+    if (isTyping(e.target) || ![" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "+", "-", "=", "0", "9"].includes(e.key)) retain();
+  }, options);
+  window.addEventListener("message", e => {
+    if (e.source !== window.parent) return;
+    if (e.data?.type === "atelier-annots-pane" || e.data?.type === "atelier-pdf-passage") retain();
+    if (e.data?.type !== "atelier-pdf-sleep" || !e.ports[0] ||
+        (window.__atelierNonce && e.data.nonce !== window.__atelierNonce)) return;
+    if (!document.hidden || !place || SAVE_SEQ || ANNOTS_UNSAVED || !ANNOTS_LOADED ||
+        annotationEditor || activeSelection || grip || window.__readingMode?.isOn() ||
+        PDF_ANNOTS.some(a => a.fresh) || window.getSelection()?.isCollapsed === false) return;
+    e.ports[0].postMessage(JSON.stringify({...place, left, zoom: zoom()}));
+    e.ports[0].close();
+  }, options);
+}
+
 /** Enregistre l'endroit lu une seconde après la fin du défilement, et au
  *  départ. Rien ne part tant qu'on n'a pas bougé : ouvrir l'article (serveur
  *  muet compris) ne ramène jamais la position au début. */

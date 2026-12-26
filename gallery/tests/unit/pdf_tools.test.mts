@@ -138,3 +138,32 @@ test("the reading place: page under the top edge and the share already passed", 
   assert.deepEqual(T.savedPlace({page: 7, pages: 12}, 5), {page: 5, y: 0}, "un PDF remplacé par un plus court");
   for (const bad of [null, {}, {page: 0}, {page: "3"}, {page: 1, y: 0}]) assert.equal(T.savedPlace(bad, 12), null);
 });
+
+test("lecture d'un grand PDF : même page et ordonnée, nombre borné de mesures", () => {
+  let reads = 0, top = 56;
+  const pages = Array.from({ length: 5000 }, (_, i) => {
+    const page = { top, height: 200 + (i * 109) % 900 };
+    top += page.height + 16;
+    return page;
+  });
+  const bounds = (i: number) => { ++reads; return pages[i]; };
+  for (const i of [0, 1, 128, 511, 2048, 4095, 4999]) {
+    for (const dy of [-4, 0, 1, pages[i].height / 2, pages[i].height - 0.25]) {
+      reads = 0;
+      const edge = pages[i].top + dy;
+      assert.deepEqual(T.indexedPlaceAt(pages.length, edge, bounds), {page: i + 1, y: Math.max(0, dy / pages[i].height)});
+      assert.ok(reads <= 14, String(reads));
+    }
+  }
+});
+
+test("mise en veille : le repère reste une position et un zoom valides", () => {
+  const place = {page: 42, y: .25, left: 118, zoom: 1.2};
+  for (const zoom of [1.2, "text", "width", "page"]) {
+    assert.deepEqual(T.sleepingPlace(JSON.stringify({...place, zoom, file: "other.pdf"})), {...place, zoom});
+  }
+  for (const bad of [{zoom: 100}, {left: -1}, {zoom: "1.2"}, {page: 0}, {page: 1.2}, {y: 2}, {left: null}]) {
+    assert.equal(T.sleepingPlace(JSON.stringify({...place, ...bad})), null);
+  }
+  for (const bad of ["null", null, "", "{", "7".repeat(300)]) assert.equal(T.sleepingPlace(bad), null);
+});

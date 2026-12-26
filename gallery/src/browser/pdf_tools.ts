@@ -204,12 +204,21 @@ function createAtelierPdfToolsApi(){
   /** Où en est la lecture : la page sous le bord haut de la vue et la part déjà
    *  passée. Entre deux feuilles, c'est le début de la suivante. */
   function placeAt(pages: {top: number; height: number}[], edge: number){
-    if (!pages.length) return null;
-    for (let i = 0; i < pages.length; i++) {
-      const {top, height} = pages[i];
-      if (edge < top + height && height > 0) return {page: i + 1, y: Math.max(0, (edge - top) / height)};
+    return indexedPlaceAt(pages.length, edge, i => pages[i]);
+  }
+  /** Les pages sont empilées dans l'ordre. Ne mesurer que les quelques
+   *  feuilles nécessaires, même sur une thèse de plusieurs milliers de pages. */
+  function indexedPlaceAt(count: number, edge: number, bounds: (i: number) => {top: number; height: number}){
+    if (!count) return null;
+    let low = 0, high = count;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2), {top, height} = bounds(mid);
+      if (edge < top + height) high = mid;
+      else low = mid + 1;
     }
-    return {page: pages.length, y: 1};
+    if (low === count) return {page: count, y: 1};
+    const {top, height} = bounds(low);
+    return height ? {page: low + 1, y: Math.max(0, (edge - top) / height)} : null;
   }
   /** Réponse de `/pdf-position` → endroit où ouvrir ; `null` : le début. */
   function savedPlace(answer: any, numPages: number){
@@ -219,6 +228,21 @@ function createAtelierPdfToolsApi(){
     if (page > numPages) return {page: numPages, y: 0};
     const y = Number.isFinite(answer.y) ? Math.min(1, Math.max(0, answer.y)) : 0;
     return page === 1 && !y ? null : {page, y};
+  }
+
+  /** Repère éphémère d'un article endormi. Aucun chemin, sélecteur ou
+   *  état d'annotation ne peut être injecté par le fragment. */
+  function sleepingPlace(raw: string | null){
+    if (!raw || raw.length > 256) return null;
+    try {
+      const {page, y, left, zoom} = JSON.parse(raw);
+      if (!Number.isSafeInteger(page) || page < 1 || page > 100_000 ||
+          !Number.isFinite(y) || y < 0 || y > 1 ||
+          !Number.isFinite(left) || left < 0 || left > 1_000_000) return null;
+      if (zoom !== "width" && zoom !== "page" && zoom !== "text" &&
+          !(Number.isFinite(zoom) && zoom >= 0.4 && zoom <= 4)) return null;
+      return {page: page as number, y: y as number, left: left as number, zoom: zoom as number | "width" | "text" | "page"};
+    } catch { return null; }
   }
 
   /** Le curseur d'un stylo en main : un marqueur dont la mine a la teinte `rgb`,
@@ -231,7 +255,7 @@ function createAtelierPdfToolsApi(){
       + `<g stroke="#242426" stroke-width="1.5"><path d="${cap}z" fill="#fff"/><path d="${nib}z" fill="rgb(${rgb})"/></g></svg>`) + '")';
     return `-webkit-image-set(${image(20)} 1x, ${image(40)} 2x) 2 17, text`;
   }
-  return {penCursor, fromZotero, placeAt, savedPlace, COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
+  return {penCursor, fromZotero, placeAt, indexedPlaceAt, savedPlace, sleepingPlace, COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
     textStyle, fontCss, shortcut, textColumn, isMargin, flattenOutline, colorIndex, annotationsMarkdown};
 }
 export type AtelierPdfToolsApi = ReturnType<typeof createAtelierPdfToolsApi>;
