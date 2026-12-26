@@ -325,10 +325,19 @@ impl<'a> Lecture<'a> {
         let mut filtres = HashMap::from([("itemTypes", String::new()), ("itemAttachments", fichiers.clone())]);
         match besoin {
             LecturePdf::Position => {
-                // Les clés des pièces Zotero ont huit caractères. Le groupe
-                // est résolu ensuite par pages_lues, comme pour la liste.
+                // L'index de Zotero commence par le nom COMPLET du réglage.
+                // En extraire les huit derniers caractères lirait toutes les
+                // positions de la bibliothèque à chaque ouverture d'article.
+                let groupes = bibliotheques.iter().filter_map(|b|
+                    b.groupe.map(|g| format!("WHEN {} THEN 'lastPageIndex_g{g}_'", b.id))
+                ).collect::<Vec<_>>().join(" ");
+                let prefixe = if groupes.is_empty() || !self.tables["items"].contains("libraryID") {
+                    "'lastPageIndex_u_'".to_owned()
+                } else {
+                    format!("CASE libraryID {groupes} ELSE 'lastPageIndex_u_' END")
+                };
                 filtres.insert("syncedSettings", format!(
-                    "WHERE setting LIKE 'lastPageIndex%' AND substr(setting, -8) IN (SELECT key FROM items {fichiers})"
+                    "WHERE setting IN (SELECT {prefixe} || key FROM items {fichiers})"
                 ));
                 filtres.insert("fulltextItems", fichiers);
             }
@@ -696,4 +705,24 @@ fn finir(n: &mut Notice) {
     let adresse = champs::champ(&n.champs, "url").to_owned();
     let meme = |p: &Piece| !adresse.is_empty() && p.adresse == adresse;
     n.pieces.sort_by(|a, b| b.pdf.cmp(&a.pdf).then(meme(b).cmp(&meme(a))).then_with(|| a.ajout.cmp(&b.ajout)).then(a.id.cmp(&b.id)));
+}
+
+#[test]
+fn position_d_une_piece_sans_balayer_les_reglages_de_toute_la_bibliotheque() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = crate::essai::bibliotheque(dir.path());
+    base.executer("WITH RECURSIVE num(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM num WHERE i<5000)
+        INSERT INTO syncedSettings(setting, libraryID, value) SELECT printf('lastPageIndex_u_A%07d', i), 1, i FROM num;");
+    for (cle, attendu) in [("PDFREGEL", "lastPageIndex_u_PDFREGEL"), ("PDFGROUP", "lastPageIndex_g5550001_PDFGROUP")] {
+        let mut lecture = Lecture::new(&base.db).unwrap();
+        let bibliotheques = lecture.bibliotheques().unwrap();
+        assert!(lecture.limiter(&bibliotheques, cle, LecturePdf::Position).unwrap());
+        let filtre = &lecture.filtres.as_ref().unwrap()["syncedSettings"];
+        let sql = format!("SELECT setting, value FROM syncedSettings {filtre}");
+        let mut requete = base.db.prepare(&sql).unwrap();
+        let lus = requete.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(lus, [attendu]);
+        // Un compteur SQLite reste comparable sur les machines de CI.
+        assert_eq!(requete.get_status(rusqlite::StatementStatus::FullscanStep), 0, "{cle}");
+    }
 }
