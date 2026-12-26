@@ -16,6 +16,8 @@
 //!
 //! La révision rendue par GET ou POST doit accompagner l’écriture suivante.
 //! Sans révision, seule la création d’un nouveau brouillon est possible.
+//! Deux écritures parties de la même révision dans le même éditeur peuvent
+//! se croiser à la fermeture. Leur ordre local tranche uniquement ce cas.
 //! Fichier : `.fig_thumbs/drafts/<md5(realpath)>.json`, écrit atomiquement.
 
 use atelier_core::{atomic_write, safe_project_path};
@@ -57,8 +59,33 @@ pub struct DraftBody {
     #[serde(rename = "baseRevision")]
     base_revision: Option<String>,
     revision: Option<String>,
+    write: Option<WriteOrder>,
+    #[serde(default, rename = "afterClear")]
+    after_clear: bool,
     #[serde(default)]
     clear: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct WriteOrder {
+    editor: String,
+    sequence: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct WrittenFrom {
+    order: WriteOrder,
+    revision: String,
+}
+
+impl WrittenFrom {
+    fn precedes(&self, next: &DraftBody) -> bool {
+        !next.clear
+            && next.revision.as_ref() == Some(&self.revision)
+            && next.write.as_ref().is_some_and(|w| {
+                w.editor == self.order.editor && w.sequence > self.order.sequence
+            })
+    }
 }
 
 fn json_error(status: StatusCode, message: impl Into<String>) -> axum::response::Response {
@@ -92,10 +119,10 @@ pub fn draft_file(project: &Path, path: &Path) -> PathBuf {
 /// restaure jamais un texte dont on n'est pas sûr.
 pub fn read_draft(file: &Path, path: &Path) -> Option<Value> {
     let raw = fs::read(file).ok()?;
-    decode_draft(&raw, path)
+    decode_draft(&raw, path).map(|(draft, _)| draft)
 }
 
-fn decode_draft(raw: &[u8], path: &Path) -> Option<Value> {
+fn decode_draft(raw: &[u8], path: &Path) -> Option<(Value, Option<WrittenFrom>)> {
     let mut value: Value = serde_json::from_slice(raw).ok()?;
     let stored = value.get("path").and_then(Value::as_str)?;
     if stored != path.to_string_lossy() && real_path(Path::new(stored)) != real_path(path) {
@@ -103,21 +130,24 @@ fn decode_draft(raw: &[u8], path: &Path) -> Option<Value> {
     }
     value.get("text")?.as_str()?;
     let object = value.as_object_mut()?;
+    // L'identifiant de l'éditeur reste interne, y compris pour les lecteurs
+    // du brouillon hors de la route GET (retour de l'agent, par exemple).
+    let written = object.remove("writtenFrom").and_then(|v| serde_json::from_value(v).ok());
     object.retain(|key, _| matches!(key.as_str(), "text" | "base" | "baseRevision" | "baseMtime" | "savedAt"));
     for field in ["base", "baseRevision", "baseMtime", "savedAt"] {
         object.entry(field).or_insert(Value::Null);
     }
-    Some(value)
+    Some((value, written))
 }
 
 // Une révision vide signifie « créer seulement si absent ». Un brouillon
 // endommagé doit rester récupérable, même si le client tente de l’effacer.
-fn current_draft(file: &Path, path: &Path) -> Result<(Value, String), axum::response::Response> {
+fn current_draft(file: &Path, path: &Path) -> Result<(Value, String, Option<WrittenFrom>), axum::response::Response> {
     match fs::read(file) {
         Ok(raw) => decode_draft(&raw, path)
-            .map(|draft| (draft, crate::workspace::content_version(&raw)))
+            .map(|(draft, written)| (draft, crate::workspace::content_version(&raw), written))
             .ok_or_else(|| json_error(StatusCode::CONFLICT, "Brouillon illisible, copie conservée")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Value::Null, String::new())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Value::Null, String::new(), None)),
         Err(e) => Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
 }
@@ -138,7 +168,7 @@ pub async fn get_draft(
         return json_error(StatusCode::FORBIDDEN, "outside the project");
     };
     crate::files::disk_task(move || match current_draft(&draft_file(&state.root, &path), &path) {
-        Ok((draft, revision)) => {
+        Ok((draft, revision, _)) => {
             let mut reply = json!({"ok": true, "revision": revision});
             reply["draft"] = draft;
             Json(reply).into_response()
@@ -173,20 +203,37 @@ struct DraftRecord<'a> {
     base_mtime: Option<f64>,
     base_revision: Option<String>,
     saved_at: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    written_from: Option<WrittenFrom>,
 }
 
 fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Response {
-    let (draft, current) = match current_draft(file, path) {
+    let (draft, current, written) = match current_draft(file, path) {
         Ok(pair) => pair,
         Err(e) => return e,
     };
     if body.clear && current.is_empty() {
         return Json(json!({"ok": true, "revision": "", "cleared": false})).into_response();
     }
-    if body.revision.as_deref().unwrap_or_default() != current {
+    if body.write.as_ref().is_some_and(|w| {
+        w.editor.len() != 36 || w.sequence == 0 || body.revision.as_ref().is_none_or(|r| r.len() > 24)
+    }) {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid draft write order");
+    }
+    // La page part après un effacement dont elle attend encore l'accusé.
+    // Dans ce seul cas, elle demande aussi une création si le fichier a
+    // déjà disparu. Un autre brouillon reste protégé par sa révision.
+    let recreate = !body.clear && body.after_clear && current.is_empty();
+    if !recreate && body.revision.as_deref().unwrap_or_default() != current
+        && !written.as_ref().is_some_and(|previous| previous.precedes(&body))
+    {
         // Une réponse perdue après le renommage ne doit pas bloquer le client.
         // Renvoyer le reçu de la même copie, sans la réécrire ni changer sa date.
         if !body.clear && body.revision.is_some() && body.text.is_some()
+            && body.write.as_ref().is_none_or(|w| written.as_ref().is_some_and(|last| {
+                last.order.editor == w.editor && last.order.sequence == w.sequence
+                    && Some(&last.revision) == body.revision.as_ref()
+            }))
             && draft["text"].as_str() == body.text.as_deref()
             && draft["base"].as_str() == body.base.as_deref()
             && draft["baseRevision"].as_str() == body.base_revision.as_deref()
@@ -222,6 +269,8 @@ fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Res
         base_mtime: body.base_mtime.filter(|value| value.is_finite()),
         base_revision: body.base_revision,
         saved_at: now_secs(),
+        written_from: body.write.zip(body.revision)
+            .map(|(order, revision)| WrittenFrom { order, revision }),
     };
     let mut payload = Vec::with_capacity(size + 256);
     if let Err(error) = serde_json::to_writer(&mut payload, &record) {

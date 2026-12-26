@@ -142,6 +142,37 @@ test("saving while the first draft is still on its way clears it once it has lan
     "sinon le brouillon périmé reviendrait à la prochaine ouverture");
 });
 
+test("pagehide ordonne la nouvelle frappe après le POST encore sans réponse de cette vue", async () => {
+  const h = harness();
+  const editor = "00000000-0000-4000-8000-000000000001";
+  h.win.crypto = {randomUUID: () => editor};
+  let text = "A";
+  let land = () => {};
+  const keeper = createDraftKeeper({
+    path: "/p/a.tex", window: h.win,
+    getText: () => text, getBase: () => ({text: "", mtime: 1}), isDirty: () => true,
+    fetchImpl: async (url: string, init?: Request["init"]) => {
+      const reply = await h.fetchImpl(url, init);
+      if (h.requests.length === 1) await new Promise<void>(resolve => { land = resolve; });
+      return reply;
+    },
+  });
+  keeper.noteChange();
+  h.runTimers();
+  await h.settle();
+  text += "B";
+  keeper.noteChange();
+  h.fire("pagehide");
+  land();
+  await h.settle();
+  const [first, next] = bodies(h.requests);
+  assert.deepEqual(first.write, {editor, sequence: 1});
+  assert.deepEqual(next.write, {editor, sequence: 2});
+  assert.equal(next.revision, first.revision);
+  assert.equal(next.text, "AB");
+  assert.equal(next.afterClear, undefined);
+});
+
 test("pagehide sends the last draft with keepalive", async () => {
   const h = harness();
   const keeper = createDraftKeeper({

@@ -117,6 +117,67 @@ for (const [asset, file, initial] of [
   });
 }
 
+for (const [asset, file, phase] of [
+  ['latex_studio.html', 'main.tex', 'création'],
+  ['latex_studio.html', 'main.tex', 'mise à jour'],
+  ['latex_studio.html', 'main.tex', 'effacement'],
+  ['code_editor.html', 'sample.py', 'création'],
+  ['md_viewer.html', 'note.md', 'création'],
+  ['md_studio.html', 'note.md', 'création'],
+] as const) {
+  test(`${asset}: la dernière frappe survit au rechargement avant confirmation du brouillon (${phase})`, async ({page}) => {
+    const initial = 'Alpha';
+    await withProject({[file]: initial}, async ({root, port, url}) => {
+      const target = path.join(root, file);
+      const rich = asset === 'md_studio.html';
+      const text = () => rich
+        ? page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown())
+        : buffer(page);
+      const edit = async () => { if (asset === 'md_viewer.html') await page.locator('#mEdit').click(); };
+      await page.goto(url(asset, file, '&engine=cm6'));
+      await edit();
+      await expect.poll(text).toBe(initial);
+      let typed = initial;
+      if (phase !== 'création') {
+        const written = draftWritten(page);
+        await typeAtEnd(page, 'X');
+        expect((await written).ok()).toBe(true);
+        typed += 'X';
+      }
+
+      // Le serveur accepte réellement la première opération. Seul son
+      // accusé tarde, si bien que pagehide connaît encore la révision précédente.
+      let release!: () => void;
+      const held = new Promise<void>(go => { release = go; });
+      await page.route('**/draft', async route => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({response});
+      }, {times: 1});
+      try {
+        if (phase === 'effacement') {
+          await page.keyboard.press(SAVE);
+          await expect.poll(() => serverDraft(port, target)).toBeNull();
+        } else {
+          if (rich) {
+            await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+            await page.keyboard.press('ControlOrMeta+End');
+            await page.keyboard.type('A');
+          } else await typeAtEnd(page, 'A');
+          typed += 'A';
+          await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(typed);
+        }
+        await page.keyboard.type('B');
+        await expect.poll(text).toBe(typed + 'B');
+        await page.reload();
+      } finally { release(); }
+      await edit();
+      await expect.poll(text).toBe(typed + 'B');
+      expect(readFileSync(target, 'utf8')).toBe(phase === 'effacement' ? typed : initial);
+    });
+  });
+}
+
 for (const [asset, file, interrupted] of [
   ['latex_studio.html', 'main.tex', false],
   ['code_editor.html', 'sample.py', false],

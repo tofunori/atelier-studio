@@ -96,6 +96,14 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   // La chaîne vide autorise uniquement la création. Chaque écriture suivante
   // dépend de la dernière version lue ou effectivement confirmée par le serveur.
   let revision = "";
+  // Le POST de pagehide peut dépasser la file ou partir juste après une
+  // écriture dont la réponse s'est perdue. L'ordre n'est valable que pour
+  // cette instance, jamais pour un autre onglet qui relit le même document.
+  const editor = win.crypto?.randomUUID?.();
+  let sequence = 0;
+  // Un effacement peut lui aussi avoir atteint le disque avant sa réponse.
+  // Une nouvelle frappe peut alors recréer un brouillon absent.
+  let clearing = false;
   let change = 0;
   let confirmed = -1;
   // Après un accusé, l'hôte peut encore attendre d'autres éditeurs.
@@ -116,7 +124,8 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     // l’accusé, une fusion avec l’ancienne base identique au texte conclurait
     // à tort que le tampon n’a pas changé. Garder la révision pour le conflit.
     const reverting = options.pendingWrite?.() && text === base.text;
-    return JSON.stringify({path, text, base: reverting ? null : base.text,
+    const write = editor ? {editor, sequence: ++sequence} : undefined;
+    return JSON.stringify({path, text, write, afterClear: clearing || undefined, base: reverting ? null : base.text,
       baseMtime: base.mtime, baseRevision: base.revision, revision});
   };
 
@@ -127,7 +136,8 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     const stop = typeof AbortController === "undefined" ? null : new AbortController();
     const timer = stop && win.setTimeout(() => stop.abort(), 10_000);
     try {
-      if (!clear) mayExist = true;
+      if (clear) clearing = true;
+      else mayExist = true;
       const response = await fetchImpl("/draft", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
@@ -135,6 +145,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         signal: stop?.signal,
       });
       if (!response.ok) {
+        if (clear) clearing = false;
         // Une révision périmée n'autorise pas l'effacement du brouillon d'autrui
         // après l'enregistrement du fichier dans cette vue.
         if (response.status === 409) mayExist = false;
@@ -143,6 +154,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
       const result = await response.json();
       if (result?.ok !== true || typeof result.revision !== "string" || (result.revision === "") !== clear) return report();
       revision = result.revision;
+      clearing = false;
       mayExist = !clear;
       confirmed = clear ? -1 : sent;
       // L'utilisateur peut continuer de taper pendant le trajet. Cet accusé

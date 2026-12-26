@@ -3946,6 +3946,45 @@ fn durabilite_deux_serveurs_une_seule_ecriture_par_revision() {
 }
 
 #[test]
+fn la_derniere_frappe_peut_devancer_l_accuse_de_son_propre_editeur() {
+    let s = start_server();
+    let send = |data: serde_json::Value| http(s.port, "POST", "/draft", Some(&data.to_string())).0;
+    let get = || json_of(&http(s.port, "GET", "/draft?path=a.tex", None).1);
+    let a = "00000000-0000-4000-8000-000000000001";
+    let b = "00000000-0000-4000-8000-000000000002";
+    let draft = |editor: &str, sequence: u32, revision: &str, text: &str| {
+        serde_json::json!({"path":"a.tex", "revision":revision, "text":text,
+            "write":{"editor":editor,"sequence":sequence}})
+    };
+    assert_eq!(send(draft(a, 1, "", "A")), 200);
+    let first = get();
+    assert!(!first.to_string().contains(a));
+    assert_eq!(send(draft(b, 2, "", "autre onglet")), 409);
+    assert_eq!(send(draft(b, 2, "", "A")), 409);
+    assert_eq!(send(draft(a, 1, "", "A")), 200);
+    assert_eq!(get()["revision"], first["revision"]);
+    assert_eq!(send(draft(a, 2, "périmée", "autre base")), 409);
+    let mut clear = draft(a, 2, "", "");
+    clear["clear"] = true.into();
+    assert_eq!(send(clear), 409);
+    assert_eq!(send(draft(a, 2, "", "AB")), 200);
+    assert_eq!(send(draft(a, 1, "", "A")), 409);
+    assert_eq!(send(draft(a, 2, "", "autre")), 409);
+    assert_eq!(get()["draft"]["text"], "AB");
+    let revision = get()["revision"].as_str().unwrap().to_owned();
+    assert_eq!(send(serde_json::json!({"path":"a.tex","clear":true,"revision":revision})), 200);
+    let mut next = draft(a, 4, &revision, "après enregistrement");
+    assert_eq!(send(next.clone()), 409);
+    next["afterClear"] = true.into();
+    assert_eq!(send(next.clone()), 200);
+    let latest = get();
+    assert_eq!(send(draft(b, 1, latest["revision"].as_str().unwrap(), "B")), 200);
+    assert_eq!(send(next), 409);
+    assert_eq!(send(draft(a, 5, &revision, "trop tard")), 409);
+    assert_eq!(get()["draft"]["text"], "B");
+}
+
+#[test]
 fn durabilite_anciens_textes_et_conflits_de_brouillons() {
     let s = start_server();
     let post = |route, data: serde_json::Value| http(s.port, "POST", route, Some(&data.to_string()));
