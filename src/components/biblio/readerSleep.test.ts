@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { scheduleReaderSleep } from "./readerSleep";
 
 const original = "http://127.0.0.1:3100/.fig_thumbs/pdf_viewer.html?file=zotero/key/t.pdf#atelier_nonce=n";
-function open(recent = false) {
+function open(recent = false, ready?: (ask: () => void) => void) {
   vi.useFakeTimers();
   const panel = document.createElement("section");
   const frame = document.createElement("iframe");
@@ -12,11 +12,16 @@ function open(recent = false) {
   panel.append(frame);
   const send = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
   const close = vi.fn();
-  const incoming: { onmessage?: (event: {data: unknown}) => void; close: typeof close } = { close };
-  vi.stubGlobal("MessageChannel", class { port1 = incoming; port2 = {}; });
+  const channels: { onmessage?: (event: {data: unknown}) => void; close: typeof close }[] = [];
+  vi.stubGlobal("MessageChannel", class {
+    port1 = { close };
+    port2 = {};
+    constructor() { channels.push(this.port1); }
+  });
   const suspend = vi.fn();
-  const dispose = scheduleReaderSleep(frame, original, () => recent, suspend);
-  return { panel, frame, send, close, suspend, dispose, reply: (data: unknown) => incoming.onmessage?.({ data }) };
+  const dispose = scheduleReaderSleep(frame, original, () => recent, suspend, ready);
+  return { panel, frame, send, close, suspend, dispose, channels,
+    reply: (data: unknown) => channels[channels.length - 1]?.onmessage?.({ data }) };
 }
 afterEach(() => {
   vi.useRealTimers();
@@ -69,4 +74,51 @@ it("conserve le document quand WebKit refuse le transfert du port", () => {
   expect(close).toHaveBeenCalledOnce();
   expect(suspend).not.toHaveBeenCalled();
   dispose();
+});
+
+it("un accord tardif après un chargement lent ne vaut que pour la demande ordinaire", () => {
+  let pressure!: () => void;
+  const { send, suspend, channels, close, dispose, reply } = open(false, ask => { pressure = ask; });
+  vi.advanceTimersByTime(6000);
+  pressure();
+  expect(send).toHaveBeenCalledOnce();
+  const late = channels[0].onmessage!;
+  vi.advanceTimersByTime(5000);
+  expect(close).toHaveBeenCalledOnce();
+  pressure();
+  vi.advanceTimersByTime(48_999);
+  expect(send).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  late({ data: '{"page":4}' });
+  expect(suspend).not.toHaveBeenCalled();
+  reply('{"page":7}');
+  expect(suspend).toHaveBeenCalledWith(original + "&atelier_pdf_place=" + encodeURIComponent('{"page":7}'));
+  dispose();
+  expect(close).toHaveBeenCalledTimes(2);
+});
+
+it("une demande avancée à la dernière seconde ne double pas les ports et ne relance jamais en boucle", () => {
+  let pressure!: () => void;
+  const { send, suspend, close, dispose } = open(false, ask => { pressure = ask; });
+  vi.advanceTimersByTime(59_000);
+  pressure();
+  vi.advanceTimersByTime(1000);
+  expect(send).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(300_000);
+  pressure();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(suspend).not.toHaveBeenCalled();
+  dispose();
+});
+
+it("le retrait du cadre entre les deux demandes arrête la veille", () => {
+  const { send, suspend, close, dispose } = open(false, ask => ask());
+  vi.advanceTimersByTime(12_000);
+  dispose();
+  vi.advanceTimersByTime(300_000);
+  expect(send).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+  expect(suspend).not.toHaveBeenCalled();
 });

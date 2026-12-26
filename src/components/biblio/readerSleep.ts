@@ -43,17 +43,28 @@ export function scheduleReaderSleep(
   ready?: (ask: () => void) => void,
 ) {
   let port: MessagePort | undefined;
+  let expiry: number | undefined;
   let cancelled = false;
+  let early = false;
+  let due = false;
   const address = new URL(url);
   const source = frame.src;
   const hidden = () => !cancelled && frame.isConnected && frame.src === source
     && !!frame.closest("[hidden]") && !frame.getClientRects().length;
+  const closePort = () => {
+    window.clearTimeout(expiry);
+    if (!port) return;
+    port.onmessage = null;
+    port.close();
+    port = undefined;
+  };
   const ask = () => {
     if (port || !hidden() || !frame.contentWindow || typeof MessageChannel !== "function") return;
-    window.clearTimeout(timer);
+    const last = due;
     const { port1, port2 } = new MessageChannel();
     port = port1;
     port1.onmessage = ({ data }) => {
+      if (port !== port1) return;
       const allowed = hidden();
       cancel();
       if (!allowed || typeof data !== "string" || !data.length || data.length > 256) return;
@@ -63,7 +74,14 @@ export function scheduleReaderSleep(
       suspend(address.toString());
     };
     const nonce = new URLSearchParams(address.hash.slice(1)).get("atelier_nonce");
-    timer = window.setTimeout(cancel, 5_000);
+    // Après six secondes, le lecteur peut encore attendre ses annotations.
+    // Un silence à cette demande anticipée laisse la demande normale prévue.
+    // Si son échéance est passée entre-temps, reprendre avec un port neuf.
+    expiry = window.setTimeout(() => {
+      if (last) { cancel(); return; }
+      closePort();
+      if (due) ask();
+    }, 5_000);
     try {
       frame.contentWindow.postMessage({ type: "atelier-pdf-sleep", nonce }, address.origin, [port2]);
     } catch {
@@ -72,19 +90,24 @@ export function scheduleReaderSleep(
       port2.close?.();
     }
   };
+  const normal = () => { due = true; ask(); };
   const afterQuiet = () => {
-    if (recent()) timer = window.setTimeout(ask, RECENT - QUIET);
-    else ask();
+    if (recent()) timer = window.setTimeout(normal, RECENT - QUIET);
+    else normal();
   };
   let timer = window.setTimeout(() => {
     timer = window.setTimeout(afterQuiet, QUIET - MIN_IDLE);
-    ready?.(ask);
+    ready?.(() => {
+      if (early || due) return;
+      early = true;
+      ask();
+    });
   }, MIN_IDLE);
   function cancel() {
     if (cancelled) return;
     cancelled = true;
     window.clearTimeout(timer);
-    port?.close();
+    closePort();
   }
   return cancel;
 }
