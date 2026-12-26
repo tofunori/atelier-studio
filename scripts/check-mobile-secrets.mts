@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Fail if likely secrets appear in mobile/ or docs/mobile/ (plan 034 I).
+ * Fail if likely secrets appear in mobile/, mobile-native/ or docs/mobile/ (plan 034 I).
  * Does not scan binary assets.
  */
-import { type PathLike, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, lstatSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const ROOTS = [join(ROOT, "mobile"), join(ROOT, "docs/mobile")];
+const ROOTS = [join(ROOT, "mobile"), join(ROOT, "mobile-native"), join(ROOT, "docs/mobile")];
 const SKIP_DIR = new Set([
   "node_modules",
   "dist",
@@ -23,7 +23,8 @@ const SKIP_FILE = new Set([
 ]);
 
 const PATTERNS = [
-  { name: "env-assignment-secret", re: /(?:ATELIER_TOKEN|API_KEY|SECRET|PASSWORD)\s*=\s*['"][^'"]{8,}/i },
+  { name: "plist-secret", re: /<key>[^<]*(?:api_?key|secret|password|token)<\/key>\s*<string>(?!\$\()[^<]{8,}/i },
+  { name: "env-assignment-secret", re: /(?:ATELIER_TOKEN|API_?KEY|SECRET|PASSWORD)(?::\s*String\??)?\s*=\s*['"][^'"]{8,}/i },
   { name: "github-pat", re: /\bghp_[A-Za-z0-9]{20,}\b/ },
   { name: "openai-ish", re: /\bsk-[A-Za-z0-9]{20,}\b/ },
   { name: "aws-key", re: /\bAKIA[0-9A-Z]{16}\b/ },
@@ -32,21 +33,11 @@ const PATTERNS = [
 ];
 
 function* walk(dir) {
-  let entries;
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return;
-  }
+  const entries = readdirSync(dir);
   for (const name of entries) {
     if (SKIP_DIR.has(name)) continue;
     const p = join(dir, name);
-    let st;
-    try {
-      st = statSync(p);
-    } catch {
-      continue;
-    }
+    const st = lstatSync(p);
     if (st.isDirectory()) yield* walk(p);
     else if (st.isFile()) yield p;
   }
@@ -57,13 +48,8 @@ for (const root of ROOTS) {
   for (const file of walk(root)) {
     const base = file.split("/").pop();
     if (SKIP_FILE.has(base)) continue;
-    if (!/\.(ts|tsx|js|mjs|md|json|css|html)$/i.test(file)) continue;
-    let text;
-    try {
-      text = readFileSync(file, "utf8");
-    } catch {
-      continue;
-    }
+    if (!/\.(swift|plist|entitlements|strings|xcconfig|pbxproj|yml|yaml|xml|ts|tsx|js|mjs|md|json|css|html)$/i.test(file)) continue;
+    const text = readFileSync(file, "utf8");
     // allow [redacted] and documentation of patterns without real values
     if (file.endsWith("SECRETS_POLICY.md")) continue;
     for (const { name, re } of PATTERNS) {

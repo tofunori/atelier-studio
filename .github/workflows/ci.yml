@@ -28,6 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-atelier
+      - name: Mobile secrets and signing scope
+        run: |
+          node scripts/check-mobile-secrets.mts
+          node --test scripts/release-security.test.mjs
       - name: Backend policy (Rust default, soak gates)
         run: npm run check:backend-policy
       # Vrai ipykernel pour rust/crates/atelier-notebook/tests/ipykernel_reel.rs :

@@ -12,8 +12,6 @@ permissions:
 # clé du secret TAURI_SIGNING_PRIVATE_KEY (clé publique dans tauri.conf.json).
 env:
   ATELIER_RELEASE_BUILD: "1"
-  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
 jobs:
   build-macos:
@@ -21,11 +19,15 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Require Apple Silicon runner
         run: test "$(uname -m)" = arm64
       - name: Require the updater signing key
+        env:
+          SIGNING_CONFIGURED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
-          test -n "$TAURI_SIGNING_PRIVATE_KEY" || {
+          test "$SIGNING_CONFIGURED" = true || {
             echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY missing: in-app updates could not be signed (see docs/MISES_A_JOUR.md)."
             exit 1
           }
@@ -91,8 +93,10 @@ jobs:
             echo 'RELEASE_BODY_EOF'
           } >> "$GITHUB_OUTPUT"
       - name: Build + bundle
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: --config src-tauri/tauri.release.conf.json
@@ -162,6 +166,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
@@ -189,6 +195,9 @@ jobs:
           npm --prefix gallery/whiteboard-src ci
           npm --prefix packages/atelier-protocol ci
       - name: Build Linux .deb + AppImage (${{ matrix.arch }})
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri:build:app -- --config '{"bundle":{"createUpdaterArtifacts":true}}'
       - name: Upload Linux packages to the release
         env:
@@ -209,6 +218,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Publish latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
