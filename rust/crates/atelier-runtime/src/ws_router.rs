@@ -351,8 +351,11 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             let title = msg.get("title").cloned().unwrap_or(Value::Null);
             {
                 let mut store = state.threads().lock().await;
-                if store.get(id).is_some() {
-                    let _ = store.upsert(json!({"id": id, "title": title}), false);
+                if store.get(id).is_none() {
+                    return vec![err_thread(id, "thread introuvable")];
+                }
+                if let Err(e) = store.upsert(json!({"id": id, "title": title}), false) {
+                    return vec![err_thread(id, format!("Titre non enregistré : {e}"))];
                 }
             }
             broadcast_threads(state).await
@@ -380,12 +383,17 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 if target == t.project_root {
                     return vec![];
                 }
-                let _ = store.upsert(json!({"id": id, "projectRoot": target}), false);
+                if let Err(e) = store.upsert(json!({"id": id, "projectRoot": target}), false) {
+                    return vec![err_thread(id, format!("Déplacement non enregistré : {e}"))];
+                }
             }
             broadcast_threads(state).await
         }
         "deleteThread" => {
             let id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return vec![err_thread(id, "threadId manquant")];
+            }
             // Un chat supprimé ne travaille plus : sans arrêt, l'agent
             // continuait de modifier le projet sans que rien ne le montre. Le
             // fournisseur a une seconde pour l'entendre, la suppression
@@ -398,12 +406,27 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 .await;
             }
             state.harness().close_thread(id).await;
-            crate::agent_links::on_delete_thread(state, id).await;
-            let _ = state.threads().lock().await.delete(id);
-            let _ = state.journal().delete_thread(id);
+            // A read-only catalog or a stale id must never erase a transcript.
+            let deleted = state.threads().lock().await.delete_and_detach(id);
+            let children = match deleted {
+                Ok(Some(children)) => children,
+                Ok(None) => return broadcast_threads(state).await,
+                Err(e) => {
+                    return vec![err_thread(id, format!("Suppression non enregistrée : {e}"))]
+                }
+            };
+            crate::agent_links::on_delete_thread(state, id, &children).await;
+            let cleanup = state.journal().try_delete_thread(id);
             crate::widgets::purge_thread_widgets(state.app_dir(), id);
             crate::kernel::on_delete_thread(state, id).await;
-            broadcast_threads(state).await
+            let mut replies = broadcast_threads(state).await;
+            if let Err(e) = cleanup {
+                replies.push(err_thread(
+                    id,
+                    format!("Chat retiré, historique encore sur disque : {e}"),
+                ));
+            }
+            replies
         }
         "getHistory" => history::get(state, &msg).await,
         // Chaque sous-agent Codex a son propre rollout ; un sous-agent Claude,
@@ -3707,6 +3730,60 @@ mod tests {
         let out = route_ws(&s, r#"{"type":"deleteThread","threadId":"t1"}"#).await;
         let v: Value = serde_json::from_str(&out[0]).unwrap();
         assert!(v["threads"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn catalog_write_failure_preserves_history_widgets_and_child_links() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        {
+            let mut store = s.threads().lock().await;
+            store
+                .upsert(json!({"id":"t1","title":"A","projectRoot":"/src"}), false)
+                .unwrap();
+            store
+                .upsert(
+                    json!({"id":"child","title":"B","agentLink":{
+                        "parentThreadId":"t1","autoDeliveryLimit":1,"createdAt":"2026-01-01"
+                    }}),
+                    false,
+                )
+                .unwrap();
+            assert_eq!(store.children_of("t1").len(), 1);
+        }
+        let widget = crate::widgets::new_widget_id();
+        crate::widgets::write_widget(s.app_dir(), "t1", &widget, "<p>ok</p>").unwrap();
+        s.journal()
+            .try_append(&json!({
+                "kind":"text","text":"avant","meta":{"threadId":"t1","sequence":1,"eventId":"e1"}
+            }))
+            .unwrap();
+        let lock = dir.path().join("threads.json.lock");
+        std::fs::rename(&lock, dir.path().join("saved.lock")).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        for request in [
+            r#"{"type":"renameThread","threadId":"t1","title":"B"}"#,
+            r#"{"type":"deleteThread","threadId":"t1"}"#,
+        ] {
+            let out = route_ws(&s, request).await;
+            let result: Value = serde_json::from_str(&out[0]).unwrap();
+            assert_eq!(result["type"], "error");
+            assert_eq!(result["threadId"], "t1");
+        }
+        assert_eq!(s.journal().materialize("t1")[0]["text"], "avant");
+        assert!(crate::widgets::read_widget(s.app_dir(), "t1", &widget).is_some());
+        assert_eq!(s.threads().lock().await.get("t1").unwrap().title, "A");
+        assert_eq!(s.threads().lock().await.children_of("t1").len(), 1);
+
+        std::fs::remove_dir(&lock).unwrap();
+        route_ws(&s, r#"{"type":"deleteThread","threadId":"t1"}"#).await;
+        assert!(!s.journal().has_journal("t1"));
+        let reopened = state(dir.path());
+        let store = reopened.threads().lock().await;
+        assert!(store.get("t1").is_none());
+        let child = store.get("child").unwrap();
+        assert!(child.agent_link.is_none());
+        assert_eq!(child.title, "B");
     }
 
     /// Le branchement, pas seulement la fonction pure : supprimer un fil

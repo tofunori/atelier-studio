@@ -246,6 +246,31 @@ impl ThreadStore {
         self.snapshot.take();
         Ok(true)
     }
+    /// A parent and its links belong to one catalog transaction. Never
+    /// transiently delete a child to clear its link.
+    pub fn delete_and_detach(&mut self, id: &str) -> io::Result<Option<Vec<String>>> {
+        let _lock = self.storage.lock()?;
+        self.refresh()?;
+        if !self.storage.records.contains_key(id) {
+            return Ok(None);
+        }
+        let mut changes = vec![RecordChange::Delete { id: id.into() }];
+        let mut detached = Vec::new();
+        for mut child in self.children_of(id) {
+            if child.id == id {
+                continue;
+            }
+            child.agent_link = None;
+            detached.push(child.id.clone());
+            changes.push(RecordChange::Put {
+                id: child.id.clone(),
+                value: child,
+            });
+        }
+        self.storage.append(changes, None)?;
+        self.snapshot.take();
+        Ok(Some(detached))
+    }
     pub fn upsert(&mut self, patch: Value, preserve_updated_at: bool) -> Result<Thread, String> {
         self.upsert_durable(patch, preserve_updated_at)
     }

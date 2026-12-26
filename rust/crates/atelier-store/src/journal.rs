@@ -290,8 +290,17 @@ impl HarnessJournal {
     }
 
     pub fn delete_thread(&self, thread_id: &str) -> bool {
+        self.try_delete_thread(thread_id).unwrap_or(false)
+    }
+
+    pub fn try_delete_thread(&self, thread_id: &str) -> std::io::Result<bool> {
         let write_lock = self.write_lock(thread_id);
         let _write = write_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let removed = match std::fs::remove_file(self.path_of(thread_id)) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
         // Hygiène mémoire : sequence_counters grossit sans borne sinon
         // (un fil supprimé n'écrit plus jamais, mais son entrée restait) —
         // revue finale 2026-08-28.
@@ -300,14 +309,13 @@ impl HarnessJournal {
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread_id);
         self.head_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(thread_id);
-        let removed = std::fs::remove_file(self.path_of(thread_id)).is_ok();
         // Check under the registry lock. A queued writer must keep using this
         // same mutex, even if another writer opens the id again after deletion.
         let mut registry = self.write_locks.lock().unwrap_or_else(|e| e.into_inner());
         if Arc::strong_count(&write_lock) == 2 {
             registry.remove(thread_id);
         }
-        removed
+        Ok(removed)
     }
 
     /// Parse journal text: header, events, apply tombstones (Node parseJournalText).
@@ -1034,6 +1042,20 @@ mod tests {
                 "durable": true,
             }
         })
+    }
+
+    #[test]
+    fn failed_removal_is_distinct_from_absence_and_keeps_sequence_reservations() {
+        let dir = tempdir().unwrap();
+        let j = HarnessJournal::new(dir.path());
+        assert!(!j.try_delete_thread("t1").unwrap());
+        assert_eq!(j.next_sequence("t1"), 1);
+        std::fs::create_dir_all(j.path_of("t1")).unwrap();
+        assert!(j.try_delete_thread("t1").is_err());
+        assert_eq!(j.next_sequence("t1"), 2);
+        std::fs::remove_dir(j.path_of("t1")).unwrap();
+        assert!(!j.try_delete_thread("t1").unwrap());
+        assert_eq!(j.next_sequence("t1"), 1);
     }
 
     #[test]
