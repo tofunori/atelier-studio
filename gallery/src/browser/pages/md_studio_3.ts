@@ -119,6 +119,28 @@ function countWords(){
 let countTimer = 0;
 function countWordsSoon(){ clearTimeout(countTimer); countTimer = window.setTimeout(countWords, 300); }
 
+// Toast UI insère tout le fichier par une transaction ProseMirror, qui peut
+// se grouper avec la première frappe. Le chargement, la restauration et le
+// passage d'une vue à l'autre ne sont pas des gestes à annuler.
+interface EditorTransaction {
+  docChanged: boolean;
+  doc: {eq(other: unknown): boolean};
+  setMeta(key: string, value: boolean): void;
+}
+function documentHistory({pmState}: {pmState: {Plugin: new (spec: object) => unknown}}){
+  const guard = () => new pmState.Plugin({
+    filterTransaction(tr: EditorTransaction, state: {doc: unknown}){
+      if(!loading || !tr.docChanged) return true;
+      // Réappliquer le même texte au retour de la vue Source rendrait
+      // inopérantes les annulations du texte riche (et réciproquement).
+      if(tr.doc.eq(state.doc)) return false;
+      tr.setMeta("addToHistory", false);
+      return true;
+    },
+  });
+  return {markdownPlugins: [guard], wysiwygPlugins: [guard]};
+}
+
 async function loadDocument(){
   const loadState = (document.getElementById("loadState") as HTMLDivElement);
   const message = (document.getElementById("loadMessage") as HTMLDivElement);
@@ -136,6 +158,7 @@ async function loadDocument(){
     }
     (document.getElementById("ed") as HTMLDivElement).hidden = false;
     const initial = readBase(j);
+    loading = true;
     editor = new toastui.Editor({
       el: (document.getElementById("ed") as HTMLDivElement),
       initialValue: initial,
@@ -144,6 +167,7 @@ async function loadDocument(){
       height: "100%",
       theme: editorIsDark() ? "dark" : "light",
       usageStatistics: false,
+      plugins: [documentHistory],
       hideModeSwitch: true,
       // Du plus utile au plus rare : la barre replie par la fin.
       toolbarItems: [

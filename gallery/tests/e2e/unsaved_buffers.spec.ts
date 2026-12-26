@@ -187,6 +187,54 @@ for (const [asset, file, interrupted] of [
   });
 }
 
+test('md_studio.html: Annuler garde le fichier chargé et les changements reçus du disque', async ({page}) => {
+  const initial = 'Alpha\n\nBeta', external = 'Alpha\n\nCharlie';
+  await withProject({'note.md': initial}, async ({root, url}) => {
+    const target = path.join(root, 'note.md');
+    const text = () => page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown());
+    const end = async (mode: 'ww' | 'md') => {
+      await page.locator(`.toastui-editor-${mode}-container .ProseMirror`).click();
+      await page.keyboard.press('ControlOrMeta+End');
+    };
+    const undo = async (expected: string) => {
+      await page.keyboard.press('ControlOrMeta+z');
+      expect(await text()).toBe(expected);
+    };
+
+    await page.goto(url('md_studio.html', 'note.md'));
+    await expect.poll(text).toBe(initial);
+    await end('ww');
+    await undo(initial); // aucune frappe à annuler
+    await expect(page.locator('#state')).not.toHaveClass(/dirty/);
+    await page.keyboard.type('X');
+    const saved = page.waitForResponse(r => r.url().endsWith('/codesave'));
+    await page.keyboard.press(SAVE);
+    expect((await saved).ok()).toBe(true);
+    await expect(page.locator('#state')).not.toHaveClass(/dirty/);
+    expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+
+    externalWrite(target, external);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(text).toBe(external);
+    await end('ww');
+    await page.keyboard.type('Y');
+    await expect.poll(text).toBe(external + 'Y');
+    // Consulter la source puis revenir au texte conserve la vraie frappe.
+    await page.locator('#mdSource').click();
+    await page.locator('#mdText').click();
+    await end('ww');
+    await undo(external);
+    await undo(external); // ne revient pas à la version d'avant le rechargement
+    await page.locator('#mdSource').click();
+    await end('md');
+    await page.keyboard.type('Z');
+    await expect.poll(text).toBe(external + 'Z');
+    await undo(external);
+    await undo(external);
+    expect(readFileSync(target, 'utf8')).toBe(external);
+  });
+});
+
 test('md_studio.html: an unsaved buffer comes back as modified after the page is reloaded', async ({page}) => {
   await withProject({'note.md': '# Titre\n\nTexte.\n'}, async ({root, port, url}) => {
     const target = path.join(root, 'note.md');
@@ -202,6 +250,9 @@ test('md_studio.html: an unsaved buffer comes back as modified after the page is
     await expect.poll(() => page.evaluate(() => editor && editor.getMarkdown())).toContain('Texte retouché sans ⌘S.');
     await expect(page.locator('#state')).toHaveClass(/dirty/);
     await expect(page.locator('#state')).toContainText(/brouillon non enregistré/i);
+    await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+    await page.keyboard.press('ControlOrMeta+z');
+    expect(await page.evaluate(() => editor.getMarkdown())).toContain('Texte retouché sans ⌘S.');
     expect(readFileSync(target, 'utf8')).toBe('# Titre\n\nTexte.\n');
     expect((await serverDraft(port, target))?.text).toContain('Texte retouché');
   });
