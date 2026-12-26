@@ -240,6 +240,103 @@ test('le retour du cache garde un seul envoi de reprise et la fermeture arrête 
 
 declare function annotMenu(a: unknown, x: number, y: number): Promise<void>;
 
+// Au retrait d'un lecteur, certains moteurs émettent un blur et d'autres
+// non. Garder le vrai pagehide de l'iframe et exercer le second cas partout.
+async function closeWithoutBlur(page: Page) {
+  return page.locator('iframe').evaluate(el => {
+    const reader = (el as HTMLIFrameElement).contentWindow!;
+    const send = reader.fetch.bind(reader), posts: boolean[] = [];
+    reader.fetch = (input, init) => {
+      if (input === '/pdfannot' && init?.method === 'POST') posts.push(!!init.keepalive);
+      return send(input, init);
+    };
+    reader.addEventListener('blur', e => e.stopImmediatePropagation(), true);
+    el.remove();
+    return posts;
+  });
+}
+
+test('au retrait du lecteur sans blur, le mémo du volet garde sa dernière lettre et les autres champs', async ({page}) => {
+  const file = path.join(appDir, 'pdf_annots.json');
+  const mark = {id: 'extrait', page: 1, kind: 'hl', text: 'passage', note: 'autre champ', memo: 'à lire',
+    color: 'rgba(255,213,74,.40)', rects: [[0.1, 0.3, 0.3, 0.012]]};
+  writeFileSync(file, JSON.stringify({[REL]: [mark]}));
+  const stored = () => JSON.parse(readFileSync(file, 'utf8'))[REL];
+  const frame = await openInIframe(page);
+  await frame.locator('#paneBtn').click();
+  const row = frame.locator('#annPane .it[data-aid="extrait"]');
+  await row.locator('.memo.mine').click();
+  const field = row.locator('textarea.memo-edit');
+  await field.fill('À vérifie');
+  await frame.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+  });
+  expect(stored()).toEqual([mark]);
+  await expect(field).toHaveValue('À vérifie');
+  await field.press('r');
+  await expect(field).toHaveValue('À vérifier');
+  expect(await closeWithoutBlur(page)).toEqual([true]);
+  await expect.poll(stored).toEqual([{...mark, memo: 'À vérifier'}]);
+});
+
+test('fermer le volet avec une réponse non validée ne publie rien et ne rétablit pas un mémo annulé', async ({page}) => {
+  const file = path.join(appDir, 'pdf_annots.json');
+  const mark = {page: 1, kind: 'hl', text: 'passage', color: 'rgba(255,213,74,.40)', rects: [[0.1, 0.3, 0.3, 0.012]]};
+  const notes = [{...mark, id:'perso', memo:'inchangée'},
+    {...mark, id:'agent', rects:[[0.1, 0.6, 0.3, 0.012]], by:'agent', author:'Claude', memo:'À vérifier ?', thread:[]}];
+  writeFileSync(file, JSON.stringify({[REL]: notes}));
+  const frame = await openInIframe(page);
+  await frame.locator('#paneBtn').click();
+  const mine = frame.locator('#annPane .it[data-aid="perso"]'), agent = frame.locator('#annPane .it[data-aid="agent"]');
+  await mine.locator('.memo.mine').click();
+  await mine.locator('textarea').fill('à annuler');
+  await mine.locator('textarea').press('Escape');
+  await expect(mine.locator('.memo')).toHaveText('inchangée');
+  await expect(mine).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(agent).toBeFocused();
+  await agent.getByRole('button', {name:'Répondre à Claude'}).click();
+  await agent.locator('textarea').fill('encore en réflexion');
+  expect(await closeWithoutBlur(page)).toEqual([]);
+  expect(JSON.parse(readFileSync(file, 'utf8'))[REL]).toEqual(notes);
+});
+
+test('une zone de texte en cours sur la page garde son texte et sa mise en forme sans blur', async ({page}) => {
+  const file = path.join(appDir, 'pdf_annots.json');
+  writeFileSync(file, JSON.stringify({[REL]: []}));
+  const frame = await openInIframe(page);
+  const sheet = frame.locator('.pg[data-page="1"]');
+  await expect(sheet.locator('.textLayer span').first()).toBeAttached();
+  await frame.locator('.pdf-mark-tools [data-tool="text"]').click();
+  await sheet.click({position:{x: 50, y: 180}});
+  const box = sheet.locator('.pdftext.editing');
+  await expect(box).toBeFocused();
+  await page.keyboard.insertText('Comparer');
+  await frame.locator('.pdf-text-fmt [data-f="bold"]').click();
+  await expect(box).toBeFocused();
+  await page.keyboard.insertText(' demain.');
+  await expect(box).toHaveText('Comparer demain.');
+  expect(await closeWithoutBlur(page)).toEqual([true]);
+  const stored = () => JSON.parse(readFileSync(file, 'utf8'))[REL];
+  await expect.poll(stored).toEqual([expect.objectContaining({kind:'text', text:'Comparer demain.', bold:true})]);
+  expect(stored()[0]).not.toHaveProperty('fresh');
+  expect(stored()[0].rects[0][3]).toBeGreaterThan(0);
+});
+
+test('une zone de texte vidée avant le retrait du lecteur disparaît comme à la fin d’édition', async ({page}) => {
+  const file = path.join(appDir, 'pdf_annots.json');
+  const box = {page: 1, kind:'text', text:'à retirer', note:'', rects:[[.2, .25, .3, .05]]};
+  writeFileSync(file, JSON.stringify({[REL]: [{...box, id:'zone'}, {...box, id:'autre', text:'à garder', page:2}]}));
+  const frame = await openInIframe(page);
+  const field = frame.locator('.pdftext[data-aid="zone"]');
+  await field.dblclick();
+  await expect(field).toBeFocused();
+  await field.fill('');
+  expect(await closeWithoutBlur(page)).toEqual([true]);
+  await expect.poll(storedIds).toEqual(['autre']);
+});
+
 test('la fermeture garde la fiche en cours même si les autres annotations dépassent le quota keepalive', async ({page}) => {
   const file = path.join(appDir, 'pdf_annots.json');
   const mark = {page: 1, kind: 'hl', text: 'passage', color: 'rgba(255,213,74,.40)', rects: [[0.1, 0.3, 0.3, 0.012]]};

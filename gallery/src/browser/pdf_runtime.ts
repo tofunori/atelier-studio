@@ -85,12 +85,12 @@ function createAtelierPdfRuntimeApi(){
     }
     /** Le quota keepalive est partagé avec les autres requêtes en vol.
      * N'y inclure que les notes encore à écrire et la saisie en cours. */
-    function departure(rel: string, annots: Note[], known: Set<string>, sequence: number, draftId?: string){
+    function departure(rel: string, annots: Note[], known: Set<string>, sequence: number, ...draftIds: string[]){
       latest = sequence;
       observe(annots, new Set(annots.map(a => String(a.id))).size);
       if (complete) return packet(rel, annots, known, sequence);
       const keys = new Set(changes.keys());
-      if (draftId !== undefined) keys.add(draftId);
+      for (const id of draftIds) keys.add(id);
       return partial(rel, annots.filter(a => keys.has(String(a.id))).map(withoutFlag), [...keys], sequence);
     }
     return {observe, prepare, saved, departure, pending: () => latest > confirmed};

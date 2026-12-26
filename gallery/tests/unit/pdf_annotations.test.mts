@@ -212,6 +212,13 @@ test('une note déjà acquittée libère le quota pour les saisies suivantes et 
   assert.deepEqual(JSON.parse(closing).annots,[{id:'b',memo:'B2'}]);
 });
 
+test('le départ réunit les éditeurs locaux et la suppression en un seul paquet', () => {
+  const notes = [{id:'a', memo:'volet'}, {id:'b', text:'boîte', fresh:true}, {id:'c', memo:'intacte'}];
+  const sent = JSON.parse(writer().departure('f', notes, new Set(['a', 'c', 'd']), 7, 'a', 'b', 'd', 'a'));
+  assert.deepEqual(sent.known, ['a', 'b', 'd']);
+  assert.deepEqual(sent.annots, [notes[0], {id:'b', text:'boîte'}]);
+});
+
 test('les anciennes marques aux identifiants ambigus gardent leur envoi complet', () => {
   const notes = [{id:1, note:'a'}, {id:'1', note:'b'}];
   const queue = writer();
@@ -980,6 +987,45 @@ test('the annotation pane edits an existing personal note in place', async () =>
   assert.equal(p.list.querySelector('textarea.memo-edit'), null);
   assert.equal(p.list.querySelector('.memo').textContent, 'Pour la discussion');
   p.close();
+});
+
+test('le départ ne rétablit ni une saisie intacte ni une annotation retirée pendant l’édition', () => {
+  const a = {id:'h', page:1, kind:'hl', text:'Passage', note:'Ancienne', memo:'Personnel'};
+  const p = pane([a]);
+  try {
+    p.list.querySelector('.memo.mine').click();
+    const input = p.list.querySelector('textarea.memo-edit');
+    a.memo = 'Revu ailleurs';
+    assert.equal(p.win.annPane.captureDraft(), undefined);
+    assert.equal(a.memo, 'Revu ailleurs');
+    input.value = 'Dernière saisie';
+    p.win.PDF_ANNOTS = [{...a}];
+    assert.equal(p.win.annPane.captureDraft(), undefined);
+    assert.equal(a.memo, 'Revu ailleurs');
+    assert.equal(p.win.PDF_ANNOTS[0].memo, 'Revu ailleurs');
+    assert.equal(p.saves.length, 0);
+  } finally { p.close(); }
+});
+
+test('le départ depuis la bibliothèque laisse la note de l’autre article à son éditeur', async () => {
+  const here = {id:'h', page:1, kind:'hl', text:'Ici', memo:'Notre article'};
+  const other = {...here, memo:'Autre article'};
+  const p = pane([here]);
+  try {
+    p.win.fetch = async () => ({ok:true, json:async () => ({annots:{'autre.pdf':[other]}})});
+    p.win.document.querySelector('#annPane .where').click();
+    [...p.win.document.querySelectorAll('.pdf-menu .mi')].find(el => el.textContent.includes('Toute la bibliothèque')).click();
+    await tick();
+    p.list.querySelector('.art .ttl[title="autre.pdf"]').click();
+    [...p.list.querySelectorAll('.memo.mine')].find(el => el.textContent === other.memo).click();
+    const input = p.list.querySelector('textarea.memo-edit');
+    assert.equal(input.value, 'Autre article');
+    input.value = 'Pas dans cet article';
+    assert.equal(p.win.annPane.captureDraft(), undefined);
+    assert.equal(other.memo, 'Autre article');
+    assert.equal(here.memo, 'Notre article');
+    assert.equal(p.saves.length, 0);
+  } finally { p.close(); }
 });
 
 test('the annotation pane adds a note from the pencil action and Escape cancels', () => {

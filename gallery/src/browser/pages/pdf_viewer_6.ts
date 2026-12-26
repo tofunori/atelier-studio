@@ -30,6 +30,10 @@ let selPage = 1;
 let __reloadPdf: () => void = null;  // posé par main() — rechargement en place après compile LaTeX
 const pdfLife = window.AtelierPdfRuntime.createReaderLifetime(window);
 const readSignal = pdfLife.signal;
+// Premier geste du départ définitif, avant que le volet ne rende ses
+// rangées et les pages leurs zones de texte. Le cache de navigation garde
+// le lecteur et ses champs intacts.
+readSignal.addEventListener("abort", saveDepartingAnnotations, {once: true});
 // Commentaires écrits dans le fichier et repris en cartes (voir « copies
 // corrigées »). Les identifiants sont déjà dans annotationStorage (noView).
 let hasHiddenComments = false;
@@ -2200,14 +2204,14 @@ const annPane = (function(){
   // Pendant l'édition, les rafraîchissements venus d'ailleurs (saveAnnots,
   // chargement de la bibliothèque) sont différés : reconstruire la liste
   // détruirait le champ et la saisie en cours.
-  let editing = null;          // {rel, id, field} de la rangée en édition
+  let editing = null;          // {rel, a, field} de la rangée en édition
   // une zone de texte édite son propre texte (celui qui est sur la page)
   function memoField(a: { kind: string; }){ return a.kind === "note" ? "note" : a.kind === "text" ? "text" : "memo"; }
   function isEditing(a, relX){
-    return !!editing && editing.rel === (relX || rel) && String(editing.id) === String(a.id);
+    return !!editing && editing.rel === (relX || rel) && editing.a === a;
   }
   function startEdit(relX, a, field = memoField(a)){
-    editing = { rel: relX || rel, id: a.id, field };
+    editing = { rel: relX || rel, a, field };
     render();
   }
   function memoEditor(a: {kind:string;[x:string]:string}, relX){
@@ -2216,6 +2220,7 @@ const annPane = (function(){
     ta.className = "memo-edit";
     ta.rows = 1;
     ta.value = a[field] || "";
+    const initial = ta.value;
     ta.placeholder = field === "reply" ? "Répondre à " + agentName(a) + "…" : field === "memo" ? "Note (jamais envoyée au chat)" : field === "text" ? "Texte…" : "Note…";
     ta.setAttribute("aria-label", field === "reply" ? "Réponse" : "Note");
     const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(160, ta.scrollHeight) + "px"; };
@@ -2225,7 +2230,7 @@ const annPane = (function(){
       done = true;
       editing = null;
       if (save && field === "reply") void answerAgent(a, ta.value.trim());
-      else if (save) commitMemo(relX, a, field, ta.value);
+      else if (save && ta.value !== initial) commitMemo(relX, a, field, ta.value);
       render();
       if (kept) rowOf(a.id)?.focus({preventScroll: true});
     };
@@ -2239,7 +2244,14 @@ const annPane = (function(){
       else if (e.key === "Escape") { e.preventDefault(); finish(false, true); }
     };
     // une réponse part sur Entrée, jamais en quittant le champ
-    ta.onblur = () => finish(field !== "reply");
+    ta.onblur = () => { if (!readSignal.aborted) finish(field !== "reply"); };
+    // La relève du store met les objets à jour sur place. Un champ que
+    // l'on n'a pas touché ne doit pas annuler ce qui a changé ailleurs.
+    editing.captureDraft = () => {
+      if (done || ta.value === initial || relX !== rel || field !== memoField(a) ||
+          a.from === "zotero" || isAgentAnnot(a) || !PDF_ANNOTS.includes(a)) return;
+      if (applyMemo(a, field, ta.value)) return String(a.id);
+    };
     requestAnimationFrame(() => {
       fit();
       // Déjà dans le champ (frappe rapide, sélection faite) : ne pas
@@ -2266,7 +2278,7 @@ const annPane = (function(){
     try { await attachPdfChatPayload({type: "atelier-add-to-chat", text: agentReplyMessage(a, words), direct: true}); }
     catch { annotStatus("Réponse gardée ici, mais pas envoyée au chat."); }
   }
-  function commitMemo(relX: string, a, field: string, value: string){
+  function applyMemo(a, field: string, value: string){
     const before = a[field] || "";
     if (field === "memo") {
       if (value.trim()) a.memo = value; else delete a.memo;
@@ -2275,7 +2287,11 @@ const annPane = (function(){
     } else {
       a[field] = value;
     }
-    if ((a[field] || "") === before) return;
+    return (a[field] || "") !== before;
+  }
+  function commitMemo(relX: string, a, field: string, value: string){
+    const before = a[field] || "";
+    if (!applyMemo(a, field, value)) return;
     if (!relX || relX === rel) {
       saveAnnots();
       document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
@@ -2834,6 +2850,7 @@ const annPane = (function(){
   // Garder la position si la personne revient, sans épingler toute la liste.
   let listTop: number | null = null;
   function releaseRows(){
+    editing = null;
     if (window.__texNotes || window.__pdfComments) return;
     if (list.childElementCount && listTop === null) listTop = list.scrollTop;
     list.replaceChildren();
@@ -2962,7 +2979,7 @@ const annPane = (function(){
     if (!on) toggle();
     if (next) showView(next);
   }
-  return { refresh, toggle, step, fromHost, consumed(relX: string|number, id: string){
+  return { refresh, toggle, step, fromHost, captureDraft: () => editing?.captureDraft?.(), consumed(relX: string|number, id: string){
     if(library.value && Array.isArray(library.value[relX])) library.value[relX] = library.value[relX].filter(a => String(a.id) !== id);
     refresh();
   } };
@@ -3279,17 +3296,17 @@ function retryAnnotSaveNow(){
 }
 // Un retour depuis le cache conserve la file normale et son minuteur.
 // Au départ définitif, ne pas attendre une réponse pour envoyer la fin.
-window.addEventListener("pagehide", event => {
-  if (event.persisted) return;
+function saveDepartingAnnotations(){
   if (ANNOT_RETRY_TIMER) { clearTimeout(ANNOT_RETRY_TIMER); ANNOT_RETRY_TIMER = null; }
   if (!ANNOTS_LOADED) return;
-  const draft = annotationEditor?.captureDraft();
-  if (draft === undefined && !ANNOT_WRITER.pending()) return;
+  const drafts = [annotationEditor?.captureDraft(), annPane.captureDraft?.(), textBoxes.captureDraft()]
+    .filter((id): id is string => id !== undefined);
+  if (!drafts.length && !ANNOT_WRITER.pending()) return;
   try {
     void fetch("/pdfannot", {method: "POST", keepalive: true, headers: {"Content-Type": "application/json"},
-      body: ANNOT_WRITER.departure(rel, PDF_ANNOTS, KNOWN_IDS, ++SAVE_SEQ, draft)}).catch(() => {});
+      body: ANNOT_WRITER.departure(rel, PDF_ANNOTS, KNOWN_IDS, ++SAVE_SEQ, ...drafts)}).catch(() => {});
   } catch(e) { /* corps trop gros pour keepalive : rien de plus possible à la fermeture */ }
-});
+}
 // ---- surlignages faits dans Zotero (2026-12-25) -------------------------------
 // Lus dans Zotero (GET /zotero-annots), dessinés sous ceux d'Atelier et listés
 // avec eux. Liste À PART : rien de ce qui enregistre, exporte ou compte
@@ -4442,7 +4459,8 @@ const textBoxes = (function(){
   const PT = window.AtelierPdfTools;
   const KEY = "pdfv_text_style";
   let last = PT ? PT.textStyle(readLast()) : null;
-  let sel = null, editing = false, dirty = false, drag = null, create = null;
+  let sel = null, drag = null, create = null;
+  let editing: {initial: string; styled: boolean} | null = null;
   function readLast(){ try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch(e){ return null; } }
   function remember(st){ last = st; try { localStorage.setItem(KEY, JSON.stringify(st)); } catch(e){} }
   const CHEV = '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
@@ -4534,10 +4552,11 @@ const textBoxes = (function(){
     const el = boxEl(a);
     if (el) { el.classList.remove("on"); el.querySelectorAll(".pdftext-grip").forEach(g => g.remove()); }
   }
+  const boxText = (text: string) => text.replace(/\u00a0/g, " ").replace(/\n+$/, "");
   function startEdit(){
     const el = sel && boxEl(sel);
     if (!el || editing) return;
-    editing = true;
+    editing = {initial: boxText(sel.text || ""), styled: false};
     el.querySelectorAll(".pdftext-grip").forEach(g => g.remove());
     delete el.dataset.empty;
     el.classList.add("editing");
@@ -4551,33 +4570,58 @@ const textBoxes = (function(){
       if (ev.key === "Escape") { ev.preventDefault(); finishEdit(); }
     };
     el.oninput = () => place();
-    el.onblur = () => { if (editing) finishEdit(); };
+    el.onblur = () => { if (!readSignal.aborted) finishEdit(); };
+  }
+  function takeEdit(a, el: HTMLElement | null){
+    const {initial, styled} = editing;
+    editing = null;
+    const text = el ? boxText(el.innerText) : a.text || "";
+    if (el) { el.onblur = null; el.contentEditable = "false"; el.classList.remove("editing"); }
+    if (!text.trim()) return "empty";
+    if (!a.fresh && text === initial && !styled) return "same";
+    if (a.fresh || text !== initial) a.text = text;
+    delete a.fresh;
+    return "changed";
   }
   /** Fin d'édition : vide, la boîte est abandonnée ; sinon texte et taille
    *  réelle (lue par le MCP et l'iPhone) sont enregistrés. */
   function finishEdit(){
     if (!sel || !editing) return;
-    const a = sel, el = boxEl(a);
-    editing = false;
-    const text = el ? el.innerText.replace(/ /g, " ").replace(/\n+$/, "") : a.text || "";
-    if (el) { el.onblur = null; el.contentEditable = "false"; el.classList.remove("editing"); }
-    if (!text.trim()) { sel = null; fmt.hidden = true; closeMenu(); void removeAnnot(a); return; }
-    const changed = text !== a.text || a.fresh || dirty;
-    a.text = text; delete a.fresh; dirty = false;
-    if (changed) commit(a); else redraw(a);
+    const a = sel, change = takeEdit(a, boxEl(a));
+    if (change === "empty") { sel = null; fmt.hidden = true; closeMenu(); void removeAnnot(a); return; }
+    if (change === "changed") commit(a); else redraw(a);
   }
-  function commit(a){
+  // Lors du retrait de l'iframe il n'y a pas toujours de blur. La boîte
+  // suit la même règle qu'à la fin d'édition, sans relancer le dessin.
+  function captureDraft(): string | undefined {
+    const a = sel;
+    if (!a || !editing || a.kind !== "text" || a.from === "zotero" || isAgentAnnot(a) || !PDF_ANNOTS.includes(a)) return;
+    const el = boxEl(a);
+    if (!el?.classList.contains("editing")) return;
+    const change = takeEdit(a, el);
+    if (change === "same") return;
+    if (change === "empty") {
+      PDF_ANNOTS = PDF_ANNOTS.filter(item => item !== a);
+      if (!KNOWN_IDS.has(String(a.id)) && !ANNOT_WRITER.pending()) return;
+    } else measure(a);
+    return String(a.id);
+  }
+  function measure(a){
     const el = boxEl(a), pg = pageOf(a);
     if (el && pg) {
       const pr = pg.getBoundingClientRect(), r = el.getBoundingClientRect();
+      if (!pr.height || !r.height) return;   // iframe déjà masquée
       const rc = a.rects[0];
       a.rects = [[rc[0], rc[1], rc[2], Math.round(r.height / pr.height * 10000) / 10000]];
     }
+  }
+  function commit(a){
+    measure(a);
     saveAnnots();
     redraw(a);
   }
   function remove(a){
-    if (sel && String(sel.id) === String(a.id)) { sel = null; editing = false; fmt.hidden = true; closeMenu(); }
+    if (sel && String(sel.id) === String(a.id)) { sel = null; editing = null; fmt.hidden = true; closeMenu(); }
     void removeAnnot(a);
   }
   function onDown(e: MouseEvent, a){
@@ -4710,7 +4754,7 @@ const textBoxes = (function(){
     Object.assign(a, PT.textStyle({...PT.textStyle(a), ...patch}));
     remember(PT.textStyle(a));
     paint();
-    if (editing) { const el = boxEl(a); if (el) applyStyle(el, PT.textStyle(a)); dirty = true; place(); }
+    if (editing) { const el = boxEl(a); if (el) applyStyle(el, PT.textStyle(a)); editing.styled = true; place(); }
     else commit(a);
   }
   // les clics dans la barre gardent le curseur dans le texte en cours d'édition
@@ -4734,7 +4778,7 @@ const textBoxes = (function(){
   });
   window.addEventListener("scroll", () => { if (sel) place(); }, {passive: true});
   window.addEventListener("resize", () => { if (sel) place(); });
-  return {draw, select, deselect, isEditing: () => editing};
+  return {draw, select, deselect, isEditing: () => !!editing, captureDraft};
 })();
 // ---- export Markdown ---------------------------------------------------------
 function copyAnnotationsMarkdown(){
