@@ -10,7 +10,7 @@ import { FigureGalleryBar } from "../FigureGalleryBar";
 import { PictureButton } from "../Pictures";
 import { MdLinkContext, MdThreadContext } from "./mdThread";
 import { useStreamingHighlight } from "./useStreamingHighlight";
-import { remarkStreamingTable } from "./streamingTable";
+import { remarkStreamingBlocks } from "./streamingBlocks";
 // `lib/core` + enregistrement EXPLICITE, jamais `lib/common` : common tire
 // 36 langages (375 Ko de source, 13 % de l'entrée) pour la quinzaine
 // réellement écrite ici — l'entrée crevait son budget de 950 Ko. La liste
@@ -688,7 +688,7 @@ function MarkdownBlocks({ text, streaming, animateWords = true, components, rema
   const formulas = streaming && components === MD_COMPONENTS_STREAMING
     ? streamingMath(remarkPlugins, rehypePlugins) : null;
   const plain = streaming && components === MD_COMPONENTS_STREAMING && usesDefaultMarkdown(remarkPlugins, rehypePlugins);
-  const tablePlugins = useMemo(() => [...remarkPlugins, remarkStreamingTable], [remarkPlugins]);
+  const tailRemarkPlugins = useMemo(() => [...remarkPlugins, remarkStreamingBlocks], [remarkPlugins]);
   return (
     <>
       {blocks.map((block, index) => {
@@ -703,7 +703,7 @@ function MarkdownBlocks({ text, streaming, animateWords = true, components, rema
             text={content}
             components={components}
             formulas={formulas}
-            remarkPlugins={plain && isLast && block.startsWith("|") ? tablePlugins : remarkPlugins}
+            remarkPlugins={plain && isLast ? tailRemarkPlugins : remarkPlugins}
             rehypePlugins={fade && isLast ? tailRehypePlugins : rehypePlugins}
           />
         );
