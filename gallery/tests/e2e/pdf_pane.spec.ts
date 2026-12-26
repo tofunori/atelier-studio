@@ -303,8 +303,12 @@ test('dans un long PDF, les vignettes ne se dessinent que près de la vue et ren
 
 test('au clavier : le bouton ouvre le volet et le lui donne, les flèches changent d’onglet, Échap le referme et rend la page', async ({page}) => {
   const reader = await open(page, 600), {frame} = reader, pane = frame.locator('#annPane'), button = frame.locator('#paneBtn'), tab = (view: string) => pane.locator(`.tab[data-v="${view}"]`);
+  // La comparaison porte sur l'ouverture du volet, une fois la barre composée.
+  await reader.run(async () => { await document.fonts.ready; });
+  await expect(button).toBeVisible();
   const spot = await button.boundingBox();
   await button.focus();
+  await expect(button).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(tab('ann')).toBeFocused();
   await expect(button).toHaveAttribute('aria-expanded', 'true');
@@ -315,12 +319,14 @@ test('au clavier : le bouton ouvre le volet et le lui donne, les flèches change
   await expect(pane.locator('.tab[tabindex="0"]')).toHaveCount(1);
   await expect(pane.getByRole('tabpanel', {name: 'Pages'})).toBeVisible();
   // la touche suivante sort des onglets : la croix, puis la page lue
-  await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(pane.locator('.pclose')).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(pane.locator('.th[aria-current]')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(pane).toBeHidden();
   await expect(button).toHaveAttribute('aria-expanded', 'false');
-  expect(await reader.run(() => document.activeElement === document.body)).toBe(true);
+  await expect.poll(() => reader.run(() => document.activeElement === document.body)).toBe(true);
   // la croix aussi rend le bouton
   await press(reader);
   await pane.locator('.pclose').click();
