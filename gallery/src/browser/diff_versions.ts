@@ -2433,7 +2433,11 @@ const createDiffVersions = function(opts){
   // doivent suspendre leur rechargement-disque automatique pendant ce temps
   return { push, compareExternal, isEquivalent: equivalent, isShown: () => shown, isBusy: () => !!tt || reviewBusy,
     showPassage: (rank: number) => { if(shown) gotoChange(rank, true); },
-    documentText: () => getCm() ? liveText() : null };
+    documentText: () => {
+      const cm = getCm();
+      if(!cm) return null;
+      return tt ? tt.realText : cm.pendingValue?.() ?? cm.getValue();
+    } };
 };
 window.DiffVersions = createDiffVersions;
 export type DiffVersionsApi = typeof createDiffVersions;

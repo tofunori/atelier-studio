@@ -180,6 +180,59 @@ for (const [asset, file, phase] of [
   });
 }
 
+for (const [asset, file] of [
+  ['latex_studio.html', 'main.tex'],
+  ['code_editor.html', 'sample.py'],
+  ['md_viewer.html', 'note.md'],
+] as const) {
+  test(`${asset}: un brouillon arrivé pendant un glisser survit à la réouverture`, async ({page}) => {
+    const initial = 'Alpha', restored = 'AlphaB';
+    await withProject({[file]: initial}, async ({root, port, url}) => {
+      const target = path.join(root, file);
+      const created = await fetch(`http://127.0.0.1:${port}/draft`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path: target, text: restored, base: initial, revision: ''}),
+      });
+      expect(created.ok).toBe(true);
+      // Seule la première lecture du brouillon tarde. Le fichier est déjà
+      // visible et l'auteur commence à y sélectionner un mot.
+      let release!: () => void;
+      const held = new Promise<void>(go => { release = go; });
+      await page.route(u => u.pathname === '/draft' && u.searchParams.has('path'), async route => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({response});
+      }, {times: 1});
+      const edit = async () => { if (asset === 'md_viewer.html') await page.locator('#mEdit').click(); };
+      try {
+        await page.goto(url(asset, file, '&engine=cm6'));
+        await edit();
+        await expect.poll(() => buffer(page)).toBe(initial);
+        const line = (await page.locator('.cm-line').first().boundingBox())!;
+        await page.mouse.move(line.x + 5, line.y + line.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(line.x + 28, line.y + line.height / 2);
+        expect(await page.evaluate(() => cm.isSelecting())).toBe(true);
+        const written = draftWritten(page, initial);
+        release();
+        expect((await written).ok()).toBe(true);
+        // CM6 diffère l'affichage jusqu'au relâchement. L'ancien texte
+        // affiché ne doit jamais remplacer le brouillon sur le serveur.
+        expect(await buffer(page)).toBe(initial);
+        expect((await serverDraft(port, target))?.text).toBe(restored);
+      } finally {
+        release();
+        await page.mouse.up();
+      }
+      await expect.poll(() => buffer(page)).toBe(restored);
+      await page.reload();
+      await edit();
+      await expect.poll(() => buffer(page)).toBe(restored);
+      expect(readFileSync(target, 'utf8')).toBe(initial);
+    });
+  });
+}
+
 for (const [asset, file, interrupted] of [
   ['latex_studio.html', 'main.tex', false],
   ['code_editor.html', 'sample.py', false],
