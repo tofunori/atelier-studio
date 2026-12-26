@@ -3,7 +3,7 @@ import { makeThread } from "../test/fixtures";
 import type { AgentEvent, Thread } from "./ws";
 import type { ThreadEvents } from "./threadEventStore";
 import type { QueuedTurn } from "./chatDraftStore";
-import { createThreadActions, type ThreadActionsContext } from "./threadActions";
+import { createDeletePauses, createThreadActions, type ThreadActionsContext } from "./threadActions";
 
 const refuseOffline = () => vi.fn((): false => false);
 
@@ -80,6 +80,37 @@ describe("fils créés côté serveur", () => {
     expect(sent[0]).toMatchObject({ type: "qaPromote", qaId: "qa-1", title: "Question", projectRoot: "/autre" });
     vi.advanceTimersByTime(500);
     expect(ctx.setActiveId).not.toHaveBeenCalled();
+  });
+});
+
+describe("pauses de suppression après une coupure", () => {
+  const key = "atelier-studio.unconfirmed-deletions:v1";
+  afterEach(() => { localStorage.removeItem(key); });
+
+  it("sépare les fils et conserve le projet pour la récupération après relance", () => {
+    const pauses = createDeletePauses();
+    pauses.pause("a", "/projet");
+    pauses.pause("b", "");
+    pauses.pause("c", "/ailleurs");
+    const restored = createDeletePauses();
+    expect(restored.has("a")).toBe(true);
+    const missing = [];
+    for (const [id, root] of restored.missing(new Set(["b"]))) {
+      missing.push([id, root]);
+      restored.clear(id);
+    }
+    expect(missing).toEqual([["a", "/projet"], ["c", "/ailleurs"]]);
+    expect([...createDeletePauses().missing(new Set())]).toEqual([["b", ""]]);
+    expect(restored.clear("b")).toBe(true);
+    expect(restored.clear("b")).toBe(false);
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("ignore les entrées illisibles sans mélanger les projets", () => {
+    localStorage.setItem(key, "incomplet");
+    expect([...createDeletePauses().missing(new Set())]).toEqual([]);
+    localStorage.setItem(key, JSON.stringify([null, [], ["", "x"], ["a", 42], ["b", "/projet"]]));
+    expect([...createDeletePauses().missing(new Set())]).toEqual([["b", "/projet"]]);
   });
 });
 

@@ -30,7 +30,7 @@ import {
   notice, openNewChat, openThread, parsed, push, pushEvent, relaunch, selectThread, sent, serverMeta, settle, sidebar, type, waiting,
 } from "./test/appHarness";
 import { PROJECT_ROOT, events, makeCapabilities, makeProviderInfo, makeThread } from "./test/fixtures";
-import { flushMicrotasks } from "./test/fixtures/sidecar";
+import { FakeWS, flushMicrotasks } from "./test/fixtures/sidecar";
 
 installAppHarness(() => {
   confirmMock.mockClear();
@@ -349,6 +349,81 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     await push(next, { type: "threads", threads: [THREAD_B] });
     expect(composer().value).toBe("texte après la coupure");
     expect(sent(next, "send")).toEqual([]);
+  });
+
+  it.each(["coupure", "refus de la socket"])("une suppression incertaine protège la saisie au repos après %s", async (incident) => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await askToDelete(THREAD_A.title);
+    await cut(sock);
+    const next = await comeBack();
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    if (incident === "coupure") await cut(next);
+    else vi.spyOn(next, "send").mockImplementationOnce(() => { throw new Error("socket fermée"); });
+    await type("texte récent");
+    expect(waiting()).toEqual([]);
+    expect(composer().value).toBe("texte récent");
+    if (incident !== "coupure") await cut(next);
+    const last = await comeBack([THREAD_B]);
+    expect(composer().value).toBe("texte récent");
+    expect(sent(last, "send")).toEqual([]);
+    expect(sent(last, "deleteThread")).toEqual([]);
+  });
+
+  it("ne relance pas la file incertaine au redémarrage et autorise un nouvel envoi explicite", async () => {
+    keepQueued(THREAD_A.id, [{ prompt: "reste en pause" }]);
+    const { sock, utils } = await mountApp();
+    await openThread(sock, THREAD_A, [{ ...THREAD_A, status: "running" }, THREAD_B]);
+    await askToDelete(THREAD_A.title);
+    await cut(sock);
+    const next = await comeBack();
+    expect(sent(next, "send")).toEqual([]);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    const { sock: restarted } = await relaunch(utils);
+    expect(sent(restarted, "deleteThread")).toEqual([]);
+    expect(sent(restarted, "send")).toEqual([]);
+    await selectThread(THREAD_A.title);
+    expect(waiting()).toEqual(["reste en pause"]);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    await type("reprise explicite");
+    expect(sent(restarted, "send").map((m) => m.prompt)).toEqual(["reprise explicite"]);
+    expect(notice()).not.toBe(t("app.delete-unconfirmed"));
+    await pushEvent(restarted, THREAD_A.id, { kind: "done", ok: true, result: "" });
+    expect(sent(restarted, "send").map((m) => m.prompt)).toEqual(["reprise explicite", "reste en pause"]);
+  });
+
+  it("rend la saisie au bon projet si la suppression aboutit pendant une fermeture complète", async () => {
+    const { sock, utils } = await mountApp();
+    await openThread(sock);
+    await askToDelete(THREAD_A.title);
+    await cut(sock);
+    await comeBack();
+    fireEvent.change(composer(), { target: { value: "tapé après l’avis" } });
+    const { sock: restarted } = await relaunch(utils, [THREAD_B]);
+    await openNewChat();
+    expect(composer().value).toBe("tapé après l’avis");
+    expect(sent(restarted, "send")).toEqual([]);
+    expect(sent(restarted, "deleteThread")).toEqual([]);
+  });
+
+  it("réconcilie une suppression même si le catalogue est inchangé sur la nouvelle connexion", async () => {
+    const { sock } = await mountApp();
+    const list = { type: "threads", threads: [THREAD_A, THREAD_B], threadsEpoch: "A", threadsRevision: 17 };
+    await push(sock, list);
+    await selectThread(THREAD_A.title);
+    await askToDelete(THREAD_A.title);
+    expect(composer().disabled).toBe(true);
+    await cut(sock);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); await flushMicrotasks(10); });
+    const next = FakeWS.last();
+    await act(async () => { next.open(); await vi.advanceTimersByTimeAsync(0); await flushMicrotasks(10); });
+    await push(next, { ...list, threadsRevision: 16, threads: [THREAD_B] });
+    expect(composer().disabled).toBe(true);
+    await push(next, list);
+    expect(composer().disabled).toBe(false);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    expect(sent(next, "send")).toEqual([]);
+    expect(sent(next, "deleteThread")).toEqual([]);
   });
 
   it("un envoi occupé ou inconnu ne recrée pas le fil après suppression et relance", async () => {

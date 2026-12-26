@@ -30,6 +30,45 @@ export function loadPendingDeletes(): Map<string, WebSocket | null> {
   return pending;
 }
 
+// Une coupure peut laisser le fil visible alors que le retrait demandé sur
+// l'ancienne connexion va encore aboutir. La pause survit au redémarrage,
+// indépendamment des pauses de la file liées aux refus et retours en arrière.
+// Pas de texte ici. Le projet sert à rendre la saisie récente au bon accueil.
+const PAUSED_KEY = "atelier-studio.unconfirmed-deletions:v1";
+export function createDeletePauses() {
+  const roots = new Map<string, string>();
+  try {
+    const entries: unknown = JSON.parse(localStorage.getItem(PAUSED_KEY) ?? "[]");
+    if (Array.isArray(entries)) for (const entry of entries) {
+      if (Array.isArray(entry) && typeof entry[0] === "string" && entry[0] && typeof entry[1] === "string") {
+        roots.set(entry[0], entry[1]);
+      }
+    }
+  } catch { /* Stockage indisponible ou état corrompu. */ }
+  function persist() {
+    try {
+      if (roots.size) localStorage.setItem(PAUSED_KEY, JSON.stringify([...roots]));
+      else localStorage.removeItem(PAUSED_KEY);
+    } catch { /* La pause reste effective dans la fenêtre. */ }
+  }
+  return {
+    has: (id: string) => roots.has(id),
+    pause(id: string, projectRoot: string) {
+      if (roots.get(id) === projectRoot) return;
+      roots.set(id, projectRoot);
+      persist();
+    },
+    clear(id: string) {
+      if (!roots.delete(id)) return false;
+      persist();
+      return true;
+    },
+    *missing(ids: ReadonlySet<string>) {
+      for (const entry of roots) if (!ids.has(entry[0])) yield entry;
+    },
+  };
+}
+
 /** Édition renvoyée : le revert part d'abord, le nouveau texte suit à sa confirmation. */
 export type PendingResend = {
   threadId: string;

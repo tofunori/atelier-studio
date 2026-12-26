@@ -187,7 +187,7 @@ import {
 } from "./lib/composerAttachments";
 import type { NotebookFigureToChat } from "./components/notebook/figureMarks";
 import {
-  type PendingResend, type PendingRevert, type TurnSettings, createThreadActions, loadPendingDeletes,
+  type PendingResend, type PendingRevert, type TurnSettings, createThreadActions, createDeletePauses, loadPendingDeletes,
 } from "./lib/threadActions";
 import type { ForkThreadPayload } from "./lib/forkThread";
 import { copyThreadSelection } from "./lib/quickAskModel";
@@ -294,6 +294,7 @@ export default function App() {
   const historyCursorsRef = useRef(new Map<string, HistoryCursor>());
   const threadsSnapshotRef = useRef<{ epoch: string; revision: number } | null>(null);
   const [pendingThreadDeletes] = useState(loadPendingDeletes);
+  const [deletePauses] = useState(createDeletePauses);
   const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set(pendingThreadDeletes.keys()));
   const allThreadsRef = useRef<Thread[]>([]);
   // threads locaux (pas encore connus du sidecar) — nouveaux chats vides. Ceux
@@ -383,7 +384,7 @@ export default function App() {
   // Files retenues après un refus ou un retour en arrière : la suite n'a pas de
   // sens sans le message rendu, ou répondait à ce qui vient d'être retiré. Le
   // prochain envoi de la conversation les libère.
-  const heldQueues = useRef(new Map<string, "refused" | "reverted" | "deleting">());
+  const heldQueues = useRef(new Map<string, "refused" | "reverted">());
   const [queueReleases, setQueueReleases] = useState(0);
   // Branches que le serveur n'a pas encore : la demande qui les fait naître.
   const branchRequests = useRef(new Map<string, ForkThreadPayload>());
@@ -410,6 +411,15 @@ export default function App() {
   const [annotation, setAnnotation] = useState<string | null>(null);
   const [injectText, setInjectText] = useState<string | null>(null);
   const [appBanner, setAppBanner] = useState<AppBanner | null>(null);
+  function showDeletePause(threadId: string) {
+    setAppBanner({ requestType: "deletePause", threadId, text: t("app.delete-unconfirmed"), closable: true });
+    return false;
+  }
+  function clearDeletePause(id: string) {
+    if (deletePauses.clear(id)) {
+      setAppBanner((b) => b?.requestType === "deletePause" && b.threadId === id ? null : b);
+    }
+  }
   // Rembobinage suspendu par le serveur : fichiers du tour modifiés depuis sa
   // fin (`modified`) ou état de fin inconnu (`unknown`). Rien n'a bougé.
   const [revertQuestion, setRevertQuestion] = useState<{ threadId: string; reason: string; paths: string[] } | null>(null);
@@ -422,7 +432,7 @@ export default function App() {
     confirmTaken, resendLost, stopResending, forgetOutgoing, awaiting,
   } = useDeliveryReceipts(ws, setAppBanner, {
     canResend: () => resendReadyRef.current !== null && resendReadyRef.current === ws.current,
-    deleting: (id) => pendingThreadDeletes.has(id),
+    deleting: (id) => pendingThreadDeletes.has(id) || deletePauses.has(id),
     onRefused: onSendRefused,
     onResent: ({ threadId, turn }) => {
       lastSentRef.current[threadId] = turn.id;
@@ -762,6 +772,9 @@ export default function App() {
   openedAgentRef.current = openedAgent;
   const previousAtelierTab = useRef("gallery");
   const [activeId, setActiveId] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeId && deletePauses.has(activeId)) showDeletePause(activeId);
+  }, [activeId, deletePauses]);
   activeIdRef.current = activeId;
   const homeEvents = useHomeThreadEvents(eventStore, activeId == null);
   const closeAgentInAtelier = () => {
@@ -1616,12 +1629,16 @@ export default function App() {
         }
       }
       if (msg.type === "threads") {
-        if (listedSocketRef.current !== ws.current) onFirstThreadList(msg.threads);
+        const firstList = listedSocketRef.current !== ws.current;
         if (typeof msg.threadsEpoch === "string" && typeof msg.threadsRevision === "number") {
           const previous = threadsSnapshotRef.current;
-          if (previous && previous.epoch === msg.threadsEpoch && msg.threadsRevision <= previous.revision) return;
+          // Une révision identique sur une nouvelle connexion confirme le
+          // catalogue actuel. Une liste plus ancienne ne doit libérer aucune file.
+          if (previous && previous.epoch === msg.threadsEpoch &&
+            (msg.threadsRevision < previous.revision || (!firstList && msg.threadsRevision === previous.revision))) return;
           threadsSnapshotRef.current = { epoch: msg.threadsEpoch, revision: msg.threadsRevision };
         }
+        if (firstList) onFirstThreadList(msg.threads);
         // Un tour connu par la liste seule s'arrête avec elle : il finissait
         // quand l'app s'est ouverte, et sa fin est passée avant nous.
         settleRuns((msg.threads as Thread[])
@@ -1637,12 +1654,9 @@ export default function App() {
         threadActions.reconcileDeletes(prevThreads, acknowledgedIds);
         // A command accepted on the old socket can finish after reconnect.
         // Keep text entered since the warning in the same project's composer.
-        for (const [id, reason] of heldQueues.current) {
-          if (reason !== "deleting" || acknowledgedIds.has(id)) continue;
-          const previous = prevThreads.find((thread) => thread.id === id);
-          if (!previous) continue;
-          const key = composerDraftKey(id, previous.projectRoot);
-          giveBack(composerDraftKey(null, previous.projectRoot), {
+        for (const [id, root] of deletePauses.missing(acknowledgedIds)) {
+          const key = composerDraftKey(id, root);
+          giveBack(composerDraftKey(null, root), {
             prompt: getComposerPrompt(key), attachments: composerDrafts[key]?.attachments ?? [],
           });
           threadActions.forgetDeletedThread(id);
@@ -3156,7 +3170,7 @@ export default function App() {
    *  identifiant inconnu, le serveur remplirait seul ce qui manque
    *  (provider→claude, projectRoot→"") et perdrait l'agent et le projet. */
   function publishThread(thread: Thread): boolean {
-    if (pendingThreadDeletes.has(thread.id)) return false;
+    if (pendingThreadDeletes.has(thread.id) || deletePauses.has(thread.id)) return false;
     const sock = ws.current;
     if (sock?.readyState !== 1) return false;
     const {
@@ -3305,8 +3319,9 @@ export default function App() {
   /** Met un message sur la connexion : le SEUL chemin, pour ce qui vient d'être
    *  tapé comme pour ce qui sort de la file. `false` : rien n'est parti et rien
    *  n'a changé à l'écran. */
-  function sendTurn(source: Thread, asked: QueuedTurn, mode: "steer" | "queue"): boolean {
-    if (pendingThreadDeletes.has(source.id)) return false;
+  function sendTurn(source: Thread, asked: QueuedTurn, mode: "steer" | "queue", explicit = false): boolean {
+    if (pendingThreadDeletes.has(source.id) || (deletePauses.has(source.id)
+      && (!explicit || listedSocketRef.current !== ws.current))) return false;
     const sock = ws.current;
     if (sock?.readyState !== 1) return false;
     const turn = withLivingAgent(asked);
@@ -3345,6 +3360,7 @@ export default function App() {
       kb: kbTrace(source),
     });
     if (!sendPrompt(sock, payload)) return false;
+    clearDeletePause(source.id);
     heldQueues.current.delete(source.id);
     if (handoff) {
       publishedOn.set(target.id, sock);
@@ -3579,10 +3595,10 @@ export default function App() {
       return true;
     };
     const activeThread = allThreadsRef.current.find((entry) => entry.id === activeId);
-    if (activeId && heldQueues.current.get(activeId) === "deleting"
-      && (workingSinceRef.current[activeId] != null || activeThread?.status === "running")) {
-      setAppBanner({ threadId: activeId, text: t("app.delete-unconfirmed"), closable: true });
-      return false;
+    if (activeId && deletePauses.has(activeId) && (ws.current?.readyState !== 1
+      || listedSocketRef.current !== ws.current || !activeThread
+      || workingSinceRef.current[activeId] != null || activeThread.status === "running")) {
+      return showDeletePause(activeId);
     }
     const threadRoot = activeThread ? activeThread.projectRoot : (activeProject ?? "");
     const nativeCommand = parseNativeSlashCommand(prompt);
@@ -3670,7 +3686,10 @@ export default function App() {
     const thread: Thread = activeThread ?? (activeId
       ? { id: activeId, projectRoot: threadRoot, provider, title: "", sessionId: null, status: "idle", updatedAt: "" }
       : startThread({ projectRoot: threadRoot, provider, title: provisionalTitle(turn) }));
-    if (!sendTurn(thread, turn, mode)) {
+    if (!sendTurn(thread, turn, mode, true)) {
+      // La socket peut refuser l'envoi après le contrôle. Ne jamais mettre
+      // le nouveau texte dans une file susceptible d'être supprimée.
+      if (deletePauses.has(thread.id)) return showDeletePause(thread.id);
       // Pas de connexion : le message attend dans « À suivre », gardé sur le
       // disque, et part tout seul au retour du serveur.
       enqueueTurn(`thread:${thread.id}`, running && mode === "steer" ? { ...turn, steer: true } : turn);
@@ -3798,7 +3817,7 @@ export default function App() {
    *  change (il sera publié entier) : ailleurs le réglage serait perdu. */
   function patchThread(id: string, patch: Partial<Pick<Thread, "kbSourceIds" | "kbFullContent" | "consigne" | "kernelEnabled">>): boolean {
     const known = allThreadsRef.current.find((thread) => thread.id === id);
-    if (!known || pendingThreadDeletes.has(id)) return false;
+    if (!known || pendingThreadDeletes.has(id) || deletePauses.has(id)) return false;
     const online = ws.current?.readyState === 1;
     if (!online && threadsRef.current.some((thread) => thread.id === id)) return refuseOffline();
     const apply = (list: Thread[]) => list.map((thread) => (thread.id === id ? { ...thread, ...patch } : thread));
@@ -3877,7 +3896,7 @@ export default function App() {
       if (!key.startsWith("thread:") || !draft.queuedTurns.length) continue;
       const threadId = key.slice("thread:".length);
       const thread = threadsById.get(threadId);
-      if (!thread || pendingThreadDeletes.has(threadId) || heldQueues.current.has(threadId) || awaiting(threadId, true)) continue;
+      if (!thread || pendingThreadDeletes.has(threadId) || deletePauses.has(threadId) || heldQueues.current.has(threadId) || awaiting(threadId, true)) continue;
       const running = thread.status === "running" || workingSince[threadId] != null;
       const next = running
         ? draft.queuedTurns.find((turn) => turn.steer && turn.provider === thread.provider)
@@ -3895,7 +3914,7 @@ export default function App() {
         : sendTurn(thread, next, running ? "steer" : "queue");
       if (left) removeQueuedTurn(key, next.id);
     }
-  }, [threadsById, composerDrafts, deliveryStates, listedSocket, queueReleases, removeQueuedTurn, workingSince, wsReady, deletingIds]);
+  }, [threadsById, composerDrafts, deliveryStates, listedSocket, queueReleases, removeQueuedTurn, workingSince, wsReady, deletingIds, deletePauses]);
   useEffect(() => {
     if (!wsReady) return;
     const send = () => { requestGlobalRead("getUsage"); };
@@ -4080,8 +4099,8 @@ export default function App() {
       // The old socket might still be draining its commands. Require an
       // explicit user action before sending anything else to this chat.
       stopResending(id);
-      heldQueues.current.set(id, "deleting");
-      setAppBanner({ threadId: id, text: t("app.delete-unconfirmed"), closable: true });
+      deletePauses.pause(id, threadsRef.current.find((thread) => thread.id === id)?.projectRoot ?? "");
+      showDeletePause(id);
     },
     stopLater: (id) => {
       pendingStops.current.set(id, liveTurns.current[id]);
@@ -4093,6 +4112,7 @@ export default function App() {
       publishedOn.delete(id);
       pendingStops.current.delete(id);
       heldQueues.current.delete(id);
+      clearDeletePause(id);
       branchRequests.current.delete(id);
       staleUsage.current.delete(id);
     },
@@ -4726,7 +4746,7 @@ export default function App() {
           queuedTurns={activeComposerDraft.queuedTurns}
           canSteerQueued={(queued) => {
             const thread = activeThreadEntry;
-            if (!wsReady || !thread) return false;
+            if (!wsReady || !thread || pendingThreadDeletes.has(thread.id)) return false;
             const running = thread.status === "running" || workingSince[thread.id] != null;
             const waits = threadCommand(thread, queued.provider, queued.prompt)?.waits ?? queued.provider !== thread.provider;
             return !running || !waits;
@@ -4738,7 +4758,7 @@ export default function App() {
             const thread = allThreadsRef.current.find((entry) => entry.id === activeId);
             if (!thread) return;
             const command = threadCommand(thread, queued.provider, queued.prompt);
-            if (command ? command.run() : sendTurn(thread, queued, "steer")) removeQueuedTurn(activeComposerKey, queuedId);
+            if (command ? command.run() : sendTurn(thread, queued, "steer", true)) removeQueuedTurn(activeComposerKey, queuedId);
             else refuseOffline();
           }}
           onEditQueued={(queuedId) => {
