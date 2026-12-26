@@ -222,7 +222,7 @@ const studioCore = typeof AtelierStudioCore === "undefined" ? null : AtelierStud
 const drafts = studioCore ? studioCore.createDraftKeeper({
   path,
   getText: () => editor ? editor.getMarkdown() : "",
-  onFailure: (message) => setState("dirty err", message),
+  onFailure: (message) => setState(dirty ? "dirty err" : "err", message),
   getBase: () => ({text: baseText, mtime: diskMtime, revision: diskRevision}),
   isDirty: () => dirty,
   save: () => save(),
@@ -387,7 +387,11 @@ async function loadDocument(){
     loading = false;
     setState("", "");
     loadState.hidden = true;
+    const openedAt = localRevision;
     const restored = await drafts.restore((draft) => {
+      // Une frappe déjà enregistrée, ou un rechargement depuis le disque,
+      // laisse un tampon propre mais invalide la base lue à l'ouverture.
+      if(draft && localRevision !== openedAt) return "deferred";
       // Les anciens brouillons incluaient parfois le BOM ou les CRLF.
       const normalized = draft && {
         ...draft,
@@ -501,6 +505,7 @@ async function pollDocument(){
          (diskRevision !== undefined && typeof full.revision !== "string")) return;
       loading = true;
       editor.setMarkdown(readBase(full), false);
+      localRevision += 1;
       if(selectionActions) selectionActions.refresh();
       loading = false; countWords();
       setState("", "Rechargé depuis le disque à " + savedAt());

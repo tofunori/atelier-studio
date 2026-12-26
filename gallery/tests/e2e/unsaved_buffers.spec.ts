@@ -296,6 +296,8 @@ for (const [asset, file, interrupted] of [
           await page.locator('.toastui-editor-ww-container .ProseMirror').click();
           await page.keyboard.press('ControlOrMeta+End');
           await page.keyboard.type('X');
+          await expect.poll(text).toBe(initial + 'X');
+          await expect(page.locator('#state')).toHaveClass(/dirty/);
         } else await typeAtEnd(page, 'X');
         await page.keyboard.press(SAVE);
         await expect.poll(() => readFileSync(target, 'utf8')).toBe(disk + 'X');
@@ -318,6 +320,7 @@ for (const [asset, file, interrupted] of [
       expect(readFileSync(target, 'utf8')).toBe(disk + 'X');
       if (interrupted) await expect(page.locator('#state')).toContainText(/conflit/i);
       else {
+        if (rich) await expect(page.locator('#state')).toContainText(/brouillon non enregistré.*restauré/i);
         const saved = page.waitForResponse(r => r.url().endsWith('/codesave'));
         await page.keyboard.press(SAVE);
         expect((await saved).ok()).toBe(true);
@@ -327,6 +330,44 @@ for (const [asset, file, interrupted] of [
     });
   });
 }
+
+test('md_studio.html: un brouillon retardé ne remplace pas une frappe déjà enregistrée', async ({page}) => {
+  const initial = 'Alpha', older = 'Brouillon antérieur';
+  await withProject({'note.md': initial}, async ({root, port, url}) => {
+    const target = path.join(root, 'note.md');
+    const created = await fetch(`http://127.0.0.1:${port}/draft`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: target, text: older, base: initial, revision: ''}),
+    });
+    expect(created.ok).toBe(true);
+    const text = () => page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown());
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(u => u.pathname === '/draft' && u.searchParams.has('path'), async route => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({response});
+    }, {times: 1});
+    try {
+      await page.goto(url('md_studio.html', 'note.md'));
+      await expect.poll(text).toBe(initial);
+      await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.type('X');
+      await expect.poll(text).toBe(initial + 'X');
+      await expect(page.locator('#state')).toHaveClass(/dirty/);
+      await page.keyboard.press(SAVE);
+      await expect(page.locator('#state')).toContainText('Enregistré à');
+      expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+    } finally { release(); }
+    await expect(page.locator('#state')).toContainText(/conflit|restauré/i);
+    expect(await text()).toBe(initial + 'X');
+    await expect(page.locator('#state')).toContainText(/conflit.*fichier reste inchangé/i);
+    await expect(page.locator('#state')).not.toHaveClass(/dirty/);
+    expect((await serverDraft(port, target))?.text).toBe(older);
+    expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+  });
+});
 
 test('md_studio.html: Annuler garde le fichier chargé et les changements reçus du disque', async ({page}) => {
   const initial = 'Alpha\n\nBeta', external = 'Alpha\n\nCharlie';

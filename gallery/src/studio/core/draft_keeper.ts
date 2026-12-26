@@ -114,6 +114,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
 
   const report = (status?: number): DraftReply => {
     const message = status === 413 ? "Brouillon trop volumineux (HTTP 413). Enregistre le fichier avant de fermer."
+      : status === 409 && !options.isDirty() ? "Brouillon en conflit avec une autre version. Le fichier reste inchangé."
       : status === 409 ? "Brouillon en conflit avec une autre version. Enregistre le fichier avant de fermer."
       : "Brouillon non confirmé. Enregistre le fichier avant de fermer.";
     try { options.onFailure?.(message); } catch { /* l’accusé négatif doit partir malgré tout */ }
