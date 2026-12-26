@@ -119,6 +119,31 @@ for (const [asset, file, initial] of [
   });
 }
 
+test('LaTeX garde un brouillon autonome après deux envois du même chapitre', async ({page}) => {
+  const file = 'chapitre.tex';
+  const base = 'Observations à Montréal. Texte du chapitre.\n'.repeat(500);
+  await withProject({[file]: base}, async ({root, port, url}) => {
+    const target = path.join(root, file);
+    await page.goto(url('latex_studio.html', file, '&engine=cm6'));
+    await expect.poll(() => buffer(page)).toBe(base);
+    const write = async (letter: string) => {
+      const done = draftWritten(page, letter);
+      await page.evaluate(s => cm.replaceRange(s, {line: 0, ch: 0}), letter);
+      const reply = await done;
+      expect(reply.ok()).toBe(true);
+      return reply;
+    };
+    const first = await write('PREMIER');
+    const second = await write('SECOND');
+    expect(second.request().postDataJSON().base).toEqual({fromDraft: (await first.json()).revision});
+    expect(second.request().postDataBuffer()!.length).toBeLessThan(first.request().postDataBuffer()!.length * 0.55);
+    expect(await serverDraft(port, target)).toMatchObject({base, text: 'SECONDPREMIER' + base});
+    await page.reload();
+    await expect.poll(() => buffer(page)).toBe('SECONDPREMIER' + base);
+    expect(readFileSync(target, 'utf8')).toBe(base);
+  });
+});
+
 for (const [asset, file, phase] of [
   ['latex_studio.html', 'main.tex', 'création'],
   ['latex_studio.html', 'main.tex', 'mise à jour'],

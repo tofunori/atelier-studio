@@ -57,6 +57,69 @@ function bodies(requests: Request[]) {
   return requests.filter((request) => request.init?.method === "POST").map((request) => JSON.parse(request.init!.body!));
 }
 
+test("un chapitre n'envoie la base qu'après une modification de celle-ci ou un refus explicite", async () => {
+  const h = harness();
+  const chapter = "Étude de cas. \r\n".repeat(2500);
+  let base = chapter, text = chapter + "A", status = 200;
+  const sent: any[] = [];
+  const keeper = createDraftKeeper({
+    path: "/p/chapitre.tex", window: h.win, isDirty: () => true,
+    getText: () => text, getBase: () => ({text: base, mtime: 1, revision: "disque"}),
+    fetchImpl: async (_url: string, init: Request["init"]) => {
+      sent.push(JSON.parse(init!.body!));
+      if (status !== 200) {
+        const denied = status;
+        status = 200;
+        text += "entre-temps";
+        keeper.noteChange();
+        return {ok: false, status: denied};
+      }
+      return {ok: true, json: async () => ({ok: true, revision: "v" + sent.length, reuseBase: true})};
+    },
+  });
+  keeper.setDirty(true);
+  assert.equal((await keeper.flush()).ok, true);
+  assert.equal(sent[0].base, chapter);
+  text += "B";
+  keeper.noteChange();
+  assert.equal((await keeper.flush()).ok, true);
+  assert.deepEqual(sent[1].base, {fromDraft: "v1"});
+  assert.ok(JSON.stringify(sent[1]).length < JSON.stringify(sent[0]).length * 0.52);
+  text += "C";
+  keeper.noteChange();
+  status = 412;
+  assert.equal((await keeper.flush()).ok, false, "l'accusé ne valide pas la frappe suivante");
+  assert.deepEqual(sent[2].base, {fromDraft: "v2"});
+  assert.deepEqual(sent[3], {...sent[2], base: chapter});
+  text += "D";
+  keeper.noteChange();
+  status = 409;
+  assert.equal((await keeper.flush()).ok, false);
+  assert.equal(sent.length, 5, "aucune nouvelle tentative après un conflit");
+  base += "autre base";
+  keeper.noteChange();
+  assert.equal((await keeper.flush()).ok, true);
+  assert.equal(sent[5].base, base);
+  text += "E";
+  keeper.noteChange();
+  h.fire("pagehide");
+  assert.equal(sent[6].base, base, "la sortie n'a pas de seconde chance");
+});
+
+test("sans capacité annoncée, un ancien serveur reçoit les deux textes complets", async () => {
+  const h = harness();
+  const base = "a".repeat(100_000);
+  const keeper = createDraftKeeper({
+    path: "/p/ancien.tex", window: h.win, isDirty: () => true, fetchImpl: h.fetchImpl,
+    getText: () => base + "b", getBase: () => ({text: base, mtime: 4}),
+  });
+  for (let i = 0; i < 2; i++) {
+    keeper.noteChange();
+    assert.equal((await keeper.flush()).ok, true);
+  }
+  assert.deepEqual(bodies(h.requests).map(r => r.base), [base, base]);
+});
+
 test("le gardien annonce sa disponibilité avant la première frappe et répond à un hôte tardif", () => {
   for (const [path, standalone] of [["/p/a.tex", false], [null, false], ["/p/a.tex", true]] as const) {
     const h = harness({standalone});

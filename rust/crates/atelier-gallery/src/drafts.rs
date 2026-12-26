@@ -12,6 +12,8 @@
 //!
 //! - `GET /draft?path=` : `{ok:true, draft:{text, base, baseMtime, savedAt} | null}`
 //! - `POST /draft {path, text, base, baseMtime, revision}` : création ou remplacement conditionnel
+//!   Après un reçu `reuseBase:true`, la base inchangée peut être désignée par
+//!   `{fromDraft:revision}`. Le fichier écrit reste autonome et au format v1.
 //! - `POST /draft {path, clear:true, revision}` : l'efface (tampon enregistré ou abandonné)
 //!
 //! La révision rendue par GET ou POST doit accompagner l’écriture suivante.
@@ -53,7 +55,7 @@ pub struct DraftBody {
     #[serde(default)]
     text: Option<String>,
     #[serde(default)]
-    base: Option<String>,
+    base: Option<DraftBase>,
     #[serde(default, rename = "baseMtime")]
     base_mtime: Option<f64>,
     #[serde(rename = "baseRevision")]
@@ -64,6 +66,18 @@ pub struct DraftBody {
     after_clear: bool,
     #[serde(default)]
     clear: bool,
+}
+
+// Un serveur plus ancien, qui exige une chaîne, refuse l'objet au lieu de
+// prendre une base omise pour une demande de suppression de cette base.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DraftBase {
+    Text(String),
+    Previous {
+        #[serde(rename = "fromDraft")]
+        revision: String,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -207,8 +221,8 @@ struct DraftRecord<'a> {
     written_from: Option<WrittenFrom>,
 }
 
-fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Response {
-    let (draft, current, written) = match current_draft(file, path) {
+fn write_draft(file: &Path, path: &Path, mut body: DraftBody) -> axum::response::Response {
+    let (mut draft, current, written) = match current_draft(file, path) {
         Ok(pair) => pair,
         Err(e) => return e,
     };
@@ -220,6 +234,26 @@ fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Res
     }) {
         return json_error(StatusCode::BAD_REQUEST, "Invalid draft write order");
     }
+    let base = match body.base.take() {
+        None => None,
+        Some(DraftBase::Text(text)) => Some(text),
+        Some(DraftBase::Previous { revision }) => {
+            // Lire sous le même verrou que l'écriture. Un autre onglet ou un
+            // reçu perdu imposent de rejouer le corps complet, toujours avec
+            // la révision d'origine et les mêmes contrôles de concurrence.
+            if current.is_empty() || revision != current || body.revision.as_ref() != Some(&revision)
+                || body.clear || body.after_clear
+                || draft["baseRevision"].as_str() != body.base_revision.as_deref()
+                || draft["baseMtime"].as_f64() != body.base_mtime
+            {
+                return json_error(StatusCode::PRECONDITION_FAILED, "Base du brouillon indisponible");
+            }
+            let Value::String(text) = draft["base"].take() else {
+                return json_error(StatusCode::PRECONDITION_FAILED, "Base du brouillon absente");
+            };
+            Some(text)
+        }
+    };
     // La page part après un effacement dont elle attend encore l'accusé.
     // Dans ce seul cas, elle demande aussi une création si le fichier a
     // déjà disparu. Un autre brouillon reste protégé par sa révision.
@@ -235,7 +269,7 @@ fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Res
                     && Some(&last.revision) == body.revision.as_ref()
             }))
             && draft["text"].as_str() == body.text.as_deref()
-            && draft["base"].as_str() == body.base.as_deref()
+            && draft["base"].as_str() == base.as_deref()
             && draft["baseRevision"].as_str() == body.base_revision.as_deref()
             && draft["baseMtime"].as_f64() == body.base_mtime
         {
@@ -257,7 +291,7 @@ fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Res
     let Some(text) = body.text else {
         return json_error(StatusCode::BAD_REQUEST, "text must be a string");
     };
-    let size = text.len() + body.base.as_ref().map_or(0, String::len);
+    let size = text.len() + base.as_ref().map_or(0, String::len);
     if size > DRAFT_MAX_BYTES {
         return json_error(StatusCode::PAYLOAD_TOO_LARGE, "draft too large");
     }
@@ -265,7 +299,7 @@ fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Res
         v: 1,
         path: path.to_string_lossy(),
         text,
-        base: body.base,
+        base,
         base_mtime: body.base_mtime.filter(|value| value.is_finite()),
         base_revision: body.base_revision,
         saved_at: now_secs(),
@@ -278,7 +312,9 @@ fn write_draft(file: &Path, path: &Path, body: DraftBody) -> axum::response::Res
     }
     drop(record);
     match atomic_write(file, &payload) {
-        Ok(()) => (StatusCode::OK, Json(json!({"ok": true, "revision": crate::workspace::content_version(&payload)}))).into_response(),
+        Ok(()) => Json(json!({
+            "ok": true, "revision": crate::workspace::content_version(&payload), "reuseBase": true,
+        })).into_response(),
         Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }

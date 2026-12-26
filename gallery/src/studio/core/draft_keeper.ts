@@ -96,6 +96,9 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   // La chaîne vide autorise uniquement la création. Chaque écriture suivante
   // dépend de la dernière version lue ou effectivement confirmée par le serveur.
   let revision = "";
+  // Une référence vers la base déjà détenue par la session, uniquement si
+  // le serveur a confirmé qu'il sait la réutiliser dans cette révision.
+  let confirmedBase: ReturnType<DraftKeeperOptions["getBase"]> | null = null;
   // Le POST de pagehide peut dépasser la file ou partir juste après une
   // écriture dont la réponse s'est perdue. L'ordre n'est valable que pour
   // cette instance, jamais pour un autre onglet qui relit le même document.
@@ -117,7 +120,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     return {ok: false, status};
   };
 
-  const payload = (): string => {
+  const snapshot = () => {
     const base = options.getBase(), text = options.getText();
     // Annulation pendant l’écriture du fichier. Après une interruption avant
     // l’accusé, une fusion avec l’ancienne base identique au texte conclurait
@@ -127,8 +130,8 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     // le même état, sa révision doit rester celle que la page suivante
     // vient de lire. Un nouveau numéro invaliderait cette reprise.
     const write = editor ? {editor, sequence: change + 1} : undefined;
-    return JSON.stringify({path, text, write, afterClear: clearing || undefined, base: reverting ? null : base.text,
-      baseMtime: base.mtime, baseRevision: base.revision, revision});
+    return {path, text, write, afterClear: clearing || undefined, base: reverting ? null : base.text,
+      baseMtime: base.mtime, baseRevision: base.revision, revision};
   };
 
   async function send(clear: boolean): Promise<DraftReply> {
@@ -140,12 +143,24 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     try {
       if (clear) clearing = true;
       else mayExist = true;
-      const response = await fetchImpl("/draft", {
+      const draft = clear ? null : snapshot();
+      const reuse = draft && draft.revision && !draft.afterClear && draft.base !== null
+        && draft.base === confirmedBase?.text && draft.baseRevision === confirmedBase.revision
+        && draft.baseMtime === confirmedBase.mtime;
+      const post = (body: unknown) => fetchImpl("/draft", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: clear ? JSON.stringify({path, clear: true, revision}) : payload(),
+        body: JSON.stringify(body),
         signal: stop?.signal,
       });
+      let response = await post(reuse ? {...draft, base: {fromDraft: draft.revision}}
+        : draft ?? {path, clear: true, revision});
+      if (reuse && (response.status === 412 || response.status === 422)) {
+        // Reçu perdu ou retour à un ancien serveur. Renvoyer exactement le
+        // même état avec sa base. Un vrai conflit 409 reste un refus.
+        confirmedBase = null;
+        response = await post(draft);
+      }
       if (!response.ok) {
         if (clear) clearing = false;
         // Une révision périmée n'autorise pas l'effacement du brouillon d'autrui
@@ -156,6 +171,10 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
       const result = await response.json();
       if (result?.ok !== true || typeof result.revision !== "string" || (result.revision === "") !== clear) return report();
       revision = result.revision;
+      confirmedBase = result.reuseBase === true && draft?.base && draft.base.length >= 16_384
+        && options.getBase().text === draft.base
+        ? {text: draft.base, mtime: draft.baseMtime, revision: draft.baseRevision}
+        : null;
       clearing = false;
       mayExist = !clear;
       confirmed = clear ? -1 : sent;
@@ -211,7 +230,10 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     discarded = false;
     // Annuler pendant ⌘S peut remettre le texte d’avant à l’écran. Son
     // brouillon sur l’ancienne base serait alors pris pour un tampon intact.
-    if (baseChanged) cancelTimer();
+    if (baseChanged) {
+      confirmedBase = null;
+      cancelTimer();
+    }
     if (timer !== null) return;
     timer = win.setTimeout(() => {
       timer = null;
@@ -232,6 +254,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         return;
       }
       cancelTimer();
+      confirmedBase = null;
       if (!mayExist) { publish(false); return; }
       void enqueue(true).then((reply) => {
         if (reply.ok && !options.isDirty()) publish(false);
@@ -266,6 +289,7 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         return {outcome: "none", savedAt: null};
       }
       revision = restoredRevision;
+      confirmedBase = null;
       if (draft) mayExist = true;
       if (outcome === "none" && draft) void enqueue(true);
       publish(options.isDirty());
@@ -301,7 +325,8 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   win.addEventListener("pagehide", () => {
     if (!path || discarded || !options.isDirty() || change === confirmed) return;
     cancelTimer();
-    const body = payload();
+    // Aucune possibilité de réessayer à la sortie. Envoyer une copie autonome.
+    const body = JSON.stringify(snapshot());
     try {
       void fetchImpl("/draft", {
         method: "POST",

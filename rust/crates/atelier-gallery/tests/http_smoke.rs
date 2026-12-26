@@ -4052,6 +4052,55 @@ fn durabilite_anciens_textes_et_conflits_de_brouillons() {
 }
 
 #[test]
+fn un_brouillon_peut_reutiliser_sa_base_confirmee_sans_perdre_la_protection_concurrente() {
+    use serde_json::json;
+    let s = start_server();
+    let post = |data: serde_json::Value| http(s.port, "POST", "/draft", Some(&data.to_string()));
+    let get = || json_of(&http(s.port, "GET", "/draft?path=chapitre.tex", None).1);
+    let base = "Résumé d’un chapitre.\r\n".repeat(1000);
+    let mut data = json!({
+        "path":"chapitre.tex","text":"premier","base":base,"baseMtime":1.5,
+        "baseRevision":"disque","revision":""
+    });
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    let receipt = json_of(&body);
+    assert_eq!(receipt["reuseBase"], true);
+    let first = receipt["revision"].clone();
+    data["revision"] = first.clone();
+    data["base"] = json!({"fromDraft": first});
+    data["text"] = json!("second");
+    for (key, mismatch) in [
+        ("revision", json!("")),
+        ("base", json!({"fromDraft":"autre"})),
+        ("baseMtime", json!(2.0)),
+        ("baseRevision", json!("tiers")),
+        ("afterClear", json!(true)),
+    ] {
+        let mut invalid = data.clone();
+        invalid[key] = mismatch;
+        assert_eq!(post(invalid).0, 412, "{key}");
+        assert_eq!(get()["revision"], first);
+    }
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    let next = get();
+    assert_eq!(next["draft"]["text"], "second");
+    assert_eq!(next["draft"]["base"], base);
+    assert_eq!(next["draft"]["baseRevision"], "disque");
+    // Un reçu perdu se récupère avec le corps complet et l'ancienne révision.
+    assert_eq!(post(data.clone()).0, 412);
+    data["base"] = json!(base);
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(json_of(&body)["revision"], next["revision"]);
+    data["text"] = json!("écriture concurrente");
+    assert_eq!(post(data).0, 409);
+    assert_eq!(get(), next);
+    assert!(!s.root.join("chapitre.tex").exists());
+}
+
+#[test]
 fn durabilite_une_copie_impossible_bloque_le_remplacement() {
     let s = start_server();
     fs::create_dir(s.root.join("notes.md.bak")).unwrap();
