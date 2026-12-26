@@ -10,6 +10,7 @@ const confirmMock = vi.hoisted(() => vi.fn(async () => true));
 const portMock = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ port: 4242, token: "tok-fixture" })));
 
 vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => false,
   invoke: vi.fn(async (cmd: string) => {
     if (cmd === "sidecar_port") return portMock();
     if (cmd === "start_atelier") return "http://127.0.0.1:18790/";

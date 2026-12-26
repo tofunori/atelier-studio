@@ -8,7 +8,6 @@ import {
   discussionWorkspaceId,
   isDiscussionContext,
   isDiscussionRoot,
-  isFreeDiscussionThread,
   isLegacyDiscussionThread,
 } from "./lib/discussions";
 import { installGalleryFullscreen, showGalleryGrid } from "./lib/galleryFullscreen";
@@ -51,6 +50,8 @@ import { useSidecarConnection, type SidecarStatus } from "./hooks/useSidecarConn
 import { useDeliveryReceipts } from "./hooks/useDeliveryReceipts";
 import { usePluginCatalog } from "./hooks/usePluginCatalog";
 import { useContextInspector } from "./hooks/useContextInspector";
+import { useDiscussionWorkspaces } from "./hooks/useDiscussionWorkspaces";
+import { useComposerIntake } from "./hooks/useComposerIntake";
 import { useAppSnapPreviews } from "./hooks/useAppSnapPreviews";
 import { usePastedImages } from "./hooks/usePastedImages";
 import { useStoredJson } from "./hooks/useStoredJson";
@@ -77,6 +78,7 @@ import {
   withoutBubble,
 } from "./lib/turnPayload";
 import type { OutgoingMessage } from "./lib/outgoingMessages";
+import { indexHostThreads } from "./lib/hostThreads";
 import { loadUnpublishedThreads, saveUnpublishedThreads } from "./lib/unpublishedThreads";
 import { useRecoverableReads, type HistoryCursor, type RecoverableReadType } from "./hooks/useRecoverableReads";
 import type { AppBanner } from "./lib/appBanner";
@@ -178,22 +180,12 @@ import {
 } from "./lib/chatDraftStore";
 import { PdfAnnotationDelivery, removeDeliveredAnnotation } from "./lib/pdfAnnotationDelivery";
 import { createStreamCoalescer, STREAM_COALESCE_KINDS } from "./lib/streamCoalesce";
-import {
-  appSnapPreviewUrl,
-  appSnapContextText,
-  onAppSnapCaptured,
-  onAppSnapError,
-  setAppSnapEnabled,
-  type AppSnapCapture,
-} from "./lib/appSnap";
 import { type ZoteroPaletteItem, buildZoteroReferenceText } from "./lib/zoteroReference";
 import {
   addAttachment, fileAttachment, folderAttachment, galleryFileContext, parseAttachment, pastedTextAttachment,
   quoteAttachment, webExcerptAttachment, withZoteroDigest, zoteroAttachment, zoteroLabel, pdfChatTarget,
 } from "./lib/composerAttachments";
 import type { NotebookFigureToChat } from "./components/notebook/figureMarks";
-import { playAppSnapSound } from "./lib/appSnapSound";
-import { arrivalAttachments, arrivalFilesToOpen, drainInbox, onInboxArrival, type InboxArrival } from "./lib/inbox";
 import {
   type PendingResend, type PendingRevert, type TurnSettings, createThreadActions,
 } from "./lib/threadActions";
@@ -201,13 +193,7 @@ import type { ForkThreadPayload } from "./lib/forkThread";
 import { copyThreadSelection } from "./lib/quickAskModel";
 import { RevertConfirmDialog } from "./components/chat/RevertConfirmDialog";
 import { whenGalleryFrameReady } from "./lib/galleryFrameReady";
-import {
-  DISCUSSION_WORKSPACE_IDS_KEY,
-  PROJECTS_KEY,
-  isUuid,
-  loadDiscussionWorkspaceIds,
-  loadProjects,
-} from "./lib/projectStorage";
+import { PROJECTS_KEY, loadProjects } from "./lib/projectStorage";
 import { buildHighlightsMarkdown, migrateLocalMarks } from "./lib/highlightsStore";
 import { applyAppearance, themeMessage } from "./lib/appTheme";
 import { DeliveryStatusAnnouncer } from "./components/DeliveryStatusAnnouncer";
@@ -215,6 +201,9 @@ import { NewChatProviderDialog } from "./components/NewChatProviderDialog";
 import { PictureHost } from "./components/PictureHost";
 import { UnsavedDocumentsGuard } from "./components/UnsavedDocumentsGuard";
 import { pruneUnsavedDocuments } from "./lib/unsavedDocuments";
+import {
+  atelierDocumentUrl, planDocumentTab, rendersHtml, type AtelierTab, type OpenFileTabOptions,
+} from "./lib/atelierDocumentTabs";
 // tokens → shadcn/Typeset → primitives → App.css : les alias sémantiques et les classes ui-*
 // doivent être définis avant les règles historiques (cascade à égalité de
 // spécificité — App.css garde le dernier mot pendant la migration).
@@ -296,17 +285,6 @@ export default function App() {
   const sidecarEverConnected = useRef(false);
   const [projects, setProjects] = useState<string[]>(loadProjects);
   const discussionNavigation = useRef(false);
-  const creatingDiscussion = useRef(false);
-  // Legacy free chats have no workspace root. Migration is keyed by thread and
-  // deduplicated across selection, submit retry, and the idle-after-running
-  // transition. The provider process remains on its old cwd until the run is
-  // finished; only then do we publish the managed root.
-  const discussionMigrationsRef = useRef(new Map<string, Promise<string | null>>());
-  const discussionMigrationDeferredRef = useRef(new Set<string>());
-  const discussionDocumentsRef = useRef(new Set<string>());
-  const discussionDocumentRequestsRef = useRef(new Map<string, Promise<string | null>>());
-  const pendingDiscussionUpsertsRef = useRef(new Map<string, Thread>());
-  const discussionWorkspaceIdsRef = useRef(loadDiscussionWorkspaceIds());
   const [activeProject, setActiveProject] = useState<string | null>(
     () => loadProjects()[0] ?? null,
   );
@@ -461,9 +439,7 @@ export default function App() {
   const pendingLinkedSelection = useRef<{ threadId: string; projectRoot: string } | null>(null);
   const pendingResend = useRef<PendingResend | null>(null);
   const pendingRevert = useRef<PendingRevert | null>(null);
-  const [atelierTabs, setAtelierTabs] = useState<
-    { id: string; url: string; title: string; color?: string; pinned?: boolean; kind?: "term"; cwd?: string; projectRoot?: string }[]
-  >([]);
+  const [atelierTabs, setAtelierTabs] = useState<AtelierTab[]>([]);
 
   // onglets épinglés persistés par projet. Le projet vient du ref : les
   // callbacks mémorisés (closeAtelierTab) gardent le savePinned du premier
@@ -797,92 +773,10 @@ export default function App() {
   const activeProjectRef = useRef(activeProject);
   activeProjectRef.current = activeProject;
 
-  function discussionWorkspaceIdForThread(thread: Pick<Thread, "id" | "discussionWorkspaceId">): string {
-    const persisted = thread.discussionWorkspaceId;
-    if (isUuid(persisted)) return persisted;
-    if (isUuid(thread.id)) return thread.id;
-    const known = discussionWorkspaceIdsRef.current[thread.id];
-    if (isUuid(known)) return known;
-    const generated = crypto.randomUUID();
-    discussionWorkspaceIdsRef.current[thread.id] = generated;
-    try {
-      localStorage.setItem(DISCUSSION_WORKSPACE_IDS_KEY, JSON.stringify(discussionWorkspaceIdsRef.current));
-    } catch {}
-    return generated;
-  }
-
   function discussionThreadIsRunning(thread: Pick<Thread, "id" | "status">): boolean {
     return thread.status === "running"
       || workingSinceRef.current[thread.id] != null
       || confirmedRunsRef.current.has(thread.id);
-  }
-
-  function patchDiscussionThread(thread: Thread, patch: { projectRoot?: string; discussionDocument?: string; discussionWorkspaceId?: string }) {
-    const next = { ...thread, ...patch };
-    setThreads((current) => current.map((entry) => entry.id === thread.id ? { ...entry, ...patch } : entry));
-    setDraftThreads((current) => current.map((entry) => entry.id === thread.id ? { ...entry, ...patch } : entry));
-    threadsRef.current = threadsRef.current.map((entry) => entry.id === thread.id ? { ...entry, ...patch } : entry);
-    allThreadsRef.current = allThreadsRef.current.map((entry) => entry.id === thread.id ? { ...entry, ...patch } : entry);
-    pendingDiscussionUpsertsRef.current.set(thread.id, next);
-    if (ws.current?.readyState === 1) {
-      try {
-        ws.current.send(JSON.stringify({
-          type: "upsertThread",
-          thread: {
-            id: next.id,
-            provider: next.provider,
-            title: next.title,
-            projectRoot: next.projectRoot,
-            ...(next.sessionId ? { sessionId: next.sessionId } : {}),
-            ...(next.discussionDocument ? { discussionDocument: next.discussionDocument } : {}),
-            ...(next.discussionWorkspaceId ? { discussionWorkspaceId: next.discussionWorkspaceId } : {}),
-          },
-        }));
-        pendingDiscussionUpsertsRef.current.delete(thread.id);
-      } catch {
-        // Keep the full patch queued; the reconnect effect below retries it.
-      }
-    }
-  }
-
-  function migrateLegacyDiscussion(thread: Thread): Promise<string | null> {
-    if (!isLegacyDiscussionThread(thread)) return Promise.resolve(thread.projectRoot || null);
-    if (discussionThreadIsRunning(thread)) {
-      discussionMigrationDeferredRef.current.add(thread.id);
-      return Promise.resolve(null);
-    }
-    const pending = discussionMigrationsRef.current.get(thread.id);
-    if (pending) return pending;
-    const workspaceId = discussionWorkspaceIdForThread(thread);
-    const promise = invoke<string>("discussion_workspace", { threadId: workspaceId })
-      .then((root) => {
-        if (!isDiscussionRoot(root) || discussionWorkspaceId(root) !== workspaceId) {
-          throw new Error("Dossier de discussion invalide");
-        }
-        // The provider may have started, been moved, or been deleted while
-        // discussion_workspace was running. Never resurrect the stale input
-        // object or move the active project in those cases.
-        const current = allThreadsRef.current.find((entry) => entry.id === thread.id);
-        if (!current || !isLegacyDiscussionThread(current) || discussionThreadIsRunning(current)) {
-          discussionMigrationDeferredRef.current.add(thread.id);
-          return null;
-        }
-        patchDiscussionThread(current, { projectRoot: root, discussionWorkspaceId: workspaceId });
-        if (activeIdRef.current === current.id) {
-          discussionNavigation.current = true;
-          setActiveProject(root);
-          requestCatalogWithRecovery(root, current.provider);
-        }
-        discussionMigrationDeferredRef.current.delete(thread.id);
-        return root;
-      })
-      .catch((error) => {
-        void showError(String(error));
-        return null;
-      })
-      .finally(() => discussionMigrationsRef.current.delete(thread.id));
-    discussionMigrationsRef.current.set(thread.id, promise);
-    return promise;
   }
 
   const activeComposerKey = composerDraftKey(activeId, activeProject);
@@ -979,132 +873,18 @@ export default function App() {
     setLayout((current) => current === "atelier" ? "split" : current);
     requestAnimationFrame(focusComposer);
   };
-  const dropIntoComposerRef = useRef(dropIntoComposer);
-
-  // Atelier partout (lot 1) : Finder, Service « Envoyer à Atelier », Ouvrir
-  // avec, Dock et liens atelier://. « Ouvrir avec » d'un fichier l'ouvre dans
-  // l'atelier quand un projet et son serveur sont prêts ; le reste (et ce
-  // qu'on ne peut pas ouvrir) devient une pilule du compositeur.
-  const handleInboxArrival = (arrival: InboxArrival) => {
-    const opened = new Set<string>();
-    if (activeProjectRef.current && atelierUrlRef.current) {
-      for (const path of arrivalFilesToOpen(arrival).slice(0, 8)) {
-        openFileTabRef.current(path);
-        opened.add(path);
-      }
-    }
-    dropIntoComposerRef.current(arrivalAttachments(arrival, { skipPaths: opened }));
-    if (arrival.kind === "files" && arrival.omitted > 0) {
-      void showInfo(t("inbox.files-omitted", { count: arrival.omitted }));
-    }
-  };
-  const handleInboxArrivalRef = useRef(handleInboxArrival);
-  // Les effets appellent toujours la version du dernier rendu validé.
-  useLayoutEffect(() => {
-    dropIntoComposerRef.current = dropIntoComposer;
-    handleInboxArrivalRef.current = handleInboxArrival;
+  useComposerIntake({
+    threadsAvailable: threads.length > 0,
+    enabled: settings.enableAppSnap,
+    playSound: settings.appSnapPlaySound,
+    adoptPreview: adoptAppSnapPreviewUrl,
+    attach: dropIntoComposer,
+    openFile: (path) => {
+      if (!activeProjectRef.current || !atelierUrlRef.current) return false;
+      openFileTabRef.current(path);
+      return true;
+    },
   });
-
-  // La file d'arrivée ne se vide qu'une fois la liste des fils connue (ou
-  // après 5 s) : un envoi qui a lancé Atelier rejoint ainsi le fil restauré
-  // plutôt qu'un fil vide créé trop tôt.
-  const [inboxReady, setInboxReady] = useState(false);
-  useEffect(() => {
-    if (threads.length) setInboxReady(true);
-  }, [threads.length]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setInboxReady(true), 5000);
-    return () => window.clearTimeout(timer);
-  }, []);
-  useEffect(() => {
-    if (!inboxReady) return;
-    let disposed = false;
-    let stop: (() => void) | null = null;
-    const pull = () => {
-      void drainInbox()
-        .then((arrivals) => arrivals.forEach((arrival) => handleInboxArrivalRef.current(arrival)))
-        .catch((error) => void showError(String(error)));
-    };
-    void onInboxArrival(pull)
-      .then((unlisten) => {
-        if (disposed) { unlisten(); return; }
-        stop = unlisten;
-        pull();
-      })
-      .catch((error) => console.warn("[inbox] écoute impossible", error));
-    return () => { disposed = true; stop?.(); };
-  }, [inboxReady]);
-
-  useEffect(() => {
-    let disposed = false;
-    const stops: Array<() => void> = [];
-    const handledCaptures = new Set<string>();
-
-    const register = async () => {
-      const capturedStop = await onAppSnapCaptured((capture: AppSnapCapture) => {
-        if (disposed || handledCaptures.has(capture.id)) return;
-        handledCaptures.add(capture.id);
-        void appSnapPreviewUrl(capture.path).then((imageUrl) => {
-          if (disposed) {
-            URL.revokeObjectURL(imageUrl);
-            return;
-          }
-          adoptAppSnapPreviewUrl(imageUrl);
-          const appName = capture.sourceAppName || t("appsnap.source-unknown");
-          const windowTitle = capture.sourceWindowTitle?.trim() || t("appsnap.window-untitled");
-          const attachment: Attachment = {
-            name: capture.name,
-            lines: null,
-            kind: "appsnap",
-            path: capture.path,
-            imageUrl,
-            text: appSnapContextText(capture, appName, windowTitle),
-            preview: {
-              title: t("appsnap.preview-title"),
-              rows: [
-                { label: t("appsnap.preview-app"), value: appName },
-                { label: t("appsnap.preview-window"), value: windowTitle },
-                {
-                  label: t("appsnap.preview-interface"),
-                  value: capture.accessibilitySnapshot
-                    ? `${t("appsnap.preview-interface-count", { count: capture.accessibilityElementCount ?? 0 })}${capture.accessibilitySnapshotTruncated ? t("appsnap.preview-truncated") : ""}`
-                    : t("appsnap.preview-interface-unavailable"),
-                },
-                { label: t("appsnap.preview-file"), value: capture.path },
-              ],
-            },
-          };
-          dropIntoComposerRef.current([attachment]);
-          if (settingsRef.current.appSnapPlaySound) playAppSnapSound();
-          void showSuccess(t("appsnap.capture-added", { app: appName }));
-        }).catch((error) => {
-          handledCaptures.delete(capture.id);
-          if (!disposed) void showError(t("appsnap.capture-failed", { error: String(error) }));
-        });
-      });
-      if (disposed) capturedStop();
-      else stops.push(capturedStop);
-
-      const errorStop = await onAppSnapError((error) => {
-        if (!disposed) void showError(t("appsnap.capture-failed", { error: error.message }));
-      });
-      if (disposed) errorStop();
-      else stops.push(errorStop);
-    };
-    void register().catch((error) => {
-      if (!disposed) void showError(t("appsnap.action-failed", { error: String(error) }));
-    });
-    return () => {
-      disposed = true;
-      stops.forEach((stop) => stop());
-    };
-  }, [updateComposerDraft, adoptAppSnapPreviewUrl]);
-
-  useEffect(() => {
-    void setAppSnapEnabled(settings.enableAppSnap).catch((error) => {
-      if (settings.enableAppSnap) void showError(t("appsnap.action-failed", { error: String(error) }));
-    });
-  }, [settings.enableAppSnap]);
 
   // Serveur atelier extrait dans useAtelierServer (slice 2.2) — démarrage par
   // projet, sonde 15 s, relance dure ; restauration des onglets épinglés et
@@ -2866,9 +2646,22 @@ export default function App() {
     });
   }
 
-  // `source` : une page HTML s'ouvre RENDUE ; seul « Voir le code source »
-  // (menu de l'onglet) demande l'éditeur de code.
-  type OpenFileTabOptions = { diff?: boolean; baseSha?: string | null; page?: number | null; source?: boolean; raw?: boolean };
+  function openDocumentTab(url: string, title: string, projectRoot: string, line?: string | null, associated = false) {
+    const pinned = !associated && isDiscussionRoot(projectRoot);
+    const plan = planDocumentTab(atelierTabsRef.current, {
+      url, title, projectRoot, ...(pinned ? { pinned: true } : {}),
+    }, associated);
+    setAtelierTabs((current) => {
+      const next = plan.apply(current);
+      if (pinned && next.length > current.length) savePinned(next);
+      return next;
+    });
+    setActiveTab(plan.id);
+    revealAtelierTab(plan.id);
+    if (line && plan.sameUrl) {
+      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: plan.id, line } }));
+    }
+  }
 
   function openFileTab(rel: string, line?: string | null, options: OpenFileTabOptions = {}) {
     const associated = activeProject && resolveAssociatedFile(activeProject, settingsRef.current.projectFolders?.[activeProject], rel);
@@ -2876,7 +2669,7 @@ export default function App() {
       void openSourceFile(associated.root, associated.rel, line, options).catch(error => void showError(String(error)));
       return;
     }
-    const renderHtml = /\.html?$/i.test(rel) && !line && !options.diff && !options.source;
+    const renderHtml = rendersHtml(rel, line, options);
     // page HTML hors du projet actif : le serveur galerie ne sert que le
     // projet, et l'éditeur intégré n'en montrerait que le code. Le navigateur
     // du système la rend, ressources voisines comprises.
@@ -2934,19 +2727,7 @@ export default function App() {
       return;
     }
     if (!outside) rememberFile(rel);
-    const origin = new URL(atelierUrl).origin;
     const name = (outside ?? rel).split("/").pop() ?? rel;
-    const lineQ = line ? `&line=${encodeURIComponent(line)}` : "";
-    const page = Number.isInteger(options.page) && Number(options.page) >= 1 && Number(options.page) <= 100_000
-      ? Number(options.page)
-      : null;
-    const pageQ = page ? `&page=${page}` : "";
-    const diffQ = options.diff ? "&diff=1" : "";
-    const baseSha = options.baseSha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(options.baseSha)
-      ? options.baseSha
-      : null;
-    const baseQ = baseSha ? `&base=${encodeURIComponent(baseSha)}` : "";
-    let url: string;
     if (outside) {
       // binaires hors projet : le statique du serveur reste sandboxé projet —
       // seuls les fichiers texte s'ouvrent dans l'éditeur intégré. Jeton
@@ -2966,65 +2747,15 @@ export default function App() {
         })().catch((error) => void showError(String(error)));
         return;
       }
-      url = ext === "ipynb" && !options.source && !line
-        ? `${origin}/.fig_thumbs/ipynb_studio.html?path=${encodeURIComponent(outside)}${diffQ}${baseQ}`
-        : ext === "md" && !options.diff
-          ? `${origin}/.fig_thumbs/md_studio.html?path=${encodeURIComponent(outside)}`
-          : `${origin}/.fig_thumbs/${ext === "md" || ext === "ipynb" ? "code_editor" : "latex_studio"}.html?path=${encodeURIComponent(outside)}${lineQ}${diffQ}${baseQ}`;
-    } else if (ext === "pdf") {
-      url = `${origin}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(rel)}${pageQ}`;
-    } else if (ext === "svg") {
-      url = `${origin}/.fig_thumbs/svg_viewer.html?file=${encodeURIComponent(rel)}`;
-    } else if (ext === "docx") {
-      // `:13` = paragraphe p13 (bilan des commentaires de l'agent).
-      url = `${origin}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(`${activeProject}/${rel}`)}${lineQ}`;
-    } else if (ext === "ipynb" && !options.source && !line) {
-      url = `${origin}/.fig_thumbs/ipynb_studio.html?path=${encodeURIComponent(`${activeProject}/${rel}`)}${diffQ}${baseQ}`;
-    } else if (options.raw) {
-      url = `${origin}/${rel}`;
-    } else if (renderHtml) {
-      // pages web : rendu direct (comme les ouvertures depuis la galerie),
-      // servi sous CSP sandbox par le serveur galerie ; une ligne ciblée, un
-      // diff ou « Voir le code source » gardent l'éditeur de code
-      url = `${origin}/${rel}`;
-    } else if (ext === "md" && !options.diff) {
-      url = `${origin}/.fig_thumbs/md_studio.html?path=${encodeURIComponent(`${activeProject}/${rel}`)}`;
-    } else {
-      const editor = ext === "md" || ext === "ipynb" ? "code_editor" : "latex_studio";
-      url = `${origin}/.fig_thumbs/${editor}.html?path=${encodeURIComponent(`${activeProject}/${rel}`)}${lineQ}${diffQ}${baseQ}`;
     }
-    url = withAtelierNonce(url, atelierNonce);
-    if (outside && galleryTokenRef.current) {
-      url = withAtelierToken(url, galleryTokenRef.current);
-    }
-    const baseUrl = atelierTabIdentity(url);
-    // focusId AVANT le setState : compter sur l'updater pour le poser est une
-    // course — React ne l'exécute pas toujours tout de suite, et activer un
-    // id jamais créé matérialisait un onglet fantôme titré UUID dans le rail
-    // (vécu 2026-08-31 : deuxième clic fichier:ligne sur le même fichier).
-    // Nouvel onglet = id DÉTERMINISTE dérivé de l'identité : deux clics
-    // rapprochés sur le même fichier calculent le même id, le dédoublonnage
-    // de l'updater reste correct même quand la ref est en retard d'un commit.
-    const existingTab = atelierTabsRef.current.find((t) => atelierTabIdentity(t.url) === baseUrl);
-    const focusId = existingTab?.id ?? stableTabId(baseUrl);
-    setAtelierTabs((tabs) => {
-      const existing = tabs.find((t) => atelierTabIdentity(t.url) === baseUrl);
-      if (existing) {
-        // même fichier déjà ouvert : re-cibler la ligne demandée si besoin
-        return existing.url !== url ? tabs.map((t) => (t.id === existing.id ? { ...t, url } : t)) : tabs;
-      }
-      const next = [...tabs, { id: focusId, url, title: name, projectRoot: activeProject,
-        ...(isDiscussionRoot(activeProject) ? { pinned: true } : {}) }];
-      if (isDiscussionRoot(activeProject)) savePinned(next);
-      return next;
+    const url = atelierDocumentUrl({
+      server: atelierUrl,
+      location: outside && galleryTokenRef.current
+        ? { kind: "outside", token: galleryTokenRef.current }
+        : { kind: "project", root: activeProject },
+      file: outside ?? rel, line, options, nonce: atelierNonce,
     });
-    setActiveTab(focusId);
-    // l'onglet vit dans la surface Atelier : la rendre visible ET y amener le
-    // fichier — pas la galerie (voir revealAtelierTab).
-    revealAtelierTab(focusId);
-    if (line && existingTab?.url === url) {
-      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: focusId, line } }));
-    }
+    openDocumentTab(url, name, activeProject, line);
   }
   const [pendingOpen, setPendingOpen] = useState<{
     root: string; rel: string; line?: string | null; options?: OpenFileTabOptions; at?: number;
@@ -3043,72 +2774,17 @@ export default function App() {
     if (!owner || !normalizeProjectFolders(owner, settingsRef.current.projectFolders?.[owner]).folders.some(f => f.path === sourceRoot)) return;
     const server = await invoke<string>("start_atelier", { root: sourceRoot, galleryDir: settings.galleryPath, galleryExts: settings.galleryExts });
     if (activeProjectRef.current !== owner || !normalizeProjectFolders(owner, settingsRef.current.projectFolders?.[owner]).folders.some(f => f.path === sourceRoot)) return;
-    const origin = new URL(server).origin;
-    const ext = rel.split(".").pop()?.toLowerCase() || "";
-    const encoded = rel.split("/").map(encodeURIComponent).join("/");
-    const path = `${sourceRoot}/${rel}`;
-    let target = `${origin}/${encoded}`;
-    if (ext === "pdf" || ext === "svg") {
-      target = `${origin}/.fig_thumbs/${ext}_viewer.html?file=${encodeURIComponent(rel)}`;
-      if (ext === "pdf" && Number.isInteger(options.page) && Number(options.page) >= 1 && Number(options.page) <= 100_000) {
-        target += `&page=${Number(options.page)}`;
-      }
-    }
-    else if (ext === "docx") target = `${origin}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path)}${line ? `&line=${encodeURIComponent(line)}` : ""}`;
-    else if (ext === "ipynb" && !options.source && !line) target = `${origin}/.fig_thumbs/ipynb_studio.html?path=${encodeURIComponent(path)}${options.diff ? "&diff=1" : ""}`;
-    else if (!["png", "jpg", "jpeg", "webp", "gif", "html", "htm"].includes(ext)) target = `${origin}/.fig_thumbs/${ext === "md" ? "md_studio" : ext === "ipynb" ? "code_editor" : "latex_studio"}.html?path=${encodeURIComponent(path)}`;
-    if ((line || options.diff) && ext !== "docx" && !(ext === "ipynb" && !options.source && !line)) {
-      target = `${origin}/.fig_thumbs/${ext === "md" || ext === "ipynb" ? "code_editor" : "latex_studio"}.html?path=${encodeURIComponent(path)}`;
-      if (line) target += `&line=${encodeURIComponent(line)}`;
-      if (options.diff) target += "&diff=1";
-      if (options.baseSha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(options.baseSha)) target += `&base=${encodeURIComponent(options.baseSha)}`;
-    }
-    const url = withAtelierNonce(target, atelierNonce);
-    const id = stableTabId(`${owner}\0${atelierTabIdentity(url)}`);
-    setAtelierTabs(current => {
-      const existing = current.find(tab => tab.id === id);
-      return existing
-        ? current.map(tab => tab.id === id && tab.url !== url ? { ...tab, url } : tab)
-        : [...current, { id, url, title: `${rel.split("/").pop()} · ${sourceRoot.split("/").pop()}`, projectRoot: owner }];
+    const url = atelierDocumentUrl({
+      server, location: { kind: "associated", root: sourceRoot },
+      file: rel, line, options, nonce: atelierNonce,
     });
-    setActiveTab(id); revealAtelierTab(id);
+    openDocumentTab(url, `${rel.split("/").pop()} · ${sourceRoot.split("/").pop()}`, owner, line, true);
   }
-
 
   const openFileTabRef = useRef(openFileTab);
   openFileTabRef.current = openFileTab;
   const filesRef = useRef(files);
   filesRef.current = files;
-
-  function ensureDiscussionMarkdown(thread: Thread, root: string): Promise<string | null> {
-    if (!isFreeDiscussionThread(thread) || !isDiscussionRoot(root)) return Promise.resolve(null);
-    const workspaceId = discussionWorkspaceId(root);
-    if (!workspaceId) return Promise.resolve(null);
-    const key = `${thread.id}:${root}`;
-    if (discussionDocumentsRef.current.has(key)) return Promise.resolve(thread.discussionDocument ?? null);
-    const existingRequest = discussionDocumentRequestsRef.current.get(key);
-    if (existingRequest) return existingRequest;
-    const request = invoke<string>("discussion_ensure_document", { threadId: workspaceId, format: "md" })
-      .then((file) => {
-        // Tauri returns a single basename. Refuse an unexpected path before it
-        // reaches the editor URL or the runtime instruction.
-        if (!/^[^/\\]+\.md$/i.test(file)) throw new Error("Document de discussion invalide");
-        const current = allThreadsRef.current.find((entry) => entry.id === thread.id);
-        if (!current || current.projectRoot !== root || !isFreeDiscussionThread(current)) return null;
-        discussionDocumentsRef.current.add(key);
-        patchDiscussionThread(current, { discussionDocument: file });
-        requestFileCatalogWithRecovery(root);
-        setPendingOpen({ root, rel: file });
-        return file;
-      })
-      .catch((error) => {
-        void showError(String(error));
-        return null;
-      })
-      .finally(() => discussionDocumentRequestsRef.current.delete(key));
-    discussionDocumentRequestsRef.current.set(key, request);
-    return request;
-  }
 
   const atelierUrlRef = useRef(atelierUrl);
   atelierUrlRef.current = atelierUrl;
@@ -3323,16 +2999,11 @@ export default function App() {
   }, [activeProject]);
 
   async function createChat(projectRoot: string, provider: string) {
-    if (creatingDiscussion.current) return;
     const id = crypto.randomUUID();
     if (isDiscussionContext(projectRoot)) {
-      creatingDiscussion.current = true;
-      try {
-        projectRoot = await invoke<string>("discussion_workspace", { threadId: id });
-      } catch (error) {
-        void showError(String(error));
-        return;
-      } finally { creatingDiscussion.current = false; }
+      const root = await createDiscussion(id);
+      if (!root) return;
+      projectRoot = root;
     }
     // Un chat vide doit survivre à la relance : il est écrit tout de suite dans
     // threads.json au lieu d'attendre le premier message.
@@ -3972,10 +3643,11 @@ export default function App() {
 
   submitRef.current = submit;
 
-  const allThreads = useMemo(() => {
-    const knownIds = new Set(threads.map((t) => t.id));
-    return [...draftThreads.filter((t) => !knownIds.has(t.id)), ...threads];
-  }, [draftThreads, threads]);
+  const { allThreads, localThreads, threadsById } = useMemo(
+    () => indexHostThreads(threads, draftThreads),
+    [draftThreads, threads],
+  );
+  const activeThreadEntry = activeId ? threadsById.get(activeId) : undefined;
   const projectChatCandidates = useMemo(() => {
     if (isDiscussionContext(activeProject)) return [];
     return allThreads.filter(thread => thread.projectRoot === activeProject);
@@ -4002,22 +3674,38 @@ export default function App() {
     !thread.agentLink || thread.id === activeTabId || chatTabs.openChats.some(open => open.id === thread.id)
   ), [tabCandidates, activeTabId, chatTabs.openChats]);
   allThreadsRef.current = allThreads;
-  // A legacy discussion selected while its provider is idle is migrated as
-  // soon as the authoritative thread list contains it. A running provider is
-  // deliberately left on its original cwd; the next idle snapshot retries.
-  useEffect(() => {
-    if (!activeId) return;
-    const thread = allThreads.find((entry) => entry.id === activeId);
-    if (!thread || !isLegacyDiscussionThread(thread) || discussionThreadIsRunning(thread)) return;
-    void migrateLegacyDiscussion(thread);
-  }, [activeId, allThreads, workingSince]);
-  useEffect(() => {
-    const root = activeProject;
-    if (!activeId || !root || !isDiscussionRoot(root)) return;
-    const thread = allThreads.find((entry) => entry.id === activeId);
-    if (!thread || !isFreeDiscussionThread(thread)) return;
-    void ensureDiscussionMarkdown(thread, root);
-  }, [activeId, activeProject, allThreads, atelierUrl]);
+  const { createDiscussion, migrateLegacyDiscussion } = useDiscussionWorkspaces({
+    activeId, activeProject, threadsById,
+    activeBusy: activeId !== null && workingSince[activeId] != null,
+    connected: wsReady, galleryUrl: atelierUrl,
+    socket: () => ws.current,
+    findThread: (id) => allThreadsRef.current.find(thread => thread.id === id),
+    isSelected: (id) => activeIdRef.current === id,
+    isRunning: discussionThreadIsRunning,
+    patch: (id, changes) => {
+      // Le premier envoi peut suivre la migration avant le rendu React.
+      const apply = (list: Thread[]) => {
+        const index = list.findIndex(thread => thread.id === id);
+        if (index < 0) return list;
+        const next = list.slice();
+        next[index] = { ...list[index], ...changes };
+        return next;
+      };
+      threadsRef.current = apply(threadsRef.current);
+      allThreadsRef.current = apply(allThreadsRef.current);
+      setThreads(apply);
+      setDraftThreads(apply);
+    },
+    onWorkspace: (root, provider) => {
+      discussionNavigation.current = true;
+      setActiveProject(root);
+      requestCatalogWithRecovery(root, provider);
+    },
+    onDocument: (root, rel) => {
+      requestFileCatalogWithRecovery(root);
+      setPendingOpen({ root, rel });
+    },
+  });
   // Filet de persistance : un fil créé pendant que la WS était fermée
   // (reconnexion, redémarrage serveur) n'avait envoyé aucun upsertThread — et
   // rien ne le rejouait au retour de la connexion : le fil vivait en mémoire
@@ -4027,51 +3715,19 @@ export default function App() {
   // peut-être déjà, sous un titre qu'il a trouvé lui-même.
   useEffect(() => {
     if (!wsReady || ws.current?.readyState !== 1) return;
-    // A legacy discussion may be migrated while the socket is reconnecting.
-    // Keep its complete identity patch until the socket accepts a send;
-    // otherwise the next restart would restore the old empty projectRoot.
-    for (const [id, draft] of pendingDiscussionUpsertsRef.current) {
-      const current = allThreadsRef.current.find((thread) => thread.id === id);
-      if (!current || current.projectRoot !== draft.projectRoot
-        || (draft.discussionWorkspaceId && current.discussionWorkspaceId !== draft.discussionWorkspaceId)) {
-        // The thread was deleted or changed elsewhere while offline. Do not
-        // resurrect an old migration over the authoritative state.
-        pendingDiscussionUpsertsRef.current.delete(id);
-        continue;
-      }
-      try {
-        ws.current.send(JSON.stringify({
-          type: "upsertThread",
-          thread: {
-            id: draft.id,
-            provider: draft.provider,
-            title: draft.title,
-            projectRoot: draft.projectRoot,
-            ...(draft.sessionId ? { sessionId: draft.sessionId } : {}),
-            ...(draft.discussionDocument ? { discussionDocument: draft.discussionDocument } : {}),
-            ...(draft.discussionWorkspaceId ? { discussionWorkspaceId: draft.discussionWorkspaceId } : {}),
-          },
-        }));
-        pendingDiscussionUpsertsRef.current.delete(id);
-      } catch {
-        break;
-      }
-    }
-    const known = new Set(threads.map((t) => t.id));
-    for (const draft of draftThreads) {
+    for (const draft of localThreads) {
       // un changement d'agent crée sa conversation côté serveur, historique copié
-      if (known.has(draft.id) || draft.handoff) continue;
+      if (draft.handoff) continue;
       const sentOn = publishedOn.get(draft.id);
       if (sentOn === ws.current || (sentOn !== undefined && listedSocket !== ws.current)) continue;
       publishThread(draft);
     }
-  }, [wsReady, draftThreads, threads, listedSocket]);
+  }, [wsReady, localThreads, listedSocket]);
   // Tant que le serveur ne les connaît pas, ces fils survivent aussi à la
   // fermeture de l'app.
   useEffect(() => {
-    const known = new Set(threads.map((thread) => thread.id));
-    saveUnpublishedThreads(draftThreads.filter((draft) => !draft.handoff && !draft.fork && !known.has(draft.id)));
-  }, [draftThreads, threads]);
+    saveUnpublishedThreads(localThreads.filter((draft) => !draft.handoff && !draft.fork));
+  }, [localThreads]);
   // Un message perdu avec l'ancienne connexion repart ici, donc APRÈS le filet :
   // la conversation née hors ligne à laquelle il appartient existe déjà.
   useEffect(() => {
@@ -4181,7 +3837,7 @@ export default function App() {
     for (const [key, draft] of Object.entries(composerDrafts)) {
       if (!key.startsWith("thread:") || !draft.queuedTurns.length) continue;
       const threadId = key.slice("thread:".length);
-      const thread = allThreads.find((entry) => entry.id === threadId);
+      const thread = threadsById.get(threadId);
       if (!thread || heldQueues.current.has(threadId) || awaiting(threadId, true)) continue;
       const running = thread.status === "running" || workingSince[threadId] != null;
       const next = running
@@ -4200,7 +3856,7 @@ export default function App() {
         : sendTurn(thread, next, running ? "steer" : "queue");
       if (left) removeQueuedTurn(key, next.id);
     }
-  }, [allThreads, composerDrafts, deliveryStates, listedSocket, queueReleases, removeQueuedTurn, workingSince, wsReady]);
+  }, [threadsById, composerDrafts, deliveryStates, listedSocket, queueReleases, removeQueuedTurn, workingSince, wsReady]);
   useEffect(() => {
     if (!wsReady) return;
     const send = () => { requestGlobalRead("getUsage"); };
@@ -4473,13 +4129,13 @@ export default function App() {
         onTranscriptViewChange: (transcriptView) => setSettings((current) => ({ ...current, transcriptView })),
         linkedFor: (id) => linkedAgentSummaries(allThreads, id, workingSince),
         onOpenLinked: (threadId) => {
-          const thread = allThreads.find((entry) => entry.id === threadId);
+          const thread = threadsById.get(threadId);
           if (thread) selectThread(thread.id, thread.projectRoot);
         },
         onUnlinkLinked: threadActions.unlinkLinkedAgent,
       }}
       activeChatId={activeTabId}
-      chatTitle={activeId ? allThreads.find(thread => thread.id === activeId)?.title : undefined}
+      chatTitle={activeThreadEntry?.title}
       onSelectChat={(id) => {
         const thread = projectChats.find(entry => entry.id === id);
         if (thread) { selectThread(thread.id, thread.projectRoot); setLayout(current => current === "atelier" ? "split" : current); }
@@ -4597,7 +4253,7 @@ export default function App() {
             signals: railView?.signals.threads,
             seals: settings.chatSeals,
             onSetSeal: (id, seal) => setSettings(current => ({ ...current, chatSeals: { ...current.chatSeals, [id]: seal } })),
-            threads: favorites.flatMap(id => { const th = allThreads.find(th => th.id === id); return th ? [th] : []; }),
+            threads: favorites.flatMap(id => { const th = threadsById.get(id); return th ? [th] : []; }),
             activeId,
             onOpen: th => { setActiveView("chats"); if (!th.projectRoot) setActiveProject(null); selectThread(th.id, th.projectRoot); setLayout(current => current === "atelier" ? "split" : current); },
             onToggle: id => setFavorites(current => current.includes(id) ? current.filter(x => x !== id) : [...current, id]),
@@ -4910,7 +4566,6 @@ export default function App() {
   const activeDeliveryState = activeId
     ? Object.values(deliveryStates).reverse().find((state) => state.threadId === activeId)
     : undefined;
-  const activeThreadEntry = activeId ? allThreads.find((th) => th.id === activeId) : undefined;
   // Bandeau d'app visible dans le chat seulement s'il vise ce fil et ce projet.
   const activeBanner = appBanner && (!appBanner.threadId || appBanner.threadId === activeId)
     && (!appBanner.projectRoot || appBanner.projectRoot === activeProject) ? appBanner : null;
@@ -4997,14 +4652,14 @@ export default function App() {
           agentProviders={linkableAgentProviders(providerList)}
           linkedAgents={linkedAgentSummaries(allThreads, activeId, workingSince)}
           parentThread={activeTabId && activeTabId !== activeId ? {
-            title: allThreads.find((entry) => entry.id === activeTabId)?.title || t("app.new-chat-title"),
+            title: threadsById.get(activeTabId)?.title || t("app.new-chat-title"),
             onBack: () => {
-              const parent = allThreads.find((entry) => entry.id === activeTabId);
+              const parent = threadsById.get(activeTabId);
               if (parent) selectThread(parent.id, parent.projectRoot);
             },
           } : null}
           onOpenLinkedAgent={(threadId) => {
-            const thread = allThreads.find((entry) => entry.id === threadId);
+            const thread = threadsById.get(threadId);
             if (thread) selectThread(thread.id, thread.projectRoot);
           }}
           onUnlinkLinkedAgent={threadActions.unlinkLinkedAgent}
@@ -5021,7 +4676,7 @@ export default function App() {
           onFollowUpModeChange={setFollowUpMode}
           queuedTurns={activeComposerDraft.queuedTurns}
           canSteerQueued={(queued) => {
-            const thread = allThreads.find((entry) => entry.id === activeId);
+            const thread = activeThreadEntry;
             if (!wsReady || !thread) return false;
             const running = thread.status === "running" || workingSince[thread.id] != null;
             const waits = threadCommand(thread, queued.provider, queued.prompt)?.waits ?? queued.provider !== thread.provider;
