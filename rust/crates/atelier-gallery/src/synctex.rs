@@ -928,7 +928,7 @@ impl Synctex {
                 || b.sheets.len() > 65_536
             {
                 return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
+                    io::ErrorKind::FileTooLarge,
                     "limite de taille ou d'imbrication dépassée",
                 ));
             }

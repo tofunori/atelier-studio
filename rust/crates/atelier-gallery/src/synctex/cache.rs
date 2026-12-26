@@ -5,7 +5,7 @@ use super::{Synctex, synctex_path_for};
 use flate2::read::MultiGzDecoder;
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -38,24 +38,22 @@ impl Source {
         })
     }
 
-    fn parse(&self) -> Result<Synctex, String> {
+    fn parse(&self) -> io::Result<Synctex> {
         let dir = self.path.parent().unwrap_or(Path::new("."));
-        let file = fs::File::open(&self.path).map_err(|e| e.to_string())?;
+        let file = fs::File::open(&self.path)?;
         let mut raw = BufReader::new(file);
-        let header = raw.fill_buf().map_err(|e| e.to_string())?;
-        let decoded = if header.starts_with(&[0x1f, 0x8b]) {
+        if raw.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
             Synctex::from_lines(BufReader::new(MultiGzDecoder::new(raw)), dir)
         } else {
             Synctex::from_lines(raw, dir)
-        };
-        decoded.map_err(|e| format!("SyncTeX illisible : {e}"))
+        }
     }
 }
 
 struct Entry {
     source: Source,
     bytes: usize,
-    parsed: Arc<Synctex>,
+    parsed: Result<Arc<Synctex>, String>,
 }
 
 struct Cache {
@@ -71,7 +69,7 @@ impl Cache {
         }
     }
 
-    fn get(&self, source: &Source) -> Option<Arc<Synctex>> {
+    fn get(&self, source: &Source) -> Option<Result<Arc<Synctex>, String>> {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let index = entries.iter().position(|entry| entry.source == *source)?;
         entries[..=index].rotate_right(1);
@@ -80,20 +78,29 @@ impl Cache {
 
     fn load(&self, pdf: &Path, budget: usize) -> Result<Arc<Synctex>, String> {
         if let Some(parsed) = self.get(&Source::read(pdf)?) {
-            return Ok(parsed);
+            return parsed;
         }
         // Limiter également le pic de mémoire des décompressions simultanées.
         // Relire l'identité après l'attente et avant de publier le résultat.
         let _work = self.parsing.lock().unwrap_or_else(|e| e.into_inner());
         let source = Source::read(pdf)?;
         if let Some(parsed) = self.get(&source) {
-            return Ok(parsed);
+            return parsed;
         }
-        let parsed = Arc::new(source.parse()?);
+        // Une limite atteinte serait atteinte de nouveau à chaque frappe,
+        // avec jusqu'à 128 Mio à redécoder. Garder le refus jusqu'à la
+        // prochaine compilation. Les erreurs de lecture restent réessayables.
+        let parsed = match source.parse() {
+            Ok(tree) => Ok(Arc::new(tree)),
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                Err(format!("SyncTeX illisible : {e}"))
+            }
+            Err(e) => return Err(format!("SyncTeX illisible : {e}")),
+        };
         if Source::read(pdf)? != source {
             return Err("SyncTeX modifié pendant sa lecture".to_owned());
         }
-        let bytes = parsed.estimated_bytes();
+        let bytes = parsed.as_ref().map_or(0, |tree| tree.estimated_bytes());
         let mut retired = Vec::new();
         {
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -103,7 +110,7 @@ impl Cache {
             let mut retained = entries.iter().map(|e| e.bytes).sum::<usize>() + bytes;
             // La thèse active peut dépasser à elle seule le budget. Dans ce
             // cas, la garder seule évite de la relire à chaque mouvement.
-            while entries.len() >= ENTRIES || retained > budget {
+            while entries.len() >= ENTRIES || (bytes > 0 && retained > budget) {
                 let Some(entry) = entries.pop() else { break };
                 retained -= entry.bytes;
                 retired.push(entry);
@@ -120,7 +127,7 @@ impl Cache {
         // La destruction d'un ancien arbre peut être longue. Aucun verrou
         // des consultations rapides n'est détenu ici.
         drop(retired);
-        Ok(parsed)
+        parsed
     }
 }
 
@@ -133,6 +140,34 @@ pub(super) fn load(pdf: &Path) -> Result<Arc<Synctex>, String> {
 mod tests {
     use super::*;
     use std::{io::Write, sync::Barrier, thread};
+
+    #[test]
+    fn un_refus_de_taille_est_reutilise_jusqu_a_la_prochaine_compilation() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("large.pdf");
+        let file = pdf.with_extension("synctex");
+        let cache = Cache::new();
+        fs::write(&file, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        let error = cache.load(&pdf, BUDGET).err().unwrap();
+        assert!(error.contains("limite de taille"));
+        let source = Source::read(&pdf).unwrap();
+        assert_eq!(cache.get(&source).unwrap().err().as_ref(), Some(&error));
+        assert_eq!(cache.load(&pdf, BUDGET).err(), Some(error));
+        fs::write(&file, b"Input:1:reprise.tex\nContent:\n").unwrap();
+        let repaired = cache.load(&pdf, BUDGET).unwrap();
+        assert_eq!(repaired.inputs[0].name, "reprise.tex");
+        assert!(cache.get(&source).is_none());
+    }
+
+    #[test]
+    fn une_lecture_interrompue_ne_bloque_pas_les_essais_suivants() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("main.pdf");
+        fs::write(pdf.with_extension("synctex.gz"), [0x1f, 0x8b, 0]).unwrap();
+        let cache = Cache::new();
+        assert!(cache.load(&pdf, BUDGET).is_err());
+        assert!(cache.get(&Source::read(&pdf).unwrap()).is_none());
+    }
 
     #[test]
     fn une_seule_analyse_a_froid_et_eviction_selon_le_poids() {
