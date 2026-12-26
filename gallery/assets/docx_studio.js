@@ -14646,13 +14646,18 @@
       return { ok: false, status: e.status };
     }
   }
+  const announceEditor = () => {
+    if (PATH && window.parent !== window) W.__atelierPost?.({ type: "atelier-editor-ready", path: PATH });
+  };
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent || window.parent === window) return;
     const { type, requestId } = event.data ?? {};
+    if (type === "atelier-query-editor") return announceEditor();
     if (type !== "atelier-flush-draft" && type !== "atelier-save-document") return;
     const answer = type === "atelier-flush-draft" ? "atelier-draft-flushed" : "atelier-document-saved";
     void confirmSave().then((result) => W.__atelierPost?.({ type: answer, path: PATH, requestId, ...result }));
   });
+  announceEditor();
   window.addEventListener("beforeunload", (event) => {
     if (window !== window.top || !(hasWork() || recovery || saveWarning || unsentComments())) return;
     event.preventDefault();

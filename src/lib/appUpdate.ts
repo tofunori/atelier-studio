@@ -5,7 +5,7 @@
 // commandes et décider quand montrer la carte. Chargé en différé par App.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { beginDocumentExit, confirmDiscard, flushUnsavedFrames, unsavedDocuments } from "./unsavedDocuments";
+import { beginDocumentExit, confirmDiscard, documentExitInProgress, flushUnsavedFrames, unsavedDocuments } from "./unsavedDocuments";
 
 export type UpdateInfo = { version: string; currentVersion: string; notes?: string | null; date?: string | null };
 export type UpdateStatus = { currentVersion: string; autoCheck: boolean; releasesUrl: string };
@@ -146,10 +146,11 @@ async function prepareInstallation(): Promise<void> {
   // la version conservée dans la coquille. Attendre sa réponse avant toute
   // demande de fermeture et laisser l'utilisateur choisir la nouvelle version.
   const info = inflight ? await inflight : selected;
-  if (!info || info.version !== selected.version || !state.cardOpen) return;
+  if (!info || info.version !== selected.version || !state.cardOpen || documentExitInProgress()) return;
   const ok = await confirmDiscard("quit", unsavedDocuments());
-  if (!ok) return;
+  if (!ok || documentExitInProgress()) return;
   const failure = await flushUnsavedFrames();
+  if (documentExitInProgress() || !state.cardOpen) return;
   if (failure) {
     set({ phase: { kind: "error", info, message: failure }, cardOpen: true });
     return;

@@ -61,6 +61,18 @@ const check = async (page: Page, requestId: string, ok: boolean) => {
   await expect.poll(async () => (await messages(page)).find(m => m.type === 'atelier-draft-flushed' && m.requestId === requestId)?.ok).toBe(ok);
 };
 
+test('docx: l’hôte peut vérifier la fermeture avant la première frappe', async ({page, word}) => {
+  const ready = async () => (await messages(page)).filter(m => m.type === 'atelier-editor-ready' && m.path === word.doc);
+  await expect.poll(ready).toHaveLength(1);
+  await page.locator('#word').evaluate(el => {
+    (el as HTMLIFrameElement).contentWindow!.postMessage({type: 'atelier-query-editor'}, location.origin);
+  });
+  await expect.poll(ready).toHaveLength(2);
+  await flush(page, 'propre');
+  await check(page, 'propre', true);
+  expect((await messages(page)).some(m => m.type === 'atelier-dirty')).toBe(false);
+});
+
 test('docx: la fermeture attend les frappes dans l’ordre, même si la page est cachée', async ({page, word}) => {
   const first = hold(), sent: {revision: string; op: {with: string}}[] = [];
   await page.route('**/docx/op', async route => {

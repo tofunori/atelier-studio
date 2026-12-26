@@ -30,7 +30,10 @@ function harness(options: {standalone?: boolean; draft?: unknown} = {}) {
   win.top = options.standalone ? win : parent;
   win.parent = options.standalone ? win : parent;
   const requests: Request[] = [];
-  const posted: any[] = [];
+  const posted: any[] = [], ready: any[] = [];
+  const postToHost = (payload: any) => {
+    (payload.type === "atelier-editor-ready" ? ready : posted).push(payload);
+  };
   const fetchImpl = async (url: string, init?: Request["init"]) => {
     requests.push({url, init});
     const body = url.startsWith("/draft?")
@@ -47,12 +50,29 @@ function harness(options: {standalone?: boolean; draft?: unknown} = {}) {
     for (const fn of pending) fn();
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return {win, parent, requests, posted, fetchImpl, fire, runTimers, settle, timers};
+  return {win, parent, requests, postToHost, posted, ready, fetchImpl, fire, runTimers, settle, timers};
 }
 
 function bodies(requests: Request[]) {
   return requests.filter((request) => request.init?.method === "POST").map((request) => JSON.parse(request.init!.body!));
 }
+
+test("le gardien annonce sa disponibilité avant la première frappe et répond à un hôte tardif", () => {
+  for (const [path, standalone] of [["/p/a.tex", false], [null, false], ["/p/a.tex", true]] as const) {
+    const h = harness({standalone});
+    createDraftKeeper({
+      path, getText: () => "base", getBase: () => ({text: "base", mtime: 0}),
+      isDirty: () => false, postToHost: h.postToHost, fetchImpl: h.fetchImpl, window: h.win,
+    });
+    const ready = path && !standalone ? [{type: "atelier-editor-ready", path}] : [];
+    h.fire("message", {source: {}, data: {type: "atelier-query-editor"}});
+    assert.deepEqual(JSON.parse(JSON.stringify(h.ready)), ready);
+    h.fire("message", {source: h.parent, data: {type: "atelier-query-editor"}});
+    assert.deepEqual(JSON.parse(JSON.stringify(h.ready)), [...ready, ...ready]);
+    assert.deepEqual(h.posted, []);
+    assert.deepEqual(h.requests, []);
+  }
+});
 
 test("a dirty buffer is written as a draft after the delay, never more than once per delay", async () => {
   const h = harness();
@@ -60,7 +80,7 @@ test("a dirty buffer is written as a draft after the delay, never more than once
   let dirty = false;
   const keeper = createDraftKeeper({
     path: "/p/a.tex", getText: () => text, getBase: () => ({text: "base", mtime: 7}),
-    isDirty: () => dirty, postToHost: (payload: any) => h.posted.push(payload),
+    isDirty: () => dirty, postToHost: h.postToHost,
     fetchImpl: h.fetchImpl, window: h.win, delayMs: 1000,
   });
   text = "typed"; dirty = true;
@@ -79,7 +99,7 @@ test("returning to a clean buffer clears the draft and tells the host", async ()
   let dirty = true;
   const keeper = createDraftKeeper({
     path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
-    isDirty: () => dirty, postToHost: (payload: any) => h.posted.push(payload),
+    isDirty: () => dirty, postToHost: h.postToHost,
     fetchImpl: h.fetchImpl, window: h.win,
   });
   keeper.setDirty(true);
@@ -157,7 +177,7 @@ test("the host can discard the draft (close without saving) and is acknowledged"
   const h = harness();
   const keeper = createDraftKeeper({
     path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
-    isDirty: () => true, postToHost: (payload: any) => h.posted.push(payload),
+    isDirty: () => true, postToHost: h.postToHost,
     fetchImpl: h.fetchImpl, window: h.win,
   });
   keeper.setDirty(true);
@@ -186,7 +206,7 @@ test("the host can save the document, and hears the truth about it", async () =>
     const h = harness();
     createDraftKeeper({
       path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
-      isDirty: () => stillDirty, save, postToHost: (payload: any) => h.posted.push(payload),
+      isDirty: () => stillDirty, save, postToHost: h.postToHost,
       fetchImpl: h.fetchImpl, window: h.win,
     });
     h.fire("message", {source: {}, data: {type: "atelier-save-document"}});
@@ -202,7 +222,7 @@ test("the host can ask for an immediate write before reloading the frame", async
   const h = harness();
   const keeper = createDraftKeeper({
     path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
-    isDirty: () => true, postToHost: (payload: any) => h.posted.push(payload),
+    isDirty: () => true, postToHost: h.postToHost,
     fetchImpl: h.fetchImpl, window: h.win,
   });
   keeper.noteChange();
@@ -226,7 +246,7 @@ test("restore hands the server draft to the session, which keeps it dirty and un
   });
   const keeper = createDraftKeeper({
     path: "/p/a.tex", getText: () => text, getBase: () => ({text: session.state.baseline, mtime: session.state.mtime}),
-    isDirty: () => session.state.dirty, postToHost: (payload: any) => h.posted.push(payload),
+    isDirty: () => session.state.dirty, postToHost: h.postToHost,
     fetchImpl: h.fetchImpl, window: h.win,
   });
   await session.load();
@@ -244,7 +264,7 @@ test("a stale draft identical to the disk is cleared on restore", async () => {
   const h = harness({draft: {text: "disk", base: "older", baseMtime: 1}});
   const keeper = createDraftKeeper({
     path: "/p/a.tex", getText: () => "disk", getBase: () => ({text: "disk", mtime: 5}),
-    isDirty: () => false, postToHost: (payload: any) => h.posted.push(payload),
+    isDirty: () => false, postToHost: h.postToHost,
     fetchImpl: h.fetchImpl, window: h.win,
   });
   const result = await keeper.restore(() => "none");
@@ -274,7 +294,7 @@ test("pas d'accusé positif après refus, réponse incomplète ou panne du serve
     const errors: string[] = [];
     const keeper = createDraftKeeper({
       path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "base", mtime: 7}),
-      isDirty: () => true, postToHost: (payload: unknown) => h.posted.push(payload),
+      isDirty: () => true, postToHost: h.postToHost,
       onFailure: (message: string) => errors.push(message), window: h.win,
       fetchImpl: async () => {
         if (!failure) throw new Error("network");
@@ -357,7 +377,7 @@ test("après l'échec de l'effacement, enregistrer une seconde fois retente l'ef
   const keeper = createDraftKeeper({
     path: "/p/a.tex", getText: () => "typed", getBase: () => ({text: "disk", mtime: 7}),
     isDirty: () => dirty, window: h.win,
-    postToHost: (payload: unknown) => h.posted.push(payload),
+    postToHost: h.postToHost,
     save: async () => {
       if (dirty) { dirty = false; keeper.setDirty(false); }
       return true;
@@ -411,7 +431,7 @@ test("la première frappe après l'accusé de brouillon prévient l'hôte même 
   const h = harness();
   const keeper = createDraftKeeper({
     path: "a.tex", window: h.win, getText: () => "avant", getBase: () => ({text: "base", mtime: 1}),
-    isDirty: () => true, fetchImpl: h.fetchImpl, postToHost: (payload: any) => h.posted.push(payload),
+    isDirty: () => true, fetchImpl: h.fetchImpl, postToHost: h.postToHost,
   });
   keeper.setDirty(true);
   h.fire("message", {source: h.parent, data: {type: "atelier-flush-draft", requestId: "r"}});
@@ -453,7 +473,7 @@ test("annuler pendant une sauvegarde renouvelle la base du brouillon déjà conf
     getBase: () => ({text: session.state.baseline, mtime: session.state.mtime, revision: session.state.revision}),
     isDirty: () => session.state.dirty, fetchImpl: h.fetchImpl,
     pendingWrite: () => session.pendingWrite(),
-    postToHost: (payload: unknown) => h.posted.push(payload),
+    postToHost: h.postToHost,
   });
   const session = createDocumentSession({
     read: async () => disk,
@@ -507,7 +527,7 @@ test("la confirmation hôte attend aussi la sauvegarde suivante en file", async 
   const keeper = createDraftKeeper({
     path: "a.py", window: h.win, getText: () => "reste", getBase: () => ({text: base, mtime: 1}),
     isDirty: () => true, fetchImpl: h.fetchImpl, pendingWrite: () => pending,
-    postToHost: (payload: unknown) => h.posted.push(payload),
+    postToHost: h.postToHost,
   });
   const start = () => { pending = new Promise<void>(go => { release = go; }); };
   keeper.setDirty(true);

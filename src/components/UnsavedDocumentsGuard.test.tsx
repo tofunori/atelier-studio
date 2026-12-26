@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 import { UnsavedDocumentsGuard, QUIT_REQUESTED_EVENT } from "./UnsavedDocumentsGuard";
 import { setLanguage, t } from "../lib/i18n";
-import { resetUnsavedDocumentsForTests, setDocumentUnsaved } from "../lib/unsavedDocuments";
+import { markEditorReady, resetUnsavedDocumentsForTests, setDocumentUnsaved, trackDocumentFrame } from "../lib/unsavedDocuments";
 
 const doc = { tabId: "t1", title: "main.tex", path: "/p/main.tex", url: "http://127.0.0.1:1/.fig_thumbs/latex_studio.html?path=%2Fp%2Fmain.tex" };
 
@@ -113,4 +113,41 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
     expect(invoke.mock.calls.filter(([name]) => name === "confirm_quit")).toHaveLength(1);
     expect(posted).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["propre", "première frappe", "autre chemin", "sans cadre"])(
+    "⌘Q interroge un éditeur LaTeX prêt même avant son premier indicateur de modification (%s)", async (scenario) => {
+      showError.mockClear();
+      const { container } = render(<><UnsavedDocumentsGuard />
+        <iframe className="atelier" data-atelier-tab="t1" title={doc.title} src={doc.url} ref={trackDocumentFrame} />
+      </>);
+      const frame = container.querySelector("iframe")!;
+      const source = frame.contentWindow!;
+      const posted = vi.spyOn(source, "postMessage").mockImplementation(() => {});
+      act(() => markEditorReady(frame, doc));
+      expect(invoke).toHaveBeenLastCalledWith("set_unsaved_documents", { count: 1 });
+      if (scenario === "sans cadre") frame.className = "retiré";
+      await waitFor(() => expect(quitRequested).not.toBeNull());
+      act(() => { quitRequested!(); });
+      if (scenario !== "sans cadre") {
+        await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+        expect(invoke).not.toHaveBeenCalledWith("confirm_quit");
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+        const { requestId } = posted.mock.calls[0][0] as { requestId: string };
+        const path = scenario === "autre chemin" ? "/p/b.tex" : doc.path;
+        act(() => {
+          if (scenario === "première frappe") setDocumentUnsaved(doc, true);
+          window.dispatchEvent(new MessageEvent("message", {
+            data: { type: "atelier-draft-flushed", requestId, path, ok: true },
+            origin: new URL(doc.url).origin, source,
+          }));
+        });
+      }
+      if (scenario === "propre") await waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_quit"));
+      else {
+        await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.draft-failed", { name: doc.title })));
+        expect(invoke).not.toHaveBeenCalledWith("confirm_quit");
+      }
+      await waitFor(() => expect(document.body.hasAttribute("inert")).toBe(false));
+    },
+  );
 });

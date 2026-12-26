@@ -47,12 +47,18 @@ import {
 const GALLERY_LIVE_KEY = "surface:atelier";
 import {
   confirmDiscard,
+  documentExitInProgress,
   draftFailureMessage,
+  editorDraftTarget,
+  editorIsReady,
   isDocumentUnsaved,
   isWordEditor,
+  markEditorReady,
+  queryEditor,
   reconcileFrameSource,
   requestFrame,
   setDocumentUnsaved,
+  trackDocumentFrame,
   unsavedDocument,
   type FrameSource,
 } from "../lib/unsavedDocuments";
@@ -315,6 +321,7 @@ export default function AtelierPane({
   const pendingGotoRef = useRef(new Map<string, string>());
   const loadedFramesRef = useRef(new Set<string>());
   const flushingFramesRef = useRef(new Set<string>());
+  const closingFramesRef = useRef(new Set<string>());
   const [frameEpoch, bumpFrameEpoch] = useReducer((count: number) => count + 1, 0);
   // Le rendu ne fait que lire les refs ; leurs écritures attendent le commit
   // (useLayoutEffect), pour qu'un rendu rejoué ou abandonné ne laisse rien.
@@ -326,8 +333,7 @@ export default function AtelierPane({
       const previous = frameSourcesRef.current.get(tab.id);
       const update = reconcileFrameSource(previous, tab.url, loadedFramesRef.current.has(tab.id));
       let source = update.source;
-      if (update.reload && previous && (isDocumentUnsaved(tab.id)
-        || (loadedFramesRef.current.has(tab.id) && isWordEditor(previous.src)))) {
+      if (update.reload && previous && (isDocumentUnsaved(tab.id) || editorIsReady(tab.id, previous.src))) {
         source = { src: previous.src, url: tab.url, pendingSrc: tab.url };
       } else if (update.reload) {
         unloaded.push(tab.id);
@@ -731,55 +737,61 @@ export default function AtelierPane({
     workspaceRootRef.current?.querySelector<HTMLIFrameElement>(
       `iframe.atelier[data-atelier-tab="${CSS.escape(tabId)}"]`) ?? null, []);
 
-  const closeRef = useCallback((ref: WorkspaceTabRef) => {
+  const closeRef = useCallback(async (ref: WorkspaceTabRef) => {
+    if (documentExitInProgress()) return;
     const close = () => {
       const id = workspaceTabId(ref);
       updateWorkspaceWithFlip((current) => closeWorkspaceTab(current, id));
       if (ref.kind === "document") onCloseTab(ref.tabId);
       if (ref.kind === "agent") onCloseAgent?.();
     };
-    const unsaved = ref.kind === "document" ? unsavedDocument(ref.tabId) : null;
-    const frame = ref.kind === "document" ? documentFrame(ref.tabId) : null;
-    if (ref.kind === "document" && isWordEditor(unsaved?.url ?? frame?.src ?? "")
-      && (unsaved || loadedFramesRef.current.has(ref.tabId))) {
-      // La première frappe peut avoir précédé son message « modifié ». Word
-      // n'a pas de brouillon à abandonner, attendre son écriture effective.
-      const { tabId } = ref;
-      const failed = () => {
-        onSelectTab(tabId);
-        void showError(t("unsaved.save-failed", { name: documentById.get(tabId)?.title ?? tabId }));
-      };
-      if (!frame) { failed(); return; }
-      void requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", SAVE_TIMEOUT_MS).then((reply) => {
-        if (reply.ok && !isDocumentUnsaved(tabId) && frame === documentFrame(tabId)) close();
-        else failed();
-      });
-      return;
+    if (ref.kind !== "document") { close(); return; }
+    const { tabId } = ref;
+    const frame = documentFrame(tabId);
+    const initial = unsavedDocument(tabId);
+    const word = isWordEditor(initial?.url ?? frame?.src ?? "");
+    // La première frappe peut précéder son message « modifié ». Interroger
+    // aussi le cadre prêt encore propre. Si un tampon est apparu entre-temps,
+    // proposer l'enregistrement habituel. Word doit l'avoir déjà effectué.
+    if (closingFramesRef.current.has(tabId)) return;
+    if ((word && initial) || (!initial && frame && editorIsReady(tabId, frame.src))) {
+      closingFramesRef.current.add(tabId);
+      try {
+        const reply = frame && await requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", SAVE_TIMEOUT_MS);
+        if (documentExitInProgress()) return;
+        if (!reply?.ok || frame !== documentFrame(tabId) || (word && isDocumentUnsaved(tabId))) {
+          onSelectTab(tabId);
+          const name = documentById.get(tabId)?.title ?? tabId;
+          void showError(word ? t("unsaved.save-failed", { name }) : draftFailureMessage(name, reply?.status));
+          return;
+        }
+      } finally {
+        closingFramesRef.current.delete(tabId);
+      }
     }
+    const unsaved = unsavedDocument(tabId);
     if (!unsaved) { close(); return; }
     // « Enregistrer » : l'éditeur enregistre comme sur ⌘S. L'onglet
     // ne part que s'il répond que c'est fait et se dit propre ; sinon il reste,
     // au premier plan, avec le motif que l'éditeur affiche.
     const saveAndClose = async (editor: HTMLIFrameElement) => {
       const saved = await requestFrame(editor, "atelier-save-document", "atelier-document-saved", SAVE_TIMEOUT_MS);
-      if (saved.ok && !isDocumentUnsaved(unsaved.tabId)) { close(); return; }
+      if (saved.ok && editor === documentFrame(tabId) && !isDocumentUnsaved(tabId)) { close(); return; }
       setWorkspace((current) => activateWorkspaceTab(current, ref));
       onSelectTab(unsaved.tabId);
       void showError(t("unsaved.save-failed", { name: unsaved.title }));
     };
     // Seul l'éditeur connaît la révision qu'il peut effacer. Un second
     // effacement différé pourrait supprimer le brouillon d'une autre vue.
-    void confirmDiscard("close", [unsaved], frame ? () => void saveAndClose(frame) : undefined).then(async (ok) => {
-      if (!ok) return;
-      const cleared = frame && await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
-      if (!cleared?.ok || frame !== documentFrame(unsaved.tabId) || unsavedDocument(unsaved.tabId) !== unsaved) {
-        onSelectTab(unsaved.tabId);
-        void showError(draftFailureMessage(unsaved.title, cleared?.status));
-        return;
-      }
-      setDocumentUnsaved(unsaved, false);
-      close();
-    });
+    if (!await confirmDiscard("close", [unsaved], frame ? () => void saveAndClose(frame) : undefined)) return;
+    const cleared = frame && await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
+    if (!cleared?.ok || frame !== documentFrame(tabId) || unsavedDocument(tabId) !== unsaved) {
+      onSelectTab(tabId);
+      void showError(draftFailureMessage(unsaved.title, cleared?.status));
+      return;
+    }
+    setDocumentUnsaved(unsaved, false);
+    close();
   }, [documentById, documentFrame, onCloseAgent, onCloseTab, onSelectTab, updateWorkspaceWithFlip]);
 
   // La même ligne demandée une deuxième fois (même pilule du chat, même mot du
@@ -869,13 +881,15 @@ export default function AtelierPane({
   // État « modifié » publié par les éditeurs (atelier-dirty) : même contrôle
   // d'origine et de nonce que le focus — seule une iframe de document de ce
   // panneau peut marquer son propre onglet.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onDirty = (event: MessageEvent) => {
       const data = event.data as { type?: string; dirty?: unknown; path?: unknown; nonce?: unknown } | null;
-      if (data?.type !== "atelier-dirty" || typeof data.dirty !== "boolean") return;
+      if (data?.type !== "atelier-editor-ready" && (data?.type !== "atelier-dirty" || typeof data.dirty !== "boolean")) return;
       const frames = workspaceRootRef.current?.querySelectorAll<HTMLIFrameElement>("iframe.atelier[data-atelier-tab]");
       const frame = [...(frames ?? [])].find((candidate) => candidate.contentWindow === event.source);
       if (!frame) return;
+      const editor = editorDraftTarget(frame.src);
+      if (!editor || (data.path !== undefined && data.path !== editor.path)) return;
       try {
         const frameUrl = new URL(frame.src);
         if (event.origin !== frameUrl.origin) return;
@@ -885,12 +899,10 @@ export default function AtelierPane({
       const tabId = frame.dataset.atelierTab ?? "";
       const tab = documentById.get(tabId);
       if (!tab) return;
-      setDocumentUnsaved({
-        tabId,
-        title: tab.title,
-        path: typeof data.path === "string" ? data.path : "",
-        url: frame.src,
-      }, data.dirty === true);
+      const doc = { tabId, title: tab.title, path: editor.path, url: frame.src };
+      // Le premier état de l'éditeur rattrape aussi une annonce perdue.
+      if (data.path === editor.path) markEditorReady(frame, doc);
+      if (data.type === "atelier-dirty") setDocumentUnsaved(doc, data.dirty === true);
     };
     window.addEventListener("message", onDirty);
     return () => window.removeEventListener("message", onDirty);
@@ -1353,10 +1365,14 @@ export default function AtelierPane({
         <iframe
           key={workspaceTabId(ref)}
           data-atelier-tab={current.id}
+          ref={trackDocumentFrame}
           className="atelier workspace-tab-content"
           style={{ display: active ? "block" : "none" }}
           src={frameSources.get(current.id)?.src ?? current.url}
-          onLoad={() => { loadedFramesRef.current.add(current.id); }}
+          onLoad={(event) => {
+            loadedFramesRef.current.add(current.id);
+            queryEditor(event.currentTarget);
+          }}
           // Keep the accessible name without a native tooltip over the whole document.
           aria-label={current.title}
           title=""

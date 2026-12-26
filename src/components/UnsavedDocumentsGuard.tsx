@@ -15,6 +15,7 @@ import {
   confirmDiscard,
   documentExitInProgress,
   flushUnsavedFrames,
+  nativeExitGuardCount,
   subscribeDiscardRequests,
   subscribeUnsavedDocuments,
   unsavedDocuments,
@@ -36,7 +37,7 @@ export function UnsavedDocumentsGuard() {
     if (!inTauri()) return;
     let last = -1;
     const publish = () => {
-      const count = Math.max(documentExitInProgress() ? 1 : 0, unsavedDocuments().length);
+      const count = nativeExitGuardCount();
       if (count === last) return;
       last = count;
       void invoke("set_unsaved_documents", { count }).catch(() => { /* coquille ancienne : rien à retenir */ });

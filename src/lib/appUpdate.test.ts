@@ -19,7 +19,10 @@ import {
   snoozeUpdate,
   SNOOZE_MS,
 } from "./appUpdate";
-import { setDocumentUnsaved, resetUnsavedDocumentsForTests, subscribeDiscardRequests, answerDiscard } from "./unsavedDocuments";
+import {
+  answerDiscard, beginDocumentExit, confirmDiscard, markEditorReady, resetUnsavedDocumentsForTests,
+  setDocumentUnsaved, subscribeDiscardRequests,
+} from "./unsavedDocuments";
 
 const INFO = { version: "2.5.0", currentVersion: "2.4.0", notes: null, date: null };
 
@@ -91,6 +94,40 @@ describe("vérification", () => {
 });
 
 describe("installation", () => {
+  it("ne lance pas un téléchargement pendant la fermeture de la fenêtre", async () => {
+    core.invoke.mockResolvedValueOnce(INFO);
+    await checkForUpdate();
+    const release = beginDocumentExit();
+    try {
+      await installUpdate();
+      expect(core.invoke).not.toHaveBeenCalledWith("update_install", expect.anything());
+      expect(getUpdateState().phase.kind).toBe("available");
+    } finally {
+      release?.();
+    }
+  });
+
+  it("n'interrompt pas un dialogue de sauvegarde ouvert pendant le téléchargement", async () => {
+    core.invoke.mockResolvedValueOnce(INFO);
+    await checkForUpdate();
+    let fail!: () => void;
+    core.invoke.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = () => reject("annulée"); }));
+    const done = installUpdate();
+    await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("update_install", expect.anything()));
+    const { requestId } = core.invoke.mock.calls.find(([name]) => name === "update_install")![1];
+    const off = subscribeDiscardRequests(() => {});
+    const dialog = confirmDiscard("close", [{ tabId: "doc", title: "a.tex", path: "a.tex", url: "http://127.0.0.1:1/e" }]);
+    core.invoke.mockResolvedValueOnce(undefined);
+    events.handlers.get("atelier-update-ready")!({ payload: requestId });
+    expect(core.invoke).toHaveBeenCalledWith("update_confirm_install", { requestId, confirmed: false });
+    expect(document.body.hasAttribute("inert")).toBe(false);
+    answerDiscard(false);
+    await expect(dialog).resolves.toBe(false);
+    off();
+    fail();
+    await done;
+  });
+
   it.each([INFO.version, "2.6.0", null])("attend la vérification en cours et ne télécharge que la version choisie (%s)", async (version) => {
     core.invoke.mockResolvedValueOnce(INFO);
     await checkForUpdate();
@@ -190,5 +227,46 @@ describe("installation", () => {
     expect(document.body.hasAttribute("inert")).toBe(false);
     expect(events.handlers.has("atelier-update-ready")).toBe(false);
     if (!ok) expect(getUpdateState().phase).toMatchObject({ kind: "error", message: expect.stringContaining("tardif.tex") });
+  });
+
+  it.each([true, false])("interroge Word après téléchargement même avant la première notification (synchro %s)", async (ok) => {
+    const frame = document.createElement("iframe");
+    frame.className = "atelier";
+    frame.dataset.atelierTab = "word";
+    frame.title = "a.docx";
+    frame.src = "http://127.0.0.1:18791/.fig_thumbs/docx_studio.html?path=a.docx";
+    document.body.append(frame);
+    try {
+      const doc = { tabId: "word", title: frame.title, path: frame.title, url: frame.src };
+      markEditorReady(frame, doc);
+      const posted = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+      core.invoke.mockResolvedValueOnce(INFO);
+      await checkForUpdate();
+      let finish!: () => void;
+      core.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const done = installUpdate();
+      await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("update_install", expect.anything()));
+      expect(posted).not.toHaveBeenCalled();
+      expect(document.body.hasAttribute("inert")).toBe(false);
+      const { requestId } = core.invoke.mock.calls.find(([name]) => name === "update_install")![1];
+      core.invoke.mockResolvedValueOnce(undefined);
+      events.handlers.get("atelier-update-ready")!({ payload: requestId });
+      expect(posted).toHaveBeenCalledTimes(1);
+      expect(document.body.hasAttribute("inert")).toBe(true);
+      setDocumentUnsaved(doc, true);
+      if (ok) setDocumentUnsaved(doc, false);
+      expect(core.invoke).not.toHaveBeenCalledWith("update_confirm_install", expect.anything());
+      const flush = posted.mock.calls[0][0] as { requestId: string };
+      window.dispatchEvent(new MessageEvent("message", {
+        origin: new URL(doc.url).origin, source: frame.contentWindow,
+        data: { type: "atelier-draft-flushed", path: doc.path, requestId: flush.requestId, ok: true },
+      }));
+      await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith("update_confirm_install", { requestId, confirmed: ok }));
+      finish();
+      await done;
+      expect(document.body.hasAttribute("inert")).toBe(false);
+    } finally {
+      frame.remove();
+    }
   });
 });

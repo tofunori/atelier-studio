@@ -7,7 +7,7 @@ import AtelierPane, { type AtelierTab } from "./AtelierPane";
 import { UnsavedDocumentsGuard } from "./UnsavedDocumentsGuard";
 import { WorkspacePaneMenuSlot } from "./WorkspacePaneMenuSlot";
 import { setLanguage, t } from "../lib/i18n";
-import { isDocumentUnsaved, resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
+import { isDocumentUnsaved, nativeExitGuardCount, resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
 
 const showError = vi.hoisted(() => vi.fn());
 vi.mock("./ui/toast", async (original) => ({ ...await original<typeof import("./ui/toast")>(), showError }));
@@ -107,6 +107,56 @@ describe("AtelierPane — documents non enregistrés", () => {
     });
     expect(props.onCloseTab).toHaveBeenCalledWith("main");
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("rattrape une annonce perdue et ne retient la sortie que pour le cadre et le chemin attendus", () => {
+    const { container, unmount } = renderPane([{ ...TABS[0], url: MAIN_URL + "#atelier_nonce=unique" }]);
+    const frame = documentFrame(container);
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    fireEvent.load(frame);
+    expect(posted).toHaveBeenCalledWith({ type: "atelier-query-editor" }, ORIGIN);
+    const ready = { type: "atelier-editor-ready", path: `${ROOT}/main.tex`, nonce: "unique" };
+    fromFrame(frame, ready, "https://ailleurs.example");
+    fromFrame(frame, { ...ready, path: "/autre.tex" });
+    fromFrame(frame, { ...ready, nonce: "ancien" });
+    expect(nativeExitGuardCount()).toBe(0);
+    fromFrame(frame, ready);
+    expect(nativeExitGuardCount()).toBe(1);
+    expect(isDocumentUnsaved("main")).toBe(false);
+    fromFrame(frame, { ...ready, type: "atelier-dirty", dirty: true, path: "/autre.tex" });
+    expect(isDocumentUnsaved("main")).toBe(false);
+    unmount();
+    expect(nativeExitGuardCount()).toBe(0);
+  });
+
+  it.each([
+    MAIN_URL, MAIN_URL + "&mode=pdf", MAIN_URL.replace("latex_studio", "docx_studio"),
+    MAIN_URL.replace("latex_studio", "pdf_viewer"), "https://example.org/.fig_thumbs/latex_studio.html?path=a",
+  ])("une page chargée sans éditeur déclaré n'attend pas de sauvegarde (%s)", (url) => {
+    const { container, props } = renderPane([{ ...TABS[0], url }]);
+    const frame = documentFrame(container);
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    fireEvent.load(frame);
+    act(() => { window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } })); });
+    expect(nativeExitGuardCount()).toBe(0);
+    expect(props.onCloseTab).toHaveBeenCalledWith("main");
+    expect(posted).not.toHaveBeenCalledWith(expect.objectContaining({ type: "atelier-flush-draft" }), expect.anything());
+  });
+
+  it("la première frappe LaTeX en transit fait proposer l’enregistrement au lieu de fermer", async () => {
+    const { container, props } = renderPane();
+    const frame = documentFrame(container);
+    const path = `${ROOT}/main.tex`;
+    fromFrame(frame, { type: "atelier-editor-ready", path });
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    const close = () => window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } }));
+    act(() => { close(); close(); });
+    expect(posted).toHaveBeenCalledTimes(1);
+    const { requestId } = posted.mock.calls[0][0] as { requestId: string };
+    fromFrame(frame, { type: "atelier-dirty", dirty: true, path });
+    fromFrame(frame, { type: "atelier-draft-flushed", requestId, ok: true, path });
+    expect(await screen.findByText(t("unsaved.save-title", { name: "main.tex" }))).toBeInTheDocument();
+    expect(props.onCloseTab).not.toHaveBeenCalled();
   });
 
   it("demande confirmation avant de fermer un document modifié", async () => {
@@ -249,6 +299,7 @@ describe("AtelierPane — documents non enregistrés", () => {
     const { container, props } = renderPane([{ id: "main", title: "main.docx", url }]);
     const frame = documentFrame(container);
     fireEvent.load(frame);
+    fromFrame(frame, { type: "atelier-editor-ready", path: `${ROOT}/main.docx` });
     if (modified) fromFrame(frame, { type: "atelier-dirty", dirty: true, path: `${ROOT}/main.docx` });
     const posted = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
     act(() => { window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } })); });

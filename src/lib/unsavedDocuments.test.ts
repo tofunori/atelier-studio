@@ -143,6 +143,19 @@ describe("demandes à l'éditeur d'une iframe", () => {
     await expect(pending).resolves.toContain("autre.tex");
   });
 
+  it.each([
+    LATEX.replace("main.tex", "autre.tex"),
+    LATEX.replace("19990", "19991"),
+    LATEX.replace("latex_studio", "code_editor"),
+  ])("un onglet recyclé ne confirme pas l'ancien tampon (%s)", async (src) => {
+    setDocumentUnsaved(doc, true);
+    const postMessage = vi.fn();
+    const frame = { contentWindow: { postMessage }, src, dataset: { atelierTab: "t1" } };
+    const root = { querySelectorAll: () => [frame] } as unknown as ParentNode;
+    await expect(flushUnsavedFrames(root)).resolves.toContain("main.tex");
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])("contrôle les frappes après le premier accusé et pendant le second (valide %s)", async (valid) => {
     const frames = [doc, { ...doc, tabId: "t2", title: "autre.tex" }].map((item) => {
       setDocumentUnsaved(item, true);

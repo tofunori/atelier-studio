@@ -307,6 +307,12 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     event.preventDefault();
     event.returnValue = "";
   });
+  // L'hôte doit pouvoir retenir une sortie avant même de recevoir le premier
+  // « modifié ». Il peut redemander ce signal si son écouteur démarre après nous.
+  const announceEditor = (): void => {
+    if (!path || win.parent === win) return;
+    try { options.postToHost?.({type: "atelier-editor-ready", path}); } catch { /* hôte parti */ }
+  };
   // Demandes de l'app hôte (seulement de la fenêtre parente) :
   // - `atelier-save-document` : « Enregistrer », à la fermeture ;
   // - `atelier-discard-draft` : « Fermer sans enregistrer » ;
@@ -319,12 +325,14 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     const reply = (type: string, extra: DraftReply): void => {
       try { options.postToHost?.({type, path, requestId: data?.requestId, ...extra}); } catch { /* hôte parti */ }
     };
-    if (data?.type === "atelier-save-document") void save().then((ok) => reply("atelier-document-saved", {ok}));
+    if (data?.type === "atelier-query-editor") announceEditor();
+    else if (data?.type === "atelier-save-document") void save().then((ok) => reply("atelier-document-saved", {ok}));
     else if (data?.type === "atelier-discard-draft") void keeper.discard().then((result) => reply("atelier-draft-discarded", result));
     else if (data?.type === "atelier-flush-draft") void keeper.flush().then((result) => {
       if (result.ok) watched = true;
       reply("atelier-draft-flushed", result);
     });
   });
+  announceEditor();
   return keeper;
 }
