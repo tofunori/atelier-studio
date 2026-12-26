@@ -54,6 +54,8 @@ jobs:
           npm run build:web
           node scripts/check_entry_budget.mts
           node --test scripts/entry-budget.test.mjs
+      - name: Render a long live answer in Chromium and check the retained heap
+        run: node scripts/bench/chat_stream_bench.mts --check --seconds 6 --hz 4 --chunk 180
       - name: Frontend tests
         run: npm run test:frontend
       - name: Gallery unit tests

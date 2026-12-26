@@ -10,6 +10,7 @@
 //   node scripts/bench/chat_stream_bench.mts                # fil synthétique (2 000 événements)
 //   node scripts/bench/chat_stream_bench.mts --history f.json --seconds 20 --hz 20 --top 20
 //   node scripts/bench/chat_stream_bench.mts --events 200   # petit fil, point de comparaison
+//   node scripts/bench/chat_stream_bench.mts --check --seconds 6 --hz 4 --chunk 180
 //
 // Prérequis : `npx vite build` (dist/ à jour). Sortie : JSON sur stdout.
 import { createServer } from "node:http";
@@ -26,6 +27,11 @@ const HZ = Number(args.hz ?? 20);
 const CHUNK = args.chunk ? Number(args.chunk) : null;
 const TOP = Number(args.top ?? 15);
 const EVENTS = Number(args.events ?? 2000);
+// Le contrôle porte sur un seul long paragraphe. Sa fin reste active
+// jusqu'à la réception de tout le texte, avant le message de fin.
+const CHECK = "check" in args;
+if (CHECK && (["offscreen", "idle", "scroll-away", "history", "nullbubble"].some(k => k in args)
+  || args.browser === "webkit")) throw new Error("--check exige le fil synthétique visible dans Chromium");
 // --dist dist-bench : build non minifié (`npx vite build --minify false --outDir dist-bench`)
 // pour que le profil nomme les fonctions ; les chiffres, eux, se lisent sur dist/.
 const DIST = resolve(args.dist ?? "dist");
@@ -77,7 +83,7 @@ const ENGINE = args.browser === "webkit" ? "webkit" : "chromium";
 const browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
 // Les rôles et la précision de ps dépendent de macOS. Sous Linux, CDP
 // fournit les durées de la page sans compter les autres navigateurs actifs.
-const processCpu = process.platform === "darwin" && (ENGINE === "webkit" || !process.env.CHROMIUM_BIN);
+const processCpu = !CHECK && process.platform === "darwin" && (ENGINE === "webkit" || !process.env.CHROMIUM_BIN);
 function browserCpuByRole() {
   // processus du navigateur Playwright (bundle ms-playwright/<moteur>), par rôle :
   // WebContent (page + JS + layout/peinture), GPU, Networking, navigateur. Un seul
@@ -192,9 +198,9 @@ await page.waitForTimeout(1500); // laisser la page se poser
 // ---- mesure ----------------------------------------------------------------
 // --noprofile : métriques seules — le profileur (échantillon 500 µs) gonfle
 // TaskDuration ; pour comparer des chiffres CPU, mesurer sans lui.
-const PROFILE = ENGINE === "chromium" && !("noprofile" in args);
+const PROFILE = !CHECK && ENGINE === "chromium" && !("noprofile" in args);
 const cdp = ENGINE === "chromium" ? await page.context().newCDPSession(page) : null;
-if (cdp) await cdp.send("Performance.enable");
+if (cdp) await cdp.send("Performance.enable", CHECK ? { timeDomain: "threadTicks" } : {});
 if (PROFILE) {
   await cdp.send("Profiler.enable");
   await cdp.send("Profiler.setSamplingInterval", { interval: 500 });
@@ -211,6 +217,7 @@ if (cdp) try {
   layerCount = { total: layers.length, withDrawsContent: layers.filter((l) => l.drawsContent).length, byReason: Object.entries(layers.reduce((acc, l) => { const r = l.compositingReasons?.[0] ?? l.compositingReasonIds?.[0] ?? "?"; acc[r] = (acc[r] ?? 0) + 1; return acc; }, {})).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 6) };
   await cdp.send("LayerTree.disable");
 } catch { layerCount = null; }
+if (CHECK) await cdp.send("HeapProfiler.collectGarbage");
 const before = await metricsOf();
 const cpuBefore = browserCpuByRole();
 // garde : un seul navigateur de banc vivant, sinon la mesure agrège un orphelin
@@ -254,8 +261,8 @@ while (deltas < total) {
   let chunk = "";
   // paragraphes réalistes (~60 mots) : le bloc de queue re-rendu à chaque
   // publication ne doit pas grossir sans fin comme un paragraphe de 900 mots
-  if (CHUNK) { while (chunk.length < CHUNK) { chunk += words[i++ % words.length] + " "; if (i % 60 === 0) chunk += "\n\n"; } }
-  else chunk = words[i++ % words.length] + " " + (deltas % 40 === 39 ? "\n\n" : "");
+  if (CHUNK) { while (chunk.length < CHUNK) { chunk += words[i++ % words.length] + " "; if (!CHECK && i % 60 === 0) chunk += "\n\n"; } }
+  else chunk = words[i++ % words.length] + " " + (!CHECK && deltas % 40 === 39 ? "\n\n" : "");
   emit({ kind: "delta", text: chunk, ts: Date.now(), meta: meta() });
   sent += chunk;
   deltas++;
@@ -265,13 +272,18 @@ const streamWall = (Date.now() - t0) / 1000;
 const cpuAfterStream = browserCpuByRole();
 const streamedText = await page.evaluate(() => (document.querySelector(".is-streaming")?.textContent ?? "").length);
 const liveRows = await page.evaluate(() => ({ streaming: document.querySelectorAll(".is-streaming").length, liveThinking: document.querySelectorAll(".thinking.live, .thinking-live").length, rows: document.querySelectorAll(".timeline-virtual-row").length }));
-// garde-fous : la bulle affiche bien le texte reçu (≥ 90 % — le lissage peut
-// avoir un pas de retard) et la liste suit toujours le bas pendant le stream
+// Échantillon instantané avant rattrapage par le lissage.
 const sentChars = sent.length;
 const follow = await page.evaluate(() => {
   const el = document.querySelector(".messages") ?? document.scrollingElement;
   return el ? { gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), scrollable: el.scrollHeight > el.clientHeight + 10 } : null;
 });
+let spanCount: number | null = null;
+if (CHECK) {
+  await page.waitForFunction(text => document.querySelector(".is-streaming")?.textContent?.trim() === text,
+    sent.trim(), { timeout: 10000 });
+  spanCount = await page.locator(".is-streaming p span").count();
+}
 // le texte final est EXACTEMENT ce qui a été streamé : un texte différent
 // changerait la géométrie de la bulle à la finalisation, hors sujet
 if (!IDLE) emit({ kind: "text", text: sent, ts: Date.now(), meta: meta() });
@@ -298,7 +310,15 @@ if (TRACE && cdp) {
   const totalMs = [...selfByName.values()].reduce((a, b) => a + b, 0) / 1000;
   traceSummary = { mainThreadSelfMs: Math.round(totalMs), top: [...selfByName.entries()].sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 18).map(([name, us]) => ({ name, ms: Math.round(us / 1000), pct: +((us / 1000) / totalMs * 100).toFixed(1) })) };
 }
+if (CHECK) {
+  await page.waitForFunction(text => !document.querySelector(".is-streaming")
+    && Array.from(document.querySelectorAll(".assistant-message .chat-md"))
+      .some(el => el.textContent?.trim() === text && !el.querySelector(".sw")),
+    sent.trim(), { timeout: 10000 });
+  await cdp.send("HeapProfiler.collectGarbage");
+}
 const after = await metricsOf();
+const retainedMiB = (after.JSHeapUsedSize - before.JSHeapUsedSize) / 1048576;
 const countersAfter = await page.evaluate(() => ({ ...window.__bench }));
 const rafSites = Object.entries(countersAfter.rafSites).map(([site, n]):[string,number] => [site, Number(n) - (countersBefore.rafSites?.[site] ?? 0)]).filter(([, n]) => n > 0).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 8).map(([site, n]) => ({ site, perSecond: +(n / wall).toFixed(1) }));
 const perSecond = (k: string) => +((countersAfter[k] - countersBefore[k]) / wall).toFixed(1);
@@ -341,6 +361,7 @@ const topInclusive = [...inclusive.entries()].filter(([k]) => !isMeta(k) && !/^\
 const d = (k: string) => +((after[k] ?? 0) - (before[k] ?? 0)).toFixed(3);
 
 console.log(JSON.stringify({
+  check: CHECK ? { spanCount, retainedMiB, liveAndFinalTextMatch: true } : undefined,
   history: { events: history.length, source: args.history ? "captured" : "synthetic" },
   stream: { seconds: SECONDS, hz: HZ, chunk: CHUNK ?? "word", deltas, wallSeconds: +wall.toFixed(1), renderedChars: streamedText, sentCharsApprox: sentChars, liveRows, follow },
   engine: ENGINE,
@@ -367,3 +388,9 @@ console.log(JSON.stringify({
 }, null, 2));
 await browser.close();
 server.close();
+// Une limite structurelle est plus reproductible que le temps de réponse
+// d'une machine de CI partagée. Les durées restent dans le rapport.
+if (CHECK && (!sent.trim() || spanCount == null || spanCount > 40
+  || !Number.isFinite(retainedMiB) || retainedMiB > 12)) {
+  throw new Error("Régression de la fenêtre de rendu ou du tas après collecte");
+}
