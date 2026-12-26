@@ -196,6 +196,20 @@ test("une demande explicite vers le PDF ne pose pas le repère d'un curseur déj
   assert.deepEqual(h.posted, []);
 });
 
+test("revenir au PDF après un clic garde la page lue si le curseur est resté au même endroit", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED, ["Une autre page"]], answer: () => ({page: 1, y: 60})});
+  const win = h.right.ownerDocument.defaultView!;
+  h.queries.length = 0;
+  h.right.scrollTop = PAGE.height;
+  h.right.dispatchEvent(new win.Event("pointerdown", {bubbles: true}));
+  win.dispatchEvent(new win.Event("blur"));
+  h.sync.handleResize(h.right.clientWidth, true);
+  // Laisser passer le setTimeout(…, 0) du suivi après redimensionnement.
+  await new Promise<void>((done) => win.setTimeout(done, 0));
+  assert.deepEqual(h.queries, []);
+  assert.equal(h.right.scrollTop, PAGE.height);
+});
+
 test("un petit mouvement conserve le suivi automatique du même passage", async (t) => {
   const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({page: 1, y: 60})});
   h.posted.length = 0;

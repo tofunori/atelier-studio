@@ -285,7 +285,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     underway = null;
     if (forwardTimer !== null) win.clearTimeout(forwardTimer);
     forwardTimer = null;
-    forwardPlace = "";
+    // Garder le dernier passage suivi. Cliquer sur Lecture, masquer le PDF
+    // ou changer d’onglet ne déplace pas le curseur. Au retour, la page que
+    // l’auteur a choisie doit rester à sa place. Seul un déplacement de la
+    // source relance le suivi dans rejoin().
   };
   // Les flèches et les sélections peuvent déplacer le curseur sans modifier
   // le tampon. Vérifier aussi la source et le PDF après chaque attente.
