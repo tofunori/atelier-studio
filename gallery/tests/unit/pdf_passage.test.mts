@@ -181,3 +181,19 @@ test("un passage approchant ne supplante jamais une phrase exacte même bien plu
   const other = await article(...pages).find(quote, 20);
   assert.deepEqual([other.kind, other.page], ["near", 20]);
 });
+
+test("la recherche répétée conserve les séparateurs et les positions au-delà de 65 535 lettres", async () => {
+  const quote = "Le débit du fleuve est de 0,35 litre";
+  // Assez de séparateurs distincts pour dépasser aussi le dictionnaire.
+  const unusual = Array.from({length: 300}, (_, i) => "x" + i.toString(2).replaceAll("0", "-").replaceAll("1", "…")).join("");
+  for (const prefix of ["x".repeat(66000), unusual, "‐".repeat(140)]) {
+    const texts = [prefix + " " + quote], index = passage.createIndex(texts);
+    for (let i = 0; i < 2; i++) {
+      const request = (q: string) => passage.findPassage({quote: q, page: 1, pages: 1, index: async () => [index]});
+      assert.equal((await request(quote.replace("0,35", "35"))).kind, "none");
+      const found = await request(quote);
+      assert.equal(found.kind, "exact");
+      assert.deepEqual(found.locate(index), {start: 0, end: 0, from: prefix.length + 1, to: texts[0].length});
+    }
+  }
+});

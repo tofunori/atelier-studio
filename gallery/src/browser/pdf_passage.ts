@@ -25,15 +25,20 @@ function createAtelierPdfPassageApi(){
   function createIndex(texts){
     // Chercher un passage n'utilise jamais les deux chaînes de la recherche
     // simple. Ne les construire que pour les lecteurs qui les demandent.
-    let normal: ReturnType<typeof buildPart>, compact: ReturnType<typeof buildPart>, flat: Flat;
+    let normal: ReturnType<typeof buildPart>, compact: ReturnType<typeof buildPart>, scan: Flat | null;
     return {
       get normal(){ return normal ??= buildPart(texts, false); },
       get compact(){ return compact ??= buildPart(texts, true); },
-      flat(keep = true){
-        if (flat) return flat;
-        const result = buildFlat(texts);
-        if (keep) flat = result;
-        return result;
+      // Les positions précises ne servent qu’à tracer le passage choisi.
+      // Ne pas accumuler trois tableaux par lettre au fil des sélections.
+      flat(){ return buildFlat(texts); },
+      scan(){
+        // Ne conserver ni les mots, ni leur ensemble après le classement.
+        // Chaque recherche les ajoute à sa copie le temps de lire deux pages.
+        if (scan) return {...scan};
+        const text = buildFlat(texts, false);
+        scan = compactScan(text);
+        return scan ? {...scan} : text;
       },
     };
   }
@@ -52,7 +57,7 @@ function createAtelierPdfPassageApi(){
   // entiers, avec ses nombres. Le texte est mis à plat (lettres et chiffres),
   // et chaque lettre garde le séparateur qui la précède dans le PDF : c'est lui
   // qui distingue « 30 » de « 2030 », de « 0,30 » et de « 30,5 ».
-  type Flat = {flat: string; item: number[]; from: number[]; to: number[]; seps: string[]; starts?: number[]; words?: Word[]; has?: Set<string>};
+  type Flat = {flat: string; item: number[]; from: number[]; to: number[]; seps: string[]; codes?: Uint8Array; starts?: number[] | Uint16Array | Uint32Array; words?: Word[]; has?: Set<string>};
   type Word = {text: string; a: number; b: number};
   type Span = {a: number; b: number};
   type Quote = {q: Flat; parts: Span[]; words: Word[]; weights: number[]; total: number; numbers: string[][]};
@@ -63,10 +68,13 @@ function createAtelierPdfPassageApi(){
   const decomposed = new Map<string, string>();
   function letters(char: string){
     var known = decomposed.get(char);
-    if (known === undefined) decomposed.set(char, known = char.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
+    if (known === undefined) {
+      known = char.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      if (decomposed.size < 1024) decomposed.set(char, known);
+    }
     return known;
   }
-  function buildFlat(texts): Flat {
+  function buildFlat(texts, positions = true): Flat {
     var flat = "", item: number[] = [], from: number[] = [], to: number[] = [], seps: string[] = [], sep = "";
     (texts || []).forEach(function(value, index){
       var text = String(value || "");
@@ -78,7 +86,9 @@ function createAtelierPdfPassageApi(){
         for (var i = 0; i < plain.length; i++) {
           var c = plain[i];
           if ((c >= "a" && c <= "z") || (c >= "0" && c <= "9")) {
-            flat += c; item.push(index); from.push(at); to.push(next); seps.push(sep); sep = "";
+            flat += c;
+            if (positions) { item.push(index); from.push(at); to.push(next); }
+            seps.push(sep); sep = "";
           } else sep += c;
         }
         at = next;
@@ -87,17 +97,38 @@ function createAtelierPdfPassageApi(){
     seps.push(sep);
     return {flat:flat, item:item, from:from, to:to, seps:seps};
   }
+  /** Un octet par lettre, au lieu d’une référence par séparateur. Conserver
+   *  la valeur exacte (nombres, césures, symboles). Une page atypique se lit
+   *  aussi, mais ses séparateurs ne sont pas conservés entre deux parcours. */
+  function compactScan(text: Flat): Flat | null {
+    const codes = new Uint8Array(text.seps.length), seps = [""], keys = new Map<string, number>();
+    for (let at = 0; at < codes.length; at++) {
+      const sep = text.seps[at];
+      if (!sep) continue;
+      let code = keys.get(sep);
+      if (code === undefined) {
+        if (seps.length === 256 || sep.length > 128) return null;
+        code = seps.length;
+        seps.push(sep);
+        keys.set(sep, code);
+      }
+      codes[at] = code;
+    }
+    const starts = startsOf(text);
+    return {...text, codes, seps, starts: text.flat.length <= 65536 ? Uint16Array.from(starts) : Uint32Array.from(starts)};
+  }
+  function separator(text: Flat, at: number){ return text.seps[text.codes ? text.codes[at] : at]; }
   function digit(text: Flat, at: number){ var c = text.flat[at]; return c >= "0" && c <= "9"; }
   const JOINED = 1, DECIMAL = 2, APART = 4;
   /** Ce que le séparateur dit de deux chiffres qui se suivent : même nombre,
    *  décimale, ou deux nombres. Une espace ou une virgule devant trois chiffres
    *  peut séparer des milliers ; un bord de morceau ne dit rien. */
   function joint(text: Flat, at: number){
-    var sep = text.seps[at];
+    var sep = separator(text, at);
     if (!sep) return JOINED;
     var bare = sep.split(EDGE).join(""), edge = bare !== sep;
     if (!bare) return JOINED | APART;
-    var group = digit(text, at + 1) && digit(text, at + 2) && !(digit(text, at + 3) && !text.seps[at + 3]) && !text.seps[at + 1] && !text.seps[at + 2];
+    var group = digit(text, at + 1) && digit(text, at + 2) && !(digit(text, at + 3) && !separator(text, at + 3)) && !separator(text, at + 1) && !separator(text, at + 2);
     if (/^[.,·]$/.test(bare)) return DECIMAL | (edge ? APART : 0) | (group && bare === "," ? JOINED : 0);
     if (/^['’\s]$/.test(bare)) return APART | (group ? JOINED : 0);
     return APART;
@@ -105,26 +136,30 @@ function createAtelierPdfPassageApi(){
   /** Un mot peut-il commencer ici, et le précédent finir juste avant ? */
   function boundary(text: Flat, at: number){
     if (at <= 0 || at >= text.flat.length) return true;
-    var sep = text.seps[at];
+    var sep = separator(text, at);
     if (!sep) return false;
     if (!digit(text, at) || !digit(text, at - 1)) return true;
     var kind = joint(text, at);
     return !!(kind & APART) && (!(kind & JOINED) || !sep.split(EDGE).join(""));
   }
   function startsOf(text: Flat){
-    if (!text.starts) { text.starts = []; for (var at = 0; at < text.flat.length; at++) if (boundary(text, at)) text.starts.push(at); }
+    if (!text.starts) {
+      const starts: number[] = [];
+      for (var at = 0; at < text.flat.length; at++) if (boundary(text, at)) starts.push(at);
+      text.starts = starts;
+    }
     return text.starts;
   }
   /** Lettre seule : c'est souvent un symbole abîmé (« ≈ » lu « f »). */
-  function lone(text: Flat, at: number){ return at < text.flat.length && !digit(text, at) && (at === 0 || !!text.seps[at]) && (at + 1 >= text.flat.length || !!text.seps[at + 1]); }
+  function lone(text: Flat, at: number){ return at < text.flat.length && !digit(text, at) && (at === 0 || !!separator(text, at)) && (at + 1 >= text.flat.length || !!separator(text, at + 1)); }
   const SYMBOL = /[^\s\u0000-\u007f\u00a0\u00ab\u00bb\u2010-\u2015\u2018-\u201f\u2022\u2026]/;
   /** Suit la citation lettre à lettre dans la page ; rend où chacune s'est arrêtée. */
   function follow(q: Flat, k: number, end: number, page: Flat, j: number){
     var first = k;
     while (k < end) {
       var same = q.flat[k] === page.flat[j], alone = lone(q, k), other = lone(page, j);
-      if (alone && !(other && same) && SYMBOL.test(page.seps[j])) { k++; continue; }
-      if (other && !(alone && same) && k > first && SYMBOL.test(q.seps[k])) { j++; continue; }
+      if (alone && !(other && same) && SYMBOL.test(separator(page, j))) { k++; continue; }
+      if (other && !(alone && same) && k > first && SYMBOL.test(separator(q, k))) { j++; continue; }
       if (j >= page.flat.length || !same) break;
       if (k > first && digit(q, k) && !((digit(q, k - 1) ? joint(q, k) : APART) & (digit(page, j - 1) ? joint(page, j) : APART))) break;
       k++; j++;
@@ -166,7 +201,7 @@ function createAtelierPdfPassageApi(){
       var stop = follow(q, part.a, part.b, one, ends[i]);
       // chaque fin de mot atteinte est une coupe possible, la plus longue d'abord
       for (var k = stop.k, j = stop.j; k > part.a && j > ends[i]; k--, j--) {
-        var hyphen = /^[-\u2010]/.test(one.seps[j]) && one.flat[j - 1] === q.flat[k - 1];
+        var hyphen = /^[-\u2010]/.test(separator(one, j)) && one.flat[j - 1] === q.flat[k - 1];
         if (k >= part.b || cuts.has(k) || !boundary(one, j) || !(boundary(q, k) || hyphen)) continue;
         if (wordsTo(k) < 3 && i < n - 15) continue;
         cuts.set(k, {a:ends[i], b:j});
@@ -191,7 +226,7 @@ function createAtelierPdfPassageApi(){
     for (var at = 1; at <= text.flat.length; at++) {
       // un appel de note collé au mot (« ice1,2 ») n'en fait pas partie
       var call = at < text.flat.length && digit(text, at) && !digit(text, at - 1) && at - a >= 3;
-      if (at < text.flat.length && !text.seps[at] && !call) continue;
+      if (at < text.flat.length && !separator(text, at) && !call) continue;
       words.push({text:text.flat.slice(a, at), a:a, b:at}); a = at;
     }
     text.has = new Set(words.map(function(w){ return w.text; }));
@@ -208,7 +243,7 @@ function createAtelierPdfPassageApi(){
     for (var at = a; at < b; at++) {
       if (!digit(text, at) || solid(at)) continue;
       // « km2 » est une unité, pas un nombre à retrouver
-      if (quoted && at > 0 && !text.seps[at]) continue;
+      if (quoted && at > 0 && !separator(text, at)) continue;
       var plain = "", point = "", i = at, grouped = false;
       for (;;) {
         do {
@@ -217,7 +252,7 @@ function createAtelierPdfPassageApi(){
           point += (kind & DECIMAL ? "." : "") + text.flat[i];
           i++;
         } while (i < b && solid(i));
-        var more = i < b && digit(text, i) && !!(joint(text, i) & JOINED) && (i - at <= 3 || grouped || text.seps[i] === EDGE);
+        var more = i < b && digit(text, i) && !!(joint(text, i) & JOINED) && (i - at <= 3 || grouped || separator(text, i) === EDGE);
         if (!quoted || !more) out.push(plain === point ? [plain] : [plain, point]);
         if (!more) break;
         grouped = true;
@@ -248,8 +283,17 @@ function createAtelierPdfPassageApi(){
       const digits = form.replaceAll(".", "");
       return !page.flat.includes(digits) && !next?.flat.includes(digits);
     })) return null;
+    // Avant de matérialiser les mots, écarter les pages dont même les
+    // sous-chaînes ne couvrent pas le minimum requis par le test ci-dessous.
+    const least = loose ? 0.2 : 0.65;
+    let possible = 0;
+    for (let i = 0; i < n; i++) {
+      if (page.flat.includes(Q[i].text) || next?.flat.includes(Q[i].text)) possible += quote.weights[i];
+      if (possible >= least * quote.total) break;
+    }
+    if (possible < least * quote.total) return null;
     var own = wordsOf(page), P = next ? own.concat(wordsOf(next).slice(0, Q.length + 40)) : own;
-    var m = P.length, least = loose ? 0.2 : 0.65;
+    var m = P.length;
     if (!m) return null;
     // presque aucun de ses mots dans la page : inutile d'aligner
     var known = 0;
@@ -343,7 +387,7 @@ function createAtelierPdfPassageApi(){
         if (gone()) return [];
         // Une page parcourue ne doit pas garder une table de plusieurs
         // nombres par lettre jusqu'à la fermeture du document.
-        known = (indexes || []).filter(Boolean).map(index => index!.flat(false));
+        known = (indexes || []).filter(Boolean).map(index => index!.scan());
         kept.set(page, known);
       }
       if (clock() - since >= budget) { await pause(); since = clock(); }

@@ -51,6 +51,19 @@ for (let pass = 1; pass <= 2; pass++) {
   console.log(JSON.stringify({pages: count, pass, ms, reads, retained}));
   if (check) assert.ok(retained < 24 * 1024 * 1024, "La recherche retient plus de 24 Mio après collecte.");
 }
+// Localiser un extrait sur chaque page. Conserver les coordonnées de chaque
+// lettre finirait par remplir le cache même si les recherches seules passent.
+for (let n = 1; n <= count; n++) {
+  const {index} = await cache.text(n);
+  const quote = pages[n - 1][0];
+  const result = await AtelierPdfPassage.findPassage({quote, page: n, pages: count, index: async () => [index]});
+  assert.equal(result?.page, n);
+  assert.deepEqual(result?.locate(index), {start: 0, end: 0, from: 0, to: quote.length});
+}
+assert.equal(reads, count);
+const afterSelections = bytes() - baseline;
+console.log(JSON.stringify({pages: count, afterSelections}));
+if (check) assert.ok(afterSelections < 24 * 1024 * 1024, "Les coordonnées des extraits saturent le cache.");
 // Vérifie également le relâchement au repos, sans fermer le document.
 cache.setIdle(true);
 await cache.text(1);
