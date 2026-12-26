@@ -94,12 +94,14 @@ const RELAYS: Record<string, Relay> = {
   specialistSkillsCopied: forward("skills-copies"),
   imageGenerated: forward("image-generated"),
   ledger: forward("ledger"),
-  // Bibliothèque : la surface corrèle les cinq réponses par requestId.
+  // Bibliothèque : la surface corrèle les six réponses par requestId.
   zoteroLibrary: zotero,
   zoteroArticle: zotero,
   zoteroFind: zotero,
   zoteroMark: zotero,
   zoteroFollow: zotero,
+  zoteroPdfs: zotero,
+  zoteroPdfsState: (msg) => ({ event: "zotero-pdfs", detail: msg.search }),
   zoteroAddResult: forward("zotero-add-result"),
   gitChanged: forward("git-changed"),
   gitStageDone: forward("git-changed"),

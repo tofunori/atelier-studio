@@ -261,6 +261,7 @@ pub async fn serve_once(
 
     // Bibliothèque Zotero : relue dès qu'elle change, texte des PDF indexé.
     let _zotero_watch = crate::zotero_watch::spawn_zotero_watcher(state.clone());
+    crate::zotero_pdfs::reprendre(&state);
     // Suivi des calculs lancés depuis une carte du fil (chantier 4) : ne
     // sonde que les tâches en cours, jamais d'hôte sans tâche.
     let _compute_watch = crate::compute_jobs::spawn_watcher(state.clone());

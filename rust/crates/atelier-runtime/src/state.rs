@@ -134,6 +134,8 @@ struct Inner {
     kernels: Arc<atelier_kernel::KernelManager>,
     /// Cahiers Jupyter `.ipynb` et sessions ZeroMQ.
     notebooks: Arc<atelier_notebook::NotebookManager>,
+    /// Recherche des PDF qui manquent, faite par Zotero.
+    pdfs: crate::zotero_pdfs::Pdfs,
 }
 
 impl AppState {
@@ -251,6 +253,7 @@ impl AppState {
                 mailbox_drain_lock: Mutex::new(()),
                 kernels,
                 notebooks,
+                pdfs: Default::default(),
             }),
         };
 
@@ -424,6 +427,10 @@ impl AppState {
 
     pub fn notebooks(&self) -> &atelier_notebook::NotebookManager {
         &self.inner.notebooks
+    }
+
+    pub(crate) fn pdfs(&self) -> &crate::zotero_pdfs::Pdfs {
+        &self.inner.pdfs
     }
 
     pub fn app_dir(&self) -> &std::path::Path {

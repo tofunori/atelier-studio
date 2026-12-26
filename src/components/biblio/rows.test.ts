@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLanguage } from "../../lib/i18n";
 import { LIBRARIES, reference } from "../../test/library";
-import { NO_FILTER } from "./filter";
 import { buildPlaces } from "./places";
 import { dayNamer, EXCERPTS, plainRows, planRows, searchRows, type Row } from "./rows";
 import type { Found } from "./types";
@@ -28,11 +27,11 @@ it("par étape : ce qui est lu, et ce qui vient ensuite", () => {
   const items = [reference(1, { collections: [11], read: true }), reference(2, { collections: [12] }), reference(3, { collections: [12] }), reference(4, { collections: [10] })];
   const collections = [[10, "Plan"], [11, "01 · A", 10], [12, "02 · B", 10]].map(([id, name, parent]) => ({ id, name, parent, key: `C${id}`, library: 1, followed: id === 10 })) as never;
   const [plan] = buildPlaces({ items, collections, libraries: LIBRARIES }).collections;
-  const rows = planRows(plan, items, NO_FILTER);
+  const rows = planRows(plan, items, () => true);
   expect(names(rows)).toEqual(["01 · A", "collection:11/1", "02 · B", "collection:12/2", "collection:12/3", expect.any(String), "loose/4"]);
   expect(rows.filter((row) => row.kind === "item" && row.next).map(({ key }) => key)).toEqual(["collection:12/2"]);
   expect(rows[0]).toMatchObject({ note: "1 sur 1 lu" });
-  expect(names(planRows(plan, items, new Set(["unread"] as const)))[0]).toBe("02 · B");
+  expect(names(planRows(plan, items, (item) => !item.read))[0]).toBe("02 · B");
 });
 
 describe("par recherche", () => {

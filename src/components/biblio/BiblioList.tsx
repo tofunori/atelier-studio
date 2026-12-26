@@ -1,12 +1,15 @@
 // La liste : seules les rangées visibles sont montées. Elle ne décide de rien ;
 // clics, survol et menu passent tous par un écouteur, celui du cadre.
 import { useImperativeHandle, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type Ref } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { doiUrl } from "../../lib/liveContext";
 import { ContextMenu, ContextMenuTrigger } from "../shadcn/context-menu";
 import { RowButton } from "../ui/RowButton";
 import { strings } from "./biblioModel";
 import { BiblioRow } from "./BiblioRow";
 import { LazyRows, type LazyRowsHandle } from "./LazyRows";
 import { RowMenu, type BiblioActions } from "./menu";
+import type { PdfSearch } from "./pdfSearch";
 import type { ItemRow, Row } from "./rows";
 import type { Hit, LibraryItem } from "./types";
 import type { BiblioView } from "./useView";
@@ -27,11 +30,15 @@ const guess = (row: Row, width: number) => {
   return (row.item.title.length * 6.6 > width - 80 ? 72 : 52) + (row.hits?.length ?? 0) * 40;
 };
 
+/** Dans la liste des PDF cherchés, le DOI fait une ligne de plus. */
+const guessSought = (row: Row, width: number) => guess(row, width) + (row.kind === "item" ? 20 : 0);
+
 type Menu = { key: string; kind: "all" | "cite"; items: readonly LibraryItem[] };
 
-export function BiblioList({ handle, view, selected, cursor, actions, galleryUrl, onPick, onOpen, menuItems }: {
+export function BiblioList({ handle, view, search, selected, cursor, actions, galleryUrl, onPick, onOpen, menuItems }: {
   handle: Ref<ListHandle>;
   view: BiblioView;
+  search: PdfSearch | null;
   selected: ReadonlySet<string>;
   cursor: string | null;
   actions: BiblioActions;
@@ -44,6 +51,7 @@ export function BiblioList({ handle, view, selected, cursor, actions, galleryUrl
   const s = strings();
   const { rows, words, place } = view;
   const reading = place === "reading";
+  const sought = view.filters.has("sought") ? search : null;
   const [hovered, setHovered] = useState<string | null>(null);
   // Le clavier mène : la rangée du curseur a l'anneau, et les gestes tant que
   // le pointeur ne bouge pas.
@@ -81,6 +89,8 @@ export function BiblioList({ handle, view, selected, cursor, actions, galleryUrl
     const button = target.closest<HTMLElement>("[data-act]");
     const hit = target.closest<HTMLElement>("[data-hit]");
     if (hit && !event.metaKey && !event.ctrlKey && !event.shiftKey) return onOpen(row, row.hits![Number(hit.dataset.hit)]);
+    const doi = target.closest<HTMLElement>("[data-doi]")?.dataset.doi;
+    if (doi) return void openUrl(doiUrl(doi)!).catch(() => {});
     if (!button) return onPick(row, event);
     if (button.dataset.act === "open") return onOpen(row);
     // Le bouton ouvre le menu du clic droit, sous lui et aligné à droite.
@@ -98,6 +108,7 @@ export function BiblioList({ handle, view, selected, cursor, actions, galleryUrl
           row={row}
           words={words}
           reading={reading}
+          sought={sought}
           selected={selected.has(row.key)}
           joined={joined || undefined}
           cursor={row.key === cursor}
@@ -127,7 +138,7 @@ export function BiblioList({ handle, view, selected, cursor, actions, galleryUrl
         onClick={onClick}
         onDoubleClick={(event) => {
           const row = rowOf(event);
-          if (row && !(event.target as HTMLElement).closest("[data-act], [data-hit]")) onOpen(row);
+          if (row && !(event.target as HTMLElement).closest("[data-act], [data-hit], [data-doi]")) onOpen(row);
         }}
         onPointerDown={() => setKeyed(false)}
         onPointerMove={hover}
@@ -145,7 +156,7 @@ export function BiblioList({ handle, view, selected, cursor, actions, galleryUrl
           handle={list}
           rows={rows}
           where={view.where}
-          guess={guess}
+          guess={sought ? guessSought : guess}
           render={renderRow}
           className="biblio-list"
           role="listbox"

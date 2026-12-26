@@ -14,6 +14,9 @@ import { BiblioPlaceMenu, BiblioRail, useRail, useUnfolded } from "./biblio/Bibl
 import { BiblioReaders } from "./biblio/BiblioReaders";
 import { BiblioTabs } from "./biblio/BiblioTabs";
 import type { BiblioActions } from "./biblio/menu";
+import { BiblioPdfs } from "./biblio/BiblioPdfs";
+import { usePdfSearch } from "./biblio/pdfSearch";
+import { PdfsSetup } from "./biblio/PdfsSetup";
 import type { Folder, Place } from "./biblio/places";
 import type { ItemRow } from "./biblio/rows";
 import { click, only } from "./biblio/selection";
@@ -26,6 +29,7 @@ import { useKeyboard } from "./biblio/useKeyboard";
 import { useLiveArticle } from "./biblio/useLiveArticle";
 import { usePassages } from "./biblio/usePassages";
 import { usePinToKb } from "./biblio/usePinToKb";
+import { useSeekPdfs } from "./biblio/useSeekPdfs";
 import { useSelection } from "./biblio/useSelection";
 import { useView } from "./biblio/useView";
 import { zoteroLink } from "./biblio/viewer";
@@ -44,7 +48,8 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const s = strings();
   useEffect(() => connectLibrary(ws), [ws]);
   const library = useLibrary();
-  const view = useView(library);
+  const search = usePdfSearch();
+  const view = useView(library, search);
   const picked = useSelection(view.itemRows, library.items);
   const [{ tabs, active }, dispatch] = useBiblioTabs();
   const unfolded = useUnfolded();
@@ -54,7 +59,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const [infoOpen, setInfoOpen] = useState(false);
 
   const surface = useRef<HTMLDivElement>(null);
-  const search = useRef<HTMLInputElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const list = useRef<ListHandle>(null);
 
   // L'article dont on parle : celui qu'on lit, sinon celui qu'on a choisi.
@@ -84,6 +89,11 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     showList();
   }
 
+  /** Cherche leurs PDF, et montre ce qui reste à trouver, là d'où elles viennent. */
+  const { seek, seekIn, setup } = useSeekPdfs(ws, library, view, (place) => {
+    view.only("sought", place);
+    showList();
+  });
   const actions: BiblioActions = {
     open: (one) => (one.pdf ? read(one) : actions.showInfo(one)),
     showInfo: (one) => {
@@ -94,6 +104,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
       if (!ok) void showError(kind === "fav" ? s.favFailed : s.readFailed);
     }),
     pin,
+    findPdfs: seek,
     reveal: (one) => void openUrl(zoteroLink(one, library.libraries)).catch(() => {}),
   };
   const follow = (folder: Folder) => void followCollection(folder.collection!, !folder.collection!.followed).then((ok) => {
@@ -127,10 +138,10 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     setInfoOpen(!info);
   };
   const onKeyDown = useKeyboard({
-    surface, search, list, visible, reading: !!active, view, picked, actions, onLibrary: toLibrary,
+    surface, search: searchField, list, visible, reading: !!active, view, picked, actions, onLibrary: toLibrary,
     info: { open: info, covers, toggle: toggleInfo },
   });
-  const lieu = { places: view.places, place: view.place, unfolded };
+  const lieu = { places: view.places, place: view.place, bare: view.bare, unfolded };
 
   return (
     <div ref={surface} className="biblio-surface" data-rail={rail.shown ? undefined : "off"} data-info={info ? "" : undefined} onKeyDown={onKeyDown}>
@@ -142,16 +153,18 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
               <IconButton label={s.toggleRail} title={s.toggleRail} aria-pressed={rail.shown} onClick={rail.toggle}><SidebarIcon /></IconButton>
             </span>
             <BiblioPlaceMenu {...lieu} onPlace={view.goTo} name={placeName(view)} />
-            <BiblioSearch view={view} inputRef={search} />
+            <BiblioSearch view={view} inputRef={searchField} />
             <BiblioTools view={view} adding={adding} onAdd={add} info={{ open: info, disabled: !item && !view.itemRows.length, onToggle: toggleInfo }} />
           </SurfaceBar>
           <div className="biblio-main">
-            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} />
+            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onFind={seekIn} />
             <div className="biblio-left">
+              <BiblioPdfs view={view} items={library.items} search={search} onFind={seek} />
               {view.rows.length > 0 ? (
                 <BiblioList
                   handle={list}
                   view={view}
+                  search={search}
                   selected={picked.lit}
                   cursor={picked.selection.cursor}
                   actions={actions}
@@ -188,6 +201,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
           />
         )}
       </div>
+      <PdfsSetup setup={setup} />
     </div>
   );
 }

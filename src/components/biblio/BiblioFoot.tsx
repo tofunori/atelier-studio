@@ -20,11 +20,13 @@ function Chosen({ items, actions, galleryUrl }: { items: readonly LibraryItem[];
   const places = cite.filter(({ group }) => group !== "copy");
   const copy = cite.find(({ group }) => group === "copy");
   const read = items.every((item) => item.read);
+  const bare = items.filter((item) => !item.pdf).length;
   return (
     <SurfaceFoot>
-      <span className="doc-where" role="status">{s.chosen(items.length)}</span>
+      <span className="doc-where" role="status">{[s.chosen(items.length), bare > 0 && s.bare(bare)].filter(Boolean).join(" · ")}</span>
       <BarGap />
       <span className="biblio-foot-acts">
+        {bare > 0 && actions.findPdfs && <RowButton onClick={() => actions.findPdfs?.(items)}>{bare > 1 ? s.findPdfs : s.findPdf}</RowButton>}
         {places.length === 1 && <RowButton onClick={places[0].run}>{places[0].label}</RowButton>}
         {places.length > 1 && (
           <LazyDropdownMenu
@@ -67,14 +69,18 @@ export function BiblioFoot({ library, view, chosen, note, actions, galleryUrl, o
       : filters.size ? s.refsOf(count, inPlace.length) : s.refs(count)),
     folder?.plan && !searching && !filters.size && s.readCount(folder.read),
   ].filter(Boolean).join(" · ");
+  // Un clic, et la liste ne montre qu'elles.
+  const bare = view.scope.filter((item) => !item.pdf).length;
+  const offerBare = !searching && !filters.size && bare > 0;
   const trouble = library.revision !== null && (library.stale ? s.stale : library.error === "offline" ? s.offline : library.error && s.timeout[0]);
   return (
     <SurfaceFoot>
       <span className="doc-where">{where}</span>
+      {offerBare && <span className="biblio-foot-bare">· <RowButton onClick={() => view.only("noPdf")}>{s.bare(bare)}</RowButton></span>}
       <BarGap />
       {(note || trouble) && <span className="biblio-foot-note" role="status">{note || trouble}</span>}
       <span className="biblio-foot-acts">
-        {folder && looksLikePlan(folder) && <RowButton onClick={() => onFollow(folder)}>{s.follow}</RowButton>}
+        {folder && !filters.size && looksLikePlan(folder) && <RowButton onClick={() => onFollow(folder)}>{s.follow}</RowButton>}
         {filters.size > 0 && <RowButton onClick={view.clearFilters}>{s.clearFilters}</RowButton>}
       </span>
     </SurfaceFoot>

@@ -75,7 +75,7 @@ const waiting = new Map<number, (reply: Reply) => void>();
 
 const online = () => socket?.readyState === WebSocket.OPEN;
 
-function ask(message: Record<string, unknown>): Promise<Reply> {
+export function ask(message: Record<string, unknown>): Promise<Reply> {
   return new Promise((resolve) => {
     if (!online()) return resolve({ error: "offline" });
     const requestId = ++sequence;

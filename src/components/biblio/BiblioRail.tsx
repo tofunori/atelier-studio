@@ -48,17 +48,22 @@ type Props = {
   place: Place;
   onPlace: (place: Place) => void;
   onFollow: (folder: Folder) => void;
+  /** On regarde ce qui n'a pas de PDF : les comptes le disent aussi. */
+  bare: boolean;
+  /** Chercher les PDF qui manquent à cette collection. Absent : une recherche court. */
+  onFind?: (folder: Folder) => void;
   unfolded: ReturnType<typeof useUnfolded>;
 };
 
 /** Un compte ; dans un plan, l'avancement, puis une coche. */
-const countOf = ({ ids, read, plan }: Folder): ReactNode => (
-  !plan || !ids.size ? ids.size : read === ids.size ? <CheckIcon /> : `${read}/${ids.size}`
+const countOf = ({ ids, read, bare, plan }: Folder, bareOnly: boolean): ReactNode => (
+  bareOnly ? bare : !plan || !ids.size ? ids.size : read === ids.size ? <CheckIcon /> : `${read}/${ids.size}`
 );
 
-export function BiblioRail({ places, place, onPlace, onFollow, unfolded: { open, toggle } }: Props) {
+export function BiblioRail({ places, place, onPlace, onFollow, bare, onFind, unfolded: { open, toggle } }: Props) {
   const s = strings();
   const [menu, setMenu] = useState<Folder | null>(null);
+  const what = bare && <span className="biblio-rail-what">{s.noPdf}</span>;
   const branch = (folder: Folder, depth: number): ReactNode => {
     const { place: id, name, children } = folder;
     const unfolded = open.has(id);
@@ -68,7 +73,7 @@ export function BiblioRail({ places, place, onPlace, onFollow, unfolded: { open,
           icon={<span className="biblio-rail-gap" />}
           label={name}
           depth={depth}
-          count={countOf(folder)}
+          count={countOf(folder, bare)}
           current={place === id}
           onClick={() => {
             if (children.length) toggle(id, true);
@@ -89,26 +94,31 @@ export function BiblioRail({ places, place, onPlace, onFollow, unfolded: { open,
         onContextMenuCapture={(event) => {
           const id = (event.target as HTMLElement).closest<HTMLElement>("[data-place]")?.dataset.place as Place | undefined;
           const folder = id && places.byPlace.get(id);
-          if (folder && folder.collection && folder.children.length) setMenu(folder);
+          if (folder && ((onFind && folder.bare) || (folder.collection && folder.children.length))) setMenu(folder);
           else event.stopPropagation();
         }}
       >
         {VIEWS.map((view) => (
-          <RailItem key={view} icon={ICONS[view]} label={s.views[view]} count={places.views[view]} current={place === view} onClick={() => onPlace(view)} />
+          <RailItem key={view} icon={ICONS[view]} label={s.views[view]} count={(bare ? places.bare : places.views)[view]} current={place === view} onClick={() => onPlace(view)} />
         ))}
-        {places.collections.length > 0 && <><RailTitle>{s.collections}</RailTitle><ul>{places.collections.map((folder) => branch(folder, 0))}</ul></>}
-        {places.groups.length > 0 && <><RailTitle>{s.groups}</RailTitle><ul>{places.groups.map((folder) => branch(folder, 0))}</ul></>}
+        {places.collections.length > 0 && <><RailTitle action={what}>{s.collections}</RailTitle><ul>{places.collections.map((folder) => branch(folder, 0))}</ul></>}
+        {places.groups.length > 0 && <><RailTitle action={what}>{s.groups}</RailTitle><ul>{places.groups.map((folder) => branch(folder, 0))}</ul></>}
       </ContextMenuTrigger>
       {menu && (
         <ContextMenuContent className="biblio-menu">
-          <ContextMenuItem onClick={() => onFollow(menu)}>{menu.collection!.followed ? s.unfollow : s.follow}</ContextMenuItem>
+          {menu.bare > 0 && onFind && (
+            <ContextMenuItem onClick={() => onFind(menu)}><span>{s.findPdfs}</span><span className="biblio-hint">{s.bare(menu.bare)}</span></ContextMenuItem>
+          )}
+          {menu.collection && menu.children.length > 0 && (
+            <ContextMenuItem onClick={() => onFollow(menu)}>{menu.collection.followed ? s.unfollow : s.follow}</ContextMenuItem>
+          )}
         </ContextMenuContent>
       )}
     </ContextMenu>
   );
 }
 
-export function BiblioPlaceMenu({ places, place, onPlace, name, unfolded: { open, toggle } }: Omit<Props, "onFollow"> & { name: string }) {
+export function BiblioPlaceMenu({ places, place, onPlace, name, bare, unfolded: { open, toggle } }: Omit<Props, "onFollow" | "onFind"> & { name: string }) {
   const s = strings();
   const [shown, setShown] = useState(false);
   const branch = (folder: Folder, depth: number): LazyDropdownMenuItem[] => {
@@ -122,7 +132,7 @@ export function BiblioPlaceMenu({ places, place, onPlace, name, unfolded: { open
     return [
       {
         key: id,
-        label: <>{chevron}<RailChoice label={folder.name} depth={0} count={countOf(folder)} /></>,
+        label: <>{chevron}<RailChoice label={folder.name} depth={0} count={countOf(folder, bare)} /></>,
         className: depth ? `biblio-depth-${Math.min(depth, 3)}` : undefined,
         checked: place === id,
         keepOpen: false,
@@ -150,7 +160,7 @@ export function BiblioPlaceMenu({ places, place, onPlace, name, unfolded: { open
         {
           key: "views",
           items: VIEWS.map((view) => ({
-            key: view, label: <RailChoice label={s.views[view]} count={places.views[view]} />, checked: place === view, keepOpen: false, onSelect: () => onPlace(view),
+            key: view, label: <RailChoice label={s.views[view]} count={(bare ? places.bare : places.views)[view]} />, checked: place === view, keepOpen: false, onSelect: () => onPlace(view),
           })),
         },
         ...section("collections", s.collections, places.collections),

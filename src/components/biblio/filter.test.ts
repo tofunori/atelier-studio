@@ -44,6 +44,7 @@ describe("filtres", () => {
     const pdf = toggleFilter(NO_FILTER, "pdf");
     expect([...toggleFilter(pdf, "noPdf")]).toEqual(["noPdf"]);
     expect([...toggleFilter(pdf, "pdf")]).toEqual([]);
+    expect([...toggleFilter(new Set(["unread", "sought"] as const), "pdf")]).toEqual(["unread", "pdf"]);
   });
   it("s'ajoutent les uns aux autres", () => {
     const filters = new Set(["unread", "tag:état/lu"] as const);
