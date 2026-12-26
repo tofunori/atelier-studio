@@ -12,6 +12,17 @@ function createAtelierPdfRuntimeApi(){
     win.addEventListener("pagehide", event => {
       if (!event.persisted) controller.abort();
     }, {signal});
+    /** Ne retenir ni le rappel après fermeture, ni un écouteur par
+     * tentative pendant une longue panne du serveur. */
+    function after(read            , delay        ){
+      if (signal.aborted) return;
+      const cancel = () => win.clearTimeout(timer);
+      const timer = win.setTimeout(() => {
+        signal.removeEventListener("abort", cancel);
+        if (!signal.aborted) read();
+      }, delay);
+      signal.addEventListener("abort", cancel, {once: true});
+    }
     function watch(read                            , delay        ){
       if (signal.aborted) return;
       let timer                    , busy = false;
@@ -36,7 +47,7 @@ function createAtelierPdfRuntimeApi(){
       signal.addEventListener("abort", () => port.close(), {once: true});
       return port;
     }
-    return {signal, watch, channel};
+    return {signal, after, watch, channel};
   }
 
   /** Shared by page and reading-mode canvases. Cancellation retains its lane

@@ -180,6 +180,54 @@ test('la position part une seconde après la fin du défilement, puis au départ
   expect(sent.y).toBeCloseTo(left.y, 1);
 });
 
+test('fermer un article arrête les lectures lentes et les nouvelles tentatives du serveur indisponible', async ({page}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    let attempts = 0;
+    const pending = new Set<string>();
+    Object.assign(window, {articleReads: () => ({attempts, pending: [...pending].sort()})});
+    window.fetch = (input, init) => {
+      if (typeof input !== 'string' || (init?.method || 'GET') !== 'GET') return fetch(input, init);
+      const path = input.split('?')[0];
+      if (path === '/pdfannot') {
+        attempts++;
+        return Promise.resolve(new Response('', {status: 503}));
+      }
+      if (!['/zotero-annots', '/codebook', '/pdf-position'].includes(path)) return fetch(input, init);
+      pending.add(path);
+      return new Promise<Response>((_, reject) => {
+        const stop = () => { pending.delete(path); reject(new DOMException('Fin', 'AbortError')); };
+        if (init?.signal?.aborted) stop();
+        else init?.signal?.addEventListener('abort', stop, {once: true});
+      });
+    };
+  });
+  await page.goto(url());
+  await painted(page, 1);
+  const reads = () => page.evaluate(() => (window as unknown as {
+    articleReads(): {attempts: number; pending: string[]};
+  }).articleReads());
+  const first = await reads();
+  expect(first.pending).toEqual(['/codebook', '/pdf-position', '/zotero-annots']);
+  expect(first.attempts).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+  });
+  await page.clock.fastForward(31_000);
+  const resumed = await reads();
+  expect(resumed.attempts).toBeGreaterThan(first.attempts);
+  expect(resumed.pending).toEqual(first.pending);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false})));
+  await page.clock.fastForward(31_000);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect(await reads()).toEqual({attempts: resumed.attempts, pending: []});
+  expect(errors).toEqual([]);
+});
+
 test('un serveur lent laisse la première page, sans message, et ne perd pas la position', async ({page}) => {
   const {saved} = await routes(page, {place: {page: 7, pages: 12, y: 0.4, when: 1}, delay: 900});
   await page.goto(url());

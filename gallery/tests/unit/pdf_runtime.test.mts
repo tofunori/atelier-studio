@@ -6,6 +6,31 @@ const {createReaderLifetime, createScheduler, createDocumentCache, createDocumen
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => {resolve=yes; reject=no;}); return {promise, resolve, reject}; };
 
+test("une panne du serveur ne laisse pas de rappels de lecture après fermeture", () => {
+  const timers = new Map<number, () => void>();
+  let serial = 0, reads = 0;
+  const win = Object.assign(new EventTarget(), {
+    setTimeout(fn: () => void) { timers.set(++serial, fn); return serial; },
+    clearTimeout(id: number) { timers.delete(id); },
+  });
+  const life = createReaderLifetime(win);
+  const retry = () => { reads++; life.after(retry, 2000); };
+  life.after(retry, 2000);
+  for (let i = 1; i <= 35; i++) {
+    const fn = timers.get(i)!;
+    timers.delete(i);
+    fn();
+    assert.equal(timers.size, 1);
+  }
+  const last = timers.get(36)!;
+  win.dispatchEvent(Object.assign(new Event("pagehide"), {persisted: false}));
+  assert.equal(timers.size, 0);
+  last(); // déjà dans la file des tâches au moment de fermer
+  life.after(retry, 2000);
+  assert.equal(timers.size, 0);
+  assert.equal(reads, 35);
+});
+
 test("les veilles PDF ne se superposent pas, dorment hors champ et s'arrêtent à la fermeture", async () => {
   const document = Object.assign(new EventTarget(), {hidden: false});
   let serial = 0, reads = 0;

@@ -218,7 +218,7 @@ test("contrat lecteur : bouton, colonne, script compagnon, clés persistées", (
   // plus de barre flottante : le texte se règle dans le menu Affichage
   assert.doesNotMatch(html + css, /readBar/);
   for (const k of ["pdfRead.fs", "pdfRead.width", "pdfRead.lh", "pdfRead.font"]) assert.ok(html.includes(`"${k}"`), k);
-  assert.match(html, /fetch\("\/reflow\?path=" \+ encodeURIComponent\(rel\)\)/);
+  assert.match(html, /fetch\("\/reflow\?path=" \+ encodeURIComponent\(rel\), \{signal: readSignal\}\)/);
   assert.match(html, /window\.__readingMode\s*=/);
   assert.doesNotMatch(html, /intent:\s*"print"/);
 });

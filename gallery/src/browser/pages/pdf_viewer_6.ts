@@ -165,7 +165,7 @@ async function findTexSource(){
   if(!rel || !/\.pdf$/i.test(rel)) return null;
   const sibling = rel.replace(/\.pdf$/i, ".tex");
   try{
-    const r = await fetch("/statfile?path=" + encodeURIComponent(sibling));
+    const r = await fetch("/statfile?path=" + encodeURIComponent(sibling), {signal: readSignal});
     if(!r.ok) return null;
     const j = await r.json();
     return typeof j.mtime === "number" ? sibling : null;
@@ -283,7 +283,7 @@ function createReadingMode(){
   }
   async function load(g: number){
     if (doc) return doc;
-    if (!loading) loading = fetch("/reflow?path=" + encodeURIComponent(rel)).then(async r => {
+    if (!loading) loading = fetch("/reflow?path=" + encodeURIComponent(rel), {signal: readSignal}).then(async r => {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
       return j;
@@ -293,7 +293,7 @@ function createReadingMode(){
     const request = loading;
     try {
       const result = await request;
-      if (gen === g) doc = result;
+      if (gen === g && !readSignal.aborted) doc = result;
       return result;
     } finally { if (loading === request) loading = null; }
   }
@@ -403,11 +403,12 @@ function createReadingMode(){
       // le plan se lit pendant l'analyse, et ne la fait jamais attendre longtemps
       const source = __readingPdf, plan = window.__pdfOutline?.(source).catch(() => []) || [];
       await load(g);
+      if (gen !== g || !on || readSignal.aborted) return;
       const sections = doc?.composed ? [] : await Promise.race([plan, new Promise<[]>(done => setTimeout(() => done([]), 2500))]);
       // Périmé par un leave()/reset() pendant le fetch (compile LaTeX,
       // __reloadPdf) : ne pas peindre dans une section qu'on a quittée
       // (revue plan 078 T5 fix 1, constat n°3).
-      if (gen !== g || !on) return;
+      if (gen !== g || !on || readSignal.aborted) return;
       if (!doc.composed) doc = {...AtelierPdfColumn.compose(doc, sections), composed: true};
       const rendered = render();
       scrollToBlockOfPage(page);
@@ -417,7 +418,7 @@ function createReadingMode(){
       kept = null; keep();
     }
     catch(e){
-      if (gen !== g || !on) return;
+      if (gen !== g || !on || readSignal.aborted) return;
       host.innerHTML = ""; const p = document.createElement("p"); p.className = "err"; p.textContent = "Mode lecture indisponible — " + (e.message || e); host.appendChild(p);
     }
   }
@@ -1213,7 +1214,7 @@ const followInside = (function(){
   const finder = window.AtelierPdfRefs.createFinder({printed: async n => n <= __readingPdf.numPages ? window.__pdfTextSearch.printed(n) : null, links: pdfLinks.linksOf, arrivals: pdfLinks.arrivals});
   const card = window.AtelierPdfRefs.createCard({
     app: window.self !== window.top,
-    find: ({text, doi}) => fetch("/zotero-reference", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: text.slice(0, 1200), doi: doi.slice(0, 300)})})
+    find: ({text, doi}) => fetch("/zotero-reference", {method: "POST", signal: readSignal, headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: text.slice(0, 1200), doi: doi.slice(0, 300)})})
       .then(answer => answer.ok ? answer.json() : null).then(answer => answer?.item ?? null),
     act: (action, ref) => { __atelierPost({type: "atelier-zotero-item", action, ref}); },
     visit: openPdfAddress,
@@ -1250,7 +1251,7 @@ function askReadingPlace(): Promise<unknown> {
   if (!inZotero || params.some(name => __passageParams.get(name))) return Promise.resolve(null);
   // la reprise de session, plus fraîche, garde la main
   try { if (parseFloat(sessionStorage.getItem("pdfv_scroll_" + location.search)) > 0) return Promise.resolve(null); } catch(_) {}
-  const answer = fetch("/pdf-position?file=" + encodeURIComponent(rel)).then(r => r.ok ? r.json() : null).catch(() => null);
+  const answer = fetch("/pdf-position?file=" + encodeURIComponent(rel), {signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
   return Promise.race([answer, new Promise(done => setTimeout(() => setTimeout(() => done(null), 0), 300))]);
 }
 /** Un article simplement lu (défilement et zoom) peut être déchargé. Tout
@@ -2026,10 +2027,11 @@ const annPane = (function(){
   let LIB = null;                       // rel → annots (store commun, via /pdfannot-all)
   const expanded = new Set([rel]);      // sections dépliées (l'ouvert par défaut)
   function loadLib(){
-    fetch("/pdfannot-all").then(r => r.json()).then(j => {
+    fetch("/pdfannot-all", {signal: readSignal}).then(r => r.json()).then(j => {
+      if (readSignal.aborted) return;
       LIB = (j && j.annots && typeof j.annots === "object") ? j.annots : {};
       refresh();
-    }).catch(() => { LIB = {}; refresh(); });
+    }).catch(() => { if (!readSignal.aborted) { LIB = {}; refresh(); } });
   }
   function maxTs(list){
     let best = 0;
@@ -3122,8 +3124,8 @@ type Code = {id:string;name:string;parent:string|null;memo:string;depth:number;p
 let CODEBOOK: Code[] = [];
 /** Vrai si le livre a changé, `null` s'il n'a pas pu être lu. */
 function loadCodebook(): Promise<boolean | null>{
-  return fetch("/codebook").then(r => r.ok ? r.json() : null).then(j => {
-    if (!j || !Array.isArray(j.codes)) return null;
+  return fetch("/codebook", {signal: readSignal}).then(r => r.ok ? r.json() : null).then(j => {
+    if (readSignal.aborted || !j || !Array.isArray(j.codes)) return null;
     const changed = JSON.stringify(j.codes) !== JSON.stringify(CODEBOOK);
     CODEBOOK = j.codes;
     return changed;
@@ -3186,24 +3188,28 @@ let ZOTERO_LOADED = !inZotero;   // la réponse est là
 let ZOTERO_PLACED = !inZotero;   // et ses annotations ont leur place dans les pages
 let zoteroAskedAt = 0;
 async function loadZoteroAnnots(){
-  if (!inZotero) return;
+  if (!inZotero || readSignal.aborted) return;
   zoteroAskedAt = Date.now();
   try {
-    const answer = await fetch("/zotero-annots?file=" + encodeURIComponent(rel));
+    const answer = await fetch("/zotero-annots?file=" + encodeURIComponent(rel), {signal: readSignal});
     const list = answer.ok ? (await answer.json()).annotations : null;
+    if (readSignal.aborted) return;
     if (Array.isArray(list)) ZOTERO_RAW = list;
   } catch(_) { /* serveur ou Zotero absent : on garde ce qu'on a */ }
+  if (readSignal.aborted) return;
   ZOTERO_LOADED = true;
   await placeZoteroAnnots();
 }
 /** Points PDF → fractions de page : il faut la vue de chaque page annotée. */
 async function placeZoteroAnnots(){
   const raw = ZOTERO_RAW, search = window.__pdfTextSearch;
-  if (!search?.viewport || !ZOTERO_LOADED) return;
+  if (!search?.viewport || !ZOTERO_LOADED || readSignal.aborted) return;
   const next = [];
   try {
     for (const item of raw) {
-      const mark = window.AtelierPdfTools.fromZotero(item, await search.viewport(Number(item && item.page)));
+      const view = await search.viewport(Number(item && item.page));
+      if (readSignal.aborted || raw !== ZOTERO_RAW || search !== window.__pdfTextSearch) return;
+      const mark = window.AtelierPdfTools.fromZotero(item, view);
       if (mark) next.push(mark);
     }
   } catch(_) { return; }   // document remplacé : `pdf-document-changed` recommence
@@ -3213,12 +3219,12 @@ async function placeZoteroAnnots(){
   if (JSON.stringify(next) !== JSON.stringify(ZOTERO_ANNOTS)) { ZOTERO_ANNOTS = next; redrawAllAnnots(); }
   revealTargetAnnot();
 }
-window.addEventListener("pdf-document-changed", () => void placeZoteroAnnots());
+window.addEventListener("pdf-document-changed", () => void placeZoteroAnnots(), {signal: readSignal});
 void loadZoteroAnnots();
 // de retour de Zotero : ce qu'on vient d'y surligner est là
 const refreshZotero = () => { if (!document.hidden && Date.now() - zoteroAskedAt > 10_000) void loadZoteroAnnots(); };
-window.addEventListener("focus", refreshZotero);
-document.addEventListener("visibilitychange", refreshZotero);
+window.addEventListener("focus", refreshZotero, {signal: readSignal});
+document.addEventListener("visibilitychange", refreshZotero, {signal: readSignal});
 function redrawAllAnnots(){
   document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
   if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
@@ -3353,18 +3359,22 @@ function clearAnnotStatus(text: string){
 /** Délai du prochain essai : 2 s, 4 s, 8 s… plafonné à 30 s. */
 function annotRetryDelay(attempt: number){ return Math.min(2000 * 2 ** Math.min(attempt, 4), 30000); }
 function loadAnnots(attempt: number){
-  fetch("/pdfannot?rel=" + encodeURIComponent(rel)).then(r=>{ if(!r.ok) throw new Error("Chargement impossible"); return r.json(); })
-    .then(j => { PDF_ANNOTS = j.annots || []; ANNOTS_LOADED = true;
+  if (readSignal.aborted) return;
+  fetch("/pdfannot?rel=" + encodeURIComponent(rel), {signal: readSignal}).then(r=>{ if(!r.ok) throw new Error("Chargement impossible"); return r.json(); })
+    .then(j => {
+      if (readSignal.aborted) return;
+      PDF_ANNOTS = j.annots || []; ANNOTS_LOADED = true;
       PDF_ANNOTS.forEach((a) => { KNOWN_IDS.add(String(a.id)); STORE_CANON.set(String(a.id), canonAnnot(a)); });
       HISTORY.seen(PDF_ANNOTS);
       clearAnnotStatus(ANNOTS_LOAD_FAILED_MSG);
       redrawAllAnnots();
       revealTargetAnnot(); })
     .catch(()=>{
-      // jamais d'abandon : sans chargement, aucune annotation ne peut être
+      if (readSignal.aborted) return;
+      // Tant que le lecteur est ouvert, sans chargement aucune annotation ne peut être
       // enregistrée (ANNOTS_LOADED), il faut donc que l'échec se voie
       if((attempt||0) >= 1) annotStatus(ANNOTS_LOAD_FAILED_MSG);
-      setTimeout(()=>loadAnnots((attempt||0)+1), annotRetryDelay(attempt||0));
+      pdfLife.after(() => loadAnnots(attempt + 1), annotRetryDelay(attempt));
     });
 }
 loadAnnots(0);
@@ -3433,16 +3443,17 @@ function applyStoreAnnots(server){
 }
 /** Vrai si le store a changé la liste, `null` s'il n'a pas pu être lu. */
 async function syncAnnotsFromStore(): Promise<boolean | null>{
-  await ANNOT_SAVE;
   const seq = SAVE_SEQ;
+  await ANNOT_SAVE;
+  if (readSignal.aborted || seq !== SAVE_SEQ) return null;
   let server;
   try {
-    const r = await fetch("/pdfannot?rel=" + encodeURIComponent(rel));
+    const r = await fetch("/pdfannot?rel=" + encodeURIComponent(rel), {signal: readSignal});
     if (!r.ok) return null;
     server = (await r.json()).annots;
   } catch(e) { return null; }
   // une sauvegarde partie pendant la lecture la rend périmée : le tick suivant relira
-  if (seq !== SAVE_SEQ || !Array.isArray(server)) return null;
+  if (readSignal.aborted || seq !== SAVE_SEQ || !Array.isArray(server)) return null;
   return applyStoreAnnots(server);
 }
 async function annotStoreStamp(){
@@ -5416,9 +5427,10 @@ if (window.self !== window.top) {
     timers: window,
   }) : null;
   if (livePdf) {
-    core.onTabActivated(window, () => { if (liveRootKnown) livePdf.repost(); });
+    const detach = core.onTabActivated(window, () => { if (liveRootKnown) livePdf.repost(); });
+    readSignal.addEventListener("abort", () => { detach(); livePdf.dispose(); }, {once: true});
     const settle = (root: unknown) => { liveRoot = typeof root === "string" ? root : null; liveRootKnown = true; livePdf.schedule(); };
-    fetch("/ping").then(r => r.ok ? r.json() : null).then(j => settle(j && j.project), () => settle(null));
+    fetch("/ping", {signal: readSignal}).then(r => r.ok ? r.json() : null).then(j => settle(j && j.project), () => settle(null));
   }
   let pageRaf = 0;
   function updatePageNav(){
@@ -5560,7 +5572,7 @@ if (window.self !== window.top) {
   const compileBtn = (document.getElementById("compileBtn") as HTMLButtonElement);
   if(!compileBtn) return;
   const texPath = await findTexSource();
-  if(!texPath) return;   // PDF sans source .tex : rien à compiler
+  if(!texPath || readSignal.aborted) return;   // PDF sans source .tex : rien à compiler
   // display explicite : "" retirerait l'inline et laisserait le display:none
   // de la règle #compileBtn reprendre la main (bouton invisible — attrapé au
   // banc navigateur, pas à la relecture).
@@ -5923,7 +5935,7 @@ if (window.self !== window.top) {
   window.addEventListener("pdf-document-changed", () => void reload(true));
   // premier calcul : quand le document et ses annotations sont là
   const start = () => { void reload(); };
-  if (ANNOTS_LOADED) start(); else setTimeout(start, 1500);
+  if (ANNOTS_LOADED) start(); else pdfLife.after(start, 1500);
 })();
 
 // ---- copies corrigées : commentaires façon Word (variante A, 2026-11-13) ----

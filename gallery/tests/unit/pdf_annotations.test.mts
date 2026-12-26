@@ -164,6 +164,32 @@ test('a store change is merged without losing local work', () => {
   assert.equal(context.applyStoreAnnots(context.PDF_ANNOTS.filter((a)=>!a.fresh && a.id!=='local-unsaved')),false,'a second pass changes nothing');
 });
 
+test('une veille en attente ne relit rien après une nouvelle sauvegarde ou une fermeture', async () => {
+  const code = html.slice(html.indexOf('async function syncAnnotsFromStore('), html.indexOf('async function annotStoreStamp('));
+  for (const when of ['avant la lecture', 'pendant la lecture', 'nouvelle sauvegarde']) {
+    const reader = new AbortController();
+    let reads = 0;
+    const context = vm.createContext({
+      ANNOT_SAVE: Promise.resolve(true), SAVE_SEQ: 0, rel: 'lecture.pdf', readSignal: reader.signal,
+      fetch: async (_url: string, init: RequestInit) => {
+        reads++;
+        assert.equal(init.signal, reader.signal);
+        return {ok: true, json: async () => {
+          reader.abort();
+          return {annots: []};
+        }};
+      },
+      applyStoreAnnots: () => assert.fail('aucune donnée périmée à appliquer'),
+    });
+    vm.runInContext(code, context);
+    const result = context.syncAnnotsFromStore();
+    if (when === 'nouvelle sauvegarde') context.SAVE_SEQ++;
+    if (when === 'avant la lecture') reader.abort();
+    assert.equal(await result, null);
+    assert.equal(reads, when === 'pendant la lecture' ? 1 : 0);
+  }
+});
+
 test('a local edit whose save failed survives a store change made elsewhere', async () => {
   // relecture du 2026-10-19 : envoi refusé (500), puis un autre écrivain
   // (panneau de l'app, MCP) change le store ; la fusion ne doit pas ramener
@@ -173,7 +199,7 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   let disk=[{id:'a',page:1,note:'ancienne'},{id:'c',page:1,note:'retirée ailleurs'}];
   let refuse=1;const sent: string[][]=[];
   const context=vm.createContext({...noHistory,
-    ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),
+    ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),readSignal:new AbortController().signal,
     ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},annPane:{refresh(){}},
     fetch:async (_url: string,init?: {method?: string; body: string})=>{
@@ -212,7 +238,7 @@ test('chaque changement venu d’ailleurs arrive, pas seulement le premier ; un 
   const mark=(x: number,more={})=>({id:'a',page:1,kind:'hl',rects:[[x,0.025283535378731153,0.2,0.010508247870861985]],...more});
   let disk: unknown[]=[mark(0.09523817523300117)];const seen: boolean[]=[];
   const context=vm.createContext({HISTORY:{seen(list: unknown[],mine:(a: unknown)=>boolean){seen.push(list.some(mine));}},
-    ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,KNOWN_IDS:new Set(['a']),STORE_CANON:new Map(),
+    ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,KNOWN_IDS:new Set(['a']),STORE_CANON:new Map(),readSignal:new AbortController().signal,
     fetch:async ()=>({ok:true,json:async()=>({annots:disk})})});
   vm.runInContext(code,context);
   context.PDF_ANNOTS=JSON.parse(JSON.stringify(disk));
