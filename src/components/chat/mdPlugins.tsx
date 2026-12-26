@@ -62,5 +62,9 @@ export function useMdPlugins(): MdPlugins {
 }
 
 export const MarkdownTable = (props: any) => (
-    <div className="md-table"><table data-even={props["data-even"]} style={props.style}>{props.children}</table></div>
-  );
+  <div className="md-table">
+    <table data-even={props["data-even"]} data-stack={props["data-stack"]} data-dense={props["data-dense"]} style={props.style}>
+      {props.children}
+    </table>
+  </div>
+);

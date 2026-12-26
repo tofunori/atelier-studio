@@ -10,6 +10,7 @@ import { FigureGalleryBar } from "../FigureGalleryBar";
 import { PictureButton } from "../Pictures";
 import { MdLinkContext, MdThreadContext } from "./mdThread";
 import { useStreamingHighlight } from "./useStreamingHighlight";
+import { remarkStreamingTable } from "./streamingTable";
 // `lib/core` + enregistrement EXPLICITE, jamais `lib/common` : common tire
 // 36 langages (375 Ko de source, 13 % de l'entrée) pour la quinzaine
 // réellement écrite ici — l'entrée crevait son budget de 950 Ko. La liste
@@ -686,13 +687,13 @@ function MarkdownBlocks({ text, streaming, animateWords = true, components, rema
   );
   const formulas = streaming && components === MD_COMPONENTS_STREAMING
     ? streamingMath(remarkPlugins, rehypePlugins) : null;
+  const plain = streaming && components === MD_COMPONENTS_STREAMING && usesDefaultMarkdown(remarkPlugins, rehypePlugins);
+  const tablePlugins = useMemo(() => [...remarkPlugins, remarkStreamingTable], [remarkPlugins]);
   return (
     <>
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1;
-        if (streaming && isLast && components === MD_COMPONENTS_STREAMING
-          && usesDefaultMarkdown(remarkPlugins, rehypePlugins)
-          && PLAIN_PROSE.test(block) && !/www\./i.test(block)) {
+        if (plain && isLast && PLAIN_PROSE.test(block) && !/www\./i.test(block)) {
           return <PlainParagraph key={index} text={block} fade={fade} />;
         }
         const content = streaming && isLast ? hardenPartialMarkdown(block) : block;
@@ -702,7 +703,7 @@ function MarkdownBlocks({ text, streaming, animateWords = true, components, rema
             text={content}
             components={components}
             formulas={formulas}
-            remarkPlugins={remarkPlugins}
+            remarkPlugins={plain && isLast && block.startsWith("|") ? tablePlugins : remarkPlugins}
             rehypePlugins={fade && isLast ? tailRehypePlugins : rehypePlugins}
           />
         );

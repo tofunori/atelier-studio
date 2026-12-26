@@ -639,39 +639,39 @@ html, body, #root, .app { height: 100vh; overflow: hidden;
    lecteurs d'écran. Trois colonnes sous 480 px, cinq sous 640 px pour un texte
    de 15 px ; en em, le seuil suit la taille du texte (12 px dans un plan). */
 @container (max-width: 32em) {
-  .md-table table:has(thead th:nth-child(3)) { display: block; width: 100%; }
-  .md-table table:has(thead th:nth-child(3)) :is(tbody, tr, td) { display: block; }
-  .md-table table:has(thead th:nth-child(3)) thead { position: absolute; width: 1px; height: 1px;
+  .md-table table[data-stack] { display: block; width: 100%; }
+  .md-table table[data-stack] :is(tbody, tr, td) { display: block; }
+  .md-table table[data-stack] thead { position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .md-table table:has(thead th:nth-child(3)) tr { padding: 8px 0;
+  .md-table table[data-stack] tr { padding: 8px 0;
     border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-  .md-table table:has(thead th:nth-child(3)) td { padding: 0; border: 0; text-align: start !important; }
-  .md-table table:has(thead th:nth-child(3)) td:first-child { font-weight: 500; }
-  .md-table table:has(thead th:nth-child(3)) td + td { margin-top: 4px; }
-  .md-table table:has(thead th:nth-child(3)) td + td[data-label] { display: grid;
+  .md-table table[data-stack] td { padding: 0; border: 0; text-align: start !important; }
+  .md-table table[data-stack] td:first-child { font-weight: 500; }
+  .md-table table[data-stack] td + td { margin-top: 4px; }
+  .md-table table[data-stack] td + td[data-label] { display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; align-items: baseline; }
-  .md-table table:has(thead th:nth-child(3)) td + td[data-label]::before { content: attr(data-label);
+  .md-table table[data-stack] td + td[data-label]::before { content: attr(data-label);
     font-size: var(--fs-s); font-weight: 500; line-height: 1.5; color: var(--text-muted); }
 }
 @container (max-width: 42.7em) {
-  .md-table table:has(thead th:nth-child(5)) { display: block; width: 100%; }
-  .md-table table:has(thead th:nth-child(5)) :is(tbody, tr, td) { display: block; }
-  .md-table table:has(thead th:nth-child(5)) thead { position: absolute; width: 1px; height: 1px;
+  .md-table table[data-stack="medium"] { display: block; width: 100%; }
+  .md-table table[data-stack="medium"] :is(tbody, tr, td) { display: block; }
+  .md-table table[data-stack="medium"] thead { position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .md-table table:has(thead th:nth-child(5)) tr { padding: 8px 0;
+  .md-table table[data-stack="medium"] tr { padding: 8px 0;
     border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-  .md-table table:has(thead th:nth-child(5)) td { padding: 0; border: 0; text-align: start !important; }
-  .md-table table:has(thead th:nth-child(5)) td:first-child { font-weight: 500; }
-  .md-table table:has(thead th:nth-child(5)) td + td { margin-top: 4px; }
-  .md-table table:has(thead th:nth-child(5)) td + td[data-label] { display: grid;
+  .md-table table[data-stack="medium"] td { padding: 0; border: 0; text-align: start !important; }
+  .md-table table[data-stack="medium"] td:first-child { font-weight: 500; }
+  .md-table table[data-stack="medium"] td + td { margin-top: 4px; }
+  .md-table table[data-stack="medium"] td + td[data-label] { display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; align-items: baseline; }
-  .md-table table:has(thead th:nth-child(5)) td + td[data-label]::before { content: attr(data-label);
+  .md-table table[data-stack="medium"] td + td[data-label]::before { content: attr(data-label);
     font-size: var(--fs-s); font-weight: 500; line-height: 1.5; color: var(--text-muted); }
 }
 /* Dix colonnes et plus (une par année) : marges serrées, sinon la dernière sort
    de la colonne du chat. */
 @container (min-width: 42.8em) {
-  .md-table table:has(thead th:nth-child(10)) :is(th, td) + :is(th, td) { padding-inline: 4px; }
+  .md-table table[data-dense] :is(th, td) + :is(th, td) { padding-inline: 4px; }
 }
 .md-table :is(a, code, .long-word) { white-space: normal; overflow-wrap: anywhere; }
 .tool, .done { color: var(--text-muted); font-size: var(--chat-activity-font-size, 13px); }

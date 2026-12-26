@@ -42,6 +42,41 @@ const versLeHaut = async (page: Page, px: number) => {
   await page.mouse.wheel(0, -px);
 };
 
+test("les tableaux s'adaptent au volet pendant la réponse et à la relecture", async ({ page }) => {
+  await page.emulateMedia({reducedMotion: "reduce"});
+  await commencer(page, {tours: 0});
+  const sizes = [2, 3, 4, 5, 9, 10];
+  const grid = (n: number) => {
+    const line = (cell: (i: number) => string) => "|" + Array.from({length: n}, (_, i) => cell(i)).join("|") + "|";
+    return [line(i => "C" + i), line(() => "---"), line(i => String(i))].join("\n");
+  };
+  await ecrire(page, {mots: 1, prefixe: sizes.map(grid).join("\n\n") + "\n\n"});
+  for (const live of [true, false]) {
+    if (!live) await page.evaluate(() => window.__essai.finir());
+    const tables = messages(page).locator((live ? ".is-streaming " : ".chat-md:not(.is-streaming) ") + ".md-table");
+    await expect(tables).toHaveCount(sizes.length);
+    const layouts = await tables.evaluateAll((panels) => panels.map(panel => {
+      const width = panel as HTMLElement;
+      const table = width.querySelector("table")!, cell = width.querySelector<HTMLElement>("tbody td + td")!;
+      const original = width.style.cssText;
+      try {
+        width.style.maxWidth = "none";
+        return [28, 38, 56].map(em => {
+          width.style.width = em + "em";
+          const css = getComputedStyle(cell);
+          return [getComputedStyle(table).display, css.display, cell.dataset.label,
+            css.paddingInlineStart, width.scrollWidth <= width.clientWidth + 1];
+        });
+      } finally { width.style.cssText = original; }
+    }));
+    expect(layouts).toEqual(sizes.map(n => [28, 38, 56].map(em => {
+      const stack = em === 28 && n >= 3 || em === 38 && n >= 5;
+      return [stack ? "block" : "table", stack ? "grid" : "table-cell", "C1",
+        stack ? "0px" : n >= 10 && em === 56 ? "4px" : "12px", true];
+    })));
+  }
+});
+
 test("la vue glisse avec la réponse, sans saut ni bouton « Aller en bas »", async ({ page }) => {
   await commencer(page, { outils: 2 });
   await relever(page);

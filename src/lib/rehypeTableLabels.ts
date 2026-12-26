@@ -63,6 +63,10 @@ function shape(table: HastNode, head: HastNode | undefined, rows: HastNode[]) {
   const titles = kids(head, "th");
   const cells = rows.map((row) => kids(row, "td"));
   if (!titles.length) return;
+  // La largeur du panneau peut changer, le nombre de colonnes est connu
+  // dès l'en-tête. Éviter de rechercher ce dernier sur chaque ajout de mot.
+  if (titles.length >= 3) mark(table, { dataStack: titles.length >= 5 ? "medium" : "narrow" });
+  if (titles.length >= 10) mark(table, { dataDense: "true" });
   if (titles.length <= EVEN_COLUMNS && [titles, ...cells].every((row) => row.every((cell) => fitsEven(cellText(cell))))) {
     mark(table, { dataEven: "true", style: `--cols:${titles.length}` });
   }
