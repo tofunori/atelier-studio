@@ -230,6 +230,41 @@ describe("paceStep — débit constant adaptatif", () => {
     expect(p.revealed).toBeLessThan(105);
   });
 
+  it("ne laisse pas grandir indéfiniment la file d'un fournisseur rapide", () => {
+    const pace = newStreamPace(0);
+    let full = "";
+    for (let now = 40; now <= 30_000; now += 40) {
+      if (now % 120 === 0) {
+        full += "phrase ".repeat(30); // 1 750 unités UTF-16 par seconde
+        paceGrowth(pace, full.length, now);
+      }
+      paceStep(pace, full, now);
+      expect(full.length - pace.revealed).toBeLessThan(1500);
+    }
+    for (let now = 30_040; now <= 31_200; now += 40) paceStep(pace, full, now, true);
+    expect(pace.revealed).toBe(full.length);
+  });
+
+  it("une longue indentation ne bloque pas la suite pendant plusieurs secondes", () => {
+    const p = newStreamPace(0);
+    const full = "mot" + " ".repeat(8000) + "suite";
+    for (let now = 40; now <= 600; now += 40) paceStep(p, full, now);
+    expect(p.revealed).toBe(full.length);
+  });
+
+  it("respecte les paires de substitution dans les mots longs et à la reprise", () => {
+    const full = "🔭".repeat(400);
+    const p = newStreamPace(0);
+    for (let now = 33; p.revealed < full.length && now < 5000; now += 33) {
+      paceStep(p, full, now);
+      expect(p.revealed % 2).toBe(0);
+    }
+    expect(p.revealed).toBe(full.length);
+    const hook = renderHook(() => useSmoothedStream(full + "!", true, "unicode-replay"));
+    expect(hook.result.current).toBe(full.slice(0, 200));
+    hook.unmount();
+  });
+
   it("une rafale ne provoque pas de pointe : la révélation reste proche du débit d'arrivée", () => {
     const p = newStreamPace(0);
     // flux régulier à ~100 chars/s : 50 chars toutes les 500 ms

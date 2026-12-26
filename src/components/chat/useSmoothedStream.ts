@@ -28,11 +28,7 @@ export interface StreamPace {
 const PACE_CATCHUP_MS = 600;
 /** Plancher (chars/s) : la révélation ne gèle jamais. */
 const PACE_FLOOR_CPS = 90;
-/** Plafond (chars/s) : ~15 caractères par image à 60 Hz. Sans lui, un gros
- * retard (bloc de pensée livré d'un coup) faisait sortir 40-60 caractères en
- * une seule image — une phrase entière qui apparaît d'un bloc, sèche. Le
- * plafond transforme la rafale en déroulé ; la fin de tour flushe de toute
- * façon, donc rien ne se perd. */
+/** Plafond de croisière (chars/s) : ~15 caractères par image à 60 Hz. */
 const PACE_MAX_CPS = 900;
 /** Constante de temps de l'EMA du débit d'arrivée (ms). */
 const PACE_RATE_TAU_MS = 2000;
@@ -125,11 +121,15 @@ export function paceStep(p: StreamPace, full: string, now: number, finishing = f
     return false;
   }
   const backlog = total - p.revealed;
+  // Les rafales ordinaires gardent leur cadence. Au-delà d'une queue
+  // complète, un flux soutenu à plus de 900 caractères/s ne doit pas
+  // accumuler des dizaines de secondes de retard.
+  const excess = Math.max(0, backlog - MOUNT_TAIL_CHARS);
   const cps = finishing
     ? Math.max(p.rate, (backlog * 1000) / FINISH_CATCHUP_MS, FINISH_FLOOR_CPS)
     : Math.min(
         Math.max(p.rate, (backlog * 1000) / PACE_CATCHUP_MS, PACE_FLOOR_CPS),
-        PACE_MAX_CPS,
+        PACE_MAX_CPS + (excess * 1000) / PACE_CATCHUP_MS,
       );
   p.fractional += (cps * dt) / 1000;
   const step = Math.floor(p.fractional);
@@ -143,6 +143,7 @@ export function paceStep(p: StreamPace, full: string, now: number, finishing = f
   if (next < total && !/\s/.test(full[next] ?? " ")) {
     const cap = Math.min(total, next + 24);
     while (next < cap && !/\s/.test(full[next])) next += 1;
+    if (splitsPair(full, next)) next++;
   }
   // Le blanc qui suit le mot part avec lui : un delta « mot␣ » se révélait en
   // deux pas (le mot, puis l'espace seul une frame plus tard) — deux rendus
@@ -150,9 +151,17 @@ export function paceStep(p: StreamPace, full: string, now: number, finishing = f
   while (next < total && /\s/.test(full[next])) next += 1;
   // Le mot complété dépense aussi son avance : sans cette dette, chaque
   // frame gagnait gratuitement un mot et vidait les petits deltas trop vite.
-  p.fractional -= next - p.revealed;
+  // Une longue indentation ou des lignes blanches défilent en un pas.
+  // Leur longueur n'est pas une dette à rembourser avant le mot suivant.
+  p.fractional -= Math.min(next - p.revealed, step + 25);
   p.revealed = next;
   return true;
+}
+
+function splitsPair(text: string, end: number): boolean {
+  const left = text.charCodeAt(end - 1);
+  const right = text.charCodeAt(end);
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
 /** Typewriter : le CLI Claude livre le texte par morceaux à l'échelle de la
@@ -258,5 +267,8 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
   }, [text, working, reduceMotion, handoffKey]);
 
   if (reduceMotion) return text;
-  return text.slice(0, Math.min(published, text.length));
+  const end = Math.min(published, text.length);
+  // Le montage d'une longue réponse et le relais entre bulles s'expriment
+  // aussi en unités UTF-16. Ne jamais montrer la moitié d'un caractère.
+  return text.slice(0, splitsPair(text, end) ? end - 1 : end);
 }
