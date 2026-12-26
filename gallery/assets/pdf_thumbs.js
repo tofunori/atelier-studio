@@ -103,7 +103,7 @@ function createAtelierPdfThumbsApi(){
       }
       busy = null; running = false;
     }
-    async function draw(cell      , job                      )                   {
+    async function draw(cell      , job                                                  )                   {
       const alive = () => !job.cancelled && cell.near && cells[cell.n - 1] === cell;
       if (!alive()) return false;
       const width = Math.round(cell.sheet.clientWidth * Math.min(2, window.devicePixelRatio || 1));
@@ -111,6 +111,7 @@ function createAtelierPdfThumbsApi(){
       if (!alive()) return false;
       const real = page.getViewport({scale: 1}), viewport = page.getViewport({scale: width / real.width}), canvas = document.createElement("canvas");
       shape(cell, real.height / real.width);
+      job.canvas = canvas;
       canvas.width = width; canvas.height = Math.round(viewport.height);
       const task = cell.task = page.render({canvas, canvasContext: canvas.getContext("2d"), viewport, intent: "display", ...host.params()});
       let whole = false;
@@ -159,6 +160,8 @@ function createAtelierPdfThumbsApi(){
       hide(){ shown = false; if (busy) host.scheduler.cancel(busy); },
       /** Autre document, ou le même recompilé. */
       reset(){
+        watcher?.disconnect(); watcher = null;
+        clearTimeout(resting); resting = 0;
         if (busy) host.scheduler.cancel(busy);
         cells.forEach(release); cells = []; box.replaceChildren();
         if (shown) this.show();

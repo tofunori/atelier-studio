@@ -189,3 +189,62 @@ test('le budget en octets limite les longues pages avant le nombre maximal', asy
   for (const n of [1, 2, 3, 2, 1]) assert.equal(await cache.text(n), text);
   assert.deepEqual(reads, [1, 2, 3, 1]);
 });
+
+test("fermer interrompt la toile hors DOM et interdit toute reprise de la file", async () => {
+  const scheduler = createScheduler(1), done = deferred();
+  const canvas = {width: 4096, height: 6144};
+  let cancelled = 0;
+  const active = scheduler.enqueue("active", async job => {
+    job.canvas = canvas;
+    await done.promise;
+    return true;
+  }, 0, () => cancelled++);
+  const waiting = scheduler.enqueue("waiting", () => assert.fail("dessin en attente lancé"));
+  await tick();
+  scheduler.pause(true);
+  scheduler.close();
+  scheduler.close();
+  scheduler.pause(false);
+  assert.equal(cancelled, 1);
+  assert.deepEqual(canvas, {width: 0, height: 0});
+  assert.equal(await waiting, false);
+  assert.equal(await scheduler.enqueue("late", () => assert.fail("dessin lancé après fermeture")), false);
+  done.resolve();
+  assert.equal(await active, false);
+});
+
+test("une page livrée en retard ne repeuple pas le cache du lecteur fermé", async () => {
+  const late = deferred(), page = {getTextContent: async () => ({items: []})};
+  const cache = createDocumentCache({getPage: n => n === 1 ? page : late.promise}, data => data);
+  await cache.text(1);
+  assert.equal(cache.peekPage(1), page);
+  const arriving = cache.page(2);
+  await tick();
+  cache.close();
+  assert.equal(cache.peekPage(1), undefined);
+  late.resolve(page);
+  await arriving;
+  assert.equal(cache.peekPage(2), undefined);
+  await assert.rejects(cache.text(1), {name: "AbortError"});
+});
+
+test("fermer détruit le document courant et son remplaçant sans attendre de microtâche", async () => {
+  const calls: number[] = [];
+  const loader = createDocumentLoader((id: number) => ({
+    promise: Promise.resolve(id),
+    destroy() {
+      calls.push(id);
+      if (id === 2) throw new Error("déjà déconnecté");
+    },
+  }));
+  const current = await loader.load(1);
+  await current.commit(() => {});
+  const next = await loader.load(2);
+  const closing = loader.destroy();
+  assert.deepEqual(calls.sort(), [1, 2]);
+  assert.equal(await next.commit(() => assert.fail("adoption périmée")), false);
+  await closing;
+  assert.equal(await loader.load(3), null);
+  await loader.destroy();
+  assert.equal(calls.length, 2);
+});

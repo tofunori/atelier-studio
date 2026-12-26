@@ -182,7 +182,7 @@ test("un lecteur caché libère ses images après une minute et repeint au retou
   let timer, paints = 0;
   const idle: boolean[] = [];
   const update = vm.runInNewContext(source + "\nreaderVisibility", {
-    document, _slots: [slot], _reserve: 0,
+    document, closed: false, _slots: [slot], _reserve: 0,
     textCache: { setIdle(value: boolean) { idle.push(value); } },
     setTimeout(fn, delay) { assert.equal(delay, 60000); timer = fn; return 1; },
     clearTimeout(id) { if (id === 1) timer = undefined; },

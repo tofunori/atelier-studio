@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {spawnGalleryServer, freePort, stopGalleryServer, waitForServer} from '../gallery_server.mts';
+import {serveHostPage, spawnGalleryServer, freePort, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -229,4 +229,36 @@ test("un onglet PDF inactif libère les images puis reprend sans rouvrir le docu
   await expect(first).toBeVisible();
   expect(await first.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBe(before);
   expect(await page.evaluate(() => window.__pdfStats.loads)).toBe(1);
+});
+
+test("retirer le cadre libère les toiles et le PDF, une mise en cache du navigateur les préserve", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(await serveHostPage(page, port,
+    '<iframe width="960" height="720" src="/.fig_thumbs/pdf_viewer.html?file=long.pdf"></iframe>'));
+  const frame = page.frameLocator("iframe");
+  await expect(frame.locator(".pg > canvas").first()).toBeVisible();
+  await frame.locator("#paneBtn").click();
+  await frame.locator('#annPane .tab[data-v="pages"]').click();
+  await expect(frame.locator(".th canvas").first()).toBeVisible();
+
+  const result = await page.evaluate(() => {
+    const reader = document.querySelector("iframe")!;
+    const win = reader.contentWindow!;
+    const canvases = [...win.document.querySelectorAll("canvas")];
+    const pixels = () => canvases.reduce((sum, c) => sum + c.width * c.height, 0);
+    const stats = (win as Window & {__pdfStats: {destroyed: number}}).__pdfStats;
+    const before = pixels();
+    win.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}));
+    const cached = {pixels: pixels(), destroyed: stats.destroyed};
+    win.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
+    reader.remove();
+    // Toujours dans le même tour de la boucle. Les références restent fortes
+    // pour que le ramasse-miettes ne puisse pas faire réussir ce test.
+    return {before, cached, closed: {pixels: pixels(), destroyed: stats.destroyed}};
+  });
+  expect(result.before).toBeGreaterThan(0);
+  expect(result.cached).toEqual({pixels: result.before, destroyed: 0});
+  expect(result.closed).toEqual({pixels: 0, destroyed: 1});
+  expect(errors).toEqual([]);
 });
