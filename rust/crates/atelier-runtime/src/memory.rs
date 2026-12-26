@@ -567,9 +567,9 @@ fn poser_carte(
     proposition: &Value,
     origin: &str,
     turn_id: Option<&str>,
-) -> String {
+) -> Result<String, String> {
     let id = format!("mp_{}", &Uuid::new_v4().simple().to_string()[..16]);
-    let sequence = state.journal().last_sequence(thread_id) + 1;
+    let sequence = state.journal().next_sequence(thread_id);
     let durable = proposal_event(
         thread_id,
         &id,
@@ -579,13 +579,16 @@ fn poser_carte(
         now_ms(),
         turn_id,
     );
-    let _ = state.journal().append(&durable);
+    state
+        .journal()
+        .try_append(&durable)
+        .map_err(|e| format!("Carte non enregistrée dans l’historique : {e}"))?;
     state.publish(crate::ws_router::json_msg(json!({
         "type": "event",
         "threadId": thread_id,
         "event": durable,
     })));
-    id
+    Ok(id)
 }
 
 /// Action `propose_memory` : pose la carte dans le fil appelant.
@@ -600,7 +603,7 @@ pub async fn action_propose_memory(
         parse_proposition(req, &store, &root)?
     };
     let turn_id = state.capabilities().lock().await.turn_id_of(caller_id);
-    let id = poser_carte(state, caller_id, &proposition, "agent", turn_id.as_deref());
+    let id = poser_carte(state, caller_id, &proposition, "agent", turn_id.as_deref())?;
     Ok(json!({
         "ok": true,
         "proposalId": id,
@@ -686,13 +689,16 @@ pub async fn extraire_apres_le_tour(
         .take(EXTRACTION_MAX)
     {
         let proposition = json!({"text": text, "replaceId": null, "replacedText": null, "projectRoot": project_root});
-        poser_carte(
+        if let Err(error) = poser_carte(
             &state,
             &thread_id,
             &proposition,
             "extraction",
             Some(&turn_id),
-        );
+        ) {
+            tracing::warn!("{error}");
+            break;
+        }
     }
 }
 
