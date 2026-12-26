@@ -24,7 +24,7 @@ import type { ClockFormat } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { prefersReducedMotion } from "../../lib/motion";
 import { useThreadOverlay } from "../../hooks/useThreadState";
-import { findTextRanges } from "../../lib/markRanges";
+import { createTextRangeFinder, findTextRanges } from "../../lib/markRanges";
 import { parseAnnotationBlock, type Mark } from "../../lib/annotations";
 import { AnnotatedBubble } from "./AnnotatedBubble";
 import { isValidSkill } from "./mentions";
@@ -380,16 +380,21 @@ export function ChatTimeline(p: {
     return () => { observer.disconnect(); window.removeEventListener("resize", place); };
   }, [noteDraft?.x, noteDraft?.y, noteDraft?.text]);
   React.useEffect(()=>{
-    const host=messagesRef.current;if(!host)return;
+    const host=messagesRef.current;if(!host || !marks.some(mark => mark.color))return;
     const click=(event:MouseEvent)=>{
       if(window.getSelection()?.toString().trim())return;
-      for(const mark of marks.filter(m=>m.color)){
-        const hit=findTextRanges(host,mark.text).flatMap(range=>Array.from(range.getClientRects())).find(r=>event.clientX>=r.left&&event.clientX<=r.right&&event.clientY>=r.top&&event.clientY<=r.bottom);
-        if(hit){setNoteDraft({x:hit.left+hit.width/2,y:hit.bottom+44,text:mark.text,note:mark.note||""});break;}
+      const find = createTextRangeFinder(host);
+      for (const mark of marks) {
+        if (!mark.color) continue;
+        for (const range of find(mark.text)) for (const rect of range.getClientRects()) {
+          if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) continue;
+          setNoteDraft({x:rect.left+rect.width/2,y:rect.bottom+44,text:mark.text,note:mark.note||""});
+          return;
+        }
       }
     };
     host.addEventListener("click",click);return()=>host.removeEventListener("click",click);
-  },[marks,messagesRef]);
+  },[marks,messagesRef,threadId]);
   void onQuote; // utilisé par des handlers copiés verbatim
   const timelineListRef = React.useRef<LegendListRef>(null);
   const timelineWrapRef = React.useRef<HTMLDivElement>(null);
@@ -1175,7 +1180,9 @@ export function ChatTimeline(p: {
       {quote && !noteDraft && (
         <div className="sel-toolbar atelier-chat-selection" ref={selToolbarRef} style={{left:selToolbarLeft ?? quote.x,top:quote.y-44}} />
       )}
-      <ChatAnnotationBadges hostRef={timelineWrapRef} marks={marks} revision={events} onOpen={setNoteDraft} />
+      {/* La liste est montée par fil. Les mutations du texte sont déjà
+          observées, un fragment reçu ne doit pas démonter les surlignages. */}
+      <ChatAnnotationBadges hostRef={timelineWrapRef} marks={marks} revision={threadId} onOpen={setNoteDraft} />
       {noteDraft && (
         <div className="atelier-chat-note" ref={annoEditorRef} role="dialog" aria-label={t("chat.annotate")} style={{left:noteDraft.x,top:noteDraft.y-44}} />
       )}

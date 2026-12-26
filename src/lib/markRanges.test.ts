@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTextRangeFinder, findTextRanges } from "./markRanges";
+import { createBlockTextIndex, createTextRangeFinder, findTextRanges } from "./markRanges";
 import katex from "katex";
 
 function root(html: string): HTMLElement {
@@ -46,6 +46,13 @@ it("ignores annotation numbers when matching quoted text", () => {
   const ranges = findTextRanges(host, "1");
   expect(ranges).toHaveLength(1);
   expect(ranges[0].endContainer.parentElement?.tagName).toBe("P");
+});
+
+it("ne place pas une note de texte brut sur la source masquée d'une formule", () => {
+  const host = root(`<p>Écrire x^2</p><p>${katex.renderToString("x^2")}</p>`);
+  const found = findTextRanges(host, "x^2");
+  expect(found).toHaveLength(1);
+  expect(found[0].startContainer).toBe(host.querySelector("p")!.firstChild);
 });
 
 it("finds saved WebKit selections crossing KaTeX without matching the hidden TeX source", () => {
@@ -99,4 +106,49 @@ it("retrouve les passages dans un très long nœud sans décaler les occurrences
   const ranges = findTextRanges(host, "Fin de la série");
   expect(ranges.map(r => r.startOffset)).toEqual([head.length, head.length + "Fin\n    de la série. ".length]);
   expect(ranges.map(r => r.toString())).toEqual(["Fin\n    de la série", "Fin de la série"]);
+});
+
+it("l'index des rangées garde les mêmes nœuds et positions après recyclage, retrait et retour", () => {
+  const host = root(
+    'Début<section><div class="row"><p>🎓  La <b>gla</b>ce</p><p>de mer</p></div></section>'
+    + '<div class="row"><button class="anno-badge">42</button></div><div class="row"> \t </div>'
+    + '<div><div class="row"><div class="row">fond</div><i>doucement.</i></div></div>'
+    + `<div class="row">Seuil 0.65 W m ${katex.renderToString('^{-2}')}, puis la glace.</div>Fin`,
+  );
+  const index = createBlockTextIndex(host, "row");
+  const queries = [
+    "Début 🎓 La glace", "glace de mer fond doucement.", "42", "glace",
+    "Seuil 0.65 W m \n−\n2\n−2\n , puis la glace. Fin", "glace. Fin",
+    "mer gèle", "mer fond", "mer doucement.", "doucement. Seuil", "doucement. Fin",
+  ];
+  const compare = () => {
+    const read = index.read();
+    const reference = createTextRangeFinder(host);
+    for (const query of queries) {
+      const expected = reference(query);
+      const actual = read(query);
+      expect(actual, query).toHaveLength(expected.length);
+      expected.forEach((range, i) => {
+        expect(actual[i].startContainer).toBe(range.startContainer);
+        expect(actual[i].endContainer).toBe(range.endContainer);
+        expect(actual[i].startOffset).toBe(range.startOffset);
+        expect(actual[i].endOffset).toBe(range.endOffset);
+      });
+    }
+    return read;
+  };
+  expect(compare()(queries[4])).toHaveLength(1);
+  expect(compare()("glace")).toHaveLength(2);
+  const live = host.querySelector(".row .row")!.firstChild as Text;
+  live.data = "gèle";
+  index.invalidate(live);
+  expect(compare()("mer gèle")).toHaveLength(1);
+  const formula = host.querySelector(".katex")!.parentElement!;
+  formula.remove();
+  index.invalidate(host);
+  expect(compare()("doucement. Fin")).toHaveLength(1);
+  formula.textContent = "glace";
+  host.prepend(formula);
+  index.invalidate(host);
+  expect(compare()("glace")[0].startContainer).toBe(formula.firstChild);
 });

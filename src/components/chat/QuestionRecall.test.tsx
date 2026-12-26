@@ -93,6 +93,26 @@ describe("questionToRecall", () => {
 });
 
 describe("QuestionRecall", () => {
+  it("retrouve la question quand le panneau se rétrécit sans défilement puis détache l'observateur", () => {
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => { run(); return 0; });
+    const disconnect = vi.fn();
+    let measure!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(resize: () => void) { measure = resize; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const scroller = paint(900);
+    const view = renderUi(<QuestionRecall scrollerRef={{ current: scroller }} rows={rows} onJump={vi.fn()} />);
+    expect(view.container.querySelector("button")).toBeNull();
+    scroller.replaceChildren(...paint(860).children);
+    act(() => measure());
+    expect(view.container.querySelector("button")?.textContent).toBe("Trace la figure 3.");
+    expect(scroller.scrollTop).toBe(900);
+    view.unmount();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
   it("garde le même rappel sans remesurer tout le fil tant que la réponse couvre le haut", () => {
     vi.stubGlobal("requestAnimationFrame", (run: () => void) => { run(); return 0; });
     const scroller = paint(300);
