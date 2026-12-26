@@ -2,6 +2,7 @@
 use super::{json_msg, AppState};
 use crate::codex_history::load_codex_history;
 use crate::grok_history::{load_grok_history, prefer_richer_dialogue};
+use atelier_protocol::remote::{history_bounds, HistoryCursor};
 use serde_json::{json, Value};
 
 pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
@@ -10,39 +11,31 @@ pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
     let requested_cursor = msg
         .get("historyCursor")
         .or_else(|| msg.get("cursor"));
-    let cursor_sequence = requested_cursor
-        .and_then(|cursor| cursor.get("sequence"))
-        .and_then(Value::as_u64);
-    let cursor_event_id = requested_cursor
-        .and_then(|cursor| cursor.get("eventId"))
-        .and_then(Value::as_str);
-    let history = state.journal().read_history(id);
-    let journal_epoch = history.epoch()
-        .map(str::to_string)
-        .unwrap_or_else(|| state.threads_epoch().to_string());
-    let replay = match cursor_sequence {
-        Some(sequence)
-            if requested_cursor
-                .and_then(|cursor| cursor.get("epoch"))
-                .and_then(Value::as_str)
-                == Some(journal_epoch.as_str()) => history
-            .replay_after(sequence, cursor_event_id, REPLAY_LIMIT),
-        _ => None,
+    let cursor = requested_cursor.and_then(|value| serde_json::from_value::<HistoryCursor>(value.clone()).ok());
+    let history = match state.journal().try_read_history(id) {
+        Ok(history) => history,
+        Err(error) => return vec![json_msg(json!({
+            "type": "error", "code": "HISTORY_UNAVAILABLE", "requestType": "getHistory",
+            "threadId": id, "requestId": msg.get("requestId"),
+            "message": format!("Lecture de l’historique impossible : {error}"),
+        }))],
     };
+    let journal_epoch = history.epoch().map(str::to_owned);
+    let replay = cursor.as_ref()
+        .filter(|cursor| Some(cursor.epoch.as_str()) == history.epoch())
+        .and_then(|cursor| history.replay_after(cursor.sequence, Some(&cursor.event_id), REPLAY_LIMIT));
     let (journal, history_mode, history_fallback, history_head, history_cursor_event_id) =
         match replay {
             Some((events, head)) => {
-                let event_id = events
-                    .last()
-                    .and_then(|event| event.pointer("/meta/eventId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| cursor_event_id.map(str::to_string));
+                let event_id = match events.last() {
+                    Some(event) => event.pointer("/meta/eventId").and_then(Value::as_str).map(str::to_owned),
+                    None => cursor.as_ref().map(|cursor| cursor.event_id.clone()),
+                };
                 (events, "replay", None, head, event_id)
             }
             None => {
                 let (snapshot_events, snapshot_head, _, snapshot_event_id) = history.into_snapshot();
-                let fallback = cursor_sequence.map(|_| "cursor_invalid");
+                let fallback = requested_cursor.map(|_| "cursor_invalid");
                 (
                     snapshot_events,
                     "snapshot",
@@ -52,7 +45,9 @@ pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
                 )
             }
         };
-    let can_use_native = history_mode == "snapshot" && cursor_sequence.is_none();
+    // Earlier clients synthesized an empty epoch from the first live
+    // event after a native snapshot. Such a read still needs native history.
+    let can_use_native = history_mode == "snapshot" && cursor.is_none();
     let thread = state.threads().lock().await.get(id).cloned();
     let mut native_history_used = false;
     let events = match thread {
@@ -113,9 +108,12 @@ pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
     };
     // Les reloads natifs (jsonl des CLIs) portent le prompt réellement
     // envoyé, bloc <atelier-kb> inclus — jamais dans l'affichage.
-    let history_event_id = history_cursor_event_id
-        .map(Value::String)
-        .unwrap_or(Value::Null);
+    let history_cursor = if native_history_used {
+        None
+    } else {
+        journal_epoch.as_deref().zip(history_cursor_event_id.as_deref())
+            .and_then(|(epoch, id)| HistoryCursor::new(epoch, history_head, id))
+    };
     let events: Vec<Value> = events
         .into_iter()
         .map(|mut event| {
@@ -129,6 +127,7 @@ pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
             event
         })
         .collect();
+    let (from, to) = history_bounds(&events);
     vec![json_msg(json!({
         "type": "history",
         "requestId": msg.get("requestId").cloned().unwrap_or(Value::Null),
@@ -136,15 +135,11 @@ pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
         "events": events,
         "historyMode": history_mode,
         "historyHeadSequence": history_head,
-        "historyCursor": if native_history_used {
-            Value::Null
-        } else {
-            json!({
-                "epoch": journal_epoch,
-                "sequence": history_head,
-                "eventId": history_event_id,
-            })
-        },
+        "historyCursor": history_cursor,
+        "fromSequence": from,
+        "toSequence": to,
+        "complete": true,
+        "snapshotRequired": false,
         "historyFallback": history_fallback,
     }))]
 }

@@ -40,6 +40,15 @@ fn stop_turn(state: &AppState, qa_id: &str, turn: &QaTurn) {
     }
 }
 
+async fn finish_turn(state: &AppState, qa_id: &str, turn: &Arc<QaTurn>) {
+    if let Ok(mut turns) = state.qa_turns().lock() {
+        if turns.get(qa_id).is_some_and(|current| Arc::ptr_eq(current, turn)) {
+            turns.remove(qa_id);
+        }
+    }
+    remember_completed(state, qa_id).await;
+}
+
 pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<String> {
     let field = |name: &str| msg.get(name).and_then(|v| v.as_str());
     let qa_id = field("qaId").unwrap_or("").to_string();
@@ -75,6 +84,9 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
         written: std::sync::Mutex::new(Some(String::new())),
         over,
     });
+    // Admission et promotion partagent la même section critique. Une
+    // promotion ne doit pas consommer la session du tour qui démarre.
+    let sessions = state.qa_sessions().lock().await;
     let previous = state
         .qa_turns()
         .lock()
@@ -95,12 +107,33 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
     // qui l'entoure pour l'agent.
     let question = field("question").filter(|q| !q.trim().is_empty()).unwrap_or(&prompt);
     push_qa_line(state, &qa_id, "user", question);
+    drop(sessions);
 
     let state = state.clone();
     tokio::spawn(async move {
         let _running = running;
         if let Some(previous) = previous {
             previous.released().await;
+            let mut over = previous.over.clone();
+            if over.has_changed().is_ok() {
+                // Le délai d'attente est celui de la fenêtre. Il ne donne
+                // jamais le droit de reprendre une session encore utilisée.
+                if let Ok(mut written) = turn.written.lock() {
+                    if written.take().is_some() {
+                        let message = "L’agent termine encore la question précédente. Réessayez dans un instant.";
+                        push_qa_line(&state, &qa_id, "error", message);
+                        state.publish(qa_event(&qa_id, json!({"kind":"error","message":message})));
+                    }
+                }
+                drop((prompt, history));
+                let _ = over.changed().await;
+                finish_turn(&state, &qa_id, &turn).await;
+                return;
+            }
+            if turn.written.lock().is_ok_and(|written| written.is_none()) {
+                finish_turn(&state, &qa_id, &turn).await;
+                return;
+            }
         }
         // La suite de la conversation vit dans la session de l'agent. Sans elle
         // (autre agent choisi en route, serveur relancé depuis), l'échange
@@ -185,12 +218,7 @@ pub(super) async fn handle_quick_ask(state: &AppState, msg: &Value) -> Vec<Strin
                 .await
                 .insert(qa_id.clone(), QaSession { provider, session_id });
         }
-        if let Ok(mut turns) = state.qa_turns().lock() {
-            if turns.get(&qa_id).is_some_and(|current| Arc::ptr_eq(current, &turn)) {
-                turns.remove(&qa_id);
-            }
-        }
-        remember_completed(&state, &qa_id).await;
+        finish_turn(&state, &qa_id, &turn).await;
         // La fenêtre attend une fin : elle en reçoit toujours une.
         let stopped = turn.written.lock().is_ok_and(|written| written.is_none());
         if !stopped && !ended.load(Ordering::SeqCst) {
@@ -250,22 +278,40 @@ pub(super) fn push_qa_line(state: &AppState, qa_id: &str, role: &str, text: &str
     if qa_id.is_empty() || text.trim().is_empty() {
         return;
     }
-    let Ok(mut map) = state.qa_transcripts().lock() else {
-        return;
-    };
-    let lines = map.entry(qa_id.to_string()).or_default();
     let role = match role {
         "user" | "assistant" | "error" => role,
         _ => return,
     };
-    // Keep a visible marker if one response alone exceeds the whole budget.
-    let text = if text.len() > QA_TRANSCRIPT_BYTES {
-        let marker = "\n[… réponse abrégée dans la copie de la question rapide …]";
-        let end = text.floor_char_boundary(QA_TRANSCRIPT_BYTES - marker.len());
-        format!("{}{marker}", &text[..end])
+    let Ok(mut map) = state.qa_transcripts().lock() else {
+        return;
+    };
+    let lines = map.entry(qa_id.to_string()).or_default();
+    // Ne jamais faire commencer le fil promu par une réponse orpheline.
+    // Si le dernier échange dépasse à lui seul le budget, partager sa
+    // place entre la question et la dernière réponse et le signaler.
+    const MARKER: &str = "\n[… texte abrégé dans la copie de la question rapide …]";
+    let shorten = |text: &mut String, max: usize| {
+        if text.len() > max {
+            let end = text.floor_char_boundary(max - MARKER.len());
+            *text = format!("{}{MARKER}", &text[..end]);
+        }
+    };
+    let mut text = if text.len() > QA_TRANSCRIPT_BYTES {
+        let end = text.floor_char_boundary(QA_TRANSCRIPT_BYTES - MARKER.len());
+        format!("{}{MARKER}", &text[..end])
     } else {
         text.to_owned()
     };
+    if role != "user" {
+        if let Some(index) = lines.iter().rposition(|line| line.role == "user") {
+            let question = &mut lines[index].text;
+            if question.len() + text.len() > QA_TRANSCRIPT_BYTES {
+                let reserved = text.len().min(QA_TRANSCRIPT_BYTES / 2);
+                shorten(question, QA_TRANSCRIPT_BYTES - reserved);
+                shorten(&mut text, QA_TRANSCRIPT_BYTES - question.len());
+            }
+        }
+    }
     lines.push(QaLine { role: role.to_string(), text });
     let mut remaining = QA_TRANSCRIPT_BYTES;
     let keep = lines.iter().rev().take(QA_TRANSCRIPT_MAX)
@@ -274,8 +320,27 @@ pub(super) fn push_qa_line(state: &AppState, qa_id: &str, role: &str, text: &str
             remaining = left;
             true
         }).count();
-    lines.drain(..lines.len() - keep);
-
+    let cut = lines.len() - keep;
+    if cut > 0 {
+        let start = lines[cut..].iter().position(|line| line.role == "user").map(|i| i + cut);
+        if let Some(start) = start {
+            lines.drain(..start);
+        } else if let Some(last_user) = lines[..cut].iter().rposition(|line| line.role == "user") {
+            // Plusieurs blocs de texte pendant le même tour : garder la
+            // question et les derniers blocs qui tiennent encore à ses côtés.
+            let mut free = QA_TRANSCRIPT_BYTES - lines[last_user].text.len();
+            let count = lines[cut..].iter().rev().take(QA_TRANSCRIPT_MAX - 1)
+                .take_while(|line| {
+                    let Some(left) = free.checked_sub(line.text.len()) else { return false };
+                    free = left;
+                    true
+                }).count();
+            lines.drain(last_user + 1..lines.len() - count);
+            lines.drain(..last_user);
+        } else {
+            lines.drain(..cut);
+        }
+    }
 }
 
 /// Recopie la conversation éphémère dans le journal du fil promu. Sans ça le
@@ -339,7 +404,6 @@ pub(super) async fn handle_qa_promote(state: &AppState, msg: &Value) -> Vec<Stri
     if let Some(turn) = ending {
         turn.released().await;
     }
-    let session = state.qa_sessions().lock().await.get(qa_id).cloned();
     // La fenêtre attend une réponse avant de se fermer : le fil créé, ou
     // pourquoi il ne l'est pas.
     let refused = |code: &str, message: String| {
@@ -350,7 +414,17 @@ pub(super) async fn handle_qa_promote(state: &AppState, msg: &Value) -> Vec<Stri
             "message": message,
         }))]
     };
-    let Some(s) = session else {
+    // Cette route est exécutée en parallèle par le répartiteur. Réserver
+    // la session jusqu’à sa consommation, y compris si deux fenêtres ont
+    // envoyé des identifiants de destination différents.
+    let mut store = state.threads().lock().await;
+    let mut sessions = state.qa_sessions().lock().await;
+    if state.qa_turns().lock().unwrap_or_else(|e| e.into_inner()).get(qa_id)
+        .is_some_and(|turn| turn.over.has_changed().is_ok())
+    {
+        return refused("busy", "Une réponse est encore en cours. Réessayez une fois terminée.".into());
+    }
+    let Some(s) = sessions.get(qa_id) else {
         return refused(
             "expired",
             "Cette conversation a expiré : pose une nouvelle question, puis ouvre-la en chat.".into(),
@@ -373,23 +447,25 @@ pub(super) async fn handle_qa_promote(state: &AppState, msg: &Value) -> Vec<Stri
     // both committed. Never overwrite an unrelated thread on a retried id.
     let lines = state.qa_transcripts().lock().unwrap_or_else(|e| e.into_inner())
         .get(qa_id).cloned().unwrap_or_default();
-    {
-        let mut store = state.threads().lock().await;
-        if new_id.trim().is_empty() || store.get(new_id).is_some() || state.journal().has_journal(new_id) {
-            return refused("store", "Identifiant du nouveau fil absent ou déjà utilisé.".into());
-        }
-        if let Err(e) = seed_journal_from_qa(state, new_id, &s.provider, &lines) {
-            state.journal().delete_thread(new_id);
-            return refused("journal", e.to_string());
-        }
-        if let Err(e) = store.upsert(patch, false) {
-            state.journal().delete_thread(new_id);
-            return refused("store", e.to_string());
-        }
+    if lines.is_empty() {
+        return refused("expired", "La copie de cet échange n’est plus disponible.".into());
+    }
+    if new_id.trim().is_empty() || store.get(new_id).is_some() || state.journal().has_journal(new_id) {
+        return refused("store", "Identifiant du nouveau fil absent ou déjà utilisé.".into());
+    }
+    if let Err(e) = seed_journal_from_qa(state, new_id, &s.provider, &lines) {
+        state.journal().delete_thread(new_id);
+        return refused("journal", e.to_string());
+    }
+    if let Err(e) = store.upsert(patch, false) {
+        state.journal().delete_thread(new_id);
+        return refused("store", e.to_string());
     }
     state.qa_transcripts().lock().unwrap_or_else(|e| e.into_inner()).remove(qa_id);
-    state.qa_sessions().lock().await.remove(qa_id);
+    sessions.remove(qa_id);
     state.qa_recents().lock().unwrap_or_else(|e| e.into_inner()).retain(|key| key != qa_id);
+    drop(sessions);
+    drop(store);
     let mut out = broadcast_threads(state).await;
     out.push(json_msg(json!({
         "type": "qaPromoted",

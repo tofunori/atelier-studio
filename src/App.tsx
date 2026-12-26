@@ -33,7 +33,7 @@ import {
 import { wsSend } from "./lib/wsBus";
 import { failureText, isStoppedTerminal, isTurnEnd, needsLogin, type TurnEnd } from "./lib/chat/turnEnd";
 import { reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale, withoutLiveRows } from "./lib/harnessEvents";
-import { applyAgentTranscript, applyThreadHistory } from "./lib/historyReceiver";
+import { advanceLiveCursor, applyAgentTranscript, applyThreadHistory } from "./lib/historyReceiver";
 import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
 import { atelierTabIdentity, externalTabRef, stableTabId, workspaceTabId } from "./lib/workspaceLayout";
@@ -1896,16 +1896,8 @@ export default function App() {
           lastEventAtRef.current[msg.threadId] = receivedAt;
         }
         const eventMeta = msg.event?.meta;
-        if (typeof msg.threadId === "string" && eventMeta?.durable !== false &&
-            typeof eventMeta?.sequence === "number" && typeof eventMeta?.eventId === "string") {
-          const cursor = historyCursorsRef.current.get(msg.threadId);
-          if (!cursor || eventMeta.sequence > cursor.sequence) {
-            historyCursorsRef.current.set(msg.threadId, {
-              epoch: cursor?.epoch ?? "",
-              sequence: eventMeta.sequence,
-              eventId: eventMeta.eventId,
-            });
-          }
+        if (typeof msg.threadId === "string") {
+          advanceLiveCursor(historyCursorsRef.current, msg.threadId, eventMeta);
         }
         if (msg.event.usage) staleUsage.current.delete(msg.threadId);
         if (["started", "user", "heartbeat"].includes(msg.event.kind)) {

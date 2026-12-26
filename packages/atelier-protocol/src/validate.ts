@@ -198,8 +198,8 @@ export function validateGetHistory(msg: Record<string, unknown>): ParseResult<Ge
     }
   }
   const cursor = msg.historyCursor as Partial<HistoryCursor> | undefined;
-  if (cursor !== undefined && (!cursor || typeof cursor.epoch !== "string" || !cursor.epoch ||
-      typeof cursor.eventId !== "string" || !cursor.eventId || typeof cursor.sequence !== "number" ||
+  if (cursor !== undefined && (!cursor || typeof cursor.epoch !== "string" || !cursor.epoch.trim() ||
+      typeof cursor.eventId !== "string" || !cursor.eventId.trim() || typeof cursor.sequence !== "number" ||
       !Number.isSafeInteger(cursor.sequence) || cursor.sequence <= 0)) {
     return { ok: false, error: protocolError("invalid_payload", "curseur d’historique invalide") };
   }

@@ -39,6 +39,36 @@ import SwiftUI
     /// Highest journal sequence applied per thread: a resumed conversation asks the
     /// gateway only for what it is missing instead of re-downloading its history.
     private(set) var historyCursor: ChatHistoryCursor?
+    @ObservationIgnored private var snapshotOnly = false
+    @ObservationIgnored private var transcriptVersion: UInt64 = 0
+
+    struct HistoryRead: Equatable {
+        let threadID: String
+        let generation: Int
+        let version: UInt64
+        let after: Int
+    }
+
+    func historyRead(for id: String) -> HistoryRead {
+        HistoryRead(threadID: id, generation: reconnectGeneration, version: transcriptVersion,
+                    after: snapshotOnly ? 0 : (historyCursor?.sequence ?? lastSequences[id] ?? 0))
+    }
+
+    /// A replayed send and the observer may read concurrently. A response
+    /// captured before a live delivery must never replace that delivery.
+    func acceptHistory(_ envelope: ChatHistoryEnvelope, read: HistoryRead,
+                       snapshot: Bool, notifyCompletion: Bool) -> Bool {
+        guard selected?.id == read.threadID, historyRead(for: read.threadID) == read,
+              envelope.threadID == nil || envelope.threadID == read.threadID,
+              envelope.complete, !envelope.snapshotRequired else { return false }
+        if snapshot { applyHistorySnapshot(envelope.events[...], notifyCompletion: notifyCompletion) }
+        else { applyHistoryBatch(envelope.events[...], notifyCompletion: notifyCompletion) }
+        historyCursor = envelope.cursor
+        snapshotOnly = envelope.snapshotOnly
+        transcriptVersion &+= 1
+        return true
+    }
+
     private(set) var lastSequences: [String: Int] = [:]
     func quotePassage(_ text: String, from rowID: String) {
         guard selected != nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -196,11 +226,13 @@ import SwiftUI
         return ChatTranscriptSnapshot(threadID: selected.id, rows: durableRows, seen: seen, liveRows: liveRows,
                                       completedTurns: completedTurns, failedTurns: failedTurns,
                                       activeTurns: activeTurns, interactionStates: interactionStates, running: !activeTurns.isEmpty,
-                                      historyCursor: historyCursor)
+                                      historyCursor: historyCursor, snapshotOnly: snapshotOnly)
     }
     private func restoreTranscript(_ transcript: ChatTranscriptSnapshot?, for thread: Thread) {
         let saved = transcript.flatMap { $0.threadID == thread.id ? $0 : nil }
+        transcriptVersion &+= 1
         historyCursor = saved?.historyCursor
+        snapshotOnly = saved?.snapshotOnly ?? false
         rows = saved?.rows.filter { !$0.id.hasPrefix("pending:") } ?? []; seen = saved?.seen ?? []; liveRows = saved?.liveRows ?? [:]
         completedTurns = saved?.completedTurns ?? []; failedTurns = saved?.failedTurns ?? []
         activeTurns = saved?.activeTurns ?? []; interactionStates = saved?.interactionStates ?? [:]
@@ -357,7 +389,8 @@ import SwiftUI
                 try await withTaskCancellationHandler {
                     // Only what the transcript is missing: a resumed phone must not
                     // download its whole journal again.
-                    let replayAfter = historyCursor?.sequence ?? lastSequences[id] ?? 0
+                    let read = historyRead(for: id)
+                    let replayAfter = read.after
                     var replayingDelta = replayAfter > 0
                     var envelope = try await historyEnvelope(using: gateway, thread: id, after: replayAfter)
                     guard current() else { return }
@@ -372,12 +405,8 @@ import SwiftUI
                     // after the full replay. A snapshot is older restoration
                     // state and keeps the existing yielding path.
                     let notifyCompletion = replayingDelta && envelope.complete && !envelope.snapshotRequired
-                    if notifyCompletion {
-                        applyHistoryBatch(envelope.events[...], notifyCompletion: true)
-                    } else {
-                        applyHistorySnapshot(envelope.events[...])
-                    }
-                    historyCursor = envelope.cursor
+                    guard acceptHistory(envelope, read: read, snapshot: !replayingDelta,
+                                        notifyCompletion: notifyCompletion) else { return }
                     attempt = 0
                     for try await line in bytes.lines {
                         guard current() else { return }
@@ -389,7 +418,9 @@ import SwiftUI
                                 (meta["sequence"] as? Int ?? Int.max) <= (historyCursor?.sequence ?? 0) &&
                                 (meta["eventId"] as? String).map { !seen.contains($0) } == true
                             if event["kind"] as? String == "historyChanged" || late {
+                                transcriptVersion &+= 1
                                 historyCursor = nil
+                                snapshotOnly = true
                                 lastSequences.removeValue(forKey: id)
                                 scheduleSave()
                                 break
@@ -462,7 +493,9 @@ import SwiftUI
         rows = []; seen = []; interactionStates = [:]; liveRows = [:]
         completedTurns = []; failedTurns = []; activeTurns = []; running = false
         activityDisclosure = [:]
+        transcriptVersion &+= 1
         historyCursor = nil
+        snapshotOnly = false
         if let selected { lastSequences.removeValue(forKey: selected.id) }
         applyHistoryBatch(events, notifyCompletion: notifyCompletion)
         var preservedPending = false
@@ -517,6 +550,7 @@ import SwiftUI
 
     func apply(_ event: [String: Any]) {
         guard let kind = event["kind"] as? String else { return }
+        if !replayingHistory && !["heartbeat", "usage"].contains(kind) { transcriptVersion &+= 1 }
         let meta = event["meta"] as? [String: Any] ?? [:]
         let eventID = meta["eventId"] as? String
         let turn = meta["turnId"] as? String ?? "legacy"
@@ -683,7 +717,8 @@ import SwiftUI
             let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             guard result?["proxied"] as? Bool == true else { throw ChatError.notSent }
             if result?["replay"] as? Bool == true, selected?.id == thread.id {
-                let replayAfter = historyCursor?.sequence ?? lastSequences[thread.id] ?? 0
+                let read = historyRead(for: thread.id)
+                let replayAfter = read.after
                 do {
                     var envelope = try await historyEnvelope(using: gateway, thread: thread.id, after: replayAfter)
                     var fullSnapshot = replayAfter == 0
@@ -693,11 +728,13 @@ import SwiftUI
                     }
                     if selected?.id == thread.id {
                         let wasLive = live; live = false
-                        if fullSnapshot { applyHistorySnapshot(envelope.events[...], notifyCompletion: true) }
-                        else { applyHistoryBatch(envelope.events[...], notifyCompletion: true) }
-                        historyCursor = envelope.cursor
+                        let accepted = acceptHistory(envelope, read: read, snapshot: fullSnapshot, notifyCompletion: true)
                         live = wasLive
-                        reconcileReplay(requestID: request)
+                        if accepted {
+                            reconcileReplay(requestID: request)
+                        } else if reconnectGeneration == read.generation {
+                            reconnect()
+                        }
                     }
                 } catch {
                     // The gateway already confirmed that this request is durable.

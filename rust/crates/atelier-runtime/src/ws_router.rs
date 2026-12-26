@@ -3397,6 +3397,50 @@ mod tests {
         let all = s.qa_transcripts().lock().unwrap();
         assert!(all["new"].iter().map(|line| line.text.len()).sum::<usize>() <= QA_TRANSCRIPT_BYTES);
         assert!(all["new"].last().unwrap().text.ends_with("…]"));
+        assert_eq!(all["new"][0].text, "bonjour");
+    }
+
+    #[tokio::test]
+    async fn qa_promote_ne_peut_pas_dupliquer_la_meme_session() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        s.qa_sessions().lock().await.insert("qa".into(), QaSession {
+            provider: "fake".into(), session_id: "une".into(),
+        });
+        push_qa_line(&s, "qa", "user", "question");
+        push_qa_line(&s, "qa", "assistant", "réponse");
+        // Les deux requêtes arrivent avant que l’une puisse écrire le fil.
+        let store = s.threads().lock().await;
+        let promote = |id: &'static str| {
+            let s = s.clone();
+            tokio::spawn(async move {
+                let messages = handle_qa_promote(&s, &json!({"qaId":"qa","newThreadId":id})).await;
+                let v: Value = serde_json::from_str(messages.last().unwrap()).unwrap();
+                v["type"] == "qaPromoted"
+            })
+        };
+        let a = promote("a");
+        let b = promote("b");
+        tokio::task::yield_now().await;
+        drop(store);
+        assert_ne!(a.await.unwrap(), b.await.unwrap());
+        assert_ne!(s.journal().has_journal("a"), s.journal().has_journal("b"));
+    }
+
+    #[test]
+    fn quick_ask_la_derniere_question_survit_aux_reponses_en_plusieurs_blocs() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        push_qa_line(&s, "qa", "user", &"é".repeat(QA_TRANSCRIPT_BYTES));
+        for _ in 0..3 {
+            push_qa_line(&s, "qa", "assistant", &"à".repeat(QA_TRANSCRIPT_BYTES / 4));
+        }
+        let all = s.qa_transcripts().lock().unwrap();
+        let lines = &all["qa"];
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].role, "user");
+        assert_eq!(lines[1].role, "assistant");
+        assert!(lines.iter().map(|line| line.text.len()).sum::<usize>() <= QA_TRANSCRIPT_BYTES);
     }
 
     #[tokio::test]
@@ -3507,6 +3551,33 @@ mod tests {
         let v: Value = serde_json::from_str(out.last().unwrap()).unwrap();
         assert_eq!(v["type"], "qaPromoted");
         assert_eq!(s.journal().materialize("t-6").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quick_ask_ne_reprend_pas_une_session_encore_active_apres_le_delai() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_test_provider("fake");
+        let (running, over) = tokio::sync::watch::channel(());
+        s.qa_turns().lock().unwrap().insert("busy".into(), std::sync::Arc::new(QaTurn {
+            written: std::sync::Mutex::new(None), over,
+        }));
+        s.qa_sessions().lock().await.insert("busy".into(), QaSession {
+            provider: "fake".into(), session_id: "en-cours".into(),
+        });
+        let mut rx = s.subscribe_bus();
+        route_ws(&s, r#"{"type":"quickAsk","qaId":"busy","provider":"fake","prompt":"suite"}"#).await;
+        let mut pending = s.qa_turns().lock().unwrap()["busy"].over.clone();
+        tokio::task::yield_now().await;
+        tokio::time::advance(std::time::Duration::from_secs(9)).await;
+        let events = qa_events(&mut rx).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], "error");
+        let reply = handle_qa_promote(&s, &json!({"qaId":"busy","newThreadId":"pas-encore"})).await;
+        assert_eq!(serde_json::from_str::<Value>(&reply[0]).unwrap()["code"], "busy");
+        assert_eq!(s.qa_sessions().lock().await["busy"].session_id, "en-cours");
+        drop(running);
+        assert!(pending.changed().await.is_err());
+        assert!(s.qa_turns().lock().unwrap().is_empty());
     }
 
     /// Événements d'une question rapide, jusqu'à sa fin.
@@ -4068,6 +4139,33 @@ mod tests {
         assert_eq!(v["type"], "history");
         assert_eq!(v["events"].as_array().unwrap().len(), 1);
         assert_eq!(v["events"][0]["text"], "hello");
+    }
+
+    #[tokio::test]
+    async fn history_never_issues_an_empty_cursor_or_replays_an_unverified_position() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        let read = |payload: Value| {
+            let s = s.clone();
+            async move {
+                let reply = route_ws(&s, &payload.to_string()).await;
+                serde_json::from_str::<Value>(&reply[0]).unwrap()
+            }
+        };
+        let empty = read(json!({"type":"getHistory","threadId":"empty"})).await;
+        assert!(empty["historyCursor"].is_null());
+        assert!(serde_json::from_value::<atelier_protocol::remote::HistoryMessage>(empty).is_ok());
+        assert!(s.journal().append(&json!({"kind":"text", "text":"ici", "meta":{
+            "eventId":"event", "sequence":1, "threadId":"t", "turnId":"turn", "durable":true
+        }})));
+        let epoch = s.journal().journal_epoch("t").unwrap();
+        for cursor in [json!({"epoch":epoch,"sequence":1}), json!({"epoch":"","sequence":1,"eventId":"event"})] {
+            let snapshot = read(json!({"type":"getHistory","threadId":"t","historyCursor":cursor})).await;
+            assert_eq!(snapshot["historyMode"], "snapshot");
+            assert_eq!(snapshot["events"][0]["text"], "ici");
+            let wire: atelier_protocol::remote::HistoryMessage = serde_json::from_value(snapshot).unwrap();
+            assert_eq!(wire.history_cursor.unwrap().event_id, "event");
+        }
     }
 
     #[tokio::test]

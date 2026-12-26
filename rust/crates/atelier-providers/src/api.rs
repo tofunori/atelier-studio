@@ -316,7 +316,10 @@ fn a_envoyer(historique: &[Value]) -> Vec<Value> {
         }
         match messages.last_mut() {
             Some(dernier) if dernier["role"] == role => {
-                dernier["content"] = json!(format!("{}\n\n{texte}", dernier["content"].as_str().unwrap_or("")));
+                if let Value::String(current) = &mut dernier["content"] {
+                    current.push_str("\n\n");
+                    current.push_str(texte);
+                }
             }
             _ => messages.push(json!({"role": role, "content": texte})),
         }
@@ -555,6 +558,9 @@ impl ApiChatProvider {
         } else if !reponse.texte.is_empty() {
             let reply = json!({"role":"assistant","content": reponse.texte});
             if let Err(e) = self.finish_history(&sid, &prepared, Some(reply)) {
+                // Materialize the text in the Atelier journal even when
+                // the provider's independent JSONL could not be committed.
+                emetteur.flush_unfinished();
                 return echec(Some(sid), format!("Réponse non enregistrée dans l’historique API : {e}"));
             }
         }
@@ -905,6 +911,50 @@ mod tests {
         let _ = api.prepare_history("new", true, question, 200).unwrap().unwrap();
         assert!(api.finish_history("new", &prepared, None).is_err());
         assert_eq!(std::fs::read_to_string(api.history_path("new")).unwrap().lines().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn refus_ou_reponse_ne_touche_pas_un_autre_tour_de_meme_taille() {
+        let banc = Banc::new(vec![]).await;
+        let api = &banc.provider;
+        let question = json!({"role":"user","content":"hier"});
+        let prepared = api.prepare_history("same", false, question, 200).unwrap().unwrap();
+        let path = api.history_path("same");
+        let external = std::fs::read_to_string(&path).unwrap().replace("hier", "soir");
+        std::fs::write(&path, &external).unwrap();
+        for reply in [None, Some(json!({"role":"assistant","content":"ok"}))] {
+            assert!(api.finish_history("same", &prepared, reply).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        }
+        let incomplete = format!("{external}{{\"role\":");
+        std::fs::write(&path, &incomplete).unwrap();
+        assert!(api.prepare_history("same", true, json!({"role":"user","content":"x"}), 2).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), incomplete);
+    }
+
+    #[tokio::test]
+    async fn la_reponse_reste_dans_le_fil_si_le_fichier_api_change() {
+        let banc = Banc::new(vec![ok(OPENAI)]).await;
+        let path = banc.provider.history_path("concurrent");
+        std::fs::create_dir_all(&banc.provider.sessions_dir).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let output = events.clone();
+        let result = banc.provider.send(SendRequest {
+            thread_id: "fil".into(), turn_id: "tour".into(), prompt: "question".into(),
+            session_id: Some("concurrent".into()),
+            on_event: Arc::new(move |event| {
+                if event["kind"] == "delta" {
+                    std::fs::write(&path, b"changed").unwrap();
+                }
+                output.lock().unwrap().push(event);
+            }),
+            ..Default::default()
+        }).await;
+        assert!(!result.ok);
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|event| event["kind"] == "text" && event["text"].as_str().is_some_and(|s| !s.is_empty())));
+        assert_eq!(events.last().unwrap()["kind"], "error");
     }
 
     #[tokio::test]

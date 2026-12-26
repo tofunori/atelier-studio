@@ -19,6 +19,26 @@ final class ChatTests: XCTestCase {
         XCTAssertNil(native.cursor)
     }
 
+    @MainActor func testLateSendSnapshotCannotEraseALiveReplyOrCrossAReconnect() async throws {
+        let workspace = WorkspaceModel()
+        let thread = RemoteChatModel.Thread(id: "race", title: "Race", provider: "codex", model: nil, projectId: nil, status: "idle")
+        let chat = workspace.chat
+        chat.select(thread, workspace: workspace)
+        let original = chat.historyRead(for: thread.id)
+        let other = try await ChatHistoryEnvelope.decode(Data(#"{"threadId":"other","events":[]}"#.utf8))
+        XCTAssertFalse(chat.acceptHistory(other, read: original, snapshot: true, notifyCompletion: false))
+        let stale = try await ChatHistoryEnvelope.decode(Data(#"{"events":[],"historyCursor":null}"#.utf8))
+        chat.apply(["kind":"text", "text":"En direct", "meta":["turnId":"t","eventId":"e4","sequence":4]])
+        XCTAssertFalse(chat.acceptHistory(stale, read: original, snapshot: true, notifyCompletion: true))
+        XCTAssertEqual(chat.rows.map(\.text), ["En direct"])
+        let beforeReconnect = chat.historyRead(for: thread.id)
+        chat.reconnect()
+        XCTAssertFalse(chat.acceptHistory(stale, read: beforeReconnect, snapshot: true, notifyCompletion: false))
+        XCTAssertTrue(chat.acceptHistory(stale, read: chat.historyRead(for: thread.id), snapshot: true, notifyCompletion: false))
+        chat.apply(["kind":"text", "text":"Événement suivant", "meta":["turnId":"t","eventId":"e5","sequence":5]])
+        XCTAssertEqual(chat.historyRead(for: thread.id).after, 0, "A native snapshot has no trusted replay anchor")
+    }
+
     @MainActor func testUploadStageRestartKeepsRetryStateWithoutPhantomRunningMessage() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -27,6 +27,7 @@ struct ChatTranscriptSnapshot: Codable, Sendable {
     var interactionStates: [String: String]
     var running: Bool
     var historyCursor: ChatHistoryCursor? = nil
+    var snapshotOnly: Bool? = nil
 }
 
 struct ChatResumeSnapshot: Codable, Sendable {

@@ -8,9 +8,9 @@ struct ChatHistoryCursor: Codable, Sendable, Equatable {
     let eventID: String
 
     init?(_ raw: [String: Any]?) {
-        guard let epoch = raw?["epoch"] as? String, !epoch.isEmpty,
-              let sequence = raw?["sequence"] as? Int, sequence > 0,
-              let eventID = raw?["eventId"] as? String, !eventID.isEmpty else { return nil }
+        guard let epoch = raw?["epoch"] as? String, !epoch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let sequence = raw?["sequence"] as? Int, sequence > 0, sequence <= 9_007_199_254_740_991,
+              let eventID = raw?["eventId"] as? String, !eventID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self.epoch = epoch
         self.sequence = sequence
         self.eventID = eventID
@@ -33,19 +33,24 @@ struct ChatHistoryCursor: Codable, Sendable, Equatable {
 /// JSONSerialization returns immutable Foundation containers by default. The
 /// decoded envelope is transferred once and only read on the main actor.
 struct ChatHistoryEnvelope: @unchecked Sendable {
+    let threadID: String?
     let events: [[String: Any]]
     /// A delta the gateway cannot serve completely has to be replaced by a snapshot.
     let complete: Bool
     let snapshotRequired: Bool
     let cursor: ChatHistoryCursor?
+    // Explicit null is a native transcript. Missing is a legacy gateway.
+    let snapshotOnly: Bool
     static func decode(_ data: Data) async throws -> Self {
         try await Task.detached(priority: .userInitiated) {
             guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let events = body["events"] as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
-            return Self(events: events,
+            let cursor = ChatHistoryCursor(body["historyCursor"] as? [String: Any])
+            return Self(threadID: body["threadId"] as? String, events: events,
                         complete: body["complete"] as? Bool ?? true,
                         snapshotRequired: body["snapshotRequired"] as? Bool ?? false,
-                        cursor: ChatHistoryCursor(body["historyCursor"] as? [String: Any]))
+                        cursor: cursor,
+                        snapshotOnly: body["historyCursor"] != nil && cursor == nil)
         }.value
     }
 }

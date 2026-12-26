@@ -15,6 +15,26 @@ interface HistoryMessage {
   events?: AgentEvent[];
 }
 
+function usable(cursor?: HistoryCursor | null): cursor is HistoryCursor {
+  return !!cursor && typeof cursor.epoch === "string" && !!cursor.epoch.trim() &&
+    typeof cursor.eventId === "string" && !!cursor.eventId.trim() &&
+    Number.isSafeInteger(cursor.sequence) && cursor.sequence > 0;
+}
+
+/** Seule une lecture du serveur établit la génération. Après une éviction
+ * ou un import natif sans curseur, le prochain chargement reste complet. */
+export function advanceLiveCursor(
+  cursors: Map<string, HistoryCursor>,
+  threadId: string,
+  meta?: { durable?: boolean; eventId?: string; sequence?: number },
+) {
+  const current = cursors.get(threadId);
+  if (!usable(current) || meta?.durable !== true || typeof meta.sequence !== "number" ||
+      !Number.isSafeInteger(meta.sequence) || meta.sequence <= current.sequence ||
+      typeof meta.eventId !== "string" || !meta.eventId.trim()) return;
+  cursors.set(threadId, { epoch: current.epoch, sequence: meta.sequence, eventId: meta.eventId });
+}
+
 /** Refuser la réponse périmée avant toute mise à jour des curseurs ou du fil. */
 export function applyThreadHistory(
   msg: HistoryMessage,
@@ -34,20 +54,19 @@ export function applyThreadHistory(
   const incomingEpoch = typeof msg.historyCursor?.epoch === "string" ? msg.historyCursor.epoch : null;
   const epochChanged = Boolean(previousCursor && incomingEpoch && previousCursor.epoch && previousCursor.epoch !== incomingEpoch);
   const snapshotHead = typeof msg.historyHeadSequence === "number" ? msg.historyHeadSequence : 0;
-  if (msg.historyMode === "snapshot" && msg.historyCursor === null) {
+  if (msg.historyCursor === null || (msg.historyMode === "snapshot" && !usable(msg.historyCursor))) {
     // Native provider history can contain events absent from the Atelier
     // journal. A journal cursor retained from an earlier read would
     // make the next request replay only the journal and silently lose
     // those native events; force the next read to take the full native
     // snapshot again.
     cursors.delete(msg.threadId);
-  } else if (msg.historyCursor && typeof msg.historyCursor.epoch === "string" &&
-      typeof msg.historyCursor.sequence === "number") {
-    cursors.set(msg.threadId, {
-      epoch: msg.historyCursor.epoch,
-      sequence: msg.historyCursor.sequence,
-      ...(typeof msg.historyCursor.eventId === "string" ? { eventId: msg.historyCursor.eventId } : {}),
-    });
+  } else if (usable(msg.historyCursor)) {
+    // Un delta peut revenir après une livraison directe plus récente.
+    if (msg.historyMode !== "replay" || previousCursor?.epoch !== msg.historyCursor.epoch ||
+        msg.historyCursor.sequence >= previousCursor.sequence) {
+      cursors.set(msg.threadId, { ...msg.historyCursor });
+    }
   }
   // replay = live : l'historique est rejoué à travers le MÊME reducer que
   // les événements live ; sur un fil déjà peuplé, seuls les événements
