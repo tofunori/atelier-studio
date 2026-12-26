@@ -49,7 +49,13 @@ function createAtelierPdfRuntimeApi(){
       closed = true;
       for (const [key, job] of jobs) {
         try { cancel(key); } catch { /* un rendu déjà démonté ne doit pas bloquer les autres */ }
+        if (!job.running) continue; // cancel a déjà retiré les travaux en attente
         if (job.canvas) job.canvas.width = job.canvas.height = 0;
+        // Contrairement à une simple annulation, aucune autre page ne
+        // reprendra cette place. Détacher aussi les consommateurs en attente
+        // si le moteur ne répond plus. Le rejet tardif reste pris par pump().
+        jobs.delete(key);
+        job.resolve(false);
       }
     }
     return {enqueue, cancel, close, pause(value: boolean){ paused = value; if (!paused) pump(); },

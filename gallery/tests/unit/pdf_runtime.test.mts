@@ -202,6 +202,7 @@ test("fermer interrompt la toile hors DOM et interdit toute reprise de la file",
   const waiting = scheduler.enqueue("waiting", () => assert.fail("dessin en attente lancé"));
   await tick();
   scheduler.pause(true);
+  const draining = scheduler.drain(["active", "waiting"]);
   scheduler.close();
   scheduler.close();
   scheduler.pause(false);
@@ -209,8 +210,12 @@ test("fermer interrompt la toile hors DOM et interdit toute reprise de la file",
   assert.deepEqual(canvas, {width: 0, height: 0});
   assert.equal(await waiting, false);
   assert.equal(await scheduler.enqueue("late", () => assert.fail("dessin lancé après fermeture")), false);
-  done.resolve();
-  assert.equal(await active, false);
+  const result = await Promise.race([Promise.all([active, draining]), tick().then(() => null)]);
+  assert.ok(result, "la fermeture doit débloquer les consommateurs même si le dessin est bloqué");
+  assert.equal(result[0], false);
+  assert.deepEqual(result[1], [{status: "fulfilled", value: false}, {status: "fulfilled", value: false}]);
+  done.reject(new Error("le moteur était déjà démonté"));
+  await tick();
 });
 
 test("une page livrée en retard ne repeuple pas le cache du lecteur fermé", async () => {

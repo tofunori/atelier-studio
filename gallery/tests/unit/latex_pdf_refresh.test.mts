@@ -257,3 +257,61 @@ test("pagehide garde le cache de navigation mais libère les deux versions à la
   assert.equal(h.controller.hasDocument(), false);
   assert.equal(h.right.querySelector("canvas"), null);
 });
+
+for (const stage of ["download", "render"]) test(`réouverture après échec de ${stage} : redessiner la dernière version sans la retélécharger`, async t => {
+  const h = harness(t);
+  const first = await h.initial();
+  const canvas = first.querySelector("canvas");
+  h.right.scrollTop = 120;
+  h.right.style.display = "none";
+  h.controller.handleResize(0);
+  assert.equal(canvas.width * canvas.height, 0);
+  assert.equal(h.right.querySelector("canvas"), null);
+
+  h.right.style.display = "";
+  h.setMtime(2);
+  const fail = deferred();
+  h.queue.push(stage === "download" ? fail.promise : Promise.resolve(h.document({renderGate: fail})));
+  const reopening = h.controller.loadPdf();
+  await flush();
+  fail.reject(new Error("nouvelle compilation illisible"));
+  await reopening;
+  assert.deepEqual(h.destroyed, [2], "seul le nouveau document a été libéré");
+  assert.equal(h.requests.length, 2);
+  assert.ok(h.right.querySelector(".pdfpage canvas")?.width > 0);
+  assert.equal(h.right.scrollTop, 120);
+
+  // Le repli ne doit pas valider le mtime du PDF cassé.
+  h.queue.push(Promise.resolve(h.document()));
+  await h.controller.loadPdf();
+  assert.equal(h.requests.length, 3);
+  assert.deepEqual(h.destroyed, [2, 1]);
+});
+
+test("la suspension retire le texte des pages sauf une sélection à copier, sans toucher aux notes", async t => {
+  const h = harness(t);
+  const first = await h.initial();
+  const doc = h.win.document;
+  const chosen = doc.createElement("div");
+  chosen.className = "textLayer";
+  chosen.textContent = "passage choisi";
+  const other = chosen.cloneNode(true);
+  const note = doc.createElement("aside");
+  const drawing = note.appendChild(doc.createElement("canvas"));
+  first.append(chosen, other, note);
+  const range = doc.createRange();
+  range.selectNodeContents(chosen);
+  const selection = h.win.getSelection()!;
+  selection.addRange(range);
+  h.right.classList.add("reading");
+  h.controller.handleResize(656);
+  assert.equal(selection.toString(), "passage choisi");
+  assert.ok(chosen.isConnected);
+  assert.ok(!other.isConnected);
+  assert.ok(drawing.isConnected && drawing.width > 0);
+  assert.equal(first.querySelector(":scope > canvas"), null);
+  h.right.classList.remove("reading");
+  await h.controller.loadPdf();
+  assert.ok(h.right.querySelector(".pdfpage > canvas")?.width > 0);
+  assert.equal(h.requests.length, 1);
+});

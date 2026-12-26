@@ -256,10 +256,20 @@ test("les recompilations LaTeX gardent un seul worker PDF et la fermeture le lib
     const split = editor.locator("#togglePdf");
     await editor.locator("#editBtn").click();
     await expect(editor.locator(".pdfpage canvas")).toHaveCount(0);
+    await expect(editor.locator(".pdfpage > .textLayer")).toHaveCount(0);
     expect(workers()).toBe(1); // le source et les notes restent ouverts
+    // Une compilation incomplète a remplacé le fichier pendant la fermeture.
+    // Même sans image ni texte en mémoire côté DOM, retrouver la page lisible.
+    writeFileSync(pdf, "%PDF-1.7\n");
+    utimesSync(pdf, start + 5, start + 5);
     await split.click();
     await expect(editor.locator(".pdfpage canvas").first()).toBeVisible();
     await expect(editor.locator('.pdfpage[data-page="1"] .textLayer')).toContainText("Compilation 4");
+    await expect.poll(workers).toBe(1);
+    writeFileSync(pdf, pdfOf([["Compilation 6", ...SNOW_PRINTED], ICE_PRINTED]));
+    utimesSync(pdf, start + 6, start + 6);
+    await inEditor(win => win.loadPdf(), null);
+    await expect(editor.locator('.pdfpage[data-page="1"] .textLayer')).toContainText("Compilation 6");
     await expect.poll(workers).toBe(1);
     const pixels = await page.evaluate(() => {
       const frame = document.querySelector<HTMLIFrameElement>("#e")!;
