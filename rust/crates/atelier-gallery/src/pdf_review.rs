@@ -200,7 +200,7 @@ pub async fn corrected(State(state): State<AppState>, headers: HeaderMap, Json(b
     let root = state.root.clone();
     let rel = body.rel.clone();
     let prepare = move || -> Result<(PathBuf, TempJson, usize), String> {
-        let annots = PdfStore::new(&legacy_pdf_annots_path(&root)).document(&rel)?;
+        let annots = PdfStore::read(&legacy_pdf_annots_path(&root))?.document(&rel)?;
         let signer = atelier_docx::marks::pdf_signer(&path, &root);
         let request = comments_for(&annots, &signer);
         let count = request.comments.len();

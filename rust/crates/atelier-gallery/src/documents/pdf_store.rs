@@ -1,6 +1,6 @@
 //! Stockage des annotations PDF, Zotero, LaTeX et Markdown.
-//! Les lecteurs demandent un document. Seules les opérations portant sur
-//! le fichier entier ont besoin de matérialiser toutes ses annotations.
+//! Lectures et sauvegardes ciblées manipulent les sections d'un document.
+//! Seule une migration peut avoir à modifier plusieurs sections à la fois.
 use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -35,70 +35,25 @@ impl PdfStoreStamp {
 }
 // Un Value par nombre, rectangle, liste et propriété gonfle très vite le JSON
 // des grandes bibliothèques. N'en garder en mémoire que les tranches par clé.
-const PARSED_LIMIT: u64 = 128 * 1024;
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const CACHE_BUDGET: u64 = 32 * 1024 * 1024;
 const MAX_FILES: usize = 16;
 
 type Index = HashMap<String, Box<RawValue>>;
 
-#[derive(Clone)]
-pub(super) enum Snapshot {
-    Parsed(Arc<Value>),
-    Indexed(Arc<Index>),
-}
-
-// La réponse HTTP peut reprendre les annotations validées telles quelles,
-// quelle que soit la représentation utilisée par chacun des deux fichiers.
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-pub(super) enum Section<'a> {
-    Parsed(&'a Value),
-    Raw(&'a RawValue),
-}
-
-impl Snapshot {
-    pub(super) fn section(&self, rel: &str) -> Option<Section<'_>> {
-        match self {
-            Self::Parsed(value) => value.get(rel).map(Section::Parsed),
-            Self::Indexed(index) => index.get(rel).map(|raw| Section::Raw(raw)),
-        }
-    }
-
-    fn sections<'a>(&'a self, mut visit: impl FnMut(&'a str, Section<'a>)) {
-        match self {
-            Self::Parsed(full) => {
-                for (rel, value) in full.as_object().into_iter().flatten() {
-                    visit(rel, Section::Parsed(value));
-                }
-            }
-            Self::Indexed(index) => {
-                for (rel, raw) in index.iter() {
-                    visit(rel, Section::Raw(raw));
-                }
-            }
-        }
-    }
-
-    /// Seules les clés Zotero sont communes. Un PDF local au même nom
-    /// dans un autre projet ne doit jamais remplacer celui de ce projet.
-    pub(super) fn library<'a>(&'a self, shared: &'a Self) -> BTreeMap<&'a str, Section<'a>> {
-        let mut combined = BTreeMap::new();
-        self.sections(|rel, section| {
-            combined.insert(rel, section);
-        });
-        shared.sections(|rel, section| {
-            if super::is_zotero_pdf_rel(rel) {
-                combined.insert(rel, section);
-            }
-        });
-        combined
-    }
+/// Les GET et les sauvegardes empruntent les sections du dernier index valide.
+/// Les seules valeurs décodées et modifiées sont celles de cette opération,
+/// y compris si la première sauvegarde doit aussi importer un ancien projet.
+#[derive(Debug)]
+pub(crate) struct PdfStore {
+    path: PathBuf,
+    index: Arc<Index>,
+    pending: Index,
 }
 
 struct CachedPdfStore {
     stamp: PdfStoreStamp,
-    snapshot: Snapshot,
+    snapshot: Arc<Index>,
     cost: u64,
     touched: Instant,
 }
@@ -110,7 +65,7 @@ fn pdf_store_cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(Mutex::default)
 }
 
-fn lookup(path: &Path) -> Result<(Option<PdfStoreStamp>, Option<Snapshot>), String> {
+fn lookup(path: &Path) -> Result<(Option<PdfStoreStamp>, Option<Arc<Index>>), String> {
     let metadata = fs::metadata(path);
     let mut cache = pdf_store_cache().lock().unwrap_or_else(|e| e.into_inner());
     let stamp = match metadata {
@@ -133,12 +88,9 @@ fn lookup(path: &Path) -> Result<(Option<PdfStoreStamp>, Option<Snapshot>), Stri
     Ok((Some(stamp), None))
 }
 
-fn remember(path: &Path, stamp: PdfStoreStamp, snapshot: Snapshot) {
+fn remember(path: &Path, stamp: PdfStoreStamp, snapshot: Arc<Index>) {
     // Budget estimatif, incluant les entrées de table et les petites valeurs.
-    let cost = match &snapshot {
-        Snapshot::Parsed(_) => stamp.size.saturating_mul(16),
-        Snapshot::Indexed(items) => stamp.size.saturating_add(items.len() as u64 * 96),
-    };
+    let cost = stamp.size.saturating_add(snapshot.len() as u64 * 96);
     // Pas de publication si un autre écrivain a remplacé le fichier en cours de lecture.
     if stamp.size > FILE_LIMIT
         || cost > CACHE_BUDGET
@@ -154,7 +106,7 @@ fn insert_bounded(
     cache: &mut Cache,
     path: &Path,
     stamp: PdfStoreStamp,
-    snapshot: Snapshot,
+    snapshot: Arc<Index>,
     cost: u64,
 ) {
     cache.insert(
@@ -180,89 +132,181 @@ fn insert_bounded(
     }
 }
 
-fn load_full(path: &Path, stamp: PdfStoreStamp) -> Result<Arc<Value>, String> {
-    let map = atelier_core::durable::load_object(path).map_err(|e| e.to_string())?;
-    let full = Arc::new(Value::Object(map));
-    if stamp.size <= PARSED_LIMIT {
-        remember(path, stamp, Snapshot::Parsed(full.clone()));
-    }
-    Ok(full)
+fn read_index(path: &Path) -> Result<Arc<Index>, String> {
+    let stamp = match lookup(path)? {
+        (_, Some(snapshot)) => return Ok(snapshot),
+        (None, _) => return Ok(Arc::default()),
+        (Some(stamp), _) => stamp,
+    };
+    let index = atelier_core::durable::load_with(path, |bytes| {
+        checked_index(bytes).map_err(|e| format!("JSON invalide : {e}"))
+    })
+    .map_err(|e| e.to_string())?
+    .unwrap_or_default();
+    let snapshot = Arc::new(index);
+    remember(path, stamp, snapshot.clone());
+    Ok(snapshot)
 }
 
-/// Les écritures et les opérations globales relisent toujours l'objet complet
-/// quand seul l'index est en cache. Un fichier illisible ne devient jamais {}.
-pub(super) fn read_pdf_store(path: &Path) -> Result<Arc<Value>, String> {
-    match lookup(path)? {
-        (_, Some(Snapshot::Parsed(full))) => Ok(full),
-        (Some(stamp), _) => load_full(path, stamp),
-        (None, _) => Ok(Arc::new(json!({}))),
-    }
-}
-
-/// Le store peut déjà contenir une migration en attente d'écriture. En
-/// l'absence de migration, un GET simple se contente de lire un document.
-pub(crate) struct PdfStore<'a> {
-    path: &'a Path,
-    full: Option<Arc<Value>>,
-}
-
-impl<'a> PdfStore<'a> {
-    pub(crate) fn new(path: &'a Path) -> Self {
-        Self { path, full: None }
+impl PdfStore {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        Ok(Self {
+            path: path.to_owned(),
+            index: read_index(path)?,
+            pending: Index::new(),
+        })
     }
 
-    pub(super) fn all(&mut self) -> Result<&mut Arc<Value>, String> {
-        if let Some(ref mut full) = self.full {
-            return Ok(full);
-        }
-        Ok(self.full.insert(read_pdf_store(self.path)?))
-    }
-
-    pub(super) fn edit(&mut self) -> Result<&mut Value, String> {
-        let path = self.path;
-        let full = self.all()?;
-        // Lâcher la référence du cache avant make_mut. Seul un autre lecteur
-        // actif doit obliger l'écrivain à copier la totalité du document.
-        let mut cache = pdf_store_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(cache.get(path).map(|e| &e.snapshot), Some(Snapshot::Parsed(v)) if Arc::ptr_eq(v, full))
-        {
-            cache.remove(path);
-        }
-        drop(cache);
-        Ok(Arc::make_mut(full))
-    }
-
-    pub(super) fn snapshot(&self) -> Result<Snapshot, String> {
-        if let Some(full) = &self.full {
-            return Ok(Snapshot::Parsed(full.clone()));
-        }
-        match lookup(self.path)? {
-            (None, _) => Ok(Snapshot::Parsed(Arc::new(json!({})))),
-            (_, Some(snapshot)) => Ok(snapshot),
-            (Some(stamp), None) if stamp.size <= PARSED_LIMIT => {
-                load_full(self.path, stamp).map(Snapshot::Parsed)
-            }
-            (Some(stamp), None) => {
-                let index = atelier_core::durable::load_with(self.path, |bytes| {
-                    checked_index(bytes).map_err(|e| format!("JSON invalide : {e}"))
-                })
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default();
-                let snapshot = Snapshot::Indexed(Arc::new(index));
-                remember(self.path, stamp, snapshot.clone());
-                Ok(snapshot)
-            }
-        }
+    pub(super) fn section(&self, rel: &str) -> Option<&RawValue> {
+        self.pending
+            .get(rel)
+            .or_else(|| self.index.get(rel))
+            .map(Box::as_ref)
     }
 
     pub(crate) fn document(&self, rel: &str) -> Result<Value, String> {
-        match self.snapshot()?.section(rel) {
-            Some(Section::Parsed(value)) => Ok(value.clone()),
-            Some(Section::Raw(raw)) => {
+        match self.section(rel) {
+            Some(raw) => {
                 serde_json::from_str(raw.get()).map_err(|e| format!("JSON invalide : {e}"))
             }
             None => Ok(json!([])),
         }
+    }
+
+    pub(super) fn put(&mut self, key: &str, value: &impl serde::Serialize) -> Result<(), String> {
+        let raw = serde_json::value::to_raw_value(value).map_err(|e| e.to_string())?;
+        self.pending.insert(key.to_owned(), raw);
+        Ok(())
+    }
+
+    fn sections(&self) -> impl Iterator<Item = (&str, &RawValue)> {
+        // Ne jamais confier au collecteur le choix entre deux versions.
+        self.index
+            .iter()
+            .filter(|(key, _)| !self.pending.contains_key(*key))
+            .chain(&self.pending)
+            .map(|(key, raw)| (key.as_str(), raw.as_ref()))
+    }
+
+    pub(super) fn entries(&self) -> BTreeMap<&str, &RawValue> {
+        self.sections().collect()
+    }
+
+    /// Seules les clés Zotero sont communes. Un PDF local au même nom
+    /// dans un autre projet ne doit jamais remplacer celui de ce projet.
+    pub(super) fn library<'a>(&'a self, shared: &'a Self) -> BTreeMap<&'a str, &'a RawValue> {
+        let mut combined = self.entries();
+        combined.extend(
+            shared
+                .sections()
+                .filter(|(rel, _)| super::is_zotero_pdf_rel(rel)),
+        );
+        combined
+    }
+
+    /// Une migration ne décode qu'un article à la fois. Les autres PDF, les
+    /// notes de relecture et les articles sans modification restent intacts.
+    pub(super) fn import_legacy(&mut self, legacy: &Self) -> Result<(), String> {
+        for (rel, raw) in legacy
+            .index
+            .iter()
+            .filter(|(rel, _)| super::is_zotero_pdf_rel(rel))
+        {
+            let Value::Array(old) = legacy.document(rel)? else {
+                continue;
+            };
+            if old.is_empty() {
+                continue;
+            }
+            let mut current = match self.document(rel)? {
+                Value::Array(list) => list,
+                _ => Vec::new(),
+            };
+            let count = old.len();
+            let empty = current.is_empty();
+            if super::merge_legacy_zotero_entries(&mut current, old) {
+                if empty && current.len() == count {
+                    self.pending.insert(rel.clone(), raw.clone());
+                } else {
+                    self.put(rel, &current)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Les tours de relecture permettent de reconnaître les notes retirées par
+    /// leur auteur. Une sauvegarde sans note de relecteur n'en a pas besoin.
+    fn merge_context(&self, rel: &str, body: &Value) -> Result<Value, String> {
+        let mut context = serde_json::Map::new();
+        context.insert(rel.to_owned(), self.document(rel)?);
+        if body
+            .get("annots")
+            .and_then(Value::as_array)
+            .is_some_and(|notes| notes.iter().any(crate::feedback::is_reviewer))
+        {
+            for key in self
+                .index
+                .keys()
+                .filter(|key| key.starts_with(crate::feedback::ROUNDS))
+            {
+                context.insert(key.to_owned(), self.document(key)?);
+            }
+        }
+        Ok(Value::Object(context))
+    }
+
+    fn backup(&self) -> Result<(), String> {
+        let mut name = self.path.as_os_str().to_owned();
+        name.push(".bak");
+        let bytes = serde_json::to_vec(&self.entries()).map_err(|e| e.to_string())?;
+        atelier_core::atomic_write(Path::new(&name), &bytes).map_err(|e| e.to_string())
+    }
+
+    /// Conserver aussi les coordonnées et les extensions inconnues des notes
+    /// voisines du même article, sans décoder toute la liste en mémoire.
+    fn remove_ids(&mut self, rel: &str, ids: &Value) -> Result<(), String> {
+        let removed = super::annotation_ids(ids, "removeIds")?;
+        let raw = self.section(rel).map_or("[]", RawValue::get);
+        let notes: Vec<&RawValue> = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let mut kept = Vec::with_capacity(notes.len());
+        for note in &notes {
+            let value: Value = serde_json::from_str(note.get()).map_err(|e| e.to_string())?;
+            if !super::annotation_id(&value).is_some_and(|id| removed.contains(id.as_str())) {
+                kept.push(*note);
+            }
+        }
+        if kept.is_empty() && !notes.is_empty() {
+            self.backup()?;
+        }
+        let replacement = serde_json::value::to_raw_value(&kept).map_err(|e| e.to_string())?;
+        self.pending.insert(rel.to_owned(), replacement);
+        Ok(())
+    }
+
+    /// L'effacement total conserve aussi l'état d'avant la modification.
+    pub(super) fn update_document(&mut self, rel: &str, body: &Value) -> Result<(), String> {
+        if let Some(ids) = body.get("removeIds") {
+            return self.remove_ids(rel, ids);
+        }
+        let context = self.merge_context(rel, body)?;
+        let updated = super::updated_annotations(&context, rel, body)?;
+        let list = updated
+            .as_array()
+            .ok_or_else(|| "annots must be an array".to_string())?;
+        if list.is_empty() && context[rel].as_array().is_some_and(|v| !v.is_empty()) {
+            self.backup()?;
+        }
+        self.put(rel, &updated)
+    }
+
+    /// Sous verrou inter-processus. Le premier enregistrement peut suivre
+    /// une importation sur le même instantané, sans redécoder le fichier.
+    pub(super) fn commit(&self) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        write_pdf_store(&self.path, &self.entries())
     }
 }
 
@@ -315,7 +359,7 @@ fn checked_index(bytes: &[u8]) -> serde_json::Result<Index> {
 
 /// Sauvegarde du jour puis écriture durable (`atelier_core::durable::save`),
 /// au format de tous les écrivains du store : JSON indenté, saut de ligne final.
-pub(super) fn write_pdf_store(path: &Path, store: &Value) -> Result<(), String> {
+fn write_pdf_store(path: &Path, store: &impl serde::Serialize) -> Result<(), String> {
     let result =
         atelier_core::durable::save_json_pretty(path, store).map_err(|error| error.to_string());
     pdf_store_cache()
@@ -331,57 +375,151 @@ mod pdf_store_cache_tests {
     use atelier_core::atomic_write;
 
     #[test]
+    fn targeted_writes_preserve_other_sections_verbatim_and_back_up_the_preimage() {
+        // La lecture en f64 puis réécriture produirait 0.4330000000000001.
+        let exact = r#"[{"id":1,"rects":[[0.43300000000000005, 0.2, 0.1, 0.3]],"extra":"\u00e9"}]"#;
+        for n in [10, 128 * 1024 + 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("pdf_annots.json");
+            let body = format!(
+                r#"{{"a.pdf":[{{"id":"a"}}],"b.pdf":{exact},"other":"{}"}}"#,
+                "x".repeat(n)
+            );
+            fs::write(&path, &body).unwrap();
+            let mut view = PdfStore::read(&path).unwrap();
+            assert_eq!(view.document("a.pdf").unwrap(), json!([{"id":"a"}]));
+            view.update_document("a.pdf", &json!({"annots":[{"id":"a","memo":"nouveau"}]}))
+                .unwrap();
+            view.commit().unwrap();
+            let mut view = PdfStore::read(&path).unwrap();
+            let edited = fs::read_to_string(&path).unwrap();
+            assert!(edited.contains(exact));
+            view.update_document("a.pdf", &json!({"removeIds":["a"]}))
+                .unwrap();
+            view.commit().unwrap();
+            assert_eq!(
+                PdfStore::read(&path).unwrap().document("a.pdf").unwrap(),
+                json!([])
+            );
+            let backup = fs::read_to_string(dir.path().join("pdf_annots.json.bak")).unwrap();
+            assert!(backup.contains(exact));
+            assert_eq!(
+                serde_json::from_str::<Value>(&backup).unwrap(),
+                serde_json::from_str::<Value>(&edited).unwrap()
+            );
+            assert!(fs::read_to_string(&path).unwrap().contains(exact));
+        }
+    }
+
+    #[test]
+    fn deleting_a_note_keeps_the_other_rectangles_and_extensions_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pdf_annots.json");
+        let kept = r#"{"id":"a","x":0.43300000000000005, "future":"\u00e9"}"#;
+        fs::write(&path, format!(r#"{{"a.pdf":[{kept},{{"id":2}}]}}"#)).unwrap();
+        let mut store = PdfStore::read(&path).unwrap();
+        store
+            .update_document("a.pdf", &json!({"removeIds":["2"]}))
+            .unwrap();
+        store.commit().unwrap();
+        let next = PdfStore::read(&path).unwrap();
+        assert_eq!(next.section("a.pdf").unwrap().get(), format!("[{kept}]"));
+    }
+
+    #[test]
+    fn an_indexed_write_keeps_the_reviewers_latest_round_and_rejects_bad_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pdf_annots.json");
+        let rel = "tex-comments:chapitre.tex";
+        let round = "tex-review:racine.tex";
+        let store = json!({
+            rel:[{"id":"ici","by":"reviewer","review":{"rev":"r1","state":"done","stateAt":13}}],
+            round:[{"rev":"r1"}],
+            "image.pdf":[{"text":"x".repeat(128 * 1024+1)}]
+        });
+        write_pdf_store(&path, &store).unwrap();
+        let mut view = PdfStore::read(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        for body in [
+            json!({"annots":{}}),
+            json!({"known":[1]}),
+            json!({"removeIds":[2]}),
+        ] {
+            assert!(view.update_document(rel, &body).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+        let body = json!({"annots":[
+            {"id":"ici","by":"reviewer","review":{"rev":"r1","state":"todo","stateAt":3}},
+            {"id":"retirée","by":"reviewer","review":{"rev":"r1"}}
+        ],"known":["ici","retirée"]});
+        view.update_document(rel, &body).unwrap();
+        view.commit().unwrap();
+        let view = PdfStore::read(&path).unwrap();
+        let notes = view.document(rel).unwrap();
+        assert_eq!(notes.as_array().unwrap().len(), 1);
+        assert_eq!(notes[0]["review"]["state"], "done");
+        assert_eq!(view.document(round).unwrap(), store[round]);
+    }
+
+    #[test]
     fn a_large_library_only_caches_the_index_even_after_a_full_read_and_releases_it_on_removal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pdf_annots.json");
-        let other = json!([{"id":"1","note":"x".repeat(PARSED_LIMIT as usize)}]);
+        let other = json!([{"id":"1","note":"x".repeat(128 * 1024)}]);
         let mut store = json!({
             "α.pdf":[{"id":1,"ok":true,"at":null,"rect":[1.23,-2,3]}],
             "tex-comments:doc.tex":other
         });
         atomic_write(&path, &serde_json::to_vec(&store).unwrap()).unwrap();
-        let view = PdfStore::new(&path);
+        let view = PdfStore::read(&path).unwrap();
         assert_eq!(view.document("α.pdf").unwrap(), store["α.pdf"]);
         assert_eq!(view.document("absent").unwrap(), json!([]));
-        let index = {
-            let cache = pdf_store_cache().lock().unwrap();
-            let Snapshot::Indexed(index) = &cache[&path].snapshot else {
-                panic!("arbre complet en cache")
-            };
-            Arc::downgrade(index)
-        };
-        let snapshot = read_pdf_store(&path).unwrap();
-        assert_eq!(*snapshot, store);
-        let weak = Arc::downgrade(&snapshot);
-        drop(snapshot);
-        assert!(weak.upgrade().is_none());
+        let index = Arc::downgrade(&view.index);
+        let all = serde_json::to_vec(&view.entries()).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&all).unwrap(), store);
+        drop(view);
         assert!(index.upgrade().is_some());
         store["α.pdf"][0]["id"] = json!(2);
         atomic_write(&path, &serde_json::to_vec(&store).unwrap()).unwrap();
-        assert_eq!(view.document("α.pdf").unwrap(), store["α.pdf"]);
+        assert_eq!(
+            PdfStore::read(&path).unwrap().document("α.pdf").unwrap(),
+            store["α.pdf"]
+        );
         assert!(index.upgrade().is_none());
         fs::remove_file(&path).unwrap();
-        assert_eq!(view.document("α.pdf").unwrap(), json!([]));
+        assert_eq!(
+            PdfStore::read(&path).unwrap().document("α.pdf").unwrap(),
+            json!([])
+        );
         assert!(!pdf_store_cache().lock().unwrap().contains_key(&path));
     }
 
     #[test]
     fn an_edit_keeps_other_documents_and_does_not_change_an_active_reader() {
-        for n in [12, PARSED_LIMIT as usize + 1] {
+        for n in [12, 128 * 1024 + 1] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("pdf_annots.json");
             let store = json!({"a":[1],"b":[{"note":"x".repeat(n)}]});
             write_pdf_store(&path, &store).unwrap();
-            let mut view = PdfStore::new(&path);
-            assert_eq!(view.document("a").unwrap(), json!([1]));
-            let reader = read_pdf_store(&path).unwrap();
-            view.edit().unwrap()["a"] = json!([2]);
+            let mut view = PdfStore::read(&path).unwrap();
+            let reader = PdfStore::read(&path).unwrap();
+            view.put("a", &json!([2])).unwrap();
             assert_eq!(view.document("a").unwrap(), json!([2]));
-            assert_eq!(reader["a"], json!([1]));
-            assert_eq!(PdfStore::new(&path).document("a").unwrap(), json!([1]));
-            write_pdf_store(&path, view.all().unwrap()).unwrap();
-            assert_eq!(PdfStore::new(&path).document("a").unwrap(), json!([2]));
-            assert_eq!(PdfStore::new(&path).document("b").unwrap(), store["b"]);
+            assert_eq!(reader.document("a").unwrap(), json!([1]));
+            assert_eq!(
+                PdfStore::read(&path).unwrap().document("a").unwrap(),
+                json!([1])
+            );
+            view.commit().unwrap();
+            assert_eq!(
+                PdfStore::read(&path).unwrap().document("a").unwrap(),
+                json!([2])
+            );
+            assert_eq!(
+                PdfStore::read(&path).unwrap().document("b").unwrap(),
+                store["b"]
+            );
+            assert_eq!(reader.document("a").unwrap(), json!([1]));
         }
     }
 
@@ -397,9 +535,9 @@ mod pdf_store_cache_tests {
         {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("pdf_annots.json");
-            let body = format!("{raw}{}", " ".repeat(PARSED_LIMIT as usize + 1));
+            let body = format!("{raw}{}", " ".repeat(128 * 1024 + 1));
             fs::write(&path, &body).unwrap();
-            let error = PdfStore::new(&path).document("ok").unwrap_err();
+            let error = PdfStore::read(&path).unwrap_err();
             assert!(
                 error.contains("illisible") && error.contains(".corrupt-"),
                 "{case}: {error}"
@@ -414,7 +552,7 @@ mod pdf_store_cache_tests {
         let dir = tempfile::tempdir().unwrap();
         let stamp = PdfStoreStamp::read(dir.path()).unwrap();
         let mut cache = Cache::new();
-        let blank = Snapshot::Parsed(Arc::new(json!({})));
+        let blank = Arc::new(Index::new());
         for i in 0..=MAX_FILES {
             insert_bounded(
                 &mut cache,
@@ -442,17 +580,20 @@ mod pdf_store_cache_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("pdf_annots.json");
         write_pdf_store(&path, &json!({"a.pdf":[{"id":"old"}]})).unwrap();
-        let first = read_pdf_store(&path).unwrap();
-        let warm = read_pdf_store(&path).unwrap();
-        assert!(std::sync::Arc::ptr_eq(&first, &warm));
+        let first = PdfStore::read(&path).unwrap();
+        let warm = PdfStore::read(&path).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first.index, &warm.index));
         atomic_write(&path, br#"{"a.pdf":[{"id":"new"}]}"#).unwrap();
-        let external = read_pdf_store(&path).unwrap();
-        assert_eq!(external["a.pdf"][0]["id"], "new");
-        assert!(!std::sync::Arc::ptr_eq(&first, &external));
+        let external = PdfStore::read(&path).unwrap();
+        assert_eq!(external.document("a.pdf").unwrap()[0]["id"], "new");
+        assert!(!std::sync::Arc::ptr_eq(&first.index, &external.index));
         write_pdf_store(&path, &json!({"a.pdf":[]})).unwrap();
-        assert_eq!(read_pdf_store(&path).unwrap()["a.pdf"], json!([]));
+        assert_eq!(
+            PdfStore::read(&path).unwrap().document("a.pdf").unwrap(),
+            json!([])
+        );
         // Readers holding the old snapshot remain immutable across writes.
-        assert_eq!(first["a.pdf"][0]["id"], "old");
+        assert_eq!(first.document("a.pdf").unwrap()[0]["id"], "old");
     }
 
     #[test]
@@ -463,8 +604,14 @@ mod pdf_store_cache_tests {
         let b = b.path().join("pdf_annots.json");
         write_pdf_store(&a, &json!({"same.pdf":[{"id":"a"}]})).unwrap();
         write_pdf_store(&b, &json!({"same.pdf":[{"id":"b"}]})).unwrap();
-        assert_eq!(read_pdf_store(&a).unwrap()["same.pdf"][0]["id"], "a");
-        assert_eq!(read_pdf_store(&b).unwrap()["same.pdf"][0]["id"], "b");
+        assert_eq!(
+            PdfStore::read(&a).unwrap().document("same.pdf").unwrap()[0]["id"],
+            "a"
+        );
+        assert_eq!(
+            PdfStore::read(&b).unwrap().document("same.pdf").unwrap()[0]["id"],
+            "b"
+        );
     }
 
     #[test]
@@ -473,7 +620,7 @@ mod pdf_store_cache_tests {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("pdf_annots.json");
             fs::write(&path, raw).unwrap();
-            let error = read_pdf_store(&path).unwrap_err();
+            let error = PdfStore::read(&path).unwrap_err();
             assert!(
                 error.contains("illisible") && error.contains(".corrupt-"),
                 "{case}: {error}"
@@ -484,7 +631,11 @@ mod pdf_store_cache_tests {
                 "{case}"
             );
             fs::write(&path, r#"{"a":[]}"#).unwrap();
-            assert_eq!(read_pdf_store(&path).unwrap()["a"], json!([]), "{case}");
+            assert_eq!(
+                PdfStore::read(&path).unwrap().document("a").unwrap(),
+                json!([]),
+                "{case}"
+            );
         }
     }
 }

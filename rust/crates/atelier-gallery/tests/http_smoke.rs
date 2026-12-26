@@ -2106,6 +2106,65 @@ fn pdf_departure_cannot_be_undone_by_a_slower_post_from_the_same_reader() {
 }
 
 #[test]
+fn annotation_migration_on_the_first_post_does_not_overwrite_the_confirmed_change() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let local = server.root.join(".fig_thumbs/pdf_annots.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let common = app_dir.path().join("pdf_annots.json");
+    let rel = "zotero/ABCD1234/test.pdf";
+    let other = "zotero/DCBA4321/autre.pdf";
+    let untouched = r#"[{"id":1,"x":0.43300000000000005,"label":"\u00e9"}]"#;
+    fs::write(&common, format!(r#"{{"zotero/EFGH5678/tiers.pdf":{untouched}}}"#)).unwrap();
+    let replies = json!([{"id":"m1","at":7,"text":"réponse extérieure"}]);
+    let hidden = json!({"id":"h","memo":"hors de la vue du lecteur"});
+    let legacy = json!({rel:[{"id":"a","thread":replies}, hidden], other:[{"id":"b"}]});
+    fs::write(&local, legacy.to_string()).unwrap();
+    let request = json!({"rel":rel,"known":["a"],"annots":[{"id":"a","memo":"confirmée"}]});
+    assert_eq!(
+        http(server.port, "POST", "/pdfannot", Some(&request.to_string())).0,
+        200
+    );
+    let persisted: Value = serde_json::from_slice(&fs::read(&common).unwrap()).unwrap();
+    assert_eq!(persisted[rel], json!([{"id":"a","memo":"confirmée","thread":replies},hidden]));
+    assert_eq!(persisted[other], json!([{"id":"b"}]));
+    assert!(fs::read_to_string(&common).unwrap().contains(untouched));
+    let (code, response) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["annots"], persisted[rel]);
+}
+
+#[test]
+fn annotation_migration_failure_never_commits_an_unacknowledged_deletion() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let local = server.root.join(".fig_thumbs/pdf_annots.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let common = app_dir.path().join("pdf_annots.json");
+    let rel = "zotero/ABCD1234/test.pdf";
+    let legacy = json!({rel:[{"id":"a"},{"id":"b"}]});
+    fs::write(&local, legacy.to_string()).unwrap();
+    // Le nouveau fichier commun peut être créé. Le journal, déjà présent,
+    // ne peut pas être sauvegardé tant que "backups" est un simple fichier.
+    let blocker = app_dir.path().join("backups");
+    fs::write(&blocker, b"").unwrap();
+    fs::write(app_dir.path().join("pdf_annots_migrations.json"), b"{}").unwrap();
+    let request = json!({"rel":rel,"removeIds":["a"]}).to_string();
+    let remove = || http(server.port, "POST", "/pdfannot", Some(&request)).0;
+    let persisted = || serde_json::from_slice::<Value>(&fs::read(&common).unwrap()).unwrap();
+    assert_eq!(remove(), 500);
+    assert_eq!(persisted(), legacy);
+    fs::remove_file(&blocker).unwrap();
+    assert_eq!(remove(), 200);
+    let (code, response) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["annots"], json!([{"id":"b"}]));
+    assert_eq!(persisted()[rel], json!([{"id":"b"}]));
+}
+
+#[test]
 fn annotation_library_combines_large_and_small_stores_without_leaking_other_projects() {
     use serde_json::{Value, json};
     let app_dir = tempfile::tempdir().unwrap();
