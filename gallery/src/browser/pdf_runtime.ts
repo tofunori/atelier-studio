@@ -7,27 +7,93 @@ function createAtelierPdfRuntimeApi(){
   /** Une vue a sa propre file d'écriture. Elle peut quitter le document
    * avant que le serveur n'ait répondu à la dernière sauvegarde. */
   function createAnnotationWriter(reader: string){
+    type Note = {id: unknown; fresh?: boolean};
+    type State = ReadonlyMap<string, string>;
+    type Change = {sequence: number; canon?: string; note?: Note};
     let latest = 0, confirmed = 0;
     let introduced = new Set<string>();
-    function packet(rel: string, annots: Array<{id: unknown}>, known: Set<string>, sequence: number){
+    const changes = new Map<string, Change>();
+    const withoutFlag = ({fresh, ...note}: Note) => note;
+    const valid = (a: Note) => typeof a.id === "string" || typeof a.id === "number";
+
+    // Pour les anciens fichiers, seule une liste complète peut lever une
+    // ambiguïté. Ne pas oublier un doublon supprimé localement avant l'ACK.
+    let complete = false, ambiguous = false;
+    function observe(annots: Note[], size: number) {
+      ambiguous = size !== annots.length || !annots.every(valid);
+      if (ambiguous) complete = true;
+    }
+    function packet(rel: string, annots: Note[], known: Set<string>, sequence: number){
       // Une marque créée puis effacée ici n'est pas une marque inconnue
       // posée ailleurs. Le premier POST peut déjà l'avoir écrite, y compris
-      // si sa réponse se perd. Ne pas confondre création et acquittement.
+      // si sa réponse se perd.
       const next = new Set<string>();
       for (const a of annots) {
         const id = String(a.id);
         if (!known.has(id)) next.add(id);
       }
       for (const id of introduced) if (!next.has(id)) known.add(id);
+      for (const id of changes.keys()) if (!next.has(id)) known.add(id);
       introduced = next;
+      return JSON.stringify({rel, annots: annots.map(withoutFlag), known: [...known], pdfWriter: {reader, sequence}});
+    }
+    function partial(rel: string, annots: Note[], known: string[], sequence: number){
+      return JSON.stringify({rel, annots, known, pdfWriter: {reader, sequence, partial: true}});
+    }
+    /** Ne pas renvoyer les notes intactes : un autre lecteur a pu les
+     * modifier depuis la dernière relève. Comparer chaque envoi au dernier
+     * état mis en file, y compris un retour à la valeur de départ. */
+    function prepare(rel: string, annots: Note[], known: Set<string>, sequence: number, before: State, after: State){
       latest = sequence;
-      return JSON.stringify({rel, annots, known: [...known], pdfWriter: {reader, sequence}});
+      observe(annots, after.size);
+      if (complete) {
+        const body = packet(rel, annots, known, sequence);
+        return () => body;
+      }
+      for (const a of annots) {
+        const id = String(a.id), pending = changes.get(id), canon = after.get(id);
+        if (canon !== (pending ? pending.canon : before.get(id))) {
+          // La fiche, ses réponses et ses rectangles restent modifiables
+          // pendant la requête précédente. Figer uniquement la version utile.
+          const note = JSON.parse(JSON.stringify(withoutFlag(a)));
+          changes.set(id, {sequence, canon, note});
+        }
+      }
+      for (const id of before.keys()) if (!after.has(id) && !changes.has(id)) changes.set(id, {sequence});
+      for (const [id, pending] of changes) {
+        if (pending.note && !after.has(id)) changes.set(id, {sequence});
+      }
+      const snapshot = [...changes];
+      // Une confirmation peut être arrivée entre la saisie et l'envoi.
+      return () => {
+        const keys = [], notes = [];
+        for (const [id, change] of snapshot) {
+          if (change.sequence <= confirmed) continue;
+          keys.push(id);
+          if (change.note) notes.push(change.note);
+        }
+        return partial(rel, notes, keys, sequence);
+      };
     }
     function saved(sequence: number){
       confirmed = Math.max(confirmed, sequence);
-      if (latest === confirmed) introduced.clear();
+      for (const [id, change] of changes) if (change.sequence <= confirmed) changes.delete(id);
+      if (latest === confirmed) {
+        introduced.clear();
+        complete = ambiguous;
+      }
     }
-    return {packet, saved, pending: () => latest > confirmed};
+    /** Le quota keepalive est partagé avec les autres requêtes en vol.
+     * N'y inclure que les notes encore à écrire et la saisie en cours. */
+    function departure(rel: string, annots: Note[], known: Set<string>, sequence: number, draftId?: string){
+      latest = sequence;
+      observe(annots, new Set(annots.map(a => String(a.id))).size);
+      if (complete) return packet(rel, annots, known, sequence);
+      const keys = new Set(changes.keys());
+      if (draftId !== undefined) keys.add(draftId);
+      return partial(rel, annots.filter(a => keys.has(String(a.id))).map(withoutFlag), [...keys], sequence);
+    }
+    return {observe, prepare, saved, departure, pending: () => latest > confirmed};
   }
 
   /** Les lectures et réveils périodiques appartiennent au lecteur, les
@@ -204,6 +270,7 @@ function createAtelierPdfRuntimeApi(){
       setIdle(value: boolean){ idle = value; trim(); },
       close(){
         closed = true;
+        pdf = makeText = null;
         for (const proxy of resolvedPages.values()) releasePage(proxy);
         pages.clear(); resolvedPages.clear(); texts.clear(); ready.clear(); bytes = 0;
       },

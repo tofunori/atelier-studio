@@ -3,7 +3,7 @@
 //! Seule une migration peut avoir à modifier plusieurs sections à la fois.
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -237,9 +237,9 @@ impl PdfStore {
 
     /// Les tours de relecture permettent de reconnaître les notes retirées par
     /// leur auteur. Une sauvegarde sans note de relecteur n'en a pas besoin.
-    fn merge_context(&self, rel: &str, body: &Value) -> Result<Value, String> {
+    fn merge_context(&self, rel: &str, body: &Value, stored: Value) -> Result<Value, String> {
         let mut context = serde_json::Map::new();
-        context.insert(rel.to_owned(), self.document(rel)?);
+        context.insert(rel.to_owned(), stored);
         if body
             .get("annots")
             .and_then(Value::as_array)
@@ -263,19 +263,82 @@ impl PdfStore {
         atelier_core::atomic_write(Path::new(&name), &bytes).map_err(|e| e.to_string())
     }
 
-    /// Conserver aussi les coordonnées et les extensions inconnues des notes
-    /// voisines du même article, sans décoder toute la liste en mémoire.
-    fn remove_ids(&mut self, rel: &str, ids: &Value) -> Result<(), String> {
-        let removed = super::annotation_ids(ids, "removeIds")?;
-        let raw = self.section(rel).map_or("[]", RawValue::get);
-        let notes: Vec<&RawValue> = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-        let mut kept = Vec::with_capacity(notes.len());
-        for note in &notes {
-            let value: Value = serde_json::from_str(note.get()).map_err(|e| e.to_string())?;
-            if !super::annotation_id(&value).is_some_and(|id| removed.contains(id.as_str())) {
-                kept.push(*note);
+    /// Le dernier paquet peut ne contenir que les notes encore à écrire.
+    /// Refuser les listes ambiguës avant de retirer quoi que ce soit.
+    fn partial(&mut self, rel: &str, body: &Value) -> Result<(), String> {
+        use super::pdf_writes::INVALID_PATCH;
+        let ids = super::annotation_ids(&body["known"], "known")?;
+        let notes = body["annots"].as_array().ok_or(INVALID_PATCH)?;
+        if body.get("removeIds").is_some()
+            || body["known"]
+                .as_array()
+                .is_none_or(|keys| keys.len() != ids.len())
+        {
+            return Err(INVALID_PATCH.into());
+        }
+        let mut sent = HashSet::new();
+        for note in notes {
+            let id = super::annotation_id(note).ok_or(INVALID_PATCH)?;
+            if !ids.contains(id.as_str()) || !sent.insert(id) {
+                return Err(INVALID_PATCH.into());
             }
         }
+        self.update_ids(rel, ids, Some(body))
+    }
+
+    /// Commun aux suppressions ciblées et au paquet de départ. Une note
+    /// absente du paquet conserve sa place et ses octets (coordonnées,
+    /// extensions inconnues, etc.). Seules les notes visées par une fusion
+    /// passent par la réconciliation des réponses et des relectures.
+    fn update_ids(
+        &mut self,
+        rel: &str,
+        ids: HashSet<&str>,
+        patch: Option<&Value>,
+    ) -> Result<(), String> {
+        #[derive(serde::Serialize)]
+        #[serde(untagged)]
+        enum Slot<'a> {
+            Stored(&'a RawValue),
+            Edited(Value),
+        }
+        if ids.is_empty() && patch.is_some() {
+            return Ok(());
+        }
+        let raw = self.section(rel).map_or("[]", RawValue::get);
+        let notes: Vec<&RawValue> = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let mut positions = HashMap::new();
+        let mut targeted = Vec::new();
+        let mut kept = Vec::with_capacity(notes.len());
+        for note in &notes {
+            if let Some(id) = stored_id(note)?.filter(|id| ids.contains(id.as_str())) {
+                if patch.is_some() {
+                    if positions.insert(id, kept.len()).is_some() {
+                        return Err(super::pdf_writes::INVALID_PATCH.into());
+                    }
+                    targeted.push(serde_json::from_str(note.get()).map_err(|e| e.to_string())?);
+                }
+                kept.push(None);
+            } else {
+                kept.push(Some(Slot::Stored(note)));
+            }
+        }
+        if let Some(body) = patch {
+            let context = self.merge_context(rel, body, Value::Array(targeted))?;
+            let Value::Array(updated) = super::updated_annotations(&context, rel, body)? else {
+                return Err(super::pdf_writes::INVALID_PATCH.into());
+            };
+            for note in updated {
+                let id = super::annotation_id(&note).ok_or(super::pdf_writes::INVALID_PATCH)?;
+                let slot = Some(Slot::Edited(note));
+                if let Some(at) = positions.remove(&id) {
+                    kept[at] = slot;
+                } else {
+                    kept.push(slot);
+                }
+            }
+        }
+        kept.retain(Option::is_some);
         if kept.is_empty() && !notes.is_empty() {
             self.backup()?;
         }
@@ -286,10 +349,13 @@ impl PdfStore {
 
     /// L'effacement total conserve aussi l'état d'avant la modification.
     pub(super) fn update_document(&mut self, rel: &str, body: &Value) -> Result<(), String> {
-        if let Some(ids) = body.get("removeIds") {
-            return self.remove_ids(rel, ids);
+        if body["pdfWriter"]["partial"] == true {
+            return self.partial(rel, body);
         }
-        let context = self.merge_context(rel, body)?;
+        if let Some(ids) = body.get("removeIds") {
+            return self.update_ids(rel, super::annotation_ids(ids, "removeIds")?, None);
+        }
+        let context = self.merge_context(rel, body, self.document(rel)?)?;
         let updated = super::updated_annotations(&context, rel, body)?;
         let list = updated
             .as_array()
@@ -307,6 +373,24 @@ impl PdfStore {
             return Ok(());
         }
         write_pdf_store(&self.path, &self.entries())
+    }
+}
+
+/// Ne pas allouer le texte ou les coordonnées pour chercher un identifiant.
+/// Une ancienne note atypique doit rester lisible comme avec Value.
+fn stored_id(note: &RawValue) -> Result<Option<String>, String> {
+    if !note.get().starts_with('{') {
+        return Ok(None);
+    }
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        id: Option<Value>,
+    }
+    match serde_json::from_str::<Identity>(note.get()) {
+        Ok(item) => Ok(item.id.as_ref().and_then(super::annotation_key)),
+        Err(_) => serde_json::from_str(note.get())
+            .map(|value| super::annotation_id(&value))
+            .map_err(|e| e.to_string()),
     }
 }
 
@@ -424,6 +508,81 @@ mod pdf_store_cache_tests {
         store.commit().unwrap();
         let next = PdfStore::read(&path).unwrap();
         assert_eq!(next.section("a.pdf").unwrap().get(), format!("[{kept}]"));
+    }
+
+    #[test]
+    fn a_partial_save_keeps_the_order_unknown_bytes_and_concurrent_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pdf_annots.json");
+        let other = r#"{"id":"voisine","x":0.43300000000000005, "future":"\u00e9"}"#;
+        let raw = format!(
+            r#"{{"a.pdf":[{other},{{"id":2,"memo":"avant","thread":[{{"id":"r"}}]}},{{"id":"x"}},["x"],{{"id":"last"}}]}}"#
+        );
+        fs::write(&path, &raw).unwrap();
+        let mut store = PdfStore::read(&path).unwrap();
+        let mut change = json!({
+            "pdfWriter":{"reader":"moi","sequence":3,"partial":true},
+            "known":["2","x","new"],"annots":[{"id":"new"},{"id":"2","memo":"après"}]
+        });
+        for bad in [
+            json!({"known":["2"]}),
+            json!({"known":["2","2","new"]}),
+            json!({"annots":[{"id":2},{"id":"2"}]}),
+            json!({"annots":[{}]}),
+            json!({"annots":null}),
+            json!({"removeIds":["voisine"]}),
+        ] {
+            let mut mixed = change.clone();
+            mixed
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(store.update_document("a.pdf", &mixed).is_err());
+            assert!(store.pending.is_empty());
+        }
+        store.update_document("a.pdf", &change).unwrap();
+        store.commit().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(other));
+        let mut view = PdfStore::read(&path).unwrap();
+        let before = view.document("a.pdf").unwrap();
+        assert_eq!(before[0]["id"], "voisine");
+        assert_eq!(
+            before[1],
+            json!({"id":"2","memo":"après","thread":[{"id":"r"}]})
+        );
+        assert_eq!(before[2], json!(["x"]));
+        assert_eq!(before[3]["id"], "last");
+        assert_eq!(before[4]["id"], "new");
+        assert_eq!(before.as_array().unwrap().len(), 5);
+        change["annots"] = json!([]);
+        change["known"] = json!([]);
+        view.update_document("a.pdf", &change).unwrap();
+        assert!(view.pending.is_empty());
+    }
+
+    #[test]
+    fn a_partial_save_cannot_reopen_or_erase_a_reviewers_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pdf_annots.json");
+        let rel = "a.pdf";
+        let store = json!({
+            rel:[{"id":"ici","by":"reviewer","review":{"rev":"r1","state":"done","stateAt":13}}],
+            "tex-review:racine.tex":[{"rev":"r1"}]
+        });
+        write_pdf_store(&path, &store).unwrap();
+        let mut view = PdfStore::read(&path).unwrap();
+        let mut body = json!({
+            "pdfWriter":{"reader":"moi","sequence":3,"partial":true},
+            "known":["ici","retirée"],"annots":[
+                {"id":"ici","by":"reviewer","review":{"rev":"r1","state":"todo","stateAt":3}},
+                {"id":"retirée","by":"reviewer","review":{"rev":"r1"}}
+            ]
+        });
+        view.update_document(rel, &body).unwrap();
+        assert_eq!(view.document(rel).unwrap().as_array().unwrap().len(), 1);
+        body["annots"] = json!([]);
+        view.update_document(rel, &body).unwrap();
+        assert_eq!(view.document(rel).unwrap()[0]["review"]["state"], "done");
     }
 
     #[test]

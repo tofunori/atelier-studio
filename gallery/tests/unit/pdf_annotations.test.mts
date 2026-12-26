@@ -43,7 +43,8 @@ function menu(saved = true, initialNote = "", extra: Record<string, unknown> = {
   win.annotation = {id:'test',page:3,kind:'comment',text:'Selected passage',note:initialNote,...extra};
   win.PDF_ANNOTS = [win.annotation];
   win.annotMenu(win.annotation,10,10);
-  return {win, writes, sends, root:win.annotPop, close:()=>win.close()};
+  const capture = () => vm.runInContext('annotationEditor.captureDraft()', dom.getInternalVMContext());
+  return {win, writes, sends, capture, root:win.annotPop, close:()=>win.close()};
 }
 
 // Une ligne, deux sorties (Thierry 2026-12-23) : ✓ garde la note, la bulle la
@@ -104,8 +105,9 @@ test('annotation writes are serialized snapshots, HTTP errors are not success', 
   const second=context.saveAnnots();assert.equal(calls.length,1);release();
   assert.equal(await first,true);assert.equal(await second,false);
   assert.equal(calls[0].annots[0].note,'first');assert.equal(calls[1].annots[0].note,'second');
-  // `known` : ce que le lecteur a vu ; un envoi réussi y ajoute ses ids
-  assert.deepEqual(calls[0].known,['seen']);assert.deepEqual(calls[1].known,['seen']);
+  // Une note déjà vue et intacte n'est pas dans le périmètre du paquet.
+  assert.deepEqual(calls[0].known,['a']);assert.deepEqual(calls[1].known,['a']);
+  assert.equal(calls[1].pdfWriter.partial,true);
   assert.ok(context.KNOWN_IDS.has('a'));
   assert.equal(context.SAVE_SEQ,2);
   // l'échec reste signalé et un nouvel essai est programmé (audit 2026-10-18, problème 10)
@@ -145,22 +147,128 @@ test('only an unreachable server lets the watcher retry a failed save at once', 
 test('seule la dernière version acquittée dispense du dernier envoi', () => {
   const queue = writer();
   const known = new Set(['autre']);
-  const send = (ids: string[], seq: number) =>
-    JSON.parse(queue.packet('papier', ids.map(id => ({id})), known, seq));
+  const send = (ids: string[], seq: number) => {
+    const state = new Map(ids.map(id => [id,id]));
+    return JSON.parse(queue.prepare('papier', ids.map(id => ({id})), known, seq, new Map(), state)());
+  };
   assert.equal(queue.pending(), false);
-  assert.deepEqual(send(['a', 'b'], 1).known, ['autre']);
+  assert.deepEqual(send(['a', 'b'], 1).known, ['a', 'b']);
   assert.equal(queue.pending(), true);
   const second = send(['a'], 2);
-  assert.deepEqual(second.pdfWriter, {reader: 'test', sequence: 2});
-  assert.deepEqual(second.known, ['autre', 'b']);
+  assert.deepEqual(second.pdfWriter, {reader: 'test', sequence: 2, partial: true});
+  assert.deepEqual(second.known, ['a', 'b']);
+  assert.deepEqual(second.annots, [{id:'a'}]);
   queue.saved(1);
   assert.equal(queue.pending(), true);
   // Même sans réponse à la deuxième écriture on connaît l'origine de « a ».
-  assert.deepEqual(send([], 3).known, ['autre', 'b', 'a']);
+  const removed = queue.prepare('papier', [], known, 3, new Map([['a','a'],['b','b']]), new Map());
+  assert.deepEqual(JSON.parse(removed()).known.sort(), ['a', 'b']);
   queue.saved(3);
   assert.equal(queue.pending(), false);
   queue.saved(2);
   assert.equal(queue.pending(), false);
+});
+
+test('le paquet de départ garde les retraits et les annulations même si une réponse intermédiaire arrive', () => {
+  const queue = writer();
+  const before = new Map([['grande', 'a'], ['2', 'avant'], ['retirée', 'x']]);
+  const known = new Set(before.keys());
+  const untouched = {id:'grande', memo:'a'.repeat(130_000)};
+  const current = [untouched, {id:2, memo:'avant'}];
+  queue.prepare('f', [untouched, {id:2}, {id:'créée'}], known, 1, before,
+    new Map([['grande', 'a'], ['2', 'modifiée'], ['créée', 'y']]));
+  queue.prepare('f', current, known, 2, before, new Map([['grande', 'a'], ['2', 'avant']]));
+  queue.saved(1);
+  const body = queue.departure('f', current, known, 3);
+  assert.ok(body.length < 500);
+  const sent = JSON.parse(body);
+  assert.deepEqual(sent.pdfWriter, {reader:'test', sequence:3, partial:true});
+  assert.deepEqual(sent.annots, [{id:2, memo:'avant'}]);
+  assert.deepEqual(sent.known.sort(), ['2','créée']);
+  queue.saved(3);
+  assert.equal(queue.pending(), false);
+  const note = {id:'b', fresh:true, note:'fin'};
+  const next = JSON.parse(queue.departure('f', [...current, note], known, 4, note.id));
+  assert.deepEqual(next.known, ['b']);
+  assert.deepEqual(next.annots, [{id:'b', note:'fin'}]);
+});
+
+test('une note déjà acquittée libère le quota pour les saisies suivantes et le départ', () => {
+  const queue = writer(), known = new Set(['a', 'b']);
+  const before = new Map([['a','A0'],['b','B0']]);
+  const large = {id:'a', memo:'a'.repeat(130_000)};
+  const notes = [large, {id:'b', memo:'B0'}];
+  const first = queue.prepare('f', notes, known, 1, before, new Map([['a','A1'],['b','B0']]));
+  assert.deepEqual(JSON.parse(first()).known,['a']);
+  notes[1].memo = 'B1';
+  const next = queue.prepare('f', notes, known, 2, before, new Map([['a','A1'],['b','B1']]));
+  assert.deepEqual(JSON.parse(next()).known,['a','b']);
+  queue.saved(1);
+  notes[1].memo = 'B2';
+  assert.ok(next().length < 500);
+  assert.deepEqual(JSON.parse(next()).annots,[{id:'b',memo:'B1'}]);
+  const closing = queue.departure('f', notes, known, 3, 'b');
+  assert.ok(closing.length < 500);
+  assert.deepEqual(JSON.parse(closing).annots,[{id:'b',memo:'B2'}]);
+});
+
+test('les anciennes marques aux identifiants ambigus gardent leur envoi complet', () => {
+  const notes = [{id:1, note:'a'}, {id:'1', note:'b'}];
+  const queue = writer();
+  const body = JSON.parse(queue.departure('f', notes, new Set(), 2, '1'));
+  assert.deepEqual(body.pdfWriter, {reader:'test', sequence:2});
+  assert.deepEqual(body.annots, notes);
+  const restored = writer();
+  restored.observe(notes, 1);
+  const current = notes.slice(1), known = new Set(['1']), state = new Map([['1','b']]);
+  const save = restored.prepare('f', current, known, 1, state, state);
+  assert.deepEqual(JSON.parse(save()).annots, current);
+  const closed = JSON.parse(restored.departure('f', current, known, 2));
+  assert.deepEqual(closed.pdfWriter, {reader:'test', sequence:2});
+  assert.deepEqual(closed.annots, current);
+  restored.saved(2);
+  assert.equal(JSON.parse(restored.departure('f', current, known, 3, '1')).pdfWriter.partial,true);
+});
+
+test('la fiche en cours recueille le texte saisi sans le publier ni remplacer une note modifiée ailleurs', () => {
+  const m = menu(true, 'initiale');
+  m.win.annotation.note = 'externe';
+  assert.equal(m.capture(), undefined);
+  assert.equal(m.win.annotation.note, 'externe');
+  m.root.querySelector('textarea.atelier-note-input').value = 'première ligne\nseconde';
+  assert.equal(m.capture(), 'test');
+  assert.equal(m.win.annotation.note, 'première ligne\nseconde');
+  assert.equal(m.capture(), undefined);
+  m.win.PDF_ANNOTS = [];
+  m.root.querySelector('textarea.atelier-note-input').value = 'autre';
+  assert.equal(m.capture(), undefined);
+  assert.equal(m.writes.length + m.sends.length, 0);
+  m.close();
+});
+
+test('à la fermeture une note fraîche avec du texte est gardée, une note vide est abandonnée', () => {
+  for (const text of ['brouillon', '']) {
+    const m = menu(true, '', {kind:'note', fresh:true});
+    Object.assign(m.win, {KNOWN_IDS: new Set(['test']), ANNOT_WRITER: writer()});
+    m.root.querySelector('textarea.atelier-note-input').value = text;
+    assert.equal(m.capture(), 'test');
+    assert.equal(m.win.PDF_ANNOTS.length, text ? 1 : 0);
+    if (text) {
+      assert.equal(m.win.annotation.note, text);
+      assert.equal(m.win.annotation.fresh, undefined);
+    }
+    assert.equal(m.writes.length + m.sends.length, 0);
+    m.close();
+  }
+});
+
+test('la fermeture ne publie jamais une réponse à un agent sans accord', () => {
+  const m = agentMenu();
+  m.root.querySelector('textarea.atelier-note-input').value = 'ne pas envoyer';
+  assert.equal(m.capture(), undefined);
+  assert.equal(m.win.annotation.thread.length, 1);
+  assert.equal(m.writes.length + m.sends.length + m.payloads.length, 0);
+  m.close();
 });
 
 test('a store change is merged without losing local work', () => {
@@ -184,6 +292,7 @@ test('a store change is merged without losing local work', () => {
   assert.equal(context.PDF_ANNOTS[0],edited,'updated in place for an open bubble');
   assert.equal('memo' in edited,false);
   assert.ok(context.KNOWN_IDS.has('claude-1'));
+  assert.equal(context.KNOWN_IDS.has('deleted-elsewhere'), false);
   assert.equal(context.applyStoreAnnots(context.PDF_ANNOTS.filter((a)=>!a.fresh && a.id!=='local-unsaved')),false,'a second pass changes nothing');
 });
 
@@ -229,7 +338,11 @@ test('a local edit whose save failed survives a store change made elsewhere', as
       if(init&&init.method==='POST'){
         const b=JSON.parse(init.body);sent.push(b.annots.map((a: {note: string})=>a.note));
         if(refuse-->0) return {ok:false,status:500,json:async()=>({})};
-        disk=b.annots;return {ok:true,status:200,json:async()=>({ok:true})};
+        assert.deepEqual(b.known,['a','c']);
+        const old = new Set(disk.map(a=>a.id));
+        disk=disk.map(a=>b.annots.find((n:{id:string})=>n.id===a.id) || a)
+          .concat(b.annots.filter((n:{id:string})=>!old.has(n.id)));
+        return {ok:true,status:200,json:async()=>({ok:true})};
       }
       return {ok:true,status:200,json:async()=>({annots:disk})};
     },
@@ -247,7 +360,8 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   await context.syncAnnotsFromStore();
   assert.deepEqual(Array.from(context.PDF_ANNOTS,(a: {note: string})=>a.note),['MODIF LOCALE','modifiée ici aussi','autre']);
   assert.equal(await context.saveAnnots(),true);
-  assert.deepEqual(disk.map(a=>a.note),['MODIF LOCALE','modifiée ici aussi','autre']);
+  assert.deepEqual(disk.map(a=>a.note),['MODIF LOCALE','autre','modifiée ici aussi']);
+  assert.deepEqual(sent[1],['MODIF LOCALE','modifiée ici aussi']);
   // une fois écrite, la note n'est plus « modifiée ici » : un changement
   // ultérieur du store l'emporte de nouveau
   disk=[{id:'a',page:1,note:'reprise ailleurs'},{id:'b',page:1,note:'autre'}];

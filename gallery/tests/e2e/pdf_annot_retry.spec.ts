@@ -237,3 +237,83 @@ test('le retour du cache garde un seul envoi de reprise et la fermeture arrête 
   await page.clock.fastForward(31_000);
   expect(await posts()).toEqual([false, false, false, true]);
 });
+
+declare function annotMenu(a: unknown, x: number, y: number): Promise<void>;
+
+test('la fermeture garde la fiche en cours même si les autres annotations dépassent le quota keepalive', async ({page}) => {
+  const file = path.join(appDir, 'pdf_annots.json');
+  const mark = {page: 1, kind: 'hl', text: 'passage', color: 'rgba(255,213,74,.40)', rects: [[0.1, 0.3, 0.3, 0.012]]};
+  const notes = [
+    {...mark, id: 'longue', memo: 'c'.repeat(128 * 1024)},
+    {...mark, id: 'fiche', memo: 'première'},
+    {...mark, id: 'voisine', memo: 'à conserver'},
+  ];
+  const write = () => writeFileSync(file, JSON.stringify({[REL]: notes}));
+  const stored = () => JSON.parse(readFileSync(file, 'utf8'))[REL] as typeof notes;
+  write();
+  const frame = await openInIframe(page);
+  await frame.evaluate(async () => {
+    const send = window.fetch.bind(window);
+    const departures: string[] = [];
+    Object.assign(parent, {departures});
+    window.fetch = (input, init) => {
+      if (input === '/pdfannot' && init?.keepalive) departures.push(String(init.body));
+      return send(input, init);
+    };
+    await annotMenu(PDF_ANNOTS.find(a => a.id === 'fiche'), 210, 200);
+  });
+  const departures = () => page.evaluate(() => (window as unknown as {departures: string[]}).departures);
+  const field = frame.locator('#annotPop textarea.atelier-note-input');
+  await expect(field).toHaveValue('première');
+  await field.fill('fin du passage');
+  await frame.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+  });
+  expect(await departures()).toHaveLength(0);
+  expect(stored()[1].memo).toBe('première');
+  // Une autre fenêtre a pu écrire après le dernier relevé du lecteur.
+  notes[2].memo = 'changement extérieur';
+  write();
+  await page.locator('iframe').evaluate(el => el.remove());
+  const sent = await departures();
+  expect(sent).toHaveLength(1);
+  expect(sent[0].length).toBeLessThan(1024);
+  expect(JSON.parse(sent[0]).known).toEqual(['fiche']);
+  await expect.poll(() => stored().find(a => a.id === 'fiche')?.memo).toBe('fin du passage');
+  expect(stored().map(a => a.id)).toEqual(['longue', 'fiche', 'voisine']);
+  expect(stored()).toEqual([notes[0], {...notes[1], memo: 'fin du passage'}, notes[2]]);
+  const reopened = await openInIframe(page);
+  expect(await reopened.evaluate(() => PDF_ANNOTS.find(a => a.id === 'fiche')?.memo)).toBe('fin du passage');
+});
+
+test('un second lecteur encore en retard peut enregistrer sa propre note sans remplacer celle du premier', async ({page}) => {
+  const file = path.join(appDir, 'pdf_annots.json');
+  const mark = {page: 1, kind: 'hl', text: 'passage', color: 'rgba(255,213,74,.40)', rects: [[0.1, 0.3, 0.3, 0.012]]};
+  const notes = [{...mark, id:'a', memo:'A0'}, {...mark, id:'b', memo:'B0'}];
+  writeFileSync(file, JSON.stringify({[REL]: notes}));
+  const read = () => JSON.parse(readFileSync(file, 'utf8'))[REL].map((a:{memo:string})=>a.memo);
+  const first = await openInIframe(page);
+  const attached = page.waitForEvent('frameattached');
+  await page.locator('iframe').evaluate(el => document.body.append(el.cloneNode(true)));
+  const second = await attached;
+  await expect.poll(() => second.evaluate(() => ANNOTS_LOADED).catch(() => false)).toBe(true);
+  // Le deuxième lecteur n'a pas encore reçu la relève du store.
+  await second.evaluate(() => {
+    const send = window.fetch.bind(window);
+    const snapshot = JSON.stringify({annots: PDF_ANNOTS});
+    window.fetch = (input, init) => String(input).startsWith('/pdfannot?')
+      ? Promise.resolve(new Response(snapshot)) : send(input, init);
+  });
+  await first.evaluate(() => annotMenu(PDF_ANNOTS[0], 210, 200));
+  await first.locator('#annotPop textarea.atelier-note-input').fill('A1');
+  await page.locator('iframe').first().evaluate(el => el.remove());
+  await expect.poll(read).toEqual(['A1','B0']);
+  const saved = await second.evaluate(async () => {
+    const old = PDF_ANNOTS[0].memo;
+    PDF_ANNOTS[1].memo = 'B1';
+    return {old, saved: await saveAnnots()};
+  });
+  expect(saved).toEqual({old:'A0', saved:true});
+  expect(read()).toEqual(['A1','B1']);
+});

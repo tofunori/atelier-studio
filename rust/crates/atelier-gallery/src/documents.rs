@@ -996,11 +996,15 @@ pub(crate) fn is_zotero_pdf_rel(rel: &str) -> bool {
 }
 
 fn annotation_id(value: &Value) -> Option<String> {
-    value.get("id").and_then(|id| match id {
+    value.get("id").and_then(annotation_key)
+}
+
+fn annotation_key(id: &Value) -> Option<String> {
+    match id {
         Value::String(id) => Some(id.clone()),
         Value::Number(id) => Some(id.to_string()),
         _ => None,
-    })
+    }
 }
 
 /// Fusion additive d'un ancien store de projet vers le store Zotero commun.
@@ -1319,6 +1323,7 @@ pub async fn post_pdfannot(
         Err(error) if error == pdf_writes::STALE => json_error(StatusCode::CONFLICT, error),
         Err(error)
             if error == pdf_writes::INVALID
+                || error == pdf_writes::INVALID_PATCH
                 || error == "removeIds must be an array of strings"
                 || error == "known must be an array of strings"
                 || error == "annots must be an array" =>

@@ -41,7 +41,7 @@ test("une peinture en vol est annulée et son abandon n'est pas une erreur", () 
   assert.match(html, /function cancelRender\(slot\s*\)\{[\s\S]*?slot\.task\.cancel\(\)/);
   assert.match(html, /RenderingCancelledException/);
   // sortie d'écran, geste plus récent et nouveau document annulent tous les trois
-  assert.match(html, /if \(slot\.want\) continue;\s*releasePaint\(slot\);/);
+  assert.match(html, /if \(!slot\.want && \(wanted \|\| slot\.canvas \|\| slot\.task\)\) releasePaint\(slot\);/);
   assert.match(html, /function releasePaint\(slot\s*\)\{[^}]*cancelRender\(slot\);\s*pdfRenderScheduler\.cancel\(slot\);/);
   assert.match(html, /for \(const slot of _slots\) if \(slot\.canvas\) \{ pdfRenderScheduler\.cancel\(slot\s*\); cancelRender\(slot\s*\); \}/);
   assert.match(html, /for \(const old of _slots\) \{[^\n]*pdfRenderScheduler\.cancel\(old\); cancelRender\(old\);/);
@@ -72,9 +72,13 @@ test("pdf-rendered sonne après les pages visibles ; l'anticipation vient avec, 
   assert.doesNotMatch(tail, /await tend/);
 });
 
-test("un zoom ne vide jamais la colonne : seule la pose d'un document touche aux pages", () => {
+test("un zoom ne vide jamais la colonne, le départ définitif détache les pages", () => {
   assert.doesNotMatch(html, /wrap\.innerHTML/);
-  assert.equal(html.split("wrap.replaceChildren(").length, 2);
+  const load = html.slice(html.indexOf("async function renderAll("), html.indexOf("__reloadPdf = async"));
+  const release = html.slice(html.indexOf('window.addEventListener("pagehide"', html.indexOf("__reloadPdf = async")), html.indexOf('window.addEventListener("keydown"', html.indexOf("__reloadPdf = async")));
+  assert.equal(html.split("wrap.replaceChildren(").length, 3);
+  assert.ok(load.includes("wrap.replaceChildren(..._slots.map(slot => slot.div))"));
+  assert.match(release, /if \(event\.persisted\) return;[\s\S]*wrap\.replaceChildren\(\);/);
   assert.match(html, /if \(old && canvas\) old\.replaceWith\(canvas\)/);
 });
 
@@ -151,6 +155,14 @@ test("les pages visibles passent d'abord, du centre de la fenêtre vers les bord
   // scroll au milieu de la page 3 : elle passe avant ses voisines
   const mid = pdfRenderOrder(pages(6), 2000, 600);
   assert.equal(mid.visible[0], 3);
+});
+
+test("mesurer seulement les feuilles visibles conserve l'ordre des peintures et l'anticipation", () => {
+  const all = pages(484);
+  for (const y of [-10, 1, 799, 171009, 386200, 484 * 800 + 5]) {
+    const visible = all.filter(p => p.top + p.height > y && p.top < y + 850);
+    assert.deepEqual(pdfRenderOrder(visible, y, 850, all.length), pdfRenderOrder(all, y, 850));
+  }
 });
 
 test("l'anticipation vaut une page au-dessus et deux en dessous, pas plus", () => {

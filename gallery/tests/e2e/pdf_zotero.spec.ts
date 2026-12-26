@@ -429,3 +429,26 @@ test("un lecteur de Zotero endormi reprend sa page, son zoom et son défilement"
   await target.locator('.textLayer span').first().dispatchEvent("pointerdown");
   expect(await askToSleep(page, true)).toBeNull();
 });
+
+test("fermer l’onglet juste après un saut garde la dernière page sur le serveur réel", async ({page}) => {
+  const src = url() + "#atelier_nonce=lecture";
+  await page.goto(await serveHostPage(page, port, `<style>iframe{width:900px;height:650px}</style><iframe src="${src}"></iframe>`));
+  const frame = page.frameLocator('iframe');
+  await expect(frame.locator('.pg .textLayer span').first()).toBeAttached({timeout: 15_000});
+  // Saut et fermeture dans le même tour, avant l'événement de défilement
+  // et sans laisser une seconde au minuteur de sauvegarde.
+  const closeAt = await page.locator('iframe').evaluate((el: HTMLIFrameElement) => {
+    const doc = el.contentDocument!;
+    const target = doc.querySelector<HTMLElement>('.pg[data-page="5"]')!;
+    const scroller = doc.scrollingElement!;
+    const header = doc.querySelector('header')!.offsetHeight;
+    scroller.scrollTop = target.offsetTop + target.offsetHeight * .33 - header;
+    const y = (scroller.scrollTop + header - target.offsetTop) / target.offsetHeight;
+    el.remove();
+    return y;
+  });
+  const route = `http://127.0.0.1:${port}/pdf-position?file=${encodeURIComponent(REL)}`;
+  const position = async () => (await page.request.get(route)).json();
+  await expect.poll(position).toMatchObject({page: 5, pages: 12});
+  expect((await position()).y).toBeCloseTo(closeAt, 3);
+});

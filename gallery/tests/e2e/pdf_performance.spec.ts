@@ -415,17 +415,55 @@ test("retirer le cadre libère les toiles et le PDF, une mise en cache du naviga
     const canvases = [...win.document.querySelectorAll("canvas")];
     const pixels = () => canvases.reduce((sum, c) => sum + c.width * c.height, 0);
     const stats = (win as Window & {__pdfStats: {destroyed: number}}).__pdfStats;
+    const pages = [...win.document.querySelectorAll('.pg')];
+    const attached = () => pages.filter(el => el.isConnected).length;
     const before = pixels();
     win.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}));
-    const cached = {pixels: pixels(), destroyed: stats.destroyed};
+    const cached = {pixels: pixels(), destroyed: stats.destroyed, attached: attached()};
     win.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
     reader.remove();
     // Toujours dans le même tour de la boucle. Les références restent fortes
     // pour que le ramasse-miettes ne puisse pas faire réussir ce test.
-    return {before, cached, closed: {pixels: pixels(), destroyed: stats.destroyed}};
+    return {before, cached, pages: pages.length, closed: {pixels: pixels(), destroyed: stats.destroyed, attached: attached()}};
   });
   expect(result.before).toBeGreaterThan(0);
-  expect(result.cached).toEqual({pixels: result.before, destroyed: 0});
-  expect(result.closed).toEqual({pixels: 0, destroyed: 1});
+  expect(result.pages).toBeGreaterThan(0);
+  expect(result.cached).toEqual({pixels: result.before, destroyed: 0, attached: result.pages});
+  expect(result.closed).toEqual({pixels: 0, destroyed: 1, attached: 0});
   expect(errors).toEqual([]);
+});
+
+test('le recentrage au milieu de 484 pages ne mesure que les pages proches', async ({page}) => {
+  await page.goto(await serveHostPage(page, port,
+    '<iframe width="960" height="640" src="/.fig_thumbs/pdf_viewer.html?file=livre.pdf"></iframe>'));
+  const reader = page.frameLocator('iframe');
+  await expect(reader.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
+  expect(await reader.locator('.pg').count()).toBe(484);
+  const target = reader.locator('.pg[data-page="241"]');
+  await target.evaluate(el => el.scrollIntoView());
+  await expect(target.locator('.textLayer')).toBeAttached();
+  const measures = await target.evaluate(() => {
+    const top = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
+    let reads = 0;
+    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+      ...top, get() {
+        if (this.classList.contains('pg')) reads++;
+        return top.get!.call(this);
+      },
+    });
+    try {
+      window.__pdfTextSearch!.releaseSelection();
+      const recenter = reads;
+      reads = 0;
+      const page = window.__pdfCurrentPage!();
+      return {recenter, nav:reads, page};
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'offsetTop', top);
+    }
+  });
+  expect(measures.recenter).toBeLessThan(40);
+  expect(measures.page).toBe(241);
+  expect(measures.nav).toBeLessThan(40);
+  await expect(target.locator('.textLayer')).toBeInViewport();
+  await expect(reader.locator('#pgCurN')).toHaveText('241');
 });

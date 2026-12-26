@@ -206,16 +206,37 @@ function createAtelierPdfToolsApi(){
   function placeAt(pages: {top: number; height: number}[], edge: number){
     return indexedPlaceAt(pages.length, edge, i => pages[i]);
   }
-  /** Les pages sont empilées dans l'ordre. Ne mesurer que les quelques
-   *  feuilles nécessaires, même sur une thèse de plusieurs milliers de pages. */
-  function indexedPlaceAt(count: number, edge: number, bounds: (i: number) => {top: number; height: number}){
-    if (!count) return null;
+  /** Première coordonnée strictement après le repère, ou count.
+   *  Les feuilles sont empilées dans l'ordre, même de tailles différentes. */
+  function firstPast(count: number, edge: number, at: (i: number) => number){
     let low = 0, high = count;
     while (low < high) {
-      const mid = Math.floor((low + high) / 2), {top, height} = bounds(mid);
-      if (edge < top + height) high = mid;
+      const mid = Math.floor((low + high) / 2);
+      if (edge < at(mid)) high = mid;
       else low = mid + 1;
     }
+    return low;
+  }
+  type Bounds = (i: number) => {top: number; height: number};
+  function firstPage(count: number, edge: number, bounds: Bounds){
+    return firstPast(count, edge, i => {
+      const {top, height} = bounds(i);
+      return top + height;
+    });
+  }
+  function visiblePages(count: number, scroll: number, height: number, bounds: Bounds){
+    const boxes = [];
+    for (let i = firstPage(count, scroll, bounds); i < count; i++) {
+      const box = bounds(i);
+      if (box.top >= scroll + height) break;
+      boxes.push({n: i + 1, ...box});
+    }
+    return boxes;
+  }
+  /** Ne mesurer que les quelques feuilles nécessaires, même sur une thèse. */
+  function indexedPlaceAt(count: number, edge: number, bounds: Bounds){
+    if (!count) return null;
+    const low = firstPage(count, edge, bounds);
     if (low === count) return {page: count, y: 1};
     const {top, height} = bounds(low);
     return height ? {page: low + 1, y: Math.max(0, (edge - top) / height)} : null;
@@ -255,7 +276,7 @@ function createAtelierPdfToolsApi(){
       + `<g stroke="#242426" stroke-width="1.5"><path d="${cap}z" fill="#fff"/><path d="${nib}z" fill="rgb(${rgb})"/></g></svg>`) + '")';
     return `-webkit-image-set(${image(20)} 1x, ${image(40)} 2x) 2 17, text`;
   }
-  return {penCursor, fromZotero, placeAt, indexedPlaceAt, savedPlace, sleepingPlace, COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
+  return {penCursor, fromZotero, placeAt, firstPast, visiblePages, indexedPlaceAt, savedPlace, sleepingPlace, COLOR_NAMES, COLOR_MEANINGS, STAMPS, stampById, stampIcon, TEXT_FONTS, TEXT_SIZES, TEXT_INKS, TEXT_DEFAULTS,
     textStyle, fontCss, shortcut, textColumn, isMargin, flattenOutline, colorIndex, annotationsMarkdown};
 }
 export type AtelierPdfToolsApi = ReturnType<typeof createAtelierPdfToolsApi>;

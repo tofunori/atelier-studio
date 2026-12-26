@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::{collections::VecDeque, sync::Mutex};
 
 pub(super) const INVALID: &str = "invalid PDF reader or sequence";
+pub(super) const INVALID_PATCH: &str = "invalid partial PDF annotation save";
 pub(super) const STALE: &str = "a newer PDF annotation save already arrived";
 const LIMIT: usize = 256;
 
@@ -42,6 +43,9 @@ impl PdfWrites {
             .ok_or(INVALID)?;
         if file.len() > 4096 {
             return Err(INVALID.into());
+        }
+        if order.get("partial").is_some_and(|v| !v.is_boolean()) {
+            return Err(INVALID_PATCH.into());
         }
         let last = if library {
             &self.library

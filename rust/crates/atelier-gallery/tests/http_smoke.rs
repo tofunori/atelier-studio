@@ -2106,6 +2106,44 @@ fn pdf_departure_cannot_be_undone_by_a_slower_post_from_the_same_reader() {
 }
 
 #[test]
+fn pdf_departure_can_update_just_the_pending_ids_and_reject_ambiguous_requests() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    for rel in ["zotero/ABCD1234/paper.pdf", "article.pdf"] {
+        let post = |body: &Value| http(server.port, "POST", "/pdfannot", Some(&body.to_string())).0;
+        let get = || {
+            let (status, text) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+            assert_eq!(status, 200);
+            serde_json::from_str::<Value>(&text).unwrap()["annots"].clone()
+        };
+        let first = json!({"id":"a","note":"voisin"});
+        let initial = json!({
+            "rel":rel, "pdfWriter":{"reader":"me","sequence":1},
+            "annots":[first,{"id":2,"memo":"avant"},{"id":"x"}]
+        });
+        assert_eq!(post(&initial), 200);
+        let mut packet = json!({
+            "rel":rel,"pdfWriter":{"reader":"me","sequence":3,"partial":true},
+            "annots":[{"id":2,"memo":"après"},{"id":"nouvelle"}]
+        });
+        assert_eq!(post(&packet), 400);
+        packet["known"] = json!(["2"]);
+        assert_eq!(post(&packet), 400);
+        packet["known"] = json!(["2","x","nouvelle"]);
+        packet["pdfWriter"]["partial"] = json!("true");
+        assert_eq!(post(&packet), 400);
+        assert_eq!(get(), initial["annots"]);
+        packet["pdfWriter"]["partial"] = json!(true);
+        assert_eq!(post(&packet), 200);
+        let mut delayed = initial.clone();
+        delayed["pdfWriter"]["sequence"] = json!(2);
+        assert_eq!(post(&delayed), 409);
+        assert_eq!(get(), json!([first,{"id":2,"memo":"après"},{"id":"nouvelle"}]));
+    }
+}
+
+#[test]
 fn annotation_migration_on_the_first_post_does_not_overwrite_the_confirmed_change() {
     use serde_json::{Value, json};
     let app_dir = tempfile::tempdir().unwrap();

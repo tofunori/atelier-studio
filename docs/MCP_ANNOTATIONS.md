@@ -111,6 +111,26 @@ une annotation du store absente de `annots` et de `known` est gardée. Le
 lecteur et le panneau d'annotations de l'app l'envoient ; les suppressions
 du panneau passent par `removeIds`.
 
+Chaque lecteur associe à ses envois un `pdfWriter` avec un identifiant
+`reader` et un numéro `sequence` croissant. Un même serveur refuse par HTTP
+409 un envoi plus ancien ou déjà confirmé pour cette vue. Il conserve les
+256 derniers couples vue et fichier de chaque store, jusqu'au redémarrage.
+
+Si chaque note possède un identifiant unique, le lecteur transmet seulement
+les modifications encore en attente, pour qu'un changement sur une autre
+note dans une deuxième fenêtre soit préservé. Lorsque `pdfWriter.partial`
+vaut `true`, `known` liste uniquement les identifiants à réconcilier.
+Les notes de cette liste qui manquent dans
+`annots` sont retirées. Celles qui restent gardent leur place et les
+réponses existantes. Les nouvelles notes sont ajoutées à la fin. Les autres
+annotations restent intactes.
+
+À la fermeture définitive, le lecteur recueille aussi la note personnelle en
+cours de saisie. Le départ ne publie aucune réponse au chat.
+Cet envoi de secours reste soumis au quota `keepalive` du navigateur
+(64 Kio partagés avec les autres envois en cours). Une interruption brutale
+du processus peut empêcher son exécution.
+
 ## Installation
 
 ```bash
