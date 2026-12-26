@@ -1,7 +1,8 @@
 //! La bibliothèque tenue en mémoire par un processus : une génération à la
 //! fois, relue seulement quand la base de Zotero a bougé.
 
-use crate::catalogue::{Catalogue, Piece};
+use crate::annots::{self, Dessin};
+use crate::catalogue::{Catalogue, LecturePdf, Piece};
 use crate::copie::{hacher, Copies, Erreur, Signature};
 use crate::marques::{self, Marques, Position};
 use rusqlite::Connection;
@@ -190,14 +191,37 @@ impl Biblio {
         revision(&self.etat(), &self.marques())
     }
 
+    /// Les serveurs de projet peuvent lire une pièce dans la copie déjà
+    /// validée par l'app sans garder chacun toute la bibliothèque en mémoire.
+    /// Un catalogue déjà chargé conserve son chemin normal de mise à jour.
+    fn lire_fichier<T>(&self, cle: &str, besoin: LecturePdf, lire: impl Fn(Option<&Piece>) -> T) -> Result<T, Erreur> {
+        if tenir(&self.tenue.courant).is_none() {
+            let ciblee = Signature::lire(self.copies.source())
+                .and_then(|s| self.copies.ouvrir(&s.marque()))
+                .and_then(|db| Catalogue::lire_fichier(&db, cle, besoin, &lire));
+            if let Ok(valeur) = ciblee {
+                return Ok(valeur);
+            }
+        }
+        // Copie absente, remplacée ou illisible : seule une lecture complète
+        // peut valider sa remplaçante. Même repli vers la dernière bonne copie.
+        Ok(lire(self.catalogue()?.fichier(cle)))
+    }
+
+    /// Annotations à dessiner sur la pièce, avec ou sans notice.
+    pub fn dessins(&self, cle: &str) -> Result<Vec<Dessin>, Erreur> {
+        self.lire_fichier(cle, LecturePdf::Annotations, |p| p.map(annots::dessins).unwrap_or_default())
+    }
+
     /// Où rouvrir un PDF : la page d'Atelier, ou celle de Zotero si l'on y a
     /// lu depuis. C'est la page que montre la bibliothèque.
     pub fn position(&self, rel: &str) -> Result<Option<Position>, String> {
         let ici = marques::lire_position(&self.app, rel)?;
         let zotero = marques::rel_valide(rel).and_then(|(cle, _)| {
-            let cat = self.catalogue().ok()?;
-            let p = cat.fichier(cle)?;
-            Some(Position { page: p.page?, pages: p.pages, y: 0.0, when: p.lu_le })
+            self.lire_fichier(cle, LecturePdf::Position, |piece| {
+                let p = piece?;
+                Some(Position { page: p.page?, pages: p.pages, y: 0.0, when: p.lu_le })
+            }).ok()?
         });
         Ok(match (ici, zotero) {
             (Some(a), Some(z)) if z.when > a.when => Some(z),
@@ -222,3 +246,6 @@ pub fn revision(etat: &Etat, marques: &Marques) -> String {
     let erreur = etat.erreur.as_ref().map(Erreur::code);
     format!("{:016x}", hacher(&(marque, erreur, marques.marque())))
 }
+
+#[cfg(test)]
+mod lecture_pdf;

@@ -4,7 +4,7 @@
 //! Partagé par tous les projets ; rien ne s'écrit chez Zotero.
 
 use crate::{AppState, request_allowed, zotero::biblio};
-use atelier_zotero::{annots, marques, reference, retrouver::cle_de_citation, Erreur};
+use atelier_zotero::{marques, reference, retrouver::cle_de_citation, Erreur};
 use axum::{
     Json,
     extract::{Query, State},
@@ -106,8 +106,7 @@ pub async fn annotations(Query(q): Query<Fichier>) -> Response {
     };
     let cle = cle.to_owned();
     hors_boucle("zotero-annots", move || {
-        let lues = biblio().catalogue().map(|cat| cat.fichier(&cle).map(annots::dessins).unwrap_or_default());
-        Ok(match lues {
+        Ok(match biblio().dessins(&cle) {
             Ok(liste) => json!({"annotations": liste}),
             Err(e) => json!({"annotations": [], "error": e.code()}),
         })
