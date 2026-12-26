@@ -23,6 +23,8 @@ test("native source and property lists are checked without echoing values", t =>
   for (const path of ["scripts", "mobile", "mobile-native", "docs/mobile"]) mkdirSync(join(dir, path), {recursive:true});
   copyFileSync("scripts/check-mobile-secrets.mts", join(dir, "scripts/check-mobile-secrets.mts"));
   const run = () => spawnSync(process.execPath, ["scripts/check-mobile-secrets.mts"], {cwd:dir, encoding:"utf8"});
+  assert.equal(run().status, 1);
+  for (const path of ["mobile/a.ts", "mobile-native/A.swift", "docs/mobile/a.md"]) writeFileSync(join(dir, path), "");
   assert.equal(run().status, 0);
   writeFileSync(join(dir, "mobile-native/A.swift"), 'let apiKey: String = "synthetic123"');
   writeFileSync(join(dir, "mobile-native/B.plist"), '<key>password</key><string>synthetic123</string>');

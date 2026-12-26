@@ -4,9 +4,10 @@
  * Does not scan binary assets.
  */
 import { readdirSync, readFileSync, lstatSync } from "node:fs";
-import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { basename, join, relative } from "node:path";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const ROOTS = [join(ROOT, "mobile"), join(ROOT, "mobile-native"), join(ROOT, "docs/mobile")];
 const SKIP_DIR = new Set([
   "node_modules",
@@ -45,13 +46,14 @@ function* walk(dir) {
 
 const hits = [];
 for (const root of ROOTS) {
+  let scanned = 0;
+  if (!lstatSync(root).isDirectory()) throw new Error(`Expected directory ${relative(ROOT, root)}`);
   for (const file of walk(root)) {
-    const base = file.split("/").pop();
+    const base = basename(file);
     if (SKIP_FILE.has(base)) continue;
     if (!/\.(swift|plist|entitlements|strings|xcconfig|pbxproj|yml|yaml|xml|ts|tsx|js|mjs|md|json|css|html)$/i.test(file)) continue;
     const text = readFileSync(file, "utf8");
-    // allow [redacted] and documentation of patterns without real values
-    if (file.endsWith("SECRETS_POLICY.md")) continue;
+    scanned++;
     for (const { name, re } of PATTERNS) {
       re.lastIndex = 0;
       if (re.test(text)) {
@@ -63,6 +65,8 @@ for (const root of ROOTS) {
       }
     }
   }
+  console.log(`${relative(ROOT, root)}: ${scanned} files checked`);
+  if (!scanned) hits.push({ file: relative(ROOT, root), pattern: "no-files-checked" });
 }
 
 if (hits.length) {

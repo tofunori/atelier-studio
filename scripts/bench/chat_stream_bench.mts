@@ -74,12 +74,16 @@ const origin = `http://127.0.0.1:${(server.address() as import("node:net").Addre
 // --browser webkit : moteur JSC (comme WKWebView). Pas de CDP : on mesure le
 // temps CPU cumulé de l'arbre de processus du navigateur (ps), avant/après.
 const ENGINE = args.browser === "webkit" ? "webkit" : "chromium";
-const browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch();
+const browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
+// Les rôles et la précision de ps dépendent de macOS. Sous Linux, CDP
+// fournit les durées de la page sans compter les autres navigateurs actifs.
+const processCpu = process.platform === "darwin" && (ENGINE === "webkit" || !process.env.CHROMIUM_BIN);
 function browserCpuByRole() {
   // processus du navigateur Playwright (bundle ms-playwright/<moteur>), par rôle :
   // WebContent (page + JS + layout/peinture), GPU, Networking, navigateur. Un seul
   // banc à la fois. `time` = CPU cumulé du processus (tous threads).
   const marker = ENGINE === "webkit" ? "ms-playwright/webkit" : "ms-playwright/chromium";
+  if (!processCpu) return { total: 0, byRole: {} as Record<string, number>, pids: {} };
   const rows = execFileSync("ps", ["-axo", "pid=,time=,command="], { encoding: "utf8" }).trim().split("\n");
   const toSec = (t: string) => t.split(":").reduce((acc: number, v) => acc * 60 + Number(v), 0);
   const out = { total: 0, byRole: {} as Record<string,number>, pids: {} };
@@ -169,7 +173,14 @@ if ("no-wordfade" in args) await page.addStyleTag({ content: ".msg.is-streaming 
 if ("no-caret" in args) await page.addStyleTag({ content: ".stream-caret, .stream-caret::after { animation: none !important; }" });
 if ("no-transitions" in args) await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; }" });
 try {
-  await page.locator(".sidebar").getByText(THREAD.title).first().click({ timeout: 15000 });
+  const home = page.locator(".ph-card-open").first();
+  const thread = page.locator(".sidebar").getByText(THREAD.title).first();
+  await home.or(thread).first().waitFor({ state: "visible", timeout: 15000 });
+  if (await home.isVisible()) {
+    await home.click();
+    await page.locator(".ph-screen").waitFor({ state: "hidden" });
+  }
+  await thread.click({ timeout: 15000 });
 } catch (e) {
   await page.screenshot({ path: "/tmp/chat_stream_bench_fail.png" });
   console.error("sélection du fil impossible — capture /tmp/chat_stream_bench_fail.png ; body:", (await page.evaluate(() => document.body.innerText.slice(0, 400))));
@@ -204,7 +215,7 @@ const before = await metricsOf();
 const cpuBefore = browserCpuByRole();
 // garde : un seul navigateur de banc vivant, sinon la mesure agrège un orphelin
 const browserCount = Object.values(cpuBefore.pids).filter((r) => r === "browser").length;
-if (browserCount !== 1) { console.error(`ÉCHEC — ${browserCount} instances ${ENGINE} de banc vivantes (orphelins ?) : pkill -f ms-playwright/${ENGINE}`); await browser.close(); server.close(); process.exit(2); }
+if (processCpu && browserCount !== 1) { console.error(`ÉCHEC — ${browserCount} instances ${ENGINE} de banc vivantes (orphelins ?) : pkill -f ms-playwright/${ENGINE}`); await browser.close(); server.close(); process.exit(2); }
 const countersBefore = await page.evaluate(() => ({ ...window.__bench }));
 // --trace : trace Chromium (devtools.timeline) agrégée par nom d'événement —
 // attribue le temps hors script (peinture, calques, GC, frames).
@@ -335,7 +346,7 @@ console.log(JSON.stringify({
   engine: ENGINE,
   probes: PROBES,
   // CPU du navigateur (s) : pendant les deltas seulement, puis finalisation (text+done+1,5 s)
-  cpu: {
+  cpu: !processCpu ? null : {
     streaming: { ...cpuDelta(cpuBefore, cpuAfterStream), wallSeconds: +streamWall.toFixed(1),
       pctOfWall: +((cpuAfterStream.total - cpuBefore.total) / streamWall * 100).toFixed(1),
       webcontentPctOfWall: +(((cpuAfterStream.byRole.webcontent ?? 0) - (cpuBefore.byRole.webcontent ?? 0)) / streamWall * 100).toFixed(1) },

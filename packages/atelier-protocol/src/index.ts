@@ -25,6 +25,7 @@ export {
   type ProtocolErrorMessage,
   type GetHistoryMessage,
   type HistoryMessage,
+  type HistoryCursor,
   type WireAgentEventBody,
   type WireAgentEvent,
   type EventMessage,

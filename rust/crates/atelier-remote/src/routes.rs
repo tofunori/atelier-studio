@@ -657,7 +657,11 @@ async fn get_history(
             .await.map_err(|_| ApiError::not_found("historique indisponible"))?;
         if after == 0 {
             let (events, head, epoch, id) = captured.into_snapshot();
-            (events, json!({"epoch":epoch,"sequence":head,"eventId":id}))
+            let cursor = match (epoch, id) {
+                (Some(epoch), Some(id)) if head > 0 => json!({"epoch":epoch,"sequence":head,"eventId":id}),
+                _ => Value::Null,
+            };
+            (events, cursor)
         } else {
             let replay = q.epoch.as_deref().zip(q.event_id.as_deref())
                 .filter(|(epoch, id)| !id.is_empty() && Some(*epoch) == captured.epoch())
@@ -681,7 +685,9 @@ async fn get_history(
                 if native.len() >= sliced.len() {
                     sliced = native.clone();
                     // A provider transcript may have no durable identity.
-                    cursor = history.get("historyCursor").cloned().unwrap_or(Value::Null);
+                    cursor = history.get("historyCursor")
+                        .filter(|c| c["eventId"].is_string() && c["epoch"].is_string() && c["sequence"].as_u64().is_some_and(|n| n > 0))
+                        .cloned().unwrap_or(Value::Null);
                 }
             }
         }

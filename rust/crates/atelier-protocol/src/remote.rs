@@ -133,12 +133,22 @@ pub struct HarnessEventMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct HistoryCursor {
+    pub epoch: String,
+    pub sequence: u64,
+    pub event_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct GetHistory {
     #[serde(rename = "type")]
     pub msg_type: String,
     pub thread_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_cursor: Option<HistoryCursor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -153,6 +163,8 @@ pub struct HistoryMessage {
     pub complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_cursor: Option<HistoryCursor>,
 }
 
 /// Validate required meta fields on a JSON event object.
