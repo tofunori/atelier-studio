@@ -419,10 +419,11 @@ export const AssistantText = memo(function AssistantText(p: {
     <Message id={`msg-${i}`} align="start" className="chat-message assistant-message" data-pictures="">
     <MessageContent className="msg-wrap">
       <Bubble variant="ghost" className="tw:w-full">
-      <BubbleContent className="msg chat-md tw:w-full">
+      <BubbleContent className="msg chat-md tw:w-full" data-finishing={enFinition || undefined}>
         <MdBody
           text={decorateKbCites(normalizeMathDelimiters(lisse), kbCiteSources)}
           streaming={enFinition}
+          animateWords={false}
           components={(enFinition ? MD_COMPONENTS_STREAMING : MD_COMPONENTS) as any}
           remarkPlugins={plugins.remark}
           rehypePlugins={plugins.rehype}

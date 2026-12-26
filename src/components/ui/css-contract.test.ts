@@ -187,10 +187,13 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   // son layout auto (largeur au contenu), recalculé une seule fois au done.
   it("un tableau en cours de stream a des colonnes stables", () => {
     expect(appCss).toMatch(/\.timeline-virtual-row\.is-live-stream \.chat-md table\s*\{[^}]*table-layout:\s*fixed[^}]*width:\s*100%/);
+    expect(appCss).toMatch(/\.chat-md\[data-finishing\] table,[^{}]+\{[^}]*table-layout:\s*fixed/);
   });
 
   it("la bulle en cours de stream n'est jamais en text-wrap pretty", () => {
     expect(appCss).toMatch(/\.timeline-virtual-row\.is-live-stream \.msg p\s*\{[^}]*text-wrap:\s*wrap/);
+    expect(appCss).toMatch(/\.timeline-virtual-row\.is-live-stream \.msg li,[^{}]+\{[^}]*text-wrap:\s*wrap/);
+    expect(appCss).toMatch(/\.msg\[data-finishing\] :is\(p, li\),[^{}]+\{[^}]*text-wrap:\s*wrap/);
   });
 
   it("les blocs LaTeX du chat portent la palette de l'éditeur LaTeX", () => {

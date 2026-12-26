@@ -10,7 +10,7 @@ vi.mock("../../lib/localImage", () => ({
 }));
 
 import Chat from "../Chat";
-import { ActiveTurnTail, StreamingText } from "./turns";
+import { ActiveTurnTail, AssistantText, StreamingText } from "./turns";
 import { StreamHandoffs } from "./useSmoothedStream";
 import { ThreadEventStoreContext } from "../../hooks/useThreadEvents";
 import { createThreadEventStore } from "../../lib/threadEventStore";
@@ -459,6 +459,31 @@ describe("anatomie du tour — header d'activité", () => {
       expect(row().querySelectorAll(".tg-layer")).toHaveLength(5);
       expect(row().querySelectorAll(".tg-dot")).toHaveLength(15);
     } finally { vi.useRealTimers(); }
+  });
+
+  it("garde la composition du flux jusqu'au dernier mot, sans créer des animations invisibles après le relais", () => {
+    vi.useFakeTimers();
+    const start = "Une réponse **part", text = start + "ielle** avec une dernière phrase.";
+    const handoffs = new Map([["clé", start.length]]);
+    const view = renderUi(<StreamHandoffs.Provider value={handoffs}>
+      <AssistantText event={{kind: "text", text}} index={1} pinned={false} streamKey="clé"
+        onFork={vi.fn()} onTogglePin={vi.fn()} />
+    </StreamHandoffs.Provider>);
+    try {
+      const bubble = view.container.querySelector(".chat-md")!;
+      expect(bubble.hasAttribute("data-finishing")).toBe(true);
+      expect(bubble.querySelector("strong")?.textContent).toBe("part");
+      expect(bubble.querySelector(".sw")).toBeNull();
+      expect(view.container.querySelector(".is-streaming")).toBeNull();
+      expect(view.container.querySelector(".msg-foot-hold")).not.toBeNull();
+      act(() => vi.advanceTimersByTime(2000));
+      expect(bubble.hasAttribute("data-finishing")).toBe(false);
+      expect(bubble.textContent).toBe("Une réponse partielle avec une dernière phrase.");
+      expect(view.container.querySelector(".msg-foot-hold")).toBeNull();
+      expect(handoffs.size).toBe(0);
+    } finally {
+      view.unmount(); vi.useRealTimers();
+    }
   });
 
   it("les arrivées ne rendent ni la bulle avant la frappe, ni le statut avant 800 ms de silence", () => {

@@ -659,6 +659,8 @@ export type MdBodyProps = {
   /** true pendant le tour en cours : seul le DERNIER bloc est réparé
    * (hardenPartialMarkdown) avant parsing — jamais le message final. */
   streaming: boolean;
+  /** Le relais après la fin du tour répare encore le Markdown, sans fondu. */
+  animateWords?: boolean;
   components: any;
   remarkPlugins: any[];
   rehypePlugins: any[];
@@ -670,11 +672,11 @@ export type MdBodyProps = {
  * Les blocs précédents gardent la même référence de texte d'un chunk au
  * suivant, donc MdBlock (React.memo) les saute — seule la queue re-parse.
  */
-function MarkdownBlocks({ text, streaming, components, remarkPlugins, rehypePlugins }: MdBodyProps) {
+function MarkdownBlocks({ text, streaming, animateWords = true, components, remarkPlugins, rehypePlugins }: MdBodyProps) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
   // En mouvement réduit la réponse reste en cours (Markdown à compléter)
   // mais les nœuds de fondu ne seront jamais animés.
-  const fade = streaming && !prefersReducedMotion();
+  const fade = streaming && animateWords && !prefersReducedMotion();
   // Fade par mots (plan 067) : le bloc de queue — le seul dont le texte change
   // pendant le streaming — reçoit rehypeWordFade en plus des plugins courants.
   // Mémoïsé pour garder une identité stable (MdBlock compare par référence).
