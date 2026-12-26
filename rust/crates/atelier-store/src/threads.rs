@@ -223,6 +223,15 @@ impl ThreadStore {
     pub fn get(&self, id: &str) -> Option<&Thread> {
         self.storage.records.get(id)
     }
+    pub fn load_error(&self) -> Option<&str> {
+        self.storage.load_error.as_deref()
+    }
+    /// On a read failure an empty or partial snapshot is not authoritative.
+    pub fn retry_failed_load(&mut self) {
+        if self.load_error().is_some() {
+            *self = Self::open(self.storage.path.clone());
+        }
+    }
     fn refresh(&mut self) -> io::Result<()> {
         match self.storage.refresh() {
             Ok(false) => Ok(()),
@@ -231,6 +240,9 @@ impl ThreadStore {
                 // corrupt record is rejected. Never expose two different views
                 // through get() and the cached snapshot after such an error.
                 self.snapshot.take();
+                if let Err(error) = &result {
+                    self.storage.load_error = Some(error.to_string());
+                }
                 result.map(|_| ())
             }
         }

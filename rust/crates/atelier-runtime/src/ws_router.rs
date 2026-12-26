@@ -3733,6 +3733,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_catalog_is_not_an_empty_list_or_a_deletion_acknowledgement() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("threads.json");
+        std::fs::write(&file, "[").unwrap();
+        let s = state(dir.path());
+        let list = r#"{"type":"listThreads"}"#;
+        let out = route_ws(&s, list).await;
+        let result: Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(result["type"], "error");
+        assert_eq!(result["requestType"], "listThreads");
+        assert!(result.get("threads").is_none());
+        std::fs::write(&file, r#"[{"id":"t1","title":"A"}]"#).unwrap();
+        let out = route_ws(&s, list).await;
+        let result: Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(result["threads"][0]["id"], "t1");
+    }
+
+    #[tokio::test]
     async fn catalog_write_failure_preserves_history_widgets_and_child_links() {
         let dir = tempdir().unwrap();
         let s = state(dir.path());

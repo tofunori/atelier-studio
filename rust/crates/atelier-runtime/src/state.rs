@@ -289,11 +289,19 @@ impl AppState {
     pub(crate) fn threads_epoch(&self) -> &str { &self.inner.threads_epoch }
 
     pub(crate) async fn threads_snapshot(&self) -> String {
-        let store = self.threads().lock().await;
+        let mut store = self.threads().lock().await;
+        store.retry_failed_load();
         self.threads_snapshot_locked(&store)
     }
     /// Capture and revision allocation occur under the same store lock.
     pub(crate) fn threads_snapshot_locked(&self, store: &ThreadStore) -> String {
+        if let Some(error) = store.load_error() {
+            return serde_json::json!({
+                "type": "error",
+                "requestType": "listThreads",
+                "message": format!("Catalogue des conversations illisible : {error}"),
+            }).to_string();
+        }
         serde_json::json!({"type":"threads", "threads":store.list(),
             "threadsEpoch":self.inner.threads_epoch,
             "threadsRevision":self.inner.threads_revision.fetch_add(1, Ordering::SeqCst) + 1}).to_string()
