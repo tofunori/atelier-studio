@@ -965,7 +965,7 @@ export function ChatTimeline(p: {
               />
             );
           if (e.kind === "streaming")
-            return <StreamingText key={i} text={e.text} threadId={threadId} working={workingSince != null} streamKey={item.key} />;
+            return <StreamingText key={i} text={e.text} position={item} threadId={threadId} working={workingSince != null} streamKey={item.key} />;
           if (e.kind === "text") {
             const closing = row.done;
             const isLastDone = closing != null && closing.index === lastDoneIndex;

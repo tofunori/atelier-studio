@@ -1,7 +1,7 @@
 // Typewriter du streaming : moteur pur de débit + hook React.
 // Partagé par la réponse (turns.tsx) et la pensée (ActivityBatch.tsx).
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { type LiveAnswer, useLiveAnswer } from "../../hooks/useThreadEvents";
+import { type LiveAnswer, type LivePosition, useLiveAnswer } from "../../hooks/useThreadEvents";
 import { prefersReducedMotion } from "../../lib/motion";
 
 /** Moteur pur du typewriter (2026-08-24) : révélation à DÉBIT CONSTANT
@@ -337,8 +337,9 @@ export function useSmoothedStream(text: string, working: boolean, handoffKey?: s
  * l'instantané de React. Une correction du préfixe reste immédiate. */
 export function useSmoothedAnswer(
   threadId: string | null, text: string, working: boolean, handoffKey?: string, visible = true,
+  position?: LivePosition,
 ): string {
-  const live = useLiveAnswer(threadId, text);
+  const live = useLiveAnswer(threadId, text, position);
   const { receive, limit } = useStreamClock(text, working, handoffKey, visible, live);
   const subscribe = useCallback((notify: () => void) => {
     if (!live) return () => {};

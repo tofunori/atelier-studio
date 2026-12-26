@@ -19,7 +19,7 @@ import { DoneDiffToggle } from "./turnParts";
 import { isSummarizableTool, summarizeActivity } from "./toolPresentation";
 import { fmtClock } from "../../lib/duration";
 import { renderUi, resetTestState } from "../../test/render";
-import { events, FIXED_TS } from "../../test/fixtures";
+import { events, FIXED_TS, makeMeta } from "../../test/fixtures";
 import { setWs } from "../../lib/wsBus";
 import { setLanguage, t } from "../../lib/i18n";
 import { onOpenPicture } from "../../lib/pictures";
@@ -481,6 +481,42 @@ describe("anatomie du tour — header d'activité", () => {
       expect(bubble.textContent).toBe("Une réponse partielle avec une dernière phrase.");
       expect(view.container.querySelector(".msg-foot-hold")).toBeNull();
       expect(handoffs.size).toBe(0);
+    } finally {
+      view.unmount(); vi.useRealTimers();
+    }
+  });
+
+  it("deux réponses entrelacées gardent chacune leur texte quand la dernière se termine", () => {
+    vi.useFakeTimers();
+    const reading = (turnId: string, text: string): AgentEvent => ({
+      kind: "streaming", text, meta: makeMeta({turnId, threadId: "thread-A"}), ts: FIXED_TS,
+    });
+    const ask = events.user("Compare.", FIXED_TS);
+    const rows = [ask, reading("A", "Nord"), reading("B", "Sud")];
+    const store = createThreadEventStore({"thread-A": rows});
+    const chat = () => <StrictMode><ThreadEventStoreContext.Provider value={store}>
+      <Chat {...chatProps({ events: store.getCommitted("thread-A"), workingSince: FIXED_TS })} />
+    </ThreadEventStoreContext.Provider></StrictMode>;
+    const view = renderUi(chat());
+    const texts = () => [...view.container.querySelectorAll(".msg.is-streaming")].map(el => el.textContent);
+    const settle = () => act(() => { vi.advanceTimersByTime(1000); });
+    try {
+      settle();
+      expect(texts()).toEqual(["Nord", "Sud"]);
+      const a = reading("A", "Nord 1"), b = reading("B", "Sud 2");
+      act(() => store.update({"thread-A": [ask, a, b]}));
+      expect(store.getCommitted("thread-A")).toBe(rows);
+      settle();
+      expect(texts()).toEqual(["Nord 1", "Sud 2"]);
+      const last: AgentEvent[] = [ask, a, {kind: "text", text: "Sud final", ts: FIXED_TS, meta: b.meta}];
+      act(() => store.update({"thread-A": last}));
+      // L'abonnement précédent peut survivre jusqu'au prochain rendu de la liste.
+      settle();
+      expect(texts()).toEqual(["Nord 1", "Sud 2"]);
+      view.rerender(chat());
+      settle();
+      expect(texts()).toEqual(["Nord 1"]);
+      expect(view.container.textContent).toContain("Sud final");
     } finally {
       view.unmount(); vi.useRealTimers();
     }

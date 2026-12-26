@@ -6,12 +6,36 @@ import { describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { publishStreamHandoff, StreamHandoffs, streamTickTimer, takeStreamHandoff, useSmoothedAnswer, useSmoothedStream } from "./useSmoothedStream";
-import { ThreadEventStoreContext } from "../../hooks/useThreadEvents";
+import { ThreadEventStoreContext, useLiveAnswer } from "../../hooks/useThreadEvents";
 import { createThreadEventStore } from "../../lib/threadEventStore";
 
 describe("arrivées du canal vivant", () => {
   const events = (text: string) => [{ kind: "streaming" as const, text, ts: 1 }];
   const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+
+  it("une ancienne bulle sans identifiant ne lit pas celle qui prend sa place", () => {
+    const original = events("Île")[0];
+    const store = createThreadEventStore({fil: [original]});
+    const view = renderHook(({index, event}) => useLiveAnswer("fil", event.text, {index, event}), {
+      initialProps: {index: 0, event: original},
+      wrapper: ({children}) => <ThreadEventStoreContext.Provider value={store}>{children}</ThreadEventStoreContext.Provider>,
+    });
+    const seen = vi.fn(), old = view.result.current!;
+    const unsubscribe = old.subscribe(seen);
+    try {
+      const next = events("Île de Ré")[0];
+      store.update({fil: [next]});
+      expect(old.read()).toBe("Île de Ré");
+      const mer = events("Mer")[0];
+      store.update({fil: [...events("Lac"), next, {kind: "user", text: "Précise."}, mer]});
+      expect(seen).toHaveBeenCalledExactlyOnceWith("Île de Ré");
+      expect(old.read()).toBe("Île de Ré");
+      view.rerender({index: 1, event: next});
+      expect(view.result.current!.read()).toBe("Île de Ré");
+      view.rerender({index: 3, event: mer});
+      expect(view.result.current!.read()).toBe("Mer");
+    } finally { unsubscribe(); view.unmount(); }
+  });
 
   it.each([[3, 25], [20, 1]])("à %i arrivées/s, le débit visible reste celui du moteur seul", (hz, words) => {
     vi.useFakeTimers();

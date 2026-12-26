@@ -6,7 +6,7 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useS
 import { activeTurnStatus, isQuietStatus } from "./activeTurnStatus";
 import { useStreamVisibility } from "./useStreamVisibility";
 import { useSmoothedAnswer, useSmoothedStream } from "./useSmoothedStream";
-import { useLiveAnswer, useLiveLabel } from "../../hooks/useThreadEvents";
+import { type LivePosition, useLiveAnswer, useLiveLabel } from "../../hooks/useThreadEvents";
 import { BookIcon, CheckIcon, ClockIcon, FileTextIcon, Undo2Icon } from "lucide-react";
 import type { AgentEvent, ChatFileRef } from "../../lib/ws";
 import type { ChatTurnViewModel, ToolAction } from "../../lib/chat/turnViewModel";
@@ -334,11 +334,11 @@ function useKbCiteSources(text: string) {
   return sources;
 }
 
-export function StreamingText(p: { text: string; working: boolean; streamKey?: string; threadId?: string | null }) {
+export function StreamingText(p: { text: string; working: boolean; streamKey?: string; threadId?: string | null; position?: LivePosition }) {
   // Le texte vient du canal live du store (la liste committed ne bouge pas
   // pendant le streaming) ; `p.text` sert de repli sans store.
   const {visible, observe} = useStreamVisibility();
-  const text = useSmoothedAnswer(p.threadId ?? null, p.text, p.working, p.streamKey, visible || !p.working);
+  const text = useSmoothedAnswer(p.threadId ?? null, p.text, p.working, p.streamKey, visible || !p.working, p.position);
   return <StreamingMessage text={text} working={p.working} visible={visible} observe={observe} />;
 }
 

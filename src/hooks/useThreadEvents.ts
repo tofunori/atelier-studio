@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ThreadEventStore } from "../lib/threadEventStore";
+import type { AgentEvent } from "../lib/ws";
 
 /** La timeline lit l'instantané COMMITTED : un delta de streaming qui ne fait
  * que faire grandir la dernière bulle ne la re-rend pas (voir threadEventStore). */
@@ -26,11 +27,20 @@ export type LiveAnswer = {
   subscribe: (notify: (text: string) => void) => () => void;
 };
 
-export function useLiveAnswer(threadId: string | null, fallback: string): LiveAnswer | null {
+export type LivePosition = { index: number; event: AgentEvent };
+
+export function useLiveAnswer(threadId: string | null, fallback: string, position?: LivePosition): LiveAnswer | null {
   const store = useContext(ThreadEventStoreContext);
+  const index = position?.index, event = position?.event;
   return useMemo<LiveAnswer | null>(() => {
     if (!store || threadId == null) return null;
-    const current = () => store.liveText(threadId, "streaming");
+    const current = () => {
+      // Entre la notification du store et le rendu suivant, une autre
+      // réponse peut déjà avoir pris cette place. L'événement de la
+      // liste publiée reste le même pendant les simples ajouts de texte.
+      if (index != null && store.getCommitted(threadId)[index] !== event) return null;
+      return store.liveText(threadId, "streaming", index);
+    };
     // Au remplacement par le texte final, la dernière notification arrive
     // avant le démontage. Ne jamais revenir au premier fragment du fil.
     let last = current() ?? fallback;
@@ -50,7 +60,7 @@ export function useLiveAnswer(threadId: string | null, fallback: string): LiveAn
         return stop;
       },
     };
-  }, [store, threadId, fallback]);
+  }, [store, threadId, fallback, index, event]);
 }
 
 /** Texte courant d'une bulle vivante (streaming / pensée), abonné au canal
