@@ -2106,6 +2106,60 @@ fn pdf_departure_cannot_be_undone_by_a_slower_post_from_the_same_reader() {
 }
 
 #[test]
+fn annotation_library_combines_large_and_small_stores_without_leaking_other_projects() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let local = server.root.join(".fig_thumbs/pdf_annots.json");
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let common = app_dir.path().join("pdf_annots.json");
+    let rel = "zotero/ABCD1234/test.pdf";
+    let query = format!("/pdfannot?rel={rel}");
+    let get = |url: &str| -> Value {
+        let (status, body) = http(server.port, "GET", url, None);
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()["annots"].take()
+    };
+    // Enregistrer la migration avant d'ajouter une entrée Zotero locale périmée.
+    assert_eq!(get(&query), json!([]));
+    for (a, b) in [(10, 160_000), (160_000, 10), (160_000, 160_000)] {
+        let notes = json!([{"id": "local", "memo": "a".repeat(a)}]);
+        let shared = json!([{
+            "id": 123, "rects":[[0.1,0.3,0.2,0.1]],
+            "thread":[{"id":"m1","by":"user","at":1,"text":"b".repeat(b)}]
+        }]);
+        fs::write(
+            &local,
+            json!({"article.pdf":notes,rel:[{"id":"ancien"}]}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &common,
+            serde_json::to_vec_pretty(&json!({
+                rel:shared,"article.pdf":[{"id":"autre"}],"tex-comments:a.tex":[{"id":"privé"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(get(&query), shared);
+        assert_eq!(get("/pdfannot?rel=article.pdf"), notes);
+        assert_eq!(
+            get("/pdfannot-all"),
+            json!({"article.pdf":notes,rel:shared})
+        );
+        let edit = json!({"rel":rel,"annots":[{"id":"123","memo":"corrigé"}],"known":["123"]});
+        assert_eq!(
+            http(server.port, "POST", "/pdfannot", Some(&edit.to_string())).0,
+            200
+        );
+        let changed = get("/pdfannot-all");
+        assert_eq!(changed[rel][0]["thread"], shared[0]["thread"]);
+        assert_eq!(changed[rel][0]["memo"], "corrigé");
+        assert_eq!(changed["article.pdf"], notes);
+    }
+}
+
+#[test]
 fn cached_annotations_see_external_writes_and_keep_concurrent_document_updates() {
     let app_dir = tempfile::tempdir().unwrap();
     let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
