@@ -80,6 +80,38 @@ it("une liste partie avant l'étoile ne l'éteint pas ; la suivante fait foi", a
   expect(items()[0].read).toBeFalsy();
 });
 
+it("un refus après révision restaure la dernière version serveur sans perdre l'autre geste", async () => {
+  server.serve([reference(1), reference(2)]);
+  const unchanged = items()[1];
+  const fav = markItems([items()[0]], "fav", true);
+  const star = server.last("zoteroMark");
+  const read = markItems([items()[0]], "read", true);
+  const reading = server.last("zoteroMark");
+  refreshLibrary();
+  server.serve([reference(2), reference(1, { title: "Révisé", read: true })]);
+  expect(items()[0]).toBe(unchanged);
+  server.reply("zoteroMark", { error: "disque" }, star);
+  expect(await fav).toBe(false);
+  expect(items()[1]).toMatchObject({ title: "Révisé", read: true });
+  expect(items()[1].fav).toBeFalsy();
+  server.reply("zoteroMark", { error: "disque" }, reading);
+  expect(await read).toBe(false);
+  expect(items()[1]).toEqual(reference(1, { title: "Révisé", read: true }));
+});
+
+it("réattribuer le même id à un autre article écarte la fiche précédente", async () => {
+  server.serve([reference(1)], { revision: "same" });
+  const initial = loadArticle(items()[0]);
+  server.reply("zoteroArticle", { abstract: "A" });
+  await initial;
+  refreshLibrary();
+  server.serve([reference(1, { key: "OTHER" })], { revision: "same" });
+  const other = loadArticle(items()[0]);
+  expect(server.last("zoteroArticle").key).toBe("OTHER");
+  server.reply("zoteroArticle", { abstract: "B" });
+  expect(await other).toMatchObject({ abstract: "B" });
+});
+
 it("suivre un plan revient en arrière aussi", async () => {
   const plan = { id: 5, key: "PLAN", name: "Plan", library: 1 };
   server.serve([], { collections: [plan] });
@@ -109,6 +141,43 @@ it("hors connexion et sans réponse, il le dit au lieu d'attendre", async () => 
   const search = findText("glace", 10);
   server.ws.dispatchEvent(new Event("close"));
   expect(await search).toBeNull();
+  expect(libraryState().error).toBe("offline");
+});
+
+it("la surface et une citation partagent les écouteurs jusqu'au dernier départ", async () => {
+  server.serve([reference(1)]);
+  const alias = connectLibrary(server.ws);
+  const calls = () => server.all("zoteroLibrary").length;
+  const before = calls();
+  const changed = () => window.dispatchEvent(new CustomEvent("zotero-changed"));
+  changed();
+  expect(calls()).toBe(before + 1);
+  leave();
+  leave(); // nettoyage répété
+  changed();
+  expect(calls()).toBe(before + 2);
+  server.serve([reference(2)]);
+  alias();
+  changed();
+  server.ws.dispatchEvent(new Event("open"));
+  server.ws.dispatchEvent(new Event("close"));
+  expect(calls()).toBe(before + 2);
+  expect(libraryState().error).toBeNull();
+  expect(await findText("glace", 1)).toBeNull();
+  expect(server.all("zoteroFind")).toHaveLength(0);
+});
+
+it("le départ d'une connexion temporaire rend la main à la surface", () => {
+  server.serve([reference(1)]);
+  const temp = librarySocket();
+  const quit = connectLibrary(temp.ws);
+  server.ws.dispatchEvent(new Event("close"));
+  expect(libraryState().error).toBeNull();
+  quit();
+  expect(server.all("zoteroLibrary")).toHaveLength(2);
+  temp.ws.dispatchEvent(new Event("close"));
+  expect(libraryState().error).toBeNull();
+  server.ws.dispatchEvent(new Event("close"));
   expect(libraryState().error).toBe("offline");
 });
 

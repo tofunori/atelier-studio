@@ -26,7 +26,10 @@ const PATIENCE = 15_000;
 
 let state = EMPTY;
 let socket: WebSocket | null = null;
-let served = new Map<number, LibraryItem>();
+// La version serveur ne diffère de l'écran que pendant un geste optimiste.
+// Conserver toutes les réponses brutes garderait aussi une seconde copie des
+// articles inchangés, dont keepIdentity réutilise les objets précédents.
+const originals = new Map<number, LibraryItem>();
 const marks = { fav: new Map<string, Mark>(), read: new Map<string, Mark>() };
 // Budget estimé en octets UTF-16 sérialisés, indépendant de la taille de la bibliothèque.
 const MAX_DETAILS = 64;
@@ -71,10 +74,17 @@ export function same(a: unknown, b: unknown): boolean {
 
 /** La liste neuve, où ce qui n'a pas changé garde son identité. */
 export function keepIdentity<T extends { id: number }>(before: readonly T[], next: readonly T[]): readonly T[] {
-  const known = new Map(before.map((entry) => [entry.id, entry]));
+  let known: Map<number, T> | undefined;
   let moved = before.length !== next.length;
   const kept = next.map((entry, index) => {
-    const old = known.get(entry.id);
+    let old: T | undefined = before[index];
+    if (old?.id !== entry.id && before.length) {
+      if (!known) {
+        known = new Map();
+        for (const value of before) known.set(value.id, value);
+      }
+      old = known.get(entry.id);
+    }
     const result = old && same(old, entry) ? old : entry;
     if (result !== before[index]) moved = true;
     return result;
@@ -123,14 +133,18 @@ function receiveLibrary(reply: Reply) {
     for (const [key, mark] of kind) if (mark.sent != null && latest > mark.sent) kind.delete(key);
   }
   const items: LibraryItem[] = reply.items ?? [];
-  served = new Map(items.map((item) => [item.id, item]));
-  for (const [id, entry] of details) {
-    const item = served.get(id);
-    if (!item || identityOf(item) !== entry.identity) details.delete(id);
+  originals.clear();
+  if (details.size) {
+    const expired = new Set(details.keys());
+    for (const item of items) {
+      if (expired.has(item.id) && identityOf(item) === details.get(item.id)?.identity) expired.delete(item.id);
+      if (!expired.size) break;
+    }
+    for (const id of expired) details.delete(id);
   }
   set({
     revision: reply.revision,
-    items: keepIdentity(state.items, items.map(withMarks)),
+    items: keepIdentity(state.items, marks.fav.size || marks.read.size ? items.map(withMarks) : items),
     collections: keepIdentity(state.collections, reply.collections ?? []),
     libraries: keepIdentity(state.libraries, reply.libraries ?? []),
     stale: reply.stale === true,
@@ -145,27 +159,44 @@ function onReply(event: Event) {
 }
 window.addEventListener("zotero-reply", onReply);
 
-/** Branche la bibliothèque sur l'app tant que la surface est ouverte. */
+// Surface et citation ponctuelle peuvent se chevaucher. Un seul jeu
+// d'écouteurs suit leur connexion, jusqu'au départ du dernier utilisateur.
+const connections = new Set<{ ws: WebSocket | null }>();
+function onChanged(event: Event) {
+  const revision = (event as CustomEvent<{ revision?: string } | null>).detail?.revision;
+  if (!revision || revision !== state.revision) refreshLibrary();
+}
+function onClose() {
+  window.clearTimeout(slow);
+  for (const done of [...waiting.values()]) done({ error: "offline" });
+  set({ error: "offline" });
+}
+function bindSocket(next: WebSocket | null) {
+  if (next === socket) return;
+  socket?.removeEventListener("open", refreshLibrary);
+  socket?.removeEventListener("close", onClose);
+  socket = next;
+  socket?.addEventListener("open", refreshLibrary);
+  socket?.addEventListener("close", onClose);
+}
+
 export function connectLibrary(ws: WebSocket | null): () => void {
-  socket = ws;
-  const onChanged = (event: Event) => {
-    const revision = (event as CustomEvent<{ revision?: string } | null>).detail?.revision;
-    if (!revision || revision !== state.revision) refreshLibrary();
-  };
-  const onClose = () => {
-    for (const done of [...waiting.values()]) done({ error: "offline" });
-    set({ error: "offline" });
-  };
-  const onOpen = () => refreshLibrary();
+  const connection = { ws };
+  if (!connections.size) window.addEventListener("zotero-changed", onChanged);
+  connections.add(connection);
+  bindSocket(ws);
   refreshLibrary();
-  ws?.addEventListener("open", onOpen);
-  ws?.addEventListener("close", onClose);
-  window.addEventListener("zotero-changed", onChanged);
   return () => {
-    window.clearTimeout(slow);
-    ws?.removeEventListener("open", onOpen);
-    ws?.removeEventListener("close", onClose);
-    window.removeEventListener("zotero-changed", onChanged);
+    if (!connections.delete(connection)) return;
+    const previous = [...connections].pop();
+    if (!previous) {
+      window.clearTimeout(slow);
+      window.removeEventListener("zotero-changed", onChanged);
+      bindSocket(null);
+    } else if (previous.ws !== socket) {
+      bindSocket(previous.ws);
+      refreshLibrary();
+    }
   };
 }
 
@@ -184,12 +215,17 @@ export async function loadedLibrary(ws: WebSocket | null): Promise<LibraryState>
 function withMarks(item: LibraryItem): LibraryItem {
   const fav = marks.fav.get(item.key);
   const read = marks.read.get(item.key);
-  if (!fav && !read) return item;
-  return { ...item, fav: fav ? fav.on : item.fav, read: read ? read.on : item.read };
+  const original = originals.get(item.id) ?? item;
+  if (!fav && !read) {
+    originals.delete(item.id);
+    return original;
+  }
+  originals.set(item.id, original);
+  return { ...original, fav: fav ? fav.on : original.fav, read: read ? read.on : original.read };
 }
 
 function redraw(keys: ReadonlySet<string>) {
-  set({ items: state.items.map((item) => (keys.has(item.key) ? withMarks(served.get(item.id) ?? item) : item)) });
+  set({ items: state.items.map((item) => (keys.has(item.key) ? withMarks(item) : item)) });
 }
 
 /** `false` si le serveur a refusé : l'écran est revenu comme avant. */
@@ -274,7 +310,10 @@ export async function findText(q: string, limit: number): Promise<Found | null> 
 /** Pour les essais : le module repart comme au lancement de l'app. */
 export function resetLibrary() {
   state = EMPTY;
-  socket = null;
-  served = new Map();
+  connections.clear();
+  bindSocket(null);
+  window.clearTimeout(slow);
+  window.removeEventListener("zotero-changed", onChanged);
+  originals.clear();
   for (const map of [marks.fav, marks.read, details, waiting]) map.clear();
 }

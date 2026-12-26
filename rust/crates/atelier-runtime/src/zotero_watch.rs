@@ -16,7 +16,7 @@
 //! on attend qu'il se taise, avec une attente maximale pour qu'une longue
 //! activité (indexation plein texte, synchronisation) n'empêche pas l'article
 //! d'apparaître. Atelier écrit d'un coup : son délai est court. Le callback
-//! `notify` tourne sur son propre thread ; on le relaie par un canal tokio
+//! `notify` tourne sur son propre thread ; on le relaie par deux signaux tokio
 //! pour ne jamais bloquer le runtime.
 
 use crate::state::AppState;
@@ -25,8 +25,9 @@ use atelier_zotero::{marques, Biblio};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -85,16 +86,37 @@ fn source_de(event: &Event) -> Option<Source> {
     })
 }
 
-/// Taille et date de chaque fichier (absent = `None`). `stat` voit les
-/// écritures faites par un descripteur resté ouvert, contrairement à FSEvents.
-type Releve = Vec<Option<(SystemTime, u64)>>;
+// Un seul réveil en attente par source. Même pendant la copie de la base
+// on ne garde ni les événements sans rapport, ni leurs chemins.
+#[derive(Default)]
+struct Signaux {
+    zotero: Notify,
+    atelier: Notify,
+}
 
-fn releve(dir: &Path, noms: &[&str]) -> Releve {
-    let un = |nom: &&str| {
-        let meta = std::fs::metadata(dir.join(nom)).ok()?;
-        Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()))
-    };
-    noms.iter().map(un).collect()
+impl Signaux {
+    fn noter(&self, event: &Event) {
+        match source_de(event) {
+            Some(Source::Zotero) => self.zotero.notify_one(),
+            Some(Source::Atelier) => self.atelier.notify_one(),
+            None => {}
+        }
+    }
+}
+
+/// Une seule opération de métadonnées par chemin, aucun fichier ouvert.
+/// Un remplacement atomique peut conserver la taille et la date.
+type Releve = Result<(SystemTime, u64, u64), std::io::ErrorKind>;
+
+fn releve<const N: usize>(dir: &Path, noms: &[&str; N]) -> [Releve; N] {
+    noms.map(|nom| {
+        let meta = std::fs::metadata(dir.join(nom)).map_err(|e| e.kind())?;
+        #[cfg(unix)]
+        let numero = std::os::unix::fs::MetadataExt::ino(&meta);
+        #[cfg(not(unix))]
+        let numero = 0;
+        Ok((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), numero))
+    })
 }
 
 /// Une suite d'écritures : on relit quand elle se tait, ou à bout d'attente.
@@ -135,14 +157,15 @@ pub fn spawn_zotero_watcher_with(state: AppState, dir: PathBuf, config: WatchCon
 /// départ, puis après chaque changement.
 fn guetter(state: AppState, fixe: Option<PathBuf>, config: WatchConfig, relue: impl Fn(&Biblio) + Send + 'static) -> JoinHandle<()> {
     let app = state.app_dir().to_path_buf();
-    let (tx, mut rx) = mpsc::unbounded_channel::<notify::Result<Event>>();
+    let signaux = Arc::new(Signaux::default());
     let ou_est_zotero = {
         let app = app.clone();
         move || fixe.clone().unwrap_or_else(|| atelier_integrations::Integrations::load_from(&app).zotero_dir())
     };
     let brancher = {
         let app = app.clone();
-        move |dir: &Path| config.fs_events.then(|| evenements([dir, &app], tx.clone())).flatten()
+        let signaux = signaux.clone();
+        move |dir: &Path| config.fs_events.then(|| evenements([dir, &app], signaux.clone())).flatten()
     };
     let relever = {
         let app = app.clone();
@@ -166,11 +189,8 @@ fn guetter(state: AppState, fixe: Option<PathBuf>, config: WatchConfig, relue: i
         loop {
             let echeance = [zotero.echeance(), atelier.echeance()].into_iter().flatten().min();
             tokio::select! {
-                Some(event) = rx.recv() => match event.ok().as_ref().and_then(source_de) {
-                    Some(Source::Zotero) => zotero.noter(),
-                    Some(Source::Atelier) => atelier.noter(),
-                    None => {}
-                },
+                _ = signaux.zotero.notified() => zotero.noter(),
+                _ = signaux.atelier.notified() => atelier.noter(),
                 _ = poll.tick() => {
                     let vus = relever(&dir);
                     if vus.0 != releves.0 {
@@ -224,9 +244,11 @@ async fn sleep_until_opt(deadline: Option<Instant>) {
     }
 }
 
-fn evenements(dossiers: [&Path; 2], tx: mpsc::UnboundedSender<notify::Result<Event>>) -> Option<RecommendedWatcher> {
-    let cree = notify::recommended_watcher(move |event| {
-        let _ = tx.send(event);
+fn evenements(dossiers: [&Path; 2], signaux: Arc<Signaux>) -> Option<RecommendedWatcher> {
+    let cree = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        if let Ok(event) = event {
+            signaux.noter(&event);
+        }
     });
     let mut watcher = cree.map_err(|e| eprintln!("Zotero: guetteur sans événements ({e}), relevé seul")).ok()?;
     for dossier in dossiers {
@@ -266,6 +288,51 @@ mod tests {
             poll_every: StdDuration::from_millis(50),
             fs_events,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn une_rafale_ne_retient_qu_un_signal_par_source() {
+        let signaux = Signaux::default();
+        let creation = |nom: &str| Event::new(EventKind::Create(notify::event::CreateKind::File))
+            .add_path(PathBuf::from(nom));
+        let base = creation("zotero.sqlite-wal");
+        let marque = creation(marques::FAVORIS);
+        for _ in 0..10_000 {
+            signaux.noter(&base);
+            signaux.noter(&marque);
+        }
+        for signal in [&signaux.zotero, &signaux.atelier] {
+            timeout(StdDuration::from_millis(1), signal.notified()).await.unwrap();
+            assert!(timeout(StdDuration::from_millis(1), signal.notified()).await.is_err());
+        }
+    }
+
+    #[test]
+    fn une_base_vide_se_distingue_d_un_chemin_inaccessible() {
+        let dossier = tempdir().unwrap();
+        let base = dossier.path().join(BASE[0]);
+        let absent = releve(dossier.path(), &BASE);
+        fs::write(&base, []).unwrap();
+        let vide = releve(dossier.path(), &BASE);
+        assert_ne!(absent, vide);
+        assert_eq!(vide[0].unwrap().1, 0);
+        let inaccessible = releve(&base, &BASE);
+        assert!(inaccessible[0].is_err());
+        assert_eq!(inaccessible, releve(&base, &BASE));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detecte_un_remplacement_de_meme_taille_et_meme_date() {
+        let dossier = tempdir().unwrap();
+        let base = dossier.path().join(BASE[0]);
+        let remplacement = dossier.path().join("autre");
+        fs::write(&base, b"123").unwrap();
+        let avant = releve(dossier.path(), &BASE);
+        fs::write(&remplacement, b"456").unwrap();
+        fs::File::options().write(true).open(&remplacement).unwrap().set_modified(avant[0].unwrap().0).unwrap();
+        fs::rename(remplacement, base).unwrap();
+        assert_ne!(avant, releve(dossier.path(), &BASE));
     }
 
     async fn recv_zotero_changed(

@@ -65,7 +65,13 @@ impl From<io::Error> for Erreur {
 /// Taille, date et numéro d'un fichier : change dès qu'il est réécrit.
 /// Absent ou vide : `None` (un journal vide ne dit rien).
 pub fn empreinte(chemin: &Path) -> Option<(u64, u128, u64)> {
-    let meta = fs::metadata(chemin).ok().filter(|m| m.is_file() && m.len() > 0)?;
+    empreinte_fichier(fs::metadata(chemin).ok()?)
+}
+
+fn empreinte_fichier(meta: fs::Metadata) -> Option<(u64, u128, u64)> {
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
     let date = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
     #[cfg(unix)]
     let numero = std::os::unix::fs::MetadataExt::ino(&meta);
@@ -93,16 +99,18 @@ pub struct Signature([Option<(u64, u128, u64)>; 3]);
 
 impl Signature {
     pub fn lire(source: &Path) -> Result<Self, Erreur> {
-        let base = empreinte(source);
-        if base.is_none() {
-            // Un fichier vide n'est pas une base ; un fichier absent non plus.
-            return Err(if source.is_file() {
-                Erreur::Illisible("base vide".into())
-            } else {
-                Erreur::Introuvable
-            });
-        }
-        Ok(Self([base, empreinte(&voisin(source, "-wal")), empreinte(&voisin(source, "-journal"))]))
+        let lire = |chemin: &Path| match fs::metadata(chemin) {
+            Ok(meta) if meta.is_file() => Ok(empreinte_fichier(meta)),
+            Ok(_) => Err(Erreur::Illisible("fichier Zotero attendu".into())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        };
+        let base = match fs::metadata(source) {
+            Ok(meta) => empreinte_fichier(meta).ok_or_else(|| Erreur::Illisible("base vide ou inaccessible".into()))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Erreur::Introuvable),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self([Some(base), lire(&voisin(source, "-wal"))?, lire(&voisin(source, "-journal"))?]))
     }
 
     /// La source vient-elle de bouger ? Une écriture qui suit de trop près

@@ -6,7 +6,7 @@ use crate::biblio::Biblio;
 use crate::catalogue::{Catalogue, Piece};
 use crate::copie::{empreinte, hacher};
 use crate::mots::plier;
-use crate::nettoie::nettoyer;
+use crate::nettoie::nettoyer_cache;
 use atelier_pdf::tool::{self, Output, Source};
 use fs2::FileExt;
 use rusqlite::{params, Connection, OpenFlags};
@@ -15,7 +15,7 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,9 @@ pub const TEXTES: &str = "zotero-texte";
 /// À changer dès que le texte indexé change de forme : tout se refait.
 const FORME: i64 = 1;
 const LOT: usize = 16;
+// Après chaque PDF, valider le lot dès que les textes occupent 4 Mio.
+// Un document plus grand reste indexé en entier, quel que soit son poids.
+const OCTETS_PAR_LOT: usize = 4 * 1024 * 1024;
 /// Un PDF qui ne finit pas de se lire ne retient pas les autres.
 const PATIENCE: Duration = Duration::from_secs(90);
 
@@ -71,13 +74,22 @@ fn texte_de_pdfium(app: &Path, cle: &str) -> PathBuf {
 }
 
 /// Le texte indexé d'un PDF, tel qu'il a été extrait.
-pub fn texte(biblio: &Biblio, cle: &str, origine: Origine) -> Option<String> {
-    let chemin = match origine {
+fn source_texte(biblio: &Biblio, cle: &str, origine: Origine) -> Option<PathBuf> {
+    Some(match origine {
         Origine::Zotero => cache_de_zotero(biblio, cle),
         Origine::Pdf => texte_de_pdfium(biblio.app(), cle),
         Origine::Aucune => return None,
-    };
-    Some(String::from_utf8_lossy(&fs::read(chemin).ok()?).into_owned())
+    })
+}
+
+pub(crate) fn taille_texte(biblio: &Biblio, cle: &str, origine: Origine) -> Option<u64> {
+    fs::metadata(source_texte(biblio, cle, origine)?).ok().map(|m| m.len())
+}
+
+/// Le texte indexé d'un PDF, sans copie supplémentaire s'il est déjà en UTF-8.
+pub fn texte(biblio: &Biblio, cle: &str, origine: Origine) -> Option<String> {
+    let octets = fs::read(source_texte(biblio, cle, origine)?).ok()?;
+    Some(String::from_utf8(octets).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// PDFium est-il là ? Sans lui, inutile de lancer l'outil PDF par PDF.
@@ -139,15 +151,25 @@ impl Index {
         let db = Connection::open_with_flags(chemin, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
         db.busy_timeout(Duration::from_secs(2)).ok()?;
         db.execute_batch("PRAGMA query_only = ON").ok()?;
-        let origines = etats(&db).ok()?.into_iter().map(|(cle, (_, _, origine))| (cle, origine)).collect();
-        (forme(&db) == Some(FORME)).then_some(Self { db, origines })
+        if forme(&db).ok()? != FORME {
+            return None;
+        }
+        let origines = {
+            let mut requete = db.prepare("SELECT cle, origine FROM pieces").ok()?;
+            let lignes = requete.query_map([], |r| Ok((r.get(0)?, Origine::lire(&r.get::<_, String>(1)?)))).ok()?;
+            lignes.collect::<rusqlite::Result<_>>().ok()?
+        };
+        Some(Self { db, origines })
     }
 
     /// PDF qui répondent, le meilleur d'abord.
     pub fn chercher(&self, fts: &str) -> rusqlite::Result<Vec<(String, Origine)>> {
         let mut requete = self.db.prepare("SELECT p.cle FROM mots JOIN pieces p ON p.id = mots.rowid WHERE mots MATCH ? ORDER BY rank")?;
         let lignes = requete.query_map([fts], |r| r.get::<_, String>(0))?;
-        lignes.map(|cle| cle.map(|c| (c.clone(), self.origine(&c)))).collect()
+        lignes.map(|cle| cle.map(|c| {
+            let origine = self.origine(&c);
+            (c, origine)
+        })).collect()
     }
 
     pub fn origine(&self, cle: &str) -> Origine {
@@ -169,8 +191,8 @@ pub fn avancement_nul(cat: &Catalogue) -> Avancement {
     Avancement { done: 0, total: pdfs(cat).len() }
 }
 
-fn forme(db: &Connection) -> Option<i64> {
-    db.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()
+fn forme(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("PRAGMA user_version", [], |r| r.get(0))
 }
 
 fn etats(db: &Connection) -> rusqlite::Result<HashMap<String, (i64, String, Origine)>> {
@@ -183,10 +205,9 @@ fn ouvrir_pour_ecrire(chemin: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(chemin)?;
     db.busy_timeout(Duration::from_secs(10))?;
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-    if forme(&db) != Some(FORME) {
+    if forme(&db)? != FORME {
         db.execute_batch(&format!("BEGIN; DROP TABLE IF EXISTS mots; DROP TABLE IF EXISTS pieces; {TABLES} PRAGMA user_version = {FORME}; COMMIT;"))?;
     }
-    etats(&db)?;
     Ok(db)
 }
 
@@ -219,6 +240,11 @@ pub fn mettre_a_jour(biblio: &Biblio, continuer: impl Fn() -> bool) -> Result<Bi
     // L'index se refait toujours : abîmé, on repart de rien.
     let passer = |db: Connection| remplir(biblio, &cat, db, &continuer);
     let bilan = ouvrir_pour_ecrire(&chemin).and_then(passer).or_else(|e| {
+        // Une erreur d'accès, un verrou ou un disque plein n'indiquent
+        // pas une corruption. Conserver le dernier index lisible.
+        if !matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)) {
+            return Err(e);
+        }
         eprintln!("[zotero] index du texte refait : {e}");
         effacer(&chemin);
         ouvrir_pour_ecrire(&chemin).and_then(passer)
@@ -245,42 +271,48 @@ fn remplir(biblio: &Biblio, cat: &Catalogue, mut db: Connection, continuer: &imp
     let parties: Vec<(&String, i64)> = connues.iter().filter(|(cle, _)| !voulues.contains_key(cle.as_str())).map(|(cle, e)| (cle, e.0)).collect();
     if !parties.is_empty() {
         let t = db.transaction()?;
-        for (cle, id) in &parties {
+        for (_, id) in &parties {
             t.execute("DELETE FROM mots WHERE rowid = ?", [id])?;
             t.execute("DELETE FROM pieces WHERE id = ?", [id])?;
-            let _ = fs::remove_file(texte_de_pdfium(biblio.app(), cle));
         }
         t.commit()?;
+        for (cle, _) in &parties {
+            let _ = fs::remove_file(texte_de_pdfium(biblio.app(), cle));
+        }
         bilan.retires = parties.len();
     }
 
     // Les derniers ajouts d'abord : ce sont eux qu'on cherche.
     let mut vues = HashSet::new();
     let ordre = cat.notices.iter().flat_map(|n| n.pdfs()).filter(|p| vues.insert(p.cle.as_str()));
-    let mut a_lire = ordre.filter_map(|p| {
+    let a_lire = ordre.filter_map(|p| {
         let (marque, par_pdfium, pdf) = marque(biblio, p, outil);
         let connue = connues.get(&p.cle);
         connue.is_none_or(|c| c.1 != marque).then(|| (p, connue.map(|c| c.0), marque, par_pdfium, pdf))
     });
-    loop {
-        let lot: Vec<_> = a_lire.by_ref().take(LOT).collect();
-        if lot.is_empty() || !continuer() {
+    let mut a_lire = a_lire.peekable();
+    while a_lire.peek().is_some() {
+        if !continuer() {
             break;
         }
         // Les textes se lisent avant d'ouvrir la transaction.
-        let lus: Vec<(Origine, String)> = lot
-            .iter()
-            .map(|(p, _, _, par_pdfium, pdf)| {
-                let tire = *par_pdfium && extraire(biblio.app(), &p.cle, pdf).unwrap_or(false);
-                let origine = if tire { Origine::Pdf } else { Origine::Zotero };
-                match texte(biblio, &p.cle, origine) {
-                    Some(brut) if !brut.trim().is_empty() => (origine, plier(&nettoyer(&brut))),
-                    _ => (Origine::Aucune, String::new()),
-                }
-            })
-            .collect();
+        let mut lot = Vec::with_capacity(LOT);
+        let mut octets = 0;
+        for (p, ancien, marque, par_pdfium, pdf) in a_lire.by_ref().take(LOT) {
+            let tire = par_pdfium && extraire(biblio.app(), &p.cle, &pdf).unwrap_or(false);
+            let origine = if tire { Origine::Pdf } else { Origine::Zotero };
+            let (origine, corps) = match texte(biblio, &p.cle, origine) {
+                Some(brut) if !brut.trim().is_empty() => (origine, plier(&nettoyer_cache(brut))),
+                _ => (Origine::Aucune, String::new()),
+            };
+            octets += corps.capacity();
+            lot.push((p, ancien, marque, origine, corps));
+            if octets >= OCTETS_PAR_LOT {
+                break;
+            }
+        }
         let t = db.transaction()?;
-        for ((p, ancien, marque, ..), (origine, corps)) in lot.iter().zip(&lus) {
+        for (p, ancien, marque, origine, corps) in &lot {
             if let Some(id) = ancien {
                 t.execute("DELETE FROM mots WHERE rowid = ?", [id])?;
                 t.execute("DELETE FROM pieces WHERE id = ?", [id])?;
@@ -303,22 +335,32 @@ const REPRISE: Duration = Duration::from_secs(1);
 
 /// Le fil de fond : un seul passage à la fois, jamais deux d'avance.
 pub struct Fond {
-    reveil: mpsc::Sender<Biblio>,
+    reveil: mpsc::SyncSender<()>,
+    attente: Arc<Mutex<Option<Biblio>>>,
 }
 
 impl Fond {
     pub fn lancer() -> Self {
-        let (reveil, attente) = mpsc::channel::<Biblio>();
+        let (reveil, signaux) = mpsc::sync_channel(1);
+        let attente = Arc::new(Mutex::new(None::<Biblio>));
+        let prochaine = attente.clone();
         let tourner = move || {
-            while let Ok(mut biblio) = attente.recv() {
+            while signaux.recv().is_ok() {
+                let prendre = || prochaine.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let Some(mut biblio) = prendre() else { continue };
                 loop {
-                    while let Ok(plus_recente) = attente.try_recv() {
-                        biblio = plus_recente;
-                    }
                     match mettre_a_jour(&biblio, || true) {
                         // Celui qui tient l'index peut s'arrêter en route (l'outil
                         // de l'agent a son temps compté) : on finit après lui.
-                        Ok(bilan) if bilan.occupe => thread::sleep(REPRISE),
+                        Ok(bilan) if bilan.occupe => match signaux.recv_timeout(REPRISE) {
+                            Ok(()) => {
+                                if let Some(nouvelle) = prendre() {
+                                    biblio = nouvelle;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        },
                         Ok(_) => break,
                         Err(e) => {
                             eprintln!("[zotero] texte des PDF non indexé : {e}");
@@ -331,10 +373,13 @@ impl Fond {
         if let Err(e) = thread::Builder::new().name("zotero-texte".into()).spawn(tourner) {
             eprintln!("[zotero] texte des PDF non indexé : {e}");
         }
-        Self { reveil }
+        Self { reveil, attente }
     }
 
     pub fn reveiller(&self, biblio: &Biblio) {
-        let _ = self.reveil.send(biblio.clone());
+        // Seul le dernier réglage est utile pendant une indexation lente.
+        // Ne pas empiler une copie de chaque bibliothèque à chaque notification.
+        *self.attente.lock().unwrap_or_else(|e| e.into_inner()) = Some(biblio.clone());
+        let _ = self.reveil.try_send(());
     }
 }

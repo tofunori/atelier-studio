@@ -102,6 +102,16 @@ describe("arrivée de la bibliothèque", () => {
     expect(shown()).toHaveLength(4);
   });
 
+  it("sans sélection la fiche vise la première référence entièrement visible", () => {
+    open();
+    // La première ligne commence à 8 px. Son haut vient de sortir du cadre.
+    list().scrollTop = 9;
+    fireEvent.click(screen.getByRole("button", { name: s().info }));
+    expect(chosen()).toEqual([2]);
+    expect(server.last("zoteroArticle").key).toBe(ITEMS[1].key);
+    fireEvent.click(screen.getByLabelText(s().closeInfo));
+  });
+
   it("5 000 références : quelques dizaines de rangées montées, et toutes comptées", () => {
     open(Array.from({ length: 5000 }, (_, i) => reference(i + 1)));
     expect(shown().length).toBeLessThan(60);

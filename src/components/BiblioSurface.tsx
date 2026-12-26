@@ -133,7 +133,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   }
 
   const toggleInfo = () => {
-    const first = item ? null : view.itemRows.find(({ key }) => key === list.current?.first());
+    const first = item ? null : list.current?.first();
     if (first) picked.change(only(first));
     setInfoOpen(!info);
   };
