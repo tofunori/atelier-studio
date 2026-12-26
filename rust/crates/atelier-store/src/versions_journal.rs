@@ -965,8 +965,13 @@ impl JournalFiles {
         }
         let backup = self.backup();
         let tmp = durable::tmp_path(&backup);
-        let copied = fs::hard_link(&main, &tmp).or_else(|_| fs::copy(&main, &tmp).map(drop));
-        if let Err(error) = copied.and_then(|()| fs::rename(&tmp, &backup)) {
+        if let Err(e) = fs::hard_link(&main, &tmp) {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Err(e.to_string());
+            }
+            durable::copy_new(&main, &tmp).map_err(|e| e.to_string())?;
+        }
+        if let Err(error) = fs::rename(&tmp, &backup) {
             let _ = fs::remove_file(&tmp);
             return Err(error.to_string());
         }

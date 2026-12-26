@@ -416,7 +416,10 @@ pub fn atomic_write_regenerable(path: &Path, data: &[u8]) -> Result<(), CoreErro
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let tmp = durable::tmp_path(path);
-    fs::write(&tmp, data).inspect_err(|_| {
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = std::io::Write::write_all(&mut file, data);
+    drop(file);
+    result.inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;
     fs::rename(&tmp, path).inspect_err(|_| {
@@ -536,9 +539,7 @@ pub fn ensure_orig_backup(path: &Path) -> Result<(), CoreError> {
         return Ok(());
     }
     let tmp = durable::tmp_path(path);
-    fs::copy(path, &tmp).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
+    durable::copy_new(path, &tmp)?;
     match fs::hard_link(&tmp, &bak) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

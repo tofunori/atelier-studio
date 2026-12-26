@@ -193,6 +193,50 @@ pub fn write_durable(path: &Path, data: &[u8]) -> io::Result<()> {
     replace_durable(path, data, || true).map(drop)
 }
 
+/// Réglages et connexions. Le nouveau fichier est privé dès sa création,
+/// y compris quand il remplace un fichier dont les droits étaient trop larges.
+pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(not(unix))]
+    let permissions = permissions_of(path);
+    write_durable_as(path, data, permissions, || true).map(drop)
+}
+
+/// Copie de secours dans un nom encore libre. Un échec de création ne
+/// donne jamais le droit de tronquer ou de retirer la cible existante.
+pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
+    let mut from = File::open(source)?;
+    let permissions = from.metadata()?.permissions();
+    let mut to = create_exclusive(target, true)?;
+    let copy = (|| {
+        io::copy(&mut from, &mut to)?;
+        to.set_permissions(permissions)?;
+        to.sync_all()
+    })();
+    drop(to);
+    if copy.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    copy
+}
+
+fn create_exclusive(path: &Path, restricted: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if restricted {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = restricted;
+    options.open(path)
+}
+
 /// [`write_durable`] d'un fichier que d'autres programmes écrivent aussi.
 /// `unchanged` est demandé une fois `data` sur le disque, juste avant le
 /// rename : le fsync prend des millisecondes, assez pour qu'un agent écrive sa
@@ -217,8 +261,8 @@ fn write_durable_as(
     let parent = parent_dir(path);
     fs::create_dir_all(parent)?;
     let tmp = tmp_path(path);
+    let mut file = create_exclusive(&tmp, permissions.is_some())?;
     let written = (|| {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         if let Some(permissions) = permissions {
             file.set_permissions(permissions)?;
         }
@@ -586,6 +630,33 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn un_nom_de_copie_occupe_reste_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("texte");
+        let target = dir.path().join(".autre.tmp");
+        fs::write(&source, "brouillon").unwrap();
+        fs::write(&target, "tiers").unwrap();
+        assert_eq!(copy_new(&source, &target).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(target).unwrap(), b"tiers");
+        let fresh = dir.path().join("copie");
+        copy_new(&source, &fresh).unwrap();
+        assert_eq!(fs::read(fresh).unwrap(), b"brouillon");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn les_parametres_prives_restent_reserves_au_compte() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        fs::write(&config, b"{}").unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&config, b"nouveau").unwrap();
+        assert_eq!(fs::metadata(&config).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(config).unwrap(), b"nouveau");
     }
 
     #[test]

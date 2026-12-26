@@ -360,19 +360,7 @@ pub fn write_claude_mcp_config(
         }
     });
     let data = serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    atelier_store::durable::write_private(&path, &data).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -400,7 +388,11 @@ pub fn cleanup_orphan_mcp_configs(app_dir: &Path, live_thread_ids: &[String]) {
     for entry in rd.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.ends_with(".json") && !live.contains(name.as_ref()) {
+        // Seuls les fichiers réguliers dont le nom correspond exactement
+        // à celui que write_claude_mcp_config produit nous appartiennent.
+        let ours = name.strip_suffix(".json").is_some_and(|s|
+            s.len() == 32 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        if ours && !live.contains(name.as_ref()) && entry.file_type().is_ok_and(|ty| ty.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -896,6 +888,29 @@ pub fn should_launch_mcp(provider: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_configuration_et_le_menage_laissent_les_fichiers_etrangers_intacts() {
+        let app = tempfile::tempdir().unwrap();
+        let base = app.path();
+        let launch = AtelierMcpLaunch {
+            command: "atelier".into(), server_name: "test".into(), env: HashMap::new(), linked: false,
+        };
+        let live = write_claude_mcp_config(base, "vivant", &launch).unwrap();
+        let orphan = write_claude_mcp_config(base, "ancien", &launch).unwrap();
+        let extra = live.with_file_name("autre.json");
+        let temporary = live.with_extension("tmp");
+        for path in [&extra, &temporary] {
+            std::fs::write(path, b"tiers").unwrap();
+        }
+        write_claude_mcp_config(base, "vivant", &launch).unwrap();
+        cleanup_orphan_mcp_configs(base, &["vivant".to_owned()]);
+        assert!(live.exists());
+        assert!(!orphan.exists());
+        for path in [&extra, &temporary] {
+            assert_eq!(std::fs::read(path).unwrap(), b"tiers");
+        }
+    }
 
     #[test]
     fn les_images_jointes_ne_comptent_pas_dans_la_borne_du_texte() {
