@@ -530,8 +530,13 @@ impl ApiChatProvider {
                         emetteur.emit(ev);
                     }
                 }
-                for ev in reponse.recevoir(b"\n\n") {
+                // Complete the final physical line, without inventing a blank
+                // event separator. An unfinished object at EOF is a disconnect.
+                for ev in reponse.recevoir(b"\n") {
                     emetteur.emit(ev);
+                }
+                if reponse.flux.unfinished() {
+                    reponse.arret = None;
                 }
                 Ok::<(), Refus>(())
             };

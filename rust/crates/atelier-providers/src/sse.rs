@@ -42,6 +42,10 @@ pub(crate) struct JsonEvents {
 }
 
 impl JsonEvents {
+    pub(crate) fn unfinished(&self) -> bool {
+        !self.pending.is_empty() || !self.rest.is_empty()
+    }
+
     pub(crate) fn receive(&mut self, bytes: &[u8]) -> Vec<Result<Option<serde_json::Value>, ()>> {
         self.rest.extend_from_slice(bytes);
         let Some(end) = self.rest.iter().rposition(|&b| b == b'\n') else { return Vec::new() };
