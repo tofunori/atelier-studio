@@ -315,3 +315,20 @@ it("livre une rafale identifiée en un seul lot, puis flushe avant le terminal",
   expect(batch).toHaveBeenCalledTimes(2);
   expect(batch.mock.calls[1][1][0].text).toBe("fin");
 });
+
+it("confie au typewriter un gros paquet en un seul rendu, sans perdre la suite", () => {
+  const frames: (() => void)[] = [];
+  const batches: unknown[][] = [];
+  const store = createStreamCoalescer(vi.fn(), cb => frames.push(cb), vi.fn(),
+    () => 0, (_, batch) => batches.push(batch), false);
+  const delta = { kind: "delta", text: "é🌵".repeat(250) };
+  const thought = { kind: "thinking_delta", text: "suite" };
+  store.push("a", delta);
+  store.push("a", thought);
+  frames.shift()!();
+  expect(batches).toEqual([[delta, thought]]);
+  expect(frames).toHaveLength(0);
+  store.push("a", delta);
+  store.flush("a");
+  expect(batches[1]).toEqual([delta]);
+});

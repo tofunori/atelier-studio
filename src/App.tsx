@@ -32,8 +32,8 @@ import {
 } from "./lib/ws";
 import { wsSend } from "./lib/wsBus";
 import { failureText, isStoppedTerminal, isTurnEnd, needsLogin, type TurnEnd } from "./lib/chat/turnEnd";
-import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory, reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale, withoutLiveRows } from "./lib/harnessEvents";
-import { rebuildReplayQuotePastes } from "./lib/replayQuotes";
+import { reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale, withoutLiveRows } from "./lib/harnessEvents";
+import { applyAgentTranscript, applyThreadHistory } from "./lib/historyReceiver";
 import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
 import { atelierTabIdentity, externalTabRef, stableTabId, workspaceTabId } from "./lib/workspaceLayout";
@@ -149,7 +149,7 @@ import { providerName } from "./lib/providerName";
 import { OPEN_SETTINGS, openSettingsAt } from "./lib/openSettings";
 import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
 import { pushEvidencePins, requestEvidencePins } from "./lib/evidencePins";
-import { selectEvictableThreads } from "./lib/threadEviction";
+import { useThreadEviction } from "./hooks/useThreadEviction";
 import { openFileRef } from "./components/chat/md";
 import { openPath, openUrl as openOutside } from "@tauri-apps/plugin-opener";
 import type { PaletteContext } from "./lib/palette";
@@ -376,6 +376,7 @@ export default function App() {
         const next = reduceHarnessEvents(cur, batch);
         return next === cur ? prev : { ...prev, [id]: next };
       }),
+      false, // useSmoothedStream cadence déjà le texte affiché
     );
   }
   const streamCoalescer = streamCoalescerRef.current;
@@ -409,12 +410,9 @@ export default function App() {
   // Chats raccourcis dont la jauge vient encore d'une réponse retirée.
   const staleUsage = useRef(new Set<string>());
   // Éviction mémoire (perf, session ouverte plusieurs jours, cf. lib/threadEviction) :
-  // `mruThreadsRef` retient les 3 derniers fils actifs (nouveau inclus) —
-  // simple ref, jamais un state, pour ne provoquer aucun rendu de plus.
   // `evictedThreadsRef` retient les fils dont `events[id]` a été vidé : leur
   // prochaine activation contourne la garde `!events[threadId]?.length` des
   // envois getHistory (rejeu complet et sans danger via mergeHarnessHistory).
-  const mruThreadsRef = useRef<string[]>([]);
   const evictedThreadsRef = useRef<Set<string>>(new Set());
   // révision serveur du dernier agentHistory appliqué par fil
   // d'agent — évite de rematérialiser un transcript inchangé (voir handler)
@@ -2066,48 +2064,9 @@ export default function App() {
           msg.threadId,
           typeof msg.requestId === "string" ? msg.requestId : undefined,
         );
-        // A response with an explicit id that no longer belongs to this
-        // socket/navigation generation is stale. Applying its snapshot would
-        // erase live durable text that arrived after the replacement request;
-        // silently discard that response and wait for the current read.
-        if (typeof msg.requestId === "string" && requestBaselineKeys === undefined) return;
-        const baseline = historySnapshotRefs.current.get(msg.threadId);
-        if (baseline && baseline.epoch === msg.historyEpoch && typeof msg.historyRevision === "number" && msg.historyRevision < baseline.revision) return;
-        const previousCursor = historyCursorsRef.current.get(msg.threadId);
-        const incomingEpoch = typeof msg.historyCursor?.epoch === "string" ? msg.historyCursor.epoch : null;
-        const epochChanged = Boolean(previousCursor && incomingEpoch && previousCursor.epoch && previousCursor.epoch !== incomingEpoch);
-        const snapshotHead = typeof msg.historyHeadSequence === "number" ? msg.historyHeadSequence : 0;
-        if (msg.historyMode === "snapshot" && msg.historyCursor === null) {
-          // Native provider history can contain events absent from the Atelier
-          // journal. A journal cursor retained from an earlier read would
-          // make the next request replay only the journal and silently lose
-          // those native events; force the next read to take the full native
-          // snapshot again.
-          historyCursorsRef.current.delete(msg.threadId);
-        } else if (msg.historyCursor && typeof msg.historyCursor.epoch === "string" &&
-            typeof msg.historyCursor.sequence === "number") {
-          historyCursorsRef.current.set(msg.threadId, {
-            epoch: msg.historyCursor.epoch,
-            sequence: msg.historyCursor.sequence,
-            ...(typeof msg.historyCursor.eventId === "string" ? { eventId: msg.historyCursor.eventId } : {}),
-          });
-        }
+        if (!applyThreadHistory(msg, requestBaselineKeys, historySnapshotRefs.current, historyCursorsRef.current, setEvents)) return;
         setAppBanner((banner) => banner?.requestType === "getHistory" && banner.threadId === msg.threadId &&
           (recoveredHistory || typeof msg.requestId !== "string") ? null : banner);
-        // replay = live : l'historique est rejoué à travers le MÊME reducer que
-        // les événements live ; sur un fil déjà peuplé, seuls les événements
-        // identifiés (meta.eventId) manquants fusionnent, par sequence, sans
-        // jamais écraser la session vivante (history legacy sans meta : no-op)
-        setEvents((prev) => {
-          const cur = prev[msg.threadId] ?? [];
-          // citations rejouées depuis une session native : re-découpées en
-          // pastilles (même bulle qu'en direct) avant la fusion
-          const replayed = rebuildReplayQuotePastes((msg.events ?? []) as AgentEvent[]);
-          const next = msg.historyMode === "snapshot"
-            ? replaceHarnessHistory(cur, replayed, snapshotHead, epochChanged, requestBaselineKeys)
-            : mergeHarnessHistory(cur, replayed);
-          return next === cur ? prev : { ...prev, [msg.threadId]: next };
-        });
         // Une @mention partie juste avant une coupure : l'historique la porte,
         // ou elle n'est jamais arrivée et revient au champ.
         for (const [requestId, mention] of [...pendingAgentMentions.current]) {
@@ -2140,33 +2099,7 @@ export default function App() {
         greetThread(ws.current, msg.threadId);
       }
       if (msg.type === "agentHistory" && typeof msg.agentThreadId === "string") {
-        // Les rollouts natifs ne portent pas tous la meta durable des events
-        // harnais : le transcript reçu REMPLACE le fil de l'agent dès qu'il a
-        // changé. Le serveur révise le contenu, y compris un résultat d'outil
-        // remplaçant son état en cours, sans changer le nombre d'événements.
-        // Ne jamais re-sérialiser le transcript complet dans WebKit :
-        // avec un enfant figé « working », l'ancien double JSON.stringify du
-        // transcript complet toutes les 2,5 s gonflait le WebContent WKWebView
-        // de dizaines de Mo/min (mesure 2026-08-31, banc bench_realapp).
-        const incoming = (msg.events ?? []) as AgentEvent[];
-        const lastMeta = incoming.length
-          ? (incoming[incoming.length - 1] as { meta?: { sequence?: number; eventId?: string } }).meta
-          : undefined;
-        const fp = typeof msg.revision === "string" ? msg.revision
-          : `${incoming.length}:${lastMeta?.sequence ?? "-"}:${lastMeta?.eventId ?? "-"}`;
-        // Inchangé → ne PAS appeler setEvents du tout : un updater en
-        // bail-out (retour de prev) reste empilé dans la file du hook avec sa
-        // closure (le transcript entier) tant qu'aucun render ne la vide —
-        // sur une page au repos, cette file grossissait sans fin (banc
-        // 2026-08-31 : ~230 Mo/min avec un transcript de 4 Mo poussé toutes
-        // les 2,5 s, plat une fois le setEvents évité).
-        const known = agentHistoryFps.current.get(msg.agentThreadId);
-        const hasEvents = Object.prototype.hasOwnProperty.call(eventsRef.current, msg.agentThreadId);
-        if (known !== fp || !hasEvents) {
-          agentHistoryFps.current.set(msg.agentThreadId, fp);
-          const next = materializeHarnessHistory(incoming);
-          setEvents((prev) => ({ ...prev, [msg.agentThreadId]: next }));
-        }
+        applyAgentTranscript(msg, agentHistoryFps.current, eventStore);
       }
       if (msg.type === "annotation" && msg.text !== lastInjected.current) setAnnotation(msg.text);
       if (msg.type === "revertNeedsConfirm") {
@@ -2701,70 +2634,10 @@ export default function App() {
     });
   }, [activeId, activeProject]);
 
-  // Éviction des fils inactifs (perf, session ouverte plusieurs jours) : à
-  // chaque changement de fil actif, les fils SANS tour en cours (`workingSince`
-  // à null), hors nouveau actif, hors MRU (3 derniers visités) et hors agent
-  // ouvert dans le panneau Atelier, perdent leur `events[id]` — libéré de la
-  // RAM, rechargé par getHistory + rejeu à la prochaine visite (cf. commentaire
-  // ci-dessus et lib/threadEviction.ts). L'agent ouvert (openedAgentRef) est
-  // un sous-fil qui n'est ni activeId ni forcément dans la MRU ni "running" :
-  // sans cette garde il était évincé au premier changement de fil actif, et
-  // aucun chemin getHistory ne le rechargeait, laissant le panneau vide en
-  // permanence (revue finale lot 2 2026-08-28). Purement déclenché par le
-  // changement de fil actif : `events`, `workingSince` et l'agent ouvert sont
-  // lus via leurs refs (tenues à jour à chaque rendu), jamais en dépendance,
-  // pour ne pas réévaluer l'éviction à chaque delta.
-  const runThreadEviction = useCallback(() => {
-    const running = new Set(
-      Object.entries(workingSinceRef.current)
-        .filter(([, since]) => since != null)
-        .map(([id]) => id),
-    );
-    const toEvict = selectEvictableThreads({
-      events: eventsRef.current,
-      activeId: activeIdRef.current,
-      mru: mruThreadsRef.current,
-      running,
-      openedAgentThreadId: openedAgentRef.current?.threadId ?? null,
-    });
-    if (!toEvict.length) return;
-    // flush avant suppression : annule tout rAF de coalescing en attente pour
-    // ces fils, sinon une frame déjà programmée pourrait repeupler
-    // `events[id]` juste après sa suppression — les deltas déjà appliqués
-    // sont ensuite supprimés avec le reste (pas "préservés").
-    for (const id of toEvict) streamCoalescer.flush(id);
-    for (const id of toEvict) evictedThreadsRef.current.add(id);
-    // Eviction drops the materialized history, so its cursor is no longer
-    // usable: the next selection must request an authoritative snapshot.
-    for (const id of toEvict) historyCursorsRef.current.delete(id);
-    // l'empreinte agentHistory doit suivre l'éviction : sans ça un fil
-    // d'agent évincé serait vu « inchangé » et ne se repeuplerait jamais
-    for (const id of toEvict) agentHistoryFps.current.delete(id);
-    setEvents((prev) => {
-      const next = { ...prev };
-      for (const id of toEvict) delete next[id];
-      return next;
-    });
-  }, []);
-  useEffect(() => {
-    if (!activeId) return;
-    const mru = mruThreadsRef.current;
-    if (mru[0] !== activeId) {
-      mruThreadsRef.current = [activeId, ...mru.filter((id) => id !== activeId)].slice(0, 3);
-    }
-    runThreadEviction();
-  }, [activeId, runThreadEviction]);
-  // Au repos, l'éviction ne tournait qu'au changement de fil actif : un fil
-  // peuplé en arrière-plan par le WS (tour autonome, sous-agent, automation)
-  // ne sortait jamais de `events` tant qu'on ne changeait pas de fil. Un
-  // passage périodique libère aussi les blobs appsnap orphelins.
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      runThreadEviction();
-      sweepAppSnapPreviewUrls();
-    }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [runThreadEviction, sweepAppSnapPreviewUrls]);
+  useThreadEviction({
+    activeId, workingSinceRef, eventStore, activeIdRef, openedAgentRef, streamCoalescer,
+    evictedThreadsRef, historyCursorsRef, agentHistoryFps, sweepAppSnapPreviewUrls,
+  });
 
   // Preuves (tâche 7) : re-demander les épingles à chaque changement de
   // projet actif — sans ça le store garde le projet précédent (ou reste
