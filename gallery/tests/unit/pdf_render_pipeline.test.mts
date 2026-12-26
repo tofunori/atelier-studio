@@ -180,8 +180,10 @@ test("un lecteur caché libère ses images après une minute et repeint au retou
   const slot = { canvas: {}, want: true };
   const document = { hidden: true, addEventListener() {} };
   let timer, paints = 0;
+  const idle: boolean[] = [];
   const update = vm.runInNewContext(source + "\nreaderVisibility", {
     document, _slots: [slot], _reserve: 0,
+    textCache: { setIdle(value: boolean) { idle.push(value); } },
     setTimeout(fn, delay) { assert.equal(delay, 60000); timer = fn; return 1; },
     clearTimeout(id) { if (id === 1) timer = undefined; },
     pdfRenderScheduler: { cancel() {} }, cancelRender() {},
@@ -195,10 +197,12 @@ test("un lecteur caché libère ses images après une minute et repeint au retou
   document.hidden = true;
   update();
   timer();
+  assert.deepEqual(idle, [true]);
   assert.equal(slot.canvas, null);
   assert.equal(slot.want, false);
   document.hidden = false;
   update();
   update();
   assert.equal(paints, 1);
+  assert.deepEqual(idle, [true, false]);
 });

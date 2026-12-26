@@ -13,7 +13,10 @@ function createAtelierPdfFindApi(){
   type Match = {start: number; from: number; end: number; to: number};
   /** L'écart avant une lettre ; CUT : un tiret, puis la ligne finit. */
   const NONE = 0, BLANK = 1, HYPHEN = 2, CUT = 3, LINE = 4;
-  type Index = {text: string; piece: Uint16Array; at: Uint16Array; gap: Uint8Array};
+  // Garder les deux unités UTF-16 des symboles mathématiques hors du BMP.
+  const PAIR = 8;
+  type Positions = Uint16Array | Uint32Array;
+  type Index = {text: string; piece: Positions; at: Positions; gap: Uint8Array};
 
   const OTHERS: Record<string, string> = {"œ": "oe", "æ": "ae", "ß": "ss", "ø": "o", "ł": "l", "đ": "d", "ı": "i", "’": "'", "‘": "'", "“": '"', "”": '"', "«": '"', "»": '"'};
   const HYPHENS = /[-\u00ad\u2010-\u2015\u2212]/, BLANKS = /[\s\u200b]/;
@@ -25,30 +28,51 @@ function createAtelierPdfFindApi(){
     if (plain === undefined) {
       const small = char.toLowerCase();
       plain = LOOSE.test(char) ? "" : OTHERS[small] || small.normalize("NFKD").replace(/[\p{M}\p{C}]/gu, "").toLowerCase();
-      known.set(char, plain);
+      if (known.size < 4096) known.set(char, plain);
     }
     return plain;
   }
   /** `joint(n)` : l'écart entre le morceau `n` et celui d'avant. */
   function createIndex(pieces: string[], joint: (piece: number) => number = () => NONE): Index {
     const text: string[] = [], piece: number[] = [], at: number[] = [], gaps: number[] = [];
-    let gap = BLANK;
+    let gap = BLANK, long = false;
     pieces.forEach((words, index) => {
+      if (words.length > 65536) long = true;
       const before = index ? joint(index) : NONE;
       if (before === LINE) gap = gap === HYPHEN ? CUT : gap || BLANK;
       else gap ||= before;
       for (let offset = 0; offset < words.length; offset++) {
-        const code = words.codePointAt(offset)!, char = String.fromCodePoint(code);
+        const code = words.codePointAt(offset)!;
+        // Le corps latin courant : aucune normalisation, regexp ou allocation
+        // de tableau intermédiaire par lettre.
+        if (code === 32) { gap ||= BLANK; continue; }
+        if (code === 45) { gap = HYPHEN; continue; }
+        if (code > 32 && code < 127) {
+          text.push(code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : words[offset]);
+          piece.push(index); at.push(offset); gaps.push(gap);
+          gap = NONE;
+          continue;
+        }
+        const char = String.fromCodePoint(code);
         if (BLANKS.test(char)) gap ||= BLANK;
         else if (HYPHENS.test(char)) gap = HYPHEN;
-        else for (const letter of fold(char).split("")) {
-          text.push(letter); piece.push(index); at.push(offset); gaps.push(gap);
-          gap = NONE;
+        else {
+          const plain = fold(char);
+          for (let i = 0; i < plain.length; i++) {
+            text.push(plain[i]); piece.push(index); at.push(offset);
+            gaps.push(char.length === 2 ? gap | PAIR : gap);
+            gap = NONE;
+          }
         }
         offset += char.length - 1;
       }
     });
-    return {text: text.join(""), piece: Uint16Array.from(piece), at: Uint16Array.from(at), gap: Uint8Array.from(gaps)};
+    return {
+      text: text.join(""),
+      piece: pieces.length > 65536 ? Uint32Array.from(piece) : Uint16Array.from(piece),
+      at: long ? Uint32Array.from(at) : Uint16Array.from(at),
+      gap: Uint8Array.from(gaps),
+    };
   }
 
   /** L'écart entre deux morceaux qui se suivent sur la page. */
@@ -67,10 +91,10 @@ function createAtelierPdfFindApi(){
     return index;
   }
 
-  function matches(index: Index, query: string): Match[] {
-    const asked = createIndex([query]), length = asked.text.length, found: Match[] = [];
+  function locate(index: Index, asked: Index): Match[] {
+    const length = asked.text.length, found: Match[] = [];
     const fits = (letter: number, place: number) => {
-      const want = asked.gap[letter], printed = index.gap[place];
+      const want = asked.gap[letter] & ~PAIR, printed = index.gap[place] & ~PAIR;
       if (want === BLANK) return printed !== NONE || index.piece[place] !== index.piece[place - 1];
       return want === HYPHEN ? printed >= HYPHEN : printed === NONE || printed === CUT;
     };
@@ -80,12 +104,23 @@ function createAtelierPdfFindApi(){
       while (letter < length && fits(letter, place + letter)) letter++;
       if (letter < length) continue;
       const last = place + length - 1;
-      found.push({start: index.piece[place], from: index.at[place], end: index.piece[last], to: index.at[last] + 1});
+      found.push({start: index.piece[place], from: index.at[place], end: index.piece[last], to: index.at[last] + (index.gap[last] & PAIR ? 2 : 1)});
       place = last;
     }
     return found;
   }
-  return {createIndex, matches, inPage: (items: Item[], query: string) => matches(ofPage(items), query)};
+  /** Une seule normalisation de la requête pour toutes les pages. */
+  function compile(query: string){
+    const asked = createIndex([query]);
+    return {
+      matches: (index: Index) => locate(index, asked),
+      inPage: (items: Item[]) => locate(ofPage(items), asked),
+    };
+  }
+  return {createIndex, compile,
+    matches: (index: Index, query: string) => compile(query).matches(index),
+    inPage: (items: Item[], query: string) => compile(query).inPage(items)};
+
 }
 export type AtelierPdfFindApi = ReturnType<typeof createAtelierPdfFindApi>;
 export type PdfMatch = ReturnType<AtelierPdfFindApi["matches"]>[number];

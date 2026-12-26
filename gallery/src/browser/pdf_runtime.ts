@@ -58,11 +58,45 @@ function createAtelierPdfRuntimeApi(){
     const page = (n) => memo(pages, n, async () => {
       const proxy = await pdf.getPage(n); resolvedPages.set(n, proxy); return proxy;
     });
-    const text = (n) => memo(texts, n, async () => {
-      const proxy = await page(n);
-      return makeText(await proxy.getTextContent(), proxy);
-    });
+    // Ne pas confondre les opérations en cours et le texte réutilisable.
+    // Le texte est de loin le plus lourd (géométrie, chaînes et index de
+    // recherche). Garder les pages récentes, sans limiter la lecture du PDF.
+    const ready = new Map<number, number>();
+    let bytes = 0, idle = false;
+    const budget = () => idle ? 1024 * 1024 : 24 * 1024 * 1024;
+    function trim(){
+      while (ready.size > (idle ? 6 : 768) || bytes > budget()) {
+        const oldest = ready.keys().next().value;
+        bytes -= ready.get(oldest);
+        ready.delete(oldest);
+        texts.delete(oldest);
+      }
+    }
+    const text = (n) => {
+      const weight = ready.get(n);
+      if (weight !== undefined) {
+        ready.delete(n);
+        ready.set(n, weight);
+      }
+      return memo(texts, n, async () => {
+        const proxy = await page(n);
+        const content = await proxy.getTextContent();
+        const value = makeText(content, proxy);
+        // Estimation par bloc, caractères UTF-16 et tableaux de recherche.
+        let size = 512;
+        for (const item of content?.items || []) size += 256 + 8 * (item?.str?.length || 0);
+        if (size > budget()) {
+          texts.delete(n);
+        } else {
+          ready.set(n, size);
+          bytes += size;
+          trim();
+        }
+        return value;
+      });
+    };
     return {page, text, peekPage:(n) => resolvedPages.get(n),
+      setIdle(value: boolean){ idle = value; trim(); },
       drain:() => Promise.allSettled([...pages.values(), ...texts.values()])};
   }
 

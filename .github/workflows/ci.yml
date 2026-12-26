@@ -57,6 +57,8 @@ jobs:
         run: npm run test:frontend
       - name: Gallery unit tests
         run: npm run test:gallery:unit
+      - name: PDF search and retained memory on a long document
+        run: node --expose-gc scripts/bench/pdf_search_bench.mts --check
       - name: Gallery server compatibility
         run: npm run test:gallery:diff
       - name: Knowledge base parity

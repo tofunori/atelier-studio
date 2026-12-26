@@ -165,3 +165,19 @@ test("a 600-page book is searched in a few seconds, in slices", async () => {
   assert.ok(performance.now() - since < 12_000, `${Math.round(performance.now() - since)} ms`);
   assert.ok(longest < 200, `tranche la plus longue : ${Math.round(longest)} ms`);
 });
+
+test("un passage approchant ne supplante jamais une phrase exacte même bien plus loin", async () => {
+  const quote = "Spring snow melt feeds the river above the station every year";
+  const almost = ["Spring snow melt feeds the river above the large station every year"];
+  const pages = Array.from({length:40}, () => ["albedo and radiation"]);
+  pages[19] = almost;
+  pages[0] = [quote];
+  const book = article(...pages);
+  const found = await book.find(quote, 20);
+  assert.deepEqual([found.kind, found.page], ["exact", 1]);
+  assert.equal(new Set(book.read).size, book.read.length);
+  pages[0] = almost;
+  pages[20] = almost;
+  const other = await article(...pages).find(quote, 20);
+  assert.deepEqual([other.kind, other.page], ["near", 20]);
+});

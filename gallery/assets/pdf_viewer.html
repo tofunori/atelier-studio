@@ -912,6 +912,7 @@ async function main(){
       idleTimer = setTimeout(() => {
         if (!document.hidden) return;
         sleeping = true;
+        textCache.setIdle(true);
         clearTimeout(_reserve);
         for (const slot of _slots) {
           slot.want = false;
@@ -922,6 +923,7 @@ async function main(){
       }, 60_000);
     } else if (sleeping) {
       sleeping = false;
+      textCache.setIdle(false);
       if (_slots.length) void sharpen();
     }
   }
@@ -3070,7 +3072,16 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
   const isOpen = () => bar.style.display === "flex";
   const column = document.getElementById("readBody");
   const sheetOf = (page        ) => page ? pdfPageOf(page) : column;
-  const inOrder = () => [...hits.keys()].sort((a, b) => a - b).flatMap(page => hits.get(page));
+  let total = 0, rank = 0;
+  const orderedPages = () => [...hits.keys()].sort((a, b) => a - b);
+  // Chaque page du parcours est publiée une seule fois. Le rang change
+  // encore quand on revient au début du livre après la dernière page.
+  function record(page        , found       ){
+    if (!found.length) return;
+    hits.set(page, found);
+    total += found.length;
+    if (current && page < current.page) rank += found.length;
+  }
 
   function paint(page        ){
     const sheet = sheetOf(page), found = hits.get(page);
@@ -3079,24 +3090,21 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     if (!found?.length || page && !sheet?.querySelector(".textLayer")) return;
     const marks = document.createElement("div");
     marks.className = "find-marks";
-    marks.append(...found.flatMap(hit => hit.boxes().map(box => {
+    for (const hit of found) for (const box of hit.boxes()) {
       const mark = document.createElement("div");
       mark.className = hit === current ? "find-hit find-cur" : "find-hit";
       ["left", "top", "width", "height"].forEach((side, index) => { mark.style.setProperty(side, box[index] * 100 + "%"); });
-      return mark;
-    })));
+      marks.append(mark);
+    }
     sheet.append(marks);
   }
   function clear(){
     run++; clearTimeout(timer); timer = 0;
     document.querySelectorAll(".find-marks").forEach(marks => marks.remove());
-    hits = new Map(); current = null; cnt.textContent = "";
+    hits = new Map(); current = null; total = rank = 0; cnt.textContent = "";
     next.disabled = prev.disabled = true;
   }
   function count(loading = false){
-    let total = 0, before = 0;
-    for (const [page, found] of hits) { total += found.length; if (current && page < current.page) before += found.length; }
-    const rank = current ? before + hits.get(current.page).indexOf(current) + 1 : 0;
     // on compte encore : le nombre monte, sans points qui le feraient sauter à la fin
     cnt.textContent = rank ? rank + "/" + total : loading ? "…" : "aucun";
     counting = loading;
@@ -3115,6 +3123,8 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
   function show(hit     ){
     const before = current;
     current = hit;
+    rank = hits.get(hit.page).indexOf(hit) + 1;
+    for (const [page, found] of hits) if (page < hit.page) rank += found.length;
     if (before && before.page !== hit.page) paint(before.page);
     paint(hit.page);
     const place = onScreen(hit);
@@ -3126,24 +3136,32 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     else pdfScroller().scrollBy({top: place.top - innerHeight / 3, behavior: pdfScrollBehavior()});
   }
   function step(way        ){
-    const all = inOrder();
-    if (!all.length) return;
+    if (!total) return;
     origin = null;
-    show(all[(all.indexOf(current) + way + all.length) % all.length]);
+    const same = current && hits.get(current.page);
+    let target = same?.[same.indexOf(current) + way];
+    if (!target) {
+      const pages = orderedPages();
+      const from = current ? pages.indexOf(current.page) : way > 0 ? -1 : 0;
+      const page = pages[(from + way + pages.length) % pages.length];
+      target = hits.get(page).at(way > 0 ? 0 : -1);
+    }
+    show(target);
     count(counting);
   }
   /** Les blocs de la colonne de lecture : leurs textes mis bout à bout. */
   function searchColumn(query        ){
+    const request = window.AtelierPdfFind.compile(query);
     const found = [...column.querySelectorAll             ("[data-block]:not(figure)")].flatMap(block => {
       const walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), texts         = [];
       while (walk.nextNode()) texts.push(walk.currentNode        );
-      return window.AtelierPdfFind.matches(window.AtelierPdfFind.createIndex(texts.map(text => text.data)), query).map((match)      => ({page: 0, boxes: () => {
+      return request.matches(window.AtelierPdfFind.createIndex(texts.map(text => text.data))).map((match)      => ({page: 0, boxes: () => {
         const range = document.createRange(), base = column.getBoundingClientRect();
         range.setStart(texts[match.start], match.from); range.setEnd(texts[match.end], match.to);
         return [...range.getClientRects()].map(rect => [(rect.left - base.left) / base.width, (rect.top - base.top) / base.height, rect.width / base.width, rect.height / base.height]);
       }}));
     });
-    hits.set(0, found);
+    record(0, found);
     const first = found.find(hit => onScreen(hit)?.top >= readingEdge()) || found[0];
     if (first) show(first);
     count();
@@ -3158,18 +3176,20 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     const from = origin || {page: 1, y: 0};
     count(true);
     try {
+      const request = window.AtelierPdfFind.compile(query);
       const complete = await window.__pdfTextSearch.scan(from.page, printed => {
         const {n: page, items, viewport} = printed;
-        const matches = window.AtelierPdfFind.inPage(items, query);
+        const matches = request.inPage(items);
+        if (!matches.length) return;
         // relus à chaque dessin : la police exacte arrive avec la page peinte
-        hits.set(page, matches.map((match)      => ({page, boxes: () => window.AtelierPdfPage.passageBoxes(printed, match)})));
+        record(page, matches.map((match)      => ({page, boxes: () => window.AtelierPdfPage.passageBoxes(printed, match)})));
         // le premier résultat est celui d'après l'endroit où l'on lit
         const after = page === from.page ? matches.findIndex(match => window.AtelierPdfPage.baseOf(viewport, items[match.start]) >= from.y) : 0;
         if (!current && hits.get(page)[after]) show(hits.get(page)[after]); else paint(page);
         count(true);
       }, () => mine !== run);
       if (!complete || mine !== run) return;
-      const first = current || inOrder()[0];
+      const first = current || hits.get(orderedPages()[0])?.[0];
       if (!current && first) show(first);
       count();
     } catch (error) {
@@ -3194,7 +3214,7 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     if (byKeys) button.focus(); else (document.activeElement                      )?.blur();
   }
   button.onclick = e => { if (isOpen()) close(); else open(e.detail === 0); };
-  input.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 80); };
+  input.oninput = () => { clear(); timer = setTimeout(search, 80); };
   input.onkeydown = (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();

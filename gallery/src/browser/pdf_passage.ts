@@ -23,10 +23,19 @@ function createAtelierPdfPassageApi(){
     return {joined:joined, ranges:ranges};
   }
   function createIndex(texts){
-    var flat: Flat | null = null;
-    return {normal:buildPart(texts, false), compact:buildPart(texts, true),
-      /** Lettres et séparateurs du texte, pour les passages cités (à la demande : Cmd+F n'en a pas besoin). */
-      flat: function(){ return flat || (flat = buildFlat(texts)); }};
+    // Chercher un passage n'utilise jamais les deux chaînes de la recherche
+    // simple. Ne les construire que pour les lecteurs qui les demandent.
+    let normal: ReturnType<typeof buildPart>, compact: ReturnType<typeof buildPart>, flat: Flat;
+    return {
+      get normal(){ return normal ??= buildPart(texts, false); },
+      get compact(){ return compact ??= buildPart(texts, true); },
+      flat(keep = true){
+        if (flat) return flat;
+        const result = buildFlat(texts);
+        if (keep) flat = result;
+        return result;
+      },
+    };
   }
   // Binary bounds keep a common single-letter search linear in its matches,
   // instead of scanning every PDF span again for each occurrence.
@@ -230,44 +239,59 @@ function createAtelierPdfPassageApi(){
   /** Meilleur extrait dont les mots suivent ceux de la citation, dans l'ordre,
    *  avec tous ses nombres. `next` : le haut de la page suivante. */
   function nearIn(quote: Quote, page: Flat, next: Flat | null, loose: boolean): (Near & {over: number}) | null {
-    var Q = quote.words, own = wordsOf(page), P = next ? own.concat(wordsOf(next).slice(0, Q.length + 40)) : own;
-    var n = Q.length, m = P.length, least = loose ? 0.2 : 0.65;
-    if (n < (loose ? 1 : 4) || !m) return null;
+    var Q = quote.words, n = Q.length;
+    if (n < (loose ? 1 : 4)) return null;
+    // Toutes les graphies d'un nombre ont les mêmes chiffres. Sans eux
+    // inutile de construire les mots. numbersKept valide ensuite les bornes,
+    // les milliers et les décimales sur le seul passage candidat.
+    if (!loose && quote.numbers.some(([form]) => {
+      const digits = form.replaceAll(".", "");
+      return !page.flat.includes(digits) && !next?.flat.includes(digits);
+    })) return null;
+    var own = wordsOf(page), P = next ? own.concat(wordsOf(next).slice(0, Q.length + 40)) : own;
+    var m = P.length, least = loose ? 0.2 : 0.65;
+    if (!m) return null;
     // presque aucun de ses mots dans la page : inutile d'aligner
     var known = 0;
     for (var i = 0; i < n; i++) if (page.has!.has(Q[i].text) || (next && next.has!.has(Q[i].text)) || page.flat.indexOf(Q[i].text) >= 0) known += quote.weights[i];
     if (known < least * quote.total) return null;
-    var width = m + 1, score = new Float32Array((n + 1) * width), sum = new Float32Array((n + 1) * width), open = new Int32Array((n + 1) * width).fill(-1);
-    var head = new Int32Array((n + 1) * width), ends: Array<{score: number; at: number; i: number; j: number}> = [];
+    // Un alignement ne lit au plus que les deux lignes précédentes.
+    // Les fins candidates gardent leurs coordonnées avant de réutiliser la ligne.
+    var width = m + 1, score = new Float32Array(3 * width), sum = new Float32Array(3 * width), open = new Int32Array(3 * width).fill(-1);
+    var head = new Int32Array(3 * width), ends: Array<{score: number; start: number; first: number; i: number; j: number}> = [];
     for (i = 1; i <= n; i++) {
+      const row = (i % 3) * width, prev = ((i + 2) % 3) * width, older = ((i + 1) % 3) * width;
       var word = Q[i - 1].text, weight = quote.weights[i - 1];
       for (var j = 1; j <= m; j++) {
-        var at = i * width + j, found = -1, gain = 0, long = 1, text = P[j - 1].text;
-        if (text === word) { found = at - width - 1; gain = weight; }
+        var at = row + j, found = -1, gain = 0, long = 1, text = P[j - 1].text;
+        if (text === word) { found = prev + j - 1; gain = weight; }
         // mot coupé en deux morceaux, dans la page ou dans la citation
-        else if (j > 1 && text.length < word.length && P[j - 2].text + text === word) { found = at - width - 2; gain = weight; long = 2; }
-        else if (i > 1 && word.length < text.length && Q[i - 2].text + word === text) { found = at - 2 * width - 1; gain = weight + quote.weights[i - 2]; }
-        var up = score[at - width] - 0.25, left = score[at - 1] - 0.1, diagonal = found >= 0 ? score[found] + gain : 0;
+        else if (j > 1 && text.length < word.length && P[j - 2].text + text === word) { found = prev + j - 2; gain = weight; long = 2; }
+        else if (i > 1 && word.length < text.length && Q[i - 2].text + word === text) { found = older + j - 1; gain = weight + quote.weights[i - 2]; }
+        var up = score[prev + j] - 0.25, left = score[at - 1] - 0.1, diagonal = found >= 0 ? score[found] + gain : 0;
         if (found >= 0 && diagonal >= up && diagonal >= left) {
           var fresh = open[found] < 0;
           score[at] = diagonal; sum[at] = (fresh ? 0 : sum[found]) + gain;
           open[at] = fresh ? j - long : open[found]; head[at] = fresh ? i - 1 : head[found];
           // assez de mots communs, et pas éparpillés dans la page
-          if (sum[at] >= least * quote.total && (loose || diagonal >= 0.5 * quote.total)) ends.push({score:diagonal, at:at, i:i, j:j});
+          if (sum[at] >= least * quote.total && (loose || diagonal >= 0.5 * quote.total)) ends.push({score:diagonal, start:open[at], first:head[at], i:i, j:j});
         } else if (up > 0 || left > 0) {
-          var source = up >= left ? at - width : at - 1;
+          var source = up >= left ? prev + j : at - 1;
           score[at] = Math.max(up, left); sum[at] = sum[source]; open[at] = open[source]; head[at] = head[source];
+        } else {
+          score[at] = sum[at] = head[at] = 0;
+          open[at] = -1;
         }
       }
     }
     ends.sort(function(x, y){ return y.score - x.score; });
     var refused: Span[] = [];
     for (var end of ends) {
-      var a = open[end.at], b = end.j - 1;
+      var a = end.start, b = end.j - 1;
       // l'extrait écarté pour un nombre ne revient pas, amputé, par une autre fin
       if (a >= own.length || refused.some(function(span){ return a <= span.b && b >= span.a; })) continue;
       // un nombre peut être dans le début ou la fin que l'alignement a laissés
-      var before = head[end.at] ? head[end.at] + 2 : 0, after = end.i < n ? n - end.i + 2 : 0;
+      var before = end.first ? end.first + 2 : 0, after = end.i < n ? n - end.i + 2 : 0;
       if (!loose && !numbersKept(quote, page, next, own, P, Math.max(0, a - before), Math.min(m - 1, b + after))) {
         refused.push({a:a, b:b});
         if (refused.length > 20) break;
@@ -315,7 +339,11 @@ function createAtelierPdfPassageApi(){
       if (page < 1 || page > count) return [];
       var known = kept.get(page);
       if (!known) {
-        known = ((await search.index(page)) || []).filter(Boolean).map(function(index){ return index!.flat(); });
+        const indexes = await search.index(page);
+        if (gone()) return [];
+        // Une page parcourue ne doit pas garder une table de plusieurs
+        // nombres par lettre jusqu'à la fermeture du document.
+        known = (indexes || []).filter(Boolean).map(index => index!.flat(false));
         kept.set(page, known);
       }
       if (clock() - since >= budget) { await pause(); since = clock(); }
@@ -334,7 +362,25 @@ function createAtelierPdfPassageApi(){
       alone.add(page);
       return (await texts(page)).some(function(text){ return exactIn(quote, text); });
     };
-    for (var page of order) {
+    // Classer en chemin, dans le même ordre qu'une seconde passe. Les
+    // correspondances exactes gardent la priorité absolue. Attendre d'abord
+    // la page demandée et ses voisines, le cas courant d'une citation.
+    type Best = {ratio: number; page: number};
+    const compared = new Set<number>();
+    const rank = (page: number, best: Best | null) => {
+      const after = kept.get(page + 1)?.[0] || null;
+      for (const text of kept.get(page) || []) {
+        const near = nearIn(quote, text, after, false);
+        if (near && (!best || near.ratio > best.ratio + 1e-4)) best = {ratio:near.ratio, page:near.over ? page + 1 : page};
+      }
+      // Utilisée pour elle-même et pour la fin de la précédente.
+      compared.add(page);
+      if (page === 1 || compared.has(page - 1)) kept.delete(page);
+      if (compared.has(page + 1)) kept.delete(page + 1);
+      return best;
+    };
+    let best: Best | null = null, ranked = 0;
+    for (const [position, page] of order.entries()) {
       if (await inPage(page)) return gone() ? null : {kind:"exact", page:page, locate:whole};
       if (gone()) return null;
       for (var first of [page - 1, page]) {
@@ -357,15 +403,12 @@ function createAtelierPdfPassageApi(){
           }};
         }
       }
+      if (position >= 3) best = rank(order[ranked++], best);
     }
-    var best: {ratio: number; page: number} | null = null;
-    for (page of order) {
-      var here = await texts(page); if (gone()) return null;
-      var after = (await texts(page + 1))[0] || null; if (gone()) return null;
-      for (var text of here) {
-        var near = nearIn(quote, text, after, false);
-        if (near && (!best || near.ratio > best.ratio + 1e-4)) best = {ratio:near.ratio, page:near.over ? page + 1 : page};
-      }
+    while (ranked < order.length) {
+      if (clock() - since >= budget) { await pause(); since = clock(); }
+      if (gone()) return null;
+      best = rank(order[ranked++], best);
     }
     if (!best) return none;
     return {kind:"near", page:best.page, locate:function(index){
