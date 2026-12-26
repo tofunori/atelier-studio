@@ -28,23 +28,33 @@ const inZotero = !!rel && rel.startsWith("zotero/") && !__passageParams.get("tex
 document.getElementById("fname").textContent = rel ? rel.split("/").pop() : "(no file)";
 let selPage = 1;
 let __reloadPdf: () => void = null;  // posé par main() — rechargement en place après compile LaTeX
+const pdfLife = window.AtelierPdfRuntime.createReaderLifetime(window);
+const readSignal = pdfLife.signal;
 // Commentaires écrits dans le fichier et repris en cartes (voir « copies
-// corrigées ») : ids pdf.js masqués au rendu, via annotationStorage (noView).
-const PDF_HIDDEN_ANNOTS = new Set<string>();
+// corrigées »). Les identifiants sont déjà dans annotationStorage (noView).
+let hasHiddenComments = false;
 function pdfAnnotationParams(){
-  return PDF_HIDDEN_ANNOTS.size ? {annotationMode: pdfjsLib.AnnotationMode.ENABLE_STORAGE} : {};
+  return hasHiddenComments ? {annotationMode: pdfjsLib.AnnotationMode.ENABLE_STORAGE} : {};
 }
 /** Avant de peindre une page : ses commentaires repris en cartes sont masqués. Page par page,
  *  pour que la première n'attende pas la lecture de tout le document (plafonné à 1,5 s ;
  *  au-delà, la page se dessine sans attendre). */
-function pdfHideEmbedded(doc, page){
-  if (!window.__pdfEmbeddedPage) return Promise.resolve();
-  return Promise.race([window.__pdfEmbeddedPage(doc, page).catch(error => console.warn("commentaires du PDF :", error)),
-    new Promise(resolve => setTimeout(resolve, 1500))]);
+async function pdfHideEmbedded(doc, page){
+  if (!window.__pdfEmbeddedPage || doc !== __readingPdf) return;
+  let timeout: number;
+  try {
+    await Promise.race([window.__pdfEmbeddedPage(doc, page),
+      new Promise(resolve => { timeout = window.setTimeout(resolve, 1500); })]);
+  } catch (error) {
+    if (doc === __readingPdf) console.warn("commentaires du PDF :", error);
+  } finally { window.clearTimeout(timeout); }
 }
 /** Reprend en cartes les commentaires d'un document, sans retenir la peinture. */
 function pdfAdoptEmbedded(doc){
-  window.__pdfEmbedded?.(doc).catch(error => console.warn("commentaires du PDF :", error));
+  hasHiddenComments = false;
+  window.__pdfEmbedded?.(doc).catch(error => {
+    if (doc === __readingPdf) console.warn("commentaires du PDF :", error);
+  });
 }
 // ---- pipeline de rendu : plafond de densité, priorités, annulation --------
 // Au-delà de 2x le gain visuel est nul alors que le canvas (mémoire ET temps
@@ -139,7 +149,7 @@ function cancelRender(slot: { task: { cancel: () => void; }; }){
 /** mtime du PDF affiché, ou null si le serveur ne répond pas. */
 async function currentMtime(){
   try{
-    const r = await fetch("/statfile?path=" + encodeURIComponent(rel));
+    const r = await fetch("/statfile?path=" + encodeURIComponent(rel), {signal: readSignal});
     if(!r.ok) return null;
     const j = await r.json();
     return typeof j.mtime === "number" ? j.mtime : null;
@@ -833,6 +843,7 @@ async function main(){
     const alive = () => slots === _slots && !job.cancelled && slot.want;
     if (!alive()) return false;
     const page = slot.page = await cache.page(slot.n);
+    if (!alive()) return false;
     await pdfHideEmbedded(pdf, page);
     // Une voisine laisse d'abord peindre les pages à l'écran encore blanches, 600 ms au plus :
     // préparée en même temps, elle leur disputait le processeur, à l'ouverture comme après un saut.
@@ -938,6 +949,7 @@ async function main(){
     clearHl(); selHide();
     const gen = ++_renderGen, cache = textCache, old = _slots;
     const page1 = await cache.page(1);
+    if (closed || gen !== _renderGen) return;
     if (PDF_FIT.now === "text") await readTextEdges();
     if (gen !== _renderGen) return;
     const first = page1.getViewport({scale: 1}), at = old.length ? pointUnder(0, readingEdge()) : null;
@@ -988,6 +1000,9 @@ async function main(){
       await oldCache.drain();
       const committed = await loaded.commit((doc) => {
         pdf = doc; textCache = newTextCache(doc); __readingPdf = doc;
+        // Le candidat est adopté. Une tentative refusée doit au contraire
+        // laisser les pages et la recherche de l'ancien document utilisables.
+        oldCache.close();
       });
       if (!committed) {
         // The newer request can fail while this one drains. Restore working
@@ -1040,15 +1055,16 @@ async function main(){
     // contentait de mémoriser — une recompilation tombant dans cette fenêtre
     // (2,5 s) était avalée en silence (2026-08-24).
     let watched = await currentMtime();
-    setInterval(async function(){
-      if (document.hidden || typeof __reloadPdf !== "function") return;
+    pdfLife.watch(async function(){
+      if (typeof __reloadPdf !== "function") return;
       const m = await currentMtime();
-      if (m === null) return;
+      if (closed || m === null) return;
       if (watched !== null && m > watched) __reloadPdf();
       watched = m;
     }, 2500);
   })();
-  await renderAll();
+  try { await renderAll(); } catch (error) { if (!closed) throw error; }
+  if (closed) return;
   window.dispatchEvent(new CustomEvent("pdf-document-changed"));
   // Un lien de fichier peut viser une page sans fournir de citation à
   // surligner. Dans ce cas, la page reste tout de même une destination : ne
@@ -3431,7 +3447,7 @@ async function syncAnnotsFromStore(): Promise<boolean | null>{
 }
 async function annotStoreStamp(){
   try {
-    const r = await fetch("/pdfannot-stamp?rel=" + encodeURIComponent(rel));
+    const r = await fetch("/pdfannot-stamp?rel=" + encodeURIComponent(rel), {signal: readSignal});
     if (!r.ok) return null;
     const j = await r.json();
     // `codebook` : date du livre de codes, veillée avec celle du store
@@ -3441,25 +3457,24 @@ async function annotStoreStamp(){
 if (rel) (function(){
   // rien d'abord : la première veille relit, car un agent a pu écrire pendant l'ouverture
   let stamp: {store: number; codebook: number} | null = null;
-  let busy = false;
-  setInterval(async function(){
-    if (busy || document.hidden || !ANNOTS_LOADED) return;
-    busy = true;
-    try {
-      const next = await annotStoreStamp();
-      if (next === null) return;
-      // serveur revu après un échec réseau : l'enregistrement en échec part
-      // avant toute relecture, pour que la fusion ne reprenne pas l'ancienne
-      // version du store
-      if (ANNOT_FAIL_UNREACHABLE) retryAnnotSaveNow();
-      const storeMoved = !stamp || next.store !== stamp.store;
-      const bookMoved = !stamp || next.codebook !== stamp.codebook;
-      if (!storeMoved && !bookMoved) return;
-      const book = bookMoved && await loadCodebook(), marks = storeMoved && await syncAnnotsFromStore();
-      // ce qui n'a pas pu être lu garde sa date d'avant : le tick suivant relit
-      stamp = {store: marks === null ? stamp?.store ?? -1 : next.store, codebook: book === null ? stamp?.codebook ?? -1 : next.codebook};
-      if (book || marks) redrawAllAnnots();
-    } finally { busy = false; }
+  pdfLife.watch(async function(){
+    if (!ANNOTS_LOADED) return;
+    const next = await annotStoreStamp();
+    if (next === null || readSignal.aborted) return;
+    // serveur revu après un échec réseau : l'enregistrement en échec part
+    // avant toute relecture, pour que la fusion ne reprenne pas l'ancienne
+    // version du store
+    if (ANNOT_FAIL_UNREACHABLE) retryAnnotSaveNow();
+    const storeMoved = !stamp || next.store !== stamp.store;
+    const bookMoved = !stamp || next.codebook !== stamp.codebook;
+    if (!storeMoved && !bookMoved) return;
+    const book = bookMoved && await loadCodebook();
+    if (readSignal.aborted) return;
+    const marks = storeMoved && await syncAnnotsFromStore();
+    if (readSignal.aborted) return;
+    // ce qui n'a pas pu être lu garde sa date d'avant : le tick suivant relit
+    stamp = {store: marks === null ? stamp?.store ?? -1 : next.store, codebook: book === null ? stamp?.codebook ?? -1 : next.codebook};
+    if (book || marks) redrawAllAnnots();
   }, 2500);
 })();
 // Arrivée d'une navigation croisée (portée Bibliothèque, fiche de l'article) :
@@ -5609,8 +5624,9 @@ if (window.self !== window.top) {
 (function(){
   const texPath = __passageParams.get("tex");
   const texPdf = __passageParams.get("texpdf");
-  if(!texPath || !texPdf || !("BroadcastChannel" in window)) return;
-  const bc = new BroadcastChannel("latexstudio:" + texPath);
+  if(!texPath || !texPdf) return;
+  const bc = pdfLife.channel("latexstudio:" + texPath);
+  if (!bc) return;
   const marker = document.createElement("div");
   marker.style.cssText = "position:absolute;left:0;right:0;height:26px;display:none;"
     + "background:rgba(91,157,255,.18);border-left:3px solid var(--pdf-mark-focus,#7aa2f7);pointer-events:none;z-index:5";
@@ -5641,6 +5657,7 @@ if (window.self !== window.top) {
   // ne se déclenchent — l'app envoie atelier-tab-activated (PIEGES_CONNUS §4).
   let _lastReq = 0;
   function requestView(){
+    if (readSignal.aborted) return;
     const now = (window.performance ? performance.now() : Date.now());
     if(now - _lastReq < 250) return;   // anti-doublon (activation + visibility)
     _lastReq = now;
@@ -5650,7 +5667,8 @@ if (window.self !== window.top) {
   window.addEventListener("message", e => {
     if(e.source === window.parent && e.data && e.data.type === "atelier-tab-activated") requestView();
   });
-  setTimeout(requestView, 800);   // premier rendu : se caler sur le curseur courant
+  const firstView = setTimeout(requestView, 800);   // premier rendu : se caler sur le curseur courant
+  readSignal.addEventListener("abort", () => { clearTimeout(firstView); clearTimeout(mkT); }, {once: true});
   // double-clic sur la page → saut à la ligne source dans l'onglet éditeur
   document.addEventListener("dblclick", async e => {
     const pg = (e.target as Element).closest<HTMLElement>(".pg");
@@ -5662,10 +5680,11 @@ if (window.self !== window.top) {
     const st = (document.getElementById("status") as HTMLSpanElement);
     try{
       const [res, text] = await Promise.all([
-        fetch("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
+        fetch("/synctex", {method: "POST", signal: readSignal, headers: {"Content-Type": "application/json"},
           body: JSON.stringify({dir: "edit", tex: texPath, pdf: texPdf, page, x, y})}),
         window.__pdfTextSearch?.pageText?.(page).catch(() => null)]);
       const j = await res.json();
+      if (readSignal.aborted) return;
       if(j.line){
         // L'éditeur a le texte d'aujourd'hui : lui seul sait où ce mot est rendu.
         bc.postMessage({t: "jump", line: j.line, sameFile: j.sameFile, source: j.source,
@@ -5673,7 +5692,7 @@ if (window.self !== window.top) {
         st.textContent = "→ dans l'éditeur";
       }
       else st.textContent = "synctex : pas de correspondance ici";
-    }catch(err){ st.textContent = "synctex : erreur serveur"; }
+    }catch(err){ if (!readSignal.aborted) st.textContent = "synctex : erreur serveur"; }
     setTimeout(() => { st.textContent = ""; }, 3000);
   });
 })();
@@ -5688,7 +5707,7 @@ if (window.self !== window.top) {
   const texPdf = __passageParams.get("texpdf");
   const ui = window.AtelierAnnotationUI;
   if(!texPath || !texPdf || !ui || !ui.columnItemHtml) return;
-  const bc = "BroadcastChannel" in window ? new BroadcastChannel("latexstudio:" + texPath) : null;
+  const bc = pdfLife.channel("latexstudio:" + texPath);
   const texRel = "tex-comments:" + texPath, stateRel = "tex-pdfnotes:" + texPath;
   let texNotes = [], states = {}, source = "", rows = [], filter = "all", activeId = null;
   const lines = new Map<string, number | null>();
@@ -5697,7 +5716,7 @@ if (window.self !== window.top) {
   let marks = new Map<number, any[]>();
   let computing: Promise<void> | null = null, again = false;
   const escHtml = (value: string) => String(value).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"})[c]);
-  const json = (url: string, init?: RequestInit) => fetch(url, init).then(r => r.ok ? r.json() : null).catch(() => null);
+  const json = (url: string, init?: RequestInit) => fetch(url, {...init, signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
   const synctex = (body) => json("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({tex: texPath, pdf: texPdf, ...body})});
   async function loadTex(){
@@ -5706,6 +5725,7 @@ if (window.self !== window.top) {
       json("/pdfannot?rel=" + encodeURIComponent(stateRel)),
       json("/code?path=" + encodeURIComponent(texPath)),
     ]);
+    if (readSignal.aborted) return;
     texNotes = Array.isArray(comments?.annots) ? comments.annots.filter(a => a && a.kind !== "hl" && a.from && a.to) : [];
     states = {};
     for (const entry of (Array.isArray(saved?.annots) ? saved.annots : [])) states[String(entry.id)] = entry;
@@ -5717,7 +5737,7 @@ if (window.self !== window.top) {
     if (lines.has(key)) return lines.get(key);
     let line = null;
     const size = await window.__pdfTextSearch?.pageSize?.(page);
-    if (size) {
+    if (size && !readSignal.aborted) {
       const hit = await synctex({dir: "edit", page, x: (rect[0] + rect[2] / 2) * size.width, y: (rect[1] + rect[3] / 2) * size.height});
       if (hit?.line && ui.sameSourceFile(hit.input, texPath)) line = hit.line;
     }
@@ -5731,7 +5751,7 @@ if (window.self !== window.top) {
       views.set(key, hit?.page ? {page: hit.page, y: hit.y || 0} : null);
     }
     const view = views.get(key);
-    if (!view) return {view: null, rects: null};
+    if (!view || readSignal.aborted) return {view: null, rects: null};
     const where = key + "|" + t.text;
     if (!located.has(where)) {
       const [items, size] = await Promise.all([window.__pdfTextSearch?.pageItems?.(view.page), window.__pdfTextSearch?.pageSize?.(view.page)]);
@@ -5743,6 +5763,7 @@ if (window.self !== window.top) {
     const next = [];
     for (const a of PDF_ANNOTS.filter(item => ui.isPdfNote(item))) {
       const line = await lineOf(a);
+      if (readSignal.aborted) return;
       const anchor = source ? ui.anchorPdfQuote(source, String(a.text || ""), line === null ? null : line - 1) : null;
       const id = ui.pdfNoteId(a.id), state = states[id];
       next.push({id, raw: a, src: "pdf", page: +a.page || 1, top: a.rects[0][1],
@@ -5752,6 +5773,7 @@ if (window.self !== window.top) {
     }
     for (const t of texNotes) {
       const placed = await placeTex(t);
+      if (readSignal.aborted) return;
       const agent = t.by === "agent" || t.by === "claude";
       next.push({id: String(t.id), raw: t, src: "tex", page: placed.view?.page || null, top: 0, rects: placed.rects,
         line: t.from.line, ch: t.from.ch, lineEnd: t.to.line, color: ui.noteColorName(t.color), quote: String(t.text || ""),
@@ -5775,6 +5797,7 @@ if (window.self !== window.top) {
     annPane.refresh();
   }
   function refreshNotes(){
+    if (readSignal.aborted) return;
     if (computing) { again = true; return computing; }
     computing = compute().catch(error => console.warn("notes du .tex :", error)).finally(() => {
       computing = null;
@@ -5783,6 +5806,7 @@ if (window.self !== window.top) {
     return computing;
   }
   async function reload(fresh = false){
+    if (readSignal.aborted) return;
     if (fresh) { lines.clear(); views.clear(); located.clear(); }
     await loadTex();
     await refreshNotes();
@@ -5883,13 +5907,12 @@ if (window.self !== window.top) {
   // notes du .tex : relues quand l'éditeur écrit (date du store), notes du PDF :
   // à chaque changement ici (PDF_ANNOTS), PDF recompilé : lignes oubliées
   let texStamp = 0;
-  setInterval(async () => {
-    if (document.hidden) return;
+  pdfLife.watch(async () => {
     const stamp = Number((await json("/pdfannot-stamp?rel=" + encodeURIComponent(texRel)))?.stamp) || 0;
     if (stamp && stamp !== texStamp) { const first = !texStamp; texStamp = stamp; if (!first) void reload(); }
   }, 2500);
   let known = "";
-  setInterval(() => {
+  pdfLife.watch(() => {
     const now = PDF_ANNOTS.filter(item => ui.isPdfNote(item)).map(a => a.id + ":" + (a.memo || a.note || "") + ":" + a.color).join("|");
     if (now !== known) { known = now; void refreshNotes(); }
   }, 1200);
@@ -5914,7 +5937,7 @@ if (window.self !== window.top) {
 (function(){
   if (!rel || rel.startsWith("zotero/") || __passageParams.get("tex") || __passageParams.get("texpdf")) return;
   type Info = {author?: string; corrected?: boolean; copy?: string | null; copyPath?: string; path?: string; library?: boolean};
-  const info: Promise<Info | null> = fetch("/pdf/review?rel=" + encodeURIComponent(rel)).then(r => r.ok ? r.json() : null).catch(() => null);
+  const info: Promise<Info | null> = fetch("/pdf/review?rel=" + encodeURIComponent(rel), {signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
   let me = "", corrected = false, copyRel: string | null = null, copyPath = "", active: string | null = null, editing: string | null = null;
   let foot: HTMLDivElement | null = null, footMsg = "", writing = false;
   const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"})[c]);
@@ -6212,8 +6235,8 @@ if (window.self !== window.top) {
     };
     annPane.refresh();
     void (async () => {
-      for (let i = 0; i < 100 && !ANNOTS_LOADED; i++) await new Promise(r => setTimeout(r, 100));
-      reveal();
+      for (let i = 0; i < 100 && !ANNOTS_LOADED && !readSignal.aborted; i++) await new Promise(r => setTimeout(r, 100));
+      if (!readSignal.aborted) reveal();
     })();
   }
   /** Commentaires présents : la colonne s'ouvre d'elle-même, une fois. */
@@ -6224,7 +6247,7 @@ if (window.self !== window.top) {
     if (document.getElementById("annPane")?.style.display !== "flex") annPane.fromHost?.("ann");
   }
   void info.then(j => {
-    if (!j || j.library) return;
+    if (readSignal.aborted || !j || j.library) return;
     me = j.author || ""; corrected = Boolean(j.corrected); copyRel = j.copy || null; copyPath = j.copyPath || "";
     install();
   });
@@ -6240,22 +6263,29 @@ if (window.self !== window.top) {
   window.__pdfEmbeddedPage = (pdf, page) => {
     if (!hidden.has(page)) hidden.set(page, info.then(async j => {
       // au-delà, pas de carte : le commentaire reste dessiné par le fichier
-      if (!j || j.library || j.corrected || page.pageNumber > PAGES_READ) return [];
+      if (pdf !== __readingPdf || !j || j.library || j.corrected || page.pageNumber > PAGES_READ) return [];
       const found = (await page.getAnnotations({intent: "display"})).filter(x => KINDS[x.subtype] && String(x.contentsObj?.str || x.contents || "").trim());
-      for (const x of found) { PDF_HIDDEN_ANNOTS.add(String(x.id)); pdf.annotationStorage?.setValue(x.id, {noView: true}); }
+      if (pdf !== __readingPdf) return [];
+      if (found.length) hasHiddenComments = true;
+      for (const x of found) pdf.annotationStorage?.setValue(x.id, {noView: true});
       return found;
     }));
     return hidden.get(page);
   };
   window.__pdfEmbedded = async (pdf) => {
     const j = await info;
-    if (!j || j.library || j.corrected) return;
-    const stored = await fetch("/pdfannot?rel=" + encodeURIComponent(seenKey)).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (pdf !== __readingPdf || !j || j.library || j.corrected) return;
+    const stored = await fetch("/pdfannot?rel=" + encodeURIComponent(seenKey), {signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (pdf !== __readingPdf) return;
     const seen = new Set<string>((stored?.annots || []).map(x => String(x.id)));
     const fresh = [];
     const dateMs = (s: unknown) => { try { return pdfjsLib.PDFDateString.toDateObject(s as string)?.getTime() || 0; } catch (_) { return 0; } };
     for (let n = 1; n <= Math.min(pdf.numPages, PAGES_READ); n++) {
+      // Une recompilation ou une fermeture peut interrompre chacune de ces
+      // lectures. Ne pas importer les cartes du précédent document.
+      if (pdf !== __readingPdf) return;
       const page = await pdf.getPage(n);
+      if (pdf !== __readingPdf) return;
       const vp = page.getViewport({scale: 1});
       let words: Array<{str: string; x0: number; x1: number; y: number}> | null = null;
       /** Le passage sous le surlignage, pour la ligne de rappel de la carte. */
@@ -6272,6 +6302,7 @@ if (window.self !== window.top) {
           .map(w => w.str).join(" ").replace(/\s+/g, " ").trim().slice(0, 400);
       };
       for (const x of await window.__pdfEmbeddedPage(pdf, page)) {
+        if (pdf !== __readingPdf) return;
         const kind = KINDS[x.subtype], text = String(x.contentsObj?.str || x.contents || "").trim();
         const id = "emb-" + x.id;
         if (seen.has(id)) continue;
@@ -6298,11 +6329,11 @@ if (window.self !== window.top) {
         fresh.push(a);
       }
     }
-    if (!fresh.length) return;
+    if (!fresh.length || pdf !== __readingPdf) return;
     // les cartes s'ajoutent une fois les annotations du store chargées
     void (async () => {
-      for (let i = 0; i < 100 && !ANNOTS_LOADED; i++) await new Promise(r => setTimeout(r, 100));
-      if (!ANNOTS_LOADED) return;
+      for (let i = 0; i < 100 && !ANNOTS_LOADED && pdf === __readingPdf; i++) await new Promise(r => setTimeout(r, 100));
+      if (!ANNOTS_LOADED || pdf !== __readingPdf) return;
       const have = new Set(PDF_ANNOTS.map(a => String(a.id)));
       PDF_ANNOTS.push(...fresh.filter(a => !have.has(a.id)));
       if (!(await saveAnnots(false))) return;

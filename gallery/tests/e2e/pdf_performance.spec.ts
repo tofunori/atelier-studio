@@ -311,6 +311,93 @@ test("un onglet PDF inactif libère les images puis reprend sans rouvrir le docu
   expect(await page.evaluate(() => window.__pdfStats.loads)).toBe(1);
 });
 
+test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermeture définitive", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const channels = new Set<BroadcastChannel>();
+    let reads = 0;
+    window.readerActivity = () => ({reads, channels: channels.size});
+    const send = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (typeof input === "string" && /^\/(statfile|pdfannot-stamp)\?/.test(input)) reads++;
+      return send(input, init);
+    };
+    window.BroadcastChannel = class extends BroadcastChannel {
+      constructor(name: string) { super(name); if (name.startsWith("latexstudio:")) channels.add(this); }
+      close() { channels.delete(this); super.close(); }
+    };
+  });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&tex=main.tex&texpdf=long.pdf`);
+  await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
+  const activity = () => page.evaluate(() => window.readerActivity());
+  const before = await activity();
+  expect(before.channels).toBe(2);
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
+  });
+  await page.clock.fastForward(3000);
+  const resumed = await activity();
+  expect(resumed.channels).toBe(2);
+  expect(resumed.reads).toBeGreaterThan(before.reads);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: false})));
+  const closed = await activity();
+  await page.clock.fastForward(6000);
+  expect(await activity()).toEqual({reads: closed.reads, channels: 0});
+  expect(errors).toEqual([]);
+});
+
+test("fermer en pleine importation des commentaires ne lance aucune nouvelle lecture", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  // Laisser le moteur en vie pour éprouver l'arrêt du lecteur lui-même.
+  // La page 12 est déjà demandée, mais arrive après la fermeture.
+  await page.addInitScript(() => {
+    let scan;
+    Object.defineProperty(window, "__pdfEmbedded", {
+      configurable: true, get: () => scan,
+      set(original) {
+        scan = pdf => {
+          const stats = window.__pdfStats;
+          const gate = new Promise<void>(resolve => {stats.resumeImport = resolve;});
+          const keep = new Promise<void>(resolve => {stats.finishClose = resolve;});
+          stats.beforeDestroy = () => keep;
+          stats.requests = [];
+          stats.readAnnotations = 0;
+          const getPage = pdf.getPage.bind(pdf);
+          pdf.getPage = async (n: number) => {
+            if (n >= 12) stats.requests.push(n);
+            const proxy = await getPage(n);
+            if (n === 12) {
+              const read = proxy.getAnnotations.bind(proxy);
+              proxy.getAnnotations = (...args) => { stats.readAnnotations++; return read(...args); };
+              stats.inFlight = true;
+              await gate;
+            }
+            return proxy;
+          };
+          return stats.scanning = original(pdf);
+        };
+      },
+    });
+  });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
+  await expect.poll(() => page.evaluate(() => window.__pdfStats.inFlight)).toBe(true);
+  const after = await page.evaluate(async () => {
+    const stats = window.__pdfStats;
+    try {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: false}));
+      stats.resumeImport();
+      await stats.scanning;
+      return {destroyed: stats.destroyed, requests: stats.requests, annotations: stats.readAnnotations};
+    } finally { stats.finishClose(); }
+  });
+  expect(after).toEqual({destroyed: 1, requests: [12], annotations: 0});
+  expect(errors).toEqual([]);
+});
+
 test("retirer le cadre libère les toiles et le PDF, une mise en cache du navigateur les préserve", async ({page}) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));

@@ -4,6 +4,40 @@
   root.AtelierPdfRuntime = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfRuntimeApi);
 function createAtelierPdfRuntimeApi(){
+  /** Les lectures et réveils périodiques appartiennent au lecteur, les
+   * écritures de l'utilisateur doivent pouvoir se terminer après son retrait. */
+  function createReaderLifetime(win: Window){
+    const controller = new AbortController(), {signal} = controller;
+    win.addEventListener("pagehide", event => {
+      if (!event.persisted) controller.abort();
+    }, {signal});
+    function watch(read: () => void | Promise<void>, delay: number){
+      if (signal.aborted) return;
+      let timer: number | undefined, busy = false;
+      const tick = async () => {
+        if (busy || signal.aborted || win.document.hidden) return;
+        busy = true;
+        try { await read(); } finally { busy = false; }
+      };
+      const update = () => {
+        if (signal.aborted || win.document.hidden) {
+          if (timer !== undefined) win.clearInterval(timer);
+          timer = undefined;
+        } else if (timer === undefined) timer = win.setInterval(tick, delay);
+      };
+      win.document.addEventListener("visibilitychange", update, {signal});
+      signal.addEventListener("abort", update, {once: true});
+      update();
+    }
+    function channel(name: string){
+      if (signal.aborted || typeof BroadcastChannel === "undefined") return null;
+      const port = new BroadcastChannel(name);
+      signal.addEventListener("abort", () => port.close(), {once: true});
+      return port;
+    }
+    return {signal, watch, channel};
+  }
+
   /** Shared by page and reading-mode canvases. Cancellation retains its lane
    * until PDF.js actually settles; a new generation cannot exceed the limit. */
   /** Dès cette priorité, un travail attend que plus rien d'autre ne tourne : les vignettes du volet. */
@@ -76,7 +110,10 @@ function createAtelierPdfRuntimeApi(){
     function memo(map, n, load){
       if (closed) return Promise.reject(abort());
       if (!map.has(n)) {
-        const promise = Promise.resolve().then(load).catch(error => { map.delete(n); throw error; });
+        const promise = Promise.resolve().then(() => {
+          if (closed) throw abort();
+          return load();
+        }).catch(error => { map.delete(n); throw error; });
         map.set(n, promise);
       }
       return map.get(n);
@@ -188,7 +225,7 @@ function createAtelierPdfRuntimeApi(){
     if (error?.missing) return "Le fichier n’est plus à cet endroit.";
     return String(error?.message || error);
   }
-  return {createScheduler, createDocumentCache, createDocumentLoader, releasePage, reason};
+  return {createReaderLifetime, createScheduler, createDocumentCache, createDocumentLoader, releasePage, reason};
 }
 export type AtelierPdfRuntimeApi = ReturnType<typeof createAtelierPdfRuntimeApi>;
 

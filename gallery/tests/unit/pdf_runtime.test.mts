@@ -2,9 +2,52 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 await import('../../assets/pdf_runtime.js');
 await import('../../assets/pdf_passage.js');
-const {createScheduler, createDocumentCache, createDocumentLoader, reason} = globalThis.AtelierPdfRuntime;
+const {createReaderLifetime, createScheduler, createDocumentCache, createDocumentLoader, reason} = globalThis.AtelierPdfRuntime;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => {resolve=yes; reject=no;}); return {promise, resolve, reject}; };
+
+test("les veilles PDF ne se superposent pas, dorment hors champ et s'arrêtent à la fermeture", async () => {
+  const document = Object.assign(new EventTarget(), {hidden: false});
+  let serial = 0, reads = 0;
+  const timers = new Map<number, () => Promise<void>>();
+  const win = Object.assign(new EventTarget(), {
+    document,
+    setInterval(fn: () => Promise<void>) { timers.set(++serial, fn); return serial; },
+    clearInterval(id: number) { timers.delete(id); },
+  });
+  const hide = (persisted: boolean) => win.dispatchEvent(Object.assign(new Event("pagehide"), {persisted}));
+  const visible = (value: boolean) => { document.hidden = !value; document.dispatchEvent(new Event("visibilitychange")); };
+  const life = createReaderLifetime(win), gate = deferred();
+  life.watch(async () => { reads++; await gate.promise; }, 2500);
+  const first = timers.get(1)!;
+  const underway = first();
+  await first();
+  assert.equal(reads, 1);
+  visible(false);
+  assert.equal(timers.size, 0);
+  await first();
+  assert.equal(reads, 1);
+  hide(true);
+  assert.equal(life.signal.aborted, false);
+  visible(true);
+  visible(true);
+  assert.equal(timers.size, 1);
+  const next = timers.get(2)!;
+  await next();
+  assert.equal(reads, 1, "la requête précédente attend encore le serveur");
+  gate.resolve();
+  await underway;
+  await next();
+  assert.equal(reads, 2);
+  hide(false);
+  assert.equal(life.signal.aborted, true);
+  assert.equal(timers.size, 0);
+  visible(true);
+  life.watch(() => assert.fail("veille tardive"), 100);
+  await next();
+  assert.equal(timers.size, 0);
+  assert.equal(reads, 2);
+});
 
 test('observer pages, initial pages and reading figures share two rendering lanes', async () => {
   const scheduler = createScheduler(2), releases = [], started: any[] = [];
@@ -216,6 +259,15 @@ test("fermer interrompt la toile hors DOM et interdit toute reprise de la file",
   assert.deepEqual(result[1], [{status: "fulfilled", value: false}, {status: "fulfilled", value: false}]);
   done.reject(new Error("le moteur était déjà démonté"));
   await tick();
+});
+
+test("fermer avant la première microtâche évite de demander la page au moteur", async () => {
+  const requested: number[] = [];
+  const cache = createDocumentCache({getPage: n => { requested.push(n); return {}; }}, data => data);
+  const pending = cache.page(4);
+  cache.close();
+  await assert.rejects(pending, {name: "AbortError"});
+  assert.deepEqual(requested, []);
 });
 
 test("une page livrée en retard ne repeuple pas le cache du lecteur fermé", async () => {
