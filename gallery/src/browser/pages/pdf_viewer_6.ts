@@ -2034,6 +2034,8 @@ document.addEventListener("keydown", e => { if(e.key === "Escape") selCancel(); 
 const PANE_KEY = "pdfv_pane_w";
 // Le cadre du volet (pdf_pane.ts) : posé sur la page ou rangé à côté.
 const paneFrame = window.AtelierPdfPane.createFrame(document.getElementById("annPane"), {key: PANE_KEY, scroller: pdfScroller});
+// Une recherche de colonne peut aboutir après le prochain clic ou Échap.
+let paneNavigation = 0;
 
 // ---- panneau des annotations (colonne façon Zotero) -----------------------
 // Lit PDF_ANNOTS (déjà chargé/persisté) : aucune source de vérité nouvelle.
@@ -2952,7 +2954,10 @@ const annPane = (function(){
       window.AtelierPdfPaneList.reveal(list, row);
     }
   });
-  document.addEventListener("pdf-pane", event => { if (!(event as CustomEvent).detail) leavePane(); });
+  document.addEventListener("pdf-pane", event => {
+    paneNavigation++;
+    if (!(event as CustomEvent).detail) leavePane();
+  });
   /** `byKeys` : ouvert au clavier, il le prend. */
   function toggle(byKeys = false){
     if (pane.style.display === "flex") { paneFrame.close(); return; }
@@ -2971,8 +2976,9 @@ const annPane = (function(){
     if (chosen) { await showAnnot(chosen); return; }
     const place = readingPlace(), page = place && pdfPageOf(place.page);
     if (!page) return;
+    const request = ++paneNavigation;
     const left = await columnSpot(place.page, page, null);
-    if (paneFrame.over()) paneFrame.glide({left});
+    if (paneFrame.over() && stillOnPage(request, page)) paneFrame.glide({left});
   }
   pane.querySelector<HTMLButtonElement>(".pclose").onclick = () => toggle();
   // bouton « Annotations » de la barre du haut de l'app : ouvre ou ferme ce
@@ -3429,6 +3435,9 @@ function setActiveAnnot(id: unknown){
   ACTIVE_ANNOT = next;
   document.dispatchEvent(new CustomEvent("pdf-annot-active", {detail: next}));
 }
+function stillOnPage(request: number, page: HTMLElement){
+  return request === paneNavigation && !readSignal.aborted && page.isConnected && !window.__readingMode?.isOn();
+}
 /** Où mettre la gauche de la vue pour lire `rect` (parts de la page) dans sa
  *  colonne ; sans `rect`, la première colonne de la page. */
 async function columnSpot(n: number, page: HTMLElement, rect: number[] | null){
@@ -3444,9 +3453,11 @@ async function columnSpot(n: number, page: HTMLElement, rect: number[] | null){
 /** Montre une annotation, ou la place qu'elle avait : la page ne bouge que si
  *  c'est hors de vue, sous le volet compris. */
 async function showAnnot(a){
+  const request = ++paneNavigation;
   const pg = pdfPageOf(+a.page);
   if (!pg || window.__readingMode?.isOn()) return;
   const rect = a.rects?.[0] || a.pin || [0, 0, 0, 0], left = await columnSpot(+a.page, pg, rect);
+  if (!stillOnPage(request, pg)) return;
   const top = pg.getBoundingClientRect().top + rect[1] * pg.offsetHeight, foot = document.querySelector<HTMLElement>(".pdf-foot")?.offsetHeight || 0;
   const away = top < readingEdge() || top > innerHeight - foot - 24;
   paneFrame.glide({left, top: away ? pdfScroller().scrollTop + top - readingEdge() - 90 : undefined});

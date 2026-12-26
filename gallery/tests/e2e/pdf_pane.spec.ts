@@ -12,6 +12,8 @@ declare const __readingPdf: {getPage(page: number): Promise<object>};
 declare const ACTIVE_ANNOT: string | null;
 declare function setActiveAnnot(id: string): void;
 declare function pdfScroller(): HTMLElement;
+declare function showAnnot(mark: unknown): Promise<void>;
+declare const paneFrame: ReturnType<typeof AtelierPdfPane.createFrame>;
 
 // un article de Zotero : son volet liste les annotations, pas des commentaires
 const REL = 'zotero/ABCD1234/article.pdf', LONG = 'zotero/ABCD1234/long.pdf', zotero = mkdtempSync(path.join(tmpdir(), 'atelier-pdf-volet-'));
@@ -79,7 +81,12 @@ test('étroit, le volet se pose sur la page, qui garde sa taille : rien ne se re
 });
 
 test('étroit, la page glisse vers la colonne du passage choisi, et revient à la fermeture', async ({page}) => {
-  const reader = await open(page, 600), {frame} = reader, before = await pageBox(reader, 2), across = () => reader.run(() => document.scrollingElement!.scrollWidth), was = await across();
+  const reader = await open(page, 600), {frame} = reader;
+  // La quatrième page est tournée. Sa largeur réelle doit compter dans
+  // celle du document autant avant qu'après la traversée du volet.
+  await reader.run(async () => { await window.__pdfTextSearch!.ensurePage(4); });
+  await expect.poll(() => frame.locator('.pg[data-page="4"]').evaluate(el => el.clientWidth > el.clientHeight)).toBe(true);
+  const before = await pageBox(reader, 2), across = () => reader.run(() => document.scrollingElement!.scrollWidth), was = await across();
   await press(reader);
   await frame.locator('#annPane .it', {hasText: 'Passage 2'}).click();
   // sa colonne entière est dans ce que le volet laisse voir
@@ -92,6 +99,7 @@ test('étroit, la page glisse vers la colonne du passage choisi, et revient à l
   await frame.locator('#annPane .it', {hasText: 'Passage 4'}).click();
   await expect.poll(() => reader.run(() => { const box = document.querySelector('.pg[data-page="6"]')!.getBoundingClientRect(); return box.top < 700 && box.bottom > 100; })).toBe(true);
   await press(reader);
+  await expect.poll(() => reader.run(() => document.body.classList.contains('pane-room'))).toBe(false);
   await expect.poll(async () => (await pageBox(reader, 2)).left).toBe(before.left);
   await expect.poll(across).toBe(was);
 });
@@ -101,6 +109,37 @@ test('une annotation déjà choisie sur la page se retrouve à l’ouverture', a
   await reader.run(() => setActiveAnnot('2'));
   await press(reader);
   await expect.poll(() => reader.run(() => { const box = document.querySelector('.pg[data-page="2"]')!.getBoundingClientRect(); return box.left + .92 * box.width <= innerWidth - 320; })).toBe(true);
+});
+
+test('une colonne arrivée en retard ne déplace ni le passage suivant ni le volet fermé', async ({page}) => {
+  const reader = await open(page, 600);
+  const counts = await reader.run(async () => {
+    const text = window.__pdfTextSearch!, original = text.printed, glide = paneFrame.glide;
+    const second = PDF_ANNOTS.find(a => String(a.id) === '2'), fourth = PDF_ANNOTS.find(a => String(a.id) === '4');
+    const columns = await original.call(text, 2);
+    let release: () => void, movements = 0;
+    try {
+      paneFrame.open();
+      paneFrame.glide = to => { movements++; glide(to); };
+      text.printed = n => n === 2 ? new Promise(resolve => { release = () => resolve(columns); }) : Promise.reject();
+      const slow = showAnnot(second);
+      await showAnnot(fourth);
+      const first = movements;
+      release!();
+      await slow;
+      const latest = movements;
+      const last = showAnnot(second);
+      paneFrame.close();
+      release!();
+      await last;
+      return {first, latest, closed: movements};
+    } finally {
+      text.printed = original;
+      paneFrame.glide = glide;
+    }
+  });
+  expect(counts).toEqual({first: 1, latest: 1, closed: 1});
+  await expect.poll(() => reader.run(() => document.body.classList.contains('pane-room'))).toBe(false);
 });
 
 test('large, le volet se range à côté et la page prend le reste', async ({page}) => {
