@@ -34,9 +34,11 @@ const buffer = (target: Page | Frame) => target.evaluate(() => typeof cm === 'un
 
 const SAVE = process.platform === 'darwin' ? 'Meta+s' : 'Control+s';
 
-function draftWritten(page: Page) {
-  return page.waitForResponse((r) => r.url().endsWith('/draft') && r.request().method() === 'POST'
-    && !String(r.request().postData() || '').includes('"clear"'));
+function draftWritten(page: Page, fragment: string) {
+  // Une frappe prolongée peut produire un premier brouillon partiel.
+  // Vérifier l'accusé qui correspond au texte attendu avant de recharger.
+  return page.waitForResponse(r => r.url().endsWith('/draft') && r.request().method() === 'POST'
+    && r.request().postDataJSON()?.text?.includes(fragment) === true);
 }
 
 async function serverDraft(port: number, file: string) {
@@ -89,7 +91,7 @@ for (const [asset, file, initial] of [
       await page.goto(url(asset, file));
       await expect(page.locator('.cm-editor')).toBeVisible();
       await expect.poll(() => buffer(page)).toBe(initial);
-      const written = draftWritten(page);
+      const written = draftWritten(page, 'brouillon perdu ?');
       await typeAtEnd(page, 'brouillon perdu ?');
       expect((await written).ok()).toBe(true);
       expect(readFileSync(target, 'utf8')).toBe(initial);
@@ -139,7 +141,7 @@ for (const [asset, file, phase] of [
       await expect.poll(text).toBe(initial);
       let typed = initial;
       if (phase !== 'création') {
-        const written = draftWritten(page);
+        const written = draftWritten(page, initial + 'X');
         await typeAtEnd(page, 'X');
         expect((await written).ok()).toBe(true);
         typed += 'X';
@@ -301,7 +303,7 @@ test('md_studio.html: an unsaved buffer comes back as modified after the page is
     const target = path.join(root, 'note.md');
     await page.goto(url('md_studio.html', 'note.md'));
     await expect.poll(() => page.evaluate(() => typeof editor !== 'undefined' && editor !== null && editor.getMarkdown())).toContain('Texte.');
-    const written = draftWritten(page);
+    const written = draftWritten(page, 'Texte retouché sans ⌘S.');
     await page.evaluate(() => editor.setMarkdown('# Titre\n\nTexte retouché sans ⌘S.\n', false));
     expect((await written).ok()).toBe(true);
     await expect(page.locator('#state')).toHaveClass(/dirty/);
@@ -561,7 +563,7 @@ test('Markdown riche préserve le BOM et les CRLF après restauration et sauvega
     const target = path.join(root, 'note.md');
     await page.goto(url('md_studio.html', 'note.md'));
     await expect.poll(() => page.evaluate(() => typeof editor !== 'undefined' && editor?.getMarkdown())).toContain('Texte.');
-    const written = draftWritten(page);
+    const written = draftWritten(page, 'Texte modifié.');
     await page.evaluate(() => editor.setMarkdown('# Titre\n\nTexte modifié.', false));
     expect((await written).ok()).toBe(true);
     expect((await serverDraft(port, target))?.base).toBe('# Titre\n\nTexte.\n');
