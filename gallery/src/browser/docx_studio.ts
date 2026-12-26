@@ -477,6 +477,23 @@
     }
     if (data && Array.isArray(data.paragraphs) && typeof data.revision === "string") serverModel = data;
     else if (data && data.model && Array.isArray(data.model.paragraphs)) serverModel = data.model;
+    // Le reçu de frappe confirme le journal. Seul un état sans retouche
+    // en attente confirme le fichier. Un ancien serveur n'indique pas le
+    // nombre de retouches dans le reçu de la séance.
+    if (url === "/docx/op" && data?.ok && data.delta) {
+      if (data.pending > 0 || (data.pending == null && data.delta.base !== data.delta.revision)) {
+        journalRevision = data.delta.revision;
+      } else if (data.pending === 0) journalRevision = "";
+    } else if (url.startsWith("/docx/model?") && data?.revision) {
+      journalRevision = data.pending > 0 ? data.revision : "";
+    } else if (url === "/docx/undo" && data?.ok) journalRevision = "";
+    if (typeof data?.saveError === "string" && data.saveError && data.saveError !== saveWarning
+      && (url === "/docx/op" || url.startsWith("/docx/model?"))) {
+      changedWord();
+      statWarning = true;
+      saveWarning = data.saveError;
+      toast(saveWarning, true, 9000);
+    }
     if (data?.result) tellNumbered(data.result);
     return data;
   }
@@ -496,6 +513,7 @@
   // Une réponse à /docx/op confirme le journal. Pour quitter, il faut
   // aussi la confirmation du fichier et aucun geste plus récent.
   let wordDirty = false, watchFlush = false, generation = 0, failures = 0;
+  let journalRevision = "";
   let saveWarning = "", ackError = "", statWarning = false;
   let recovery: HTMLTextAreaElement | null = null;
   function setWordDirty(dirty: boolean) {
@@ -4598,8 +4616,10 @@
       }
       const busy = text === SAVING && !peek;
       sv.classList.toggle("busy", busy);
-      sv.innerHTML = peek ? "Lecture seule" : busy ? "Enregistrement…" : `${ic("check", 12)}Enregistré`;
-      sv.dataset.tooltip = peek ? "Une version d’avant ne se modifie pas" : busy ? "Écriture dans le .docx" : SAVED;
+      sv.innerHTML = peek ? "Lecture seule" : busy ? "Enregistrement…"
+        : journalRevision ? "Enregistré dans le journal" : `${ic("check", 12)}Enregistré`;
+      sv.dataset.tooltip = peek ? "Une version d’avant ne se modifie pas" : busy ? "Envoi des retouches"
+        : journalRevision ? "Retouches dans le journal de récupération. Écriture du fichier .docx en attente de confirmation." : SAVED;
       return;
     }
     toast(text, err);
@@ -14597,7 +14617,10 @@
         return;
       }
       if (s.revision === seen.revision && s.pending === 0 && s.saveError === null) {
-        if (statWarning) { statWarning = false; saveWarning = ""; status(SAVED); }
+        const changed = statWarning || !!journalRevision;
+        journalRevision = "";
+        if (statWarning) { statWarning = false; saveWarning = ""; }
+        if (changed) status(SAVED);
         if (wordDirty && !hasWork() && !recovery && !saveWarning && !unsentComments()) setWordDirty(false);
       }
       // La liste des versions suit ce qui est enregistré, pas chaque frappe.
@@ -14713,14 +14736,15 @@
       const result = await api("/docx/flush", { path: PATH, ackError: ackError || undefined });
       if (result?.ok !== true || result.pending !== 0) throw new Error("Des retouches attendent encore d’être enregistrées.");
       if (turn !== generation || hasWork() || recovery || failures !== before) return { ok: false };
-      if (result.revision && model && result.revision !== (peek ? peek.next ?? peek.live : real()).revision) {
+      if ((journalRevision && !result.revision)
+        || (result.revision && model && result.revision !== (peek ? peek.next ?? peek.live : real()).revision)) {
         const current = () => turn === generation && !hasWork();
         const fresh = await api(`/docx/model?path=${enc(PATH)}`, undefined, current);
         if (fresh && current()) applyModel(fresh, "keep", true);
         throw new Error("Le document a changé. Vérifiez la nouvelle version avant de fermer.");
       }
       statWarning = false;
-      ackError = saveWarning = "";
+      journalRevision = ackError = saveWarning = "";
       setWordDirty(false);
       status(SAVED);
       watchFlush = true;

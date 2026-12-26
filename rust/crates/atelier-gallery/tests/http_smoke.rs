@@ -3285,6 +3285,8 @@ fn le_panneau_en_seance_recoit_des_deltas_et_ecrit_d_un_coup() {
         assert_eq!(st, 200, "{g} : {body}");
         let v = json_of(&body);
         assert!(v.get("model").is_none(), "pas de modèle complet en séance");
+        assert!(v["pending"].as_u64().is_some_and(|n| n > 0));
+        assert_eq!(v["saveError"], serde_json::Value::Null);
         let d = &v["delta"];
         assert_eq!(d["base"], rev.as_str());
         rev = v["revision"].as_str().unwrap().to_string();

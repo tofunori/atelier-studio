@@ -298,6 +298,23 @@ test('docx: les lectures ne se chevauchent pas et reprennent au retour de l’on
   await check(page, 'après-retour', true);
 });
 
+test('docx: la mention du journal reste jusqu’à la confirmation du fichier', async ({page, word}) => {
+  await page.route('**/docx/stat?*', route => route.abort());
+  const status = word.frame.locator('#ftSave');
+  await page.keyboard.type('J');
+  await expect(status).toHaveText('Enregistré dans le journal');
+  await expect(status).toHaveAttribute('data-tooltip', /en attente de confirmation/);
+  await page.route('**/docx/flush', route => route.fulfill({json: {ok: true, pending: 0}}), {times: 1});
+  await flush(page, 'sans-version');
+  await check(page, 'sans-version', false);
+  await expect(status).toHaveText('Non enregistré');
+  await flush(page, 'version-vérifiée');
+  await check(page, 'version-vérifiée', true);
+  await expect(status).toHaveText('Enregistré');
+  await expect(status).toHaveAttribute('data-tooltip', 'Enregistré dans le .docx');
+  expect(await word.text()).toBe('Bassin 1J');
+});
+
 test('docx: une relecture retardée ne remplace pas une frappe déjà enregistrée', async ({page, word}) => {
   const waiting = hold();
   let captured = false;
@@ -317,11 +334,13 @@ test('docx: une relecture retardée ne remplace pas une frappe déjà enregistr�
     await expect.poll(() => captured).toBe(true);
     await page.keyboard.type('A');
     await expect.poll(word.text).toBe('Bassin 1A');
-    await expect(word.frame.locator('#ftSave')).toHaveText('Enregistré');
+    // La lecture précédente, encore en vol, ne confirme pas cette frappe.
+    await expect(word.frame.locator('#ftSave')).toHaveText('Enregistré dans le journal');
   } finally { waiting.release(); }
   await (await late).finished();
   await word.frame.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   expect(await word.frame.locator('.d-p[data-idx="0"]').textContent()).toBe('Bassin 1A');
+  await expect(word.frame.locator('#ftSave')).toHaveText('Enregistré');
 });
 
 test('docx: une erreur de séance est visible avant de quitter et reste à acquitter', async ({page, word}) => {

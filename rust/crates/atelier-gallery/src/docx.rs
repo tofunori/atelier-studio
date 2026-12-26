@@ -119,6 +119,12 @@ fn session_model_json(g: &mut Session) -> Result<Value, String> {
     v["steps"] = steps_json(g.steps());
     v["mtime"] = json!(mtime_ms(g.path()));
     v["openInWord"] = json!(atelier_docx::open_in_word(g.path()));
+    if g.pending() > 0 {
+        v["pending"] = json!(g.pending());
+    }
+    if let Some(error) = g.pending_error() {
+        v["saveError"] = json!(error);
+    }
     Ok(v)
 }
 
@@ -219,16 +225,17 @@ pub async fn model(State(state): State<AppState>, headers: HeaderMap, Query(q): 
         Err(r) => return r,
     };
     let file = path.clone();
-    let job = move || match resume_if_known(&path).ok().flatten() {
+    let job = move || match resume_if_known(&path) {
+        Err(error) => Err(error.0),
         // Une séance ouverte : écrite d'abord (un autre client lit peut-être
         // le fichier), puis servie depuis la mémoire.
-        Some(s) => {
+        Ok(Some(s)) => {
             let mut g = lock_session(&s);
             g.flush().map_err(|e| e.0)?;
             g.sync().map_err(|e| e.0)?;
             session_model_json(&mut g)
         }
-        None => model_json(&path),
+        Ok(None) => model_json(&path),
     };
     match tokio::task::spawn_blocking(job).await {
         Ok(Ok(v)) => {
@@ -663,7 +670,8 @@ pub async fn op(State(state): State<AppState>, headers: HeaderMap, Json(body): J
             delta["steps"] = steps_json(g.steps());
             delta["mtime"] = json!(mtime_ms(&path));
             delta["openInWord"] = json!(false);
-            return Ok(json!({"ok": true, "result": a.result, "revision": a.revision, "delta": delta}));
+            return Ok(json!({"ok": true, "result": a.result, "revision": a.revision,
+                "delta": delta, "pending": g.pending(), "saveError": g.pending_error()}));
         }
         let revision = disk_revision(&path, body.revision.clone());
         let op: Op = serde_json::from_value(body.op.clone()).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("retouche illisible : {e}")))?;
