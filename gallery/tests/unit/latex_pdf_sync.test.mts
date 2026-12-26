@@ -161,6 +161,50 @@ test("clic dans le PDF : seule la dernière demande compte", async (t) => {
   assert.match(h.atCursor()!, /^suie suffit/, "une réponse en retard ne déplace plus rien");
 });
 
+test("un mouvement dans le texte pendant la lecture d'un chapitre empêche son ouverture", async (t) => {
+  let begin!: () => void, release!: () => void;
+  const reading = new Promise<void>((resolve) => { begin = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const h = await open(t, {source: "Chapitre", printed: [PRINTED],
+    answer: () => ({line: 1, source: "/projet/neige.tex", sameFile: false}),
+    options: {readFile: async () => { begin(); await held; return PARAGRAPH; }}});
+  const late = h.click("suie");
+  await reading;
+  h.moveTo(0, 3);
+  release();
+  await late;
+  assert.deepEqual(h.opened, []);
+  assert.deepEqual(h.place(), {line: 0, ch: 3});
+});
+
+test("changer de PDF pendant un renvoi invalide le clic sur l'ancienne version", async (t) => {
+  let path = "main.pdf";
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({line: 1, sameFile: true}),
+    options: {getPdfPath: () => path}});
+  const late = h.click("suie");
+  path = "autre.pdf";
+  await late;
+  assert.equal(h.place(), null);
+});
+
+test("une demande explicite vers le PDF ne pose pas le repère d'un curseur déjà déplacé", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({page: 1, y: 60})});
+  h.posted.length = 0;
+  const late = h.sync.synctexView();
+  h.moveTo(0, 10);
+  await late;
+  assert.deepEqual(h.posted, []);
+});
+
+test("un petit mouvement conserve le suivi automatique du même passage", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({page: 1, y: 60})});
+  h.posted.length = 0;
+  const late = h.sync.synctexView(true);
+  h.moveTo(0, 4);
+  await late;
+  assert.deepEqual(h.posted.map(({t}) => t), ["view"]);
+});
+
 test("clic dans le PDF : serveur muet, un message et rien d'autre", async (t) => {
   const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: async () => { throw new Error("arrêté"); }});
   await h.click("neige");

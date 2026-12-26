@@ -30,6 +30,8 @@ export interface DraftKeeperOptions {
   isDirty(): boolean;
   /** Le ⌘S de l'éditeur ; faux si le fichier n'a pas été écrit. */
   save?(): Promise<boolean>;
+  /** Dernière écriture du fichier en cours ou en file, sinon null. */
+  pendingWrite?(): Promise<unknown> | null;
   postToHost?(payload: Record<string, unknown>): void;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
   window?: Window;
@@ -51,6 +53,8 @@ interface DraftReply {
 export interface DraftKeeper {
   /** Le tampon vient de changer : brouillon écrit au plus tard dans `delayMs`. */
   noteChange(): void;
+  /** Même tampon modifié, mais sur une nouvelle base disque. */
+  baseChanged(): void;
   /** Transition modifié ↔ enregistré : publiée à l'hôte, brouillon effacé au retour au propre. */
   setDirty(dirty: boolean): void;
   /** Relit le brouillon du serveur et le confie à `adopt` (la session). */
@@ -63,7 +67,7 @@ export interface DraftKeeper {
   announce(): void;
 }
 
-/** Au-delà, `fetch(..., {keepalive:true})` est refusé par les navigateurs. */
+/** Marge sous le quota keepalive de 64 Kio, mesuré sur le corps UTF-8. */
 const KEEPALIVE_LIMIT = 60_000;
 
 export function formatDraftTime(savedAt: number | null, locale = "fr-CA"): string {
@@ -94,6 +98,9 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   let revision = "";
   let change = 0;
   let confirmed = -1;
+  // Après un accusé, l'hôte peut encore attendre d'autres éditeurs.
+  // Une seule notification suffit à invalider la confirmation de ce tampon.
+  let watched = false;
 
   const report = (status?: number): DraftReply => {
     const message = status === 413 ? "Brouillon trop volumineux (HTTP 413). Enregistre le fichier avant de fermer."
@@ -144,8 +151,9 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     }
   }
 
-  const enqueue = (clear: boolean) => {
-    queue = queue.then(() => send(clear));
+  const enqueue = (clear: boolean, expectedChange?: number) => {
+    queue = queue.then(() => expectedChange !== undefined && expectedChange !== change
+      ? {ok: false} : send(clear));
     return queue;
   };
 
@@ -175,17 +183,27 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     try { options.postToHost?.({type: "atelier-dirty", dirty, path}); } catch { /* hôte absent (page autonome) */ }
   };
 
+  const schedule = (baseChanged: boolean): void => {
+    if (!path || !options.isDirty() || (baseChanged && discarded)) return;
+    change++;
+    if (watched) {
+      watched = false;
+      try { options.postToHost?.({type: "atelier-draft-invalidated", path}); } catch { /* fenêtre partie */ }
+    }
+    discarded = false;
+    // Annuler pendant ⌘S peut remettre le texte d’avant à l’écran. Son
+    // brouillon sur l’ancienne base serait alors pris pour un tampon intact.
+    if (baseChanged) cancelTimer();
+    if (timer !== null) return;
+    timer = win.setTimeout(() => {
+      timer = null;
+      void enqueue(false);
+    }, baseChanged ? 0 : delayMs);
+  };
+
   const keeper: DraftKeeper = {
-    noteChange(): void {
-      if (!path || !options.isDirty()) return;
-      change++;
-      discarded = false;
-      if (timer !== null) return;
-      timer = win.setTimeout(() => {
-        timer = null;
-        void enqueue(false);
-      }, delayMs);
-    },
+    noteChange: () => schedule(false),
+    baseChanged: () => schedule(true),
     setDirty(dirty: boolean): void {
       if (dirty) {
         publish(true);
@@ -236,14 +254,22 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
       return {outcome, savedAt: draft && Number.isFinite(Number(draft.savedAt)) ? Number(draft.savedAt) : null};
     },
     async flush(): Promise<DraftReply> {
+      // Seule la confirmation de sortie attend le fichier. Le brouillon
+      // périodique continue de protéger la frappe si le disque tarde.
+      try {
+        let pending = options.pendingWrite?.();
+        while (pending) { await pending; pending = options.pendingWrite?.(); }
+      } catch { return report(); }
       cancelTimer();
-      if (!options.isDirty() && mayExist) return enqueue(true);
-      return enqueue(false);
+      const dirty = options.isDirty();
+      const reply = await enqueue(!dirty && mayExist);
+      return options.pendingWrite?.() || dirty !== options.isDirty() ? {ok: false} : reply;
     },
     async discard(): Promise<DraftReply> {
       discarded = true;
       cancelTimer();
-      const reply = await enqueue(true);
+      // Capturer la frappe à la demande, avant d’attendre l’écriture précédente.
+      const reply = await enqueue(true, change);
       if (!reply.ok) discarded = false;
       return reply;
     },
@@ -263,7 +289,11 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body,
-        keepalive: body.length < KEEPALIVE_LIMIT,
+        // Au plus trois octets par unité UTF-16. Ne mesurer que les cas ambigus.
+        keepalive: body.length * 3 < KEEPALIVE_LIMIT || (
+          body.length < KEEPALIVE_LIMIT && typeof TextEncoder !== "undefined"
+          && new TextEncoder().encode(body).byteLength < KEEPALIVE_LIMIT
+        ),
       }).catch(() => undefined);
     } catch { /* la page part : rien d'autre à faire */ }
   });
@@ -287,7 +317,10 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     };
     if (data?.type === "atelier-save-document") void save().then((ok) => reply("atelier-document-saved", {ok}));
     else if (data?.type === "atelier-discard-draft") void keeper.discard().then((result) => reply("atelier-draft-discarded", result));
-    else if (data?.type === "atelier-flush-draft") void keeper.flush().then((result) => reply("atelier-draft-flushed", result));
+    else if (data?.type === "atelier-flush-draft") void keeper.flush().then((result) => {
+      if (result.ok) watched = true;
+      reply("atelier-draft-flushed", result);
+    });
   });
   return keeper;
 }

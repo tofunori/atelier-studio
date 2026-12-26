@@ -680,6 +680,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0, revision: session?.state.revision}),
     onFailure: (message) => setState("err", message),
     isDirty: () => Boolean(session?.state.dirty),
+    pendingWrite: () => session?.pendingWrite() ?? null,
     save: () => save(),
     postToHost: dependencies.postToHost,
     window: win,
@@ -697,6 +698,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       // 409 au ⌘S : fusion puis nouvelle tentative ; chevauchement : le
       // tampon reste, jamais remplacé (audit 2026-10-18, problème 4).
       conflictPolicy: "merge",
+      onDraftBaseChange: drafts.baseChanged,
       onDirtyChange: (dirty) => {
         markDirty(dirty);
         drafts.setDirty(dirty);
@@ -705,7 +707,8 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         if (event.kind === "loaded") {
           addRecentStudioFile(path, win.localStorage);
           csv.activate();
-          setState("ok", "loaded");
+          if (event.snapshot.sizeWarning) showStickyNotice("err", event.snapshot.sizeWarning);
+          else setState("ok", "loaded");
         } else if (event.kind === "saved") {
           stickyNotice = false;
           setState("ok", "saved");
@@ -715,7 +718,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           statusBar?.notifySaved();
           // ⌘S de l'utilisateur : une sauvegarde isolée, pas une rafale
           // d'agent — compiler presque tout de suite.
-          scheduleAutoCompile(USER_SAVE_COMPILE_DELAY_MS);
+          if (!savingForCompile) scheduleAutoCompile(USER_SAVE_COMPILE_DELAY_MS);
         } else if (event.kind === "external-reload") {
           setState("ok", "version de l'agent rechargée");
           if (event.previousText !== event.snapshot.text) {
@@ -1009,11 +1012,18 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   const compileUi = isTex
     ? createCompileProgressUi({document: doc, window: win, right: doc.getElementById("right") as HTMLElement})
     : null;
+  let savingForCompile = false;
   const compileCoordinator = createLatexCompileCoordinator({
     isTex,
     getText: documentText,
     isDirty: () => ensureSession().state.dirty,
-    save,
+    autoEnabled: () => isAutoCompileEnabled(win.localStorage),
+    save: async () => {
+      // La compilation manuelle enchaîne elle-même sur cette écriture.
+      savingForCompile = true;
+      try { return await save(); }
+      finally { savingForCompile = false; }
+    },
     requestCompile: async (force = false) => {
       const lines = editor?.followLines?.();
       linesRead = editor?.followLines?.() ?? null;
@@ -1027,7 +1037,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         return result = await response.json() as LatexCompileResponse;
       } finally {
         // Échec qui laisse le PDF d'avant : on regarde toujours son texte.
-        if (result && !result.stale) followCompiled(lines);
+        if (result?.ok && !result.stale) followCompiled(lines);
         else lines?.stop();
       }
     },
@@ -1065,27 +1075,23 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // C'est elle qui garde synctex aligné sur le texte courant — sans elle,
   // chaque clic PDF↔source « tombe à côté » dès que l'agent a déplacé du texte.
   let autoCompileTimer: number | null = null;
-  let autoCompileBusy = false;
-  let autoCompileQueued = false;
   const scheduleAutoCompile = (delayMs = 3000): void => {
     if (!isTex || !isAutoCompileEnabled(win.localStorage)) return;
     if (autoCompileTimer !== null) win.clearTimeout(autoCompileTimer);
     autoCompileTimer = win.setTimeout(() => {
       autoCompileTimer = null;
-      if (autoCompileBusy) {
-        autoCompileQueued = true;
-        return;
-      }
-      autoCompileBusy = true;
-      void compileCoordinator.compile(true).finally(() => {
-        autoCompileBusy = false;
-        if (autoCompileQueued) {
-          autoCompileQueued = false;
-          scheduleAutoCompile();
-        }
-      });
+      // Le coordinateur revalide le réglage et le tampon au départ,
+      // même si une autre compilation l’oblige à attendre.
+      void compileCoordinator.compile(true);
     }, delayMs);
   };
+  win.addEventListener("pagehide", (event) => {
+    if (event.persisted) return;
+    if (autoCompileTimer !== null) win.clearTimeout(autoCompileTimer);
+    compileCoordinator.dispose();
+    linesRead?.stop();
+    issueLines?.stop();
+  });
 
   const picker = createStudioFilePicker({
     currentPath: path,
@@ -1112,7 +1118,12 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     getEditor: () => editor,
     getSaved: () => opened ? session?.state.baseline ?? null : null,
     path,
-    notify: (message) => setState(/non enregistr|indisponible|a changé|Sauvegarde tes/.test(message) ? "err" : "ok", message),
+    notify: (message) => {
+      if (message.startsWith("Historique récupéré")) showStickyNotice("err", message);
+      else if (!stickyNotice || !message.startsWith("version non enregistrée dans l'historique")) {
+        setState(/non enregistr|indisponible|a changé|Sauvegarde tes/.test(message) ? "err" : "ok", message);
+      }
+    },
     // La vue Lecture masque l'éditeur : sans ce relais, une comparaison
     // ouverte depuis la Lecture ne montrait rien du tout. Et sans le TAMPON,
     // une comparaison ouverte AVANT le premier passage en Lecture publiait

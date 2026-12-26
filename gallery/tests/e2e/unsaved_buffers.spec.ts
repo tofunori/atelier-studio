@@ -117,6 +117,46 @@ for (const [asset, file, initial] of [
   });
 }
 
+for (const [asset, file] of [
+  ['latex_studio.html', 'main.tex'],
+  ['code_editor.html', 'sample.py'],
+  ['md_viewer.html', 'note.md'],
+] as const) {
+  test(`${asset}: une annulation pendant la sauvegarde survit au rechargement`, async ({page}) => {
+    const initial = 'Alpha\n';
+    await withProject({[file]: initial}, async ({root, port, url}) => {
+      const target = path.join(root, file);
+      const edit = async () => {
+        if (asset === 'md_viewer.html') await page.locator('#mEdit').click();
+        await expect(page.locator('.cm-content')).toBeVisible();
+        await expect.poll(() => buffer(page)).toBe(initial);
+      };
+      await page.goto(url(asset, file, '&engine=cm6'));
+      await edit();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route('**/codesave', async route => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({response});
+      });
+      try {
+        await typeAtEnd(page, 'X');
+        await page.keyboard.press(SAVE);
+        await expect.poll(() => readFileSync(target, 'utf8')).toBe(initial + 'X');
+        await page.keyboard.press('ControlOrMeta+z');
+        await expect.poll(() => buffer(page)).toBe(initial);
+        // Le premier brouillon est déjà écrit quand l'accusé arrive.
+        await expect.poll(() => serverDraft(port, target)).toMatchObject({base: initial, text: initial});
+      } finally { release(); }
+      await expect.poll(() => serverDraft(port, target)).toMatchObject({base: initial + 'X', text: initial});
+      await page.reload();
+      await edit();
+      expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+    });
+  });
+}
+
 test('md_studio.html: an unsaved buffer comes back as modified after the page is reloaded', async ({page}) => {
   await withProject({'note.md': '# Titre\n\nTexte.\n'}, async ({root, port, url}) => {
     const target = path.join(root, 'note.md');
@@ -370,5 +410,27 @@ test('code_editor: un refus 413 bloque le rechargement et un nouvel essai confir
       expect((await serverDraft(port, target)).text).toEqual(await buffer(inner));
       expect(readFileSync(target, 'utf8')).toBe('value = 1\n');
     });
+  });
+});
+
+test('Markdown riche préserve le BOM et les CRLF après restauration et sauvegarde', async ({page}) => {
+  const original = '\uFEFF# Titre\r\n\r\nTexte.\r\n';
+  await withProject({'note.md': original}, async ({root, port, url}) => {
+    const target = path.join(root, 'note.md');
+    await page.goto(url('md_studio.html', 'note.md'));
+    await expect.poll(() => page.evaluate(() => typeof editor !== 'undefined' && editor?.getMarkdown())).toContain('Texte.');
+    const written = draftWritten(page);
+    await page.evaluate(() => editor.setMarkdown('# Titre\n\nTexte modifié.', false));
+    expect((await written).ok()).toBe(true);
+    expect((await serverDraft(port, target))?.base).toBe('# Titre\n\nTexte.\n');
+    expect(readFileSync(target, 'utf8')).toBe(original);
+    await page.reload();
+    await expect(page.locator('#state')).toContainText(/brouillon non enregistré/i);
+    const saved = page.waitForResponse(r => r.url().endsWith('/codesave'));
+    await page.keyboard.press(SAVE);
+    expect((await saved).ok()).toBe(true);
+    await expect(page.locator('#state')).toHaveAttribute('data-state', 'saved');
+    const onDisk = readFileSync(target, 'utf8');
+    expect(onDisk).toMatch(/^\uFEFF# Titre\r\n\r\nTexte modifié\.(?:\r\n)?$/u);
   });
 });

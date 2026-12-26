@@ -1,6 +1,29 @@
 import type {DocumentSessionOptions, DocumentWriteResult} from "./document_session";
 
-interface Reply {text?: unknown; mtime?: unknown; revision?: string; error?: string; ok?: boolean}
+interface Reply {
+  text?: unknown; mtime?: unknown; revision?: string; error?: string; ok?: boolean;
+  maxHistoryBytes?: number; maxDraftBytes?: number; maxSaveBytes?: number;
+}
+
+/** Les limites viennent de la galerie. On vérifie le texte à sa lecture,
+ *  jamais à la frappe. Les documents courts ne sont pas réencodés. */
+function sizeWarning(path: string, text: string, reply: Reply): string {
+  const history = reply.maxHistoryBytes ?? Infinity;
+  const draft = (reply.maxDraftBytes ?? Infinity) / 2;
+  const save = reply.maxSaveBytes ?? Infinity;
+  // Au plus trois octets UTF-8 par unité UTF-16 et six si JSON l’échappe.
+  const checkSave = 6 * (text.length + path.length + (reply.revision?.length ?? 0)) + 128 > save;
+  if (!checkSave && text.length * 3 <= Math.min(history, draft)) return "";
+  const utf8 = new TextEncoder();
+  const bytes = text.length > Math.max(history, draft, save) ? text.length : utf8.encode(text).byteLength;
+  const extra = bytes > history ? " L’historique des versions est aussi indisponible." : "";
+  if (bytes > save || (checkSave && utf8.encode(JSON.stringify({path, text, mtime: reply.mtime, revision: reply.revision})).byteLength > save)) {
+    return `Fichier trop volumineux pour être enregistré ici.${extra} Faites une copie et scindez-le avant toute modification.`;
+  }
+  if (bytes > draft) return `Fichier trop volumineux pour un brouillon de secours.${extra} Faites une copie avant toute modification.`;
+  if (bytes > history) return "Fichier trop volumineux pour l’historique des versions. Faites une copie avant toute modification.";
+  return "";
+}
 
 /** Le fichier d'un éditeur, par le serveur de la galerie.
  *
@@ -23,6 +46,10 @@ export function createDocumentDisk(
       if (!reply || typeof reply !== "object" || ((status >= 400 || reply.ok === false) && !reply.error)) {
         return {status, reply: {error: `Réponse invalide (HTTP ${status})`}};
       }
+      if (status === 422 && /UTF-?8/i.test(reply.error ?? "")) {
+        const kept = init?.method === "POST" ? " Tes retouches restent dans l’éditeur." : "";
+        return {status, reply: {error: `Fichier non UTF-8. L’original reste intact.${kept} Duplique le fichier, puis enregistre la copie en UTF-8 dans un éditeur qui reconnaît son encodage.`}};
+      }
       return {status, reply};
     } finally {
       clearTimeout(timer);
@@ -32,7 +59,9 @@ export function createDocumentDisk(
     async read() {
       const {status, reply} = await ask(at("code"), 30).catch(() => { throw new Error("le serveur de l'app ne répond pas"); });
       if (reply.error || typeof reply.text !== "string") throw new Error(reply.error || `HTTP ${status}`);
+      const warning = sizeWarning(path, reply.text, reply);
       return {text: reply.text, mtime: Number(reply.mtime),
+        ...(warning ? {sizeWarning: warning} : {}),
         ...(typeof reply.revision === "string" ? {revision: reply.revision} : {})};
     },
     async stat() {

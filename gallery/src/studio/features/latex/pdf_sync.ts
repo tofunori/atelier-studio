@@ -278,10 +278,32 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   let lastRequest = 0;
   // Le suivi du curseur part tout seul : il ne coupe pas un geste de l'auteur
   // en route. Un clic dans une page lourde restait sans effet.
-  let underway = 0;
-  const gesture = async (work: (request: number) => Promise<void>): Promise<void> => {
-    const request = underway = ++lastRequest;
-    try { await work(request); } finally { if (underway === request) underway = 0; }
+  type StillCurrent = () => boolean;
+  let underway: StillCurrent | null = null;
+  const cancelNavigation = (): void => {
+    lastRequest++;
+    underway = null;
+    if (forwardTimer !== null) win.clearTimeout(forwardTimer);
+    forwardTimer = null;
+    forwardPlace = "";
+  };
+  // Les flèches et les sélections peuvent déplacer le curseur sans modifier
+  // le tampon. Vérifier aussi la source et le PDF après chaque attente.
+  const navigation = (silent = false): StillCurrent => {
+    const request = ++lastRequest;
+    const editor = options.getEditor(), path = options.getPdfPath(), pdf = pdfDocument;
+    const head = editor?.getCursor(), anchor = editor?.getCursor("anchor");
+    const same = (a?: SourcePlace, b?: SourcePlace) => a?.line === b?.line && a?.ch === b?.ch;
+    return () => {
+      if (request !== lastRequest || pdf !== pdfDocument || path !== options.getPdfPath() || editor !== options.getEditor()) return false;
+      // Le suivi automatique ne relance pas de requête à chaque lettre.
+      if (silent && editor && head) return followed(head) === followed(editor.getCursor());
+      return same(head, editor?.getCursor()) && same(anchor, editor?.getCursor("anchor"));
+    };
+  };
+  const gesture = async (work: (current: StillCurrent) => Promise<void>): Promise<void> => {
+    const current = underway = navigation();
+    try { await work(current); } finally { if (underway === current) underway = null; }
   };
   const layoutListeners: Array<() => void> = [];
   // Document ouvert à part quand la vue scindée n'a encore rien chargé : les
@@ -463,7 +485,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   };
   const wordAt = (editor: SyncEditor, cursor: SourcePlace, start: PagePlace) => placeInPages(editor, cursor, start, readPage);
 
-  const showCursor = async (request: number, silent: boolean): Promise<void> => {
+  const showCursor = async (current: StillCurrent, silent: boolean): Promise<void> => {
     const editor = options.getEditor();
     if (!editor) return;
     const hint = (message: string): void => { if (!silent) options.setState("hint", message); };
@@ -471,9 +493,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     let place: PagePlace | null;
     try {
       place = await paragraphAt(cursor);
+      if (!current()) return;
       if (place) place = await soon(wordAt(editor, cursor, place)) ?? place;
-    } catch { if (request === lastRequest) hint(NO_ANSWER); return; }
-    if (request !== lastRequest) return;
+    } catch { if (current()) hint(NO_ANSWER); return; }
+    if (!current()) return;
     if (!place) { hint(NO_MATCH); return; }
     options.channel?.postMessage({t: "view", ...place} satisfies SyncMessage);
     if (pdfDocument && !showMarker(place.page, place.y, silent) && !silent) {
@@ -481,13 +504,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     }
   };
   const synctexView = async (silent = false): Promise<void> => {
-    if (!silent) await gesture((request) => showCursor(request, false));
-    else if (!underway) await showCursor(++lastRequest, true);
+    if (!silent) await gesture((current) => showCursor(current, false));
+    else if (!underway) await showCursor(navigation(true), true);
   };
 
   /** Mener au passage cliqué dans un PDF : au mot si le texte s'y retrouve,
    *  sinon à la ligne que donne SyncTeX. */
-  const follow = async (found: SyncResponse, passage: Passage | null, request: number): Promise<void> => {
+  const follow = async (found: SyncResponse, passage: Passage | null, current: StillCurrent): Promise<void> => {
     const editor = options.getEditor(), source = (found.source || "").trim();
     // Le clic peut tomber dans un fichier inclus (`\input`, chapitre) : la
     // ligne seule ne veut rien dire dans l'onglet courant. Le serveur dit si
@@ -504,8 +527,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
         return;
       }
       const text = passage && options.readFile ? await soon(options.readFile(source)) : null;
+      if (!current()) return;
       const place = passage && text ? placeInSource(linesOf(text), passage, found.line - 1) : null;
-      if (request === lastRequest) options.openFile(source, place ? place.line + 1 : found.line, place?.ch ?? 0);
+      options.openFile(source, place ? place.line + 1 : found.line, place?.ch ?? 0);
       return;
     }
     if (found.line && found.sameFile !== false) {
@@ -520,12 +544,12 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     else options.setState("hint", found.line ? "SyncTeX : ce passage est écrit par LaTeX, pas dans ton texte" : NO_MATCH);
   };
 
-  const synctexEdit = (page: number, x: number, y: number): Promise<void> => gesture(async (request) => {
+  const synctexEdit = (page: number, x: number, y: number): Promise<void> => gesture(async (current) => {
     let found: SyncResponse, text: PageText | null;
     try {
       [found, text] = await Promise.all([ask({dir: "edit", page, x, y}), soon(readPage(page))]);
-    } catch { if (request === lastRequest) options.setState("hint", NO_ANSWER); return; }
-    if (request === lastRequest) await follow(found, text && passageAt(text, x, y), request);
+    } catch { if (current()) options.setState("hint", NO_ANSWER); return; }
+    if (current()) await follow(found, text && passageAt(text, x, y), current);
   });
 
   const loadPdf = async (): Promise<void> => {
@@ -935,6 +959,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     options.channel.postMessage({t: "want-view"});
   };
   const autoForwardSync = (delay = 350): void => {
+    // Une ancienne demande bloquée ne doit pas empêcher le suivi du nouveau
+    // curseur, même si la réponse tarde plus longtemps que le délai du suivi.
+    if (underway && !underway()) cancelNavigation();
     const editor = options.getEditor();
     if (!editor || options.isPdfMode || !pdfDocument || !pdfOnScreen(options.right)) return;
     const place = followed(editor.getCursor());
@@ -978,12 +1005,21 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       .finally(() => { statInFlight = false; });
   }, 2500);
 
+  // Le début du glissé précède la sélection du PDF. Une iframe masquée par
+  // l'hôte peut perdre le focus sans visibilitychange. Ne pas exiger le focus
+  // au départ : le clic lui-même peut activer le lecteur.
+  doc.addEventListener("pointerdown", cancelNavigation, true);
+  win.addEventListener("blur", cancelNavigation);
+  win.addEventListener("pagehide", cancelNavigation);
   doc.addEventListener("visibilitychange", () => {
-    if (!doc.hidden) {resumeDimensions(); if (options.isPdfMode) requestView();}
+    if (doc.hidden) cancelNavigation();
+    else {resumeDimensions(); if (options.isPdfMode) requestView();}
   });
   win.addEventListener("message", (event) => {
     const message = event.data as {type?: string} | null;
-    if (event.source !== win.parent || message?.type !== "atelier-tab-activated" || !options.isPdfMode) return;
+    if (event.source !== win.parent) return;
+    if (win.parent !== win && message?.type === "atelier-goto-line") cancelNavigation();
+    if (message?.type !== "atelier-tab-activated" || !options.isPdfMode) return;
     requestView();
     // PIEGES_CONNUS.md §4 : un iframe display:none→block ne redéclenche NI
     // visibilitychange NI IntersectionObserver dans ce WebView — si loadPdf()
@@ -1001,7 +1037,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     if (options.isPdfMode) {
       if (message.t === "compiled") void loadPdf();
       else if (message.t === "view" && message.page) showMarker(message.page, message.y || 0);
-    } else if (message.t === "jump") void gesture((request) => follow(message, message.passage ?? null, request));
+    } else if (message.t === "jump") void gesture((current) => follow(message, message.passage ?? null, current));
     else if (message.t === "want-view") void synctexView();
   };
 
@@ -1016,7 +1052,12 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     autoForwardSync: () => autoForwardSync(),
     jumpToLine,
     requestView,
-    noteEdit: () => { lastEditAt = wallNow(); },
+    noteEdit: () => {
+      // Une réponse au clic sur le PDF ne doit pas déplacer le curseur
+      // une fois la frappe reprise, ni ouvrir un autre chapitre.
+      lastEditAt = wallNow();
+      cancelNavigation();
+    },
     handleResize: (width: number, back = false) => {
       returning ||= back;
       if (!pdfDocument || !pdfOnScreen(options.right)) return;

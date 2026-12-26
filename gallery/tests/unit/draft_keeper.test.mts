@@ -8,7 +8,7 @@ import {readFile} from "node:fs/promises";
 import vm from "node:vm";
 
 const bundle = await readFile(new URL("../../assets/studio_core.bundle.js", import.meta.url), "utf8");
-const context = vm.createContext({console});
+const context = vm.createContext({console, TextEncoder});
 vm.runInContext(bundle, context);
 const {createDraftKeeper, createDocumentSession} = context.AtelierStudioCore;
 
@@ -135,6 +135,22 @@ test("pagehide sends the last draft with keepalive", async () => {
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].init?.keepalive, true);
   assert.equal(JSON.parse(h.requests[0].init!.body!).text, "last words");
+});
+
+test("pagehide compares UTF-8 bytes against the keepalive quota", async () => {
+  for (const [letter, keepalive] of [["a", true], ["文", false]] as const) {
+    const h = harness();
+    const text = letter.repeat(25_000);
+    const keeper = createDraftKeeper({
+      path: "/p/a.tex", getText: () => text, getBase: () => ({text: "base", mtime: 7}),
+      isDirty: () => true, fetchImpl: h.fetchImpl, window: h.win,
+    });
+    keeper.noteChange();
+    h.fire("pagehide");
+    await h.settle();
+    assert.equal(h.requests[0].init?.keepalive, keepalive);
+    assert.equal(bodies(h.requests)[0].text, text);
+  }
 });
 
 test("the host can discard the draft (close without saving) and is acknowledged", async () => {
@@ -363,4 +379,150 @@ test("après l'échec de l'effacement, enregistrer une seconde fois retente l'ef
   await h.settle();
   assert.equal(h.posted.at(-2).dirty, false);
   assert.equal(h.posted.at(-1).ok, true);
+});
+
+test("un abandon en file ne doit pas effacer la frappe qui le suit", async () => {
+  const h = harness();
+  let text = "avant";
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const keeper = createDraftKeeper({
+    path: "a.tex", window: h.win, getText: () => text, getBase: () => ({text: "base", mtime: 1}),
+    isDirty: () => true,
+    fetchImpl: async (url: string, init?: Request["init"]) => {
+      await held;
+      return h.fetchImpl(url, init);
+    },
+  });
+  keeper.setDirty(true);
+  const saving = keeper.flush();
+  await h.settle();
+  const discard = keeper.discard();
+  text = "après";
+  keeper.noteChange();
+  release();
+  assert.equal((await saving).ok, false);
+  assert.equal((await discard).ok, false);
+  assert.equal((await keeper.flush()).ok, true);
+  assert.deepEqual(bodies(h.requests).map((body) => body.text), ["avant", "après"]);
+});
+
+test("la première frappe après l'accusé de brouillon prévient l'hôte même si le tampon reste modifié", async () => {
+  const h = harness();
+  const keeper = createDraftKeeper({
+    path: "a.tex", window: h.win, getText: () => "avant", getBase: () => ({text: "base", mtime: 1}),
+    isDirty: () => true, fetchImpl: h.fetchImpl, postToHost: (payload: any) => h.posted.push(payload),
+  });
+  keeper.setDirty(true);
+  h.fire("message", {source: h.parent, data: {type: "atelier-flush-draft", requestId: "r"}});
+  await h.settle();
+  keeper.noteChange();
+  keeper.noteChange();
+  assert.deepEqual(h.posted.map((message) => message.type), ["atelier-dirty", "atelier-draft-flushed", "atelier-draft-invalidated"]);
+  assert.equal(h.posted[1].ok, true);
+  assert.equal(h.posted[2].path, "a.tex");
+});
+
+test("une réponse perdue autorise une nouvelle confirmation du même brouillon", async () => {
+  const h = harness();
+  let lost = true;
+  const keeper = createDraftKeeper({
+    path: "a.tex", window: h.win, getText: () => "reprise", getBase: () => ({text: "base", mtime: 1}),
+    isDirty: () => true,
+    fetchImpl: async (url: string, init?: Request["init"]) => {
+      const reply = await h.fetchImpl(url, init);
+      if (lost) { lost = false; throw new Error("réponse perdue"); }
+      return reply;
+    },
+  });
+  keeper.setDirty(true);
+  assert.equal((await keeper.flush()).ok, false);
+  assert.equal((await keeper.flush()).ok, true);
+  const [first, second] = bodies(h.requests);
+  assert.deepEqual(second, first);
+  assert.equal((await keeper.discard()).ok, true);
+  assert.equal(bodies(h.requests)[2].revision, "written");
+});
+
+test("annuler pendant une sauvegarde renouvelle la base du brouillon déjà confirmé", async () => {
+  const h = harness();
+  let text = "", land!: () => void;
+  const disk = {text: "avant", mtime: 1, revision: "r1"};
+  const keeper = createDraftKeeper({
+    path: "a.tex", window: h.win, getText: () => text,
+    getBase: () => ({text: session.state.baseline, mtime: session.state.mtime, revision: session.state.revision}),
+    isDirty: () => session.state.dirty, fetchImpl: h.fetchImpl,
+    pendingWrite: () => session.pendingWrite(),
+    postToHost: (payload: unknown) => h.posted.push(payload),
+  });
+  const session = createDocumentSession({
+    read: async () => disk,
+    write: async (next: string) => {
+      await new Promise<void>((resolve) => { land = resolve; });
+      Object.assign(disk, {text: next, mtime: 2, revision: "r2"});
+      return {mtime: disk.mtime, revision: disk.revision};
+    },
+    applyText: (next: string) => { text = next; }, getText: () => text,
+    onDirtyChange: keeper.setDirty, onDraftBaseChange: keeper.baseChanged,
+  });
+  await session.load();
+  text = "enregistré";
+  session.markDirty();
+  const save = session.save();
+  text = "avant";
+  keeper.noteChange();
+  h.runTimers();
+  await h.settle();
+  assert.equal(bodies(h.requests)[0].base, "avant");
+  land();
+  assert.equal(await save, true);
+  assert.equal(session.state.dirty, true);
+  h.runTimers();
+  await h.settle();
+  assert.deepEqual(bodies(h.requests)[1], {
+    path: "a.tex", text: "avant", base: "enregistré", baseMtime: 2, baseRevision: "r2", revision: "written",
+  });
+  assert.equal(h.posted.length, 1, "pas de faux passage au propre");
+  const restored = createDocumentSession({
+    read: async () => disk, write: async () => { throw new Error("écriture inattendue"); },
+    applyText: (next: string) => { text = next; }, getText: () => text,
+  });
+  await restored.load();
+  assert.equal(restored.adoptDraft(bodies(h.requests)[1]), "restored");
+  assert.equal(text, "avant");
+  assert.equal(restored.state.dirty, true);
+});
+
+test("la confirmation hôte attend aussi la sauvegarde suivante en file", async () => {
+  const h = harness();
+  let pending: Promise<void> | null = null, release!: () => void, base = "1";
+  const keeper = createDraftKeeper({
+    path: "a.py", window: h.win, getText: () => "reste", getBase: () => ({text: base, mtime: 1}),
+    isDirty: () => true, fetchImpl: h.fetchImpl, pendingWrite: () => pending,
+    postToHost: (payload: unknown) => h.posted.push(payload),
+  });
+  const start = () => { pending = new Promise<void>(go => { release = go; }); };
+  keeper.setDirty(true);
+  start();
+  h.fire("message", {source: h.parent, data: {type: "atelier-flush-draft", requestId: "fermer"}});
+  await h.settle();
+  assert.equal(h.posted.length, 1);
+  base = "2";
+  keeper.baseChanged();
+  release();
+  start();
+  await h.settle();
+  assert.equal(h.posted.length, 1);
+  base = "3";
+  keeper.baseChanged();
+  release();
+  pending = null;
+  await h.settle();
+  assert.equal(h.posted.at(-1).ok, true);
+  assert.equal(h.posted.at(-1).requestId, "fermer");
+  h.runTimers();
+  await h.settle();
+  assert.deepEqual(bodies(h.requests).map(r => r.base), ["3"]);
+  keeper.baseChanged();
+  assert.equal(h.posted.at(-1).type, "atelier-draft-invalidated");
 });

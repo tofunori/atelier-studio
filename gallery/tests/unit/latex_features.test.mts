@@ -369,7 +369,7 @@ test("compile coordinator never starts compilation when a dirty document cannot 
     isTex: true,
     getText: () => "\\section{Ok}\n",
     isDirty: () => true,
-    save: async () => false,
+    save: async () => { states.push(["err", "Fichier trop volumineux"]); return false; },
     requestCompile: async () => { requested = true; return {ok: true}; },
     revealIssue: (..._args) => {},
     setState: (...args) => states.push(args),
@@ -382,7 +382,7 @@ test("compile coordinator never starts compilation when a dirty document cannot 
   await coordinator.compile();
   assert.equal(requested, false);
   assert.deepEqual(chips.at(-1), ["err", "sauvegarde refusée — compilation annulée"]);
-  assert.deepEqual(states.at(-1), ["err", "sauvegarde refusée — compilation annulée"]);
+  assert.deepEqual(states.at(-1), ["err", "Fichier trop volumineux"]);
 });
 
 test("compile coordinator says LaTeX is missing instead of the generic failure", async () => {
@@ -1394,4 +1394,65 @@ test("LaTeX : cliquer dans le texte ne ferme plus la colonne Annotations", async
   doc.getElementById('away').dispatchEvent(new win.MouseEvent('click',{bubbles:true}));
   assert.ok(doc.getElementById('panel').classList.contains('open'));
   dom.window.close();
+});
+
+test("la compilation automatique réexamine les retouches et le réglage après la passe en cours", async () => {
+  for (const cause of ["frappe", "désactivation"]) {
+    let dirty = false, enabled = true, saves = 0, requests = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const coordinator = latex.createLatexCompileCoordinator({
+      isTex: true, getText: () => dirty ? "retouché" : "sauvé", isDirty: () => dirty,
+      autoEnabled: () => enabled, save: async () => { saves++; return true; },
+      requestCompile: async () => { requests++; await gate; return {ok: true}; },
+      revealIssue() {}, setState() {}, setChip() {}, renderLog() {}, onCompiled() {},
+      startInterval: () => 1, stopInterval() {},
+    });
+    const first = coordinator.compile(true);
+    const next = coordinator.compile(true);
+    if (cause === "frappe") dirty = true;
+    else enabled = false;
+    release();
+    await Promise.all([first, next]);
+    await coordinator.compile(true);
+    assert.equal(saves, 0);
+    assert.equal(requests, 1);
+  }
+});
+
+test("une nouvelle frappe pendant la sauvegarde ne reçoit pas les diagnostics du texte précédent", async () => {
+  let requests = 0;
+  const messages: string[] = [];
+  const coordinator = latex.createLatexCompileCoordinator({
+    isTex: true, getText: () => "deuxième version", isDirty: () => true,
+    save: async () => true, requestCompile: async () => { requests++; return {ok: true}; },
+    revealIssue() {}, setState(_kind, message) { messages.push(message); },
+    setChip() {}, renderLog() {}, onCompiled() {}, startInterval: () => 1, stopInterval() {},
+  });
+  await coordinator.compile();
+  assert.equal(requests, 0);
+  assert.match(messages.at(-1)!, /changé pendant la sauvegarde/);
+});
+
+test("la fermeture arrête le suivi et ne publie aucune réponse de compilation tardive", async () => {
+  for (const waiting of ["sauvegarde", "compilation"]) {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let dirty = waiting === "sauvegarde", started = 0, published = 0, stopped = 0;
+    const coordinator = latex.createLatexCompileCoordinator({
+      isTex: true, getText: () => "texte", isDirty: () => dirty,
+      save: async () => { await gate; dirty = false; return true; },
+      requestCompile: async () => { started++; await gate; return {ok: true}; },
+      revealIssue() {}, setState() {}, setChip() {}, renderLog() { published++; }, onCompiled() { published++; },
+      startInterval: () => 1, stopInterval() { stopped++; },
+    });
+    const first = coordinator.compile();
+    void coordinator.compile(true);
+    coordinator.dispose();
+    release();
+    await first;
+    assert.equal(started, waiting === "compilation" ? 1 : 0);
+    assert.equal(stopped, started);
+    assert.equal(published, 0);
+  }
 });

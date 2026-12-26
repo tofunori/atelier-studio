@@ -196,6 +196,8 @@ let diskMtime = 0, dirty = false, editor = null, loading = true, selectionAction
 /* Version disque sur laquelle le tampon est tapé (base du brouillon de secours). */
 let baseText         = null;
 let diskRevision                    ;
+let pendingWrite                          = null;
+let fileFormat                                                                 = null;
 
 // EDIT-20 : gris pour la routine (point de 6 px pour « Modifié »), couleur
 // d'erreur pour les échecs et les conflits, heure en fr-CA.
@@ -224,11 +226,27 @@ const drafts = studioCore ? studioCore.createDraftKeeper({
   getBase: () => ({text: baseText, mtime: diskMtime, revision: diskRevision}),
   isDirty: () => dirty,
   save: () => save(),
+  pendingWrite: () => pendingWrite,
   postToHost: (payload) => { if(window.__atelierPost) window.__atelierPost(payload); },
 }) : {
-  noteChange(){}, setDirty(_dirty         ){}, announce(){},
+  noteChange(){}, baseChanged(){}, setDirty(_dirty         ){}, announce(){},
   restore: async (_adopt         ) => ({outcome: "none"         , savedAt: null                 }),
 };
+// Toast UI utilise LF en mémoire. Comme CodeMirror, garder le BOM et les
+// séparateurs du disque sans les rendre sélectionnables ni les doubler.
+function readBase(raw                                                  ){
+  const view = studioCore?.fromDisk(raw);
+  fileFormat = view?.format ?? null;
+  diskMtime = raw.mtime;
+  diskRevision = raw.revision;
+  baseText = view?.snapshot.text ?? raw.text;
+  return baseText;
+}
+function unreadable(status        , fallback        )         {
+  return status === 422 && /UTF-?8/i.test(fallback)
+    ? "Fichier non UTF-8. L'original reste intact. Duplique le fichier et convertis la copie en UTF-8 avant de la modifier."
+    : fallback;
+}
 function setDirty(next         ){
   if(dirty === next) return;
   dirty = next;
@@ -304,14 +322,13 @@ async function loadDocument(){
     const r = await fetch("/code?path=" + encodeURIComponent(path), {signal: controller.signal});
     const j = await r.json();
     if(!r.ok || j.error || typeof j.text !== "string" || !Number.isFinite(j.mtime)){
-      throw new Error(j.error || ("Réponse invalide (HTTP " + r.status + ")"));
+      throw new Error(unreadable(r.status, j.error || ("Réponse invalide (HTTP " + r.status + ")")));
     }
     (document.getElementById("ed")                  ).hidden = false;
-    diskMtime = j.mtime; diskRevision = j.revision;
-    baseText = j.text;
+    const initial = readBase(j);
     editor = new toastui.Editor({
       el: (document.getElementById("ed")                  ),
-      initialValue: j.text,
+      initialValue: initial,
       initialEditType: "wysiwyg",
       previewStyle: "tab",
       height: "100%",
@@ -347,7 +364,14 @@ async function loadDocument(){
     setState("", "");
     loadState.hidden = true;
     const restored = await drafts.restore((draft) => {
-      const plan = studioCore.planDraftRestore(draft, {text: j.text, mtime: j.mtime, revision: j.revision});
+      // Les anciens brouillons incluaient parfois le BOM ou les CRLF.
+      const normalized = draft && {
+        ...draft,
+        text: studioCore.fromDisk({text: draft.text, mtime: 0}).snapshot.text,
+        base: typeof draft.base === "string"
+          ? studioCore.fromDisk({text: draft.base, mtime: 0}).snapshot.text : draft.base,
+      };
+      const plan = studioCore.planDraftRestore(normalized, {text: initial, mtime: j.mtime, revision: j.revision});
       if(plan.outcome === "none") return "none";
       if(dirty) return "deferred";
       loading = true;
@@ -375,30 +399,41 @@ void loadDocument();
 
 async function save()                   {
   if(!editor || loading || saving) return false;
+  if(!dirty) return true;
+  pendingWrite = writeDocument();
+  try { return await pendingWrite; } finally { pendingWrite = null; }
+}
+async function writeDocument()                   {
   const text = editor.getMarkdown();
+  const encoded = fileFormat ? studioCore.toDisk(text, fileFormat) : text;
   const button = (document.getElementById("save")                     );
   saving = true; button.disabled = true; button.setAttribute("aria-busy", "true");
-  setState("", "Enregistrement…");
+  setState("dirty", "Enregistrement…");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
   try {
     const r = await fetch("/codesave", {method:"POST", signal:controller.signal, headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({path, text, mtime: diskMtime, revision: diskRevision})});
+      body: JSON.stringify({path, text: encoded, mtime: diskMtime, revision: diskRevision})});
     if(r.status === 413) throw new Error("document trop volumineux (HTTP 413). Ton texte reste ici.");
     const j = await r.json();
     if(j.error === "conflit"){
       const current = await fetch("/code?path=" + encodeURIComponent(path), {signal: controller.signal});
       const disk = await current.json();
-      if(!current.ok || typeof disk.text !== "string" || !Number.isFinite(disk.mtime)) throw new Error(disk.error || "Conflit avec le disque");
-      diskMtime = disk.mtime; diskRevision = disk.revision; baseText = disk.text;
-      setDirty(true); setState("dirty err", "Conflit avec le disque — ⌘S pour écraser"); return false;
+      if(!current.ok || disk.error || typeof disk.text !== "string" || !Number.isFinite(disk.mtime)
+         || (diskRevision !== undefined && typeof disk.revision !== "string")) {
+        throw new Error(unreadable(current.status, disk.error || "Conflit avec le disque"));
+      }
+      readBase(disk);
+      setDirty(true); drafts.baseChanged();
+      setState("dirty err", "Conflit avec le disque — ⌘S pour écraser"); return false;
     }
-    if(!r.ok || j.error || !Number.isFinite(j.mtime)) throw new Error(j.error || ("Réponse invalide (HTTP " + r.status + ")"));
+    if(!r.ok || j.error || j.ok === false || !Number.isFinite(j.mtime) || (diskRevision !== undefined && typeof j.revision !== "string")) throw new Error(unreadable(r.status, j.error || ("Réponse invalide (HTTP " + r.status + ")")));
     diskMtime = j.mtime; diskRevision = j.revision; localRevision += 1; baseText = text;
     // Une retouche faite pendant l'écriture n'appartient pas au texte confirmé.
     setDirty(editor.getMarkdown() !== text);
+    if(dirty) drafts.baseChanged();
     setState(dirty ? "dirty" : "", dirty ? "Modifié" : "Enregistré à " + savedAt());
-    return true;
+    return !dirty;
   } catch(error) {
     setDirty(true);
     setState("dirty err", "Échec de l'enregistrement : " + (error.name === "AbortError" ? "délai dépassé — réessayer" : error.message));
@@ -422,25 +457,34 @@ document.addEventListener("keydown", (e) => {
 });
 
 // Recharge les changements externes seulement tant que le tampon reste propre.
-setInterval(async () => {
-  if(!editor || loading || saving || polling) return;
+async function pollDocument(){
+  if(!editor || loading || saving || polling || document.visibilityState === "hidden") return;
   polling = true;
   const revision = localRevision;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
   try{
-    const j = await (await fetch("/code?path=" + encodeURIComponent(path) + "&statonly=1")).json();
-    if(j.mtime && Math.abs(j.mtime - diskMtime) > 0.001){
+    // /code ignore statonly. Ne pas transférer le manuscrit toutes les 2 s.
+    const stat = await fetch("/statfile?path=" + encodeURIComponent(path), {signal: controller.signal});
+    if(!stat.ok) return;
+    const j = await stat.json();
+    if(revision === localRevision && Number.isFinite(j.mtime) && j.mtime !== diskMtime){
       if(dirty || saving){ setState("dirty err", "Le fichier a changé sur le disque"); return; }
-      const full = await (await fetch("/code?path=" + encodeURIComponent(path))).json();
-      if(revision !== localRevision || dirty || saving || typeof full.text !== "string" || !Number.isFinite(full.mtime)) return;
+      const response = await fetch("/code?path=" + encodeURIComponent(path), {signal: controller.signal});
+      const full = await response.json();
+      if(revision !== localRevision || dirty || saving || !response.ok || full.error ||
+         typeof full.text !== "string" || !Number.isFinite(full.mtime) ||
+         (diskRevision !== undefined && typeof full.revision !== "string")) return;
       loading = true;
-      diskMtime = full.mtime; diskRevision = full.revision; baseText = full.text;
-      editor.setMarkdown(full.text, false);
+      editor.setMarkdown(readBase(full), false);
       if(selectionActions) selectionActions.refresh();
       loading = false; countWords();
       setState("", "Rechargé depuis le disque à " + savedAt());
     }
-  }catch(e){} finally { polling = false; loading = false; }
-}, 2000);
+  }catch(e){} finally { clearTimeout(timer); polling = false; loading = false; }
+}
+setInterval(pollDocument, 2000);
+document.addEventListener("visibilitychange", pollDocument);
 </script>
 </body>
 </html>

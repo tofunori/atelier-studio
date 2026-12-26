@@ -2391,6 +2391,7 @@ const createDiffVersions = function(opts){
     if(journal.steps.length || journal.snapshots.length) arm();
     if(shown) render();
     if(journal.waiting) persist();
+    if(state?.recovered === true) notify("Historique récupéré depuis la copie précédente. Les toutes dernières versions peuvent manquer.");
   }
 
   // HEAD + gouttière + journal : dès que l'éditeur existe (créé après le fetch

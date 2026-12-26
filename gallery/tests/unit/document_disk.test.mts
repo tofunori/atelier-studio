@@ -84,3 +84,35 @@ test("les erreurs de taille et d'encodage restent explicites", async () => {
   await assert.rejects(disk.read(), /UTF-8/);
   assert.match((await disk.write("b", 7)).error!, /413/);
 });
+
+test("la lecture avertit des limites en octets de la galerie, sans bloquer l’ouverture", async () => {
+  const text = "é".repeat(500);
+  const warning = async (limits: Record<string, number>) => {
+    const {disk} = open(async () => ({body: {text, mtime: 1, revision: "a", ...limits}}));
+    const read = await disk.read();
+    assert.equal(read.text, text);
+    return read.sizeWarning;
+  };
+  assert.equal(await warning({}), undefined);
+  assert.equal(await warning({maxHistoryBytes: 1000, maxDraftBytes: 2000, maxSaveBytes: 1200}), undefined);
+  assert.match((await warning({maxHistoryBytes: 999}))!, /historique/);
+  assert.match((await warning({maxDraftBytes: 1999}))!, /brouillon/);
+  // Le texte tient, le corps JSON complet dépasse la limite.
+  assert.match((await warning({maxSaveBytes: 1010}))!, /enregistré ici/);
+  assert.match((await warning({maxHistoryBytes: 400, maxDraftBytes: 500, maxSaveBytes: 450}))!, /enregistré ici.*historique/);
+});
+
+test("422 non UTF-8 propose une copie sans deviner l'encodage ni réessayer d'écrire", async () => {
+  const asked: string[] = [];
+  const {disk} = open(async url => {
+    asked.push(url);
+    return {status: 422, body: {error: "Texte non UTF-8. Convertissez une copie avant de le modifier."}};
+  });
+  await assert.rejects(disk.read(), /non UTF-8.*original reste intact.*Duplique.*copie en UTF-8/);
+  assert.equal(asked.length, 1);
+  const error = (await disk.write("texte", 1)).error!;
+  assert.match(error, /non UTF-8.*retouches restent.*Duplique.*copie en UTF-8/);
+  assert.equal(asked.length, 2);
+  const other = open(async () => ({status: 422, body: {error: "Requête incorrecte"}}));
+  await assert.rejects(other.disk.read(), /Requête incorrecte/);
+});

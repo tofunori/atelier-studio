@@ -1,4 +1,4 @@
-import {applySplice, JournalTexts, spliceOf, TextShelf, type TextRow} from "./journal_texts";
+import {applySplice, detachExcerpt, JournalTexts, spliceOf, TextShelf, type TextRow} from "./journal_texts";
 
 /** Journal des versions d'un document, tel que l'éditeur le tient : ses pas,
  * les décisions de sa revue, et ce que le serveur n'a pas encore gardé
@@ -51,6 +51,9 @@ interface Item {kind: Kind; id: string; mark: string}
 const MAX_OPS = 400;
 /** Au-delà, la suite part dans un autre envoi (caractères). */
 const MAX_TEXT = 4_000_000;
+/** Limite des extraits retenus entre deux écritures du brouillon (caractères). */
+const MAX_DRAFT_CHANGES = 512 * 1024;
+type DraftRow = [hash: string, head: number, tail: number, middle: string];
 
 const keyOf = (item: Item): string => `${item.kind}:${item.id}:${item.mark}`;
 const markOf = (decision: JournalDecision | null | undefined): string =>
@@ -93,6 +96,9 @@ export class VersionJournal {
   private readonly refused = new Set<string>();
   /** Après un refus, un élément à la fois : on trouve lequel. */
   private careful = false;
+  /** Les écarts du brouillon précédent. Un texte peut changer de prédécesseur
+   *  lors d’un acquittement partiel, d'une fusion ou d'un pas intercalé. */
+  private draftChanges = new Map<string, {from: string; row: DraftRow}>();
 
   /** Du plus ancien au plus récent. */
   get steps(): readonly JournalStep[] {
@@ -320,7 +326,10 @@ export class VersionJournal {
    * précédent : une sauvegarde n'y pèse qu'une fois le document. */
   draft(): string | null {
     const items = this.pending();
-    if (!items.length) return null;
+    if (!items.length) {
+      this.draftChanges.clear();
+      return null;
+    }
     const waits = (kind: Kind): boolean => items.some((item) => item.kind === kind);
     const waiting = new Set(items.map((item) => item.id));
     const steps = this.steps.filter((step) => this.unsentSteps.has(step.id) && waiting.has(step.id));
@@ -334,12 +343,7 @@ export class VersionJournal {
     for (const hash of Object.values(review).flatMap((mark) => mark.split(":", 2))) {
       if (!this.held.has(hash) && this.texts.has(hash)) hashes.add(hash);
     }
-    let before = "";
-    const texts = [...hashes].map((hash) => {
-      const text = this.texts.get(hash), {head, tail, middle} = spliceOf(before, text);
-      before = text;
-      return [hash, head, tail, middle];
-    });
+    const texts = this.draftRows(hashes);
     const mark = (at: JournalMark | null): object | null => at && {hash: at.hash, ts: at.ts};
     return JSON.stringify({
       v: 3, texts, review,
@@ -347,6 +351,40 @@ export class VersionJournal {
       base: base && {...mark(base), kind: base.kind, sha: base.sha},
       milestone: mark(milestone), current: mark(current),
     });
+  }
+
+  /** Hors ligne, une retouche s’ajoute à la suite des précédentes. Ne pas
+   *  reconstruire et comparer tous les textes du chapitre à chaque ⌘S.
+   *  La première ligne porte le document entier, les autres son écart. */
+  private draftRows(hashes: Set<string>): DraftRow[] {
+    const next = new Map<string, {from: string; row: DraftRow}>();
+    const rows: DraftRow[] = [];
+    let from = "", room = MAX_DRAFT_CHANGES;
+    let previous: string | undefined;
+    for (const hash of hashes) {
+      const old = this.draftChanges.get(hash);
+      let row: DraftRow;
+      if (!from) {
+        previous = this.texts.get(hash);
+        row = [hash, 0, 0, previous];
+      } else if (old?.from === from) {
+        previous = undefined;
+        row = old.row;
+      } else {
+        const before = previous ?? this.texts.get(from);
+        previous = this.texts.get(hash);
+        const {head, tail, middle} = spliceOf(before, previous);
+        row = [hash, head, tail, middle.length <= room ? detachExcerpt(middle) : middle];
+      }
+      if (from && row[3].length <= room) {
+        next.set(hash, {from, row});
+        room -= row[3].length;
+      }
+      rows.push(row);
+      from = hash;
+    }
+    this.draftChanges = next;
+    return rows;
   }
 
   /** Reprend un brouillon laissé par une autre page du même document. Si elle

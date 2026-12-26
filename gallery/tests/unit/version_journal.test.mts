@@ -444,3 +444,53 @@ test("au hasard : trois vues, un serveur qui oublie, refuse et coupe", () => {
     }
   }
 });
+
+test("hors ligne, chaque sauvegarde ne compare que les nouvelles versions voisines", () => {
+  const journal = open();
+  let text = PAPER;
+  for (let i = 0; i < 42; i++) {
+    const next = text.replace("Paragraphe 2 ", `Paragraphe 2 ${i} `);
+    save(journal, `pas-${i}`, text, next, 100 + i);
+    text = next;
+    journal.draft();
+  }
+  const final = text + "Dernière ligne.\n";
+  save(journal, "fin", text, final, 200);
+  // Compter le travail de comparaison dans un contexte isolé évite les
+  // seuils de temps dépendants de la machine. Une seule paire a changé.
+  const calls = vm.runInContext(`(() => {
+    const read = String.prototype.charCodeAt;
+    let count = 0;
+    String.prototype.charCodeAt = function(at) { count++; return read.call(this, at); };
+    return () => { String.prototype.charCodeAt = read; return count; };
+  })()`, context);
+  let draft: string | null;
+  let comparisons = 0;
+  try { draft = journal.draft(); }
+  finally { comparisons = calls(); }
+  assert.ok(comparisons <= 2 * final.length, String(comparisons));
+  const restored = open();
+  assert.equal(restored.absorbDraft(draft!), true);
+  assert.deepEqual(story(restored), story(journal));
+  assert.equal(restored.steps.at(-1)!.after, final);
+});
+
+test("un pas intercalé et un acquittement partiel changent les voisins du brouillon", () => {
+  const journal = open();
+  const one = edit(PAPER, 1, "un"), two = edit(one, 2, "deux"), three = edit(two, 3, "trois");
+  save(journal, "a", PAPER, one, 10);
+  const first = journal.batch()!;
+  save(journal, "c", two, three, 30);
+  journal.draft();
+  save(journal, "b", one, two, 20);
+  const between = open();
+  assert.equal(between.absorbDraft(journal.draft()!), true);
+  assert.deepEqual(story(between), story(journal));
+  journal.acknowledge(first, 1);
+  const remaining = open();
+  assert.equal(remaining.absorbDraft(journal.draft()!), true);
+  assert.deepEqual(story(remaining), story(journal).slice(1));
+  assert.equal(remaining.steps[0]!.before, one);
+  journal.acknowledge(journal.batch()!, 2);
+  assert.equal(journal.draft(), null);
+});

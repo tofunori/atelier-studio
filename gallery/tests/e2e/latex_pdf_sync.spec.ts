@@ -21,7 +21,7 @@ const CHAPTER = ['\\section{Glace}', '', ICE, ''].join('\n');
 type HostMessage = {type: string; path?: string; line?: number; ch?: number};
 type Editor = {getCursor(): {line: number; ch: number}; setCursor(place: {line: number; ch: number}): void; getLine(line: number): string;
   replaceRange(text: string, at: {line: number; ch: number}): void};
-type StudioWindow = Window & {cm: Editor};
+type StudioWindow = Window & {cm: Editor; synctexEdit(page: number, x: number, y: number): Promise<void>};
 
 async function withManuscript(page: Page, run: (manuscript: {
   root: string;
@@ -79,6 +79,9 @@ async function withManuscript(page: Page, run: (manuscript: {
 
 test('latex pdf sync: a click in the PDF puts the caret on that word, also after lines typed since the last compile', async ({page}) => {
   await withManuscript(page, async ({atCursor, clickInPdf, inEditor}) => {
+    // C'est le clic lui-même qui active le lecteur.
+    await page.evaluate(() => document.body.appendChild(document.createElement('input')).focus());
+    expect(await inEditor(({document}) => document.hasFocus(), null)).toBe(false);
     await clickInPdf('suie');
     await expect.poll(atCursor).toMatch(/^suie suffit pourtant/);
     await clickInPdf('regel');
@@ -92,6 +95,61 @@ test('latex pdf sync: a click in the PDF puts the caret on that word, also after
     // Le mot est à l'écran, et le clavier y écrit.
     await page.keyboard.type('vite ');
     expect(await inEditor((window) => window.cm.getLine(10), null)).toContain("à l'vite assombrir");
+  });
+});
+
+test('latex pdf sync: un renvoi tardif respecte les flèches, la ligne demandée et le nouvel onglet', async ({page}) => {
+  await withManuscript(page, async ({inEditor, openFiles}) => {
+    const editor = page.frameLocator('#e');
+    const cursor = () => inEditor(({cm}) => cm.getCursor(), null);
+    const delayed = async (pdfPage: number, action: () => Promise<void>) => {
+      let release!: () => void;
+      const gate = new Promise<void>(go => { release = go; });
+      await page.route('**/synctex', async route => {
+        if (route.request().postDataJSON().dir === 'edit') await gate;
+        await route.fallback();
+      });
+      const asked = page.waitForRequest(r => r.url().endsWith('/synctex') && r.postDataJSON().dir === 'edit');
+      const jump = inEditor((window, n) => window.synctexEdit(n, 100, 100), pdfPage);
+      try { await asked; await action(); } finally { release(); }
+      await jump;
+    };
+    await editor.locator('.cm-content').focus();
+    await inEditor(({cm}) => cm.setCursor({line: 4, ch: 2}), null);
+    await delayed(1, async () => {
+      await page.keyboard.press('ArrowRight');
+      await expect.poll(cursor).toEqual({line: 4, ch: 3});
+    });
+    expect(await cursor()).toEqual({line: 4, ch: 3});
+    await delayed(1, async () => {
+      await page.evaluate(() => (document.querySelector('#e') as HTMLIFrameElement).contentWindow!
+        .postMessage({type: 'atelier-goto-line', line: '5:8'}, location.origin));
+      await expect.poll(cursor).toEqual({line: 4, ch: 8});
+    });
+    expect(await cursor()).toEqual({line: 4, ch: 8});
+    const selection = () => inEditor((window) => String(window.getSelection()), null);
+    await delayed(1, async () => {
+      const span = editor.locator('.pdfpage .textLayer span', {hasText: 'La neige fraîche'}).first();
+      await span.scrollIntoViewIfNeeded();
+      const box = (await span.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + 1, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * .65, y, {steps: 4});
+      await page.mouse.up();
+      await expect.poll(selection).toContain('neige fraîche');
+    });
+    expect(await selection()).toContain('neige fraîche');
+    expect(await cursor()).toEqual({line: 4, ch: 8});
+    await delayed(2, async () => {
+      await page.evaluate(() => {
+        (document.querySelector('#e') as HTMLIFrameElement).style.display = 'none';
+        document.body.appendChild(document.createElement('input')).focus();
+      });
+      await page.keyboard.type('Autre travail');
+    });
+    await expect(page.locator('input')).toHaveValue('Autre travail');
+    expect(await openFiles()).toHaveLength(0);
   });
 });
 
@@ -126,5 +184,30 @@ test('latex pdf sync: the mark follows the caret line by line, and the page does
       expect(await scroll()).toBe(top);
     }
     expect(new Set(queries.map((query) => query.line))).toEqual(new Set([5]));
+  });
+});
+
+test('latex pdf sync: la frappe reprise annule un renvoi PDF tardif, y compris vers un autre chapitre', async ({page}) => {
+  await withManuscript(page, async ({inEditor, openFiles}) => {
+    for (const pdfPage of [1, 2]) {
+      let release!: () => void;
+      const gate = new Promise<void>(go => { release = go; });
+      await page.route('**/synctex', async route => {
+        if (route.request().postDataJSON().dir === 'edit') await gate;
+        await route.fallback();
+      });
+      const asked = page.waitForRequest(r => r.url().endsWith('/synctex') && r.postDataJSON().dir === 'edit');
+      const jump = inEditor((window, n) => window.synctexEdit(n, 100, 100), pdfPage);
+      try {
+        await asked;
+        await inEditor(({cm}) => {
+          cm.replaceRange('Avant ', {line: 3, ch: 0});
+          cm.setCursor({line: 3, ch: 6});
+        }, null);
+      } finally { release(); }
+      await jump;
+      expect(await inEditor(({cm}) => cm.getCursor(), null)).toMatchObject({line: 3, ch: 6});
+      expect(await openFiles()).toHaveLength(0);
+    }
   });
 });
