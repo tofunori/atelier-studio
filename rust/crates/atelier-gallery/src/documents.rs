@@ -4,6 +4,8 @@
 //! rsvg-convert, ruff. Chemins pinnés sous le projet. SyncTeX est lu en Rust
 //! (`crate::synctex`) : plus besoin de la CLI `synctex` de MacTeX.
 
+mod tex_outputs;
+
 use atelier_core::{atomic_write, find_tex_root, pdf_annots, safe_project_path};
 use axum::{
     Json,
@@ -295,9 +297,12 @@ pub fn compiling(root: &Path) -> bool {
         .contains_key(root)
 }
 
-/// Lit un flux du compilateur : tout est gardé pour le journal, et ce qui
-/// arrive fait avancer la progression de `root`. Les octets restent bruts (un
-/// journal TeX n'est pas toujours de l'UTF-8).
+/// Une ligne sans saut ou des avertissements en boucle ne doivent pas
+/// remplir la mémoire. Drainer les deux tubes jusqu'au bout, conserver
+/// l'en-tête et surtout la fin (dernière passe, erreur, chemin du journal).
+const LOG_HEAD: usize = 64 * 1024;
+const LOG_TAIL: usize = 960 * 1024;
+
 async fn pump_compiler_stream<R>(stream: Option<R>, root: PathBuf) -> Vec<u8>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -305,21 +310,42 @@ where
     use tokio::io::AsyncReadExt;
     let mut out = Vec::new();
     let Some(mut stream) = stream else { return out };
-    // Début, dans `out`, de la ligne que le compilateur n'a pas finie.
-    let mut unfinished = 0;
-    while let Ok(1..) = stream.read_buf(&mut out).await {
-        let mut map = compile_progress_map()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some((progress, _)) = map.get_mut(&root) else {
-            continue;
-        };
-        while let Some(end) = out[unfinished..].iter().position(|b| *b == b'\n') {
-            progress.advance(&String::from_utf8_lossy(&out[unfinished..unfinished + end]));
-            unfinished += end + 1;
+    let mut tail = std::collections::VecDeque::new();
+    let mut truncated = false;
+    let mut partial = Vec::new();
+    let mut buffer = [0; 8192];
+    while let Ok(n @ 1..) = stream.read(&mut buffer).await {
+        let bytes = &buffer[..n];
+        let split = n.min(LOG_HEAD - out.len());
+        out.extend_from_slice(&bytes[..split]);
+        let rest = &bytes[split..];
+        let cut = (tail.len() + rest.len()).saturating_sub(LOG_TAIL);
+        if cut > 0 {
+            tail.drain(..cut);
+            truncated = true;
         }
-        progress.glimpse(&String::from_utf8_lossy(&out[unfinished..]));
+        tail.extend(rest.iter().copied());
+        let mut map = compile_progress_map().lock().unwrap_or_else(|e| e.into_inner());
+        let Some((progress, _)) = map.get_mut(&root) else { continue };
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            if let Some(line) = part.strip_suffix(b"\n") {
+                partial.extend_from_slice(line);
+                progress.advance(&String::from_utf8_lossy(&partial));
+                partial.clear();
+            } else {
+                partial.extend_from_slice(part);
+                progress.glimpse(&String::from_utf8_lossy(&partial));
+                // Ne pas reparcourir une ligne de plusieurs Mo à chaque lecture.
+                if partial.len() > buffer.len() {
+                    partial.drain(..partial.len() - 8);
+                }
+            }
+        }
     }
+    if truncated {
+        out.extend_from_slice("\n[… journal abrégé par Atelier …]\n".as_bytes());
+    }
+    out.extend(tail);
     out
 }
 
@@ -421,6 +447,10 @@ where
             }
         });
     }
+    // Le producteur doit être seul à garder le canal ouvert. En cas de
+    // panique de sa tâche, les abonnés reçoivent une interruption et une
+    // nouvelle tentative crée bien une nouvelle passe.
+    drop(flight);
     loop {
         if let Some(response) = result.borrow().clone() {
             return response;
@@ -531,7 +561,6 @@ fn compile_budget(latexmk: bool) -> Duration {
 
 async fn compile_document(root: &Path, force: bool) -> Value {
     let pdf = root.with_extension("pdf");
-    let pdf_mtime_before = atelier_core::file_mtime_secs(&pdf).ok();
     let cwd = root.parent().unwrap_or_else(|| Path::new("."));
     let basename = match safe_argv_basename(
         root.file_name()
@@ -577,6 +606,13 @@ async fn compile_document(root: &Path, force: bool) -> Value {
             });
         }
     };
+    let source = root.to_path_buf();
+    let backup = match tokio::task::spawn_blocking(move || tex_outputs::TexOutputs::protect(&source)).await {
+        Ok(Ok(backup)) => backup,
+        Ok(Err(e)) => return json!({"ok": false, "error": format!("Compilation différée. {e}")}),
+        Err(e) => return json!({"ok": false, "error": e.to_string()}),
+    };
+    let pdf_mtime_before = atelier_core::file_mtime_secs(&pdf).ok();
     let mut cmd = Command::new(&compiler);
     if latexmk {
         cmd.args(latexmk_args(&basename, force));
@@ -633,26 +669,34 @@ async fn compile_document(root: &Path, force: bool) -> Value {
         let (stdout, stderr, status) = tokio::join!(stdout, stderr, child.wait());
         status.map(|status| (stdout, stderr, status))
     };
-    match tokio::time::timeout(budget, finished).await {
+    let mut response = match tokio::time::timeout(budget, finished).await {
         Ok(Ok((stdout, stderr, status))) => {
             let log = format!(
                 "{}{}",
                 String::from_utf8_lossy(&stdout),
                 String::from_utf8_lossy(&stderr)
             );
-            let ok = status.success() && pdf.is_file();
+            // Une sortie 0 ne garantit pas que le PDF a fini d'être écrit.
+            // Ne pas publier un fragment ni jeter la dernière copie lisible.
+            let ok = status.success() && {
+                let output = pdf.clone();
+                matches!(
+                    tokio::task::spawn_blocking(move || tex_outputs::pdf_complet(&output)).await,
+                    Ok(Ok(true))
+                )
+            };
             if ok {
                 prewarm_synctex(pdf.clone());
             }
             let issues = read_issues(root, &log, latexmk, !ok).await;
-            let mut response = json!({"ok": ok, "pdf": if ok {json!(pdf.to_string_lossy())} else {Value::Null},
+            let mut result = json!({"ok": ok, "pdf": if ok {json!(pdf.to_string_lossy())} else {Value::Null},
                 "root": root.to_string_lossy(), "log": log,
                 "issues": issues.iter().map(issue_json).collect::<Vec<_>>(),
                 "error": errors_text(&issues)});
-            if !ok {
-                mark_stale_pdf(&mut response, &pdf, pdf_mtime_before);
+            if status.success() && !ok {
+                signaler_recuperation(&mut result, "Compilation terminée sans PDF complet et lisible.");
             }
-            response
+            result
         }
         Ok(Err(error)) => json!({"ok": false, "error": error.to_string()}),
         Err(_) => {
@@ -662,12 +706,47 @@ async fn compile_document(root: &Path, force: bool) -> Value {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
             }
-            let mut response =
-                json!({"ok": false, "error": format!("compilation > {} s", budget.as_secs())});
-            mark_stale_pdf(&mut response, &pdf, pdf_mtime_before);
-            response
+            // Attendre la fin du processus avant de restaurer le PDF.
+            let _ = child.kill().await;
+            json!({"ok": false, "error": format!("compilation > {} s", budget.as_secs())})
+        }
+    };
+    if response["ok"] != true {
+        let restored = tokio::task::spawn_blocking(move || backup.restore())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|result| result);
+        match restored {
+            Ok(true) => mark_stale_pdf(&mut response, &pdf, pdf_mtime_before),
+            Ok(false) => {}
+            Err(message) => signaler_recuperation(&mut response, &message),
         }
     }
+    response
+}
+
+/// L'onglet PDF lit `error`, l'éditeur préfère les problèmes structurés.
+/// Conserver le journal original et aussi la cause d'un arrêt sans diagnostic
+/// TeX (délai dépassé, par exemple).
+fn signaler_recuperation(response: &mut Value, message: &str) {
+    let cause = response["error"].as_str().unwrap_or_default();
+    let combined = if cause.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{cause}\n{message}")
+    };
+    if !response["issues"].is_array() {
+        response["issues"] = json!([]);
+    }
+    if let Some(issues) = response["issues"].as_array_mut() {
+        let detail = if issues.iter().any(|issue| issue["severity"] == "error") {
+            message
+        } else {
+            &combined
+        };
+        issues.push(json!({"severity": "error", "message": detail, "text": [detail]}));
+    }
+    response["error"] = Value::String(combined);
 }
 
 /// Échec avec un PDF d'avant resté intact (`-halt-on-error` ne le réécrit
@@ -1807,6 +1886,54 @@ mod tests {
         assert_eq!(progress_json(&root)["page"], json!(5));
         drop(guard);
         assert_eq!(progress_json(&root)["running"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn un_journal_sans_retours_reste_borne_et_conserve_la_derniere_erreur() {
+        let root = PathBuf::from("/test/log_limit.tex");
+        let _progress = ProgressGuard::start(&root);
+        let mut stream = b"Run number 1 of rule 'pdflatex'\n".to_vec();
+        stream.resize(5 * LOG_TAIL, b'x');
+        let end = b"\n[51]\n! erreur finale\n";
+        stream.extend_from_slice(end);
+        let log = pump_compiler_stream(Some(stream.as_slice()), root.clone()).await;
+        assert!(log.starts_with(b"Run number 1"));
+        assert!(log.ends_with(end));
+        assert!(log.len() <= LOG_HEAD + LOG_TAIL + 64);
+        assert_eq!(progress_json(&root)["page"], 51);
+    }
+
+    #[tokio::test]
+    async fn une_tache_de_compilation_interrompue_ne_bloque_pas_la_suivante() {
+        let root = PathBuf::from("/test/panic_worker.tex");
+        let first = coordinated_compile_with(root.clone(), false, |_, _| async {
+            panic!("arrêt simulé")
+        });
+        let stopped = tokio::time::timeout(Duration::from_secs(2), first).await.unwrap();
+        assert_eq!(stopped["ok"], false);
+        let next = coordinated_compile_with(root, false, |_, _| async { json!({"ok":true}) }).await;
+        assert_eq!(next["ok"], true);
+    }
+
+    #[test]
+    fn la_recuperation_est_visible() {
+        let message = "Copie précédente conservée dans /projet/.fig_thumbs/tex-recuperation";
+        let mut response = json!({
+            "ok": false, "error": "Erreur TeX", "log": "journal intégral\n",
+            "issues": [{"severity": "error", "message": "Erreur TeX", "line": 2}]
+        });
+        signaler_recuperation(&mut response, message);
+        assert_eq!(response["log"], "journal intégral\n");
+        assert_eq!(response["error"], format!("Erreur TeX\n{message}"));
+        assert_eq!(response["issues"][0]["line"], 2);
+        assert_eq!(response["issues"][1]["severity"], "error");
+        assert_eq!(response["issues"][1]["message"], message);
+        assert_eq!(response["issues"][1]["text"][0], message);
+
+        let mut timeout = json!({"ok": false, "error": "compilation > 180 s"});
+        signaler_recuperation(&mut timeout, message);
+        assert_eq!(timeout["issues"][0]["message"], format!("compilation > 180 s\n{message}"));
+        assert_eq!(timeout["error"], timeout["issues"][0]["message"]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ license = "MIT"
 description = "Lecture et retouche chirurgicale des .docx (suivis de modifications, commentaires) pour Atelier Studio"
 
 [dependencies]
+tempfile = "3"
 zip = { version = "2", features = ["deflate"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
@@ -24,5 +25,4 @@ xattr = "1"
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3"
 png = "0.17"

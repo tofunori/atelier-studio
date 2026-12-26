@@ -196,11 +196,11 @@ impl JournalHistory {
         if events.windows(2).any(|pair| {
             let left = pair[0].pointer("/meta/sequence").and_then(Value::as_u64).unwrap_or(0);
             let right = pair[1].pointer("/meta/sequence").and_then(Value::as_u64).unwrap_or(0);
-            right < left
+            right <= left
         }) {
             // Concurrent writers can reserve sequences before taking the file
             // lock. A delta cursor over a physically out-of-order journal can
-            // omit a late lower sequence, so force the caller's snapshot path.
+            // omit a late lower or duplicate sequence, so force a snapshot.
             return None;
         }
         let head = events
@@ -212,11 +212,10 @@ impl JournalHistory {
             return None;
         }
         if cursor_sequence > 0 {
+            let expected = cursor_event_id.filter(|id| !id.trim().is_empty())?;
             let cursor_found = events.iter().any(|event| {
                 event.pointer("/meta/sequence").and_then(Value::as_u64) == Some(cursor_sequence)
-                    && cursor_event_id.map_or(true, |expected| {
-                        event.pointer("/meta/eventId").and_then(Value::as_str) == Some(expected)
-                    })
+                    && event.pointer("/meta/eventId").and_then(Value::as_str) == Some(expected)
             });
             if !cursor_found {
                 // The durable event may have been truncated/deleted.  A
@@ -291,8 +290,17 @@ impl HarnessJournal {
     }
 
     pub fn delete_thread(&self, thread_id: &str) -> bool {
+        self.try_delete_thread(thread_id).unwrap_or(false)
+    }
+
+    pub fn try_delete_thread(&self, thread_id: &str) -> std::io::Result<bool> {
         let write_lock = self.write_lock(thread_id);
         let _write = write_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let removed = match std::fs::remove_file(self.path_of(thread_id)) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
         // Hygiène mémoire : sequence_counters grossit sans borne sinon
         // (un fil supprimé n'écrit plus jamais, mais son entrée restait) —
         // revue finale 2026-08-28.
@@ -300,20 +308,26 @@ impl HarnessJournal {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread_id);
-        let p = self.path_of(thread_id);
-        match std::fs::remove_file(&p) {
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(_) => false,
+        self.head_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(thread_id);
+        // Check under the registry lock. A queued writer must keep using this
+        // same mutex, even if another writer opens the id again after deletion.
+        let mut registry = self.write_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&write_lock) == 2 {
+            registry.remove(thread_id);
         }
+        Ok(removed)
     }
 
     /// Parse journal text: header, events, apply tombstones (Node parseJournalText).
     pub fn parse(text: &str) -> (Option<Value>, Vec<Value>) {
+        Self::parse_lines(text, false).expect("lenient parsing skips malformed records")
+    }
+
+    fn parse_lines(text: &str, strict: bool) -> std::io::Result<(Option<Value>, Vec<Value>)> {
         let mut header = None;
         let mut events = Vec::new();
         if text.is_empty() {
-            return (header, events);
+            return Ok((header, events));
         }
         let complete = text.ends_with('\n');
         let mut lines: Vec<&str> = text.split('\n').collect();
@@ -326,7 +340,10 @@ impl HarnessJournal {
             }
             let obj: Value = match serde_json::from_str(raw) {
                 Ok(v) => v,
-                Err(_) => continue, // truncated / corrupt
+                Err(error) if strict && (complete || i + 1 < lines.len() || !error.is_eof()) => {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+                }
+                Err(_) => continue, // unconfirmed final write, or permissive legacy read
             };
             if i == 0
                 && obj.get("kind").is_none()
@@ -355,16 +372,29 @@ impl HarnessJournal {
             {
                 continue;
             }
-            // skip incomplete last line marker already handled
-            let _ = complete;
             events.push(obj);
         }
-        (header, events)
+        Ok((header, events))
+    }
+
+    // A partial append can end halfway through a UTF-8 character. Every
+    // reader must recover the same prefix, including the sequence allocator.
+    fn read_text(path: &Path) -> std::io::Result<String> {
+        let bytes = std::fs::read(path)?;
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(text),
+            Err(error) if error.utf8_error().error_len().is_none() => {
+                let mut bytes = error.into_bytes();
+                let end = bytes.iter().rposition(|&byte| byte == b'\n').map_or(0, |i| i + 1);
+                bytes.truncate(end);
+                Ok(String::from_utf8(bytes).expect("the prefix was validated"))
+            }
+            Err(error) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())),
+        }
     }
 
     fn read_thread(&self, thread_id: &str) -> (Option<Value>, Vec<Value>) {
-        let p = self.path_of(thread_id);
-        let Ok(text) = std::fs::read_to_string(p) else {
+        let Ok(text) = Self::read_text(&self.path_of(thread_id)) else {
             return (None, Vec::new());
         };
         let (header, events) = Self::parse(&text);
@@ -571,7 +601,7 @@ impl HarnessJournal {
         // Sequence metadata also lives on externalized payload references. Do
         // not hydrate potentially large attachments just to build the sidebar.
         // Keep parse()'s tombstone and out-of-order append semantics intact.
-        let sequence = std::fs::read_to_string(&path).ok().map(|text| Self::parse(&text).1)
+        let sequence = Self::read_text(&path).ok().map(|text| Self::parse(&text).1)
             .unwrap_or_default().iter()
             .filter(|event| !EPHEMERAL.contains(&event.get("kind").and_then(Value::as_str).unwrap_or("")))
             .filter_map(|event| event.pointer("/meta/sequence").and_then(Value::as_u64)).max().unwrap_or(0);
@@ -585,11 +615,31 @@ impl HarnessJournal {
         sequence
     }
 
+    /// An authoritative read must distinguish an absent journal from one
+    /// we could not read. A failed read is never an instruction to replace
+    /// the transcript with an empty or incomplete snapshot.
+    pub fn try_read_history(&self, thread_id: &str) -> std::io::Result<JournalHistory> {
+        let text = match Self::read_text(&self.path_of(thread_id)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(JournalHistory { events: Vec::new(), epoch: None, exists: false });
+            }
+            Err(error) => return Err(error),
+        };
+        let (header, events) = Self::parse_lines(&text, true)?;
+        let events = events.into_iter().map(|event| self.resolve_payload(event)).collect();
+        Ok(Self::captured(header, events, true))
+    }
+
     /// Capture the durable events once, preserving physical order for cursor
     /// validation. Full snapshot compaction remains lazy.
     pub fn read_history(&self, thread_id: &str) -> JournalHistory {
         let exists = self.has_journal(thread_id);
-        let (header, mut events) = self.read_thread(thread_id);
+        let (header, events) = self.read_thread(thread_id);
+        Self::captured(header, events, exists)
+    }
+
+    fn captured(header: Option<Value>, mut events: Vec<Value>, exists: bool) -> JournalHistory {
         events.retain(|event| {
             !EPHEMERAL.contains(&event.get("kind").and_then(Value::as_str).unwrap_or(""))
         });
@@ -995,6 +1045,65 @@ mod tests {
     }
 
     #[test]
+    fn failed_removal_is_distinct_from_absence_and_keeps_sequence_reservations() {
+        let dir = tempdir().unwrap();
+        let j = HarnessJournal::new(dir.path());
+        assert!(!j.try_delete_thread("t1").unwrap());
+        assert_eq!(j.next_sequence("t1"), 1);
+        std::fs::create_dir_all(j.path_of("t1")).unwrap();
+        assert!(j.try_delete_thread("t1").is_err());
+        assert_eq!(j.next_sequence("t1"), 2);
+        std::fs::remove_dir(j.path_of("t1")).unwrap();
+        assert!(!j.try_delete_thread("t1").unwrap());
+        assert_eq!(j.next_sequence("t1"), 1);
+    }
+
+    #[test]
+    fn deletion_releases_idle_write_locks_but_keeps_queued_owners() {
+        let dir = tempdir().unwrap();
+        let j = HarnessJournal::new(dir.path());
+        j.append(&ev("user", 1, "a"));
+        let waiting = j.write_lock("t1");
+        assert!(j.delete_thread("t1"));
+        assert!(std::sync::Arc::ptr_eq(&waiting, &j.write_lock("t1")));
+        drop(waiting);
+        assert!(!j.delete_thread("t1"));
+        assert!(j.write_locks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn authoritative_history_preserves_the_prefix_but_rejects_interior_corruption() {
+        let dir = tempdir().unwrap();
+        let journal = HarnessJournal::new(dir.path());
+        assert!(journal.try_read_history("t1").unwrap().into_snapshot().0.is_empty());
+        assert!(journal.append(&ev("user", 1, "a")));
+        let path = journal.path_of("t1");
+        let prefix = std::fs::read(&path).unwrap();
+        let partial = [prefix.as_slice(), b"{\"text\":\"caf\xc3"].concat();
+        std::fs::write(&path, &partial).unwrap();
+        assert_eq!(journal.try_read_history("t1").unwrap().into_snapshot().1, 1);
+        assert_eq!(journal.materialize("t1").len(), 1);
+        assert_eq!(HarnessJournal::new(dir.path()).next_sequence("t1"), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), partial);
+        std::fs::write(&path, [prefix.as_slice(), b"{oops}\n", prefix.as_slice()].concat()).unwrap();
+        assert!(journal.try_read_history("t1").is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(journal.try_read_history("t1").is_err());
+    }
+
+    #[test]
+    fn duplicate_sequences_require_a_snapshot() {
+        let dir = tempdir().unwrap();
+        let journal = HarnessJournal::new(dir.path());
+        journal.append(&ev("user", 1, "e1"));
+        journal.append(&ev("text", 1, "e2"));
+        let history = journal.try_read_history("t1").unwrap();
+        assert!(history.replay_after(1, Some("e1"), 4096).is_none());
+        assert_eq!(history.into_snapshot().0.len(), 2);
+    }
+
+    #[test]
     fn captured_history_does_not_reread_for_replay_or_snapshot_fallback() {
         let dir = tempdir().unwrap();
         let journal = HarnessJournal::new(dir.path());
@@ -1013,6 +1122,7 @@ mod tests {
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0]["meta"]["eventId"], "e3");
         assert!(history.replay_after(1, Some("wrong-id"), 4096).is_none());
+        assert!(history.replay_after(1, None, 4096).is_none());
         assert!(history.replay_after(0, None, 1).is_none());
         assert_eq!(history.into_snapshot(), expected);
     }

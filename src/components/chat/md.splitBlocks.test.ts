@@ -13,6 +13,19 @@ describe("splitMarkdownBlocks", () => {
     expect(splitMarkdownBlocks("Un paragraphe simple.")).toEqual(["Un paragraphe simple."]);
   });
 
+  it("conserve chaque bloc déjà lu pendant une clôture de code puis une liste lâche", () => {
+    const first = "Évolution des glaciers. ".repeat(800);
+    const code = "```py\nprint(1)\n\nprint(2)\n```";
+    const list = "1. Mesure\n\n   Détail\n\n2. Reprise";
+    for (const n of [1, 2, 3]) {
+      const fence = code.slice(0, -3) + "`".repeat(n);
+      const suffix = fence + "\n\n\n" + list;
+      expect(splitMarkdownBlocks(first + "\n\n" + suffix)).toEqual(
+        n < 3 ? [first, suffix] : [first, code, list],
+      );
+    }
+  });
+
   it("deux paragraphes séparés par une ligne vide : deux blocs", () => {
     expect(splitMarkdownBlocks("Premier.\n\nSecond.")).toEqual(["Premier.", "Second."]);
   });

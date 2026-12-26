@@ -11,7 +11,7 @@
 //! (`scripts/updater-manifest.sh`) ; la signature de chaque paquet est
 //! vérifiée contre la clé publique de `tauri.conf.json` avant installation.
 
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -22,6 +22,8 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 pub const RELEASES_URL: &str = "https://github.com/tofunori/atelier-studio/releases/latest";
 pub const PROGRESS_EVENT: &str = "atelier-update-progress";
 pub const INSTALLING_EVENT: &str = "atelier-update-installing";
+const READY_EVENT: &str = "atelier-update-ready";
+const MAIN_WINDOW: &str = "main";
 
 /// Vérification automatique : seulement dans les builds de release (variable
 /// posée par release.yml à la compilation). Les builds locaux (relance
@@ -37,7 +39,66 @@ fn auto_check_enabled(release_build: bool, forced: Option<&str>) -> bool {
 }
 
 #[derive(Default)]
-pub struct PendingUpdate(Mutex<Option<Update>>);
+pub struct PendingUpdate {
+    available: Mutex<Option<Update>>,
+    gate: InstallGate,
+}
+
+// Une seule opération peut installer une version. L'autorisation doit viser
+// cette tentative et arriver après la vérification du paquet signé. Le paquet
+// reste dans la tâche de téléchargement et disparaît à tout retour en erreur.
+#[derive(Default)]
+struct InstallGate(Mutex<Option<Attempt>>);
+
+struct Attempt {
+    id: String,
+    reply: Option<mpsc::Sender<bool>>,
+}
+
+struct Installation<'a> {
+    gate: &'a InstallGate,
+}
+
+impl InstallGate {
+    fn begin(&self, id: &str) -> Result<Installation<'_>, String> {
+        let mut current = self.0.lock().map_err(|e| e.to_string())?;
+        if current.is_some() || id.is_empty() {
+            return Err("installation déjà en cours ou demande invalide".into());
+        }
+        *current = Some(Attempt {
+            id: id.to_owned(),
+            reply: None,
+        });
+        Ok(Installation { gate: self })
+    }
+
+    fn answer(&self, id: &str, confirmed: bool) -> Result<(), String> {
+        let mut current = self.0.lock().map_err(|e| e.to_string())?;
+        let reply = current
+            .as_mut()
+            .filter(|attempt| attempt.id == id)
+            .and_then(|attempt| attempt.reply.take())
+            .ok_or("demande d’installation expirée")?;
+        reply.send(confirmed).map_err(|e| e.to_string())
+    }
+}
+
+impl Installation<'_> {
+    fn wait_for_reply(&self) -> Result<mpsc::Receiver<bool>, String> {
+        let mut current = self.gate.0.lock().map_err(|e| e.to_string())?;
+        let (tx, rx) = mpsc::channel();
+        current.as_mut().ok_or("installation annulée")?.reply = Some(tx);
+        Ok(rx)
+    }
+}
+
+impl Drop for Installation<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut current) = self.gate.0.lock() {
+            *current = None;
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,30 +163,51 @@ pub async fn update_check(
         notes: u.body.clone(),
         date: u.date.map(|d| d.to_string()),
     });
-    *pending.0.lock().map_err(|e| e.to_string())? = update;
+    *pending.available.lock().map_err(|e| e.to_string())? = update;
     Ok(info)
 }
 
-/// Télécharge, vérifie, installe puis redémarre. L'interface a déjà fait
-/// confirmer les documents modifiés et vidé leurs brouillons : la garde de
-/// sortie est levée pour que le redémarrage ne soit pas retenu.
+/// Dernière réponse de la fenêtre principale, après la mise à l'abri des
+/// documents modifiés pendant le téléchargement.
+#[tauri::command]
+pub fn update_confirm_install(
+    window: tauri::WebviewWindow,
+    pending: State<'_, PendingUpdate>,
+    request_id: String,
+    confirmed: bool,
+) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW {
+        return Err("fenêtre non autorisée".into());
+    }
+    pending.gate.answer(&request_id, confirmed)
+}
+
+/// L'interface reste éditable pendant le téléchargement. Ne jamais installer
+/// ni lever la garde de sortie sans nouvelle confirmation de cette tentative.
 #[tauri::command]
 pub async fn update_install(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     pending: State<'_, PendingUpdate>,
+    request_id: String,
+    version: String,
 ) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW {
+        return Err("fenêtre non autorisée".into());
+    }
+    let installation = pending.gate.begin(&request_id)?;
     let update = pending
-        .0
+        .available
         .lock()
         .map_err(|e| e.to_string())?
         .clone()
-        .ok_or_else(|| "aucune mise à jour en attente".to_string())?;
+        .filter(|update| update.version == version)
+        .ok_or_else(|| "aucune mise à jour en attente pour cette version".to_string())?;
     let mut downloaded: u64 = 0;
     let mut last_emit: Option<Instant> = None;
     let progress_app = app.clone();
-    let installing_app = app.clone();
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 let due = last_emit.is_none_or(|t| t.elapsed() >= Duration::from_millis(100));
@@ -134,12 +216,23 @@ pub async fn update_install(
                     let _ = progress_app.emit(PROGRESS_EVENT, Progress { downloaded, total });
                 }
             },
-            move || {
-                let _ = installing_app.emit(INSTALLING_EVENT, ());
-            },
+            || {},
         )
         .await
         .map_err(|e| e.to_string())?;
+    let reply = installation.wait_for_reply()?;
+    app.emit_to(MAIN_WINDOW, READY_EVENT, &request_id)
+        .map_err(|e| e.to_string())?;
+    let confirmed =
+        tauri::async_runtime::spawn_blocking(move || reply.recv_timeout(Duration::from_secs(20)))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "délai de confirmation de l’installation dépassé".to_string())?;
+    if !confirmed {
+        return Err("installation annulée".into());
+    }
+    let _ = app.emit_to(MAIN_WINDOW, INSTALLING_EVENT, ());
+    update.install(bytes).map_err(|e| e.to_string())?;
     if let Some(guard) = app.try_state::<atelier_workspace::QuitGuard>() {
         guard.confirm();
     }
@@ -156,7 +249,41 @@ pub fn update_open_releases(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::auto_check_enabled;
+    use super::{auto_check_enabled, InstallGate};
+    use std::time::Duration;
+
+    #[test]
+    fn final_confirmation_is_single_use_and_bound_to_a_verified_download() {
+        let gate = InstallGate::default();
+        let install = gate.begin("a").unwrap();
+        assert!(gate.begin("b").is_err());
+        assert!(gate.answer("a", true).is_err());
+        let reply = install.wait_for_reply().unwrap();
+        assert!(gate.answer("b", true).is_err());
+        gate.answer("a", false).unwrap();
+        assert!(!reply.try_recv().unwrap());
+        assert!(gate.answer("a", true).is_err());
+        drop(install);
+
+        let next = gate.begin("b").unwrap();
+        let reply = next.wait_for_reply().unwrap();
+        assert!(gate.answer("a", true).is_err());
+        gate.answer("b", true).unwrap();
+        assert!(reply.try_recv().unwrap());
+    }
+
+    #[test]
+    fn missing_or_cancelled_reply_releases_the_gate() {
+        let gate = InstallGate::default();
+        let attempt = gate.begin("slow").unwrap();
+        let reply = attempt.wait_for_reply().unwrap();
+        assert!(reply.recv_timeout(Duration::ZERO).is_err());
+        drop(reply);
+        assert!(gate.answer("slow", true).is_err());
+        drop(attempt);
+        drop(gate.begin("interrupted").unwrap());
+        assert!(gate.begin("retry").is_ok());
+    }
 
     #[test]
     fn release_builds_check_by_default() {

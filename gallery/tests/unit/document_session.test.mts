@@ -672,3 +672,186 @@ test("words typed before the draft arrives join it", async () => {
   assert.equal(view.text, "un tapé\ndeux brouillon");
   assert.equal(session.state.dirty, true);
 });
+
+test("un conflit à date identique conserve le tampon et exige la révision relue au prochain enregistrement", async () => {
+  let text = "";
+  let disk = {text: "base", mtime: 7, revision: "r1"};
+  const revisions: string[] = [];
+  const session = createDocumentSession({
+    read: async () => disk,
+    write: async (_next: string, mtime: number, revision: string) => {
+      revisions.push(revision);
+      return revision !== disk.revision ? {error: "conflit", mtime} : {mtime, revision: "r3"};
+    },
+    getText: () => text,
+    applyText: (next: string) => { text = next; },
+  });
+  await session.load();
+  text = "local";
+  session.markDirty();
+  disk = {text: "agent", mtime: 7, revision: "r2"};
+  assert.equal(await session.save(), false);
+  assert.equal(text, "local");
+  assert.equal(session.state.dirty, true);
+  assert.equal(await session.save(), true);
+  assert.deepEqual(revisions, ["r1", "r2"]);
+  assert.equal(session.state.revision, "r3");
+});
+
+for (const conflictPolicy of ["merge", "keep-local"]) {
+  test(`un double enregistrement avant la réponse au conflit n'autorise pas l'écrasement (${conflictPolicy})`, async () => {
+    let text = "";
+    let disk = {text: "base", mtime: 1, revision: "r1"};
+    const writes: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const session = createDocumentSession({
+      conflictPolicy,
+      read: async () => ({...disk}),
+      getText: () => text,
+      applyText: (next: string) => { text = next; },
+      merge: () => null,
+      write: async (next: string, _mtime: number, revision: string) => {
+        writes.push(revision);
+        await held;
+        if (revision !== disk.revision) return {error: "conflit", mtime: disk.mtime};
+        disk = {text: next, mtime: 2, revision: "r3"};
+        return disk;
+      },
+    });
+    await session.load();
+    disk = {text: "agent", mtime: 1, revision: "r2"};
+    text = "local";
+    session.markDirty();
+    const pending = [session.save(), session.save(), session.replace("autre")];
+    release();
+    assert.deepEqual(await Promise.all(pending), [false, false, false]);
+    assert.deepEqual(writes, ["r1"]);
+    assert.equal(disk.text, "agent");
+    assert.equal(text, "local");
+    assert.equal(session.state.dirty, true);
+    assert.equal(await session.save(), true, "un nouvel enregistrement après le conflit reste possible");
+    assert.deepEqual(writes, ["r1", "r2"]);
+    assert.equal(disk.text, "local");
+  });
+}
+
+test("une frappe pendant le remplacement reste à l'écran et à enregistrer", async () => {
+  const file = slowDisk("base");
+  const {session, type, view} = await opened(file);
+  file.slow(true);
+  const pending = session.replace("remplacement");
+  type("frappe");
+  await file.answer();
+  assert.equal(await pending, false);
+  assert.equal(file.disk.text, "remplacement");
+  assert.equal(view.text, "frappe");
+  assert.equal(session.state.baseline, "remplacement");
+  assert.equal(session.state.dirty, true);
+});
+
+test("le BOM est hors du texte sélectionnable, y compris après conflit et restauration d'une version", async () => {
+  const file = slowDisk("\uFEFFun\r\ndeux\r\n");
+  const {session, view, type, events} = await opened(file);
+  assert.equal(view.text, "un\ndeux\n");
+  assert.equal(session.state.baseline, view.text);
+  type("premier\ndeux\n");
+  file.agent("\uFEFFun\r\nsecond\r\n");
+  assert.equal(await session.save(), true);
+  assert.equal(view.text, "premier\nsecond\n");
+  assert.equal(file.disk.text, "\uFEFFpremier\r\nsecond\r\n");
+  assert.equal(events.at(-1).snapshot.text, view.text);
+  assert.equal(await session.replace("\uFEFFancien\r\ntexte\r\n"), true);
+  assert.equal(file.disk.text, "\uFEFFancien\r\ntexte\r\n");
+  assert.equal(view.text, "ancien\ntexte\n");
+});
+
+test("un brouillon avec ou sans l'ancien BOM est restauré sans le doubler", async () => {
+  for (const prefix of ["", "\uFEFF"]) {
+    const file = slowDisk("\uFEFFa\r\nb");
+    const {session, view} = await opened(file);
+    assert.equal(session.adoptDraft({text: prefix + "local\nb", base: prefix + "a\r\nb", baseMtime: 1}), "restored");
+    assert.equal(view.text, "local\nb");
+    assert.equal(file.writes.length, 0);
+    assert.equal(await session.save(), true);
+    assert.equal(file.disk.text, "\uFEFFlocal\r\nb");
+  }
+});
+
+test("un brouillon en conflit garde la protection du disque et reprend son format après confirmation", async () => {
+  const file = slowDisk("\uFEFFagent\r\nb");
+  file.agent(file.disk.text);
+  const {session, view} = await opened(file);
+  assert.equal(session.adoptDraft({text: "local\nb", base: "\uFEFFa\nb", baseMtime: 1}), "conflict");
+  assert.equal(await session.save(), false);
+  assert.equal(view.text, "local\nb");
+  assert.equal(file.disk.text, "\uFEFFagent\r\nb");
+  assert.equal(await session.save(), true);
+  assert.equal(file.disk.text, "\uFEFFlocal\r\nb");
+});
+
+test("le format d'une sonde obsolète ne contamine pas l'enregistrement suivant", async () => {
+  const file = slowDisk("\uFEFFa\r\nb");
+  const {session, type} = await opened(file);
+  file.slow(true);
+  file.agent("sonde\nLF");
+  const probe = session.pollOnce();
+  file.slow(false);
+  file.agent("\uFEFFa\r\nb");
+  type("A\nb");
+  assert.equal(await session.save(), true);
+  await file.answer();
+  assert.equal(await probe, false);
+  type("A\nB");
+  assert.equal(await session.save(), true);
+  assert.equal(file.disk.text, "\uFEFFA\r\nB");
+  file.agent("A\nB");
+  assert.equal(await session.pollOnce(), false, "changement de format seul");
+  type("A\nC");
+  assert.equal(await session.save(), true);
+  assert.equal(file.disk.text, "A\nC");
+});
+
+test("les séparateurs mixtes et les retours chariot isolés restent en place", async () => {
+  for (const source of ["a\r\nb\nc\rd", "a\rb\rc\r", "a\n\uFEFF\n"]) {
+    const file = slowDisk(source);
+    const {session, view, type} = await opened(file);
+    type(view.text.replace("a", "A"));
+    assert.equal(await session.save(), true);
+    assert.equal(file.disk.text, source.replace("a", "A"));
+  }
+});
+
+test("une lecture refusée interdit l'enregistrement et la restauration d'une ancienne version", async () => {
+  const file = slowDisk("intact");
+  const session = createDocumentSession({
+    read: async () => { throw new Error("non UTF-8"); },
+    write: file.write, getText: () => "", applyText: () => assert.fail("lecture refusée"),
+  });
+  await assert.rejects(session.load(), /non UTF-8/);
+  assert.equal(await session.save(), false);
+  assert.equal(await session.replace("ancienne version"), false);
+  assert.equal(session.adoptDraft({text: "local", base: "a", baseMtime: 1}), "none");
+  assert.deepEqual(file.writes, []);
+});
+
+test("une fusion externe renouvelle la base du brouillon sans fausse transition", async () => {
+  let disk = {text: "a\nb", mtime: 1}, text = "";
+  const transitions: boolean[] = [], bases: string[] = [];
+  const session = createDocumentSession({
+    read: async () => disk,
+    write: async () => { throw new Error("écriture inattendue"); },
+    getText: () => text, applyText: (next: string) => { text = next; },
+    merge: () => "local\nagent",
+    onDirtyChange: (dirty: boolean) => transitions.push(dirty),
+    onDraftBaseChange: () => bases.push(session.state.baseline),
+  });
+  await session.load();
+  text = "local\nb";
+  session.markDirty();
+  disk = {text: "a\nagent", mtime: 2};
+  assert.equal(await session.pollOnce(), true);
+  assert.deepEqual(transitions, [true]);
+  assert.deepEqual(bases, ["a\nagent"]);
+  assert.equal(text, "local\nagent");
+});

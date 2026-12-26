@@ -290,6 +290,7 @@ function createReadingMode(){
       await pdfHideEmbedded(source, page);
       if (!entry.visible || job.cancelled || source !== __readingPdf || generation !== gen) return;
       const cv = R.cropViewport(page, entry.block, 1.5, DPR);
+      job.canvas = entry.canvas;
       entry.canvas.width = cv.canvasWidth; entry.canvas.height = cv.canvasHeight;
       const ctx = entry.canvas.getContext("2d"); ctx.scale(DPR, DPR);
       const task = entry.task = page.render({canvas: entry.canvas, canvasContext: ctx, viewport: cv.viewport, intent: "display", ...pdfAnnotationParams()});
@@ -439,13 +440,27 @@ async function main(){
   let pdf: { numPages: number; }, textCache;
   // La position part en même temps que le PDF : elle est là avant la première
   // mise en page. Muette ou lente (plus de 300 ms), l'article s'ouvre au début.
-  const saved = askReadingPlace();
+  // Les destinations explicites sont prioritaires sur une reprise.
+  const bookmark = inZotero && !hasTargetPage && !targetQuote && !targetSection && !__passageParams.has("annot")
+    ? window.AtelierPdfTools.sleepingPlace(new URLSearchParams(location.hash.slice(1)).get("atelier_pdf_place")) : null;
+  const saved = bookmark ? Promise.resolve(bookmark) : askReadingPlace();
   let resume: {page: number; y: number} | null = null, keptPlace = false;
   const loader = window.AtelierPdfRuntime.createDocumentLoader((options) => pdfjsLib.getDocument(options));
   let closed = false;
   window.addEventListener("pagehide", event => {
-    if (event.persisted) return;
-    closed = true; void loader.destroy();
+    if (event.persisted || closed) return;
+    closed = true;
+    // Invalider les reprises de figures avant de résoudre les travaux
+    // annulés : une microtâche peut passer entre deux écouteurs pagehide.
+    window.__readingMode?.reset();
+    __readingPdf = null;
+    pdfRenderScheduler.close();
+    // Rendre les tampons des pages, des figures et des vignettes avant que
+    // le navigateur ne collecte le document. Garder la géométrie des pages
+    // et les annotations intactes pour les derniers enregistrements.
+    for (const canvas of document.querySelectorAll("canvas")) canvas.width = canvas.height = 0;
+    textCache?.close();
+    void loader.destroy();
   });
   // Chaque segment encodé : un nom de remise comme `tp6 [1] (06 nov).pdf`
   // garde ses crochets, et un `#` ou un `?` ne coupe plus l'URL.
@@ -471,14 +486,17 @@ async function main(){
     const loaded = await loader.load(options(fileUrl(rel)));
     if (!loaded) return;
     if (!await loaded.commit((doc) => { pdf = doc; textCache = newTextCache(doc); })) return;
+    if (closed) return;
     if (hasTargetPage) targetPage = Math.min(targetPage, pdf.numPages);
     __readingPdf = pdf;
     pdfAdoptEmbedded(pdf);
     resume = window.AtelierPdfTools.savedPlace(await saved, pdf.numPages);
+    if (closed) return;
     // la vraie taille des pages voisines, pour que la peinture ne décale rien
     if (resume) await Promise.all([resume.page - 1, resume.page, resume.page + 1]
       .filter(n => n >= 1 && n <= pdf.numPages).map(n => textCache.page(n).catch(() => null)));
   } catch(e) {
+    if (closed) return;
     // PDF-17 : un fichier introuvable est un cas normal, pas une alarme rouge
     const p = (document.getElementById("pages") as HTMLDivElement);
     const box = document.createElement("div"); box.className = "pdf-load-err"; box.setAttribute("role", "alert");
@@ -488,6 +506,7 @@ async function main(){
     box.append(title, detail); p.replaceChildren(box);
     return;
   }
+  if (closed) return;
   const wrap = (document.getElementById("pages") as HTMLDivElement);
   // État de rendu déclaré AVANT la boucle de suivi : sa première frame les
   // lit, et un `let` plus bas la ferait mourir en zone morte temporelle
@@ -504,7 +523,8 @@ async function main(){
     visible: boolean; near: boolean; want: boolean; task: {promise: Promise<unknown>; cancel(): void} | null};
   type Held = {slot: Slot; fx: number; fy: number; dy: number; x: number; y: number; top: number; left: number};
   let _slots: Slot[] = [];
-  let ZOOM = 1;                 // 1 = la page à la largeur, 880 px au plus ; +/- multiplient
+  if (bookmark) PDF_FIT.now = typeof bookmark.zoom === "number" ? null : bookmark.zoom;
+  let ZOOM = typeof bookmark?.zoom === "number" ? bookmark.zoom : 1;                 // 1 = la page à la largeur, 880 px au plus ; +/- multiplient
   let SCALE = 0, LAID = "";     // échelle affichée, et la place (fenêtre, volet) qui l'a donnée
   let TEXT_EDGES: [number, number] | null = null;
 
@@ -689,6 +709,35 @@ async function main(){
     },
   };
   const layerOf = (slot: Slot) => slot.div.querySelector<TextLayer>(".textLayer");
+  // Le masque de l'onglet suspend déjà la file de dessins. Au repos, rendre
+  // aussi les tampons WebKit, sans démonter le texte ni les éditeurs de notes.
+  let sleeping = false;
+  let idleTimer: ReturnType<typeof setTimeout>;
+  function readerVisibility() {
+    clearTimeout(idleTimer);
+    if (closed) return;
+    if (document.hidden) {
+      idleTimer = setTimeout(() => {
+        if (!document.hidden) return;
+        sleeping = true;
+        textCache.setIdle(true);
+        clearTimeout(_reserve);
+        for (const slot of _slots) {
+          slot.want = false;
+          pdfRenderScheduler.cancel(slot);
+          cancelRender(slot);
+          if (slot.canvas) setCanvas(slot, null, 0);
+        }
+      }, 60_000);
+    } else if (sleeping) {
+      sleeping = false;
+      textCache.setIdle(false);
+      if (_slots.length) void sharpen();
+    }
+  }
+  document.addEventListener("visibilitychange", readerVisibility);
+  readerVisibility();
+
   function setCanvas(slot: Slot, canvas: HTMLCanvasElement | null, painted: number){
     const old = slot.canvas;
     if (old && canvas) old.replaceWith(canvas); else if (canvas) slot.div.prepend(canvas); else old?.remove();
@@ -717,6 +766,7 @@ async function main(){
    *  une petite, pour qu'un zoom arrière ne découvre jamais de feuille blanche.
    *  Onglet masqué : une petite aussi, pour revenir sur la page et non sur du blanc. */
   function tend(plan = pdfRenderOrder(_slots.map(s => ({n: s.n, top: s.div.offsetTop, height: s.div.offsetHeight})), scroller.scrollTop, window.innerHeight)){
+    if (closed || sleeping) return;
     const around = new Set(wrap.offsetHeight ? plan.order : _slots.filter(s => s.canvas).map(s => s.n));
     // L'écran d'abord : des voisines servies avant lui gardaient les deux places du rendu à l'attendre.
     const seen = new Set(_slots.filter(onScreen));
@@ -765,6 +815,7 @@ async function main(){
     const scale = slot.near ? SCALE : smallScale(slot);
     if (slot.painted !== scale && (slot.near || !slot.canvas)) {
       const vp = page.getViewport({scale}), cv = document.createElement("canvas");
+      job.canvas = cv;
       const w = Math.round(vp.width), h = Math.round(vp.height), density = Math.min(DPR, Math.sqrt(MAX_PIXELS / (w * h)));
       cv.width = Math.round(w * density); cv.height = Math.round(h * density);
       const ctx = cv.getContext("2d"); ctx.scale(density, density);
@@ -796,12 +847,13 @@ async function main(){
   function requestPage(slot: Slot, priority = 0): Promise<HTMLElement | null> {
     const slots = _slots;
     return pdfRenderScheduler.enqueue(slot, (job) => paint(slot, job), priority, () => cancelRender(slot)).then((ready) => {
-      if (slots !== _slots || !slot.want) return null;
+      if (closed || slots !== _slots || !slot.want) return null;
       return ready && (!slot.near || slot.painted === SCALE) ? slot.div : still.then(() => requestPage(slot, priority));
     }).catch((error) => { if (slots === _slots) console.warn("PDF page", slot.n, error); return null; });
   }
   /** Tout net : les pages de l'écran, puis `pdf-rendered`, puis les voisines. */
   async function sharpen(){
+    if (closed || sleeping) return;
     const gen = ++_renderGen, slots = _slots;
     const plan = pdfRenderOrder(slots.map(s => ({n: s.n, top: s.div.offsetTop, height: s.div.offsetHeight})), scroller.scrollTop, window.innerHeight);
     for (const n of plan.visible) { const slot = slots[n - 1]; slot.visible = slot.near = slot.want = true; }
@@ -814,6 +866,7 @@ async function main(){
   }
   /** Où commencer, une fois les pages posées et visibles : la page demandée, ou celle qu'on lisait. */
   let _arrived = false;
+  let resumed = false;
   function arrive(){
     // Navigate before painting: a link to page 80 must not wait for pages 1–79.
     if (!_arrived) {
@@ -835,7 +888,16 @@ async function main(){
       scroller.scrollTop = div.offsetTop - readingEdge() + (resume.y ? resume.y * div.offsetHeight : -12);
       resume = null;
     }
-    if (!keptPlace) { keptPlace = true; keepReadingPlace(() => pdf.numPages); }
+    if (bookmark && !resumed) {
+      resumed = true;
+      scroller.scrollLeft = bookmark.left;
+    }
+    if (!keptPlace) {
+      keptPlace = true;
+      keepReadingPlace(() => pdf.numPages);
+      if (window.parent !== window && !hasTargetPage && !targetQuote && !targetSection && !__passageParams.has("annot"))
+        allowReaderSleep(() => PDF_FIT.now ?? ZOOM);
+    }
   }
   /** Pose un document : ouverture, ou rechargement après compilation. Une page
    *  déjà là garde son image jusqu'à la nouvelle ; ce qui la couvre est refait. */
@@ -854,6 +916,8 @@ async function main(){
       if (canvas) div.replaceChildren(canvas, ...div.querySelectorAll(":scope > .pdf-figures")); else div.replaceChildren();
       return {n, page, w, h, div, canvas, painted: 0, visible: false, near: false, want: false, task: null};
     });
+    // Une compilation LaTeX plus courte peut supprimer les dernières pages.
+    for (let i = _slots.length; i < old.length; i++) if (old[i].canvas) setCanvas(old[i], null, 0);
     wrap.replaceChildren(..._slots.map(slot => slot.div));
     SCALE = 0; _asked = []; rescale();
     if (at) at.slot = _slots[Math.min(at.slot.n, _slots.length) - 1];
@@ -908,7 +972,8 @@ async function main(){
   };
   window.addEventListener("pagehide", event => {
     if (event.persisted) return;
-    ++_renderGen; ++_searchGeneration; cancelPages(); window.__readingMode.reset();
+    clearTimeout(_reserve); clearTimeout(resting); clearTimeout(idleTimer);
+    ++_renderGen; ++_searchGeneration; cancelPages();
   });
   window.addEventListener("keydown", (e) => {
     if (!(e.metaKey || e.ctrlKey) || window.__readingMode.isOn()) return;
@@ -1124,9 +1189,12 @@ function readingEdge(){ return document.querySelector<HTMLElement>("header")?.of
 function readingPlace(){
   const reading = window.__readingMode;
   if (reading?.isOn()) { const page = reading.page(); return page ? {page, y: 0} : null; }
-  const pages = [...document.querySelectorAll<HTMLElement>("#pages .pg")];
+  const pages = document.getElementById("pages").getElementsByClassName("pg") as HTMLCollectionOf<HTMLElement>;
   if (!pages.length || !pages[0].offsetHeight) return null;   // colonne masquée
-  return window.AtelierPdfTools.placeAt(pages.map(pg => ({top: pg.offsetTop, height: pg.offsetHeight})), pdfScroller().scrollTop + readingEdge());
+  return window.AtelierPdfTools.indexedPlaceAt(pages.length, pdfScroller().scrollTop + readingEdge(), i => {
+    const pg = pages[i];
+    return {top: pg.offsetTop, height: pg.offsetHeight};
+  });
 }
 function askReadingPlace(): Promise<unknown> {
   const params = ["page", "quote", "section", "annot"];
@@ -1136,6 +1204,47 @@ function askReadingPlace(): Promise<unknown> {
   const answer = fetch("/pdf-position?file=" + encodeURIComponent(rel)).then(r => r.ok ? r.json() : null).catch(() => null);
   return Promise.race([answer, new Promise(done => setTimeout(() => setTimeout(() => done(null), 0), 300))]);
 }
+/** Un article simplement lu (défilement et zoom) peut être déchargé. Tout
+ *  autre geste peut laisser sélection, navigation, brouillon ou annulation
+ *  dans ce cadre : dans le doute, conserver la séance entière. */
+function allowReaderSleep(zoom: () => PdfFit | number){
+  const events = new AbortController();
+  const options = {capture: true, passive: true, signal: events.signal};
+  const retain = () => events.abort();
+  let place = readingPlace(), left = pdfScroller().scrollLeft;
+  // display:none peut déjà avoir annulé les dimensions au moment où le
+  // message arrive. Conserver le dernier repère visible, y compris à la page 1.
+  let queued = false;
+  const remember = () => {
+    queued = false;
+    const now = readingPlace();
+    if (now) { place = now; left = pdfScroller().scrollLeft; }
+  };
+  document.addEventListener("scroll", () => {
+    if (!queued) { queued = true; requestAnimationFrame(remember); }
+  }, options);
+  document.addEventListener("visibilitychange", remember, options);
+  document.addEventListener("atelier-passage-target", retain, options);
+  window.addEventListener("input", retain, options);
+  window.addEventListener("pointerdown", e => {
+    if (!(e.target as Element)?.closest?.("#zIn,#zOut,#zPct")) retain();
+  }, options);
+  window.addEventListener("keydown", e => {
+    if (isTyping(e.target) || ![" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "+", "-", "=", "0", "9"].includes(e.key)) retain();
+  }, options);
+  window.addEventListener("message", e => {
+    if (e.source !== window.parent) return;
+    if (e.data?.type === "atelier-annots-pane" || e.data?.type === "atelier-pdf-passage") retain();
+    if (e.data?.type !== "atelier-pdf-sleep" || !e.ports[0] ||
+        (window.__atelierNonce && e.data.nonce !== window.__atelierNonce)) return;
+    if (!document.hidden || !place || SAVE_SEQ || ANNOTS_UNSAVED || !ANNOTS_LOADED ||
+        annotationEditor || activeSelection || grip || window.__readingMode?.isOn() ||
+        PDF_ANNOTS.some(a => a.fresh) || window.getSelection()?.isCollapsed === false) return;
+    e.ports[0].postMessage(JSON.stringify({...place, left, zoom: zoom()}));
+    e.ports[0].close();
+  }, options);
+}
+
 /** Enregistre l'endroit lu une seconde après la fin du défilement, et au
  *  départ. Rien ne part tant qu'on n'a pas bougé : ouvrir l'article (serveur
  *  muet compris) ne ramène jamais la position au début. */
@@ -2635,6 +2744,11 @@ const annPane = (function(){
     reveal: window.AtelierPdfPaneList.reveal, arrows: window.AtelierPdfPaneList.arrows,
   });
   window.addEventListener("pdf-document-changed", () => sheets?.reset());
+  window.addEventListener("pagehide", event => {
+    if (event.persisted) return;
+    sheets?.hide();
+    sheets?.reset();
+  }, {capture: true});
   function render(){
     if (pane.style.display !== "flex") return;
     if (view === "pages") { sheets.marks(); return; }
@@ -2775,7 +2889,16 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
   const isOpen = () => bar.style.display === "flex";
   const column = document.getElementById("readBody");
   const sheetOf = (page: number) => page ? pdfPageOf(page) : column;
-  const inOrder = () => [...hits.keys()].sort((a, b) => a - b).flatMap(page => hits.get(page));
+  let total = 0, rank = 0;
+  const orderedPages = () => [...hits.keys()].sort((a, b) => a - b);
+  // Chaque page du parcours est publiée une seule fois. Le rang change
+  // encore quand on revient au début du livre après la dernière page.
+  function record(page: number, found: Hit[]){
+    if (!found.length) return;
+    hits.set(page, found);
+    total += found.length;
+    if (current && page < current.page) rank += found.length;
+  }
 
   function paint(page: number){
     const sheet = sheetOf(page), found = hits.get(page);
@@ -2784,24 +2907,21 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     if (!found?.length || page && !sheet?.querySelector(".textLayer")) return;
     const marks = document.createElement("div");
     marks.className = "find-marks";
-    marks.append(...found.flatMap(hit => hit.boxes().map(box => {
+    for (const hit of found) for (const box of hit.boxes()) {
       const mark = document.createElement("div");
       mark.className = hit === current ? "find-hit find-cur" : "find-hit";
       ["left", "top", "width", "height"].forEach((side, index) => { mark.style.setProperty(side, box[index] * 100 + "%"); });
-      return mark;
-    })));
+      marks.append(mark);
+    }
     sheet.append(marks);
   }
   function clear(){
     run++; clearTimeout(timer); timer = 0;
     document.querySelectorAll(".find-marks").forEach(marks => marks.remove());
-    hits = new Map(); current = null; cnt.textContent = "";
+    hits = new Map(); current = null; total = rank = 0; cnt.textContent = "";
     next.disabled = prev.disabled = true;
   }
   function count(loading = false){
-    let total = 0, before = 0;
-    for (const [page, found] of hits) { total += found.length; if (current && page < current.page) before += found.length; }
-    const rank = current ? before + hits.get(current.page).indexOf(current) + 1 : 0;
     // on compte encore : le nombre monte, sans points qui le feraient sauter à la fin
     cnt.textContent = rank ? rank + "/" + total : loading ? "…" : "aucun";
     counting = loading;
@@ -2820,6 +2940,8 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
   function show(hit: Hit){
     const before = current;
     current = hit;
+    rank = hits.get(hit.page).indexOf(hit) + 1;
+    for (const [page, found] of hits) if (page < hit.page) rank += found.length;
     if (before && before.page !== hit.page) paint(before.page);
     paint(hit.page);
     const place = onScreen(hit);
@@ -2831,24 +2953,32 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     else pdfScroller().scrollBy({top: place.top - innerHeight / 3, behavior: pdfScrollBehavior()});
   }
   function step(way: number){
-    const all = inOrder();
-    if (!all.length) return;
+    if (!total) return;
     origin = null;
-    show(all[(all.indexOf(current) + way + all.length) % all.length]);
+    const same = current && hits.get(current.page);
+    let target = same?.[same.indexOf(current) + way];
+    if (!target) {
+      const pages = orderedPages();
+      const from = current ? pages.indexOf(current.page) : way > 0 ? -1 : 0;
+      const page = pages[(from + way + pages.length) % pages.length];
+      target = hits.get(page).at(way > 0 ? 0 : -1);
+    }
+    show(target);
     count(counting);
   }
   /** Les blocs de la colonne de lecture : leurs textes mis bout à bout. */
   function searchColumn(query: string){
+    const request = window.AtelierPdfFind.compile(query);
     const found = [...column.querySelectorAll<HTMLElement>("[data-block]:not(figure)")].flatMap(block => {
       const walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), texts: Text[] = [];
       while (walk.nextNode()) texts.push(walk.currentNode as Text);
-      return window.AtelierPdfFind.matches(window.AtelierPdfFind.createIndex(texts.map(text => text.data)), query).map((match): Hit => ({page: 0, boxes: () => {
+      return request.matches(window.AtelierPdfFind.createIndex(texts.map(text => text.data))).map((match): Hit => ({page: 0, boxes: () => {
         const range = document.createRange(), base = column.getBoundingClientRect();
         range.setStart(texts[match.start], match.from); range.setEnd(texts[match.end], match.to);
         return [...range.getClientRects()].map(rect => [(rect.left - base.left) / base.width, (rect.top - base.top) / base.height, rect.width / base.width, rect.height / base.height]);
       }}));
     });
-    hits.set(0, found);
+    record(0, found);
     const first = found.find(hit => onScreen(hit)?.top >= readingEdge()) || found[0];
     if (first) show(first);
     count();
@@ -2863,18 +2993,20 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     const from = origin || {page: 1, y: 0};
     count(true);
     try {
+      const request = window.AtelierPdfFind.compile(query);
       const complete = await window.__pdfTextSearch.scan(from.page, printed => {
         const {n: page, items, viewport} = printed;
-        const matches = window.AtelierPdfFind.inPage(items, query);
+        const matches = request.inPage(items);
+        if (!matches.length) return;
         // relus à chaque dessin : la police exacte arrive avec la page peinte
-        hits.set(page, matches.map((match): Hit => ({page, boxes: () => window.AtelierPdfPage.passageBoxes(printed, match)})));
+        record(page, matches.map((match): Hit => ({page, boxes: () => window.AtelierPdfPage.passageBoxes(printed, match)})));
         // le premier résultat est celui d'après l'endroit où l'on lit
         const after = page === from.page ? matches.findIndex(match => window.AtelierPdfPage.baseOf(viewport, items[match.start]) >= from.y) : 0;
         if (!current && hits.get(page)[after]) show(hits.get(page)[after]); else paint(page);
         count(true);
       }, () => mine !== run);
       if (!complete || mine !== run) return;
-      const first = current || inOrder()[0];
+      const first = current || hits.get(orderedPages()[0])?.[0];
       if (!current && first) show(first);
       count();
     } catch (error) {
@@ -2899,7 +3031,7 @@ PDF_FIT.changed = READ_VIEW.changed = redrawView;
     if (byKeys) button.focus(); else (document.activeElement as HTMLElement | null)?.blur();
   }
   button.onclick = e => { if (isOpen()) close(); else open(e.detail === 0); };
-  input.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 80); };
+  input.oninput = () => { clear(); timer = setTimeout(search, 80); };
   input.onkeydown = (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();

@@ -10,6 +10,7 @@ const confirmMock = vi.hoisted(() => vi.fn(async () => true));
 const portMock = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ port: 4242, token: "tok-fixture" })));
 
 vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => false,
   invoke: vi.fn(async (cmd: string) => {
     if (cmd === "sidecar_port") return portMock();
     if (cmd === "start_atelier") return "http://127.0.0.1:18790/";
@@ -29,7 +30,7 @@ import {
   notice, openNewChat, openThread, parsed, push, pushEvent, relaunch, selectThread, sent, serverMeta, settle, sidebar, type, waiting,
 } from "./test/appHarness";
 import { PROJECT_ROOT, events, makeCapabilities, makeProviderInfo, makeThread } from "./test/fixtures";
-import { flushMicrotasks } from "./test/fixtures/sidecar";
+import { FakeWS, flushMicrotasks } from "./test/fixtures/sidecar";
 
 installAppHarness(() => {
   confirmMock.mockClear();
@@ -303,11 +304,8 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     expect(notice()).toBe(t("app.answer-not-sent"));
   });
 
-  it("supprimer ou renommer une conversation hors ligne ne fait pas semblant", async () => {
-    const { sock } = await mountApp();
-    await openThread(sock);
-    await cut(sock);
-    const row = within(sidebar()).getAllByText(THREAD_B.title)[0];
+  async function askToDelete(title: string) {
+    const row = within(sidebar()).getAllByText(title)[0];
     fireEvent.contextMenu(row);
     await act(async () => { await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(300); await flushMicrotasks(6); });
     const remove = screen.getAllByRole("menuitem").find((item) => /supprimer|delete/i.test(item.textContent ?? ""));
@@ -315,6 +313,141 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     await act(async () => { fireEvent.click(remove!); await vi.advanceTimersByTimeAsync(300); await flushMicrotasks(8); });
     const confirmButton = screen.queryAllByRole("button").find((item) => /^(supprimer|delete)/i.test(item.textContent ?? ""));
     if (confirmButton) await act(async () => { fireEvent.click(confirmButton); await vi.advanceTimersByTimeAsync(300); await flushMicrotasks(8); });
+  }
+
+  it("un refus de suppression conserve le texte et la sélection du chat actif", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    fireEvent.change(composer(), { target: { value: "À conserver" } });
+    await askToDelete(THREAD_A.title);
+    expect(sent(sock, "deleteThread")).toEqual([expect.objectContaining({ threadId: THREAD_A.id })]);
+    expect(composer().value).toBe("À conserver");
+    expect(composer().disabled).toBe(true);
+    await push(sock, { type: "error", requestType: "deleteThread", threadId: THREAD_A.id, message: "Catalogue en lecture seule" });
+    await push(sock, { type: "threads", threads: [THREAD_A, THREAD_B] });
+    expect(notice()).toBe("Catalogue en lecture seule");
+    expect(composer().disabled).toBe(false);
+    expect(composer().value).toBe("À conserver");
+  });
+
+  it("une suppression en attente bloque la file et le premier catalogue après coupure ne la relance pas", async () => {
+    keepQueued(THREAD_A.id, [{ prompt: "reste en pause" }]);
+    const { sock } = await mountApp();
+    await openThread(sock, THREAD_A, [{ ...THREAD_A, status: "running" }, THREAD_B]);
+    await askToDelete(THREAD_A.title);
+    await pushEvent(sock, THREAD_A.id, { kind: "done", ok: true, result: "" });
+    await push(sock, { type: "threads", threads: [THREAD_A, THREAD_B] });
+    expect(sent(sock, "send")).toEqual([]);
+    await cut(sock);
+    const next = await comeBack([THREAD_A, THREAD_B]);
+    expect(sent(next, "send")).toEqual([]);
+    expect(sent(next, "deleteThread")).toEqual([]);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    await push(next, { type: "threads", threads: [{ ...THREAD_A, status: "running" }, THREAD_B] });
+    await type("texte après la coupure");
+    expect(composer().value).toBe("texte après la coupure");
+    await push(next, { type: "threads", threads: [THREAD_B] });
+    expect(composer().value).toBe("texte après la coupure");
+    expect(sent(next, "send")).toEqual([]);
+  });
+
+  it.each(["coupure", "refus de la socket"])("une suppression incertaine protège la saisie au repos après %s", async (incident) => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await askToDelete(THREAD_A.title);
+    await cut(sock);
+    const next = await comeBack();
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    if (incident === "coupure") await cut(next);
+    else vi.spyOn(next, "send").mockImplementationOnce(() => { throw new Error("socket fermée"); });
+    await type("texte récent");
+    expect(waiting()).toEqual([]);
+    expect(composer().value).toBe("texte récent");
+    if (incident !== "coupure") await cut(next);
+    const last = await comeBack([THREAD_B]);
+    expect(composer().value).toBe("texte récent");
+    expect(sent(last, "send")).toEqual([]);
+    expect(sent(last, "deleteThread")).toEqual([]);
+  });
+
+  it("ne relance pas la file incertaine au redémarrage et autorise un nouvel envoi explicite", async () => {
+    keepQueued(THREAD_A.id, [{ prompt: "reste en pause" }]);
+    const { sock, utils } = await mountApp();
+    await openThread(sock, THREAD_A, [{ ...THREAD_A, status: "running" }, THREAD_B]);
+    await askToDelete(THREAD_A.title);
+    await cut(sock);
+    const next = await comeBack();
+    expect(sent(next, "send")).toEqual([]);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    const { sock: restarted } = await relaunch(utils);
+    expect(sent(restarted, "deleteThread")).toEqual([]);
+    expect(sent(restarted, "send")).toEqual([]);
+    await selectThread(THREAD_A.title);
+    expect(waiting()).toEqual(["reste en pause"]);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    await type("reprise explicite");
+    expect(sent(restarted, "send").map((m) => m.prompt)).toEqual(["reprise explicite"]);
+    expect(notice()).not.toBe(t("app.delete-unconfirmed"));
+    await pushEvent(restarted, THREAD_A.id, { kind: "done", ok: true, result: "" });
+    expect(sent(restarted, "send").map((m) => m.prompt)).toEqual(["reprise explicite", "reste en pause"]);
+  });
+
+  it("rend la saisie au bon projet si la suppression aboutit pendant une fermeture complète", async () => {
+    const { sock, utils } = await mountApp();
+    await openThread(sock);
+    await askToDelete(THREAD_A.title);
+    await cut(sock);
+    await comeBack();
+    fireEvent.change(composer(), { target: { value: "tapé après l’avis" } });
+    const { sock: restarted } = await relaunch(utils, [THREAD_B]);
+    await openNewChat();
+    expect(composer().value).toBe("tapé après l’avis");
+    expect(sent(restarted, "send")).toEqual([]);
+    expect(sent(restarted, "deleteThread")).toEqual([]);
+  });
+
+  it("réconcilie une suppression même si le catalogue est inchangé sur la nouvelle connexion", async () => {
+    const { sock } = await mountApp();
+    const list = { type: "threads", threads: [THREAD_A, THREAD_B], threadsEpoch: "A", threadsRevision: 17 };
+    await push(sock, list);
+    await selectThread(THREAD_A.title);
+    await askToDelete(THREAD_A.title);
+    expect(composer().disabled).toBe(true);
+    await cut(sock);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); await flushMicrotasks(10); });
+    const next = FakeWS.last();
+    await act(async () => { next.open(); await vi.advanceTimersByTimeAsync(0); await flushMicrotasks(10); });
+    await push(next, { ...list, threadsRevision: 16, threads: [THREAD_B] });
+    expect(composer().disabled).toBe(true);
+    await push(next, list);
+    expect(composer().disabled).toBe(false);
+    expect(notice()).toBe(t("app.delete-unconfirmed"));
+    expect(sent(next, "send")).toEqual([]);
+    expect(sent(next, "deleteThread")).toEqual([]);
+  });
+
+  it("un envoi occupé ou inconnu ne recrée pas le fil après suppression et relance", async () => {
+    const { sock, utils } = await mountApp();
+    await openThread(sock);
+    await type("ancien envoi");
+    const { clientMessageId } = sent(sock, "send")[0];
+    await push(sock, { type: "error", requestType: "send", code: "REQUEST_BUSY", clientMessageId, threadId: THREAD_A.id });
+    await askToDelete(THREAD_A.title);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(sent(sock, "send")).toHaveLength(1);
+    sessionStorage.clear();
+    const { sock: next } = await relaunch(utils, [THREAD_B]);
+    await push(next, { type: "sendReceipt", clientMessageId, status: "unknown", accepted: false });
+    expect(sent(next, "send")).toEqual([]);
+    expect(sent(next, "deleteThread")).toEqual([]);
+    expect(localStorage.getItem("atelier-studio.pending-deletions:v1")).toBeNull();
+  });
+
+  it("supprimer ou renommer une conversation hors ligne ne fait pas semblant", async () => {
+    const { sock } = await mountApp();
+    await openThread(sock);
+    await cut(sock);
+    await askToDelete(THREAD_B.title);
     expect(notice()).toBe(t("app.offline-action"));
     // renommer : le nouveau titre n'est écrit nulle part, l'ancien reste
     fireEvent.doubleClick(within(sidebar()).getAllByText(THREAD_B.title)[0]);

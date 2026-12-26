@@ -24,10 +24,24 @@ function createAtelierPdfPassageApi(){
     return {joined:joined, ranges:ranges};
   }
   function createIndex(texts){
-    var flat              = null;
-    return {normal:buildPart(texts, false), compact:buildPart(texts, true),
-      /** Lettres et séparateurs du texte, pour les passages cités (à la demande : Cmd+F n'en a pas besoin). */
-      flat: function(){ return flat || (flat = buildFlat(texts)); }};
+    // Chercher un passage n'utilise jamais les deux chaînes de la recherche
+    // simple. Ne les construire que pour les lecteurs qui les demandent.
+    let normal                              , compact                              , scan             ;
+    return {
+      get normal(){ return normal ??= buildPart(texts, false); },
+      get compact(){ return compact ??= buildPart(texts, true); },
+      // Les positions précises ne servent qu’à tracer le passage choisi.
+      // Ne pas accumuler trois tableaux par lettre au fil des sélections.
+      flat(){ return buildFlat(texts); },
+      scan(){
+        // Ne conserver ni les mots, ni leur ensemble après le classement.
+        // Chaque recherche les ajoute à sa copie le temps de lire deux pages.
+        if (scan) return {...scan};
+        const text = buildFlat(texts, false);
+        scan = compactScan(text);
+        return scan ? {...scan} : text;
+      },
+    };
   }
   // Binary bounds keep a common single-letter search linear in its matches,
   // instead of scanning every PDF span again for each occurrence.
@@ -55,10 +69,13 @@ function createAtelierPdfPassageApi(){
   const decomposed = new Map                ();
   function letters(char        ){
     var known = decomposed.get(char);
-    if (known === undefined) decomposed.set(char, known = char.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
+    if (known === undefined) {
+      known = char.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      if (decomposed.size < 1024) decomposed.set(char, known);
+    }
     return known;
   }
-  function buildFlat(texts)       {
+  function buildFlat(texts, positions = true)       {
     var flat = "", item           = [], from           = [], to           = [], seps           = [], sep = "";
     (texts || []).forEach(function(value, index){
       var text = String(value || "");
@@ -70,7 +87,9 @@ function createAtelierPdfPassageApi(){
         for (var i = 0; i < plain.length; i++) {
           var c = plain[i];
           if ((c >= "a" && c <= "z") || (c >= "0" && c <= "9")) {
-            flat += c; item.push(index); from.push(at); to.push(next); seps.push(sep); sep = "";
+            flat += c;
+            if (positions) { item.push(index); from.push(at); to.push(next); }
+            seps.push(sep); sep = "";
           } else sep += c;
         }
         at = next;
@@ -79,17 +98,38 @@ function createAtelierPdfPassageApi(){
     seps.push(sep);
     return {flat:flat, item:item, from:from, to:to, seps:seps};
   }
+  /** Un octet par lettre, au lieu d’une référence par séparateur. Conserver
+   *  la valeur exacte (nombres, césures, symboles). Une page atypique se lit
+   *  aussi, mais ses séparateurs ne sont pas conservés entre deux parcours. */
+  function compactScan(text      )              {
+    const codes = new Uint8Array(text.seps.length), seps = [""], keys = new Map                ();
+    for (let at = 0; at < codes.length; at++) {
+      const sep = text.seps[at];
+      if (!sep) continue;
+      let code = keys.get(sep);
+      if (code === undefined) {
+        if (seps.length === 256 || sep.length > 128) return null;
+        code = seps.length;
+        seps.push(sep);
+        keys.set(sep, code);
+      }
+      codes[at] = code;
+    }
+    const starts = startsOf(text);
+    return {...text, codes, seps, starts: text.flat.length <= 65536 ? Uint16Array.from(starts) : Uint32Array.from(starts)};
+  }
+  function separator(text      , at        ){ return text.seps[text.codes ? text.codes[at] : at]; }
   function digit(text      , at        ){ var c = text.flat[at]; return c >= "0" && c <= "9"; }
   const JOINED = 1, DECIMAL = 2, APART = 4;
   /** Ce que le séparateur dit de deux chiffres qui se suivent : même nombre,
    *  décimale, ou deux nombres. Une espace ou une virgule devant trois chiffres
    *  peut séparer des milliers ; un bord de morceau ne dit rien. */
   function joint(text      , at        ){
-    var sep = text.seps[at];
+    var sep = separator(text, at);
     if (!sep) return JOINED;
     var bare = sep.split(EDGE).join(""), edge = bare !== sep;
     if (!bare) return JOINED | APART;
-    var group = digit(text, at + 1) && digit(text, at + 2) && !(digit(text, at + 3) && !text.seps[at + 3]) && !text.seps[at + 1] && !text.seps[at + 2];
+    var group = digit(text, at + 1) && digit(text, at + 2) && !(digit(text, at + 3) && !separator(text, at + 3)) && !separator(text, at + 1) && !separator(text, at + 2);
     if (/^[.,·]$/.test(bare)) return DECIMAL | (edge ? APART : 0) | (group && bare === "," ? JOINED : 0);
     if (/^['’\s]$/.test(bare)) return APART | (group ? JOINED : 0);
     return APART;
@@ -97,26 +137,30 @@ function createAtelierPdfPassageApi(){
   /** Un mot peut-il commencer ici, et le précédent finir juste avant ? */
   function boundary(text      , at        ){
     if (at <= 0 || at >= text.flat.length) return true;
-    var sep = text.seps[at];
+    var sep = separator(text, at);
     if (!sep) return false;
     if (!digit(text, at) || !digit(text, at - 1)) return true;
     var kind = joint(text, at);
     return !!(kind & APART) && (!(kind & JOINED) || !sep.split(EDGE).join(""));
   }
   function startsOf(text      ){
-    if (!text.starts) { text.starts = []; for (var at = 0; at < text.flat.length; at++) if (boundary(text, at)) text.starts.push(at); }
+    if (!text.starts) {
+      const starts           = [];
+      for (var at = 0; at < text.flat.length; at++) if (boundary(text, at)) starts.push(at);
+      text.starts = starts;
+    }
     return text.starts;
   }
   /** Lettre seule : c'est souvent un symbole abîmé (« ≈ » lu « f »). */
-  function lone(text      , at        ){ return at < text.flat.length && !digit(text, at) && (at === 0 || !!text.seps[at]) && (at + 1 >= text.flat.length || !!text.seps[at + 1]); }
+  function lone(text      , at        ){ return at < text.flat.length && !digit(text, at) && (at === 0 || !!separator(text, at)) && (at + 1 >= text.flat.length || !!separator(text, at + 1)); }
   const SYMBOL = /[^\s\u0000-\u007f\u00a0\u00ab\u00bb\u2010-\u2015\u2018-\u201f\u2022\u2026]/;
   /** Suit la citation lettre à lettre dans la page ; rend où chacune s'est arrêtée. */
   function follow(q      , k        , end        , page      , j        ){
     var first = k;
     while (k < end) {
       var same = q.flat[k] === page.flat[j], alone = lone(q, k), other = lone(page, j);
-      if (alone && !(other && same) && SYMBOL.test(page.seps[j])) { k++; continue; }
-      if (other && !(alone && same) && k > first && SYMBOL.test(q.seps[k])) { j++; continue; }
+      if (alone && !(other && same) && SYMBOL.test(separator(page, j))) { k++; continue; }
+      if (other && !(alone && same) && k > first && SYMBOL.test(separator(q, k))) { j++; continue; }
       if (j >= page.flat.length || !same) break;
       if (k > first && digit(q, k) && !((digit(q, k - 1) ? joint(q, k) : APART) & (digit(page, j - 1) ? joint(page, j) : APART))) break;
       k++; j++;
@@ -158,7 +202,7 @@ function createAtelierPdfPassageApi(){
       var stop = follow(q, part.a, part.b, one, ends[i]);
       // chaque fin de mot atteinte est une coupe possible, la plus longue d'abord
       for (var k = stop.k, j = stop.j; k > part.a && j > ends[i]; k--, j--) {
-        var hyphen = /^[-\u2010]/.test(one.seps[j]) && one.flat[j - 1] === q.flat[k - 1];
+        var hyphen = /^[-\u2010]/.test(separator(one, j)) && one.flat[j - 1] === q.flat[k - 1];
         if (k >= part.b || cuts.has(k) || !boundary(one, j) || !(boundary(q, k) || hyphen)) continue;
         if (wordsTo(k) < 3 && i < n - 15) continue;
         cuts.set(k, {a:ends[i], b:j});
@@ -183,7 +227,7 @@ function createAtelierPdfPassageApi(){
     for (var at = 1; at <= text.flat.length; at++) {
       // un appel de note collé au mot (« ice1,2 ») n'en fait pas partie
       var call = at < text.flat.length && digit(text, at) && !digit(text, at - 1) && at - a >= 3;
-      if (at < text.flat.length && !text.seps[at] && !call) continue;
+      if (at < text.flat.length && !separator(text, at) && !call) continue;
       words.push({text:text.flat.slice(a, at), a:a, b:at}); a = at;
     }
     text.has = new Set(words.map(function(w){ return w.text; }));
@@ -200,7 +244,7 @@ function createAtelierPdfPassageApi(){
     for (var at = a; at < b; at++) {
       if (!digit(text, at) || solid(at)) continue;
       // « km2 » est une unité, pas un nombre à retrouver
-      if (quoted && at > 0 && !text.seps[at]) continue;
+      if (quoted && at > 0 && !separator(text, at)) continue;
       var plain = "", point = "", i = at, grouped = false;
       for (;;) {
         do {
@@ -209,7 +253,7 @@ function createAtelierPdfPassageApi(){
           point += (kind & DECIMAL ? "." : "") + text.flat[i];
           i++;
         } while (i < b && solid(i));
-        var more = i < b && digit(text, i) && !!(joint(text, i) & JOINED) && (i - at <= 3 || grouped || text.seps[i] === EDGE);
+        var more = i < b && digit(text, i) && !!(joint(text, i) & JOINED) && (i - at <= 3 || grouped || separator(text, i) === EDGE);
         if (!quoted || !more) out.push(plain === point ? [plain] : [plain, point]);
         if (!more) break;
         grouped = true;
@@ -231,44 +275,68 @@ function createAtelierPdfPassageApi(){
   /** Meilleur extrait dont les mots suivent ceux de la citation, dans l'ordre,
    *  avec tous ses nombres. `next` : le haut de la page suivante. */
   function nearIn(quote       , page      , next             , loose         )                                 {
-    var Q = quote.words, own = wordsOf(page), P = next ? own.concat(wordsOf(next).slice(0, Q.length + 40)) : own;
-    var n = Q.length, m = P.length, least = loose ? 0.2 : 0.65;
-    if (n < (loose ? 1 : 4) || !m) return null;
+    var Q = quote.words, n = Q.length;
+    if (n < (loose ? 1 : 4)) return null;
+    // Toutes les graphies d'un nombre ont les mêmes chiffres. Sans eux
+    // inutile de construire les mots. numbersKept valide ensuite les bornes,
+    // les milliers et les décimales sur le seul passage candidat.
+    if (!loose && quote.numbers.some(([form]) => {
+      const digits = form.replaceAll(".", "");
+      return !page.flat.includes(digits) && !next?.flat.includes(digits);
+    })) return null;
+    // Avant de matérialiser les mots, écarter les pages dont même les
+    // sous-chaînes ne couvrent pas le minimum requis par le test ci-dessous.
+    const least = loose ? 0.2 : 0.65;
+    let possible = 0;
+    for (let i = 0; i < n; i++) {
+      if (page.flat.includes(Q[i].text) || next?.flat.includes(Q[i].text)) possible += quote.weights[i];
+      if (possible >= least * quote.total) break;
+    }
+    if (possible < least * quote.total) return null;
+    var own = wordsOf(page), P = next ? own.concat(wordsOf(next).slice(0, Q.length + 40)) : own;
+    var m = P.length;
+    if (!m) return null;
     // presque aucun de ses mots dans la page : inutile d'aligner
     var known = 0;
     for (var i = 0; i < n; i++) if (page.has .has(Q[i].text) || (next && next.has .has(Q[i].text)) || page.flat.indexOf(Q[i].text) >= 0) known += quote.weights[i];
     if (known < least * quote.total) return null;
-    var width = m + 1, score = new Float32Array((n + 1) * width), sum = new Float32Array((n + 1) * width), open = new Int32Array((n + 1) * width).fill(-1);
-    var head = new Int32Array((n + 1) * width), ends                                                           = [];
+    // Un alignement ne lit au plus que les deux lignes précédentes.
+    // Les fins candidates gardent leurs coordonnées avant de réutiliser la ligne.
+    var width = m + 1, score = new Float32Array(3 * width), sum = new Float32Array(3 * width), open = new Int32Array(3 * width).fill(-1);
+    var head = new Int32Array(3 * width), ends                                                                             = [];
     for (i = 1; i <= n; i++) {
+      const row = (i % 3) * width, prev = ((i + 2) % 3) * width, older = ((i + 1) % 3) * width;
       var word = Q[i - 1].text, weight = quote.weights[i - 1];
       for (var j = 1; j <= m; j++) {
-        var at = i * width + j, found = -1, gain = 0, long = 1, text = P[j - 1].text;
-        if (text === word) { found = at - width - 1; gain = weight; }
+        var at = row + j, found = -1, gain = 0, long = 1, text = P[j - 1].text;
+        if (text === word) { found = prev + j - 1; gain = weight; }
         // mot coupé en deux morceaux, dans la page ou dans la citation
-        else if (j > 1 && text.length < word.length && P[j - 2].text + text === word) { found = at - width - 2; gain = weight; long = 2; }
-        else if (i > 1 && word.length < text.length && Q[i - 2].text + word === text) { found = at - 2 * width - 1; gain = weight + quote.weights[i - 2]; }
-        var up = score[at - width] - 0.25, left = score[at - 1] - 0.1, diagonal = found >= 0 ? score[found] + gain : 0;
+        else if (j > 1 && text.length < word.length && P[j - 2].text + text === word) { found = prev + j - 2; gain = weight; long = 2; }
+        else if (i > 1 && word.length < text.length && Q[i - 2].text + word === text) { found = older + j - 1; gain = weight + quote.weights[i - 2]; }
+        var up = score[prev + j] - 0.25, left = score[at - 1] - 0.1, diagonal = found >= 0 ? score[found] + gain : 0;
         if (found >= 0 && diagonal >= up && diagonal >= left) {
           var fresh = open[found] < 0;
           score[at] = diagonal; sum[at] = (fresh ? 0 : sum[found]) + gain;
           open[at] = fresh ? j - long : open[found]; head[at] = fresh ? i - 1 : head[found];
           // assez de mots communs, et pas éparpillés dans la page
-          if (sum[at] >= least * quote.total && (loose || diagonal >= 0.5 * quote.total)) ends.push({score:diagonal, at:at, i:i, j:j});
+          if (sum[at] >= least * quote.total && (loose || diagonal >= 0.5 * quote.total)) ends.push({score:diagonal, start:open[at], first:head[at], i:i, j:j});
         } else if (up > 0 || left > 0) {
-          var source = up >= left ? at - width : at - 1;
+          var source = up >= left ? prev + j : at - 1;
           score[at] = Math.max(up, left); sum[at] = sum[source]; open[at] = open[source]; head[at] = head[source];
+        } else {
+          score[at] = sum[at] = head[at] = 0;
+          open[at] = -1;
         }
       }
     }
     ends.sort(function(x, y){ return y.score - x.score; });
     var refused         = [];
     for (var end of ends) {
-      var a = open[end.at], b = end.j - 1;
+      var a = end.start, b = end.j - 1;
       // l'extrait écarté pour un nombre ne revient pas, amputé, par une autre fin
       if (a >= own.length || refused.some(function(span){ return a <= span.b && b >= span.a; })) continue;
       // un nombre peut être dans le début ou la fin que l'alignement a laissés
-      var before = head[end.at] ? head[end.at] + 2 : 0, after = end.i < n ? n - end.i + 2 : 0;
+      var before = end.first ? end.first + 2 : 0, after = end.i < n ? n - end.i + 2 : 0;
       if (!loose && !numbersKept(quote, page, next, own, P, Math.max(0, a - before), Math.min(m - 1, b + after))) {
         refused.push({a:a, b:b});
         if (refused.length > 20) break;
@@ -316,7 +384,11 @@ function createAtelierPdfPassageApi(){
       if (page < 1 || page > count) return [];
       var known = kept.get(page);
       if (!known) {
-        known = ((await search.index(page)) || []).filter(Boolean).map(function(index){ return index .flat(); });
+        const indexes = await search.index(page);
+        if (gone()) return [];
+        // Une page parcourue ne doit pas garder une table de plusieurs
+        // nombres par lettre jusqu'à la fermeture du document.
+        known = (indexes || []).filter(Boolean).map(index => index .scan());
         kept.set(page, known);
       }
       if (clock() - since >= budget) { await pause(); since = clock(); }
@@ -335,7 +407,25 @@ function createAtelierPdfPassageApi(){
       alone.add(page);
       return (await texts(page)).some(function(text){ return exactIn(quote, text); });
     };
-    for (var page of order) {
+    // Classer en chemin, dans le même ordre qu'une seconde passe. Les
+    // correspondances exactes gardent la priorité absolue. Attendre d'abord
+    // la page demandée et ses voisines, le cas courant d'une citation.
+
+    const compared = new Set        ();
+    const rank = (page        , best             ) => {
+      const after = kept.get(page + 1)?.[0] || null;
+      for (const text of kept.get(page) || []) {
+        const near = nearIn(quote, text, after, false);
+        if (near && (!best || near.ratio > best.ratio + 1e-4)) best = {ratio:near.ratio, page:near.over ? page + 1 : page};
+      }
+      // Utilisée pour elle-même et pour la fin de la précédente.
+      compared.add(page);
+      if (page === 1 || compared.has(page - 1)) kept.delete(page);
+      if (compared.has(page + 1)) kept.delete(page + 1);
+      return best;
+    };
+    let best              = null, ranked = 0;
+    for (const [position, page] of order.entries()) {
       if (await inPage(page)) return gone() ? null : {kind:"exact", page:page, locate:whole};
       if (gone()) return null;
       for (var first of [page - 1, page]) {
@@ -358,15 +448,12 @@ function createAtelierPdfPassageApi(){
           }};
         }
       }
+      if (position >= 3) best = rank(order[ranked++], best);
     }
-    var best                                       = null;
-    for (page of order) {
-      var here = await texts(page); if (gone()) return null;
-      var after = (await texts(page + 1))[0] || null; if (gone()) return null;
-      for (var text of here) {
-        var near = nearIn(quote, text, after, false);
-        if (near && (!best || near.ratio > best.ratio + 1e-4)) best = {ratio:near.ratio, page:near.over ? page + 1 : page};
-      }
+    while (ranked < order.length) {
+      if (clock() - since >= budget) { await pause(); since = clock(); }
+      if (gone()) return null;
+      best = rank(order[ranked++], best);
     }
     if (!best) return none;
     return {kind:"near", page:best.page, locate:function(index){

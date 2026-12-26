@@ -53,6 +53,28 @@ function fullText(node: HastNode): string {
 }
 
 describe("rehypeWordFade — fenêtre bornée aux 40 derniers mots", () => {
+  it("garde les grands blocs structurés sans tableau ni nœud par mot", () => {
+    const text = "résultat ".repeat(150_000);
+    const tree = textTree(text);
+    const children = tree.children;
+    transform(tree);
+    expect(tree.children).toBe(children);
+    expect(fullText(tree)).toBe(text);
+  });
+
+  it("borne aussi le total réparti entre éléments", () => {
+    const tree: HastNode = {
+      type: "root",
+      children: Array.from({ length: 50 }, () => ({
+        type: "element", tagName: "em", children: textTree("mot ".repeat(20)).children,
+      })),
+    };
+    const before = fullText(tree);
+    transform(tree);
+    expect(fullText(tree)).toBe(before);
+    expect(swWords(tree)).toEqual([]);
+  });
+
   it("300 mots ⇒ ≤ 40 spans animés (exactement 40, pas 300)", () => {
     const words = Array.from({ length: 300 }, (_, i) => `mot${i + 1}`);
     const tree = transform(textTree(words.join(" ")));

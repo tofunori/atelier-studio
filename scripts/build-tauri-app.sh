@@ -47,6 +47,16 @@ cd "$REPO_ROOT"
 # sans toucher aux exécutables livrés ; une valeur déjà exportée l'emporte.
 export CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP="${CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP:-none}"
 if [[ "$(uname -s)" == "Darwin" ]]; then
+  # Seul le workflow de livraison demande explicitement le couple app + DMG.
+  # Garder le verrou du build. La signature des mises à jour vient ensuite,
+  # sur un autre runner. Les builds ordinaires et le DMG local sont inchangés.
+  if [[ "${1:-}" == "--release-bundles" ]]; then
+    [[ $# == 1 && "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF_TYPE:-}" == tag &&
+       "${ATELIER_RELEASE_BUILD:-}" == 1 && "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+    npm run tauri -- build --config src-tauri/tauri.release.conf.json \
+      --config '{"bundle":{"createUpdaterArtifacts":false}}'
+    exit 0
+  fi
   source "$REPO_ROOT/scripts/tauri-signing-args.sh"
   # ${arr[@]+…} : bash 3.2 de macOS refuse un tableau vide sous `set -u`.
   npm run tauri -- build --bundles app ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} "$@"

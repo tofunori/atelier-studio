@@ -3,6 +3,22 @@
 
 use std::collections::HashSet;
 
+/// Un cache déjà mis à plat n'a besoin ni d'une seconde chaîne ni d'un
+/// parcours de décodage caractère par caractère.
+pub(crate) fn nettoyer_cache(mut brut: String) -> String {
+    if brut.bytes().all(|b| (b' '..=b'~').contains(&b)) && !brut.contains("  ") {
+        if brut.ends_with(' ') {
+            brut.pop();
+        }
+        if brut.starts_with(' ') {
+            brut.remove(0);
+        }
+        brut
+    } else {
+        nettoyer(&brut)
+    }
+}
+
 pub fn nettoyer(brut: &str) -> String {
     let mut sortie = String::with_capacity(brut.len());
     let mut composes: Option<HashSet<String>> = None;
@@ -111,6 +127,13 @@ fn mots_composes(brut: &str) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::nettoyer;
+
+    #[test]
+    fn le_cache_deja_nettoye_donne_le_meme_texte() {
+        for texte in ["", " ", " x ", " A-B ", "x- y", "x-\ny", "deux  espaces", "Été\tﬁrn"] {
+            assert_eq!(super::nettoyer_cache(texte.into()), nettoyer(texte));
+        }
+    }
 
     #[test]
     fn recolle_les_mots_coupes() {

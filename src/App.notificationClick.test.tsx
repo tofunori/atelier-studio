@@ -3,9 +3,12 @@
 // des projets couvre tout) ou qu'Atelier montre déjà autre chose.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup } from "@testing-library/react";
+import type { InboxArrival } from "./lib/inbox";
+import { loadChatDrafts } from "./lib/chatDraftStore";
 
 const shell = vi.hoisted(() => ({
   waiting: null as string | null,
+  arrivals: [] as InboxArrival[],
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -13,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string) => {
     if (command === "sidecar_port") return { port: 4242, token: "tok-fixture" };
     if (command === "start_atelier") return "http://127.0.0.1:18790/";
-    if (command === "inbox_drain") return [];
+    if (command === "inbox_drain") return shell.arrivals.splice(0);
     if (command === "notification_take_click") {
       const target = shell.waiting;
       shell.waiting = null;
@@ -44,6 +47,7 @@ beforeEach(() => {
   resetTestState(); resetSidecarInfo(); FakeWS.reset();
   sessionStorage.clear();
   shell.waiting = null;
+  shell.arrivals = [];
   shell.listeners.clear();
   vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
   localStorage.setItem("atelier-studio.projects", JSON.stringify([PROJECT_ROOT]));
@@ -108,4 +112,23 @@ it("un fil supprimé entre-temps est oublié : il ne s'ouvre pas s'il revient pl
   await settle();
   expect(historyAsked(socket)).toEqual([]);
   expect(home()).not.toBeNull();
+});
+
+it("une sélection reçue au lancement rejoint le fil restauré sans déclencher d'envoi", async () => {
+  shell.waiting = "thread:fil-cible";
+  shell.arrivals.push({
+    id: 1, kind: "text", via: "service", sourceApp: "Aperçu", receivedAtMs: 1,
+    title: null, text: "Un passage à commenter", truncated: false,
+  });
+  const socket = await launch();
+  expect(shell.arrivals).toHaveLength(1);
+  await act(async () => { socket.push({ type: "threads", threads: [autre, cible] }); });
+  await settle(() => home() === null && shell.arrivals.length === 0);
+  expect(shell.arrivals).toHaveLength(0);
+  expect(historyAsked(socket)).toEqual(["fil-cible"]);
+  expect(socket.sent.map(raw => JSON.parse(raw).type)).not.toContain("send");
+  cleanup(); // Le démontage enregistre le brouillon sans attendre la minuterie.
+  expect(loadChatDrafts()["thread:fil-cible"]?.attachments).toEqual([
+    expect.objectContaining({ kind: "quote", text: expect.stringContaining("Un passage à commenter") }),
+  ]);
 });

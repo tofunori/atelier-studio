@@ -46,7 +46,9 @@ export function LazyRows<R extends { key: string }>({ rows, where, guess, render
   const frame = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // `tops[i]` : le haut de la rangée i ; la dernière case, le bas de la liste.
-  const tops = useMemo(() => new Float64Array(rows.length + 1), [rows]);
+  // La fenêtre montée n'a besoin que de l'identité de cette liste. Conserver
+  // rows dans son état retenait toute une ancienne révision jusqu'au défilement.
+  const { tops, version } = useMemo(() => ({ tops: new Float64Array(rows.length + 1), version: Symbol() }), [rows]);
   const layOut = useCallback(() => {
     tops[0] = PAD;
     rows.forEach((row, i) => { tops[i + 1] = tops[i] + (heights.get(row.key) ?? guess(row, screen.width)); });
@@ -61,10 +63,10 @@ export function LazyRows<R extends { key: string }>({ rows, where, guess, render
   const around = (top: number) => {
     const from = indexAt(tops, top - BEYOND);
     const to = indexAt(tops, top + screen.height + BEYOND) + 1;
-    return { rows, from: from - (from % GROUP), to: Math.min(rows.length, Math.ceil(to / GROUP) * GROUP) };
+    return { version, from: from - (from % GROUP), to: Math.min(rows.length, Math.ceil(to / GROUP) * GROUP) };
   };
   const [mounted, setMounted] = useState(() => around(keptTop()));
-  const { from, to } = mounted.rows === rows ? mounted : around(keptTop());
+  const { from, to } = mounted.version === version ? mounted : around(keptTop());
 
   /** Mesure ce qui est monté, et remet en place la rangée du haut. */
   const settle = () => {

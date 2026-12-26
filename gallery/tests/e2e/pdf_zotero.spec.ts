@@ -331,3 +331,53 @@ test('ouvert dans un onglet masqué, l’article est à sa page quand on le mont
   await page.waitForTimeout(1500);
   expect(saved, 'rien n’a bougé : rien à enregistrer').toEqual([]);
 });
+
+/** Une demande de l'hôte sur un canal privé. Le document reste monté si le
+ *  lecteur la refuse (sélection, annotations, mauvais jeton ou cadre visible). */
+async function askToSleep(page: Page, hidden: boolean, nonce = "lecture") {
+  return page.locator('iframe').evaluate((frame: HTMLIFrameElement, args) => {
+    const reader = frame.contentWindow!, origin = new URL(frame.src).origin;
+    frame.hidden = args.hidden;
+    reader.postMessage({type: "atelier-tab-visibility", visible: !args.hidden}, origin);
+    const {port1, port2} = new MessageChannel();
+    return new Promise<string | null>(done => {
+      const stop = setTimeout(() => { port1.close(); done(null); }, 500);
+      port1.onmessage = ({data}) => { clearTimeout(stop); port1.close(); done(data); };
+      reader.postMessage({type: "atelier-pdf-sleep", nonce: args.nonce}, origin, [port2]);
+    });
+  }, {hidden, nonce});
+}
+
+test("un lecteur de Zotero endormi reprend sa page, son zoom et son défilement", async ({page}) => {
+  const {asked, store} = await routes(page, {place: {page: 2, y: 0}});
+  const src = url() + "#atelier_nonce=lecture";
+  await page.goto(await serveHostPage(page, port, `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style><iframe src="${src}"></iframe>`));
+  const reader = page.frameLocator('iframe');
+  await expect(reader.locator('.pg .textLayer span').first()).toBeAttached({timeout: 15_000});
+  await reader.locator('#zIn').click();
+  const zoom = await reader.locator('#zPct').textContent();
+  const target = reader.locator('.pg[data-page="8"]');
+  const position = () => target.evaluate((p: HTMLElement) => (document.scrollingElement!.scrollTop + document.querySelector('header')!.offsetHeight - p.offsetTop) / p.offsetHeight);
+  await target.evaluate((p: HTMLElement) => document.scrollingElement!.scrollTop = p.offsetTop + p.offsetHeight * .25 - document.querySelector('header')!.offsetHeight);
+  await expect(target.locator('.textLayer span').first()).toBeAttached({timeout: 15_000});
+  await expect.poll(position).toBeCloseTo(.25, 2);
+  expect(await askToSleep(page, false)).toBeNull();
+  expect(await askToSleep(page, true, 'autre')).toBeNull();
+  const token = await askToSleep(page, true);
+  expect(token).toBeTruthy();
+  expect(JSON.parse(token!)).toMatchObject({page: 8, zoom: 1.2});
+  // Recréer réellement le cadre. Le serveur renverrait la page 2.
+  await page.locator('iframe').evaluate((old, addr) => {
+    const frame = document.createElement('iframe');
+    frame.src = addr;
+    old.replaceWith(frame);
+  }, src + "&atelier_pdf_place=" + encodeURIComponent(token!));
+  await expect(target.locator('.textLayer span').first()).toBeAttached({timeout: 15_000});
+  await expect.poll(position).toBeCloseTo(.25, 2);
+  await expect(reader.locator('#zPct')).toHaveText(zoom!);
+  expect(asked).toEqual([REL]);
+  expect(store).toEqual([]);
+  // Un geste de sélection peut laisser du travail en mémoire.
+  await target.locator('.textLayer span').first().dispatchEvent("pointerdown");
+  expect(await askToSleep(page, true)).toBeNull();
+});

@@ -302,6 +302,7 @@ function makeModuleHarness({
   draft = null,
   // Texte du fichier sur le disque, s'il diffère de l'éditeur.
   getSaved = null,
+  isDirty = null,
   headTs = 0,
   filePath = "/x/m.tex",
   restoreResult = true,
@@ -459,6 +460,7 @@ function makeModuleHarness({
     restoreText: async (text) => { restored.push(text); return restoreResult; },
     createJournal: newJournal,
     ...(getSaved ? { getSaved } : {}),
+    ...(isDirty ? { isDirty } : {}),
     ...(onMarks ? { onMarks } : {}),
     ...(onNavigate ? { onNavigate } : {}),
     ...(individualReview ? { individualReview: true } : {}),
@@ -751,7 +753,9 @@ async function moduleTests() {
   {
     const disk = "texte du fichier\n";
     let saved: string | null = null;
-    const h = makeModuleHarness({ headText: disk, server: journalOf(disk, [], disk), getSaved: () => saved });
+    let checks = 0;
+    const h = makeModuleHarness({ headText: disk, server: journalOf(disk, [], disk), getSaved: () => saved,
+      isDirty: () => { checks++; return true; } });
     h.cm._v = "texte du fichier et ce que je tapais\n";
     h.ctx.__tick();
     await sleep(30);
@@ -762,6 +766,19 @@ async function moduleTests() {
     ok("brouillon remis à l'ouverture : aucune intervention inventée",
       h.headRequests.length === 1 && h.posts.length === 0 && persistedInterventions(h).length === 0,
       JSON.stringify({ posts: h.posts, notes: h.notes }));
+    ok("sans rattrapage, aucun contrôle du tampon", checks === 0);
+  }
+  // B7c. Le brouillon rétabli est en conflit avec le fichier lu au démarrage.
+  // Le journal conserve le changement sans remplacer l'alerte de l'éditeur.
+  {
+    const before = "version initiale\n", disk = "version du fichier\n";
+    const h = makeModuleHarness({headText: before, server: journalOf(before, [], before),
+      getSaved: () => disk, isDirty: () => true});
+    h.cm._v = "mon brouillon\n";
+    h.ctx.__tick();
+    await sleep(30);
+    ok("rattrapage avec brouillon : l’alerte de l’éditeur reste visible",
+      !h.notes.some((n) => /app était fermée/.test(n)) && persistedState(h).last === disk, JSON.stringify(h.notes));
   }
 
   // B8. cible par défaut du ± = base (cumulatif), et stable pendant l'affichage

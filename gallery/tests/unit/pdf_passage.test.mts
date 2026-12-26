@@ -165,3 +165,35 @@ test("a 600-page book is searched in a few seconds, in slices", async () => {
   assert.ok(performance.now() - since < 12_000, `${Math.round(performance.now() - since)} ms`);
   assert.ok(longest < 200, `tranche la plus longue : ${Math.round(longest)} ms`);
 });
+
+test("un passage approchant ne supplante jamais une phrase exacte même bien plus loin", async () => {
+  const quote = "Spring snow melt feeds the river above the station every year";
+  const almost = ["Spring snow melt feeds the river above the large station every year"];
+  const pages = Array.from({length:40}, () => ["albedo and radiation"]);
+  pages[19] = almost;
+  pages[0] = [quote];
+  const book = article(...pages);
+  const found = await book.find(quote, 20);
+  assert.deepEqual([found.kind, found.page], ["exact", 1]);
+  assert.equal(new Set(book.read).size, book.read.length);
+  pages[0] = almost;
+  pages[20] = almost;
+  const other = await article(...pages).find(quote, 20);
+  assert.deepEqual([other.kind, other.page], ["near", 20]);
+});
+
+test("la recherche répétée conserve les séparateurs et les positions au-delà de 65 535 lettres", async () => {
+  const quote = "Le débit du fleuve est de 0,35 litre";
+  // Assez de séparateurs distincts pour dépasser aussi le dictionnaire.
+  const unusual = Array.from({length: 300}, (_, i) => "x" + i.toString(2).replaceAll("0", "-").replaceAll("1", "…")).join("");
+  for (const prefix of ["x".repeat(66000), unusual, "‐".repeat(140)]) {
+    const texts = [prefix + " " + quote], index = passage.createIndex(texts);
+    for (let i = 0; i < 2; i++) {
+      const request = (q: string) => passage.findPassage({quote: q, page: 1, pages: 1, index: async () => [index]});
+      assert.equal((await request(quote.replace("0,35", "35"))).kind, "none");
+      const found = await request(quote);
+      assert.equal(found.kind, "exact");
+      assert.deepEqual(found.locate(index), {start: 0, end: 0, from: prefix.length + 1, to: texts[0].length});
+    }
+  }
+});

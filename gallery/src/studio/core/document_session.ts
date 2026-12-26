@@ -1,9 +1,12 @@
 export interface DocumentSnapshot {
+  revision?: string;
+  sizeWarning?: string;
   text: string;
   mtime: number;
 }
 
 export interface DocumentWriteResult {
+  revision?: string;
   mtime?: number;
   error?: string;
 }
@@ -34,6 +37,7 @@ export interface DocumentDraft {
   /** Version disque sur laquelle le brouillon a été tapé. */
   base: string | null;
   baseMtime: number | null;
+  baseRevision?: string;
   savedAt?: number | null;
 }
 
@@ -48,7 +52,7 @@ export interface DocumentSessionOptions {
   /** Sonde légère : mtime seul (route /statfile). Quand fournie, pollOnce ne
    * télécharge le texte complet que si le mtime a réellement bougé. */
   stat?: () => Promise<number | null>;
-  write(text: string, mtime: number): Promise<DocumentWriteResult>;
+  write(text: string, mtime: number, revision?: string): Promise<DocumentWriteResult>;
   /** Le document tel qu'il sera enregistré, même quand l'éditeur en montre une
    * vieille version. */
   getText(): string;
@@ -60,6 +64,8 @@ export interface DocumentSessionOptions {
   /** Appelé à chaque passage modifié ↔ enregistré (publication vers l'hôte,
    * brouillon de secours). */
   onDirtyChange?(dirty: boolean): void;
+  /** Une sauvegarde ou une fusion a déplacé la base du tampon encore modifié. */
+  onDraftBaseChange?(): void;
   externalReload?: ExternalReloadPolicy;
   /** Changement disque sur un tampon modifié : l'y fusionner (base =
    * dernière version disque connue, local = buffer, remote = disque). `null`
@@ -79,6 +85,7 @@ export interface DocumentSessionOptions {
 }
 
 export interface DocumentSessionState {
+  revision?: string;
   dirty: boolean;
   mtime: number;
   baseline: string | null;
@@ -116,7 +123,9 @@ export function planDraftRestore(
   const hasBase = typeof draft.base === "string";
   const sameBase = hasBase
     ? draft.base === disk.text
-    : Number.isFinite(baseMtime) && Math.abs(baseMtime - disk.mtime) <= epsilon;
+    : typeof draft.baseRevision === "string" && disk.revision !== undefined
+      ? draft.baseRevision === disk.revision
+      : Number.isFinite(baseMtime) && Math.abs(baseMtime - disk.mtime) <= epsilon;
   if (sameBase) return {outcome: "restored", text: draft.text, base: disk.text, baseMtime: disk.mtime};
   if (hasBase && typeof merge === "function") {
     let merged: string | null = null;
@@ -139,7 +148,35 @@ function validSnapshot(value: DocumentSnapshot): DocumentSnapshot {
   if (!value || typeof value.text !== "string" || !Number.isFinite(Number(value.mtime))) {
     throw new Error("Invalid document snapshot");
   }
-  return {text: value.text, mtime: Number(value.mtime)};
+  return {...value, mtime: Number(value.mtime), revision: value.revision};
+}
+
+// Le BOM appartient au fichier, pas à la première ligne sélectionnable dans
+// CodeMirror. Les révisions restent celles des octets d'origine, tandis que
+// l'historique, la fusion et les brouillons comparent le texte de l'éditeur.
+const BOM = "\uFEFF";
+const editorText = (text: string, stripBom: boolean): string =>
+  (stripBom && text.startsWith(BOM) ? text.slice(1) : text).replace(/\r\n?/g, "\n");
+
+export function fromDisk(snapshot: DocumentSnapshot) {
+  const {text} = snapshot;
+  const bom = text.startsWith(BOM);
+  const breaks = text.includes("\r") ? text.match(/\r\n?|\n/g) : null;
+  const newline = breaks?.[0] ?? "\n";
+  // Dans un fichier mixte, conserver les séparateurs par position. Les
+  // lignes ajoutées à la fin reprennent le premier séparateur du fichier.
+  const mixed = breaks?.some(mark => mark !== newline) ? breaks : null;
+  return {snapshot: {...snapshot, text: editorText(text, bom)}, format: {bom, newline, mixed}};
+}
+
+type DiskView = ReturnType<typeof fromDisk>;
+
+export function toDisk(text: string, {bom, newline, mixed}: DiskView["format"]): string {
+  if (mixed) {
+    let line = 0;
+    text = text.replace(/\n/g, () => mixed[line++] ?? newline);
+  } else if (newline !== "\n") text = text.replaceAll("\n", newline);
+  return bom ? BOM + text : text;
 }
 
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -173,31 +210,42 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   /** Écriture en cours, et le ⌘S qui attend derrière elle. */
   let writing: Promise<void> | null = null;
   let nextSave: Promise<boolean> | null = null;
+  // Une demande déjà en file ne constitue pas un consentement à écraser la
+  // version découverte entre-temps, même si sa date est restée identique.
+  let conflicts = 0;
   /** Avance au départ et à la fin de chaque écriture. */
   let turn = 0;
   let unanswered: string[] = [];
-  /** L'éditeur ne connaît que « \n » ; un fichier venu de Windows garde les siennes. */
-  let newline = "\n";
+  let format: DiskView["format"] = {bom: false, newline: "\n", mixed: null};
 
-  function setDirty(dirty: boolean): void {
-    if (state.dirty === dirty) return;
+  function setDirty(dirty: boolean, baseChanged = false): void {
+    const transition = dirty !== state.dirty;
     state.dirty = dirty;
-    try { options.onDirtyChange?.(dirty); } catch { /* un observateur ne bloque jamais la session */ }
+    try {
+      if (transition) options.onDirtyChange?.(dirty);
+      else if (dirty && baseChanged) options.onDraftBaseChange?.();
+    } catch { /* un observateur ne bloque jamais la session */ }
   }
 
-  const known = (mtime: number): boolean => Math.abs(mtime - state.mtime) <= epsilon;
+  const known = (mtime: number): boolean => state.revision !== undefined
+    ? mtime === state.mtime : Math.abs(mtime - state.mtime) <= epsilon;
 
-  async function read(): Promise<DocumentSnapshot> {
-    const {text, mtime} = validSnapshot(await options.read());
-    const breaks = text.match(/\r\n?|\n/g) ?? [];
-    newline = breaks.filter((mark) => mark === "\r\n").length * 2 > breaks.length ? "\r\n" : "\n";
-    return {text: text.replace(/\r\n?/g, "\n"), mtime};
+  async function read(): Promise<DiskView> {
+    return fromDisk(validSnapshot(await options.read()));
+  }
+
+  // Une sonde peut être dépassée par une écriture, ou refusée par la
+  // fusion. Seule une version acceptée peut changer le format à enregistrer.
+  function accept(view: DiskView): DocumentSnapshot {
+    format = view.format;
+    return view.snapshot;
   }
 
   function apply(snapshot: DocumentSnapshot, reason: "load" | "external-reload"): void {
     const previousText = state.baseline ?? options.getText();
     options.applyText(snapshot.text, reason);
     state.mtime = snapshot.mtime;
+    state.revision = snapshot.revision;
     state.baseline = snapshot.text;
     setDirty(false);
     if (reason === "load") options.onEvent?.({kind: "loaded", snapshot});
@@ -216,7 +264,7 @@ export function createDocumentSession(options: DocumentSessionOptions) {
 
   async function load(): Promise<DocumentSnapshot> {
     try {
-      const snapshot = await read();
+      const snapshot = accept(await read());
       apply(snapshot, "load");
       return snapshot;
     } catch (error) {
@@ -245,11 +293,12 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   function landed(snapshot: DocumentSnapshot): void {
     const previousText = state.baseline;
     state.mtime = snapshot.mtime;
+    state.revision = snapshot.revision;
     state.baseline = snapshot.text;
     unanswered = [];
     conflictReported = null;
     // Le tampon a pu bouger pendant l'écriture : il reste alors modifié.
-    setDirty(options.getText() !== snapshot.text);
+    setDirty(options.getText() !== snapshot.text, previousText !== snapshot.text);
     options.onEvent?.({kind: "saved", snapshot, previousText});
   }
 
@@ -265,19 +314,23 @@ export function createDocumentSession(options: DocumentSessionOptions) {
       if (far < best) [origin, best] = [text, far];
     }
     if (origin === state.baseline) return false;
-    landed({text: origin, mtime: origin === disk.text ? disk.mtime : state.mtime});
+    landed({text: origin, mtime: origin === disk.text ? disk.mtime : state.mtime,
+      revision: origin === disk.text ? disk.revision : state.revision});
     return true;
   }
 
   async function send(text: string): Promise<DocumentWriteResult> {
     try {
-      const result = await options.write(newline === "\n" ? text : text.replaceAll("\n", newline), state.mtime);
+      const result = await options.write(toDisk(text, format), state.mtime, state.revision);
       if (!result.error && !Number.isFinite(Number(result.mtime))) throw new Error("Invalid save response");
       return result;
     } catch (error) {
       unanswered.push(text);
       const disk = await read().catch(() => null);
-      if (disk?.text === text) return {mtime: disk.mtime};
+      if (disk?.snapshot.text === text) {
+        const {mtime, revision} = accept(disk);
+        return {mtime, revision};
+      }
       throw error;
     }
   }
@@ -287,8 +340,9 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     conflictReported = null;
     options.applyText(merged, "external-reload");
     state.mtime = disk.mtime;
+    state.revision = disk.revision;
     state.baseline = disk.text;
-    setDirty(merged !== disk.text);
+    setDirty(merged !== disk.text, true);
     options.onEvent?.({kind: "external-merge", snapshot: disk, previousText: local, text: merged});
   }
 
@@ -306,18 +360,30 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     const mtime = Number(result.mtime);
     if (mtime === 0) {
       state.mtime = 0;
+      state.revision = undefined;
       options.onEvent?.({kind: "conflict", message: FILE_GONE_MESSAGE, mtime});
       return false;
     }
-    if (conflictPolicy !== "merge") {
+    // Un second enregistrement volontaire doit rester conditionné à la
+    // version qui a déclenché le conflit, même à date identique.
+    if (conflictPolicy !== "merge" && state.revision === undefined) {
       if (Number.isFinite(mtime)) state.mtime = mtime;
       options.onEvent?.({kind: "conflict", message: String(result.error), mtime: result.mtime});
       return false;
     }
-    const disk = await read().catch(() => null);
-    if (!disk) {
-      // Disque illisible : rien ne bouge, la garde de la sauvegarde reste armée.
-      options.onEvent?.({kind: "conflict", message: CONFLICT_KEPT_MESSAGE, mtime: result.mtime});
+    let disk: DocumentSnapshot;
+    try { disk = accept(await read()); }
+    catch (error) {
+      // Par exemple, le fichier est devenu non UTF-8 pendant l'écriture.
+      // Rien ne bouge et la garde de la sauvegarde reste armée.
+      options.onEvent?.({kind: "error", message: messageOf(error)});
+      return false;
+    }
+    if (conflictPolicy !== "merge") {
+      state.mtime = disk.mtime;
+      state.revision = disk.revision;
+      state.baseline = disk.text;
+      options.onEvent?.({kind: "conflict", message: String(result.error), mtime: result.mtime});
       return false;
     }
     const ours = recognize(disk) && state.baseline === disk.text;
@@ -335,6 +401,7 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     }
     reportConflict(CONFLICT_KEPT_MESSAGE, disk);
     state.mtime = disk.mtime;
+    state.revision = disk.revision;
     state.baseline = disk.text;
     return false;
   }
@@ -342,12 +409,16 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   async function write(text: string, retry: boolean): Promise<boolean> {
     try {
       const result = await send(text);
-      if (result.error === "conflit") return await resolveConflict(result, retry);
+      if (result.error === "conflit") {
+        const resolved = await resolveConflict(result, retry);
+        if (!resolved) conflicts++;
+        return resolved;
+      }
       if (result.error) {
         options.onEvent?.({kind: "error", message: result.error});
         return false;
       }
-      landed({text, mtime: Number(result.mtime)});
+      landed({text, mtime: Number(result.mtime), revision: result.revision});
       return true;
     } catch (error) {
       options.onEvent?.({kind: "error", message: messageOf(error)});
@@ -361,8 +432,10 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     if (state.baseline === null) return false;
     if (nextSave) return nextSave;
     const behind = writing !== null;
+    const before = conflicts;
     const saving = exclusive(async () => {
       nextSave = null;
+      if (conflicts !== before) return false;
       const text = options.getText();
       if (!behind || text !== state.baseline) return write(text, true);
       setDirty(false);
@@ -376,11 +449,24 @@ export function createDocumentSession(options: DocumentSessionOptions) {
    * refusé, version reprise). Faux si le fichier a changé entre-temps : rien
    * ne bouge, ni le disque ni l'écran. */
   function replace(text: string): Promise<boolean> {
+    if (state.baseline === null) return Promise.resolve(false);
+    // Une version de l'ancien éditeur peut encore porter le BOM et des CRLF.
+    text = editorText(text, format.bom);
+    const before = conflicts;
+    const previous = options.getText();
     return exclusive(async () => {
+      if (conflicts !== before || options.getText() !== previous) return false;
       const result = await send(text);
       if (result.error) return false;
+      if (options.getText() !== previous) {
+        // La version demandée est arrivée sur disque. Préserver la frappe
+        // postérieure et la garder modifiée par rapport à cette nouvelle base.
+        landed({text, mtime: Number(result.mtime), revision: result.revision});
+        return false;
+      }
       options.applyText(text, "load");
       state.mtime = Number(result.mtime);
+      state.revision = result.revision;
       state.baseline = text;
       unanswered = [];
       conflictReported = null;
@@ -389,11 +475,12 @@ export function createDocumentSession(options: DocumentSessionOptions) {
     });
   }
 
-  function mergeExternal(disk: DocumentSnapshot): boolean {
+  function mergeExternal(view: DiskView): boolean {
+    const {snapshot: disk} = view;
     const local = options.getText();
     const merged = safeMerge(state.baseline ?? "", local, disk.text);
     if (merged !== null) {
-      takeMerge(disk, local, merged);
+      takeMerge(accept(view), local, merged);
       return true;
     }
     if (conflictReported !== disk.mtime) reportConflict("modifié sur le disque : fusion impossible avec tes retouches", disk);
@@ -413,16 +500,20 @@ export function createDocumentSession(options: DocumentSessionOptions) {
         // Sonde en échec : ne rien conclure, retenter au prochain passage.
         if (mtime == null || known(mtime)) return false;
       }
-      const disk = await read();
-      if (seen !== turn || !ready() || !disk.mtime || known(disk.mtime)) return false;
+      const view = await read();
+      const {snapshot: disk} = view;
+      const unchanged = disk.revision !== undefined && disk.revision === state.revision;
+      if (seen !== turn || !ready() || !disk.mtime || (known(disk.mtime) && (unchanged || disk.revision === undefined))) return false;
       recognize(disk);
       if (disk.text === state.baseline) {
+        accept(view);
         state.mtime = disk.mtime;
+        state.revision = disk.revision;
         if (options.getText() === disk.text) setDirty(false);
         return false;
       }
-      if (state.dirty) return mergeExternal(disk);
-      apply(disk, "external-reload");
+      if (state.dirty) return mergeExternal(view);
+      apply(accept(view), "external-reload");
       return true;
     } catch {
       return false;
@@ -434,22 +525,35 @@ export function createDocumentSession(options: DocumentSessionOptions) {
   /** Brouillon de secours relu après le chargement : le texte revient comme
    * tampon MODIFIÉ, jamais écrit dans le fichier. À appeler juste après
    * `load()`. */
-  function adoptDraft(draft: DocumentDraft | null | undefined): DraftOutcome {
+  function adoptDraft(draft: DocumentDraft | null | undefined): DraftOutcome | "deferred" {
     if (state.baseline === null) return "none";
-    const plan = planDraftRestore(draft, {text: state.baseline, mtime: state.mtime}, options.merge, epsilon);
+    // Les anciens brouillons pouvaient inclure le BOM dans leur base et
+    // dans le tampon, sauf si la modification de la première ligne l'a ôté.
+    if (draft && typeof draft.text === "string") {
+      const base = typeof draft.base === "string" ? draft.base : null;
+      const legacyBom = base?.startsWith(BOM) ?? format.bom;
+      draft = {...draft, text: editorText(draft.text, legacyBom), base: base === null ? null : editorText(base, legacyBom)};
+    }
+    const plan = planDraftRestore(draft, {text: state.baseline, mtime: state.mtime, revision: state.revision}, options.merge, epsilon);
     if (plan.outcome === "none") return "none";
     // Des mots déjà tapés depuis l'ouverture rejoignent le brouillon.
     const typed = options.getText();
-    const text = typed === state.baseline ? plan.text : safeMerge(state.baseline, typed, plan.text) ?? plan.text;
+    const text = typed === state.baseline ? plan.text : safeMerge(state.baseline, typed, plan.text);
+    // Le gardien conserve alors le brouillon distant et la frappe reste ici.
+    if (text === null) return "deferred";
     options.applyText(text, "draft");
     state.baseline = plan.base;
     state.mtime = plan.baseMtime;
+    // Un ancien brouillon sans révision ne doit pas hériter de la révision
+    // d'un disque divergent, ce qui autoriserait son écrasement.
+    if (plan.outcome === "conflict") state.revision = draft?.baseRevision ?? "";
     setDirty(true);
     return plan.outcome;
   }
 
   return {
     state,
+    pendingWrite: () => writing,
     load,
     save,
     replace,

@@ -26,9 +26,27 @@ const PATIENCE = 15_000;
 
 let state = EMPTY;
 let socket: WebSocket | null = null;
-let served = new Map<number, LibraryItem>();
+// La version serveur ne diffère de l'écran que pendant un geste optimiste.
+// Conserver toutes les réponses brutes garderait aussi une seconde copie des
+// articles inchangés, dont keepIdentity réutilise les objets précédents.
+const originals = new Map<number, LibraryItem>();
 const marks = { fav: new Map<string, Mark>(), read: new Map<string, Mark>() };
-const details = new Map<number, { revision: string | null; asked: Promise<ArticleDetail | null>; got?: ArticleDetail }>();
+// Budget estimé en octets UTF-16 sérialisés, indépendant de la taille de la bibliothèque.
+const MAX_DETAILS = 64;
+const DETAIL_BUDGET = 8 * 1024 * 1024;
+const details = new Map<number, { identity: string; bytes: number; revision: string | null; asked: Promise<ArticleDetail | null>; got?: ArticleDetail }>();
+const identityOf = (item: LibraryItem) => JSON.stringify([item.library, item.key]);
+
+function trimDetails() {
+  let bytes = 0;
+  for (const entry of details.values()) bytes += entry.bytes;
+  for (const [id, entry] of details) {
+    if (details.size <= MAX_DETAILS && bytes <= DETAIL_BUDGET) break;
+    details.delete(id);
+    bytes -= entry.bytes;
+  }
+}
+
 
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
@@ -56,10 +74,17 @@ export function same(a: unknown, b: unknown): boolean {
 
 /** La liste neuve, où ce qui n'a pas changé garde son identité. */
 export function keepIdentity<T extends { id: number }>(before: readonly T[], next: readonly T[]): readonly T[] {
-  const known = new Map(before.map((entry) => [entry.id, entry]));
+  let known: Map<number, T> | undefined;
   let moved = before.length !== next.length;
   const kept = next.map((entry, index) => {
-    const old = known.get(entry.id);
+    let old: T | undefined = before[index];
+    if (old?.id !== entry.id && before.length) {
+      if (!known) {
+        known = new Map();
+        for (const value of before) known.set(value.id, value);
+      }
+      old = known.get(entry.id);
+    }
     const result = old && same(old, entry) ? old : entry;
     if (result !== before[index]) moved = true;
     return result;
@@ -108,10 +133,18 @@ function receiveLibrary(reply: Reply) {
     for (const [key, mark] of kind) if (mark.sent != null && latest > mark.sent) kind.delete(key);
   }
   const items: LibraryItem[] = reply.items ?? [];
-  served = new Map(items.map((item) => [item.id, item]));
+  originals.clear();
+  if (details.size) {
+    const expired = new Set(details.keys());
+    for (const item of items) {
+      if (expired.has(item.id) && identityOf(item) === details.get(item.id)?.identity) expired.delete(item.id);
+      if (!expired.size) break;
+    }
+    for (const id of expired) details.delete(id);
+  }
   set({
     revision: reply.revision,
-    items: keepIdentity(state.items, items.map(withMarks)),
+    items: keepIdentity(state.items, marks.fav.size || marks.read.size ? items.map(withMarks) : items),
     collections: keepIdentity(state.collections, reply.collections ?? []),
     libraries: keepIdentity(state.libraries, reply.libraries ?? []),
     stale: reply.stale === true,
@@ -126,27 +159,44 @@ function onReply(event: Event) {
 }
 window.addEventListener("zotero-reply", onReply);
 
-/** Branche la bibliothèque sur l'app tant que la surface est ouverte. */
+// Surface et citation ponctuelle peuvent se chevaucher. Un seul jeu
+// d'écouteurs suit leur connexion, jusqu'au départ du dernier utilisateur.
+const connections = new Set<{ ws: WebSocket | null }>();
+function onChanged(event: Event) {
+  const revision = (event as CustomEvent<{ revision?: string } | null>).detail?.revision;
+  if (!revision || revision !== state.revision) refreshLibrary();
+}
+function onClose() {
+  window.clearTimeout(slow);
+  for (const done of [...waiting.values()]) done({ error: "offline" });
+  set({ error: "offline" });
+}
+function bindSocket(next: WebSocket | null) {
+  if (next === socket) return;
+  socket?.removeEventListener("open", refreshLibrary);
+  socket?.removeEventListener("close", onClose);
+  socket = next;
+  socket?.addEventListener("open", refreshLibrary);
+  socket?.addEventListener("close", onClose);
+}
+
 export function connectLibrary(ws: WebSocket | null): () => void {
-  socket = ws;
-  const onChanged = (event: Event) => {
-    const revision = (event as CustomEvent<{ revision?: string } | null>).detail?.revision;
-    if (!revision || revision !== state.revision) refreshLibrary();
-  };
-  const onClose = () => {
-    for (const done of [...waiting.values()]) done({ error: "offline" });
-    set({ error: "offline" });
-  };
-  const onOpen = () => refreshLibrary();
+  const connection = { ws };
+  if (!connections.size) window.addEventListener("zotero-changed", onChanged);
+  connections.add(connection);
+  bindSocket(ws);
   refreshLibrary();
-  ws?.addEventListener("open", onOpen);
-  ws?.addEventListener("close", onClose);
-  window.addEventListener("zotero-changed", onChanged);
   return () => {
-    window.clearTimeout(slow);
-    ws?.removeEventListener("open", onOpen);
-    ws?.removeEventListener("close", onClose);
-    window.removeEventListener("zotero-changed", onChanged);
+    if (!connections.delete(connection)) return;
+    const previous = [...connections].pop();
+    if (!previous) {
+      window.clearTimeout(slow);
+      window.removeEventListener("zotero-changed", onChanged);
+      bindSocket(null);
+    } else if (previous.ws !== socket) {
+      bindSocket(previous.ws);
+      refreshLibrary();
+    }
   };
 }
 
@@ -165,12 +215,17 @@ export async function loadedLibrary(ws: WebSocket | null): Promise<LibraryState>
 function withMarks(item: LibraryItem): LibraryItem {
   const fav = marks.fav.get(item.key);
   const read = marks.read.get(item.key);
-  if (!fav && !read) return item;
-  return { ...item, fav: fav ? fav.on : item.fav, read: read ? read.on : item.read };
+  const original = originals.get(item.id) ?? item;
+  if (!fav && !read) {
+    originals.delete(item.id);
+    return original;
+  }
+  originals.set(item.id, original);
+  return { ...original, fav: fav ? fav.on : original.fav, read: read ? read.on : original.read };
 }
 
 function redraw(keys: ReadonlySet<string>) {
-  set({ items: state.items.map((item) => (keys.has(item.key) ? withMarks(served.get(item.id) ?? item) : item)) });
+  set({ items: state.items.map((item) => (keys.has(item.key) ? withMarks(item) : item)) });
 }
 
 /** `false` si le serveur a refusé : l'écran est revenu comme avant. */
@@ -203,34 +258,48 @@ export async function followCollection(collection: LibraryCollection, on: boolea
 // ---- une fiche, une recherche ------------------------------------------------
 /** Résumé, annotations, notes, fichiers… `null` si le serveur ne les a pas. */
 export function loadArticle(item: LibraryItem): Promise<ArticleDetail | null> {
-  const known = details.get(item.id);
-  if (known?.revision === state.revision) return known.asked;
-  const entry = { revision: state.revision, got: known?.got } as NonNullable<typeof known>;
+  const identity = identityOf(item);
+  const cached = details.get(item.id);
+  const known = cached?.identity === identity ? cached : undefined;
+  details.delete(item.id);
+  if (known?.revision === state.revision) {
+    details.set(item.id, known);
+    return known.asked;
+  }
+  const entry = { identity, bytes: known?.bytes ?? 0, revision: state.revision, got: known?.got } as NonNullable<typeof known>;
   entry.asked = ask({ type: "zoteroArticle", key: item.key, library: item.library }).then((reply) => {
     if (reply.error) {
       if (details.get(item.id) === entry) details.delete(item.id);
       return null;
     }
     entry.got = reply as unknown as ArticleDetail;
+    if (details.get(item.id) === entry) {
+      entry.bytes = JSON.stringify(reply).length * 2;
+      if (entry.bytes > DETAIL_BUDGET) details.delete(item.id);
+      else trimDetails();
+    }
     return entry.got;
   });
   details.set(item.id, entry);
+  trimDetails();
   return entry.asked;
 }
 
 /** La fiche, relue à chaque révision ; la dernière connue reste en attendant.
  *  `undefined` : elle arrive. `null` : le serveur ne l'a pas. */
 export function useArticle(item: LibraryItem, revision: string | null): ArticleDetail | null | undefined {
-  const [loaded, setLoaded] = useState<{ id: number; detail: ArticleDetail | null } | null>(null);
+  const identity = identityOf(item);
+  const [loaded, setLoaded] = useState<{ identity: string; detail: ArticleDetail | null } | null>(null);
   useEffect(() => {
     let current = true;
     void loadArticle(item).then((detail) => {
-      if (current) setLoaded((before) => (detail || before?.id !== item.id ? { id: item.id, detail } : before));
+      if (current) setLoaded((before) => (detail || before?.identity !== identity ? { identity, detail } : before));
     });
     return () => { current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- une étoile ne relit pas la fiche
-  }, [item.id, revision]);
-  return loaded?.id === item.id ? loaded.detail : details.get(item.id)?.got;
+  }, [item.id, identity, revision]);
+  const cached = details.get(item.id);
+  return loaded?.identity === identity ? loaded.detail : cached?.identity === identity ? cached.got : undefined;
 }
 
 export async function findText(q: string, limit: number): Promise<Found | null> {
@@ -241,7 +310,10 @@ export async function findText(q: string, limit: number): Promise<Found | null> 
 /** Pour les essais : le module repart comme au lancement de l'app. */
 export function resetLibrary() {
   state = EMPTY;
-  socket = null;
-  served = new Map();
+  connections.clear();
+  bindSocket(null);
+  window.clearTimeout(slow);
+  window.removeEventListener("zotero-changed", onChanged);
+  originals.clear();
   for (const map of [marks.fav, marks.read, details, waiting]) map.clear();
 }

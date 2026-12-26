@@ -230,6 +230,41 @@ describe("paceStep — débit constant adaptatif", () => {
     expect(p.revealed).toBeLessThan(105);
   });
 
+  it("ne laisse pas grandir indéfiniment la file d'un fournisseur rapide", () => {
+    const pace = newStreamPace(0);
+    let full = "";
+    for (let now = 40; now <= 30_000; now += 40) {
+      if (now % 120 === 0) {
+        full += "phrase ".repeat(30); // 1 750 unités UTF-16 par seconde
+        paceGrowth(pace, full.length, now);
+      }
+      paceStep(pace, full, now);
+      expect(full.length - pace.revealed).toBeLessThan(1500);
+    }
+    for (let now = 30_040; now <= 31_200; now += 40) paceStep(pace, full, now, true);
+    expect(pace.revealed).toBe(full.length);
+  });
+
+  it("une longue indentation ne bloque pas la suite pendant plusieurs secondes", () => {
+    const p = newStreamPace(0);
+    const full = "mot" + " ".repeat(8000) + "suite";
+    for (let now = 40; now <= 600; now += 40) paceStep(p, full, now);
+    expect(p.revealed).toBe(full.length);
+  });
+
+  it("respecte les paires de substitution dans les mots longs et à la reprise", () => {
+    const full = "🔭".repeat(400);
+    const p = newStreamPace(0);
+    for (let now = 33; p.revealed < full.length && now < 5000; now += 33) {
+      paceStep(p, full, now);
+      expect(p.revealed % 2).toBe(0);
+    }
+    expect(p.revealed).toBe(full.length);
+    const hook = renderHook(() => useSmoothedStream(full + "!", true, "unicode-replay"));
+    expect(hook.result.current).toBe(full.slice(0, 200));
+    hook.unmount();
+  });
+
   it("une rafale ne provoque pas de pointe : la révélation reste proche du débit d'arrivée", () => {
     const p = newStreamPace(0);
     // flux régulier à ~100 chars/s : 50 chars toutes les 500 ms
@@ -383,15 +418,28 @@ it("une cible raccourcie entre deux publications finit de s'afficher", () => {
 });
 
 
-it("un remontage de la même bulle ne retire pas les mots déjà visibles", async () => {
+it("un remontage de la même bulle ne retire pas les mots déjà visibles", () => {
+  // Éprouver le relais à temps égal, même si la CI partage son processeur.
+  vi.useFakeTimers();
   const text = "Il faudrait dimensionner et valider le traitement avant de lancer l’ensemble.";
-  const first = renderHook(() => useSmoothedStream(text, true, "remount-live"));
-  await waitFor(() => expect(first.result.current).toBe(text));
-  first.unmount();
-  const second = renderHook(() => useSmoothedStream(text + " Puis vérifier les résultats.", true, "remount-live"));
-  expect(second.result.current.startsWith(text)).toBe(true);
-  await waitFor(() => expect(second.result.current).toBe(text + " Puis vérifier les résultats."));
-  second.unmount();
+  const full = text + " Puis vérifier les résultats.";
+  const key = "remount-live";
+  const mount = (value: string) => renderHook(() => useSmoothedStream(value, true, key));
+  let view = mount(text);
+  try {
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(view.result.current).toBe(text);
+    view.unmount();
+    view = mount(full);
+    expect(view.result.current).toBe(text);
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(view.result.current).toBe(full);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    view.unmount();
+    takeStreamHandoff(key);
+    vi.useRealTimers();
+  }
 });
 
 it("le double rendu StrictMode conserve le même relais vers la finition", () => {
@@ -427,4 +475,92 @@ it("une pensée rattrapée se montre entière tout de suite", () => {
   view.rerender({ text: entiere });
   expect(view.result.current).toBe(entiere);
   view.unmount();
+});
+
+describe("lissage hors de la vue", () => {
+  it("regroupe les deltas cachés et rejoint la fin avant le retour à l'écran", () => {
+    vi.useFakeTimers();
+    const key = "stream-background";
+    const view = renderHook(({ text, visible }) => useSmoothedStream(text, true, key, visible), {
+      initialProps: { text: "Une réponse progressivement révélée. ".repeat(10), visible: true },
+    });
+    try {
+      act(() => { vi.advanceTimersByTime(80); });
+      const initial = view.result.current;
+      expect(initial.length).toBeGreaterThan(0);
+      let text = "Une réponse progressivement révélée. ".repeat(10);
+      for (let i = 0; i < 5; i++) {
+        text += "texte ";
+        view.rerender({ text, visible: false });
+        act(() => { vi.advanceTimersByTime(48); });
+      }
+      expect(view.result.current).toBe(initial);
+      act(() => { vi.advanceTimersByTime(10); });
+      expect(view.result.current).toBe(text);
+      expect(takeStreamHandoff(key)).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      text += "suite 🐋 ".repeat(200);
+      view.rerender({ text, visible: false });
+      expect(vi.getTimerCount()).toBe(1);
+      view.rerender({ text, visible: true });
+      expect(view.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      view.rerender({ text: text + "encore ".repeat(60), visible: true });
+      act(() => { vi.advanceTimersByTime(80); });
+      expect(view.result.current.length).toBeGreaterThan(text.length);
+      expect(view.result.current.length).toBeLessThan(text.length + 60);
+    } finally {
+      view.unmount();
+      takeStreamHandoff(key);
+      vi.useRealTimers();
+    }
+  });
+
+  it("une fin de réponse hors champ se lit en entier et ne laisse aucune minuterie", () => {
+    vi.useFakeTimers();
+    const key = "end-background";
+    const text = "Bonjour ".repeat(60);
+    try {
+      const live = renderHook(({visible}) => useSmoothedStream(text, true, key, visible), {
+        initialProps: {visible: true},
+      });
+      act(() => { vi.advanceTimersByTime(80); });
+      live.rerender({visible: false});
+      live.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+      const done = renderHook(() => useSmoothedStream(text, false, key));
+      expect(done.result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      done.unmount();
+    } finally {
+      takeStreamHandoff(key);
+      vi.useRealTimers();
+    }
+  });
+});
+
+it("groupe les mots d'une rafale sans retarder le début ni la fin", () => {
+  vi.useFakeTimers();
+  const key = "batched-words";
+  const text = "glace ".repeat(26);
+  const view = renderHook(({working}) => useSmoothedStream(text, working, key), {initialProps: {working: true}});
+  try {
+    act(() => { vi.advanceTimersByTime(40); });
+    const first = view.result.current;
+    expect(first.length).toBeGreaterThan(0);
+    expect(first.length).toBeLessThan(20);
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(view.result.current).toBe(first);
+    act(() => { vi.advanceTimersByTime(24); });
+    expect(view.result.current.length).toBeGreaterThan(first.length);
+    expect(view.result.current.length - first.length).toBeLessThanOrEqual(24);
+    view.rerender({working: false});
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(view.result.current).toBe(text);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    view.unmount();
+    takeStreamHandoff(key);
+    vi.useRealTimers();
+  }
 });

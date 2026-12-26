@@ -69,7 +69,7 @@ function transformMathDelimiters(prose: string): string {
  * contenu d'un bloc de code ni de l'inline code.
  */
 export function normalizeMathDelimiters(text: string): string {
-  if (!text) return text;
+  if (!text || (!text.includes("\\(") && !text.includes("\\["))) return text;
   return splitCodeSegments(text)
     .map((seg) => (seg.code ? seg.value : transformMathDelimiters(seg.value)))
     .join("");

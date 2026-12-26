@@ -1,6 +1,6 @@
 import { test, expect, type Page, type FrameLocator } from '@playwright/test';
 import { spawnGalleryServer, serveHostPage, freePort, waitForServer } from '../gallery_server.mts';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync, rmSync, realpathSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, realpathSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -483,7 +483,7 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
     const calls = { save: null, exportPng: null };
     await page.route('**/save-svg', async route => {
       calls.save = route.request().postDataJSON();
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, path: 'plot-alpha.svg' }) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, path: 'plot-alpha.svg', mtime: 1234 }) });
     });
     await page.route('**/export-png', async route => {
       calls.exportPng = route.request().postDataJSON();
@@ -501,6 +501,12 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
     await page.locator('#savesvg').click();
     await expect.poll(() => calls.save && calls.save.rel).toBe('plot-alpha.svg');
     expect(calls.save.svg).toContain('alpha_curve');
+    // Pas de révision dans la réponse simulée. Le geste reste à écrire.
+    await expect(page.locator('#docSave')).toHaveAttribute('data-state', 'err');
+    await expect(page.locator('body')).toHaveClass(/is-dirty/);
+    await page.unroute('**/save-svg');
+    await page.locator('#savesvg').click();
+    await expect(page.locator('#docSave')).toHaveAttribute('data-state', 'saved');
     // format v2 : objet d'édits structuré plutôt que l'ancien tableau
     expect(calls.save.edits).toMatchObject({ version: 2, added: [], removed: [], styles: [], transforms: [{ text: 'Alpha snow', delta: 'translate(1,0)' }] });
 
@@ -514,11 +520,10 @@ test('annotate: SVG viewer posts save and PNG export payloads', async ({ page })
 // Audit 2026-10-18, problème 18 : un SVG de projet ne s'exécute plus avec les
 // droits de la page de confiance ; l'édition et l'enregistrement continuent.
 test('annotate: SVG viewer strips active content before showing a project SVG', async ({ page }) => {
-  await withGallery(async ({ port }) => {
+  await withGallery(async ({ port, root }) => {
     let saved = null;
-    await page.route('**/save-svg', async route => {
-      saved = route.request().postDataJSON();
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, path: 'trap.svg' }) });
+    page.on('request', (request) => {
+      if (request.url().endsWith('/save-svg')) saved = request.postDataJSON();
     });
     const pwned = [];
     await page.exposeFunction('__pwned', (what: string) => { pwned.push(what); });
@@ -538,7 +543,8 @@ test('annotate: SVG viewer strips active content before showing a project SVG', 
     await expect.poll(() => saved && saved.rel).toBe('trap.svg');
     expect(saved.svg).toContain('trap_curve');
     expect(saved.svg).not.toMatch(/onload|onerror|<script|javascript:/i);
-    await expect(page.locator('#sanitized')).toBeHidden();   // le fichier n'a plus ce contenu
+    await expect(page.locator('#sanitized')).toBeHidden();
+    expect(readFileSync(path.join(root, 'trap.svg'), 'utf8')).toEqual(saved.svg);
   }, root => {
     writeFileSync(path.join(root, 'trap.svg'), `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="240" height="140" viewBox="0 0 240 140" onload="window.__pwned('onload')">

@@ -307,13 +307,23 @@ pub async fn action_propose_specialist(
     let proposition = parse_proposition(req, &settings)?;
     let turn_id = state.capabilities().lock().await.turn_id_of(caller_id);
     let id = format!("sp_{}", &Uuid::new_v4().simple().to_string()[..16]);
-    let sequence = state.journal().last_sequence(caller_id) + 1;
+    let sequence = state.journal().next_sequence(caller_id);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let durable = proposal_event(caller_id, &id, &proposition, sequence, ts, turn_id.as_deref());
-    let _ = state.journal().append(&durable);
+    let durable = proposal_event(
+        caller_id,
+        &id,
+        &proposition,
+        sequence,
+        ts,
+        turn_id.as_deref(),
+    );
+    state
+        .journal()
+        .try_append(&durable)
+        .map_err(|e| format!("Carte non enregistrée dans l’historique : {e}"))?;
     state.publish(crate::ws_router::json_msg(json!({
         "type": "event",
         "threadId": caller_id,

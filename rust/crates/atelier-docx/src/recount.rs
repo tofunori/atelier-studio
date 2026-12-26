@@ -78,17 +78,31 @@ fn sequence(src: &str) -> Option<u64> {
 /// Recompte les numéros du corps, puis les renvois qui les citent. Dit si l'un
 /// d'eux a changé.
 pub(crate) fn settle(docx: &mut Docx) -> Result<bool> {
+    settle_and_check_offsets(docx).map(|(changed, _)| changed)
+}
+
+/// Si une légende « 10 » devient « 9 », les positions de frappe mesurées
+/// avant le geste ne sont plus celles du nouveau texte. Les renvois dans
+/// une autre histoire (note, en-tête…) comptent eux aussi.
+pub(crate) fn settle_and_check_offsets(docx: &mut Docx) -> Result<(bool, bool)> {
     let start = docx.edits();
     let sheet = docx.sheet()?;
     let src = docx.document_xml().to_string();
     let doc = xml::parse(&src)?;
     let all = fields(doc.root());
-    let edits: Vec<_> = numbers(&doc, &all, &sheet).into_iter().zip(&all).filter_map(|(n, f)| n.filter(|n| *n != f.text).map(|n| show(&src, f, &n))).flatten().collect();
+    let mut same_offsets = true;
+    let mut edits = Vec::new();
+    for (number, f) in numbers(&doc, &all, &sheet).into_iter().zip(&all) {
+        if let Some(n) = number.filter(|n| *n != f.text) {
+            same_offsets &= n.chars().count() == f.text.chars().count();
+            edits.extend(show(&src, f, &n));
+        }
+    }
     if !edits.is_empty() {
         docx.set_part(DOCUMENT, xml::splice(&src, edits)?);
     }
-    echo(docx)?;
-    Ok(docx.edits() != start)
+    echo(docx, &mut same_offsets)?;
+    Ok((docx.edits() != start, same_offsets))
 }
 
 /// Où sont, sous `n`, les numéros qui suivent : une légende et sa copie barrée,
@@ -203,7 +217,7 @@ impl Chapters {
 
 /// Les renvois à un signet qui tient un numéro montrent ce qu'il montre
 /// maintenant, dans le corps comme dans les notes.
-fn echo(docx: &mut Docx) -> Result<()> {
+fn echo(docx: &mut Docx, same_offsets: &mut bool) -> Result<()> {
     let told = {
         let doc = xml::parse(docx.document_xml())?;
         let all = fields(doc.root());
@@ -228,6 +242,7 @@ fn echo(docx: &mut Docx) -> Result<()> {
                 continue;
             }
             if let Some(text) = code.arg(0).and_then(|n| told.get(&n.to_lowercase())).map(|t| cased(t, &code)).filter(|t| *t != f.text) {
+                *same_offsets &= text.chars().count() == f.text.chars().count();
                 edits.extend(show(&src, f, &text));
             }
         }

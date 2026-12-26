@@ -174,3 +174,35 @@ test("une mesure prise avant la mise en page retombe sur les deux premières pag
   assert.deepEqual(arr(plan.lookahead), [3, 4]);
   assert.deepEqual(arr(pdfRenderOrder([], 0, 800).order), []);
 });
+
+test("un lecteur caché libère ses images après une minute et repeint au retour", () => {
+  const source = html.slice(html.indexOf("let sleeping = false;"), html.indexOf("function setCanvas(slot"));
+  const slot = { canvas: {}, want: true };
+  const document = { hidden: true, addEventListener() {} };
+  let timer, paints = 0;
+  const idle: boolean[] = [];
+  const update = vm.runInNewContext(source + "\nreaderVisibility", {
+    document, closed: false, _slots: [slot], _reserve: 0,
+    textCache: { setIdle(value: boolean) { idle.push(value); } },
+    setTimeout(fn, delay) { assert.equal(delay, 60000); timer = fn; return 1; },
+    clearTimeout(id) { if (id === 1) timer = undefined; },
+    pdfRenderScheduler: { cancel() {} }, cancelRender() {},
+    setCanvas(page, canvas) { page.canvas = canvas; },
+    sharpen() { paints++; },
+  });
+  document.hidden = false;
+  update();
+  assert.equal(timer, undefined);
+  assert.ok(slot.canvas);
+  document.hidden = true;
+  update();
+  timer();
+  assert.deepEqual(idle, [true]);
+  assert.equal(slot.canvas, null);
+  assert.equal(slot.want, false);
+  document.hidden = false;
+  update();
+  update();
+  assert.equal(paints, 1);
+  assert.deepEqual(idle, [true, false]);
+});

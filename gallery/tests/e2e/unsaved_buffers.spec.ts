@@ -34,9 +34,11 @@ const buffer = (target: Page | Frame) => target.evaluate(() => typeof cm === 'un
 
 const SAVE = process.platform === 'darwin' ? 'Meta+s' : 'Control+s';
 
-function draftWritten(page: Page) {
-  return page.waitForResponse((r) => r.url().endsWith('/draft') && r.request().method() === 'POST'
-    && !String(r.request().postData() || '').includes('"clear"'));
+function draftWritten(page: Page, fragment: string) {
+  // Une frappe prolongée peut produire un premier brouillon partiel.
+  // Vérifier l'accusé qui correspond au texte attendu avant de recharger.
+  return page.waitForResponse(r => r.url().endsWith('/draft') && r.request().method() === 'POST'
+    && r.request().postDataJSON()?.text?.includes(fragment) === true);
 }
 
 async function serverDraft(port: number, file: string) {
@@ -89,7 +91,7 @@ for (const [asset, file, initial] of [
       await page.goto(url(asset, file));
       await expect(page.locator('.cm-editor')).toBeVisible();
       await expect.poll(() => buffer(page)).toBe(initial);
-      const written = draftWritten(page);
+      const written = draftWritten(page, 'brouillon perdu ?');
       await typeAtEnd(page, 'brouillon perdu ?');
       expect((await written).ok()).toBe(true);
       expect(readFileSync(target, 'utf8')).toBe(initial);
@@ -117,12 +119,323 @@ for (const [asset, file, initial] of [
   });
 }
 
+test('LaTeX garde un brouillon autonome après deux envois du même chapitre', async ({page}) => {
+  const file = 'chapitre.tex';
+  const base = 'Observations à Montréal. Texte du chapitre.\n'.repeat(500);
+  await withProject({[file]: base}, async ({root, port, url}) => {
+    const target = path.join(root, file);
+    await page.goto(url('latex_studio.html', file, '&engine=cm6'));
+    await expect.poll(() => buffer(page)).toBe(base);
+    const write = async (letter: string) => {
+      const done = draftWritten(page, letter);
+      await page.evaluate(s => cm.replaceRange(s, {line: 0, ch: 0}), letter);
+      const reply = await done;
+      expect(reply.ok()).toBe(true);
+      return reply;
+    };
+    const first = await write('PREMIER');
+    const second = await write('SECOND');
+    expect(second.request().postDataJSON().base).toEqual({fromDraft: (await first.json()).revision});
+    expect(second.request().postDataBuffer()!.length).toBeLessThan(first.request().postDataBuffer()!.length * 0.55);
+    expect(await serverDraft(port, target)).toMatchObject({base, text: 'SECONDPREMIER' + base});
+    await page.reload();
+    await expect.poll(() => buffer(page)).toBe('SECONDPREMIER' + base);
+    expect(readFileSync(target, 'utf8')).toBe(base);
+  });
+});
+
+for (const [asset, file, phase] of [
+  ['latex_studio.html', 'main.tex', 'création'],
+  ['latex_studio.html', 'main.tex', 'mise à jour'],
+  ['latex_studio.html', 'main.tex', 'effacement'],
+  ['code_editor.html', 'sample.py', 'création'],
+  ['md_viewer.html', 'note.md', 'création'],
+  ['md_studio.html', 'note.md', 'création'],
+] as const) {
+  test(`${asset}: la dernière frappe survit au rechargement avant confirmation du brouillon (${phase})`, async ({page}) => {
+    const initial = 'Alpha';
+    await withProject({[file]: initial}, async ({root, port, url}) => {
+      const target = path.join(root, file);
+      const rich = asset === 'md_studio.html';
+      const text = () => rich
+        ? page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown())
+        : buffer(page);
+      const edit = async () => { if (asset === 'md_viewer.html') await page.locator('#mEdit').click(); };
+      await page.goto(url(asset, file, '&engine=cm6'));
+      await edit();
+      await expect.poll(text).toBe(initial);
+      let typed = initial;
+      if (phase !== 'création') {
+        const written = draftWritten(page, initial + 'X');
+        await typeAtEnd(page, 'X');
+        expect((await written).ok()).toBe(true);
+        typed += 'X';
+      }
+
+      // Le serveur accepte réellement la première opération. Seul son
+      // accusé tarde, si bien que pagehide connaît encore la révision précédente.
+      let release!: () => void;
+      const held = new Promise<void>(go => { release = go; });
+      await page.route('**/draft', async route => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({response});
+      }, {times: 1});
+      try {
+        if (phase === 'effacement') {
+          await page.keyboard.press(SAVE);
+          await expect.poll(() => serverDraft(port, target)).toBeNull();
+        } else {
+          if (rich) {
+            await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+            await page.keyboard.press('ControlOrMeta+End');
+            await page.keyboard.type('A');
+          } else await typeAtEnd(page, 'A');
+          typed += 'A';
+          await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(typed);
+        }
+        await page.keyboard.type('B');
+        await expect.poll(text).toBe(typed + 'B');
+        await page.reload();
+      } finally { release(); }
+      await edit();
+      await expect.poll(text).toBe(typed + 'B');
+      expect(readFileSync(target, 'utf8')).toBe(phase === 'effacement' ? typed : initial);
+    });
+  });
+}
+
+for (const [asset, file] of [
+  ['latex_studio.html', 'main.tex'],
+  ['code_editor.html', 'sample.py'],
+  ['md_viewer.html', 'note.md'],
+] as const) {
+  test(`${asset}: un brouillon arrivé pendant un glisser survit à la réouverture`, async ({page}) => {
+    const initial = 'Alpha', restored = 'AlphaB';
+    await withProject({[file]: initial}, async ({root, port, url}) => {
+      const target = path.join(root, file);
+      const created = await fetch(`http://127.0.0.1:${port}/draft`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path: target, text: restored, base: initial, revision: ''}),
+      });
+      expect(created.ok).toBe(true);
+      // Seule la première lecture du brouillon tarde. Le fichier est déjà
+      // visible et l'auteur commence à y sélectionner un mot.
+      let release!: () => void;
+      const held = new Promise<void>(go => { release = go; });
+      await page.route(u => u.pathname === '/draft' && u.searchParams.has('path'), async route => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({response});
+      }, {times: 1});
+      const edit = async () => { if (asset === 'md_viewer.html') await page.locator('#mEdit').click(); };
+      try {
+        await page.goto(url(asset, file, '&engine=cm6'));
+        await edit();
+        await expect.poll(() => buffer(page)).toBe(initial);
+        const line = (await page.locator('.cm-line').first().boundingBox())!;
+        await page.mouse.move(line.x + 5, line.y + line.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(line.x + 28, line.y + line.height / 2);
+        expect(await page.evaluate(() => cm.isSelecting())).toBe(true);
+        const written = draftWritten(page, initial);
+        release();
+        expect((await written).ok()).toBe(true);
+        // CM6 diffère l'affichage jusqu'au relâchement. L'ancien texte
+        // affiché ne doit jamais remplacer le brouillon sur le serveur.
+        expect(await buffer(page)).toBe(initial);
+        expect((await serverDraft(port, target))?.text).toBe(restored);
+      } finally {
+        release();
+        await page.mouse.up();
+      }
+      await expect.poll(() => buffer(page)).toBe(restored);
+      await page.reload();
+      await edit();
+      await expect.poll(() => buffer(page)).toBe(restored);
+      expect(readFileSync(target, 'utf8')).toBe(initial);
+    });
+  });
+}
+
+for (const [asset, file, interrupted] of [
+  ['latex_studio.html', 'main.tex', false],
+  ['code_editor.html', 'sample.py', false],
+  ['md_viewer.html', 'note.md', false],
+  ['md_studio.html', 'note.md', false],
+  ['latex_studio.html', 'main.tex', true],
+  ['code_editor.html', 'sample.py', true],
+  ['md_viewer.html', 'note.md', true],
+  ['md_studio.html', 'note.md', true],
+] as const) {
+  const when = interrupted ? 'avant l’accusé' : 'après l’accusé';
+  test(`${asset}: une annulation pendant la sauvegarde survit au rechargement ${when}`, async ({page}) => {
+    const initial = 'Alpha\n\nBeta';
+    const disk = '\uFEFF' + initial.replaceAll('\n', '\r\n');
+    const rich = asset === 'md_studio.html';
+    await withProject({[file]: disk}, async ({root, port, url}) => {
+      const target = path.join(root, file);
+      const text = () => rich
+        ? page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown())
+        : buffer(page);
+      const edit = async () => {
+        if (asset === 'md_viewer.html') await page.locator('#mEdit').click();
+        await expect.poll(text).toBe(initial);
+      };
+      const undoWritten = (base: string | null) => page.waitForResponse(response => {
+        const request = response.request();
+        if (!response.url().endsWith('/draft') || request.method() !== 'POST') return false;
+        const draft = request.postDataJSON();
+        return draft?.text === initial && draft.base === base;
+      });
+      await page.goto(url(asset, file, '&engine=cm6'));
+      await edit();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route('**/codesave', async route => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({response});
+      }, {times: 1});
+      try {
+        if (rich) {
+          await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+          await page.keyboard.press('ControlOrMeta+End');
+          await page.keyboard.type('X');
+          await expect.poll(text).toBe(initial + 'X');
+          await expect(page.locator('#state')).toHaveClass(/dirty/);
+        } else await typeAtEnd(page, 'X');
+        await page.keyboard.press(SAVE);
+        await expect.poll(() => readFileSync(target, 'utf8')).toBe(disk + 'X');
+        // La frappe X a pu déclencher son propre POST. Attendre celui de
+        // l'annulation avant de relire le serveur, même si le disque tarde.
+        const [undo] = await Promise.all([undoWritten(null), page.keyboard.press('ControlOrMeta+z')]);
+        expect(undo.ok()).toBe(true);
+        await expect.poll(text).toBe(initial);
+        // Le serveur a reçu le brouillon, mais l'accusé du fichier tarde.
+        await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(initial);
+        if (interrupted) {
+          const journal = asset === 'latex_studio.html' || asset === 'code_editor.html'
+            ? page.waitForResponse(r => r.url().includes('/githead')) : null;
+          await page.reload();
+          await journal;
+        } else {
+          const rebased = undoWritten(initial + 'X');
+          release();
+          expect((await rebased).ok()).toBe(true);
+        }
+      } finally { release(); }
+      if (!interrupted) {
+        await expect.poll(() => serverDraft(port, target)).toMatchObject({base: initial + 'X', text: initial});
+        await page.reload();
+      }
+      await edit();
+      expect(readFileSync(target, 'utf8')).toBe(disk + 'X');
+      if (interrupted) await expect(page.locator('#state')).toContainText(/conflit/i);
+      else {
+        if (rich) await expect(page.locator('#state')).toContainText(/brouillon non enregistré.*restauré/i);
+        const saved = page.waitForResponse(r => r.url().endsWith('/codesave'));
+        await page.keyboard.press(SAVE);
+        expect((await saved).ok()).toBe(true);
+        await expect.poll(() => serverDraft(port, target)).toBeNull();
+        expect(readFileSync(target, 'utf8')).toBe(disk);
+      }
+    });
+  });
+}
+
+test('md_studio.html: un brouillon retardé ne remplace pas une frappe déjà enregistrée', async ({page}) => {
+  const initial = 'Alpha', older = 'Brouillon antérieur';
+  await withProject({'note.md': initial}, async ({root, port, url}) => {
+    const target = path.join(root, 'note.md');
+    const created = await fetch(`http://127.0.0.1:${port}/draft`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: target, text: older, base: initial, revision: ''}),
+    });
+    expect(created.ok).toBe(true);
+    const text = () => page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown());
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(u => u.pathname === '/draft' && u.searchParams.has('path'), async route => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({response});
+    }, {times: 1});
+    try {
+      await page.goto(url('md_studio.html', 'note.md'));
+      await expect.poll(text).toBe(initial);
+      await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.type('X');
+      await expect.poll(text).toBe(initial + 'X');
+      await expect(page.locator('#state')).toHaveClass(/dirty/);
+      await page.keyboard.press(SAVE);
+      await expect(page.locator('#state')).toContainText('Enregistré à');
+      expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+    } finally { release(); }
+    await expect(page.locator('#state')).toContainText(/conflit|restauré/i);
+    expect(await text()).toBe(initial + 'X');
+    await expect(page.locator('#state')).toContainText(/conflit.*fichier reste inchangé/i);
+    await expect(page.locator('#state')).not.toHaveClass(/dirty/);
+    expect((await serverDraft(port, target))?.text).toBe(older);
+    expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+  });
+});
+
+test('md_studio.html: Annuler garde le fichier chargé et les changements reçus du disque', async ({page}) => {
+  const initial = 'Alpha\n\nBeta', external = 'Alpha\n\nCharlie';
+  await withProject({'note.md': initial}, async ({root, url}) => {
+    const target = path.join(root, 'note.md');
+    const text = () => page.evaluate(() => typeof editor === 'undefined' || !editor ? null : editor.getMarkdown());
+    const end = async (mode: 'ww' | 'md') => {
+      await page.locator(`.toastui-editor-${mode}-container .ProseMirror`).click();
+      await page.keyboard.press('ControlOrMeta+End');
+    };
+    const undo = async (expected: string) => {
+      await page.keyboard.press('ControlOrMeta+z');
+      expect(await text()).toBe(expected);
+    };
+
+    await page.goto(url('md_studio.html', 'note.md'));
+    await expect.poll(text).toBe(initial);
+    await end('ww');
+    await undo(initial); // aucune frappe à annuler
+    await expect(page.locator('#state')).not.toHaveClass(/dirty/);
+    await page.keyboard.type('X');
+    const saved = page.waitForResponse(r => r.url().endsWith('/codesave'));
+    await page.keyboard.press(SAVE);
+    expect((await saved).ok()).toBe(true);
+    await expect(page.locator('#state')).not.toHaveClass(/dirty/);
+    expect(readFileSync(target, 'utf8')).toBe(initial + 'X');
+
+    externalWrite(target, external);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(text).toBe(external);
+    await end('ww');
+    await page.keyboard.type('Y');
+    await expect.poll(text).toBe(external + 'Y');
+    // Consulter la source puis revenir au texte conserve la vraie frappe.
+    await page.locator('#mdSource').click();
+    await page.locator('#mdText').click();
+    await end('ww');
+    await undo(external);
+    await undo(external); // ne revient pas à la version d'avant le rechargement
+    await page.locator('#mdSource').click();
+    await end('md');
+    await page.keyboard.type('Z');
+    await expect.poll(text).toBe(external + 'Z');
+    await undo(external);
+    await undo(external);
+    expect(readFileSync(target, 'utf8')).toBe(external);
+  });
+});
+
 test('md_studio.html: an unsaved buffer comes back as modified after the page is reloaded', async ({page}) => {
   await withProject({'note.md': '# Titre\n\nTexte.\n'}, async ({root, port, url}) => {
     const target = path.join(root, 'note.md');
     await page.goto(url('md_studio.html', 'note.md'));
     await expect.poll(() => page.evaluate(() => typeof editor !== 'undefined' && editor !== null && editor.getMarkdown())).toContain('Texte.');
-    const written = draftWritten(page);
+    const written = draftWritten(page, 'Texte retouché sans ⌘S.');
     await page.evaluate(() => editor.setMarkdown('# Titre\n\nTexte retouché sans ⌘S.\n', false));
     expect((await written).ok()).toBe(true);
     await expect(page.locator('#state')).toHaveClass(/dirty/);
@@ -132,6 +445,9 @@ test('md_studio.html: an unsaved buffer comes back as modified after the page is
     await expect.poll(() => page.evaluate(() => editor && editor.getMarkdown())).toContain('Texte retouché sans ⌘S.');
     await expect(page.locator('#state')).toHaveClass(/dirty/);
     await expect(page.locator('#state')).toContainText(/brouillon non enregistré/i);
+    await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+    await page.keyboard.press('ControlOrMeta+z');
+    expect(await page.evaluate(() => editor.getMarkdown())).toContain('Texte retouché sans ⌘S.');
     expect(readFileSync(target, 'utf8')).toBe('# Titre\n\nTexte.\n');
     expect((await serverDraft(port, target))?.text).toContain('Texte retouché');
   });
@@ -342,5 +658,55 @@ test('latex: a mouse button released elsewhere never costs a typed word', async 
     expect(text).toContain('vu par l’agent');
     await page.keyboard.press(SAVE);
     await expect.poll(() => readFileSync(target, 'utf8')).toBe(text);
+  });
+});
+
+test('code_editor: un refus 413 bloque le rechargement et un nouvel essai confirme le même texte', async ({page}) => {
+  await withProject({'sample.py': 'value = 1\n'}, async ({root, port, url}) => {
+    const target = path.join(root, 'sample.py');
+    await withHost(page, url('code_editor.html', 'sample.py'), async () => {
+      const inner = page.frames().find((candidate) => candidate.url().includes('code_editor.html'))!;
+      await expect.poll(() => buffer(inner)).toBe('value = 1\n');
+      const ask = async (requestId: string) => {
+        await page.evaluate((id) => {
+          const frame = document.getElementById('doc') as HTMLIFrameElement;
+          frame.contentWindow!.postMessage({type: 'atelier-flush-draft', requestId: id}, '*');
+        }, requestId);
+        return () => page.evaluate((id) => window.__msgs.find((m) =>
+          m.type === 'atelier-draft-flushed' && m.requestId === id), requestId);
+      };
+      await page.route('**/draft', (route) => route.fulfill({status: 413, body: 'too large'}));
+      await typeAtEnd(inner, 'local');
+      await expect.poll(await ask('first')).toMatchObject({ok: false, status: 413});
+      await expect(inner.locator('#state')).toContainText('413');
+      expect(await buffer(inner)).toContain('local');
+      expect(await serverDraft(port, target)).toBeNull();
+      await page.unroute('**/draft');
+      await expect.poll(await ask('retry')).toMatchObject({ok: true});
+      expect((await serverDraft(port, target)).text).toEqual(await buffer(inner));
+      expect(readFileSync(target, 'utf8')).toBe('value = 1\n');
+    });
+  });
+});
+
+test('Markdown riche préserve le BOM et les CRLF après restauration et sauvegarde', async ({page}) => {
+  const original = '\uFEFF# Titre\r\n\r\nTexte.\r\n';
+  await withProject({'note.md': original}, async ({root, port, url}) => {
+    const target = path.join(root, 'note.md');
+    await page.goto(url('md_studio.html', 'note.md'));
+    await expect.poll(() => page.evaluate(() => typeof editor !== 'undefined' && editor?.getMarkdown())).toContain('Texte.');
+    const written = draftWritten(page, 'Texte modifié.');
+    await page.evaluate(() => editor.setMarkdown('# Titre\n\nTexte modifié.', false));
+    expect((await written).ok()).toBe(true);
+    expect((await serverDraft(port, target))?.base).toBe('# Titre\n\nTexte.\n');
+    expect(readFileSync(target, 'utf8')).toBe(original);
+    await page.reload();
+    await expect(page.locator('#state')).toContainText(/brouillon non enregistré/i);
+    const saved = page.waitForResponse(r => r.url().endsWith('/codesave'));
+    await page.keyboard.press(SAVE);
+    expect((await saved).ok()).toBe(true);
+    await expect(page.locator('#state')).toHaveAttribute('data-state', 'saved');
+    const onDisk = readFileSync(target, 'utf8');
+    expect(onDisk).toMatch(/^\uFEFF# Titre\r\n\r\nTexte modifié\.(?:\r\n)?$/u);
   });
 });

@@ -17,11 +17,19 @@ function questionAt(rows: TimelineVirtualItem[], at: number): Question | null {
   return null;
 }
 
+/** L'ordre ne change pas pendant le défilement, même dans un long fil. */
+export function recallPositions(rows: TimelineVirtualItem[]): ReadonlyMap<string, number> {
+  return new Map(rows.map((row, i) => [row.key, i]));
+}
+
 /** La question à rappeler, d'après ce qui est peint. */
-export function questionToRecall(scroller: HTMLElement, rows: TimelineVirtualItem[]): Question | null {
+export function questionToRecall(
+  scroller: HTMLElement,
+  rows: TimelineVirtualItem[],
+  places = recallPositions(rows),
+): Question | null {
   if (scroller.scrollTop < 8) return null;
   const top = scroller.getBoundingClientRect().top;
-  const places = new Map(rows.map((row, i) => [row.key as string, i]));
   let first: { at: number; bottom: number } | null = null;
   let next = Infinity;
   for (const el of scroller.querySelectorAll<HTMLElement>("[data-row-key]")) {

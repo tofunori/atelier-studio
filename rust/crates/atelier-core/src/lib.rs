@@ -415,17 +415,13 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), CoreError> {
 pub fn atomic_write_regenerable(path: &Path, data: &[u8]) -> Result<(), CoreError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = parent.join(format!(
-        ".{}.{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&tmp, data)?;
+    let tmp = durable::tmp_path(path);
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = std::io::Write::write_all(&mut file, data);
+    drop(file);
+    result.inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;
@@ -492,12 +488,12 @@ pub fn ensure_data_notice(root: &Path) {
     }
 }
 
-/// Balaye les résidus d'`atomic_write` interrompus (`.<nom>.<pid>.<nonce>.tmp`) :
+/// Balaye les résidus d'`atomic_write` interrompus :
 /// un process tué entre write et rename les abandonne définitivement (9 × 160 Ko
 /// constatés le 2026-08-28). `max_age` protège une écriture en cours.
 ///
 /// Ne touche que les enfants directs de `dir` (pas de récursion), et seulement
-/// des fichiers réguliers dont le nom commence par "." et finit par ".tmp" —
+/// des fichiers réguliers marqués par `durable::tmp_path` —
 /// un répertoire qui porterait ce nom par coïncidence n'est jamais suivi ni
 /// supprimé. Si le mtime est illisible, on choisit de CONSERVER le fichier
 /// (doute → on ne supprime pas) plutôt que de le supprimer par défaut.
@@ -508,7 +504,7 @@ pub fn clean_stale_tmp(dir: &Path, max_age: std::time::Duration) {
     let now = std::time::SystemTime::now();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !(name.starts_with('.') && name.ends_with(".tmp")) {
+        if !durable::is_own_tmp(&name) {
             continue;
         }
         let Ok(file_type) = entry.file_type() else {
@@ -542,18 +538,8 @@ pub fn ensure_orig_backup(path: &Path) -> Result<(), CoreError> {
     if bak.is_symlink() || bak.exists() {
         return Ok(());
     }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let tmp = parent.join(format!(
-        ".bak.{}.{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        nonce
-    ));
-    fs::copy(path, &tmp)?;
+    let tmp = durable::tmp_path(path);
+    durable::copy_new(path, &tmp)?;
     match fs::hard_link(&tmp, &bak) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -740,19 +726,26 @@ mod stale_tmp_tests {
     #[test]
     fn stale_tmp_files_are_removed_and_content_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join(".figures_index.html.1234.9999.tmp");
+        let stale = super::durable::tmp_path(&dir.path().join("figures_index.html"));
+        let foreign = [".notes.tmp", ".f.123.456.789.tmp", ".f.atelier-write.12.x.34.tmp"];
+        for name in foreign {
+            std::fs::write(dir.path().join(name), b"conserver").unwrap();
+        }
         let keep = dir.path().join("figures_index.html");
         std::fs::write(&stale, b"x").unwrap();
         std::fs::write(&keep, b"x").unwrap();
         clean_stale_tmp(dir.path(), Duration::ZERO);
         assert!(!stale.exists());
+        for name in foreign {
+            assert!(dir.path().join(name).exists());
+        }
         assert!(keep.exists());
     }
 
     #[test]
     fn fresh_tmp_file_survives_under_max_age() {
         let dir = tempfile::tempdir().unwrap();
-        let fresh = dir.path().join(".figures_index.html.4321.1111.tmp");
+        let fresh = super::durable::tmp_path(&dir.path().join("figures_index.html"));
         std::fs::write(&fresh, b"x").unwrap();
         clean_stale_tmp(dir.path(), Duration::from_secs(3600));
         assert!(fresh.exists());
@@ -761,7 +754,7 @@ mod stale_tmp_tests {
     #[test]
     fn directory_named_like_a_tmp_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let tmp_dir = dir.path().join(".looks-like.1234.9999.tmp");
+        let tmp_dir = super::durable::tmp_path(&dir.path().join("looks-like"));
         std::fs::create_dir(&tmp_dir).unwrap();
         clean_stale_tmp(dir.path(), Duration::ZERO);
         assert!(tmp_dir.exists());

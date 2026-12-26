@@ -202,3 +202,119 @@ test('latex compile errors: what is typed while TeX reads is not taken for its t
     await expect.poll(caret).toEqual({line: 4, ch: 14});
   });
 });
+
+type LatexWindow = Window & {save(): Promise<boolean>; compile(): Promise<void>};
+
+test('latex: la compilation automatique respecte les frappes récentes et la désactivation', async ({page}) => {
+  await withOpenChapter(page, async ({frame, editor}) => {
+    let compilations = 0;
+    const saves: string[] = [];
+    await page.route('**/codesave', async route => {
+      saves.push(route.request().postDataJSON().text);
+      await route.continue();
+    });
+    await page.route('**/compile', async route => {
+      compilations++;
+      await route.fulfill({json: {ok: false, error: 'Fin du test'}});
+    });
+    await page.clock.install();
+    const save = async (after: 'désactiver' | 'modifier' | 'attendre' | 'compiler') => {
+      await frame.evaluate(async (action) => {
+        localStorage.setItem('texAutoCompile', '1');
+        cm.replaceRange('A ', {line: 2, ch: 0});
+        if (action === 'compiler') {
+          await (window as unknown as LatexWindow).compile();
+          return;
+        }
+        await (window as unknown as LatexWindow).save();
+        if (action === 'désactiver') localStorage.setItem('texAutoCompile', '0');
+        if (action === 'modifier') cm.replaceRange('B ', {line: 2, ch: 0});
+      }, after);
+      await page.clock.fastForward(1200);
+    };
+    await save('désactiver');
+    await save('modifier');
+    await expect(editor.locator('#ddot')).toHaveCSS('display', /^(inline|block)$/);
+    expect(saves).toHaveLength(2);
+    expect(saves[1]).not.toContain('B A ');
+    expect(compilations).toBe(0);
+    await save('attendre');
+    await expect.poll(() => compilations).toBe(1);
+    await expect(editor.locator('#sbCompileTxt')).toContainText('erreur');
+    await save('compiler');
+    expect(saves).toHaveLength(4);
+    expect(compilations).toBe(2);
+  });
+});
+
+test('latex: une frappe pendant la sauvegarde reporte la compilation et garde le texte', async ({page}) => {
+  await withOpenChapter(page, async ({frame, editor, underlined}) => {
+    let release!: () => void;
+    const gate = new Promise<void>(done => { release = done; });
+    let compilations = 0;
+    await page.route('**/compile', async route => {
+      compilations++;
+      await route.fulfill({json: {ok: false, error: 'Fin du test'}});
+    });
+    await page.route('**/codesave', async route => {
+      const reply = await route.fetch();
+      await gate;
+      await route.fulfill({response: reply});
+    });
+    const asked = page.waitForRequest('**/codesave');
+    const run = frame.evaluate(() => {
+      localStorage.setItem('texAutoCompile', '0');
+      cm.replaceRange('Première version.\n', {line: 0, ch: 0});
+      return (window as unknown as LatexWindow).compile();
+    });
+    try {
+      await asked;
+      await frame.evaluate(() => cm.replaceRange('Deuxième version.\n', {line: 0, ch: 0}));
+    } finally { release(); }
+    await run;
+    expect(compilations).toBe(0);
+    await expect(editor.locator('#state')).toContainText('changé pendant la sauvegarde');
+    await expect(underlined('error')).toHaveCount(0);
+    expect(await frame.evaluate(() => cm.getLine(0))).toBe('Deuxième version.');
+  });
+});
+
+test('latex: le refus d’enregistrement reste expliqué après une tentative de compilation', async ({page}) => {
+  await withOpenChapter(page, async ({frame, editor}) => {
+    let compilations = 0;
+    await page.route('**/compile', async route => {
+      compilations++;
+      await route.fulfill({json: {ok: false, error: 'Fin du test'}});
+    });
+    await page.route('**/codesave', route => route.fulfill({status: 413, body: 'Too large'}));
+    await frame.evaluate(() => {
+      cm.replaceRange('Ajout.\n', {line: 0, ch: 0});
+      return (window as unknown as LatexWindow).compile();
+    });
+    expect(compilations).toBe(0);
+    await expect(editor.locator('#state')).toContainText('HTTP 413');
+    await expect(editor.locator('#sbCompileTxt')).toContainText('compilation annulée');
+    expect(await frame.evaluate(() => cm.getLine(0))).toBe('Ajout.');
+  });
+});
+
+test('latex: un chapitre trop volumineux pour l’historique reste lisible avec un avis', async ({page}) => {
+  await page.route('**/code?*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json: {...await response.json(), maxHistoryBytes: 40}});
+  });
+  await withOpenChapter(page, async ({editor, line}) => {
+    await expect(editor.locator('#state')).toContainText('trop volumineux pour l’historique');
+    expect(await line(0)).toBe('\\section{Un}');
+  });
+});
+
+test('latex: une reprise depuis la copie précédente de l’historique est signalée', async ({page}) => {
+  await page.route('**/versions?*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json: {...await response.json(), recovered: true}});
+  });
+  await withOpenChapter(page, async ({editor}) => {
+    await expect(editor.locator('#state')).toContainText('Historique récupéré depuis la copie précédente');
+  });
+});

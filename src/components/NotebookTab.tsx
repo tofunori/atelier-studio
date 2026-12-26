@@ -55,6 +55,7 @@ import {
   figureRank,
   type UiOutput,
 } from "../lib/notebook";
+import { useCellDraft } from "./notebook/useCellDraft";
 import { setDocumentUnsaved } from "../lib/unsavedDocuments";
 import { attachCellScrollAnchor } from "../lib/cellScrollAnchor";
 import {
@@ -105,13 +106,6 @@ export type NotebookTabProps = {
   projectRoot: string;
   visible: boolean;
   paneControls?: ReactNode;
-};
-
-/** Cellule ouverte. `typed` : le texte tapé, et le code d'où il part. Tant qu'on
- *  n'a rien tapé, elle montre le code du cahier, qu'un agent peut changer. */
-type EditingCell = {
-  cellId: string;
-  typed?: { source: string; base: string };
 };
 
 type CompletionState = {
@@ -809,12 +803,6 @@ const OutputBlock = memo(function OutputBlock({
   );
 });
 
-function tellSaved(snapshot: NotebookSnapshot) {
-  // Fichier modifié ailleurs : rien n'est écrit, le bandeau propose le choix.
-  if (snapshot.diskChanged) void showError(t("notebook.save-conflict"));
-  else void showSuccess(t("notebook.saved"));
-}
-
 export default function NotebookTab({
   tabId,
   url,
@@ -833,13 +821,14 @@ export default function NotebookTab({
 
   const [focusedCellId, setFocusedCellId] = useState<string | null>(null);
   const [foldedIds, setFoldedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [editing, setEditing] = useState<EditingCell | null>(null);
-  const editingCellId = editing?.cellId ?? null;
   const [completions, setCompletions] = useState<CompletionState | null>(null);
+  const { editing, setEditing, draftSource, typeInCell, saving, commitActiveEdit, handleSave, runCell, onRunUpdate } =
+    useCellDraft(path, projectRoot, snapshot, setSnapshot, setCompletions);
+  const editingCellId = editing?.cellId ?? null;
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   const [kernelMenuOpen, setKernelMenuOpen] = useState(false);
   const [varsOpen, setVarsOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [proposalBusy, setProposalBusy] = useState(false);
 
   const [diffEntries, setDiffEntries] = useState<CellDiffEntry[] | null>(null);
@@ -870,18 +859,6 @@ export default function NotebookTab({
   useLayoutEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
-
-  const editingSource = snapshot?.cells.find((c) => c.id === editingCellId)?.source ?? "";
-  const draftSource = editing?.typed?.source ?? editingSource;
-  const typeInCell = useCallback(
-    (source: string) =>
-      setEditing((open) => {
-        if (!open) return open;
-        const base = open.typed?.base ?? editingSource;
-        return { ...open, typed: source === base ? undefined : { source, base } };
-      }),
-    [editingSource],
-  );
 
   // Synchronise l'url si un lien du chat demande explicitement diff=1.
   useEffect(() => {
@@ -966,9 +943,11 @@ export default function NotebookTab({
       if (payload.path !== path && (!currentPath || payload.path !== currentPath)) return;
 
       if (payload.event === "runFailed") {
+        onRunUpdate(null);
         void showError(payload.message);
         return;
       }
+      if (payload.event === "cellUpdated") onRunUpdate(payload.cell);
       if (payload.event === "kernelStatus") trackKernelStatus(payload.status);
       if (payload.event === "snapshotReplaced") {
         void showInfo(t("notebook.reloaded-from-disk"));
@@ -977,7 +956,7 @@ export default function NotebookTab({
     };
     window.addEventListener("notebook-event", onPush);
     return () => window.removeEventListener("notebook-event", onPush);
-  }, [path, trackKernelStatus]);
+  }, [path, trackKernelStatus, onRunUpdate]);
 
 
   // « Tout exécuter » fini (ou arrêté sur une erreur) : plus rien en attente.
@@ -1168,62 +1147,24 @@ export default function NotebookTab({
     };
   }, []);
 
-  const commitActiveEdit = useCallback(async (): Promise<NotebookSnapshot | null> => {
-    if (!editing) return snapshotRef.current;
-    const { cellId, typed } = editing;
-    setEditing(null);
-    setCompletions(null);
-    if (!typed) return snapshotRef.current;
-    try {
-      const res = await notebookCommand<{ snapshot: NotebookSnapshot }>("updateCell", {
-        path,
-        projectRoot,
-        cellId,
-        ...typed,
-      });
-      setSnapshot(res.snapshot);
-      return res.snapshot;
-    } catch (err) {
-      void showError((err as Error).message);
-      return snapshotRef.current;
-    }
-  }, [editing, path, projectRoot]);
-
-  const handleSave = useCallback(async () => {
-    setSaving(true);
-    try {
-      await commitActiveEdit();
-      const res = await notebookCommand<{ snapshot: NotebookSnapshot }>("save", {
-        path,
-        projectRoot,
-      });
-      setSnapshot(res.snapshot);
-      tellSaved(res.snapshot);
-    } catch (err) {
-      void showError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }, [commitActiveEdit, path, projectRoot]);
-
   /** Commandes sans argument qui renvoient l'état complet (bandeaux). */
   const runSnapshotOp = useCallback(
-    async (op: "reload" | "restoreRecovery" | "discardRecovery" | "save", extra?: Record<string, unknown>) => {
+    async (op: "reload" | "restoreRecovery" | "discardRecovery") => {
       try {
         const res = await notebookCommand<{ snapshot: NotebookSnapshot }>(op, {
           path,
           projectRoot,
-          ...extra,
         });
         setSnapshot(res.snapshot);
-        if (op === "save") tellSaved(res.snapshot);
-        // Le texte tapé fait partie des changements qu'on abandonne.
-        if (op === "reload") setEditing((open) => open && { cellId: open.cellId });
+        // Seul le texte présent au clic fait partie des changements abandonnés.
+        if (op === "reload" && editing) {
+          setEditing(open => open === editing ? { cellId: editing.cellId } : open);
+        }
       } catch (err) {
         void showError((err as Error).message);
       }
     },
-    [path, projectRoot],
+    [path, projectRoot, editing, setEditing],
   );
 
   const handleSendInput = useCallback(
@@ -1253,41 +1194,23 @@ export default function NotebookTab({
   const startEditing = useCallback(
     async (cell: UiCell, caret?: number | null) => {
       // Passer d'une cellule à l'autre enregistre la précédente (comme Jupyter).
-      if (editingCellId && editingCellId !== cell.id) await commitActiveEdit();
+      if (editingCellId && editingCellId !== cell.id && !await commitActiveEdit()) return;
       setFocusedCellId(cell.id);
       setEditCaret(caret ?? null);
-      setEditing({ cellId: cell.id });
+      setEditing(open => open?.typed ? open : { cellId: cell.id });
       setCompletions(null);
     },
-    [commitActiveEdit, editingCellId],
+    [commitActiveEdit, editingCellId, setEditing],
   );
 
-  const handleRunCell = useCallback(
-    async (cell: UiCell) => {
-      setFocusedCellId(cell.id);
-      const typed = editing?.cellId === cell.id ? editing.typed : undefined;
-      if (editing?.cellId === cell.id) {
-        setEditing(null);
-        setCompletions(null);
-      }
-      try {
-        // Réponse immédiate ({ started }) : la suite arrive par les événements.
-        await notebookCommand<{ started: boolean }>("runCell", {
-          path,
-          projectRoot,
-          cellId: cell.id,
-          ...typed,
-        });
-      } catch (err) {
-        void showError((err as Error).message);
-      }
-    },
-    [editing, path, projectRoot],
-  );
+  const handleRunCell = useCallback((cell: UiCell) => {
+    setFocusedCellId(cell.id);
+    return runCell(cell.id);
+  }, [runCell]);
 
   const handleRunAll = useCallback(async () => {
     try {
-      await commitActiveEdit();
+      if (!await commitActiveEdit()) return;
       const codeIds = (snapshotRef.current?.cells ?? [])
         .filter((c) => c.cellType === "code")
         .map((c) => c.id);
@@ -1333,7 +1256,7 @@ export default function NotebookTab({
   const handleInsertCell = useCallback(
     async (cellType: CellKind, afterCellId?: string | null) => {
       try {
-        await commitActiveEdit();
+        if (!await commitActiveEdit()) return;
         const res = await notebookCommand<{ cellId: string; snapshot: NotebookSnapshot }>(
           "insertCell",
           {
@@ -1346,20 +1269,18 @@ export default function NotebookTab({
         );
         setSnapshot(res.snapshot);
         setFocusedCellId(res.cellId);
-        setEditing({ cellId: res.cellId });
+        setEditing(open => open ?? { cellId: res.cellId });
       } catch (err) {
         void showError((err as Error).message);
       }
     },
-    [commitActiveEdit, path, projectRoot],
+    [commitActiveEdit, path, projectRoot, setEditing],
   );
 
   const handleDeleteCell = useCallback(
     async (cellId: string) => {
-      if (editingCellId === cellId) {
-        setEditing(null);
-        setCompletions(null);
-      }
+      if (deleting !== null) return;
+      setDeleting(cellId);
       try {
         const res = await notebookCommand<{ snapshot: NotebookSnapshot }>("deleteCell", {
           path,
@@ -1367,11 +1288,17 @@ export default function NotebookTab({
           cellId,
         });
         setSnapshot(res.snapshot);
+        if (!res.snapshot.cells.some(c => c.id === cellId)) {
+          setEditing(open => open?.cellId === cellId ? null : open);
+          setCompletions(list => list?.cellId === cellId ? null : list);
+        }
       } catch (err) {
         void showError((err as Error).message);
+      } finally {
+        setDeleting(null);
       }
     },
-    [editingCellId, path, projectRoot],
+    [deleting, path, projectRoot, setEditing],
   );
 
   const handleAcceptProposal = useCallback(
@@ -1587,8 +1514,8 @@ export default function NotebookTab({
     [],
   );
 
-  const changeMode = (next: NotebookMode) => {
-    if (next !== "live" && editingCellId) void commitActiveEdit();
+  const changeMode = async (next: NotebookMode) => {
+    if (next !== "live" && editingCellId && !await commitActiveEdit()) return;
     setMode(next);
   };
 
@@ -1847,7 +1774,7 @@ export default function NotebookTab({
               <NotebookBanners
                 snapshot={snapshot}
                 onReload={() => void runSnapshotOp("reload")}
-                onKeepMine={() => void runSnapshotOp("save", { force: true })}
+                onKeepMine={() => void handleSave(true)}
                 onRestore={() => void runSnapshotOp("restoreRecovery")}
                 onDiscardRecovery={() => void runSnapshotOp("discardRecovery")}
                 onRestart={() => void handleRestart()}
@@ -1880,6 +1807,7 @@ export default function NotebookTab({
                       <article
                         className="nb-cell"
                         data-cell-id={cell.id}
+                        inert={deleting === cell.id}
                         data-cell-index={cell.index}
                         data-focused={isFocused ? "true" : "false"}
                         onClick={() => setFocusedCellId(cell.id)}
@@ -1987,6 +1915,7 @@ export default function NotebookTab({
                       data-run={runState.kind}
                       data-editing={isEditing ? "true" : undefined}
                       data-cell-id={cell.id}
+                      inert={deleting === cell.id}
                       data-cell-index={cell.index}
                       data-focused={isFocused ? "true" : "false"}
                       data-folded={isFolded ? "true" : "false"}

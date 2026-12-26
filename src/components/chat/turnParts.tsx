@@ -6,6 +6,8 @@ import { AgentEvent } from "../../lib/ws";
 import { wsSend } from "../../lib/wsBus";
 import { t } from "../../lib/i18n";
 import { openFileRef } from "./md";
+import { prefersReducedMotion } from "../../lib/motion";
+import { fadeStart, fadingWords } from "./wordFade";
 import { Tick } from "./toolPresentation";
 
 export { LiveClock } from "./LiveClock";
@@ -448,13 +450,7 @@ export function PencilIcon() {
 // bloc `pre` du message final : language-mermaid → diagramme (jamais en
 // streaming, cf. MD_COMPONENTS_STREAMING plus bas), sinon bloc de code coloré
 // habituel.
-/** « Williamson et al. - 2025 - Temperature… .pdf » → « Williamson et al. 2025 » ; sinon nom court. */
-export function citeLabel(name: string): string {
-  const base = name.replace(/\.[a-z0-9]+$/i, "");
-  const m = /^(.{2,60}?)\s+-\s+(\d{4})\s+-\s+/.exec(base);
-  if (m) return `${m[1]} ${m[2]}`;
-  return base.length > 34 ? base.slice(0, 33) + "…" : base;
-}
+export { citeLabel } from "./passages";
 
 /** Puce ou numéro en tête de ligne — le raisonnement des modèles est écrit en
  * listes, et les rendre en bloc brut laissait les marqueurs traîner dans le
@@ -464,40 +460,24 @@ const THINKING_MARKER = /^(\s*)([-*•]|\d{1,3}[.)])\s+/;
 /** Gras et code inline SANS parseur markdown : le raisonnement streame par
  * centaines de morceaux, on ne repasse pas un arbre markdown à chaque chunk.
  * Les `**` littéraux traînaient à l'écran, c'est ce que ça règle. */
-function thinkingInline(text: string, fade = false): ReactNode {
+function thinkingInline(text: string, fadeFrom: number | null): ReactNode {
   const parts: ReactNode[] = [];
   const pattern = /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
   let last = 0;
-  let key = 0;
   let match: RegExpExecArray | null;
   const plain = (chunk: string) => {
-    if (!fade) { parts.push(chunk); return; }
-    parts.push(...fadeWords(chunk, () => key++));
+    if (fadeFrom == null) parts.push(chunk);
+    else parts.push(...fadingWords(chunk, fadeFrom, last));
   };
   while ((match = pattern.exec(text)) != null) {
     if (match.index > last) plain(text.slice(last, match.index));
-    if (match[1] != null) parts.push(<strong key={key++}>{match[1]}</strong>);
-    else parts.push(<code key={key++}>{match[2]}</code>);
+    if (match[1] != null) parts.push(<strong key={match.index}>{match[1]}</strong>);
+    else parts.push(<code key={match.index}>{match[2]}</code>);
     last = match.index + match[0].length;
   }
-  if (!parts.length && !fade) return text;
+  if (!parts.length && fadeFrom == null) return text;
   if (last < text.length) plain(text.slice(last));
   return parts;
-}
-
-/** Un mot = un <span class="sw"> (même contrat que rehypeWordFade côté
- * réponse) : le CSS anime son apparition UNE fois, à son montage. Les blancs
- * restent du texte nu — sélection et copier-coller inchangés. Les spans sont
- * positionnellement stables (flux append-only), donc React garde les nœuds
- * déjà montés et l'animation ne rejoue pas sur un mot déjà lu. */
-function fadeWords(chunk: string, nextKey: () => number): ReactNode[] {
-  const out: ReactNode[] = [];
-  for (const part of chunk.split(/(\s+)/)) {
-    if (!part) continue;
-    if (/^\s+$/.test(part)) out.push(part);
-    else out.push(<span key={nextKey()} className="sw">{part}</span>);
-  }
-  return out;
 }
 
 /** Le raisonnement, mis en forme : une ligne = un paragraphe, un marqueur de
@@ -507,7 +487,7 @@ function fadeWords(chunk: string, nextKey: () => number): ReactNode[] {
 /** Une ligne, mémoïsée : le raisonnement streame par centaines de morceaux et
  * seule la DERNIÈRE ligne change — sans ce memo, chaque chunk relançait les
  * regex et le diff React sur les N lignes déjà figées (audit 2026-08-21). */
-const ThinkingLine = memo(function ThinkingLine({ line, fade = false }: { line: string; fade?: boolean }) {
+const ThinkingLine = memo(function ThinkingLine({ line, fadeFrom }: { line: string; fadeFrom: number | null }) {
   if (!line.trim()) return <div className="thinking-gap" />;
   const marker = THINKING_MARKER.exec(line);
   if (marker) {
@@ -517,26 +497,29 @@ const ThinkingLine = memo(function ThinkingLine({ line, fade = false }: { line: 
     return (
       <p className="thinking-item" style={depth ? { marginLeft: `${depth * 14}px` } : undefined}>
         <span className="thinking-marker">{marker[2]}</span>
-        <span className="thinking-item-body">{thinkingInline(line.slice(marker[0].length), fade)}</span>
+        <span className="thinking-item-body">{thinkingInline(line.slice(marker[0].length), fadeFrom == null ? null : fadeFrom - marker[0].length)}</span>
       </p>
     );
   }
-  return <p className="thinking-para">{thinkingInline(line, fade)}</p>;
+  return <p className="thinking-para">{thinkingInline(line, fadeFrom)}</p>;
 });
 
-export function ThinkingProse(
+export const ThinkingProse = memo(function ThinkingProse(
   { text, className, fade = false }: { text: string; className?: string;
     /** pensée EN DIRECT : chaque mot entre en fondu à son apparition (le
      * typewriter en révèle plusieurs par image, ils sautaient à l'écran) */
     fade?: boolean },
 ) {
-  const lines = text.split("\n");
-  return (
-    <div className={className ? `thinking-prose ${className}` : "thinking-prose"}>
-      {lines.map((line, index) => <ThinkingLine key={index} line={line} fade={fade} />)}
-    </div>
-  );
-}
+  const from = fade && !prefersReducedMotion() ? fadeStart(text) : text.length;
+  let offset = 0;
+  const lines = text.split("\n").map((line, index) => {
+    // Les lignes déjà lues reçoivent toujours null et restent mémoïsées.
+    const fadeFrom = offset + line.length <= from ? null : Math.max(0, from - offset);
+    offset += line.length + 1;
+    return <ThinkingLine key={index} line={line} fadeFrom={fadeFrom} />;
+  });
+  return <div className={className ? `thinking-prose ${className}` : "thinking-prose"}>{lines}</div>;
+});
 
 export function ActivityCard({ event, live }: { event: Extract<AgentEvent, { kind: "activity" }>; live: boolean }) {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);

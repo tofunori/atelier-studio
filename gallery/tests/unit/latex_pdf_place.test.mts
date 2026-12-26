@@ -133,10 +133,15 @@ test("le texte de la page tarde : le PDF paraît au paragraphe, puis rejoint le 
 test("volet fermé puis rouvert : la page où on l'a laissé", async (t) => {
   const h = await open(t);
   h.scrollTo(8 * 1020 + 200);
+  const previous = [...h.right.querySelectorAll("canvas")];
+  assert.ok(previous.length && previous.every(c => c.width && c.height));
   await h.close();
   assert.deepEqual(h.widths(), ["600px"], "les pages d'un volet fermé ne s'étirent pas");
+  assert.ok(previous.every(c => !c.width && !c.height && !c.isConnected));
   await h.show();
   assert.deepEqual([h.page(), h.top()], [9, 8 * 1020 + 200]);
+  assert.ok(h.drawn().length > 0);
+  assert.equal(h.requested.length, 1, "le PDF en mémoire suffit");
 });
 
 test("volet fermé, curseur ailleurs : il s'ouvre au nouveau passage, sans attendre", async (t) => {
@@ -235,4 +240,12 @@ test("amener un passage du PDF : au milieu du volet, et rien ne bouge s'il s'y l
   h.sync.bring(2, 480, 520);
   await h.show();
   assert.equal(h.page(), 9);
+});
+
+test("le bitmap d'une page géante reste borné sans changer la taille du gabarit", async (t) => {
+  const h = await open(t, {width: 6056});
+  const canvas = h.right.querySelector("canvas")!;
+  assert.deepEqual(h.widths(), ["6000px"]);
+  assert.equal(canvas.parentElement?.style.height, "10000px");
+  assert.ok(canvas.width * canvas.height <= 2 ** 24 && canvas.width > 3000);
 });

@@ -124,6 +124,9 @@ export function createStreamCoalescer(
   caf: Caf = (id) => window.cancelAnimationFrame(id),
   now: Now = () => performance.now(),
   applyBatch?: ApplyBatch,
+  // Le composant de texte peut déjà lisser la révélation. Dans ce cas,
+  // transmettre les fragments entiers sans les découper une seconde fois.
+  paceDeltas = true,
 ) {
   const queues = new Map<string, QueueItem[]>();
   const frames = new Map<string, number>();
@@ -244,7 +247,7 @@ export function createStreamCoalescer(
   return {
     push(threadId: string, event: any) {
       const queue = queues.get(threadId) ?? [];
-      if (isPaceable(event)) {
+      if (paceDeltas && isPaceable(event)) {
         const t = now();
         const chars = toCodePoints(event.text as string);
         queue.push({ type: "delta", event, chars, receivedAt: t });

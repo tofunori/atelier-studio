@@ -10,6 +10,7 @@
 //   node scripts/bench/chat_stream_bench.mts                # fil synthétique (2 000 événements)
 //   node scripts/bench/chat_stream_bench.mts --history f.json --seconds 20 --hz 20 --top 20
 //   node scripts/bench/chat_stream_bench.mts --events 200   # petit fil, point de comparaison
+//   node scripts/bench/chat_stream_bench.mts --check --seconds 6 --hz 4 --chunk 180
 //
 // Prérequis : `npx vite build` (dist/ à jour). Sortie : JSON sur stdout.
 import { createServer } from "node:http";
@@ -17,6 +18,7 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname, resolve } from "node:path";
 import { chromium, webkit, type WebSocketRoute } from "playwright";
 import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, all) => a.startsWith("--") ? [a.slice(2), all[i + 1]?.startsWith("--") || all[i + 1] === undefined ? "1" : all[i + 1]] : []).filter(Boolean));
 const SECONDS = Number(args.seconds ?? 20);
@@ -26,6 +28,11 @@ const HZ = Number(args.hz ?? 20);
 const CHUNK = args.chunk ? Number(args.chunk) : null;
 const TOP = Number(args.top ?? 15);
 const EVENTS = Number(args.events ?? 2000);
+// Le contrôle porte sur un seul long paragraphe. Sa fin reste active
+// jusqu'à la réception de tout le texte, avant le message de fin.
+const CHECK = "check" in args;
+if (CHECK && (["offscreen", "idle", "scroll-away", "history", "nullbubble"].some(k => k in args)
+  || args.browser === "webkit")) throw new Error("--check exige le fil synthétique visible dans Chromium");
 // --dist dist-bench : build non minifié (`npx vite build --minify false --outDir dist-bench`)
 // pour que le profil nomme les fonctions ; les chiffres, eux, se lisent sur dist/.
 const DIST = resolve(args.dist ?? "dist");
@@ -74,34 +81,63 @@ const origin = `http://127.0.0.1:${(server.address() as import("node:net").Addre
 // --browser webkit : moteur JSC (comme WKWebView). Pas de CDP : on mesure le
 // temps CPU cumulé de l'arbre de processus du navigateur (ps), avant/après.
 const ENGINE = args.browser === "webkit" ? "webkit" : "chromium";
-const browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch();
-function browserCpuByRole() {
+const browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
+// La session du navigateur isole ses processus même si d'autres Chromium
+// tournent sur la machine. Garder ps pour WebKit sur macOS.
+const browserSession = ENGINE === "chromium" ? await browser.newBrowserCDPSession() : null;
+const processCpu = browserSession !== null || process.platform === "darwin";
+async function browserCpuByRole() {
+  const out = { total: 0, byRole: {} as Record<string, number>, pids: {} as Record<string, string> };
+  if (browserSession) {
+    for (const { type, id, cpuTime } of (await browserSession.send("SystemInfo.getProcessInfo")).processInfo) {
+      const role = type === "renderer" ? "webcontent" : type;
+      out.total += cpuTime;
+      out.byRole[role] = (out.byRole[role] ?? 0) + cpuTime;
+      out.pids[id] = role;
+    }
+    return out;
+  }
   // processus du navigateur Playwright (bundle ms-playwright/<moteur>), par rôle :
   // WebContent (page + JS + layout/peinture), GPU, Networking, navigateur. Un seul
   // banc à la fois. `time` = CPU cumulé du processus (tous threads).
-  const marker = ENGINE === "webkit" ? "ms-playwright/webkit" : "ms-playwright/chromium";
+  const marker = "ms-playwright/webkit";
+  if (!processCpu) return out;
   const rows = execFileSync("ps", ["-axo", "pid=,time=,command="], { encoding: "utf8" }).trim().split("\n");
   const toSec = (t: string) => t.split(":").reduce((acc: number, v) => acc * 60 + Number(v), 0);
-  const out = { total: 0, byRole: {} as Record<string,number>, pids: {} };
   for (const row of rows) {
     if (!row.includes(marker)) continue;
     const [pid, time, ...cmd] = row.trim().split(/\s+/);
     const c = cmd.join(" ");
     const role = /WebContent\.xpc/.test(c) ? "webcontent" : /WebKit\.GPU\.xpc/.test(c) ? "gpu" : /Networking\.xpc/.test(c) ? "networking"
       : /Playwright\.app\/Contents\/MacOS\/Playwright/.test(c) ? "browser"
-      : /--type=renderer/.test(c) ? "webcontent" : /--type=gpu-process/.test(c) ? "gpu" : /--type=utility.*network/i.test(c) ? "networking"
-      : /Chromium\.app\/Contents\/MacOS\/Chromium(?:\s|$)/.test(c) && !/--type=/.test(c) ? "browser" : null;
+      : null;
     if (!role) continue; // wrappers (bash pw_run.sh, shells) et autres helpers : hors mesure
     const sec = toSec(time);
     out.total += sec; out.byRole[role] = (out.byRole[role] ?? 0) + sec; out.pids[pid] = role;
   }
   return out;
 }
-const cpuDelta = (a, b) => ({
-  total: +(b.total - a.total).toFixed(2),
-  byRole: Object.fromEntries([...new Set([...Object.keys(a.byRole), ...Object.keys(b.byRole)])].map((r) => [r, +(((b.byRole[r] ?? 0) - (a.byRole[r] ?? 0))).toFixed(2)])),
-  sameProcesses: JSON.stringify(Object.keys(a.pids).sort()) === JSON.stringify(Object.keys(b.pids).sort()),
-});
+type Snapshot = Awaited<ReturnType<typeof browserCpuByRole>>;
+function cpuDelta(a: Snapshot, b: Snapshot, seconds?: number) {
+  // Un processus disparu emporte son compteur cumulatif. Ne pas afficher
+  // de gain fictif (voire de CPU négatif) si Chromium a renouvelé un PID.
+  const sameProcesses = Object.keys(a.pids).length === Object.keys(b.pids).length
+    && Object.entries(a.pids).every(([pid, role]) => b.pids[pid] === role);
+  const comparable = sameProcesses && a.byRole.webcontent != null && b.total >= a.total;
+  const total = b.total - a.total;
+  const content = b.byRole.webcontent - a.byRole.webcontent;
+  return {
+    sameProcesses,
+    total: comparable ? +total.toFixed(2) : null,
+    byRole: comparable ? Object.fromEntries(Object.keys(a.byRole)
+      .map(r => [r, +(b.byRole[r] - a.byRole[r]).toFixed(2)])) : null,
+    ...(seconds == null ? {} : {
+      wallSeconds: +seconds.toFixed(3),
+      pctOfWall: comparable && seconds > 0 ? +(total / seconds * 100).toFixed(1) : null,
+      webcontentPctOfWall: comparable && seconds > 0 ? +(content / seconds * 100).toFixed(1) : null,
+    }),
+  };
+}
 const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
 page.on("pageerror", (e) => console.error("[page error]", e.message));
 const DEBUG = "debug" in args;
@@ -169,7 +205,16 @@ if ("no-wordfade" in args) await page.addStyleTag({ content: ".msg.is-streaming 
 if ("no-caret" in args) await page.addStyleTag({ content: ".stream-caret, .stream-caret::after { animation: none !important; }" });
 if ("no-transitions" in args) await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; }" });
 try {
-  await page.locator(".sidebar").getByText(THREAD.title).first().click({ timeout: 15000 });
+  const home = page.locator(".ph-card-open").first();
+  const thread = page.locator(".sidebar").getByText(THREAD.title).first();
+  // La barre latérale peut apparaître avant que l'accueil ne la recouvre.
+  // Traiter ce dernier pendant la recherche du fil, y compris au clic.
+  await page.addLocatorHandler(home, async open => {
+    await open.click();
+    await page.locator(".ph-screen").waitFor({ state: "hidden" });
+  }, { times: 1 });
+  await thread.click({ timeout: 15000 });
+  await page.removeLocatorHandler(home);
 } catch (e) {
   await page.screenshot({ path: "/tmp/chat_stream_bench_fail.png" });
   console.error("sélection du fil impossible — capture /tmp/chat_stream_bench_fail.png ; body:", (await page.evaluate(() => document.body.innerText.slice(0, 400))));
@@ -181,9 +226,9 @@ await page.waitForTimeout(1500); // laisser la page se poser
 // ---- mesure ----------------------------------------------------------------
 // --noprofile : métriques seules — le profileur (échantillon 500 µs) gonfle
 // TaskDuration ; pour comparer des chiffres CPU, mesurer sans lui.
-const PROFILE = ENGINE === "chromium" && !("noprofile" in args);
+const PROFILE = !CHECK && ENGINE === "chromium" && !("noprofile" in args);
 const cdp = ENGINE === "chromium" ? await page.context().newCDPSession(page) : null;
-if (cdp) await cdp.send("Performance.enable");
+if (cdp) await cdp.send("Performance.enable", CHECK ? { timeDomain: "threadTicks" } : {});
 if (PROFILE) {
   await cdp.send("Profiler.enable");
   await cdp.send("Profiler.setSamplingInterval", { interval: 500 });
@@ -200,11 +245,26 @@ if (cdp) try {
   layerCount = { total: layers.length, withDrawsContent: layers.filter((l) => l.drawsContent).length, byReason: Object.entries(layers.reduce((acc, l) => { const r = l.compositingReasons?.[0] ?? l.compositingReasonIds?.[0] ?? "?"; acc[r] = (acc[r] ?? 0) + 1; return acc; }, {})).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 6) };
   await cdp.send("LayerTree.disable");
 } catch { layerCount = null; }
+// Les espaces déjà lus ne doivent pas être enlevés et réinsérés à chaque
+// mot. La taille finale du DOM ne suffit pas à détecter ces déplacements.
+const mutations = CHECK ? await page.evaluateHandle(() => {
+  let inserted = 0, removed = 0;
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (!(record.target instanceof HTMLParagraphElement && record.target.closest(".is-streaming"))) continue;
+      inserted += record.addedNodes.length;
+      removed += record.removedNodes.length;
+    }
+  });
+  observer.observe(document.querySelector(".messages")!, {childList: true, subtree: true});
+  return () => { observer.disconnect(); return {inserted, removed}; };
+}) : null;
+if (CHECK) await cdp.send("HeapProfiler.collectGarbage");
 const before = await metricsOf();
-const cpuBefore = browserCpuByRole();
+const cpuBefore = await browserCpuByRole();
 // garde : un seul navigateur de banc vivant, sinon la mesure agrège un orphelin
 const browserCount = Object.values(cpuBefore.pids).filter((r) => r === "browser").length;
-if (browserCount !== 1) { console.error(`ÉCHEC — ${browserCount} instances ${ENGINE} de banc vivantes (orphelins ?) : pkill -f ms-playwright/${ENGINE}`); await browser.close(); server.close(); process.exit(2); }
+if (processCpu && !browserSession && browserCount !== 1) { console.error(`ÉCHEC — ${browserCount} instances ${ENGINE} de banc vivantes (orphelins ?) : pkill -f ms-playwright/${ENGINE}`); await browser.close(); server.close(); process.exit(2); }
 const countersBefore = await page.evaluate(() => ({ ...window.__bench }));
 // --trace : trace Chromium (devtools.timeline) agrégée par nom d'événement —
 // attribue le temps hors script (peinture, calques, GC, frames).
@@ -231,36 +291,49 @@ const words = "Les nuages naissent quand l'air humide se refroidit sous son poin
 let i = 0, deltas = 0;
 let sent = "";
 const total = IDLE ? 0 : SECONDS * HZ;
-// --scroll-away : après le premier delta, on remonte le fil en haut (le suivi
-// se coupe) — la bulle vivante n'est plus dans la fenêtre. Si le coût tombe,
-// c'est du layout/peinture de la bulle ; sinon c'est React/JS.
+// --scroll-away : après trois deltas, remonter dans le fil pour mesurer
+// ce qui continue de tourner quand la réponse est hors champ.
 let scrolledAway = false;
 while (deltas < total) {
   if ("scroll-away" in args && deltas === 3 && !scrolledAway) {
     scrolledAway = true;
-    await page.evaluate(() => { const el = document.querySelector(".messages"); if (el) { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); } });
+    // Le suivi ignore à juste titre un scroll synthétique sans geste.
+    await page.locator(".messages").hover();
+    await page.mouse.wheel(0, -2000);
   }
   let chunk = "";
   // paragraphes réalistes (~60 mots) : le bloc de queue re-rendu à chaque
   // publication ne doit pas grossir sans fin comme un paragraphe de 900 mots
-  if (CHUNK) { while (chunk.length < CHUNK) { chunk += words[i++ % words.length] + " "; if (i % 60 === 0) chunk += "\n\n"; } }
-  else chunk = words[i++ % words.length] + " " + (deltas % 40 === 39 ? "\n\n" : "");
+  if (CHUNK) { while (chunk.length < CHUNK) { chunk += words[i++ % words.length] + " "; if (!CHECK && i % 60 === 0) chunk += "\n\n"; } }
+  else chunk = words[i++ % words.length] + " " + (!CHECK && deltas % 40 === 39 ? "\n\n" : "");
   emit({ kind: "delta", text: chunk, ts: Date.now(), meta: meta() });
   sent += chunk;
   deltas++;
-  await page.waitForTimeout(1000 / HZ);
+  // L'horloge de l'émetteur reste indépendante de la charge du navigateur.
+  // Un aller-retour Playwright par delta allongeait surtout les essais lents.
+  await delay(Math.max(0, t0 + deltas * 1000 / HZ - Date.now()));
 }
 const streamWall = (Date.now() - t0) / 1000;
-const cpuAfterStream = browserCpuByRole();
+const cpuAfterStream = await browserCpuByRole();
 const streamedText = await page.evaluate(() => (document.querySelector(".is-streaming")?.textContent ?? "").length);
 const liveRows = await page.evaluate(() => ({ streaming: document.querySelectorAll(".is-streaming").length, liveThinking: document.querySelectorAll(".thinking.live, .thinking-live").length, rows: document.querySelectorAll(".timeline-virtual-row").length }));
-// garde-fous : la bulle affiche bien le texte reçu (≥ 90 % — le lissage peut
-// avoir un pas de retard) et la liste suit toujours le bas pendant le stream
+// Échantillon instantané avant rattrapage par le lissage.
 const sentChars = sent.length;
 const follow = await page.evaluate(() => {
   const el = document.querySelector(".messages") ?? document.scrollingElement;
   return el ? { gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), scrollable: el.scrollHeight > el.clientHeight + 10 } : null;
 });
+let spanCount: number | null = null;
+if (CHECK) {
+  await page.waitForFunction(text => document.querySelector(".is-streaming")?.textContent?.trim() === text,
+    sent.trim(), { timeout: 10000 });
+  spanCount = await page.locator(".is-streaming p span").count();
+}
+const changes = mutations ? await mutations.evaluate(stop => stop()) : null;
+await mutations?.dispose();
+// Un mot et son espace sont ajoutés puis fusionnés dans le préfixe.
+// Laisser une marge pour la création du préfixe et le montage de la bulle.
+const nodeBudget = CHECK ? 3 * sent.trim().split(/\s+/).length + 4 : null;
 // le texte final est EXACTEMENT ce qui a été streamé : un texte différent
 // changerait la géométrie de la bulle à la finalisation, hors sujet
 if (!IDLE) emit({ kind: "text", text: sent, ts: Date.now(), meta: meta() });
@@ -268,7 +341,7 @@ if (!IDLE) emit({ kind: "done", ok: true, result: "", ts: Date.now(), meta: meta
 await page.waitForTimeout(1500);
 const wall = (Date.now() - t0) / 1000;
 const profile = PROFILE ? (await cdp.send("Profiler.stop")).profile : { nodes: [], samples: [], timeDeltas: [] };
-const cpuAfter = browserCpuByRole();
+const cpuAfter = await browserCpuByRole();
 let traceSummary = null;
 if (TRACE && cdp) {
   const buf = await browser.stopTracing();
@@ -287,7 +360,15 @@ if (TRACE && cdp) {
   const totalMs = [...selfByName.values()].reduce((a, b) => a + b, 0) / 1000;
   traceSummary = { mainThreadSelfMs: Math.round(totalMs), top: [...selfByName.entries()].sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 18).map(([name, us]) => ({ name, ms: Math.round(us / 1000), pct: +((us / 1000) / totalMs * 100).toFixed(1) })) };
 }
+if (CHECK) {
+  await page.waitForFunction(text => !document.querySelector(".is-streaming")
+    && Array.from(document.querySelectorAll(".assistant-message .chat-md"))
+      .some(el => el.textContent?.trim() === text && !el.querySelector(".sw")),
+    sent.trim(), { timeout: 10000 });
+  await cdp.send("HeapProfiler.collectGarbage");
+}
 const after = await metricsOf();
+const retainedMiB = (after.JSHeapUsedSize - before.JSHeapUsedSize) / 1048576;
 const countersAfter = await page.evaluate(() => ({ ...window.__bench }));
 const rafSites = Object.entries(countersAfter.rafSites).map(([site, n]):[string,number] => [site, Number(n) - (countersBefore.rafSites?.[site] ?? 0)]).filter(([, n]) => n > 0).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 8).map(([site, n]) => ({ site, perSecond: +(n / wall).toFixed(1) }));
 const perSecond = (k: string) => +((countersAfter[k] - countersBefore[k]) / wall).toFixed(1);
@@ -330,15 +411,15 @@ const topInclusive = [...inclusive.entries()].filter(([k]) => !isMeta(k) && !/^\
 const d = (k: string) => +((after[k] ?? 0) - (before[k] ?? 0)).toFixed(3);
 
 console.log(JSON.stringify({
+  check: CHECK ? { spanCount, retainedMiB, changes, nodeBudget, liveAndFinalTextMatch: true } : undefined,
   history: { events: history.length, source: args.history ? "captured" : "synthetic" },
   stream: { seconds: SECONDS, hz: HZ, chunk: CHUNK ?? "word", deltas, wallSeconds: +wall.toFixed(1), renderedChars: streamedText, sentCharsApprox: sentChars, liveRows, follow },
   engine: ENGINE,
   probes: PROBES,
   // CPU du navigateur (s) : pendant les deltas seulement, puis finalisation (text+done+1,5 s)
-  cpu: {
-    streaming: { ...cpuDelta(cpuBefore, cpuAfterStream), wallSeconds: +streamWall.toFixed(1),
-      pctOfWall: +((cpuAfterStream.total - cpuBefore.total) / streamWall * 100).toFixed(1),
-      webcontentPctOfWall: +(((cpuAfterStream.byRole.webcontent ?? 0) - (cpuBefore.byRole.webcontent ?? 0)) / streamWall * 100).toFixed(1) },
+  cpu: !processCpu ? null : {
+    source: browserSession ? "SystemInfo.getProcessInfo" : "ps",
+    streaming: cpuDelta(cpuBefore, cpuAfterStream, streamWall),
     finalization: cpuDelta(cpuAfterStream, cpuAfter),
   },
   page: {
@@ -356,3 +437,10 @@ console.log(JSON.stringify({
 }, null, 2));
 await browser.close();
 server.close();
+// Une limite structurelle est plus reproductible que le temps de réponse
+// d'une machine de CI partagée. Les durées restent dans le rapport.
+if (CHECK && (!sent.trim() || spanCount == null || spanCount > 40
+  || changes == null || nodeBudget == null || Math.max(changes.inserted, changes.removed) > nodeBudget
+  || !Number.isFinite(retainedMiB) || retainedMiB > 12)) {
+  throw new Error("Régression de la fenêtre de rendu ou du tas après collecte");
+}

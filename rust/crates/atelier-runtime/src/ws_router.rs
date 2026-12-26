@@ -2,7 +2,8 @@
 
 use crate::codex_history::{history_revision, list_codex_sessions, load_codex_history};
 use crate::evidence;
-use crate::grok_history::{load_grok_history, prefer_richer_dialogue};
+#[cfg(test)]
+use crate::grok_history::prefer_richer_dialogue;
 use crate::state::{AppState, QaLine, QaSession, QaTurn};
 use atelier_protocol::{ErrorMessage, PongMessage};
 use atelier_store::{get_all_ledgers, get_ledger, iso_now, read_settings, write_settings};
@@ -25,6 +26,7 @@ use atelier_workspace::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod history;
 mod kb;
 mod threads;
 mod api_providers;
@@ -105,6 +107,9 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "computeHosts",
     "computeHostSave",
     "computeHostsImport",
+    "kernelCells",
+    "kernelStop",
+    "kernelCommand",
     "notebookCommand",
     "notebookInterrupt",
     "listCommands",
@@ -346,8 +351,11 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             let title = msg.get("title").cloned().unwrap_or(Value::Null);
             {
                 let mut store = state.threads().lock().await;
-                if store.get(id).is_some() {
-                    let _ = store.upsert(json!({"id": id, "title": title}), false);
+                if store.get(id).is_none() {
+                    return vec![err_thread(id, "thread introuvable")];
+                }
+                if let Err(e) = store.upsert(json!({"id": id, "title": title}), false) {
+                    return vec![err_thread(id, format!("Titre non enregistré : {e}"))];
                 }
             }
             broadcast_threads(state).await
@@ -375,12 +383,17 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 if target == t.project_root {
                     return vec![];
                 }
-                let _ = store.upsert(json!({"id": id, "projectRoot": target}), false);
+                if let Err(e) = store.upsert(json!({"id": id, "projectRoot": target}), false) {
+                    return vec![err_thread(id, format!("Déplacement non enregistré : {e}"))];
+                }
             }
             broadcast_threads(state).await
         }
         "deleteThread" => {
             let id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return vec![err_thread(id, "threadId manquant")];
+            }
             // Un chat supprimé ne travaille plus : sans arrêt, l'agent
             // continuait de modifier le projet sans que rien ne le montre. Le
             // fournisseur a une seconde pour l'entendre, la suppression
@@ -393,157 +406,29 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
                 .await;
             }
             state.harness().close_thread(id).await;
-            crate::agent_links::on_delete_thread(state, id).await;
-            let _ = state.threads().lock().await.delete(id);
-            let _ = state.journal().delete_thread(id);
+            // A read-only catalog or a stale id must never erase a transcript.
+            let deleted = state.threads().lock().await.delete_and_detach(id);
+            let children = match deleted {
+                Ok(Some(children)) => children,
+                Ok(None) => return broadcast_threads(state).await,
+                Err(e) => {
+                    return vec![err_thread(id, format!("Suppression non enregistrée : {e}"))]
+                }
+            };
+            crate::agent_links::on_delete_thread(state, id, &children).await;
+            let cleanup = state.journal().try_delete_thread(id);
             crate::widgets::purge_thread_widgets(state.app_dir(), id);
             crate::kernel::on_delete_thread(state, id).await;
-            broadcast_threads(state).await
+            let mut replies = broadcast_threads(state).await;
+            if let Err(e) = cleanup {
+                replies.push(err_thread(
+                    id,
+                    format!("Chat retiré, historique encore sur disque : {e}"),
+                ));
+            }
+            replies
         }
-        "getHistory" => {
-            let id = msg.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
-            const REPLAY_LIMIT: usize = 4096;
-            let requested_cursor = msg
-                .get("historyCursor")
-                .or_else(|| msg.get("cursor"));
-            let cursor_sequence = requested_cursor
-                .and_then(|cursor| cursor.get("sequence"))
-                .and_then(Value::as_u64);
-            let cursor_event_id = requested_cursor
-                .and_then(|cursor| cursor.get("eventId"))
-                .and_then(Value::as_str);
-            let history = state.journal().read_history(id);
-            let journal_epoch = history.epoch()
-                .map(str::to_string)
-                .unwrap_or_else(|| state.threads_epoch().to_string());
-            let replay = match cursor_sequence {
-                Some(sequence)
-                    if requested_cursor
-                        .and_then(|cursor| cursor.get("epoch"))
-                        .and_then(Value::as_str)
-                        == Some(journal_epoch.as_str()) => history
-                    .replay_after(sequence, cursor_event_id, REPLAY_LIMIT),
-                _ => None,
-            };
-            let (journal, history_mode, history_fallback, history_head, history_cursor_event_id) =
-                match replay {
-                    Some((events, head)) => {
-                        let event_id = events
-                            .last()
-                            .and_then(|event| event.pointer("/meta/eventId"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                            .or_else(|| cursor_event_id.map(str::to_string));
-                        (events, "replay", None, head, event_id)
-                    }
-                    None => {
-                        let (snapshot_events, snapshot_head, _, snapshot_event_id) = history.into_snapshot();
-                        let fallback = cursor_sequence.map(|_| "cursor_invalid");
-                        (
-                            snapshot_events,
-                            "snapshot",
-                            fallback,
-                            snapshot_head,
-                            snapshot_event_id,
-                        )
-                    }
-                };
-            let can_use_native = history_mode == "snapshot" && cursor_sequence.is_none();
-            let thread = state.threads().lock().await.get(id).cloned();
-            let mut native_history_used = false;
-            let events = match thread {
-                Some(t) if t.provider == "codex" => {
-                    // Une copie à faire : la session est encore celle d'origine.
-                    if can_use_native && crate::copie::en_attente(&t).is_none() {
-                        if let Some(session_id) = t.session_id {
-                            native_history_used = true;
-                            let native =
-                                crate::ws_dispatch::blocking(move || load_codex_history(&session_id))
-                                    .await
-                                    .unwrap_or_default();
-                            prefer_richer_dialogue(journal, native)
-                        } else {
-                            journal
-                        }
-                    } else {
-                        journal
-                    }
-                }
-                Some(t) if t.provider == "grok" => {
-                    if let Some(session_id) = t.session_id.as_deref() {
-                        if can_use_native {
-                            native_history_used = true;
-                            prefer_richer_dialogue(journal, load_grok_history(session_id))
-                        } else {
-                            journal
-                        }
-                    } else {
-                        journal
-                    }
-                }
-                Some(t) if t.provider == "kimi" || t.provider == "antigravity" => {
-                    // Import une seule fois : native_history rend None quand la
-                    // session est déjà ouverte/importée — le journal Atelier
-                    // reste alors la source (pas de doublon après reprise).
-                    // Même contrat chez agy (`session/load` rejoue tout).
-                    if can_use_native {
-                        native_history_used =
-                            t.session_id.is_some() && state.provider(&t.provider).is_some();
-                        let native = match (t.session_id.as_deref(), state.provider(&t.provider)) {
-                            (Some(session_id), Some(p)) => {
-                                p.native_history(session_id, &t.project_root).await
-                            }
-                            _ => None,
-                        };
-                        match native {
-                            Some(native) if !native.is_empty() => {
-                                prefer_richer_dialogue(journal, native)
-                            }
-                            _ => journal,
-                        }
-                    } else {
-                        journal
-                    }
-                }
-                _ => journal,
-            };
-            // Les reloads natifs (jsonl des CLIs) portent le prompt réellement
-            // envoyé, bloc <atelier-kb> inclus — jamais dans l'affichage.
-            let history_event_id = history_cursor_event_id
-                .map(Value::String)
-                .unwrap_or(Value::Null);
-            let events: Vec<Value> = events
-                .into_iter()
-                .map(|mut event| {
-                    if event.get("kind").and_then(Value::as_str) == Some("user") {
-                        if let Some(text) = event.get("text").and_then(Value::as_str) {
-                            let stripped = crate::send::strip_file_scope_instruction(text);
-                            let stripped = crate::kb_block::strip_kb_block(&stripped);
-                            event["text"] = json!(stripped);
-                        }
-                    }
-                    event
-                })
-                .collect();
-            vec![json_msg(json!({
-                "type": "history",
-                "requestId": msg.get("requestId").cloned().unwrap_or(Value::Null),
-                "threadId": id,
-                "events": events,
-                "historyMode": history_mode,
-                "historyHeadSequence": history_head,
-                "historyCursor": if native_history_used {
-                    Value::Null
-                } else {
-                    json!({
-                        "epoch": journal_epoch,
-                        "sequence": history_head,
-                        "eventId": history_event_id,
-                    })
-                },
-                "historyFallback": history_fallback,
-            }))]
-        }
+        "getHistory" => history::get(state, &msg).await,
         // Chaque sous-agent Codex a son propre rollout ; un sous-agent Claude,
         // son transcript sous la session du parent. La vue du sous-agent
         // demande ce transcript directement, sans dupliquer le prompt parent.
@@ -3521,6 +3406,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quick_ask_reclaims_old_sessions_and_bounds_utf8_transcripts() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        for i in 0..QA_RECENT_MAX {
+            let key = format!("id{i}");
+            s.qa_sessions().lock().await.insert(key.clone(), QaSession {
+                provider: "fake".into(), session_id: key.clone(),
+            });
+            push_qa_line(&s, &key, "user", "bonjour");
+            remember_completed(&s, &key).await;
+        }
+        remember_completed(&s, "id0").await;
+        push_qa_line(&s, "new", "user", "bonjour");
+        remember_completed(&s, "new").await;
+        assert!(!s.qa_sessions().lock().await.contains_key("id1"));
+        assert!(s.qa_sessions().lock().await.contains_key("id0"));
+        assert!(!s.qa_transcripts().lock().unwrap().contains_key("id1"));
+        assert_eq!(s.qa_transcripts().lock().unwrap().len(), QA_RECENT_MAX);
+        push_qa_line(&s, "new", "assistant", &"été".repeat(QA_TRANSCRIPT_BYTES / 3));
+        let all = s.qa_transcripts().lock().unwrap();
+        assert!(all["new"].iter().map(|line| line.text.len()).sum::<usize>() <= QA_TRANSCRIPT_BYTES);
+        assert!(all["new"].last().unwrap().text.ends_with("…]"));
+        assert_eq!(all["new"][0].text, "bonjour");
+    }
+
+    #[tokio::test]
+    async fn qa_promote_ne_peut_pas_dupliquer_la_meme_session() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        s.qa_sessions().lock().await.insert("qa".into(), QaSession {
+            provider: "fake".into(), session_id: "une".into(),
+        });
+        push_qa_line(&s, "qa", "user", "question");
+        push_qa_line(&s, "qa", "assistant", "réponse");
+        // Les deux requêtes arrivent avant que l’une puisse écrire le fil.
+        let store = s.threads().lock().await;
+        let promote = |id: &'static str| {
+            let s = s.clone();
+            tokio::spawn(async move {
+                let messages = handle_qa_promote(&s, &json!({"qaId":"qa","newThreadId":id})).await;
+                let v: Value = serde_json::from_str(messages.last().unwrap()).unwrap();
+                v["type"] == "qaPromoted"
+            })
+        };
+        let a = promote("a");
+        let b = promote("b");
+        tokio::task::yield_now().await;
+        drop(store);
+        assert_ne!(a.await.unwrap(), b.await.unwrap());
+        assert_ne!(s.journal().has_journal("a"), s.journal().has_journal("b"));
+    }
+
+    #[test]
+    fn quick_ask_la_derniere_question_survit_aux_reponses_en_plusieurs_blocs() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        push_qa_line(&s, "qa", "user", &"é".repeat(QA_TRANSCRIPT_BYTES));
+        for _ in 0..3 {
+            push_qa_line(&s, "qa", "assistant", &"à".repeat(QA_TRANSCRIPT_BYTES / 4));
+        }
+        let all = s.qa_transcripts().lock().unwrap();
+        let lines = &all["qa"];
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].role, "user");
+        assert_eq!(lines[1].role, "assistant");
+        assert!(lines.iter().map(|line| line.text.len()).sum::<usize>() <= QA_TRANSCRIPT_BYTES);
+    }
+
+    #[tokio::test]
     async fn qa_promote_seede_le_journal_et_garde_le_projet() {
         let dir = tempdir().unwrap();
         let s = state(dir.path());
@@ -3535,6 +3489,11 @@ mod tests {
         push_qa_line(&s, "qa-1", "assistant", "« va » = aller, 3e personne.");
         push_qa_line(&s, "qa-1", "user", "et « vas » ?");
         push_qa_line(&s, "qa-1", "assistant", "2e personne de l'impératif.");
+
+        let refused = route_ws(&s, r#"{"type":"qaPromote","qaId":"qa-1","newThreadId":""}"#).await;
+        assert_eq!(serde_json::from_str::<Value>(&refused[0]).unwrap()["type"], "qaPromoteError");
+        assert_eq!(s.qa_transcripts().lock().unwrap()["qa-1"].len(), 4);
+        assert!(s.qa_sessions().lock().await.contains_key("qa-1"));
 
         let out = route_ws(
             &s,
@@ -3623,6 +3582,33 @@ mod tests {
         let v: Value = serde_json::from_str(out.last().unwrap()).unwrap();
         assert_eq!(v["type"], "qaPromoted");
         assert_eq!(s.journal().materialize("t-6").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quick_ask_ne_reprend_pas_une_session_encore_active_apres_le_delai() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path()).with_test_provider("fake");
+        let (running, over) = tokio::sync::watch::channel(());
+        s.qa_turns().lock().unwrap().insert("busy".into(), std::sync::Arc::new(QaTurn {
+            written: std::sync::Mutex::new(None), over,
+        }));
+        s.qa_sessions().lock().await.insert("busy".into(), QaSession {
+            provider: "fake".into(), session_id: "en-cours".into(),
+        });
+        let mut rx = s.subscribe_bus();
+        route_ws(&s, r#"{"type":"quickAsk","qaId":"busy","provider":"fake","prompt":"suite"}"#).await;
+        let mut pending = s.qa_turns().lock().unwrap()["busy"].over.clone();
+        tokio::task::yield_now().await;
+        tokio::time::advance(std::time::Duration::from_secs(9)).await;
+        let events = qa_events(&mut rx).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], "error");
+        let reply = handle_qa_promote(&s, &json!({"qaId":"busy","newThreadId":"pas-encore"})).await;
+        assert_eq!(serde_json::from_str::<Value>(&reply[0]).unwrap()["code"], "busy");
+        assert_eq!(s.qa_sessions().lock().await["busy"].session_id, "en-cours");
+        drop(running);
+        assert!(pending.changed().await.is_err());
+        assert!(s.qa_turns().lock().unwrap().is_empty());
     }
 
     /// Événements d'une question rapide, jusqu'à sa fin.
@@ -3744,6 +3730,78 @@ mod tests {
         let out = route_ws(&s, r#"{"type":"deleteThread","threadId":"t1"}"#).await;
         let v: Value = serde_json::from_str(&out[0]).unwrap();
         assert!(v["threads"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unreadable_catalog_is_not_an_empty_list_or_a_deletion_acknowledgement() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("threads.json");
+        std::fs::write(&file, "[").unwrap();
+        let s = state(dir.path());
+        let list = r#"{"type":"listThreads"}"#;
+        let out = route_ws(&s, list).await;
+        let result: Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(result["type"], "error");
+        assert_eq!(result["requestType"], "listThreads");
+        assert!(result.get("threads").is_none());
+        std::fs::write(&file, r#"[{"id":"t1","title":"A"}]"#).unwrap();
+        let out = route_ws(&s, list).await;
+        let result: Value = serde_json::from_str(&out[0]).unwrap();
+        assert_eq!(result["threads"][0]["id"], "t1");
+    }
+
+    #[tokio::test]
+    async fn catalog_write_failure_preserves_history_widgets_and_child_links() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        {
+            let mut store = s.threads().lock().await;
+            store
+                .upsert(json!({"id":"t1","title":"A","projectRoot":"/src"}), false)
+                .unwrap();
+            store
+                .upsert(
+                    json!({"id":"child","title":"B","agentLink":{
+                        "parentThreadId":"t1","autoDeliveryLimit":1,"createdAt":"2026-01-01"
+                    }}),
+                    false,
+                )
+                .unwrap();
+            assert_eq!(store.children_of("t1").len(), 1);
+        }
+        let widget = crate::widgets::new_widget_id();
+        crate::widgets::write_widget(s.app_dir(), "t1", &widget, "<p>ok</p>").unwrap();
+        s.journal()
+            .try_append(&json!({
+                "kind":"text","text":"avant","meta":{"threadId":"t1","sequence":1,"eventId":"e1"}
+            }))
+            .unwrap();
+        let lock = dir.path().join("threads.json.lock");
+        std::fs::rename(&lock, dir.path().join("saved.lock")).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        for request in [
+            r#"{"type":"renameThread","threadId":"t1","title":"B"}"#,
+            r#"{"type":"deleteThread","threadId":"t1"}"#,
+        ] {
+            let out = route_ws(&s, request).await;
+            let result: Value = serde_json::from_str(&out[0]).unwrap();
+            assert_eq!(result["type"], "error");
+            assert_eq!(result["threadId"], "t1");
+        }
+        assert_eq!(s.journal().materialize("t1")[0]["text"], "avant");
+        assert!(crate::widgets::read_widget(s.app_dir(), "t1", &widget).is_some());
+        assert_eq!(s.threads().lock().await.get("t1").unwrap().title, "A");
+        assert_eq!(s.threads().lock().await.children_of("t1").len(), 1);
+
+        std::fs::remove_dir(&lock).unwrap();
+        route_ws(&s, r#"{"type":"deleteThread","threadId":"t1"}"#).await;
+        assert!(!s.journal().has_journal("t1"));
+        let reopened = state(dir.path());
+        let store = reopened.threads().lock().await;
+        assert!(store.get("t1").is_none());
+        let child = store.get("child").unwrap();
+        assert!(child.agent_link.is_none());
+        assert_eq!(child.title, "B");
     }
 
     /// Le branchement, pas seulement la fonction pure : supprimer un fil
@@ -4124,6 +4182,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memories_reject_stale_edits_and_deletes_across_windows() {
+        let dir = tempdir().unwrap();
+        let a = state(dir.path());
+        let b = state(dir.path());
+        let send = |state: AppState, msg: Value| async move {
+            let answer = route_ws(&state, &msg.to_string()).await;
+            serde_json::from_str::<Value>(&answer[0]).unwrap()
+        };
+        let add = |text: &str| json!({"type":"memorySave","memory":{"projectRoot":"","text":text}});
+        let (first, other) = tokio::join!(
+            send(a.clone(), add("Premier")),
+            send(b.clone(), add("Autre")),
+        );
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(other["ok"], true, "{other}");
+        let id = &first["memory"]["id"];
+        let expected = json!({"projectRoot":null,"text":"Premier"});
+        let edit = json!({"type":"memorySave","requestId":"changer","expected":expected,
+            "memory":{"id":id,"text":"Nouveau","projectRoot":"dossier"}});
+        let ok = send(a.clone(), edit.clone()).await;
+        assert_eq!(ok["ok"], true, "{ok}");
+        for stale in [
+            edit,
+            json!({"type":"memoryDelete","ids":[id],"expected":expected}),
+            json!({"type":"memoryDelete","ids":[id],"expected":null}),
+            json!({"type":"memorySave","memory":{"id":id,"text":"incomplet"},"expected":{"text":"Nouveau"}}),
+            json!({"type":"memorySave","memory":{"text":"fausse création"},"expected":expected}),
+        ] {
+            let mut request = stale;
+            request["requestId"] = json!("conflit");
+            let error = send(b.clone(), request).await;
+            assert_eq!(error["requestId"], "conflit", "{error}");
+            assert_eq!(error["error"], "memory_conflict", "{error}");
+        }
+        let list = send(b.clone(), json!({"type":"memoryList"})).await;
+        assert_eq!(list["total"], 2);
+        assert!(list["items"].as_array().unwrap().contains(&ok["memory"]));
+        let deleted = send(b, json!({"type":"memoryDelete","ids":[id],
+            "expected":{"projectRoot":"dossier","text":"Nouveau"}})).await;
+        assert_eq!(deleted["removed"], 1);
+        let list = send(a, json!({"type":"memoryList"})).await;
+        assert_eq!(list["items"], json!([other["memory"]]));
+    }
+
+    #[tokio::test]
     async fn a_repaired_memories_file_is_accepted_without_restart() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("memories.json");
@@ -4184,6 +4287,33 @@ mod tests {
         assert_eq!(v["type"], "history");
         assert_eq!(v["events"].as_array().unwrap().len(), 1);
         assert_eq!(v["events"][0]["text"], "hello");
+    }
+
+    #[tokio::test]
+    async fn history_never_issues_an_empty_cursor_or_replays_an_unverified_position() {
+        let dir = tempdir().unwrap();
+        let s = state(dir.path());
+        let read = |payload: Value| {
+            let s = s.clone();
+            async move {
+                let reply = route_ws(&s, &payload.to_string()).await;
+                serde_json::from_str::<Value>(&reply[0]).unwrap()
+            }
+        };
+        let empty = read(json!({"type":"getHistory","threadId":"empty"})).await;
+        assert!(empty["historyCursor"].is_null());
+        assert!(serde_json::from_value::<atelier_protocol::remote::HistoryMessage>(empty).is_ok());
+        assert!(s.journal().append(&json!({"kind":"text", "text":"ici", "meta":{
+            "eventId":"event", "sequence":1, "threadId":"t", "turnId":"turn", "durable":true
+        }})));
+        let epoch = s.journal().journal_epoch("t").unwrap();
+        for cursor in [json!({"epoch":epoch,"sequence":1}), json!({"epoch":"","sequence":1,"eventId":"event"})] {
+            let snapshot = read(json!({"type":"getHistory","threadId":"t","historyCursor":cursor})).await;
+            assert_eq!(snapshot["historyMode"], "snapshot");
+            assert_eq!(snapshot["events"][0]["text"], "ici");
+            let wire: atelier_protocol::remote::HistoryMessage = serde_json::from_value(snapshot).unwrap();
+            assert_eq!(wire.history_cursor.unwrap().event_id, "event");
+        }
     }
 
     #[tokio::test]

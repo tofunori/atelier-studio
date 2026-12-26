@@ -28,6 +28,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-atelier
+      - name: Mobile secrets and signing scope
+        run: |
+          node scripts/check-mobile-secrets.mts
+          node --test scripts/release-security.test.mjs
+      - name: Frontend import cycles
+        run: node scripts/check-frontend-cycles.mjs
+      - name: History replay performance and heap regression
+        run: node --expose-gc scripts/bench/history_replay_bench.mts --check
       - name: Backend policy (Rust default, soak gates)
         run: npm run check:backend-policy
       # Vrai ipykernel pour rust/crates/atelier-notebook/tests/ipykernel_reel.rs :
@@ -37,8 +45,35 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ipykernel-venv"
           "$RUNNER_TEMP/ipykernel-venv/bin/pip" install --quiet --disable-pip-version-check ipykernel
           echo "ATELIER_TEST_IPYKERNEL_PYTHON=$RUNNER_TEMP/ipykernel-venv/bin/python" >> "$GITHUB_ENV"
-      - name: Verify (typecheck, build, frontend, gallery, Rust)
-        run: npm run verify
+      # Même ordre que « npm run verify ». Une étape par contrôle pour
+      # retrouver la panne sans télécharger le journal complet du job.
+      - name: TypeScript (all projects)
+        run: npm run typecheck:all
+      - name: Build web UI and check entry size
+        run: |
+          npm run build:web
+          node scripts/check_entry_budget.mts
+          node --test scripts/entry-budget.test.mjs
+      - name: Render a long live answer in Chromium and check the retained heap
+        run: node scripts/bench/chat_stream_bench.mts --check --seconds 6 --hz 4 --chunk 180
+      - name: Frontend tests
+        run: npm run test:frontend
+      - name: Gallery unit tests
+        run: npm run test:gallery:unit
+      - name: PDF search and retained memory on a long document
+        run: node --expose-gc scripts/bench/pdf_search_bench.mts --check
+      - name: Gallery server compatibility
+        run: npm run test:gallery:diff
+      - name: Knowledge base parity
+        run: npm run test:kb:parity
+      - name: Rust tests (app, protocol, workspace)
+        run: |
+          echo "::add-matcher::.github/rust-diagnostics.json"
+          npm run test:rust-all
+      - name: Backend policy after build
+        run: npm run check:backend-policy
+      - name: Relaunch script tests
+        run: npm run test:relance
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -67,7 +102,7 @@ jobs:
           -p atelier-gallery --bin atelier-gallery-server
           -p atelier-pdf --bin atelier-pdf
       - name: Gallery E2E (shard ${{ matrix.shard }}/2)
-        run: npm --prefix gallery run test:e2e -- --shard=${{ matrix.shard }}/2
+        run: npm --prefix gallery run test:e2e -- --shard=${{ matrix.shard }}/2 --reporter=list,github
       # `!cancelled()` : les états visuels tournent même si les E2E du shard ont
       # échoué, pour qu'un rouge E2E ne masque pas une régression visuelle.
       - name: Install Playwright Chromium (root, golden states)
@@ -99,7 +134,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev build-essential file xdg-utils rsync \
+            libwebkit2gtk-4.1-dev build-essential file xdg-utils rsync minisign \
             libssl-dev libxdo-dev librsvg2-dev libayatana-appindicator3-dev
       - uses: actions/setup-node@v4
         with:
@@ -128,13 +163,19 @@ jobs:
           npm --prefix gallery/notes-src ci
           npm --prefix gallery/whiteboard-src ci
           npm --prefix packages/atelier-protocol ci
+      - name: Verify updater signature with a disposable fixture
+        env:
+          ATELIER_TEST_MINISIGN: "1"
+        run: node --test scripts/release-security.test.mjs
       - name: Stage bundled resources and build the web UI
         run: |
           bash scripts/stage-gallery.sh
           bash scripts/stage-appsnap.sh
           npm run build:web
       - name: Rust tests on Linux (app, protocol, rust/ workspace)
-        run: npm run test:rust-all
+        run: |
+          echo "::add-matcher::.github/rust-diagnostics.json"
+          npm run test:rust-all
 
   # App iPhone SwiftUI (mobile-native/). Swift ne compile pas sur Linux : ce job
   # est la seule vérification automatique du client mobile. Indépendant de

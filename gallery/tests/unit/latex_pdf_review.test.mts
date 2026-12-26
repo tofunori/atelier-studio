@@ -62,8 +62,39 @@ interface Bench {
   looks(): number;
 }
 
-function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2, 3, 4, 5, 6)): Bench {
+// Les délais de frappe sont ceux du contrôleur. Avancer seulement sa file
+// de minuteries pour que la charge de la machine ne décide pas combien de
+// pages auront été peintes après 60 ms. Les lectures restent asynchrones.
+function reviewClock(document: Document) {
+  let now = 0, id = 0;
+  const pending = new Map<number, {at: number; run(): void}>();
+  return {
+    window: {
+      document, performance: {now: () => now},
+      setTimeout(run: () => void, delay = 0) {
+        pending.set(++id, {at: now + delay, run});
+        return id;
+      },
+      clearTimeout(key: number) { pending.delete(key); },
+    },
+    async advance(ms = 60) {
+      const end = now + ms;
+      for (;;) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const next = [...pending].sort(([, a], [, b]) => a.at - b.at)[0];
+        if (!next || next[1].at > end) break;
+        pending.delete(next[0]);
+        now = next[1].at;
+        next[1].run();
+      }
+      now = end;
+    },
+  };
+}
+
+function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2, 3, 4, 5, 6), realTime = false): Bench {
   const dom = new JSDOM('<div id="right"></div>', {pretendToBeVisual: true}), {document: page, HTMLElement: Element_} = dom.window, right = page.getElementById("right")!;
+  const clock = reviewClock(page);
   t.after(() => dom.window.close());
   let now: Revision | null = null, current = 0, top = 0, looks = 0;
   const numberOf = (element: Element): number => Number((element as HTMLElement).dataset.page);
@@ -74,12 +105,12 @@ function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2
   Object.defineProperties(right, {scrollTop: {get: () => top}, clientHeight: {get: () => HEIGHT}});
   const drawn: number[] = [], moves: string[] = [], opened: number[] = [], reads: number[] = [], place: Bench["place"] = {at: null}, hold: Bench["hold"] = {read: null};
   const reader: PdfReader = {
-    pages: PAGES.length, width: () => .5,
+    pages: paragraphs.length, width: () => .5,
     async read(number) { reads.push(number); await hold.read; return printed(number, paragraphs[number - 1]!); },
   };
   const editor = {getReview: () => now, currentPassage: () => current, posFromIndex: () => ({line: 0, ch: 0})} as unknown as StudioEditor;
   const review = createPdfReview({
-    right, window: dom.window as unknown as Window, getEditor: () => editor, isShown: () => true, upToDate: () => { looks += 1; return false; }, open: (rank) => { opened.push(rank); void review.show(rank); },
+    right, window: (realTime ? dom.window : clock.window) as unknown as Window, getEditor: () => editor, isShown: () => true, upToDate: () => { looks += 1; return false; }, open: (rank) => { opened.push(rank); void review.show(rank); },
     sync: {reader: () => reader, whereIs: async () => place.at,
       bring: (number, from, to) => { moves.push(`page ${number}, de ${Math.round(from)} à ${Math.round(to)}`); }, showMarker: (number, y) => moves.push(`bande page ${number}, ${y}`) > 0},
   });
@@ -97,7 +128,7 @@ function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2
     },
     marksOf: (element) => [...element.querySelectorAll<HTMLElement>(".pdf-review > div")].map((passage) => `${passage.dataset.passage}${passage.classList.contains("is-current") ? "*" : ""} ${[...passage.children].map((mark) => mark.className).join(", ")}`),
     scroll(number) { top = (number - 1) * (HEIGHT + GAP); },
-    settle: (ms = 60) => new Promise((next) => { setTimeout(next, ms); }),
+    settle: realTime ? (ms = 60) => new Promise((next) => { setTimeout(next, ms); }) : clock.advance,
   };
 }
 
@@ -115,7 +146,7 @@ test("la page qu'on voit d'abord, puis les plus proches", async (t) => {
 });
 
 test("une feuille qui attend d'entrer dans le volet passe devant, et n'est finie qu'avec ses marques", async (t) => {
-  const {show, paint, settle, drawn, marksOf} = bench(t), now = revision(revised(1, 2, 3, 4, 5, 6));
+  const {show, paint, settle, drawn, marksOf} = bench(t, undefined, true), now = revision(revised(1, 2, 3, 4, 5, 6));
   show(now);
   await settle();
   for (const page of [1, 2, 3]) paint(page);
@@ -139,11 +170,29 @@ test("sans révision, une page se finit tout de suite, et rien n'y est lu", asyn
   assert.deepEqual(reads, []);
 });
 
+test("un parcours SyncTeX sans nouvelle feuille peinte libère les pages éloignées et la révision fermée", async t => {
+  const {show, review, place, reads} = bench(t, Array.from({length: 100}, (_, i) => "Autre page " + i));
+  const rev = revision(revised(1));
+  show(rev);
+  const jump = async (page: number) => {
+    place.at = {page, y: 200};
+    await review.show(0);
+  };
+  for (const page of [5, 25, 45, 65, 85, 5]) await jump(page);
+  assert.equal(reads.filter(n => n === 5).length, 2, "la première fenêtre a été évincée");
+  await jump(5);
+  assert.equal(reads.filter(n => n === 5).length, 2, "un saut voisin garde ses pages");
+  show(null);
+  show(rev);
+  await jump(5);
+  assert.equal(reads.filter(n => n === 5).length, 3, "la fermeture a libéré les pages indexées");
+});
+
 test("une lettre tapée ailleurs attend la fin du mot et ne redessine rien ; une décision se voit aussitôt", async (t) => {
   const {show, paint, settle, marksOf, looks} = bench(t), before = revision(revised(1, 2, 3));
   show(before);
-  const {element} = paint(2);
-  await settle();
+  const {element, done} = paint(2);
+  await done;
   assert.deepEqual(marksOf(element), ["1 pdf-new-words, pdf-line is-changed"]);
   const [mark] = element.querySelector(".pdf-review")!.children;
   // Une lettre de plus dans un paragraphe d'avant : tout se décale dans la source.
@@ -151,9 +200,9 @@ test("une lettre tapée ailleurs attend la fin du mot et ne redessine rien ; une
   assert.equal(typed.passages.length, before.passages.length);
   const seen = looks();
   show(typed);
-  await settle(120);
+  await settle(249);
   assert.equal(looks(), seen);
-  await settle(250);
+  await settle(1);
   assert.ok(looks() > seen);
   assert.equal(element.querySelector(".pdf-review")!.children[0], mark);
   // Le premier passage accepté : les rangs changent, sans attendre.

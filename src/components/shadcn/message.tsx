@@ -35,7 +35,7 @@ function MessageAvatar({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="message-avatar"
       className={cn(
-        "tw:flex tw:w-fit tw:min-w-8 tw:shrink-0 tw:items-center tw:justify-center tw:self-end tw:overflow-hidden tw:rounded-full tw:bg-muted tw:group-has-data-[slot=message-footer]/message:-translate-y-8",
+        "tw:flex tw:w-fit tw:min-w-8 tw:shrink-0 tw:items-center tw:justify-center tw:self-end tw:overflow-hidden tw:rounded-full tw:bg-muted tw:message-with-footer:-translate-y-8",
         className
       )}
       {...props}
@@ -61,7 +61,7 @@ function MessageHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="message-header"
       className={cn(
-        "tw:flex tw:max-w-full tw:min-w-0 tw:items-center tw:px-3 tw:text-xs tw:font-medium tw:text-muted-foreground tw:group-has-data-[variant=ghost]/message:px-0",
+        "tw:flex tw:max-w-full tw:min-w-0 tw:items-center tw:px-3 tw:text-xs tw:font-medium tw:text-muted-foreground tw:message-with-ghost:px-0",
         className
       )}
       {...props}
@@ -74,7 +74,7 @@ function MessageFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="message-footer"
       className={cn(
-        "tw:flex tw:max-w-full tw:min-w-0 tw:items-center tw:px-3 tw:text-xs tw:font-medium tw:text-muted-foreground tw:group-has-data-[variant=ghost]/message:px-0 tw:group-data-[align=end]/message:justify-end",
+        "tw:flex tw:max-w-full tw:min-w-0 tw:items-center tw:px-3 tw:text-xs tw:font-medium tw:text-muted-foreground tw:message-with-ghost:px-0 tw:group-data-[align=end]/message:justify-end",
         className
       )}
       {...props}

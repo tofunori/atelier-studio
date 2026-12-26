@@ -27,6 +27,7 @@ type JournalStep = import("../studio/core/version_journal.ts").JournalStep;
 //     getSaved:    () => "…" | null,    // OPTIONNEL — texte du fichier sur le
 //       disque (null : pas encore lu). Sans lui, le buffer en tient lieu : un
 //       brouillon non enregistré passerait pour une écriture de l'agent.
+//     isDirty:     () => false,         // OPTIONNEL — tampon non enregistré
 //   });
 //   dv.push(before, after, meta) après chaque sauvegarde / rechargement externe
 //   dv.isEquivalent(a, b)     équivalence whitespace adaptée au type de fichier
@@ -2391,6 +2392,7 @@ const createDiffVersions = function(opts){
     if(journal.steps.length || journal.snapshots.length) arm();
     if(shown) render();
     if(journal.waiting) persist();
+    if(state?.recovered === true) notify("Historique récupéré depuis la copie précédente. Les toutes dernières versions peuvent manquer.");
   }
 
   // HEAD + gouttière + journal : dès que l'éditeur existe (créé après le fetch
@@ -2409,7 +2411,9 @@ const createDiffVersions = function(opts){
       journal.setCurrent(now, Date.now());
       arm();
       persist();
-      notify("modifié pendant que l'app était fermée — ± pour comparer");
+      // Le brouillon remis à l’ouverture peut avoir signalé un conflit.
+      // Le rattrapage de l’historique ne doit pas masquer cet avertissement.
+      if(!opts.isDirty?.()) notify("modifié pendant que l'app était fermée — ± pour comparer");
     }
     const headLoaded = await fetchHead();
     // Texte de départ : celui de Git s'il y en a un, sinon le fichier tel qu'il s'est ouvert.
@@ -2429,7 +2433,11 @@ const createDiffVersions = function(opts){
   // doivent suspendre leur rechargement-disque automatique pendant ce temps
   return { push, compareExternal, isEquivalent: equivalent, isShown: () => shown, isBusy: () => !!tt || reviewBusy,
     showPassage: (rank: number) => { if(shown) gotoChange(rank, true); },
-    documentText: () => getCm() ? liveText() : null };
+    documentText: () => {
+      const cm = getCm();
+      if(!cm) return null;
+      return tt ? tt.realText : cm.pendingValue?.() ?? cm.getValue();
+    } };
 };
 window.DiffVersions = createDiffVersions;
 export type DiffVersionsApi = typeof createDiffVersions;

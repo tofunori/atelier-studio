@@ -287,7 +287,10 @@
   let laneGrip                     = null;
   let paneWait = 0;
   let paneAction = "", paneWhole = false;
-  const cp = (s        ) => Array.from(s).length;
+  // Sans paire de substitution UTF-16, les positions du moteur et du DOM
+  // coïncident. Ne pas allouer un tableau de caractères pour chaque passage.
+  const surrogatePair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+  const cp = (s        ) => surrogatePair.test(s) ? Array.from(s).length : s.length;
 
   // ---------------------------------------------------------------- icônes
   // Famille Lucide, trait 1,5, comme le reste d'Atelier.
@@ -435,7 +438,7 @@
   const DELTA_URLS = new Set(["/docx/op", "/docx/undo"]);
   /** Ce qui s'envoie encore devant une version d'avant : le reste viserait,
    *  dans le document, des paragraphes et des commentaires qu'on ne voit pas. */
-  const PEEK_URLS = new Set(["/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
+  const PEEK_URLS = new Set(["/docx/flush", "/docx/versions/name", "/docx/versions/restore", "/docx/version", "/docx/prefs"]);
   const { applyDelta, inStory, movedRef, movedPara, rootOf, same: alike, hunks, nextLabel } = AtelierDocxModel;
   const Tables = AtelierDocxTables;
   const Spacing = AtelierDocxSpacing;
@@ -448,11 +451,11 @@
   relay.port1.onmessage = () => relayed.shift()?.();
   const freshTask = () => new Promise      ((go) => { relayed.push(go); relay.port2.postMessage(0); });
   /** `dry`, dans une retouche : la base dit ce qu'elle donnerait, sans la faire. */
-  async function api(url        , body          )               {
+  async function api(url        , body          , current                , signal              )               {
     if (peek && body !== undefined && !PEEK_URLS.has(url)) throw new Error("Une version d’avant ne se modifie pas.");
     const delta = body !== undefined && DELTA_URLS.has(url) && serverModel !== null;
     const sent = delta ? { ...(body          ), delta: true } : body;
-    const [res, data]                  = await fetch(url, sent === undefined ? undefined : {
+    const [res, data]                  = await fetch(url, sent === undefined ? {signal} : {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sent),
     }).then(async (r)                           => [r, await r.json().catch(() => null /* corps vide */)])
       .finally(async () => { await freshTask(); await letterDone(); });
@@ -465,6 +468,8 @@
       err.status = res.status;
       throw err;
     }
+    // Une lecture dépassée ne doit pas non plus remplacer la base des deltas.
+    if (current && !current()) return null;
     if ((body                                 )?.dry) return { ...data, model: data.delta ? serverModel && applyDelta(serverModel, data.delta) : data.model };
     if (data && data.delta) {
       const m = serverModel && applyDelta(serverModel, data.delta);
@@ -473,6 +478,23 @@
     }
     if (data && Array.isArray(data.paragraphs) && typeof data.revision === "string") serverModel = data;
     else if (data && data.model && Array.isArray(data.model.paragraphs)) serverModel = data.model;
+    // Le reçu de frappe confirme le journal. Seul un état sans retouche
+    // en attente confirme le fichier. Un ancien serveur n'indique pas le
+    // nombre de retouches dans le reçu de la séance.
+    if (url === "/docx/op" && data?.ok && data.delta) {
+      if (data.pending > 0 || (data.pending == null && data.delta.base !== data.delta.revision)) {
+        journalRevision = data.delta.revision;
+      } else if (data.pending === 0) journalRevision = "";
+    } else if (url.startsWith("/docx/model?") && data?.revision) {
+      journalRevision = data.pending > 0 ? data.revision : "";
+    } else if (url === "/docx/undo" && data?.ok) journalRevision = "";
+    if (typeof data?.saveError === "string" && data.saveError && data.saveError !== saveWarning
+      && (url === "/docx/op" || url.startsWith("/docx/model?"))) {
+      changedWord();
+      statWarning = true;
+      saveWarning = data.saveError;
+      toast(saveWarning, true, 9000);
+    }
     if (data?.result) tellNumbered(data.result);
     return data;
   }
@@ -488,6 +510,31 @@
    *  `api`), normalisé ; `null` si elle n'en porte pas. */
   function modelFromResponse(r     , _base              )               {
     return r && r.model ? normalize(r.model) : null;
+  }
+  // Une réponse à /docx/op confirme le journal. Pour quitter, il faut
+  // aussi la confirmation du fichier et aucun geste plus récent.
+  let wordDirty = false, watchFlush = false, generation = 0, failures = 0;
+  let journalRevision = "";
+  let saveWarning = "", ackError = "", statWarning = false;
+  let recovery                             = null;
+  function setWordDirty(dirty         ) {
+    if (dirty === wordDirty) return;
+    wordDirty = dirty;
+    W.__atelierPost?.({ type: "atelier-dirty", path: PATH, dirty });
+  }
+  function changedWord() {
+    generation++;
+    if (watchFlush) {
+      watchFlush = false;
+      W.__atelierPost?.({ type: "atelier-draft-invalidated", path: PATH });
+    }
+    setWordDirty(true);
+  }
+  function hasPendingOps() {
+    return !!(pend.length || inflight || structBusy || composing || backlog.length || pushed);
+  }
+  function hasWork() {
+    return hasPendingOps() || Equation.now()?.same === false;
   }
   /** Écrit tout de suite la séance du serveur (page cachée ou quittée). */
   function flushSession() {
@@ -4011,7 +4058,7 @@
   const awake = (el                            ) => !!el && !chunkOf(el)?.off;
   /** Cadre d'un passage qui dort, par le calcul : la colonne du texte, à sa
    *  hauteur dans la page. `whole` : celui du paragraphe entier. */
-  function farRect(el             , whole = false)                 {
+  function farRect(el             , whole = false, paperRect          )                 {
     const c = chunkOf(el);
     if (!c) return null;
     const p = el.closest             (".d-p");
@@ -4021,7 +4068,7 @@
     const bl = own || (p && blockAt.get(p.closest("tr,.d-fr") || p));
     const at = s ? s[0] * ptPx / s[2] : bl?.at, h = s ? s[1] * ptPx / s[2] : bl?.h;
     if (at === undefined || !h) return null;
-    const o = paper.getBoundingClientRect(), k = kNow(), pg = pageOf(c);
+    const o = paperRect ?? paper.getBoundingClientRect(), k = kNow(), pg = pageOf(c);
     return new DOMRect(o.left + (inset(pg) + pg.left) * ptPx * k, o.top + pageY(c, at) * k, colOf(pg) * ptPx * k, h * k);
   }
 
@@ -4562,10 +4609,18 @@
   function status(text        , err = false) {
     const sv = $("ftSave");
     if (text === SAVING || text === SAVED) {
+      if (!peek && (recovery || saveWarning)) {
+        sv.classList.remove("busy");
+        sv.textContent = recovery ? "À récupérer" : "Non enregistré";
+        sv.dataset.tooltip = recovery ? "Récupérez la saisie avant de fermer le document" : saveWarning;
+        return;
+      }
       const busy = text === SAVING && !peek;
       sv.classList.toggle("busy", busy);
-      sv.innerHTML = peek ? "Lecture seule" : busy ? "Enregistrement…" : `${ic("check", 12)}Enregistré`;
-      sv.dataset.tooltip = peek ? "Une version d’avant ne se modifie pas" : busy ? "Écriture dans le .docx" : SAVED;
+      sv.innerHTML = peek ? "Lecture seule" : busy ? "Enregistrement…"
+        : journalRevision ? "Enregistré dans le journal" : `${ic("check", 12)}Enregistré`;
+      sv.dataset.tooltip = peek ? "Une version d’avant ne se modifie pas" : busy ? "Envoi des retouches"
+        : journalRevision ? "Retouches dans le journal de récupération. Écriture du fichier .docx en attente de confirmation." : SAVED;
       return;
     }
     toast(text, err);
@@ -4577,6 +4632,7 @@
   }
   /** Une écriture part (1) ou finit (−1), refusée ou non : le pied suit. */
   function saving(step        ) {
+    if (step > 0 && !wordDirty) changedWord();
     inflight += step;
     status(inflight ? SAVING : SAVED);
   }
@@ -4600,11 +4656,45 @@
   }
 
   const sentence = (m        ) => (/[.!?…]$/.test(m.trim()) ? m.trim() : `${m.trim()}.`);
-  /** Une saisie qu'on n'a pas pu poser : jamais perdue en silence. Elle
-   *  reste lisible dans le message et part dans le presse-papiers. */
-  function rescue(texts          , why        ) {
+  /** Conserve tout le texte dans le panneau, y compris quand le navigateur
+   *  refuse le presse-papiers. Un second refus ne remplace pas le premier. */
+  function rescue(texts          , why        , autoCopy = true) {
     const text = texts.join("");
-    if (!text.trim()) return;
+    if (!text) return;
+    changedWord();
+    if (!recovery) {
+      const box = document.createElement("div");
+      box.className = "pop show";
+      box.style.cssText = "right:12px;bottom:44px";
+      box.setAttribute("role", "region");
+      box.setAttribute("aria-label", "Saisie non enregistrée");
+      box.innerHTML = `<label>Saisie non enregistrée. Conservez ce texte avant de fermer.
+        <textarea readonly rows="4" aria-label="Texte à récupérer" style="width:100%;display:block;margin-top:6px"></textarea></label>
+        <div class="c-foot"><button type="button" class="btn q">Copier</button>
+        <button type="button" class="btn primary">J’ai récupéré le texte</button></div>`;
+      recovery = box.querySelector("textarea") ;
+      const area = recovery;
+      const [copy, done] = box.querySelectorAll("button");
+      copy.onclick = async () => {
+        area.select();
+        try { await navigator.clipboard.writeText(area.value); toast("Texte copié"); }
+        catch { toast("Le presse-papiers est indisponible. Copiez le texte sélectionné.", true); }
+      };
+      done.onclick = () => {
+        box.remove();
+        recovery = null;
+        status(inflight ? SAVING : SAVED);
+      };
+      document.body.append(box);
+      status(SAVED);
+    }
+    recovery.value += (recovery.value ? "\n" : "") + text;
+    if (!autoCopy) {
+      recovery.focus();
+      recovery.select();
+      toast(why, true, 9000);
+      return;
+    }
     const shown = clip(oneLine(text), 120);
     const say = (copied         ) => toast(`${why} Ta saisie « ${shown} » ${copied ? "est copiée dans le presse-papiers : colle-la où il faut." : "n'a pas été enregistrée : recopie-la."}`, true, 9000);
     try {
@@ -4667,6 +4757,7 @@
               const moved = moveOp(op, base, fresh);
               applyModel(fresh, "keep", true);
               if (moved) { op = moved; continue; }
+              failures++;
               status("Le document a changé pendant ce geste : refais-le sur la version à jour.", true);
               return;
             }
@@ -4674,6 +4765,7 @@
           }
         }
       } catch (e     ) {
+        failures++;
         status(e.message || String(e), true);
         answer(false);
         try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
@@ -4947,7 +5039,7 @@
   function applyText(m       , x      )        {
     const p = m.paragraphs[x.idx];
     if (!p) return m;
-    const chs = new Map(m.changes.map((c) => [c.id, c]         ));
+    const chs = m.changes === changesOf ? changesBy : new Map(m.changes.map((c) => [c.id, c]         ));
     const own = (g     ) => g.rev === "ins" && (g.change === undefined ? !!g.ghost : chs.get(g.change)?.author === author);
     const look = dressed(inkAt(p, x.s, x.e), x.props, p.look);
     // Le passage contre lequel il se pose, choisi comme par la base : son
@@ -4966,13 +5058,14 @@
       if (!len) { out.push(g); continue; }
       const a = Math.max(0, Math.min(len, x.s - off));
       const b = Math.max(0, Math.min(len, x.e - off));
-      const chars = Array.from(g.text);
-      if (a > 0) out.push(a === len ? g : { ...g, text: chars.slice(0, a).join("") });
-      if (b > a && x.tracked && !own(g)) out.push({ ...g, text: chars.slice(a, b).join(""), rev: "del", gdel: true, ghost: undefined });
+      const chars = len === g.text.length ? null : Array.from(g.text);
+      const part = (i        , j        ) => chars ? chars.slice(i, j).join("") : g.text.slice(i, j);
+      if (a > 0) out.push(a === len ? g : { ...g, text: part(0, a) });
+      if (b > a && x.tracked && !own(g)) out.push({ ...g, text: part(a, b), rev: "del", gdel: true, ghost: undefined });
       // La frappe se pose après le passage effacé (la base écrit la
       // suppression puis l'ajout).
       if (!placed && (spot ? g === spot : off <= x.e && x.e <= off + len)) put();
-      if (b < len) out.push(b === 0 ? g : { ...g, text: chars.slice(b).join("") });
+      if (b < len) out.push(b === 0 ? g : { ...g, text: part(b, len) });
       off += len;
     }
     // Rien où s'accrocher : devant ce qui est barré, comme la base.
@@ -5058,14 +5151,22 @@
   const shown = ()        => (stages.length ? stages[stages.length - 1] : confirmed || model );
 
   /** Dessine un état local : seuls les paragraphes qui ont changé. */
-  function paint(next       ) {
+  function paint(next       , typing         ) {
     const prev = model ;
+    // applyText conserve la forme, les identifiants et le style de tous
+    // les paragraphes. Les tableaux, cadres et autres histoires suivent
+    // toujours la passe générale, comme les réponses du serveur.
+    const p = typing === undefined ? null : next.paragraphs[typing];
+    const local = typing !== undefined && p && !p.cell && !p.frame && !p.story &&
+      prev.changes === next.changes && prev.paragraphs.length === next.paragraphs.length &&
+      prev.paragraphs.every((q, i) => i === typing || q === next.paragraphs[i]);
     holdFor(prev, next);
     changeById();
     const bars = formatsBy;
     model = next;
     if (turning) carry(prev.paragraphs, next.paragraphs);
-    redraw(prev, bars);
+    if (local && typing !== undefined) repaint(typing);
+    else redraw(prev, bars);
     if (!linesFrame) restorePlace();
   }
 
@@ -5245,10 +5346,11 @@
 
   function pushPend(x      ) {
     if (peek) { refuse(); return; }
+    changedWord();
     if (!pend.length) { confirmed = model; stages = []; }
     pend.push(x);
     stages.push(applyPend(stages.length ? stages[stages.length - 1] : confirmed , x));
-    paint(shown());
+    paint(shown(), x.k === "text" ? x.idx : undefined);
   }
 
   /** Remplace [a, b) du paragraphe `idx` (positions affichées) par `t`, à
@@ -5261,6 +5363,7 @@
     // Un texte tapé avec sa mise en forme ne la donne qu'à ce qui le prolonge.
     const alike = !props && (!last?.props || !t || (a === b ? a > last.s : a >= last.s && a < last.s + cp(last.w)));
     if (!seal && alike && last && last.k === "text" && !last.sent && !last.seal && last.idx === idx && last.tracked === tracked && a <= last.s + cp(last.w) && b >= last.s) {
+      changedWord();
       const w = Array.from(last.w);
       const left = w.slice(0, Math.max(0, Math.min(w.length, a - last.s))).join("");
       const right = w.slice(Math.max(0, Math.min(w.length, b - last.s))).join("");
@@ -5278,7 +5381,7 @@
       }
       const next = shown();
       if (!pend.length) confirmed = null;
-      paint(next);
+      paint(next, idx);
     } else {
       if (a === b && !t) return;
       pushPend({ k: "text", idx, s: a, e: b, w: t, expect: model .paragraphs[idx].text, tracked, seal, props });
@@ -5504,6 +5607,7 @@
    *  l'écran revient à l'état du serveur, et la frappe qui n'a pas pu être
    *  posée est rendue à l'utilisateur, jamais perdue en silence. */
   async function fail(e     ) {
+    failures++;
     const lost = pend.filter((y) => y.k === "text" && y.w && !y.gone).map((y) => y.w);
     const truth = confirmed;
     pend = [];
@@ -5604,6 +5708,13 @@
   function flushOnExit() {
     clearTimeout(idleTimer);
     if (!model) return;
+    // Un lot dépend de la position et de la révision du précédent.
+    // Une sortie gérée par l’hôte attend déjà la file. En dernier recours,
+    // la laisser se vider dans l’ordre tant que la page est encore là.
+    if (inflight || structBusy || composing || backlog.length) {
+      void ship().then(flushSession);
+      return;
+    }
     const ops       = [];
     pend.forEach((x, k) => {
       if (x.flying || x.gone) return;
@@ -5617,11 +5728,9 @@
     if (pushed) ops.push({ op: "wrap_image", paragraph: ref(pushed.at()), index: pushed.index, x: pushed.x, y: pushed.y });
     if (!ops.length) return;
     const op = ops.length === 1 ? ops[0] : { op: "batch", ops };
-    // Une retouche est encore en vol : sa révision n'est pas connue ici, on
-    // laisse alors le serveur appliquer à la suite sans contrôle.
-    const body = JSON.stringify({ path: PATH, revision: inflight ? undefined : (pend.length ? confirmed  : real()).revision, author, tracked, op });
+    const body = JSON.stringify({ path: PATH, revision: (pend.length ? confirmed  : real()).revision, author, tracked, op });
     try {
-      void fetch("/docx/op", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: body.length < 60000 }).catch(() => undefined);
+      void fetch("/docx/op", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: new TextEncoder().encode(body).byteLength < 60000 }).catch(() => undefined);
     } catch { /* page déjà déchargée */ }
   }
 
@@ -5710,6 +5819,7 @@
   function structural(fn                     ) {
     if (peek) { refuse(); return; }
     if (waits(() => structural(fn))) return;
+    changedWord();
     structBusy = true;
     if (turning) landing = readSel(); else stay();
     (async () => {
@@ -5778,7 +5888,8 @@
    *  comme Word, ce que deviennent les paragraphes et les tableaux traversés. */
   async function replaceSel(sel     , text        , paragraphs            ) {
     const { a, b } = wholeSel(sel);
-    await sendOp({ op: "delete_range", paragraph: ref(a.idx), start: a.off, to: ref(b.idx), end: b.off, with: text.replace(/\r\n?/g, "\n"), ...(paragraphs ? { paragraphs } : {}) }, landed);
+    const ok = await sendOp({ op: "delete_range", paragraph: ref(a.idx), start: a.off, to: ref(b.idx), end: b.off, with: text.replace(/\r\n?/g, "\n"), ...(paragraphs ? { paragraphs } : {}) }, landed);
+    if (!ok) rescue([text || plainRuns(paragraphs || [])], "Le remplacement n’a pas été enregistré.", false);
   }
   /** Efface la sélection ; dans un seul paragraphe, à l'écran tout de suite. */
   function eraseSel(sel     ) {
@@ -6132,6 +6243,7 @@
     clearFor();
     const pos = readSel()?.a, waiting = structBusy || backlog.length > 0, at = waiting ? whence() : (stay(), null);
     composing = pos ? { ...pos, text: "", slot: backlog.length, at } : null;
+    if (composing) changedWord();
     const p = pos && byRank[pos.idx];
     if (!p) return;
     // Ses lignes bougent pendant qu'on compose, sa coupure non : rien n'y est masqué.
@@ -6404,11 +6516,12 @@
     if (!bare && pasteRef(html)) return true;
     let paras = html ? runsFromHtml(html) : [];
     if (!bare && !rich(paras)) paras = text ? runsFromText(text) : paras;
-    const plain = !bare && rich(paras) ? null : text || paras.map((p) => p.map((r) => r.text ?? r.latex).join("")).join("\n");
+    const plain = !bare && rich(paras) ? null : text || plainRuns(paras);
     if (plain === "") return false;
     putRuns(paras, plain);
     return true;
   }
+  const plainRuns = (paras           ) => paras.map((p) => p.map((r) => r.text ?? r.latex).join("")).join("\n");
   /** Pose un collage à la place de la sélection : `plain`, ou `paras` s'il a sa mise en forme. */
   function putRuns(paras           , plain               ) {
     if (waits(() => putRuns(paras, plain))) return;
@@ -6417,7 +6530,9 @@
     if (plain) { structural(() => replaceSel(sel, plain)); return; }
     structural(async () => {
       if (!collapsed(sel)) await replaceSel(sel, "", paras);
-      else await sendOp({ op: "insert_runs", paragraph: ref(sel.a.idx), at: sel.a.off, paragraphs: paras }, landed);
+      else if (!await sendOp({ op: "insert_runs", paragraph: ref(sel.a.idx), at: sel.a.off, paragraphs: paras }, landed)) {
+        rescue([plainRuns(paras)], "Le collage n’a pas été enregistré.", false);
+      }
     });
   }
   /** La sélection en HTML : italiques, exposants… et équations en MathML
@@ -6428,18 +6543,24 @@
     }
     return esc(display ? `\\[${latex}\\]` : `\\(${latex}\\)`);
   }
+  /** Les bornes de la sélection comptent les points de code. On peut
+   *  découper le texte directement tant qu'il ne contient pas de paire UTF-16. */
+  const selectionChars = (text        ) => surrogatePair.test(text) ? Array.from(text) : text;
+  const selectionSlice = (chars                   , start        , end        ) =>
+    typeof chars === "string" ? chars.slice(start, end) : chars.slice(start, end).join("");
   /** Le passage [s0, e0) d'un paragraphe en HTML. */
   function paraHtml(idx        , s0 = 0, e0 = Infinity)         {
     let off = 0;
     let html = "";
     for (const g of virtualSegments(idx)) {
       if (g.rev === "del" || g.rev === "moveFrom") continue;
-      const chars = Array.from(g.text);
+      if (off >= e0) break;
+      const chars = selectionChars(g.text);
       const s = Math.max(s0, off), e = Math.min(e0, off + chars.length);
       if (e > s) {
         if (g.latex !== undefined) html += eqHtml(g.latex, !!g.display);
         else {
-          let t = esc(chars.slice(s - off, e - off).join(""));
+          let t = esc(selectionSlice(chars, s - off, e - off));
           if (g.sub) t = `<sub>${t}</sub>`;
           if (g.sup) t = `<sup>${t}</sup>`;
           if (g.strike) t = `<s>${t}</s>`;
@@ -6464,7 +6585,10 @@
   paper.addEventListener("drop", (e) => e.preventDefault());
 
   const selectionText = (sel     )         => TableUi.text(sel)
-    ?? [...spansOf(sel)].map((x) => Array.from(virtualText(x.idx)).slice(x.s, x.e).join("")).join("\n");
+    ?? [...spansOf(sel)].map(({ idx, s, e }) => {
+      const text = virtualText(idx);
+      return !s && e >= text.length ? text : selectionSlice(selectionChars(text), s, e);
+    }).join("\n");
 
   async function undo(redo         ) {
     Toc.forget();
@@ -7971,7 +8095,7 @@
       { label: "Note de bas de page", icon: ic("footnote", 14), disabled: off || note, run: insertNote },
       { label: "", sep: true },
       { label: "Citation Zotero…", icon: ic("quote", 14), key: "⇧⌘C", disabled: off, run: () => openCite(null) },
-      { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: () => void insertBibliography() },
+      { label: "Bibliographie Zotero", icon: ic("books", 14), disabled: off, run: insertBibliography },
       { label: "Table des matières", icon: ic("toc", 14), disabled: off || note || cell, run: () => insertToc("contents") },
       { label: "Liste des figures", disabled: off || note || cell, run: () => insertToc("figure") },
       { label: "Liste des tableaux", disabled: off || note || cell, run: () => insertToc("table") },
@@ -8535,7 +8659,7 @@
   const when = (d         ) => { const x = d ? new Date(d) : null; return x && !isNaN(+x) ? x : null; };
   const dateFr = (d         ) => { const x = when(d); return x ? `${x.getUTCDate()} ${MONTHS[x.getUTCMonth()]}` : ""; };
   const timeFr = (d         ) => { const x = when(d); return x ? `${x.getUTCHours()} h ${String(x.getUTCMinutes()).padStart(2, "0")}` : ""; };
-  const nf = (n        ) => n.toLocaleString("fr-CA");
+  const nf = new Intl.NumberFormat("fr-CA").format;
   const pl = (n        , one        , many        ) => `${nf(n)} ${n > 1 ? many : one}`;
   const oneLine = (s        ) => s.replace(/\s+/g, " ").trim();
   const clip = (s        , n = 140) => (cp(s) > n ? Array.from(s).slice(0, n).join("") + "…" : s);
@@ -9067,10 +9191,10 @@
 
   /** Rectangle du passage d'une fiche ; le paragraphe sert de repli quand le
    *  passage est masqué (Lecture, Original). */
-  function anchorRect(it          , line = false)                 {
+  function anchorRect(it          , line = false, paperRect          )                 {
     const a = anchorOf(it);
     if (!a) return null;
-    if (!awake(a)) return farRect(a, line);
+    if (!awake(a)) return farRect(a, line, paperRect);
     if (!line) { const q = a.getClientRects()[0]; if (q) return q; }
     const p = line ? a : (a.closest(".d-p")                      );
     if (!p) return null;
@@ -9150,17 +9274,17 @@
   const headAt = (it          ) => (it.key === focusKey ? 22 : 18);
   /** Hauteur en face de laquelle une fiche veut être, `base` étant le haut de
    *  la marge ; rien si son passage n'est pas dans la page. */
-  function wantedY(it          , base        , dr              )                {
+  function wantedY(it          , base        , dr              , paperRect         )                {
     if (it.kind === "draft" && dr) {
       const q = dr.getClientRects()[0] || dr.getBoundingClientRect();
       return q.top + q.height / 2 - base - 22;
     }
     if (it.kind !== "chip") {
-      const q = anchorRect(it);
+      const q = anchorRect(it, false, paperRect);
       return q && q.top + Math.min(q.height, 24) / 2 - base - headAt(it);
     }
     // Rangée centrée sur la première ligne du paragraphe.
-    const r = anchorRect(it, true);
+    const r = anchorRect(it, true, paperRect);
     if (!r) return null;
     if (model .page) {
       const { due, ink } = lineOf(it.anchor );
@@ -9253,7 +9377,9 @@
     const base = cardsEl.getBoundingClientRect().top;
     const dr = draft ? draftRange() : null;
     if (!stack.length) landCards(Array.from(cards.values()));
-    stack = lane.filter(laneShown).map((it) => ({ it, y: wantedY(it, base, dr) ?? LAST, h: cards.get(it.key)?.offsetHeight || likelyH(it), pos: 0 }));
+    // Les fiches hors champ partagent le même repère pendant toute cette lecture.
+    const paperRect = paper.getBoundingClientRect();
+    stack = lane.filter(laneShown).map((it) => ({ it, y: wantedY(it, base, dr, paperRect) ?? LAST, h: cards.get(it.key)?.offsetHeight || likelyH(it), pos: 0 }));
     stack.sort((a, c) => a.y - c.y || (a.it.kind === "chip" ? -1 : 1) - (c.it.kind === "chip" ? -1 : 1));
     const k = settleCards();
     // Trait de rappel entre le passage et la fiche active.
@@ -10088,7 +10214,17 @@
   document.documentElement.addEventListener("pointerleave", () => light(""));
   cardsEl.addEventListener("input", (e) => {
     const ta = e.target               ;
-    if (ta.classList.contains("c-input")) fitInput(ta                       );
+    if (!(ta instanceof HTMLTextAreaElement) || !ta.classList.contains("c-input")) return;
+    const key = ta.closest             (".it")?.dataset.key;
+    if (ta.classList.contains("c-edit")) {
+      if (editing) editing.text = ta.value;
+    } else if (key && key !== "draft") {
+      if (ta.value) replyDrafts.set(key, ta.value);
+      else replyDrafts.delete(key);
+    }
+    recoveredComments = "";
+    changedWord();
+    fitInput(ta);
   });
   cardsEl.addEventListener("keydown", (e) => {
     const ta = e.target               ;
@@ -10152,6 +10288,20 @@
     if (!HL) return;
     const r = draft && figOf([draft]) ? null : draftRange();
     if (r) highlights().set("docx-draft", makeHighlight([r])); else highlights().delete("docx-draft");
+  }
+  // Ces champs n’ont pas encore été envoyés à Word. Fermer le panneau
+  // ne doit ni les publier à l’insu de l’auteur, ni les perdre.
+  let recoveredComments = "";
+  function unsentComments()         {
+    const current = peek?.note ?? cards.get("draft")?.querySelector("textarea")?.value;
+    const texts           = [];
+    if (current?.trim()) texts.push(current);
+    if (editing && editing.text.trim() && editing.text.trim() !== commentMap.get(editing.id)?.text.trim()) texts.push(editing.text);
+    for (const [key, text] of replyDrafts) {
+      if (text.trim() && agentDrafts[key.slice(1)]?.text !== text) texts.push(text);
+    }
+    const all = texts.join("\n\n");
+    return all === recoveredComments ? "" : all;
   }
   function cancelDraft() {
     const held = heldCard() === "draft";
@@ -10720,6 +10870,7 @@
   function figPush(dx        , dy        ) {
     const r = figRoom();
     if (!fig || !r) return;
+    changedWord();
     pushed ||= { at: track(fig.idx), index: fig.index, timer: 0 };
     if (dx) pushed.x = Math.max(0, Math.min(r.wide - r.w, r.x + dx));
     if (dy) pushed.y = r.y + Math.max(-r.up, Math.min(r.down, dy));
@@ -11164,7 +11315,12 @@
     draw: drawOpen,
     unnumbered: noTag,
     html: (latex, display) => (katexLib ? katexLib.renderToString(latex, { displayMode: display, throwOnError: false, output: "html", strict: "ignore" }) : esc(latex)),
-    resized: () => { const at = eqSpot(); if (at) scheduleLines(at.a.idx); },
+    resized: () => {
+      const eq = Equation.now();
+      if (eq && !eq.same && eq.latex && !wordDirty) changedWord();
+      const at = eqSpot();
+      if (at) scheduleLines(at.a.idx);
+    },
     menu: (at, items, width) => showMenu(at, items, false, width),
     opened: () => openMenu,
     shut: () => closeMenu(),
@@ -11359,13 +11515,25 @@
   const detIn = { locator: $("citeLoc")                    , prefix: $("citePre")                    , suffix: $("citeSuf")                     };
   const citeNoAuth = $("citeNoAuth")                    ;
   const citeHint = $("citeHint");
-  let citeAt                                                                              = null;
+  let citeAt                                                                                              = null;
   let picks         = [];
   let pickOn = -1;
   let found          = [];
   let foundHl = 0;
   let citeInfo                  = null;
   let citeSeq = 0;
+  let citeRequest                             ;
+  function invalidateSearch() {
+    citeSeq++;
+    citeRequest?.abort();
+    citeRequest = undefined;
+    if (citeTimer) clearTimeout(citeTimer);
+    citeTimer = 0;
+    citePending = null;
+    foundFor = null;
+    found = [];
+    citeList.replaceChildren();
+  }
   let citeTimer = 0;
   /** Étiquette d'une notice : premier auteur, « et al. » au-delà de deux. */
   function zLabel(it       )         {
@@ -11374,8 +11542,10 @@
     return `${who}, ${it.year || "s. d."}`;
   }
   const styleName = (id        ) => citeInfo?.styles.find((x) => x.id === id)?.title || id.replace(/^.*\//, "").replace(/-/g, " ").toUpperCase();
-  async function loadCiteInfo()                           {
-    try { citeInfo = await api(`/docx/cite?path=${enc(PATH)}`); } catch { citeInfo = null; }
+  async function loadCiteInfo(owner                )                           {
+    const info                  = await api(`/docx/cite?path=${enc(PATH)}`).catch(() => null);
+    if (owner && owner !== citeAt) return null;
+    citeInfo = info?.style?.id && Array.isArray(info.citations) && Array.isArray(info.styles) ? info : null;
     const span = citeStyleBtn.firstElementChild               ;
     span.textContent = citeInfo ? styleName(citeInfo.style.id) : "Style";
     return citeInfo;
@@ -11396,8 +11566,10 @@
     citeQ.placeholder = picks.length ? "Ajouter…" : "Chercher dans Zotero : auteur, année, titre";
     const editing = !!citeAt?.citation;
     citeOk.textContent = editing ? "Mettre à jour" : "Insérer";
-    citeOk.disabled = !picks.length && !editing;
+    citeQ.readOnly = !citeAt?.ready;
+    citeOk.disabled = !citeAt?.ready || !picks.length;
     citeDel.hidden = !editing;
+    citeDel.disabled = citeStyleBtn.disabled = !citeAt?.ready;
     // En modification, « Retirer » prend la place de l'indication clavier.
     citeHint.hidden = editing;
   }
@@ -11457,27 +11629,32 @@
   /** Requête à laquelle répond la liste affichée. */
   let foundFor                = null;
   /** Ajout en attente de sa recherche : ⌘↵ l'attend avant d'insérer. */
-  let citePending                       = null;
+  let citePending                          = null;
   async function search() {
-    if (citeTimer) clearTimeout(citeTimer);
-    citeTimer = 0;
-    const seq = ++citeSeq;
+    if (!citeAt?.ready) return false;
+    invalidateSearch();
+    const seq = citeSeq;
+    citeRequest = new AbortController();
     const q = citeQ.value.trim();
     let items          = [];
     try {
-      const x = await fetch(`/zotero-items?q=${enc(q)}`);
+      const exclude = picks.map(p => p.key).join(",");
+      const x = await fetch(`/zotero-items?q=${enc(q)}&compact=1&exclude=${enc(exclude)}`, { signal: citeRequest.signal });
+      if (seq !== citeSeq || !citeAt) return false;
       // Zotero absent ou en erreur : liste vide, la palette le dit.
       items = x.ok ? (((await x.json()).items || [])           ) : [];
     } catch { items = []; }
-    if (seq !== citeSeq || !citeAt) return;
+    if (seq !== citeSeq || !citeAt) return false;
     foundFor = q;
     found = items.filter((it) => !picks.some((p) => p.key === it.key)).slice(0, 8);
     foundHl = 0;
     renderFound();
     placeCite();
+    return true;
   }
   function addPick(it       ) {
     if (!picks.some((p) => p.key === it.key)) picks.push({ key: it.key, label: zLabel(it) });
+    if (citePop.inert) return; // La validation en cours reprend les références.
     citeQ.value = "";
     pickOn = -1;
     renderPills();
@@ -11515,7 +11692,7 @@
   }
   /** Ouvre la palette : au curseur (`el` absent) ou sur une citation. */
   async function openCite(el                    ) {
-    if (!model || locked()) return;
+    if (!model || locked() || citePop.inert) return;
     closeMenu();
     hideBubble();
     let at                                      = null;
@@ -11536,7 +11713,8 @@
       rect = caretBox();
     }
     if (!at || !rect) return;
-    citeAt = { idx: at.idx, off: at.off, citation, rect };
+    invalidateSearch();
+    const target = citeAt = { idx: at.idx, off: at.off, citation, rect, ready: !citation };
     picks = [];
     pickOn = -1;
     citeQ.value = "";
@@ -11546,18 +11724,32 @@
     citePop.classList.add("show");
     placeCite();
     citeQ.focus();
-    const info = await loadCiteInfo();
-    if (citation && info && citeAt?.citation === citation) {
-      const c = info.citations.find((x) => x.citation === citation);
-      if (c) picks = c.items.map((it, k) => ({ ...it, label: c.labels[k] || it.key }));
-      renderPills();
+    if (!citation) {
+      void loadCiteInfo(target);
+      void search();
+      return;
     }
+    // Une liste provisoirement vide ne vaut jamais demande de suppression.
+    // Même une réouverture de la même citation est une nouvelle palette.
+    citeList.textContent = "Lecture des références…";
+    const info = await loadCiteInfo(target);
+    if (target !== citeAt) return;
+    const c = info?.citations.find((x) => x?.citation === citation);
+    if (!Array.isArray(c?.items) || !c.items.length || !c.items.every((it) => typeof it?.key === "string" && it.key)) {
+      citeList.textContent = "Références indisponibles. Ferme puis rouvre la citation pour réessayer.";
+      return;
+    }
+    picks = c.items.map((it, k) => ({ ...it, label: c.labels?.[k] || it.key }));
+    target.ready = true;
+    renderPills();
     void search();
   }
   function closeCite(back         ) {
+    invalidateSearch();
     const t = citeAt;
     if (!t) return;
     citeAt = null;
+    citePop.inert = false;
     citePop.classList.remove("show");
     for (const o of Array.from(paper.querySelectorAll(".chip.cite.on"))) o.classList.remove("on");
     if (back) { paper.focus({ preventScroll: true }); setCaret({ idx: t.idx, off: t.off }); }
@@ -11565,15 +11757,38 @@
   const pickOps = () => picks.map(({ label: _l, ...rest }) => rest);
   function submitCite(remove = false) {
     const t = citeAt;
-    if (!t || !model) return;
-    if (!remove && !picks.length) { if (t.citation) remove = true; else return; }
-    const items = remove ? [] : pickOps();
-    // La page a le clavier avant le geste : la suite s'écrira après la citation.
-    closeCite(true);
+    if (!t?.ready || !model || citePop.inert) return;
+    const pending = remove ? null : citePending;
+    if (remove ? !t.citation : !pending && !picks.length) return;
+    // Entrée puis ⌘Entrée avant le retour de Zotero : la page reprend
+    // aussitôt le clavier. Échap peut encore annuler cette validation.
+    let items = remove ? [] : pickOps();
+    if (pending) {
+      citePop.inert = true;
+      citeList.textContent = "Recherche en cours… Échap pour annuler.";
+      backToText({ a: t, b: t });
+    } else closeCite(true);
     structural(async () => {
-      if (t.citation) {
-        await sendOp({ op: "edit_citation", citation: t.citation, items }      , () => ({ a: { idx: t.idx, off: t.off }, b: { idx: t.idx, off: t.off } }));
-        status(remove ? "Citation retirée" : "Citation mise à jour");
+      if (pending) {
+        const added = await pending;
+        if (citeAt !== t) return;
+        if (!added) {
+          failures++;
+          citePop.inert = false;
+          if (observe() || backlog.length) closeCite(false);
+          else citeQ.focus();
+          status("Référence introuvable. La citation reste inchangée.", true);
+          return;
+        }
+        items = pickOps();
+        closeCite(false);
+      }
+      const citation = t.citation;
+      if (citation) {
+        const ok = await sendOp({ op: "edit_citation", citation, items }      , (m) => remove
+          ? { a: { idx: t.idx, off: t.off }, b: { idx: t.idx, off: t.off } }
+          : afterCite(m, t.idx, citation));
+        if (ok) status(remove ? "Citation retirée" : "Citation mise à jour");
         return;
       }
       if (await poseCite(t, items)) status("Citation Zotero insérée");
@@ -11600,15 +11815,20 @@
       return { a: { idx: at.idx, off: end }, b: { idx: at.idx, off: end } };
     });
   }
-  async function insertBibliography() {
+  function insertBibliography() {
     const sel = readSel();
     if (!sel || !model) return;
-    const info = citeInfo || await loadCiteInfo();
-    if (info && !info.citations.length) { status("Aucune citation Zotero dans le document : la bibliographie viendrait vide.", true); }
-    const at = sel.b;
+    const was = model.paragraphs;
     structural(async () => {
-      const ok = await sendOp({ op: "insert_bibliography", after: ref(at.idx) }      , () => null);
-      if (ok) status("Bibliographie Zotero posée (hors suivi : Zotero la refait)");
+      // Le moteur compte les entrées au moment de l'insertion. Une lecture
+      // préalable laisserait passer une fermeture ou une annulation.
+      const at = selFrom(was, model .paragraphs, sel).b;
+      let empty = false;
+      const ok = await sendOp({ op: "insert_bibliography", after: ref(at.idx) }      , (_m, result) => {
+        empty = result?.entries === 0;
+        return null;
+      });
+      if (ok) status(empty ? "Bibliographie vide. Ajoute une citation Zotero puis actualise-la." : "Bibliographie Zotero posée (hors suivi : Zotero la refait)", empty);
     });
   }
   // ---- citer depuis la Bibliothèque de l'app ----
@@ -11631,8 +11851,13 @@
     return end < 0 ? null : { a: { idx, off: end }, b: { idx, off: end } };
   }
   /** L'onglet peut être derrière la Bibliothèque : une page sans taille ne se met pas en pages. */
-  const whenShown = () => new Promise      ((done) => {
-    const watch = new ResizeObserver(() => { if (scroller.clientHeight) { watch.disconnect(); requestAnimationFrame(() => done()); } });
+  const whenShown = (limit = 0) => new Promise      ((done) => {
+    let frame = 0, timer = 0;
+    const finish = () => { watch.disconnect(); clearTimeout(timer); cancelAnimationFrame(frame); done(); };
+    const watch = new ResizeObserver(() => { if (scroller.clientHeight) { watch.disconnect(); frame = requestAnimationFrame(finish); } });
+    // Si l'onglet est resté caché, le geste accepté doit quand même partir
+    // avant sa fermeture. Seul le renvoi visuel attend sans limite.
+    if (limit) timer = window.setTimeout(finish, limit);
     watch.observe(scroller);
   });
   function flashCite(chip                ) {
@@ -11641,22 +11866,36 @@
     chip.classList.add("on");
     setTimeout(() => chip.classList.remove("on"), 2000);
   }
-  async function citeHere(at     , keys          ) {
-    await whenShown();
-    const near = citeAround(at);
-    const there = near ? (await loadCiteInfo())?.citations.find((c) => c.citation === near.id) : null;
-    const known = there?.items || [];
-    const items = keys.filter((key) => !known.some((it) => it.key === key.split("/").pop())).map((key) => ({ key }));
-    const after = near?.at || at;
-    backToText({ a: after, b: after });
+  function citeHere(at     , keys          ) {
+    // L'accusé à la Bibliothèque active l'onglet. Dès ce moment, la fermeture
+    // et les gestes suivants doivent attendre la citation, lecture comprise.
+    const was = model .paragraphs;
     structural(async () => {
+      await whenShown(1000);
+      const pos = selFrom(was, model .paragraphs, { a: at, b: at }).a;
+      const near = citeAround(pos);
+      const after = near?.at || pos;
+      if (scroller.clientHeight && !observe() && !backlog.some((t) => t.at)) {
+        backToText({ a: after, b: after });
+        stay();
+      }
+      const there = near ? (await loadCiteInfo())?.citations.find((c) => c.citation === near.id) : null;
+      if (near && !there?.items?.length) {
+        failures++;
+        status("Références indisponibles. La citation reste inchangée.", true);
+        return;
+      }
+      const known = there?.items || [];
+      const items = keys.filter((key) => !known.some((it) => it.key === key.split("/").pop())).map((key) => ({ key }));
       const ok = !items.length || (near && there
-        ? await sendOp({ op: "edit_citation", citation: near.id, items: [...known, ...items] }      , (m) => afterCite(m, at.idx, near.id))
-        : await poseCite(at, items));
+        ? await sendOp({ op: "edit_citation", citation: near.id, items: [...known, ...items] }      , (m) => afterCite(m, pos.idx, near.id))
+        : await poseCite(pos, items));
       if (!ok) return;
-      const now = readSel();
-      const id = near?.id || (now && citeAround(now.a)?.id);
-      flashCite(id ? paper.querySelector(`.chip.cite[data-cite="${CSS.escape(id)}"]`) : null);
+      if (scroller.clientHeight && !observe() && !backlog.some((t) => t.at)) {
+        const now = readSel();
+        const id = near?.id || (now && citeAround(now.a)?.id);
+        flashCite(id ? paper.querySelector(`.chip.cite[data-cite="${CSS.escape(id)}"]`) : null);
+      }
       if (items.length) status("Citation Zotero insérée");
     });
   }
@@ -11666,7 +11905,7 @@
     if (d?.type === "atelier-cite" && Array.isArray(d.items)) {
       const sel = locked() ? null : heldSel();
       parent.postMessage({ type: "atelier-cite-done", nonce: LANE_NONCE, id: d.id, refused: sel ? undefined : "place" }, "*");
-      if (sel) void citeHere(sel.b, d.items);
+      if (sel) citeHere(sel.b, d.items);
     }
     // « Cité dans » : la première citation d'un article.
     if (d?.type === "atelier-cite-show" && d.citation) {
@@ -11715,8 +11954,13 @@
   }
   citeQ.addEventListener("input", () => {
     if (pickOn >= 0) selectPick(-1);
-    if (citeTimer) clearTimeout(citeTimer);
+    invalidateSearch();
     citeTimer = window.setTimeout(search, 150);
+  });
+  paper.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !citePop.inert) return;
+    e.preventDefault(); e.stopPropagation();
+    closeCite(false);
   });
   citePop.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -11724,7 +11968,12 @@
       if (pickOn >= 0) selectPick(-1); else closeCite(true);
       return;
     }
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void (citePending || Promise.resolve()).then(() => submitCite()); return; }
+    if (!citeAt?.ready) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      submitCite();
+      return;
+    }
     if (e.target === citeQ) {
       if (e.key === "ArrowDown" && found.length) { e.preventDefault(); foundHl = (foundHl + 1) % found.length; markHl(); }
       else if (e.key === "ArrowUp" && found.length) { e.preventDefault(); foundHl = (foundHl - 1 + found.length) % found.length; markHl(); }
@@ -11734,7 +11983,13 @@
         if (!citeQ.value.trim() && picks.length) submitCite();
         // Frappe plus rapide que la recherche : on attend la liste à jour.
         else if (foundFor !== citeQ.value.trim()) {
-          citePending = search().then(() => { if (found[foundHl]) addPick(found[foundHl]); }).finally(() => { citePending = null; });
+          const pending = search().then((current) => {
+            if (!current || !found[foundHl]) return false;
+            addPick(found[foundHl]);
+            return true;
+          });
+          citePending = pending;
+          void pending.finally(() => { if (citePending === pending) citePending = null; });
         }
         else if (found[foundHl]) addPick(found[foundHl]);
       } else if (e.key === "Backspace" && !citeQ.value && picks.length) {
@@ -11759,7 +12014,7 @@
   });
   document.addEventListener("mousedown", (e) => {
     const t = e.target               ;
-    if (citeAt && !t.closest("#citepal") && !t.closest(".menu") && !citeChip(t)) closeCite(false);
+    if (citeAt && !citePop.inert && !t.closest("#citepal") && !t.closest(".menu") && !citeChip(t)) closeCite(false);
   });
   // ⇧⌘C : citer au curseur, comme Ajouter/Modifier une citation de Zotero.
   document.addEventListener("keydown", (e) => {
@@ -11797,12 +12052,6 @@
     }
     return best;
   }
-  /** Section (titre de niveau 1) d'un paragraphe du corps. */
-  function sectionOf(idx        )         {
-    let s = "";
-    for (const h of heads) { if (h.idx > idx) break; if (h.lvl === 1) s = h.text; }
-    return s;
-  }
   function renderSide() {
     if (!model) return;
     const tops = model.comments.filter(isTop);
@@ -11829,17 +12078,26 @@
       if (text) heads.push({ idx, text, lvl: p.heading <= 1 ? 1 : 2, num: p.num?.label || "" });
     });
     if (document.body.classList.contains("no-side")) return;
-    const idxOf = new Map                ();
-    model.paragraphs.forEach((p, i) => { if (!idxOf.has(p.id)) idxOf.set(p.id, i); });
+    const idxOf = where().idx;
     const cIdx = (c         ) => (c.paragraph ? idxOf.get(c.paragraph) ?? 1e9 : 1e9);
     let html = "";
     if (tab === "plan") {
       const open = tops.filter((c) => !c.done).map(cIdx).sort((a, b) => a - b);
+      // Une passe sur les fils ouverts, dans l’ordre du document. Un fil
+      // compte pour le dernier titre et, s’il diffère, pour sa section.
+      const counts = heads.map(() => 0);
+      let title = -1, section = -1;
+      for (const idx of open) {
+        if (idx >= (model.body ?? 1e9)) break;
+        while (title + 1 < heads.length && heads[title + 1].idx <= idx) {
+          title++;
+          if (heads[title].lvl === 1) section = title;
+        }
+        if (title >= 0) counts[title]++;
+        if (section >= 0 && section !== title) counts[section]++;
+      }
       html = heads.length ? heads.map((h, k) => {
-        // Une section compte aussi ses sous-sections.
-        const nx = heads.findIndex((x, j) => j > k && x.lvl <= h.lvl);
-        const end = nx >= 0 ? heads[nx].idx : model .body ?? 1e9;
-        const n = open.filter((i) => i >= h.idx && i < end).length;
+        const n = counts[k];
         return `<button class="ol${h.lvl === 2 ? " l2" : ""}" data-i="${h.idx}">${h.num ? `<small>${esc(h.num)}</small>` : ""}<span>${esc(h.text)}</span>${n ? `<i>${nf(n)}</i>` : ""}</button>`;
       }).join("") : `<div class="more">Aucun titre dans ce document.</div>`;
     } else {
@@ -11858,11 +12116,21 @@
         html += `</div>`;
       }
       const items = ribbonFilter ? all.filter((it) => ribbons.get(it.ids[0]) === ribbonFilter) : all;
+      // Ne pas relire tous les fils et titres à chaque fiche. Leur ordre
+      // à l’écran peut différer de celui des paragraphes (en-têtes et pieds).
+      const repliesOf = new Map                ();
+      for (const r of model.comments) if (r.parent != null) repliesOf.set(r.parent, (repliesOf.get(r.parent) || 0) + 1);
+      const sections = heads.filter((h) => h.lvl === 1);
       for (const it of items) {
         const c = commentMap.get(it.ids[0]) ;
-        const s = it.idx < 1e9 ? sectionOf(it.idx) : "Hors du texte";
+        let lo = 0, hi = sections.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (sections[mid].idx <= it.idx) lo = mid + 1; else hi = mid;
+        }
+        const s = it.idx < 1e9 ? sections[lo - 1]?.text || "" : "Hors du texte";
         if (s !== sec) { sec = s; if (s) html += `<div class="sect">${esc(s)}</div>`; }
-        const replies = model.comments.filter((r) => r.parent === c.id).length;
+        const replies = repliesOf.get(c.id) || 0;
         html += `<button class="cl${c.done ? " done" : ""}${focusKey === it.key ? " on" : ""}" data-key="${it.key}">${c.done ? `<span class="ck">${ic("circleCheck", 14)}</span>` : avatar(c.author, true, c.initials)}<span class="x"><p>${esc(oneLine(c.text))}</p><small>${unread.has(c.id) ? `<i class="nl" aria-label="Pas encore lu"></i>` : ""}${dateFr(c.date)}${replies ? ` · ${pl(replies, "réponse", "réponses")}` : ""}${ribbons.has(c.id) ? `<i class="sgl" data-tab="${ribbons.get(c.id)}" role="img" aria-label="Ruban ${tabName(ribbons.get(c.id) ).toLowerCase()}"></i>` : ""}</small></span></button>`;
       }
       if (!items.length) html = `<div class="more">Aucun commentaire dans ce document.</div>`;
@@ -12128,10 +12396,14 @@
     if (locked()) return;
     const at = toComment();
     if (!at) { status("Choisis d'abord le passage à commenter."); return; }
+    const old = cardsEl.querySelector                     ('[data-key="draft"] textarea');
+    if (old?.value.trim()) {
+      focusCard("draft", true);
+      cards.get("draft")?.querySelector("textarea")?.focus();
+      status("Envoyez ou annulez le commentaire en cours avant d’en commencer un autre.", true);
+      return;
+    }
     draft = { ...at, was: model .paragraphs, quote: Array.from(virtualText(at.idx)).slice(at.s, at.e).join("") };
-    // Un nouveau brouillon part d'une zone vide.
-    const old = cardsEl.querySelector('[data-key="draft"] textarea')                              ;
-    if (old) old.value = "";
     leaveSel();
     hideSelbar();
     getSelection()?.removeAllRanges();
@@ -13970,6 +14242,7 @@
         const left         = r.result?.skipped?.length || 0;
         status(left ? `${note} ; ${pl(left, "laissé", "laissés")} : à traiter dans Word` : note);
       } catch (e     ) {
+        failures++;
         ids.forEach((id) => triDone.delete(id));
         if (e.status === 409) {
           try { applyModel(await api(`/docx/model?path=${enc(PATH)}`), "keep"); } catch { /* le message reste */ }
@@ -14202,6 +14475,7 @@
         });
         leavePeek("here");
       } catch (e     ) {
+        failures++;
         status(`Restauration impossible : ${e.message}`, true);
       } finally {
         saving(-1);
@@ -14297,27 +14571,75 @@
       if (Date.now() - since > ASK_TIMEOUT_MS) { asking.delete(id); renderCards(); status("Aucun brouillon reçu : voir la réponse dans le chat", true); }
     }
   }
+  // Une seule lecture en vol, même si le disque met plus de 1,5 s à
+  // répondre. Aucun réveil périodique dans un onglet masqué. Les écritures
+  // et les demandes de fermeture ont leur propre file et restent actives.
+  let pollTimer                    ;
+  let reading                         = null;
+  function schedulePoll(delay = POLL_MS) {
+    if (!model || document.hidden || reading || pollTimer !== undefined) return;
+    pollTimer = window.setTimeout(() => {
+      pollTimer = undefined;
+      void poll().finally(() => schedulePoll());
+    }, delay);
+  }
+  function pausePoll() {
+    clearTimeout(pollTimer);
+    pollTimer = undefined;
+    reading?.abort();
+    reading = null;
+  }
   async function poll() {
-    if (document.hidden || !model || pend.length || inflight || structBusy || stretch) return;
+    // Une équation en composition suit sa phrase lors de la relecture.
+    // Elle empêche la fermeture et l’acquittement du document, pas la
+    // réception d’une modification concurrente du reste de la page.
+    if (document.hidden || !model || reading || hasPendingOps() || stretch) return;
+    const read = new AbortController();
+    reading = read;
+    const timeout = window.setTimeout(() => read.abort(), 30_000);
     try {
-      const s = await api(`/docx/stat?path=${enc(PATH)}`);
-      if (!peek) pollCards(s);
-      // Le document, aussi quand une version est à sa place.
+      // Une retouche peut commencer et finir pendant la lecture. Même si
+      // la file est à nouveau vide, le document d’alors ne fait plus foi.
       const here = () => (peek ? peek.next ?? peek.live : model );
+      const turn = generation, seen = here(), warning = saveWarning;
+      const current = () => !read.signal.aborted && !document.hidden
+        && turn === generation && here() === seen && warning === saveWarning && !hasPendingOps();
+      const s = await api(`/docx/stat?path=${enc(PATH)}`, undefined, current, read.signal);
+      if (!current()) return;
+      if (!peek) pollCards(s);
+      if (typeof s.saveError === "string" && s.saveError && s.saveError !== saveWarning) {
+        // La séance peut échouer après la réponse à la frappe. Prévenir
+        // aussitôt, sans acquitter l’erreur à la place de l’utilisateur.
+        changedWord();
+        statWarning = true;
+        saveWarning = s.saveError;
+        status(SAVED);
+        toast(saveWarning, true, 9000);
+        return;
+      }
+      if (s.revision === seen.revision && s.pending === 0 && s.saveError === null) {
+        const changed = statWarning || !!journalRevision;
+        journalRevision = "";
+        if (statWarning) { statWarning = false; saveWarning = ""; }
+        if (changed) status(SAVED);
+        if (wordDirty && !hasWork() && !recovery && !saveWarning && !unsentComments()) setWordDirty(false);
+      }
       // La liste des versions suit ce qui est enregistré, pas chaque frappe.
       if (verOn && !(s.pending > 0)) versions.saved(typeof s.revision === "string" ? s.revision : here().revision);
       // En séance, le serveur donne sa révision : le fichier réécrit d'un
       // coup (nouvelle date) n'est pas un document changé.
       if ((typeof s.revision === "string" ? s.revision === here().revision : s.mtime === here().mtime) && s.openInWord === here().openInWord) return;
-      if (pend.length || inflight || structBusy) return;
-      const fresh        = await api(`/docx/model?path=${enc(PATH)}`);
-      // Un geste parti pendant la lecture : son retour fait foi, pas ce modèle.
-      if (pend.length || inflight || structBusy) return;
+      const fresh               = await api(`/docx/model?path=${enc(PATH)}`, undefined, current, read.signal);
+      if (!fresh || !current()) return;
       const now = here();
       if (fresh.revision === now.revision) { now.mtime = fresh.mtime; now.openInWord = fresh.openInWord; if (!peek) notice.classList.toggle("show", fresh.openInWord); return; }
       applyModel(fresh, "keep", true);
-      if (!peek) status("Document relu : modifié par l'agent ou par Word");
+      if (!peek && !saveWarning) status("Document relu : modifié par l'agent ou par Word");
     } catch { /* fichier momentanément remplacé : on réessaie */ }
+    finally {
+      clearTimeout(timeout);
+      if (reading === read) reading = null;
+    }
   }
 
   // ------------------------------------------------------------- départ
@@ -14361,7 +14683,7 @@
       if (Number.isInteger(goto) && goto >= 0) revealPara(goto);
       live?.schedule();
       status("Enregistré dans le .docx");
-      setInterval(poll, POLL_MS);
+      schedulePoll();
     } catch (e     ) {
       paper.innerHTML = `<div class="loading">Ce document ne s'ouvre pas ici : ${esc(e.message || String(e))}</div>`;
     }
@@ -14394,8 +14716,79 @@
     document.addEventListener("selectionchange", () => live.schedule());
   }
 
-  window.addEventListener("pagehide", () => { flushOnExit(); flushSession(); });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) { void ship().then(flushSession); } });
+  /** La fermeture de l’onglet et la sortie de l’app attendent cet accusé.
+   *  Une erreur de séance n’est acquittée que si elle a déjà été affichée. */
+  async function confirmSave()                                            {
+    // Un fichier que le panneau n’a jamais pu ouvrir n’a aucun geste à sauver.
+    if (!model && !wordDirty) return { ok: true };
+    const before = failures;
+    try {
+      await quiet();
+      if (recovery || failures !== before) return { ok: false };
+      const comments = unsentComments();
+      if (comments) {
+        // Une nouvelle saisie invalide cet acquittement. Jusqu’au clic
+        // explicite dans le panneau de récupération, il bloque toute sortie.
+        recoveredComments = comments;
+        rescue([comments], "Des commentaires restent à envoyer. Copiez-les avant de fermer ou revenez les terminer.", false);
+        return { ok: false };
+      }
+      const turn = generation;
+      const result = await api("/docx/flush", { path: PATH, ackError: ackError || undefined });
+      if (result?.ok !== true || result.pending !== 0) throw new Error("Des retouches attendent encore d’être enregistrées.");
+      if (turn !== generation || hasWork() || recovery || failures !== before) return { ok: false };
+      if ((journalRevision && !result.revision)
+        || (result.revision && model && result.revision !== (peek ? peek.next ?? peek.live : real()).revision)) {
+        const current = () => turn === generation && !hasWork();
+        const fresh = await api(`/docx/model?path=${enc(PATH)}`, undefined, current);
+        if (fresh && current()) applyModel(fresh, "keep", true);
+        throw new Error("Le document a changé. Vérifiez la nouvelle version avant de fermer.");
+      }
+      statWarning = false;
+      journalRevision = ackError = saveWarning = "";
+      setWordDirty(false);
+      status(SAVED);
+      watchFlush = true;
+      return { ok: true };
+    } catch (e     ) {
+      setWordDirty(true);
+      statWarning = false;
+      saveWarning = e.message || String(e);
+      if (e.status === 409) ackError = saveWarning;
+      status(SAVED);
+      toast(saveWarning, true, 9000);
+      return { ok: false, status: e.status };
+    }
+  }
+  const announceEditor = () => {
+    if (PATH && window.parent !== window) W.__atelierPost?.({ type: "atelier-editor-ready", path: PATH });
+  };
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || window.parent === window) return;
+    const { type, requestId } = event.data ?? {};
+    if (type === "atelier-query-editor") return announceEditor();
+    if (type !== "atelier-flush-draft" && type !== "atelier-save-document") return;
+    const answer = type === "atelier-flush-draft" ? "atelier-draft-flushed" : "atelier-document-saved";
+    void confirmSave().then((result) => W.__atelierPost?.({ type: answer, path: PATH, requestId, ...result }));
+  });
+  announceEditor();
+  window.addEventListener("beforeunload", (event) => {
+    if (window !== window.top || !(hasWork() || recovery || saveWarning || unsentComments())) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+  window.addEventListener("pagehide", (event) => {
+    pausePoll();
+    if (event.persisted) void ship().then(flushSession);
+    else { flushOnExit(); flushSession(); }
+  });
+  window.addEventListener("pageshow", (event) => { if (event.persisted) schedulePoll(0); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      pausePoll();
+      void ship().then(flushSession);
+    } else schedulePoll(0);
+  });
   window.addEventListener("blur", flushSession);
   boot();
 })();

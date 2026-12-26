@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { setLanguage } from "../../lib/i18n";
 import { LIBRARIES, reference } from "../../test/library";
 import { buildPlaces } from "./places";
-import { dayNamer, EXCERPTS, plainRows, planRows, searchRows, type Row } from "./rows";
+import { dayNamer, EXCERPTS, plainRows, planRows, searchIndex, searchRows, type Row } from "./rows";
 import type { Found } from "./types";
 
 beforeEach(() => setLanguage("fr"));
@@ -36,6 +36,27 @@ it("par étape : ce qui est lu, et ce qui vient ensuite", () => {
 
 describe("par recherche", () => {
   const scope = new Map([1, 2].map((id) => [id, reference(id)]));
+  it("une première lettre peut trouver 150 000 références sans saturer la pile", () => {
+    const item = reference(1);
+    const many = Array.from({ length: 150_000 }, (_, i) => ({ ...item, id: i + 1 }));
+    const { rows, count } = searchRows(many, null, searchIndex(many, null), true, false);
+    expect(count).toBe(many.length);
+    expect(rows).toHaveLength(count + 1);
+    expect(rows[count].key).toBe(String(count));
+  });
+
+  it("n'indexe que les articles cités par le serveur et présents dans le lieu", () => {
+    const available = [reference(1), reference(2), reference(3)];
+    const answer = found({
+      annotations: [{ id: 1, count: 1, hits: [{ ...hit, page: 1 }] }],
+      text: [1, 3, 4].map((id) => ({ id, count: 1, quote: "", ...hit })),
+    });
+    expect(searchIndex(available, null).size).toBe(0);
+    const index = searchIndex(available, answer);
+    expect([...index.keys()]).toEqual([1, 3]);
+    expect(index.get(1)).toBe(available[0]);
+    expect(searchRows([], answer, index, false, false).count).toBe(3);
+  });
   it("références, puis annotations, puis texte ; le même article garde une clé par groupe", () => {
     const { rows, count } = searchRows([scope.get(1)!], found({
       annotations: [{ id: 1, count: 1, hits: [{ ...hit, page: 2 }] }], annotationsTotal: 1, text: [{ id: 2, count: 1, quote: "glace", ...hit }], textTotal: 1,

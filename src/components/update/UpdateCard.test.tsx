@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => core);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import { UpdateCard } from "./UpdateCard";
-import { checkForUpdate, getUpdateState, resetUpdateStateForTests } from "../../lib/appUpdate";
+import { checkForUpdate, getUpdateState, installUpdate, resetUpdateStateForTests } from "../../lib/appUpdate";
 
 const INFO = { version: "2.5.0", currentVersion: "2.4.0" };
 
@@ -43,11 +43,15 @@ describe("carte de mise à jour", () => {
   it("montre la progression du téléchargement en Mo", async () => {
     core.invoke.mockResolvedValueOnce(INFO);
     await act(() => checkForUpdate());
-    core.invoke.mockImplementationOnce(() => new Promise(() => {}));
+    let finish!: () => void;
+    core.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     render(<UpdateCard />);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Mettre à jour|Update/ })); });
     expect(screen.getByRole("progressbar")).toBeInTheDocument();
     expect(getUpdateState().phase.kind).toBe("downloading");
+    const installation = installUpdate();
+    finish();
+    await act(() => installation);
   });
 
   it("échec : « Réessayer » et « Télécharger »", async () => {

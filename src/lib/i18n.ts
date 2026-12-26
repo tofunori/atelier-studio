@@ -1,5 +1,5 @@
 import { frenchSpaces } from "./frenchSpaces";
-import { onMac, shortcutLabel } from "./shortcutLabel";
+import { onMac, formatShortcut } from "./formatShortcut";
 
 export type LanguageSetting = "fr" | "en" | "system";
 type Lang = "fr" | "en";
@@ -33,7 +33,11 @@ const fr = {
   "unsaved.close-help": "Ce document a des modifications non enregistrées. Elles seront perdues si tu fermes l’onglet maintenant.",
   "unsaved.close-confirm": "Fermer sans enregistrer",
   "unsaved.quit-title": "Quitter Atelier ?",
-  "unsaved.quit-help": "Modifications non enregistrées : {names}. Leur brouillon est gardé et reviendra à la prochaine ouverture du fichier.",
+  "unsaved.quit-help": "Modifications non enregistrées pour {names}. La fermeture nécessite la confirmation des brouillons.",
+  "unsaved.draft-failed": "Brouillon non confirmé pour {name}. L’éditeur reste ouvert. Enregistre le document avant de réessayer.",
+  "unsaved.draft-too-large": "{name} est trop volumineux pour une sauvegarde de secours. Enregistre le document avant de réessayer.",
+  "sidebar.delete-confirm-failed": "Confirmation indisponible. Aucune conversation supprimée.",
+  "sidebar.rename": "Renommer la conversation",
   "unsaved.quit-confirm": "Quitter",
   "update.available-title": "Atelier {version} est disponible",
   "update.available-current": "Tu as la {version}.",
@@ -220,6 +224,7 @@ const fr = {
   "app.send-waiting": "Atelier n’est pas connecté. Ton message attend ici et partira tout seul au retour de la connexion.",
   "app.send-refused": "Ton message n’est pas parti, il est revenu dans le champ : {reason}",
   "app.offline-action": "Atelier n’est pas connecté : rien n’a été fait. Refais ce geste au retour de la connexion.",
+  "app.delete-unconfirmed": "Suppression non confirmée. Les messages restent en pause. Pour reprendre la file, envoie un nouveau message une fois le fil au repos.",
   "app.image-refused": "L’image n’a pas été ajoutée : {reason}",
   "app.image-too-large": "elle pèse {size} Mo, la limite est de {max} Mo.",
   "app.image-cut": "son enregistrement a été interrompu. Colle-la de nouveau.",
@@ -384,6 +389,9 @@ const fr = {
   "qa.open": "Question rapide",
   "qa.answered": "Réponse arrivée",
   "qa.recents": "Récents",
+  "qa.archive-conflict": "Une autre version de cet échange est déjà enregistrée. Copie ta réponse avant de fermer.",
+  "qa.archive-unavailable": "Impossible d’enregistrer cet échange dans les récents. Copie ta réponse avant de fermer.",
+  "qa.discard": "Fermer sans enregistrer",
   "qa.search-off": "Chercher dans le projet : désactivé. La réponse part de l’extrait seul.",
   "qa.search-on": "Chercher dans le projet : activé. Les fichiers du projet peuvent être ouverts.",
   "qa.no-recents": "Aucune question récente.",
@@ -2272,6 +2280,8 @@ const fr = {
   "memoire.error-empty": "Le souvenir est vide.",
   "memoire.error-too-long": "Le souvenir dépasse 2 000 caractères.",
   "memoire.error-unknown": "Ce souvenir n’existe plus.",
+  "memoire.error-conflict": "Ce souvenir a changé ailleurs ou a été effacé. L’opération a été refusée.",
+  "memoire.unconfirmed": "Enregistrement non confirmé. Vérifie la liste avant de réessayer. Ton brouillon reste disponible.",
   "memoire.all-projects": "Tous les projets",
   "memoire.origin-cs": "Claude Science",
   "memoire.origin-cs-project": "Claude Science · {projet}",
@@ -2303,6 +2313,13 @@ const fr = {
   "memoire.edited": "corrigé ici",
   "memoire.edit": "Modifier",
   "memoire.delete": "Effacer",
+  "memoire.delete-confirm": "Effacer ce souvenir ?",
+  "memoire.drafts": "Brouillons non enregistrés",
+  "memoire.resume": "Reprendre",
+  "memoire.new": "Nouveau souvenir",
+  "memoire.as-new": "En faire un nouveau souvenir",
+  "memoire.show-all": "Afficher tous les souvenirs et brouillons",
+  "memoire.draft-hint": "Ce brouillon reste disponible dans les réglages jusqu’à la fermeture de l’application.",
   "memoire.more": "Afficher la suite ({n} restants)",
   "memoire.text": "Souvenir",
   "memoire.text-placeholder": "Une phrase à retenir : décision, convention, fait sur les données…",
@@ -2351,7 +2368,11 @@ const en: Record<keyof typeof fr, string> = {
   "unsaved.close-help": "This document has unsaved changes. They will be lost if you close the tab now.",
   "unsaved.close-confirm": "Close without saving",
   "unsaved.quit-title": "Quit Atelier?",
-  "unsaved.quit-help": "Unsaved changes: {names}. Their draft is kept and comes back the next time the file is opened.",
+  "unsaved.quit-help": "Unsaved changes in {names}. Closing requires confirmation that drafts were saved.",
+  "unsaved.draft-failed": "Draft not confirmed for {name}. The editor stays open. Save the document before trying again.",
+  "unsaved.draft-too-large": "{name} is too large for a backup draft. Save the document before trying again.",
+  "sidebar.delete-confirm-failed": "Confirmation unavailable. No conversations were deleted.",
+  "sidebar.rename": "Rename conversation",
   "unsaved.quit-confirm": "Quit",
   "update.available-title": "Atelier {version} is available",
   "update.available-current": "You have {version}.",
@@ -2538,6 +2559,7 @@ const en: Record<keyof typeof fr, string> = {
   "app.send-waiting": "Atelier is not connected. Your message waits here and will leave on its own when the connection is back.",
   "app.send-refused": "Your message was not sent, it is back in the field: {reason}",
   "app.offline-action": "Atelier is not connected: nothing was done. Do it again when the connection is back.",
+  "app.delete-unconfirmed": "Deletion is unconfirmed. Pending messages are paused. Send a new message when the conversation is idle to resume the queue.",
   "app.image-refused": "The image was not added: {reason}",
   "app.image-too-large": "it is {size} MB, the limit is {max} MB.",
   "app.image-cut": "saving it was interrupted. Paste it again.",
@@ -2701,6 +2723,9 @@ const en: Record<keyof typeof fr, string> = {
   "qa.open": "Quick question",
   "qa.answered": "Answer ready",
   "qa.recents": "Recents",
+  "qa.archive-conflict": "Another version of this conversation is already saved. Copy your answer before closing.",
+  "qa.archive-unavailable": "Couldn’t save this conversation to Recents. Copy your answer before closing.",
+  "qa.discard": "Close without saving",
   "qa.search-off": "Search the project: off. The answer uses the excerpt only.",
   "qa.search-on": "Search the project: on. Project files may be opened.",
   "qa.no-recents": "No recent questions.",
@@ -4582,6 +4607,8 @@ const en: Record<keyof typeof fr, string> = {
   "memoire.error-empty": "The note is empty.",
   "memoire.error-too-long": "The note is longer than 2,000 characters.",
   "memoire.error-unknown": "This note no longer exists.",
+  "memoire.error-conflict": "This note was changed or deleted elsewhere. The operation was declined.",
+  "memoire.unconfirmed": "Save not confirmed. Check the list before trying again. Your draft is still available.",
   "memoire.all-projects": "All projects",
   "memoire.origin-cs": "Claude Science",
   "memoire.origin-cs-project": "Claude Science · {projet}",
@@ -4613,6 +4640,13 @@ const en: Record<keyof typeof fr, string> = {
   "memoire.edited": "edited here",
   "memoire.edit": "Edit",
   "memoire.delete": "Delete",
+  "memoire.delete-confirm": "Delete this note?",
+  "memoire.drafts": "Unsaved drafts",
+  "memoire.resume": "Resume",
+  "memoire.new": "New note",
+  "memoire.as-new": "Use as a new note",
+  "memoire.show-all": "Show all notes and drafts",
+  "memoire.draft-hint": "This draft stays available in settings until you quit the app.",
   "memoire.more": "Show more ({n} left)",
   "memoire.text": "Note",
   "memoire.text-placeholder": "One sentence to remember: a decision, a convention, a fact about the data…",
@@ -4708,7 +4742,7 @@ const MACHINE: Record<Lang, Record<string, readonly [mac: string, elsewhere: str
 export function machineText(text: string): string {
   if (!text.includes("{@")) return text;
   return text.replace(/\{@([^}]+)\}/g, (_, word: string) =>
-    MACHINE[currentLanguage][word]?.[onMac() ? 0 : 1] ?? shortcutLabel(word));
+    MACHINE[currentLanguage][word]?.[onMac() ? 0 : 1] ?? formatShortcut(word, onMac(), t("shortcut.shift")));
 }
 
 /** Un texte français prend ses espaces insécables à sa première lecture. */

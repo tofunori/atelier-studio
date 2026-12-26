@@ -51,6 +51,7 @@ pub async fn get_versions(State(state): State<AppState>, Query(query): Query<Ver
     #[derive(Serialize)]
     struct Reply {
         ok: bool,
+        recovered: bool,
         #[serde(flatten)]
         journal: Journal,
     }
@@ -59,8 +60,10 @@ pub async fn get_versions(State(state): State<AppState>, Query(query): Query<Ver
     };
     let files = journal_files(&state.root, &path);
     let read = tokio::task::spawn_blocking(move || {
-        let journal = files.read(&path.to_string_lossy());
-        json_reply(StatusCode::OK, &Reply { ok: true, journal })
+        match files.read_checked(&path.to_string_lossy()) {
+            Ok((journal, recovered)) => json_reply(StatusCode::OK, &Reply { ok: true, recovered, journal }),
+            Err(error) => refusal(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        }
     });
     read.await
         .unwrap_or_else(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))

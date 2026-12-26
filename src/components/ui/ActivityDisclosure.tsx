@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Tick, ToolGlyph, ToolStateGlyph, type ActivityIcon } from "../chat/toolPresentation";
+import { claimActivityMotion } from "../chat/activityMotion";
+import { Tick, ToolGlyph, ToolStateGlyph, type ActivityIcon } from "../chat/toolGlyphs";
 import { cx } from "./internal";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../shadcn/collapsible";
 
@@ -48,7 +49,7 @@ export function ActivityDisclosure({ open, onToggle, label, labelClass, meta, ic
     >
       <CollapsibleTrigger render={<button type="button" className={cx("ui-activity-trigger", Boolean(head) && "has-icon")} />}>
         {head && <span className="ui-activity-icon" data-activity-icon={icon?.cat} title={stopped ? hint : undefined}>{head}</span>}
-        <span className={cx("ui-activity-label", sweeping && "is-shimmering", labelClass)}>{label}</span>
+        <span ref={sweeping ? claimActivityMotion : undefined} className={cx("ui-activity-label", sweeping && "is-shimmering", labelClass)}>{label}</span>
         <span className="ui-activity-meta">{meta}</span>
         <span className="ui-activity-state" title={hint} aria-label={sign ? hint : undefined}>{sign}</span>
         <Tick open={open} />

@@ -17,8 +17,8 @@ import type { BiblioView } from "./useView";
 export type ListHandle = {
   focus: () => void;
   reveal: (key: string) => void;
-  /** La clé de la première référence entière à l'écran. */
-  first: () => string | undefined;
+  /** La première référence entière à l'écran. */
+  first: () => ItemRow | undefined;
 };
 
 /** Celle de `.biblio-cite-menu`. */
@@ -59,10 +59,16 @@ export function BiblioList({ handle, view, search, selected, cursor, actions, ga
   const [menu, setMenu] = useState<Menu | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const list = useRef<LazyRowsHandle>(null);
-  const byKey = useMemo(() => new Map(rows.map((row, index) => [row.key, { row, index }])), [rows]);
-  const { positions, total } = useMemo(() => {
-    let n = 0;
-    return { positions: rows.map((row) => (row.kind === "item" ? ++n : 0)), total: n };
+  const { byKey, positions, total } = useMemo(() => {
+    const byKey = new Map<string, number>();
+    const positions = new Uint32Array(rows.length);
+    let total = 0;
+    rows.forEach((row, index) => {
+      if (row.kind !== "item") return;
+      byKey.set(row.key, index);
+      positions[index] = ++total;
+    });
+    return { byKey, positions, total };
   }, [rows]);
 
   useImperativeHandle(handle, () => ({
@@ -70,15 +76,22 @@ export function BiblioList({ handle, view, search, selected, cursor, actions, ga
     reveal: (key) => {
       setKeyed(true);
       setHovered(null);
-      const index = byKey.get(key)?.index;
+      const index = byKey.get(key);
       if (index != null) list.current?.reveal(index);
     },
-    first: () => rows.slice(list.current?.first()).find(({ kind }) => kind === "item")?.key,
+    first() {
+      for (let index = list.current?.first() ?? 0; index < rows.length; index++) {
+        const row = rows[index];
+        if (row.kind === "item") return row;
+      }
+      return undefined;
+    },
   }), [byKey, rows]);
 
   const rowOf = (event: { target: EventTarget }): ItemRow | null => {
     const key = (event.target as HTMLElement).closest<HTMLElement>("[data-key]")?.dataset.key;
-    const row = key ? byKey.get(key)?.row : null;
+    const index = key ? byKey.get(key) : undefined;
+    const row = index == null ? null : rows[index];
     return row?.kind === "item" ? row : null;
   };
 

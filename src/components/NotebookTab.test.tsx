@@ -15,7 +15,7 @@ import {
   type NotebookSnapshot,
   type UiOutput,
 } from "../lib/notebook";
-import { resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
+import { isDocumentUnsaved, resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
 
 const wsSendMock = vi.fn<(payload: Record<string, unknown>) => boolean>();
 
@@ -565,6 +565,144 @@ describe("NotebookTab et utilitaires Jupyter", () => {
       await act(async () => { fireEvent.click(screen.getByText("Garder ma version")); });
       expect(toast.showSuccess).not.toHaveBeenCalled();
       expect(toast.showError).toHaveBeenCalledWith("Rien n’a été enregistré : le fichier a changé hors d’Atelier.");
+    });
+
+    const mine = {
+      ...before, unsaved: true,
+      cells: before.cells.map(cell => cell.id === "cell-code-2" ? { ...cell, source: MINE } : cell),
+    };
+    const save = () => fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    const unsaved = () => {
+      expect(isDocumentUnsaved("doc-nb4")).toBe(true);
+      expect(document.querySelector(".doc-save")?.getAttribute("data-state")).toBe("dirty");
+      expect(toast.showSuccess).not.toHaveBeenCalled();
+    };
+    const push = (event: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent("notebook-event", { detail: { data: { path: before.path, ...event } } }));
+    });
+    const refuse = (op: string) => act(async () => {
+      const requestId = sent(op)[0].requestId;
+      window.dispatchEvent(new CustomEvent("notebook-command", { detail: { requestId, error: "Requête refusée" } }));
+    });
+
+    it("l'annonce d'une exécution ne suffit pas à valider le texte, même si la cellule produit un ancien résultat", async () => {
+      const editor = await openCell({ typed: MINE, event: { event: "diskChanged", changed: false } });
+      wsSendMock.mockReturnValue(true);
+      const run = () => fireEvent.keyDown(editor, { key: "Enter", shiftKey: true });
+      run();
+      await act(async () => { replyWs(sent("runCell")[0].requestId, { started: true }); });
+      push({ event: "cellUpdated", cell: before.cells[1], running: false });
+      push({ event: "runFailed", message: "Noyau indisponible" });
+      expect(editor.isConnected && editor.value).toBe(MINE);
+      expect(toast.showError).toHaveBeenCalledWith("Noyau indisponible");
+      unsaved();
+      run();
+      // Le moteur peut mettre à jour la cellule avant la réponse.
+      push({ event: "cellUpdated", cell: mine.cells[1], running: true });
+      await act(async () => { replyWs(sent("runCell")[1].requestId, { started: true }); });
+      expect(editor.isConnected).toBe(false);
+      unsaved();
+    });
+
+    it("refuse une confirmation de mise à jour portant sur un autre texte", async () => {
+      const editor = await openCell({ typed: MINE, replies: { updateCell: after } });
+      await act(async () => { save(); });
+      expect(sent("save")).toHaveLength(0);
+      expect(editor.isConnected && editor.value).toBe(MINE);
+      expect(toast.showError).toHaveBeenCalledOnce();
+      unsaved();
+    });
+
+    it("n'annonce pas l'enregistrement si on écrit à nouveau pendant la sauvegarde", async () => {
+      const editor = await openCell({ typed: MINE, event: { event: "diskChanged", changed: false } });
+      wsSendMock.mockReturnValue(true);
+      save();
+      await act(async () => { replyWs(sent("updateCell")[0].requestId, { snapshot: mine }); });
+      expect(editor.isConnected).toBe(false);
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "Cellule 2" }), { key: "Enter" });
+      const next = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Code cellule 2" });
+      fireEvent.change(next, { target: { value: "modification suivante" } });
+      await act(async () => { replyWs(sent("save")[0].requestId, { snapshot: { ...mine, unsaved: false } }); });
+      expect(next.isConnected && next.value).toBe("modification suivante");
+      unsaved();
+    });
+
+    it("le rechargement ne jette pas une nouvelle modification arrivée après le clic", async () => {
+      const editor = await openCell({ typed: MINE, event: { event: "diskChanged", changed: true } });
+      wsSendMock.mockReturnValue(true);
+      fireEvent.click(screen.getByText("Recharger le fichier"));
+      fireEvent.change(editor, { target: { value: "saisie suivante" } });
+      await act(async () => { replyWs(sent("reload")[0].requestId, { snapshot: after }); });
+      expect(editor.isConnected && editor.value).toBe("saisie suivante");
+      unsaved();
+    });
+
+    it("le refus de supprimer une cellule ne jette pas son brouillon", async () => {
+      const editor = await openCell({ typed: MINE, event: { event: "diskChanged", changed: false } });
+      wsSendMock.mockReturnValue(true);
+      fireEvent.click(within(editor.closest("article")!).getByRole("button", { name: "Supprimer la cellule" }));
+      await refuse("deleteCell");
+      expect(editor.isConnected && editor.value).toBe(MINE);
+      unsaved();
+    });
+
+    it("un refus de modifier la cellule garde le texte, la garde de fermeture et le droit de réessayer", async () => {
+      const editor = await openCell({ typed: MINE, event: { event: "diskChanged", changed: false } });
+      wsSendMock.mockReturnValue(true);
+      save();
+      save();
+      await refuse("updateCell");
+      expect(sent("updateCell")).toHaveLength(1);
+      expect(sent("save")).toHaveLength(0);
+      expect(toast.showError).toHaveBeenCalledWith("Requête refusée");
+      expect(editor.isConnected && editor.value).toBe(MINE);
+      unsaved();
+
+      save();
+      await act(async () => { replyWs(sent("updateCell")[1].requestId, { snapshot: mine }); });
+      unsaved();
+      await act(async () => { replyWs(sent("save")[0].requestId, { snapshot: { ...mine, unsaved: false } }); });
+      expect(isDocumentUnsaved("doc-nb4")).toBe(false);
+      expect(toast.showSuccess).toHaveBeenCalledOnce();
+    });
+
+    it.each(["une suite", before.cells[1].source])("protège la frappe en vol, y compris le retour au texte initial (%#)", async (next) => {
+      const editor = await openCell({ typed: MINE, event: { event: "diskChanged", changed: false } });
+      wsSendMock.mockReturnValue(true);
+      save();
+      unsaved();
+      fireEvent.change(editor, { target: { value: next } });
+      unsaved();
+      await act(async () => { replyWs(sent("updateCell")[0].requestId, { snapshot: mine }); });
+      expect(sent("save")).toHaveLength(0);
+      expect(editor.isConnected && editor.value).toBe(next);
+      unsaved();
+      save();
+      expect(sent("updateCell")[1]).toMatchObject({ source: next, base: MINE });
+      const changed = { ...mine, cells: mine.cells.map(cell => cell.id === "cell-code-2" ? { ...cell, source: next } : cell) };
+      await act(async () => { replyWs(sent("updateCell")[1].requestId, { snapshot: changed }); });
+      await act(async () => { replyWs(sent("save")[0].requestId, { snapshot: { ...changed, unsaved: false } }); });
+      expect(isDocumentUnsaved("doc-nb4")).toBe(false);
+    });
+
+    it("ne présente pas un ancien texte comme enregistré quand la réponse porte encore des modifications", async () => {
+      await openCell({ typed: MINE, event: { event: "diskChanged", changed: false }, replies: { updateCell: mine, save: mine } });
+      await act(async () => { save(); });
+      expect(sent("save")).toHaveLength(1);
+      unsaved();
+    });
+
+    it("« Garder ma version » transmet le texte encore dans l'éditeur avant de confirmer le conflit", async () => {
+      await openCell({ typed: MINE, event: { event: "diskChanged", changed: true } });
+      wsSendMock.mockReturnValue(true);
+      fireEvent.click(screen.getByText("Garder ma version"));
+      expect(sent("save")).toHaveLength(0);
+      expect(sent("updateCell")[0]).toMatchObject({ source: MINE, base: before.cells[1].source });
+      await act(async () => { replyWs(sent("updateCell")[0].requestId, { snapshot: { ...mine, diskChanged: true } }); });
+      expect(sent("save")[0]).toMatchObject({ force: true });
+      await act(async () => { replyWs(sent("save")[0].requestId, { snapshot: { ...mine, unsaved: false } }); });
+      expect(toast.showSuccess).toHaveBeenCalledOnce();
+      expect(isDocumentUnsaved("doc-nb4")).toBe(false);
     });
   });
 });

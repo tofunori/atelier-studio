@@ -694,6 +694,22 @@ describe("historique", () => {
     expect(recents()).toHaveLength(1);
   });
 
+  it("laisse la réponse accessible si les récents ne peuvent pas être sauvegardés", () => {
+    const onClose = vi.fn();
+    renderQuickAsk(undefined, undefined, { onClose });
+    exchange("À garder", "Très important");
+    localStorage.setItem(RECENTS, "{");
+    fireEvent.click(button(t("qa.clear")));
+    expect(document.querySelector(".qa-body")?.textContent).toContain("Très important");
+    expect(screen.getByText(t("qa.archive-unavailable"))).toBeInTheDocument();
+    fireEvent.click(button(t("action.close")));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(button(t("qa.discard")));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(RECENTS)).toBe("{");
+    localStorage.removeItem(RECENTS);
+  });
+
   it("n'archive rien tant qu'aucune réponse n'est arrivée", () => {
     const { unmount } = renderQuickAsk();
     ask("sans réponse");

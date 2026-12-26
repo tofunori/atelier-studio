@@ -5,7 +5,7 @@
 // commandes et décider quand montrer la carte. Chargé en différé par App.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { confirmDiscard, flushUnsavedFrames, unsavedDocuments } from "./unsavedDocuments";
+import { beginDocumentExit, confirmDiscard, documentExitInProgress, flushUnsavedFrames, unsavedDocuments } from "./unsavedDocuments";
 
 export type UpdateInfo = { version: string; currentVersion: string; notes?: string | null; date?: string | null };
 export type UpdateStatus = { currentVersion: string; autoCheck: boolean; releasesUrl: string };
@@ -86,12 +86,13 @@ export async function updateStatus(): Promise<UpdateStatus | null> {
 }
 
 let inflight: Promise<UpdateInfo | null> | null = null;
+let installation: Promise<void> | null = null;
 
 /** `manual` : bouton « Rechercher » des réglages (montre aussi « À jour »
  *  et ouvre la carte même après un « Plus tard »). */
 export function checkForUpdate(manual = false): Promise<UpdateInfo | null> {
   const busy = state.phase.kind === "downloading" || state.phase.kind === "installing";
-  if (busy) return Promise.resolve(null);
+  if (busy || installation) return Promise.resolve(null);
   if (inflight) return inflight;
   if (manual) set({ phase: { kind: "checking" }, upToDate: false });
   inflight = invoke<UpdateInfo | null>("update_check")
@@ -131,13 +132,29 @@ export function snoozeUpdate() {
 
 /** Les documents modifiés passent par la même garde que « Quitter » ; puis
  *  la coquille télécharge, vérifie la signature, installe et redémarre. */
-export async function installUpdate(): Promise<void> {
+export function installUpdate(): Promise<void> {
+  if (installation) return installation;
+  installation = prepareInstallation().finally(() => { installation = null; });
+  return installation;
+}
+
+async function prepareInstallation(): Promise<void> {
   const phase = state.phase;
-  const info = phase.kind === "available" || phase.kind === "error" ? phase.info : null;
-  if (!info) return;
+  const selected = phase.kind === "available" || phase.kind === "error" ? phase.info : null;
+  if (!selected) return;
+  // Une recherche automatique laisse la carte visible, mais peut remplacer
+  // la version conservée dans la coquille. Attendre sa réponse avant toute
+  // demande de fermeture et laisser l'utilisateur choisir la nouvelle version.
+  const info = inflight ? await inflight : selected;
+  if (!info || info.version !== selected.version || !state.cardOpen || documentExitInProgress()) return;
   const ok = await confirmDiscard("quit", unsavedDocuments());
-  if (!ok) return;
-  await flushUnsavedFrames();
+  if (!ok || documentExitInProgress()) return;
+  const failure = await flushUnsavedFrames();
+  if (documentExitInProgress() || !state.cardOpen) return;
+  if (failure) {
+    set({ phase: { kind: "error", info, message: failure }, cardOpen: true });
+    return;
+  }
   set({ phase: { kind: "downloading", info, downloaded: 0, total: null }, cardOpen: true });
   const [offProgress, offInstalling] = await Promise.all([
     listen<{ downloaded: number; total: number | null }>("atelier-update-progress", (event) => {
@@ -145,11 +162,37 @@ export async function installUpdate(): Promise<void> {
     }).catch(() => null),
     listen("atelier-update-installing", () => set({ phase: { kind: "installing", info } })).catch(() => null),
   ]);
+  let offReady: (() => void) | undefined;
+  let release = (): void => {};
+  let answered = false;
+  let finalFailure: string | null = null;
   try {
-    await invoke("update_install"); // ne revient pas en cas de succès : l'app redémarre
+    const requestId = crypto.randomUUID();
+    offReady = await listen<string>("atelier-update-ready", async (event) => {
+      if (event.payload !== requestId || answered) return;
+      answered = true;
+      // L'utilisateur a pu continuer à travailler pendant le téléchargement.
+      // Suspendre les gestes uniquement après vérification de la signature,
+      // jusqu'au redémarrage ou à l'échec de l'installation.
+      const finish = beginDocumentExit();
+      if (finish) {
+        release = finish;
+        try {
+          finalFailure = await flushUnsavedFrames();
+        } catch (error) {
+          finalFailure = String(error);
+        }
+      }
+      // Sans réponse, la coquille refuse automatiquement l'installation.
+      await invoke("update_confirm_install", { requestId, confirmed: !!finish && finalFailure === null }).catch(() => {});
+    });
+    await invoke("update_install", { requestId, version: info.version });
   } catch (error) {
-    set({ phase: { kind: "error", info, message: String(error) }, cardOpen: true });
+    set({ phase: { kind: "error", info, message: finalFailure ?? String(error) }, cardOpen: true });
   } finally {
+    answered = true;
+    release();
+    offReady?.();
     offProgress?.();
     offInstalling?.();
   }
@@ -185,6 +228,7 @@ export async function startUpdateChecks(): Promise<void> {
 export function resetUpdateStateForTests() {
   state = { phase: { kind: "idle" }, cardOpen: false, lastCheck: null, upToDate: false };
   inflight = null;
+  installation = null;
   started = false;
   listeners.clear();
 }

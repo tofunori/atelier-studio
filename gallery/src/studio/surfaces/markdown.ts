@@ -52,7 +52,14 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
   const setState = (kind: string, message: string): void => {
     state.className = kind;
     state.textContent = keys(message);
+    state.title = state.textContent;
   };
+  // Ne jamais ouvrir un tampon vide avant une lecture confirmée, notamment
+  // si le fichier n'est pas en UTF-8. Le brouillon précédent reste intact.
+  const enableEditing = (enabled: boolean): void => {
+    for (const id of ["mSplit", "mEdit"]) (doc.getElementById(id) as HTMLButtonElement).disabled = !enabled;
+  };
+  enableEditing(false);
   const preview = createMarkdownPreviewController({
     path,
     file,
@@ -74,12 +81,15 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     document: doc,
     window: win,
   });
+  const documentText = (): string => editor?.pendingValue?.() ?? editor?.getValue() ?? preview.source();
   // Brouillon de secours (audit 2026-10-18, problème 1).
   const drafts = createDraftKeeper({
     path,
-    getText: () => editor?.getValue() || preview.source(),
-    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0}),
+    getText: documentText,
+    getBase: () => ({text: session?.state.baseline ?? null, mtime: session?.state.mtime ?? 0, revision: session?.state.revision}),
+    onFailure: (message) => setState("conflict", message),
     isDirty: () => Boolean(session?.state.dirty),
+    pendingWrite: () => session?.pendingWrite() ?? null,
     save: () => save(),
     postToHost: (payload) => (win as Window & {__atelierPost?(p: Record<string, unknown>): void}).__atelierPost?.(payload),
     window: win,
@@ -89,12 +99,13 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     if (!path) throw new Error("No editable Markdown path");
     session = createDocumentSession({
       ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
-      getText: () => editor?.getValue() || preview.source(),
+      getText: documentText,
       applyText: (text) => {
         preview.render(text);
         editor?.setValue(text);
       },
       externalReload: "when-clean",
+      onDraftBaseChange: drafts.baseChanged,
       onDirtyChange: (dirty) => drafts.setDirty(dirty),
       onEvent: (event) => {
         // GAL-27 : au repos rien ne s'affiche ; l'heure d'enregistrement reste discrète
@@ -156,7 +167,9 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     getEditor: () => editor,
     document: doc,
     save,
-    toggleMode: () => preview.setMode(preview.mode() === "prev" ? "split" : "prev"),
+    toggleMode: () => {
+      if (session && session.state.baseline !== null) preview.setMode(preview.mode() === "prev" ? "split" : "prev");
+    },
     escape: () => preview.clearSelection(),
   });
   watchDisk(win, () => { if (path) void ensureSession().pollOnce(); });
@@ -173,8 +186,9 @@ export function bootstrapMarkdownSurface(dependencies: MarkdownSurfaceDependenci
     }
     try {
       await ensureSession().load();
+      enableEditing(true);
     } catch (error) {
-      preview.showError(`Serveur injoignable — ${error instanceof Error ? error.message : String(error)}`);
+      preview.showError(error instanceof Error ? error.message : String(error));
       return;
     }
     const restored = await drafts.restore((draft) => ensureSession().adoptDraft(draft));

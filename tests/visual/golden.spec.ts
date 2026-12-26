@@ -14,6 +14,20 @@ async function shoot(page: Page, opts: {
   await page.setViewportSize({ width: opts.width, height: opts.height });
   await page.goto(`/${opts.hash}`, { waitUntil: "networkidle" });
   await page.waitForTimeout(opts.settle ?? 500);
+  // Le réseau peut être au repos avant la première mesure de la liste.
+  // La rangée existe alors, mais un de ses parents est encore à opacité 0.
+  if (opts.hash.startsWith("#chatbench") || opts.hash === "") {
+    const row = page.locator(".messages .timeline-virtual-row").last();
+    await expect(row).toBeVisible();
+    await expect.poll(() => row.evaluate(el => el.checkVisibility({ checkOpacity: true }))).toBe(true);
+  }
+  // La carte de figure et les sections des réglages sont chargées à la
+  // demande. Le squelette ne doit jamais tenir lieu de capture de référence.
+  if (["#chatbench", "#chatbench-light", "#chatbench-goal"].includes(opts.hash)) {
+    await expect(page.locator(".user-annot-title")).toHaveText("fig3_regional_years.png");
+  }
+  if (opts.hash.startsWith("#setbench")) await expect(page.locator(".set-sub").first()).toBeVisible();
+  await page.evaluate(async () => { await document.fonts.ready; });
   await expect(page).toHaveScreenshot(`${opts.name}.png`);
 }
 

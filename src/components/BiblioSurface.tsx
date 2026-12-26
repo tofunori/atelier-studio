@@ -67,7 +67,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const item = tab ? library.items.find(({ id }) => id === tab.item.id) ?? tab.item : picked.current;
   const info = infoOpen && !!item;
   useLiveArticle(tab || info || picked.chosen.length ? item : undefined);
-  useEffect(() => { syncFrameVisibility(surface.current); }, [active, tabs, galleryUrl]);
+  useEffect(() => { syncFrameVisibility(surface.current); }, [active, tabs, galleryUrl, visible]);
 
   const covers = useFocus({ surface, list, info, reading: !!active, tabs: tabs.length });
 
@@ -133,7 +133,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   }
 
   const toggleInfo = () => {
-    const first = item ? null : view.itemRows.find(({ key }) => key === list.current?.first());
+    const first = item ? null : list.current?.first();
     if (first) picked.change(only(first));
     setInfoOpen(!info);
   };
@@ -182,7 +182,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
             </div>
           </div>
         </section>
-        <BiblioReaders tabs={tabs} active={active} galleryUrl={galleryUrl} />
+        <BiblioReaders tabs={tabs} active={visible ? active : null} galleryUrl={galleryUrl} />
         {info && (
           <BiblioInfo
             item={item}

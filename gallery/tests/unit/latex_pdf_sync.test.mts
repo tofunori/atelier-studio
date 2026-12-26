@@ -35,7 +35,7 @@ interface Setup {
 }
 
 async function open(t: test.TestContext, setup: Setup) {
-  const dom = new JSDOM('<div id="right"></div><div id="marker"></div>', {pretendToBeVisual: true}), win = dom.window;
+  const dom = new JSDOM('<div id="left"></div><div id="right"></div><div id="marker"></div>', {pretendToBeVisual: true}), win = dom.window;
   t.after(() => win.close());
   const right = win.document.getElementById("right")!, marker = win.document.getElementById("marker")!;
   Object.defineProperties(right, {clientWidth: {value: PAGE.width + 56}, clientHeight: {value: 800}});
@@ -58,6 +58,7 @@ async function open(t: test.TestContext, setup: Setup) {
   }) as unknown as typeof win.fetch;
   const lines = (setup.source ?? "").split("\n");
   const editor = setup.source === undefined ? null : {
+    getWrapperElement: () => win.document.getElementById("left")!,
     getCursor: () => place ?? setup.cursor ?? {line: 0, ch: 0}, lineCount: () => lines.length, getLine: (line: number) => lines[line] ?? "",
     addLineClass: (line: number) => { marked.push(line); }, removeLineClass: (line: number | null) => { if (line === null) marked.length = 0; },
   };
@@ -81,6 +82,7 @@ async function open(t: test.TestContext, setup: Setup) {
   await flush();
   return {sync, right, marker, queries, hints, opened, posted, marked, channel,
     place: () => place,
+    pressInSource() { editor!.getWrapperElement().dispatchEvent(new win.Event("pointerdown", {bubbles: true})); },
     /** Le curseur bouge dans le texte, comme sous un clic. */
     moveTo(line: number, ch: number) { place = {line, ch}; sync.autoForwardSync(); },
     /** Ce que lit l'auteur à droite du curseur. */
@@ -97,6 +99,50 @@ const PARAGRAPH = "La neige fraîche renvoie presque toute la lumière du soleil
   + "pourtant à l'assombrir, et la fonte commence alors plus tôt dans la saison.";
 const PRINTED = ["La neige fraîche renvoie presque toute la lumière du soleil. Une fine",
   "couche de suie suffit pourtant à l’assombrir, et la fonte commence alors", "plus tôt dans la saison."];
+
+test("les lectures concurrentes partagent une extraction et seuls les textes récents restent", async (t) => {
+  const calls = new Map<number, number>();
+  const {sync} = await open(t, {
+    printed: Array.from({length: 90}, (_, i) => ["Chapitre " + i]), answer: () => ({}),
+    async readPage(page, items) {
+      calls.set(page, (calls.get(page) ?? 0) + 1);
+      if (page === 90 && calls.get(page) === 1) throw new Error("lecture interrompue");
+      return {items};
+    },
+  });
+  const results = await Promise.all(Array.from({length: 20}, () => sync.pageText(18)));
+  assert.equal(calls.get(18), 1);
+  assert.ok(results.every(items => items?.[0]?.str === "Chapitre 17"));
+  for (let page = 19; page <= 70; page++) {
+    await sync.pageText(page);
+    await sync.pageText(19);
+  }
+  assert.equal(calls.get(19), 1, "le texte encore demandé reste en cache");
+  assert.equal((await sync.pageText(18))[0].str, "Chapitre 17");
+  assert.equal(calls.get(18), 2, "une ancienne page peut se relire");
+  assert.equal(await sync.pageText(90), null);
+  assert.equal((await sync.pageText(90))[0].str, "Chapitre 89");
+  assert.equal(calls.get(90), 2);
+});
+
+test("la lecture de notes pour un autre PDF libère le document auxiliaire précédent", async (t) => {
+  let path = "", destroyed = 0;
+  const {sync} = await open(t, {printed: [], answer: () => ({}), options: {
+    getPdfPath: () => path,
+    pdfjs: {getDocument: () => ({promise: Promise.resolve({
+      numPages: 1, destroy() { destroyed++; },
+      getPage: async () => ({getTextContent: async () => ({items: [{str: path}]})}),
+    })})},
+  }});
+  path = "premier.pdf";
+  assert.equal((await sync.pageText(1))[0].str, path);
+  assert.equal(destroyed, 0);
+  path = "second.pdf";
+  assert.equal((await sync.pageText(1))[0].str, path);
+  assert.equal(destroyed, 1);
+  await sync.pageText(1);
+  assert.equal(destroyed, 1);
+});
 
 test("clic dans le PDF : au mot, à sa ligne d'aujourd'hui", async (t) => {
   // Quarante lignes ajoutées en tête depuis la compilation : SyncTeX dit encore 3.
@@ -159,6 +205,73 @@ test("clic dans le PDF : seule la dernière demande compte", async (t) => {
   release();
   await late;
   assert.match(h.atCursor()!, /^suie suffit/, "une réponse en retard ne déplace plus rien");
+});
+
+test("un mouvement dans le texte pendant la lecture d'un chapitre empêche son ouverture", async (t) => {
+  let begin!: () => void, release!: () => void;
+  const reading = new Promise<void>((resolve) => { begin = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const h = await open(t, {source: "Chapitre", printed: [PRINTED],
+    answer: () => ({line: 1, source: "/projet/neige.tex", sameFile: false}),
+    options: {readFile: async () => { begin(); await held; return PARAGRAPH; }}});
+  const late = h.click("suie");
+  await reading;
+  h.moveTo(0, 3);
+  release();
+  await late;
+  assert.deepEqual(h.opened, []);
+  assert.deepEqual(h.place(), {line: 0, ch: 3});
+});
+
+test("changer de PDF pendant un renvoi invalide le clic sur l'ancienne version", async (t) => {
+  let path = "main.pdf";
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({line: 1, sameFile: true}),
+    options: {getPdfPath: () => path}});
+  const late = h.click("suie");
+  path = "autre.pdf";
+  await late;
+  assert.equal(h.place(), null);
+});
+
+test("une demande explicite vers le PDF ne pose pas le repère d'un curseur déjà déplacé", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({page: 1, y: 60})});
+  h.posted.length = 0;
+  const late = h.sync.synctexView();
+  h.moveTo(0, 10);
+  await late;
+  assert.deepEqual(h.posted, []);
+});
+
+test("revenir au PDF après un clic garde la page lue si le curseur est resté au même endroit", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED, ["Une autre page"]], answer: () => ({page: 1, y: 60})});
+  const win = h.right.ownerDocument.defaultView!;
+  h.queries.length = 0;
+  h.right.scrollTop = PAGE.height;
+  h.right.dispatchEvent(new win.Event("pointerdown", {bubbles: true}));
+  win.dispatchEvent(new win.Event("blur"));
+  h.sync.handleResize(h.right.clientWidth, true);
+  // Laisser passer le setTimeout(…, 0) du suivi après redimensionnement.
+  await new Promise<void>((done) => win.setTimeout(done, 0));
+  assert.deepEqual(h.queries, []);
+  assert.equal(h.right.scrollTop, PAGE.height);
+});
+
+test("un appui dans la source annule un renvoi explicite avant même le déplacement du curseur", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({line: 1, sameFile: true})});
+  const late = h.click("suie");
+  h.pressInSource();
+  await late;
+  assert.equal(h.place(), null);
+});
+
+test("un petit mouvement conserve le suivi automatique du même passage", async (t) => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({page: 1, y: 60})});
+  h.posted.length = 0;
+  const late = h.sync.synctexView(true);
+  h.pressInSource();
+  h.moveTo(0, 4);
+  await late;
+  assert.deepEqual(h.posted.map(({t}) => t), ["view"]);
 });
 
 test("clic dans le PDF : serveur muet, un message et rien d'autre", async (t) => {

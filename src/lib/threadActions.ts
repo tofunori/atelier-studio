@@ -16,6 +16,59 @@ import { checkpointAfterUser } from "./turnCheckpoint";
 
 type Ref<T> = { current: T };
 
+// Keep the intent across a full app restart. Never replay the destructive
+// command. The first catalog on a different socket settles the outcome.
+const DELETIONS_KEY = "atelier-studio.pending-deletions:v1";
+export function loadPendingDeletes(): Map<string, WebSocket | null> {
+  const pending = new Map<string, WebSocket | null>();
+  try {
+    const ids = JSON.parse(localStorage.getItem(DELETIONS_KEY) ?? "[]");
+    if (Array.isArray(ids)) {
+      for (const id of ids) if (typeof id === "string" && id) pending.set(id, null);
+    }
+  } catch { /* Storage may be unavailable in a private window. */ }
+  return pending;
+}
+
+// Une coupure peut laisser le fil visible alors que le retrait demandé sur
+// l'ancienne connexion va encore aboutir. La pause survit au redémarrage,
+// indépendamment des pauses de la file liées aux refus et retours en arrière.
+// Pas de texte ici. Le projet sert à rendre la saisie récente au bon accueil.
+const PAUSED_KEY = "atelier-studio.unconfirmed-deletions:v1";
+export function createDeletePauses() {
+  const roots = new Map<string, string>();
+  try {
+    const entries: unknown = JSON.parse(localStorage.getItem(PAUSED_KEY) ?? "[]");
+    if (Array.isArray(entries)) for (const entry of entries) {
+      if (Array.isArray(entry) && typeof entry[0] === "string" && entry[0] && typeof entry[1] === "string") {
+        roots.set(entry[0], entry[1]);
+      }
+    }
+  } catch { /* Stockage indisponible ou état corrompu. */ }
+  function persist() {
+    try {
+      if (roots.size) localStorage.setItem(PAUSED_KEY, JSON.stringify([...roots]));
+      else localStorage.removeItem(PAUSED_KEY);
+    } catch { /* La pause reste effective dans la fenêtre. */ }
+  }
+  return {
+    has: (id: string) => roots.has(id),
+    pause(id: string, projectRoot: string) {
+      if (roots.get(id) === projectRoot) return;
+      roots.set(id, projectRoot);
+      persist();
+    },
+    clear(id: string) {
+      if (!roots.delete(id)) return false;
+      persist();
+      return true;
+    },
+    *missing(ids: ReadonlySet<string>) {
+      for (const entry of roots) if (!ids.has(entry[0])) yield entry;
+    },
+  };
+}
+
 /** Édition renvoyée : le revert part d'abord, le nouveau texte suit à sa confirmation. */
 export type PendingResend = {
   threadId: string;
@@ -59,6 +112,9 @@ export type ThreadActionsContext = {
   refuseOffline: () => false;
   /** La conversation est écrite côté serveur (et pas seulement ici). */
   knownToServer: (threadId: string) => boolean;
+  pendingDeletes: Map<string, WebSocket | null>;
+  onDeletesChanged: (ids: ReadonlySet<string>) => void;
+  onDeleteUnconfirmed: (id: string) => void;
   /** Prépare le renvoi d'un message corrigé. */
   editedTurn: (threadId: string, original: AgentEvent | undefined, text: string, settings?: TurnSettings) => QueuedTurn;
   /** Stop demandé sans connexion : il part au retour, pour ce tour-là. */
@@ -80,6 +136,25 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   const { ws } = ctx;
   const open = () => ws.current?.readyState === 1;
   const send = (payload: unknown) => ws.current!.send(JSON.stringify(payload));
+
+  function deletesChanged() {
+    const ids = [...ctx.pendingDeletes.keys()];
+    try {
+      if (ids.length) localStorage.setItem(DELETIONS_KEY, JSON.stringify(ids));
+      else localStorage.removeItem(DELETIONS_KEY);
+    } catch { /* Keep the in-memory barrier if storage is unavailable. */ }
+    ctx.onDeletesChanged(new Set(ids));
+  }
+
+  function forgetDeletedThread(threadId: string) {
+    ctx.forget(threadId);
+    ctx.setDraftThreads((p) => p.filter((t) => t.id !== threadId));
+    ctx.setEvents((p) => {
+      const { [threadId]: _, ...rest } = p;
+      return rest;
+    });
+    if (ctx.activeIdRef.current === threadId) ctx.setActiveId(null);
+  }
 
   /** Le serveur crée le fil de façon asynchrone : on l'ouvre, historique
    * compris, un court instant après la demande. */
@@ -118,16 +193,47 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       return true;
     },
 
+    forgetDeletedThread,
+
     deleteThread(threadId: string) {
-      if (!open() && ctx.knownToServer(threadId)) { ctx.refuseOffline(); return; }
-      ctx.forget(threadId);
-      ctx.setDraftThreads((p) => p.filter((t) => t.id !== threadId));
-      ctx.setEvents((p) => {
-        const { [threadId]: _, ...rest } = p;
-        return rest;
-      });
-      if (ctx.activeId === threadId) ctx.setActiveId(null);
-      if (open()) send({ type: "deleteThread", threadId });
+      if (ctx.pendingDeletes.has(threadId)) return;
+      if (!ctx.knownToServer(threadId)) {
+        forgetDeletedThread(threadId);
+        return;
+      }
+      if (!open()) { ctx.refuseOffline(); return; }
+      try {
+        send({ type: "deleteThread", threadId });
+      } catch {
+        ctx.refuseOffline();
+        return;
+      }
+      ctx.pendingDeletes.set(threadId, ws.current);
+      deletesChanged();
+    },
+
+    rejectDelete(threadId: string) {
+      if (ctx.pendingDeletes.delete(threadId)) deletesChanged();
+    },
+
+    /** Sur la même connexion il faut avoir vu le fil. Après reconnexion,
+     * le catalogue peut déjà refléter sa création puis sa suppression. */
+    reconcileDeletes(previous: readonly Thread[], currentIds: ReadonlySet<string>) {
+      const pending = ctx.pendingDeletes;
+      if (!pending.size) return;
+      const previousIds = new Set(previous.map(({ id }) => id));
+      const count = pending.size;
+      for (const [id, socket] of pending) {
+        if (currentIds.has(id)) {
+          if (socket === ws.current) continue;
+          pending.delete(id);
+          ctx.onDeleteUnconfirmed(id);
+        } else if (socket !== ws.current || previousIds.has(id)) {
+          pending.delete(id);
+          forgetDeletedThread(id);
+        }
+      }
+      if (pending.size !== count) deletesChanged();
     },
 
     renameThread(threadId: string, title: string) {

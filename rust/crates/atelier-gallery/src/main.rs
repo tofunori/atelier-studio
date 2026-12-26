@@ -2825,7 +2825,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/texroot", get(files::texroot))
         .route("/findscript", get(files::findscript))
         .route("/findfile", get(files::findfile))
-        .route("/codesave", post(files::codesave))
+        .route(
+            "/codesave",
+            post(files::codesave).layer(axum::extract::DefaultBodyLimit::max(files::CODE_BODY_MAX)),
+        )
         // Éditeur SVG : figure et calque de retouches. Une figure de plus de
         // 2 Mio ne s'enregistrait pas, faute de plafond propre à ces routes.
         .route("/svg-layer", get(files::svg_layer))
@@ -2975,9 +2978,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/cite/in", get(cited_in::get))
         // Phase 5 — notes + whiteboard
         .route("/notes/load", get(workspace::notes_load))
-        .route("/notes/save", post(workspace::notes_save))
+        .route(
+            "/notes/save",
+            post(workspace::notes_save).layer(axum::extract::DefaultBodyLimit::max(workspace::NOTES_MAX as usize)),
+        )
         .route("/board/load", get(workspace::board_load))
-        .route("/board/save", post(workspace::board_save))
+        .route(
+            "/board/save",
+            post(workspace::board_save).layer(axum::extract::DefaultBodyLimit::max(workspace::BOARD_MAX as usize)),
+        )
         .route("/board/poll", get(workspace::board_poll))
         .route("/board/command", post(workspace::board_command))
         .route("/notes/open-surface", post(workspace::open_surface))

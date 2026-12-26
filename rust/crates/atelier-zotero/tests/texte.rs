@@ -191,6 +191,20 @@ fn un_index_abime_ou_d_une_autre_forme_se_refait() {
 }
 
 #[test]
+fn une_ecriture_refusee_ne_detruit_pas_le_dernier_index() {
+    let b = Banc::new();
+    mettre_a_jour(&b.biblio(), || true).unwrap();
+    let db = rusqlite::Connection::open(b.app().join(index::BASE)).unwrap();
+    db.execute_batch("CREATE TRIGGER refus BEFORE INSERT ON pieces BEGIN SELECT RAISE(ABORT, 'refus'); END;").unwrap();
+    fs::write(b.cache("PDFALBED"), "Cryoconite.").unwrap();
+    assert!(mettre_a_jour(&b.biblio(), || true).is_err());
+    assert_eq!(b.pdfs("cold firn"), ["PDFREGEL"]);
+    db.execute_batch("DROP TRIGGER refus").unwrap();
+    assert_eq!(mettre_a_jour(&b.biblio(), || true).unwrap().lus, 1);
+    assert_eq!(b.pdfs("cryoconite"), ["PDFALBED"]);
+}
+
+#[test]
 fn deux_processus_ne_remplissent_pas_l_index_ensemble() {
     let b = Banc::new();
     fs::create_dir_all(b.app()).unwrap();

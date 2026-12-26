@@ -25,7 +25,11 @@ const SKIP_TAGS = new Set(["pre", "code", "script", "style"]);
 // besoin d'un span animé. On borne la classe d'animation, mais on conserve
 // les spans des mots anciens : les remplacer par du texte nu décale les
 // clés positionnelles de ReactMarkdown et réaffecte le DOM des mots suivants.
-const FADE_WINDOW = 40;
+export const FADE_WINDOW = 40;
+// Une très longue liste dans un seul bloc ne doit pas produire deux nœuds
+// supplémentaires par mot à chaque fragment. La prose simple a sa propre
+// fenêtre de rendu. Le Markdown complexe reste intégral, sans animation.
+const MAX_FADE_WORDS = 512;
 
 function isSkipped(node: HastNode): boolean {
   if (node.tagName && SKIP_TAGS.has(node.tagName)) return true;
@@ -45,17 +49,19 @@ function wordSpan(word: string, animated: boolean): HastNode {
 
 /** Compte les mots (segmentation identique à splitTextNode) sans construire
  * d'arbre — première passe du bornage « 40 derniers mots ». */
-function countWords(node: HastNode): number {
+function countWords(node: HastNode, limit: number): number {
   if (!node.children) return 0;
   let count = 0;
   for (const child of node.children) {
-    if (child.type === "text" && typeof child.value === "string" && child.value.trim() !== "") {
-      for (const part of child.value.split(/(\s+)/)) {
-        if (part && !/^\s+$/.test(part)) count++;
+    if (child.type === "text" && typeof child.value === "string") {
+      const word = /\S+/g;
+      while (word.test(child.value)) {
+        if (++count > limit) return count;
       }
-      continue;
+    } else if (child.type === "element" && !isSkipped(child)) {
+      count += countWords(child, limit - count);
+      if (count > limit) return count;
     }
-    if (child.type === "element" && !isSkipped(child)) count += countWords(child);
   }
   return count;
 }
@@ -64,9 +70,8 @@ function countWords(node: HastNode): number {
  * traversés pendant la seconde passe. */
 type WordCursor = { current: number };
 
-function splitTextNode(value: string, cursor: WordCursor, threshold: number): HastNode[] {
+function splitTextNode(out: HastNode[], value: string, cursor: WordCursor, threshold: number): void {
   const parts = value.split(/(\s+)/);
-  const out: HastNode[] = [];
   for (const part of parts) {
     if (!part) continue;
     if (/^\s+$/.test(part)) {
@@ -78,7 +83,6 @@ function splitTextNode(value: string, cursor: WordCursor, threshold: number): Ha
     out.push(wordSpan(part, cursor.current >= threshold));
     cursor.current++;
   }
-  return out;
 }
 
 function walk(node: HastNode, cursor: WordCursor, threshold: number): void {
@@ -86,7 +90,7 @@ function walk(node: HastNode, cursor: WordCursor, threshold: number): void {
   const next: HastNode[] = [];
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string" && child.value.trim() !== "") {
-      next.push(...splitTextNode(child.value, cursor, threshold));
+      splitTextNode(next, child.value, cursor, threshold);
       continue;
     }
     if (child.type === "element" && !isSkipped(child)) walk(child, cursor, threshold);
@@ -103,7 +107,8 @@ export default function rehypeWordFade() {
     // FADE_WINDOW derniers dans l'ordre du document. Si le bloc a moins de
     // FADE_WINDOW mots, le seuil est ≤ 0 et tous les mots sont enveloppés
     // (comportement identique à avant le bornage).
-    const total = countWords(tree);
+    const total = countWords(tree, MAX_FADE_WORDS);
+    if (total === 0 || total > MAX_FADE_WORDS) return;
     const threshold = total - FADE_WINDOW;
     walk(tree, { current: 0 }, threshold);
   };

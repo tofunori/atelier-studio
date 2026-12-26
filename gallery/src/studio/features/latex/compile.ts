@@ -125,6 +125,8 @@ export interface LatexCompileCoordinatorOptions {
   getText(): string;
   isDirty(): boolean;
   save(): Promise<unknown>;
+  /** Le réglage a pu changer pendant une compilation précédente. */
+  autoEnabled?(): boolean;
   requestCompile(force?: boolean): Promise<LatexCompileResponse>;
   revealIssue(issue: LatexPreflightIssue): void;
   setState(kind: CompileStateKind, message: string): void;
@@ -223,11 +225,27 @@ export function createLatexCompileCoordinator(
   };
 
   const run = async (auto: boolean, force: boolean): Promise<void> => {
-        if (options.isDirty() && !(await options.save())) {
-          options.renderLog(analyzeCompileResponse({ok: false, error: "Sauvegarde refusée — compilation annulée"}));
-          setChip("err", "sauvegarde refusée — compilation annulée");
-          if (!auto) options.setState("err", "sauvegarde refusée — compilation annulée");
-          return;
+        // Le mode automatique compile ce qui a été enregistré. Les
+        // retouches depuis le dernier ⌘S attendent le prochain ⌘S.
+        if (auto && (options.autoEnabled?.() === false || options.isDirty())) return;
+        if (options.isDirty()) {
+          const saved = await options.save();
+          if (disposed) return;
+          if (!saved) {
+            // La session a affiché la cause (conflit, taille, encodage…).
+            options.renderLog(analyzeCompileResponse({ok: false, error: "Sauvegarde refusée — compilation annulée"}));
+            setChip("err", "sauvegarde refusée — compilation annulée");
+            return;
+          }
+          if (options.isDirty()) {
+            // Les lignes de l’éditeur ne décrivent plus le fichier que TeX
+            // lirait. Ne pas leur appliquer ses diagnostics ou son SyncTeX.
+            const message = "Le texte a changé pendant la sauvegarde. Relancez la compilation.";
+            options.renderLog(analyzeCompileResponse({ok: false, error: message}));
+            setChip("err", "texte modifié — relancer la compilation");
+            options.setState("err", message);
+            return;
+          }
         }
 
         if (options.isTex) {
@@ -251,16 +269,18 @@ export function createLatexCompileCoordinator(
           }
         }
 
-        options.setState("dirty", "compilation…");
+        if (!auto) options.setState("dirty", "compilation…");
         startChip();
         let response: LatexCompileResponse;
         try {
           runningSource = options.getText();
           response = await options.requestCompile(force);
+          if (disposed) return;
         } catch {
+          if (disposed) return;
           options.renderLog(analyzeCompileResponse({ok: false, error: "Serveur galerie injoignable"}));
           setChip("err", "serveur galerie injoignable");
-          options.setState("err", "compilation : serveur injoignable");
+          if (!auto && !options.isDirty()) options.setState("err", "compilation : serveur injoignable");
           return;
         }
 
@@ -283,14 +303,14 @@ export function createLatexCompileCoordinator(
               : "échec — voir la console") + (stale ? " · dernier PDF valide" : ""));
           // Rendre la barre du haut à l'état du document : sans ça elle
           // resterait figée sur « compiling… ».
-          options.setState("ok", "saved");
+          if (!auto && !options.isDirty()) options.setState("ok", "saved");
           return;
         }
 
         options.onStale?.(null);
         const clock = clockLabel();
         setChip("ok", `compilé en ${duration} s · ${clock}`);
-        options.setState("ok", "saved");
+        if (!auto && !options.isDirty()) options.setState("ok", "saved");
         options.onCompiled(response);
   };
   return {

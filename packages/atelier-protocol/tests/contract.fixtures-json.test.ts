@@ -62,11 +62,8 @@ describe("adversarial sequences (Grok baseline — Codex en ajoutera)", () => {
     // Fill gap
     const missing = t.events.filter((e) => e.meta!.sequence === 2);
     const r2 = applyEventBatch(r1.cursor, missing);
-    // After fill, re-apply remaining? already have higher seqs in seen set from batch1
-    // lastSequence should advance through contiguous seen sequences
-    // We need to re-process or walk: our cursor only advances on new apply of contiguous next
-    // Applying only seq 2 should set lastSequence to 2, not jump to end
-    expect(r2.cursor.lastSequence).toBe(2);
+    expect(r2.cursor.lastSequence).toBe(t.lastSequence);
+    expect(r2.cursor.pendingSequences?.size).toBe(0);
   });
 
   it("reload mid-stream does not invent done", () => {

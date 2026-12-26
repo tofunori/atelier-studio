@@ -842,14 +842,13 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
         let links = Links::read(docx, part, &nsrc)?;
         // Chaque partie compte ses listes pour elle.
         draw.numbers.replace(Numbers::default());
-        let mut order: Vec<i64> = Vec::new();
+        // Rang de la première mention, partagé entre les appels répétés.
+        let mut order = HashMap::<i64, usize>::new();
         for p in paragraphs.iter_mut() {
             for s in p.segments.iter_mut().filter(|s| s.kind == "object" && s.label.as_deref() == Some(label)) {
                 if let Ok(id) = s.text.trim().parse::<i64>() {
-                    if !order.contains(&id) {
-                        order.push(id);
-                    }
-                    s.number = order.iter().position(|x| *x == id).map(|i| i + 1);
+                    let next = order.len() + 1;
+                    s.number = Some(*order.entry(id).or_insert(next));
                 }
             }
         }
@@ -859,11 +858,11 @@ pub fn build(docx: &mut Docx) -> Result<DocModel> {
             .filter(|n| is_w(*n, tag) && crate::story::is_real_note(*n))
             .filter_map(|n| w_attr(n, "id").and_then(|v| v.trim().parse::<i64>().ok()))
             .collect();
-        ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
+        ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
         for id in ids {
             let prefix = format!("{letter}{id}.");
             let (paragraphs, tables) = story(&nsrc, &ndoc, &Scope::Note(tag, id), &prefix, &sheet, &draw, &sects, &links, flush, &mut acc)?;
-            let number = order.iter().position(|x| *x == id).map(|i| i + 1);
+            let number = order.get(&id).copied();
             notes.push(Note { id: format!("{letter}{id}"), kind: tag, number, paragraphs, tables });
         }
     }

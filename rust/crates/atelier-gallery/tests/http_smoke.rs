@@ -193,6 +193,16 @@ fn start_server_opts(extra_env: &[(&str, String)], seed_index: bool) -> Server {
         fs::write(root.join("figures_index.html"), b"<html></html>\n").unwrap();
     }
 
+    let (child, port) = launch_server(&root, extra_env);
+    Server {
+        child,
+        port,
+        root,
+        _test_guard: test_guard,
+    }
+}
+
+fn launch_server(root: &std::path::Path, extra_env: &[(&str, String)]) -> (Child, u16) {
     let (binary, assets) = server_paths();
 
     let port = free_port();
@@ -242,12 +252,7 @@ fn start_server_opts(extra_env: &[(&str, String)], seed_index: bool) -> Server {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Server {
-        child,
-        port,
-        root,
-        _test_guard: test_guard,
-    }
+    (child, port)
 }
 
 #[test]
@@ -617,7 +622,9 @@ fn un_brouillon_d_editeur_survit_puis_s_efface_sans_toucher_au_fichier() {
     let (st, _) = http(srv.port, "POST", "/draft", Some(&outside));
     assert_eq!(st, 403);
 
-    let clear = serde_json::json!({"path": path, "clear": true}).to_string();
+    let no_revision = serde_json::json!({"path": path, "clear": true}).to_string();
+    assert_eq!(http(srv.port, "POST", "/draft", Some(&no_revision)).0, 409);
+    let clear = serde_json::json!({"path": path, "clear": true, "revision": v["revision"]}).to_string();
     let (st, body) = http(srv.port, "POST", "/draft", Some(&clear));
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("\"cleared\":true"), "{body}");
@@ -2611,7 +2618,7 @@ fn synctex_edit_opens_the_project_file_when_the_pdf_sits_in_a_subfolder() {
 /// Archive au format des releases tectonic : une seule entrée `tectonic`.
 fn fake_tectonic_archive() -> Vec<u8> {
     // Faux tectonic : note ses arguments et écrit un PDF.
-    let script = b"#!/bin/sh\necho \"$@\" > tectonic-args.txt\necho '%PDF-1.4' > main.pdf\n";
+    let script = b"#!/bin/sh\necho \"$@\" > tectonic-args.txt\necho '%PDF-1.4' > main.pdf\necho '%%EOF' >> main.pdf\n";
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     {
         let mut builder = tar::Builder::new(&mut gz);
@@ -2725,10 +2732,40 @@ fn fake_latexmk(bin: &std::path::Path) {
            printf \"$log\" > main.log; printf \"$log\"\n\
            echo 'Transcript written on main.log.'; exit 12\n\
          fi\n\
-         printf '%%PDF-1.4' > main.pdf\n",
+         echo '%PDF-1.4' > main.pdf\n\
+         if [ ! -e truncated ]; then echo '%%EOF' >> main.pdf; fi\n",
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn un_succes_du_compilateur_ne_valide_pas_un_pdf_tronque() {
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let Some(path) = path_without_tex(&bin) else {
+        return;
+    };
+    fake_latexmk(&bin);
+    let srv = start_server_with(&[("PATH", path)]);
+    fs::write(srv.root.join("main.tex"), "\\documentclass{article}\n").unwrap();
+    let original = b"%PDF-1.7\nancienne edition\n%%EOF\n";
+    fs::write(srv.root.join("main.pdf"), original).unwrap();
+    fs::write(srv.root.join("main.synctex.gz"), b"reperes").unwrap();
+    fs::write(srv.root.join("truncated"), "").unwrap();
+    let (st, body) = http(srv.port, "POST", "/compile", Some(r#"{"path":"main.tex"}"#));
+    assert_eq!(st, 200, "{body}");
+    let got: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(got["ok"], false, "{body}");
+    assert!(got["pdf"].is_null(), "{body}");
+    assert_ne!(got["stale"], true, "{body}");
+    assert!(got["error"].as_str().unwrap().contains("sans PDF complet"), "{body}");
+    let diagnostic = got["issues"].as_array().unwrap().last().unwrap();
+    let (_, dir) = diagnostic["message"].as_str().unwrap().split_once("conservée dans ").unwrap();
+    let dir = std::path::Path::new(dir);
+    assert_eq!(fs::read(dir.join("main.pdf")).unwrap(), original);
+    assert_eq!(fs::read(dir.join("main.synctex.gz")).unwrap(), b"reperes");
 }
 
 #[cfg(unix)]
@@ -3278,6 +3315,8 @@ fn le_panneau_en_seance_recoit_des_deltas_et_ecrit_d_un_coup() {
         assert_eq!(st, 200, "{g} : {body}");
         let v = json_of(&body);
         assert!(v.get("model").is_none(), "pas de modèle complet en séance");
+        assert!(v["pending"].as_u64().is_some_and(|n| n > 0));
+        assert_eq!(v["saveError"], serde_json::Value::Null);
         let d = &v["delta"];
         assert_eq!(d["base"], rev.as_str());
         rev = v["revision"].as_str().unwrap().to_string();
@@ -3799,6 +3838,12 @@ fn enregistrer_ne_rend_pas_la_date_d_un_agent_qui_ecrit_juste_apres() {
             let in_place = move || fs::read_to_string(&file).is_ok_and(|text| text == expected).then_some(true);
             let (_, status, date) = save_beside_an_agent(&server, save, &ours, in_place);
             assert_eq!(status, 200, "{}", save.1);
+            assert_eq!(fs::read_to_string(server.root.join(save.0)).unwrap(), AGENT);
+            if save.1 == "/save-svg" {
+                let bytes = fs::read(server.root.join("figure.edits.json")).unwrap();
+                let layer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(layer["texts"][0]["text"], "a");
+            }
             let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
             assert!(date.unwrap() < now + 1800.0, "{}, essai {round} : date de l'agent", save.1);
         }
@@ -3871,4 +3916,310 @@ fn lire_ne_rend_jamais_une_date_plus_neuve_que_le_texte() {
     done.store(true, Ordering::Relaxed);
     agent.join().unwrap();
     assert_eq!(late, 0, "lectures datées d'une version plus neuve que leur texte");
+}
+
+#[test]
+fn durabilite_deux_serveurs_une_seule_ecriture_par_revision() {
+    struct Peer(Child);
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let server = start_server();
+    let (child, other) = launch_server(&server.root, &[]);
+    let _peer = Peer(child);
+    for (file, route) in SAVES {
+        let read = if route == "/codesave" { "/code" } else { "/svg-layer" };
+        let load = || {
+            let (status, text) = http(server.port, "GET", &format!("{read}?path={file}"), None);
+            assert_eq!(status, 200, "{text}");
+            json_of(&text)
+        };
+        let path = server.root.join(file);
+        fs::write(&path, "<svg/>").unwrap();
+        for (round, port) in [other, server.port].into_iter().enumerate() {
+            let opened = load();
+            assert!(opened["revision"].is_string());
+            let barrier = std::sync::Barrier::new(2);
+            let write = |port, label: &str| {
+                let text = format!("<svg>{round}{label}{}</svg>", "x".repeat(128 * 1024));
+                let body = serde_json::json!({
+                    "path": file, "rel": file, "text": text, "svg": text,
+                    "revision": opened["revision"], "mtime": opened["mtime"],
+                }).to_string();
+                barrier.wait();
+                http(port, "POST", route, Some(&body))
+            };
+            let mut replies = thread::scope(|scope| {
+                let a = scope.spawn(|| write(server.port, "A"));
+                let b = write(port, "B");
+                [a.join().unwrap(), b]
+            });
+            replies.sort_by_key(|r| r.0);
+            assert_eq!([replies[0].0, replies[1].0], [200, 409], "{route} {replies:?}");
+            let saved = load();
+            assert_eq!(json_of(&replies[0].1)["revision"], saved["revision"]);
+            assert_ne!(saved["revision"], opened["revision"]);
+        }
+
+        let opened = load();
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, AGENT).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+        let body = serde_json::json!({
+            "path":file, "rel":file, "text":"<svg/>", "svg":"<svg/>",
+            "revision":opened["revision"], "mtime":opened["mtime"],
+        }).to_string();
+        assert_eq!(http(other, "POST", route, Some(&body)).0, 409);
+        assert_eq!(fs::read_to_string(&path).unwrap(), AGENT);
+    }
+}
+
+#[test]
+fn la_derniere_frappe_peut_devancer_l_accuse_de_son_propre_editeur() {
+    let s = start_server();
+    let send = |data: serde_json::Value| http(s.port, "POST", "/draft", Some(&data.to_string())).0;
+    let get = || json_of(&http(s.port, "GET", "/draft?path=a.tex", None).1);
+    let a = "00000000-0000-4000-8000-000000000001";
+    let b = "00000000-0000-4000-8000-000000000002";
+    let draft = |editor: &str, sequence: u32, revision: &str, text: &str| {
+        serde_json::json!({"path":"a.tex", "revision":revision, "text":text,
+            "write":{"editor":editor,"sequence":sequence}})
+    };
+    assert_eq!(send(draft(a, 1, "", "A")), 200);
+    let first = get();
+    assert!(!first.to_string().contains(a));
+    assert_eq!(send(draft(b, 2, "", "autre onglet")), 409);
+    assert_eq!(send(draft(b, 2, "", "A")), 409);
+    assert_eq!(send(draft(a, 1, "", "A")), 200);
+    assert_eq!(get()["revision"], first["revision"]);
+    assert_eq!(send(draft(a, 2, "périmée", "autre base")), 409);
+    let mut clear = draft(a, 2, "", "");
+    clear["clear"] = true.into();
+    assert_eq!(send(clear), 409);
+    assert_eq!(send(draft(a, 2, "", "AB")), 200);
+    assert_eq!(send(draft(a, 1, "", "A")), 409);
+    assert_eq!(send(draft(a, 2, "", "autre")), 409);
+    assert_eq!(get()["draft"]["text"], "AB");
+    let revision = get()["revision"].as_str().unwrap().to_owned();
+    assert_eq!(send(serde_json::json!({"path":"a.tex","clear":true,"revision":revision})), 200);
+    let mut next = draft(a, 4, &revision, "après enregistrement");
+    assert_eq!(send(next.clone()), 409);
+    next["afterClear"] = true.into();
+    assert_eq!(send(next.clone()), 200);
+    let latest = get();
+    assert_eq!(send(draft(b, 1, latest["revision"].as_str().unwrap(), "B")), 200);
+    assert_eq!(send(next), 409);
+    assert_eq!(send(draft(a, 5, &revision, "trop tard")), 409);
+    assert_eq!(get()["draft"]["text"], "B");
+}
+
+#[test]
+fn durabilite_anciens_textes_et_conflits_de_brouillons() {
+    let s = start_server();
+    let post = |route, data: serde_json::Value| http(s.port, "POST", route, Some(&data.to_string()));
+    let bad = s.root.join("latin.tex");
+    fs::write(&bad, b"caf\xe9").unwrap();
+    assert_eq!(http(s.port, "GET", "/code?path=latin.tex", None).0, 422);
+    assert_eq!(post("/codesave", serde_json::json!({"path":"latin.tex","text":"autre"})).0, 422);
+    assert_eq!(fs::read(&bad).unwrap(), b"caf\xe9");
+    let draft = |rev, text| post("/draft", serde_json::json!({
+        "path":"notes.md", "revision":rev, "baseRevision":"ab", "text":text,
+    }));
+    let get = || json_of(&http(s.port, "GET", "/draft?path=notes.md", None).1);
+    let clear = |rev| post("/draft", serde_json::json!({"path":"notes.md","revision":rev,"clear":true}));
+    assert_eq!(get()["revision"], "");
+    let (code, reply) = draft("", "un");
+    assert_eq!(code, 200, "{reply}");
+    let first = json_of(&reply);
+    assert_eq!(get()["revision"], first["revision"]);
+    assert_eq!(get()["draft"]["baseRevision"], "ab");
+    let (code, duplicate) = draft("", "un");
+    assert_eq!(code, 200);
+    assert_eq!(json_of(&duplicate)["revision"], first["revision"]);
+    assert_eq!(post("/draft", serde_json::json!({"path":"notes.md","text":"ancien client"})).0, 409);
+    assert_eq!(post("/draft", serde_json::json!({"path":"notes.md","clear":true})).0, 409);
+    assert_eq!(get()["draft"]["text"], "un");
+    assert_eq!(post("/draft", serde_json::json!({"path":"notes.md","text":"un","revision":"","baseRevision":"cd"})).0, 409);
+    assert_eq!(draft("", "écrasement").0, 409);
+    assert_eq!(draft(first["revision"].as_str().unwrap(), "deux").0, 200);
+    assert_eq!(clear(first["revision"].clone()).0, 409);
+    assert_eq!(get()["draft"]["text"], "deux");
+    assert_eq!(clear(get()["revision"].clone()).0, 200);
+    assert_eq!(get()["revision"], "");
+}
+
+#[test]
+fn un_brouillon_peut_reutiliser_sa_base_confirmee_sans_perdre_la_protection_concurrente() {
+    use serde_json::json;
+    let s = start_server();
+    let post = |data: serde_json::Value| http(s.port, "POST", "/draft", Some(&data.to_string()));
+    let get = || json_of(&http(s.port, "GET", "/draft?path=chapitre.tex", None).1);
+    let base = "Résumé d’un chapitre.\r\n".repeat(1000);
+    let mut data = json!({
+        "path":"chapitre.tex","text":"premier","base":base,"baseMtime":1.5,
+        "baseRevision":"disque","revision":""
+    });
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    let receipt = json_of(&body);
+    assert_eq!(receipt["reuseBase"], true);
+    let first = receipt["revision"].clone();
+    data["revision"] = first.clone();
+    data["base"] = json!({"fromDraft": first});
+    data["text"] = json!("second");
+    for (key, mismatch) in [
+        ("revision", json!("")),
+        ("base", json!({"fromDraft":"autre"})),
+        ("baseMtime", json!(2.0)),
+        ("baseRevision", json!("tiers")),
+        ("afterClear", json!(true)),
+    ] {
+        let mut invalid = data.clone();
+        invalid[key] = mismatch;
+        assert_eq!(post(invalid).0, 412, "{key}");
+        assert_eq!(get()["revision"], first);
+    }
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    let next = get();
+    assert_eq!(next["draft"]["text"], "second");
+    assert_eq!(next["draft"]["base"], base);
+    assert_eq!(next["draft"]["baseRevision"], "disque");
+    // Un reçu perdu se récupère avec le corps complet et l'ancienne révision.
+    assert_eq!(post(data.clone()).0, 412);
+    data["base"] = json!(base);
+    let (code, body) = post(data.clone());
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(json_of(&body)["revision"], next["revision"]);
+    data["text"] = json!("écriture concurrente");
+    assert_eq!(post(data).0, 409);
+    assert_eq!(get(), next);
+    assert!(!s.root.join("chapitre.tex").exists());
+}
+
+#[test]
+fn durabilite_une_copie_impossible_bloque_le_remplacement() {
+    let s = start_server();
+    fs::create_dir(s.root.join("notes.md.bak")).unwrap();
+    assert_eq!(http(s.port, "POST", "/notes/save", Some(r#"{"markdown":"test"}"#)).0, 500);
+    assert_eq!(fs::read_to_string(s.root.join("notes.md")).unwrap(), "# notes\n");
+    fs::create_dir(s.root.join("plot.edits.json")).unwrap();
+    fs::write(s.root.join("plot.svg"), AGENT).unwrap();
+    let data = r#"{"rel":"plot.svg","svg":"<svg/>","edits":[{}]}"#;
+    assert_eq!(http(s.port, "POST", "/save-svg", Some(data)).0, 500);
+    assert_eq!(fs::read_to_string(s.root.join("plot.svg")).unwrap(), AGENT);
+}
+
+#[test]
+fn une_ancienne_requete_de_la_meme_fenetre_ne_remplace_pas_la_plus_recente() {
+    let s = start_server();
+    for kind in ["notes", "board"] {
+        let load = || json_of(&http(s.port, "GET", &format!("/{kind}/load"), None).1);
+        let base = load()["version"].clone();
+        let save = |sequence: u64, value: &str| {
+            let mut data = serde_json::json!({"writer":"fenêtre", "sequence":sequence, "base":base});
+            if kind == "notes" {
+                data["markdown"] = serde_json::json!(value);
+            } else {
+                data["snapshot"] = serde_json::json!({"version":value});
+            }
+            http(s.port, "POST", &format!("/{kind}/save"), Some(&data.to_string()))
+        };
+        assert_eq!(save(2, "après").0, 200);
+        let accepted = load();
+        let (code, old) = save(1, "avant");
+        assert_eq!(code, 409, "{old}");
+        assert_eq!(load(), accepted);
+        let first_copy = json_of(&old)["rescue"].clone();
+        let (code, other) = save(1, "autre");
+        assert_eq!(code, 409);
+        assert_ne!(json_of(&other)["rescue"], first_copy);
+        assert_eq!(json_of(&save(1, "avant").1)["rescue"], first_copy);
+        assert_eq!(load(), accepted);
+        assert_eq!(save(3, "suite").0, 200, "la base restée en arrière est licite");
+        assert_ne!(load(), accepted);
+    }
+}
+
+#[test]
+fn svg_un_calque_seul_modifie_la_revision_meme_a_date_identique() {
+    let s = start_server();
+    let svg = "<svg><text id=\"t\">A</text></svg>";
+    let path = s.root.join("graph.svg");
+    let layer = s.root.join("graph.edits.json");
+    fs::write(&path, svg).unwrap();
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let load = || json_of(&http(s.port, "GET", "/svg-layer?path=graph.svg", None).1);
+    let save = |rev: &serde_json::Value, id: &str| {
+        let body = serde_json::json!({
+            "rel":"graph.svg", "svg":svg, "edits":[{"id":id}], "revision":rev,
+        });
+        http(s.port, "POST", "/save-svg", Some(&body.to_string()))
+    };
+    let initial = load();
+    let (status, receipt) = save(&initial["revision"], "u");
+    assert_eq!(status, 200, "{receipt}");
+    fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+    let next = load();
+    assert_eq!(next["mtime"], initial["mtime"]);
+    assert_ne!(next["revision"], initial["revision"]);
+    assert_eq!(next["revision"], json_of(&receipt)["revision"]);
+    assert_eq!(next["recovered"], false);
+    assert_eq!(save(&initial["revision"], "t").0, 409);
+    assert_eq!(load()["layer"]["edits"][0]["id"], "u");
+    fs::write(&layer, b"\xff").unwrap();
+    assert_eq!(save(&next["revision"], "v").0, 409);
+    assert_eq!(save(&load()["revision"], "v").0, 422);
+    assert_eq!(fs::read(layer).unwrap(), [255]);
+}
+
+#[test]
+fn notes_et_tableau_rejouent_un_recu_sans_reecrire_ni_accepter_une_ancienne_frappe() {
+    use serde_json::{Value, json};
+    let srv = start_server();
+    for (kind, field, first, second) in [
+        ("notes", "markdown", json!("Hier"), json!("Aujourd’hui")),
+        ("board", "snapshot", json!({"shape":1}), json!({"shape":2})),
+    ] {
+        let read = || {
+            let (status, raw) = http(srv.port, "GET", &format!("/{kind}/load"), None);
+            assert_eq!(status, 200, "{raw}");
+            serde_json::from_str::<Value>(&raw).unwrap()
+        };
+        let save = |payload: &Value| {
+            let (status, raw) = http(srv.port, "POST", &format!("/{kind}/save"), Some(&payload.to_string()));
+            (status, serde_json::from_str::<Value>(&raw).unwrap())
+        };
+        let base = read()["version"].clone();
+        let first = json!({(field): first, "base":base, "writer":"w", "sequence":1});
+        let second = json!({(field): second, "base":base, "writer":"w", "sequence":2});
+        let (status, receipt) = save(&second);
+        assert_eq!(status, 200, "{receipt}");
+        assert_eq!(save(&second), (200, receipt.clone()));
+        assert_eq!(save(&first).0, 409);
+        let mut wrong = first.clone();
+        wrong["sequence"] = json!(2);
+        assert_eq!(save(&wrong).0, 409);
+        wrong["sequence"] = json!(3);
+        wrong.as_object_mut().unwrap().remove("base");
+        assert_eq!(save(&wrong).0, 409);
+        let after = read();
+        assert_eq!(after["version"], receipt["version"]);
+        assert_eq!(after[field], second[field]);
+    }
+}
+
+#[test]
+fn un_tableau_illisible_ne_presente_pas_un_document_vide() {
+    let srv = start_server();
+    let board = srv.root.join(".fig_thumbs/board.tldr.json");
+    fs::create_dir_all(board.parent().unwrap()).unwrap();
+    for raw in ["null", "[]", "{", "1"] {
+        fs::write(&board, raw).unwrap();
+        assert_eq!(http(srv.port, "GET", "/board/load", None).0, 422);
+        assert_eq!(fs::read_to_string(&board).unwrap(), raw);
+    }
 }

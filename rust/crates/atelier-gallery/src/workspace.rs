@@ -1,6 +1,6 @@
 //! Phase 5 — notes.md + whiteboard tldraw + file de commandes + open-surface.
 
-use atelier_core::{atomic_write, atomic_write_text, safe_project_path};
+use atelier_core::{atomic_write, durable, safe_project_path};
 use axum::{
     Json,
     extract::State,
@@ -8,7 +8,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,8 +22,8 @@ use tokio::process::Command;
 use crate::{AppState, request_allowed};
 
 pub const BOARD_QUEUE_MAX: usize = 500;
-const NOTES_MAX: u64 = 16 * 1024 * 1024;
-const BOARD_MAX: u64 = 64 * 1024 * 1024;
+pub const NOTES_MAX: u64 = 16 * 1024 * 1024;
+pub const BOARD_MAX: u64 = 64 * 1024 * 1024;
 const COMMAND_MAX: u64 = 8 * 1024 * 1024;
 
 #[derive(Default)]
@@ -71,13 +71,6 @@ fn agent_or_no_push(state: &AppState) -> bool {
         || std::env::var("CLAUDE_PREVIEW").as_deref() == Ok("1")
 }
 
-fn keep_previous(path: &Path) {
-    if path.is_file() {
-        let bak = PathBuf::from(format!("{}.bak", path.display()));
-        let _ = fs::copy(path, bak);
-    }
-}
-
 /// Version d'un fichier de l'atelier (notes.md, tableau blanc) : empreinte
 /// du contenu, absent valant vide. L'éditeur la renvoie en `base` à chaque
 /// sauvegarde ; un écart veut dire qu'un autre écrivain (agent, autre
@@ -107,61 +100,155 @@ fn read_current(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 /// on retombe alors sur le 409, jamais sur un écrasement.
 #[derive(Default)]
 pub(crate) struct WorkspaceWriters {
-    last: HashMap<(&'static str, String), String>,
+    last: HashMap<(&'static str, String), Receipt>,
+}
+
+#[derive(Clone)]
+struct Receipt {
+    version: String,
+    sequence: Option<u64>,
 }
 
 /// Plafond de fenêtres mémorisées ; au-delà on repart de zéro (409 au pire).
 const WRITERS_MAX: usize = 256;
 
 impl WorkspaceWriters {
-    fn wrote(&mut self, file: &'static str, writer: Option<&str>, version: &str) {
-        let Some(writer) = writer.filter(|w| !w.is_empty()) else {
+    fn wrote(&mut self, file: &'static str, writer: Option<String>, receipt: Receipt) {
+        let Some(writer) = writer.filter(|w| !w.is_empty() && w.len() <= 128) else {
             return;
         };
         if self.last.len() >= WRITERS_MAX {
             self.last.clear();
         }
-        self.last
-            .insert((file, writer.to_string()), version.to_string());
+        self.last.insert((file, writer), receipt);
     }
 
-    fn last_write(&self, file: &'static str, writer: Option<&str>) -> Option<&str> {
-        let writer = writer.filter(|w| !w.is_empty())?;
-        self.last
-            .get(&(file, writer.to_string()))
-            .map(String::as_str)
+    fn last_write(&self, file: &'static str, writer: Option<&str>) -> Option<Receipt> {
+        let writer = writer.filter(|w| !w.is_empty() && w.len() <= 128)?;
+        self.last.get(&(file, writer.to_string())).cloned()
     }
 }
 
-/// `Some(contenu du disque)` quand `base` est donné et ne correspond plus au
-/// disque, sauf si le disque porte encore la dernière écriture de cette même
-/// fenêtre : sa base est seulement en retard sur sa propre sauvegarde (beacon
-/// ou réponse pas encore lue), aucun autre écrivain n'est passé entre-temps.
-/// Sans `base` (agents, scripts, anciens clients), pas de contrôle.
-fn stale_base(
-    path: &Path,
-    base: Option<&str>,
-    own_last: Option<&str>,
-) -> std::io::Result<Option<Vec<u8>>> {
-    let Some(base) = base else { return Ok(None) };
-    let current = read_current(path)?.unwrap_or_default();
-    let version = content_version(&current);
-    if version == base || own_last == Some(version.as_str()) {
-        Ok(None)
-    } else {
-        Ok(Some(current))
-    }
-}
-
-/// Une sauvegarde refusée (409) n'est pas jetée : elle est gardée à côté du
-/// fichier (`<fichier>.conflit`), qui n'est jamais relu en silence. Ainsi la
-/// frappe envoyée à la fermeture d'un onglet en conflit survit.
+/// Les copies de deux conflits ne se remplacent jamais. Une seconde tentative
+/// avec les mêmes octets réutilise la première copie.
 fn keep_rejected(path: &Path, bytes: &[u8]) -> Option<String> {
-    let rescue = PathBuf::from(format!("{}.conflit", path.display()));
-    atomic_write(&rescue, bytes).ok()?;
-    rescue
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
+    let name = path.file_name()?.to_str()?;
+    for suffix in [String::new(), format!(".{}", content_version(bytes))] {
+        let file = format!("{name}.conflit{suffix}");
+        let rescue = path.with_file_name(&file);
+        match fs::symlink_metadata(&rescue) {
+            Ok(meta) if meta.is_file() && meta.len() == bytes.len() as u64
+                && fs::read(&rescue).is_ok_and(|saved| saved == bytes) => return Some(file),
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let absent = || fs::symlink_metadata(&rescue)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                if durable::replace_durable(&rescue, bytes, absent).ok()?.is_some() {
+                    return Some(file);
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn disk_error(error: impl std::fmt::Display) -> axum::response::Response {
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+}
+
+fn conflict(path: &Path, kind: &str, current: &[u8], payload: &[u8]) -> axum::response::Response {
+    let mut response = json!({
+        "error": "conflict",
+        "version": content_version(current),
+        "rescue": keep_rejected(path, payload),
+    });
+    if kind == "notes" {
+        response["markdown"] = json!(String::from_utf8_lossy(current));
+    }
+    (StatusCode::CONFLICT, Json(response)).into_response()
+}
+
+/// Le verrou entre serveurs protège aussi la copie de secours. Une écriture
+/// externe, qui ne prend pas ce verrou, reste possible pendant les deux fsync.
+/// Revérifier le contenu juste avant le remplacement, sans allouer à nouveau
+/// un tableau blanc entier.
+fn unchanged(path: &Path, expected: Option<&[u8]>) -> bool {
+    use std::io::Read;
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) => return expected.is_none() && e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let Some(bytes) = expected else { return false };
+    let mut block = [0; 32 * 1024];
+    for chunk in bytes.chunks(block.len()) {
+        let buffer = &mut block[..chunk.len()];
+        if file.read_exact(buffer).is_err() || buffer != chunk {
+            return false;
+        }
+    }
+    matches!(file.read(&mut block[..1]), Ok(0))
+}
+
+async fn save_document(
+    state: AppState,
+    path: PathBuf,
+    kind: &'static str,
+    payload: Vec<u8>,
+    base: Option<String>,
+    writer: Option<String>,
+    sequence: Option<u64>,
+) -> axum::response::Response {
+    let writers = state.workspace_lock;
+    crate::files::with_file_lock(&state.root, path, move |path| {
+        let current = match read_current(path) {
+            Ok(current) => current,
+            Err(e) => return disk_error(e),
+        };
+        let bytes = current.as_deref().unwrap_or_default();
+        if std::str::from_utf8(bytes).is_err() {
+            return json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8");
+        }
+        // Les scripts historiques sans identifiant gardent leur contrat.
+        // Une fenêtre d'éditeur doit toujours fournir la base qu'elle a lue.
+        if writer.is_some() && base.is_none() {
+            return conflict(path, kind, bytes, &payload);
+        }
+        if let Some(base) = base {
+            let version = content_version(bytes);
+            let previous = writers.blocking_lock().last_write(kind, writer.as_deref());
+            // La fenêtre peut être en retard sur son propre beacon, mais un
+            // ancien envoi revenu en dernier ne doit pas annuler le plus récent.
+            let own = previous.as_ref().is_some_and(|last| last.version == version);
+            let sequence_pair = previous.and_then(|last| last.sequence).zip(sequence);
+            if own && sequence_pair.is_some_and(|(last, sent)| sent == last) && bytes == payload {
+                return Json(json!({"ok": true, "version": version})).into_response();
+            }
+            let late = sequence_pair.is_some_and(|(last, sent)| sent <= last);
+            if late || (version != base && !own) {
+                return conflict(path, kind, bytes, &payload);
+            }
+        }
+        if current.is_some() && bytes != payload {
+            let backup = path.with_added_extension("bak");
+            if let Err(e) = atomic_write(&backup, bytes) {
+                return disk_error(e);
+            }
+        }
+        let version = content_version(&payload);
+        if current.as_deref() != Some(payload.as_slice()) {
+            match durable::replace_durable(path, &payload, || unchanged(path, current.as_deref())) {
+                Ok(Some(_)) => {}
+                Ok(None) => return match read_current(path) {
+                    Ok(now) => conflict(path, kind, now.as_deref().unwrap_or_default(), &payload),
+                    Err(e) => disk_error(e),
+                },
+                Err(e) => return disk_error(e),
+            }
+        }
+        writers.blocking_lock().wrote(kind, writer, Receipt { version: version.clone(), sequence });
+        Json(json!({"ok": true, "version": version})).into_response()
+    }).await
 }
 
 // ---------------------------------------------------------------------------
@@ -172,13 +259,13 @@ pub async fn notes_load(State(state): State<AppState>) -> impl IntoResponse {
     let path = state.root.join("notes.md");
     match tokio::fs::read(&path).await {
         Ok(bytes) => {
-            let markdown = String::from_utf8_lossy(&bytes).into_owned();
             let version = content_version(&bytes);
-            (
-                StatusCode::OK,
-                Json(json!({"markdown": markdown, "version": version})),
-            )
-                .into_response()
+            let Ok(markdown) = String::from_utf8(bytes) else {
+                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "Texte non UTF-8");
+            };
+            let mut reply = json!({"version": version});
+            reply["markdown"] = Value::String(markdown);
+            Json(reply).into_response()
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let version = content_version(b"");
@@ -202,6 +289,9 @@ pub struct NotesSaveBody {
     /// Identifiant de la fenêtre (voir `WorkspaceWriters`).
     #[serde(default)]
     writer: Option<String>,
+    /// Ordre des requêtes émises par cette fenêtre, y compris les beacons.
+    #[serde(default)]
+    sequence: Option<u64>,
 }
 
 pub async fn notes_save(
@@ -219,82 +309,53 @@ pub async fn notes_save(
         )
             .into_response();
     }
-    let Some(md) = body.markdown.as_str() else {
+    let Value::String(md) = body.markdown else {
         return json_error(StatusCode::BAD_REQUEST, "markdown must be a string");
     };
     let path = state.root.join("notes.md");
-    let writer = body.writer.as_deref();
-    let mut writers = state.workspace_lock.lock().await;
-    match stale_base(
-        &path,
-        body.base.as_deref(),
-        writers.last_write("notes", writer),
-    ) {
-        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Ok(Some(current)) => {
-            // le fichier a changé depuis le chargement : rien n'est écrit,
-            // l'éditeur garde sa version et reçoit celle du disque
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "conflict",
-                    "markdown": String::from_utf8_lossy(&current),
-                    "version": content_version(&current),
-                    "rescue": keep_rejected(&path, md.as_bytes()),
-                })),
-            )
-                .into_response();
-        }
-        Ok(None) => {}
-    }
-    keep_previous(&path);
-    match atomic_write_text(&path, md) {
-        Ok(()) => {
-            let version = content_version(md.as_bytes());
-            writers.wrote("notes", writer, &version);
-            (
-                StatusCode::OK,
-                Json(json!({"ok": true, "version": version})),
-            )
-                .into_response()
-        }
-        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
+    save_document(state, path, "notes", md.into_bytes(), body.base, body.writer, body.sequence).await
 }
 
 // ---------------------------------------------------------------------------
 // Board
 // ---------------------------------------------------------------------------
 
+// Le tableau est une valeur opaque. RawValue valide le JSON sans construire
+// un arbre Rust de toutes les formes puis une deuxième copie pour la réponse.
+#[derive(serde::Serialize)]
+struct BoardReply<'a> {
+    snapshot: Option<&'a RawValue>,
+    version: String,
+}
+
 pub async fn board_load(State(state): State<AppState>) -> impl IntoResponse {
     let path = state.root.join(".fig_thumbs").join("board.tldr.json");
-    match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-            Ok(snapshot) => (
-                StatusCode::OK,
-                Json(json!({"snapshot": snapshot, "version": content_version(raw.as_bytes())})),
-            )
-                .into_response(),
-            Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    crate::files::disk_task(move || match fs::read(&path) {
+        Ok(raw) => match serde_json::from_slice::<&RawValue>(&raw) {
+            Ok(snapshot) if snapshot.get().starts_with('{') => Json(BoardReply {
+                snapshot: Some(snapshot), version: content_version(&raw),
+            }).into_response(),
+            _ => json_error(StatusCode::UNPROCESSABLE_ENTITY, "Tableau illisible"),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
-            StatusCode::OK,
-            Json(json!({"snapshot": null, "version": content_version(b"")})),
-        )
-            .into_response(),
-        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Json(BoardReply {
+            snapshot: None, version: content_version(b""),
+        }).into_response(),
+        Err(error) => disk_error(error),
+    }).await
 }
 
 #[derive(Deserialize)]
 pub struct BoardSaveBody {
-    snapshot: Value,
+    snapshot: Box<RawValue>,
     /// Version chargée (`content_version`) ; absente = pas de contrôle.
     #[serde(default)]
     base: Option<String>,
     /// Identifiant de la fenêtre (voir `WorkspaceWriters`).
     #[serde(default)]
     writer: Option<String>,
+    /// Ordre des requêtes émises par cette fenêtre, y compris les beacons.
+    #[serde(default)]
+    sequence: Option<u64>,
 }
 
 pub async fn board_save(
@@ -312,53 +373,14 @@ pub async fn board_save(
         )
             .into_response();
     }
-    if !body.snapshot.is_object() {
+    if !body.snapshot.get().starts_with('{') {
         return json_error(StatusCode::BAD_REQUEST, "snapshot must be an object");
     }
     let dir = state.root.join(".fig_thumbs");
     let path = dir.join("board.tldr.json");
-    let writer = body.writer.as_deref();
-    let mut writers = state.workspace_lock.lock().await;
-    if let Err(error) = fs::create_dir_all(&dir) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-    }
-    // Python: json.dump without indent — compact is fine for parity of content.
-    let payload = match serde_json::to_vec(&body.snapshot) {
-        Ok(bytes) => bytes,
-        Err(error) => return json_error(StatusCode::BAD_REQUEST, error.to_string()),
-    };
-    match stale_base(
-        &path,
-        body.base.as_deref(),
-        writers.last_write("board", writer),
-    ) {
-        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Ok(Some(current)) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "conflict",
-                    "version": content_version(&current),
-                    "rescue": keep_rejected(&path, &payload),
-                })),
-            )
-                .into_response();
-        }
-        Ok(None) => {}
-    }
-    keep_previous(&path);
-    match atomic_write(&path, &payload) {
-        Ok(()) => {
-            let version = content_version(&payload);
-            writers.wrote("board", writer, &version);
-            (
-                StatusCode::OK,
-                Json(json!({"ok": true, "version": version})),
-            )
-                .into_response()
-        }
-        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
+    let snapshot: Box<str> = body.snapshot.into();
+    let payload = String::from(snapshot).into_bytes();
+    save_document(state, path, "board", payload, body.base, body.writer, body.sequence).await
 }
 
 pub async fn board_poll(State(state): State<AppState>) -> impl IntoResponse {
@@ -553,5 +575,33 @@ mod tests {
         let drained = q.drain();
         assert_eq!(drained.len(), BOARD_QUEUE_MAX);
         assert_eq!(q.len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod durable_tests {
+    use super::*;
+
+    #[test]
+    fn l_agent_qui_ecrit_pendant_le_fsync_garde_son_fichier() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        let before = vec![b'a'; 70_000];
+        assert!(unchanged(&path, None));
+        fs::write(&path, &before).unwrap();
+        assert!(!unchanged(&path, None));
+        assert!(unchanged(&path, Some(&before)));
+        let mut other = before.clone();
+        other[65_536] = b'b';
+        let changed = durable::replace_durable(&path, b"atelier", || {
+            fs::write(&path, &other).unwrap();
+            unchanged(&path, Some(&before))
+        }).unwrap();
+        assert!(changed.is_none());
+        assert_eq!(fs::read(&path).unwrap(), other);
+        fs::write(&path, [&before[..], b"x"].concat()).unwrap();
+        assert!(!unchanged(&path, Some(&before)));
+        fs::write(&path, &before[..65_536]).unwrap();
+        assert!(!unchanged(&path, Some(&before)));
     }
 }

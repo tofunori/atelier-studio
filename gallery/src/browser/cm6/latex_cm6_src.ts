@@ -12,6 +12,7 @@ const stateEl = (document.getElementById("state") as HTMLSpanElement);
 const saveBtn = (document.getElementById("save") as HTMLButtonElement);
 const aiBtn = document.getElementById("ai");
 let diskMtime = 0;
+let diskRevision: string | undefined;
 let dirty = false;
 let view: EditorView = null;
 let canSave = false;
@@ -73,20 +74,22 @@ async function save() {
     setState("demo only");
     return false;
   }
+  const text = view.state.doc.toString();
   const r = await fetch("/codesave", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({path, text: view.state.doc.toString(), mtime: diskMtime})
+    body: JSON.stringify({path, text, mtime: diskMtime, revision: diskRevision})
   });
-  const j = await r.json();
-  if (j.error) {
-    setState(j.error, "err");
+  const j = await r.json().catch(() => null);
+  if (!r.ok || j?.error || !Number.isFinite(j?.mtime)) {
+    setState(r.status === 413 ? "Document trop volumineux (HTTP 413)" : j?.error || `HTTP ${r.status}`, "err");
     return false;
   }
   diskMtime = j.mtime;
-  dirty = false;
-  setState("saved");
-  return true;
+  diskRevision = j.revision;
+  dirty = text !== view.state.doc.toString();
+  setState(dirty ? "Modifié" : "saved");
+  return !dirty;
 }
 
 function mountEditor(doc: string) {
@@ -155,6 +158,7 @@ async function load() {
   canSave = true;
   saveBtn.disabled = false;
   diskMtime = j.mtime;
+  diskRevision = j.revision;
   mountEditor(j.text);
   setState("CM6 ready");
 }

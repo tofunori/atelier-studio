@@ -86,6 +86,26 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(shadcn).toContain("prefers-reduced-motion: reduce");
   });
 
+  it("les groupes shadcn gardent des sélecteurs locaux pendant le streaming", () => {
+    // Une seule variante group-has génère :is(...:has(...) *) et suffit à
+    // rétablir dans Chromium le surcoût par mot, même hors du groupe.
+    for (const [name, source] of shadcnSources) {
+      expect(source, name).not.toMatch(/tw:group-has-/);
+    }
+    const sources = new Map(shadcnSources);
+    for (const [file, variant] of [
+      ["message.tsx", "message-with-footer"],
+      ["message.tsx", "message-with-ghost"],
+      ["alert.tsx", "alert-with-icon"],
+      ["input-group.tsx", "input-group-with-input"],
+    ]) {
+      expect(sources.get(file)).toContain(`tw:${variant}:`);
+      const rule = shadcn.split("\n").find((line) => line.startsWith(`@custom-variant ${variant} `));
+      expect(rule).toMatch(/:has\([^)]+\) &\);$/);
+    }
+    expect(sources.get("button-group.tsx")).toContain("[data-slot=select-trigger]:where(:last-of-type)");
+  });
+
   it("les primitives ne réintroduisent aucune valeur hors système (tailles/rayons/ombres/couleurs)", () => {
     for (const [name, source] of shadcnSources) {
       // tailles de texte : uniquement l'échelle 10/11/12/13/15 via tokens —
@@ -505,12 +525,14 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       // sous reduced-motion
       ".ui-activity-state .tool-run-ring, .tool-status .tool-run-ring",
     ]);
+    // Aucun :has sur tout le fil, y compris quand le statut est silencieux.
+    expect(appCss).not.toMatch(/\.messages:has\(/);
     // La ligne du bas se fige aussi quand une grappe vivante balaie (variante
     // B, 2026-11-01) : jamais deux reflets en même temps.
-    expect(appCss).toMatch(/\.messages:has\(\.ui-activity-state \.tool-run-ring, \.tool-status \.tool-run-ring, \.ui-activity-label\.is-shimmering\) \.turn-working-shimmer/);
+    expect(appCss).toMatch(/\.messages\[data-activity-motion\] \.turn-working-shimmer/);
     // Les grains de la ligne du bas se figent dans les mêmes cas que le reflet
     // (grains fixes), et toutes leurs durées dérivent de --sweep-period.
-    expect(appCss).toMatch(/\.messages:has\(\.ui-activity-state \.tool-run-ring, \.tool-status \.tool-run-ring, \.ui-activity-label\.is-shimmering\) \.turn-tail-row \.turn-activity-glyph \.tg-moving/);
+    expect(appCss).toMatch(/\.messages\[data-activity-motion\] \.turn-tail-row \.turn-activity-glyph \.tg-moving/);
     const grainRules = rules.filter((r) => /\.tg-/.test(r.selector) && /animation(-duration)?:/.test(r.body));
     expect(grainRules.length).toBeGreaterThan(0);
     for (const r of grainRules) expect(r.body, r.selector).toMatch(/var\(--(sweep-period|grain-hold)\)/);
@@ -590,6 +612,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       expect(corps, `durée en dur dans « ${corps.trim()} »`).not.toMatch(/\d+ms/);
       expect(corps).toContain("var(--motion-panel)");
       expect(corps).toContain("var(--ease-stream)");
+      expect(corps).not.toMatch(/\b(both|forwards)\b/);
     }
     expect(tokens).toContain("--ease-stream:");
   });

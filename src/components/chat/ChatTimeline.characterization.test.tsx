@@ -132,6 +132,16 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     }
   });
 
+  it("changer de fil pendant la première mise en page ne laisse pas l'historique suivant masqué", () => {
+    const { rerender } = renderUi(<Chat {...chatProps()} />);
+    rerender(<Chat {...chatProps({ events: [events.user("Premier tour")], workingSince: FIXED_TS })} />);
+    expect(document.querySelector(".messages")).toHaveClass("is-first-turn-settling");
+    // Le changement annule les images que le premier tour attendait.
+    rerender(<Chat {...chatProps({ threadId: "thread-B", events: [events.user("Historique suivant")] })} />);
+    expect(document.querySelector(".messages")).not.toHaveClass("is-first-turn-settling");
+    expect(document.querySelector(".messages")).not.toHaveAttribute("data-first-turn-settling");
+  });
+
   it("virtualise un long transcript au lieu de monter toutes les lignes", () => {
     // jsdom mesure tout à 0 : depuis LegendList 3.3.3 (mesures appliquées en
     // lot), une liste entièrement à hauteur nulle monte TOUTES les lignes. On
@@ -345,10 +355,14 @@ describe("timeline Chat — caractérisation avant extraction", () => {
   it("scroll : pendant un travail éloigné du bas, le bouton montre les grains du chat", () => {
     const writing = makeTurnEvents().filter((event) => event.kind !== "done");
     renderUi(<Chat {...chatProps({ events: writing, workingSince: FIXED_TS })} />);
-    defile(finDuFil(), 100);
-
+    const messages = finDuFil();
+    const grains = () => document.querySelectorAll(".ui-scroll-to-bottom .tg-dot");
+    expect(grains()).toHaveLength(0);
+    defile(messages, 100);
     expect(document.querySelector(".ui-scroll-to-bottom")).toHaveAttribute("data-active", "true");
-    expect(document.querySelector(".ui-scroll-to-bottom .turn-activity-glyph")).toBeTruthy();
+    expect(grains()).toHaveLength(15);
+    defile(messages, 1590);
+    expect(grains()).toHaveLength(0);
   });
 
   it("markdown, code et liens fichier conservent leur rendu", () => {
