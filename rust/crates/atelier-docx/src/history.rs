@@ -466,6 +466,8 @@ pub(crate) fn step_back(path: &Path, current: Seen, redo: bool) -> Result<(Undon
 /// contient est d'abord mis à l'abri : sa copie doit tenir seule.
 fn put_back(dir: &Path, path: &Path, current: Seen, rev: &str) -> Result<(Docx, Option<Stamp>)> {
     let docx = states::read(dir, rev).and_then(Docx::from_bytes).map_err(|e| DocxError(format!("{} : rien n'a été changé", e.0)))?;
+    // states::read a vérifié l'empreinte du paquet entier, figures incluses.
+    let _ = docx.digest.set(rev.to_owned());
     states::keep(dir, current.rev, current.bytes, Some((rev, docx.original_bytes())), true)?;
     let own = current.replace(path, docx.original_bytes())?;
     Ok((docx, own))

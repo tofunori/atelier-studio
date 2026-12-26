@@ -523,3 +523,151 @@ fn deux_seances_ouvertes_avant_la_premiere_frappe_respectent_le_journal() {
     assert!(mem_text(&reopened)[1].starts_with("Eau Neige "));
     assert!(reopened.evictable_bytes().is_some());
 }
+
+#[test]
+fn un_recu_leger_retablit_la_revision_apres_eviction_sauf_si_le_fichier_a_change() {
+    let (_dir, path) = temp_doc(&build("christophe"));
+    let mut s = Session::open(&path).unwrap();
+    let change = json!({"op":"insert","paragraph":"p1","at":0,"with":"Glace "});
+    let rev = s.revision().to_owned();
+    let saved = s.apply(Some(&rev), &change, true, &sig("A")).unwrap();
+    assert!(s.receipt().is_none());
+    s.flush().unwrap();
+    let previous = s.receipt().unwrap();
+    assert!(s.evictable_bytes().unwrap() > std::fs::metadata(&path).unwrap().len() as usize);
+    drop(s);
+
+    let mut awake = Session::open(&path).unwrap();
+    assert_ne!(awake.revision(), saved.revision);
+    awake.resume(previous);
+    assert_eq!(awake.revision(), saved.revision);
+    assert_eq!(awake.model().revision, saved.revision);
+    let next = awake.apply(Some(&saved.revision), &change, true, &sig("A")).unwrap();
+    assert_eq!(next.delta["base"], saved.revision);
+    awake.flush().unwrap();
+    let previous = awake.receipt().unwrap();
+    drop(awake);
+    let replacement = build("christophe");
+    std::fs::write(&path, &replacement).unwrap();
+    let mut reloaded = Session::open(&path).unwrap();
+    reloaded.resume(previous);
+    assert!(reloaded.apply(Some(&next.revision), &change, true, &sig("A")).unwrap_err().is_conflict());
+    assert_eq!(std::fs::read(path).unwrap(), replacement);
+}
+
+#[test]
+fn apres_conflit_le_recu_conserve_l_alerte_sans_retenir_le_paquet_en_memoire() {
+    let (_dir, path) = temp_doc(&build("christophe"));
+    let mut s = Session::open(&path).unwrap();
+    let change = json!({"op":"insert","paragraph":"p1","at":0,"with":"Glace "});
+    let rev = s.revision().to_owned();
+    s.apply(Some(&rev), &change, true, &sig("A")).unwrap();
+    std::fs::write(&path, atelier_docx::new::create(atelier_docx::new::Template::Article).unwrap()).unwrap();
+    s.sync().unwrap();
+    let alert = s.pending_error().unwrap().to_owned();
+    assert!(s.evictable_bytes().is_some());
+    let receipt = s.receipt().unwrap();
+    drop(s);
+    let mut resumed = Session::open(&path).unwrap();
+    resumed.resume(receipt);
+    assert_eq!(resumed.pending_error(), Some(alert.as_str()));
+    assert_eq!(resumed.take_error(), Some(alert));
+    assert!(resumed.pending_error().is_none());
+}
+
+#[test]
+fn annulations_successives_meme_modele_que_le_paquet_relu_de_zero() {
+    let original = long_manuscript(5);
+    let (_dir, path) = temp_doc(&original);
+    let mut s = Session::open(&path).unwrap();
+    // Davantage de gestes que de paragraphes gardés en mémoire. Un même
+    // parcours couvre les deux chemins et bascule aussi dans l'autre sens.
+    for i in 0..10 {
+        let rev = s.revision().to_owned();
+        let op = json!({"op":"insert","paragraph":format!("p{}", 4 * (i % 5)),"at":0,"with":format!("Été {i} 🧊 ")});
+        s.apply(Some(&rev), &op, false, &sig("Test")).unwrap();
+        s.flush().unwrap();
+    }
+    let changed = std::fs::read(&path).unwrap();
+    let mut shown = full(&s);
+    for redo in [false, true, false] {
+        for _ in 0..10 {
+            let rev = s.revision().to_owned();
+            let (_, delta) = s.undo(&rev, redo).unwrap();
+            shown = apply_delta(&shown, &delta).unwrap();
+            assert_eq!(shown, full(&s));
+            assert_eq!(*s.model(), Docx::open(&path).unwrap().model().unwrap());
+        }
+        assert_eq!(&std::fs::read(&path).unwrap(), if redo { &changed } else { &original });
+    }
+}
+
+#[test]
+fn les_appels_de_notes_repetes_gardent_le_rang_de_la_premiere_mention() {
+    let paragraph = [7, 9, 7, 3].map(|n| format!(r#"<w:p><w:r><w:footnoteReference w:id="{n}"/></w:r></w:p>"#));
+    let parts: String = [2, 3, 7, 9].map(|n| format!(r#"<w:footnote w:id="{n}"><w:p><w:r><w:t>Note {n}</w:t></w:r></w:p></w:footnote>"#)).concat();
+    let footnotes = format!(r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{parts}</w:footnotes>"#);
+    let model = with_body_and(&paragraph, &[("word/footnotes.xml", &footnotes)]).model().unwrap();
+    let calls: Vec<_> = model.paragraphs.iter().flat_map(|p| p.segments.iter().filter_map(|s| s.number)).collect();
+    assert_eq!(calls, [1, 2, 1, 3]);
+    let notes: Vec<_> = model.notes.iter().filter(|n| n.kind == "footnote").map(|n| (n.id.as_str(), n.number)).collect();
+    assert_eq!(notes, [("n7", Some(1)), ("n9", Some(2)), ("n3", Some(3)), ("n2", None)]);
+}
+
+#[test]
+fn annuler_depuis_un_autre_panneau_ne_ressuscite_pas_une_frappe_et_preserve_le_nouveau_journal() {
+    for with_next in [false, true] {
+        let original = build("christophe");
+        let (_dir, path) = temp_doc(&original);
+        let mut a = Session::open(&path).unwrap();
+        let initial = a.revision().to_owned();
+        let journal = history::dir_for(&path).join("seance.jsonl");
+        let op = |word| json!({"op":"insert","paragraph":"p1","at":0,"with":word});
+        a.apply(Some(&initial), &op("Glace "), false, &sig("A")).unwrap();
+        let confirmed = std::fs::read(&journal).unwrap();
+
+        // B écrit le journal A, puis revient aux octets initiaux.
+        let mut b = Session::open(&path).unwrap();
+        let edited = b.revision().to_owned();
+        b.undo(&edited, false).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        if with_next {
+            b.apply(Some(&initial), &op("Neige "), false, &sig("B")).unwrap();
+        }
+        let before = std::fs::read(&journal).ok();
+        a.flush().unwrap();
+        assert!(a.pending_error().is_some(), "A ne peut pas annoncer l'écriture de sa frappe annulée");
+        assert_eq!(a.pending(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read(&journal).ok(), before, "le journal de B reste intact");
+        assert!(std::fs::read_dir(history::dir_for(&path)).unwrap().flatten().any(|f|
+            f.file_name().to_string_lossy().starts_with("seance-mise-de-cote-")
+                && std::fs::read(f.path()).unwrap() == confirmed));
+        b.flush().unwrap();
+        if with_next {
+            assert!(disk_text(&path)[1].starts_with("Neige "));
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+fn une_reprise_par_un_autre_panneau_ne_masque_pas_un_remplacement_externe() {
+    let (_dir, path) = temp_doc(&build("christophe"));
+    let mut a = Session::open(&path).unwrap();
+    let op = |word| json!({"op":"insert","paragraph":"p1","at":0,"with":word});
+    a.apply(None, &op("Glace "), false, &sig("A")).unwrap();
+    let replacement = build("retouches");
+    std::fs::write(&path, &replacement).unwrap();
+    let mut b = Session::open(&path).unwrap();
+    b.apply(None, &op("Neige "), false, &sig("B")).unwrap();
+    let journal = history::dir_for(&path).join("seance.jsonl");
+    let next = std::fs::read(&journal).unwrap();
+    a.flush().unwrap();
+    assert!(a.pending_error().is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), replacement);
+    assert_eq!(std::fs::read(&journal).unwrap(), next);
+    b.flush().unwrap();
+    assert!(disk_text(&path)[1].starts_with("Neige "));
+}

@@ -1,10 +1,11 @@
 import {test as base, expect, type Page} from '@playwright/test';
-import {copyFile, mkdir, mkdtemp} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {freePort, spawnGalleryServer, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {removeTempRoot} from './temp-root.ts';
+import {longDocx} from './long_docx.ts';
 import {makeZotero} from './zotero_fixture.ts';
 
 // Citations Zotero vivantes dans la surface Word (Thierry, 2026-11-14) :
@@ -119,4 +120,82 @@ test('docx: citer depuis Zotero au curseur, modifier la citation, poser la bibli
   await page.locator('.menu .mi', {hasText: 'Changer de style'}).click();
   await page.locator('.menu .mi', {hasText: 'IEEE'}).click();
   await expect.poll(async () => (await disk(page, project)).paragraphs[k].text).toContain('réflectances de surface [1, p. 4], [2]');
+});
+
+async function withCitation(page: Page, project: {url: string; doc: string}) {
+  await writeFile(project.doc, longDocx(1));
+  const answer = await page.request.post(`${project.url}/docx/op`, {data: {
+    path: project.doc, author: 'Test', tracked: false,
+    op: {op: 'insert_citation', paragraph: 'p0', at: 8, items: [{key: 'AUBR2022'}]},
+  }});
+  expect(answer.ok()).toBe(true);
+  await page.goto(`${project.url}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(project.doc)}`);
+  const chip = page.locator('.d-p[data-idx="0"] .chip.cite').first();
+  await expect(chip).toBeVisible();
+  const edits: unknown[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/docx/op' && request.postDataJSON()?.op?.op === 'edit_citation') edits.push(request.postDataJSON());
+  });
+  return {chip, edits, palette: page.locator('#citepal')};
+}
+
+test("docx: une citation ne s'efface pas pendant le chargement de ses références ni après un refus", async ({page, project}) => {
+  const {chip, edits, palette} = await withCitation(page, project);
+  let fail!: () => void;
+  const gate = new Promise<void>(resolve => { fail = resolve; });
+  await page.route('**/docx/cite?*', async route => {
+    await gate;
+    await route.fulfill({status: 500, json: {error: 'lecture impossible'}});
+  });
+  await chip.click();
+  const submit = palette.locator('#citeOk'), remove = palette.locator('#citeDel');
+  await expect(submit).toBeDisabled();
+  await expect(remove).toBeDisabled();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  fail();
+  await expect(palette.locator('#citeList')).toContainText('Références indisponibles');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(palette).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await expect(remove).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.unroute('**/docx/cite?*');
+  await chip.click();
+  await expect(palette.locator('.cpill')).toHaveCount(1);
+  await page.keyboard.press('Backspace');
+  await expect(palette.locator('.cpill')).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(submit).toBeDisabled();
+  await expect(remove).toBeEnabled();
+  expect(edits).toEqual([]);
+  const removed = page.waitForResponse(r => r.url().endsWith('/docx/op'));
+  await remove.click();
+  expect((await removed).ok()).toBe(true);
+  expect(edits).toHaveLength(1);
+  expect(edits[0]).toMatchObject({op: {op: 'edit_citation', items: []}});
+  // En suivi, la citation barrée est encore visible. Seul le texte accepté compte.
+  expect((await disk(page, project)).paragraphs[0].text).toBe('Bassin 1');
+});
+
+test("docx: une recherche annulée ne valide pas la palette rouverte", async ({page, project}) => {
+  const {chip, edits, palette} = await withCitation(page, project);
+  await chip.click();
+  await expect(palette.locator('.cpill')).toHaveCount(1);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/zotero-items?q=williamson*', async route => {
+    await gate;
+    await route.fulfill({json: {items: []}});
+  });
+  const asked = page.waitForRequest(r => r.url().includes('/zotero-items?q=williamson'));
+  await palette.locator('#citeQ').fill('williamson');
+  await page.keyboard.press('Enter');
+  await asked;
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await page.keyboard.press('Escape');
+  await chip.click();
+  release();
+  await expect(palette.locator('.cpill')).toHaveText(['Aubry-Wake et al., 2022']);
+  await expect(palette.locator('.cmi')).toHaveCount(2);
+  expect(edits).toEqual([]);
 });

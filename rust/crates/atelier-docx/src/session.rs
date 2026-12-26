@@ -29,6 +29,11 @@
 //! Les révisions de la séance sont virtuelles (`s…-n`) tant que rien n'est
 //! relu du disque : le panneau les renvoie, la séance les compare.
 
+mod journal;
+mod undo_model;
+
+use journal::{OwnedJournal, archive_journal, drop_journal, journal_of, mark_flush, read_journal, set_aside};
+
 use crate::history::{self, Chained, Origin};
 use crate::lists::Num;
 use crate::model::{Change, Comment, DocModel, Para};
@@ -37,7 +42,6 @@ use crate::{CONFLICT, Docx, DocxError, Result, Seen, Signature, Stamp, err, form
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -67,52 +71,6 @@ enum Entry {
     Op { op: Value, tracked: bool, author: String, initials: String, date: String, date_utc: String, rev: String },
     /// Écriture du fichier en cours, à cette révision.
     Flush { rev: String },
-}
-
-fn journal_of(path: &Path) -> PathBuf {
-    history::dir_for(path).join(JOURNAL)
-}
-
-/// Seul le préfixe lisible peut être rejoué. Le reste, même non UTF-8,
-/// peut contenir d’autres opérations déjà confirmées au panneau.
-fn read_journal(path: &Path) -> Result<Option<(Vec<Entry>, bool)>> {
-    use std::io::{BufRead, BufReader, ErrorKind};
-    let file = match File::open(journal_of(path)) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let mut entries = Vec::new();
-    for line in BufReader::new(file).split(b'\n') {
-        match serde_json::from_slice(&line?) {
-            Ok(entry) => entries.push(entry),
-            Err(_) => return Ok(Some((entries, true))),
-        }
-    }
-    Ok(Some((entries, false)))
-}
-
-/// La sauvegarde doit réussir avant de modifier le journal. Deux reprises
-/// la même seconde gardent chacune leur exemplaire, octet pour octet.
-fn archive_journal(path: &Path) -> Result<()> {
-    let j = journal_of(path);
-    let mut src = File::open(&j)?;
-    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let target = j.with_file_name(format!("seance-mise-de-cote-{stamp}.jsonl"));
-    let mut copy = File::options().create_new(true).write(true).open(&target)?;
-    std::io::copy(&mut src, &mut copy)?;
-    copy.sync_all()?;
-    Ok(())
-}
-
-fn set_aside(path: &Path) -> Result<()> {
-    archive_journal(path)?;
-    std::fs::remove_file(journal_of(path))?;
-    Ok(())
-}
-
-fn drop_journal(path: &Path) {
-    let _ = std::fs::remove_file(journal_of(path));
 }
 
 /// Verrou du document tenu le temps d'une portée.
@@ -158,6 +116,21 @@ pub struct Applied {
     pub delta: Value,
 }
 
+/// Seules les révisions et les alertes non lues doivent survivre à
+/// l'éviction du modèle. Aucun octet du paquet ou du document n'est gardé.
+pub struct SessionReceipt {
+    path: PathBuf,
+    revision: String,
+    disk: String,
+    error: Option<String>,
+}
+
+impl SessionReceipt {
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
 pub struct Session {
     path: PathBuf,
     lock: File,
@@ -167,11 +140,13 @@ pub struct Session {
     stamp: Option<Stamp>,
     docx: Docx,
     model: DocModel,
+    undo_model: undo_model::ModelHistory,
     styles: Value,
     rev: String,
     nonce: String,
     counter: u64,
     pending: Vec<Pending>,
+    journal: Option<OwnedJournal>,
     first_pending: Option<Instant>,
     last_change: Instant,
     last_use: Instant,
@@ -220,11 +195,13 @@ impl Session {
             stamp: st,
             docx,
             model,
+            undo_model: Default::default(),
             styles,
             rev: disk_rev,
             nonce,
             counter: 0,
             pending: Vec::new(),
+            journal: None,
             first_pending: None,
             last_change: now,
             last_use: now,
@@ -258,10 +235,44 @@ impl Session {
         self.pending.len()
     }
 
-    /// Une séance présentant une erreur attend que le panneau l’ait lue.
-    /// Le poids du paquet sur disque est un plancher, pas une mesure de RSS.
+    /// Une séance encore en écriture ne peut jamais être déchargée. Le
+    /// modèle et les parties XML décompressées peuvent peser bien davantage
+    /// que le .docx. Compter au moins les principaux vecteurs résidents sans
+    /// parcourir tous les paragraphes à chaque tour du fil de fond.
     pub fn evictable_bytes(&self) -> Option<usize> {
-        (self.pending.is_empty() && self.error.is_none()).then_some(self.disk.len())
+        if !self.pending.is_empty() { return None; }
+        let xml: usize = self.docx.parts.values().map(String::capacity).sum();
+        let paragraphs = self.model.paragraphs.capacity() * std::mem::size_of::<crate::model::Para>();
+        Some(self.disk.capacity() + xml + paragraphs + self.undo_model.bytes())
+    }
+
+    /// À conserver si l'éditeur affiche une révision virtuelle ou si une
+    /// alerte doit encore lui être rendue. Ne suffit pas à rouvrir un fichier.
+    pub fn receipt(&self) -> Option<SessionReceipt> {
+        if !self.pending.is_empty() || (self.rev == self.disk_rev && self.error.is_none()) {
+            return None;
+        }
+        Some(SessionReceipt {
+            path: self.path.clone(),
+            revision: self.rev.clone(),
+            disk: self.disk_rev.clone(),
+            error: self.error.clone(),
+        })
+    }
+
+    /// N'accepter la révision de l'onglet rouvert que si le document lu
+    /// correspond, octet pour octet, au fichier de la séance déchargée.
+    pub fn resume(&mut self, previous: SessionReceipt) {
+        if self.path != previous.path || !self.pending.is_empty() || self.rev != self.disk_rev {
+            return;
+        }
+        if self.disk_rev == previous.disk {
+            self.rev = previous.revision;
+            self.model.revision.clone_from(&self.rev);
+        }
+        if self.error.is_none() {
+            self.error = previous.error;
+        }
     }
 
     /// Ce qu'Annuler et Rétablir feraient maintenant (`None` : rien).
@@ -354,7 +365,8 @@ impl Session {
             return Err(e);
         }
         let delta = delta(&self.model, &model, &self.styles, styles.as_ref().unwrap_or(&self.styles), &base);
-        self.model = model;
+        let previous = std::mem::replace(&mut self.model, model);
+        self.undo_model.consider(previous, &self.model, &delta, self.pending.is_empty() && styles.is_none());
         if let Some(styles) = styles { self.styles = styles; }
         self.rev = rev.clone();
         push(&mut self.pending, Pending { docx: self.docx.clone(), rev: rev.clone(), label: op.label().to_string(), author: sig.author.clone() }, &op);
@@ -384,42 +396,45 @@ impl Session {
         Ok(Applied { result, revision: self.rev.clone(), delta })
     }
 
-    /// Ajoute au journal (créé avec sa base au premier ajout) et le force
-    /// sur le disque.
-    fn append(&self, entry: &Entry) -> Result<()> {
-        let jpath = journal_of(&self.path);
-        let mut text = String::new();
-        let fresh = self.pending.is_empty() || !jpath.is_file();
-        if fresh {
-            let base = Entry::Base { rev: self.disk_rev.clone(), path: self.path.to_string_lossy().into_owned(), at: crate::iso_now() };
-            text.push_str(&serde_json::to_string(&base).map_err(|e| DocxError(e.to_string()))?);
-            text.push('\n');
-            if !self.pending.is_empty() {
-                // Journal disparu en cours de séance : les retouches en
-                // attente y reviennent.
-                return err("journal de la séance introuvable : rien n'a été confirmé ; recharger le document");
-            }
-        }
-        text.push_str(&serde_json::to_string(entry).map_err(|e| DocxError(e.to_string()))?);
-        text.push('\n');
-        if let Some(dir) = jpath.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut f = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&jpath)?;
-        f.write_all(text.as_bytes())?;
-        crate::sync_light(&f)?;
-        #[cfg(all(unix, not(target_vendor = "apple")))]
-        if fresh && let Some(dir) = jpath.parent() && let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
+    fn append(&mut self, entry: &Entry) -> Result<()> {
+        let base = self.pending.is_empty().then(|| Entry::Base {
+            rev: self.disk_rev.clone(),
+            path: self.path.to_string_lossy().into_owned(),
+            at: crate::iso_now(),
+        });
+        self.journal = Some(OwnedJournal::append(&self.path, base.as_ref(), entry)?);
         Ok(())
+    }
+
+    // Un rechargement suivi d'Annuler dans un autre processus peut ramener
+    // le fichier aux mêmes octets alors que le journal a changé de mains.
+    fn owns_pending(&self) -> Result<bool> {
+        match &self.journal {
+            Some(journal) => journal.owns(&self.path, &self.rev),
+            None => Ok(self.pending.is_empty()),
+        }
+    }
+
+    // Si un autre panneau a rejoué notre journal, la dernière retouche doit
+    // être sur disque ou dans la chaîne active qui conduit au fichier lu.
+    // Cette comparaison coûteuse n'intervient qu'après le transfert.
+    fn replayed_elsewhere(&self, rev: &str) -> bool {
+        let Ok(wanted) = self.docx.revision_of_bytes() else { return false };
+        if wanted == rev {
+            return true;
+        }
+        if rev == self.disk_rev {
+            return false;
+        }
+        let log = history::load(&self.path);
+        log.last == rev && log.undo.iter().any(|s| s.after == wanted && s.source == "panneau")
     }
 
     /// Le fichier a-t-il changé hors de la séance ? Alors on le relit (et
     /// l'on rend le delta du modèle), sinon `None`.
     pub fn sync(&mut self) -> Result<Option<Value>> {
         self.last_use = Instant::now();
-        if stamp(&self.path) == self.stamp {
+        if stamp(&self.path) == self.stamp && self.owns_pending()? {
             return Ok(None);
         }
         let lock = self.lock.try_clone()?;
@@ -439,31 +454,31 @@ impl Session {
             settle(&self.path)?;
         }
         let now = stamp(&self.path);
-        if now == self.stamp {
+        let owned = self.owns_pending()?;
+        if owned && now == self.stamp {
             return Ok(None);
         }
         let bytes = std::fs::read(&self.path)?;
         let rev = revision_of(&bytes);
-        if rev == self.disk_rev {
+        if owned && rev == self.disk_rev {
             self.stamp = now;
             return Ok(None);
         }
-        if !self.pending.is_empty() {
-            // Nos retouches en attente : écrites par un autre (journal
-            // rejoué), ou perdues sous l'écriture d'un autre programme.
-            let settled = match read_journal(&self.path)? {
-                None => true,
-                Some((entries, partial)) => !partial && !entries.iter()
-                    .any(|e| matches!(e, Entry::Op { rev, .. } if rev == &self.rev)),
-            };
-            if !settled {
+        if !self.pending.is_empty() && (owned || !self.replayed_elsewhere(&rev)) {
+            if owned {
                 set_aside(&self.path)?;
-                self.error = Some(format!(
-                    "le document a été remplacé (Word ou un autre programme) alors que {} retouche(s) attendaient d'être écrites : elles sont gardées à part dans {} ; le document est relu.",
-                    self.pending.len(),
-                    history::dir_for(&self.path).display()
-                ));
+            } else if let Some(journal) = &mut self.journal {
+                // Copier le descripteur gardé par cette séance, surtout pas
+                // le fichier de la nouvelle séance qui porte le même nom.
+                journal.archive(&self.path)?;
+            } else {
+                return err("le journal de cette séance n'est plus disponible");
             }
+            self.error = Some(format!(
+                "le document a été remplacé (Word ou un autre programme) alors que {} retouche(s) attendaient d'être écrites : elles sont gardées à part dans {} ; le document est relu.",
+                self.pending.len(),
+                history::dir_for(&self.path).display()
+            ));
         }
         history::arrive(&self.path, &bytes, &rev, false).unwrap_or_else(|e| untold(&self.path, e));
         self.restart(Docx::from_bytes(bytes)?, now).map(Some)
@@ -480,15 +495,21 @@ impl Session {
         } else {
             Some(std::mem::replace(&mut self.styles, styles_of(&mut docx)?))
         };
+        let previous = std::mem::replace(&mut self.model, model);
+        self.install(docx, st, rev);
+        Ok((previous, previous_styles))
+    }
+
+    fn install(&mut self, docx: Docx, st: Option<Stamp>, rev: String) {
         self.disk = docx.bytes.clone();
         self.disk_rev = rev.clone();
         self.stamp = st;
         self.docx = docx;
-        let previous = std::mem::replace(&mut self.model, model);
         self.rev = rev;
         self.pending.clear();
+        self.journal = None;
+        self.undo_model.forget_pending();
         self.first_pending = None;
-        Ok((previous, previous_styles))
     }
 
     /// Écrit les retouches en attente (contrôle complet, écriture atomique,
@@ -533,6 +554,9 @@ impl Session {
                     let mut model = model;
                     model.revision = self.rev.clone();
                     self.model = model;
+                    self.undo_model.forget_pending();
+                } else {
+                    self.undo_model.confirm(&self.disk_rev, &self.model, model);
                 }
                 self.disk = fresh.bytes.clone();
                 self.disk_rev = fresh.revision();
@@ -543,6 +567,7 @@ impl Session {
                 self.docx = fresh;
                 self.stamp = own;
                 self.pending.clear();
+                self.journal = None;
                 self.first_pending = None;
             }
             None => {
@@ -589,7 +614,17 @@ impl Session {
             return err(CONFLICT);
         }
         // Le fichier est celui que la séance tient : inutile de le relire.
-        let (label, docx, own) = f(self)?;
+        let (label, mut docx, own) = f(self)?;
+        // La nouvelle révision a déjà été vérifiée et le fichier remplacé.
+        // Seule la reconstruction du modèle peut être économisée.
+        docx.share_sheet(&mut self.docx)?;
+        let rev = docx.revision();
+        if docx.same_sheet(&self.docx)
+            && let Some(d) = self.undo_model.swap(&self.disk_rev, &rev, &mut self.model)
+        {
+            self.install(docx, own, rev);
+            return Ok((label, d));
+        }
         let (model, styles) = self.restart(docx, own)?;
         Ok((label, delta(&model, &self.model, styles.as_ref().unwrap_or(&self.styles), &self.styles, expected)))
     }
@@ -602,6 +637,12 @@ impl Session {
     /// Révision du fichier, une fois les retouches en attente écrites.
     pub fn disk_revision(&self) -> &str {
         &self.disk_rev
+    }
+
+    /// Consulter l’alerte sans la consommer, y compris lors d’un envoi en
+    /// arrière-plan dont la réponse peut ne plus avoir de destinataire.
+    pub fn pending_error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Erreur en attente (retour au dernier état sain), rendue une fois.
@@ -627,14 +668,7 @@ fn write_states(path: &Path, disk: Seen, states: &[Pending]) -> Result<Option<(u
     }
     let Some((k, fresh, model)) = chosen else { return Ok(None) };
     let rev = fresh.revision();
-    // Le journal sait qu'une écriture à cette révision est en cours : après
-    // un arrêt brutal, un fichier déjà à `rev` n'est pas rejoué deux fois.
-    let jpath = journal_of(path);
-    if jpath.is_file() {
-        let mut f = std::fs::OpenOptions::new().append(true).open(&jpath)?;
-        f.write_all(format!("{}\n", serde_json::to_string(&Entry::Flush { rev: rev.clone() }).unwrap_or_default()).as_bytes())?;
-        crate::sync_light(&f)?;
-    }
+    mark_flush(path, &rev, k < states.len())?;
     // Un pas d'annulation par retouche : les états intermédiaires, jamais
     // allés sur le disque, sont reconstitués depuis la mémoire.
     let mut bytes: Vec<Vec<u8>> = Vec::with_capacity(k);
@@ -650,9 +684,7 @@ fn write_states(path: &Path, disk: Seen, states: &[Pending]) -> Result<Option<(u
             Chained { bytes, rev, origin: Origin { source: "panneau", author: &st.author, label: &st.label }, gist }
         }).collect()
     })?;
-    // Retouches retirées (refusées par le contrôle) : leur journal est gardé
-    // à part, jamais effacé, pour qu'aucune frappe ne se perde.
-    if k < states.len() { set_aside(path)? } else { drop_journal(path) }
+    drop_journal(path);
     Ok(Some((k, fresh, model, own)))
 }
 
@@ -1021,6 +1053,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arret_apres_remplacement_conserve_aussi_les_gestes_refuses() {
+        history::set_root(std::env::temp_dir().join(format!("atelier-docx-seance-unit-{}", std::process::id())));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interrompu.docx");
+        std::fs::write(&path, crate::new::create(crate::new::Template::Article).unwrap()).unwrap();
+        let mut s = Session::open(&path).unwrap();
+        for word in ["Gardé ", "Retiré "] {
+            s.apply(None, &json!({"op": "insert", "paragraph": "p0", "at": 0, "with": word}), true, &Signature::now("Thierry")).unwrap();
+        }
+        // Simule la validation du seul premier état et l’arrêt juste après
+        // l’écriture, avant que write_states ait retiré le journal.
+        let path = s.path.clone();
+        let journal = journal_of(&path);
+        let original = std::fs::read(&journal).unwrap();
+        let first = s.pending[0].docx.to_bytes().unwrap();
+        mark_flush(&path, &revision_of(&first), true).unwrap();
+        std::fs::write(&path, first).unwrap();
+        drop(s);
+        let resumed = Session::open(&path).unwrap();
+        assert!(resumed.model().paragraphs[0].text.starts_with("Gardé "));
+        assert!(!journal.exists());
+        assert!(std::fs::read_dir(history::dir_for(&path)).unwrap().flatten().any(|f|
+            f.file_name().to_string_lossy().starts_with("seance-mise-de-cote-")
+                && std::fs::read(f.path()).unwrap() == original));
+    }
+
+    #[test]
     fn un_etat_qui_ajouterait_un_defaut_n_est_jamais_ecrit() {
         history::set_root(std::env::temp_dir().join(format!("atelier-docx-seance-unit-{}", std::process::id())));
         let dir = tempfile::tempdir().unwrap();
@@ -1036,13 +1095,19 @@ mod tests {
         bad.set_part(crate::DOCUMENT, xml);
         s.pending.push(Pending { docx: bad, rev: "abime".into(), label: "geste abîmé".into(), author: "Thierry".into() });
         s.rev = "abime".into();
+        let before = std::fs::read(journal_of(&s.path)).unwrap();
         s.flush().unwrap();
+        assert!(std::fs::read_dir(history::dir_for(&s.path)).unwrap().flatten().any(|f|
+            f.file_name().to_string_lossy().starts_with("seance-mise-de-cote-")
+                && std::fs::read(f.path()).unwrap() == before));
         let on_disk = Docx::open(&path).unwrap().model().unwrap();
         assert!(on_disk.paragraphs[0].text.starts_with("Sain "), "le dernier état sain est écrit");
         assert!(!Docx::open(&path).unwrap().document_xml().contains("9999"));
         assert_eq!(s.revision(), a.revision);
+        assert!(s.pending_error().unwrap().contains("geste abîmé"));
         let e = s.apply(Some("abime"), &json!({"op": "insert", "paragraph": "p0", "at": 0, "with": "x"}), true, &sig).unwrap_err();
         assert!(e.is_reset() && e.0.contains("geste abîmé"), "{e}");
+        assert!(s.pending_error().is_none());
     }
 
     /// Entre le moment où la séance compare le fichier et celui où elle le

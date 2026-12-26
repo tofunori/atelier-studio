@@ -27,10 +27,8 @@ use axum::{
 use atelier_docx::session::Session;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, Once};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::{AppState, request_allowed};
 
@@ -66,179 +64,9 @@ pub const OP_MAX_BYTES: usize = 64 * 1024 * 1024 + 64 * 1024;
 
 // ------------------------------------------------------------ séances
 
-pub(crate) type Shared = Arc<Mutex<Session>>;
-
-/// Séances ouvertes, par chemin canonique du document.
-static SESSIONS: LazyLock<Mutex<HashMap<PathBuf, Shared>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Une séance sans appel depuis tout ce temps (panneau fermé) est refermée.
-const SESSION_IDLE: Duration = Duration::from_secs(5 * 60);
-/// Le panneau actif vérifie régulièrement sa révision. Ne pas retirer sa
-/// séance au milieu d’un geste, même si son paquet est à lui seul très gros.
-const ACTIVE: Duration = Duration::from_secs(5);
-const MAX_CLEAN: usize = 8;
-const MAX_ARCHIVES: usize = 64 * 1024 * 1024;
-
-/// Budget des séances propres, examinées de la plus récente à la plus ancienne.
-#[derive(Default)]
-struct SessionBudget {
-    count: usize,
-    bytes: usize,
-}
-
-impl SessionBudget {
-    fn keep(&mut self, idle: Duration, size: usize) -> bool {
-        let total = self.bytes.saturating_add(size);
-        if idle >= SESSION_IDLE || (idle >= ACTIVE && (self.count >= MAX_CLEAN || total > MAX_ARCHIVES)) {
-            return false;
-        }
-        self.bytes = total;
-        self.count += 1;
-        true
-    }
-}
-
-#[test]
-fn seules_les_seances_inactives_et_propres_sont_limitees() {
-    let mut budget = SessionBudget::default();
-    for _ in 0..MAX_CLEAN {
-        assert!(budget.keep(ACTIVE, 100));
-    }
-    assert!(!budget.keep(ACTIVE, 100));
-    let mut budget = SessionBudget::default();
-    assert!(!budget.keep(SESSION_IDLE, 100));
-    assert!(budget.keep(Duration::ZERO, MAX_ARCHIVES + 1));
-    assert!(!budget.keep(ACTIVE, 100));
-}
-
-fn flush_and_trim(now: Instant) {
-    let all: Vec<_> = SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
-        .iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let mut clean = Vec::new();
-    for (key, session) in all {
-        let Ok(mut g) = session.try_lock() else { continue };
-        if g.due(now) && let Err(e) = g.flush() {
-            eprintln!("[docx] séance de {} non écrite : {e}", key.display());
-        }
-        if let Some(bytes) = g.evictable_bytes() {
-            let idle = g.idle_for(now);
-            drop(g);
-            clean.push((idle, bytes, key, session));
-        }
-    }
-    clean.sort_unstable_by_key(|(idle, ..)| *idle);
-    let mut budget = SessionBudget::default();
-    for (idle, bytes, key, session) in clean {
-        if budget.keep(idle, bytes) {
-            continue;
-        }
-        // Revalider sous le verrou de table : aucune requête ne doit avoir
-        // commencé, ni déposé une retouche, pendant le tri.
-        let mut map = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-        if Arc::strong_count(&session) == 2
-            && let Ok(g) = session.try_lock()
-            && g.idle_for(now) == idle && g.evictable_bytes() == Some(bytes)
-        {
-            map.remove(&key);
-        }
-    }
-}
-
-fn sessions_enabled() -> bool {
-    std::env::var("ATELIER_DOCX_SESSION").map(|v| v != "0").unwrap_or(true)
-}
-
-pub(crate) fn lock_session(s: &Shared) -> std::sync::MutexGuard<'_, Session> {
-    s.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn key(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// La séance ouverte sur ce document, s'il y en a une.
-fn existing(path: &Path) -> Option<Shared> {
-    SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&key(path)).cloned()
-}
-
-/// La séance du document, ouverte au besoin (journal d'une séance
-/// interrompue rejoué d'abord).
-fn session_for(path: &Path) -> Result<Shared, atelier_docx::DocxError> {
-    start_flusher();
-    if let Some(s) = existing(path) {
-        return Ok(s);
-    }
-    let opened = Arc::new(Mutex::new(Session::open(path)?));
-    let mut map = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(map.entry(key(path)).or_insert(opened).clone())
-}
-
-/// La séance du document, ou une à usage unique quand elles sont coupées :
-/// pour un geste qui n'existe que là (revenir à une version).
-pub(crate) fn session_or_one(path: &Path) -> Result<Shared, atelier_docx::DocxError> {
-    if sessions_enabled() { session_for(path) } else { Ok(Arc::new(Mutex::new(Session::open(path)?))) }
-}
-
-/// Le document tel qu'il est vraiment, tout écrit : la révision du fichier, et
-/// celle que le panneau affiche pour lui.
-pub(crate) fn settled(path: &Path) -> Result<(String, String), atelier_docx::DocxError> {
-    if let Some(s) = existing(path) {
-        let mut g = lock_session(&s);
-        g.flush()?;
-        g.sync()?;
-        return Ok((g.disk_revision().to_string(), g.revision().to_string()));
-    }
-    let rev = history::look(path)?;
-    Ok((rev.clone(), rev))
-}
-
-/// Écrit tout de suite les retouches en attente de la séance du document
-/// (avant qu'un autre ne le lise ou ne l'écrive).
-fn flush_session(path: &Path) {
-    if let Some(s) = existing(path)
-        && let Err(e) = lock_session(&s).flush()
-    {
-        eprintln!("[docx] séance de {} non écrite : {e}", path.display());
-    }
-}
-
-/// Fil de fond : écrit les séances arrivées à échéance, referme celles
-/// qu'aucun panneau n'utilise plus. Au premier passage, rejoue les séances
-/// interrompues (arrêt brutal) de tous les documents.
-fn start_flusher() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        std::thread::Builder::new()
-            .name("docx-seances".into())
-            .spawn(|| {
-                atelier_docx::session::recover_all();
-                loop {
-                    std::thread::sleep(Duration::from_millis(250));
-                    let now = Instant::now();
-                    crate::docx_versions::cool(now);
-                    flush_and_trim(now);
-                }
-            })
-            .ok();
-    });
-}
-
-/// Au démarrage du serveur : séances interrompues rejouées, fil de fond prêt ;
-/// plus tard, puis chaque jour, le ménage des historiques qui l'attendent.
-pub fn start() {
-    if sessions_enabled() {
-        start_flusher();
-    }
-    std::thread::Builder::new()
-        .name("docx-menage".into())
-        .spawn(|| {
-            std::thread::sleep(Duration::from_secs(3 * 60));
-            loop {
-                atelier_docx::trail::tidy_all();
-                std::thread::sleep(Duration::from_secs(24 * 3600));
-            }
-        })
-        .ok();
-}
+mod sessions;
+pub(crate) use sessions::{lock_session, session_or_one, settled, start};
+use sessions::{active_or_alert, existing, flush_session, resume_if_known, session_for, sessions_enabled};
 
 /// Ce que le panneau attend d'un delta en plus du document.
 pub(crate) fn dress_delta(delta: &mut Value, g: &Session) {
@@ -251,7 +79,7 @@ pub(crate) fn dress_delta(delta: &mut Value, g: &Session) {
 /// fichier, une fois la séance écrite : pour les appels sans séance.
 fn disk_revision(path: &Path, revision: Option<String>) -> Option<String> {
     let rev = revision?;
-    let Some(s) = existing(path) else { return Some(rev) };
+    let Ok(Some(s)) = resume_if_known(path) else { return Some(rev) };
     let mut g = lock_session(&s);
     if g.revision() != rev {
         return Some(rev);
@@ -266,7 +94,9 @@ fn disk_revision(path: &Path, revision: Option<String>) -> Option<String> {
     if g.revision() != rev || g.pending() > 0 {
         return Some(rev);
     }
-    Some(std::fs::read(path).map(|b| atelier_docx::revision_of(&b)).unwrap_or(rev))
+    // Garder l'empreinte réellement validée par la séance. Relire le fichier
+    // ici donnerait parfois l'empreinte d'une écriture externe plus récente.
+    Some(g.disk_revision().to_owned())
 }
 
 /// Ce qu'Annuler et Rétablir feraient, pour les deux boutons de la barre.
@@ -389,7 +219,7 @@ pub async fn model(State(state): State<AppState>, headers: HeaderMap, Query(q): 
         Err(r) => return r,
     };
     let file = path.clone();
-    let job = move || match existing(&path) {
+    let job = move || match resume_if_known(&path).ok().flatten() {
         // Une séance ouverte : écrite d'abord (un autre client lit peut-être
         // le fichier), puis servie depuis la mémoire.
         Some(s) => {
@@ -441,6 +271,36 @@ pub async fn peek(State(state): State<AppState>, headers: HeaderMap, Query(q): Q
 #[derive(Deserialize)]
 pub struct FlushBody {
     path: String,
+    #[serde(rename = "ackError")]
+    ack_error: Option<String>,
+}
+
+/// Un flush interne peut attendre la fermeture de Word ou revenir à la
+/// dernière version saine. Aucun de ces cas ne vaut confirmation de sauvegarde.
+/// Seul le panneau ayant déjà affiché l’alerte peut l’acquitter en réessayant.
+fn confirm_flush(g: &mut Session, ack_error: Option<&str>) -> Result<(), (StatusCode, String)> {
+    if ack_error.is_some() && g.pending_error() == ack_error {
+        let _ = g.take_error();
+    }
+    g.flush().map_err(|e| (refusal(&e), e.0))?;
+    if let Some(message) = g.pending_error() {
+        return Err((StatusCode::CONFLICT, message.to_owned()));
+    }
+    if g.pending() != 0 {
+        return Err((StatusCode::LOCKED, "Des retouches attendent encore d’être écrites. Fermez le document dans Word et réessayez.".into()));
+    }
+    Ok(())
+}
+
+fn for_flush(path: &Path, ack: Option<&str>) -> Result<Option<sessions::Shared>, (StatusCode, String)> {
+    match active_or_alert(path) {
+        Ok(current) => Ok(current),
+        Err(message) if ack == Some(&message) => {
+            // L'utilisateur a lu cette alerte. Ne la lever qu'après réouverture.
+            resume_if_known(path).map_err(|e| (refusal(&e), e.0))
+        }
+        Err(message) => Err((StatusCode::CONFLICT, message)),
+    }
 }
 
 /// `POST /docx/flush` — `{path}` : écrit tout de suite les retouches en
@@ -454,9 +314,9 @@ pub async fn flush(State(state): State<AppState>, headers: HeaderMap, Json(body)
         Err(r) => return r,
     };
     let job = move || -> Result<Value, (StatusCode, String)> {
-        let Some(s) = existing(&path) else { return Ok(json!({"ok": true, "pending": 0})) };
+        let Some(s) = for_flush(&path, body.ack_error.as_deref())? else { return Ok(json!({"ok": true, "pending": 0})) };
         let mut g = lock_session(&s);
-        g.flush().map_err(|e| (refusal(&e), e.0))?;
+        confirm_flush(&mut g, body.ack_error.as_deref())?;
         Ok(json!({"ok": true, "revision": g.revision(), "pending": g.pending()}))
     };
     match tokio::task::spawn_blocking(job).await {
@@ -648,8 +508,8 @@ pub async fn open_word(State(state): State<AppState>, headers: HeaderMap, Json(b
     };
     let p = path.clone();
     let prepare = move || -> Result<PathBuf, (StatusCode, String)> {
-        if let Some(s) = existing(&p) {
-            lock_session(&s).flush().map_err(|e| (refusal(&e), format!("retouches pas encore enregistrées : {}", e.0)))?;
+        if let Some(s) = for_flush(&p, None)? {
+            confirm_flush(&mut lock_session(&s), None)?;
         }
         // Les écritures du .docx sont atomiques (fichier à côté puis
         // renommage) : la copie lit l'ancien fichier ou le nouveau, entier.
@@ -695,11 +555,19 @@ pub async fn stat(State(state): State<AppState>, headers: HeaderMap, Query(q): Q
         // Séance ouverte : sa révision (le fichier change à chaque écriture
         // coalescée sans que le document montré change) ; un fichier changé
         // par un autre est relu ici, et la révision change.
-        if let Some(s) = existing(&p) {
-            let mut g = lock_session(&s);
-            let _ = g.sync();
-            v["revision"] = json!(g.revision());
-            v["pending"] = json!(g.pending());
+        match active_or_alert(&p) {
+            Ok(Some(s)) => {
+                let mut g = lock_session(&s);
+                let sync = g.sync();
+                v["revision"] = json!(g.revision());
+                v["pending"] = json!(g.pending());
+                v["saveError"] = match sync {
+                    Ok(_) => json!(g.pending_error()),
+                    Err(error) => json!(error.0),
+                };
+            }
+            Ok(None) => (),
+            Err(error) => v["saveError"] = json!(error),
         }
         v
     };
@@ -740,7 +608,7 @@ fn dry_run(path: &Path, body: &OpBody, sig: &Signature) -> atelier_docx::Result<
         // Un aperçu seul ne laisse ni archive, ni modèle, ni descripteur
         // ouvert. Garder néanmoins les retouches de la séance si elle existe.
         let preview = |s: &mut Session| s.preview(body.revision.as_deref(), &body.op, body.tracked, sig);
-        let a = if let Some(s) = existing(path) {
+        let a = if let Some(s) = resume_if_known(path)? {
             preview(&mut lock_session(&s))?
         } else {
             preview(&mut Session::open(path)?)?
@@ -1178,7 +1046,7 @@ pub async fn undo(State(state): State<AppState>, headers: HeaderMap, Json(body):
     };
     let job = move || -> Result<Value, (StatusCode, String)> {
         let status_of = |e: &atelier_docx::DocxError| if e.is_open_in_word() { StatusCode::LOCKED } else { StatusCode::CONFLICT };
-        if let Some(s) = existing(&path) {
+        if let Some(s) = resume_if_known(&path).map_err(|e| (status_of(&e), e.0))? {
             let mut g = lock_session(&s);
             let (label, mut d) = g.undo(&body.revision, body.redo).map_err(|e| (status_of(&e), e.0))?;
             let mut out = json!({"ok": true, "revision": g.revision(), "label": label});
