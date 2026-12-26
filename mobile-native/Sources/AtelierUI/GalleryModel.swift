@@ -24,9 +24,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     /// A backup copy (`_archives/…`, `menage_…`), hidden by default as on the Mac.
     var archive: Bool? = nil
     var ext: String { (name as NSString).pathExtension.lowercased() }
+    var isImage: Bool { ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext) }
     var kind: String {
         if ext == "pdf" { return "PDF" }
-        if ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext) { return "Figures" }
+        if isImage { return "Figures" }
         if ext == "py" { return "Python" }
         if ext == "tex" { return "LaTeX" }
         return "Texte"

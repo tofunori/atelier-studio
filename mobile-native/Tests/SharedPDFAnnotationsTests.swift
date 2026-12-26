@@ -186,6 +186,32 @@ final class SharedPDFAnnotationsTests: XCTestCase {
         try workspace.removePDFMark(mark)
         XCTAssertEqual(workspace.documentSharedPDFMarks.map(\.id), ["mac-1"])
     }
+    @MainActor func testClosingBeforeTheLastAnnotationStartsSendingDoesNotLoseItOrReopenTheReader() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SharedMarksProtocol.self]
+        let workspace = WorkspaceModel()
+        workspace.gallery = GalleryModel(address: URL(string: "https://mac.test")!, token: "fixture", session: URLSession(configuration: config))
+        workspace.sharedPDFAnnotations = SharedPDFAnnotations(directory: nil)
+        workspace.pdfAnnotations = PDFAnnotations(directory: nil)
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData { $0.beginPage() }
+        try workspace.openArtifact(GalleryArtifact(name: "p.pdf"), data: bytes)
+        workspace.documentOrigin = .articles
+        workspace.currentArticle = LibraryArticle(key: "ARTICLE1", title: "Paper", creators: "Author", year: "2020", publication: "", hasPdf: true, pdfKey: "PDF00001", pdfFile: "p.pdf")
+        let key = workspace.pdfAnnotationKey
+        let mark = PDFMark(id: UUID(), documentKey: key, fileName: "p.pdf", text: "passage",
+                           regions: [.init(page: 0, bounds: CGRect(x: 10, y: 30, width: 40, height: 12))],
+                           style: .underline, note: "à citer", createdAt: Date(), ink: .blue)
+        try workspace.pdfAnnotations.save(mark)
+        workspace.returnToDocumentList()
+        XCTAssertNil(workspace.pdfDocument)
+        XCTAssertEqual(workspace.pdfAnnotations.pendingForMac(documentKey: key).marks.count, 1)
+        await workspace.sendPDFMarksToMac()
+        XCTAssertNil(workspace.sharedPDFAnnotationsError)
+        XCTAssertTrue(workspace.pdfAnnotations.pendingForMac(documentKey: key).marks.isEmpty)
+        XCTAssertNil(workspace.pdfDocument)
+        XCTAssertEqual(workspace.surface, .articles)
+    }
+
     @MainActor func testMacPersonalNoteIsShownAndCachesWithoutItStillDecode() throws {
         let personal = try JSONDecoder().decode(SharedPDFMark.self, from: Data(#"{"id":"mac-2","page":1,"rects":[[0.1,0.2,0.3,0.05]],"kind":"hl","text":"passage","note":"texte du chat","memo":"ma note"}"#.utf8))
         XCTAssertEqual(personal.memo, "ma note")

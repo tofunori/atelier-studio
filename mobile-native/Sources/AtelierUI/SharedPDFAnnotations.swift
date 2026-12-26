@@ -208,13 +208,18 @@ extension WorkspaceModel {
         repeat {
             sendPDFMarksAgain = false
             guard let article = currentArticle, let attachment = article.pdfKey, let filename = article.pdfFile,
-                  let document = pdfDocument, let cacheKey = sharedPDFAnnotationKey else { return }
+                  let cacheKey = sharedPDFAnnotationKey else { return }
+            weak var reader = pdfDocument
             let pending = pdfAnnotations.pendingForMac(documentKey: pdfAnnotationKey)
             var payload: [[String: Any]] = pending.removals.map { ["id": $0.id.uuidString, "annots": [Any]()] }
             var sent: [PDFMark] = []
-            for mark in pending.marks {
-                guard let annots = mark.macAnnotations(in: document) else { continue }
-                payload.append(["id": mark.id.uuidString, "annots": annots]); sent.append(mark)
+            // The last edit can still be queued when the user closes the
+            // reader. Only the conversion to page coordinates needs PDFKit.
+            if !pending.marks.isEmpty, let document = reader ?? documentBytes.flatMap(PDFDocument.init(data:)) {
+                for mark in pending.marks {
+                    guard let annots = mark.macAnnotations(in: document) else { continue }
+                    payload.append(["id": mark.id.uuidString, "annots": annots]); sent.append(mark)
+                }
             }
             guard !payload.isEmpty else { return }
             let revision = gallery.connectionRevision, identity = documentID
@@ -225,7 +230,7 @@ extension WorkspaceModel {
                 let reply = try JSONDecoder().decode(Reply.self, from: data)
                 guard reply.attachmentKey == attachment, reply.fileName == filename else { throw CocoaError(.fileReadCorruptFile) }
                 try pdfAnnotations.confirmSentToMac(sent, removals: pending.removals.map(\.id))
-                guard documentID == identity, pdfDocument === document, sharedPDFAnnotationKey == cacheKey,
+                guard let document = reader, documentID == identity, pdfDocument === document, sharedPDFAnnotationKey == cacheKey,
                       gallery.connectionRevision == revision else { return }
                 try sharedPDFAnnotations.replace(reply.annots, for: cacheKey)
                 SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document)
@@ -241,18 +246,20 @@ extension WorkspaceModel {
     func refreshSharedPDFAnnotations() async {
         let request = UUID(); sharedPDFAnnotationsRequest = request
         sharedPDFAnnotationsError = nil
-        guard let document = pdfDocument else { return }
-        SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document)
+        weak var reader = pdfDocument
+        if let document = reader { SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document) }
+        else { return }
         guard let article = currentArticle, let attachment = article.pdfKey, let filename = article.pdfFile,
               let cacheKey = sharedPDFAnnotationKey else { return }
         await sendPDFMarksToMac()
-        guard sharedPDFAnnotationsRequest == request else { return }
+        guard sharedPDFAnnotationsRequest == request, reader != nil, pdfDocument === reader,
+              sharedPDFAnnotationKey == cacheKey else { return }
         let revision = gallery.connectionRevision, identity = documentID
         do {
             let data = try await gallery.chatRequest(["zotero", "annotations", attachment], query: [URLQueryItem(name: "file", value: filename)])
             struct Reply: Decodable { let attachmentKey: String; let fileName: String; let annots: [SharedPDFMark] }
             let reply = try JSONDecoder().decode(Reply.self, from: data)
-            guard !Task.isCancelled, sharedPDFAnnotationsRequest == request, documentID == identity, pdfDocument === document,
+            guard let document = reader, !Task.isCancelled, sharedPDFAnnotationsRequest == request, documentID == identity, pdfDocument === document,
                   sharedPDFAnnotationKey == cacheKey, gallery.connectionRevision == revision else { return }
             guard reply.attachmentKey == attachment, reply.fileName == filename else { throw CocoaError(.fileReadCorruptFile) }
             try sharedPDFAnnotations.replace(reply.annots, for: cacheKey)

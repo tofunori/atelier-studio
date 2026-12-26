@@ -275,6 +275,77 @@ final class AuditDelayedProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class PDFReadingTests: XCTestCase {
+    @MainActor func testListReleasesThePDFAndRestoresOnlyTheSameVersion() throws {
+        let workspace = WorkspaceModel()
+        workspace.pdfAnnotations = PDFAnnotations(directory: nil)
+        let file = GalleryArtifact(name: "article.pdf", fileID: "a", projectID: "glaciers")
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700))
+        let bytes = renderer.pdfData { context in
+            context.beginPage(); context.beginPage(); context.beginPage()
+        }
+        weak var closed: PDFDocument?
+        try autoreleasepool {
+            try workspace.openArtifact(file, data: bytes)
+            workspace.documentOrigin = .articles
+            workspace.pdfPage = 2
+            workspace.documentMode = .reading
+            closed = workspace.pdfDocument
+            XCTAssertNotNil(closed)
+            workspace.switchWorkSurface(.chat)
+            workspace.switchWorkSurface(.articles)
+            XCTAssertTrue(workspace.pdfDocument === closed)
+            workspace.returnToDocumentList()
+            XCTAssertEqual(workspace.surface, .articles)
+            XCTAssertNil(workspace.pdfDocument)
+        }
+        XCTAssertNil(closed)
+        workspace.switchWorkSurface(.articles)
+        XCTAssertEqual(workspace.documentID, file.id)
+        XCTAssertEqual(workspace.documentOrigin, .articles)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 3)
+        XCTAssertEqual(workspace.pdfPage, 2)
+        XCTAssertEqual(workspace.documentMode, .reading)
+        let changed = renderer.pdfData { context in context.beginPage() }
+        try workspace.openArtifact(file, data: changed)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 1)
+        XCTAssertEqual(workspace.pdfPage, 0)
+        XCTAssertEqual(workspace.documentMode, .pdf)
+    }
+
+    @MainActor func testDocumentHistoryRetainsNeitherPDFKitPagesNorDecodedFigures() throws {
+        let workspace = WorkspaceModel()
+        workspace.pdfAnnotations = PDFAnnotations(directory: nil)
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData {
+            $0.beginPage(); $0.beginPage()
+        }
+        let figure = GalleryArtifact(name: "photo.png")
+        let png = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 10)).image {
+            $0.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        }.pngData())
+        let article = GalleryArtifact(name: "archive.pdf")
+        weak var previous: PDFDocument?
+        weak var image: UIImage?
+        try autoreleasepool {
+            try workspace.openArtifact(article, data: bytes)
+            workspace.pdfPage = 1
+            previous = workspace.pdfDocument
+            XCTAssertNotNil(previous)
+            try workspace.openArtifact(figure, data: png)
+            image = workspace.image
+            XCTAssertNotNil(image)
+            workspace.navigate(to: .gallery)
+        }
+        XCTAssertNil(previous)
+        XCTAssertNil(image)
+        workspace.navigate(to: .gallery)
+        XCTAssertNotNil(workspace.image)
+        XCTAssertEqual(workspace.imageName, figure.name)
+        try workspace.openArtifact(article, data: bytes)
+        XCTAssertNil(workspace.image)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+        XCTAssertEqual(workspace.pdfPage, 1)
+    }
+
     @MainActor func testUniqueTopTextStaysInBodyAndRepeatedHeaderRemainsAvailable() async throws {
         let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData { context in
             for index in 0..<3 {
