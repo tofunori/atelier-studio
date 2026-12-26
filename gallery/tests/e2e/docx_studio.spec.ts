@@ -398,8 +398,13 @@ test("docx: un fil résolu ne se rouvre pas d'un clic de trop, et reste résolu 
   await expect.poll(async () => (await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
   await expect(thread.locator('.cc.dn')).toBeVisible();
 
-  // Clic sur « Réglé » puis tout de suite sur « Rouvrir » : rien ne change.
+  // Le délai protège les 600 premières ms. Sur une machine chargée, deux
+  // clics Playwright consécutifs peuvent être plus espacés. Fixer seulement
+  // l'heure de la page, les requêtes et l'écriture sur disque restent réelles.
+  const first = Date.now();
+  await page.clock.setFixedTime(first);
   await thread.locator('.cc.dn').click();
+  await page.clock.setFixedTime(first + 599);
   await thread.locator('[data-act="reopen"]').click();
   await page.waitForTimeout(400);
   expect((await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
@@ -411,9 +416,11 @@ test("docx: un fil résolu ne se rouvre pas d'un clic de trop, et reste résolu 
   expect((await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(true);
   await expect(thread.locator('.cc.dn')).toBeVisible();
 
-  // Un « Rouvrir » voulu rouvre, et le dit.
+  // Dès la fin du délai, un « Rouvrir » voulu rouvre, et le dit.
+  const second = Date.now() + 1000;
+  await page.clock.setFixedTime(second);
   await thread.locator('.cc.dn').click();
-  await page.waitForTimeout(700);
+  await page.clock.setFixedTime(second + 600);
   await thread.locator('[data-act="reopen"]').click();
   await expect(page.locator('#toast')).toContainText('Commentaire rouvert');
   await expect.poll(async () => (await disk(page, project)).comments.find(c => c.id === 1)?.done).toBe(false);
