@@ -152,6 +152,42 @@ test('a change still in hand here is not mistaken for one seen elsewhere', () =>
   me.go('undo'); assert.equal('pin' in me.get('a'), false);
 });
 
+test('rétablir une étape qui remplace plusieurs notes retrouve aussi leurs places', () => {
+  const history = createHistory();
+  const before = ['a', 'b', 'c', 'd'].map(id => ({id}));
+  const after = [{id:'x'}, before[2], {id:'z'}];
+  history.seen(before);
+  history.record(after);
+  const back = history.undo(after)!;
+  assert.deepEqual(back.list, before);
+  assert.equal(back.list[2], before[2]);
+  const forward = history.redo(back.list)!;
+  assert.deepEqual(forward.list, after);
+  assert.equal(forward.list[1], before[2]);
+});
+
+test('annuler un lot parcourt les notes un nombre borné de fois et garde les retouches distantes', () => {
+  const history = createHistory();
+  let reads = 0;
+  const all = Array.from({length: 1000}, (_, i) => ({get id(){ reads++; return i; }, note: 'ancienne'}));
+  const kept = all.filter((_, i) => i % 2 === 1);
+  history.seen(all);
+  history.record(kept);
+  kept[1].note = 'distante';
+  reads = 0;
+  const back = history.undo(kept)!;
+  assert.ok(reads < 8 * all.length, `${reads} lectures à l’annulation`);
+  assert.equal(back.list[3], kept[1]);
+  assert.deepEqual(back.list.map(a => a.id), all.map(a => a.id));
+  back.list[6].note = 'autre fenêtre';
+  reads = 0;
+  const forward = history.redo(back.list)!;
+  assert.ok(reads < 8 * all.length, `${reads} lectures au rétablissement`);
+  assert.equal(forward.list.length, kept.length + 1);
+  assert.equal(forward.list[1].note, 'distante');
+  assert.deepEqual(forward.list[3], {id:6, note:'autre fenêtre'});
+});
+
 test('fermer le lecteur libère les deux sens de l’historique et le dernier état observé', () => {
   const history = createHistory(), list = [{id:'a', note:'papier'}];
   history.seen([]);
