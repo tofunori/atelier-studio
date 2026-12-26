@@ -13,7 +13,7 @@ test("une panne du serveur ne laisse pas de rappels de lecture après fermeture"
     setTimeout(fn: () => void) { timers.set(++serial, fn); return serial; },
     clearTimeout(id: number) { timers.delete(id); },
   });
-  const life = createReaderLifetime(win);
+  const life = createReaderLifetime(win as unknown as Window);
   const retry = () => { reads++; life.after(retry, 2000); };
   life.after(retry, 2000);
   for (let i = 1; i <= 35; i++) {
@@ -42,7 +42,7 @@ test("les veilles PDF ne se superposent pas, dorment hors champ et s'arrêtent �
   });
   const hide = (persisted: boolean) => win.dispatchEvent(Object.assign(new Event("pagehide"), {persisted}));
   const visible = (value: boolean) => { document.hidden = !value; document.dispatchEvent(new Event("visibilitychange")); };
-  const life = createReaderLifetime(win), gate = deferred();
+  const life = createReaderLifetime(win as unknown as Window), gate = deferred();
   life.watch(async () => { reads++; await gate.promise; }, 2500);
   const first = timers.get(1)!;
   const underway = first();

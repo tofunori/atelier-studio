@@ -9,6 +9,8 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {removeTempRoot} from './temp-root.ts';
 
+declare const ANNOT_SAVE: Promise<boolean>;
+
 const GALLERY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const REPO = path.resolve(GALLERY, '..');
 const FIXTURE = path.join(REPO, 'rust/crates/atelier-gallery/tests/fixtures/reflow/twocol.pdf');

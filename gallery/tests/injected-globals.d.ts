@@ -54,6 +54,7 @@ declare global {
   var oldPage: InjectedTestValue;
   var oldTop: number;
   var postChatPayload: InjectedTestValue;
+  var readerActivity: () => {reads: number; channels: number};
   var refresh: InjectedTestValue;
   var release: InjectedTestValue;
   var requests: InjectedTestValue;
