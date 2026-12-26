@@ -217,14 +217,16 @@ impl EventSender {
 /// comptés par poids, sans scanner plusieurs Mo à chaque ligne de terminal.
 /// Les états définitifs et les autres événements conservent leur poids exact.
 fn poids_en_file(event: &mut Value) -> usize {
-    if en_cours(event) && let Some(Value::String(texte)) = event.get_mut("output") {
-        let sortie = std::mem::take(texte);
-        let n = poids(event).saturating_add(sortie.capacity());
-        event["output"] = Value::String(sortie);
-        n
-    } else {
-        poids(event)
+    if !en_cours(event) {
+        return poids(event);
     }
+    let Some(Value::String(texte)) = event.get_mut("output") else {
+        return poids(event);
+    };
+    let sortie = std::mem::take(texte);
+    let n = poids(event).saturating_add(sortie.capacity());
+    event["output"] = Value::String(sortie);
+    n
 }
 
 /// Taille d'un événement sur le fil, sans l'écrire.
