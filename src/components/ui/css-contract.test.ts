@@ -86,6 +86,26 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     expect(shadcn).toContain("prefers-reduced-motion: reduce");
   });
 
+  it("les groupes shadcn gardent des sélecteurs locaux pendant le streaming", () => {
+    // Une seule variante group-has génère :is(...:has(...) *) et suffit à
+    // rétablir dans Chromium le surcoût par mot, même hors du groupe.
+    for (const [name, source] of shadcnSources) {
+      expect(source, name).not.toMatch(/tw:group-has-/);
+    }
+    const sources = new Map(shadcnSources);
+    for (const [file, variant] of [
+      ["message.tsx", "message-with-footer"],
+      ["message.tsx", "message-with-ghost"],
+      ["alert.tsx", "alert-with-icon"],
+      ["input-group.tsx", "input-group-with-input"],
+    ]) {
+      expect(sources.get(file)).toContain(`tw:${variant}:`);
+      const rule = shadcn.split("\n").find((line) => line.startsWith(`@custom-variant ${variant} `));
+      expect(rule).toMatch(/:has\([^)]+\) &\);$/);
+    }
+    expect(sources.get("button-group.tsx")).toContain("[data-slot=select-trigger]:where(:last-of-type)");
+  });
+
   it("les primitives ne réintroduisent aucune valeur hors système (tailles/rayons/ombres/couleurs)", () => {
     for (const [name, source] of shadcnSources) {
       // tailles de texte : uniquement l'échelle 10/11/12/13/15 via tokens —

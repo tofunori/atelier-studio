@@ -446,8 +446,12 @@ describe("anatomie du tour — header d'activité", () => {
       view.rerender(<Chat {...props} events={writing("La figure")} />);
       act(() => { vi.advanceTimersByTime(700); });
       expect(row()).toHaveClass("is-silent");
+      expect(row().querySelector(".tg-moving")).toBeNull();
+      expect(row().querySelector(".tg-still")).toBeTruthy();
       act(() => { vi.advanceTimersByTime(200); });
       expect(row()).not.toHaveClass("is-silent");
+      expect(row().querySelectorAll(".tg-layer")).toHaveLength(5);
+      expect(row().querySelectorAll(".tg-dot")).toHaveLength(15);
     } finally { vi.useRealTimers(); }
   });
 

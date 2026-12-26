@@ -576,16 +576,18 @@ const GRAIN_LAYERS: ReadonlyArray<{ name: string; xs: readonly number[]; y: numb
   { name: "slide", xs: [1, 1, 1], y: 10.5 },
 ];
 
-export function GrainGlyph() {
+// Le groupe SVG masqué par CSS garde ses animations dans Chromium.
+// Ne monter les cinq couches que si elles ont quelque chose à montrer.
+export function GrainGlyph({ moving = true }: { moving?: boolean }) {
   return (
     <svg className="turn-activity-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <g className="tg-moving">
+      {moving && <g className="tg-moving">
         {GRAIN_LAYERS.map((layer) => (
           <g key={layer.name} className={`tg-layer tg-${layer.name}`}>
             {layer.xs.map((x, i) => <circle key={i} className="tg-dot" cx={x} cy={layer.y} r="2.1" />)}
           </g>
         ))}
-      </g>
+      </g>}
       <g className="tg-still">
         <circle className="tg-pip" cx="4" cy="10.5" r="2.1" opacity=".55" />
         <circle className="tg-pip" cx="10" cy="10.5" r="2.1" opacity=".8" />
@@ -613,7 +615,7 @@ export function TurnActivityStatus({ label, kind = "processing", threadId, silen
   const quiet = isQuietStatus(shown) || (told && shown === label);
   return (
     <div className={cx("turn-tail-row", settled && "is-settled", silent && quiet && "is-silent")} data-activity-state={kind}>
-        <GrainGlyph />
+        <GrainGlyph moving={!settled && !(silent && quiet)} />
         <span
           className={quiet ? "sr-only" : "turn-quiet is-on turn-working-shimmer"}
           role="status"

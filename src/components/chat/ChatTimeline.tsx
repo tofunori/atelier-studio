@@ -1061,7 +1061,7 @@ export function ChatTimeline(p: {
       <ScrollToBottomButton
         label={t("chat.jump-bottom")}
         show={isScrolledFromBottom}
-        signal={workingSince != null && !latestTurnSettled ? <GrainGlyph /> : undefined}
+        signal={workingSince != null && !latestTurnSettled ? <GrainGlyph moving={isScrolledFromBottom} /> : undefined}
         onClick={scrollToBottom}
       />
       {margeEntries.length > 0 && (

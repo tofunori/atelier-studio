@@ -30,9 +30,9 @@ const inputGroupAddonVariants = cva(
         "inline-end":
           "tw:order-last tw:pr-2 tw:has-[>button]:mr-[-0.3rem] tw:has-[>kbd]:mr-[-0.15rem]",
         "block-start":
-          "tw:order-first tw:w-full tw:justify-start tw:px-2.5 tw:pt-2 tw:group-has-[>input]/input-group:pt-2 tw:[.border-b]:pb-2",
+          "tw:order-first tw:w-full tw:justify-start tw:px-2.5 tw:pt-2 tw:input-group-with-input:pt-2 tw:[.border-b]:pb-2",
         "block-end":
-          "tw:order-last tw:w-full tw:justify-start tw:px-2.5 tw:pb-2 tw:group-has-[>input]/input-group:pb-2 tw:[.border-t]:pt-2",
+          "tw:order-last tw:w-full tw:justify-start tw:px-2.5 tw:pb-2 tw:input-group-with-input:pb-2 tw:[.border-t]:pt-2",
       },
     },
     defaultVariants: {
