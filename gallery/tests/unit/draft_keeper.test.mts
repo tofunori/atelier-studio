@@ -160,14 +160,18 @@ test("pagehide ordonne la nouvelle frappe après le POST encore sans réponse de
   keeper.noteChange();
   h.runTimers();
   await h.settle();
+  // Une sortie avec le même texte réutilise le reçu du POST en vol.
+  h.fire("pagehide");
   text += "B";
   keeper.noteChange();
   h.fire("pagehide");
   land();
   await h.settle();
-  const [first, next] = bodies(h.requests);
-  assert.deepEqual(first.write, {editor, sequence: 1});
-  assert.deepEqual(next.write, {editor, sequence: 2});
+  const [first, same, next] = bodies(h.requests);
+  assert.deepEqual(first, same);
+  assert.equal(first.write.editor, editor);
+  assert.ok(first.write.sequence > 0);
+  assert.deepEqual(next.write, {editor, sequence: first.write.sequence + 1});
   assert.equal(next.revision, first.revision);
   assert.equal(next.text, "AB");
   assert.equal(next.afterClear, undefined);

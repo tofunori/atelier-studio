@@ -100,7 +100,6 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
   // écriture dont la réponse s'est perdue. L'ordre n'est valable que pour
   // cette instance, jamais pour un autre onglet qui relit le même document.
   const editor = win.crypto?.randomUUID?.();
-  let sequence = 0;
   // Un effacement peut lui aussi avoir atteint le disque avant sa réponse.
   // Une nouvelle frappe peut alors recréer un brouillon absent.
   let clearing = false;
@@ -124,7 +123,10 @@ export function createDraftKeeper(options: DraftKeeperOptions): DraftKeeper {
     // l’accusé, une fusion avec l’ancienne base identique au texte conclurait
     // à tort que le tampon n’a pas changé. Garder la révision pour le conflit.
     const reverting = options.pendingWrite?.() && text === base.text;
-    const write = editor ? {editor, sequence: ++sequence} : undefined;
+    // Numéroter les modifications, pas les tentatives. Si pagehide renvoie
+    // le même état, sa révision doit rester celle que la page suivante
+    // vient de lire. Un nouveau numéro invaliderait cette reprise.
+    const write = editor ? {editor, sequence: change + 1} : undefined;
     return JSON.stringify({path, text, write, afterClear: clearing || undefined, base: reverting ? null : base.text,
       baseMtime: base.mtime, baseRevision: base.revision, revision});
   };
