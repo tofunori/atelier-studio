@@ -132,6 +132,16 @@ describe("timeline Chat — caractérisation avant extraction", () => {
     }
   });
 
+  it("changer de fil pendant la première mise en page ne laisse pas l'historique suivant masqué", () => {
+    const { rerender } = renderUi(<Chat {...chatProps()} />);
+    rerender(<Chat {...chatProps({ events: [events.user("Premier tour")], workingSince: FIXED_TS })} />);
+    expect(document.querySelector(".messages")).toHaveClass("is-first-turn-settling");
+    // Le changement annule les images que le premier tour attendait.
+    rerender(<Chat {...chatProps({ threadId: "thread-B", events: [events.user("Historique suivant")] })} />);
+    expect(document.querySelector(".messages")).not.toHaveClass("is-first-turn-settling");
+    expect(document.querySelector(".messages")).not.toHaveAttribute("data-first-turn-settling");
+  });
+
   it("virtualise un long transcript au lieu de monter toutes les lignes", () => {
     // jsdom mesure tout à 0 : depuis LegendList 3.3.3 (mesures appliquées en
     // lot), une liste entièrement à hauteur nulle monte TOUTES les lignes. On

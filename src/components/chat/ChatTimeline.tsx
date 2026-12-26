@@ -672,11 +672,12 @@ export function ChatTimeline(p: {
   React.useLayoutEffect(() => {
     const hadTimelineEvents = hadTimelineEventsRef.current;
     hadTimelineEventsRef.current = hasTimelineEvents;
-    if (!hasTimelineEvents) {
+    // Un changement de fil annule aussi le rappel qui devait révéler le
+    // tout premier tour. L'historique suivant peut déjà être prêt.
+    if (!hasTimelineEvents || hadTimelineEvents) {
       setIsFirstTurnSettling(false);
       return;
     }
-    if (hadTimelineEvents) return;
 
     setIsFirstTurnSettling(true);
     let animationFrame = 0;
