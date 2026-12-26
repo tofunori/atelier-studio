@@ -2,7 +2,9 @@
 // deux interrupteurs, la liste des souvenirs à relire, corriger ou effacer,
 // puis l'import de ceux de Claude Science, projet par projet. Le magasin vit
 // côté Rust ; tout passe par `requete` (messages ws memory*).
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { cleBrouillon, useBrouillonsMemoire, type Brouillon } from "../brouillonsMemoire";
+import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import type { SectionProps } from "../shared";
 import type { Settings } from "../../../lib/settings";
@@ -13,7 +15,7 @@ import {
   cibleParDefaut, demanderMemoire, libelleOrigine, messageErreur, nomDeProjet,
   type ProjetClaudeScience, type ReponseMemoire, type Souvenir,
 } from "../../../lib/memoire";
-import { Button, EmptyState, IconButton, InlineNotice, SearchField, Select } from "../../ui";
+import { Button, CopyTextButton, EmptyState, IconButton, InlineNotice, SearchField, Select } from "../../ui";
 import { Group, Row, Toggle } from "../primitives";
 import { Textarea } from "../../shadcn/textarea";
 import "./Memoire.css";
@@ -38,48 +40,97 @@ function dateCourte(iso: string) {
   return Number.isFinite(d.getTime()) ? dayText(d) : iso.slice(0, 10);
 }
 
-export function Memoire(p: {
+type PropsMemoire = {
   reglages: Settings["memoire"];
   onReglages: (memoire: Settings["memoire"]) => void;
   projets: string[];
   projetActif?: string;
   requete: Requete | null;
-}) {
-  // TOUS, GLOBAL ou une racine de projet
-  const [filtre, setFiltre] = useState<string>(() => (p.projetActif ? p.projetActif : TOUS));
-  const racineFiltre = depuisMenu(filtre);
-  const [recherche, setRecherche] = useState("");
-  const [items, setItems] = useState<Souvenir[]>([]);
-  const [total, setTotal] = useState(0);
-  const [compte, setCompte] = useState<Record<string, number>>({});
-  const [erreur, setErreur] = useState<string | null>(null);
-  const [edition, setEdition] = useState<{ id: string | null; text: string } | null>(null);
+};
+
+const extrait = (texte: string) => texte.replace(/\s+/g, " ").trim().slice(0, 60);
+const attendu = (projectRoot: string, text: string) => ({ projectRoot: projectRoot || null, text });
+const enConflit = (fiche: Brouillon) => fiche.erreur === "memory_conflict" || fiche.erreur === "memory_unknown";
+
+/** Les réponses peuvent arriver dans le désordre, y compris pendant les
+ *  200 ms de temporisation de la recherche suivante. */
+function useListe(requete: Requete | null, filtre: string, recherche: string, revision: number) {
+  const sequence = useRef(0);
+  const [liste, setListe] = useState<{
+    filtre: string; recherche: string; items: Souvenir[]; total: number;
+    compte: Record<string, number>; erreur?: string;
+  }>({ filtre, recherche, items: [], total: 0, compte: {} });
 
   const charger = useCallback(async (offset = 0) => {
-    if (!p.requete) return;
-    const r = await p.requete("memoryList", {
-      ...(filtre === TOUS ? {} : { projectRoot: racineFiltre }),
-      query: recherche,
-      offset,
-      limit: PAGE,
-    });
-    if (!r.ok && r.error) { setErreur(messageErreur(r.error)); return; }
-    setErreur(null);
-    setItems((avant) => (offset === 0 ? r.items ?? [] : [...avant, ...(r.items ?? [])]));
-    setTotal(r.total ?? 0);
-    setCompte(r.counts ?? {});
-  }, [p.requete, filtre, racineFiltre, recherche]);
+    if (!requete) return;
+    const tour = ++sequence.current;
+    const racine = depuisMenu(filtre);
+    const r = await requete("memoryList", {
+      ...(filtre === TOUS ? {} : { projectRoot: racine }),
+      query: recherche, offset, limit: PAGE,
+    }).catch((): ReponseMemoire => ({ ok: false, error: t("common.offline") }));
+    if (tour !== sequence.current) return;
+    const items = r.items;
+    // memoryList ne renvoie pas de champ ok en cas de succès.
+    if (r.ok === false || r.error || !Array.isArray(items)
+      || (filtre !== TOUS && items.some(m => m.projectRoot !== racine))) {
+      setListe(avant => ({ filtre, recherche, items: [], total: 0, compte: avant.compte, erreur: messageErreur(r.error) }));
+      return;
+    }
+    setListe(avant => ({
+      filtre, recherche, items: offset === 0 ? items : [...avant.items, ...items],
+      total: r.total ?? items.length, compte: r.counts ?? {},
+    }));
+  }, [requete, filtre, recherche]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { void charger(0); }, recherche ? 200 : 0);
-    return () => window.clearTimeout(timer);
-  }, [charger, recherche]);
+    const timer = window.setTimeout(() => { void charger(); }, recherche ? 200 : 0);
+    return () => { window.clearTimeout(timer); sequence.current++; };
+  }, [charger, recherche, revision]);
+
+  if (liste.filtre !== filtre || liste.recherche !== recherche) {
+    return { items: [], total: 0, compte: liste.compte, erreur: undefined, charger };
+  }
+  return { ...liste, charger };
+}
+
+export function Memoire(p: PropsMemoire) {
+  const session = useBrouillonsMemoire();
+  // Le nouveau projet repart sur son propre filtre, sans sélection héritée.
+  return <PanneauMemoire key={p.projetActif ?? ""} {...p} session={session} />;
+}
+
+function PanneauMemoire(p: PropsMemoire & { session: ReturnType<typeof useBrouillonsMemoire> }) {
+  const [{ brouillons, revision }, dispatch] = p.session;
+  const [filtre, setFiltre] = useState(p.projetActif || TOUS);
+  const racineFiltre = depuisMenu(filtre);
+  const [recherche, setRecherche] = useState("");
+  const { items, total, compte, erreur, charger } = useListe(p.requete, filtre, recherche, revision);
+  // Seule une fiche intacte reste locale. Dès la première modification, sa
+  // clé suffit pour la retrouver ou la fermer quand le serveur la confirme.
+  const [selection, choisir] = useState<Brouillon | string | null>(null);
+  const edition = typeof selection === "string" ? brouillons.get(selection) : selection;
+  const [cible, setCible] = useState<Souvenir | null>(null);
+  const [suppression, setSuppression] = useState<string | null>(null);
+  const [erreurSuppression, setErreurSuppression] = useState<{ filtre: string; message: string } | null>(null);
+  const liste = useRef<HTMLUListElement>(null);
+  const ajout = useRef<HTMLButtonElement>(null);
+  const retour = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (retour.current === null) return;
+    const boutons = liste.current?.querySelectorAll<HTMLButtonElement>("[data-souvenir]");
+    const bouton = boutons && Array.from(boutons).find(b => b.dataset.souvenir === retour.current);
+    (bouton ?? ajout.current)?.focus();
+    retour.current = null;
+  }, [selection]);
 
   const projets = useMemo(() => {
     const tous = new Set(p.projets.filter(Boolean));
+    if (p.projetActif) tous.add(p.projetActif);
     Object.keys(compte).filter(Boolean).forEach((root) => tous.add(root));
+    for (const fiche of brouillons.values()) if (fiche.projectRoot) tous.add(fiche.projectRoot);
     return [...tous].sort((a, b) => nomDeProjet(a).localeCompare(nomDeProjet(b)));
-  }, [p.projets, compte]);
+  }, [p.projets, p.projetActif, compte, brouillons]);
 
   const avecCompte = (nom: string, root: string) => (compte[root] ? `${nom} · ${formatNumber(compte[root])}` : nom);
   const optionsFiltre = [
@@ -88,27 +139,76 @@ export function Memoire(p: {
     ...projets.map((root) => ({ value: root, label: avecCompte(nomDeProjet(root), root) })),
   ];
 
-  async function enregistrer() {
-    if (!edition || !p.requete) return;
-    const actuel = items.find((m) => m.id === edition.id);
-    const r = await p.requete("memorySave", {
-      memory: edition.id
-        ? { id: edition.id, text: edition.text, projectRoot: actuel?.projectRoot }
-        : { text: edition.text, projectRoot: filtre === TOUS ? (p.projetActif ?? "") : racineFiltre },
-      origin: { kind: "manual" },
-    });
-    if (!r.ok) { setErreur(messageErreur(r.error)); return; }
-    setEdition(null);
-    void charger(0);
+  function ouvrir(m?: Souvenir) {
+    const fiche = m
+      ? { id: m.id, projectRoot: m.projectRoot, original: m.text, text: m.text }
+      : { id: null, projectRoot: filtre === TOUS ? p.projetActif ?? "" : racineFiltre, original: "", text: "" };
+    const cle = cleBrouillon(fiche);
+    choisir(brouillons.has(cle) ? cle : fiche);
   }
 
-  async function effacer(id: string) {
-    if (!p.requete) return;
-    const r = await p.requete("memoryDelete", { ids: [id] });
-    if (!r.ok) { setErreur(messageErreur(r.error)); return; }
-    setItems((avant) => avant.filter((m) => m.id !== id));
-    setTotal((n) => Math.max(0, n - 1));
+  function saisir(text: string) {
+    if (!edition || edition.enCours) return;
+    const fiche = { ...edition, text, erreur: enConflit(edition) ? edition.erreur : undefined };
+    dispatch({ type: "saisir", fiche });
+    choisir(text === fiche.original ? fiche : cleBrouillon(fiche));
   }
+
+  async function enregistrer() {
+    if (!edition || edition.enCours || !p.requete || edition.original === edition.text) return;
+    const fiche = { ...edition, enCours: true, erreur: undefined };
+    const { id, projectRoot, text, original } = fiche;
+    dispatch({ type: "saisir", fiche });
+    const r = await p.requete("memorySave", {
+      memory: id ? { id, projectRoot, text } : { projectRoot, text },
+      ...(id ? { expected: attendu(projectRoot, original) } : {}),
+      origin: { kind: "manual" },
+    }).catch((): ReponseMemoire => ({ ok: false, error: t("common.offline") }));
+    const m = r.memory;
+    const confirme = r.ok === true && !r.error && typeof m?.id === "string" && m.id !== "" && (!id || id === m.id)
+      && m.projectRoot === projectRoot && m.text === text.trim();
+    dispatch({ type: "resultat", fiche, erreur: confirme ? undefined : r.error || t("memoire.unconfirmed") });
+  }
+
+  async function effacer() {
+    if (!cible || suppression || brouillons.has(cleBrouillon(cible))) return;
+    setCible(null);
+    if (!p.requete) {
+      setErreurSuppression({ filtre, message: t("common.offline") });
+      return;
+    }
+    setSuppression(cible.id);
+    setErreurSuppression(null);
+    const r = await p.requete("memoryDelete", {
+      ids: [cible.id], expected: attendu(cible.projectRoot, cible.text),
+    }).catch((): ReponseMemoire => ({ ok: false, error: t("common.offline") }));
+    setSuppression(null);
+    if (r.ok !== true || r.removed !== 1) setErreurSuppression({ filtre, message: messageErreur(r.error) });
+    dispatch({ type: "recharger" });
+  }
+
+  const enAttente = Array.from(brouillons).filter(([cle, fiche]) =>
+    cle !== selection && (filtre === TOUS || fiche.projectRoot === racineFiltre));
+  const horsFiltre = filtre !== TOUS && Array.from(brouillons.values()).some(fiche => fiche.projectRoot !== racineFiltre);
+  const editee = (m: Souvenir) => edition?.id === m.id && edition.projectRoot === m.projectRoot;
+  // Une correction refusée peut devenir un nouvel ajout, sans jamais écraser
+  // une autre proposition en cours ni changer de projet.
+  const nouveau = edition && edition.id && enConflit(edition)
+    ? { projectRoot: edition.projectRoot, id: null, original: "", text: edition.text }
+    : null;
+  const editeur = edition && (
+    <EditeurSouvenir key={cleBrouillon(edition)} fiche={edition} enLigne={!!p.requete}
+      onNouveau={nouveau && !brouillons.has(cleBrouillon(nouveau)) ? () => {
+        dispatch({ type: "annuler", fiche: edition });
+        dispatch({ type: "saisir", fiche: nouveau });
+        choisir(cleBrouillon(nouveau));
+      } : undefined}
+      onTexte={saisir} onEnregistrer={enregistrer} onAnnuler={() => {
+        retour.current = edition.id ?? "";
+        dispatch({ type: "annuler", fiche: edition });
+        choisir(null);
+      }} />
+  );
 
   return (
     <div className="memoire-studio">
@@ -126,30 +226,42 @@ export function Memoire(p: {
       <Group label={t("memoire.group-list")}>
         <div className="memoire-liste">
           <div className="memoire-outils">
-            <Select title={t("memoire.filter")} value={filtre} onChange={setFiltre} options={optionsFiltre} />
+            <Select title={t("memoire.filter")} value={filtre} options={optionsFiltre}
+              onChange={v => { choisir(null); setFiltre(v); setErreurSuppression(null); }} />
             <SearchField className="memoire-recherche" value={recherche} placeholder={t("memoire.search")}
-              aria-label={t("memoire.search")} onChange={(e) => setRecherche(e.target.value)} />
-            <Button variant="secondary" disabled={!p.requete} onClick={() => setEdition({ id: null, text: "" })}>
+              aria-label={t("memoire.search")} onChange={e => { choisir(null); setRecherche(e.target.value); }} />
+            <Button ref={ajout} variant="secondary" disabled={!p.requete} onClick={() => ouvrir()}>
               <Plus size={14} aria-hidden="true" />{t("memoire.add")}
             </Button>
           </div>
           {erreur && <InlineNotice tone="error" className="set-notice">{erreur}</InlineNotice>}
-          {edition && edition.id === null && (
-            <EditeurSouvenir texte={edition.text} onTexte={(text) => setEdition({ id: null, text })}
-              onEnregistrer={enregistrer} onAnnuler={() => setEdition(null)} />
+          {erreurSuppression?.filtre === filtre && (
+            <InlineNotice tone="error" className="set-notice">{erreurSuppression.message}</InlineNotice>
           )}
+          {(enAttente.length > 0 || horsFiltre) && (
+            <div className="memoire-brouillons">
+              <p className="memoire-total">{t("memoire.drafts")}</p>
+              {enAttente.map(([cle, fiche]) => (
+                <Button key={cle} variant="ghost" onClick={() => choisir(cle)}>
+                  {t("memoire.resume")} · {fiche.projectRoot || t("memoire.all-projects")} · {fiche.id ? extrait(fiche.original) : t("memoire.new")}
+                  {fiche.erreur && ` · ${messageErreur(fiche.erreur)}`}
+                </Button>
+              ))}
+              {horsFiltre && <Button variant="ghost" onClick={() => {
+                choisir(null); setFiltre(TOUS); setRecherche(""); setErreurSuppression(null);
+              }}>{t("memoire.show-all")}</Button>}
+            </div>
+          )}
+          {!items.some(editee) && editeur}
           {/* sans recherche, le nombre est déjà dans la liste des projets */}
           {recherche.trim() !== "" && total > 0 && <p className="memoire-total">{t(total === 1 ? "memoire.count-one" : "memoire.count", { n: formatNumber(total) })}</p>}
           {items.length === 0 && !edition && (recherche
             ? <EmptyState title={t("memoire.no-match", { query: recherche })} />
             : <EmptyState title={t("memoire.empty")} description={t("memoire.empty-desc")} />)}
-          <ul className="memoire-items">
+          <ul ref={liste} className="memoire-items">
             {items.map((m) => (
               <li key={m.id} className="memoire-item">
-                {edition?.id === m.id ? (
-                  <EditeurSouvenir texte={edition.text} onTexte={(text) => setEdition({ id: m.id, text })}
-                    onEnregistrer={enregistrer} onAnnuler={() => setEdition(null)} />
-                ) : (
+                {editee(m) ? editeur : (
                   <>
                     <div className="memoire-item-corps">
                       <p className="memoire-item-texte">{m.text}</p>
@@ -161,10 +273,13 @@ export function Memoire(p: {
                       </p>
                     </div>
                     <div className="memoire-item-actions">
-                      <IconButton label={t("memoire.edit")} onClick={() => setEdition({ id: m.id, text: m.text })}>
+                      <IconButton label={`${t("memoire.edit")} — ${extrait(m.text)}`} data-souvenir={m.id}
+                        disabled={suppression === m.id} onClick={() => ouvrir(m)}>
                         <Pencil size={14} aria-hidden="true" />
                       </IconButton>
-                      <IconButton label={t("memoire.delete")} onClick={() => void effacer(m.id)}>
+                      <IconButton label={`${t("memoire.delete")} — ${extrait(m.text)}`}
+                        disabled={!p.requete || !!suppression || brouillons.has(cleBrouillon(m))}
+                        onClick={() => setCible(m)}>
                         <Trash2 size={14} aria-hidden="true" />
                       </IconButton>
                     </div>
@@ -181,19 +296,36 @@ export function Memoire(p: {
         </div>
       </Group>
 
-      <ImportClaudeScience projets={projets} requete={p.requete} onImporte={() => void charger(0)} />
+      {cible && (
+        <ConfirmDialog destructive title={t("memoire.delete-confirm")} confirmLabel={t("memoire.delete")}
+          description={`${cible.projectRoot || t("memoire.all-projects")} · ${extrait(cible.text)}`}
+          onConfirm={effacer} onCancel={() => setCible(null)} />
+      )}
+      <ImportClaudeScience projets={projets} requete={p.requete} onImporte={() => dispatch({ type: "recharger" })} />
     </div>
   );
 }
 
-function EditeurSouvenir(p: { texte: string; onTexte: (t: string) => void; onEnregistrer: () => void; onAnnuler: () => void }) {
+function EditeurSouvenir(p: {
+  fiche: Brouillon; enLigne: boolean; onTexte: (text: string) => void;
+  onEnregistrer: () => void; onAnnuler: () => void; onNouveau?: () => void;
+}) {
+  const { text, original, projectRoot, enCours, erreur } = p.fiche;
   return (
     <div className="memoire-editeur">
-      <Textarea rows={3} value={p.texte} maxLength={2000} autoFocus aria-label={t("memoire.text")}
+      <p className="memoire-item-meta">{projectRoot || t("memoire.all-projects")}</p>
+      <Textarea rows={3} value={text} readOnly={enCours} maxLength={2000} autoFocus aria-label={t("memoire.text")}
         placeholder={t("memoire.text-placeholder")} onChange={(e) => p.onTexte(e.target.value)} />
+      {erreur && <InlineNotice tone="error" className="set-notice">{messageErreur(erreur)}</InlineNotice>}
+      {!p.enLigne && <InlineNotice tone="error" className="set-notice">{t("common.offline")}</InlineNotice>}
+      {text !== original && <p className="memoire-total">{t("memoire.draft-hint")}</p>}
       <div className="memoire-editeur-actions">
-        <Button variant="primary" disabled={!p.texte.trim()} onClick={p.onEnregistrer}>{t("memoire.save")}</Button>
-        <Button variant="ghost" onClick={p.onAnnuler}>{t("action.cancel")}</Button>
+        {enConflit(p.fiche) ? <>
+          {p.onNouveau && <Button variant="primary" onClick={p.onNouveau} disabled={!text.trim()}>{t("memoire.as-new")}</Button>}
+          <CopyTextButton text={text} variant="secondary" />
+        </> : <Button variant="primary" loading={enCours} disabled={!p.enLigne || text === original || !text.trim()}
+          onClick={p.onEnregistrer}>{t("memoire.save")}</Button>}
+        <Button variant="ghost" disabled={enCours} onClick={p.onAnnuler}>{t("action.cancel")}</Button>
       </div>
     </div>
   );
