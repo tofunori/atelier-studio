@@ -77,3 +77,26 @@ it("une passe aplatit le fil une seule fois pour toutes les annotations", () => 
     expect(walkers).toHaveBeenCalledTimes(2);
   } finally { walkers.mockRestore(); }
 });
+
+it("conserve les deux extrémités UTF-16 entre blocs, blancs multiples et surlignages", () => {
+  const host = root("<p>🎓  Le mot <b>gla</b>cier\u00a0\u202fdu\t nord.</p><p>   La glace  se forme.</p>");
+  const find = createTextRangeFinder(host);
+  const [whole] = find("mot glacier du nord.\nLa glace");
+  const p = host.querySelectorAll("p");
+  expect(whole.startContainer).toBe(p[0].firstChild);
+  expect(whole.startOffset).toBe("🎓  Le ".length);
+  expect(whole.endContainer).toBe(p[1].firstChild);
+  expect(whole.endOffset).toBe("   La glace".length);
+  expect(find("glacier")[0].toString()).toBe("glacier");
+  expect(find("glace se forme")[0].toString()).toBe("glace  se forme");
+  expect(find("nord.La")).toHaveLength(0);
+  expect(find("gla cier")).toHaveLength(0);
+});
+
+it("retrouve les passages dans un très long nœud sans décaler les occurrences", () => {
+  const head = "La neige du nord. ".repeat(12_000);
+  const host = root(`<p>${head}Fin\n    de la série. Fin de la série.</p>`);
+  const ranges = findTextRanges(host, "Fin de la série");
+  expect(ranges.map(r => r.startOffset)).toEqual([head.length, head.length + "Fin\n    de la série. ".length]);
+  expect(ranges.map(r => r.toString())).toEqual(["Fin\n    de la série", "Fin de la série"]);
+});

@@ -6,9 +6,9 @@
 // où le markdown coupe le texte en dizaines de nœuds. On aplatit désormais le
 // sous-arbre en une chaîne normalisée (runs d'espaces → une espace, ce qui
 // absorbe aussi les "\n" que `Selection.toString()` insère entre blocs), en
-// gardant pour chaque caractère son (nœud, offset) d'origine.
+// gardant les correspondances avec les nœuds d'origine.
 
-type CharMap = { nodes: Text[]; offsets: number[] };
+type Run = { start: number; node: Text; offset: number };
 
 // Les blocs ne portent aucun espace dans le DOM (« <p>a</p><p>b</p> » = "ab"),
 // alors que Selection.toString() y met un saut de ligne. On rétablit la
@@ -24,39 +24,54 @@ function blockOf(node: Node): Element | null {
   return el;
 }
 
-function flatten(root: HTMLElement, mathSelection = false): { text: string; map: CharMap } {
-  const nodes: Text[] = [];
-  const offsets: number[] = [];
+function flatten(root: HTMLElement, mathSelection = false) {
+  // Un repère par morceau copié tel quel, plutôt que deux tableaux
+  // (nœud et position) de la longueur du fil. Les espaces ASCII isolées
+  // font partie du morceau. Les autres blancs séparent deux morceaux.
+  const runs: Run[] = [];
+  const pattern = mathSelection ? /\S+/g : /\S+(?: \S+)*/g;
   let text = "";
   let block: Element | null = null;
+  let space = false;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null;
   while ((node = walker.nextNode())) {
-    // Annotation controls are UI, not part of the quoted message.
+    // Les numéros des notes et la source TeX masquée ne font pas partie
+    // du passage copié. Conserver MathML et les glyphes visibles de KaTeX.
     if (node.parentElement?.closest(".anno-badge")) continue;
-    // Selection.toString() omits KaTeX's hidden TeX source. Keep the MathML
-    // and visual text for compatibility with selections already saved by WebKit.
-    if (mathSelection && node.parentElement?.closest(".katex annotation")) continue;
-    const own = blockOf(node);
-    if (!mathSelection && text && own !== block && !text.endsWith(" ")) {
-      // espace de frontière : jamais une extrémité de match (le besoin est trimé)
-      text += " ";
-      nodes.push(node as Text);
-      offsets.push(0);
+    if (mathSelection) {
+      if (node.parentElement?.closest(".katex annotation")) continue;
+    } else {
+      const own = blockOf(node);
+      if (own !== block) space = true;
+      block = own;
     }
-    block = own;
-    const raw = node.textContent ?? "";
-    for (let i = 0; i < raw.length; i += 1) {
-      const isSpace = /\s/.test(raw[i]);
-      if (mathSelection && isSpace) continue;
-      // un run d'espaces (quelle qu'en soit la forme) compte pour une espace
-      if (isSpace && text.endsWith(" ")) continue;
-      text += isSpace ? " " : raw[i];
-      nodes.push(node as Text);
-      offsets.push(i);
+    const raw = (node as Text).data;
+    let end = 0;
+    pattern.lastIndex = 0;
+    for (let match = pattern.exec(raw); match; match = pattern.exec(raw)) {
+      if (!mathSelection && text && (space || match.index > end)) text += " ";
+      runs.push({ start: text.length, node: node as Text, offset: match.index });
+      text += match[0];
+      end = pattern.lastIndex;
+      space = false;
     }
+    if (end < raw.length) space = true;
   }
-  return { text, map: { nodes, offsets } };
+
+  // Une extrémité du passage normalisé ne tombe jamais sur le blanc
+  // virtuel entre deux morceaux. Les indices DOM et JS sont en UTF-16.
+  function position(index: number) {
+    let first = 0, limit = runs.length;
+    while (first + 1 < limit) {
+      const mid = (first + limit) >>> 1;
+      if (runs[mid].start <= index) first = mid;
+      else limit = mid;
+    }
+    const run = runs[first];
+    return {node: run.node, offset: run.offset + index - run.start};
+  }
+  return {text, position};
 }
 
 function normalize(needle: string): string {
@@ -92,11 +107,12 @@ function mathRanges(projected: ReturnType<typeof flatten>, target: string, math:
     // Ignore layout whitespace only at a formula. Prose still distinguishes
     // "can not" from "cannot", even when the same selection includes math.
     for (let i=1; i<indices.length; i++) {
-      const left = projected.map.nodes[at+i-1], right = projected.map.nodes[at+i];
+      const {node: left, offset: before} = projected.position(at+i-1);
+      const {node: right, offset: after} = projected.position(at+i);
       if (left.parentElement?.closest(".katex") || right.parentElement?.closest(".katex")) continue;
       const gap = document.createRange();
-      gap.setStart(left, projected.map.offsets[at+i-1]+1);
-      gap.setEnd(right, projected.map.offsets[at+i]);
+      gap.setStart(left, before + 1);
+      gap.setEnd(right, after);
       const space = /\s/.test(gap.toString()) || blockOf(left)!==blockOf(right);
       if (space !== /\s/.test(target.slice(indices[i-1]+1,indices[i]))) return false;
     }
@@ -105,17 +121,18 @@ function mathRanges(projected: ReturnType<typeof flatten>, target: string, math:
     .filter(range => math.some(el => range.intersectsNode(el)));
 }
 
-function rangesIn({ text, map }: { text: string; map: CharMap }, target: string, accept = (_at: number) => true): Range[] {
+function rangesIn({ text, position }: ReturnType<typeof flatten>, target: string, accept = (_at: number) => true): Range[] {
   const out: Range[] = [];
   let from = 0;
   for (;;) {
     const at = text.indexOf(target, from);
     if (at < 0) break;
     if (!accept(at)) { from=at+target.length; continue; }
-    const last = at + target.length - 1;
+    const start = position(at);
+    const end = position(at + target.length - 1);
     const range = document.createRange();
-    range.setStart(map.nodes[at], map.offsets[at]);
-    range.setEnd(map.nodes[last], map.offsets[last] + 1);
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset + 1);
     out.push(range);
     from = at + target.length;
   }
