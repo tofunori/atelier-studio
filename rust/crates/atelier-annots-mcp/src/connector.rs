@@ -58,29 +58,22 @@ fn parse_cidr(text: &str) -> Option<(u32, u32)> {
 /// (`{"roots": ["~/Documents/These", …]}`). Pas de fichier, ou pas de
 /// dossier : aucun fichier n'est servi.
 pub fn config_roots(app_dir: &std::path::Path) -> Vec<PathBuf> {
-    let Ok(raw) = std::fs::read(app_dir.join("claude-connector/config.json")) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_slice::<Value>(&raw) else {
-        return Vec::new();
-    };
-    value["roots"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(crate::revision::expand_home)
-                .filter(|p| p.is_absolute())
-                .collect()
-        })
-        .unwrap_or_default()
+    absolute_roots(atelier_store::connector_settings::roots_of(&app_dir.join("claude-connector")))
+}
+
+fn absolute_roots(roots: Vec<String>) -> Vec<PathBuf> {
+    roots.iter().map(|root| crate::revision::expand_home(root)).filter(|p| p.is_absolute()).collect()
+}
+
+fn shared_roots(app_dir: &std::path::Path) -> Vec<PathBuf> {
+    absolute_roots(atelier_store::connector_settings::shared_roots(&app_dir.join("claude-connector")))
 }
 
 impl Connector {
     fn roots(&self) -> Vec<PathBuf> {
         self.roots_env
             .clone()
-            .unwrap_or_else(|| config_roots(&self.config.app_dir))
+            .unwrap_or_else(|| shared_roots(&self.config.app_dir))
     }
 
     pub fn from_env(config: Config) -> Self {
@@ -604,6 +597,20 @@ mod tests {
             config_roots(dir.path()),
             vec![PathBuf::from("/Users/t/These")]
         );
+    }
+
+    #[test]
+    fn disabled_or_invalid_settings_stop_sharing_without_losing_the_saved_list() {
+        let app = tempfile::tempdir().unwrap();
+        let dir = app.path().join("claude-connector");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.json");
+        for enabled in ["false", "null", "true"] {
+            let raw = format!(r#"{{"enabled":{enabled},"roots":["/projet"]}}"#);
+            std::fs::write(&config, raw).unwrap();
+            assert_eq!(config_roots(app.path()), vec![PathBuf::from("/projet")]);
+            assert_eq!(!shared_roots(app.path()).is_empty(), enabled == "true");
+        }
     }
 
     #[test]

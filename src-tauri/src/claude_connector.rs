@@ -13,6 +13,7 @@
 //! `claude-connector/state.json`). Le connecteur relit `roots` à chaque
 //! requête : aucun dossier n'est servi tant qu'il n'y en a pas.
 
+use atelier_store::connector_settings::{edit_roots, enabled, roots_of, set_enabled};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::net::{SocketAddr, TcpStream};
@@ -24,11 +25,6 @@ use tauri::Manager;
 
 const PORT: u16 = 8791;
 const BINARY: &str = "atelier-annots-mcp";
-
-#[derive(Debug, Default, Deserialize)]
-struct Settings {
-    enabled: Option<bool>,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -45,21 +41,6 @@ fn app_dir() -> Option<PathBuf> {
 
 fn dir() -> Option<PathBuf> {
     app_dir().map(|p| p.join("claude-connector"))
-}
-
-fn read_settings(dir: &Path) -> Settings {
-    std::fs::read(dir.join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default()
-}
-
-/// Lancé si le réglage le dit ; sans réglage, seulement si Claude a déjà été
-/// relié (un code choisi et des jetons dans `state.json`).
-fn enabled(dir: &Path) -> bool {
-    read_settings(dir)
-        .enabled
-        .unwrap_or_else(|| dir.join("state.json").is_file())
 }
 
 fn candidates(resource_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -266,66 +247,6 @@ pub fn ensure(app: &tauri::AppHandle) -> Result<(), String> {
 
 // ——— Page « Claude » des réglages ———
 
-/// Réécrit `config.json` en gardant les clés inconnues (fichier en 600).
-fn update_config(
-    dir: &Path,
-    change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
-) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let path = dir.join("config.json");
-    let mut value: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    change(value.as_object_mut().expect("objet"));
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
-}
-
-fn roots_of(dir: &Path) -> Vec<String> {
-    std::fs::read(dir.join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v["roots"].as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect()
-}
-
-/// Ajoute ou retire un dossier ouvert à Claude. Un dossier ajouté doit
-/// exister ; le chemin est gardé tel quel (absolu).
-fn edit_roots(dir: &Path, path: &str, add: bool) -> Result<Vec<String>, String> {
-    let path = path.trim().trim_end_matches('/').to_string();
-    if add {
-        let p = Path::new(&path);
-        if !p.is_absolute() || !p.is_dir() {
-            return Err(format!("{path} : dossier introuvable"));
-        }
-    }
-    let mut roots = roots_of(dir);
-    roots.retain(|r| r.trim_end_matches('/') != path);
-    if add {
-        roots.push(path);
-    }
-    let list = roots.clone();
-    update_config(dir, |m| {
-        m.insert("roots".into(), serde_json::json!(list));
-    })?;
-    Ok(roots)
-}
-
 fn binary_for(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let resource = app.path().resource_dir().ok();
     candidates(resource.as_deref())
@@ -406,9 +327,7 @@ pub async fn claude_connector_action(
             "status" => {}
             "enable" => {
                 let on = arg("on").as_bool().unwrap_or(false);
-                update_config(&dir, |m| {
-                    m.insert("enabled".into(), serde_json::json!(on));
-                })?;
+                set_enabled(&dir, on)?;
                 ensure(&app)?;
             }
             "addRoot" | "removeRoot" => {
@@ -445,56 +364,6 @@ pub async fn claude_connector_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn without_settings_it_starts_only_once_claude_was_linked() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!enabled(dir.path()));
-        std::fs::write(dir.path().join("state.json"), "{}").unwrap();
-        assert!(enabled(dir.path()));
-        std::fs::write(dir.path().join("config.json"), r#"{"enabled": false}"#).unwrap();
-        assert!(!enabled(dir.path()));
-        std::fs::remove_file(dir.path().join("state.json")).unwrap();
-        std::fs::write(
-            dir.path().join("config.json"),
-            r#"{"enabled": true, "roots": []}"#,
-        )
-        .unwrap();
-        assert!(enabled(dir.path()));
-    }
-
-    #[test]
-    fn folders_are_added_once_removed_and_other_settings_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = tempfile::tempdir().unwrap();
-        let path = project.path().display().to_string();
-        std::fs::write(
-            dir.path().join("config.json"),
-            r#"{"enabled": true, "x": 1}"#,
-        )
-        .unwrap();
-        assert!(edit_roots(dir.path(), "/pas/la", true).is_err());
-        assert!(edit_roots(dir.path(), "relatif", true).is_err());
-        assert_eq!(
-            edit_roots(dir.path(), &path, true).unwrap(),
-            vec![path.clone()]
-        );
-        assert_eq!(
-            edit_roots(dir.path(), &format!("{path}/"), true).unwrap(),
-            vec![path.clone()]
-        );
-        let raw: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.path().join("config.json")).unwrap())
-                .unwrap();
-        assert_eq!(raw["x"], 1);
-        assert_eq!(raw["enabled"], true);
-        assert!(edit_roots(dir.path(), &path, false).unwrap().is_empty());
-        // Un dossier disparu se retire quand même.
-        std::fs::write(dir.path().join("config.json"), r#"{"roots": ["/disparu"]}"#).unwrap();
-        assert!(edit_roots(dir.path(), "/disparu", false)
-            .unwrap()
-            .is_empty());
-    }
 
     #[test]
     fn a_new_binary_has_a_new_identity() {

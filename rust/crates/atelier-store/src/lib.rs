@@ -4,6 +4,7 @@
 
 mod agent_mailbox;
 mod automations;
+pub mod connector_settings;
 pub mod context_projection;
 pub mod durable;
 mod highlights;
