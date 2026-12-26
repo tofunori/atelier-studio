@@ -220,43 +220,27 @@ const FOOTNOTE_DEF_RE = /^\[\^[^\]\s]+\]:/m;
  */
 export function splitMarkdownBlocks(markdown: string): string[] {
   if (!markdown) return [];
-  if (FOOTNOTE_DEF_RE.test(markdown)) return [markdown];
+  if (!markdown.includes("\n\n") || FOOTNOTE_DEF_RE.test(markdown)) return [markdown];
   const blocks: string[] = [];
-  const n = markdown.length;
   let blockStart = 0;
   let fenceOpen = false;
-  let i = 0;
-  while (i < n) {
-    if (markdown.startsWith("```", i)) {
+  // Dans une longue réponse, seules les clôtures de code et les lignes
+  // vides peuvent changer le découpage des paragraphes déjà affichés.
+  const edges = /```|\n{2,}/g;
+  for (let edge = edges.exec(markdown); edge; edge = edges.exec(markdown)) {
+    if (edge[0] === "```") {
       fenceOpen = !fenceOpen;
-      i += 3;
       continue;
     }
-    if (!fenceOpen && markdown[i] === "\n" && markdown[i + 1] === "\n") {
-      let j = i;
-      while (j < n && markdown[j] === "\n") j += 1;
-      const before = markdown.slice(blockStart, i);
-      const lastLineOfBefore = before.slice(before.lastIndexOf("\n") + 1);
-      const nextNewline = markdown.indexOf("\n", j);
-      const firstLineAfter = markdown.slice(j, nextNewline === -1 ? n : nextNewline);
-      if (LIST_MARKER_RE.test(lastLineOfBefore) && LIST_MARKER_RE.test(firstLineAfter)) {
-        // liste lâche : on continue d'accumuler dans le même bloc
-        i = j;
-        continue;
-      }
-      if ((INDENTED_RE.test(firstLineAfter) || LIST_MARKER_RE.test(firstLineAfter))
-        && LIST_LINE_RE.test(before)) {
-        // suite d'un item (paragraphe ou code indentés) ou item suivant
-        // après une telle suite : toujours la même liste
-        i = j;
-        continue;
-      }
-      blocks.push(before);
-      blockStart = j;
-      i = j;
-      continue;
-    }
-    i += 1;
+    if (fenceOpen) continue;
+    const before = markdown.slice(blockStart, edge.index);
+    const j = edges.lastIndex;
+    const nextNewline = markdown.indexOf("\n", j);
+    const after = markdown.slice(j, nextNewline === -1 ? markdown.length : nextNewline);
+    // Deux items d'une liste lâche ou la suite indentée d'un item.
+    if ((INDENTED_RE.test(after) || LIST_MARKER_RE.test(after)) && LIST_LINE_RE.test(before)) continue;
+    blocks.push(before);
+    blockStart = j;
   }
   const last = markdown.slice(blockStart);
   if (last.length > 0) blocks.push(last);
