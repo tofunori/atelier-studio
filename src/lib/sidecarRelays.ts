@@ -119,6 +119,9 @@ const RELAYS: Record<string, Relay> = {
   },
   gitUndoLastTurnError: forward("git-undo-error"),
   gitSyncDone: forward("git-sync-done"),
+  // un projet venu de GitHub : le compte et les dépôts, puis recevoir et envoyer
+  github: forward("github-event"),
+  gitSyncState: forward("git-sync"),
   qaPromoted: forward("qa-promoted"),
   qaPromoteError: forward("qa-promote-error"),
   reviews: forward("reviews-list"),

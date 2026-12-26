@@ -6,6 +6,8 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 use tempfile::TempDir;
 
 struct Essai {
@@ -335,36 +337,58 @@ fn une_table_d_un_module_inconnu_ne_gene_pas() {
     assert_eq!(item(&v, "REGEL022", 1)["authors"].as_array().unwrap().len(), 2);
 }
 
-/// La base s'écrit en WAL, sans arrêt, puis se ferme. Chaque lecture voit un
-/// état entier : une notice y est avec son titre, ou n'y est pas.
+/// La base s'écrit sans arrêt, réglée comme celle de Zotero 10, puis se ferme.
+/// Chaque lecture voit un état entier : une notice y est avec son titre, ou n'y
+/// est pas. On écrit tant qu'on lit : la vitesse de la machine n'y change rien.
 #[test]
 fn lire_pendant_que_zotero_ecrit() {
     let e = essai();
-    e.base.executer("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=20; PRAGMA locking_mode=EXCLUSIVE;");
+    e.base.executer("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     let base = e.base;
+    let (arret, arrete) = std::sync::mpsc::channel::<()>();
     let ecrivain = std::thread::spawn(move || {
-        for i in 0..120 {
+        let mut ecrites = 0;
+        while arrete.recv_timeout(Duration::from_millis(3)) == Err(RecvTimeoutError::Timeout) {
             base.executer("BEGIN");
-            base.notice("journalArticle", &format!("ECRIT{i:03}"), &[("title", &format!("Titre {i}")), ("date", "2024-00-00 2024")]);
+            base.notice("journalArticle", &format!("ECRIT{ecrites:03}"), &[("title", &format!("Titre {ecrites}")), ("date", "2024-00-00 2024")]);
             base.executer("COMMIT");
-            std::thread::sleep(std::time::Duration::from_millis(3));
+            ecrites += 1;
         }
+        ecrites
     });
     let mut vues = 0;
-    let mut lectures = 0;
-    while !ecrivain.is_finished() {
-        let cat = e.biblio.catalogue().unwrap();
+    for _ in 0..12 {
+        let etat = e.biblio.etat();
+        assert!(etat.erreur.is_none(), "{:?}", etat.erreur);
+        let cat = etat.catalogue.unwrap();
         let ecrites: Vec<_> = cat.notices.iter().filter(|n| n.cle.starts_with("ECRIT")).collect();
         assert!(ecrites.iter().all(|n| n.titre().starts_with("Titre ") && n.annee == "2024"));
         assert!(ecrites.len() >= vues, "on ne revient jamais en arrière");
         vues = ecrites.len();
-        lectures += 1;
     }
-    ecrivain.join().unwrap();
-    assert!(lectures > 1);
+    drop(arret);
+    let ecrites = ecrivain.join().unwrap();
     let etat = e.biblio.etat();
     assert!(etat.erreur.is_none(), "{:?}", etat.erreur);
-    assert_eq!(etat.catalogue.unwrap().notices.iter().filter(|n| n.cle.starts_with("ECRIT")).count(), 120);
+    assert_eq!(etat.catalogue.unwrap().notices.iter().filter(|n| n.cle.starts_with("ECRIT")).count(), ecrites);
+}
+
+/// Zotero 7 à 9 récrivent la base même : on ne peut la copier que lorsqu'ils
+/// soufflent. Sans copie plus ancienne à montrer, on attend ce moment.
+#[test]
+fn la_premiere_lecture_attend_que_zotero_souffle() {
+    let e = essai();
+    let base = e.base;
+    let ecrivain = std::thread::spawn(move || {
+        let debut = std::time::Instant::now();
+        while debut.elapsed() < Duration::from_millis(900) {
+            base.notice("book", "ENCOURS1", &[("title", "En cours")]);
+            base.executer("DELETE FROM items WHERE key = 'ENCOURS1'");
+        }
+    });
+    let etat = e.biblio.etat();
+    assert!(etat.erreur.is_none(), "{:?}", etat.erreur);
+    ecrivain.join().unwrap();
 }
 
 /// Deux processus partagent le dossier des copies. Le second est cet

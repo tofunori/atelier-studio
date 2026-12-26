@@ -25,6 +25,7 @@ members = [
   "crates/atelier-docx",
   "crates/atelier-cite",
   "crates/atelier-inbox",
+  "crates/atelier-github",
 ]
 
 [workspace.package]
@@ -53,6 +54,7 @@ atelier-notebook = { path = "crates/atelier-notebook" }
 atelier-docx = { path = "crates/atelier-docx" }
 atelier-cite = { path = "crates/atelier-cite" }
 atelier-inbox = { path = "crates/atelier-inbox" }
+atelier-github = { path = "crates/atelier-github" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

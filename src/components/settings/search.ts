@@ -136,8 +136,10 @@ export function searchSettings(query: string) {
   const normalize = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
   const words = normalize(query.trim()).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  return SECTIONS.flatMap(section => [
+  // un nom propre, le même dans les deux langues
+  const github = { section: "general" as SectionId, label: "GitHub", category: t("settings.general"), target: "group:GitHub" as string | null };
+  return [...SECTIONS.flatMap(section => [
     { section: section.id, label: t(section.labelKey), category: t(section.labelKey), target: null as string | null },
     ...SEARCH_LABELS[section.id].filter(key => onMac() || !MAC_ONLY.has(key)).map(key => ({ section: section.id, label: t(key), category: t(section.labelKey), target: `${GROUP_LABELS.has(key) ? "group:" : ""}${t(key)}` as string | null })),
-  ]).filter(entry => words.every(word => normalize(`${entry.label} ${entry.category}`).includes(word)));
+  ]), github].filter(entry => words.every(word => normalize(`${entry.label} ${entry.category}`).includes(word)));
 }

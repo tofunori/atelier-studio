@@ -8,6 +8,7 @@ description = "Files, Git, terminal PTY, Zotero, local scan (plan 033 Porte 4)"
 [dependencies]
 atelier-core = { path = "../atelier-core" }
 atelier-integrations = { workspace = true }
+atelier-github = { workspace = true }
 atelier-cite = { workspace = true }
 atelier-zotero = { workspace = true }
 serde = { workspace = true }

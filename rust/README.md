@@ -106,6 +106,7 @@ rust/crates/
   atelier-runtime/      # serveur sidecar axum + ws_router
   atelier-store/        # threads, highlights, settings, journal, ledger
   atelier-workspace/    # files, git, terminal PTY, ajout de PDF à Zotero, scan
+  atelier-github/       # compte GitHub relié (trousseau du système), dépôts, copie sur l’ordinateur
   atelier-zotero/       # bibliothèque Zotero, lecture seule : copie, catalogue, recherche
   atelier-harness/      # turns, sequence, journal-before-UI
   atelier-providers/    # Fake, Claude, Codex, OpenCode, Kimi, Antigravity, API, images

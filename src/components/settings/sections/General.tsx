@@ -1,5 +1,5 @@
 // Réglages › Général : la langue et l'heure, les choix de départ des agents, les
-// conversations, les notifications, les mises à jour ; en replis, les
+// conversations, GitHub, les notifications, les mises à jour ; en replis, les
 // appareils distants, puis l'état du serveur Atelier et les images collées.
 //
 // L'effort par défaut d'un fournisseur se règle ici (`defaultEffort`) ; le
@@ -18,6 +18,7 @@ import { onMac } from "../../../lib/shortcutLabel";
 import { BUILD_IDENTITY, versionWithBuild } from "../../../lib/buildIdentity";
 import { Button, InlineNotice, Select, StatusBadge } from "../../ui";
 import { Textarea } from "../../shadcn/textarea";
+import { GitHubGroup } from "./GitHubGroup";
 import { NotificationsGroup } from "./NotificationsGroup";
 import { RemoteDevicesGroup } from "./RemoteDevicesGroup";
 import { UpdatesGroup } from "./UpdatesGroup";
@@ -171,6 +172,8 @@ export default function General(p: SectionProps) {
           </Button>
         </Row>
       </Group>
+
+      <GitHubGroup connected={p.ws?.readyState === 1} onSaved={p.onSaved} />
 
       <NotificationsGroup onSaved={p.onSaved} />
 

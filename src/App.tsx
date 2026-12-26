@@ -2329,6 +2329,7 @@ export default function App() {
       "notebook-figure-to-chat": onNotebookFigure,
       "usage-toggle": onUsageToggle,
       [OPEN_SETTINGS]: onOpenSettings,
+      "atelier-show-changes": () => switchToSurface("git"),
     });
   }
 
@@ -2418,6 +2419,11 @@ export default function App() {
     if (activeProject && wsReady && ws.current?.readyState === 1) {
       requestEvidencePins(activeProject);
     }
+  }, [activeProject, wsReady]);
+
+  // Un projet venu de GitHub reçoit à l'ouverture ; rien ne part tout seul.
+  useEffect(() => {
+    if (wsReady) void import("./lib/githubSync").then((sync) => sync.projectShown(activeProject));
   }, [activeProject, wsReady]);
 
   // Revenir à l'accueil relit les mtimes immédiatement, puis les garde frais

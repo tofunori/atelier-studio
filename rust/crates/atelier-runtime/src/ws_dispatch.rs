@@ -123,7 +123,11 @@ pub(crate) fn classify(kind: &str) -> Class {
         | "qaPromote"
         // N'ajoute que les CLI absents du registre (RwLock) : aucune session
         // vivante n'est touchée, donc pas de barrière globale.
-        | "refreshProviders" => Class::Read,
+        | "refreshProviders"
+        // Rend la main tout de suite ; la réponse vient par le bus. Un envoi
+        // vers GitHub ne retarde jamais un message du chat, et git_sync.rs
+        // tient son propre verrou par projet.
+        | "gitSync" => Class::Read,
         _ => Class::Ordered,
     }
 }
@@ -143,6 +147,11 @@ pub(crate) fn lane(request: &Value) -> Option<String> {
     // leur verrou. Entre elles l'ordre compte ; une conversation n'attend pas.
     if matches!(kind, "zoteroFav" | "zoteroMark" | "zoteroFollow") {
         return Some("zotero".into());
+    }
+    // Relier, annuler, relier : l'ordre compte, et chacun rend la main tout de
+    // suite (la réponse vient par le bus).
+    if kind == "github" {
+        return Some("github".into());
     }
     // Attend parfois que Zotero réponde : rien d'autre ne l'attend.
     if kind == "zoteroPdfs" {
@@ -435,6 +444,21 @@ pub(crate) fn failure(request: &Value, code: &str, message: &str) -> String {
         error["sources"] = json!([]);
         error["error"] = json!(message);
     }
+    // Un refus libère le bouton qui attend.
+    if request["type"] == "gitSync" {
+        error["type"] = json!("gitSyncState");
+        error["action"] = request["action"].clone();
+    }
+    if request["type"] == "github" {
+        error["type"] = json!("github");
+        error["event"] = json!(match request["action"].as_str().unwrap_or("") {
+            "link" => "linkFailed",
+            "clone" => "cloned",
+            "repos" => "repos",
+            _ => "status",
+        });
+        error["error"] = json!({"code":"server","detail":message});
+    }
     // Keep the response envelopes expected by component-level loading states.
     let response_type = match request["type"].as_str().unwrap_or("") {
         "gitDiff" | "gitStatus" | "gitLog" | "gitCommitDetails" | "gitCommitFileDiff" => {
@@ -677,6 +701,7 @@ mod tests {
             "computeForgetRun",
             "clearPasted",
             "saveImage",
+            "github",
             "kbAdd",
             "kbCollection",
             "kbTag",
