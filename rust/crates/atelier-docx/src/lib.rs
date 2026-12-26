@@ -214,6 +214,9 @@ pub struct Docx {
     digest: Arc<OnceLock<String>>,
     /// Compteur de retouches effectives (une partie qui change vraiment).
     edits: u64,
+    /// Reprise d'un journal écrit avant que les coupes dérivent leur identité
+    /// du paragraphe source. Les retouches suivantes peuvent nommer l'ancienne.
+    legacy_edits: bool,
     names: Vec<String>,
     parts: BTreeMap<String, String>,
     dirty: BTreeSet<String>,
@@ -251,6 +254,7 @@ impl Docx {
             bytes,
             digest: Arc::default(),
             edits: 0,
+            legacy_edits: false,
             names,
             parts: BTreeMap::new(),
             dirty: BTreeSet::new(),

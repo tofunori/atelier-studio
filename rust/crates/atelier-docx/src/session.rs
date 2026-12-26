@@ -67,7 +67,13 @@ impl DocxError {
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Entry {
     /// Le fichier sur lequel les retouches qui suivent s'appliquent.
-    Base { rev: String, path: String, at: String },
+    Base {
+        rev: String,
+        path: String,
+        at: String,
+        #[serde(default)]
+        stable_paragraphs: bool,
+    },
     Op { op: Value, tracked: bool, author: String, initials: String, date: String, date_utc: String, rev: String },
     /// Écriture du fichier en cours, à cette révision.
     Flush { rev: String },
@@ -401,6 +407,7 @@ impl Session {
             rev: self.disk_rev.clone(),
             path: self.path.to_string_lossy().into_owned(),
             at: crate::iso_now(),
+            stable_paragraphs: true,
         });
         self.journal = Some(OwnedJournal::append(&self.path, base.as_ref(), entry)?);
         Ok(())
@@ -719,6 +726,7 @@ pub fn settle(path: &Path) -> Result<()> {
         return Ok(());
     }
     let mut docx = Docx::from_shared(bytes.clone())?;
+    docx.legacy_edits = matches!(entries.first(), Some(Entry::Base { stable_paragraphs: false, .. }));
     let mut states: Vec<Pending> = Vec::new();
     let mut set_aside_after = partial;
     for e in ops {

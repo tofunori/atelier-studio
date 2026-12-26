@@ -200,11 +200,21 @@ pub fn split(docx: &mut Docx, paragraph: &str, at: usize, tracked: bool, sig: &S
     let (wrap_open, wrap_close) = (cut_at.again(&ids[1..], |_| true), cut_at.shut(|_| true));
     let mark = tracked.then(|| marker("ins", id, sig));
     // Première moitié : nouveau paragraphe (paraId neuf), mêmes propriétés.
-    let pid = crate::edit::fresh_para_id(docx, &format!("{}{at}{}{id}", t.text, sig.date))?;
-    let first_open = match p.attribute((W14, "paraId")) {
-        Some(old) => open_tag(&src, p).replace(&format!("w14:paraId=\"{old}\""), &format!("w14:paraId=\"{pid}\"")),
-        None => open_tag(&src, p),
-    };
+    // Un lot met les numéros de légende à jour à la fin. La même coupe à
+    // l'unité peut donc lire « Figure 1 » au lieu de « Figure 2 ». L'identité
+    // de départ reste la même. Les anciens journaux rejouent leur calcul.
+    let mut first_open = open_tag(&src, p);
+    if let Some(old) = p.attribute_node((W14, "paraId")) {
+        let source = if docx.legacy_edits { t.text.as_str() } else { old.value() };
+        let pid = crate::edit::fresh_para_id(docx, &format!("{source}{at}{}{id}", sig.date))?;
+        let pos = old.range_value();
+        let start = p.range().start;
+        let local = pos.start - start..pos.end - start;
+        if first_open.get(local.clone()).is_none() || !matches!(first_open.as_bytes().get(local.start - 1), Some(b'"' | b'\'')) {
+            return err("identifiant du paragraphe illisible");
+        }
+        first_open.replace_range(local, &pid);
+    }
     let first = format!("{first_open}{}{first_content}{first_tail}{wrap_close}</w:p>", ppr_for_first_half(&src, ppr, mark.as_deref()));
     // Seconde moitié : garde l'identité du paragraphe et sa marque. Entrée
     // en fin de titre : la suite prend le style suivant (Normal).

@@ -23,7 +23,7 @@ use crate::paste::Pasted;
 use crate::story::Scope;
 use crate::structure::{is_range_mark, mark_struck, reads};
 use crate::xml::W14;
-use crate::{DOCUMENT, Docx, DocxError, Result, Signature, recount, walk, xml};
+use crate::{DOCUMENT, Docx, DocxError, Result, Signature, recount, typed, walk, xml};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -31,17 +31,43 @@ use std::ops::Range;
 /// En dessous, découper le document coûte plus que de le relire.
 pub(crate) const FEW: usize = 4;
 
+/// Les gestes à venir du même lot, y compris après un lot imbriqué.
+/// Tant qu'une recherche reste à faire, elle vise le texte de départ.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Following {
+    End,
+    Positions,
+    Search,
+}
+
+fn searches_text(op: &Op) -> bool {
+    match op {
+        Op::Replace { .. } | Op::Comment { .. } | Op::FormatText { .. } | Op::LinkText { .. } => true,
+        Op::Batch { ops } => ops.iter().any(searches_text),
+        _ => false,
+    }
+}
+
 /// Les retouches `ops` l'une après l'autre, tout ou rien.
 pub(crate) fn run(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature) -> Result<Vec<Value>> {
-    steps(docx, ops, tracked, sig).map_err(|(k, e)| DocxError(ops.get(k).map_or(e.0.clone(), |op| format!("étape {} ({}) : {}", k + 1, op.label(), e.0))))
+    run_then(docx, ops, tracked, sig, Following::End)
+}
+
+fn run_then(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature, following: Following) -> Result<Vec<Value>> {
+    steps_then(docx, ops, tracked, sig, following).map_err(|(k, e)| DocxError(ops.get(k).map_or(e.0.clone(), |op| format!("étape {} ({}) : {}", k + 1, op.label(), e.0))))
 }
 
 /// [`run`], qui dit le rang de l'étape refusée.
 pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature) -> std::result::Result<Vec<Value>, (usize, DocxError)> {
+    steps_then(docx, ops, tracked, sig, Following::End)
+}
+
+fn steps_then(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature, following: Following) -> std::result::Result<Vec<Value>, (usize, DocxError)> {
     let whole = |e: DocxError| (ops.len(), e);
     // Sur une copie : une étape qui échoue n'en laisse aucune à moitié.
     let mut work = docx.clone();
-    let before = recount::trace(&mut work);
+    let before = if following == Following::End { recount::trace(&mut work) } else { None };
+    let last_search = ops.iter().rposition(searches_text);
     let mut body: Option<Body> = None;
     let many = ops.iter().filter(|o| aim(o).is_some()).count() >= FEW;
     let mut results = Vec::with_capacity(ops.len());
@@ -66,7 +92,23 @@ pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature)
             Some(r) => r,
             None => {
                 close(&mut body, &mut work).map_err(whole)?;
-                ops::play(&mut work, op, tracked, sig).map_err(|e| (k, e))?
+                let next = if following == Following::Search || last_search.is_some_and(|i| i > k) {
+                    Following::Search
+                } else if k + 1 < ops.len() {
+                    Following::Positions
+                } else {
+                    following
+                };
+                if work.legacy_edits {
+                    ops::play(&mut work, op, tracked, sig).map_err(|e| (k, e))?
+                } else if let Op::Batch { ops } = op {
+                    let nested = run_then(&mut work, ops, tracked, sig, next).map_err(|e| (k, e))?;
+                    json!({"results": nested})
+                } else if let Some(result) = typed::through(&mut work, op, tracked, sig, next).map_err(|e| (k, e))? {
+                    result
+                } else {
+                    ops::play(&mut work, op, tracked, sig).map_err(|e| (k, e))?
+                }
             }
         };
         // Une note partie avec son appel rend ses identifiants : la suite les
@@ -78,9 +120,9 @@ pub(crate) fn steps(docx: &mut Docx, ops: &[Op], tracked: bool, sig: &Signature)
         results.push(r);
     }
     close(&mut body, &mut work).map_err(whole)?;
-    // Les numéros de figures suivent à la fin seulement : chaque étape vise le
-    // texte tel qu'il était.
-    if recount::trace(&mut work) != before {
+    // Après le dernier lot, mettre à jour les numéros dont la modification
+    // aurait décalé les positions ou les recherches des étapes restantes.
+    if following == Following::End && recount::trace(&mut work) != before {
         recount::settle(&mut work).map_err(whole)?;
     }
     *docx = work;
@@ -95,7 +137,7 @@ pub(crate) fn near(docx: &mut Docx, p: &str, f: impl FnOnce(&mut Docx, &str) -> 
     let Some(rank) = rank_of(p).filter(|_| docx.census.is_none()) else { return Ok(None) };
     let Some(mut body) = Body::cut(docx)? else { return Ok(None) };
     let Some((k, here)) = body.find(At::Rank(rank)) else { return Ok(None) };
-    let Some(mut done) = body.on(k..k + 1, |small| f(small, &format!("p{here}"))) else { return Ok(None) };
+    let Some(mut done) = body.on(k..k + 1, |small| f(small, &format!("p{here}")).ok()) else { return Ok(None) };
     done.paragraph = body.whole(&done.paragraph, k);
     close(&mut Some(body), docx)?;
     Ok(Some(done))
@@ -367,7 +409,15 @@ impl Body {
     fn play(&mut self, at: (At, At), op: &Op, tracked: bool, sig: &Signature) -> Option<Value> {
         let (extract, start, end) = self.extract(op, at)?;
         let first = extract.start;
-        let mut result = self.on(extract, |small| ops::apply(small, &aimed(op, start, end), tracked, sig))?;
+        let local = aimed(op, start, end);
+        let mut result = self.on(extract, |small| {
+            // Une légende peut être citée hors de l'extrait. Seules les
+            // sélections concernées reviennent au chemin du document entier.
+            if !small.legacy_edits && typed::shuffles(small, &local) {
+                return None;
+            }
+            ops::apply(small, &local, tracked, sig).ok()
+        })?;
         if let Some(p) = result.get_mut("paragraph") {
             *p = match op {
                 // Le paragraphe où l'on a remplacé, tel qu'on l'a désigné.
@@ -388,7 +438,7 @@ impl Body {
 
     /// Joue `f` sur les seuls blocs `extract`, puis remet le résultat à leur
     /// place ; `None`, et rien ne change, si `f` échoue ou touche autre chose.
-    fn on<T>(&mut self, extract: Range<usize>, f: impl FnOnce(&mut Docx) -> Result<T>) -> Option<T> {
+    fn on<T>(&mut self, extract: Range<usize>, f: impl FnOnce(&mut Docx) -> Option<T>) -> Option<T> {
         if self.blocks[extract.start].inside {
             return None;
         }
@@ -404,7 +454,7 @@ impl Body {
         text.push_str(&self.tail);
         self.small.dirty.clear();
         self.small.parts.insert(DOCUMENT.to_string(), text);
-        let result = f(&mut self.small).ok()?;
+        let result = f(&mut self.small)?;
         // Rien d'autre que le corps ne change ici.
         if self.small.dirty.iter().any(|p| p != DOCUMENT) || self.small.binaries.len() != self.binaries {
             return None;

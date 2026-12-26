@@ -689,3 +689,34 @@ fn annuler_sans_seance_ne_passe_pas_devant_une_frappe_confirmee_ailleurs() {
     assert_eq!(a.pending(), 0);
     assert_eq!(mem_text(&a), disk_text(&path));
 }
+
+#[test]
+fn une_retouche_du_paragraphe_cree_par_une_coupe_reste_rejouable_avec_les_deux_journaux() {
+    for legacy in [false, true] {
+        let (_d, path) = temp_doc(&build("christophe"));
+        let mut session = Session::open(&path).unwrap();
+        let rev = session.revision().to_owned();
+        let cut = session.apply(Some(&rev), &json!({"op": "split", "paragraph": "p1", "at": 3}), true, &sig("Thierry")).unwrap();
+        let new_id = session.model().paragraphs[1].para_id.clone().unwrap();
+        let insert = json!({"op": "insert", "paragraph": format!("id:{new_id}"), "at": 0, "with": "Glace. "});
+        session.apply(Some(&cut.revision), &insert, true, &sig("Thierry")).unwrap();
+        let expected = mem_text(&session);
+        drop(session);
+
+        // La même séance produite par le moteur précédent nommait la
+        // première moitié 23AD012A, identifiant relevé avant la correction.
+        let journal = history::dir_for(&path).join("seance.jsonl");
+        if legacy {
+            let mut rows: Vec<Value> = std::fs::read_to_string(&journal).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+            rows[0].as_object_mut().unwrap().remove("stable_paragraphs");
+            rows[2]["op"]["paragraph"] = json!("id:23AD012A");
+            std::fs::write(&journal, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+        }
+        let reopened = Session::open(&path).unwrap();
+        assert_eq!(disk_text(&path), expected);
+        let id = if legacy { "23AD012A" } else { &new_id };
+        assert_eq!(reopened.model().paragraphs[1].para_id.as_deref(), Some(id));
+        assert_eq!(history::load(&path).undo.len(), 2);
+        assert!(!journal.exists());
+    }
+}

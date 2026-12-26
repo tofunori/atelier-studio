@@ -467,7 +467,7 @@ fn move_refs(told: &mut Value, shift: toc::Shift) {
 /// [`play`], et les numéros qui suivent.
 fn counted(docx: &mut Docx, op: &Op, tracked: bool, sig: &Signature) -> Result<Value> {
     // Ceux qu'on avait tapés à la main aussi.
-    if let Some(done) = typed::through(docx, op, tracked, sig)? {
+    if let Some(done) = typed::through(docx, op, tracked, sig, crate::batch::Following::End)? {
         return Ok(done);
     }
     let before = recount::trace(docx);
