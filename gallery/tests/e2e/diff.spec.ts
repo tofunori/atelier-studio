@@ -55,7 +55,7 @@ async function stopServer(server) {
   await waitForExit(server, 1000);
 }
 
-async function withEditor(kind: string, run, engine = 'cm6') {
+async function withEditor(kind: string, run, engine = 'cm6', initialText: string = EDITORS[kind].initialText) {
   const editor = EDITORS[kind];
   const root = mkdtempSync(path.join(tmpdir(), 'atelier-diff-e2e-'));
   const filePath = path.join(root, editor.filename);
@@ -64,7 +64,7 @@ async function withEditor(kind: string, run, engine = 'cm6') {
     execFileSync('git', ['init', '-q'], { cwd: root });
     execFileSync('git', ['config', 'user.email', 'diff-e2e@atelier.test'], { cwd: root });
     execFileSync('git', ['config', 'user.name', 'Atelier Diff E2E'], { cwd: root });
-    writeFileSync(filePath, editor.initialText);
+    writeFileSync(filePath, initialText);
     execFileSync('git', ['add', editor.filename], { cwd: root });
     execFileSync('git', ['commit', '-qm', `initial ${kind} fixture`], { cwd: root });
 
@@ -73,7 +73,7 @@ async function withEditor(kind: string, run, engine = 'cm6') {
     await waitForServer(port, { child: server });
     const engineQuery = `&engine=${engine}`;
     const url = `http://127.0.0.1:${port}/.fig_thumbs/${editor.asset}?path=${encodeURIComponent(filePath)}${engineQuery}`;
-    await run({ root, filePath, texPath: filePath, port, url, kind, initialText: editor.initialText });
+    await run({ root, filePath, texPath: filePath, port, url, kind, initialText });
   } finally {
     await stopServer(server);
     await removeTempRoot(root);
@@ -734,23 +734,103 @@ for (const engine of ['cm6']) {
       });
     });
 
-    test('diff worker stays responsive', async ({ page }) => {
-      await withLatexStudio(engine, async ({ url }) => {
+    test('la carte bibliographique ne masque que ses propres tampons de fin de ligne', async ({page}) => {
+      await withLatexStudio(engine, async ({url}) => {
         await openEditor(page, url, 'latex', engine);
-        const responsiveness = page.evaluate(async () => {
-          const before = cm.getValue();
-          const after = before + Array.from({length: 12000}, (_, i) => `line ${i} changed`).join('\n');
-          cm.setValue(after);
-          __dv.push(before, after, {source: 'user-save', status: 'applied'});
+        const result = await page.evaluate(() => {
+          const line = 1, before = cm.getValue();
+          const host = document.createElement('div');
+          host.className = 'bc-host';
+          host.textContent = 'Vérification de la référence';
+          const marker = cm.setBookmark({line, ch:cm.getLine(line).length}, {widget:host, insertLeft:false});
+          const hidden = (el: Element) => getComputedStyle(el).display === 'none';
+          const neighbors = [host.previousElementSibling, host.nextElementSibling].filter(el => el?.matches('.cm-widgetBuffer'));
+          const ok = neighbors.length > 0 && neighbors.every(hidden);
+          const visible = !hidden(host);
+          const mock = document.createElement('img');
+          mock.className = 'cm-widgetBuffer';
+          const lineNode = host.parentElement!;
+          const tail = document.createElement('span');
+          tail.textContent = 'Annexe';
+          lineNode.append(tail, mock);
+          const extra = !hidden(mock);
+          tail.remove(); mock.remove(); marker.clear();
+          return {ok, visible, extra, intact:cm.getValue() === before};
+        });
+        expect(result).toEqual({ok:true, visible:true, extra:true, intact:true});
+      });
+    });
+
+    test('diff worker stays responsive', async ({ page }) => {
+      // Ouvrir le grand fichier tel qu'il a été enregistré. Un setValue
+      // lancerait en parallèle l'indexation et le dessin de 12 000 lignes,
+      // y compris lorsque le bouton de revue n'est jamais pressé.
+      const after = INITIAL_TEXT + Array.from({length: 12000}, (_, i) => `line ${i} changed`).join('\n');
+      await withEditor('latex', async ({ url }) => {
+        await openEditor(page, url, 'latex', engine);
+        const workers: string[] = [];
+        page.on('worker', worker => workers.push(new URL(worker.url()).pathname));
+        const responsiveness = await page.evaluate(async (before) => {
+          __dv.push(before, cm.getValue(), {source: 'user-save', status: 'applied'});
+          await document.fonts.ready;
+          // Attendre que le lecteur ait réellement affiché le fichier puis
+          // cliquer dans la même tâche, sans aller-retour via le pilote.
+          const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
+          let last = await frame(), ready = 0;
+          while (ready < 3) {
+            const now = await frame();
+            ready = now - last < 100 / 3 ? ready + 1 : 0;
+            last = now;
+          }
+          if (window.requestIdleCallback) await new Promise<void>(resolve => requestIdleCallback(() => resolve()));
           let ticks = 0;
           const timer = setInterval(() => { ticks += 1; }, 0);
+          const deadline = new Promise<void>(resolve => setTimeout(resolve, 100));
           document.getElementById('diffTag').click();
-          await new Promise(resolve => setTimeout(resolve, 100));
+          const alreadyPainted = !!document.querySelector('.cm-review-selection');
+          await deadline;
           clearInterval(timer);
-          return ticks;
-        });
-        await expect(responsiveness).resolves.toBeGreaterThan(2);
+          return {ticks, alreadyPainted};
+        }, INITIAL_TEXT);
+        expect(responsiveness.alreadyPainted).toBe(false);
+        expect(responsiveness.ticks).toBeGreaterThan(2);
         await expect(page.locator('#dvNav .dv-count')).toHaveText('1/1');
+        // Le compteur d'interventions est prêt dès push. Les mots ajoutés
+        // arrivent du worker, les marques viennent du rendu natif CodeMirror.
+        await expect(page.locator('#dvNav .dvMetaAdd')).toHaveText('+36000');
+        expect(workers).toContain('/.fig_thumbs/diff_worker.js');
+        await expect(page.locator('.cm-changedLine').first()).toBeVisible();
+        expect(await page.evaluate(() => cm.getValue())).toBe(after);
+      }, engine, after);
+    });
+
+    test('une grande revue respecte Échap avant le dessin et les frappes avant la réouverture', async ({page}) => {
+      await withLatexStudio(engine, async ({url}) => {
+        await openEditor(page, url, 'latex', engine);
+        const first = await page.evaluate(() => {
+          const before = cm.getValue(), after = before + 'A line of snow.\n\n'.repeat(900);
+          cm.setValue(after);
+          __dv.push(before, after, {source: 'user-save', status: 'applied'});
+          const tag = document.getElementById('diffTag');
+          tag.click();
+          const pressed = tag.getAttribute('aria-pressed');
+          tag.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}));
+          return {pressed, after};
+        });
+        expect(first.pressed).toBe('true');
+        await expect(page.locator('#diffTag')).toHaveAttribute('aria-pressed', 'false');
+        await page.waitForTimeout(100);
+        await expect(page.locator('.cm-review-selection, #dvNav .dvMetaAdd')).toHaveCount(0);
+        expect(await editorText(page)).toBe(first.after);
+        await page.evaluate(() => {
+          document.getElementById('diffTag').click();
+          cm.setValue(cm.getValue() + 'Encore.');
+        });
+        await expect(page.locator('.cm-review-selection')).toBeVisible();
+        await expect(page.locator('#dvNav .dvMetaAdd')).toHaveText('+3601');
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.cm-review-selection')).toHaveCount(0);
+        expect(await editorText(page)).toBe(first.after + 'Encore.');
       });
     });
   });

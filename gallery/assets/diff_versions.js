@@ -504,7 +504,9 @@ const createDiffVersions = function(opts){
     try{ onMarks(list, text); }catch(e){}
   }
   let diffWorker         = null, workerFailed = false, renderRequestId = 0, renderTimer                               = null;
+  let renderFrame                = null;
   const LOCAL_WORD_LIMIT = 12000;
+  const RENDER_DELAY = 35;
   const renderCache = []; // {before, after, parts, coarse}, du plus ancien au plus récent
   function workerUrl(){
     let url = "/.fig_thumbs/diff_worker.js";
@@ -577,6 +579,7 @@ const createDiffVersions = function(opts){
   }
   function cancelRender(){
     renderRequestId++; clearTimeout(renderTimer); renderTimer = null;
+    if(renderFrame !== null){ cancelAnimationFrame(renderFrame); renderFrame = null; }
     if(diffWorker){ try{ diffWorker.terminate(); }catch(e){} diffWorker = null; }
   }
   /** Lignes que montre la vue Lecture ; null quand on voit l'éditeur. */
@@ -603,9 +606,11 @@ const createDiffVersions = function(opts){
   }
   /** `navigate` : montrer un passage. `from` : le premier à partir de cette
    * position du texte (après une décision), sinon celui qu'on a sous les yeux. */
-  function render({navigate = true, from = null}                                             = {}){
+  function render({navigate = true, from = null}                                             = {}, waited = false){
     const v = curVersion(), cm = getCm();
     if(!v || !cm) return;
+    cancelRender();
+    const requestId = renderRequestId;
     clearMarks(); changePts = []; reviewWords = null;
     const after = cm.getValue();
     if(extCmp?.follow) extCmp.before = extCmp.follow(after);
@@ -614,9 +619,8 @@ const createDiffVersions = function(opts){
     // termes de source. On laisse donc la distribution async se dérouler,
     // en mode « publication seule » (vécu 2026-08-17 : aucune marque en
     // Lecture parce que ce chemin retournait avant de publier).
-    let nativeShown = false;
-    if(cm.hasNativeMergeDiff && typeof cm.showMergeDiff === "function"){
-      cancelRender();
+    const native = cm.hasNativeMergeDiff && typeof cm.showMergeDiff === "function";
+    function showNative(){
       // Variante E (2026-09-10) : les décisions vivent dans une carte flottante
       // du volet éditeur ; `toolbar: true` = ni gouttière ni bouton dans le texte.
       // Variante F2 (2026-09-10) : décision ancrée au passage (pilule inline +
@@ -628,7 +632,7 @@ const createDiffVersions = function(opts){
           go: (rank        ) => gotoChange(rank, true), follow: extCmp?.follow}
         : undefined) || [];
       changeAt = 0;
-      if(changePts.length){
+      if(changePts.length > 1){
         const next = from == null ? -1 : changePts.findIndex(p => p.ch >= from);
         changeAt = from == null ? nearestChange(cm) : next < 0 ? changePts.length - 1 : next;
       }
@@ -636,31 +640,27 @@ const createDiffVersions = function(opts){
         ? changePts.length + " bloc" + (changePts.length > 1 ? "s" : "") + " modifié" + (changePts.length > 1 ? "s" : "")
         : "aucun changement de texte";
       notify("comparaison " + (extCmp ? extCmp.label : labelOf(baseVersion)) + " · " + note + " · Échap pour fermer");
-      updateNav();
       // Revue individuelle : ce mode ne replie pas les zones inchangées, donc
       // un passage hors écran laissait « Diff · 140/140 » sans rien de visible
       // (vécu 2026-09-10). On montre toujours un passage : celui qu'on a sous
       // les yeux s'il y en a un (rien ne bouge), sinon le plus proche. Aller au
       // premier renvoyait en tête du chapitre après chaque décision.
+      // gotoChange actualise déjà la barre. La mesurer avant de désigner
+      // le passage forcerait deux mises en page de la même revue.
       if(changePts.length && navigate) gotoChange(changeAt, true, from == null);
-      else cm.focusPassage?.(changeAt);
-      nativeShown = true;
+      else { cm.focusPassage?.(changeAt); updateNav(); }
     }
     const wsn = (s        ) => s.replace(/\s+/g, " ").trim();
-    const requestId = ++renderRequestId;
-    if(diffWorker){ try{ diffWorker.terminate(); }catch(e){} diffWorker = null; }
     const cached = renderCache.find(entry => entry.before === v.before && entry.after === after);
     const apply = (parts, coarse = false, warning = "") => {
       if(requestId !== renderRequestId || !shown || curVersion() !== v || cm.getValue() !== after) return;
       if(!cached && renderCache.push({before: v.before, after, parts, coarse}) > 8) renderCache.shift();
       reviewWords = coarse ? null : wordStats(parts);
-      if(nativeShown){ publishMarks(computeSrcMarks(parts, after), after); updateNav(); return; }
+      if(native){ publishMarks(computeSrcMarks(parts, after), after); updateNav(); return; }
       applyRender(v, cm, after, parts, coarse, warning, navigate);
     };
-    if(cached){ apply(cached.parts, cached.coarse); return; }
-    if(sameInk(v.before, after) && wsn(v.before) === wsn(after)){ apply([], false); return; }
-    clearTimeout(renderTimer);
-    renderTimer = setTimeout(() => {
+    function compareWords(){
+      if(requestId !== renderRequestId) return;
       const fallback = (warn         ) => {
         if(v.before.length + after.length <= LOCAL_WORD_LIMIT)
           apply(Diff.diffWordsWithSpace(v.before, after), false, warn ? "diff Worker indisponible — fallback local" : "");
@@ -669,18 +669,26 @@ const createDiffVersions = function(opts){
       const worker = ensureWorker();
       if(worker){
         worker.onerror = () => {
-          workerFailed = true; try{ worker.terminate(); }catch(e){} if(diffWorker === worker) diffWorker = null;
-          if(requestId !== renderRequestId) return;
+          if(requestId !== renderRequestId || diffWorker !== worker) return;
+          workerFailed = true; try{ worker.terminate(); }catch(e){} diffWorker = null;
           fallback(true);
         };
         worker.onmessage = ({data}) => {
-          if(data?.requestId !== renderRequestId) return;
+          if(data?.requestId !== renderRequestId || diffWorker !== worker) return;
           if(data.error){ fallback(true); return; }
           apply(data.parts || [], false);
         };
         worker.postMessage({requestId, before:v.before, after});
       } else fallback(false);
-    }, 35);
+    }
+    // Une grande revue a déjà laissé la main au navigateur. Le worker peut
+    // calculer les mots pendant que CodeMirror place les changements.
+    const same = !cached && sameInk(v.before, after) && wsn(v.before) === wsn(after);
+    if(waited && !cached && !same) compareWords();
+    if(native) showNative();
+    if(cached) apply(cached.parts, cached.coarse);
+    else if(same) apply([], false);
+    else if(!waited && requestId === renderRequestId) renderTimer = setTimeout(compareWords, RENDER_DELAY);
   }
   function applyRender(v, cm, after, inputParts, coarse         , warning        , navigate = true){
     clearMarks();
@@ -1221,7 +1229,7 @@ const createDiffVersions = function(opts){
     const first = list.findIndex(it => AGENT_SOURCES.has(it.source) && it.status !== "pending-conflict");
     return first < 0 ? null : list.slice(first).filter(it => it.status !== "pending-conflict");
   }
-  function showStep(j        , view                                             = {}){
+  function showStep(j        , view                                             = {}, opening = false){
     if(reviewBusy) return;
     hideUndo();
     cancelGutter();
@@ -1266,6 +1274,25 @@ const createDiffVersions = function(opts){
     if(individualReview){ shown = true; els.tag.classList.add("on"); els.tag.setAttribute("aria-pressed", "true"); cm.setOption("readOnly", !!tt); }
     extCmp = {before: from, follow,
       label: "intervention " + (j + 1) + "/" + list.length + " · " + interventionLabel(it)};
+    // Sur un gros document, la première mesure de la revue peut prendre
+    // plusieurs images. Laisser peindre le bouton et traiter Échap d'abord.
+    // Les décisions et le passage d'une version à l'autre restent immédiats.
+    if(opening && live && cm.hasNativeMergeDiff && from.length + to.length > LOCAL_WORD_LIMIT){
+      cancelRender();
+      const ticket = renderRequestId, requested = extCmp;
+      const current = () => ticket === renderRequestId && shown && curVersion() === requested && getCm() === cm;
+      const open = () => { if(current()) render(view, true); }; // relit le texte, y compris les dernières frappes
+      renderFrame = requestAnimationFrame(() => {
+        renderFrame = null;
+        if(!current()) return;
+        renderTimer = setTimeout(() => {
+          if(!current()) return;
+          if(typeof cm.deferWhileSelecting === "function") cm.deferWhileSelecting(open);
+          else open();
+        }, RENDER_DELAY);
+      });
+      return;
+    }
     render(view);
   }
   function flashAt(pos){
@@ -1682,7 +1709,7 @@ const createDiffVersions = function(opts){
     const cm = getCm();
     if(!cm) return;
     if(next && individualReview){
-      showStep(navMode < 0 ? interList().length - 1 : navMode);
+      showStep(navMode < 0 ? interList().length - 1 : navMode, {}, !shown);
       return;
     }
     shown = next;
@@ -2298,7 +2325,9 @@ const createDiffVersions = function(opts){
         journal.anchorAt(text, {kind: "git", sha: headSha});
         baseGitLocked = true;
         arm();
-        if(shown) render();
+        // L'intervention ouverte a son propre texte de départ. L'arrivée
+        // de la base Git ne doit pas détruire puis recréer sa vue et son worker.
+        if(shown && !extCmp) render();
       } else if(!requestedBase && headSha && headSha !== prevSha){
         // Un commit SIGNIFICATIF est arrivé — `gitBase` saute les « auto: », le
         // sha ne bouge donc pas à chaque tour d'agent. La base suit le dépôt :
@@ -2391,7 +2420,7 @@ const createDiffVersions = function(opts){
     // avancer la base.
     if(milestone && (!baseGitLocked || !baseTs || milestone.ts > baseTs)) applyMilestone(milestone);
     if(journal.steps.length || journal.snapshots.length) arm();
-    if(shown) render();
+    if(shown && !extCmp) render();
     if(journal.waiting) persist();
     if(state?.recovered === true) notify("Historique récupéré depuis la copie précédente. Les toutes dernières versions peuvent manquer.");
   }
