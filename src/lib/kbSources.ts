@@ -73,11 +73,26 @@ export function subscribeKbSources(listener: () => void): () => void {
 
 let fetchedAt = 0;
 const KB_LIST_TTL_MS = 30_000;
+const KB_LIST_IN_FLIGHT_MS = 5_000;
+let requestedAt: number | null = null;
+let waitingForConnection = false;
 
-/** Demande la liste — no-op si le cache a moins de 30 s (plan 051 P3). */
+/** Un même catalogue pour toutes les citations, y compris pendant la
+ * première réponse. Une requête perdue ne bloque pas les suivantes. */
 export function requestKbSources(opts: { force?: boolean } = {}): void {
-  if (!opts.force && loaded && Date.now() - fetchedAt < KB_LIST_TTL_MS) return;
-  wsSend({ type: "kbList" });
+  const now = Date.now();
+  if (!opts.force) {
+    if (loaded && now >= fetchedAt && now - fetchedAt < KB_LIST_TTL_MS) return;
+    if (requestedAt !== null && now >= requestedAt && now - requestedAt < KB_LIST_IN_FLIGHT_MS) return;
+  }
+  requestedAt = now;
+  waitingForConnection = !wsSend({ type: "kbList" });
+  if (waitingForConnection) requestedAt = null;
+}
+
+/** Ne pas attendre l'expiration d'une demande sur l'ancienne connexion. */
+export function resumeKbSources(): void {
+  if (waitingForConnection || requestedAt !== null) requestKbSources({ force: true });
 }
 
 // test seulement : remet le cache à zéro entre deux cas
@@ -87,6 +102,8 @@ export function resetKbSourcesForTests(): void {
   archived = { count: 0, sources: [] };
   loaded = false;
   fetchedAt = 0;
+  requestedAt = null;
+  waitingForConnection = false;
 }
 
 if (typeof window !== "undefined") {
@@ -104,6 +121,8 @@ if (typeof window !== "undefined") {
       sources: Array.isArray(payload.archivedSources) ? payload.archivedSources : archived.sources,
     };
     loaded = true;
+    requestedAt = null;
+    waitingForConnection = false;
     fetchedAt = Date.now();
     emit();
   });

@@ -21,6 +21,7 @@ import { fmtClock } from "../../lib/duration";
 import { renderUi, resetTestState } from "../../test/render";
 import { events, FIXED_TS, makeMeta } from "../../test/fixtures";
 import { setWs } from "../../lib/wsBus";
+import { resetKbSourcesForTests } from "../../lib/kbSources";
 import { setLanguage, t } from "../../lib/i18n";
 import { onOpenPicture } from "../../lib/pictures";
 import type { AgentEvent } from "../../lib/ws";
@@ -73,6 +74,39 @@ beforeEach(() => { resetTestState(); setLanguage("fr"); });
 afterEach(cleanup);
 
 describe("anatomie du tour — header d'activité", () => {
+  it("un catalogue lent est demandé une fois et seules les réponses qui le citent se mettent à jour", () => {
+    const send = vi.fn(), plain = vi.fn();
+    vi.stubGlobal("matchMedia", () => ({matches: true}));
+    setWs({readyState: 1, send} as unknown as WebSocket);
+    resetKbSourcesForTests();
+    const cited = (text: string) => <StreamingText working text={text} />;
+    const list = (title: string) => act(() => {
+      window.dispatchEvent(new CustomEvent("kb-sources", {detail: [{id: "dedede", title}]}));
+    });
+    try {
+      const simple = renderUi(<Profiler id="sans citation" onRender={plain}>{cited("Ordinaire")}</Profiler>);
+      const other = renderUi(cited("Autre [kb:dedede]"));
+      const live = renderUi(cited("Voir [kb:dedede]"));
+      for (let i = 0; i < 10; i++) live.rerender(cited(`Voir [kb:dedede] (${i})`));
+      expect(send.mock.calls.filter(([data]) => JSON.parse(data).type === "kbList")).toHaveLength(1);
+      plain.mockClear();
+      list("Albédo");
+      expect(live.container).toHaveTextContent("Albédo");
+      expect(other.container).toHaveTextContent("Albédo");
+      live.rerender(cited("Texte corrigé"));
+      list("Soleil");
+      expect(other.container).toHaveTextContent("Soleil");
+      expect(live.container).toHaveTextContent("Texte corrigé");
+      expect(simple.container).toHaveTextContent("Ordinaire");
+      expect(plain).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      setWs(null);
+      resetKbSourcesForTests();
+    }
+  });
+
   it.each(["Read", "web_search"])("conserve la sortie %s ouverte jusqu’à la fin du tour", async (name) => {
     const user = events.user("Inspecte.", FIXED_TS);
     const running = events.tool({ id: "stable", name, status: "inProgress", output: "résultat conservé", detail: "src/App.tsx" }) as Extract<AgentEvent, { kind: "tool_update" }>;

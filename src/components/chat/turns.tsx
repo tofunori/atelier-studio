@@ -323,14 +323,18 @@ export const UserTurn = memo(function UserTurn(p: {
 });
 
 
-// Titres réels pour les citations [kb:…] (plan 052) : lecture du store
-// partagé ; si un texte cite la base avant tout chargement, on demande la
-// liste (TTL 30 s — no-op sinon).
+// Une réponse sans citation ne suit pas les changements du catalogue.
+const emptySources: ReturnType<typeof kbSourcesSnapshot> = [];
+const noSources = () => emptySources;
+const ignoreSources = () => () => {};
 function useKbCiteSources(text: string) {
-  const sources = useSyncExternalStore(subscribeKbSources, kbSourcesSnapshot);
+  const citedText = text.includes("[kb:") ? text : null;
+  const sources = useSyncExternalStore(citedText ? subscribeKbSources : ignoreSources,
+    citedText ? kbSourcesSnapshot : noSources);
   useEffect(() => {
-    if (text.includes("[kb:")) requestKbSources();
-  }, [text]);
+    // Une réponse longue peut renouveler une demande restée sans réponse.
+    if (citedText) requestKbSources();
+  }, [citedText]);
   return sources;
 }
 

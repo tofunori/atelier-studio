@@ -149,7 +149,7 @@ import { permissionName } from "./lib/permissionModes";
 import { modeBeforePlan } from "./lib/modeBeforePlan";
 import { providerName } from "./lib/providerName";
 import { OPEN_SETTINGS, openSettingsAt } from "./lib/openSettings";
-import { kbSourcesSnapshot, requestKbSources } from "./lib/kbSources";
+import { kbSourcesSnapshot, requestKbSources, resumeKbSources } from "./lib/kbSources";
 import { pushEvidencePins, requestEvidencePins } from "./lib/evidencePins";
 import { useThreadEviction } from "./hooks/useThreadEviction";
 import { openFileRef } from "./components/chat/md";
@@ -266,6 +266,7 @@ export default function App() {
         pendingStops.current.clear();
         for (const [threadId, why] of heldQueues.current) if (why === "refused") heldQueues.current.delete(threadId);
         reconcilePendingReceipts(sock);
+        resumeKbSources();
       }
     } else {
       cancelRecoverableReadsForSocket();
