@@ -62,7 +62,7 @@
 .activity-action-list > .tool > :is(.tool-tick, .chat-notice-icon) { flex: 0 0 14px; margin: 4px 0; }
 
 /* Le détail d'une rangée commence sur la colonne de son nom. */
-.activity-thought-body { max-width: 46em; margin: 0 0 8px 22px; font-size: var(--fs-m); line-height: 20px;
+.activity-thought-body { position: relative; max-width: 46em; margin: 0 0 8px 22px; font-size: var(--fs-m); line-height: 20px;
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-output.is-compact :is(.tool-output-body, .tool-query-chips) { margin: 0 0 8px 22px; }
 /* La commande et sa sortie, dans une seule boîte. */

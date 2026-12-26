@@ -24,6 +24,7 @@ import { EditCounts, EditGlyph, editHead, EditLine, EditName, ThinkingProse } fr
 import { GrainGlyph, TurnActivityStatus } from './turns';
 import { LiveClock } from './LiveClock';
 import { useSmoothedStream } from './useSmoothedStream';
+import { useStreamVisibility } from './useStreamVisibility';
 import './ActivityBatch.css';
 import './actionRows.css';
 
@@ -123,10 +124,12 @@ function ThoughtLeaf({ action, threadId, unfolded, bare }: {
 
 /** Le texte de la pensée, au débit où il se lit : un agent le livre par blocs. */
 function ThoughtBody({ text, live }: { text: string; live: boolean }) {
-  const shown = useSmoothedStream(text, live);
+  const {visible, observe} = useStreamVisibility();
+  const shown = useSmoothedStream(text, live, undefined, !live || visible);
   return (
-    <div className="activity-thought-body">
-      <ThinkingProse text={shown} fade={live || shown.length < text.length} />
+    <div className="activity-thought-body" ref={live ? observe : undefined}>
+      <ThinkingProse text={shown} fade={visible && (live || shown.length < text.length)} />
+      {live && <span className="stream-tail" aria-hidden="true" />}
     </div>
   );
 }
@@ -134,11 +137,11 @@ function ThoughtBody({ text, live }: { text: string; live: boolean }) {
 /** La pensée qui s'écrit, sous « Réflexion » : trois lignes au plus, la fin
  * toujours visible. Ce qui précède glisse vers le haut et s'efface. */
 function ThoughtWindow({ action, threadId }: { action: ActivityAction; threadId: string | null }) {
-  const text = useSmoothedStream(useThoughtText(action, threadId), true);
-  const view = useRef<HTMLDivElement>(null);
+  const {visible, observe} = useStreamVisibility();
+  const text = useSmoothedStream(useThoughtText(action, threadId), true, undefined, visible);
   const said = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const [box, inner] = [view.current, said.current];
+    const inner = said.current, box = inner?.parentElement;
     if (!box || !inner) return;
     // Posé sans passer par React : le texte se publie déjà 25 fois par seconde.
     const settle = () => {
@@ -152,8 +155,9 @@ function ThoughtWindow({ action, threadId }: { action: ActivityAction; threadId:
   }, []);
   return (
     // Un texte qui change à chaque mot : un lecteur d'écran ne le suit pas.
-    <div ref={view} className="activity-thought-live" aria-hidden="true">
-      <div ref={said}><ThinkingProse text={text} fade /></div>
+    <div ref={observe} className="activity-thought-live" aria-hidden="true">
+      {/* Ici le bloc entier glisse. Seule la vue dépliée anime les mots. */}
+      <div ref={said}><ThinkingProse text={text} /></div>
     </div>
   );
 }

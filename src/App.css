@@ -3002,6 +3002,9 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
 /* Le flux révèle déjà les mots en opacité : aucun déplacement du bloc
    Markdown entier à l'arrivée d'un paragraphe. */
 .msg.is-streaming > * { animation: none; }
+/* Observer les dernières lignes, y compris pendant le glissement qui suit
+   l'écriture. Le repère ne participe ni aux mesures ni à la sélection. */
+.stream-tail { position: absolute; inset: auto 0 0; height: min(100%, 96px); pointer-events: none; user-select: none; }
 /* fade par mots (plan 067) : chaque mot du bloc de queue (span .sw posé par
    rehypeWordFade) entre en fondu une seule fois à son montage — opacity
    seule. L'opacité normale vaut déjà 1. Libérer l'animation à la fin. One-shot par mot, pas de boucle (§9). */

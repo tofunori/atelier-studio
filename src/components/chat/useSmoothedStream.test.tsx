@@ -418,15 +418,28 @@ it("une cible raccourcie entre deux publications finit de s'afficher", () => {
 });
 
 
-it("un remontage de la même bulle ne retire pas les mots déjà visibles", async () => {
+it("un remontage de la même bulle ne retire pas les mots déjà visibles", () => {
+  // Éprouver le relais à temps égal, même si la CI partage son processeur.
+  vi.useFakeTimers();
   const text = "Il faudrait dimensionner et valider le traitement avant de lancer l’ensemble.";
-  const first = renderHook(() => useSmoothedStream(text, true, "remount-live"));
-  await waitFor(() => expect(first.result.current).toBe(text));
-  first.unmount();
-  const second = renderHook(() => useSmoothedStream(text + " Puis vérifier les résultats.", true, "remount-live"));
-  expect(second.result.current.startsWith(text)).toBe(true);
-  await waitFor(() => expect(second.result.current).toBe(text + " Puis vérifier les résultats."));
-  second.unmount();
+  const full = text + " Puis vérifier les résultats.";
+  const key = "remount-live";
+  const mount = (value: string) => renderHook(() => useSmoothedStream(value, true, key));
+  let view = mount(text);
+  try {
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(view.result.current).toBe(text);
+    view.unmount();
+    view = mount(full);
+    expect(view.result.current).toBe(text);
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(view.result.current).toBe(full);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    view.unmount();
+    takeStreamHandoff(key);
+    vi.useRealTimers();
+  }
 });
 
 it("le double rendu StrictMode conserve le même relais vers la finition", () => {

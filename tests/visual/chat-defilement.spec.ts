@@ -433,3 +433,50 @@ test("la saisie garde une ligne stable, grandit avec la consigne et redescend ap
   await field.clear();
   expect(await height()).toBe(initial);
 });
+
+test("relire le début de la réponse en cours suffit à suspendre le fondu de sa fin", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 800, paquet: 10, cadence: 16 });
+  await ecrire(page, { mots: 1, prefixe: "RepèreNord " });
+  const live = messages(page).locator(".is-streaming");
+  const tail = messages(page).locator(".assistant-message > .stream-tail");
+  await expect(live).toContainText("RepèreNord");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await expect(tail).toBeInViewport();
+  await versLeHaut(page, 410);
+  await expect(tail).not.toBeInViewport();
+  await expect(live).toBeInViewport();
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(1);
+  await ecrire(page, { mots: 100, paquet: 5, cadence: 16, prefixe: "RepèreSud " });
+  await expect(live).toContainText("RepèreSud");
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await revenirEnBas(page);
+  await expect(tail).toBeInViewport();
+  await expect(messages(page).locator(".no-stream-fade .is-streaming")).toHaveCount(0);
+  await expect(live).toContainText("RepèreNord");
+});
+
+test("la réflexion garde son texte en passant de trois lignes au détail", async ({ page }) => {
+  await commencer(page);
+  const text = "La neige a fondu dans la vallée. ".repeat(140) + "Fin du relevé.";
+  await page.evaluate(value => window.__essai.penser(value), text);
+  const preview = messages(page).locator(".activity-thought-live").last();
+  await expect(preview).toHaveText(text);
+  await expect(preview.locator(".sw")).toHaveCount(0);
+  await preview.locator("..").locator(".ui-activity-trigger").click();
+  const body = messages(page).locator(".activity-thought-body").last();
+  await expect(body).toHaveText(text);
+  // Le clic garde la ligne ouverte sous les yeux. L'animation ne doit
+  // reprendre que lorsqu'on revient effectivement vers les derniers mots.
+  const tail = body.locator(".stream-tail");
+  await versLeHaut(page, 360);
+  await expect(tail).not.toBeInViewport();
+  await expect(body.locator(".sw")).toHaveCount(0);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await revenirEnBas(page);
+  await expect(tail).toBeInViewport();
+  await expect(body).toHaveText(text);
+  await expect(body.locator(".sw")).toHaveCount(40);
+  await expect.poll(() => body.evaluate(el => el.getAnimations({subtree: true})
+    .filter(a => "animationName" in a && a.animationName === "word-in").length)).toBe(0);
+});

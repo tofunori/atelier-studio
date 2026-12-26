@@ -365,6 +365,7 @@ const StreamingMessage = memo(function StreamingMessage({ text, working, visible
       </BubbleContent>
       </Bubble>
     </MessageContent>
+    <span className="stream-tail" aria-hidden="true" />
     </Message>
   );
 });

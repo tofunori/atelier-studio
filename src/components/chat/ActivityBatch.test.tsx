@@ -353,6 +353,8 @@ describe('ActivityStep — étape en cours', () => {
     expect(all('[role=status]').map((status) => status.textContent)).toEqual(['Réflexion']);
     const said = document.querySelector('.activity-thought-live') as HTMLElement;
     expect(said.textContent).toBe('Je compare les deux sorties');
+    expect(said.querySelectorAll('.sw')).toHaveLength(0);
+    expect(said.querySelector('code')?.textContent).toBe('sorties');
     // Un lecteur d'écran ne suit pas une phrase qui change à chaque mot.
     expect(said).toHaveAttribute('aria-hidden', 'true');
     // Ouverte, le texte entier remplace la fenêtre de trois lignes.

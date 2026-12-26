@@ -28,7 +28,9 @@ export function useStreamVisibility() {
       inView = latest.isIntersecting;
       update();
     }) : null;
-    observer?.observe(node);
+    // Une réponse peut dépasser de plusieurs écrans la hauteur du fil.
+    // Lire son début ne rend pas les nouveaux mots du bas visibles.
+    observer?.observe(node.querySelector(":scope > .stream-tail") ?? node);
     doc.addEventListener("visibilitychange", update);
     update();
     return () => {

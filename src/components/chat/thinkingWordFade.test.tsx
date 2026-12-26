@@ -51,3 +51,37 @@ describe("ThinkingProse — fade par mots", () => {
     expect(mots).toEqual(["premier", "point"]);
   });
 });
+
+describe("la fenêtre de la réflexion en direct", () => {
+  it("ne découpe que la fin de la dernière ligne, sans perdre les précédentes", () => {
+    const prefix = "- **Un constat** avec `du code`.\n".repeat(145);
+    const body = "nuage\u00a0 ".repeat(12_000) + "fin";
+    const {container, rerender} = render(<ThinkingProse text={prefix + body} fade />);
+    const words = [...container.querySelectorAll(".sw")];
+    expect(words).toHaveLength(40);
+    expect(container.querySelectorAll("code")).toHaveLength(145);
+    expect(container.querySelectorAll("strong")).toHaveLength(145);
+    expect(container.querySelector(".thinking-para")?.textContent).toBe(body);
+    const space = words[words.length - 1]?.previousSibling;
+    rerender(<ThinkingProse text={prefix + body + "  demain"} fade />);
+    expect(container.querySelectorAll(".sw")).toHaveLength(40);
+    expect(words[0].isConnected).toBe(false);
+    expect(words.slice(1).every(node => node.isConnected)).toBe(true);
+    expect(words[words.length - 1]?.previousSibling).toBe(space);
+    expect(container.querySelector(".thinking-para")?.textContent).toBe(body + "  demain");
+    rerender(<ThinkingProse text={prefix + body + "  demain"} />);
+    expect(container.querySelectorAll(".sw")).toHaveLength(0);
+    expect(container.querySelector(".thinking-para")?.textContent).toBe(body + "  demain");
+  });
+
+  it("partage le même plafond entre toutes les lignes, les puces et les fragments", () => {
+    const text = "légende ".repeat(45) + "\n1. Neige **en altitude** et `mesure`\n- " + "vent   ".repeat(10);
+    const {container} = render(<ThinkingProse text={text} fade />);
+    const plain = render(<ThinkingProse text={text} />);
+    expect(container.textContent).toBe(plain.container.textContent);
+    expect(container.querySelectorAll(".sw").length).toBeLessThanOrEqual(40);
+    expect(container.querySelectorAll(".thinking-para .sw").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll(".thinking-item .sw")).toHaveLength(12);
+    expect(container.querySelectorAll("strong .sw, code .sw, .thinking-marker .sw")).toHaveLength(0);
+  });
+});
