@@ -1356,8 +1356,12 @@ function keepReadingPlace(numPages: () => number){
     if (now.page === last.page && (window.__readingMode?.isOn() || Math.abs(now.y - last.y) < 0.01)) return;
     const before = last;
     last = now;
+    // Une réponse HTTP d'erreur ne rejette pas fetch. Le prochain geste
+    // ou le départ doit pouvoir renvoyer ce point, sauf si on a déjà avancé.
+    const failed = () => { if (last === now) last = before; };
     void fetch("/pdf-position", {method: "POST", keepalive: true, headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({file: rel, page: now.page, pages: numPages(), y: Math.round(now.y * 1e4) / 1e4})}).catch(() => { if (last === now) last = before; });
+      body: JSON.stringify({file: rel, page: now.page, pages: numPages(), y: Math.round(now.y * 1e4) / 1e4})})
+      .then(response => { if (!response.ok) failed(); }, failed);
   };
   document.addEventListener("scroll", () => { clearTimeout(timer); timer = setTimeout(save, 1000); }, {capture: true, passive: true});
   const gesture = () => { hearWheel(gesture, false); if (visiting) { visiting = false; last = readingPlace(); } };

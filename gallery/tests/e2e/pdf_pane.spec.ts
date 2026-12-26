@@ -306,23 +306,33 @@ test('au clavier : le bouton ouvre le volet et le lui donne, les flèches change
   // La comparaison porte sur l'ouverture du volet, une fois la barre composée.
   await reader.run(async () => { await document.fonts.ready; });
   await expect(button).toBeVisible();
-  const spot = await button.boundingBox();
+  const spot = () => button.evaluate(el => el.getBoundingClientRect().toJSON());
+  const before = await spot();
   await button.focus();
   await expect(button).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(tab('ann')).toBeFocused();
   await expect(button).toHaveAttribute('aria-expanded', 'true');
-  expect(await button.boundingBox()).toEqual(spot);
+  expect(await spot()).toEqual(before);
   await page.keyboard.press('ArrowLeft');
   await expect(tab('pages')).toBeFocused();
   await expect(tab('pages')).toHaveAttribute('aria-selected', 'true');
   await expect(pane.locator('.tab[tabindex="0"]')).toHaveCount(1);
   await expect(pane.getByRole('tabpanel', {name: 'Pages'})).toBeVisible();
-  // la touche suivante sort des onglets : la croix, puis la page lue
+  // La touche suivante sort des onglets : la croix, puis la page lue.
+  const close = pane.locator('.pclose'), current = pane.locator('.th[aria-current]');
+  await expect(current).toHaveAttribute('tabindex', '0');
   await page.keyboard.press('Tab');
-  await expect(pane.locator('.pclose')).toBeFocused();
+  await expect(close).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(pane.locator('.th[aria-current]')).toBeFocused();
+  await expect(current).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(tab('pages')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(current).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(pane).toBeHidden();
   await expect(button).toHaveAttribute('aria-expanded', 'false');

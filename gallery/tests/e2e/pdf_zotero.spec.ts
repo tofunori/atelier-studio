@@ -430,9 +430,41 @@ test("un lecteur de Zotero endormi reprend sa page, son zoom et son défilement"
   expect(await askToSleep(page, true)).toBeNull();
 });
 
+test("après un refus HTTP, le départ renvoie la position sans nouveau défilement", async ({page}) => {
+  await routes(page);
+  await page.goto(url());
+  await painted(page, 1);
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window);
+    const attempts: unknown[] = [];
+    Object.assign(window, {attempts});
+    window.fetch = (input, init) => {
+      if (input !== '/pdf-position' || init?.method !== 'POST') return fetch(input, init);
+      attempts.push(JSON.parse(String(init.body)));
+      return Promise.resolve(new Response('{}', {status: attempts.length === 1 ? 503 : 200}));
+    };
+    document.querySelector<HTMLElement>('.pg[data-page="4"]').scrollIntoView();
+  });
+  const sent = () => page.evaluate(() => (window as unknown as {attempts: unknown[]}).attempts);
+  await expect.poll(sent).toHaveLength(1);
+  const [first] = await sent();
+  expect(first).toMatchObject({file: REL, page: 4, pages: 12});
+  const leave = () => page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+  });
+  await leave();
+  expect(await sent()).toEqual([first, first]);
+  await leave();
+  expect(await sent()).toEqual([first, first]);
+});
+
 test("fermer l’onglet juste après un saut garde la dernière page sur le serveur réel", async ({page}) => {
   const src = url() + "#atelier_nonce=lecture";
-  await page.goto(await serveHostPage(page, port, `<style>iframe{width:900px;height:650px}</style><iframe src="${src}"></iframe>`));
+  // Une route Playwright pour la page hôte suspend aussi le POST keepalive
+  // dans WebKit, qui n'a déjà plus de cadre pour le reprendre.
+  await page.goto(`http://127.0.0.1:${port}/ping`);
+  await page.setContent(`<style>iframe{width:900px;height:650px}</style><iframe src="${src}"></iframe>`);
   const frame = page.frameLocator('iframe');
   await expect(frame.locator('.pg .textLayer span').first()).toBeAttached({timeout: 15_000});
   // Saut et fermeture dans le même tour, avant l'événement de défilement
@@ -449,6 +481,6 @@ test("fermer l’onglet juste après un saut garde la dernière page sur le serv
   });
   const route = `http://127.0.0.1:${port}/pdf-position?file=${encodeURIComponent(REL)}`;
   const position = async () => (await page.request.get(route)).json();
-  await expect.poll(position).toMatchObject({page: 5, pages: 12});
-  expect((await position()).y).toBeCloseTo(closeAt, 3);
+  expect(closeAt).toBeCloseTo(.33, 2);
+  await expect.poll(position).toMatchObject({page: 5, pages: 12, y: expect.closeTo(closeAt, 3)});
 });
