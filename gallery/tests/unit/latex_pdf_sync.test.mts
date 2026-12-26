@@ -100,6 +100,48 @@ const PARAGRAPH = "La neige fraîche renvoie presque toute la lumière du soleil
 const PRINTED = ["La neige fraîche renvoie presque toute la lumière du soleil. Une fine",
   "couche de suie suffit pourtant à l’assombrir, et la fonte commence alors", "plus tôt dans la saison."];
 
+test("la fermeture définitive interrompt les renvois et neutralise les messages déjà en file", async t => {
+  const h = await open(t, {source: PARAGRAPH, printed: [PRINTED], answer: () => ({page: 1, y: 60})});
+  const win = h.right.ownerDocument.defaultView!;
+  const receive = h.channel.onmessage!;
+  const sheet = h.right.querySelector<HTMLElement>(".pdfpage")!;
+  win.dispatchEvent(new win.PageTransitionEvent("pagehide", {persisted: true}));
+  win.dispatchEvent(new win.PageTransitionEvent("pageshow", {persisted: true}));
+  assert.equal(sheet.isConnected, true);
+  assert.ok(sheet.onclick);
+  h.posted.length = 0;
+  receive({data: {t: "want-view"}});
+  await flush();
+  assert.deepEqual(h.posted.map(m => m.t), ["view"]);
+
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const requests: Array<{route: string; signal?: AbortSignal | null}> = [];
+  win.fetch = async (input, init) => {
+    requests.push({route: String(input).split("?")[0]!, signal: init?.signal});
+    await gate;
+    return {ok: true, json: async () => ({page: 1, y: 60, line: 1, mtime: 2})} as Response;
+  };
+  h.posted.length = 0;
+  const pending = [h.sync.loadPdf(), h.sync.synctexView(), h.sync.whereIs(0)];
+  assert.deepEqual(requests.map(r => r.route), ["/statfile", "/synctex", "/synctex"]);
+  win.dispatchEvent(new win.PageTransitionEvent("pagehide"));
+  release();
+  const [, , location] = await Promise.all(pending);
+  assert.ok(requests.every(r => r.signal?.aborted));
+  assert.equal(location, null);
+  assert.equal(h.channel.onmessage, null);
+  assert.equal(sheet.isConnected, false);
+  assert.equal(sheet.onclick, null);
+  assert.equal(h.marker.closest(".pdfpage"), null);
+  receive({data: {t: "want-view"}});
+  receive({data: {t: "jump", line: 1}});
+  await Promise.all([h.sync.synctexView(), h.sync.synctexView(true), h.sync.synctexEdit(1, 10, 10), h.sync.whereIs(0)]);
+  assert.equal(requests.length, 3);
+  assert.equal(h.place(), null);
+  assert.deepEqual([h.posted, h.hints], [[], []]);
+});
+
 test("les lectures concurrentes partagent une extraction et seuls les textes récents restent", async (t) => {
   const calls = new Map<number, number>();
   const {sync} = await open(t, {
@@ -142,6 +184,35 @@ test("la lecture de notes pour un autre PDF libère le document auxiliaire préc
   assert.equal(destroyed, 1);
   await sync.pageText(1);
   assert.equal(destroyed, 1);
+});
+
+for (const mode of ["notes", "aperçu"]) test(`${mode} — une page livrée après fermeture ne relance ni extraction ni mesure`, async t => {
+  let path = "", release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  const reads = new AbortController();
+  const h = await open(t, {printed: [], answer: () => ({}), options: {
+    signal: reads.signal,
+    getPdfPath: () => path,
+    pdfjs: {getDocument: () => ({promise: Promise.resolve({
+      numPages: 1,
+      async getPage() {
+        calls.push("page");
+        await pending;
+        return {
+          getTextContent() { calls.push("texte"); return {items: []}; },
+          getViewport() { calls.push("taille"); return PAGE; },
+        };
+      },
+    })})},
+  }});
+  path = "main.pdf";
+  const task = mode === "notes" ? Promise.all([h.sync.pageText(1), h.sync.pageSize(1)]) : h.sync.loadPdf();
+  await flush();
+  reads.abort();
+  release();
+  assert.deepEqual(await task, mode === "notes" ? [null, null] : undefined);
+  assert.deepEqual(calls, ["page"]);
 });
 
 test("clic dans le PDF : au mot, à sa ligne d'aujourd'hui", async (t) => {

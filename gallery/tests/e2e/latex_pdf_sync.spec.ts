@@ -4,7 +4,7 @@
 // SyncTeX répondrait : la ligne où le paragraphe commence, rien de plus.
 import {test, expect, type Page} from '@playwright/test';
 import {spawnGalleryServer, serveHostPage, freePort, waitForServer, stopGalleryServer} from '../gallery_server.mts';
-import {mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {removeTempRoot} from './temp-root.ts';
@@ -21,7 +21,7 @@ const CHAPTER = ['\\section{Glace}', '', ICE, ''].join('\n');
 type HostMessage = {type: string; path?: string; line?: number; ch?: number};
 type Editor = {getCursor(): {line: number; ch: number}; setCursor(place: {line: number; ch: number}): void; getLine(line: number): string;
   replaceRange(text: string, at: {line: number; ch: number}): void};
-type StudioWindow = Window & {cm: Editor; loadPdf(): Promise<void>; synctexEdit(page: number, x: number, y: number): Promise<void>};
+type StudioWindow = Window & {cm: Editor; save(): Promise<boolean>; loadPdf(): Promise<void>; synctexEdit(page: number, x: number, y: number): Promise<void>};
 
 async function withManuscript(page: Page, run: (manuscript: {
   root: string;
@@ -232,6 +232,117 @@ test('latex pdf sync: un double-clic dans la source suit le mot sélectionné', 
     await line.dblclick({position});
     await expect.poll(() => inEditor(win => win.getSelection()?.toString(), null)).toBe('neige');
     await expect.poll(() => queries.filter(q => q.dir === 'view' && q.line === 5).length).toBe(1);
+  });
+});
+
+test("un PDF à part peut interroger la source revenue du cache, jamais l’éditeur fermé", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await withManuscript(page, async ({root}) => {
+    const activity = await page.evaluate(async file => {
+      const studio = document.querySelector<HTMLIFrameElement>("#e")!.contentWindow! as Window & typeof globalThis;
+      const channel = "latexstudio:" + file;
+      const viewer = new BroadcastChannel(channel);
+      const close = studio.BroadcastChannel.prototype.close;
+      let released = 0;
+      studio.BroadcastChannel.prototype.close = function () {
+        if (this.name === channel) released++;
+        close.call(this);
+      };
+      studio.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}));
+      studio.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
+      const resumed = released;
+      await new Promise<void>(resolve => {
+        viewer.onmessage = ({data}) => { if (data.t === "view") resolve(); };
+        viewer.postMessage({t: "want-view"});
+      });
+      // Garder la fenêtre en vie après pagehide pour tester le nettoyage de
+      // l'éditeur, indépendamment de celui effectué par le navigateur.
+      studio.dispatchEvent(new PageTransitionEvent("pagehide"));
+      const fetch = studio.fetch.bind(studio), reads: string[] = [];
+      studio.fetch = (input, init) => {
+        if (typeof input === "string" && /^\/(synctex|statfile|code)\b/.test(input)) reads.push(input.split("?")[0]!);
+        return fetch(input, init);
+      };
+      studio.dispatchEvent(new Event("focus"));
+      // Un second destinataire confirme la livraison, sans attente arbitraire.
+      const witness = new BroadcastChannel(channel);
+      await new Promise<void>(resolve => {
+        witness.onmessage = ({data}) => { if (data.t === "want-view") resolve(); };
+        viewer.postMessage({t: "want-view"});
+      });
+      witness.close();
+      viewer.close();
+      return {resumed, released, reads};
+    }, path.join(root, "main.tex"));
+    expect(activity).toEqual({resumed: 0, released: 1, reads: []});
+  });
+  expect(errors).toEqual([]);
+});
+
+test("une réponse LaTeX après la fermeture du volet indépendant ne relance aucune lecture", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await withManuscript(page, async ({root}) => {
+    await page.addInitScript(() => {
+      const params = new URLSearchParams(location.search);
+      const step = params.get("hold"), file = params.get("path")!;
+      const send = window.fetch.bind(window);
+      const after: string[] = [];
+      let hidden = false;
+      window.fetch = async (input, init) => {
+        const route = typeof input === "string" && input.split("?")[0];
+        if (!route || !["/texroot", "/statfile", "/code", "/findfile"].includes(route)) return send(input, init);
+        if (hidden) after.push(route);
+        else if (route === step) {
+          // Le transport a déjà reçu les octets et livre malgré l'annulation.
+          hidden = true;
+          window.dispatchEvent(new PageTransitionEvent("pagehide"));
+          document.body.dataset.aborted = String(init?.signal?.aborted);
+          window.setTimeout(() => { document.body.dataset.after = JSON.stringify(after); }, 0);
+        }
+        const json = route === "/texroot" ? {root: file, pdf: file.replace(/\.tex$/, ".pdf")}
+          : route === "/code" ? {text: "\\input{chapitres/glace}"} : {mtime: 1};
+        return {ok: !(route === "/statfile" && route === step), json: async () => json} as Response;
+      };
+    });
+    const url = new URL("/.fig_thumbs/latex_studio.html", page.url());
+    url.searchParams.set("path", path.join(root, "main.tex"));
+    url.searchParams.set("mode", "pdf");
+    for (const step of ["/texroot", "/statfile", "/code"]) {
+      url.searchParams.set("hold", step);
+      await page.goto(url.href);
+      await expect(page.locator("body"), step).toHaveAttribute("data-after", "[]");
+      await expect(page.locator("body"), step).toHaveAttribute("data-aborted", "true");
+    }
+  });
+  expect(errors).toEqual([]);
+});
+
+test("la fermeture garde le brouillon et la vérification d’une sauvegarde sans accusé", async ({page}) => {
+  await withManuscript(page, async ({root, inEditor}) => {
+    await expect(page.frameLocator("#e").locator(".cm-content").first()).toBeAttached();
+    const result = await inEditor(async studio => {
+      const send = studio.fetch.bind(studio);
+      let writing = false, checked = false, draft = false;
+      studio.fetch = async (input, init) => {
+        if (input === "/codesave") {
+          studio.dispatchEvent(new PageTransitionEvent("pagehide"));
+          writing = !init?.signal?.aborted;
+          const response = await send(input, init);
+          if (!response.ok) return response;
+          throw new Error("Accusé perdu après écriture");
+        }
+        if (input === "/draft" && init?.keepalive) draft = !init.signal?.aborted;
+        if (writing && typeof input === "string" && input.startsWith("/code?")) checked = !init?.signal?.aborted;
+        return send(input, init);
+      };
+      studio.cm.replaceRange("% Dernière note\n", {line: 0, ch: 0});
+      const saved = await studio.save();
+      return {writing, checked, draft, saved};
+    }, null);
+    expect(result).toEqual({writing: true, checked: true, draft: true, saved: true});
+    expect(readFileSync(path.join(root, "main.tex"), "utf8")).toBe("% Dernière note\n" + MAIN);
   });
 });
 

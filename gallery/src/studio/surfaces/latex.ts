@@ -202,6 +202,10 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   const channel = "BroadcastChannel" in win && path
     ? new BroadcastChannel(`latexstudio:${path}`)
     : null;
+  // Seules les lectures de la page se terminent avec elle. Les sauvegardes,
+  // le dernier brouillon et la compilation ont leur propre cycle de vie.
+  const reads = new AbortController();
+  const {signal} = reads;
   let pdfPath = path ? path.replace(/\.tex$/, ".pdf") : null;
   let pdfCandidates: string[] = [];
   let editor: LatexSurfaceEditor | null = null;
@@ -346,30 +350,30 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       pdfNotes: isTex ? {
         pdfRel: async () => {
           await pdfKnown;
-          if (!pdfPath) return null;
-          projectRoot ??= win.fetch("/ping").then(response => response.ok ? response.json() : null)
+          if (signal.aborted || !pdfPath) return null;
+          projectRoot ??= win.fetch("/ping", {signal}).then(response => response.ok ? response.json() : null)
             .then((ping: {project?: string} | null) => typeof ping?.project === "string" ? ping.project.replace(/\/+$/, "") : null)
             .catch(() => null);
           const root = await projectRoot;
-          return root && pdfPath.startsWith(`${root}/`) ? pdfPath.slice(root.length + 1) : null;
+          return !signal.aborted && root && pdfPath.startsWith(`${root}/`) ? pdfPath.slice(root.length + 1) : null;
         },
         sourceLine: async (page, x, y) => {
           const size = await ensurePdfSync().pageSize(page);
-          if (!size || !pdfPath) return null;
-          const response = await win.fetch("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
+          if (signal.aborted || !size || !pdfPath) return null;
+          const response = await win.fetch("/synctex", {signal, method: "POST", headers: {"Content-Type": "application/json"},
             body: JSON.stringify({dir: "edit", tex: path, pdf: pdfPath, page, x: x * size.width, y: y * size.height})});
           const result = await response.json() as {line?: number; input?: string};
-          if (!result.line) return null;
+          if (signal.aborted || !result.line) return null;
           // un autre fichier du document (\input) : pas une ligne d'ici
           if (!sameSourceFile(result.input, path)) return null;
           return compiledLines ? compiledLines.now(result.line - 1) + 1 : result.line;
         },
         sourceView: async (line) => {
-          if (!pdfPath) return null;
-          const response = await win.fetch("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
+          if (signal.aborted || !pdfPath) return null;
+          const response = await win.fetch("/synctex", {signal, method: "POST", headers: {"Content-Type": "application/json"},
             body: JSON.stringify({dir: "view", tex: path, pdf: pdfPath, line: compiledLines ? compiledLines.then(line - 1) + 1 : line})});
           const result = await response.json() as {page?: number; y?: number};
-          return result.page ? {page: result.page, y: result.y || 0} : null;
+          return !signal.aborted && result.page ? {page: result.page, y: result.y || 0} : null;
         },
         ownsWholePdf: () => !readingRoot || readingRoot === path,
       } : undefined,
@@ -492,6 +496,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       marker: doc.getElementById("marker") as HTMLElement,
       pdfjs: dependencies.pdfjs,
       channel,
+      signal,
       tokenQuery: win.__tokq || "",
       setState,
       document: doc,
@@ -509,24 +514,29 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     });
     const review: PdfReview = pdfReview = createPdfReview({
       right, sync, window: win,
-      getEditor: () => editor,
-      isShown: () => pdfOnScreen(right),
+      getEditor: () => signal.aborted ? null : editor,
+      isShown: () => !signal.aborted && pdfOnScreen(right),
       upToDate: (from, to) => (ownPdf || ownPdfComing) && Boolean(compiledLines?.untouched(from, to)),
       open: (rank) => diff?.showPassage?.(rank),
     });
     return sync;
   };
-  const loadPdf = (): Promise<void> => ensurePdfSync().loadPdf();
+  const loadPdf = (): Promise<void> => signal.aborted ? Promise.resolve() : ensurePdfSync().loadPdf();
   let readingContext: ReadingContext = {};
   let readingRoot: string | null = null;
   let readingContextGeneration = 0;
   const askFile = async (route: "code" | "statfile", file: string): Promise<Record<string, unknown> | null> => {
-    // `AbortSignal.timeout` manque au WebKit de macOS 12.
-    const stop = new AbortController(), timer = win.setTimeout(() => stop.abort(), 5000);
+    if (signal.aborted) return null;
+    // `AbortSignal.timeout` et `AbortSignal.any` manquent au WebKit de macOS 12.
+    const stop = new AbortController(), abort = () => stop.abort();
+    const timer = win.setTimeout(abort, 5000);
+    signal.addEventListener("abort", abort);
     try {
       const response = await win.fetch(`/${route}?path=${encodeURIComponent(file)}`, {signal: stop.signal});
-      return response.ok ? await response.json() : null;
+      const result = response.ok ? await response.json() : null;
+      return stop.signal.aborted ? null : result;
     } finally {
+      signal.removeEventListener("abort", abort);
       win.clearTimeout(timer);
     }
   };
@@ -539,10 +549,10 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     return typeof stat?.mtime === "number" ? `${stat.mtime}:${stat.size ?? ""}` : null;
   });
   const refreshReadingContext = async (): Promise<void> => {
-    if (!readingRoot) return;
+    if (signal.aborted || !readingRoot) return;
     const generation = ++readingContextGeneration;
     const context = await loadReadingContext(readingRoot, file => readContextFile(file).catch(() => ""), pdfPath?.replace(/\.pdf$/, ".aux"));
-    if (generation !== readingContextGeneration) return;
+    if (signal.aborted || generation !== readingContextGeneration) return;
     readingContext = context;
     // `root` : l'éditeur visuel résout les \includegraphics depuis le dossier
     // du document racine, comme LaTeX.
@@ -571,11 +581,13 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           void sync.loadPdf().then(() => sync.synctexView());
         } else {
           void sync.loadPdf().then(async () => {
-            const response = await win.fetch("/synctex", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({dir:"view", tex:destination.path, pdf:pdfPath, line})});
+            if (signal.aborted) return;
+            const response = await win.fetch("/synctex", {signal, method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({dir:"view", tex:destination.path, pdf:pdfPath, line})});
             const result = await response.json();
+            if (signal.aborted) return;
             if (result.page) sync.showMarker(result.page, result.y || 0);
             else setState("hint", "Renvoi non localisé dans le PDF — recompile le document.");
-          }).catch(() => setState("err", "Le renvoi PDF est indisponible."));
+          }).catch(() => { if (!signal.aborted) setState("err", "Le renvoi PDF est indisponible."); });
         }
       },
       getEditor: () => editor,
@@ -688,11 +700,21 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   const ensureSession = (): ReturnType<typeof createDocumentSession> => {
     if (session) return session;
     if (!path) throw new Error("No file path");
+    const disk = createDocumentDisk(path, (input, init) => {
+      // Après une écriture sans accusé, la session vérifie le disque. Cette
+      // relecture fait partie de la sauvegarde, même à la fermeture.
+      if (init?.method === "POST" || session?.pendingWrite() || !init?.signal || typeof AbortSignal.any !== "function") return win.fetch(input, init);
+      return win.fetch(input, {...init, signal: AbortSignal.any([init.signal, signal])});
+    });
     session = createDocumentSession({
-      ...createDocumentDisk(path, (input, init) => win.fetch(input, init)),
+      ...disk,
+      stat: async () => {
+        const mtime = await disk.stat!();
+        return signal.aborted ? null : mtime;
+      },
       getText: documentText,
-      busy: () => diff.isBusy() || Boolean(editor?.isSelecting?.()),
-      applyText: (text) => { if (editor) editor.setValue(text); else initializeEditor(text); },
+      busy: () => signal.aborted || diff.isBusy() || Boolean(editor?.isSelecting?.()),
+      applyText: (text) => { if (editor) editor.setValue(text); else if (!signal.aborted) initializeEditor(text); },
       externalReload: "when-clean",
       merge: mergeDiskChange,
       // 409 au ⌘S : fusion puis nouvelle tentative ; chevauchement : le
@@ -704,6 +726,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         drafts.setDirty(dirty);
       },
       onEvent: (event) => {
+        if (signal.aborted) return;
         if (event.kind === "loaded") {
           addRecentStudioFile(path, win.localStorage);
           csv.activate();
@@ -956,9 +979,10 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     let snapshot: unknown;
     try { snapshot = await ensureSession().load(); }
     catch (error) {
-      showLoadError(error instanceof Error ? error.message : String(error));
+      if (!signal.aborted) showLoadError(error instanceof Error ? error.message : String(error));
       return null;
     }
+    if (signal.aborted) return null;
     const restored = await drafts.restore((draft) => ensureSession().adoptDraft(draft));
     if (restored.outcome !== "none") {
       const when = formatDraftTime(restored.savedAt);
@@ -1037,7 +1061,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         return result = await response.json() as LatexCompileResponse;
       } finally {
         // Échec qui laisse le PDF d'avant : on regarde toujours son texte.
-        if (result?.ok && !result.stale) followCompiled(lines);
+        if (!signal.aborted && result?.ok && !result.stale) followCompiled(lines);
         else lines?.stop();
       }
     },
@@ -1076,7 +1100,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   // chaque clic PDF↔source « tombe à côté » dès que l'agent a déplacé du texte.
   let autoCompileTimer: number | null = null;
   const scheduleAutoCompile = (delayMs = 3000): void => {
-    if (!isTex || !isAutoCompileEnabled(win.localStorage)) return;
+    if (signal.aborted || !isTex || !isAutoCompileEnabled(win.localStorage)) return;
     if (autoCompileTimer !== null) win.clearTimeout(autoCompileTimer);
     autoCompileTimer = win.setTimeout(() => {
       autoCompileTimer = null;
@@ -1085,10 +1109,20 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       void compileCoordinator.compile(true);
     }, delayMs);
   };
+  const stopWatching = watchDisk(win, () => { if (editor) void ensureSession().pollOnce(); });
   win.addEventListener("pagehide", (event) => {
-    if (event.persisted) return;
+    if (event.persisted || signal.aborted) return;
+    reads.abort();
+    // Le lecteur vient de retirer ses feuilles. Sans éditeur ni vue PDF,
+    // la révision détache leurs marques et leurs lecteurs sans nouvelle lecture.
+    pdfReview?.refresh();
+    stopWatching();
+    channel?.close();
+    pdfControls?.destroy();
+    resolvePdfKnown();
     if (autoCompileTimer !== null) win.clearTimeout(autoCompileTimer);
     compileCoordinator.dispose();
+    compiledLines?.stop();
     linesRead?.stop();
     issueLines?.stop();
   });
@@ -1266,12 +1300,11 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   createLatexToolbarLayout({document: doc, window: win, storage: win.localStorage, kind: isTex ? "tex" : isBib ? "bib" : "code"});
 
   if (!isTex) configureNonTexCompatibility();
-  watchDisk(win, () => { if (editor) void ensureSession().pollOnce(); });
   if (path && isPdfMode) {
     doc.body.classList.add("pdfmode");
     setState("hint", "clic dans le PDF → ligne source dans l'éditeur");
   } else if (path) void load().then(() => {
-    if (!isTex && !isBib) return;
+    if (signal.aborted || (!isTex && !isBib)) return;
     const bibs = ensureBibCheck();
     void bibs.refreshAvailability();
     const key = parameters.get("bibkey");
@@ -1282,17 +1315,20 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     void picker.show("");
   }
   if (path) {
-    void win.fetch(`/texroot?path=${encodeURIComponent(path)}`)
+    void win.fetch(`/texroot?path=${encodeURIComponent(path)}`, {signal})
       .then((response) => response.json() as Promise<TexRootResponse>)
       .then(async (result) => {
+        if (signal.aborted) return;
         if (result.pdf) pdfPath = result.pdf;
         readingRoot = result.root || path;
         if (pdfPath) {
           try {
-            const exists = await win.fetch(`/statfile?path=${encodeURIComponent(pdfPath)}`);
+            const exists = await win.fetch(`/statfile?path=${encodeURIComponent(pdfPath)}`, {signal});
+            if (signal.aborted) return;
             if (!exists.ok) {
-              const found = await win.fetch(`/findfile?name=${encodeURIComponent(pdfPath.split("/").at(-1)!)}`);
+              const found = await win.fetch(`/findfile?name=${encodeURIComponent(pdfPath.split("/").at(-1)!)}`, {signal});
               const {hits} = await found.json();
+              if (signal.aborted) return;
               if (Array.isArray(hits)) {
                 pdfCandidates = hits.filter((hit): hit is string => typeof hit === "string" && hit.endsWith(".pdf"));
                 let saved: string | null = null;
@@ -1304,21 +1340,23 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
             }
           } catch { /* the PDF pane owns the visible loading/error state */ }
         }
+        if (signal.aborted) return;
         void refreshReadingContext();
         resolvePdfKnown();
-        if (isTex) return loadPdf().then(() => { if (isPdfMode) ensurePdfSync().requestView(); });
+        if (isTex) return loadPdf().then(() => { if (isPdfMode && !signal.aborted) ensurePdfSync().requestView(); });
         return undefined;
       })
-      .catch(() => { resolvePdfKnown(); if (isTex) void loadPdf(); });
+      .catch(() => { resolvePdfKnown(); if (!signal.aborted && isTex) void loadPdf(); });
   }
 
   // Onglet PDF du même document : « Réviser avec l'agent » et notes posées
   // là-bas (le store suffit, ceci n'est qu'un raccourci).
   if (isTex && !isPdfMode && channel) channel.addEventListener("message", (event: MessageEvent) => {
+    if (signal.aborted) return;
     const message = (event.data || {}) as {t?: string};
     if (message.t === "review") ensureAnnotations().startRound();
     else if (message.t === "notes") void annotations?.refreshPdfNotes();
-  });
+  }, {signal});
   win.texcOpen = (selection) => ensureAnnotations().open(selection);
   win.texcAnchorAll = () => ensureAnnotations().anchorAll();
   win.toggleTexcPanel = (force) => ensureAnnotations().togglePanel(force);

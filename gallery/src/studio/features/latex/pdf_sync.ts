@@ -102,6 +102,8 @@ export interface LatexPdfSyncOptions {
   marker: HTMLElement;
   pdfjs: PdfJs;
   channel: SyncChannel | null;
+  /** Les lectures de l'éditeur cessent à la fermeture définitive de la page. */
+  signal?: AbortSignal;
   tokenQuery?: string;
   setState(kind: "hint" | "err", message: string): void;
   revealLine(editor: SyncEditor, line: number, ch: number): void;
@@ -209,7 +211,12 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       button.onclick = () => { void loadPdf(); }; status.appendChild(button);
     }
   };
-  let closed = false;
+  // Un lecteur autonome n'a pas le signal de l'éditeur. Certains hôtes de
+  // test n'ont ni AbortController ni réseau : garder aussi le verrou local.
+  const Abort = (win as Window & {AbortController?: typeof AbortController}).AbortController;
+  const ownReads = !options.signal && Abort ? new Abort() : null;
+  const signal = options.signal ?? ownReads?.signal;
+  let closed = Boolean(signal?.aborted);
   const loads = createPdfLoads<PdfDocument>();
   const openDocument = (use: "preview" | "notes", url: string) => loads.load(use, options.pdfjs.getDocument({
     url, standardFontDataUrl: "/.fig_thumbs/pdfjs/standard_fonts/",
@@ -370,6 +377,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     };
   };
   const gesture = async (work: (current: StillCurrent) => Promise<void>): Promise<void> => {
+    if (closed) return;
     const current = underway = navigation();
     try { await work(current); } finally { if (underway === current) underway = null; }
   };
@@ -398,8 +406,9 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     const known = pdfDocument ? dimensions.get(page) : undefined;
     if (known) return known;
     const pdf = await documentForNotes();
-    if (!pdf || page < 1 || page > pdf.numPages) return null;
-    return (await pageFor(pdf, page)).getViewport({scale: 1});
+    if (closed || !pdf || page < 1 || page > pdf.numPages) return null;
+    const proxy = await pageFor(pdf, page);
+    return closed ? null : proxy.getViewport({scale: 1});
   };
   /** Publier la promesse avant toute attente. La couche de sélection, les
    *  renvois et les notes peuvent demander la même page au même instant. */
@@ -412,7 +421,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       cache.set(page, hit);
       return hit;
     }
-    const pending = pageFor(pdf, page).then(proxy => proxy.getTextContent?.());
+    const pending = pageFor(pdf, page).then(proxy => closed ? undefined : proxy.getTextContent?.());
     cache.set(page, pending);
     if (cache.size > MAX_TEXT_PAGES) cache.delete(cache.keys().next().value!);
     void pending.catch(() => {
@@ -422,17 +431,21 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     return pending;
   };
   const itemsIn = async (pdf: PdfDocument, page: number): Promise<PageItem[] | null> => {
-    if (page < 1 || page > pdf.numPages) return null;
+    if (closed || page < 1 || page > pdf.numPages) return null;
     const text = await textFor(pdf, page) as {items?: PageItem[]} | undefined;
-    return Array.isArray(text?.items) ? text.items : null;
+    return !closed && Array.isArray(text?.items) ? text.items : null;
   };
   const itemsOf = async (page: number): Promise<PageItem[] | null> => {
     const pdf = await documentForNotes();
     return pdf && itemsIn(pdf, page);
   };
   const pageIn = async (pdf: PdfDocument, page: number): Promise<PageText | null> => {
-    const items = await itemsIn(pdf, page), viewport = items && (await pageFor(pdf, page)).getViewport({scale: 1});
-    return items && viewport && {page, items, view: viewport.transform ?? [1, 0, 0, -1, 0, viewport.height]};
+    const items = await itemsIn(pdf, page);
+    if (closed || !items) return null;
+    const proxy = await pageFor(pdf, page);
+    if (closed) return null;
+    const viewport = proxy.getViewport({scale: 1});
+    return {page, items, view: viewport.transform ?? [1, 0, 0, -1, 0, viewport.height]};
   };
   /** Le texte de cette page, ou de la plus proche que le document possède. */
   const readPage = async (wanted: number): Promise<PageText | null> => {
@@ -543,12 +556,15 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   };
 
   const ask = async (query: Record<string, unknown>): Promise<SyncResponse> => {
+    if (closed) return {};
     const response = await win.fetch("/synctex", {
       method: "POST",
+      signal,
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({...query, tex: options.path, pdf: options.getPdfPath()}),
     });
-    return await response.json() as SyncResponse;
+    const reply = await response.json() as SyncResponse;
+    return closed ? {} : reply;
   };
   /** Ce résultat, ou rien s'il tarde : le renvoi n'attend pas une page lourde. */
   const soon = <T>(work: Promise<T>, wait = 600): Promise<T | null> => Promise.race([
@@ -584,6 +600,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     }
   };
   const synctexView = async (silent = false): Promise<void> => {
+    if (closed) return;
     if (!silent) await gesture((current) => showCursor(current, false));
     else if (!underway) await showCursor(navigation(true), true);
   };
@@ -696,7 +713,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     try {
       // Capture the revision before fetching bytes. A later file change must
       // remain detectable; sampling after rendering could swallow that change.
-      const stat = restore || typeof win.fetch !== "function" ? null : await win.fetch(`/statfile?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`)
+      const stat = restore || typeof win.fetch !== "function" ? null : await win.fetch(`/statfile?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`, {signal})
         .then(response => response.ok ? response.json() as Promise<{mtime?: number}> : null)
         .catch(() => null);
       if (token !== loadToken) return;
@@ -920,6 +937,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       // Unpainted pages start with a size estimate. Decode the visible pages
       // before walking the remaining metadata: long PDFs no longer block first paint.
       const firstPage = nextDocument.numPages ? await pageFor(nextDocument, 1) : null;
+      if (!current()) return;
       const defaultSize = firstPage?.getViewport({scale: 1}) || {width: 612, height: 792};
       if (firstPage) nextDimensions.set(1, defaultSize);
       for (let pageNumber = 1; pageNumber <= nextDocument.numPages; pageNumber += 1) {
@@ -1096,12 +1114,12 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // affiche une image périmée pendant que synctex répond pour le PDF neuf sur
   // disque — les sauts tombent « à côté ».
   // Les harnais de test montent ce contrôleur avec un `window` minimal.
-  const pollTimer = typeof win.setInterval !== "function" ? null : win.setInterval(() => {
+  const pollTimer = closed || typeof win.setInterval !== "function" ? null : win.setInterval(() => {
     const pdfPath = options.getPdfPath();
     if (!pdfPath || !pdfDocument || doc.hidden || loading || statInFlight) return;
     statInFlight = true;
     const polledToken = loadToken;
-    void win.fetch(`/statfile?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`)
+    void win.fetch(`/statfile?path=${encodeURIComponent(pdfPath)}${options.tokenQuery || ""}`, {signal})
       .then((response) => response.ok ? response.json() as Promise<{mtime?: number}> : null)
       .then((stat) => {
         if (typeof stat?.mtime !== "number" || loading || polledToken !== loadToken || pdfPath !== options.getPdfPath()) return;
@@ -1127,19 +1145,33 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     cancelNavigation();
   }, true);
   win.addEventListener("blur", cancelNavigation);
-  win.addEventListener("pagehide", (event) => {
-    cancelNavigation();
-    if (event.persisted || closed) return;
+  const close = (): void => {
+    if (closed) return;
     closed = true;
+    cancelNavigation();
+    ownReads?.abort();
+    if (options.channel) options.channel.onmessage = null;
     loadToken++;
     discardPreview?.();
     suspendLayout(true);
     if (pollTimer !== null) win.clearInterval(pollTimer);
     if (markerTimer !== null) win.clearTimeout(markerTimer);
     loads.close();
+    // À la différence d'un volet replié, aucune page ne sera remontée.
+    // Le repère et les clics ne doivent plus retenir l'ancienne mise en page.
+    options.marker.remove();
+    for (const element of pages) if (element) {
+      element.onclick = null;
+      element.remove();
+    }
     pdfDocument = laidOut = sideDocument = null;
     pages = []; viewports = []; dimensions.clear();
     layoutListeners.length = 0;
+  };
+  options.signal?.addEventListener("abort", close, {once: true});
+  win.addEventListener("pagehide", (event) => {
+    if (event.persisted) cancelNavigation();
+    else close();
   });
   doc.addEventListener("visibilitychange", () => {
     if (doc.hidden) cancelNavigation();
@@ -1162,7 +1194,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       for (const element of pages) { if (element) observer.observe(element); }
     }
   });
-  if (options.channel) options.channel.onmessage = (event: MessageEvent) => {
+  if (!closed && options.channel) options.channel.onmessage = (event: MessageEvent) => {
+    if (closed) return;
     const message = (event.data || {}) as SyncMessage;
     if (options.isPdfMode) {
       if (message.t === "compiled") void loadPdf();
