@@ -4,6 +4,32 @@
   root.AtelierPdfRuntime = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, createAtelierPdfRuntimeApi);
 function createAtelierPdfRuntimeApi(){
+  /** Une vue a sa propre file d'écriture. Elle peut quitter le document
+   * avant que le serveur n'ait répondu à la dernière sauvegarde. */
+  function createAnnotationWriter(reader: string){
+    let latest = 0, confirmed = 0;
+    let introduced = new Set<string>();
+    function packet(rel: string, annots: Array<{id: unknown}>, known: Set<string>, sequence: number){
+      // Une marque créée puis effacée ici n'est pas une marque inconnue
+      // posée ailleurs. Le premier POST peut déjà l'avoir écrite, y compris
+      // si sa réponse se perd. Ne pas confondre création et acquittement.
+      const next = new Set<string>();
+      for (const a of annots) {
+        const id = String(a.id);
+        if (!known.has(id)) next.add(id);
+      }
+      for (const id of introduced) if (!next.has(id)) known.add(id);
+      introduced = next;
+      latest = sequence;
+      return JSON.stringify({rel, annots, known: [...known], pdfWriter: {reader, sequence}});
+    }
+    function saved(sequence: number){
+      confirmed = Math.max(confirmed, sequence);
+      if (latest === confirmed) introduced.clear();
+    }
+    return {packet, saved, pending: () => latest > confirmed};
+  }
+
   /** Les lectures et réveils périodiques appartiennent au lecteur, les
    * écritures de l'utilisateur doivent pouvoir se terminer après son retrait. */
   function createReaderLifetime(win: Window){
@@ -236,7 +262,7 @@ function createAtelierPdfRuntimeApi(){
     if (error?.missing) return "Le fichier n’est plus à cet endroit.";
     return String(error?.message || error);
   }
-  return {createReaderLifetime, createScheduler, createDocumentCache, createDocumentLoader, releasePage, reason};
+  return {createAnnotationWriter, createReaderLifetime, createScheduler, createDocumentCache, createDocumentLoader, releasePage, reason};
 }
 export type AtelierPdfRuntimeApi = ReturnType<typeof createAtelierPdfRuntimeApi>;
 

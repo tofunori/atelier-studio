@@ -4,7 +4,10 @@
 //! rsvg-convert, ruff. Chemins pinnés sous le projet. SyncTeX est lu en Rust
 //! (`crate::synctex`) : plus besoin de la CLI `synctex` de MacTeX.
 
+mod pdf_writes;
 mod tex_outputs;
+
+pub(crate) use pdf_writes::PdfWrites;
 
 use atelier_core::{atomic_write, find_tex_root, pdf_annots, safe_project_path};
 use axum::{
@@ -1469,24 +1472,29 @@ pub async fn post_pdfannot(
         return json_error(StatusCode::BAD_REQUEST, "rel required");
     }
     let result = tokio::task::spawn_blocking(move || {
-        if is_zotero_pdf_rel(&rel_key) {
-            let shared_path = shared_pdf_annots_path(&state.root);
-            with_shared_pdf_store(&state.root, |store| {
-                apply_pdf_store_update(&shared_path, std::sync::Arc::make_mut(store), &rel_key, &body)?;
-                Ok(((), true))
-            })
-        } else {
-            let store_path = legacy_pdf_annots_path(&state.root);
-            let _lock = pdf_annots::lock(atelier_core::durable::parent_dir(&store_path))?;
-            let mut store = read_pdf_store(&store_path)?;
-            apply_pdf_store_update(&store_path, std::sync::Arc::make_mut(&mut store), &rel_key, &body)?;
-            write_pdf_store(&store_path, &store)
-        }
+        let library = is_zotero_pdf_rel(&rel_key);
+        state.pdf_writes.apply(library, &rel_key, &body, || {
+            if library {
+                let shared_path = shared_pdf_annots_path(&state.root);
+                with_shared_pdf_store(&state.root, |store| {
+                    apply_pdf_store_update(&shared_path, std::sync::Arc::make_mut(store), &rel_key, &body)?;
+                    Ok(((), true))
+                })
+            } else {
+                let store_path = legacy_pdf_annots_path(&state.root);
+                let _lock = pdf_annots::lock(atelier_core::durable::parent_dir(&store_path))?;
+                let mut store = read_pdf_store(&store_path)?;
+                apply_pdf_store_update(&store_path, std::sync::Arc::make_mut(&mut store), &rel_key, &body)?;
+                write_pdf_store(&store_path, &store)
+            }
+        })
     }).await.unwrap_or_else(|error| Err(error.to_string()));
     match result {
         Ok(()) => (StatusCode::OK, Json(json!({"ok": true}))).into_response(),
+        Err(error) if error == pdf_writes::STALE => json_error(StatusCode::CONFLICT, error),
         Err(error)
-            if error == "removeIds must be an array of strings"
+            if error == pdf_writes::INVALID
+                || error == "removeIds must be an array of strings"
                 || error == "known must be an array of strings"
                 || error == "annots must be an array" =>
         {

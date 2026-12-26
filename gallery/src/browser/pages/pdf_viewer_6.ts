@@ -3139,7 +3139,9 @@ let ANNOTS_LOADED = false;  // garde anti-écrasement : jamais de POST avant un 
 // chaque sauvegarde (`known`) : le serveur garde alors ce que ce lecteur n'a
 // jamais vu — un surlignage posé par Claude Desktop (MCP) ou une autre
 // fenêtre pendant la lecture — au lieu de l'écraser avec notre liste.
-const KNOWN_IDS = new Set();
+const KNOWN_IDS = new Set<string>();
+const ANNOT_WRITER = window.AtelierPdfRuntime.createAnnotationWriter(
+  crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-"));
 // Forme canonique (canonAnnot) de chaque annotation telle que le store la
 // porte d'après ce lecteur : posée au chargement, à chaque envoi réussi et à
 // chaque fusion. Une annotation dont la forme locale s'en écarte a été
@@ -3160,7 +3162,7 @@ let ANNOT_RETRY_ATTEMPT = 0;
 // entière toutes les 2,5 s tant que le refus dure (relecture du 2026-10-19).
 let ANNOT_FAIL_UNREACHABLE = false;
 function scheduleAnnotRetry(){
-  if (ANNOT_RETRY_TIMER) return;
+  if (readSignal.aborted || ANNOT_RETRY_TIMER) return;
   ANNOT_RETRY_TIMER = setTimeout(() => { ANNOT_RETRY_TIMER = null; void saveAnnots(); },
     annotRetryDelay(ANNOT_RETRY_ATTEMPT++));
 }
@@ -3169,13 +3171,16 @@ function retryAnnotSaveNow(){
   if (ANNOT_RETRY_TIMER) { clearTimeout(ANNOT_RETRY_TIMER); ANNOT_RETRY_TIMER = null; }
   void saveAnnots();
 }
-// Fermeture de l'onglet avec un enregistrement en échec : dernier envoi.
-window.addEventListener("pagehide", () => {
-  if (!ANNOTS_UNSAVED || !ANNOTS_LOADED) return;
+// Un retour depuis le cache conserve la file normale et son minuteur.
+// Au départ définitif, ne pas attendre une réponse pour envoyer la fin.
+window.addEventListener("pagehide", event => {
+  if (event.persisted) return;
+  if (ANNOT_RETRY_TIMER) { clearTimeout(ANNOT_RETRY_TIMER); ANNOT_RETRY_TIMER = null; }
+  if (!ANNOTS_LOADED || !ANNOT_WRITER.pending()) return;
   const sent = PDF_ANNOTS.map(({fresh, ...a}) => a);
   try {
     void fetch("/pdfannot", {method: "POST", keepalive: true, headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({rel, annots: sent, known: [...KNOWN_IDS]})}).catch(() => {});
+      body: ANNOT_WRITER.packet(rel, sent, KNOWN_IDS, ++SAVE_SEQ)}).catch(() => {});
   } catch(e) { /* corps trop gros pour keepalive : rien de plus possible à la fermeture */ }
 });
 // ---- surlignages faits dans Zotero (2026-12-25) -------------------------------
@@ -3526,8 +3531,8 @@ function saveAnnots(undoable = true){
   // il ne doit pas survivre à un rechargement dans le fichier d'annotations.
   const sent = PDF_ANNOTS.map(({fresh, ...a}) => a);
   const sentCanon = sent.map(a => [String(a.id), canonAnnot(a)]);
-  const body = JSON.stringify({rel, annots: sent, known: [...KNOWN_IDS]});
-  SAVE_SEQ++;
+  const sequence = ++SAVE_SEQ;
+  const body = ANNOT_WRITER.packet(rel, sent, KNOWN_IDS, sequence);
   ANNOT_SAVE = ANNOT_SAVE.then(async () => {
     ANNOT_FAIL_UNREACHABLE = false;
     try {
@@ -3541,6 +3546,7 @@ function saveAnnots(undoable = true){
       if(!response.ok) throw new Error("HTTP " + response.status);
       const result = await response.json();
       if(result.error) throw new Error(result.error);
+      ANNOT_WRITER.saved(sequence);
       sent.forEach(a => KNOWN_IDS.add(String(a.id)));
       for (const [id, c] of sentCanon) STORE_CANON.set(id, c);
       if (ANNOTS_UNSAVED) {

@@ -100,6 +100,7 @@ pub(crate) struct AppState {
     /// Serialize notes/board disk writes ; garde la dernière version écrite
     /// par chaque fenêtre (`writer`), voir `workspace::stale_base`.
     workspace_lock: Arc<Mutex<workspace::WorkspaceWriters>>,
+    pdf_writes: Arc<documents::PdfWrites>,
     /// Coquille live `/` (+`/figures_index.html`) rendue au boot depuis le
     /// template bundlé — parité Node serveLiveShell, immune au fichier disque.
     live_shell: Option<Arc<str>>,
@@ -2791,6 +2792,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         chrome_sem: Arc::new(Semaphore::new(2)),
         board: Arc::new(Mutex::new(BoardQueue::default())),
         workspace_lock: Arc::new(Mutex::new(workspace::WorkspaceWriters::default())),
+        pdf_writes: Arc::default(),
         started_at,
         app_version,
         bundle_hash,

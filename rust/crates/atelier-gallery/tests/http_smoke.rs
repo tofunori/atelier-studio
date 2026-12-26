@@ -2077,6 +2077,35 @@ fn reflow_deadline_includes_pipes_inherited_by_a_helper_descendant() {
 }
 
 #[test]
+fn pdf_departure_cannot_be_undone_by_a_slower_post_from_the_same_reader() {
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    for rel in ["zotero/ABCD1234/paper.pdf", "article.pdf"] {
+        let write = |reader: &str, seq: u64, note: &str| {
+            let value = serde_json::json!({
+                "rel": rel,
+                "pdfWriter": {"reader": reader, "sequence": seq},
+                "known": [], "annots": [{"id": reader, "note": note}]
+            });
+            http(server.port, "POST", "/pdfannot", Some(&value.to_string())).0
+        };
+        assert_eq!(write("reader-1", 3, "sortie"), 200);
+        assert_eq!(write("reader-2", 1, "autre"), 200);
+        assert_eq!(write("reader-1", 1, "retard"), 409);
+        assert_eq!(write("reader-1", 3, "doublon"), 409);
+        assert_eq!(write("reader-1", 0, "incorrect"), 400);
+        let (status, text) = http(server.port, "GET", &format!("/pdfannot?rel={rel}"), None);
+        assert_eq!(status, 200);
+        let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let notes = data["annots"].as_array().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().any(|n| n["note"] == "sortie"));
+        assert!(notes.iter().any(|n| n["note"] == "autre"));
+        assert_eq!(write("reader-1", 4, "suite"), 200);
+    }
+}
+
+#[test]
 fn cached_annotations_see_external_writes_and_keep_concurrent_document_updates() {
     let app_dir = tempfile::tempdir().unwrap();
     let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);

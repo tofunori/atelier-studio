@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
+await import('../../assets/pdf_runtime.js');
+const writer = () => globalThis.AtelierPdfRuntime.createAnnotationWriter('test');
 
 const html = fs.readFileSync(new URL('../../assets/pdf_viewer.html', import.meta.url), 'utf8');
 const sharedUI = fs.readFileSync(new URL('../../assets/annotation_ui.bundle.js', import.meta.url), 'utf8');
@@ -90,7 +92,7 @@ test('clicking away saves the note without sending it; Shift+Enter is available 
 test('annotation writes are serialized snapshots, HTTP errors are not success', async () => {
   const calls=[];let release;const statuses: string[]=[];
   const context=vm.createContext({...noHistory,
-    ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a',note:'first'}],rel:'paper.pdf',
     KNOWN_IDS:new Set(['seen']),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,retries:0,STORE_CANON:new Map(),ANNOTS_SAVE_FAILED_MSG:'Annotation non enregistrée',ANNOTS_SAVED_AGAIN_MSG:'Annotations enregistrées.',
     annotStatus(text){statuses.push(text);},clearAnnotStatus(){},scheduleAnnotRetry(){context.retries++;},
@@ -118,7 +120,7 @@ test('annotation writes are serialized snapshots, HTTP errors are not success', 
 test('only an unreachable server lets the watcher retry a failed save at once', async () => {
   let mode='down';
   const context=vm.createContext({...noHistory,
-    ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),PDF_ANNOTS:[{id:'a'}],rel:'paper.pdf',
     KNOWN_IDS:new Set(),SAVE_SEQ:0,ANNOTS_UNSAVED:false,ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,
     ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',STORE_CANON:new Map(),
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},
@@ -138,6 +140,27 @@ test('only an unreachable server lets the watcher retry a failed save at once', 
   mode='ok';
   assert.equal(await context.saveAnnots(),true);
   assert.equal(context.ANNOTS_UNSAVED,false);
+});
+
+test('seule la dernière version acquittée dispense du dernier envoi', () => {
+  const queue = writer();
+  const known = new Set(['autre']);
+  const send = (ids: string[], seq: number) =>
+    JSON.parse(queue.packet('papier', ids.map(id => ({id})), known, seq));
+  assert.equal(queue.pending(), false);
+  assert.deepEqual(send(['a', 'b'], 1).known, ['autre']);
+  assert.equal(queue.pending(), true);
+  const second = send(['a'], 2);
+  assert.deepEqual(second.pdfWriter, {reader: 'test', sequence: 2});
+  assert.deepEqual(second.known, ['autre', 'b']);
+  queue.saved(1);
+  assert.equal(queue.pending(), true);
+  // Même sans réponse à la deuxième écriture on connaît l'origine de « a ».
+  assert.deepEqual(send([], 3).known, ['autre', 'b', 'a']);
+  queue.saved(3);
+  assert.equal(queue.pending(), false);
+  queue.saved(2);
+  assert.equal(queue.pending(), false);
 });
 
 test('a store change is merged without losing local work', () => {
@@ -199,7 +222,7 @@ test('a local edit whose save failed survives a store change made elsewhere', as
   let disk=[{id:'a',page:1,note:'ancienne'},{id:'c',page:1,note:'retirée ailleurs'}];
   let refuse=1;const sent: string[][]=[];
   const context=vm.createContext({...noHistory,
-    ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),readSignal:new AbortController().signal,
+    ANNOT_WRITER:writer(),ANNOTS_LOADED:true,ANNOT_SAVE:Promise.resolve(true),rel:'p.pdf',SAVE_SEQ:0,ANNOTS_UNSAVED:false,STORE_CANON:new Map(),readSignal:new AbortController().signal,
     ANNOT_RETRY_TIMER:null,ANNOT_RETRY_ATTEMPT:0,ANNOT_FAIL_UNREACHABLE:false,ANNOTS_SAVE_FAILED_MSG:'x',ANNOTS_SAVED_AGAIN_MSG:'y',
     annotStatus(){},clearAnnotStatus(){},scheduleAnnotRetry(){},setTimeout(){},annPane:{refresh(){}},
     fetch:async (_url: string,init?: {method?: string; body: string})=>{

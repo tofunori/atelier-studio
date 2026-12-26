@@ -3,7 +3,7 @@
 // un enregistrement d'annotation raté n'était jamais retenté.
 import {test, expect, type Frame, type Page} from '@playwright/test';
 import {spawnGalleryServer, freePort, stopGalleryServer as stop} from '../gallery_server.mts';
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
@@ -132,4 +132,106 @@ test('un refus durable du serveur suit le recul, pas la veille', async ({page}) 
   expect(posts).toBeLessThanOrEqual(3);
   expect(posts).toBeGreaterThanOrEqual(2);
   await page.unroute(url => url.pathname === '/pdfannot');
+});
+
+test('effacer une marque avant la confirmation de sa création ne la fait pas revenir à la réouverture', async ({page}) => {
+  const frame = await openInIframe(page);
+  const results = await frame.evaluate(async () => {
+    const send = window.fetch.bind(window);
+    let received: () => void, release: () => void;
+    const onDisk = new Promise<void>(done => { received = done; });
+    const wait = new Promise<void>(done => { release = done; });
+    window.fetch = async (input, init) => {
+      const answer = await send(input, init);
+      if (input === '/pdfannot' && init?.method === 'POST') {
+        window.fetch = send;
+        received();
+        await wait;
+      }
+      return answer;
+    };
+    const mark = {id: 'rapid-1', page: 1, kind: 'hl', color: 'rgba(255,213,74,.40)', note: '',
+      text: 'à retirer', rects: [[0.1, 0.3, 0.3, 0.012]]};
+    PDF_ANNOTS.push(mark);
+    const written = saveAnnots();
+    await onDisk;
+    const removed = removeAnnot(mark);
+    release!();
+    return Promise.all([written, removed]);
+  });
+  expect(results).toEqual([true, true]);
+  expect(storedIds()).not.toContain('rapid-1');
+  const reopened = await openInIframe(page);
+  expect(await reopened.evaluate(() => PDF_ANNOTS.map(a => a.id))).not.toContain('rapid-1');
+});
+
+test('à la fermeture la dernière note passe devant un envoi bloqué, qui ne peut plus la remplacer', async ({page}) => {
+  const frame = await openInIframe(page);
+  const noteOnDisk = () => {
+    const file = path.join(appDir, 'pdf_annots.json');
+    if (!existsSync(file)) return undefined;
+    const store = JSON.parse(readFileSync(file, 'utf8'));
+    return store[REL]?.find((a: {id: string}) => a.id === 'depart-1')?.note;
+  };
+  await frame.evaluate(async () => {
+    const send = window.fetch.bind(window);
+    let started: () => void;
+    const first = new Promise<void>(done => { started = done; });
+    const wait = new Promise<void>(done => { Object.assign(window, {unblock: done}); });
+    window.fetch = async (input, init) => {
+      if (input === '/pdfannot' && init?.method === 'POST' && !init.keepalive) {
+        window.fetch = send;
+        started();
+        await wait;
+      }
+      return send(input, init);
+    };
+    const mark = {id: 'depart-1', page: 1, kind: 'hl', color: 'rgba(255,213,74,.40)', note: 'ancienne',
+      text: 'passage', rects: [[0.1, 0.3, 0.3, 0.012]]};
+    PDF_ANNOTS.push(mark);
+    void saveAnnots();
+    await first;
+    mark.note = 'dernière';
+    void saveAnnots();
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false}));
+  });
+  try {
+    await expect.poll(noteOnDisk).toBe('dernière');
+  } finally {
+    await frame.evaluate(async () => {
+      (window as unknown as {unblock(): void}).unblock();
+      await ANNOT_SAVE;
+    });
+  }
+  expect(noteOnDisk()).toBe('dernière');
+});
+
+test('le retour du cache garde un seul envoi de reprise et la fermeture arrête les relances', async ({page}) => {
+  await page.clock.install();
+  const frame = await openInIframe(page);
+  await frame.evaluate(async () => {
+    const send = window.fetch.bind(window);
+    const posts: boolean[] = [];
+    Object.assign(window, {posts});
+    window.fetch = (input, init) => {
+      if (input !== '/pdfannot' || init?.method !== 'POST') return send(input, init);
+      posts.push(!!init.keepalive);
+      const ok = posts.length === 2 || init.keepalive;
+      return Promise.resolve(new Response(ok ? '{"ok":true}' : '{}', {status: ok ? 200 : 503}));
+    };
+    await saveAnnots();
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+  });
+  const posts = () => frame.evaluate(() => (window as unknown as {posts: boolean[]}).posts);
+  expect(await posts()).toEqual([false]);
+  await page.clock.fastForward(3000);
+  await expect.poll(posts).toEqual([false, false]);
+  await frame.evaluate(async () => {
+    await ANNOT_SAVE;
+    await saveAnnots();
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false}));
+  });
+  await page.clock.fastForward(31_000);
+  expect(await posts()).toEqual([false, false, false, true]);
 });
