@@ -126,7 +126,7 @@ function InputGroupInput({
     <Input
       data-slot="input-group-control"
       className={cn(
-        "tw:flex-1 tw:rounded-none tw:border-0 tw:bg-transparent tw:shadow-none tw:ring-0 tw:focus-visible:ring-0 tw:disabled:bg-transparent tw:aria-invalid:ring-0",
+        "tw:flex-1 tw:rounded-none tw:border-0 tw:bg-transparent tw:shadow-none tw:ring-0 tw:focus-visible:outline-none tw:focus-visible:ring-0 tw:disabled:bg-transparent tw:aria-invalid:ring-0",
         className
       )}
       {...props}
@@ -142,7 +142,7 @@ function InputGroupTextarea({
     <Textarea
       data-slot="input-group-control"
       className={cn(
-        "tw:flex-1 tw:resize-none tw:rounded-none tw:border-0 tw:bg-transparent tw:py-2 tw:shadow-none tw:ring-0 tw:focus-visible:ring-0 tw:disabled:bg-transparent tw:aria-invalid:ring-0",
+        "tw:flex-1 tw:resize-none tw:rounded-none tw:border-0 tw:bg-transparent tw:py-2 tw:shadow-none tw:ring-0 tw:focus-visible:outline-none tw:focus-visible:ring-0 tw:disabled:bg-transparent tw:aria-invalid:ring-0",
         className
       )}
       {...props}

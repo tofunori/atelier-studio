@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Checkbox, CheckboxIndicator } from "./checkbox";
 import { Field, FieldGroup, FieldLabel } from "./field";
 import { Input } from "./input";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "./input-group";
+import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupTextarea } from "./input-group";
 import { RadioGroup, RadioGroupItem } from "./radio-group";
 import { Switch } from "./switch";
 import { Textarea } from "./textarea";
@@ -41,6 +41,24 @@ function ControlsFixture() {
 }
 
 describe("shadcn form controls", () => {
+  // Le groupe et son champ dessinaient chacun leur contour : deux traits l'un
+  // dans l'autre (Galerie, Base de connaissances, Git ; Thierry, 2026-12-27).
+  it("draws the focus outline of a grouped field once, on the group", () => {
+    render(
+      <>
+        <InputGroup data-testid="line"><InputGroupInput aria-label="Search" /></InputGroup>
+        <InputGroup data-testid="area"><InputGroupTextarea aria-label="Message" /></InputGroup>
+      </>,
+    );
+    for (const field of screen.getAllByRole("textbox")) {
+      expect(field.className).toContain("tw:focus-visible:outline-none");
+      expect(field.className).not.toContain("tw:focus-visible:outline-solid");
+    }
+    for (const group of ["line", "area"]) {
+      expect(screen.getByTestId(group).className).toContain(":focus-visible]:outline-solid");
+    }
+  });
+
   it("exposes controlled switch and checkbox semantics", () => {
     render(<ControlsFixture />);
     const switchControl = screen.getByRole("switch", { name: "Notifications" });

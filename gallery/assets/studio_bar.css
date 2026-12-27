@@ -98,8 +98,10 @@
 
 /* les autres pièces : compteur, champ, liste déroulante */
 .doc-count{min-width:40px;text-align:center;font-size:var(--fs-body-s,12px);color:var(--doc-ink3);font-variant-numeric:tabular-nums}
-.doc-bar input.doc-field{box-sizing:border-box;height:28px;min-width:0;padding:0 8px 0 28px;border:0;border-radius:6px;outline-offset:0;
-  background:var(--chrome-fill) var(--doc-loupe) no-repeat 8px center/14px 14px;color:var(--doc-ink);font:400 var(--fs-body-s,12px)/28px var(--ui-font)}
+/* un champ où l'on écrit se marque d'un trait gris, jamais de l'accent (primitives.css) */
+.doc-bar input.doc-field{--focus-ring-color:color-mix(in srgb,var(--doc-ink3) 70%,transparent);--focus-ring-width:1px;--focus-ring-offset:-1px;
+  box-sizing:border-box;height:28px;min-width:0;padding:0 8px 0 28px;border:0;border-radius:6px;outline-offset:0;
+  background:var(--chrome-fill,color-mix(in srgb,var(--doc-ink) 8%,transparent)) var(--doc-loupe) no-repeat 8px center/14px 14px;color:var(--doc-ink);font:400 var(--fs-body-s,12px)/28px var(--ui-font)}
 .doc-bar input.doc-field::placeholder{color:var(--doc-ink3);opacity:1}
 .doc-bar input.doc-field:focus-visible{outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px)}
 .doc-bar select{appearance:none;-webkit-appearance:none;box-sizing:border-box;height:28px;margin:0;padding:0 24px 0 8px;border:0;border-radius:6px;
