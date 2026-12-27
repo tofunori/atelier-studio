@@ -385,7 +385,12 @@ export function attachReaderScroll(
       }
     } else if (hand) {
       anchor = pick();
-      if (!selecting && top > lastTop && lastGap - left(now) >= 1 && left(now) <= NEAR_END_PX) back();
+      if (!selecting && top > lastTop) {
+        // La molette a pu toucher la fin peinte avant l'arrivée d'un
+        // paragraphe. Dater aussi la distance du geste qui l'a parcourue.
+        const remaining = left(issuedAt);
+        if (lastGap - remaining >= 1 && remaining <= NEAR_END_PX) back();
+      }
       if (room && !live) kick();
     }
     lastTop = top;

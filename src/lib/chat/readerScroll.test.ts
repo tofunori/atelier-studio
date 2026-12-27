@@ -400,6 +400,24 @@ describe("la vue est à qui lit", () => {
     expect([following, away]).toEqual([false, true]);
   });
 
+  it("retrouve la fin atteinte à la molette quand le rendu retarde son événement", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    grow(1, 100);
+    images(60);
+    wheel(300);
+    const movement = new Event("scroll");
+    Object.defineProperty(movement, "timeStamp", { value: performance.now() });
+    top += 300;
+    expect(top).toBe(end());
+    grow(1, 41);
+    images(38);
+    thread.dispatchEvent(movement);
+    expect([following, away]).toEqual([true, false]);
+    images(80);
+    expect(top).toBe(end());
+  });
+
   it("une réponse qui rétrécit jusqu'à la vue ne la reprend pas", () => {
     open([1000, 1000]);
     scroll(-200);
