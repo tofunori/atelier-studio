@@ -135,11 +135,8 @@ extension RemoteChatModel {
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return false }
         guard supportsSteering else { error = "Cet assistant ne permet pas d’intervenir pendant sa réponse. Ajoutez le message à la suite."; return false }
         sending = true; error = nil; defer { sending = false }
-        if !files.isEmpty { historyFiles[thread.id, default: [:]][requestID] = files; scheduleSave() }
         do {
-            var fileIDs: [String] = []
-            for file in files { fileIDs.append(try await gateway.attachmentID(file)) }
-            guard gateway.hasAddress else { throw GalleryModel.GalleryError.invalidAddress }
+            let fileIDs = try await prepareTransmission(files, using: gateway, thread: thread.id, request: requestID)
             onWillTransmit?()
             let data = try await gateway.chatRequest(["send"], body: ["threadId":thread.id,"prompt":text,
                 "clientRequestId":requestID,"clientMessageId":requestID,"mode":"steer", "fileIds":fileIDs])

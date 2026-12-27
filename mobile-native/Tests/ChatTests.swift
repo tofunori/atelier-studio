@@ -327,6 +327,76 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(second.chat.attachments.isEmpty)
     }
 
+    @MainActor func testRestoredPDFSharesBytesAcrossDraftsHistoryAndQueueUntilEdited() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ChatResumeStore(directory: directory)
+        let pdf = GalleryArtifact(name: "paper.pdf", data: Data(repeating: 53, count: 2 * 1024 * 1024))
+        let duplicate = GalleryArtifact(name: "copy.pdf", data: pdf.data)
+        let pending = PreparedChatMessage(threadID: "a", text: "Question", files: [pdf], model: "", effort: "")
+        let history = ["a": ["m1": [pdf], "m2": [duplicate]], "b": ["m3": [pdf]]]
+        try await store.save(ChatResumeSnapshot(selected: nil, pendingAttachments: [pdf], attachments: ["a": [duplicate]],
+                                                historyFiles: history, prepared: [pending]))
+        let restored = try await store.load()
+        var session = try XCTUnwrap(restored)
+        let first = try XCTUnwrap(session.pendingAttachments?.first?.data)
+        let copies = [session.attachments["a"]?.first, session.historyFiles["a"]?["m1"]?.first,
+                      session.historyFiles["a"]?["m2"]?.first, session.historyFiles["b"]?["m3"]?.first,
+                      session.prepared?.first?.files.first]
+        for item in copies {
+            let bytes = try XCTUnwrap(item?.data)
+            XCTAssertEqual(bytes.count, first.count)
+            first.withUnsafeBytes { (original: UnsafeRawBufferPointer) in
+                bytes.withUnsafeBytes { (copy: UnsafeRawBufferPointer) in
+                    XCTAssertEqual(original.baseAddress, copy.baseAddress)
+                }
+            }
+        }
+        // Preserve the old content even if both versions have the same item ID
+        // and the same stored name on entry to save().
+        var edited = try XCTUnwrap(session.pendingAttachments?.first)
+        edited.data?[0] = 89
+        session.pendingAttachments = [edited]
+        try await store.save(session)
+        let after = try await store.load()
+        XCTAssertEqual(after?.pendingAttachments?.first?.data?.first, 89)
+        XCTAssertEqual(after?.historyFiles["a"]?["m1"]?.first?.data?.first, 53)
+        XCTAssertEqual(after?.prepared?.first?.files.first?.data?.first, 53)
+        try await store.save(ChatResumeSnapshot(selected: nil))
+        XCTAssertEqual(first, pdf.data)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(remaining.contains { $0.hasSuffix(".bin") })
+    }
+
+    @MainActor func testChatCleanupLeavesUnknownFilesDirectoriesAndLinksAlone() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let unrelated = folder.appendingPathComponent("other.bin")
+        try Data([1, 2]).write(to: unrelated)
+        let subfolder = folder.appendingPathComponent(String(repeating: "a", count: 64) + ".bin")
+        try fm.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        let alias = folder.appendingPathComponent(String(repeating: "b", count: 64) + ".bin")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: unrelated)
+        let store = ChatResumeStore(directory: folder)
+        try await store.save(ChatResumeSnapshot(selected: nil))
+        XCTAssertEqual(try Data(contentsOf: unrelated), Data([1, 2]))
+        XCTAssertTrue(fm.fileExists(atPath: subfolder.path))
+        XCTAssertTrue(fm.fileExists(atPath: alias.path))
+        for name in [alias.lastPathComponent, "../other.bin", String(repeating: "c", count: 64) + ".bin\n"] {
+            let file = GalleryArtifact(name: "paper.pdf", storedDataName: name)
+            let session = ChatResumeSnapshot(selected: nil, pendingAttachments: [file])
+            try JSONEncoder().encode(session).write(to: folder.appendingPathComponent("session.json"))
+            do {
+                _ = try await store.load()
+                XCTFail("An invalid or linked attachment must not be restored")
+            } catch let error as CocoaError {
+                XCTAssertEqual(error.code, .fileReadInvalidFileName)
+            }
+        }
+    }
+
     @MainActor func testUnassignedAttachmentPersistsAndFailedRestoreCannotOverwriteSession() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

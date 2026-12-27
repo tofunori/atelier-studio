@@ -209,6 +209,9 @@ import SwiftUI
     var galleryProjectID = ""
     var creationProjectID = ""
     var historyFiles: [String: [String: [GalleryArtifact]]] = [:]
+    // Show a pending upload on its optimistic row without archiving an
+    // unsent message. The original draft or queue owns it until transmission.
+    private var uploading: (thread: String, request: String, files: [GalleryArtifact])?
     var restorationAttempted = false
     func updateDraft(_ text: String) {
         guard let selected else { return }
@@ -344,7 +347,23 @@ import SwiftUI
     }
     func files(for row: Row) -> [GalleryArtifact] {
         guard let thread = selected?.id, let message = row.messageID else { return [] }
+        if let uploading, uploading.thread == thread, uploading.request == message,
+           row.id == "pending:\(message)" { return uploading.files }
         return historyFiles[thread]?[message] ?? []
+    }
+    func prepareTransmission(_ files: [GalleryArtifact], using gateway: GalleryModel, thread: String, request: String) async throws -> [String] {
+        if !files.isEmpty { uploading = (thread, request, files) }
+        defer { if !files.isEmpty { uploading = nil } }
+        var ids: [String] = []
+        for item in files { ids.append(try await gateway.attachmentID(item)) }
+        guard gateway.hasAddress else { throw GalleryModel.GalleryError.invalidAddress }
+        // From this point the gateway may receive the message even if the
+        // acknowledgement is lost. A failed retry must preserve that history.
+        if !files.isEmpty {
+            historyFiles[thread, default: [:]][request] = files
+            scheduleSave()
+        }
+        return ids
     }
     func editablePrompt(for row: Row) -> String {
         let files = files(for: row)
@@ -701,17 +720,13 @@ import SwiftUI
         let previous = sendAttempts[thread.id]
         let request = requestID ?? (previous?.fingerprint == fingerprint ? previous!.requestID : UUID().uuidString)
         sendAttempts[thread.id] = SendAttempt(requestID: request, fingerprint: fingerprint); scheduleSave()
-        if !files.isEmpty { historyFiles[thread.id, default: [:]][request] = files; scheduleSave() }
         rows.append(Row(id: "pending:\(request)", kind: "user", text: display, turn: request, messageID: request))
         running = true
         var body: [String: Any] = ["threadId": thread.id, "prompt": composedPrompt, "clientRequestId": request, "clientMessageId": request, "permissionMode": requestPermission.rawValue]
         if !model.isEmpty { body["model"] = model }
         if !effort.isEmpty { body["effort"] = effort }
         do {
-            var ids: [String] = []
-            for item in files { ids.append(try await gateway.attachmentID(item)) }
-            body["fileIds"] = ids
-            guard gateway.hasAddress else { throw GalleryModel.GalleryError.invalidAddress }
+            body["fileIds"] = try await prepareTransmission(files, using: gateway, thread: thread.id, request: request)
             onWillTransmit?()
             let data = try await gateway.chatRequest(["send"], body: body)
             let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
