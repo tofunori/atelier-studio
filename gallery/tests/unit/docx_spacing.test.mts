@@ -134,6 +134,37 @@ test("les notes et les en-têtes ne se mêlent pas au texte", () => {
   assert.deepEqual(Array.from(got), [0, 14, 0, 14, 6, 0, 6, 0]);
 });
 
+test("une cellule commencée sans espace automatique est reconnue même après une autre cellule", () => {
+  const list: DocxSpaced[] = [
+    {cell: [3, 1, 1], look: {before: -2, after: -4}},
+    {cell: [3, 1, 2], look: {before: 4, before_auto: true, after: 2}},
+    {cell: [3, 1, 1], look: {before: 6, before_auto: true, after: 1.5}},
+    {cell: [3, 1, 1], look: {before: 1, after: .75}},
+  ];
+  assert.deepEqual([...spacesOf(list, () => false)], [0, 0, 0, 2, 6, 1.5, 0, .75]);
+  assert.deepEqual([...spacesOf(list, k => k === 0, true)], [0, 0, 0, 2, 0, 1.5, 1, .75]);
+});
+
+test("un grand tableau à espacements fixes ne construit pas d’index par cellule", () => {
+  let entries = 0;
+  class Cells extends Map<number, number> {
+    override set(key: number, value: number) { entries++; return super.set(key, value); }
+  }
+  const module = {exports: {} as DocxSpacingApi};
+  vm.runInNewContext(source, {module, exports: module.exports, globalThis: {}, Map: Cells, Float64Array});
+  const rows = Array.from({length: 10_000}, (_, i): DocxSpaced => ({
+    cell: [1, i >> 2, i % 4], look: {before: 3, after: 4},
+  }));
+  const fixed = module.exports.spacesOf(rows, () => false);
+  assert.equal(entries, 0);
+  assert.deepEqual([...fixed.slice(-2)], [3, 4]);
+  // Un seul paragraphe automatique, même à la fin, suffit à changer le calcul.
+  rows.push({cell: [1, 0, 0], look: {before: 6, before_auto: true, after_auto: true}});
+  const auto = module.exports.spacesOf(rows, () => false);
+  assert.ok(entries > 0);
+  assert.deepEqual([...auto.slice(-2)], [6, 0]);
+});
+
 test("après une retouche, recompter autour d'elle donne les espaces de tout le document", () => {
   // Hasard reproductible (Park-Miller).
   let seed = 7;
