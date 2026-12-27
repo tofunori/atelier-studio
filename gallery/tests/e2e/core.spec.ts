@@ -374,9 +374,10 @@ test('galerie autonome : revenir à la grille interrompt aussi l’ouverture du 
     await page.getByRole('button', {name: 'Rechercher'}).click();
     await page.locator('[data-gallery-command="search"]').fill('article.pdf');
     const viewer = '**/.fig_thumbs/pdf_viewer.html?*';
-    const {promise, resolve} = Promise.withResolvers<void>();
+    let releaseViewer!: () => void;
+    const viewerReady = new Promise<void>(resolve => { releaseViewer = resolve; });
     await page.route(viewer, async route => {
-      await promise;
+      await viewerReady;
       await route.continue();
     });
     try {
@@ -390,7 +391,7 @@ test('galerie autonome : revenir à la grille interrompt aussi l’ouverture du 
       await expect(page.locator('#lb')).not.toHaveClass(/show/);
       await expect(frame).not.toHaveAttribute('src');
     } finally {
-      resolve();
+      releaseViewer();
       await page.unrouteAll({behavior: 'wait'});
     }
     await expect.poll(() => page.locator('#lbPdf').evaluate((el: HTMLIFrameElement) => el.contentWindow?.location.href)).toBe('about:blank');
