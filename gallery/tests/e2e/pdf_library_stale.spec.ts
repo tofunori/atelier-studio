@@ -55,7 +55,7 @@ test('corriger une note d’un autre article ne réécrit pas son instantané p�
   await page.evaluate('annPane.toggle()'); // const du script de page, hors des globals typés
   const pane = page.locator('#annPane');
   await pane.locator('.where').click();
-  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute ma bibliothèque'}).click();
   await pane.locator('.art', {hasText: 'autre'}).click();
   await expect(pane.locator('.memo', {hasText: 'note à corriger'})).toBeVisible();
 
@@ -85,7 +85,7 @@ test('une suppression ratée depuis la Bibliothèque remet la ligne et se signal
   await page.evaluate('annPane.toggle()'); // const du script de page, hors des globals typés
   const pane = page.locator('#annPane');
   await pane.locator('.where').click();
-  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute ma bibliothèque'}).click();
   await pane.locator('.art', {hasText: 'autre'}).click();
   await expect(pane.locator('.memo', {hasText: 'à garder'})).toBeVisible();
   await page.route(url => url.pathname === '/pdfannot', route =>

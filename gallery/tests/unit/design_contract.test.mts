@@ -95,7 +95,7 @@ const RADIUS_2PX: Record<string, string[]> = {
   ],
   "assets/pdf_reading.css": ["#reading .find-hit", "#reading mark.pdfhl"],
   // une feuille de 136 px : un coin de 6 px mordrait sur la page
-  "assets/pdf_pane.css": ["#annPane .th-p"],
+  "assets/pdf_pane.css": ["#annPane .th-p", "#annPane mark"],
   "assets/code_editor.css": [".CodeMirror-selectedtext", ".cm-clsel"],
   "assets/md_viewer.css": [".CodeMirror-selectedtext", ".cm-clsel"],
   // .txtedit : posé sur un libellé, à sa taille ; un coin de 6 px mordrait sur la première lettre

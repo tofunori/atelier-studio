@@ -139,6 +139,9 @@ describe("isTrustedAtelierMessage", () => {
     for (const ref of ["", "HL2", "hl2wd76h", "../HL2WD76H", "groupe/HL2WD76H", 42, undefined]) expect(from({ action: "open", ref })).toBe(false);
     expect(from({ action: "delete", ref: "HL2WD76H" })).toBe(false);
     expect(from({ action: "cite", ref: "HL2WD76H", path: "/a.tex" })).toBe(false);
+    expect(from({ action: "open", ref: "PDFA1234", annot: "1766840000000-3" })).toBe(true);
+    for (const annot of ["", 3, "a".repeat(5000)]) expect(from({ action: "open", ref: "PDFA1234", annot })).toBe(false);
+    expect(from({ action: "cite", ref: "PDFA1234", annot: "1766840000000-3" })).toBe(false);
   });
 
   it("accepte le « Coller » du panneau Word, sans rien de plus", () => {
@@ -175,6 +178,9 @@ describe("isTrustedAtelierMessage", () => {
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, line: "18" }), nonce)).toBe(false);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, path: "" }), nonce)).toBe(false);
     expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...ok, diff: true }), nonce)).toBe(false);
+    const pdf = { type: "atelier-open-file", nonce, path: "/Users/t/these/livre.pdf", annot: "1766840000000-3" };
+    expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", pdf), nonce)).toBe(true);
+    for (const annot of ["", 3, "a".repeat(5000)]) expect(isTrustedAtelierMessage(msg("http://127.0.0.1:19000", { ...pdf, annot }), nonce)).toBe(false);
   });
 
   it("accepte une sélection Quick Ask venue d'un éditeur", () => {

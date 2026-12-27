@@ -1,7 +1,8 @@
-// Copies de TP commentées comme dans Word (variante A, Thierry 2026-11-13) :
-// un PDF du projet garde ses commentaires dans une colonne de cartes signées
-// de l'utilisateur ; un commentaire écrit DANS le fichier (texte caché dans
-// /Contents) devient une carte une seule fois ; « Copie corrigée » écrit
+// Une seule liste pour un PDF du projet (Thierry 2026-12-27) : ses surlignages
+// et ses commentaires, chacun avec ses mots et sa page. Un commentaire ouvert
+// a les outils de relecture des copies de TP (2026-11-13), signés de
+// l'utilisateur ; un commentaire écrit DANS le fichier (texte caché dans
+// /Contents) y entre une seule fois ; « Copie corrigée » écrit
 // `<nom>_corrigé.pdf` à côté, l'original ne changeant pas.
 import {test, expect} from '@playwright/test';
 import {spawnGalleryServer, freePort, stopGalleryServer as stop} from '../gallery_server.mts';
@@ -31,7 +32,7 @@ function pdfWithHiddenComment(){
   return Buffer.from(body, 'latin1');
 }
 
-test('copie de TP : commentaire du fichier repris en carte, modifié, copie corrigée, supprimé sans revenir', async ({page}) => {
+test('copie de TP : commentaire du fichier repris dans la liste, modifié, copie corrigée, supprimé sans revenir', async ({page}) => {
   test.setTimeout(90_000);
   const root = mkdtempSync(path.join(tmpdir(), 'atelier-pdf-comments-'));
   let server;
@@ -46,25 +47,28 @@ test('copie de TP : commentaire du fichier repris en carte, modifié, copie corr
     const store = () => fetch(`http://127.0.0.1:${port}/pdfannot?rel=tp.pdf`).then(r => r.json()).then(j => j.annots || []);
     await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=tp.pdf`);
 
-    // le commentaire caché devient une carte numérotée, signée, avec son passage
-    const cards = page.locator('#annPane .pc-list .cc');
+    // le commentaire caché entre dans la liste, numéroté, avec son passage et sa page
+    const cards = page.locator('#annPane .list .it'), open = page.locator('#annPane .it.open');
     await expect(cards).toHaveCount(1, {timeout: 15_000});
-    await expect(cards.first().locator('.tx')).toHaveText('Unite manquante : 794 mm w.e.');
-    await expect(cards.first().locator('.nm')).toHaveText('Thierry');
-    await expect(cards.first().locator('.pc-n')).toHaveText('1');
+    await expect(cards.first().locator('.memo')).toHaveText('Unite manquante : 794 mm w.e.');
+    await expect(cards.first().locator('.q')).toContainText('Conductivite');
+    await expect(page.locator('#annPane .list .pg-t')).toHaveText('Page 1');
+    await expect(cards.first().locator('.memo')).toHaveAttribute('data-n', '1');
+    // il est de l'utilisateur : personne d'autre n'est nommé
+    await expect(cards.first().locator('.src')).toHaveCount(0);
     await expect.poll(async () => (await store()).length).toBe(1);
     // la page enregistre la carte, puis, par une seconde requête, qu'elle l'a reprise
     const seen = () => fetch(`http://127.0.0.1:${port}/pdfannot?rel=${encodeURIComponent('pdf-embedded:tp.pdf')}`).then(r => r.json());
     const cardId = (await store())[0].id;
     await expect.poll(async () => (await seen()).annots.map(a => a.id)).toEqual([cardId]);
 
-    // modifier comme dans Word : clic sur le texte, Entrée enregistre
-    await cards.first().click();
-    await expect(page.locator('#annPane .cc.on .qt')).toContainText('Conductivite');
-    await page.locator('#annPane .cc.on .tx.mine').click();
-    // focusCard place le curseur en fin de texte au cadre suivant : attendre qu'il l'ait fait,
+    // un premier clic l'ouvre, un clic sur ses mots les modifie, Entrée enregistre
+    await cards.first().locator('.memo').click();
+    await expect(open.locator('[data-act=resolve]')).toHaveText('Résoudre');
+    await open.locator('.memo.mine').click();
+    // le curseur se place en fin de texte au cadre suivant : attendre qu'il l'ait fait,
     // sinon fill sélectionne tout puis le curseur repart à la fin et le texte s'ajoute.
-    const editBox = page.locator('#annPane .cc.on textarea.c-edit');
+    const editBox = cards.first().locator('textarea.memo-edit');
     await expect(editBox).toBeFocused();
     await expect(editBox).toHaveValue('Unite manquante : 794 mm w.e.');
     await editBox.fill('Unité manquante : 794 mm w.e. par an.');
@@ -76,9 +80,11 @@ test('copie de TP : commentaire du fichier repris en carte, modifié, copie corr
     // rechargé : pas de doublon, le commentaire du fichier reste masqué
     await page.reload();
     await expect(cards).toHaveCount(1, {timeout: 15_000});
-    await expect(cards.first().locator('.tx')).toHaveText('Unité manquante : 794 mm w.e. par an.');
+    await expect(cards.first().locator('.memo')).toHaveText('Unité manquante : 794 mm w.e. par an.');
 
-    // copie corrigée à côté, original intact
+    // copie corrigée à côté, original intact ; le pied tient en une ligne
+    await expect(page.locator('#annPane .pc-msg')).toHaveText('1 commentaire ouvert');
+    expect((await page.locator('#annPane .pc-foot').boundingBox())!.height).toBe(36);
     await page.locator('#annPane [data-act=copy]').click();
     await expect(page.locator('#annPane .pc-msg')).toContainText('tp_corrigé.pdf', {timeout: 30_000});
     const copy = path.join(root, 'tp_corrigé.pdf');
@@ -93,22 +99,23 @@ test('copie de TP : commentaire du fichier repris en carte, modifié, copie corr
     await expect(page.locator('#annPane .pc-note')).toContainText('Copie corrigée');
     await expect(cards).toHaveCount(0);
 
-    // supprimé : la carte et son surlignage partent, et ne reviennent pas
+    // supprimé : la rangée et son surlignage partent, et ne reviennent pas
     await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=tp.pdf`);
     await expect(cards).toHaveCount(1, {timeout: 15_000});
     await cards.first().click();
-    await page.locator('#annPane .cc.on [data-act=delete]').click();
+    await open.locator('[data-act=delete]').click();
     await expect.poll(async () => (await store()).length).toBe(0);
     await page.reload();
     await expect.poll(() => page.evaluate(() => Boolean(window.__pdfComments))).toBe(true);
     await page.waitForTimeout(1500);
     await expect(page.locator('.pg[data-page="1"] .pdfhl')).toHaveCount(0);
     expect((await store()).length).toBe(0);
+    await expect(page.locator('#annPane .pc-foot')).toBeHidden();
   } finally { await stop(server); await removeTempRoot(root); }
 });
 
 // Projecteur (Thierry 2026-11-16) : le commentaire ouvert reste plein, dans la
-// colonne et sur la copie ; les autres cartes, passages et pastilles reculent ;
+// liste et sur la copie ; les autres rangées, passages et pastilles reculent ;
 // Échap rend tout.
 test('copie de TP : le commentaire ouvert ressort, les autres reculent, Échap rend tout', async ({page}) => {
   test.setTimeout(60_000);
@@ -122,7 +129,7 @@ test('copie de TP : le commentaire ouvert ressort, les autres reculent, Échap r
     server = spawnGalleryServer({root, port, watch: false});
     await expect.poll(async () => fetch(`http://127.0.0.1:${port}/ping`).then(r => r.ok).catch(() => false)).toBe(true);
     await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=tp.pdf`);
-    const cards = page.locator('#annPane .pc-list .cc');
+    const cards = page.locator('#annPane .list .it');
     await expect(cards).toHaveCount(1, {timeout: 15_000});
     // un second commentaire, plus bas sur la page
     await page.evaluate(() => {
@@ -131,14 +138,14 @@ test('copie de TP : le commentaire ouvert ressort, les autres reculent, Échap r
     });
     await page.evaluate('redrawAllAnnots(); annPane.refresh();');
     await expect(cards).toHaveCount(2);
-    const list = page.locator('#annPane .pc-list');
+    const list = page.locator('#annPane .list');
     await expect(list).not.toHaveClass(/\bspot\b/);
     const opacity = (sel: string) => page.locator(sel).first().evaluate(el => getComputedStyle(el).opacity);
 
     await cards.nth(1).click();
-    await expect(page.locator('#annPane .cc.on .tx')).toContainText('Deuxième');
+    await expect(page.locator('#annPane .it.open .memo')).toContainText('Deuxième');
     await expect(list).toHaveClass(/\bspot\b/);
-    await expect.poll(() => opacity('#annPane .pc-list .cc:not(.on)')).toBe('0.5');
+    await expect.poll(() => opacity('#annPane .list .it:not(.open)')).toBe('0.5');
     await expect.poll(() => opacity('.pg .atelier-note-pin[data-aid="9-spot"]')).toBe('1');
     await expect.poll(() => opacity('.pg .atelier-note-pin:not([data-aid="9-spot"])')).toBe('0.4');
     await expect.poll(() => opacity('.pg .pdfhl')).toBe('0.4');
@@ -147,10 +154,10 @@ test('copie de TP : le commentaire ouvert ressort, les autres reculent, Échap r
 
     // Échap : plus rien d'ouvert, tout revient
     await page.locator('body').press('Escape');
-    await expect(page.locator('#annPane .cc.on')).toHaveCount(0);
+    await expect(page.locator('#annPane .it.open')).toHaveCount(0);
     await expect(list).not.toHaveClass(/\bspot\b/);
     await expect.poll(() => opacity('.pg .pdfhl')).toBe('1');
-    await expect.poll(() => opacity('#annPane .pc-list .cc')).toBe('1');
+    await expect.poll(() => opacity('#annPane .list .it')).toBe('1');
 
     // colonne fermée : la copie revient entière même avec un commentaire ouvert
     await cards.nth(0).click();

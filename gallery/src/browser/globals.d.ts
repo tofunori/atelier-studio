@@ -24,6 +24,7 @@ declare global {
   var AtelierDocxCaptions: import('./docx_captions').DocxCaptionsApi;
   var AtelierDocxPage: import('./docx_page').DocxPageApi;
   var AtelierDocxToc: import('./docx_toc').DocxTocApi;
+  var AtelierPdfAnnotSearch: import('./pdf_annot_search').AtelierPdfAnnotSearchApi;
   var AtelierPdfColumn: import('./pdf_column').AtelierPdfColumnApi;
   var AtelierPdfFigures: import('./pdf_figures').AtelierPdfFiguresApi;
   var AtelierPdfFind: import('./pdf_find').AtelierPdfFindApi;
@@ -174,8 +175,23 @@ declare global {
     __texNoteMarks?: (page: number) => Array<{id: string; rects: number[][]; color: string; agent: boolean; title: string; __number: number; open(): void}>;
     /** Onglet PDF d'un studio LaTeX : la colonne Annotations commune. */
     __texNotes?: {render(pane: HTMLElement, list: HTMLElement, count: HTMLElement): void};
-    /** PDF du projet (copies de TP) : la colonne de commentaires façon Word. */
-    __pdfComments?: {render(pane: HTMLElement, list: HTMLElement, count: HTMLElement): void; open(a: any): boolean; adopt(a: any): void};
+    /** PDF du projet (copies de TP) : la relecture, dans la liste commune. */
+    __pdfComments?: {
+      /** Le numéro de chaque commentaire ouvert, par id : celui de la copie corrigée. */
+      numbers(): Map<string, number>;
+      /** Ce que la relecture ajoute à la rangée d'un commentaire ; rien pour une marque sans mots. */
+      part(a: any): {done: boolean; open: boolean; source: {text: string}[]; talk: {id: string; who: string; text: string; mine: boolean}[]; tools?: HTMLElement} | null;
+      /** L'id du commentaire ouvert, ou rien. */
+      opened(): string;
+      /** Ouvre un commentaire dans sa rangée ; `false` : sa fiche s'en charge. */
+      open(a: any): boolean;
+      /** Signe une annotation du nom de l'utilisateur. */
+      adopt(a: any): void;
+      amend(id: string, message: string, text: string): void;
+      ask(a: any): void;
+      /** Après un rendu de la liste : le pied, et le projecteur. */
+      settle(inDoc: boolean): void;
+    };
     /** Reprend en cartes les commentaires écrits dans le fichier et les masque au rendu. */
     __pdfCurrentPage?: () => number;
     __pdfEmbedded?: (pdf: any) => Promise<void>;

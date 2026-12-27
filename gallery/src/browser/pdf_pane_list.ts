@@ -33,8 +33,11 @@ function createAtelierPdfPaneListApi(){
       },
     };
   }
-  /** « 8 », ou « 3 sur 8 » quand le filtre en cache. */
-  const countText = (shown: number, all: number) => shown === all ? String(all) : shown + " sur " + all;
+  const count = (n: number) => n.toLocaleString("fr-CA");
+  /** « 8 », ou « 3 sur 8 » quand le filtre ou la recherche en cache ; sur
+   *  plusieurs documents, « 6 dans 3 documents ». */
+  const countText = (shown: number, all: number, documents?: number) => documents ? count(shown) + " dans " + count(documents) + (documents > 1 ? " documents" : " document")
+    : shown === all ? count(all) : count(shown) + " sur " + count(all);
 
   /** Tracés de 24 (lucide), un par geste. */
   const ICONS = {
@@ -49,11 +52,17 @@ function createAtelierPdfPaneListApi(){
   const icon = (path: string) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + "</svg>";
   type Act = {label: string; icon: string; run(): unknown; danger?: boolean};
   type Words = {text: string; title?: string; edit?(): void};
+  /** Un message du fil ; `field` : sa saisie en cours, à sa place. */
+  type Message = Words & {who: string; field?: Element};
   type Item = {
     id: string;
     /** Sa teinte : une classe `note-c-…`, ou la couleur d'un tampon. */
     tint: string;
     active?: boolean;
+    /** Le numéro de sa pastille, dans la marge de la page. */
+    number?: number;
+    /** Réglé : une ligne suffit. */
+    done?: string;
     /** Un tampon : sa pastille et son nom. */
     stamp?: {dot: Element; label: string};
     /** Le passage, et s'il est de la main du lecteur plutôt que de l'article. */
@@ -61,12 +70,14 @@ function createAtelierPdfPaneListApi(){
     image?: string;
     /** Ce qu'on en a écrit. */
     notes: readonly Words[];
-    /** Le fil sous la note d'un agent. */
-    talk?: readonly {who: string; text: string}[];
+    /** Le fil sous la note. */
+    talk?: readonly Message[];
     /** D'où ça vient, en atténué : Claude, Zotero, page, codes. */
     source: readonly {text: string; title?: string; cls?: string}[];
     /** La saisie en cours, à la place de ce qu'elle remplace. */
     field?: Element;
+    /** Les outils d'un commentaire ouvert. */
+    tools?: Element;
     acts: readonly Act[];
     open(): void;
   };
@@ -81,22 +92,34 @@ function createAtelierPdfPaneListApi(){
     row.dataset.aid = item.id; row.tabIndex = -1; row.setAttribute("role", "listitem");
     if (item.active) row.setAttribute("aria-current", "true");
     if (item.tint.startsWith("note-c-")) row.classList.add(item.tint); else row.style.setProperty("--tint", item.tint);
-    if (item.stamp) { const tag = el("stamp-tag"); tag.append(item.stamp.dot, item.stamp.label); row.append(tag); }
-    if (item.image) { const box = el("thumb"), image = document.createElement("img"); image.src = item.image; image.alt = ""; box.append(image); row.append(box); }
-    if (item.quote) row.append(el("q" + (item.own ? " own" : ""), item.own ? item.quote : typeset(item.quote)));
-    for (const note of item.notes) {
-      const line = el("memo", note.text);
-      if (note.title) line.title = note.title;
-      if (note.edit) { line.classList.add("mine"); line.onclick = event => { event.stopPropagation(); note.edit!(); }; }
-      row.append(line);
+    /** Des mots qu'un clic modifie sur place. */
+    const writable = (line: HTMLElement, words: Words) => {
+      if (words.title) line.title = words.title;
+      if (words.edit) { line.classList.add("mine"); line.onclick = event => { event.stopPropagation(); words.edit!(); }; }
+      return line;
+    };
+    if (item.done !== undefined) { row.classList.add("done"); row.append(el("dn", item.done)); }
+    else {
+      if (item.stamp) { const tag = el("stamp-tag"); tag.append(item.stamp.dot, item.stamp.label); row.append(tag); }
+      if (item.image) { const box = el("thumb"), image = document.createElement("img"); image.src = item.image; image.alt = ""; box.append(image); row.append(box); }
+      if (item.quote) row.append(el("q" + (item.own ? " own" : ""), item.own ? item.quote : typeset(item.quote)));
+      for (const note of item.notes) row.append(writable(el("memo", note.text), note));
+      // le numéro se dessine : le texte de la rangée reste celui de la note
+      if (item.number) { const said = row.querySelector<HTMLElement>(".memo,.q.own"); if (said) said.dataset.n = String(item.number); }
+      for (const message of item.talk || []) {
+        if (message.field) { row.append(message.field); continue; }
+        const line = el("say");
+        line.append(el("who", message.who, "span"), " " + message.text);
+        row.append(writable(line, message));
+      }
     }
-    for (const message of item.talk || []) { const line = el("say"); line.append(el("who", message.who, "span"), " " + message.text); row.append(line); }
     if (item.field) row.append(item.field);
-    if (item.source.length) {
+    if (item.source.length && item.done === undefined) {
       const line = el("src");
       item.source.forEach((part, index) => { const word = el(part.cls || "", part.text, "span"); if (part.title) word.title = part.title; line.append(index ? " · " : "", word); });
       row.append(line);
     }
+    if (item.tools) { row.classList.add("open"); row.append(item.tools); }
     const acts = el("acts");
     for (const act of item.acts) {
       const button = document.createElement("button");
@@ -105,7 +128,7 @@ function createAtelierPdfPaneListApi(){
       acts.append(button);
     }
     if (item.acts.length) row.append(acts);
-    row.onclick = () => item.open();
+    row.onclick = event => { if (!item.tools?.contains(event.target as Node)) item.open(); };
     row.oncontextmenu = event => {
       if ((event.target as Element).closest("textarea") || !item.acts.length) return;
       event.preventDefault();
