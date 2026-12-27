@@ -56,4 +56,3 @@ describe("chat recouvert par l’atelier", () => {
     }
   });
 });
-

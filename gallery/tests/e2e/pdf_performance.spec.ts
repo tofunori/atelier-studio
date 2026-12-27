@@ -315,7 +315,8 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.clock.install();
-  await page.addInitScript(() => {
+  const source = "Page 1 marker1 needle1";
+  await page.addInitScript(source => {
     const channels = new Set<BroadcastChannel>();
     let reads = 0;
     window.readerActivity = () => ({reads, channels: channels.size});
@@ -324,17 +325,23 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
       if (typeof input === "string" && /^\/(statfile|pdfannot-stamp)\?/.test(input)) reads++;
       if (typeof input === "string" && input.startsWith("/pdfannot?rel=tex-comments")) {
         return Promise.resolve(Response.json({annots: [{
-          id: "manuscrit", text: "Extrait", comment: "Marge", from: {line: 0, ch: 0}, to: {line: 0, ch: 7},
+          id: "manuscrit", text: "needle1", comment: "Marge", from: {line: 0, ch: 15}, to: {line: 0, ch: 22},
         }]}));
       }
-      if (input === "/synctex") return Promise.resolve(Response.json({}));
+      if (typeof input === "string" && input.startsWith("/pdfannot?rel=long.pdf")) {
+        return Promise.resolve(Response.json({annots: [{
+          id: "papier", page: 1, kind: "comment", text: "marker1", note: "Lu", rects: [[.08, .062, .18, .02]],
+        }]}));
+      }
+      if (typeof input === "string" && input.startsWith("/code?path=main.tex")) return Promise.resolve(Response.json({text: source}));
+      if (input === "/synctex") return Promise.resolve(Response.json({page: 1, y: 60}));
       return send(input, init);
     };
     window.BroadcastChannel = class extends BroadcastChannel {
       constructor(name: string) { super(name); if (name.startsWith("latexstudio:")) channels.add(this); }
       close() { channels.delete(this); super.close(); }
     };
-  });
+  }, source);
   await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&tex=main.tex&texpdf=long.pdf`);
   await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
   const activity = () => page.evaluate(() => window.readerActivity());
@@ -347,7 +354,22 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
   });
   await page.clock.fastForward(2000);
   await expect(row).toHaveCount(1);
-  expect(await notes()).toBe(1);
+  expect(await notes()).toBe(2);
+  // La note PDF a été retrouvée dans le texte, et la note du texte sur la
+  // page. Surveiller les objets de ces deux recherches sans les retenir.
+  expect(await page.evaluate(() => window.__noteLines.get("papier"))).toBe(1);
+  await page.evaluate(source => {
+    const index = window.AtelierAnnotationUI.foldSource(source).map;
+    const rects = window.__texNoteMarks(1)[0].rects;
+    window.__pdfStats.references = {index: new WeakRef(index), rects: new WeakRef(rects)};
+  }, source);
+  const retained = async () => {
+    await page.requestGC();
+    return page.evaluate(() => {
+      const {index, rects} = window.__pdfStats.references;
+      return {index: !!index.deref(), rects: !!rects.deref()};
+    });
+  };
   const before = await activity();
   expect(before.channels).toBe(2);
   await page.evaluate(() => {
@@ -358,7 +380,8 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
   const resumed = await activity();
   expect(resumed.channels).toBe(2);
   expect(resumed.reads).toBeGreaterThan(before.reads);
-  expect(await notes()).toBe(1);
+  expect(await notes()).toBe(2);
+  expect(await retained()).toEqual({index: true, rects: true});
   await expect(row).toHaveCount(1);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: false})));
   const closed = await activity();
@@ -367,6 +390,7 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
   expect(await notes()).toBe(0);
   await expect(row).toHaveCount(0);
   await expect(page.locator(".tex-notes-foot")).toHaveCount(0);
+  await expect.poll(retained).toEqual({index: false, rects: false});
   expect(errors).toEqual([]);
 });
 
