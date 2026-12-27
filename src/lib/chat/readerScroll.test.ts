@@ -297,6 +297,100 @@ describe("la vue est à qui lit", () => {
 });
 
 describe("un autre mouvement tient la vue", () => {
+  it.each(["pointerup", "pointercancel", "blur"])("une pression maintenue ne demande aucune image avant %s", (event) => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 36);
+    images(125);
+    expect(top).toBe(1600);
+    expect(vi.getTimerCount()).toBe(0);
+    const raf = vi.spyOn(window, "requestAnimationFrame");
+    try {
+      (event === "blur" ? window : document).dispatchEvent(new Event(event));
+      images(10);
+      expect(raf).not.toHaveBeenCalled();
+      expect(top).toBe(1600);
+      images(40);
+      expect(top).toBe(end());
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { raf.mockRestore(); }
+  });
+
+  it("ne scrute pas la fin du mouvement d'envoi quand elle sera annoncée", () => {
+    open([1000, 1000], true);
+    const finished = reader.takeOver(() => {});
+    grow(1, 40);
+    images(50);
+    expect(vi.getTimerCount()).toBe(0);
+    finished();
+    images(40);
+    expect(top).toBe(end());
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("une notification tardive après fermeture ne relance pas le fil", () => {
+    open([1000, 1000], true);
+    const finished = reader.takeOver(() => {});
+    grow(1, 55);
+    reader.stop();
+    finished();
+    expect(vi.getTimerCount()).toBe(0);
+    images(50);
+    expect(top).toBe(1600);
+  });
+
+  it("la fermeture annule aussi le réveil différé après le geste", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 55);
+    images(3);
+    document.dispatchEvent(new Event("pointerup"));
+    expect(vi.getTimerCount()).toBe(1);
+    reader.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    images(40);
+    expect(top).toBe(1600);
+  });
+
+  it("un événement de défilement au dernier pixel ne lance aucune image", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("scroll"));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("un second appui suspend le réveil même si le texte continue de grandir", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 50);
+    document.dispatchEvent(new Event("pointerup"));
+    images(6);
+    thread.dispatchEvent(new Event("pointerdown"));
+    for (let i = 0; i < 80; i++) {
+      grow(1, 2);
+      reader.layout();
+      images(1);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expect(top).toBe(1600);
+    document.dispatchEvent(new Event("pointerup"));
+    images(80);
+    expect(top).toBe(end());
+  });
+
+  it("remonter pendant le délai annule le retour au bas de la réponse", () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    grow(1, 60);
+    document.dispatchEvent(new Event("pointerup"));
+    images(2);
+    scroll(-150);
+    grow(1, 200);
+    images(50);
+    expect(following).toBe(false);
+    expect(top).toBe(1450);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("le suivi attend qu'il ait fini", () => {
     open([1000, 1000], true);
     const giveBack = reader.takeOver(() => {});
