@@ -213,6 +213,7 @@ function TimelineActivity({ hidden, collapsed, children }: { hidden: boolean; co
 }
 
 export function ChatTimeline(p: {
+  paneHidden: boolean;
   collapsed: boolean;
   thread: TimelineThread;
   rev: TimelineReview;
@@ -240,7 +241,7 @@ export function ChatTimeline(p: {
   // Une rangée virtualisée peut reprendre sa frappe dans la même liste.
   // Quitter le fil abandonne ses relais, même si on y revient aussitôt.
   const streamHandoffs = useMemo(() => new Map<string, number>(), [threadId]);
-  const paneHidden = React.useContext(ChatPaneHidden);
+  const { paneHidden } = p;
   // Bornes du DERNIER tour terminé : c'est le seul qui porte une carte
   // « fichiers modifiés », donc le seul dont les lignes `edit` inline
   // feraient doublon avec elle. Un tour en échec compte s'il a des fichiers à

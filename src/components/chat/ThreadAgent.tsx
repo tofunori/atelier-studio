@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { useThreadEvents } from "../../hooks/useThreadEvents";
+import { useAgentTranscript, useThreadEvents } from "../../hooks/useThreadEvents";
 import type { ThreadEventStore } from "../../lib/threadEventStore";
 import { AgentDetailPanel, agentsFromActions, agentWithTranscriptState, isAgentActivityAction, type AgentDisplay } from "./AgentActivity";
 
@@ -13,7 +13,7 @@ export default function ThreadAgent({ store, agent, parentThreadId, parentWorkin
   onClose: () => void;
 }) {
   const parent = useThreadEvents(store, visible ? parentThreadId : null);
-  const events = useThreadEvents(store, visible ? agent.threadId : null);
+  const events = useAgentTranscript(store, visible ? agent.threadId : null, visible);
   const current = useMemo(() => {
     const refreshed = agentsFromActions(parent.filter(isAgentActivityAction));
     return agentWithTranscriptState(refreshed.find(a => a.threadId === agent.threadId) ?? agent, events);

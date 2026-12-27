@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { ThreadEventStoreContext, useAgentTranscript } from "../../hooks/useThreadEvents";
+import { ChatPaneHidden } from "./useStreamVisibility";
 import type { AgentEvent } from "../../lib/ws";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import type { TranscriptView } from "../../lib/settings";
@@ -89,7 +91,7 @@ function stateOutcome(status: AgentDisplay["status"]) {
   return status === "working" ? "running" : status === "done" ? "done" : status === "failed" ? "failed" : "none";
 }
 
-function SubagentProse({ text, streaming = false, error = false }: { text: string; streaming?: boolean; error?: boolean }) {
+const SubagentProse = memo(function SubagentProse({ text, streaming = false, error = false }: { text: string; streaming?: boolean; error?: boolean }) {
   const mdPlugins = useMdPlugins();
   return (
     <div className={`subagent-prose msg typeset typeset-chat${error ? " is-error" : ""}`}>
@@ -98,7 +100,7 @@ function SubagentProse({ text, streaming = false, error = false }: { text: strin
         components={streaming ? MD_COMPONENTS_STREAMING : MD_COMPONENTS} />
     </div>
   );
-}
+});
 
 function SubagentViewHeader({ agent, title, threadTitle, onClose }: {
   agent: AgentDisplay; title: string; threadTitle: string; onClose: () => void;
@@ -123,7 +125,7 @@ function SubagentViewHeader({ agent, title, threadTitle, onClose }: {
 /** Un sous-agent lu à la place du chat : sa mission, puis son travail en
  * direct sur la grille du fil, jusqu'à son rapport. Le fil d'Ariane, la
  * flèche ou Échap ramènent au chat, resté monté dessous à sa position. */
-export function SubagentView({ agent, events, threadTitle, onClose, renderToolLine, plugins, view, threadId }: {
+export function SubagentView({ agent, events: initial, threadTitle, onClose, renderToolLine, plugins, view, threadId }: {
   agent: AgentDisplay;
   events: AgentEvent[];
   threadTitle: string;
@@ -133,7 +135,10 @@ export function SubagentView({ agent, events, threadTitle, onClose, renderToolLi
   view?: TranscriptView;
   threadId?: string | null;
 }) {
-  const blocks = transcriptBlocks(events);
+  const store = useContext(ThreadEventStoreContext);
+  const visible = !useContext(ChatPaneHidden);
+  const events = useAgentTranscript(store, agent.threadId, visible, initial);
+  const blocks = useMemo(() => transcriptBlocks(events), [events]);
   const title = agentTitle(agent);
   const { working, prompt, fallback, live, empty } = viewParts(agent, events, blocks);
   const lastBlock = blocks[blocks.length - 1];

@@ -11,6 +11,7 @@ import type { TranscriptView } from "../lib/settings";
 import { createThreadEventStore } from "../lib/threadEventStore";
 import { createStreamCoalescer, STREAM_COALESCE_KINDS } from "../lib/streamCoalesce";
 import { reduceHarnessEvents } from "../lib/harnessEvents";
+import { applyAgentTranscript } from "../lib/historyReceiver";
 
 type Voile = "atelier" | "plein" | null;
 export type FilPilote = {
@@ -18,6 +19,8 @@ export type FilPilote = {
   ouvrir(id: string, events: AgentEvent[], depuis?: number | null): void;
   /** Un événement du serveur, par le même chemin que dans App. */
   recevoir(...events: AgentEvent[]): void;
+  /** Remplace le transcript d'un sous-agent comme une réponse agentHistory. */
+  agent(id: string, revision: string, events: AgentEvent[]): void;
   /** Démarre (`Date.now()`) ou arrête (`null`) le chrono du tour. */
   enCours(depuis: number | null): void;
   /** Panneau replié (aucune mesure) ou galerie plein écran par-dessus. */
@@ -63,7 +66,11 @@ export function ChatLiveBench() {
   useEffect(() => {
     if (window.location.hash.includes("-light")) document.documentElement.setAttribute("data-theme", "light");
     let actif: string | null = null;
+    const revisions = new Map<string, string>();
     window.__fil = {
+      agent(agentThreadId, revision, events) {
+        applyAgentTranscript({ agentThreadId, revision, events }, revisions, store);
+      },
       ouvrir(id, events, since = null) {
         actif = id;
         store.update((prev) => ({ ...prev, [id]: events }));

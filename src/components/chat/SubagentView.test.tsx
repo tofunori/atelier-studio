@@ -2,7 +2,11 @@
 // Thierry) : mission, transcript chronologique, retour au chat par la flèche,
 // le fil d'Ariane ou Échap.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { ThreadEventStoreContext } from "../../hooks/useThreadEvents";
+import { createThreadEventStore } from "../../lib/threadEventStore";
+import { applyAgentTranscript } from "../../lib/historyReceiver";
+import { ChatPaneHidden } from "./useStreamVisibility";
 import { renderUi, resetTestState } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
 import { SubagentView } from "./SubagentView";
@@ -35,6 +39,66 @@ beforeEach(() => { resetTestState(); setLanguage("fr"); });
 afterEach(cleanup);
 
 describe("SubagentView", () => {
+  it("lit la dernière révision du sous-agent sans réveiller le fil parent", () => {
+    const store = createThreadEventStore();
+    const revisions = new Map<string, string>();
+    const recevoir = (revision: string, text: string) => applyAgentTranscript({
+      agentThreadId: agent.threadId, revision, events: [{ kind: "delta", text }],
+    }, revisions, store);
+    recevoir("1", "Première figure");
+    const parent = vi.fn();
+    const unsubscribe = store.subscribe(agent.threadId, parent);
+    const rendu = renderUi(
+      <ThreadEventStoreContext.Provider value={store}>
+        <SubagentView agent={agent} events={store.getThread(agent.threadId)} threadTitle="Fil parent"
+          renderToolLine={() => null} onClose={() => {}} />
+      </ThreadEventStoreContext.Provider>,
+    );
+    const vue = screen.getByTestId("agent-transcript");
+    expect(vue).toHaveTextContent("Première figure");
+    act(() => recevoir("2", "Première figure et deuxième figure"));
+    expect(vue).toHaveTextContent("Première figure et deuxième figure");
+    expect(parent).not.toHaveBeenCalled();
+    act(() => recevoir("3", "Figure corrigée"));
+    expect(vue).toHaveTextContent("Figure corrigée");
+    expect(vue).not.toHaveTextContent("deuxième");
+    rendu.unmount();
+    unsubscribe();
+  });
+
+  it("arrête l'écoute à couvert ou au démontage et relit le dernier fragment au retour", () => {
+    const store = createThreadEventStore({ [agent.threadId]: [{ kind: "streaming", text: "Extrait" }] });
+    const subscribe = store.subscribeLive;
+    const actifs = new Set<() => void>();
+    vi.spyOn(store, "subscribeLive").mockImplementation((id, notify) => {
+      const fin = subscribe(id, notify);
+      // Le libellé sans fil appelle aussi ce point d'entrée avec null,
+      // sans inscrire d'écouteur dans le magasin.
+      if (id == null) return fin;
+      expect(id).toBe(agent.threadId);
+      actifs.add(notify);
+      return () => { actifs.delete(notify); fin(); };
+    });
+    const lecture = (masque: boolean) => (
+      <ThreadEventStoreContext.Provider value={store}>
+        <ChatPaneHidden.Provider value={masque}>
+          <SubagentView agent={agent} events={[]} threadTitle="Fil parent"
+            renderToolLine={() => null} onClose={() => {}} />
+        </ChatPaneHidden.Provider>
+      </ThreadEventStoreContext.Provider>
+    );
+    const rendu = renderUi(lecture(false));
+    expect(actifs.size).toBe(1);
+    rendu.rerender(lecture(true));
+    expect(actifs.size).toBe(0);
+    act(() => store.update({ [agent.threadId]: [{ kind: "streaming", text: "Extrait complet" }] }));
+    rendu.rerender(lecture(false));
+    expect(screen.getByTestId("agent-transcript")).toHaveTextContent("Extrait complet");
+    expect(actifs.size).toBe(1);
+    rendu.unmount();
+    expect(actifs.size).toBe(0);
+  });
+
   it("montre la mission et le fil d'Ariane du fil au sous-agent", () => {
     view();
     expect(screen.getByText(agent.prompt!)).toBeInTheDocument();

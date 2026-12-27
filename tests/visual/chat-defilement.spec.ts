@@ -70,6 +70,37 @@ for (const mode of ["atelier", "plein"] as const) {
   });
 }
 
+test("chat masqué : lire un sous-agent suspend le rendu du fil parent seulement", async ({ page }) => {
+  await commencer(page);
+  await page.evaluate(() => window.__fil!.recevoir({
+    kind: "tool_update", id: "delegation", name: "agent:spawnAgent", ts: Date.now(),
+    output: "", status: "inProgress", source: "codex",
+    agentActivity: {
+      tool: "spawnAgent", receiverThreadIds: ["lecteur"], description: "Vérification",
+      agentsStates: { lecteur: { status: "running" } }, prompt: "Lire les légendes des figures.",
+    },
+  }));
+  await ecrire(page, { mots: 12, paquet: 12 });
+  const reponse = messages(page).locator(".is-streaming");
+  await expect(reponse).toContainText("Paragraphe-1");
+  await page.locator(".chat-subagents-trigger").click();
+  await page.locator(".agents-menu-item").click();
+  const agent = page.getByTestId("subagent-view");
+  await expect(agent).toBeVisible();
+  await expect(agent).toContainText("Lire les légendes");
+  await page.evaluate(() => window.__fil!.agent("lecteur", "1", [{ kind: "delta", text: "Figure une" }]));
+  await expect(agent).toContainText("Figure une");
+  const passage = await reponse.textContent();
+  await ecrire(page, { mots: 360, paquet: 30, cadence: 35 });
+  await page.evaluate(() => window.__fil!.agent("lecteur", "2", [{ kind: "delta", text: "Figure une et figure deux" }]));
+  await expect(agent).toContainText("Figure une et figure deux");
+  expect(await reponse.textContent()).toBe(passage);
+  await page.keyboard.press("Escape");
+  await expect(agent).toBeHidden();
+  await expect(reponse).toContainText("Paragraphe-7");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});
+
 test("chat masqué : le lecteur retrouve son paragraphe même si la réponse se termine à couvert", async ({ page }) => {
   await commencer(page, { tours: 100 });
   await ecrire(page, { mots: 61, paquet: 20 });

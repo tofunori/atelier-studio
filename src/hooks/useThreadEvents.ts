@@ -10,6 +10,21 @@ export function useThreadEvents(store: ThreadEventStore, threadId: string | null
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 const noSubscription = () => () => {};
+const EMPTY_TRANSCRIPT: AgentEvent[] = [];
+
+/** Le panneau d'un sous-agent lit aussi les corrections du dernier texte,
+ * à taille de liste constante. Seul le lecteur ouvert suit ces révisions.
+ * Le parent reste abonné aux changements de structure de ses enfants. */
+export function useAgentTranscript(
+  store: ThreadEventStore | null, threadId: string | null, visible: boolean, fallback = EMPTY_TRANSCRIPT,
+) {
+  const subscribe = useCallback((notify: () => void) =>
+    store && visible ? store.subscribeLive(threadId, notify) : noSubscription(),
+  [store, threadId, visible]);
+  const snapshot = useCallback(() => store?.getThread(threadId) ?? fallback, [store, threadId, fallback]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
 /** The home feed reads all conversations only while it is actually displayed. */
 export function useHomeThreadEvents(store: ThreadEventStore, visible: boolean) {
   const snapshot = visible ? store.getCommittedSnapshot : store.getEmptySnapshot;

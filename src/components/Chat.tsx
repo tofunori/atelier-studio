@@ -922,7 +922,9 @@ export default function Chat(p: {
   // le travail reste tel quel, sans même l'en-tête du pli, qui pousserait le
   // texte lu. Décidé pendant le rendu : rien n'est démonté puis remonté.
   const lastFold = turnViewModels[turnViewModels.length - 1]?.fold?.key ?? null;
-  const paneHidden = React.useContext(ChatPaneHidden);
+  // La vue du sous-agent recouvre le fil parent, mais doit continuer
+  // à afficher ses propres résultats pendant la suspension de celui-ci.
+  const paneHidden = React.useContext(ChatPaneHidden) || viewedAgent != null;
   const [settled, setSettled] = useState({
     threadId: p.threadId, fold: lastFold, covered: paneHidden ? [] as string[] : null,
   });
@@ -1073,6 +1075,7 @@ export default function Chat(p: {
         </nav>
       ) : null}
       <ChatTimeline
+        paneHidden={paneHidden}
         collapsed={p.layout === "atelier"}
         thread={{
           threadId: p.threadId,
