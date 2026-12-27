@@ -813,6 +813,63 @@ describe("lissage hors de la vue", () => {
   });
 });
 
+it("seul le texte encore en finition écoute la fenêtre et le démontage arrête la minuterie", () => {
+  vi.useFakeTimers();
+  const added = vi.spyOn(document, "addEventListener");
+  const removed = vi.spyOn(document, "removeEventListener");
+  const key = "finition-seule";
+  const text = "Les nuages se forment en altitude.";
+  const listeners = () => added.mock.calls.filter(([event]) => event === "visibilitychange");
+  try {
+    const archive = renderHook(() => useSmoothedStream(text, false, "archive"));
+    expect(listeners()).toHaveLength(0);
+    archive.unmount();
+    publishStreamHandoff(key, 2);
+    const answer = renderHook(() => useSmoothedStream(text, false, key));
+    expect(listeners()).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    answer.unmount();
+    expect(removed).toHaveBeenCalledWith("visibilitychange", listeners()[0][1]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    added.mockRestore();
+    removed.mockRestore();
+    takeStreamHandoff(key);
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])("la fenêtre masquée pendant la finition ne retape pas le reliquat au retour (démarrage masqué %s)", hidden => {
+  vi.useFakeTimers();
+  const key = "finition-masquée";
+  const text = "Névé au soleil. ".repeat(50);
+  const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+  publishStreamHandoff(key, 30);
+  const view = renderHook(() => useSmoothedStream(text, false, key));
+  try {
+    if (!hidden) {
+      expect(view.result.current).toBe(text.slice(0, 30));
+      expect(vi.getTimerCount()).toBe(1);
+      visibility.mockReturnValue(true);
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    const previous = view.result.current;
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(view.result.current).toBe(previous);
+    visibility.mockReturnValue(false);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(view.result.current).toBe(text);
+    expect(takeStreamHandoff(key)).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    view.unmount();
+    visibility.mockRestore();
+    takeStreamHandoff(key);
+    vi.useRealTimers();
+  }
+});
+
 it("groupe les mots d'une rafale sans retarder le début ni la fin", () => {
   vi.useFakeTimers();
   const key = "batched-words";

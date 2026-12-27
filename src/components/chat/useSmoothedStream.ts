@@ -181,6 +181,17 @@ function splitsPair(text: string, end: number): boolean {
   return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
+// La bulle en cours a son propre observateur. Son remplaçant peut encore
+// avoir du texte à révéler. Écouter la fenêtre pendant ce bref relais,
+// jamais pour toutes les réponses de l'historique.
+const noVisibilityChange = () => () => {};
+const alwaysVisible = () => false;
+const documentHidden = () => document.hidden;
+function watchVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+
 /** Typewriter : le CLI Claude livre le texte par morceaux à l'échelle de la
  * phrase (mesuré : ~6 text_delta pour 5 phrases, même avec
  * --include-partial-messages) — affichés bruts, ils donnent une impression de
@@ -194,11 +205,6 @@ function useStreamClock(
   text: string, working: boolean, handoffKey: string | undefined, visibility: StreamVisibility, live: LiveAnswer | null,
 ) {
   const handoffs = useContext(StreamHandoffs);
-  // La préférence ne concerne que la frappe visible. Hors champ, regrouper
-  // toujours les deltas, même si le réglage change au milieu d'un lot.
-  const mode = visibility !== "visible" ? visibility : prefersReducedMotion() ? "direct" : "paced";
-  const [previousMode, setPreviousMode] = useState(mode);
-  const resume = (mode === "paced" && previousMode !== "paced") || (mode === "offscreen" && previousMode === "suspended");
   const [published, setPublished] = useState(() => {
     // Bulle de réponse (elle seule porte une clé de relais) : queue bornée
     // (reprise) ou début (tour frais). La pensée vivante, SANS clé, garde le
@@ -212,6 +218,18 @@ function useStreamClock(
     const full = live?.read() ?? text;
     return previous != null ? Math.min(previous, full.length) : shownAtOnce(full, working, handoffKey);
   });
+  // La préférence ne concerne que la frappe visible. Hors champ, regrouper
+  // toujours les deltas, même si le réglage change au milieu d'un lot.
+  const presentation = visibility !== "visible" ? visibility : prefersReducedMotion() ? "direct" : "paced";
+  const finishing = !working && presentation === "paced" && published < text.length;
+  const hidden = useSyncExternalStore(
+    finishing ? watchVisibility : noVisibilityChange,
+    finishing ? documentHidden : alwaysVisible,
+    alwaysVisible,
+  );
+  const mode = hidden ? "suspended" : presentation;
+  const [previousMode, setPreviousMode] = useState(mode);
+  const resume = (mode === "paced" && previousMode !== "paced") || (mode === "offscreen" && previousMode === "suspended");
   const pace = useRef<StreamPace | null>(null);
   if (pace.current == null) pace.current = newStreamPace(published);
   const target = useRef("");
