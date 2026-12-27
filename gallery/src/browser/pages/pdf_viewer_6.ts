@@ -5589,6 +5589,36 @@ if (window.self !== window.top) {
   const header = document.querySelector<HTMLElement>("header");
   header.classList.add("pdf-compact-toolbar", "doc-bar");
   const nav = document.createElement("div"); nav.className = "pdf-toolbar-nav";
+  // Dans la galerie autonome, la barre de la visionneuse disparaît sous le
+  // PDF. Rendre sa commande de fermeture disponible dans la barre qui reste.
+  // frameElement n'est accessible qu'au cadre de même origine.
+  const frame = window.frameElement;
+  const closeGallery = window.parent === window.top && frame?.id === "lbPdf"
+    ? frame.ownerDocument.getElementById("lbClose") : null;
+  if (closeGallery) {
+    const back = document.createElement("button");
+    back.id = "backGalleryBtn";
+    back.type = "button";
+    back.title = "Retour à la galerie";
+    back.setAttribute("aria-label", back.title);
+    back.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3m5-5-5 5 5 5"/></svg>';
+    back.onclick = async e => {
+      e.stopPropagation();
+      if (back.disabled) return;
+      // WebKit ne déplace pas nécessairement le focus sur un clic. Le
+      // volet et la zone de texte valident leur brouillon au blur.
+      back.focus({preventScroll: true});
+      back.disabled = true;
+      try {
+        if (annotationEditor && !await annotationEditor.commit(true, true)) return;
+        if (ANNOT_WRITER.pending() && !await (ANNOTS_UNSAVED ? saveAnnots() : ANNOT_SAVE)) return;
+        // Une autre note peut avoir été ouverte pendant l'attente.
+        if (readSignal.aborted || annotationEditor || ANNOT_WRITER.pending() || textBoxes.isEditing()) return;
+        if (window.frameElement === frame && frame?.isConnected) closeGallery.click();
+      } finally { back.disabled = false; }
+    };
+    nav.appendChild(back);
+  }
   // Pied : la page où l'on est à gauche, le zoom à droite (comme Word).
   const foot = document.createElement("footer"); foot.className = "doc-foot pdf-foot";
   document.body.classList.add("pdf-has-foot");

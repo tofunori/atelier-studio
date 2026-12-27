@@ -357,14 +357,77 @@ test('galerie autonome : fermer le PDF décharge le lecteur et permet de le rouv
         }, {once: true});
       });
       await expect.poll(count).toBe(1);
-      // Le focus peut être dans le lecteur. Demander le retour par le
-      // même canal que le bouton Galerie de la barre de l’application.
-      await page.evaluate(() => window.postMessage({type: 'atelier-gallery-grid'}, location.origin));
+      const reader = frame.contentFrame();
+      await reader.locator('.pg[data-page="1"]').click({ position: { x: 40, y: 120 } });
+      const back = reader.getByRole('button', { name: 'Retour à la galerie' });
+      await expect(back).toBeVisible();
+      if (i === 1) await back.click();
+      else {
+        await back.focus();
+        await page.keyboard.press('Enter');
+      }
       await expect(page.locator('#lb')).not.toHaveClass(/show/);
+      await expect(page.locator('#grid')).toBeFocused();
       await expect(frame).toHaveAttribute('data-departures', String(i));
       await expect.poll(() => frame.evaluate((el: HTMLIFrameElement) => el.contentWindow?.location.href)).toBe('about:blank');
       await expect.poll(count).toBe(0);
     }
+  }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
+});
+
+test('galerie autonome : un refus conserve la note ouverte et le retour attend l’écriture', async ({ page }) => {
+  await withGallery(async ({url}) => {
+    await page.goto(url);
+    await page.getByRole('button', {name: 'Rechercher'}).click();
+    await page.locator('[data-gallery-command="search"]').fill('article.pdf');
+    let refuse = true;
+    let writing = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url => url.pathname === '/pdfannot', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      if (refuse) return route.fulfill({ status: 503, json: { error: 'écriture refusée' } });
+      writing = true;
+      await gate;
+      await route.continue();
+    });
+    const reader = page.frameLocator('#lbPdf');
+    const card = page.locator('[data-act="lb"][data-rel="article.pdf"]');
+    const text = "Repère dans l’article";
+    try {
+      await card.dblclick();
+      const sheet = reader.locator('.pg[data-page="1"]');
+      await expect(sheet.locator('.textLayer span').first()).toBeAttached();
+      await reader.locator('.pdf-mark-tools [data-tool="note"]').click();
+      await sheet.click({ position: { x: 60, y: 150 } });
+      const input = reader.locator('#annotPop textarea.atelier-note-input');
+      const back = reader.getByRole('button', { name: 'Retour à la galerie' });
+      await expect(input).toBeVisible();
+      await expect(back).toBeVisible();
+      await input.fill(text);
+      await back.click();
+      await expect(reader.locator('#annotPop')).toContainText("Échec de l’enregistrement");
+      await expect(input).toHaveValue(text);
+      await expect(page.locator('#lb')).toBeVisible();
+      refuse = false;
+      await input.fill(text + " corrigé");
+      await back.click();
+      await expect.poll(() => writing).toBe(true);
+      await expect(back).toBeDisabled();
+      await expect(page.locator('#lb')).toBeVisible();
+    } finally {
+      release();
+      if (!page.isClosed()) await page.unrouteAll({behavior: 'wait'});
+    }
+    await expect(page.locator('#lb')).toBeHidden();
+    const saved = await page.request.get(new URL('/pdfannot?rel=article.pdf', url).href);
+    expect((await saved.json()).annots).toMatchObject([{kind: 'note', note: text + " corrigé"}]);
+    await card.dblclick();
+    const pin = reader.locator('.pdfnote');
+    await expect(pin).toHaveCount(1);
+    await expect(pin).toHaveAccessibleName('Note : ' + text + " corrigé");
+    await pin.click();
+    await expect(reader.getByRole('button', {name: 'Modifier le commentaire'})).toHaveText(text + " corrigé");
   }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
 });
 

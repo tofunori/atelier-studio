@@ -17,6 +17,9 @@ export default defineConfig({
     {name: 'webkit-csv', testMatch: /editor_ui\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-subagents', testMatch: /subagent_ui\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-pdf-refresh', testMatch: /latex_(pdf_(refresh|sync|selection)|reading_rest)\.spec\.ts/, use: {browserName: 'webkit'}},
+    // Quand la fenêtre de lecture se ferme, WebKit doit lui aussi décharger
+    // le lecteur sans perdre une note ni le focus de la grille.
+    {name: 'webkit-pdf-return', testMatch: /core\.spec\.ts/, grep: /galerie autonome/, use: {browserName: 'webkit'}},
     {name: 'webkit-chat-notice', testMatch: /chat_notice\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-markdown-selection', testMatch: /markdown_selection\.spec\.ts/, use: {browserName: 'webkit'}},
     {name: 'webkit-reading-chat', testMatch: /reading_chat_overlay\.spec\.ts/, use: {browserName: 'webkit'}},

@@ -135,9 +135,9 @@ header.pdf-compact-toolbar #status[data-kind="error"]::before { content:""; disp
 header.pdf-compact-toolbar #selinfo:empty, header.pdf-compact-toolbar #status:empty { display:none; }
 @keyframes pdfToastIn { from { opacity:0; transform:translateY(-4px); } }
 @media (prefers-reduced-motion: reduce) { header.pdf-compact-toolbar #selinfo, header.pdf-compact-toolbar #status { animation:none; } }
-header.pdf-compact-toolbar :is(#findBtn,#viewBtn,#chatPdfBtn,#texNotesBtn,#paneBtn,#moreBtn) { width:28px; height:28px; margin:0; display:inline-flex; align-items:center; justify-content:center; flex:none; }
-header.pdf-compact-toolbar :is(#findBtn,#viewBtn,#chatPdfBtn,#texNotesBtn,#paneBtn,#moreBtn)[hidden] { display:none; }
-header.pdf-compact-toolbar :is(#findBtn,#viewBtn,#chatPdfBtn,#texNotesBtn,#paneBtn,#moreBtn) svg { width:16px; height:16px; }
+header.pdf-compact-toolbar :is(#findBtn,#viewBtn,#chatPdfBtn,#texNotesBtn,#paneBtn,#backGalleryBtn,#moreBtn) { width:28px; height:28px; margin:0; display:inline-flex; align-items:center; justify-content:center; flex:none; }
+header.pdf-compact-toolbar :is(#findBtn,#viewBtn,#chatPdfBtn,#texNotesBtn,#paneBtn,#backGalleryBtn,#moreBtn)[hidden] { display:none; }
+header.pdf-compact-toolbar :is(#findBtn,#viewBtn,#chatPdfBtn,#texNotesBtn,#paneBtn,#backGalleryBtn,#moreBtn) svg { width:16px; height:16px; }
 #texNotesBtn svg { stroke-width:2.1; }
 #chatPdfBtn .ci-done, #chatPdfBtn.done .ci-idle { display:none; }
 #chatPdfBtn.done .ci-done { display:block; }

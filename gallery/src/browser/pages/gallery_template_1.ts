@@ -1638,13 +1638,15 @@ async function lbClose(){
   // Cacher la visionneuse ne déclenche pas pagehide. Décharger le PDF,
   // même en cours d'ouverture, sans toucher aux éditeurs du même cadre.
   const frame=document.getElementById('lbPdf');
-  if(frame?.getAttribute('src')?.startsWith('/.fig_thumbs/pdf_viewer.html?')) frame.removeAttribute('src');
+  const pdf = frame?.getAttribute('src')?.startsWith('/.fig_thumbs/pdf_viewer.html?');
+  if(pdf) frame.removeAttribute('src');
   const v=(document.getElementById('lbVid') as HTMLVideoElement);if(v){v.pause();v.removeAttribute('src');v.load();}
   lb().classList.remove('show');annotLeave();lb().classList.remove('prov');lbIdx=-1;
   lbVersionsReset(null);
   // provOpen meurt avec la lightbox : la prochaine figure s'ouvre nue.
   provRel='';provState=null;provSeq++;provOpen=false;provHistOpen=false;
   lbListRestore();
+  if(pdf) document.getElementById('grid')?.focus({preventScroll:true});
   lbHostRequest(false);
   lbViewportRequest(false);
   lbLiveContext(null);
