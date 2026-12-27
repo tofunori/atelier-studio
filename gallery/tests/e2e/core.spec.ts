@@ -147,8 +147,13 @@ test('browse: search filters the generated gallery cards', async ({ page }) => {
     await page.locator('[data-gallery-command="search"]').fill('plot-alpha.svg');
     await expect(page.locator('#grid .empty')).toContainText('Aucun fichier ne correspond');
 
-    // « Effacer la recherche et les filtres » vide aussi le champ de la barre.
-    await page.locator('#emptyReset').click();
+    // « Effacer la recherche et les filtres » vide aussi le champ de la barre,
+    // même si la grille se redessine pendant l'appui.
+    await page.locator('#emptyReset').hover();
+    await page.mouse.down();
+    await page.locator('#q').evaluate(q => q.dispatchEvent(new Event('input')));
+    await page.waitForTimeout(250);
+    await page.mouse.up();
     await expect(page.locator('[data-gallery-command="search"]')).toHaveValue('');
     await expect(page.locator('#grid .card')).toHaveCount(3);
   });

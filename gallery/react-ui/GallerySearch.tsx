@@ -45,24 +45,22 @@ export function GallerySearch({ value, onChange, open, onOpenChange }: GallerySe
     inputRef.current?.focus()
   }
 
-  const enterRef = React.useRef(enter)
-  enterRef.current = enter
+  const onSlash = React.useEffectEvent((event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null
+    if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return
+    if (target?.matches("input, textarea, select") || target?.isContentEditable || keyboardTaken(target)) return
+    event.preventDefault()
+    enter()
+  })
   React.useEffect(() => {
-    const onSlash = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return
-      if (target?.matches("input, textarea, select") || target?.isContentEditable || keyboardTaken(target)) return
-      event.preventDefault()
-      enterRef.current()
-    }
-    document.addEventListener("keydown", onSlash)
-    return () => document.removeEventListener("keydown", onSlash)
+    const listen = (event: KeyboardEvent) => onSlash(event)
+    document.addEventListener("keydown", listen)
+    return () => document.removeEventListener("keydown", listen)
   }, [])
 
   return (
-    <div
+    <search
       className="gallery-search"
-      role="search"
       data-gallery-command-group="search"
       onFocus={(event) => { if (event.target === inputRef.current) onOpenChange(true) }}
       onBlur={(event) => {
@@ -120,6 +118,6 @@ export function GallerySearch({ value, onChange, open, onOpenChange }: GallerySe
           </Button>
         )}
       </div>
-    </div>
+    </search>
   )
 }
