@@ -1073,6 +1073,7 @@ export default function Chat(p: {
         </nav>
       ) : null}
       <ChatTimeline
+        collapsed={p.layout === "atelier"}
         thread={{
           threadId: p.threadId,
           events: p.events,

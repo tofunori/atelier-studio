@@ -103,7 +103,7 @@ export function ChatLiveBench() {
         injectText={null} onInjected={noop}
         attachments={[]} onRemoveAttachment={noop}
         onQuote={noop} onPasteImage={noop} onPasteText={noop} onStop={noop}
-        layout="chat" onToggleExpand={noop}
+        layout={voile === "atelier" ? "atelier" : "chat"} onToggleExpand={noop}
         usage={null}
         onRevert={noop} onFork={noop} onEditSend={noop}
         onNewChat={noop} onOpenProject={noop}

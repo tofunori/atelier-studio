@@ -184,26 +184,36 @@ function tourACherche(events: AgentEvent[], index: number): boolean {
   return false;
 }
 
+// Derrière la galerie plein écran le panneau garde ses dimensions. Conserver
+// le dernier rendu du même fil et publier ses nouvelles rangées au retour,
+// sans réinstaller les observateurs des messages déjà lus.
+const VisibleList = React.memo(function VisibleList({hidden, children}: {hidden: boolean; children: ReactNode}) {
+  return hidden ? null : children;
+}, (_, next) => next.hidden);
+
 // À 0 × 0 la liste virtuelle peut remesurer ses rangées en boucle. Couper
-// ses effets, sans démonter l'éditeur ni perdre le fil en cours. À la reprise,
-// remonter les abonnements en pause le temps que la liste retrouve ses
-// rangées. La première publication montre alors tout le texte reçu à couvert.
-function TimelineActivity({ hidden, children }: { hidden: boolean; children: ReactNode }) {
+// aussi ses effets quand le panneau est replié, sans démonter l'éditeur.
+function TimelineActivity({ hidden, collapsed, children }: { hidden: boolean; collapsed: boolean; children: ReactNode }) {
   const [resuming, setResuming] = useState(hidden);
   useLayoutEffect(() => {
     if (hidden) { setResuming(true); return; }
     if (!resuming) return;
+    // Laisser le temps à la liste de retrouver ses rangées. La première
+    // publication du flux montre tout le texte accumulé, sans le retaper.
     const id = requestAnimationFrame(() => setResuming(false));
     return () => cancelAnimationFrame(id);
   }, [hidden, resuming]);
   return (
-    <React.Activity mode={hidden ? "hidden" : "visible"}>
-      <ChatPaneHidden.Provider value={hidden || resuming}>{children}</ChatPaneHidden.Provider>
+    <React.Activity mode={hidden && collapsed ? "hidden" : "visible"}>
+      <ChatPaneHidden.Provider value={hidden || resuming}>
+        <VisibleList hidden={hidden}>{children}</VisibleList>
+      </ChatPaneHidden.Provider>
     </React.Activity>
   );
 }
 
 export function ChatTimeline(p: {
+  collapsed: boolean;
   thread: TimelineThread;
   rev: TimelineReview;
   list: TimelineList;
@@ -787,7 +797,7 @@ export function ChatTimeline(p: {
     <>
       <div ref={timelineWrapRef} className="timeline-scroll-wrap">
       <StreamHandoffs.Provider value={streamHandoffs}>
-      <TimelineActivity hidden={paneHidden}>
+      <TimelineActivity key={threadId} hidden={paneHidden} collapsed={p.collapsed}>
       <LegendList
         key={threadId ?? "atelier-home"}
         ref={timelineListRef}
