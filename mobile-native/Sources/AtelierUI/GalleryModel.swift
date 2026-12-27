@@ -196,6 +196,38 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             remoteItems[index].favorite = result.favorite
         }
     }
+    /// A local import must remain readable after the file provider revokes
+    /// access or changes its file. Keep large PDFs on private, file-backed
+    /// pages the OS can reclaim while the gallery is still open.
+    static func importBytes(at url: URL, temporaryDirectory: URL = FileManager.default.temporaryDirectory) throws -> Data {
+        let files = FileManager.default
+        guard url.isFileURL, url.pathExtension.lowercased() == "pdf",
+              let source = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              source.isRegularFile == true, source.isSymbolicLink != true, (source.fileSize ?? 0) >= 1_048_576
+        else { return try Data(contentsOf: url) }
+
+        let folder = temporaryDirectory.appendingPathComponent("atelier-pdf-\(UUID().uuidString)", isDirectory: true)
+        let copy = folder.appendingPathComponent("import.pdf")
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [
+                .posixPermissions: 0o700, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+            ])
+            // Removing the name leaves the mapping valid until the last
+            // document, gallery item or attachment releases its Data.
+            defer { try? files.removeItem(at: folder) }
+            try files.copyItem(at: url, to: copy)
+            let local = try copy.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            if local.isRegularFile == true, local.isSymbolicLink != true {
+                try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                        ofItemAtPath: copy.path)
+                return try Data(contentsOf: copy, options: .mappedIfSafe)
+            }
+        } catch {
+            // A full temporary volume must not prevent an ordinary import.
+        }
+        return try Data(contentsOf: url)
+    }
+
     func contents(_ item: GalleryArtifact) async throws -> Data {
         if let data = item.data { return data }
         guard let id = item.fileID else { throw GalleryError.missingFile }

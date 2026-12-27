@@ -279,6 +279,64 @@ final class GalleryTests: XCTestCase {
         XCTAssertThrowsError(try model.openArtifact(GalleryArtifact(name: "bad.pdf"), data: Data("bad".utf8)))
         XCTAssertTrue(model.pdfDocument === previous)
     }
+
+    @MainActor func testRejectedImportsNeverAccumulateInGallery() throws {
+        let model = WorkspaceModel()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        try Data("invalid".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = try readerFixture(pages: 2)
+        try model.openArtifact(GalleryArtifact(name: "original.pdf"), data: bytes)
+        let previous = model.pdfDocument, id = model.documentID
+        let count = model.gallery.localItems.count
+        for _ in 0..<10 { XCTAssertThrowsError(try model.importDocument(at: url)) }
+        XCTAssertEqual(model.gallery.localItems.count, count)
+        XCTAssertTrue(model.pdfDocument === previous)
+        XCTAssertEqual(model.documentID, id)
+        try bytes.write(to: url)
+        try model.importDocument(at: url)
+        XCTAssertEqual(model.gallery.localItems.count, count + 1)
+        XCTAssertEqual(model.gallery.localItems.last?.id, model.documentID)
+        XCTAssertEqual(model.pdfDocument?.pageCount, 2)
+    }
+
+    @MainActor func testGalleryOnlyAddsAttachmentsAcceptedByChat() throws {
+        let model = WorkspaceModel()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+        let bytes = try readerFixture(pages: 1)
+        try bytes.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let id = model.documentID
+        for _ in 0..<7 {
+            model.importToChat = true
+            try model.importDocument(at: url)
+            XCTAssertFalse(model.importToChat)
+        }
+        XCTAssertEqual(model.chat.attachments.count, 6)
+        XCTAssertEqual(model.gallery.localItems.map(\.id), model.chat.attachments.map(\.id))
+        XCTAssertEqual(model.chat.attachments.first?.data, bytes)
+        XCTAssertEqual(model.documentID, id)
+    }
+
+    @MainActor func testLargeLocalPDFKeepsPrivateBytesAndLeavesNoTemporaryFiles() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let url = root.appendingPathComponent("paper.PDF")
+        let original = Data(repeating: 42, count: 2 * 1024 * 1024)
+        try original.write(to: url)
+        let first = try GalleryModel.importBytes(at: url, temporaryDirectory: root)
+        // An unavailable temporary directory must leave the input untouched.
+        let fallback = try GalleryModel.importBytes(at: url, temporaryDirectory: url)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: root.path), ["paper.PDF"])
+        let provider = try FileHandle(forWritingTo: url)
+        try provider.write(contentsOf: Data(repeating: 7, count: original.count))
+        try provider.close()
+        try files.removeItem(at: url)
+        XCTAssertEqual(first, original)
+        XCTAssertEqual(fallback, original)
+    }
 }
 
 private final class AuditOfflineProtocol: URLProtocol, @unchecked Sendable {

@@ -754,10 +754,18 @@ final class WorkspaceModel {
     func importDocument(at url: URL) throws {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
+        let data = try GalleryModel.importBytes(at: url)
         let item = GalleryArtifact(name: url.lastPathComponent, data: data)
+        if importToChat {
+            importToChat = false
+            attachToChat(item)
+            guard chat.attachments.contains(where: { $0.id == item.id }) else { return }
+        } else {
+            try openArtifact(item, data: data)
+        }
+        // Only a successful import belongs to the session. In particular,
+        // retrying a locked or damaged PDF must not retain another copy.
         gallery.localItems.append(item)
-        if importToChat { importToChat = false; attachToChat(item) } else { try openArtifact(item, data: data) }
     }
 
     private func loadDocument(_ item: GalleryArtifact, data: Data, text: String?, fingerprint: String) throws {
