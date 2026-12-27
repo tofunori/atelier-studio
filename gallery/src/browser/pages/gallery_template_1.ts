@@ -2122,7 +2122,9 @@ function applySavedGalleryView(view){
   const folder=(document.getElementById('folder') as HTMLSelectElement),sort=(document.getElementById('sort') as HTMLSelectElement);
   folder.value=Array.from(folder.options).some(o=>o.value===view.folder)?view.folder:'';
   if(Array.from(sort.options).some(o=>o.value===view.sort))sort.value=view.sort;
-  (document.getElementById('q') as HTMLInputElement).value=typeof view.query==='string'?view.query:'';
+  const query=(document.getElementById('q') as HTMLInputElement);
+  query.value=typeof view.query==='string'?view.query:'';
+  query.dispatchEvent(new Event('change'));   // le champ de la barre suit
   const favorite=(document.getElementById('favChip') as HTMLSpanElement);favorite.classList.toggle('on',onlyFavs);favorite.classList.toggle('off',!onlyFavs);
   (document.getElementById('rateFilter') as HTMLSpanElement).style.display=onlyFavs?'inline-flex':'none';
   buildCollectionChip();buildWorkflowChip();updateViewChip();
@@ -2528,16 +2530,19 @@ function render(){
   applyPresentation();
   if(!list.length){
     // deux états distincts : projet vide vs zéro résultat avec filtres actifs
-    const hasQ=!!(document.getElementById('q') as HTMLInputElement).value.trim();
-    grid.innerHTML = FILES.length===0
-      ? '<div class="empty">Aucun fichier dans ce projet pour l’instant.<br><span style="font-size:11px;color:var(--text-muted)">Ajouter des figures, des données ou des scripts, puis rescanner.</span></div>'
-      : '<div class="empty">Aucun fichier ne correspond.'
-        +' <button id="emptyReset" style="margin-left:8px;height:26px;font-size:11px">Effacer la recherche et les filtres</button></div>';
-    const er=(document.getElementById('emptyReset') as HTMLButtonElement);
-    if(er) er.onclick=()=>{ const q=(document.getElementById('q') as HTMLInputElement); if(q.value){q.value='';} clearAllFilters(); render(); };
+    const empty=FILES.length===0?'project':'filters';
+    // Refait sous la souris, le bouton perdait son clic (PIEGES_CONNUS, 23) :
+    // le message déjà affiché reste en place.
+    if((grid.firstElementChild as HTMLElement|null)?.dataset.empty!==empty){
+      grid.innerHTML = empty==='project'
+        ? '<div class="empty" data-empty="project">Aucun fichier dans ce projet pour l’instant.<br><span style="font-size:11px;color:var(--text-muted)">Ajouter des figures, des données ou des scripts, puis rescanner.</span></div>'
+        : '<div class="empty" data-empty="filters">Aucun fichier ne correspond.'
+          +' <button id="emptyReset" style="margin-left:8px;height:26px;font-size:11px">Effacer la recherche et les filtres</button></div>';
+      const er=(document.getElementById('emptyReset') as HTMLButtonElement);
+      if(er) er.onclick=()=>{ const q=(document.getElementById('q') as HTMLInputElement); if(q.value){q.value='';q.dispatchEvent(new Event('change'));} clearAllFilters(); render(); };
+    }
     renderedRels=[];
     if(selectedRel) closeInspector(false);   // la sélection n'est plus visible
-    void hasQ;
     return;
   }
   const MAX=600;
