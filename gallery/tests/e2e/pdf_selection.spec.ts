@@ -159,15 +159,21 @@ test('au bord, la page défile, de plus en plus vite, et s’arrête quand on l�
   const still = await top(); await page.waitForTimeout(150);
   expect(await top()).toBe(still);
   await page.mouse.move(from.x + 40, box.y + box.height - 6, {steps: 3});
-  // la vitesse au début et à la fin de 800 ms ; le lecteur borne la durée d'une image à 50 ms
+  // Mesurer entre deux images. Sous charge, l'horodatage de la première
+  // peut précéder performance.now() de plusieurs dizaines de ms. Une
+  // durée négative fausserait alors la vitesse de départ.
   const [first, last] = await frame.evaluate(() => new Promise<number[]>(done => {
-    const sc = document.documentElement, start = performance.now(), seen = [[0, 0], [0, 0]];
-    let was = {at: start, top: sc.scrollTop};
+    const sc = document.documentElement, seen = [[0, 0], [0, 0]];
+    let was: {at: number; top: number} | undefined, elapsed = 0;
     requestAnimationFrame(function tick(at) {
-      const part = at - start < 250 ? 0 : at - start > 550 ? 1 : -1;
-      if (part >= 0) { seen[part][0] += sc.scrollTop - was.top; seen[part][1] += Math.min(50, at - was.at); }
+      if (was && at > was.at) {
+        const dt = Math.min(50, at - was.at); // même plafond que le lecteur
+        elapsed += dt;
+        const part = elapsed < 250 ? 0 : elapsed > 550 ? 1 : -1;
+        if (part >= 0) { seen[part][0] += sc.scrollTop - was.top; seen[part][1] += dt; }
+      }
       was = {at, top: sc.scrollTop};
-      if (at - start < 800) requestAnimationFrame(tick); else done(seen.map(([way, time]) => way / time));
+      if (elapsed < 800) requestAnimationFrame(tick); else done(seen.map(([way, time]) => way / time));
     });
   }));
   expect(first).toBeGreaterThan(0); expect(last).toBeGreaterThan(first * 1.1);
