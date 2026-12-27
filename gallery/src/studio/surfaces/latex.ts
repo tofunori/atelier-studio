@@ -386,7 +386,13 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         },
         ownsWholePdf: () => !readingRoot || readingRoot === path,
       } : undefined,
-      onNotesChanged: () => ensureNoteLayer()?.redraw(),
+      onNotesChanged: () => {
+        if (signal.aborted) return;
+        // Les gabarits peuvent encore être là après la fermeture de la
+        // galerie. Le nouveau PDF réinstallera sa couche via onLayout.
+        const layer = ensureNoteLayer();
+        if (pdfSync?.reader()) layer?.redraw();
+      },
       document: doc,
       window: win,
     });
@@ -515,11 +521,15 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
       readFile: (file) => readContextFile(file),
       lines: {then: (line) => compiledLines?.then(line) ?? line, now: (line) => compiledLines?.now(line) ?? line},
       onNewDocument: () => {
+        noteLayer?.release();
         ownPdf = ownPdfComing;
         if (!ownPdf) followCompiled(editor?.followLines?.());
       },
       onPagePainted: (page) => review.paint(page),
-      onPreviewReleased: () => pdfReview?.release(),
+      onPreviewReleased: () => {
+        noteLayer?.release();
+        pdfReview?.release();
+      },
       onPageClick: (page, x, y) => review.clickAt(page, x, y),
     });
     const review: PdfReview = pdfReview = createPdfReview({

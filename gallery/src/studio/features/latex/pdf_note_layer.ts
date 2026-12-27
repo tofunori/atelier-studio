@@ -24,47 +24,80 @@ export interface PdfNoteLayerOptions {
 
 export interface PdfNoteLayer {
   redraw(): void;
+  /** Le volet peut garder ses gabarits et recevoir un autre document. */
+  release(): void;
+}
+
+interface Citation {
+  text: string;
+  top?: number;
+  /** undefined : à chercher. null : introuvable dans cette version du PDF. */
+  rects?: number[][] | null;
+}
+
+interface PageIndex {
+  citations: Map<string, Citation>;
+  bounds?: {min: number; max: number};
 }
 
 export function createPdfNoteLayer(options: PdfNoteLayerOptions): PdfNoteLayer {
   const doc = options.document || document;
   const win = options.window || window;
-  // passage du .tex → rectangles sur sa page (null : introuvable)
-  const located = new Map<string, number[][] | null>();
-  const bounds = new Map<number, {min: number; max: number}>();
-  const pending = new Set<string>();
+  const pages = new Map<number, PageIndex>();
+  const waiting = new Set<number>();
+  const reading = new Set<PageIndex>();
   let timer: number | null = null;
 
-  const pageBounds = (page: number): {min: number; max: number} => {
-    const known = bounds.get(page);
-    if (known) return known;
-    const key = `bounds|${page}`;
-    if (!pending.has(key)) {
-      pending.add(key);
-      void Promise.all([options.pageText(page), options.pageSize(page)]).then(([items, size]) => {
-        if (!items || !size) return;
-        const spans = pageTextItems(items, size.height).filter(item => item.str.trim().length > 2)
-          .map(item => ({left: item.x, right: item.x + item.width}));
-        bounds.set(page, textBounds(spans, size.width));
-        schedule();
-      }).finally(() => pending.delete(key));
+  // Ne pas envoyer un manuscrit entier à PDF.js pendant que ses premières
+  // pages s'affichent. La file ne contient que des numéros de page.
+  function pump(): void {
+    for (const page of waiting) {
+      if (reading.size >= 4) break;
+      waiting.delete(page);
+      const index = pages.get(page);
+      if (!index || reading.has(index)) continue;
+      reading.add(index);
+      void locate(page, index);
     }
-    return {min: 0.12, max: 0.88};
+  }
+
+  // Une seule lecture pour les marges et toutes les citations d'une page.
+  // Une recompilation peut remplacer cette page pendant la lecture.
+  const locate = async (page: number, index: PageIndex): Promise<void> => {
+    try {
+      const [items, size] = await Promise.all([options.pageText(page), options.pageSize(page)]);
+      if (pages.get(page) !== index || !items || !size) return;
+      const text = pageTextItems(items, size.height);
+      if (!index.bounds) {
+        const spans = text.filter(item => item.str.trim().length > 2).map(item => ({left: item.x, right: item.x + item.width}));
+        index.bounds = textBounds(spans, size.width);
+      }
+      for (const citation of index.citations.values()) {
+        if (citation.rects === undefined) citation.rects = locateOnPage(text, citation.text, citation.top ?? null, size);
+      }
+      schedule();
+    } catch (error) {
+      if (pages.get(page) === index) console.warn("PDF annotations:", error);
+    } finally {
+      if (reading.delete(index)) pump();
+    }
   };
-  const rectsOf = (note: LatexPdfLayerNote): number[][] | null => {
-    if (note.rects?.length) return note.rects;
-    if (!note.page || !note.text) return null;
-    const key = `${note.id}|${note.page}|${Math.round(note.top || 0)}|${note.text}`;
-    if (located.has(key)) return located.get(key)!;
-    if (!pending.has(key)) {
-      pending.add(key);
-      void Promise.all([options.pageText(note.page), options.pageSize(note.page)]).then(([items, size]) => {
-        const rects = items && size ? locateOnPage(pageTextItems(items, size.height), note.text!, note.top ?? null, size) : null;
-        located.set(key, rects);
-        if (rects) schedule();
-      }).finally(() => pending.delete(key));
+
+  const indexPage = (page: number, notes: LatexPdfLayerNote[]): PageIndex => {
+    const index: PageIndex = pages.get(page) ?? {citations: new Map()};
+    const current = new Map<string, Citation>();
+    let missing = !index.bounds;
+    for (const {id, text, top, rects} of notes) {
+      if (rects?.length || !text) continue;
+      const previous = index.citations.get(id);
+      const citation: Citation = previous?.text === text && previous.top === top ? previous : {text, top};
+      if (citation.rects === undefined) missing = true;
+      current.set(id, citation);
     }
-    return null;
+    index.citations = current;
+    pages.set(page, index);
+    if (missing && !reading.has(index)) waiting.add(page);
+    return index;
   };
 
   const veil = (rect: number[], color: string, kind: string): HTMLElement => {
@@ -77,26 +110,20 @@ export function createPdfNoteLayer(options: PdfNoteLayerOptions): PdfNoteLayer {
     return element;
   };
 
-  const drawPage = (element: HTMLElement): void => {
-    element.querySelector(":scope > .atelier-note-layer")?.remove();
-    const page = Number(element.dataset.page);
-    if (!page) return;
-    const notes = options.notes().filter(note => note.page === page);
-    const marks = options.marks().filter(mark => Number(mark.page) === page);
-    if (!notes.length && !marks.length) return;
+  const drawPage = (element: HTMLElement, page: number, height: number, notes: LatexPdfLayerNote[], marks: StoredPdfAnnotation[]): void => {
+    const index = notes.length ? indexPage(page, notes) : null;
     const layer = doc.createElement("div");
     layer.className = "atelier-note-layer";
     for (const mark of marks) for (const rect of mark.rects || []) layer.appendChild(veil(rect, noteColorName(mark.color), mark.kind || "hl"));
     const pins: Array<{note: LatexPdfLayerNote; side: "left" | "right"; top: number}> = [];
-    const height = element.clientHeight || parseFloat(element.style.height) || 1000;
     for (const note of notes) {
-      const rects = rectsOf(note);
+      const rects = note.rects?.length ? note.rects : index?.citations.get(note.id)?.rects;
       if (!rects?.length) continue;
       for (const rect of rects) layer.appendChild(veil(rect, note.color, "hl"));
       const first = rects[0]!;
       pins.push({note, side: pinSide(first), top: ((first[1] || 0) + (first[3] || 0) / 2) * height});
     }
-    const edge = pageBounds(page);
+    const edge = index?.bounds ?? {min: 0.12, max: 0.88};
     for (const side of ["left", "right"] as const) {
       const group = pins.filter(pin => pin.side === side).sort((a, b) => a.top - b.top);
       const tops = spreadPins(group.map(pin => pin.top), height);
@@ -112,30 +139,64 @@ export function createPdfNoteLayer(options: PdfNoteLayerOptions): PdfNoteLayer {
         // (jamais hors de la feuille : marges étroites, page réduite)
         button.style.left = side === "left" ? `max(12px, calc(${edge.min * 100}% - 18px))` : `min(calc(100% - 12px), calc(${edge.max * 100}% + 18px))`;
         button.style.top = `${tops[index]}px`;
-        button.addEventListener("click", event => { event.stopPropagation(); options.onPick(pin.note.id); });
+        button.addEventListener("click", pick);
         layer.appendChild(button);
       });
     }
     element.appendChild(layer);
   };
 
+  const pick = (event: MouseEvent): void => {
+    event.stopPropagation();
+    const id = (event.currentTarget as HTMLElement).dataset.note;
+    if (id) options.onPick(id);
+  };
+  const clearLayers = (): void => {
+    options.right.querySelectorAll(".pdfpage > .atelier-note-layer").forEach(element => element.remove());
+  };
   const redraw = (): void => {
     timer = null;
-    options.right.querySelectorAll<HTMLElement>(".pdfpage").forEach(drawPage);
+    // Un seul tri pour le document. Lire les hauteurs avant d'écrire dans
+    // le DOM évite de forcer une mise en page par feuille annotée.
+    const byPage = new Map<number, {notes: LatexPdfLayerNote[]; marks: StoredPdfAnnotation[]}>();
+    const group = (page: number) => {
+      let items = byPage.get(page);
+      if (!items) { items = {notes: [], marks: []}; byPage.set(page, items); }
+      return items;
+    };
+    for (const note of options.notes()) if (note.page) group(note.page).notes.push(note);
+    for (const mark of options.marks()) if (mark.page) group(Number(mark.page)).marks.push(mark);
+    const visible = new Set<number>();
+    const draw: Array<() => void> = [];
+    if (byPage.size) for (const element of options.right.querySelectorAll<HTMLElement>(".pdfpage")) {
+      const page = Number(element.dataset.page), items = byPage.get(page);
+      if (!items) continue;
+      if (items.notes.length) visible.add(page);
+      const height = element.clientHeight || parseFloat(element.style.height) || 1000;
+      draw.push(() => drawPage(element, page, height, items.notes, items.marks));
+    }
+    waiting.clear();
+    for (const [page, index] of pages) if (!visible.has(page)) {
+      index.citations.clear();
+      pages.delete(page);
+    }
+    clearLayers();
+    for (const paint of draw) paint();
+    pump();
   };
   function schedule(): void {
     if (timer !== null) return;
     timer = win.setTimeout(redraw, 40);
   }
-  // nouvelles pages (mise en page, rechargement) : la couche s'y repose
-  const Observer = (win as unknown as {MutationObserver?: typeof MutationObserver}).MutationObserver;
-  if (typeof Observer === "function") {
-    new Observer(records => {
-      if (records.some(record => [...record.addedNodes].some(node => (node as Element).classList?.contains("pdfpage")))) {
-        bounds.clear();
-        schedule();
-      }
-    }).observe(options.right, {childList: true});
-  }
-  return {redraw: schedule};
+  // Le contrôleur PDF signale chaque mise en page via onLayout.
+  const release = (): void => {
+    if (timer !== null) win.clearTimeout(timer);
+    timer = null;
+    waiting.clear();
+    reading.clear();
+    for (const index of pages.values()) index.citations.clear();
+    pages.clear();
+    clearLayers();
+  };
+  return {redraw: schedule, release};
 }

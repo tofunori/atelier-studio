@@ -95,6 +95,30 @@ async function openPdf(page: Page, run: (open: {
 }
 const middle = ({top, bottom}: Box) => (top + bottom) / 2;
 
+test('latex pdf selection: la vue scindée libère ses pastilles puis retrouve la même citation', async ({page}) => {
+  await openPdf(page, async ({frame}) => {
+    const visible = (show: boolean) => page.locator('#e').evaluate((element: HTMLIFrameElement, show) => {
+      element.toggleAttribute('data-atelier-preview-closed', !show);
+      element.contentWindow!.postMessage({type: 'atelier-tab-visibility', visible: show}, location.origin);
+    }, show);
+    const pin = frame.locator('.pdfpage .atelier-note-pin');
+    await expect(pin).toHaveText('1');
+    const veil = frame.locator('.pdfpage .atelier-note-veil').first();
+    const rect = await veil.getAttribute('style');
+    for (let i = 0; i < 2; i++) {
+      await visible(false);
+      await expect(frame.locator('.pdfpage canvas')).toHaveCount(0);
+      await expect(frame.locator('.pdfpage .atelier-note-layer')).toHaveCount(0);
+      await expect(frame.locator('.cm-content [data-texc="n1"]').first()).toBeAttached();
+      await visible(true);
+      await expect(pin).toHaveText('1');
+      await expect(veil).toHaveAttribute('style', rect!);
+    }
+    await pin.click();
+    await expect(frame.locator('#texcPanel')).toContainText('à revoir');
+  });
+});
+
 test('latex pdf selection: a drag stops at the letter under the mouse, or at the nearest one', async ({page}) => {
   await openPdf(page, async ({frame, toSource, printed, boxOf, chosen, drag}) => {
     const [soot, melt, freeze, evening, sheet] = [await printed('couche'), await printed('commence'), await printed('Puis tout gèle.'), await printed('Le soir'), await boxOf('.pdfpage')];

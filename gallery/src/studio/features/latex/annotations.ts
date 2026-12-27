@@ -2252,8 +2252,10 @@ export function createLatexAnnotationsController(
     draft,
     marks: () => marks,
     refreshPdfNotes: loadPdfNotes,
-    layerNotes: () => notes().flatMap((annotation): LatexPdfLayerNote[] => {
-      const base = {id: annotation.id, number: numberOf(annotation), color: noteColorName(annotation.color),
+    // L'ordre est déjà celui du document, y compris les notes sans page.
+    // Rappeler numberOf ici retrierait toute la liste pour chaque pastille.
+    layerNotes: () => notes().flatMap((annotation, index): LatexPdfLayerNote[] => {
+      const base = {id: annotation.id, number: index + 1, color: noteColorName(annotation.color),
         agent: isAgentNote(annotation), title: annotation.comment || annotation.text.slice(0, 120)};
       if (annotation.src === "pdf") return [{...base, page: annotation.pdf!.page, rects: annotation.pdf!.rects}];
       const view = texViews.get(annotation.id);
