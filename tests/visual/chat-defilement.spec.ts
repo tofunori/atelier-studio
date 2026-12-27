@@ -371,6 +371,33 @@ test("sélectionner du texte arrête la vue sous la souris", async ({ page }) =>
   await expect(bouton(page)).toHaveAttribute("data-active", "true");
 });
 
+test("une liste en cours conserve le passage sélectionné sans accumuler une balise par mot", async ({ page }) => {
+  await commencer(page, {tours: 40});
+  const lignes = (de: number, taille: number) => Array.from({length: taille}, (_, i) =>
+    `- **Nord${de + i}** gel blanc sur le vallon très tôt`).join("\n");
+  await ecrire(page, {mots: 1, prefixe: lignes(1, 4) + " "});
+  const liste = messages(page).locator(".is-streaming ul");
+  await expect(liste).toContainText("Paragraphe-1");
+  const avant = await liste.evaluate(ul => {
+    const [a, b] = ul.querySelectorAll("li");
+    const debut = a.querySelector(".sw")!.firstChild!;
+    const fin = b.querySelector(".sw")!.firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(fin, 4, debut, 0);
+    return selection.toString();
+  });
+  expect(avant).toContain("Nord1");
+  await ecrire(page, {mots: 1, prefixe: "\n" + lignes(5, 20) + " "});
+  await expect(liste).toContainText("Nord24");
+  expect(await page.evaluate(() => window.getSelection()!.toString())).toEqual(avant);
+  // Deux extrémités protégées et les 40 mots actifs, lignes complètes.
+  expect(await liste.locator("li span").count()).toBeLessThanOrEqual(64);
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await ecrire(page, {mots: 1, prefixe: "\n" + lignes(25, 2) + " "});
+  await expect(liste).toContainText("Nord26");
+  expect(await liste.locator("li span").count()).toBeLessThanOrEqual(48);
+});
+
 test("Page précédente au clavier quitte la fin, le bouton y ramène", async ({ page }) => {
   await commencer(page);
   await ecrire(page, { mots: 200, cadence: 8 });

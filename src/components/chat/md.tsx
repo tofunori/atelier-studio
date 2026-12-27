@@ -673,6 +673,19 @@ export type MdBodyProps = {
   rehypePlugins: any[];
 };
 
+// Ne pas remplacer les nœuds d'une plage en cours de sélection. Les lignes
+// déjà sans animation n'ont pas d'attribut et gardent leur texte nu.
+function selectedRows(rows: WeakSet<Element>) {
+  const selection = globalThis.getSelection?.();
+  if (!selection || selection.isCollapsed) return;
+  const start = (node: Node | null) => {
+    const el = node instanceof Element ? node : node?.parentElement;
+    const row = el?.closest<HTMLElement>("li, tr");
+    return row && rows.has(row) ? Number(row.dataset.fadeStart) : NaN;
+  };
+  return [start(selection.anchorNode), start(selection.focusNode)].filter(Number.isFinite);
+}
+
 /**
  * Point d'entrée du rendu markdown du chat : découpe `text` en blocs stables
  * (splitMarkdownBlocks) et ne réécrit que le dernier pendant le streaming.
@@ -687,9 +700,17 @@ function MarkdownBlocks({ text, streaming, animateWords = true, components, rema
   // Fade par mots (plan 067) : le bloc de queue — le seul dont le texte change
   // pendant le streaming — reçoit rehypeWordFade en plus des plugins courants.
   // Mémoïsé pour garder une identité stable (MdBlock compare par référence).
+  const selectionScope = useMemo(() => {
+    if (!fade) return null;
+    // Un passage sélectionné dans le volet voisin ne doit pas modifier
+    // cette réponse. Ne retenir aucune rangée après son retrait du DOM.
+    const rows = new WeakSet<Element>();
+    const mark = (node: Element | null) => { if (node) rows.add(node); };
+    return { mark, selection: () => selectedRows(rows) };
+  }, [fade]);
   const tailRehypePlugins = useMemo(
-    () => [...rehypePlugins, rehypeWordFade],
-    [rehypePlugins],
+    () => selectionScope ? [...rehypePlugins, [rehypeWordFade, selectionScope]] : rehypePlugins,
+    [rehypePlugins, selectionScope],
   );
   const formulas = streaming && components === MD_COMPONENTS_STREAMING
     ? streamingMath(remarkPlugins, rehypePlugins) : null;

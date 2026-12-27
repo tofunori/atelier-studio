@@ -10,6 +10,15 @@ afterEach(cleanup);
 
 const header = "| Poste | Neige | Observation |\n| :--- | ---: | :---: |\n";
 const body = "|Nord| 1,4 %| regel    tardif |\n| Sud | −2,1 % |  |\n";
+// Huit mots par ligne. Les titres de colonne ajoutent trois mots.
+const rows = [
+  { kind: "puce", selector: "li", text: (count: number) =>
+    Array.from({ length: count }, (_, i) => `- **Nord${i}** gel blanc sur le vallon très tôt`).join("\n") },
+  { kind: "ligne de tableau", selector: "tbody tr", text: (count: number) =>
+    header + Array.from({ length: count }, (_, i) => `|Nord${i}| ${i} | gel   blanc sur le vallon tôt |`).join("\n") },
+];
+const wordSpans = "span.sw, span[class='']";
+
 function view(text: string, reference = false, streaming = true) {
   // La copie des extensions emprunte le parcours complet de remark-gfm.
   return <MdBody text={text} streaming={streaming}
@@ -17,6 +26,136 @@ function view(text: string, reference = false, streaming = true) {
     remarkPlugins={reference ? [...BASE_PLUGINS.remark] : BASE_PLUGINS.remark}
     rehypePlugins={BASE_PLUGINS.rehype} />;
 }
+
+it.each(rows)("conserve les mots animés de la $kind suivante quand la première se fige", ({ selector, text }) => {
+  const { container, rerender } = render(view(text(5)));
+  const first = container.querySelectorAll(selector)[0];
+  const second = container.querySelectorAll(selector)[1];
+  const words = [...second.querySelectorAll(".sw")];
+  expect(words).toHaveLength(8);
+  rerender(view(text(6)));
+  expect(first.isConnected).toBe(true);
+  expect(first.querySelectorAll(wordSpans)).toHaveLength(0);
+  expect(container.querySelectorAll(".sw")).toHaveLength(40);
+  for (const [i, word] of words.entries()) expect(second.querySelectorAll(".sw")[i]).toBe(word);
+  rerender(view(text(60)));
+  expect(container.querySelectorAll(wordSpans)).toHaveLength(40);
+  const reference = render(view(text(60), false, false));
+  expect(container.textContent).toBe(reference.container.textContent);
+});
+
+it.each(rows)("ne perd pas une sélection quand une $kind sort de la fenêtre", ({ selector, text }) => {
+  const { container, rerender } = render(view(text(5)));
+  const [first, second] = container.querySelectorAll(selector);
+  const start = first.querySelectorAll(".sw")[1].firstChild!;
+  const end = second.querySelectorAll(".sw")[2].firstChild!;
+  const selection = window.getSelection()!;
+  selection.setBaseAndExtent(end, 2, start, 1);
+  const before = selection.toString();
+  try {
+    expect(before.length).toBeGreaterThan(10);
+    rerender(view(text(15)));
+    expect(selection.toString()).toBe(before);
+    expect(selection.anchorNode).toBe(end);
+    expect(selection.focusNode).toBe(start);
+    expect(container.querySelectorAll(".sw")).toHaveLength(40);
+  } finally { selection.removeAllRanges(); }
+  rerender(view(text(16)));
+  expect(container.querySelectorAll(wordSpans)).toHaveLength(40);
+});
+
+it.each(rows)("la sélection de la $kind survit au chargement des extensions", ({selector, text}) => {
+  const {container, rerender} = render(view(text(5)));
+  const word = container.querySelector(selector)!.querySelector(".sw")!.firstChild!;
+  const selection = window.getSelection()!;
+  selection.setBaseAndExtent(word, 0, word, 2);
+  try {
+    rerender(<MdBody text={text(15)} streaming components={MD_COMPONENTS_STREAMING}
+      remarkPlugins={BASE_PLUGINS.remark} rehypePlugins={[...BASE_PLUGINS.rehype]} />);
+    expect(selection.anchorNode).toBe(word);
+    expect(selection.toString()).toBe("No");
+  } finally { selection.removeAllRanges(); }
+});
+
+it.each(rows)("la sélection d'une $kind reste propre à sa réponse", ({ selector, text }) => {
+  const selected = render(view(text(5)));
+  const other = render(view(text(5)));
+  const word = selected.container.querySelector(selector)!.querySelector(".sw")!.firstChild!;
+  const selection = getSelection()!;
+  selection.setBaseAndExtent(word, 0, word, 2);
+  try {
+    other.rerender(view(text(7)));
+    selected.rerender(view(text(7)));
+    expect(selection.anchorNode).toBe(word);
+    expect(other.container.querySelectorAll(wordSpans)).toHaveLength(40);
+    expect(selected.container.querySelectorAll(wordSpans)).toHaveLength(48);
+  } finally { selection.removeAllRanges(); }
+});
+
+it.each(rows)("ne redécoupe pas une $kind déjà figée quand on y sélectionne du texte", ({ selector, text }) => {
+  const { container, rerender } = render(view(text(11)));
+  const selected = container.querySelector(selector)!;
+  const selection = window.getSelection()!;
+  selection.selectAllChildren(selected);
+  const before = selection.toString();
+  try {
+    expect(before).toContain("Nord0");
+    const first = selected.firstChild;
+    rerender(view(text(18)));
+    expect(selected.firstChild).toBe(first);
+    expect(selection.toString()).toBe(before);
+    expect(container.querySelectorAll(wordSpans)).toHaveLength(40);
+  } finally { selection.removeAllRanges(); }
+});
+
+it("préserve une sélection entre la puce mère et une sous-liste déjà figée", () => {
+  const text = (n: number) => "- **Titre**\n" + Array.from({ length: n }, (_, i) => `  - mesure${i}`).join("\n");
+  const { container, rerender } = render(view(text(60)));
+  const start = container.querySelector("strong span")!.firstChild!;
+  const end = container.querySelector("li li")!.firstChild!;
+  const selection = window.getSelection()!;
+  selection.setBaseAndExtent(start, 1, end, 4);
+  const before = selection.toString();
+  try {
+    expect(before).toContain("mesu");
+    rerender(view(text(68)));
+    expect(selection.toString()).toBe(before);
+    expect(selection.focusNode).toBe(end);
+    expect(container.querySelectorAll(wordSpans)).toHaveLength(41);
+  } finally { selection.removeAllRanges(); }
+});
+
+it.each(rows)("au-delà de 512 mots, protège la $kind sélectionnée sans rejouer les animations", ({ selector, text }) => {
+  const { container, rerender } = render(view(text(60)));
+  const selected = container.querySelectorAll(selector)[57];
+  const start = selected.querySelector(".sw")!.firstChild!;
+  const selection = window.getSelection()!;
+  selection.setBaseAndExtent(start, 0, start, start.textContent!.length);
+  const before = selection.toString();
+  try {
+    expect(before).toBe("Nord57");
+    rerender(view(text(80)));
+    expect(selection.toString()).toBe(before);
+    expect(selection.anchorNode).toBe(start);
+    expect(container.querySelectorAll(".sw")).toHaveLength(0);
+    expect(container.querySelectorAll(wordSpans)).toHaveLength(8);
+  } finally { selection.removeAllRanges(); }
+  rerender(view(text(81)));
+  expect(container.querySelectorAll(wordSpans)).toHaveLength(0);
+});
+
+it("conserve le texte, les liens et le code d'une sous-liste avant la fenêtre", () => {
+  const begin = "- **Avant**\n  - [source](https://example.org) et `code ici`\n  - suite\n";
+  const tail = Array.from({ length: 41 }, (_, i) => `  - mesure${i}`).join("\n");
+  const { container } = render(view(begin + tail));
+  const reference = render(view(begin + tail, true, false));
+  expect(container.textContent).toBe(reference.container.textContent);
+  expect(container.querySelector("a")?.href).toBe("https://example.org/");
+  expect(container.querySelector("code")?.textContent).toBe("code ici");
+  expect(container.querySelector("a, code")?.querySelector(wordSpans)).toBeNull();
+  expect([...container.querySelectorAll(".sw")].map(s => s.textContent))
+    .toEqual(Array.from({ length: 40 }, (_, i) => `mesure${i+1}`));
+});
 
 it("produit le même HTML que GFM à chaque caractère puis à la fermeture du tableau", () => {
   expect(plainTable(header + body)).not.toBeNull();
