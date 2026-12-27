@@ -3,6 +3,21 @@ import PDFKit
 import UIKit
 @testable import AtelierUI
 
+/// Chaque révision a son propre contexte de dessin. Vérifier l'entrée avant
+/// d'attribuer un échec de lecture à la libération du document précédent.
+@MainActor private func readerFixture(pages: Int, file: StaticString = #filePath, line: UInt = #line) throws -> Data {
+    let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700)).pdfData { context in
+        for number in 1...pages {
+            context.beginPage()
+            ("Page \(number) sur \(pages)" as NSString).draw(at: CGPoint(x: 50, y: 80), withAttributes: [.font: UIFont.systemFont(ofSize: 16)])
+        }
+    }
+    let pdf = try XCTUnwrap(PDFDocument(data: bytes), file: file, line: line)
+    XCTAssertFalse(pdf.isLocked, file: file, line: line)
+    XCTAssertEqual(pdf.pageCount, pages, file: file, line: line)
+    return bytes
+}
+
 final class GalleryTests: XCTestCase {
     @MainActor func testFavoriteMutationSurvivesAnOlderRefreshResponse() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -223,8 +238,7 @@ final class GalleryTests: XCTestCase {
         let model = WorkspaceModel()
         model.pdfAnnotations = PDFAnnotations(directory: nil)
         let item = GalleryArtifact(name: "article.pdf")
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600))
-        let data = renderer.pdfData { $0.beginPage() }
+        let data = try readerFixture(pages: 1)
         let note = "Vérifier les résultats"
         weak var previous: PDFDocument?
         try autoreleasepool {
@@ -242,7 +256,8 @@ final class GalleryTests: XCTestCase {
         try model.openArtifact(item, data: data)
         let page = try XCTUnwrap(model.pdfDocument?.page(at: 0))
         XCTAssertEqual(page.annotations.filter { $0.contents == note }.count, 1)
-        try model.openArtifact(item, data: renderer.pdfData { $0.beginPage(); $0.beginPage() })
+        try model.openArtifact(item, data: readerFixture(pages: 2))
+        XCTAssertEqual(model.pdfDocument?.pageCount, 2)
         let changed = try XCTUnwrap(model.pdfDocument?.page(at: 0))
         XCTAssertFalse(changed.annotations.contains { $0.contents == note })
     }
@@ -393,10 +408,7 @@ final class PDFReadingTests: XCTestCase {
         let workspace = WorkspaceModel()
         workspace.pdfAnnotations = PDFAnnotations(directory: nil)
         let file = GalleryArtifact(name: "article.pdf", fileID: "a", projectID: "glaciers")
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 700))
-        let bytes = renderer.pdfData { context in
-            context.beginPage(); context.beginPage(); context.beginPage()
-        }
+        let bytes = try readerFixture(pages: 3)
         weak var closed: PDFDocument?
         try autoreleasepool {
             try workspace.openArtifact(file, data: bytes)
@@ -419,7 +431,7 @@ final class PDFReadingTests: XCTestCase {
         XCTAssertEqual(workspace.pdfDocument?.pageCount, 3)
         XCTAssertEqual(workspace.pdfPage, 2)
         XCTAssertEqual(workspace.documentMode, .reading)
-        let changed = renderer.pdfData { context in context.beginPage() }
+        let changed = try readerFixture(pages: 1)
         try workspace.openArtifact(file, data: changed)
         XCTAssertEqual(workspace.pdfDocument?.pageCount, 1)
         XCTAssertEqual(workspace.pdfPage, 0)
