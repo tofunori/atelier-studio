@@ -57,6 +57,7 @@ interface Bench {
   /** Où SyncTeX place le passage ; null : il n'en sait rien. */
   place: {at: {page: number; y: number} | null};
   reads: number[];
+  scans(): number;
   hold: {read: Promise<void> | null};
   /** Combien de passages ont été cherchés sur une page. */
   looks(): number;
@@ -104,9 +105,15 @@ function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2
   });
   Object.defineProperties(right, {scrollTop: {get: () => top}, clientHeight: {get: () => HEIGHT}});
   const drawn: number[] = [], moves: string[] = [], opened: number[] = [], reads: number[] = [], place: Bench["place"] = {at: null}, hold: Bench["hold"] = {read: null};
+  let scans = 0;
   const reader: PdfReader = {
     pages: paragraphs.length, width: () => .5,
-    async read(number) { reads.push(number); await hold.read; return printed(number, paragraphs[number - 1]!); },
+    async read(number) {
+      reads.push(number);
+      await hold.read;
+      const data = printed(number, paragraphs[number - 1]!);
+      return {...data, get items() { scans += 1; return data.items; }};
+    },
   };
   const editor = {getReview: () => now, currentPassage: () => current, posFromIndex: () => ({line: 0, ch: 0})} as unknown as StudioEditor;
   const review = createPdfReview({
@@ -115,7 +122,7 @@ function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2
       bring: (number, from, to) => { moves.push(`page ${number}, de ${Math.round(from)} à ${Math.round(to)}`); }, showMarker: (number, y) => moves.push(`bande page ${number}, ${y}`) > 0},
   });
   return {
-    review, drawn, moves, opened, place, reads, hold, looks: () => looks,
+    review, drawn, moves, opened, place, reads, hold, looks: () => looks, scans: () => scans,
     show(next, rank = 0) { now = next; current = rank; review.refresh(); },
     paint(number, isStaged = false) {
       const element = page.createElement("div"), append = element.append.bind(element);
@@ -248,7 +255,7 @@ test("fermer le PDF oublie aussi les lecteurs sans révision et les marques sans
 });
 
 test("une lecture suspendue dans l’ancien PDF ne bloque ni ne déplace son remplaçant", async t => {
-  const {show, paint, review, hold, settle, moves, drawn, marksOf} = bench(t);
+  const {show, paint, review, hold, settle, moves, drawn, marksOf, scans} = bench(t);
   let resume = (): void => {};
   hold.read = new Promise(resolve => { resume = resolve; });
   show(revision(revised(1, 2, 3)));
@@ -261,9 +268,12 @@ test("une lecture suspendue dans l’ancien PDF ne bloque ni ne déplace son rem
   const next = paint(2);
   await settle();
   assert.ok(marksOf(next.element).length);
+  const measured = scans();
+  assert.ok(measured > 0);
   resume();
   await jump;
   await settle();
+  assert.equal(scans(), measured, "aucune indexation de l’ancien PDF après sa fermeture");
   assert.deepEqual([drawn, moves, marksOf(old.element)], [[2], [], []]);
 });
 

@@ -98,7 +98,9 @@ export function createPdfReview(options: PdfReviewOptions): PdfReview {
       let printed = known.get(number);
       if (!printed) {
         const text = await reader.read(number);
-        if (!text) return;
+        // Le volet a pu être fermé et le même lecteur rouvert entre-temps.
+        // Un résultat tardif ne doit plus parcourir ni indexer ces pages.
+        if (!text || pages.get(reader) !== known) return;
         printed = known.get(number) ?? readPrintedPage(text, (font, letter) => reader.width(font, letter));
       }
       nearby.set(number, printed);
