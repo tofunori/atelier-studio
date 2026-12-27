@@ -339,23 +339,33 @@ test('view: opens an SVG artifact in the lightbox viewer', async ({ page }) => {
   });
 });
 
+function latexFiles(root: string) {
+  writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}\nGlace\n\\end{document}\n');
+  writeFileSync(path.join(root, 'main.pdf'), linkedPdf(ARTICLE));
+}
+
+async function openLatexPreview(page: Page, url: string) {
+  await page.addInitScript(() => localStorage.setItem('texPdfVisible', '1'));
+  await page.goto(url);
+  await page.getByRole('button', {name: 'Rechercher'}).click();
+  await page.locator('[data-gallery-command="search"]').fill('main.tex');
+  const card = page.locator('[data-act="lb"][data-rel="main.tex"]');
+  const frame = page.locator('#lbPdf');
+  const studio = frame.contentFrame();
+  const canvas = studio.locator('.pdfpage canvas');
+  const text = studio.locator('.pdfpage > .textLayer span');
+  const workers = () => page.workers().filter(worker => worker.url().includes('pdf.worker.min.mjs')).length;
+  await card.dblclick();
+  await expect(frame).toBeVisible();
+  await expect(canvas.first()).toBeVisible();
+  await expect(text.first()).toBeAttached();
+  await expect.poll(workers).toBe(1);
+  return {card, studio, canvas, text, workers};
+}
+
 test('galerie autonome : fermer LaTeX suspend son aperçu PDF et la reprise conserve le source', async ({ page }) => {
   await withGallery(async ({ url }) => {
-    await page.addInitScript(() => localStorage.setItem('texPdfVisible', '1'));
-    await page.goto(url);
-    await page.getByRole('button', {name: 'Rechercher'}).click();
-    await page.locator('[data-gallery-command="search"]').fill('main.tex');
-    const card = page.locator('[data-act="lb"][data-rel="main.tex"]');
-    const frame = page.locator('#lbPdf');
-    const studio = frame.contentFrame();
-    const canvas = studio.locator('.pdfpage canvas');
-    const text = studio.locator('.pdfpage > .textLayer span');
-    const workers = () => page.workers().filter(worker => worker.url().includes('pdf.worker.min.mjs')).length;
-    await card.dblclick();
-    await expect(frame).toBeVisible();
-    await expect(canvas.first()).toBeVisible();
-    await expect(text.first()).toBeAttached();
-    await expect.poll(workers).toBe(1);
+    const {card, studio, canvas, text, workers} = await openLatexPreview(page, url);
     await studio.locator('body').evaluate(body => {
       // Le même éditeur doit rester monté, y compris avant l'enregistrement.
       body.dataset.session = 'en-cours';
@@ -376,10 +386,62 @@ test('galerie autonome : fermer LaTeX suspend son aperçu PDF et la reprise cons
     await expect(studio.locator('body')).toHaveAttribute('data-session', 'en-cours');
     await expect(studio.locator('.cm-content').first()).toContainText('Neige fraîche');
     await expect.poll(workers).toBe(1);
-  }, root => {
-    writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}\nGlace\n\\end{document}\n');
-    writeFileSync(path.join(root, 'main.pdf'), linkedPdf(ARTICLE));
-  });
+  }, latexFiles);
+});
+
+// Chromium (CDP). Fermer le worker et effacer les pixels ne suffit pas si
+// une feuille de révision garde encore tout le document dans une fermeture.
+test('LaTeX rend le PDF collectable même si le volet fermé ne reçoit plus de mesure', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    await page.addInitScript(() => {
+      if (!location.pathname.endsWith('/latex_studio.html')) return;
+      // Un cadre masqué peut ne plus recevoir de mesures. Conserver toutes
+      // celles de l'éditeur, y compris pendant la préparation des pages.
+      window.ResizeObserver = class extends ResizeObserver {
+        constructor(notify: ResizeObserverCallback) {
+          super((entries, observer) => {
+            const visible = entries.filter(entry => entry.target.id !== 'right'
+              || !window.frameElement?.hasAttribute('data-atelier-preview-closed'));
+            if (visible.length) notify(visible, observer);
+          });
+        }
+      };
+      const docs: WeakRef<object>[] = [];
+      Object.defineProperty(window, 'watchedPDFs', {value: docs});
+      type Library = {getDocument(...args: unknown[]): {promise: Promise<object>}};
+      // Observer les vrais documents de pdf.js, sans les garder vivants.
+      Object.defineProperty(window, '__pdfjsResolve', {
+        configurable: true,
+        set(ready: (lib: Library) => void) {
+          Object.defineProperty(window, '__pdfjsResolve', {value: (lib: Library) => ready({
+            ...lib,
+            getDocument(...args) {
+              const task = lib.getDocument(...args);
+              void task.promise.then(doc => docs.push(new WeakRef(doc)), () => {});
+              return task;
+            },
+          })});
+        },
+      });
+    });
+    const {studio, canvas, workers} = await openLatexPreview(page, url);
+    const live = () => studio.locator('body').evaluate(body => {
+      const frame = body.ownerDocument.defaultView as Window & {watchedPDFs?: WeakRef<object>[]};
+      if (!frame.watchedPDFs) throw new Error("Documents pdf.js non observés");
+      return frame.watchedPDFs.filter(ref => ref.deref()).length;
+    });
+    expect(await live()).toBeGreaterThan(0);
+    await page.locator('#lb').dispatchEvent('keydown', {key: 'Escape', bubbles: true});
+    await expect(canvas).toHaveCount(0);
+    await expect.poll(workers).toBe(0);
+    const session = await page.context().newCDPSession(page);
+    try {
+      await expect.poll(async () => {
+        await session.send('HeapProfiler.collectGarbage');
+        return live();
+      }).toBe(0);
+    } finally { await session.detach(); }
+  }, latexFiles);
 });
 
 test('galerie autonome : fermer le PDF décharge le lecteur et permet de le rouvrir', async ({ page }) => {

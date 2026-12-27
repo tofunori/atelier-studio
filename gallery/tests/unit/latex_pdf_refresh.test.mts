@@ -16,7 +16,7 @@ const deferred = () => {
 };
 const flush = async () => {for (let i = 0; i < 30; i++) await Promise.resolve();};
 
-function harness(t: test.TestContext) {
+function harness(t: test.TestContext, onPreviewReleased?: () => void) {
   const dom = new JSDOM('<div id="right"></div><div id="marker"></div>', {pretendToBeVisual: true});
   t.after(() => dom.window.close());
   const win = dom.window;
@@ -37,7 +37,7 @@ function harness(t: test.TestContext) {
     path: 'main.tex', isPdfMode: false, getPdfPath: () => 'main.pdf', getZoom: () => zoom,
     getEditor: () => null, right, marker: win.document.getElementById('marker'),
     pdfjs: {getDocument(options) {requests.push(options.url); assert.ok(queue.length, 'unexpected PDF reload'); const id = requests.length; return {promise: queue.shift(), destroy() {destroyed.push(id);}};}},
-    channel: null, setState(..._args) {}, revealLine(..._args) {}, document: win.document, window: win,
+    channel: null, setState(..._args) {}, revealLine(..._args) {}, document: win.document, window: win, onPreviewReleased,
   });
   function document({pageGate, renderGate}: Record<string, any> = {}) {
     const page = {getViewport: ({scale}) => ({width: 600 * scale, height: 1000 * scale}), render: () => ({promise: renderGate?.promise || Promise.resolve()})};
@@ -54,6 +54,23 @@ function lightbox(h: ReturnType<typeof harness>) {
     h.win.document.dispatchEvent(new h.win.Event("visibilitychange"));
   };
 }
+
+test("la fermeture avertit la révision même si le cadre et les gabarits restent en place", async t => {
+  const releases: number[] = [];
+  const h = harness(t, () => releases.push(h.right.querySelectorAll('canvas').length)), cover = lightbox(h);
+  const first = await h.initial();
+  h.win.document.dispatchEvent(new h.win.Event("visibilitychange"));
+  assert.deepEqual(releases, []);
+  cover(true);
+  assert.ok(first.isConnected);
+  assert.deepEqual(releases, [0]);
+  h.queue.push(Promise.resolve(h.document()));
+  cover(false);
+  await flush();
+  assert.ok(h.right.querySelector("canvas"));
+  h.win.dispatchEvent(new h.win.Event("pagehide"));
+  assert.deepEqual(releases, [0, 0]);
+});
 
 test("fermer la galerie pendant une recompilation libère les deux tâches et reprend sur la nouvelle version", async t => {
   const h = harness(t), cover = lightbox(h);

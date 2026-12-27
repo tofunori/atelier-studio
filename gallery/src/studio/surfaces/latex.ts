@@ -510,6 +510,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
         if (!ownPdf) followCompiled(editor?.followLines?.());
       },
       onPagePainted: (page) => review.paint(page),
+      onPreviewReleased: () => pdfReview?.release(),
       onPageClick: (page, x, y) => review.clickAt(page, x, y),
     });
     const review: PdfReview = pdfReview = createPdfReview({
@@ -1113,9 +1114,6 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
   win.addEventListener("pagehide", (event) => {
     if (event.persisted || signal.aborted) return;
     reads.abort();
-    // Le lecteur vient de retirer ses feuilles. Sans éditeur ni vue PDF,
-    // la révision détache leurs marques et leurs lecteurs sans nouvelle lecture.
-    pdfReview?.refresh();
     stopWatching();
     channel?.close();
     pdfControls?.destroy();

@@ -120,6 +120,8 @@ export interface LatexPdfSyncOptions {
   /** Une page vient de se peindre. Une feuille pas encore dans le volet attend un
    *  peu ce qu'on y ajoute : elle paraît alors d'un coup. */
   onPagePainted?(page: PaintedPage): Promise<void>;
+  /** Le cadre de l'éditeur peut rester monté après la fermeture du PDF. */
+  onPreviewReleased?(): void;
   /** Un clic en ce point de la page, en points ; vrai : il a déjà eu sa réponse. */
   onPageClick?(page: number, x: number, y: number): boolean;
   document?: Document;
@@ -1168,6 +1170,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     loads.close();
     pdfDocument = laidOut = sideDocument = null;
     dimensions.clear();
+    options.onPreviewReleased?.();
   };
   const close = (): void => {
     if (closed) return;

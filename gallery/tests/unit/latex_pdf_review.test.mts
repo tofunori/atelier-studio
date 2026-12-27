@@ -92,7 +92,7 @@ function reviewClock(document: Document) {
   };
 }
 
-function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2, 3, 4, 5, 6), realTime = false): Bench {
+function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2, 3, 4, 5, 6)): Bench {
   const dom = new JSDOM('<div id="right"></div>', {pretendToBeVisual: true}), {document: page, HTMLElement: Element_} = dom.window, right = page.getElementById("right")!;
   const clock = reviewClock(page);
   t.after(() => dom.window.close());
@@ -110,7 +110,7 @@ function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2
   };
   const editor = {getReview: () => now, currentPassage: () => current, posFromIndex: () => ({line: 0, ch: 0})} as unknown as StudioEditor;
   const review = createPdfReview({
-    right, window: (realTime ? dom.window : clock.window) as unknown as Window, getEditor: () => editor, isShown: () => true, upToDate: () => { looks += 1; return false; }, open: (rank) => { opened.push(rank); void review.show(rank); },
+    right, window: clock.window as unknown as Window, getEditor: () => editor, isShown: () => true, upToDate: () => { looks += 1; return false; }, open: (rank) => { opened.push(rank); void review.show(rank); },
     sync: {reader: () => reader, whereIs: async () => place.at,
       bring: (number, from, to) => { moves.push(`page ${number}, de ${Math.round(from)} à ${Math.round(to)}`); }, showMarker: (number, y) => moves.push(`bande page ${number}, ${y}`) > 0},
   });
@@ -128,7 +128,7 @@ function bench(t: test.TestContext, paragraphs: readonly string[] = revised(1, 2
     },
     marksOf: (element) => [...element.querySelectorAll<HTMLElement>(".pdf-review > div")].map((passage) => `${passage.dataset.passage}${passage.classList.contains("is-current") ? "*" : ""} ${[...passage.children].map((mark) => mark.className).join(", ")}`),
     scroll(number) { top = (number - 1) * (HEIGHT + GAP); },
-    settle: realTime ? (ms = 60) => new Promise((next) => { setTimeout(next, ms); }) : clock.advance,
+    settle: clock.advance,
   };
 }
 
@@ -146,7 +146,7 @@ test("la page qu'on voit d'abord, puis les plus proches", async (t) => {
 });
 
 test("une feuille qui attend d'entrer dans le volet passe devant, et n'est finie qu'avec ses marques", async (t) => {
-  const {show, paint, settle, drawn, marksOf} = bench(t, undefined, true), now = revision(revised(1, 2, 3, 4, 5, 6));
+  const {show, paint, settle, drawn, marksOf} = bench(t), now = revision(revised(1, 2, 3, 4, 5, 6));
   show(now);
   await settle();
   for (const page of [1, 2, 3]) paint(page);
@@ -158,9 +158,11 @@ test("une feuille qui attend d'entrer dans le volet passe devant, et n'est finie
   // Même au milieu d'un mot : la page paraîtrait nue.
   const typed = {...now, text: now.text.replace("Près du glacier Bow", "Plus près du glacier Bow")};
   show({...typed, passages: new Passages().between(typed.base, typed.text)});
-  const later = paint(5, true), asked = performance.now();
-  await later.done;
-  assert.ok(performance.now() - asked < 200, "attend la fin du mot");
+  const later = paint(5, true);
+  let ready = false;
+  void later.done.then(() => { ready = true; });
+  await settle(199);
+  assert.ok(ready, "attend la fin du mot");
   assert.equal(marksOf(later.element).length, 1);
 });
 
@@ -224,6 +226,45 @@ test("une révision remplacée pendant qu'on lit la page n'y laisse rien", async
   go();
   await settle();
   assert.deepEqual([drawn, marksOf(element)], [[], []]);
+});
+
+test("fermer le PDF oublie aussi les lecteurs sans révision et les marques sans fermer le source", async t => {
+  const {show, paint, review, reads, marksOf, settle} = bench(t);
+  await paint(1).done;
+  review.release();
+  show(revision(revised(1, 2, 3)));
+  await settle();
+  assert.deepEqual(reads, []);
+  const page = paint(1);
+  await page.done;
+  assert.ok(marksOf(page.element).length);
+  reads.length = 0;
+  review.release();
+  assert.deepEqual(marksOf(page.element), []);
+  const next = paint(1);
+  await next.done;
+  assert.ok(reads.includes(1));
+  assert.ok(marksOf(next.element).length);
+});
+
+test("une lecture suspendue dans l’ancien PDF ne bloque ni ne déplace son remplaçant", async t => {
+  const {show, paint, review, hold, settle, moves, drawn, marksOf} = bench(t);
+  let resume = (): void => {};
+  hold.read = new Promise(resolve => { resume = resolve; });
+  show(revision(revised(1, 2, 3)));
+  const old = paint(1);
+  const jump = review.show(0);
+  await settle();
+  review.release();
+  await old.done;
+  hold.read = null;
+  const next = paint(2);
+  await settle();
+  assert.ok(marksOf(next.element).length);
+  resume();
+  await jump;
+  await settle();
+  assert.deepEqual([drawn, moves, marksOf(old.element)], [[2], [], []]);
 });
 
 test("refermer la révision rend la page nue ; une page repeinte ou partie est oubliée", async (t) => {
