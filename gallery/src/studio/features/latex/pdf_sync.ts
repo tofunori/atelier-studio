@@ -217,6 +217,10 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   const ownReads = !options.signal && Abort ? new Abort() : null;
   const signal = options.signal ?? ownReads?.signal;
   let closed = Boolean(signal?.aborted);
+  // La galerie autonome garde l'éditeur et son texte après fermeture.
+  // Lire aussi cet état au démarrage : l'éditeur peut charger après Échap.
+  const galleryClosed = () => win.frameElement?.hasAttribute("data-atelier-preview-closed") === true;
+  let reopenPreview = false;
   const loads = createPdfLoads<PdfDocument>();
   const openDocument = (use: "preview" | "notes", url: string) => loads.load(use, options.pdfjs.getDocument({
     url, standardFontDataUrl: "/.fig_thumbs/pdfjs/standard_fonts/",
@@ -307,6 +311,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   /** Le PDF dont on se sert désormais, qu'il soit déjà mis en page ou non. */
   const adopt = (next: PdfDocument, path: string, revision: number | null, sizes: ReadonlyMap<number, PdfViewport>): void => {
     const previous = pdfDocument;
+    const changedWhileClosed = !previous && watchedPath != null && (watchedPath !== path || watchedMtime !== revision);
     pdfDocument = next;
     watchedPath = path;
     watchedMtime = revision;
@@ -316,6 +321,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
       if (previous) {
         if (laidOut === previous) laidOut = null;
         destroyDocument(previous);
+      }
+      if (previous || changedWhileClosed) {
         marked = null;
         options.onNewDocument?.();
       }
@@ -387,7 +394,7 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   // notes du PDF en ont besoin pour leur taille de page et leur texte.
   let sideDocument: {path: string; document: Promise<PdfDocument>} | null = null;
   const documentForNotes = (): Promise<PdfDocument> | null => {
-    if (closed) return null;
+    if (closed || galleryClosed()) return null;
     if (pdfDocument) return Promise.resolve(pdfDocument);
     const pdfPath = options.getPdfPath();
     if (!pdfPath) return null;
@@ -653,6 +660,8 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
   const loadPdf = (): Promise<void> => preparePdf(false);
   const preparePdf = async (restore: boolean): Promise<void> => {
     if (closed) return;
+    if (galleryClosed()) { reopenPreview = true; return; }
+    reopenPreview = false;
     const token = ++loadToken;
     discardPreview?.();
     loads.cancelPending("preview");
@@ -1146,27 +1155,30 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     cancelNavigation();
   }, true);
   win.addEventListener("blur", cancelNavigation);
+  const releasePreview = (): void => {
+    loadToken++;
+    discardPreview?.();
+    loading = false;
+    suspendLayout(true);
+    if (markerTimer !== null) win.clearTimeout(markerTimer);
+    markerTimer = null;
+    options.marker.remove();
+    // Les gabarits gardent la place, pas les fermetures du rendu précédent.
+    for (const element of pages) if (element) element.onclick = null;
+    loads.close();
+    pdfDocument = laidOut = sideDocument = null;
+    dimensions.clear();
+  };
   const close = (): void => {
     if (closed) return;
     closed = true;
     cancelNavigation();
     ownReads?.abort();
     if (options.channel) options.channel.onmessage = null;
-    loadToken++;
-    discardPreview?.();
-    suspendLayout(true);
+    releasePreview();
     if (pollTimer !== null) win.clearInterval(pollTimer);
-    if (markerTimer !== null) win.clearTimeout(markerTimer);
-    loads.close();
-    // À la différence d'un volet replié, aucune page ne sera remontée.
-    // Le repère et les clics ne doivent plus retenir l'ancienne mise en page.
-    options.marker.remove();
-    for (const element of pages) if (element) {
-      element.onclick = null;
-      element.remove();
-    }
-    pdfDocument = laidOut = sideDocument = null;
-    pages = []; viewports = []; dimensions.clear();
+    for (const element of pages) element?.remove();
+    pages = []; viewports = [];
     layoutListeners.length = 0;
   };
   options.signal?.addEventListener("abort", close, {once: true});
@@ -1175,7 +1187,13 @@ export function createLatexPdfSyncController(options: LatexPdfSyncOptions): Late
     else close();
   });
   doc.addEventListener("visibilitychange", () => {
-    if (doc.hidden) cancelNavigation();
+    if (closed) return;
+    if (galleryClosed()) {
+      cancelNavigation();
+      reopenPreview ||= loading || !!pdfDocument;
+      releasePreview();
+    } else if (doc.hidden) cancelNavigation();
+    else if (reopenPreview) void loadPdf();
     else {resumeDimensions(); if (options.isPdfMode) requestView();}
   });
   win.addEventListener("message", (event) => {

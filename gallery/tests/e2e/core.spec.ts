@@ -339,6 +339,49 @@ test('view: opens an SVG artifact in the lightbox viewer', async ({ page }) => {
   });
 });
 
+test('galerie autonome : fermer LaTeX suspend son aperçu PDF et la reprise conserve le source', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    await page.addInitScript(() => localStorage.setItem('texPdfVisible', '1'));
+    await page.goto(url);
+    await page.getByRole('button', {name: 'Rechercher'}).click();
+    await page.locator('[data-gallery-command="search"]').fill('main.tex');
+    const card = page.locator('[data-act="lb"][data-rel="main.tex"]');
+    const frame = page.locator('#lbPdf');
+    const studio = frame.contentFrame();
+    const canvas = studio.locator('.pdfpage canvas');
+    const text = studio.locator('.pdfpage > .textLayer span');
+    const workers = () => page.workers().filter(worker => worker.url().includes('pdf.worker.min.mjs')).length;
+    await card.dblclick();
+    await expect(frame).toBeVisible();
+    await expect(canvas.first()).toBeVisible();
+    await expect(text.first()).toBeAttached();
+    await expect.poll(workers).toBe(1);
+    await studio.locator('body').evaluate(body => {
+      // Le même éditeur doit rester monté, y compris avant l'enregistrement.
+      body.dataset.session = 'en-cours';
+      const cm = (body.ownerDocument.defaultView as Window & {
+        cm: {replaceRange(value: string, at: {line: number; ch: number}): void};
+      }).cm;
+      cm.replaceRange('% Neige fraîche\n', {line: 0, ch: 0});
+    });
+    await page.locator('#lb').dispatchEvent('keydown', {key: 'Escape', bubbles: true});
+    await expect(page.locator('#lb')).not.toHaveClass(/show/);
+    await expect(canvas).toHaveCount(0);
+    await expect(text).toHaveCount(0);
+    await expect.poll(workers).toBe(0);
+    await expect.poll(() => studio.locator('body').evaluate(body => body.ownerDocument.hidden)).toBe(true);
+    await card.dblclick();
+    await expect(canvas.first()).toBeVisible();
+    await expect(text.first()).toBeAttached();
+    await expect(studio.locator('body')).toHaveAttribute('data-session', 'en-cours');
+    await expect(studio.locator('.cm-content').first()).toContainText('Neige fraîche');
+    await expect.poll(workers).toBe(1);
+  }, root => {
+    writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}\nGlace\n\\end{document}\n');
+    writeFileSync(path.join(root, 'main.pdf'), linkedPdf(ARTICLE));
+  });
+});
+
 test('galerie autonome : fermer le PDF décharge le lecteur et permet de le rouvrir', async ({ page }) => {
   await withGallery(async ({ url }) => {
     await page.goto(url);

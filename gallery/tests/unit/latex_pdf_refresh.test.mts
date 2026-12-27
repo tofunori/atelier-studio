@@ -46,6 +46,69 @@ function harness(t: test.TestContext) {
   return {right, controller, requests, queue, document, win, destroyed, setZoom(value: number) {zoom = value;}, setMtime(value: number) {mtime = value;}, async poll() {poll(); await flush();}, async initial() {queue.push(Promise.resolve(document())); await controller.loadPdf(); assert.ok(right.querySelector('canvas')); return right.querySelector('.pdfpage');}};
 }
 
+function lightbox(h: ReturnType<typeof harness>) {
+  const frame = h.win.document.createElement("iframe");
+  Object.defineProperty(h.win, "frameElement", {value: frame, configurable: true});
+  return (closed: boolean) => {
+    frame.toggleAttribute("data-atelier-preview-closed", closed);
+    h.win.document.dispatchEvent(new h.win.Event("visibilitychange"));
+  };
+}
+
+test("fermer la galerie pendant une recompilation libère les deux tâches et reprend sur la nouvelle version", async t => {
+  const h = harness(t), cover = lightbox(h);
+  const page = await h.initial();
+  h.right.scrollTop = 120;
+  const late = deferred();
+  h.queue.push(late.promise);
+  h.setMtime(2);
+  const pending = h.controller.loadPdf();
+  await flush();
+  assert.equal(h.requests.length, 2);
+  cover(true);
+  assert.equal(h.controller.hasDocument(), false);
+  assert.deepEqual(h.destroyed, [1, 2]);
+  assert.equal(page.onclick, null);
+  assert.equal(h.right.querySelector('canvas'), null);
+  assert.equal(await h.controller.pageSize(1), null);
+  h.setMtime(3);
+  await h.controller.loadPdf();
+  await h.poll();
+  assert.equal(h.requests.length, 2);
+  h.queue.push(Promise.resolve(h.document()));
+  cover(false);
+  await flush();
+  assert.equal(h.requests.length, 3);
+  assert.match(h.requests[2], /revision=3$/);
+  const resumed = h.right.querySelector('canvas');
+  assert.ok(resumed);
+  assert.equal(h.right.scrollTop, 120);
+  late.resolve(h.document());
+  await pending;
+  assert.equal(h.right.querySelector('canvas'), resumed);
+  h.win.dispatchEvent(new h.win.Event('pagehide'));
+  assert.deepEqual(h.destroyed, [1, 2, 3]);
+});
+
+test("une galerie refermée avant la première compilation ne lance aucun worker avant la réouverture", async t => {
+  const h = harness(t), cover = lightbox(h);
+  cover(true);
+  await h.controller.loadPdf();
+  await h.controller.loadPdf();
+  assert.equal(h.requests.length, 0);
+  h.queue.push(Promise.resolve(h.document()));
+  cover(false);
+  await flush();
+  assert.ok(h.right.querySelector("canvas"));
+  assert.equal(h.requests.length, 1);
+  cover(true);
+  h.win.dispatchEvent(new h.win.Event('pagehide'));
+  cover(false);
+  await flush();
+  assert.equal(h.requests.length, 1);
+  assert.deepEqual(h.destroyed, [1]);
+});
+
 test('refresh retains the old page through download, page decoding and rendering, then swaps', async t => {
   const h = harness(t), old = await h.initial();
   h.right.scrollTop = 120;
