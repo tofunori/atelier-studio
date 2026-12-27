@@ -322,6 +322,12 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
     const send = window.fetch.bind(window);
     window.fetch = (input, init) => {
       if (typeof input === "string" && /^\/(statfile|pdfannot-stamp)\?/.test(input)) reads++;
+      if (typeof input === "string" && input.startsWith("/pdfannot?rel=tex-comments")) {
+        return Promise.resolve(Response.json({annots: [{
+          id: "manuscrit", text: "Extrait", comment: "Marge", from: {line: 0, ch: 0}, to: {line: 0, ch: 7},
+        }]}));
+      }
+      if (input === "/synctex") return Promise.resolve(Response.json({}));
       return send(input, init);
     };
     window.BroadcastChannel = class extends BroadcastChannel {
@@ -332,6 +338,16 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
   await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&tex=main.tex&texpdf=long.pdf`);
   await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
   const activity = () => page.evaluate(() => window.readerActivity());
+  const notes = () => page.evaluate(() => window.__noteNumbers?.size ?? 0);
+  const row = page.locator('#annPane .tp-item[data-id="manuscrit"]');
+  await page.evaluate(() => {
+    if (document.getElementById("annPane")?.style.display !== "flex") {
+      window.postMessage({type: "atelier-annots-pane", view: "ann"}, "*");
+    }
+  });
+  await page.clock.fastForward(2000);
+  await expect(row).toHaveCount(1);
+  expect(await notes()).toBe(1);
   const before = await activity();
   expect(before.channels).toBe(2);
   await page.evaluate(() => {
@@ -342,10 +358,15 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
   const resumed = await activity();
   expect(resumed.channels).toBe(2);
   expect(resumed.reads).toBeGreaterThan(before.reads);
+  expect(await notes()).toBe(1);
+  await expect(row).toHaveCount(1);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted: false})));
   const closed = await activity();
   await page.clock.fastForward(6000);
   expect(await activity()).toEqual({reads: closed.reads, channels: 0});
+  expect(await notes()).toBe(0);
+  await expect(row).toHaveCount(0);
+  await expect(page.locator(".tex-notes-foot")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

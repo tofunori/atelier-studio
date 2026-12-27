@@ -2857,7 +2857,7 @@ const annPane = (function(){
   let listTop: number | null = null;
   function releaseRows(){
     editing = null;
-    if (window.__texNotes || window.__pdfComments) return;
+    if (!readSignal.aborted && (window.__texNotes || window.__pdfComments)) return;
     if (list.childElementCount && listTop === null) listTop = list.scrollTop;
     list.replaceChildren();
     thumbs = new WeakMap();
@@ -5985,60 +5985,79 @@ if (window.self !== window.top) {
   const bc = pdfLife.channel("latexstudio:" + texPath);
   const texRel = "tex-comments:" + texPath, stateRel = "tex-pdfnotes:" + texPath;
   let texNotes = [], states = {}, source = "", rows = [], filter = "all", activeId = null;
-  const lines = new Map<string, number | null>();
-  const views = new Map<string, {page: number; y: number} | null>();
-  const located = new Map<string, number[][] | null>();
+  // Une seule version de chaque extrait. Les lignes et les notes supprimées
+  // disparaissent de l'index au prochain calcul, même sans recompilation.
+  function noteIndex() {
+    return {
+      lines: new Map<string, number | null>(),
+      views: new Map<string, {page: number; y: number} | null>(),
+      located: new Map<string, {text: string; rects: number[][] | null}>(),
+    };
+  }
+  type NoteIndex = ReturnType<typeof noteIndex>;
+  let cache = noteIndex(), loadId = 0, revision = 0;
   let marks = new Map<number, any[]>();
   let computing: Promise<void> | null = null, again = false;
   const escHtml = (value: string) => String(value).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"})[c]);
   const json = (url: string, init?: RequestInit) => fetch(url, {...init, signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
   const synctex = (body) => json("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({tex: texPath, pdf: texPdf, ...body})});
-  async function loadTex(){
+  async function reload(fresh = false){
+    if (readSignal.aborted) return;
+    const id = ++loadId;
+    if (fresh) { revision++; cache = noteIndex(); }
     const [comments, saved, code] = await Promise.all([
       json("/pdfannot?rel=" + encodeURIComponent(texRel)),
       json("/pdfannot?rel=" + encodeURIComponent(stateRel)),
       json("/code?path=" + encodeURIComponent(texPath)),
     ]);
-    if (readSignal.aborted) return;
+    if (readSignal.aborted || id !== loadId) return;
     texNotes = Array.isArray(comments?.annots) ? comments.annots.filter(a => a && a.kind !== "hl" && a.from && a.to) : [];
     states = {};
     for (const entry of (Array.isArray(saved?.annots) ? saved.annots : [])) states[String(entry.id)] = entry;
     if (typeof code?.text === "string") source = code.text;
+    await refreshNotes();
   }
-  async function lineOf(a){
+  async function lineOf(a, index: NoteIndex, current: () => boolean){
     const rect = a.rects[0], page = +a.page || 1;
     const key = a.id + "|" + page + "|" + rect.join(",");
-    if (lines.has(key)) return lines.get(key);
-    let line = null;
+    const cached = cache.lines.get(key);
+    if (cached !== undefined) { index.lines.set(key, cached); return cached; }
+    let line: number | null = null;
     const size = await window.__pdfTextSearch?.pageSize?.(page);
-    if (size && !readSignal.aborted) {
+    if (size && current()) {
       const hit = await synctex({dir: "edit", page, x: (rect[0] + rect[2] / 2) * size.width, y: (rect[1] + rect[3] / 2) * size.height});
       if (hit?.line && ui.sameSourceFile(hit.input, texPath)) line = hit.line;
     }
-    lines.set(key, line);
+    index.lines.set(key, line);
     return line;
   }
-  async function placeTex(t){
+  async function placeTex(t, index: NoteIndex, current: () => boolean){
     const key = t.id + "|" + t.from.line;
-    if (!views.has(key)) {
+    let view = cache.views.get(key);
+    if (view === undefined) {
       const hit = await synctex({dir: "view", line: t.from.line + 1});
-      views.set(key, hit?.page ? {page: hit.page, y: hit.y || 0} : null);
+      view = hit?.page ? {page: hit.page, y: hit.y || 0} : null;
     }
-    const view = views.get(key);
-    if (!view || readSignal.aborted) return {view: null, rects: null};
-    const where = key + "|" + t.text;
-    if (!located.has(where)) {
+    index.views.set(key, view);
+    if (!view || !current()) return {view: null, rects: null};
+    const text = t.text || "";
+    let placement = cache.located.get(key);
+    if (!placement || placement.text !== text) {
       const [items, size] = await Promise.all([window.__pdfTextSearch?.pageItems?.(view.page), window.__pdfTextSearch?.pageSize?.(view.page)]);
-      located.set(where, items && size ? ui.locateOnPage(ui.pageTextItems(items, size.height), t.text || "", view.y, size) : null);
+      if (!current()) return {view: null, rects: null};
+      placement = {text, rects: items && size ? ui.locateOnPage(ui.pageTextItems(items, size.height), text, view.y, size) : null};
     }
-    return {view, rects: located.get(where)};
+    index.located.set(key, placement);
+    return {view, rects: placement.rects};
   }
   async function compute(){
+    const id = revision, index = noteIndex();
+    const current = () => !readSignal.aborted && id === revision;
     const next = [];
     for (const a of PDF_ANNOTS.filter(item => ui.isPdfNote(item))) {
-      const line = await lineOf(a);
-      if (readSignal.aborted) return;
+      const line = await lineOf(a, index, current);
+      if (!current()) return;
       const anchor = source ? ui.anchorPdfQuote(source, String(a.text || ""), line === null ? null : line - 1) : null;
       const id = ui.pdfNoteId(a.id), state = states[id];
       next.push({id, raw: a, src: "pdf", page: +a.page || 1, top: a.rects[0][1],
@@ -6047,8 +6066,8 @@ if (window.self !== window.top) {
         agent: isAgentAnnot(a) ? agentName(a) : "", state: state?.round && state?.rstate ? ui.stateLabel(state.rstate) : null});
     }
     for (const t of texNotes) {
-      const placed = await placeTex(t);
-      if (readSignal.aborted) return;
+      const placed = await placeTex(t, index, current);
+      if (!current()) return;
       const agent = t.by === "agent" || t.by === "claude";
       next.push({id: String(t.id), raw: t, src: "tex", page: placed.view?.page || null, top: 0, rects: placed.rects,
         line: t.from.line, ch: t.from.ch, lineEnd: t.to.line, color: ui.noteColorName(t.color), quote: String(t.text || ""),
@@ -6057,6 +6076,7 @@ if (window.self !== window.top) {
     }
     next.sort(ui.compareNotes);
     next.forEach((row, index) => { row.number = index + 1; });
+    cache = index;
     rows = next;
     window.__noteNumbers = new Map(rows.map(row => [row.src === "pdf" ? String(row.raw.id) : row.id, row.number]));
     window.__noteLines = new Map(rows.filter(row => row.src === "pdf" && row.line !== null).map(row => [String(row.raw.id), row.line + 1]));
@@ -6073,18 +6093,13 @@ if (window.self !== window.top) {
   }
   function refreshNotes(){
     if (readSignal.aborted) return;
+    revision++;
     if (computing) { again = true; return computing; }
     computing = compute().catch(error => console.warn("notes du .tex :", error)).finally(() => {
       computing = null;
       if (again) { again = false; void refreshNotes(); }
     });
     return computing;
-  }
-  async function reload(fresh = false){
-    if (readSignal.aborted) return;
-    if (fresh) { lines.clear(); views.clear(); located.clear(); }
-    await loadTex();
-    await refreshNotes();
   }
   window.__texNoteMarks = (n) => marks.get(n) || [];
   function scrollToPage(page: number, top: number){
@@ -6120,6 +6135,7 @@ if (window.self !== window.top) {
   let foot: HTMLDivElement = null;
   window.__texNotes = {
     render(pane, list, count){
+      if (readSignal.aborted) return;
       pane.classList.add("atelier-notes-col");
       const fromAgent = rows.filter(row => row.agent);
       if (!fromAgent.length) filter = "all";
@@ -6187,6 +6203,16 @@ if (window.self !== window.top) {
     if (stamp && stamp !== texStamp) { const first = !texStamp; texStamp = stamp; if (!first) void reload(); }
   }, 2500);
   let known = "";
+  readSignal.addEventListener("abort", () => {
+    again = false;
+    cache = noteIndex();
+    source = known = "";
+    texNotes = []; rows = []; states = {}; activeId = null;
+    marks.clear();
+    window.__noteNumbers?.clear();
+    window.__noteLines?.clear();
+    foot?.remove(); foot = null;
+  }, {once: true});
   pdfLife.watch(() => {
     const now = PDF_ANNOTS.filter(item => ui.isPdfNote(item)).map(a => a.id + ":" + (a.memo || a.note || "") + ":" + a.color).join("|");
     if (now !== known) { known = now; void refreshNotes(); }
