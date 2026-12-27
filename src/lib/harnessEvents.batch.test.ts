@@ -55,17 +55,18 @@ describe("réduction par lots — parité séquentielle", () => {
   });
 
   it("deux suites d'un même instantané ne se prêtent aucune identité", () => {
+    const last = (events: AgentEvent[]) => events[events.length - 1];
     const history: AgentEvent[] = Array.from({ length: 100 }, (_, ts) => ({ kind: "text", text: "lu", ts }));
     const base = reduceHarnessEvents(history, [delta("A", "a"), delta("B", "b")]);
     const left = reduceHarnessEvents(base, [delta("C", "c")]);
     const right = reduceHarnessEvents(base, [delta("C", "c"), delta("B", "b")]);
-    expect(left.at(-1)).toMatchObject({ text: "ABC" });
-    expect(right.at(-1)).toMatchObject({ text: "ABCB" });
+    expect(last(left)).toMatchObject({ text: "ABC" });
+    expect(last(right)).toMatchObject({ text: "ABCB" });
     expect(reduceHarnessEvents(left, [delta("C", "c")])).toBe(left);
     expect(reduceHarnessEvents(right, [delta("B", "b")])).toBe(right);
     expect(reduceHarnessEvents(base, [delta("B", "b")])).toBe(base);
-    expect(reduceHarnessEvents(base, [delta("A", "a")]).at(-1)).toMatchObject({ text: "ABA" });
-    expect(base.at(-1)).toMatchObject({ text: "AB" });
+    expect(last(reduceHarnessEvents(base, [delta("A", "a")]))).toMatchObject({ text: "ABA" });
+    expect(last(base)).toMatchObject({ text: "AB" });
   });
 
   it("un remplacement du fil ou une barrière de texte invalide les identités précédentes", () => {
