@@ -172,6 +172,59 @@ describe("la vue suit la fin", () => {
     expect(following).toBe(true);
     expect(top).toBe(1600);
   });
+
+  it.each([false, true])("date le mouvement à son émission quand la fin du tour bloque sa livraison (molette %s)", (manual) => {
+    open([1000, 1000], true);
+    if (manual) wheel(-28);
+    const movement = new Event("scroll");
+    Object.defineProperty(movement, "timeStamp", { value: performance.now() });
+    // Le navigateur groupe le défilement et la correction de la liste.
+    // Sur un cœur chargé, le message définitif est déjà en place quand
+    // l'événement parvient au lecteur, 600 ms après son émission.
+    images(16);
+    reader.setLive(false);
+    reader.layout();
+    images(22);
+    top -= 28;
+    thread.dispatchEvent(movement);
+    expect(following).toBe(!manual);
+    images(60);
+    reader.setHidden(true);
+    grow(1, 260);
+    reader.setHidden(false);
+    images(60);
+    expect(top).toBe(manual ? 1572 : end());
+    expect(away).toBe(manual);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("respecte une remontée sans événement de molette après la stabilisation de la vue", () => {
+    open([1000, 1000], true);
+    const movement = new Event("scroll");
+    Object.defineProperty(movement, "timeStamp", { value: performance.now() });
+    top -= 120;
+    thread.dispatchEvent(movement);
+    images(30);
+    expect([following, away, top]).toEqual([false, true, 1480]);
+  });
+
+  it.each([false, true])("garde une correction de hauteur transitoire distincte d'un geste (molette %s)", async (manual) => {
+    open([1000, 1000], true);
+    reader.setLive(false);
+    reader.layout();
+    images(34);
+    if (manual) wheel(-28);
+    // LegendList peut rétablir la même hauteur avant le passage du
+    // MutationObserver. Le navigateur a déjà limité la position au bas
+    // intermédiaire, et son événement scroll précède le ResizeObserver.
+    list.style.height = "1972px";
+    thread.scrollTop -= 28;
+    list.style.height = "2000px";
+    await Promise.resolve();
+    images(60);
+    expect(following).toBe(!manual);
+    expect(top).toBe(manual ? 1572 : end());
+  });
 });
 
 describe("la vue est à qui lit", () => {

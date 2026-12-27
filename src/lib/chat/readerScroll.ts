@@ -144,7 +144,7 @@ export function attachReaderScroll(
     }, delay);
   };
   /** Ce mouvement vient-il de la personne, ou de la mise en page ? */
-  const byHand = (now: number) => pressed || now < scrollUntil || now - layoutAt > QUIET_MS
+  const byHand = (issuedAt: number) => pressed || issuedAt < scrollUntil || issuedAt - layoutAt > QUIET_MS
     || (pointerX >= 0 && pointerX >= scroller.getBoundingClientRect().right - SCROLLBAR_PX);
   const smooth = (now: number) => !prefersReducedMotion()
     && (gliding || goal != null || (now > openedAt + OPENING_MS && (live || now < glideUntil)));
@@ -234,6 +234,10 @@ export function attachReaderScroll(
    * sinon en douceur (giveBack). */
   const keepRoom = () => {
     if (!list || hidden) return;
+    // La liste peut rétablir sa hauteur dans la même tâche. Le navigateur
+    // a néanmoins pu ramener la vue au bas intermédiaire. Le scroll arrive
+    // avant le ResizeObserver, même quand la hauteur finale est inchangée.
+    layoutAt = performance.now();
     const height = listHeight(list);
     const lost = tall - height;
     if (!lost) return;
@@ -242,7 +246,6 @@ export function attachReaderScroll(
     // sans redimensionner une seule rangée montée. Reprendre le suivi si
     // l'allongement dépasse l'espace déjà réservé.
     if (following && lost < -room) {
-      layoutAt = performance.now();
       if (held(layoutAt)) waitForHand();
       else kick();
     }
@@ -355,12 +358,16 @@ export function attachReaderScroll(
     else if (end() - scroller.scrollTop > 1) write(end());
   };
 
-  const onScroll = () => {
+  const onScroll = (event: Event) => {
     if (hidden) return;
     const now = performance.now();
+    // Le rendu du texte définitif peut retenir l'événement plus longtemps
+    // que le délai d'un geste. Le dater à sa création si les horloges sont
+    // compatibles. Garder l'heure de réception pour la reprise du suivi.
+    const issuedAt = event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now;
     const top = scroller.scrollTop;
     const gap = end() - top;
-    const hand = !cancelOther && Math.abs(top - wrote) >= 1 && byHand(now);
+    const hand = !cancelOther && Math.abs(top - wrote) >= 1 && byHand(issuedAt);
     // Le navigateur finit de glisser après la touche ou le cran de molette.
     if (hand) {
       // Le geste a déjà dépassé la dernière écriture. S'il y revient, ce
