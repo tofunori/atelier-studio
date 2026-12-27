@@ -12,6 +12,17 @@ import { isDocumentUnsaved, nativeExitGuardCount, resetUnsavedDocumentsForTests 
 const showError = vi.hoisted(() => vi.fn());
 vi.mock("./ui/toast", async (original) => ({ ...await original<typeof import("./ui/toast")>(), showError }));
 
+// Le cahier Jupyter n'est pas une iframe : il publie lui-même son état.
+const notebookFlush = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("./NotebookTab", async () => {
+  const { useEffect } = await import("react");
+  const { setDocumentUnsaved } = await import("../lib/unsavedDocuments");
+  return { default: ({ tabId, title, path, url }: { tabId: string; title: string; path: string; url: string }) => {
+    useEffect(() => setDocumentUnsaved({ tabId, title, path, url, flush: notebookFlush }, true), [tabId, title, path, url]);
+    return <div data-testid="notebook" />;
+  } };
+});
+
 const ROOT = "/tmp/atelier-unsaved-test";
 const ORIGIN = "http://127.0.0.1:19991";
 const MAIN_URL = `${ORIGIN}/.fig_thumbs/latex_studio.html?path=${encodeURIComponent(`${ROOT}/main.tex`)}`;
@@ -333,5 +344,26 @@ describe("AtelierPane — documents non enregistrés", () => {
       expect(props.onCloseTab).not.toHaveBeenCalled();
       expect(isDocumentUnsaved("main")).toBe(true);
     }
+  });
+
+  it("ferme un cahier Jupyter modifié sans enregistrer, sans attendre d'éditeur", async () => {
+    const url = `${ORIGIN}/.fig_thumbs/ipynb_studio.html?path=${encodeURIComponent(`${ROOT}/essai.ipynb`)}`;
+    const { props } = renderPane([{ id: "main", title: "essai.ipynb", url }]);
+    await screen.findByTestId("notebook");
+    const close = () => act(async () => {
+      window.dispatchEvent(new CustomEvent("workspace-close-tab", { detail: { id: "document:main" } }));
+    });
+    await close();
+    fireEvent.click(await screen.findByRole("button", { name: t("action.cancel") }));
+    expect(props.onCloseTab).not.toHaveBeenCalled();
+    expect(isDocumentUnsaved("main")).toBe(true);
+
+    await close();
+    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.close-confirm") }));
+    await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("main"));
+    expect(isDocumentUnsaved("main")).toBe(false);
+    // Abandon : la saisie n'est pas remise au moteur.
+    expect(notebookFlush).not.toHaveBeenCalled();
+    expect(showError).not.toHaveBeenCalled();
   });
 });

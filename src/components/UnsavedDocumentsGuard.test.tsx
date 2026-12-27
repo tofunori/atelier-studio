@@ -4,8 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const showError = vi.hoisted(() => vi.fn());
-vi.mock("./ui/toast", () => ({ showError }));
+vi.mock("./ui/toast", () => ({ showError: vi.fn() }));
 const invoke = vi.fn(async (..._args: unknown[]) => undefined);
 let quitRequested: (() => void) | null = null;
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
@@ -27,9 +26,12 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
     setLanguage("fr");
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     invoke.mockClear();
+    // Par défaut, aucun serveur galerie ne répond.
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Load failed"); }));
   });
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     resetUnsavedDocumentsForTests();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
@@ -60,8 +62,35 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
 
     act(() => quitRequested!());
     fireEvent.click(await screen.findByRole("button", { name: t("unsaved.quit-confirm") }));
-    await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.draft-failed", { name: doc.title })));
+    // Rien ne confirme le brouillon (serveur arrêté) : l'app le dit et laisse choisir.
+    expect(await screen.findByText(t("unsaved.force-quit-help", { names: "main.tex" }))).toBeInTheDocument();
+    expect(document.body.hasAttribute("inert")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: t("action.cancel") }));
+    await waitFor(() => expect(screen.queryByText(t("unsaved.force-quit-title"))).toBeNull());
     expect(invoke).not.toHaveBeenCalledWith("confirm_quit");
+
+    act(() => quitRequested!());
+    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.quit-confirm") }));
+    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.force-quit-confirm") }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_quit"));
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  });
+
+  it("quitte sans autre question quand l'éditeur n'est plus à l'écran et que son brouillon est sur le serveur", async () => {
+    const fetched = vi.fn(async (_url: string) => new Response(JSON.stringify({ ok: true, revision: "r1", draft: { text: "essai" } })));
+    vi.stubGlobal("fetch", fetched);
+    // Vue chat seul ou autre projet : le panneau part, l'onglet reste modifié.
+    const page = (pane: boolean) => <><UnsavedDocumentsGuard />{pane
+      && <iframe className="atelier" data-atelier-tab="t1" title={doc.title} src={doc.url} ref={trackDocumentFrame} />}</>;
+    const { container, rerender } = render(page(true));
+    act(() => { markEditorReady(container.querySelector("iframe")!, doc); setDocumentUnsaved(doc, true); });
+    rerender(page(false));
+    await waitFor(() => expect(quitRequested).not.toBeNull());
+    act(() => quitRequested!());
+    fireEvent.click(await screen.findByRole("button", { name: t("unsaved.quit-confirm") }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_quit"));
+    expect(fetched.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:1/draft?path=%2Fp%2Fmain.tex"]);
+    expect(screen.queryByText(t("unsaved.force-quit-title"))).toBeNull();
   });
 
   it("ne quitte qu'après confirmation du brouillon par l'éditeur", async () => {
@@ -116,7 +145,6 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
 
   it.each(["propre", "première frappe", "autre chemin", "sans cadre"])(
     "⌘Q interroge un éditeur LaTeX prêt même avant son premier indicateur de modification (%s)", async (scenario) => {
-      showError.mockClear();
       const { container } = render(<><UnsavedDocumentsGuard />
         <iframe className="atelier" data-atelier-tab="t1" title={doc.title} src={doc.url} ref={trackDocumentFrame} />
       </>);
@@ -144,7 +172,7 @@ describe("UnsavedDocumentsGuard sous Tauri", () => {
       }
       if (scenario === "propre") await waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_quit"));
       else {
-        await waitFor(() => expect(showError).toHaveBeenCalledWith(t("unsaved.draft-failed", { name: doc.title })));
+        expect(await screen.findByText(t("unsaved.force-quit-help", { names: doc.title }))).toBeInTheDocument();
         expect(invoke).not.toHaveBeenCalledWith("confirm_quit");
       }
       await waitFor(() => expect(document.body.hasAttribute("inert")).toBe(false));

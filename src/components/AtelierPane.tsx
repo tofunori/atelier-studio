@@ -789,11 +789,14 @@ export default function AtelierPane({
     // Seul l'éditeur connaît la révision qu'il peut effacer. Un second
     // effacement différé pourrait supprimer le brouillon d'une autre vue.
     if (!await confirmDiscard("close", [unsaved], frame ? () => void saveAndClose(frame) : undefined)) return;
-    const cleared = frame && await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
-    if (!cleared?.ok || frame !== documentFrame(tabId) || unsavedDocument(tabId) !== unsaved) {
-      onSelectTab(tabId);
-      void showError(draftFailureMessage(unsaved.title, cleared?.status));
-      return;
+    // Un cahier Jupyter n'a ni cadre ni brouillon à effacer.
+    if (!unsaved.flush) {
+      const cleared = frame && await requestFrame(frame, "atelier-discard-draft", "atelier-draft-discarded");
+      if (!cleared?.ok || frame !== documentFrame(tabId) || unsavedDocument(tabId) !== unsaved) {
+        onSelectTab(tabId);
+        void showError(draftFailureMessage(unsaved.title, cleared?.status));
+        return;
+      }
     }
     setDocumentUnsaved(unsaved, false);
     close();

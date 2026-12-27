@@ -977,10 +977,10 @@ export default function NotebookTab({
   // Synchronisation de l'indicateur « non enregistré » avec la garde globale d'Atelier.
   useEffect(() => {
     setDocumentUnsaved(
-      { tabId, title, path, url },
+      { tabId, title, path, url, flush: commitActiveEdit },
       Boolean(snapshot?.unsaved || editing?.typed),
     );
-  }, [tabId, title, path, url, snapshot?.unsaved, editing?.typed]);
+  }, [tabId, title, path, url, commitActiveEdit, snapshot?.unsaved, editing?.typed]);
 
   // Publication du contexte vivant (cellule focalisée + taille du cahier) vers AtelierPane.
   const focusedIndex = useMemo(() => {

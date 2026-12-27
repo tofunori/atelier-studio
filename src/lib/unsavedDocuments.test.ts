@@ -3,6 +3,7 @@ import {
   confirmDiscard,
   answerDiscard,
   flushUnsavedFrames,
+  unconfirmedDocuments,
   editorDraftTarget,
   isDocumentUnsaved,
   lineOnlyChange,
@@ -204,5 +205,43 @@ describe("demandes à l'éditeur d'une iframe", () => {
     window.dispatchEvent(new MessageEvent("message", { data, origin: ORIGIN, source }));
     if (ok) await expect(pending).resolves.toBeNull();
     else await expect(pending).resolves.toContain(word.title);
+  });
+
+  describe("éditeur démonté", () => {
+    const word = { ...doc, title: "a.docx", path: "/p/a.docx", url: LATEX.replace("latex_studio", "docx_studio").replace("main.tex", "a.docx") };
+    const none = { querySelectorAll: () => [] } as unknown as ParentNode;
+    afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+    it.each([
+      ["brouillon présent", doc, 200, { ok: true, draft: { text: "" } }, null],
+      ["aucun brouillon", doc, 200, { ok: true, draft: null }, "main.tex"],
+      ["brouillon refusé", doc, 409, { ok: false, error: "illisible" }, "main.tex"],
+      ["Word écrit", word, 200, { ok: true, pending: 0 }, null],
+      ["Word en attente", word, 423, { ok: false, error: "ouvert dans Word" }, "a.docx"],
+    ])("se fie à la copie du serveur (%s)", async (_cas, item, status, reply, expected) => {
+      const fetched = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(reply), { status }));
+      vi.stubGlobal("fetch", fetched);
+      setDocumentUnsaved(item, true);
+      const failures = await unconfirmedDocuments(none);
+      expect(failures.map(({ document }) => document.title)).toEqual(expected ? [expected] : []);
+      const [url, init] = fetched.mock.calls[0];
+      if (item === word) {
+        expect(url).toBe(ORIGIN + "/docx/flush");
+        expect(JSON.parse(String(init!.body))).toEqual({ path: "/p/a.docx" });
+      } else expect(new URL(url).searchParams.get("path")).toBe(doc.path);
+    });
+
+    it("n'attend pas indéfiniment un serveur muet et nomme tous les documents à risque", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(new Error("abandon")));
+      })));
+      setDocumentUnsaved(doc, true);
+      setDocumentUnsaved({ ...word, tabId: "t2" }, true);
+      setDocumentUnsaved({ tabId: "t3", title: "essai.ipynb", path: "/p/essai.ipynb", url: "", flush: () => new Promise(() => {}) }, true);
+      const pending = unconfirmedDocuments(none, 5_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await pending).map(({ document }) => document.title)).toEqual(["main.tex", "a.docx", "essai.ipynb"]);
+    });
   });
 });

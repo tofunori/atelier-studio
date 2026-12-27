@@ -15,7 +15,7 @@ import {
   type NotebookSnapshot,
   type UiOutput,
 } from "../lib/notebook";
-import { isDocumentUnsaved, resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
+import { flushUnsavedFrames, isDocumentUnsaved, resetUnsavedDocumentsForTests } from "../lib/unsavedDocuments";
 
 const wsSendMock = vi.fn<(payload: Record<string, unknown>) => boolean>();
 
@@ -689,6 +689,23 @@ describe("NotebookTab et utilitaires Jupyter", () => {
       await openCell({ typed: MINE, event: { event: "diskChanged", changed: false }, replies: { updateCell: mine, save: mine } });
       await act(async () => { save(); });
       expect(sent("save")).toHaveLength(1);
+      unsaved();
+    });
+
+    it("quitter remet d'abord au moteur le texte en cours de frappe, et un refus retient la sortie", async () => {
+      await openCell({ typed: MINE, event: { event: "diskChanged", changed: false } });
+      wsSendMock.mockReturnValue(true);
+      const refused = flushUnsavedFrames();
+      await refuse("updateCell");
+      await expect(refused).resolves.toContain("analyse_albedo.ipynb");
+      unsaved();
+
+      const kept = flushUnsavedFrames();
+      expect(sent("updateCell")[1]).toMatchObject({ source: MINE, base: before.cells[1].source });
+      await act(async () => { replyWs(sent("updateCell")[1].requestId, { snapshot: mine }); });
+      await expect(kept).resolves.toBeNull();
+      // Le moteur le garde ; le fichier, lui, n'a pas été écrit.
+      expect(sent("save")).toHaveLength(0);
       unsaved();
     });
 

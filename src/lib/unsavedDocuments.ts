@@ -15,9 +15,14 @@ export interface UnsavedDocument {
   path: string;
   /** URL de l'iframe : origine du serveur galerie qui garde le brouillon. */
   url: string;
+  /** Document rendu par l'app elle-même (cahier Jupyter) : ni iframe ni
+   * brouillon. Remet la saisie en cours au moteur, qui garde le reste. */
+  flush?: () => Promise<boolean>;
 }
 
-export type DiscardKind = "close" | "quit";
+/** `force-quit` : quitter alors que la sauvegarde de ces documents n'a pas pu
+ * être confirmée. */
+export type DiscardKind = "close" | "quit" | "force-quit";
 
 export interface DiscardRequest {
   kind: DiscardKind;
@@ -68,7 +73,8 @@ export function beginDocumentExit(): (() => void) | null {
 export function setDocumentUnsaved(document: UnsavedDocument, unsaved: boolean): void {
   const current = entries.get(document.tabId);
   if (unsaved) {
-    if (current && current.title === document.title && current.path === document.path && current.url === document.url) return;
+    if (current && current.title === document.title && current.path === document.path
+      && current.url === document.url && current.flush === document.flush) return;
     entries.set(document.tabId, document);
   } else {
     if (!current) return;
@@ -321,9 +327,57 @@ export function requestFrame(
   });
 }
 
+/** Éditeur démonté (chat seul, autre projet) : son tampon est parti avec son
+ * iframe, après une dernière écriture. Il ne reste à protéger que la copie du
+ * serveur galerie : retenir la sortie quand elle y est ne sauverait rien. */
+async function confirmOnServer(doc: UnsavedDocument, timeoutMs: number): Promise<FrameReply> {
+  const target = editorDraftTarget(doc.url);
+  if (!target) return { ok: false };
+  const word = isWordEditor(doc.url);
+  // `AbortSignal.timeout` manque au WebKit de macOS 12.
+  const stop = new AbortController();
+  const timer = window.setTimeout(() => stop.abort(), timeoutMs);
+  try {
+    const response = await fetch(target.origin + (word ? "/docx/flush" : `/draft?path=${encodeURIComponent(target.path)}`), {
+      cache: "no-store",
+      signal: stop.signal,
+      ...(word && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: target.path }) }),
+    });
+    const body = await response.json();
+    const kept = word ? body?.pending === 0 : typeof body?.draft?.text === "string";
+    return { ok: response.ok && body?.ok === true && kept, status: response.status };
+  } catch {
+    return { ok: false };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function flushHosted(flush: () => Promise<boolean>, timeoutMs: number): Promise<FrameReply> {
+  let timer = 0;
+  const late = new Promise<boolean>((resolve) => { timer = window.setTimeout(() => resolve(false), timeoutMs); });
+  try {
+    return { ok: await Promise.race([flush(), late]) };
+  } catch {
+    return { ok: false };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export interface UnconfirmedDocument {
+  document: UnsavedDocument;
+  message: string;
+}
+
+/** Premier motif de `unconfirmedDocuments`, ou null si tout est gardé. */
+export async function flushUnsavedFrames(root?: ParentNode, timeoutMs?: number): Promise<string | null> {
+  return (await unconfirmedDocuments(root, timeoutMs))[0]?.message ?? null;
+}
+
 /** Ne promettre la reprise que si chaque document modifié a confirmé son
- * brouillon. Un éditeur démonté ne peut pas confirmer son dernier tampon. */
-export async function flushUnsavedFrames(root: ParentNode = document, timeoutMs = 5_000): Promise<string | null> {
+ * brouillon : par son éditeur s'il est monté, par le serveur sinon. */
+export async function unconfirmedDocuments(root: ParentNode = document, timeoutMs = 5_000): Promise<UnconfirmedDocument[]> {
   const frames = [...root.querySelectorAll<HTMLIFrameElement>("iframe.atelier[data-atelier-tab]")];
   const byTab = new Map(frames.map((frame) => [frame.dataset.atelierTab, frame]));
   // Le premier contrôle avant téléchargement ne dérange pas les éditeurs
@@ -334,7 +388,7 @@ export async function flushUnsavedFrames(root: ParentNode = document, timeoutMs 
   const targets = [...documents.values()].map((doc) => {
     const frame = byTab.get(doc.tabId);
     const registration = ready.get(doc.tabId);
-    return { doc, frame, registration, wasDirty: entries.has(doc.tabId),
+    return { doc, frame, registration, wasDirty: entries.has(doc.tabId), detached: !frame && !registration,
       src: frame?.src, target: frame?.contentWindow, invalidated: false };
   });
   // Un onglet déjà modifié ne republie pas « dirty » à chaque frappe. Si le
@@ -350,31 +404,41 @@ export async function flushUnsavedFrames(root: ParentNode = document, timeoutMs 
   };
   window.addEventListener("message", onMessage);
   try {
-    const replies = await Promise.all(targets.map(({ frame, doc, registration }): Promise<FrameReply> => frame
+    const replies = await Promise.all(targets.map(({ frame, doc, registration, detached }): Promise<FrameReply> =>
+      doc.flush ? flushHosted(doc.flush, timeoutMs) : detached ? confirmOnServer(doc, timeoutMs) : frame
       && matchesEditor(doc, frame.src) && (!registration || (registration.frame === frame && registration.doc.url === frame.src))
       ? requestFrame(frame, "atelier-flush-draft", "atelier-draft-flushed", timeoutMs)
       : Promise.resolve({ ok: false })));
     const remaining = new Set(unsavedDocuments());
+    const failures: UnconfirmedDocument[] = [];
     for (const [index, item] of targets.entries()) {
       const reply = replies[index];
-      const confirmed = reply?.ok && !item.invalidated && item.frame
+      const confirmed = reply?.ok && (item.detached || (!item.invalidated && item.frame
         && item.frame.src === item.src && item.target === item.frame.contentWindow
         && item.frame.dataset.atelierTab === item.doc.tabId
-        && (!item.registration || readyEditors.get(item.doc.tabId) === item.registration);
+        && (!item.registration || readyEditors.get(item.doc.tabId) === item.registration)));
       // Word peut publier « propre » avant la réponse de /docx/flush.
       // Exiger les deux, même si l'entrée a déjà quitté la liste.
-      if (isWordEditor(item.doc.url) && (!confirmed || isDocumentUnsaved(item.doc.tabId))) {
-        return t("unsaved.save-failed", { name: item.doc.title });
+      // Démonté, il ne peut plus se dire propre : le serveur seul répond.
+      if (isWordEditor(item.doc.url) && (!confirmed || (!item.detached && isDocumentUnsaved(item.doc.tabId)))) {
+        remaining.delete(item.doc);
+        failures.push({ document: item.doc, message: t("unsaved.save-failed", { name: item.doc.title }) });
+        continue;
       }
       const stillDirty = item.wasDirty && remaining.delete(item.doc);
-      if ((stillDirty || item.registration) && !confirmed) return draftFailureMessage(item.doc.title, reply?.status);
+      if ((stillDirty || item.registration) && !confirmed) {
+        failures.push({ document: item.doc, message: draftFailureMessage(item.doc.title, reply?.status) });
+      }
     }
-    if (exiting) for (const [id, { doc }] of readyEditors) {
-      if (!ready.has(id)) return draftFailureMessage(doc.title);
-    }
+    const late = (doc: UnsavedDocument) => {
+      if (!failures.some(({ document }) => document.tabId === doc.tabId)) {
+        failures.push({ document: doc, message: draftFailureMessage(doc.title) });
+      }
+    };
+    if (exiting) for (const [id, { doc }] of readyEditors) if (!ready.has(id)) late(doc);
     // Document apparu ou remplacé depuis l'envoi des demandes.
-    const [late] = remaining;
-    return late ? draftFailureMessage(late.title) : null;
+    remaining.forEach(late);
+    return failures;
   } finally {
     window.removeEventListener("message", onMessage);
   }

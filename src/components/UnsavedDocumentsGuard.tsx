@@ -14,10 +14,10 @@ import {
   beginDocumentExit,
   confirmDiscard,
   documentExitInProgress,
-  flushUnsavedFrames,
   nativeExitGuardCount,
   subscribeDiscardRequests,
   subscribeUnsavedDocuments,
+  unconfirmedDocuments,
   unsavedDocuments,
   type DiscardRequest,
 } from "../lib/unsavedDocuments";
@@ -60,9 +60,17 @@ export function UnsavedDocumentsGuard() {
         if (!release) return;
         // Les brouillons partent sur le serveur AVANT la sortie : le
         // `pagehide` d'une WebView qu'on ferme n'est pas garanti.
-        const failure = await flushUnsavedFrames();
+        const unconfirmed = await unconfirmedDocuments();
         if (!alive) return;
-        if (failure) { void showError(failure); return; }
+        if (unconfirmed.length) {
+          // Un serveur arrêté ou un éditeur muet ne confirmera jamais : dire
+          // ce qui peut se perdre, puis laisser le choix de quitter.
+          release();
+          release = null;
+          if (!await confirmDiscard("force-quit", unconfirmed.map(({ document }) => document)) || !alive) return;
+          release = beginDocumentExit();
+          if (!release) return;
+        }
         await invoke("confirm_quit");
       } catch (error) {
         if (alive) void showError(String(error));
@@ -89,10 +97,16 @@ export function UnsavedDocumentsGuard() {
 
   if (!request) return null;
   const refuse = () => answerDiscard(false);
+  const names = request.documents.map((document) => document.title).join(", ");
+  if (request.kind === "force-quit") {
+    return (
+      <ConfirmDialog destructive title={t("unsaved.force-quit-title")} description={t("unsaved.force-quit-help", { names })}
+        confirmLabel={t("unsaved.force-quit-confirm")} onConfirm={() => answerDiscard(true)} onCancel={refuse} />
+    );
+  }
   if (request.kind === "quit") {
     return (
-      <ConfirmDialog title={t("unsaved.quit-title")}
-        description={t("unsaved.quit-help", { names: request.documents.map((document) => document.title).join(", ") })}
+      <ConfirmDialog title={t("unsaved.quit-title")} description={t("unsaved.quit-help", { names })}
         confirmLabel={t("unsaved.quit-confirm")} onConfirm={() => answerDiscard(true)} onCancel={refuse} />
     );
   }
