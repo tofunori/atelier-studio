@@ -539,26 +539,15 @@ export function ChatTimeline(p: {
   );
   const [margeAll, setMargeAll] = React.useState(false);
   const mode = margeAll ? "all" : margeMode(promptCount);
-  // Cache incrémental de résolution des marques (Tâche 20) : sans lui,
-  // deriveMargeEntries refait un findIndex(includes) sur tout le fil par
-  // marque à chaque render — jusqu'à ~20 M de comparaisons par token sur un
-  // long fil annoté. Reset au rétrécissement du fil (rejeu d'historique) et
-  // au changement de fil (un index caché d'un AUTRE fil est sans rapport).
-  const markCacheRef = React.useRef(createMarkIndexCache());
-  const prevEventsLenRef = React.useRef(0);
-  React.useEffect(() => {
-    if (events.length < prevEventsLenRef.current) markCacheRef.current.reset();
-    prevEventsLenRef.current = events.length;
-  }, [threadId, events.length]);
-  React.useEffect(() => {
-    markCacheRef.current.reset();
-  }, [threadId]);
+  // Changer de fil ou effacer une marque libère aussi les passages mis en
+  // cache. L'ancien index ne doit même pas servir à la première peinture.
+  const resolveMark = useMemo(() => createMarkIndexCache().resolve, [threadId, marks]);
   const margeEntries = useMemo(() => {
-    const next = deriveMargeEntries(events, pins, marks, { mode, resolveMark: markCacheRef.current.resolve });
+    const next = deriveMargeEntries(events, pins, marks, { mode, resolveMark });
     if (sameMargeEntries(margeRef.current, next)) return margeRef.current;
     margeRef.current = next;
     return next;
-  }, [events, pins, marks, mode]);
+  }, [events, pins, marks, mode, resolveMark]);
   // En suivi, viser le dernier repère même pendant le rattrapage d'une
   // grande réponse. Seule la lecture manuelle a besoin de mesurer les rangées.
   const [readIndex, setReadIndex] = React.useState<number | null>(null);

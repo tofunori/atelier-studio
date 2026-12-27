@@ -31,31 +31,44 @@ type MargeOptions = {
 
 type MarkHit = { index: number; scannedTo: number };
 
-/** Cache incrémental de résolution passage→index. Le fil ne fait que grandir
- * pendant un tour ; un passage déjà résolu se re-valide en un `includes` sur
- * SON événement, et un passage introuvable ne re-scanne que le texte nouveau.
- * Le dernier événement reste toujours re-scanné : c'est la bulle en cours,
- * son texte grandit. Reset au changement de fil ou au rejeu d'historique. */
+/** Cache incrémental de la première occurrence. Les événements publiés sont
+ * immuables. Comparer leurs références une fois par instantané, y compris
+ * lors d'un rejeu de même taille. Chaque marque conserve alors son résultat
+ * uniquement dans le préfixe inchangé. */
 export function createMarkIndexCache() {
   const hits = new Map<string, MarkHit>();
+  let previous: MargeEvent[] | null = null;
   return {
     reset() {
       hits.clear();
+      previous = null;
     },
     resolve(events: MargeEvent[], passage: string): number {
+      if (previous && previous !== events) {
+        const limit = Math.min(previous.length, events.length);
+        let common = 0;
+        while (common < limit && previous[common] === events[common]) common++;
+        if (common < previous.length) {
+          // Un changement AVANT une occurrence peut en introduire une autre.
+          for (const hit of hits.values()) {
+            if (hit.scannedTo > common) {
+              hit.index = -1;
+              hit.scannedTo = common;
+            }
+          }
+        }
+      }
+      previous = events;
       const hit = hits.get(passage);
-      if (
-        hit && hit.index >= 0 && hit.index < events.length
-        && (events[hit.index].text ?? "").includes(passage)
-      ) return hit.index;
-      const from = hit && hit.index < 0 ? Math.min(hit.scannedTo, Math.max(0, events.length - 1)) : 0;
+      if (hit && hit.index >= 0) return hit.index;
+      const from = hit?.scannedTo ?? 0;
       for (let i = from; i < events.length; i += 1) {
         if ((events[i].text ?? "").includes(passage)) {
           hits.set(passage, { index: i, scannedTo: i + 1 });
           return i;
         }
       }
-      hits.set(passage, { index: -1, scannedTo: Math.max(0, events.length - 1) });
+      hits.set(passage, { index: -1, scannedTo: events.length });
       return -1;
     },
   };
