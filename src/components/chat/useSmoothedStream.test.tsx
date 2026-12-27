@@ -4,10 +4,10 @@
 // tout le reliquat non révélé au done).
 import { describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { publishStreamHandoff, StreamHandoffs, streamTickTimer, takeStreamHandoff, useSmoothedAnswer, useSmoothedStream } from "./useSmoothedStream";
 import { ThreadEventStoreContext, useLiveAnswer } from "../../hooks/useThreadEvents";
-import type { StreamVisibility } from "./useStreamVisibility";
+import { ChatPaneHidden, type StreamVisibility } from "./useStreamVisibility";
 import { createThreadEventStore } from "../../lib/threadEventStore";
 
 describe("arrivées du canal vivant", () => {
@@ -866,6 +866,36 @@ it.each([false, true])("la fenêtre masquée pendant la finition ne retape pas l
     view.unmount();
     visibility.mockRestore();
     takeStreamHandoff(key);
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])("la galerie suspend aussi le passage au texte final (fin à couvert %s)", hidden => {
+  vi.useFakeTimers();
+  const key = "finition-galerie";
+  const text = "Névé au soleil. ".repeat(50);
+  const handoffs = new Map([[key, 30]]);
+  function Answer() {
+    return <p>{useSmoothedStream(text, false, key)}</p>;
+  }
+  const pane = (covered: boolean) => (
+    <StreamHandoffs.Provider value={handoffs}>
+      <ChatPaneHidden.Provider value={covered}><Answer /></ChatPaneHidden.Provider>
+    </StreamHandoffs.Provider>
+  );
+  const view = render(pane(hidden));
+  try {
+    if (!hidden) {
+      expect(vi.getTimerCount()).toBe(1);
+      view.rerender(pane(true));
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expect(handoffs.size).toBe(0);
+    view.rerender(pane(false));
+    expect(view.container.textContent).toBe(text);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    view.unmount();
     vi.useRealTimers();
   }
 });

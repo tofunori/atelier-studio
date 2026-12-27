@@ -4682,6 +4682,7 @@ export default function App() {
             problème 14). */}
         <RenderBoundary message={t("render.chat-error")}>
         <ThreadChat
+          paneHidden={layout === "atelier" || galleryFullscreen}
           headerInTopBar
           notice={activeBanner ? chatNotice : null}
           threadId={activeId}

@@ -410,8 +410,45 @@ const topInclusive = [...inclusive.entries()].filter(([k]) => !isMeta(k) && !/^\
   .sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, TOP).map(([k, us]) => ({ fn: k, ms: Math.round(us / 1000), pct: +((us / 1000) / busyMs * 100).toFixed(1) }));
 const d = (k: string) => +((after[k] ?? 0) - (before[k] ?? 0)).toFixed(3);
 
+// Après le relevé, une question arrive pendant que l'atelier occupe toute
+// la fenêtre. Le fil à 0 × 0 doit rester monté sans rejouer le flux ni
+// déclencher une boucle de mesure de la liste. Mêmes raccourcis que l'hôte.
+async function checkCoveredThread() {
+  const layout = async (show: boolean) => {
+    await page.evaluate(visible => {
+      window.dispatchEvent(new KeyboardEvent("keydown", {code: visible ? "Digit0" : "Digit2", metaKey: true, bubbles: true}));
+    }, show);
+    await page.waitForFunction(visible => {
+      const list = document.querySelector(".messages");
+      return list && (list.getClientRects().length > 0) === visible;
+    }, show, { timeout: 10000 });
+  };
+  await layout(false);
+  const turn = (durable = false) => meta({ turnId: "turn-covered", durable });
+  emit({ kind: "user", text: "Question reçue depuis le téléphone", ts: Date.now(), meta: turn(true) });
+  emit({ kind: "started", ts: Date.now(), meta: turn() });
+  let text = "";
+  for (let n = 1; n <= 8; n++) {
+    const chunk = `La neige a fondu sur le glacier. Relevé ${n}. `;
+    text += chunk;
+    emit({ kind: "delta", text: chunk, ts: Date.now(), meta: turn() });
+    await delay(100);
+  }
+  const hiddenChars = await page.evaluate(() => document.querySelector(".messages .is-streaming")?.textContent?.trim().length ?? 0);
+  await layout(true);
+  await page.waitForFunction(expected => {
+    const list = document.querySelector(".messages");
+    return list?.querySelector(".is-streaming")?.textContent?.trim() === expected
+      && list.scrollHeight - list.clientHeight - list.scrollTop <= 1;
+  }, text.trim(), { timeout: 10000 });
+  emit({ kind: "text", text, ts: Date.now(), meta: turn(true) });
+  emit({ kind: "done", ok: true, result: "", ts: Date.now(), meta: turn(true) });
+  return {hiddenChars, restoredChars: text.trim().length};
+}
+const covered = CHECK ? await checkCoveredThread() : undefined;
+
 console.log(JSON.stringify({
-  check: CHECK ? { spanCount, retainedMiB, changes, nodeBudget, liveAndFinalTextMatch: true } : undefined,
+  check: CHECK ? { spanCount, retainedMiB, changes, nodeBudget, liveAndFinalTextMatch: true, covered } : undefined,
   history: { events: history.length, source: args.history ? "captured" : "synthetic" },
   stream: { seconds: SECONDS, hz: HZ, chunk: CHUNK ?? "word", deltas, wallSeconds: +wall.toFixed(1), renderedChars: streamedText, sentCharsApprox: sentChars, liveRows, follow },
   engine: ENGINE,
@@ -437,6 +474,7 @@ console.log(JSON.stringify({
 }, null, 2));
 await browser.close();
 server.close();
+if (covered?.hiddenChars) throw new Error("Le volet masqué a affiché des fragments pendant la réponse");
 // Une limite structurelle est plus reproductible que le temps de réponse
 // d'une machine de CI partagée. Les durées restent dans le rapport.
 if (CHECK && (!sent.trim() || spanCount == null || spanCount > 40

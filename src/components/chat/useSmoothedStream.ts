@@ -1,8 +1,8 @@
 // Typewriter du streaming : moteur pur de débit + hook React.
 // Partagé par la réponse (turns.tsx) et la pensée (ActivityBatch.tsx).
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, use, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type LiveAnswer, type LivePosition, useLiveAnswer } from "../../hooks/useThreadEvents";
-import type { StreamVisibility } from "./useStreamVisibility";
+import { ChatPaneHidden, type StreamVisibility } from "./useStreamVisibility";
 import { prefersReducedMotion } from "../../lib/motion";
 
 /** Moteur pur du typewriter (2026-08-24) : révélation à DÉBIT CONSTANT
@@ -222,12 +222,15 @@ function useStreamClock(
   // toujours les deltas, même si le réglage change au milieu d'un lot.
   const presentation = visibility !== "visible" ? visibility : prefersReducedMotion() ? "direct" : "paced";
   const finishing = !working && presentation === "paced" && published < text.length;
+  // Seule la bulle qui reprend un relais doit suivre le panneau. Abonner
+  // tous les anciens messages les réveillerait à chaque changement de vue.
+  const covered = finishing && use(ChatPaneHidden);
   const hidden = useSyncExternalStore(
     finishing ? watchVisibility : noVisibilityChange,
     finishing ? documentHidden : alwaysVisible,
     alwaysVisible,
   );
-  const mode = hidden ? "suspended" : presentation;
+  const mode = hidden || covered ? "suspended" : presentation;
   const [previousMode, setPreviousMode] = useState(mode);
   const resume = (mode === "paced" && previousMode !== "paced") || (mode === "offscreen" && previousMode === "suspended");
   const pace = useRef<StreamPace | null>(null);

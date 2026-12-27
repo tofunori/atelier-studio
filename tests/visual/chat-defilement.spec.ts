@@ -42,6 +42,124 @@ const versLeHaut = async (page: Page, px: number) => {
   await page.mouse.wheel(0, -px);
 };
 
+const couvrir = (page: Page, mode: "atelier" | "plein" | null) =>
+  page.evaluate((voile) => window.__fil!.couvrir(voile), mode);
+
+for (const mode of ["atelier", "plein"] as const) {
+  test(`chat masqué (${mode}) : la réponse commence à couvert et reprend sans perdre le brouillon`, async ({ page }) => {
+    const erreurs: string[] = [];
+    page.on("pageerror", error => erreurs.push(error.message));
+    await commencer(page, { tours: 100 });
+    await page.evaluate(() => window.__essai.finir());
+    const champ = page.locator(".composer .ta-wrap textarea").last();
+    await champ.fill("Revoir les glaciers");
+    await couvrir(page, mode);
+    if (mode === "atelier") await expect(champ).toBeHidden();
+    await page.evaluate(() => window.__essai.demander());
+    await ecrire(page, { mots: 421, paquet: 30, cadence: 45 });
+    await expect(messages(page)).toHaveCount(1);
+    await expect(messages(page)).not.toContainText("Paragraphe-8");
+    await couvrir(page, null);
+    await expect(champ).toHaveValue("Revoir les glaciers");
+    await expect(messages(page).locator(".is-streaming")).toContainText("Paragraphe-8");
+    await ecrire(page, { mots: 60, paquet: 30 });
+    await page.evaluate(() => window.__essai.finir());
+    await expect(messages(page)).toContainText("Paragraphe-9");
+    await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+    expect(erreurs).toEqual([]);
+  });
+}
+
+test("chat masqué : le lecteur retrouve son paragraphe même si la réponse se termine à couvert", async ({ page }) => {
+  await commencer(page, { tours: 100 });
+  await ecrire(page, { mots: 61, paquet: 20 });
+  await versLeHaut(page, 850);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await page.waitForTimeout(350);
+  const { repere, avant } = await messages(page).evaluate(m => {
+    const vue = m.getBoundingClientRect();
+    const lu = [...m.querySelectorAll("p")].find(p => {
+      const boite = p.getBoundingClientRect();
+      return p.textContent?.startsWith("Phrase ") && boite.top >= vue.top && boite.top < vue.bottom;
+    })!;
+    return { repere: lu.textContent!.slice(0, 40), avant: lu.getBoundingClientRect().top - vue.top };
+  });
+  await couvrir(page, "atelier");
+  await expect(messages(page)).toBeHidden();
+  await ecrire(page, { mots: 480, paquet: 40, cadence: 25 });
+  await page.evaluate(() => window.__essai.finir());
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  await relever(page, repere);
+  await page.waitForTimeout(650);
+  const apres = (await arreter(page)).at(-1)!.repere;
+  expect(apres).not.toBeNull();
+  expect(Math.abs(apres! - avant)).toBeLessThanOrEqual(1);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await revenirEnBas(page);
+  await expect(messages(page)).toContainText("Paragraphe-10");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});
+
+test("chat masqué : la fin reçue à couvert est lisible dès le retour, sans nouvelle frappe", async ({ page }) => {
+  await commencer(page);
+  await ecrire(page, { mots: 90, paquet: 30 });
+  await expect(messages(page).locator(".is-streaming")).toContainText("Paragraphe-1");
+  await couvrir(page, "atelier");
+  await expect(messages(page)).toBeHidden();
+  await ecrire(page, { mots: 480, paquet: 60, cadence: 25 });
+  await page.evaluate(() => window.__essai.finir());
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  const retour = await messages(page).evaluate(async m => {
+    // Laisser la liste remesurer ses rangées et le flux relire son instantané.
+    for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    return { entier: m.innerText.includes("Paragraphe-10"), distance: m.scrollHeight - m.clientHeight - m.scrollTop };
+  });
+  expect(retour.entier).toBe(true);
+  expect(retour.distance).toBeLessThanOrEqual(1);
+});
+
+test("chat masqué : un fil ouvert sous l'atelier suit aussi les fragments reçus après son retour", async ({ page }) => {
+  await couvrir(page, "atelier");
+  await expect(page.locator('[data-panel-id="chat"]')).toBeHidden();
+  await commencer(page, { tours: 80 });
+  await ecrire(page, { mots: 61, paquet: 10 });
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  await expect(messages(page)).toContainText("Paragraphe-2");
+  await ecrire(page, { mots: 360, paquet: 20, cadence: 30 });
+  await expect(messages(page).locator(".is-streaming")).toContainText("Paragraphe-8");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+  await versLeHaut(page, 550);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("chat masqué : un travail en cours de lecture ne se replie pas à couvert", async ({ page }) => {
+  await commencer(page, { tours: 1 });
+  await ecrire(page, { mots: 200, paquet: 10, cadence: 15 });
+  await page.evaluate(() => {
+    window.__essai.poser();
+    for (const id of ["a", "b", "c", "d"]) { window.__essai.outil(id); window.__essai.outil(id, true); }
+  });
+  await ecrire(page, { mots: 60, paquet: 10 });
+  await page.waitForTimeout(450);
+  await versLeHaut(page, 420);
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  await page.waitForTimeout(350);
+  await couvrir(page, "atelier");
+  await expect(messages(page)).toBeHidden();
+  await page.evaluate(() => window.__essai.finir());
+  await couvrir(page, null);
+  await expect(messages(page)).toBeVisible();
+  await expect(bouton(page)).toHaveAttribute("data-active", "true");
+  const pli = messages(page).locator(".ui-activity.is-summary .ui-activity-trigger");
+  await expect(pli).toHaveCount(0);
+  await bouton(page).click();
+  await expect(pli.last()).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => reste(page)).toBeLessThanOrEqual(1);
+});
+
 test("les tableaux s'adaptent au volet pendant la réponse et à la relecture", async ({ page }) => {
   await page.emulateMedia({reducedMotion: "reduce"});
   await commencer(page, {tours: 0});

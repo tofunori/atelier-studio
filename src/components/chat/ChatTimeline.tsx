@@ -19,6 +19,7 @@ import { failureText, isTurnEnd, type TurnEnd, stoppedAfterMs } from "../../lib/
 import { checkpointAfterUser } from "../../lib/turnCheckpoint";
 import type { PluginCatalogEntry } from "../../lib/plugins";
 import { attachReaderScroll, type ReaderScroll } from "../../lib/chat/readerScroll";
+import { ChatPaneHidden } from "./useStreamVisibility";
 import { loadSendMotion, sendMotion } from "../../lib/chat/sendMotion";
 import type { ClockFormat } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
@@ -183,6 +184,25 @@ function tourACherche(events: AgentEvent[], index: number): boolean {
   return false;
 }
 
+// À 0 × 0 la liste virtuelle peut remesurer ses rangées en boucle. Couper
+// ses effets, sans démonter l'éditeur ni perdre le fil en cours. À la reprise,
+// remonter les abonnements en pause le temps que la liste retrouve ses
+// rangées. La première publication montre alors tout le texte reçu à couvert.
+function TimelineActivity({ hidden, children }: { hidden: boolean; children: ReactNode }) {
+  const [resuming, setResuming] = useState(hidden);
+  useLayoutEffect(() => {
+    if (hidden) { setResuming(true); return; }
+    if (!resuming) return;
+    const id = requestAnimationFrame(() => setResuming(false));
+    return () => cancelAnimationFrame(id);
+  }, [hidden, resuming]);
+  return (
+    <React.Activity mode={hidden ? "hidden" : "visible"}>
+      <ChatPaneHidden.Provider value={hidden || resuming}>{children}</ChatPaneHidden.Provider>
+    </React.Activity>
+  );
+}
+
 export function ChatTimeline(p: {
   thread: TimelineThread;
   rev: TimelineReview;
@@ -210,6 +230,7 @@ export function ChatTimeline(p: {
   // Une rangée virtualisée peut reprendre sa frappe dans la même liste.
   // Quitter le fil abandonne ses relais, même si on y revient aussitôt.
   const streamHandoffs = useMemo(() => new Map<string, number>(), [threadId]);
+  const paneHidden = React.useContext(ChatPaneHidden);
   // Bornes du DERNIER tour terminé : c'est le seul qui porte une carte
   // « fichiers modifiés », donc le seul dont les lignes `edit` inline
   // feraient doublon avec elle. Un tour en échec compte s'il a des fichiers à
@@ -380,6 +401,7 @@ export function ChatTimeline(p: {
     return () => { observer.disconnect(); window.removeEventListener("resize", place); };
   }, [noteDraft?.x, noteDraft?.y, noteDraft?.text]);
   React.useEffect(()=>{
+    if (paneHidden) return;
     const host=messagesRef.current;if(!host || !marks.some(mark => mark.color))return;
     const click=(event:MouseEvent)=>{
       if(window.getSelection()?.toString().trim())return;
@@ -394,7 +416,7 @@ export function ChatTimeline(p: {
       }
     };
     host.addEventListener("click",click);return()=>host.removeEventListener("click",click);
-  },[marks,messagesRef,threadId]);
+  },[marks,messagesRef,threadId,paneHidden]);
   void onQuote; // utilisé par des handlers copiés verbatim
   const timelineListRef = React.useRef<LegendListRef>(null);
   const timelineWrapRef = React.useRef<HTMLDivElement>(null);
@@ -553,7 +575,7 @@ export function ChatTimeline(p: {
   const [readIndex, setReadIndex] = React.useState<number | null>(null);
   const hereIndex = autoFollow ? margeEntries[margeEntries.length - 1]?.index ?? null : readIndex;
   React.useEffect(() => {
-    if (autoFollow) return;
+    if (autoFollow || paneHidden) return;
     // le scroller natif est posé dans messagesRef par un AUTRE effet : le
     // résoudre ici aussi, sinon l'ordre de montage décide si la mesure marche
     const host = messagesRef.current
@@ -588,7 +610,7 @@ export function ChatTimeline(p: {
       host.removeEventListener("scroll", schedule);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [autoFollow, messagesRef, margeEntries, threadId, events.length]);
+  }, [autoFollow, paneHidden, messagesRef, margeEntries, threadId, events.length]);
   // Marge B (choix de Thierry 2026-11-09) : invisible pendant la lecture, elle
   // s'éveille quand on fait défiler soi-même puis s'efface. Molette, doigt ou
   // clavier seulement : le suivi automatique d'un tour en cours défile aussi,
@@ -597,6 +619,7 @@ export function ChatTimeline(p: {
   const margeElRef = React.useRef<HTMLDivElement>(null);
   const hasMarge = margeEntries.length > 0;
   React.useEffect(() => {
+    if (paneHidden) return;
     const host = messagesRef.current
       ?? timelineWrapRef.current?.querySelector<HTMLDivElement>(".messages")
       ?? null;
@@ -621,7 +644,7 @@ export function ChatTimeline(p: {
       host.removeEventListener("touchmove", wake);
       host.removeEventListener("keydown", onKey);
     };
-  }, [messagesRef, hasMarge, threadId]);
+  }, [messagesRef, hasMarge, threadId, paneHidden]);
   const virtualIndexForEvent = React.useCallback((eventIndex: number) => (
     virtualItems.findIndex((row) => row.type === "rendered" && row.item.type === "event" && row.item.index === eventIndex)
   ), [virtualItems]);
@@ -671,7 +694,7 @@ export function ChatTimeline(p: {
     hadTimelineEventsRef.current = hasTimelineEvents;
     // Un changement de fil annule aussi le rappel qui devait révéler le
     // tout premier tour. L'historique suivant peut déjà être prêt.
-    if (!hasTimelineEvents || hadTimelineEvents) {
+    if (paneHidden || !hasTimelineEvents || hadTimelineEvents) {
       setIsFirstTurnSettling(false);
       return;
     }
@@ -700,12 +723,26 @@ export function ChatTimeline(p: {
     };
     animationFrame = requestAnimationFrame(revealWhenStable);
     return () => cancelAnimationFrame(animationFrame);
-  }, [hasTimelineEvents, threadId]);
+  }, [hasTimelineEvents, threadId, paneHidden]);
 
   // La vue du fil est tenue par readerScroll, dès le premier message : la page
   // d'accueil, elle, se lit depuis le haut.
   const working = workingSince != null;
+  // Seul le changement de fil détruit son ancre. Une conversation ouverte
+  // derrière la galerie n'aura de conteneur mesurable qu'à son retour.
+  React.useLayoutEffect(() => () => {
+    readerRef.current?.stop();
+    readerRef.current = null;
+    (messagesRef as MutableRefObject<HTMLDivElement | null>).current = null;
+    setAutoFollow(true);
+    setIsScrolledFromBottom(false);
+  }, [hasTimelineEvents, messagesRef, readerRef, threadId]);
   React.useLayoutEffect(() => {
+    if (readerRef.current) {
+      readerRef.current.setHidden(paneHidden);
+      return;
+    }
+    if (paneHidden) return;
     const listScrollRef = timelineListRef.current?.getNativeScrollRef();
     const native = listScrollRef instanceof HTMLDivElement
       ? listScrollRef
@@ -717,15 +754,8 @@ export function ChatTimeline(p: {
         setIsScrolledFromBottom(away);
       });
     }
-    return () => {
-      readerRef.current?.stop();
-      readerRef.current = null;
-      (messagesRef as MutableRefObject<HTMLDivElement | null>).current = null;
-      setAutoFollow(true);
-      setIsScrolledFromBottom(false);
-    };
-  }, [hasTimelineEvents, messagesRef, threadId]);
-  React.useLayoutEffect(() => { readerRef.current?.setLive(working); }, [hasTimelineEvents, threadId, working]);
+  }, [hasTimelineEvents, messagesRef, readerRef, threadId, paneHidden]);
+  React.useLayoutEffect(() => { readerRef.current?.setLive(working); }, [hasTimelineEvents, threadId, working, paneHidden, readerRef]);
   React.useLayoutEffect(() => { readerRef.current?.layout(); });
   React.useEffect(() => { if (autoFollow) onFollow(); }, [autoFollow, onFollow]);
 
@@ -743,12 +773,13 @@ export function ChatTimeline(p: {
     const reader = readerRef.current;
     if (!native || !reader) return;
     reader.follow();
+    if (paneHidden) return;
     // PAS de nettoyage lié aux dépendances : l'accusé (≈ 60 ms) retire le
     // drapeau provisoire et relancerait l'effet en plein vol.
     let landed: (() => void) | undefined;
     const cancel = sendMotion()?.landAtBottom(native, () => landed?.());
     if (cancel) landed = reader.takeOver(cancel);
-  }, [sentMessageId, messagesRef]);
+  }, [sentMessageId, messagesRef, paneHidden]);
   React.useEffect(loadSendMotion, []);
 
   const scrollToBottom = React.useCallback(() => { readerRef.current?.follow(true); }, []);
@@ -756,6 +787,7 @@ export function ChatTimeline(p: {
     <>
       <div ref={timelineWrapRef} className="timeline-scroll-wrap">
       <StreamHandoffs.Provider value={streamHandoffs}>
+      <TimelineActivity hidden={paneHidden}>
       <LegendList
         key={threadId ?? "atelier-home"}
         ref={timelineListRef}
@@ -1057,8 +1089,9 @@ export function ChatTimeline(p: {
           );
         }}
       />
+      </TimelineActivity>
       </StreamHandoffs.Provider>
-      {promptCount > 0 && (
+      {!paneHidden && promptCount > 0 && (
         <Suspense fallback={null}><QuestionRecall key={threadId} scrollerRef={messagesRef} rows={virtualItems} onJump={jumpToEvent} /></Suspense>
       )}
       <ScrollToBottomButton
@@ -1170,7 +1203,7 @@ export function ChatTimeline(p: {
       )}
       {/* La liste est montée par fil. Les mutations du texte sont déjà
           observées, un fragment reçu ne doit pas démonter les surlignages. */}
-      <ChatAnnotationBadges hostRef={timelineWrapRef} marks={marks} revision={threadId} onOpen={setNoteDraft} />
+      {!paneHidden && <ChatAnnotationBadges hostRef={timelineWrapRef} marks={marks} revision={threadId} onOpen={setNoteDraft} />}
       {noteDraft && (
         <div className="atelier-chat-note" ref={annoEditorRef} role="dialog" aria-label={t("chat.annotate")} style={{left:noteDraft.x,top:noteDraft.y-44}} />
       )}

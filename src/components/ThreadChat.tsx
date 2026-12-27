@@ -1,5 +1,6 @@
 import { useEffect, useMemo, type ComponentProps, type Dispatch, type SetStateAction } from "react";
 import Chat from "./Chat";
+import { ChatPaneHidden } from "./chat/useStreamVisibility";
 import { useSubagentEvents } from "../hooks/useSubagentEvents";
 import { ThreadEventStoreContext, useThreadEvents } from "../hooks/useThreadEvents";
 import type { ThreadEventStore } from "../lib/threadEventStore";
@@ -8,6 +9,7 @@ import { resolvePins, type Pin } from "../lib/pins";
 const EMPTY_PINS: Pin[] = [];
 type Props = Omit<ComponentProps<typeof Chat>, "events" | "pins"> & {
   eventStore: ThreadEventStore;
+  paneHidden?: boolean;
   threadPins: Pin[] | undefined;
   setPins: Dispatch<SetStateAction<Record<string, Pin[]>>>;
   ws?: WebSocket | null;
@@ -15,7 +17,7 @@ type Props = Omit<ComponentProps<typeof Chat>, "events" | "pins"> & {
 
 /** The transcript subscription lives below App, alongside pin reconciliation.
  * A text delta no longer rerenders the workspace shell or another transcript. */
-export default function ThreadChat({ eventStore, threadPins, setPins, ws = null, ...props }: Props) {
+export default function ThreadChat({ eventStore, threadPins, setPins, paneHidden = false, ws = null, ...props }: Props) {
   const events = useThreadEvents(eventStore, props.threadId);
   const eventsByThreadId = useSubagentEvents({
     store: eventStore,
@@ -33,7 +35,9 @@ export default function ThreadChat({ eventStore, threadPins, setPins, ws = null,
   }, [props.threadId, pins, rawPins, setPins]);
   return (
     <ThreadEventStoreContext.Provider value={eventStore}>
-      <Chat {...props} events={events} eventsByThreadId={eventsByThreadId} pins={pins} />
+      <ChatPaneHidden.Provider value={paneHidden}>
+        <Chat {...props} events={events} eventsByThreadId={eventsByThreadId} pins={pins} />
+      </ChatPaneHidden.Provider>
     </ThreadEventStoreContext.Provider>
   );
 }

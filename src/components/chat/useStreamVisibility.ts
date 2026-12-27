@@ -1,11 +1,16 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 
 export type StreamVisibility = "visible" | "offscreen" | "suspended";
+
+// Le document reste visible quand la galerie recouvre tout le fil. Le
+// volet de lecture et les autres conversations ont leur propre visibilité.
+export const ChatPaneHidden = createContext(false);
 
 /** LegendList garde les dernières rangées montées même quand on relit le
  * début du fil. Une bulle hors champ n'a pas besoin d'une animation par mot. */
 export function useStreamVisibility() {
-  const [visibility, setVisibility] = useState<StreamVisibility>("visible");
+  const [viewport, setVisibility] = useState<StreamVisibility>("visible");
+  const visibility = useContext(ChatPaneHidden) ? "suspended" : viewport;
   const visible = visibility === "visible";
   const message = useRef<HTMLDivElement | null>(null);
   const previous = useRef(true);

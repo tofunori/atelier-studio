@@ -175,6 +175,65 @@ describe("la vue suit la fin", () => {
 });
 
 describe("la vue est à qui lit", () => {
+  it("ignore les mesures et les gestes du panneau voisin quand le fil est masqué", () => {
+    open([1000, 1000, 100], true);
+    scroll(-200);
+    const place = placeOf(1);
+    reader.setHidden(true);
+    expect(reader.onScreen()).toEqual([]);
+    thread.dispatchEvent(new Event("scroll"));
+    grow(0, 120);
+    grow(2, 420);
+    reader.layout();
+    images(20);
+    expect(top).toBe(1500);
+    expect(vi.getTimerCount()).toBe(0);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
+    reader.setHidden(false);
+    images(20);
+    expect(placeOf(1)).toBe(place);
+    expect([following, away]).toEqual([false, true]);
+  });
+
+  it("revient directement au bas si la réponse s'est allongée derrière l'atelier", () => {
+    open([1000, 1000], true);
+    grow(1, 30);
+    reader.setHidden(true);
+    grow(1, 600);
+    images(30);
+    expect(top).toBe(1600);
+    expect(vi.getTimerCount()).toBe(0);
+    reader.setHidden(false);
+    expect(top).toBe(end());
+    // La vraie hauteur est souvent publiée après le premier rendu.
+    grow(1, 120);
+    expect(top).toBe(end());
+    images(40);
+    grow(1, 75);
+    expect(top).toBeLessThan(end());
+    images(60);
+    expect(top).toBe(end());
+    expect(following).toBe(true);
+  });
+
+  it("oublie une sélection effacée à couvert quand le lecteur revient à la fin", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(row(1));
+    document.dispatchEvent(new Event("selectionchange"));
+    reader.setHidden(true);
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    images(30);
+    reader.setHidden(false);
+    expect(following).toBe(false);
+    scroll(190);
+    grow(1, 100);
+    images(60);
+    expect([following, top]).toEqual([true, end()]);
+  });
+
   it("remonter l'arrête, et le texte lu ne bouge plus quoi qu'il arrive au-dessus ou en dessous", () => {
     open([1000, 1000, 100], true);
     scroll(-200);
@@ -209,6 +268,16 @@ describe("la vue est à qui lit", () => {
     grow(1, 200);
     images(80);
     expect(top).toBe(1800);
+  });
+
+  it("revenir exactement à la position du dernier défilement automatique reprend le suivi", () => {
+    open([1000, 1000], true);
+    scroll(-200);
+    scroll(200);
+    expect([following, away]).toEqual([true, false]);
+    grow(1, 100);
+    images(80);
+    expect(top).toBe(end());
   });
 
   it("revenir à la fin la reprend aussi quand un paragraphe y arrive au même instant", () => {

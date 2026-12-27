@@ -12,6 +12,7 @@ import { createThreadEventStore } from "../lib/threadEventStore";
 import { createStreamCoalescer, STREAM_COALESCE_KINDS } from "../lib/streamCoalesce";
 import { reduceHarnessEvents } from "../lib/harnessEvents";
 
+type Voile = "atelier" | "plein" | null;
 export type FilPilote = {
   /** Ouvre une conversation avec son historique (et son chrono, si elle travaille). */
   ouvrir(id: string, events: AgentEvent[], depuis?: number | null): void;
@@ -19,6 +20,8 @@ export type FilPilote = {
   recevoir(...events: AgentEvent[]): void;
   /** Démarre (`Date.now()`) ou arrête (`null`) le chrono du tour. */
   enCours(depuis: number | null): void;
+  /** Panneau replié (aucune mesure) ou galerie plein écran par-dessus. */
+  couvrir(voile: Voile): void;
   /** Ce que le chat permet déjà ; le cadenas l'y retire, comme le serveur. */
   accorder(accords: PermissionGrants): void;
 };
@@ -55,6 +58,7 @@ const vueDemandee = () => (/[?&]vue=(\w+)/u.exec(window.location.hash)?.[1] ?? "
 export function ChatLiveBench() {
   const [fil, setFil] = useState<string | null>(null);
   const [depuis, setDepuis] = useState<number | null>(null);
+  const [voile, couvrir] = useState<Voile>(null);
   const [accords, setAccords] = useState<PermissionGrants>();
   useEffect(() => {
     if (window.location.hash.includes("-light")) document.documentElement.setAttribute("data-theme", "light");
@@ -76,14 +80,16 @@ export function ChatLiveBench() {
         }
       },
       enCours: setDepuis,
+      couvrir,
       accorder: setAccords,
     };
     return () => { delete window.__fil; document.documentElement.removeAttribute("data-theme"); };
   }, []);
   return (
     // le panneau du chat, comme dans l'app : c'est lui qui porte les voiles
-    <div data-panel-id="chat" style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--bg)", color: "var(--text-primary)" }}>
+    <div data-panel-id="chat" style={{ height: "100vh", display: voile === "atelier" ? "none" : "flex", flexDirection: "column", background: "var(--bg)", color: "var(--text-primary)" }}>
       <ThreadChat
+        paneHidden={voile !== null}
         eventStore={store}
         threadPins={undefined}
         setPins={noop}

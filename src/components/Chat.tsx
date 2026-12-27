@@ -53,6 +53,7 @@ import { pluginCanAttach, type PluginCatalogEntry } from "../lib/plugins";
 import { sendMotion } from "../lib/chat/sendMotion";
 import { currentGoal } from "../lib/chat/currentGoal";
 import type { ReaderScroll } from "../lib/chat/readerScroll";
+import { ChatPaneHidden } from "./chat/useStreamVisibility";
 import { titresRepris } from "../lib/chat/thinkingDedup";
 import { modePourFournisseur } from "./chat/modeApresPlan";
 import { composerDraftKey, usePromptText, type DraftAttachment, type FollowUpMode, type PromptSource, type QueuedTurn } from "../lib/chatDraftStore";
@@ -921,13 +922,21 @@ export default function Chat(p: {
   // le travail reste tel quel, sans même l'en-tête du pli, qui pousserait le
   // texte lu. Décidé pendant le rendu : rien n'est démonté puis remonté.
   const lastFold = turnViewModels[turnViewModels.length - 1]?.fold?.key ?? null;
-  const [settled, setSettled] = useState({ threadId: p.threadId, fold: lastFold });
-  if (settled.threadId !== p.threadId || settled.fold !== lastFold) {
-    setSettled({ threadId: p.threadId, fold: lastFold });
-    if (lastFold && settled.threadId === p.threadId) {
+  const paneHidden = React.useContext(ChatPaneHidden);
+  const [settled, setSettled] = useState({
+    threadId: p.threadId, fold: lastFold, covered: paneHidden ? [] as string[] : null,
+  });
+  if (settled.threadId !== p.threadId || settled.fold !== lastFold || paneHidden !== (settled.covered != null)) {
+    // Avant le display:none, retenir les clés visibles, jamais les nœuds.
+    // L'ancre seule peut désigner la question juste au-dessus du travail.
+    const foldChanged = lastFold && settled.fold !== lastFold;
+    const watched = settled.threadId === p.threadId && (paneHidden || foldChanged)
+      ? settled.covered ?? readerRef.current?.onScreen().flatMap(row => row.dataset.rowKey ?? []) ?? []
+      : [];
+    setSettled({ threadId: p.threadId, fold: lastFold, covered: paneHidden ? watched : null });
+    if (lastFold && foldChanged && watched.length) {
       const kept = new Set(renderedEvents.map((row) => row.key));
-      const watched = readerRef.current?.onScreen() ?? [];
-      if (watched.some(({ dataset }) => dataset.rowKey && !kept.has(dataset.rowKey))) folds.hold(lastFold);
+      if (watched.some(key => !kept.has(key))) folds.hold(lastFold);
     }
   }
 
