@@ -2,6 +2,7 @@
 // mot dans <span class="sw"> (rehypeWordFade) ; les blocs clos et le rendu
 // final n'en portent aucun ; le code (inline et bloc) n'est jamais découpé ;
 // le texte extrait (sélection/copie) reste strictement identique.
+import { useLayoutEffect, useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import remarkGfm from "remark-gfm";
@@ -47,6 +48,106 @@ describe("MdBody — fade par mots du bloc de queue (plan 067)", () => {
       expect(container.querySelector("code")?.textContent).toBe("neige");
       expect(container.querySelectorAll(".sw")).toHaveLength(0);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each(["début", "mots", "deux côtés"])("la sélection de la prose tient pendant le flux (%s)", zone => {
+    const text = "La neige est fine et légère. ".repeat(12).trimEnd();
+    const {container, rerender} = render(stream(text));
+    const p = container.querySelector("p")!;
+    const words = p.querySelectorAll(".sw");
+    const start = zone === "mots" ? words[0].firstChild! : p.firstChild!;
+    const end = zone === "début" ? start : words[4].firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(end, end === start ? 13 : 2, start, 1);
+    const before = selection.toString();
+    try {
+      expect(before.length).toBeGreaterThan(8);
+      const sentence = " le vent se lève.".repeat(15);
+      for (const more of [" le", sentence, sentence + "\n\nUn autre paragraphe."]) {
+        rerender(stream(text + more));
+        expect(selection.toString()).toBe(before);
+        expect(selection.getRangeAt(0).startContainer).toBe(selection.focusNode);
+        expect(selection.getRangeAt(0).startOffset).toBe(selection.focusOffset);
+      }
+    } finally { selection.removeAllRanges(); }
+  });
+
+  it("ne déplace pas le premier caractère d'un mot qui reste en place", () => {
+    const {container, rerender} = render(stream("Du vent au nord"));
+    const mot = container.querySelectorAll(".sw")[1].firstChild!;
+    const sel = getSelection()!;
+    sel.setBaseAndExtent(mot, 0, mot, 4);
+    try {
+      rerender(stream("Du vent au nord et au sud"));
+      expect(sel.toString()).toBe("vent");
+      expect(sel.anchorNode).toBe(mot);
+      expect(sel.focusNode).toBe(mot);
+    } finally { sel.removeAllRanges(); }
+  });
+
+  it("conserve la sélection depuis un autre paragraphe, puis respecte son retrait", () => {
+    const text = "Au nord.\n\nDu vent au sud 🌬️.";
+    const {container, rerender} = render(stream(text));
+    const [first, last] = container.querySelectorAll("p");
+    const start = first.firstChild!;
+    const end = last.querySelector(".sw:last-child")!.firstChild!;
+    const selection = getSelection()!;
+    selection.setBaseAndExtent(start, 1, end, end.textContent!.length);
+    const before = selection.toString();
+    try {
+      const after = text + " La pluie cesse.".repeat(24);
+      rerender(stream(after));
+      expect(selection.toString()).toBe(before);
+      expect(selection.anchorNode).toBe(start);
+      selection.removeAllRanges();
+      rerender(stream(after + " Le soleil revient."));
+      expect(selection.rangeCount).toBe(0);
+    } finally { selection.removeAllRanges(); }
+  });
+
+  it.each(["aller", "retour"])("garde les deux extrémités malgré le déplacement simultané du message (%s)", sens => {
+    // Simule le recyclage d'une rangée de la liste virtuelle entre le
+    // changement du texte et le rétablissement de la sélection.
+    function Repere({bouge}: {bouge: boolean}) {
+      const span = useRef<HTMLSpanElement>(null);
+      useLayoutEffect(() => {
+        if (!bouge) return;
+        const row = span.current!.parentElement!;
+        row.parentElement!.appendChild(row);
+      }, [bouge]);
+      return <span ref={span} />;
+    }
+    const text = "Au nord.\n\nDu vent au sud.";
+    const vue = (bouge: boolean) => (
+      <div>
+        <div><Repere bouge={bouge}/>{stream(text + (bouge ? " La pluie cesse.".repeat(24) : ""))}</div>
+        <div>Message voisin</div>
+      </div>
+    );
+    const {container, rerender} = render(vue(false));
+    const [first, last] = container.querySelectorAll("p");
+    const start = first.firstChild!;
+    const end = last.querySelector(".sw:last-child")!.firstChild!;
+    const selection = getSelection()!;
+    if (sens === "aller") selection.setBaseAndExtent(start, 1, end, 2);
+    else selection.setBaseAndExtent(end, 2, start, 1);
+    const before = selection.toString();
+    try {
+      rerender(vue(true));
+      expect(selection.toString()).toBe(before);
+      expect(sens === "aller" ? selection.anchorNode : selection.focusNode).toBe(start);
+    } finally { selection.removeAllRanges(); }
+  });
+
+  it("ne reporte pas la sélection sur un texte remplacé", () => {
+    const {container, rerender} = render(stream("Neige au nord et au sud."));
+    const word = container.querySelector(".sw")!.firstChild!;
+    const selection = getSelection()!;
+    selection.setBaseAndExtent(word, 0, word, 4);
+    try {
+      rerender(stream("Pluie dans les vallées."));
+      expect(selection.isCollapsed).toBe(true);
+    } finally { selection.removeAllRanges(); }
   });
 
   it("un séparateur reçu en plusieurs fragments ne rejoue pas les animations du paragraphe précédent", () => {

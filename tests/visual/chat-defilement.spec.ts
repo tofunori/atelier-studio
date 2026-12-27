@@ -354,7 +354,7 @@ test("la molette dans une conversation courte ne coupe pas le suivi", async ({ p
 test("sélectionner du texte arrête la vue sous la souris", async ({ page }) => {
   await commencer(page);
   await ecrire(page, { mots: 200, cadence: 8 });
-  // un paragraphe terminé : le navigateur perd la sélection d'un texte qui change
+  // Un paragraphe terminé reste sous la souris pendant la sélection.
   await expect(page.locator("p", { hasText: "Paragraphe-4" }).last()).toBeVisible();
   await ecrirePendant(page, { mots: 300, cadence: 25 });
   const paragraphe = page.locator("p", { hasText: "Paragraphe-3" }).last();
@@ -369,6 +369,28 @@ test("sélectionner du texte arrête la vue sous la souris", async ({ page }) =>
   expect(derive(await arreter(page))).toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => getSelection()!.toString().length)).toBeGreaterThan(5);
   await expect(bouton(page)).toHaveAttribute("data-active", "true");
+});
+
+test("le paragraphe en cours garde la sélection quand les mots perdent leur animation", async ({ page }) => {
+  await commencer(page, { tours: 40 });
+  await ecrire(page, { mots: 1, prefixe: "La neige tombe. ".repeat(20) });
+  const fil = messages(page).locator(".is-streaming");
+  const paragraphe = fil.locator("p").first();
+  await expect(paragraphe).toContainText("Paragraphe-1");
+  const passage = await paragraphe.evaluate(p => {
+    const debut = p.firstChild!;
+    const fin = p.querySelectorAll(".sw")[3].firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(fin, 2, debut, 3);
+    return selection.toString();
+  });
+  expect(passage).toMatch(/^neige tombe/);
+  await ecrire(page, { mots: 1, prefixe: "Le vent souffle. ".repeat(16) + "Au matin. " });
+  await expect(paragraphe).toContainText("Au matin.");
+  expect(await page.evaluate(() => window.getSelection()!.toString())).toBe(passage);
+  await ecrire(page, { mots: 1, prefixe: "\n\nLe soleil revient. " });
+  await expect(fil).toContainText("Le soleil revient.");
+  expect(await page.evaluate(() => window.getSelection()!.toString())).toBe(passage);
 });
 
 test("une liste en cours conserve le passage sélectionné sans accumuler une balise par mot", async ({ page }) => {

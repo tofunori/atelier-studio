@@ -41,7 +41,7 @@ import { hardenPartialMarkdown, normalizeMathDelimiters } from "../../lib/markdo
 import { splitInsightBlocks } from "../../lib/insightBlocks";
 import rehypeWordFade from "../../lib/rehypeWordFade";
 import { prefersReducedMotion } from "../../lib/motion";
-import { fadeStart, fadingWords } from "./wordFade";
+import { PlainParagraph } from "./wordFade";
 import { MermaidBlock } from "../MermaidBlock";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CopyButton, RowButton } from "../ui";
@@ -619,15 +619,6 @@ export function normalizeMathFences(markdown: string): string {
 // parenthèses et les pictogrammes ne nécessitent pas de reparcourir le
 // Markdown à chaque mot. Garder une liste positive, exclure www. plus bas.
 const PLAIN_PROSE = /^ {0,3}\p{L}[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d \u00a0\u202f.,:;!?…'’«»"“”()–—%°±−×≤≥-]*$/u;
-const PlainParagraph = memo(function PlainParagraph({ text: block, fade }: { text: string; fade: boolean }) {
-  // CommonMark retire les espaces ASCII autour du paragraphe, mais une
-  // espace insécable après le dernier mot fait partie du texte à copier.
-  let end = block.length;
-  while (end && block[end - 1] === " ") end--;
-  const text = block.slice(0, end).trimStart();
-  return <p>{fade ? fadingWords(text, fadeStart(text)) : text}</p>;
-});
-
 const MdBlock = memo(
   function MdBlock({ text, plain, partial, components, remarkPlugins, rehypePlugins, formulas }: {
     text: string;
