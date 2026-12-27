@@ -50,6 +50,22 @@ extension WorkspaceModel {
     func restoreDocument() async -> Bool {
         do {
             guard let snapshot = try await documentResumeStore.load() else { return false }
+            // A closed PDF or image only needs a bookmark. Decode and check
+            // the page range when the user actually returns to the document.
+            let item = snapshot.artifact
+            if !snapshot.visible, snapshot.source == nil, item.ext == "pdf" || item.isImage {
+                let origin: Surface = snapshot.article == nil ? .gallery : .articles
+                lastDocuments[origin] = OpenDocumentBookmark(artifact: item, data: snapshot.bytes, article: snapshot.article)
+                if item.ext == "pdf" {
+                    savedDocuments[item.id] = DocumentState(source: "", sourceName: "", pdfName: item.name,
+                        sourceAvailable: false, page: snapshot.page,
+                        mode: snapshot.mode == DocumentMode.reading.rawValue ? .reading : .pdf,
+                        pdfFingerprint: PDFAnnotations.fingerprint(snapshot.bytes))
+                    readingOffsets[item.id] = snapshot.readingOffset
+                }
+                if viewedArtifact == nil, surface != .document { pdfDocument = nil }
+                return false
+            }
             try openArtifact(snapshot.artifact, data: snapshot.bytes)
             if let source = snapshot.source { self.source = source }
             originalSources[documentID] = snapshot.originalSource

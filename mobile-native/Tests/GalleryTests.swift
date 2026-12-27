@@ -219,6 +219,33 @@ final class GalleryTests: XCTestCase {
         XCTAssertTrue(model.pdfDocument === document)
         XCTAssertEqual(model.pdfDocument?.page(at: 0)?.annotations.count, count)
     }
+    @MainActor func testLocalChatMarksReappearOnceAfterPDFReleaseAndStayOffAnotherRevision() throws {
+        let model = WorkspaceModel()
+        model.pdfAnnotations = PDFAnnotations(directory: nil)
+        let item = GalleryArtifact(name: "article.pdf")
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600))
+        let data = renderer.pdfData { $0.beginPage() }
+        let note = "Vérifier les résultats"
+        weak var previous: PDFDocument?
+        try autoreleasepool {
+            try model.openArtifact(item, data: data)
+            let passage = DocumentPassage(documentID: item.id, fileName: item.name, location: "page 1", text: "texte",
+                regions: [.init(pageIndex: 0, bounds: CGRect(x: 10, y: 30, width: 40, height: 12))])
+            let draft = AnnotationDraft(passage: passage)
+            draft.note = note
+            XCTAssertTrue(model.sendAnnotation(draft))
+            previous = model.pdfDocument
+            try model.openArtifact(GalleryArtifact(name: "texte.tex"), data: Data("Texte".utf8))
+        }
+        XCTAssertNil(previous)
+        try model.openArtifact(item, data: data)
+        try model.openArtifact(item, data: data)
+        let page = try XCTUnwrap(model.pdfDocument?.page(at: 0))
+        XCTAssertEqual(page.annotations.filter { $0.contents == note }.count, 1)
+        try model.openArtifact(item, data: renderer.pdfData { $0.beginPage(); $0.beginPage() })
+        let changed = try XCTUnwrap(model.pdfDocument?.page(at: 0))
+        XCTAssertFalse(changed.annotations.contains { $0.contents == note })
+    }
     @MainActor func testOpeningImageClearsPDFAndSelection() throws {
         let model = WorkspaceModel()
         let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { ctx in
@@ -275,6 +302,93 @@ final class AuditDelayedProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class PDFReadingTests: XCTestCase {
+    @MainActor func testReflowCacheFollowsTheReaderRatherThanTheNavigationStack() async throws {
+        let workspace = WorkspaceModel()
+        let item = GalleryArtifact(name: "lecture.pdf")
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData {
+            $0.beginPage()
+            ("Lecture de la première page" as NSString).draw(at: CGPoint(x: 12, y: 50), withAttributes: nil)
+            $0.beginPage()
+        }
+        try workspace.openArtifact(item, data: bytes)
+        workspace.documentMode = .reading
+        workspace.pdfPage = 1
+        weak var first: PDFReadingModel? = workspace.pdfReading
+        await workspace.pdfReading.load(page: 0, documentID: item.id, bytes: bytes, fingerprint: workspace.pdfFingerprint)
+        XCTAssertNotNil(workspace.pdfReading.pages[0])
+        workspace.switchWorkSurface(.chat)
+        workspace.switchWorkSurface(.document)
+        XCTAssertTrue(workspace.pdfReading === first)
+        workspace.returnToDocumentList()
+        XCTAssertNil(first)
+        XCTAssertTrue(workspace.pdfReading.pages.isEmpty)
+        workspace.switchWorkSurface(.document)
+        XCTAssertEqual(workspace.pdfPage, 1)
+        XCTAssertEqual(workspace.documentMode, .reading)
+        XCTAssertTrue(workspace.pdfReading.pages.isEmpty)
+        await workspace.pdfReading.load(page: 1, documentID: item.id, bytes: bytes, fingerprint: workspace.pdfFingerprint)
+        XCTAssertNotNil(workspace.pdfReading.pages[1])
+        let view = PDFView(frame: .zero)
+        let coordinator = NativePDFView.Coordinator(workspace: workspace)
+        view.document = workspace.pdfDocument
+        coordinator.observe(view)
+        NativePDFView.dismantleUIView(view, coordinator: coordinator)
+        XCTAssertNil(view.document)
+        XCTAssertNotNil(workspace.pdfDocument)
+    }
+
+    @MainActor func testHiddenResumeDefersDecodingUntilTheBookmarkIsOpened() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DocumentResumeStore(directory: folder)
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData {
+            $0.beginPage(); $0.beginPage()
+        }
+        let file = GalleryArtifact(name: "a.pdf")
+        let article = LibraryArticle(key: "ARTICLE1", title: "A", creators: "", year: "", publication: "",
+                                     hasPdf: true, pdfKey: "PDF00001", pdfFile: "a.pdf")
+        var snapshot = DocumentResumeSnapshot(artifact: file, bytes: bytes, source: nil, originalSource: nil,
+            page: 99, readingOffset: 22, mode: WorkspaceModel.DocumentMode.reading.rawValue, article: article, visible: false)
+        try await store.save(snapshot)
+        let workspace = WorkspaceModel()
+        workspace.documentResumeStore = store
+        let visible = await workspace.restoreDocument()
+        XCTAssertFalse(visible)
+        XCTAssertNil(workspace.pdfDocument)
+        XCTAssertNil(workspace.viewedArtifact)
+        workspace.switchWorkSurface(.articles)
+        XCTAssertEqual(workspace.documentID, file.id)
+        XCTAssertEqual(workspace.currentArticle?.key, "ARTICLE1")
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+        XCTAssertEqual(workspace.pdfPage, 1)
+        XCTAssertEqual(workspace.readingOffsets[file.id], 22)
+        XCTAssertEqual(workspace.documentMode, .reading)
+
+        snapshot.visible = true
+        try await store.save(snapshot)
+        let active = WorkspaceModel()
+        active.documentResumeStore = store
+        let reopened = await active.restoreDocument()
+        XCTAssertTrue(reopened)
+        XCTAssertEqual(active.pdfDocument?.pageCount, 2)
+        XCTAssertEqual(active.pdfPage, 1)
+
+        snapshot.visible = false
+        snapshot.article = nil
+        snapshot.artifact = GalleryArtifact(name: "figure.png")
+        snapshot.bytes = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 10)).image {
+            $0.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        }.pngData())
+        try await store.save(snapshot)
+        let gallery = WorkspaceModel()
+        gallery.documentResumeStore = store
+        let resumed = await gallery.restoreDocument()
+        XCTAssertFalse(resumed)
+        XCTAssertNil(gallery.image)
+        gallery.switchWorkSurface(.document)
+        XCTAssertNotNil(gallery.image)
+    }
+
     @MainActor func testListReleasesThePDFAndRestoresOnlyTheSameVersion() throws {
         let workspace = WorkspaceModel()
         workspace.pdfAnnotations = PDFAnnotations(directory: nil)

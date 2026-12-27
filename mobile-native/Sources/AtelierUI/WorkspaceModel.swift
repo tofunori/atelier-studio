@@ -63,6 +63,18 @@ final class WorkspaceModel {
         let id = UUID()
         let passage: DocumentPassage
         let note: String
+        let pdfFingerprint: String?
+
+        @MainActor func apply(to document: PDFDocument) {
+            for region in passage.regions {
+                guard let page = document.page(at: region.pageIndex) else { continue }
+                let highlight = PDFAnnotation(bounds: region.bounds, forType: .highlight, withProperties: nil)
+                highlight.color = UIColor.systemYellow.withAlphaComponent(0.4)
+                highlight.contents = note
+                highlight.userName = "Atelier"
+                page.addAnnotation(highlight)
+            }
+        }
     }
 
     init(resumeStore: ChatResumeStore? = nil) {
@@ -191,11 +203,15 @@ final class WorkspaceModel {
         let sourceAvailable: Bool; let page: Int
         let mode: DocumentMode
         let pdfFingerprint: String
+        // Reuse a still mounted PDFKit page and its transient markings,
+        // without keeping the reader alive on behalf of the history.
+        weak var reader: PDFDocument? = nil
     }
     func saveCurrentDocument() {
         guard sourceAvailable || !pdfFingerprint.isEmpty else { return }
         savedDocuments[documentID] = DocumentState(source: source, sourceName: sourceName, pdfName: pdfName,
-            sourceAvailable: sourceAvailable, page: pdfPage, mode: documentMode, pdfFingerprint: pdfFingerprint)
+            sourceAvailable: sourceAvailable, page: pdfPage, mode: documentMode, pdfFingerprint: pdfFingerprint,
+            reader: pdfDocument)
     }
     func openArtifact(_ item: GalleryArtifact, data: Data) throws {
         if let documentReview { documentReviewSessions[documentID] = documentReview }
@@ -286,7 +302,18 @@ final class WorkspaceModel {
     var selection: TextSelection?
     var pdfPassage: DocumentPassage?
     var feedback = ""
-    var pdfDocument = WorkspaceModel.initialPDFData.flatMap(PDFDocument.init(data:))
+    // The reflow extractor keeps a second PDFKit document and the pages
+    // already read. Give it the same lifetime as this reader, even when
+    // the navigation stack stays mounted behind the list or chat.
+    private(set) var pdfReading = PDFReadingModel()
+    var pdfDocument = WorkspaceModel.initialPDFData.flatMap(PDFDocument.init(data:)) {
+        didSet {
+            if pdfDocument !== oldValue {
+                pdfReading = PDFReadingModel()
+                sharedPDFAnnotations.releaseReaderCache()
+            }
+        }
+    }
 
     var currentDocumentUpdate: DocumentUpdate? { documentUpdates[documentID] }
 
@@ -701,18 +728,10 @@ final class WorkspaceModel {
     @discardableResult func sendAnnotation(_ draft: AnnotationDraft) -> Bool {
         let note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty else { return false }
-        let annotation = Annotation(passage: draft.passage, note: note)
+        let current = draft.passage.documentID == documentID
+        let annotation = Annotation(passage: draft.passage, note: note, pdfFingerprint: current ? pdfFingerprint : nil)
         annotations.append(annotation)
-        if draft.passage.documentID == documentID, let document = pdfDocument {
-            for region in draft.passage.regions {
-                guard let page = document.page(at: region.pageIndex) else { continue }
-                let highlight = PDFAnnotation(bounds: region.bounds, forType: .highlight, withProperties: nil)
-                highlight.color = UIColor.systemYellow.withAlphaComponent(0.4)
-                highlight.contents = note
-                highlight.userName = "Atelier"
-                page.addAnnotation(highlight)
-            }
-        }
+        if current, let document = pdfDocument { annotation.apply(to: document) }
         messages.append(Message(text: note, passage: draft.passage, configuration: configuration))
         surface = .chat
         feedback = "Annotation ajoutée au chat local. Aucun agent appelé."
@@ -739,8 +758,15 @@ final class WorkspaceModel {
     private func loadDocument(_ item: GalleryArtifact, data: Data, text: String?, fingerprint: String) throws {
         if item.ext == "pdf" {
             let active = documentID == item.id && pdfFingerprint == fingerprint ? pdfDocument : nil
-            guard let document = active ?? PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else {
+            let saved = savedDocuments[item.id]
+            let live = active ?? (saved?.pdfFingerprint == fingerprint ? saved?.reader : nil)
+            guard let document = live ?? PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else {
                 throw ImportError.unreadablePDF
+            }
+            if live == nil {
+                for annotation in annotations where annotation.passage.documentID == item.id && annotation.pdfFingerprint == fingerprint {
+                    annotation.apply(to: document)
+                }
             }
             pdfDocument = document
             pdfName = item.name

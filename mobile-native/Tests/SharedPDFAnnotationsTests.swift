@@ -212,6 +212,82 @@ final class SharedPDFAnnotationsTests: XCTestCase {
         XCTAssertEqual(workspace.surface, .articles)
     }
 
+    @MainActor func testDeletionQueuedDuringSendIsConfirmedEvenAfterTheReaderCloses() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AuditDelayedProtocol.self]
+        let workspace = WorkspaceModel()
+        workspace.gallery = GalleryModel(address: URL(string: "https://mac.test")!, token: "fixture", session: URLSession(configuration: config))
+        workspace.sharedPDFAnnotations = SharedPDFAnnotations(directory: folder)
+        workspace.pdfAnnotations = PDFAnnotations(directory: nil)
+        let bytes = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 600)).pdfData { $0.beginPage() }
+        try workspace.openArtifact(GalleryArtifact(name: "p.pdf"), data: bytes)
+        workspace.documentOrigin = .articles
+        workspace.currentArticle = LibraryArticle(key: "ARTICLE1", title: "Paper", creators: "Author", year: "2020",
+                                                  publication: "", hasPdf: true, pdfKey: "PDF00001", pdfFile: "p.pdf")
+        let key = workspace.pdfAnnotationKey
+        let cacheKey = try XCTUnwrap(workspace.sharedPDFAnnotationKey)
+        let mark = PDFMark(id: UUID(), documentKey: key, fileName: "p.pdf", text: "passage",
+                           regions: [.init(page: 0, bounds: CGRect(x: 10, y: 30, width: 40, height: 12))],
+                           style: .underline, note: "à citer", createdAt: Date())
+        let phone = json.replacingOccurrences(of: "mac-1", with: "iphone-\(mark.id.uuidString)-p1")
+        try workspace.pdfAnnotations.save(mark)
+        try workspace.sharedPDFAnnotations.replace([JSONDecoder().decode(SharedPDFMark.self, from: Data(phone.utf8))], for: cacheKey)
+        let first = expectation(description: "POST of the mark")
+        AuditDelayedProtocol.state.prepare(first)
+        let sending = Task { await workspace.sendPDFMarksToMac() }
+        await fulfillment(of: [first], timeout: 5)
+        try workspace.pdfAnnotations.remove(mark.id, tellMac: true)
+        await workspace.sendPDFMarksToMac()
+        workspace.returnToDocumentList()
+        XCTAssertNil(workspace.pdfDocument)
+        let second = expectation(description: "POST of the deletion after close")
+        AuditDelayedProtocol.state.expect(second)
+        AuditDelayedProtocol.state.respond(0, body: "{\"attachmentKey\":\"PDF00001\",\"fileName\":\"p.pdf\",\"annots\":[\(phone)]}")
+        await fulfillment(of: [second], timeout: 5)
+        XCTAssertTrue(workspace.pdfAnnotations.isLocal(mark.id))
+        AuditDelayedProtocol.state.respond(1, body: #"{"attachmentKey":"PDF00001","fileName":"p.pdf","annots":[]}"#)
+        await sending.value
+        XCTAssertFalse(workspace.pdfAnnotations.isLocal(mark.id))
+        XCTAssertTrue(workspace.pdfAnnotations.pendingForMac(documentKey: key).removals.isEmpty)
+        XCTAssertTrue(SharedPDFAnnotations(directory: folder).marks(for: cacheKey).isEmpty)
+        XCTAssertNil(workspace.pdfDocument)
+        workspace.switchWorkSurface(.articles)
+        XCTAssertEqual(workspace.sharedPDFAnnotationKey, cacheKey)
+        XCTAssertTrue(workspace.documentSharedPDFMarks.isEmpty)
+    }
+
+    @MainActor func testOlderReadCannotRollBackAConfirmedAnnotation() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AuditDelayedProtocol.self]
+        let workspace = WorkspaceModel()
+        workspace.gallery = GalleryModel(address: URL(string: "https://mac.test")!, token: "fixture", session: URLSession(configuration: config))
+        workspace.sharedPDFAnnotations = SharedPDFAnnotations(directory: nil)
+        workspace.pdfAnnotations = PDFAnnotations(directory: nil)
+        workspace.currentArticle = LibraryArticle(key: "ARTICLE1", title: "Paper", creators: "Author", year: "2020",
+                                                  publication: "", hasPdf: true, pdfKey: "PDF00001", pdfFile: "p.pdf")
+        let read = expectation(description: "GET before the edit")
+        AuditDelayedProtocol.state.prepare(read)
+        let refreshing = Task { await workspace.refreshSharedPDFAnnotations() }
+        await fulfillment(of: [read], timeout: 5)
+        let page = try XCTUnwrap(workspace.pdfDocument?.page(at: 0))
+        let bounds = try XCTUnwrap(SharedPDFMark.bounds([0.1, 0.2, 0.3, 0.05], on: page))
+        let mark = PDFMark(id: UUID(), documentKey: workspace.pdfAnnotationKey, fileName: "p.pdf", text: "passage",
+                           regions: [.init(page: 0, bounds: bounds)], style: .underline, note: "à citer", createdAt: Date())
+        try workspace.pdfAnnotations.save(mark)
+        let saved = expectation(description: "POST before the old GET completes")
+        AuditDelayedProtocol.state.expect(saved)
+        let saving = Task { await workspace.sendPDFMarksToMac() }
+        await fulfillment(of: [saved], timeout: 5)
+        AuditDelayedProtocol.state.respond(1, body: "{\"attachmentKey\":\"PDF00001\",\"fileName\":\"p.pdf\",\"annots\":[\(json)]}")
+        await saving.value
+        AuditDelayedProtocol.state.respond(0, body: #"{"attachmentKey":"PDF00001","fileName":"p.pdf","annots":[]}"#)
+        await refreshing.value
+        XCTAssertEqual(workspace.documentSharedPDFMarks.map(\.id), ["mac-1"])
+        XCTAssertTrue(page.annotations.contains { $0.userName == "Atelier Mac mac-1" })
+    }
+
     @MainActor func testMacPersonalNoteIsShownAndCachesWithoutItStillDecode() throws {
         let personal = try JSONDecoder().decode(SharedPDFMark.self, from: Data(#"{"id":"mac-2","page":1,"rects":[[0.1,0.2,0.3,0.05]],"kind":"hl","text":"passage","note":"texte du chat","memo":"ma note"}"#.utf8))
         XCTAssertEqual(personal.memo, "ma note")

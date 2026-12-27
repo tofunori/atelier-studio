@@ -111,13 +111,20 @@ struct SharedPDFMark: Codable, Identifiable, Equatable {
               let marks = try? JSONDecoder().decode([SharedPDFMark].self, from: data) else { return [] }
         return marks
     }
-    func replace(_ marks: [SharedPDFMark], for key: String) throws {
+    // With persistence the active document is the only snapshot we need
+    // to keep in memory. The preview's memory-only store is its own source.
+    func releaseReaderCache() {
+        if directory != nil, !cache.isEmpty { cache.removeAll() }
+    }
+    func replace(_ marks: [SharedPDFMark], for key: String, keepInMemory: Bool = true) throws {
         guard Set(marks.map(\.id)).count == marks.count else { throw CocoaError(.fileReadCorruptFile) }
         if let directory {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try JSONEncoder().encode(marks).write(to: directory.appendingPathComponent(key + ".json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            if keepInMemory { cache = [key: marks] } else { cache[key] = nil }
+        } else {
+            cache[key] = marks
         }
-        cache[key] = marks
     }
     static func apply(_ marks: [SharedPDFMark], to document: PDFDocument) {
         for index in 0..<document.pageCount {
@@ -209,13 +216,12 @@ extension WorkspaceModel {
             sendPDFMarksAgain = false
             guard let article = currentArticle, let attachment = article.pdfKey, let filename = article.pdfFile,
                   let cacheKey = sharedPDFAnnotationKey else { return }
-            weak var reader = pdfDocument
             let pending = pdfAnnotations.pendingForMac(documentKey: pdfAnnotationKey)
             var payload: [[String: Any]] = pending.removals.map { ["id": $0.id.uuidString, "annots": [Any]()] }
             var sent: [PDFMark] = []
             // The last edit can still be queued when the user closes the
             // reader. Only the conversion to page coordinates needs PDFKit.
-            if !pending.marks.isEmpty, let document = reader ?? documentBytes.flatMap(PDFDocument.init(data:)) {
+            if !pending.marks.isEmpty, let document = pdfDocument ?? documentBytes.flatMap(PDFDocument.init(data:)) {
                 for mark in pending.marks {
                     guard let annots = mark.macAnnotations(in: document) else { continue }
                     payload.append(["id": mark.id.uuidString, "annots": annots]); sent.append(mark)
@@ -229,11 +235,22 @@ extension WorkspaceModel {
                 struct Reply: Decodable { let attachmentKey: String; let fileName: String; let annots: [SharedPDFMark] }
                 let reply = try JSONDecoder().decode(Reply.self, from: data)
                 guard reply.attachmentKey == attachment, reply.fileName == filename else { throw CocoaError(.fileReadCorruptFile) }
+                guard gallery.connectionRevision == revision else { return }
+                // The reply belongs to the original server, attachment and
+                // fingerprint. Persist it before clearing a pending removal,
+                // or the old Mac copy would reappear on an offline reopen.
+                let current = documentID == identity && sharedPDFAnnotationKey == cacheKey && currentArticle?.pdfFile == filename
+                try sharedPDFAnnotations.replace(reply.annots, for: cacheKey, keepInMemory: current && pdfDocument != nil)
                 try pdfAnnotations.confirmSentToMac(sent, removals: pending.removals.map(\.id))
-                guard let document = reader, documentID == identity, pdfDocument === document, sharedPDFAnnotationKey == cacheKey,
-                      gallery.connectionRevision == revision else { return }
-                try sharedPDFAnnotations.replace(reply.annots, for: cacheKey)
-                SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document)
+                if current {
+                    // A GET started before this acknowledgement cannot restore
+                    // an obsolete snapshot. POST returns the complete list.
+                    sharedPDFAnnotationsRequest = UUID()
+                    if let document = pdfDocument {
+                        SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document)
+                    }
+                }
+                // Closing PDFKit must not skip a second edit queued in flight.
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled,
                       documentID == identity, gallery.connectionRevision == revision else { return }

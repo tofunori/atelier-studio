@@ -8,7 +8,6 @@ struct NativeDocumentView: View {
     @State private var annotatingFigure = false
     @State private var showingReadingNotes = false
     @State private var pendingFigure: DocumentPassage?
-    @State private var pdfReading = PDFReadingModel()
     @State private var showingPDFAnnotations = false
     @State private var showingInlineReview = true
     @State private var selectedChange: Int?
@@ -150,10 +149,12 @@ struct NativeDocumentView: View {
                 if workspace.sourceAvailable {
                     LatexReadingView(workspace: workspace)
                 }
-                else { PDFReadingView(workspace: workspace, model: pdfReading).id(workspace.documentID) }
+                else if let document = workspace.pdfDocument {
+                    PDFReadingView(workspace: workspace, model: workspace.pdfReading).id(ObjectIdentifier(document))
+                }
             } else if workspace.documentMode == .source {
                 SyntaxSourceEditor(workspace: workspace)
-            } else {
+            } else if workspace.pdfDocument != nil {
                 NativePDFView(workspace: workspace)
             }
         }
@@ -341,7 +342,11 @@ struct NativePDFView: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ view: PDFView, coordinator: Coordinator) { coordinator.stop() }
+    static func dismantleUIView(_ view: PDFView, coordinator: Coordinator) {
+        coordinator.stop()
+        view.clearSelection()
+        view.document = nil
+    }
 
     @MainActor final class Coordinator {
         let workspace: WorkspaceModel
@@ -351,13 +356,17 @@ struct NativePDFView: UIViewRepresentable {
         func observe(_ view: PDFView) {
             observers.append(NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self, weak view] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let view, let document = view.document, let current = view.currentPage else { return }
+                    guard let self, let view, let document = view.document, document === self.workspace.pdfDocument,
+                          let current = view.currentPage else { return }
                     let index = document.index(for: current)
                     if index != NSNotFound { self.workspace.pdfPage = index }
                 }
             })
             observers.append(NotificationCenter.default.addObserver(forName: .PDFViewSelectionChanged, object: view, queue: .main) { [weak self, weak view] _ in
-                MainActor.assumeIsolated { self?.workspace.capturePDFSelection(view?.currentSelection) }
+                MainActor.assumeIsolated {
+                    guard let self, let view, let document = view.document, document === self.workspace.pdfDocument else { return }
+                    self.workspace.capturePDFSelection(view.currentSelection)
+                }
             })
         }
         func stop() {
