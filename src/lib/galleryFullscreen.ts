@@ -17,15 +17,21 @@ export function galleryViewport(frame: HTMLIFrameElement) {
 export function installGalleryFullscreen(nonce: string, onChange: (active: boolean) => void = () => {}) {
   let active: HTMLIFrameElement | null = null;
   let origin = "";
-  const viewers = new Map<HTMLIFrameElement, string>();
-  const updateViewports = () => {
-    for (const [frame, targetOrigin] of viewers) {
-      if (!frame.isConnected) { viewers.delete(frame); continue; }
-      frame.contentWindow?.postMessage({ type: "atelier-gallery-viewport", nonce, ...galleryViewport(frame) }, targetOrigin);
+  const viewers = new Map<HTMLIFrameElement, { origin: string; last?: ReturnType<typeof galleryViewport> }>();
+  const updateViewports = (event?: Event) => {
+    const scroller = event?.type === "scroll" && event.target instanceof Element ? event.target : null;
+    for (const [frame, viewer] of viewers) {
+      // The chat scrolls on every animation frame. Only a scroll ancestor
+      // of this viewer (or the document) can move its viewport.
+      if (!frame.isConnected || (scroller && !scroller.contains(frame))) continue;
+      const box = galleryViewport(frame);
+      const { last } = viewer;
+      if (last && last.x === box.x && last.y === box.y && last.width === box.width && last.height === box.height) continue;
+      viewer.last = box;
+      frame.contentWindow?.postMessage({ type: "atelier-gallery-viewport", nonce, ...box }, viewer.origin);
     }
   };
-  const viewportObserver = new ResizeObserver(updateViewports);
-  viewportObserver.observe(document.documentElement);
+  const viewportObserver = new ResizeObserver(() => updateViewports());
   const reply = (frame: HTMLIFrameElement, targetOrigin: string, value: boolean) => {
     frame.contentWindow?.postMessage({ type: "atelier-gallery-fullscreen-state", nonce, active: value }, targetOrigin);
   };
@@ -34,12 +40,12 @@ export function installGalleryFullscreen(nonce: string, onChange: (active: boole
     if (!frame) return;
     active = null;
     onChange(false);
-    observer.disconnect();
     frame.removeEventListener("load", leave);
     try { frame.hidePopover(); } catch { /* A detached frame has already left the top layer. */ }
     frame.removeAttribute("popover");
     frame.classList.remove("atelier-gallery-fullscreen");
     reply(frame, origin, false);
+    observeFrames();
     updateViewports();
   };
   const visible = (frame: HTMLElement) => {
@@ -48,22 +54,47 @@ export function installGalleryFullscreen(nonce: string, onChange: (active: boole
     }
     return frame.isConnected;
   };
-  const observer = new MutationObserver(() => {
-    if (active && !visible(active)) leave();
+  const observer = new MutationObserver(records => {
+    if (active && !visible(active)) { leave(); return; }
+    if (records.some(record => record.type === "childList")) {
+      observeFrames();
+      updateViewports();
+    }
   });
+  // A pane may disappear without sending a final message. Watch only its
+  // ancestor chain. Rebuild the shared set on removal or reparenting so
+  // closing one viewer also releases its pane, even with another still open.
+  function observeFrames() {
+    observer.disconnect();
+    viewportObserver.disconnect();
+    for (const frame of viewers.keys()) {
+      if (!frame.isConnected) { viewers.delete(frame); continue; }
+      viewportObserver.observe(frame);
+      for (let node = frame.parentElement; node; node = node.parentElement) {
+        observer.observe(node, { childList: true });
+        viewportObserver.observe(node);
+      }
+    }
+    for (let node: HTMLElement | null = active; node; node = node.parentElement) {
+      observer.observe(node, { childList: true, attributes: true, attributeFilter: ["style", "class", "hidden"] });
+    }
+    if (viewers.size) {
+      window.addEventListener("resize", updateViewports);
+      window.addEventListener("scroll", updateViewports, true);
+    } else {
+      window.removeEventListener("resize", updateViewports);
+      window.removeEventListener("scroll", updateViewports, true);
+    }
+  }
   const receive = (event: MessageEvent) => {
     if (!isTrustedAtelierMessage(event, nonce) || !["atelier-gallery-fullscreen", "atelier-gallery-viewport-request"].includes(event.data.type)) return;
     const frame = [...document.querySelectorAll<HTMLIFrameElement>('iframe[data-atelier-role="gallery"]')]
       .find(candidate => candidate.contentWindow === event.source && new URL(candidate.src, location.href).origin === event.origin);
     if (!frame) return;
     if (event.data.type === "atelier-gallery-viewport-request") {
-      if (event.data.active) {
-        viewers.set(frame, event.origin);
-        for (let node: HTMLElement | null = frame; node; node = node.parentElement) viewportObserver.observe(node);
-      } else {
-        viewers.delete(frame);
-        if (!viewers.size) { viewportObserver.disconnect(); viewportObserver.observe(document.documentElement); }
-      }
+      if (event.data.active) viewers.set(frame, { origin: event.origin });
+      else viewers.delete(frame);
+      observeFrames();
       updateViewports();
       return;
     }
@@ -87,23 +118,19 @@ export function installGalleryFullscreen(nonce: string, onChange: (active: boole
       onChange(true);
       frame.focus({ preventScroll: true });
       frame.addEventListener("load", leave);
-      observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden"] });
+      observeFrames();
       reply(frame, origin, true);
     } catch { leave(); }
   };
   const keydown = (event: KeyboardEvent) => {
     if (active && event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); leave(); }
   };
-  window.addEventListener("resize", updateViewports);
-  window.addEventListener("scroll", updateViewports, true);
   window.addEventListener("message", receive);
   window.addEventListener("keydown", keydown, true);
   return () => {
-    leave();
-    viewportObserver.disconnect();
     viewers.clear();
-    window.removeEventListener("resize", updateViewports);
-    window.removeEventListener("scroll", updateViewports, true);
+    leave();
+    observeFrames();
     window.removeEventListener("message", receive);
     window.removeEventListener("keydown", keydown, true);
   };
