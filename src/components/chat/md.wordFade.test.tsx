@@ -49,6 +49,38 @@ describe("MdBody — fade par mots du bloc de queue (plan 067)", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("un séparateur reçu en plusieurs fragments ne rejoue pas les animations du paragraphe précédent", () => {
+    const text = "Une " + "phrase ".repeat(48) + "puis fin\u00a0!";
+    const { container, rerender } = render(stream(text));
+    const p = container.querySelector("p")!;
+    const tail = p.querySelector("span.sw:last-child")!;
+    expect(tail.textContent).toBe("!");
+    for (const suffix of ["\n", "\n\n"]) {
+      rerender(stream(text + suffix));
+      expect(container.querySelector("p")).toBe(p);
+      expect(p.querySelector("span.sw:last-child")).toBe(tail);
+      expect(p.textContent).toBe(text);
+    }
+    rerender(stream(text + "\n\nLa suite"));
+    expect(container.querySelector("p")).toBe(p);
+    expect(p.querySelector(".sw")).toBeNull();
+    expect(p.textContent).toBe(text);
+    expect(container.querySelectorAll("p:nth-child(2) span.sw")).toHaveLength(2);
+  });
+
+  it.each(["  Essai  \n", "Près de l’eau\u00a0\r\n", "Prose.\n\nPlus tard", "Mot\nsuite", "Voir www.example.com\n", "Note\n---\n"])(
+    "la prose conserve le balisage CommonMark pour %j", (text) => {
+      const fast = render(stream(text));
+      const reference = render(stream(text, false));
+      const withoutFade = (node: HTMLElement) => {
+        const copy = node.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll(".sw").forEach(el => el.replaceWith(el.textContent ?? ""));
+        return copy.innerHTML;
+      };
+      expect(withoutFade(fast.container)).toBe(withoutFade(reference.container));
+    },
+  );
+
   it("ne construit que les mots récents d'un long paragraphe et conserve leurs éléments", () => {
     const first = "Intro " + "nuage  ".repeat(60_000) + "soleil";
     const {container, rerender} = render(stream(first));

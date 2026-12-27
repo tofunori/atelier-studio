@@ -559,22 +559,21 @@ export function ChatTimeline(p: {
     margeRef.current = next;
     return next;
   }, [events, pins, marks, mode]);
-  // « Où j'en suis » : mesuré au défilement, jamais maintenu à la main. Cadencé
-  // par rAF comme le reste du composant, et seules les rangées RÉELLEMENT
-  // rendues sont mesurables (liste virtualisée).
-  const [hereIndex, setHereIndex] = React.useState<number | null>(null);
+  // En suivi, viser le dernier repère même pendant le rattrapage d'une
+  // grande réponse. Seule la lecture manuelle a besoin de mesurer les rangées.
+  const [readIndex, setReadIndex] = React.useState<number | null>(null);
+  const hereIndex = autoFollow ? margeEntries[margeEntries.length - 1]?.index ?? null : readIndex;
   React.useEffect(() => {
+    if (autoFollow) return;
     // le scroller natif est posé dans messagesRef par un AUTRE effet : le
     // résoudre ici aussi, sinon l'ordre de montage décide si la mesure marche
     const host = messagesRef.current
       ?? timelineWrapRef.current?.querySelector<HTMLDivElement>(".messages")
       ?? null;
-    if (!host || !margeEntries.length) { setHereIndex(null); return; }
+    if (!host || !margeEntries.length) { setReadIndex(null); return; }
     let frame = 0;
     const measure = () => {
       frame = 0;
-      // Au bas du fil, la dernière marque gagne sans avoir à mesurer les
-      // anciennes bulles à chaque image du suivi automatique.
       const height = host.clientHeight;
       const atBottom = host.scrollHeight - height - host.scrollTop <= 32;
       const tops: Record<number, number> = {};
@@ -586,7 +585,7 @@ export function ChatTimeline(p: {
         }
       }
       // Ligne de lecture au tiers de la fenêtre pendant la remontée du fil.
-      setHereIndex(activeMargeIndex(margeEntries, tops, Math.max(8, height / 3), atBottom));
+      setReadIndex(activeMargeIndex(margeEntries, tops, Math.max(8, height / 3), atBottom));
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     schedule();
@@ -600,7 +599,7 @@ export function ChatTimeline(p: {
       host.removeEventListener("scroll", schedule);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [messagesRef, margeEntries, threadId, events.length]);
+  }, [autoFollow, messagesRef, margeEntries, threadId, events.length]);
   // Marge B (choix de Thierry 2026-11-09) : invisible pendant la lecture, elle
   // s'éveille quand on fait défiler soi-même puis s'efface. Molette, doigt ou
   // clavier seulement : le suivi automatique d'un tour en cours défile aussi,

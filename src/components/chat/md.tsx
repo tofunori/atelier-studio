@@ -629,30 +629,36 @@ const PlainParagraph = memo(function PlainParagraph({ text: block, fade }: { tex
 });
 
 const MdBlock = memo(
-  function MdBlock({ text, components, remarkPlugins, rehypePlugins, formulas }: {
+  function MdBlock({ text, plain, partial, components, remarkPlugins, rehypePlugins, formulas }: {
     text: string;
+    plain: "fade" | "still" | null;
+    partial: boolean;
     components: any;
     remarkPlugins: any[];
     rehypePlugins: any[];
     formulas: ReturnType<typeof streamingMath>;
   }) {
+    // Le séparateur peut arriver un caractère à la fois. Garder le même
+    // paragraphe entre le premier saut de ligne et l'ouverture du suivant.
+    if (plain) {
+      const block = text.endsWith("\r\n") ? text.slice(0, -2) : text.endsWith("\n") ? text.slice(0, -1) : text;
+      if (PLAIN_PROSE.test(block) && !/www\./i.test(block)) {
+        return <PlainParagraph text={block} fade={plain === "fade"} />;
+      }
+    }
+    const content = partial ? hardenPartialMarkdown(text) : text;
     // Garder le même composant de formule lorsque le bloc cesse d'être
     // celui de queue. La disparition du fondu ne brise pas sa sélection.
-    const math = formulas && (text.includes("$") || text.includes("math")) ? formulas : null;
+    const math = formulas && (content.includes("$") || content.includes("math")) ? formulas : null;
     return (
       <ReactMarkdown remarkPlugins={remarkPlugins}
         rehypePlugins={math ? [math.isolateFormulas, ...rehypePlugins] : rehypePlugins}
         components={math ? { ...components, ...math.formulaComponents } : components}
         remarkRehypeOptions={{ footnoteLabel: t("chat.footnotes"), footnoteBackLabel: t("chat.footnote-back") }}>
-        {normalizeMathFences(text)}
+        {normalizeMathFences(content)}
       </ReactMarkdown>
     );
   },
-  (prev, next) => prev.text === next.text
-    && prev.components === next.components
-    && prev.formulas === next.formulas
-    && prev.remarkPlugins === next.remarkPlugins
-    && prev.rehypePlugins === next.rehypePlugins,
 );
 
 export type MdBodyProps = {
@@ -693,14 +699,12 @@ function MarkdownBlocks({ text, streaming, animateWords = true, components, rema
     <>
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1;
-        if (plain && isLast && PLAIN_PROSE.test(block) && !/www\./i.test(block)) {
-          return <PlainParagraph key={index} text={block} fade={fade} />;
-        }
-        const content = streaming && isLast ? hardenPartialMarkdown(block) : block;
         return (
           <MdBlock
             key={index}
-            text={content}
+            text={block}
+            partial={streaming && isLast}
+            plain={plain ? (fade && isLast ? "fade" : "still") : null}
             components={components}
             formulas={formulas}
             remarkPlugins={plain && isLast ? tailRemarkPlugins : remarkPlugins}

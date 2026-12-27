@@ -3,12 +3,12 @@
 // remplace le rail de pastilles (quatre formes + couleur libre), dont la
 // variation n'encodait rien.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 
 import Chat from "../Chat";
-import { finDuFil, renderUi, resetTestState } from "../../test/render";
+import { defile, finDuFil, renderUi, resetTestState } from "../../test/render";
 import { events, FIXED_TS } from "../../test/fixtures";
 
 function chatProps(over: Partial<Parameters<typeof Chat>[0]> = {}): Parameters<typeof Chat>[0] {
@@ -65,6 +65,40 @@ describe("la marge annotée", () => {
     renderUi(<Chat {...chatProps({ events: TOUR })} />);
     const reperes = document.querySelectorAll('.tl-mark[data-mark="prompt"]');
     expect(reperes).toHaveLength(1);
+  });
+
+  it("évite de mesurer les repères en suivi automatique puis repère la ligne lue à la molette", () => {
+    vi.useFakeTimers();
+    try {
+      renderUi(<Chat {...chatProps({ events: [...TOUR, events.user("Encore", FIXED_TS + 800)] })} />);
+      const host = finDuFil();
+      const marks = document.querySelectorAll<HTMLElement>(".tl-mark");
+      expect(marks).toHaveLength(2);
+      act(() => vi.advanceTimersByTime(250));
+      const first = document.getElementById("message-0")!;
+      const last = document.getElementById("message-2")!;
+      vi.spyOn(first, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 50));
+      vi.spyOn(last, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 500, 400, 50));
+      // La réponse vient de grandir. Pendant deux images, le défilement
+      // automatique n'a pas encore terminé son mouvement.
+      const search = vi.spyOn(document, "getElementById");
+      Object.defineProperty(host, "scrollTop", { get: () => 1600, set: () => {}, configurable: true });
+      Object.defineProperty(host, "scrollHeight", { value: 2200, configurable: true });
+      fireEvent.scroll(host);
+      act(() => vi.advanceTimersByTime(35));
+      expect(search).not.toHaveBeenCalledWith("message-0");
+      expect(marks[1].dataset.here).toBe("true");
+      Object.defineProperty(host, "scrollTop", { value: 1600, writable: true, configurable: true });
+      defile(host, 600);
+      act(() => vi.advanceTimersByTime(35));
+      expect(search).toHaveBeenCalledWith("message-0");
+      expect(marks[0].dataset.here).toBe("true");
+      fireEvent.click(document.querySelector(".ui-scroll-to-bottom")!);
+      expect(marks[1].dataset.here).toBe("true");
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   // Décision 2026-08-21 (Thierry) : l'accent ne double plus tout le côté du
