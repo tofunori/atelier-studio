@@ -1125,6 +1125,7 @@ export default function Chat(p: {
         <Suspense fallback={null}><ReviewStrip session={review} /></Suspense>
       )}
       {notice && <ChatNotice key={notice.clientMessageId || notice.requestType || notice.kind || 'notice'} notice={notice} />}
+      <ChatPaneHidden.Provider value={paneHidden}>
       <ChatComposer
         scopeKey={composerKey}
         input={{
@@ -1193,6 +1194,7 @@ export default function Chat(p: {
           kernel: p.threadId && p.kernelOn !== undefined ? { on: p.kernelOn } : undefined,
         }}
       />
+      </ChatPaneHidden.Provider>
       {vide && (
         // trois gestes qui existent vraiment (palette, accueil des projets,
         // collage d'une image dans le champ) : rien d'autre sur l'écran vide

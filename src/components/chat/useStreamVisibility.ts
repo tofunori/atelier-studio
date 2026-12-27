@@ -24,6 +24,13 @@ export function useDocumentHidden(enabled: boolean): boolean {
   );
 }
 
+/** Un chronomètre reprend à l'heure courante quand sa vue redevient lisible. */
+export function useChatClockVisible(active = true): boolean {
+  const covered = useContext(ChatPaneHidden);
+  const hidden = useDocumentHidden(active && !covered);
+  return active && !covered && !hidden;
+}
+
 /** LegendList garde les dernières rangées montées même quand on relit le
  * début du fil. Une bulle hors champ n'a pas besoin d'une animation par mot. */
 export function useStreamVisibility() {

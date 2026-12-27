@@ -1,7 +1,7 @@
 // Défilement du chat pendant qu'une réponse s'écrit, dans un vrai navigateur :
 // la vue suit la fin sans à-coups, et ne reprend jamais la main à quelqu'un
 // qui lit. Règles : src/lib/chat/readerScroll.ts.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installerPiloteur, type Image } from "./fil-pilote";
 
 test.use({ reducedMotion: "no-preference", viewport: { width: 900, height: 720 } });
@@ -44,6 +44,12 @@ const versLeHaut = async (page: Page, px: number) => {
 
 const couvrir = (page: Page, mode: "atelier" | "plein" | null) =>
   page.evaluate((voile) => window.__fil!.couvrir(voile), mode);
+
+const animationsActives = (zone: Locator) => zone.evaluate(root =>
+  root.getAnimations({subtree: true}).filter(a =>
+    a.playState === "running" && a.effect?.getComputedTiming().endTime === Infinity,
+  ).length,
+);
 
 for (const mode of ["atelier", "plein"] as const) {
   test(`chat masqué (${mode}) : la réponse commence à couvert et reprend sans perdre le brouillon`, async ({ page }) => {
@@ -103,6 +109,11 @@ test("chat masqué : lire un sous-agent suspend le rendu du fil parent seulement
   const agent = page.getByTestId("subagent-view");
   await expect(agent).toBeVisible();
   await expect(agent).toContainText("Lire les légendes");
+  await expect.poll(() => animationsActives(agent)).toBeGreaterThan(0);
+  await couvrir(page, "plein");
+  await expect.poll(() => animationsActives(agent)).toBe(0);
+  await couvrir(page, null);
+  await expect.poll(() => animationsActives(agent)).toBeGreaterThan(0);
   await page.evaluate(() => window.__fil!.agent("lecteur", "1", [{ kind: "delta", text: "Figure une" }]));
   await expect(agent).toContainText("Figure une");
   const passage = await reponse.textContent();
@@ -183,11 +194,7 @@ test("chat masqué : un fil ouvert sous l'atelier suit aussi les fragments reçu
 
 test("chat masqué : la commande suspend ses animations sous la galerie, même si elle finit à couvert", async ({ page }) => {
   await commencer(page, { tours: 1 });
-  const loops = () => page.locator(".timeline-scroll-wrap").last().evaluate(root =>
-    root.getAnimations({subtree: true}).filter(a =>
-      a.playState === "running" && a.effect?.getComputedTiming().endTime === Infinity,
-    ).length,
-  );
+  const loops = () => animationsActives(page.locator(".timeline-scroll-wrap").last());
   await page.evaluate(() => window.__essai.outil("lecture"));
   await expect.poll(loops).toBeGreaterThan(0);
   await couvrir(page, "plein");

@@ -6,6 +6,7 @@ import { formatNumber } from "../../lib/formatNumber";
 import { t } from "../../lib/i18n";
 import type { AgentEvent } from "../../lib/ws";
 import { Button, RowButton } from "../ui";
+import { useChatClockVisible } from "./useStreamVisibility";
 
 import { ChevronDownIcon, PauseIcon, PencilIcon, PlayIcon, SquareIcon, TargetIcon } from "lucide-react";
 export type GoalInfo = NonNullable<Extract<AgentEvent, { kind: "goal" }>["goal"]>;
@@ -32,6 +33,7 @@ export function GoalBar({ goal, working, open, onOpen, onGoal, onStop }: {
   const editButton = useRef<HTMLButtonElement>(null);
   const state = goal.status === "active" && !working ? "awaiting" : goal.status;
   const active = state === "active";
+  const showClock = useChatClockVisible(active);
   const resumable = state === "awaiting" || state === "paused" || state === "blocked" || state === "usageLimited";
   const statusLabel = t(`goal.status.${state === "blocked" ? "awaiting" : state}`);
   useEffect(() => { if (!editing) setEditText(goal.objective); }, [goal.objective, editing]);
@@ -44,10 +46,12 @@ export function GoalBar({ goal, working, open, onOpen, onGoal, onStop }: {
     const started = performance.now();
     clock.current = { key, base, at: started, running: active };
     setElapsed(base);
-    if (!active) return;
+    // Le travail continue à couvert. La projection ci-dessus le comptabilise
+    // au retour ou lors d'une pause native, sans redessiner chaque seconde.
+    if (!showClock) return;
     const id = window.setInterval(() => setElapsed(base + (performance.now() - started) / 1000), 1000);
     return () => window.clearInterval(id);
-  }, [goal, active]);
+  }, [goal.createdAt, goal.objective, goal.timeUsedSeconds, active, showClock]);
   const toggle = () => { onOpen(!open); setEditing(false); };
   const finishEdit = () => { setEditing(false); editButton.current?.focus(); };
   const save = () => {

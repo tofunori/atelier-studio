@@ -167,7 +167,8 @@ export function SubagentView({ agent, events: initial, threadTitle, onClose, ren
   }, [events, agent.status, visible]);
 
   return (
-    <section className="subagent-view" data-testid="subagent-view" data-agent-status={agent.status} aria-label={title}>
+    <section className="subagent-view" data-testid="subagent-view" data-agent-status={agent.status}
+      data-activity-hidden={!visible || undefined} aria-label={title}>
       <SubagentViewHeader agent={agent} title={title} threadTitle={threadTitle} onClose={onClose} />
       <div className="subagent-view-scroll" ref={scrollRef}
         onScroll={(event) => {
