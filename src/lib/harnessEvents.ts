@@ -414,6 +414,28 @@ function streamFragmentAlreadyMaterialized(
   return head != null && incomingMeta.sequence <= head;
 }
 
+// Un instantané rendu au magasin est immuable. Transmettre ses compteurs
+// au prochain instantané du flux évite de reparcourir le fil pour un mot.
+// La clé faible ne retient ni le fil ni ses textes après son remplacement.
+type EventCounts = Map<string, number>;
+const streamIds = new WeakMap<AgentEvent[], EventCounts>();
+
+function takeStreamIds(list: AgentEvent[]): EventCounts {
+  const ids = streamIds.get(list);
+  if (ids) {
+    // Un seul propriétaire des compteurs modifiables. Si deux branches
+    // repartent de la même liste, la seconde la relit sans voir la première.
+    streamIds.delete(list);
+    return ids;
+  }
+  const counts: EventCounts = new Map();
+  for (const row of list) {
+    const id = harnessMeta(row)?.eventId;
+    if (id != null) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /** Réduit un lot sans recopier/scanner l'historique à chaque fragment.
  * Les runs compatibles partagent une copie et une recherche de destination.
  * La dédup suit exactement les identités actuellement matérialisées : une
@@ -423,38 +445,46 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
   let out = list;
   for (let start = 0; start < events.length;) {
     const first = events[start];
-    if (!isStreamFragment(first)) {
+    const firstMeta = harnessMeta(first);
+    // Pour un ancien paquet mal formé (identité présente mais nulle),
+    // conserver exactement la comparaison du réducteur séquentiel.
+    if (!isStreamFragment(first) || (firstMeta && typeof firstMeta.eventId !== "string")) {
       out = reduceHarnessEvent(out, first);
       start += 1;
       continue;
     }
-    const firstMeta = harnessMeta(first);
     let end = start + 1;
     while (end < events.length) {
       const ev = events[end];
       const meta = harnessMeta(ev);
-      if (ev.kind !== first.kind || Boolean(meta) !== Boolean(firstMeta)
+      if (ev.kind !== first.kind || Boolean(meta) !== Boolean(firstMeta) || (meta && typeof meta.eventId !== "string")
         || meta?.turnId !== firstMeta?.turnId || meta?.itemId !== firstMeta?.itemId) break;
       end += 1;
     }
-    if (end === start + 1) {
+    // Pour un mot isolé dans un fil court, une recherche directe suffit.
+    if (end === start + 1 && (!firstMeta || out.length < 32)) {
       out = reduceHarnessEvent(out, first);
       start = end;
       continue;
     }
-    const ids = new Map<string, number>();
-    for (const row of out) {
-      const id = harnessMeta(row)?.eventId;
-      if (id != null) ids.set(id, (ids.get(id) ?? 0) + 1);
-    }
+    // La présence d'une identité est commune à tout le groupe.
+    const ids = firstMeta ? takeStreamIds(out) : undefined;
     let next = out;
     let index = first.kind === "thinking_delta"
       ? (lastIsAttachableThinking(out, first) ? out.length - 1 : -1)
       : findStreamingIdx(out, first);
+    // Une seule rangée peut changer dans ce groupe. La compter à part
+    // évite de remplir la table de clés éphémères pendant une rafale.
+    let currentId = ids && index >= 0 ? harnessMeta(out[index])?.eventId : undefined;
+    if (ids && currentId != null) {
+      const count = ids.get(currentId)!;
+      if (count === 1) ids.delete(currentId); else ids.set(currentId, count - 1);
+    }
     for (let i = start; i < end; i += 1) {
       const ev = events[i] as StreamFragment;
       const meta = harnessMeta(ev);
-      if (meta && ids.has(meta.eventId)) continue;
+      if (meta && (meta.eventId === currentId || ids?.has(meta.eventId))) continue;
+      currentId = meta?.eventId;
       if (next === out) next = [...out];
       if (index < 0) {
         index = next.length;
@@ -462,15 +492,12 @@ export function reduceHarnessEvents(list: AgentEvent[], events: readonly AgentEv
           text: ev.text, ts: stamp(ev), meta: ev.meta });
       } else {
         const row = next[index] as Extract<AgentEvent, { kind: "streaming" | "thinking_live" }>;
-        const oldId = harnessMeta(row)?.eventId;
-        if (oldId != null) {
-          const count = ids.get(oldId)!;
-          if (count === 1) ids.delete(oldId); else ids.set(oldId, count - 1);
-        }
         next[index] = { ...row, text: row.text + ev.text, meta: ev.meta ?? row.meta };
       }
-      const newId = harnessMeta(next[index])?.eventId;
-      if (newId != null) ids.set(newId, (ids.get(newId) ?? 0) + 1);
+    }
+    if (ids) {
+      if (currentId != null) ids.set(currentId, (ids.get(currentId) ?? 0) + 1);
+      streamIds.set(next, ids);
     }
     out = next;
     start = end;

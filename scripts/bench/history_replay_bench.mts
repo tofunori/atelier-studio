@@ -10,7 +10,7 @@ const { outputFiles } = await build({
   bundle: true, write: false, platform: "node", format: "esm",
 });
 const code = outputFiles[0].text;
-const { materializeHarnessHistory, reduceHarnessEvent } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+const { materializeHarnessHistory, reduceHarnessEvent, reduceHarnessEvents } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 const sequential = (events) => events.reduce(reduceHarnessEvent, []);
 function fixture(n: number, tools: boolean) {
   return Array.from({ length: n }, (_, i) => {
@@ -56,4 +56,35 @@ for (const tools of [false, true]) {
     }
     console.log(JSON.stringify({ events, tools, sequentialMs: +before.medianMs.toFixed(2), indexedMs: +after.medianMs.toFixed(2), speedup: +(before.medianMs / after.medianMs).toFixed(1) }));
   }
+}
+
+// Un fil déjà long continue de recevoir des lots. Chaque liste intermédiaire
+// peut être remplacée, et les compteurs d'identités doivent partir avec elle.
+const chunks = Array.from({ length: 96 }, (_, frame) => Array.from({ length: 4 }, (_, part) => {
+  const i = 12_000 + frame * 4 + part;
+  return { kind: "delta", text: ` ${i}`, ts: i, meta: {
+    schemaVersion: 1, eventId: `e${i}`, threadId: "synthetic", turnId: `live-${frame % 2}`,
+    sequence: i + 1, durable: false, origin: "provider", provider: "codex", ts: i,
+  } };
+}));
+const history = fixture(12_000, true);
+const stream = rows => chunks.reduce(reduceHarnessEvents, rows);
+const serial = measure(rows => chunks.flat().reduce(reduceHarnessEvent, rows), history);
+const batched = measure(stream, history);
+assert.deepEqual(batched.result, serial.result);
+console.log(JSON.stringify({ liveBatches: chunks.length, serialMs: serial.medianMs, batchedMs: batched.medianMs }));
+if (process.argv.includes("--check")) {
+  assert.ok(batched.medianMs < serial.medianMs, "live batches should beat per-fragment replay");
+  assert.ok(global.gc, "run with --expose-gc");
+  global.gc();
+  const baseline = process.memoryUsage().heapUsed;
+  const previous = Array.from({ length: 20 }, () => new WeakRef(stream(history)));
+  // WeakRef protège sa cible jusqu'à la fin de la tâche JavaScript.
+  await new Promise<void>(resolve => setImmediate(resolve));
+  global.gc();
+  const liveRetained = process.memoryUsage().heapUsed - baseline;
+  const survivingLists = previous.filter(ref => ref.deref() != null).length;
+  console.log(JSON.stringify({ liveRetained, survivingLists }));
+  assert.equal(survivingLists, 0, "the live index retained closed conversations");
+  assert.ok(liveRetained < 8 * 1024 * 1024, "live batches retained over 8 MiB");
 }
