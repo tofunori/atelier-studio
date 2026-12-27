@@ -62,7 +62,9 @@ pub use antigravity::{
     PERMISSION_METHOD as ANTIGRAVITY_PERMISSION_METHOD,
 };
 pub use claude::ClaudeProvider;
-pub use claude_history::{claude_subagent_events, load_claude_subagent_history};
+pub use claude_history::{
+    claude_subagent_events, load_claude_subagent_history, open_claude_subagent_history,
+};
 pub use claude_parse::{parse_line, parse_message, ClaudeStreamState};
 pub use claude_permissions::interaction_spec as claude_interaction_spec;
 pub use codex::CodexProvider;

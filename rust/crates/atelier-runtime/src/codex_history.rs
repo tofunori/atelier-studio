@@ -23,30 +23,44 @@ fn session_id_from_path(path: &Path) -> Option<String> {
     valid.then(|| id.to_string())
 }
 
-fn collect_rollouts(base: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+// La liste parcourt toute l'arborescence. Pour un seul sous-agent, arrêter
+// la visite au premier chemin correspondant, sans matérialiser le catalogue.
+fn visit_rollouts(
+    base: &Path,
+    depth: usize,
+    visit: &mut impl FnMut(&fs::DirEntry, &str) -> bool,
+) -> std::io::Result<bool> {
     if depth > 6 {
-        return;
+        return Ok(false);
     }
-    let Ok(entries) = fs::read_dir(base) else {
-        return;
+    let entries = match fs::read_dir(base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
+    let mut failure = None;
+    for entry in entries {
+        let (kind, entry) = match entry.and_then(|e| Ok((e.file_type()?, e))) {
+            Ok(pair) => pair,
+            Err(error) => {
+                failure = Some(error);
+                continue;
+            }
         };
         if kind.is_dir() {
-            collect_rollouts(&path, depth + 1, out);
+            match visit_rollouts(&entry.path(), depth + 1, visit) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(error) => failure = Some(error),
+            }
         } else if kind.is_file()
-            && path.extension().and_then(|value| value.to_str()) == Some("jsonl")
-            && path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .is_some_and(|name| name.starts_with("rollout-"))
+            && entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with("rollout-") && name.ends_with(".jsonl") && visit(&entry, name)
+            })
         {
-            out.push(path);
+            return Ok(true);
         }
     }
+    failure.map_or(Ok(false), Err)
 }
 
 fn session_metadata(path: &Path) -> (Option<String>, Option<String>) {
@@ -88,7 +102,10 @@ fn session_metadata(path: &Path) -> (Option<String>, Option<String>) {
 
 pub(crate) fn list_codex_sessions_from_base(base: &Path) -> Vec<Value> {
     let mut paths = Vec::new();
-    collect_rollouts(base, 0, &mut paths);
+    let _ = visit_rollouts(base, 0, &mut |entry, _| {
+        paths.push(entry.path());
+        false
+    });
     let mut sessions = paths
         .into_iter()
         .filter_map(|path| {
@@ -120,15 +137,20 @@ pub(crate) fn list_codex_sessions() -> Vec<Value> {
     list_codex_sessions_from_base(&PathBuf::from(home).join(".codex/sessions"))
 }
 
-fn find_session_file(base: &Path, session_id: &str) -> Option<PathBuf> {
-    if session_id.len() != 36 || session_id.contains(['/', '\\']) {
-        return None;
+fn find_session_file(base: &Path, session_id: &str) -> std::io::Result<Option<PathBuf>> {
+    if session_id.len() != 36 || session_id_from_path(Path::new(session_id)).is_none() {
+        return Ok(None);
     }
-    let mut paths = Vec::new();
-    collect_rollouts(base, 0, &mut paths);
-    paths
-        .into_iter()
-        .find(|path| session_id_from_path(path).as_deref() == Some(session_id))
+    let suffix = format!("{session_id}.jsonl");
+    let mut found = None;
+    visit_rollouts(base, 0, &mut |entry, name| {
+        if !name.ends_with(&suffix) {
+            return false;
+        }
+        found = Some(entry.path());
+        true
+    })?;
+    Ok(found)
 }
 
 /// Borne d'un message d'état (raison d'un échec, dernier mot d'un sous-agent),
@@ -754,18 +776,37 @@ fn row_timestamp(row: &Value) -> Option<i64> {
 }
 
 pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec<Value> {
-    let Some(path) = find_session_file(base, session_id) else {
+    let Ok(Some(path)) = find_session_file(base, session_id) else {
         return Vec::new();
     };
     let Ok(file) = File::open(path) else {
         return Vec::new();
     };
+    // L’import historique conserve le préfixe lisible. La synchronisation
+    // d'un agent, elle, doit signaler une lecture interrompue au client.
+    read_codex_history(BufReader::new(file).lines().take_while(Result::is_ok)).unwrap_or_default()
+}
+
+pub(crate) fn open_codex_history(session_id: &str) -> std::io::Result<Option<File>> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Ok(None);
+    };
+    let base = PathBuf::from(home).join(".codex/sessions");
+    find_session_file(&base, session_id)?
+        .map(File::open)
+        .transpose()
+}
+
+pub(crate) fn read_codex_history(
+    lines: impl Iterator<Item = std::io::Result<String>>,
+) -> std::io::Result<Vec<Value>> {
     let mut events = Vec::new();
     // call_id -> (name, input, namespace). Vec plutôt que HashMap pour garder
     // l'ordre d'insertion des appels restés sans sortie (< 10³ appels).
     let mut pending_calls: Vec<(String, String, String, Option<String>)> = Vec::new();
     let mut seen_assistant_texts = HashSet::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for line in lines {
+        let line = line?;
         let Ok(row) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -1004,7 +1045,7 @@ pub(crate) fn load_codex_history_from_base(base: &Path, session_id: &str) -> Vec
             ));
         }
     }
-    events
+    Ok(events)
 }
 
 // Un appel sans sortie devient un résultat sans changer le nombre d'événements.
@@ -1054,6 +1095,30 @@ mod tests {
         let dir = base.join("2026/07/14");
         fs::create_dir_all(&dir).unwrap();
         dir.join(format!("rollout-2026-07-14T10-00-00-{id}.jsonl"))
+    }
+
+    #[test]
+    fn single_session_lookup_stops_at_the_match_and_reports_io_failure() {
+        let base = tempfile::tempdir().unwrap();
+        let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let target = write_rollout(base.path(), id);
+        write_rollout(base.path(), "aaaaaaaa-bbbb-cccc-dddd-000000000000");
+        let mut seen = 0;
+        assert!(visit_rollouts(base.path(), 0, &mut |_, _| {
+            seen += 1;
+            true
+        })
+        .unwrap());
+        assert_eq!(seen, 1);
+        assert_eq!(
+            find_session_file(base.path(), id).unwrap().as_ref(),
+            Some(&target)
+        );
+        assert_eq!(list_codex_sessions_from_base(base.path()).len(), 2);
+        assert!(find_session_file(&target, id).is_err());
+        assert!(find_session_file(&base.path().join("absent"), id)
+            .unwrap()
+            .is_none());
     }
 
     fn write_rollout(base: &Path, id: &str) -> PathBuf {

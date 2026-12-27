@@ -1,6 +1,6 @@
 //! WebSocket message routing (plan 033 — full Node case inventory, Porte 9).
 
-use crate::codex_history::{history_revision, list_codex_sessions, load_codex_history};
+use crate::codex_history::list_codex_sessions;
 use crate::evidence;
 #[cfg(test)]
 use crate::grok_history::prefer_richer_dialogue;
@@ -26,6 +26,7 @@ use atelier_workspace::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod agent_history;
 mod history;
 mod kb;
 mod threads;
@@ -429,45 +430,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
             replies
         }
         "getHistory" => history::get(state, &msg).await,
-        // Chaque sous-agent Codex a son propre rollout ; un sous-agent Claude,
-        // son transcript sous la session du parent. La vue du sous-agent
-        // demande ce transcript directement, sans dupliquer le prompt parent.
-        "getAgentHistory" => {
-            let agent_thread_id = msg
-                .get("agentThreadId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let parent_thread_id = msg
-                .get("parentThreadId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let parent = state.threads().lock().await.get(parent_thread_id).cloned();
-            // Fil Claude : le transcript du sous-agent est sur le disque du CLI,
-            // retrouvé même si la session du fil n'est pas celle du tour.
-            let claude_session = parent
-                .filter(|t| t.provider == "claude")
-                .map(|t| t.session_id);
-            let events = crate::ws_dispatch::blocking(move || match claude_session {
-                Some(session_id) => atelier_providers::load_claude_subagent_history(
-                    session_id.as_deref(),
-                    &agent_thread_id,
-                ),
-                None => load_codex_history(&agent_thread_id),
-            })
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|event| event.get("kind").and_then(|v| v.as_str()) != Some("user"))
-                .collect::<Vec<_>>();
-            vec![json_msg(json!({
-                "type": "agentHistory",
-                "revision": history_revision(&events),
-                "parentThreadId": parent_thread_id,
-                "agentThreadId": msg.get("agentThreadId").and_then(|v| v.as_str()).unwrap_or(""),
-                "events": events,
-            }))]
-        }
+        "getAgentHistory" => agent_history::get(state, &msg).await,
         "listHighlights" => broadcast_highlights(state).await,
         "listAutomations" => crate::automations::list(state).await,
         "createAutomation" => crate::automations::create(state, &msg).await,

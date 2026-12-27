@@ -424,6 +424,10 @@ pub(crate) fn failure(request: &Value, code: &str, message: &str) -> String {
         "threadId":request.get("threadId").or_else(|| request.pointer("/thread/id")),
         "clientMessageId":request["clientMessageId"], "projectRoot":request["projectRoot"],
         "retryable": code == "REQUEST_BUSY"});
+    if request["type"] == "getAgentHistory" {
+        error["threadId"] = request["parentThreadId"].clone();
+        error["agentThreadId"] = request["agentThreadId"].clone();
+    }
     if request["type"] == "listCodexApps" {
         error["type"] = json!("codexApps");
         error["data"] = json!([]);
@@ -682,6 +686,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_history_failure_identifies_both_threads() {
+        let request = json!({"type":"getAgentHistory", "requestId":"agent-2",
+            "parentThreadId":"parent", "agentThreadId":"child"});
+        let response: Value =
+            serde_json::from_str(&failure(&request, "REQUEST_BUSY", "busy")).unwrap();
+        assert_eq!(response["requestId"], "agent-2");
+        assert_eq!(response["threadId"], "parent");
+        assert_eq!(response["agentThreadId"], "child");
+    }
+
     #[test]
     fn audited_route_inventory_cannot_gain_an_implicit_global_barrier() {
         let ordered = [
