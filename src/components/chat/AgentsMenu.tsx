@@ -77,15 +77,16 @@ function SpecialistRow({ entry, now }: { entry: LinkedAgentSummary; now: number 
 
 /** Chargé à la demande (budget du JS d'entrée) : l'en-tête fournit le bouton,
  * qu'il montre seul le temps que ce module arrive. */
-export default function AgentsMenu({ subagents, specialists, running, trigger, onOpenSubagent, onOpenSpecialist }: {
+export default function AgentsMenu({ subagents, specialists, running, trigger, open, onOpenChange, onOpenSubagent, onOpenSpecialist }: {
   subagents: HeaderSubagent[];
   specialists: LinkedAgentSummary[];
   running: number;
-  trigger: (open: boolean) => ReactElement;
+  trigger: ReactElement;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onOpenSubagent: (agent: AgentDisplay) => void;
   onOpenSpecialist: (threadId: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const anchor = useRef<HTMLButtonElement | null>(null);
   const now = Date.now();
@@ -142,7 +143,7 @@ export default function AgentsMenu({ subagents, specialists, running, trigger, o
   return (
     <LazyDropdownMenu
       open={open}
-      onOpenChange={(next) => { setOpen(next); if (!next) setShowDone(false); }}
+      onOpenChange={(next) => { onOpenChange(next); if (!next) setShowDone(false); }}
       triggerRef={anchor}
       align="end"
       className="agents-menu"
@@ -153,7 +154,7 @@ export default function AgentsMenu({ subagents, specialists, running, trigger, o
           {running > 0 ? <span className="agents-menu-count">{t(running === 1 ? "chat.agents-active-one" : "chat.agents-active", { count: running })}</span> : null}
         </span>
       )}
-      trigger={trigger(open)}
+      trigger={trigger}
       groups={groups}
     />
   );

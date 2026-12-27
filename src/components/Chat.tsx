@@ -1016,6 +1016,7 @@ export default function Chat(p: {
 
   const chatHeader = p.threadId ? (
         <ChatHeader
+          activeId={p.threadId}
           compact={p.headerInTopBar}
           title={p.threadTitle || t("app.new-chat-title")}
           provider={p.threadProvider ?? ""}

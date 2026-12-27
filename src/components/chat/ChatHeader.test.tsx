@@ -144,12 +144,13 @@ describe("ChatHeader", () => {
     ];
     rerender(<ChatHeader {...base} subagents={subagents} onOpenSubagent={onOpen}
       linkedAgents={linkedAgents} onOpenLinkedAgent={onOpenLinked} />);
-    // le panneau est chargé à la demande : laisser le module arriver
-    await act(async () => { await import("./AgentsMenu"); });
     // un sous-agent et un spécialiste travaillent
-    const trigger = screen.getByRole("button", { name: t("chat.agents-menu-label", { count: 2 }) });
-    expect(trigger).toHaveTextContent("2");
-    fireEvent.click(trigger);
+    const trigger = () => screen.getByRole("button", { name: t("chat.agents-menu-label", { count: 2 }) });
+    expect(trigger()).toHaveTextContent("2");
+    // Le bouton est déjà visible pendant le chargement du menu. Un
+    // premier clic doit suffire, même si le module arrive ensuite.
+    fireEvent.click(trigger());
+    await act(async () => { await import("./AgentsMenu"); });
     expect(await screen.findByText(t("chat.agents-specialists"))).toBeInTheDocument();
     expect(screen.getByText(t("chat.agents-subagents-running"))).toBeInTheDocument();
     const rows = () => [...document.querySelectorAll(".agents-menu-item")].map((item) => item.textContent);
@@ -164,9 +165,14 @@ describe("ChatHeader", () => {
     expect(await screen.findByText("Lister les figures")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Lister les figures"));
     expect(onOpen).toHaveBeenCalledWith(subagents[2].agent);
-    fireEvent.click(trigger);
+    fireEvent.click(trigger());
     fireEvent.click(await screen.findByText("Rédacteur corpus"));
     expect(onOpenLinked).toHaveBeenCalledWith("red");
+    fireEvent.click(trigger());
+    expect(await screen.findByText("Rédacteur corpus")).toBeInTheDocument();
+    rerender(<ChatHeader {...base} activeId="autre" subagents={subagents} onOpenSubagent={onOpen}
+      linkedAgents={linkedAgents} onOpenLinkedAgent={onOpenLinked} />);
+    expect(trigger()).toHaveAttribute("aria-expanded", "false");
   });
 
   // Barre du haut épurée (2026-10-19, piste A) : sans sous-agent en cours, le

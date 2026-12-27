@@ -72,18 +72,33 @@ for (const mode of ["atelier", "plein"] as const) {
 
 test("chat masqué : lire un sous-agent suspend le rendu du fil parent seulement", async ({ page }) => {
   await commencer(page);
-  await page.evaluate(() => window.__fil!.recevoir({
-    kind: "tool_update", id: "delegation", name: "agent:spawnAgent", ts: Date.now(),
-    output: "", status: "inProgress", source: "codex",
-    agentActivity: {
-      tool: "spawnAgent", receiverThreadIds: ["lecteur"], description: "Vérification",
-      agentsStates: { lecteur: { status: "running" } }, prompt: "Lire les légendes des figures.",
-    },
-  }));
-  await ecrire(page, { mots: 12, paquet: 12 });
+  // Le premier clic peut précéder le chargement de la liste des agents.
+  let charger!: () => void;
+  const attente = new Promise<void>(resolve => { charger = resolve; });
+  await page.route("**/AgentsMenu-*.js", async route => {
+    await attente;
+    await route.continue();
+  }, { times: 1 });
   const reponse = messages(page).locator(".is-streaming");
-  await expect(reponse).toContainText("Paragraphe-1");
-  await page.locator(".chat-subagents-trigger").click();
+  try {
+    await page.evaluate(() => window.__fil!.recevoir({
+      kind: "tool_update", id: "delegation", name: "agent:spawnAgent", ts: Date.now(),
+      output: "", status: "inProgress", source: "codex",
+      agentActivity: {
+        tool: "spawnAgent", receiverThreadIds: ["lecteur"], description: "Vérification",
+        agentsStates: { lecteur: { status: "running" } }, prompt: "Lire les légendes des figures.",
+      },
+    }));
+    await ecrire(page, { mots: 12, paquet: 12 });
+    await expect(reponse).toContainText("Paragraphe-1");
+    const bouton = page.locator(".chat-subagents-trigger");
+    await expect(bouton).toHaveAttribute("aria-busy", "true");
+    await bouton.press("Enter");
+    await bouton.press("Escape");
+    await bouton.click();
+  } finally {
+    charger();
+  }
   await page.locator(".agents-menu-item").click();
   const agent = page.getByTestId("subagent-view");
   await expect(agent).toBeVisible();
