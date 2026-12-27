@@ -48,6 +48,22 @@ export interface StoredPdfAnnotation {
   [key: string]: unknown;
 }
 
+/** Le lecteur compilé et l'éditeur relisent le même fichier. Zéro est la date
+ *  d'un fichier absent. Une erreur de lecture n'est jamais une suppression. */
+export function annotationStamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function hasAnnotationId(entry: {id?: unknown} | null | undefined): boolean {
+  return (typeof entry?.id === "string" && entry.id.length > 0) || Number.isFinite(entry?.id);
+}
+
+/** Pour une fusion, même une seule entrée incomplète invalide la liste.
+ *  En l'ignorant, on ferait disparaître la dernière version lisible. */
+export function hasTexAnchor(entry: {text?: unknown; from?: {line?: unknown}; to?: {line?: unknown}}): boolean {
+  return typeof entry.text === "string" && Number.isInteger(entry.from?.line) && Number.isInteger(entry.to?.line);
+}
+
 /** Une annotation PDF compte comme NOTE (liste, pastille numérotée) quand
  *  elle dit quelque chose : un commentaire, un marquage avec une note
  *  personnelle, ou une note de l'agent. Un surlignage nu reste un marquage. */

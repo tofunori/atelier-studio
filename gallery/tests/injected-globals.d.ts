@@ -17,6 +17,7 @@ declare global {
   var __benchObserver: MutationObserver;
   var __benchRaf: InjectedTestValue;
   var __benchStart: number;
+  var __chat: Array<{text: string; direct?: boolean}>;
   var __committedReload: InjectedTestValue;
   var __dv: InjectedTestValue;
   var __firstReload: InjectedTestValue;
@@ -35,6 +36,7 @@ declare global {
   var __rewrapAll: () => number;
   var __rowTrace: number[];
   var __setValueCalls: number;
+  var __texSync: {revision: number; noteReads: number; offline: boolean};
   var __waitingForDestroy: boolean;
   var __waitingForDrain: boolean;
   var addHighlightFromReadingSel: InjectedTestValue;

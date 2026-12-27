@@ -6002,19 +6002,36 @@ if (window.self !== window.top) {
   const json = (url: string, init?: RequestInit) => fetch(url, {...init, signal: readSignal}).then(r => r.ok ? r.json() : null).catch(() => null);
   const synctex = (body) => json("/synctex", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({tex: texPath, pdf: texPdf, ...body})});
-  async function reload(fresh = false){
+  // Zéro signifie que le fichier n'existe pas encore. Une lecture en échec
+  // ne doit ni annoncer une suppression ni valider la nouvelle date.
+  let texStamp: number | null = null, loadingNotes = false;
+  async function readStamp(): Promise<number | null>{
+    const stamp = (await json("/pdfannot-stamp?rel=" + encodeURIComponent(texRel)))?.stamp;
+    return ui.annotationStamp(stamp);
+  }
+  async function reload(fresh = false, observed?: number){
     if (readSignal.aborted) return;
     const id = ++loadId;
+    loadingNotes = true;
     if (fresh) { revision++; cache = noteIndex(); }
+    // Observer la date AVANT les données pour voir une écriture pendant la lecture.
+    const stamp = observed ?? await readStamp();
+    if (readSignal.aborted || id !== loadId) return;
     const [comments, saved, code] = await Promise.all([
       json("/pdfannot?rel=" + encodeURIComponent(texRel)),
       json("/pdfannot?rel=" + encodeURIComponent(stateRel)),
       json("/code?path=" + encodeURIComponent(texPath)),
     ]);
     if (readSignal.aborted || id !== loadId) return;
-    texNotes = Array.isArray(comments?.annots) ? comments.annots.filter(a => a && a.kind !== "hl" && a.from && a.to) : [];
-    states = {};
-    for (const entry of (Array.isArray(saved?.annots) ? saved.annots : [])) states[String(entry.id)] = entry;
+    loadingNotes = false;
+    const haveNotes = Array.isArray(comments?.annots) && comments.annots.every(a => ui.hasAnnotationId(a) && ui.hasTexAnchor(a));
+    const haveStates = Array.isArray(saved?.annots) && saved.annots.every(ui.hasAnnotationId);
+    texStamp = haveNotes && haveStates ? stamp : null;
+    if (haveNotes) texNotes = comments.annots.filter(a => a.kind !== "hl");
+    if (haveStates) {
+      states = {};
+      for (const entry of saved.annots) states[String(entry.id)] = entry;
+    }
     if (typeof code?.text === "string" && code.text !== source) {
       if (source) ui.clearSourceIndex?.();
       source = code.text;
@@ -6200,10 +6217,10 @@ if (window.self !== window.top) {
   };
   // notes du .tex : relues quand l'éditeur écrit (date du store), notes du PDF :
   // à chaque changement ici (PDF_ANNOTS), PDF recompilé : lignes oubliées
-  let texStamp = 0;
   pdfLife.watch(async () => {
-    const stamp = Number((await json("/pdfannot-stamp?rel=" + encodeURIComponent(texRel)))?.stamp) || 0;
-    if (stamp && stamp !== texStamp) { const first = !texStamp; texStamp = stamp; if (!first) void reload(); }
+    if (!loadId || loadingNotes) return;
+    const id = loadId, stamp = await readStamp();
+    if (id === loadId && stamp !== null && stamp !== texStamp) await reload(false, stamp);
   }, 2500);
   let known = "";
   readSignal.addEventListener("abort", () => {

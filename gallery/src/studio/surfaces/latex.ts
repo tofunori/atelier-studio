@@ -333,6 +333,7 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
     if (annotations) return annotations;
     annotations = createLatexAnnotationsController({
       path: path || "",
+      readSignal: signal,
       getEditor: () => editor,
       popover: doc.getElementById("texcPop") as HTMLElement,
       panel: doc.getElementById("texcPanel") as HTMLElement,
@@ -354,8 +355,16 @@ export function bootstrapLatexSurface(dependencies: LatexSurfaceDependencies): L
           projectRoot ??= win.fetch("/ping", {signal}).then(response => response.ok ? response.json() : null)
             .then((ping: {project?: string} | null) => typeof ping?.project === "string" ? ping.project.replace(/\/+$/, "") : null)
             .catch(() => null);
-          const root = await projectRoot;
-          return !signal.aborted && root && pdfPath.startsWith(`${root}/`) ? pdfPath.slice(root.length + 1) : null;
+          const request = projectRoot;
+          const root = await request;
+          if (signal.aborted || !pdfPath) return null;
+          if (!root) {
+            // Une panne du serveur ne signifie pas que le PDF est hors
+            // projet. Laisser la veille réessayer sans perdre les notes.
+            if (projectRoot === request) projectRoot = null;
+            return undefined;
+          }
+          return pdfPath.startsWith(`${root}/`) ? pdfPath.slice(root.length + 1) : null;
         },
         sourceLine: async (page, x, y) => {
           const size = await ensurePdfSync().pageSize(page);

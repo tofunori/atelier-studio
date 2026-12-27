@@ -17,6 +17,7 @@ import {createReviewerSend, type ReviewerSendHost} from "./reviewer_send";
 export interface ReviewerStepHost extends Pick<ReviewerSendHost, "window" | "saveSource" | "compile" | "openFile" | "onSent" | "onError"> {
   path: string;
   document: Document;
+  readSignal?: AbortSignal;
   walk(): readonly WalkNote[];
   /** Les rondes et le dernier renvoi ; `null` : pas encore lus. */
   status(): ReviewStatus | null;
@@ -121,9 +122,13 @@ export function createReviewerStep(host: ReviewerStepHost): ReviewerStepControll
 
   /** Un retour déposé dans le projet, sous n'importe quel nom ? */
   async function look(): Promise<void> {
-    if (working || doc.hidden || Date.now() - lookedAt < LOOK_EVERY) return;
+    if (host.readSignal?.aborted || working || doc.hidden || Date.now() - lookedAt < LOOK_EVERY) return;
     lookedAt = Date.now();
-    try { arrival = (await ask("arrival", {})).arrival as ReviewArrival | null; } catch { return; /* au prochain passage */ }
+    try {
+      const payload = await ask("arrival", {}, host.readSignal ? {signal: host.readSignal} : undefined);
+      if (host.readSignal?.aborted) return;
+      arrival = payload.arrival as ReviewArrival | null;
+    } catch { return; /* au prochain passage */ }
     sync();
   }
 
@@ -218,9 +223,13 @@ export function createReviewerStep(host: ReviewerStepHost): ReviewerStepControll
     });
   }
   function watch(): void {
-    win.addEventListener("focus", () => void look());
-    doc.addEventListener("visibilitychange", () => void look());
-    win.setInterval(() => void look(), 2 * LOOK_EVERY);
+    const signal = host.readSignal;
+    if (signal?.aborted) return;
+    const inspect = () => void look();
+    win.addEventListener("focus", inspect, {signal});
+    doc.addEventListener("visibilitychange", inspect, {signal});
+    const timer = win.setInterval(inspect, 2 * LOOK_EVERY);
+    signal?.addEventListener("abort", () => win.clearInterval(timer), {once: true});
     void look();
   }
 

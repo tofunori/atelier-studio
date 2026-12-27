@@ -7,6 +7,7 @@ import {mkdtempSync, mkdirSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import { removeTempRoot } from './temp-root.ts';
+import {pdfOf} from './text_pdf.ts';
 
 const TEX = [
   '\\begin{abstract}',
@@ -35,11 +36,11 @@ async function withProject(run: (ctx: {root: string; appDir: string; file: strin
 async function openWithHost(page: Page, url: string) {
   // Hôte factice : accuse réception des envois au chat et les garde.
   await page.addInitScript(() => {
-    (window as any).__chat = [];
+    window.__chat = [];
     window.addEventListener('message', event => {
       const data = event.data;
       if (data?.type !== 'atelier-add-to-chat') return;
-      (window as any).__chat.push(data);
+      window.__chat.push(data);
       window.postMessage({type: 'atelier-add-to-chat-ack', nonce: data.nonce, requestId: data.requestId, ok: true}, '*');
     });
   });
@@ -57,6 +58,84 @@ async function annotate(page: Page, line: number, from: number, text: string, no
   expect((await saved).ok()).toBe(true);
   await expect(page.locator('#texcPop')).toBeHidden();
 }
+
+async function compiledNote(page: Page, root: string, url: string) {
+  const rel = 'main.pdf';
+  const endpoint = new URL('/pdfannot', url).href;
+  const note = {id: 'p', page: 1, kind: 'comment', text: 'Wildfire smoke', note: 'À relire', rects: [[0.1, 0.1, 0.2, 0.03]]};
+  writeFileSync(path.join(root, rel), pdfOf([[TEX.split('\n')[1]!]]));
+  const change = (text: string) => page.request.post(endpoint, {data: {rel, annots: [{...note, note: text}], known: [note.id]}});
+  expect((await change(note.note)).ok()).toBe(true);
+  await page.route('**/synctex', route => route.fulfill({json: {line: 2, page: 1, y: 80}}));
+  return {change, endpoint, rel, mark: page.locator('.cm-content .texc-comment[data-texc="pdf_p"]').first()};
+}
+
+test('annotation round: les notes du PDF réapparaissent après une erreur à la première lecture du projet', async ({page}) => {
+  await withProject(async ({root, url}) => {
+    const {mark} = await compiledNote(page, root, url);
+    let attempts = 0;
+    await page.route('**/ping', route => ++attempts === 1 ? route.fulfill({status: 503}) : route.continue());
+    await openWithHost(page, url);
+    await expect(mark).toBeVisible({timeout: 10_000});
+    expect(attempts).toBeGreaterThan(1);
+    await mark.click();
+    await expect(page.locator('#texcPop textarea')).toHaveValue('À relire');
+  });
+});
+
+test('annotation round: les repères du PDF survivent au cache et sont libérés à la fermeture de la source', async ({page}) => {
+  await withProject(async ({root, url}) => {
+    const {mark} = await compiledNote(page, root, url);
+    await openWithHost(page, url);
+    await expect(mark).toBeVisible();
+    // Garder l'éditeur accessible. Seule la couche des notes doit disparaître.
+    const refs = await page.evaluateHandle(() => {
+      const [note] = window.texcAll;
+      return {note: new WeakRef(note), rects: new WeakRef(note.pdf.rects)};
+    });
+    const retained = async () => {
+      await page.requestGC();
+      return refs.evaluate(({note, rects}) => [!!note.deref(), !!rects.deref()]);
+    };
+    try {
+      await page.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+      });
+      expect(await retained()).toEqual([true, true]);
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      await expect.poll(retained).toEqual([false, false]);
+    } finally {
+      await refs.dispose();
+    }
+  });
+});
+
+test('annotation round: une correction concurrente du PDF garde les deux commentaires et bloque le chat', async ({page}) => {
+  await withProject(async ({root, url}) => {
+    const {change, endpoint, rel, mark} = await compiledNote(page, root, url);
+    await openWithHost(page, url);
+    await mark.click();
+    const field = page.locator('#texcPop textarea');
+    await field.fill('Saisie locale');
+    // Une autre fenêtre modifie la même note entre le GET de l'éditeur
+    // et son POST. Les deux écritures vont au même vrai serveur.
+    await page.route(endpoint, async route => {
+      if (route.request().postDataJSON()?.rel === rel) {
+        expect((await change('Correction distante')).ok()).toBe(true);
+      }
+      await route.continue();
+    });
+    const saved = page.waitForResponse(r => r.url() === endpoint && r.request().postDataJSON()?.rel === rel);
+    await page.locator('#texcPop .note-chat').click();
+    expect((await saved).status()).toBe(409);
+    await expect(page.locator('#texcPop [role=status]')).toContainText('changé ailleurs');
+    await expect(field).toHaveValue('Saisie locale');
+    const response = await page.request.get(endpoint, {params: {rel}});
+    expect((await response.json()).annots).toMatchObject([{id: 'p', note: 'Correction distante'}]);
+    expect(await page.evaluate(() => window.__chat)).toEqual([]);
+  });
+});
 
 test('annotation round: notes wait, the agent proposes in place, accept replaces only the passage', async ({page}) => {
   await withProject(async ({appDir, file, url}) => {

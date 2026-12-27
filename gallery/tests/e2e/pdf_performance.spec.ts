@@ -1,4 +1,4 @@
-import {test, expect} from '@playwright/test';
+import {test, expect, type Page} from '@playwright/test';
 import {serveHostPage, spawnGalleryServer, freePort, stopGalleryServer, waitForServer} from '../gallery_server.mts';
 import {mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -291,6 +291,11 @@ test("une page éloignée rend ses images à PDF.js et se redessine au retour sa
   expect(errors).toEqual([]);
 });
 
+async function setVisible(page: Page, visible: boolean) {
+  await page.evaluate(visible => window.postMessage({ type: "atelier-tab-visibility", visible }, location.origin), visible);
+  await expect.poll(() => page.evaluate(() => document.hidden)).toBe(!visible);
+}
+
 test("un onglet PDF inactif libère les images puis reprend sans rouvrir le document", async ({page}) => {
   await page.clock.install();
   await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf`);
@@ -298,17 +303,56 @@ test("un onglet PDF inactif libère les images puis reprend sans rouvrir le docu
   await expect(first).toBeVisible();
   const before = await first.evaluate((canvas: HTMLCanvasElement) => canvas.width);
   expect(before).toBeGreaterThan(0);
-  const visibility = async (visible: boolean) => {
-    await page.evaluate(visible => window.postMessage({ type: "atelier-tab-visibility", visible }, location.origin), visible);
-    await expect.poll(() => page.evaluate(() => document.hidden)).toBe(!visible);
-  };
-  await visibility(false);
+  await setVisible(page, false);
   await page.clock.fastForward(61_000);
   await expect(page.locator(".pg > canvas")).toHaveCount(0);
-  await visibility(true);
+  await setVisible(page, true);
   await expect(first).toBeVisible();
   expect(await first.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBe(before);
   expect(await page.evaluate(() => window.__pdfStats.loads)).toBe(1);
+});
+
+test("le PDF retrouve la première note LaTeX écrite en son absence puis reprend après une erreur réseau", async ({page}) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const stats = window.__texSync = {revision: 0, noteReads: 0, offline: false};
+    const send = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (typeof input === "string" && input.startsWith("/pdfannot-stamp?rel=tex-comments")) {
+        return Promise.resolve(Response.json({stamp: stats.revision}));
+      }
+      if (typeof input === "string" && input.startsWith("/pdfannot?rel=tex-comments")) {
+        stats.noteReads++;
+        if (stats.offline) return Promise.resolve(new Response(null, {status: 503}));
+        const note = {id: "source-" + stats.revision, text: "Page", from: {line: 0, ch: 0}, to: {line: 0, ch: 4}};
+        return Promise.resolve(Response.json({annots: stats.revision ? [note] : []}));
+      }
+      if (input === "/synctex") return Promise.resolve(Response.json({}));
+      return send(input, init);
+    };
+  });
+  await page.goto(`http://127.0.0.1:${port}/.fig_thumbs/pdf_viewer.html?file=long.pdf&tex=main.tex&texpdf=long.pdf`);
+  await expect(page.locator('.pg[data-page="1"] .textLayer')).toBeAttached();
+  const notes = () => page.evaluate(() => window.__noteNumbers && [...window.__noteNumbers.keys()]);
+  const reads = () => page.evaluate(() => window.__texSync.noteReads);
+  await page.clock.fastForward(2000);
+  await expect.poll(notes).toEqual([]);
+  await setVisible(page, false);
+  const before = await reads();
+  await page.evaluate(() => { window.__texSync.revision = 1; });
+  await page.clock.fastForward(6000);
+  expect(await reads()).toBe(before);
+  await setVisible(page, true);
+  await page.clock.fastForward(2600);
+  await expect.poll(notes).toEqual(["source-1"]);
+  const loaded = await reads();
+  await page.evaluate(() => { Object.assign(window.__texSync, {revision: 2, offline: true}); });
+  await page.clock.fastForward(2600);
+  await expect.poll(reads).toBeGreaterThan(loaded);
+  expect(await notes()).toEqual(["source-1"]);
+  await page.evaluate(() => { window.__texSync.offline = false; });
+  await page.clock.fastForward(2600);
+  await expect.poll(notes).toEqual(["source-2"]);
 });
 
 test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermeture définitive", async ({page}) => {
@@ -357,7 +401,9 @@ test("le lecteur LaTeX arrête ses veilles et ses canaux seulement à la fermetu
   expect(await notes()).toBe(2);
   // La note PDF a été retrouvée dans le texte, et la note du texte sur la
   // page. Surveiller les objets de ces deux recherches sans les retenir.
-  expect(await page.evaluate(() => window.__noteLines.get("papier"))).toBe(1);
+  await expect.poll(() => page.evaluate(() =>
+    window.__noteLines?.get("papier") === 1 && window.__texNoteMarks(1)[0]?.rects?.length > 0
+  )).toBe(true);
   await page.evaluate(source => {
     const index = window.AtelierAnnotationUI.foldSource(source).map;
     const rects = window.__texNoteMarks(1)[0].rects;
