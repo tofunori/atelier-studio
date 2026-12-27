@@ -175,7 +175,9 @@ fn read_snapshot(
     if let Ok(mut entries) = recent.lock() {
         if let Some(index) = entries
             .iter()
-            .position(|s| s.format == format && s.digest == digest)
+            // Les copies d'un même rapport peuvent avoir des dates distinctes.
+            // Leur indice de lecture doit rester disponible à toutes les deux.
+            .position(|s| s.format == format && s.hint == hint && s.digest == digest)
         {
             entries.remove(index);
         } else if entries.len() == LIMIT {
@@ -302,6 +304,29 @@ mod tests {
         .unwrap();
         assert_eq!(c.events, a.events);
         assert_eq!(c.revision, a.revision);
+    }
+
+    #[test]
+    fn two_copies_of_a_report_with_different_dates_keep_their_fast_path() {
+        let recent = Recent::default();
+        let data = codex("Même réponse");
+        let load = |seconds, known: Option<&str>| {
+            let hint = FileHint {
+                size: data.len() as u64,
+                modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+            };
+            read_snapshot(Format::Codex, Cursor::new(&data), hint, known, &recent).unwrap()
+        };
+        let first = load(1, None);
+        let copy = load(2, None);
+        assert_eq!(first.events, copy.events);
+        for seconds in [1, 2, 1, 2] {
+            let same = load(seconds, Some(&first.revision));
+            assert!(same.events.is_none(), "rapport décodé une nouvelle fois");
+        }
+        // Une relecture complète ne duplique pas les métadonnées.
+        load(2, None);
+        assert_eq!(recent.lock().unwrap().len(), 2);
     }
 
     #[test]
