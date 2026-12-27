@@ -60,6 +60,15 @@ export interface ReaderScroll {
 /** Ce que la personne lit, sa place dans la vue, et la rangée qui le porte. */
 type Anchor = { el: HTMLElement; row: HTMLElement; top: number; rowTop: number };
 
+// LegendList vient d'écrire la hauteur de ce bloc sans bordure ni remplissage.
+// Lire offsetHeight dans le MutationObserver forcerait la mise en page avant
+// la prochaine image. Garder le même arrondi en pixels sur la hauteur
+// totale et laisser le navigateur résoudre les autres unités.
+function listHeight(block: HTMLElement): number {
+  const height = block.style.height;
+  return /^\d+(?:\.\d+)?px$/.test(height) ? Math.round(parseFloat(height)) : block.offsetHeight;
+}
+
 /** `onChange` reçoit : la vue suit-elle la fin ? la fin est-elle hors de vue ? */
 export function attachReaderScroll(
   scroller: HTMLElement,
@@ -220,11 +229,20 @@ export function attachReaderScroll(
    * sinon en douceur (giveBack). */
   const keepRoom = () => {
     if (!list) return;
-    const now = performance.now();
-    const lost = tall - list.offsetHeight;
-    tall = list.offsetHeight;
+    const height = listHeight(list);
+    const lost = tall - height;
+    if (!lost) return;
+    tall = height;
+    // Une correction tardive de la hauteur virtuelle peut déplacer la fin
+    // sans redimensionner une seule rangée montée. Reprendre le suivi si
+    // l'allongement dépasse l'espace déjà réservé.
+    if (following && lost < -room) {
+      layoutAt = performance.now();
+      if (held(layoutAt)) waitForHand();
+      else kick();
+    }
     const wanted = lost < 0 ? Math.max(0, room + lost)
-      : !following || held(now) || !lost ? room
+      : !following || held(performance.now()) ? room
         : !live ? 0 : room + lost <= ROOM_PX ? room + lost : room;
     if (wanted === room) return;
     setRoom(wanted);
@@ -453,7 +471,7 @@ export function attachReaderScroll(
     const block = scroller.querySelector<HTMLElement>(CONTENT)?.lastElementChild as HTMLElement | null | undefined;
     if (block && block !== list) {
       list = block;
-      tall = block.offsetHeight;
+      tall = listHeight(block);
       height.disconnect();
       height.observe(block, { attributes: true, attributeFilter: ["style"] });
     }

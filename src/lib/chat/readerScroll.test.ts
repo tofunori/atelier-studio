@@ -43,7 +43,7 @@ function open(rows: number[], live = false) {
   content = thread.appendChild(document.createElement("div"));
   content.className = "legend-list-content-container";
   list = content.appendChild(document.createElement("div"));
-  Object.defineProperty(list, "offsetHeight", { get: () => above(heights.length) });
+  Object.defineProperty(list, "offsetHeight", { configurable: true, get: () => Math.round(above(heights.length)) });
   for (const index of rows.keys()) {
     const container = list.appendChild(document.createElement("div"));
     const line = container.appendChild(document.createElement("div"));
@@ -435,6 +435,33 @@ describe("pendant une réponse, le fil ne rapetisse pas", () => {
     await Promise.resolve();
   };
 
+  it("utilise les pixels écrits par la liste sans forcer son recalcul à chaque fragment", async () => {
+    open([1000, 1000], true);
+    const read = vi.spyOn(list, "offsetHeight", "get");
+    for (let i = 0; i < 100; i++) await measure(1, 2);
+    await measure(1, -44);
+    expect(read).not.toHaveBeenCalled();
+    expect(room()).toBe(44);
+  });
+
+  it("arrondit chaque mesure fractionnaire sans cumuler l'erreur des fragments", async () => {
+    open([1000, 1000], true);
+    const read = vi.spyOn(list, "offsetHeight", "get");
+    for (let i = 0; i < 99; i++) await measure(1, -0.125);
+    expect(room()).toBe(12);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["auto", "72%", "calc(100% - 12px)"])("consulte une fois la hauteur réelle pour %s", async (height) => {
+    open([1000, 1000], true);
+    const read = vi.spyOn(list, "offsetHeight", "get");
+    grow(1, -70);
+    list.style.height = height;
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(room()).toBe(70);
+  });
+
   it("une réflexion qui se replie laisse sa place, que la suite remplit", async () => {
     open([1000, 1000], true);
     await measure(1, -60);
@@ -445,6 +472,42 @@ describe("pendant une réponse, le fil ne rapetisse pas", () => {
     await measure(1, 50);
     images(60);
     expect([room(), top]).toEqual([0, 1630]);
+  });
+
+  it("rejoint la fin quand la hauteur totale est corrigée après la dernière mesure de rangée", async () => {
+    open([1000, 1000], true);
+    grow(1, 23);
+    images(50);
+    expect(top).toBe(1623);
+    // La liste rectifie son estimation sans redimensionner de rangée montée.
+    heights[0] += 92;
+    list.style.height = "2115px";
+    await Promise.resolve();
+    images(60);
+    expect(top).toBe(end());
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("une correction de la liste seule respecte la ligne lue et un appui en cours", async () => {
+    open([1000, 1000], true);
+    thread.dispatchEvent(new Event("pointerdown"));
+    heights[1] += 92;
+    list.style.height = "2092px";
+    await Promise.resolve();
+    images(60);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(top).toBe(1600);
+    document.dispatchEvent(new Event("pointerup"));
+    images(60);
+    expect(top).toBe(end());
+    scroll(-350);
+    const placed = top;
+    heights[1] += 92;
+    list.style.height = "2184px";
+    await Promise.resolve();
+    images(60);
+    expect(top).toBe(placed);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("deux replis de suite s'additionnent, jamais au-delà d'une fin d'étape", async () => {
