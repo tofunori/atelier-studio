@@ -244,6 +244,7 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
       - name: Build and test (XCTest, simulateur)
         run: |
+          echo "::add-matcher::.github/xcode-diagnostics.json"
           xcodebuild \
             -project mobile-native/AtelierNative.xcodeproj \
             -scheme AtelierNative \
