@@ -26,6 +26,9 @@ gallery/assets/sel_pill.js linguist-generated=true
 gallery/assets/svg_sanitize.js linguist-generated=true
 mobile/public/sw.js linguist-generated=true
 
+# Experimental samples exported from the PR 334 benchmarks.
+docs/performance/pr-334/donnees/* linguist-generated=true
+
 # Upstream libraries are retained as distributed.
 gallery/assets/cm/** linguist-vendored=true
 gallery/assets/pdfjs/** linguist-vendored=true

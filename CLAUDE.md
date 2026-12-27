@@ -55,6 +55,8 @@ l'outillage, pas du runtime. En cas de doute : Rust.
 
 ## Contraintes techniques
 
+- **Mesures et régressions** · Le [guide de la PR 334](docs/performance/pr-334/README.md) relie chat, PDF, Zotero, Word, LaTeX, sauvegarde et reprise aux tests ciblés. Les mesures archivées se consultent hors ligne sans relancer les campagnes.
+
 - **Éditeurs galerie (diff, versions, rewrap, commentaires) : lire docs/PIEGES_CONNUS.md AVANT de toucher `gallery/src/browser/diff_versions.ts` (source de `gallery/assets/diff_versions.js`), `latex_studio.html` ou `code_editor.html`**, puis lancer `npm run test:gallery:diff` (se fier au « ok », pas au nombre de tests ; obligatoire dès que `gallery/` change ; son étage A spawne `atelier-gallery-server`, résolu par `gallery/tests/gallery_server.mts`).
 
 - **Build et relance de l'app : suivre docs/PROTOCOLE_RELANCE.md À LA LETTRE** — c'est la seule procédure (contrôles, arrêt de tauri-app et des serveurs du bundle, build, vérif du processus) ; ne jamais improviser ni relancer sans l'accord de Thierry. Installer l'app téléchargée : docs/INSTALLATION.md.

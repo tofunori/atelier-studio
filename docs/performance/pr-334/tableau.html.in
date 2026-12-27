@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Atelier Studio / Mesures comparées du chat et des PDF</title>
+<style>
+:root {--ink:#173344;--green:#007466;--old:#496b8b;--muted:#4e6878;--line:#d4dedc;--soft:#ecf6f3;--paper:#fff;--bg:#f5f6f2;--chip:#e5eeef;--neg:#a54824;--neg-bg:#faeee7}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Liberation Sans",sans-serif;font-size:16px;line-height:1.5;font-variant-numeric:tabular-nums}
+main{max-width:1130px;margin:0 auto;padding:0 32px 42px}
+a{color:var(--green);text-decoration-thickness:1px;text-underline-offset:4px}
+header{display:flex;justify-content:space-between;align-items:center;gap:18px;font-size:13px;padding:23px 1px 15px;border-bottom:2px solid var(--ink);flex-wrap:wrap}
+header b{letter-spacing:.1em}header span{color:var(--muted);margin-left:.8em}
+.headline{display:flex;align-items:center;justify-content:space-between;gap:22px;margin:22px 0}
+h1,h2{line-height:1.09;margin:0;letter-spacing:-.035em}
+h1{font-family:"Iowan Old Style",Charter,Georgia,"Liberation Serif",serif;font-size:clamp(37px,4.7vw,54px);font-weight:500}
+h2{font-size:1.32em;letter-spacing:-.02em;font-weight:630}
+p{margin:.46em 0 0;color:var(--muted);line-height:1.45}
+.kicker{font-size:11px;letter-spacing:.11em;color:var(--muted);font-weight:680;text-transform:uppercase}
+button,select{font:inherit;background:transparent;color:inherit;cursor:pointer;line-height:1.3}
+button:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #d48226;outline-offset:3px}
+button{border:none}button:hover{background:var(--chip)}
+.switch{background:var(--chip);border-radius:9px;padding:4px;display:flex;white-space:nowrap}
+.switch button{border-radius:6px;padding:.68em 1em;font-weight:630;font-size:14px;flex:auto}
+.switch [aria-pressed=true]{background:var(--ink);color:#fff}
+section{background:var(--paper);border-radius:14px;border:1px solid var(--line);padding:26px 30px}
+.options{display:flex;gap:20px;flex-wrap:wrap}
+label{display:block;flex:1;min-width:min(225px,100%)}
+select{display:block;margin-top:5px;padding:11px 9px;background:var(--paper);width:100%;border:1px solid #8fa7ad;border-radius:6px;font-weight:600;font-size:16px}
+#info{font-size:14px;line-height:1.55;margin:13px 0 0}
+.numbers{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0;margin:22px 0 20px;background:var(--bg);border-radius:9px}
+.numbers>div{padding:16px 21px 14px;align-self:stretch}
+.numbers>div+div{border-left:1px solid var(--line)}
+.numbers>div:first-child{color:var(--old)}
+.numbers>div:nth-child(2){color:var(--green)}
+.numbers span{display:block;font-size:13px;color:var(--muted);font-weight:600}
+.numbers strong{line-height:1.1;font-size:clamp(23px,3.3vw,38px);font-weight:570;letter-spacing:-.045em;margin:.16em 0 .07em;display:block}
+.numbers small{font-size:.49em;letter-spacing:0}
+#diff{border-radius:0 9px 9px 0;background:var(--soft);color:var(--green)}
+#diff.plus{color:var(--neg);background:var(--neg-bg)}
+#diff.equal{color:var(--ink);background:var(--bg)}
+.legend{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.legend>div{display:flex;flex-wrap:wrap;align-items:center;gap:15px}
+.key{font-size:13px;font-weight:520;white-space:nowrap}
+.key::before{content:"";display:inline-block;width:10px;height:10px;margin-right:7px;background:var(--old)}
+.key.b::before{background:var(--green);border-radius:50%}
+.graph{width:100%;position:relative;margin-top:12px}
+#plot{width:100%;display:block;overflow:visible}
+#plot text{fill:var(--muted);font:13px "Liberation Sans",sans-serif}
+#plot .cell{cursor:pointer}
+#plot .field{fill:transparent}
+#plot .cell:hover .field,#plot .cell:focus .field{fill:var(--chip)}
+#plot .selected .field{fill:var(--soft)}
+#plot .active{font-weight:bold;fill:var(--ink)}
+#plot .grid{stroke:var(--line)}
+#plot .cell:focus .field{stroke:#d48226;stroke-width:2}
+#focus{min-height:30px;text-align:center;font-size:14px;font-weight:590}
+details{border-top:1px solid var(--line);padding:13px 0 0;margin-top:12px}
+summary{cursor:pointer;color:var(--green);font-weight:610}
+.hint{font-size:.89em}
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin-top:12px;font-size:15px}
+td,th{text-align:right;padding:.57em .7em;border-bottom:1px solid var(--line);white-space:nowrap}
+td:first-child,th:first-child{text-align:left}
+th{color:#fff;background:var(--ink);font-weight:600}
+tbody tr:nth-child(even){background:var(--bg)}
+aside{display:grid;grid-template-columns:1fr 1fr;gap:18px 36px;padding:25px 1px}
+aside p{font-size:.92em}
+footer{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;padding-top:15px;font-size:13px;color:var(--muted)}
+@media (max-width:720px) {
+ main{padding:0 16px 35px}header{gap:8px;padding:16px 0 11px;font-size:12px}
+ .headline{display:block;margin:23px 0 17px}.headline p{font-size:14px}.switch{margin-top:18px}
+ section{padding:20px 16px}aside{grid-template-columns:1fr;gap:16px}.options{gap:12px}.numbers{margin:15px 0 22px}
+ .numbers>div{padding:10px}.numbers span{font-size:11px}
+ .numbers strong{font-size:clamp(19px,5.3vw,27px)}
+ .numbers small{display:block;font-size:12px;margin-top:4px}
+ #diff span{line-height:1.25}
+ .legend{gap:9px}.legend>div{gap:15px}#focus{min-height:50px;font-size:13px}
+ #info,.hint{font-size:13px}
+ #plot text{font-size:11px}
+}
+@media (max-width:379px){.numbers>div{padding:8px 6px}.numbers span{font-size:10.5px}.numbers strong{font-size:18px}main{padding:0 12px 26px}section{padding:15px 11px}}
+@media print {body{background:white}main{padding:0}section{break-inside:avoid}header{padding:5px 0}aside{padding-top:12px}.switch{display:none} h1{font-size:36px}section{padding:18px}.graph{max-height:295px}.numbers{print-color-adjust:exact}footer{margin-top:12px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><b>ATELIER STUDIO</b><span>Mesures de la PR 334</span></div><a href="https://github.com/tofunori/atelier-studio/pull/334">Ouvrir la PR</a></header>
+<div class="headline">
+<div><h1>Chat et documents</h1><p>Comparer les essais de décembre 2026, scénario par scénario.</p></div>
+<div class="switch" role="group" aria-label="Choisir une catégorie">
+<button type="button" id="chat" aria-pressed="true">Chat</button>
+<button type="button" id="pdf" aria-pressed="false">Documents</button>
+</div>
+</div>
+<section aria-label="Comparaison par scénario">
+<div class="options">
+<label><span class="kicker">Scénario</span><select id="cas"></select></label>
+<label><span class="kicker">Indicateur</span><select id="mes"></select></label>
+</div>
+<p id="info"></p>
+<div class="numbers" aria-live="polite"><div><span>Avant</span><strong id="a"></strong></div>
+<div><span>Après</span><strong id="b"></strong></div>
+<div id="diff"><span id="dt">Variation</span><strong id="d"></strong></div>
+</div>
+<div class="legend">
+<h2 id="heading"></h2>
+<div><span class="key" id="refA">Avant · e797dc68</span><span class="key b" id="refB">Après · 3301c28e</span></div>
+</div>
+<div class="graph"><svg id="plot" xmlns="http://www.w3.org/2000/svg" role="group" aria-labelledby="heading"></svg></div>
+<div id="focus" aria-live="polite"></div>
+<p class="hint" id="exp"></p>
+<details id="table"><summary>Voir toutes les révisions en tableau</summary>
+<div class="table-wrap"><table aria-label="Détail des mesures"><thead id="the"></thead><tbody id="body"></tbody></table></div>
+</details>
+</section>
+<aside><div><b>Lire la comparaison</b><p id="method"></p></div>
+<div><b>Portée des résultats</b><p>Jeux de données synthétiques sous Linux. Selon le scénario, les mesures portent sur Chromium, Node.js ou le serveur Rust. Les petites différences dépendent aussi de la charge de la machine. Le comportement natif sous macOS et iOS reste à mesurer.</p></div>
+</aside>
+<footer><span>Les données de ce fichier sont consultables hors connexion.</span><a href="https://github.com/tofunori/atelier-studio/compare/e797dc6862931bc53561df75e121992a1efb63ef...3301c28ea4acdb51a3218a52e2cf61cb87d7302d">Voir la comparaison principale</a></footer>
+</main>
+<script id="series" type="application/json">__DATA__</script>
+<script>
+const $ = id => document.getElementById(id);
+const data = JSON.parse($('series').textContent);
+let item = data[0], metric = 0, chosen = 0;
+
+const fmt = (n, d = 2) => n.toLocaleString('fr-FR', {maximumFractionDigits: d}).replace('-', '−');
+const signed = (n, d) => (n > 0 ? '+' : '') + fmt(n, d);
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
+}
+function percent(a, b) {
+  if (!a) return b ? '—' : '0 %';
+  const p = (b / a - 1) * 100;
+  return Math.abs(p) < .05 ? '≈ 0 %' : signed(p, 1) + ' %';
+}
+
+// Le tableau conserve les colonnes intermédiaires. Le graphique et les
+// variations comparent toujours la première version à la dernière.
+const unit = () => item.items[metric][2];
+const allRows = () => item.info.map(row => row[metric]);
+const pairs = () => allRows().map(row => [row[0], row.at(-1)]);
+const caption = () => item.paired ? 'Paire' : item.id === 'cents' ? 'Retraits' : 'Étape';
+function decimals() {
+  const max = Math.max(...allRows().flat());
+  if (max > 0 && max < .01) return 5;
+  if (max > 0 && max < .1) return 4;
+  if (max > 0 && max < 1) return 3;
+  return unit() === 's' ? 3 : unit() === 'Mio' || unit() === 'ms' ? 1 : 2;
+}
+function lineInfo(i) {
+  const [a, b] = pairs()[i];
+  return caption() + ' ' + item.names[i] + ' · ' + fmt(a, decimals()) + ' → ' +
+         fmt(b, decimals()) + ' ' + unit() + ' · ' + percent(a, b);
+}
+function showPoint(i) {
+  chosen = i;
+  const rows = pairs();
+  const [a, b] = item.paired ? [0, 1].map(side => median(rows.map(row => row[side]))) : rows[i];
+  for (const [id, value] of [['a', a], ['b', b]]) {
+    const label = document.createElement('small');
+    label.textContent = unit();
+    $(id).replaceChildren(fmt(value, decimals()) + ' ', label);
+  }
+  $('dt').textContent = item.paired ? 'Écart des médianes' : 'Variation';
+  const ratio = percent(a, b);
+  $('d').textContent = ratio === '—' ? signed(b - a, decimals()) + ' ' + unit() : ratio;
+  $('diff').className = a === b ? 'equal' : a < b ? 'plus' : '';
+  $('focus').textContent = lineInfo(i);
+  const lower = rows.filter(([x, y]) => y < x).length;
+  $('exp').textContent = item.paired
+    ? 'Baisse dans ' + lower + ' des ' + rows.length + ' paires. Les chiffres en tête comparent les médianes. La ligne sous le graphique détaille la paire sélectionnée.'
+    : 'Choisir une étape sur le graphique pour afficher ses valeurs. Les étapes sont espacées uniformément.';
+  $('plot').querySelectorAll('.cell').forEach((g, k) => {
+    g.classList.toggle('selected', i === k);
+    g.setAttribute('aria-pressed', String(i === k));
+    g.setAttribute('tabindex', i === k ? '0' : '-1');
+    g.querySelector('text').classList.toggle('active', i === k);
+  });
+}
+function svg(parent, name, attrs, text = '') {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function scale(max) {
+  const raw = Math.max(max / 4, .00001);
+  const ten = 10 ** Math.floor(Math.log10(raw));
+  return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(n => n * ten >= raw - 1e-12) * ten * 4;
+}
+function graphic() {
+  const plot = $('plot');
+  const width = Math.max(207, plot.parentElement.clientWidth), small = width < 480;
+  const h = small ? 212 : 255, top = 15;
+  const rows = pairs(), highest = scale(Math.max(...rows.flat()) || 1);
+  const axisDec = highest < .1 ? 5 : highest < 1 ? 4 : 3;
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.font = (matchMedia('(max-width: 720px)').matches ? '11px' : '13px') + ' "Liberation Sans",sans-serif';
+  const measure = s => ctx.measureText(s).width;
+  const labels = Array.from({length: 5}, (_, i) => fmt(i * highest / 4, axisDec));
+  const x0 = Math.max(small ? 33 : 53, Math.ceil(Math.max(...labels.map(measure))) + 10);
+  const step = (width - x0 - 2) / rows.length, bar = Math.min(22, step * .305);
+  const y = v => top + h - h * v / highest;
+  ctx.font = 'bold ' + ctx.font;
+  const footprint = Math.max(...item.names.map(measure));
+  const rotate = footprint > step - 5;
+  const under = rotate ? Math.ceil(footprint * .8 + 27) : 32;
+  plot.setAttribute('viewBox', '0 0 ' + width + ' ' + (top + h + under));
+  plot.replaceChildren();
+  labels.forEach((label, j) => {
+    const py = y(j * highest / 4);
+    svg(plot, 'line', {class: 'grid', x1: x0, y1: py, x2: width - 2, y2: py});
+    svg(plot, 'text', {'text-anchor': 'end', x: x0 - 7, y: py + 4}, label);
+  });
+  const cells = rows.map((pair, i) => {
+    const mid = x0 + (i + .5) * step;
+    const g = svg(plot, 'g', {class: 'cell', role: 'button', 'aria-label': lineInfo(i)});
+    svg(g, 'rect', {class: 'field', x: x0 + i * step + 1, width: step - 2,
+                    y: top - 4, height: h + 7, rx: 5});
+    pair.forEach((v, j) => {
+      const color = j ? 'var(--green)' : 'var(--old)';
+      const x = mid + (j ? 1.5 : -bar - 1.5);
+      if (v) svg(g, 'rect', {x, y: y(v), width: bar, height: top + h - y(v), rx: j ? 2.5 : 0, fill: color});
+      else svg(g, 'line', {x1: x, x2: x + bar, y1: top + h, y2: top + h, stroke: color, 'stroke-width': 2});
+    });
+    const label = svg(g, 'text', {'text-anchor': rotate ? 'end' : 'middle', x: mid + 1, y: top + h + 19}, item.names[i]);
+    if (rotate) label.setAttribute('transform', 'rotate(-52 ' + (mid + 1) + ' ' + (top + h + 19) + ')');
+    g.addEventListener('click', () => showPoint(i));
+    g.addEventListener('focus', () => showPoint(i));
+    g.addEventListener('keydown', e => {
+      const n = {ArrowLeft: Math.max(0, i - 1), ArrowRight: Math.min(rows.length - 1, i + 1),
+                 Home: 0, End: rows.length - 1, ' ': i, Enter: i}[e.key];
+      if (Number.isInteger(n)) {
+        e.preventDefault();
+        cells[n].focus();
+      }
+    });
+    return g;
+  });
+  showPoint(chosen);
+}
+function render() {
+  const axis = item.paired ? 'Paires d’essais' : item.id === 'cents' ? 'Nombre de retraits' : 'Étapes';
+  $('heading').textContent = axis + ' · ' + unit();
+  $('info').textContent = item.details;
+  $('refA').textContent = 'Avant · ' + item.ids[0];
+  $('refB').textContent = 'Après · ' + item.ids.at(-1);
+  let message = item.kind === 'chat'
+    ? 'Le temps CPU cumule les processus de Chromium. « Avec la fin » inclut la transition finale et un délai de contrôle.'
+    : 'Les valeurs sont les médianes par étape. La PSS répartit la mémoire partagée entre les processus. Seul le dernier relevé demande une collecte.';
+  if (item.id === 'cents') message = 'Une série par version. Chaque point suit dix fermetures, sans collecte demandée entre les lots.';
+  if (item.items[metric][0] === 'p95Key') {
+    const pooled = [0, 1].map(side => {
+      const delays = item.keysMs.flatMap(r => r[side]).sort((a, b) => a - b);
+      return fmt(delays[Math.ceil(.95 * delays.length) - 1]);
+    });
+    message = 'Chaque barre représente le 95ᵉ centile d’un seul essai. Toutes frappes regroupées, le 95ᵉ centile passe de ' + pooled[0] + ' à ' + pooled[1] + ' ms.';
+  }
+  if (item.items[metric][0] === 'long') message = 'Une tâche longue occupe le fil principal du navigateur plus de 50 ms.';
+  $('method').textContent = item.note || message;
+  $('the').replaceChildren();
+  const header = $('the').insertRow();
+  for (const name of [caption(), ...item.ids.map(id => id + ' (' + unit() + ')'), 'Écart avant/après']) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = name;
+    header.append(th);
+  }
+  $('body').replaceChildren();
+  allRows().forEach((row, i) => {
+    const tr = $('body').insertRow();
+    for (const v of [item.names[i], ...row.map(n => fmt(n, decimals())), percent(row[0], row.at(-1))])
+      tr.insertCell().textContent = v;
+  });
+  graphic();
+}
+function choose(next, index = 0) {
+  item = next;
+  metric = index;
+  chosen = item.select ?? 0;
+  $('mes').replaceChildren(...item.items.map(([, label], i) => new Option(label, i, false, i === index)));
+  render();
+}
+function switchGroup(kind) {
+  for (const k of ['chat', 'pdf']) $(k).setAttribute('aria-pressed', String(kind === k));
+  const rows = data.filter(d => d.kind === kind);
+  $('cas').replaceChildren(...rows.map(d => new Option(d.title, d.id)));
+  choose(rows[0]);
+}
+$('mes').addEventListener('change', e => { metric = Number(e.target.value); render(); });
+$('cas').addEventListener('change', e => {
+  const next = data.find(d => d.id === e.target.value);
+  const index = next.items.findIndex(it => it[0] === item.items[metric][0]);
+  choose(next, Math.max(0, index));
+});
+$('chat').onclick = () => switchGroup('chat');
+$('pdf').onclick = () => switchGroup('pdf');
+switchGroup('chat');
+let lastWidth = -1;
+new ResizeObserver(([entry]) => {
+  if (entry.contentRect.width !== lastWidth) {
+    lastWidth = entry.contentRect.width;
+    graphic();
+  }
+}).observe($('plot').parentElement);
+</script>
+</body></html>
