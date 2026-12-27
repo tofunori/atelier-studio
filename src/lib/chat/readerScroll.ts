@@ -10,6 +10,7 @@
 // pour défiler) : seul compte ce qui a vraiment bougé. Essais dans un vrai
 // navigateur : tests/visual/chat-defilement.spec.ts.
 import { prefersReducedMotion } from "../motion";
+import { rememberPassage } from "./movedSelection";
 
 /** Plus près que cela, la personne est à la fin du fil. */
 const NEAR_END_PX = 32;
@@ -106,6 +107,7 @@ export function attachReaderScroll(
   let inner: { el: HTMLElement; until: number } | null = null;
   let pressed = false;
   let selecting = false;
+  let passage: ReturnType<typeof rememberPassage> = null;
   let pointerX = -1;
   let cancelOther: (() => void) | null = null;
   // Place gardée sous le fil, et sa hauteur sans elle.
@@ -443,6 +445,7 @@ export function attachReaderScroll(
   const onSelection = () => {
     if (hidden) return;
     const selection = document.getSelection();
+    passage = rememberPassage(scroller, selection);
     const node = selection && !selection.isCollapsed ? selection.anchorNode : null;
     const now = !!node && scroller.contains(node);
     if (now === selecting) return;
@@ -495,6 +498,7 @@ export function attachReaderScroll(
     }
   };
   const rows = new MutationObserver(records => {
+    passage?.restore(list, records);
     // Le ResizeObserver suit déjà tout changement de taille dans une
     // rangée. L'ajout d'un mot ne crée pas de conteneur à observer.
     if (records.some(({target, addedNodes}) => addedNodes.length
@@ -541,6 +545,7 @@ export function attachReaderScroll(
         window.clearTimeout(wake);
         wake = undefined;
         pressed = waiting = gliding = false;
+        passage = null;
         pointerX = -1;
         inner = null;
         opened = null;
@@ -590,6 +595,7 @@ export function attachReaderScroll(
     },
     stop() {
       stopped = true;
+      passage = null;
       window.clearTimeout(wake);
       height.disconnect();
       if (list?.parentElement) list.parentElement.style.borderBottom = "";

@@ -175,6 +175,49 @@ describe("la vue suit la fin", () => {
 });
 
 describe("la vue est à qui lit", () => {
+  it.each([false, true])("le déplacement du même conteneur conserve les deux extrémités de la sélection (inverse %s)", async reverse => {
+    open([1000, 300, 300], true);
+    const holder = row(1).parentElement!;
+    const start = row(1).firstChild!.firstChild!;
+    const end = row(1).firstChild!.appendChild(document.createTextNode(" Neige fraîche"));
+    const selection = document.getSelection()!;
+    if (reverse) selection.setBaseAndExtent(end, 6, start, 4);
+    else selection.setBaseAndExtent(start, 4, end, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    const before = selection.toString();
+    expect(before).toContain("Neige");
+    list.appendChild(holder);
+    await Promise.resolve(); // MutationObserver, avant le prochain selectionchange
+    expect(selection.toString()).toBe(before);
+    expect(selection.anchorNode).toBe(reverse ? end : start);
+    expect(selection.focusNode).toBe(reverse ? start : end);
+    // Une désélection à la main au même instant reste définitive.
+    selection.removeAllRanges();
+    list.prepend(holder);
+    await Promise.resolve();
+    expect(selection.rangeCount).toBe(0);
+  });
+
+  it("une sélection n'est pas simulée sur une rangée réécrite ou définitivement démontée", async () => {
+    open([1000, 300, 300], true);
+    const holder = row(1).parentElement!;
+    const text = row(1).firstChild!.firstChild as Text;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 1, text, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    list.appendChild(holder);
+    text.data = "Nouvelle phrase";
+    await Promise.resolve();
+    expect(selection.isCollapsed).toBe(true);
+    selection.setBaseAndExtent(text, 1, text, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    holder.remove();
+    await Promise.resolve();
+    list.prepend(holder);
+    await Promise.resolve();
+    expect(selection.isCollapsed).toBe(true);
+  });
+
   it("ignore les mesures et les gestes du panneau voisin quand le fil est masqué", () => {
     open([1000, 1000, 100], true);
     scroll(-200);
