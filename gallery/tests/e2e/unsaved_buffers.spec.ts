@@ -339,50 +339,61 @@ for (const [asset, file, interrupted] of [
         if (asset === 'md_viewer.html') await page.locator('#mEdit').click();
         await expect.poll(text).toBe(initial);
       };
-      const undoWritten = (base: string | null) => page.waitForResponse(response => {
+      // Suivre les deux versions depuis la première frappe. Un échec
+      // indique aussi quelle base et quel statut sont revenus du serveur.
+      const replies: {base: string | null; status: number}[] = [];
+      page.on('response', response => {
         const request = response.request();
-        if (!response.url().endsWith('/draft') || request.method() !== 'POST') return false;
+        if (!response.url().endsWith('/draft') || request.method() !== 'POST') return;
         const draft = request.postDataJSON();
-        return draft?.text === initial && draft.base === base;
+        if (draft?.text === initial) replies.push({base: draft.base, status: response.status()});
       });
+      const undoWritten = (base: string | null) =>
+        expect.poll(() => replies).toContainEqual({base, status: 200});
       await page.goto(url(asset, file, '&engine=cm6'));
       await edit();
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => { release = resolve; });
-      await page.route('**/codesave', async route => {
-        const response = await route.fetch();
-        await held;
-        await route.fulfill({response});
-      }, {times: 1});
-      try {
-        if (rich) {
-          await page.locator('.toastui-editor-ww-container .ProseMirror').click();
-          await page.keyboard.press('ControlOrMeta+End');
-          await page.keyboard.type('X');
-          await expect.poll(text).toBe(initial + 'X');
-          await expect(page.locator('#state')).toHaveClass(/dirty/);
-        } else await typeAtEnd(page, 'X');
-        await page.keyboard.press(SAVE);
-        await expect.poll(() => readFileSync(target, 'utf8')).toBe(disk + 'X');
-        // La frappe X a pu déclencher son propre POST. Attendre celui de
-        // l'annulation avant de relire le serveur, même si le disque tarde.
-        const [undo] = await Promise.all([undoWritten(null), page.keyboard.press('ControlOrMeta+z')]);
-        expect(undo.ok()).toBe(true);
-        await expect.poll(text).toBe(initial);
-        // Le serveur a reçu le brouillon, mais l'accusé du fichier tarde.
-        await expect.poll(async () => (await serverDraft(port, target))?.text).toBe(initial);
-        if (interrupted) {
-          const journal = asset === 'latex_studio.html' || asset === 'code_editor.html'
-            ? page.waitForResponse(r => r.url().includes('/githead')) : null;
-          await page.reload();
-          await journal;
-        } else {
-          const rebased = undoWritten(initial + 'X');
-          release();
-          expect((await rebased).ok()).toBe(true);
-        }
-      } finally { release(); }
-      if (!interrupted) {
+      // Laisser le navigateur envoyer le vrai POST. Suspendre uniquement
+      // la livraison de sa réponse au code de cette page. Le rechargement
+      // peut alors détruire la page sans intercepter les autres écritures.
+      await page.evaluate(() => {
+        const send = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          if (input !== '/codesave' || init?.method !== 'POST') return send(input, init);
+          window.fetch = send;
+          const reply = await send(input, init);
+          const ready = new Promise<void>(resolve => {
+            window.addEventListener('release-save', () => resolve(), {once: true});
+          });
+          document.documentElement.dataset.codeAck = String(reply.status);
+          await ready;
+          return reply;
+        };
+      });
+      if (rich) {
+        await page.locator('.toastui-editor-ww-container .ProseMirror').click();
+        await page.keyboard.press('ControlOrMeta+End');
+        await page.keyboard.type('X');
+        await expect.poll(text).toBe(initial + 'X');
+        await expect(page.locator('#state')).toHaveClass(/dirty/);
+      } else await typeAtEnd(page, 'X');
+      await page.keyboard.press(SAVE);
+      await expect(page.locator('html')).toHaveAttribute('data-code-ack', /^2\d\d$/);
+      await expect.poll(() => readFileSync(target, 'utf8')).toBe(disk + 'X');
+      // La frappe X a pu déclencher son propre POST. Attendre celui de
+      // l'annulation avant de relire le serveur, même si le disque tarde.
+      await page.keyboard.press('ControlOrMeta+z');
+      await undoWritten(null);
+      await expect.poll(text).toBe(initial);
+      // Le serveur a reçu le brouillon, mais l'accusé du fichier tarde.
+      await expect.poll(() => serverDraft(port, target)).toMatchObject({base: null, text: initial});
+      if (interrupted) {
+        const journal = asset === 'latex_studio.html' || asset === 'code_editor.html'
+          ? page.waitForResponse(r => r.url().includes('/githead')) : null;
+        await page.reload();
+        await journal;
+      } else {
+        await page.evaluate(() => window.dispatchEvent(new Event('release-save')));
+        await undoWritten(initial + 'X');
         await expect.poll(() => serverDraft(port, target)).toMatchObject({base: initial + 'X', text: initial});
         await page.reload();
       }
