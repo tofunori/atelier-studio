@@ -275,6 +275,24 @@ describe("AtelierPane — documents non enregistrés", () => {
     expect(documentFrame(container)).toBe(frame);
   });
 
+  it("réouvrir un onglet fermé ne réutilise pas le signal de chargement de l’ancienne page", () => {
+    const { container, setTabs } = renderPane();
+    const previous = documentFrame(container);
+    fireEvent.load(previous);
+    setTabs([]);
+    expect(previous.isConnected).toBe(false);
+    setTabs(TABS);
+    const reopened = documentFrame(container);
+    const posted = vi.spyOn(reopened.contentWindow!, "postMessage");
+    setTabs([{ ...TABS[0], url: MAIN_URL + "&line=33" }]);
+    expect(reopened.getAttribute("src")).toBe(MAIN_URL + "&line=33");
+    expect(posted).not.toHaveBeenCalledWith({ type: "atelier-goto-line", line: "33" }, ORIGIN);
+    fireEvent.load(reopened);
+    const ready = vi.spyOn(reopened.contentWindow!, "postMessage");
+    setTabs([{ ...TABS[0], url: MAIN_URL + "&line=42" }]);
+    expect(ready).toHaveBeenCalledWith({ type: "atelier-goto-line", line: "42" }, ORIGIN);
+  });
+
   it("un vrai rechargement d'un document modifié attend son brouillon", async () => {
     const { container, setTabs } = renderPane();
     const frame = documentFrame(container);

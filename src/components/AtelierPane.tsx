@@ -345,6 +345,11 @@ export default function AtelierPane({
   }, [documentTabs, frameEpoch]);
   useLayoutEffect(() => {
     frameSourcesRef.current = framePlan.next;
+    // Un onglet rouvert peut reprendre le même id, mais son iframe doit à
+    // nouveau signaler son chargement avant de pouvoir recevoir une ligne.
+    for (const id of loadedFramesRef.current) {
+      if (!framePlan.next.has(id)) loadedFramesRef.current.delete(id);
+    }
     for (const id of framePlan.unloaded) loadedFramesRef.current.delete(id);
     for (const [id, line] of framePlan.gotos) pendingGotoRef.current.set(id, line);
   }, [framePlan]);
