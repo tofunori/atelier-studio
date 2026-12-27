@@ -1395,7 +1395,7 @@ export default function AtelierPane({
         <div key={workspaceTabId(ref)} className="workspace-tab-content" style={{ display }}>
           {agentEventStore ? <ThreadAgent store={agentEventStore} agent={agent}
             parentThreadId={activeThreadId} parentWorkingSince={agentParentWorkingSince}
-            ws={ws} visible={active && layout !== "chat"} onClose={onCloseAgent} />
+            ws={ws} visible={active && layout !== "chat" && !overlayOpen} onClose={onCloseAgent} />
             : <AgentDetailPanel agent={agent} events={agentEvents} embedded onClose={onCloseAgent} />}
         </div>
       );

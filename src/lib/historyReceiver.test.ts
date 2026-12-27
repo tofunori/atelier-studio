@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { advanceLiveCursor, applyAgentTranscript, applyThreadHistory } from "./historyReceiver";
-import { createThreadEventStore } from "./threadEventStore";
+import { advanceLiveCursor, applyThreadHistory } from "./historyReceiver";
 
 it("ne remplace pas le curseur ni les messages pour une ancienne requête", () => {
   const update = vi.fn();
@@ -12,20 +11,6 @@ it("ne remplace pas le curseur ni les messages pour une ancienne requête", () =
   expect(update).not.toHaveBeenCalled();
   expect(applyThreadHistory(msg, new Set(), new Map(), cursors, update)).toBe(true);
   expect(cursors.has("a")).toBe(false);
-});
-
-it("ne republie pas les transcriptions identiques sauf après éviction", () => {
-  const store = createThreadEventStore();
-  const update = vi.spyOn(store, "update");
-  const fingerprints = new Map();
-  const replay = () => applyAgentTranscript({ agentThreadId: "a", revision: "r1", events: [] }, fingerprints, store);
-  replay();
-  replay();
-  expect(update).toHaveBeenCalledTimes(1);
-  store.update(() => ({}));
-  update.mockClear();
-  replay();
-  expect(update).toHaveBeenCalledOnce();
 });
 
 it("conserve le rechargement complet après import natif ou éviction, même après un événement live", () => {

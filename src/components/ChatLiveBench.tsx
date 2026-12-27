@@ -11,7 +11,7 @@ import type { TranscriptView } from "../lib/settings";
 import { createThreadEventStore } from "../lib/threadEventStore";
 import { createStreamCoalescer, STREAM_COALESCE_KINDS } from "../lib/streamCoalesce";
 import { reduceHarnessEvents } from "../lib/harnessEvents";
-import { applyAgentTranscript } from "../lib/historyReceiver";
+import { applyAgentTranscript } from "../lib/agentHistory";
 
 type Voile = "atelier" | "plein" | null;
 export type FilPilote = {
@@ -66,10 +66,9 @@ export function ChatLiveBench() {
   useEffect(() => {
     if (window.location.hash.includes("-light")) document.documentElement.setAttribute("data-theme", "light");
     let actif: string | null = null;
-    const revisions = new Map<string, string>();
     window.__fil = {
       agent(agentThreadId, revision, events) {
-        applyAgentTranscript({ agentThreadId, revision, events }, revisions, store);
+        applyAgentTranscript({ agentThreadId, revision, events }, store);
       },
       ouvrir(id, events, since = null) {
         actif = id;

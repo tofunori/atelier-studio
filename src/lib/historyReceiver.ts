@@ -1,7 +1,7 @@
 import type { HistoryCursor } from "../hooks/useRecoverableReads";
 import type { ThreadEventStore } from "./threadEventStore";
 import type { AgentEvent } from "./ws";
-import { materializeHarnessHistory, mergeHarnessHistory, replaceHarnessHistory } from "./harnessEvents";
+import { mergeHarnessHistory, replaceHarnessHistory } from "./harnessEvents";
 import { rebuildReplayQuotePastes } from "./replayQuotes";
 
 interface HistoryMessage {
@@ -83,38 +83,4 @@ export function applyThreadHistory(
     return next === cur ? prev : { ...prev, [msg.threadId]: next };
   });
   return true;
-}
-
-export function applyAgentTranscript(
-  msg: { agentThreadId: string; events?: AgentEvent[]; revision?: string },
-  fingerprints: Map<string, string>,
-  store: ThreadEventStore,
-) {
-  // Les rollouts natifs ne portent pas tous la meta durable des events
-  // harnais : le transcript reçu REMPLACE le fil de l'agent dès qu'il a
-  // changé. Le serveur révise le contenu, y compris un résultat d'outil
-  // remplaçant son état en cours, sans changer le nombre d'événements.
-  // Ne jamais re-sérialiser le transcript complet dans WebKit :
-  // avec un enfant figé « working », l'ancien double JSON.stringify du
-  // transcript complet toutes les 2,5 s gonflait le WebContent WKWebView
-  // de dizaines de Mo/min (mesure 2026-08-31, banc bench_realapp).
-  const incoming = (msg.events ?? []) as AgentEvent[];
-  const lastMeta = incoming.length
-    ? (incoming[incoming.length - 1] as { meta?: { sequence?: number; eventId?: string } }).meta
-    : undefined;
-  const fp = typeof msg.revision === "string" ? msg.revision
-    : `${incoming.length}:${lastMeta?.sequence ?? "-"}:${lastMeta?.eventId ?? "-"}`;
-  // Inchangé → ne PAS appeler setEvents du tout : un updater en
-  // bail-out (retour de prev) reste empilé dans la file du hook avec sa
-  // closure (le transcript entier) tant qu'aucun render ne la vide —
-  // sur une page au repos, cette file grossissait sans fin (banc
-  // 2026-08-31 : ~230 Mo/min avec un transcript de 4 Mo poussé toutes
-  // les 2,5 s, plat une fois le setEvents évité).
-  const known = fingerprints.get(msg.agentThreadId);
-  const hasEvents = Object.prototype.hasOwnProperty.call(store.ref.current, msg.agentThreadId);
-  if (known !== fp || !hasEvents) {
-    fingerprints.set(msg.agentThreadId, fp);
-    const next = materializeHarnessHistory(incoming);
-    store.update((prev) => ({ ...prev, [msg.agentThreadId]: next }));
-  }
 }

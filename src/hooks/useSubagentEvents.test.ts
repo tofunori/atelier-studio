@@ -67,6 +67,70 @@ describe("useSubagentEvents", () => {
     expect(send).toHaveBeenCalledTimes(afterTerminal);
   });
 
+  it("suspend les lectures périodiques à couvert, puis rattrape les changements visibles", () => {
+    vi.useFakeTimers();
+    const store = createThreadEventStore();
+    const send = vi.fn();
+    const ws = { readyState: WebSocket.OPEN, send } as unknown as WebSocket;
+    const parentEvents = [activity("running", 10)];
+    const { rerender, unmount } = renderHook(({ hidden, since }) => useSubagentEvents({
+      store, ws, parentThreadId: "parent", parentEvents, parentWorkingSince: since, paneHidden: hidden,
+    }), { initialProps: { hidden: false, since: 10 as number | null } });
+    expect(send).toHaveBeenCalledTimes(1);
+    rerender({ hidden: true, since: 10 });
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(send).toHaveBeenCalledTimes(1);
+
+    const visible = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      rerender({ hidden: false, since: 10 });
+      expect(send).toHaveBeenCalledTimes(1);
+      visible.mockReturnValue(false);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      expect(send).toHaveBeenCalledTimes(2);
+      act(() => vi.advanceTimersByTime(2_500));
+      expect(send).toHaveBeenCalledTimes(3);
+      visible.mockReturnValue(true);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => vi.advanceTimersByTime(10_000));
+      expect(send).toHaveBeenCalledTimes(3);
+      rerender({ hidden: false, since: null });
+      expect(send).toHaveBeenCalledTimes(4);
+      visible.mockReturnValue(false);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => vi.advanceTimersByTime(10_000));
+      expect(send).toHaveBeenCalledTimes(4);
+    } finally {
+      visible.mockRestore();
+      unmount();
+    }
+  });
+
+  it("ne double pas les demandes en changeant de parent ou en découvrant un statut final", () => {
+    vi.useFakeTimers();
+    const store = createThreadEventStore();
+    const send = vi.fn();
+    const ws = { readyState: WebSocket.OPEN, send } as unknown as WebSocket;
+    const running = [activity("running", 10)];
+    const done = [activity("completed", 20)];
+    const first = { id: "a", since: 10 as number | null, events: running as AgentEvent[], hidden: true };
+    const { rerender } = renderHook(({ id, since, events, hidden }) => useSubagentEvents({
+      store, ws, parentThreadId: id, parentEvents: events, parentWorkingSince: since, paneHidden: hidden,
+    }), { initialProps: first });
+    const seen = () => send.mock.calls.map(([raw]) => JSON.parse(raw).parentThreadId);
+    rerender({ ...first, id: "b", since: null, hidden: false });
+    expect(seen()).toEqual(["a", "b"]);
+    rerender(first);
+    rerender({ ...first, hidden: false, events: done, since: null });
+    expect(seen()).toEqual(["a", "b", "a", "a"]);
+    rerender({ ...first, events: [] });
+    rerender({ ...first, hidden: false });
+    expect(seen()).toEqual(["a", "b", "a", "a", "a"]);
+    rerender(first);
+    rerender({ ...first, hidden: false });
+    expect(seen()).toEqual(["a", "b", "a", "a", "a", "a"]);
+  });
+
   it("gets one final snapshot when the parent settles, then stops", () => {
     vi.useFakeTimers();
     const store = createThreadEventStore({ parent: [], [childId]: [] });

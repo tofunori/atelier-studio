@@ -32,7 +32,8 @@ import {
 import { wsSend } from "./lib/wsBus";
 import { failureText, isStoppedTerminal, isTurnEnd, needsLogin, type TurnEnd } from "./lib/chat/turnEnd";
 import { reduceHarnessEvent, reduceHarnessEvents, reconcileWorkingSince, thinkingProgressIsStale, withoutLiveRows } from "./lib/harnessEvents";
-import { advanceLiveCursor, applyAgentTranscript, applyThreadHistory } from "./lib/historyReceiver";
+import { applyAgentTranscript, retryAgentHistory } from "./lib/agentHistory";
+import { advanceLiveCursor, applyThreadHistory } from "./lib/historyReceiver";
 import { pickActiveProjectFromDisk } from "./lib/projectHydration";
 import { stylePin, togglePin } from "./lib/pins";
 import { atelierTabIdentity, externalTabRef, stableTabId, workspaceTabId } from "./lib/workspaceLayout";
@@ -397,9 +398,6 @@ export default function App() {
   // prochaine activation contourne la garde `!events[threadId]?.length` des
   // envois getHistory (rejeu complet et sans danger via mergeHarnessHistory).
   const evictedThreadsRef = useRef<Set<string>>(new Set());
-  // révision serveur du dernier agentHistory appliqué par fil
-  // d'agent — évite de rematérialiser un transcript inchangé (voir handler)
-  const agentHistoryFps = useRef<Map<string, string>>(new Map());
   const [usageByThread, setUsageByThread] = useState<
     Record<string, { context: number; output: number; cost: number | null; turns: number | null; window?: number | null }>
   >({});
@@ -1904,7 +1902,11 @@ export default function App() {
         greetThread(ws.current, msg.threadId);
       }
       if (msg.type === "agentHistory" && typeof msg.agentThreadId === "string") {
-        applyAgentTranscript(msg, agentHistoryFps.current, eventStore);
+        const applied = applyAgentTranscript(msg, eventStore, ws.current);
+        if (applied && appBanner?.requestType === "getAgentHistory" &&
+            appBanner.threadId === msg.parentThreadId && appBanner.agentThreadId === msg.agentThreadId) {
+          setAppBanner(previous => previous === appBanner ? null : previous);
+        }
       }
       if (msg.type === "annotation" && msg.text !== lastInjected.current) setAnnotation(msg.text);
       if (msg.type === "revertNeedsConfirm") {
@@ -2088,13 +2090,15 @@ export default function App() {
         if (msg.requestType === "setPermissionMode" && String(msg.message).startsWith("type inconnu")) return;
         // Correlated read failures must not stop a run or roll back an edit.
         const actionError = !msg.requestType || ["send", "prepareMessageEdit", "revert", "createLinkedThread"].includes(msg.requestType);
+        if (msg.requestType === "getAgentHistory" && retryAgentHistory(ws.current, msg, () => activeIdRef.current)) return;
         scheduleRecoverableReadRetry(msg);
-        const readRequest = ["getHistory", "listCommands", "listFiles", "listPins", "getUsage", "getSettings", "listHighlights", "listAutomations"].includes(msg.requestType);
+        const readRequest = ["getHistory", "getAgentHistory", "listCommands", "listFiles", "listPins", "getUsage", "getSettings", "listHighlights", "listAutomations"].includes(msg.requestType);
         const readScopeMatches = (!msg.threadId || msg.threadId === activeIdRef.current) &&
           (!msg.projectRoot || msg.projectRoot === activeProjectRef.current);
         if (msg.requestType && (!readRequest || readScopeMatches)) setAppBanner({
           text: String(msg.message), closable: true, requestType: msg.requestType,
           threadId: msg.threadId || undefined, projectRoot: msg.projectRoot || undefined,
+          agentThreadId: msg.agentThreadId || undefined,
         });
         console.error("sidecar:", msg.requestType, msg.code, msg.message);
         // Refus d'un send par le serveur (projet verrouillé par un tour
@@ -2436,7 +2440,7 @@ export default function App() {
     cancelRecoverableReadsOutsideScope(activeId, activeProject);
     setAppBanner((banner) => {
       if (!banner?.requestType) return banner;
-      const scopedRead = ["getHistory", "listCommands", "listFiles", "listPins"].includes(banner.requestType);
+      const scopedRead = ["getHistory", "getAgentHistory", "listCommands", "listFiles", "listPins"].includes(banner.requestType);
       if (!scopedRead) return banner;
       if (banner.threadId && banner.threadId !== activeId) return null;
       if (banner.projectRoot && banner.projectRoot !== activeProject) return null;
@@ -2444,9 +2448,9 @@ export default function App() {
     });
   }, [activeId, activeProject]);
 
-  useThreadEviction({
-    activeId, workingSinceRef, eventStore, activeIdRef, openedAgentRef, streamCoalescer,
-    evictedThreadsRef, historyCursorsRef, agentHistoryFps, sweepAppSnapPreviewUrls,
+  const readAgent = useThreadEviction({
+    socketRef: ws, activeId, workingSinceRef, eventStore, activeIdRef, openedAgentRef, streamCoalescer,
+    evictedThreadsRef, historyCursorsRef, sweepAppSnapPreviewUrls,
   });
 
   // Preuves (tâche 7) : re-demander les épingles à chaque changement de
@@ -4682,6 +4686,7 @@ export default function App() {
             problème 14). */}
         <RenderBoundary message={t("render.chat-error")}>
         <ThreadChat
+          onReadAgent={readAgent}
           paneHidden={layout === "atelier" || galleryFullscreen}
           headerInTopBar
           notice={activeBanner ? chatNotice : null}

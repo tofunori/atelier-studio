@@ -147,6 +147,7 @@ export function SubagentView({ agent, events: initial, threadTitle, onClose, ren
   const verdicts = useToolVerdicts(events, useMemo(() => buildChatTurnViewModels(events, working ? 0 : null), [events, working]));
 
   useEffect(() => {
+    if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -154,7 +155,7 @@ export function SubagentView({ agent, events: initial, threadTitle, onClose, ren
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, visible]);
 
   // Suit le bas tant que le lecteur y est, comme le fil ; un défilement vers
   // le haut le laisse lire en paix.
@@ -162,14 +163,15 @@ export function SubagentView({ agent, events: initial, threadTitle, onClose, ren
   const atBottom = useRef(true);
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [events, agent.status]);
+    if (visible && el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [events, agent.status, visible]);
 
   return (
     <section className="subagent-view" data-testid="subagent-view" data-agent-status={agent.status} aria-label={title}>
       <SubagentViewHeader agent={agent} title={title} threadTitle={threadTitle} onClose={onClose} />
       <div className="subagent-view-scroll" ref={scrollRef}
         onScroll={(event) => {
+          if (!visible) return;
           const el = event.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         }}>

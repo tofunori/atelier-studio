@@ -232,6 +232,7 @@ export default function Chat(p: {
   onOpenModelSettings?: () => void;
   /** L'application hôte peut ouvrir l'agent dans son panneau secondaire. */
   onOpenAgent?: (agent: AgentDisplay) => void;
+  onReadAgent?: (id: string) => () => void;
   /** `false` : rien n'a été pris, le texte et les fichiers restent au champ. */
   onSubmit: (
     prompt: string,
@@ -844,6 +845,8 @@ export default function Chat(p: {
       || (b.agent.startTs ?? 0) - (a.agent.startTs ?? 0));
   }, [p.events, p.eventsByThreadId, turnViewModels, toolVerdicts]);
   const viewedAgent = viewedAgentId ? threadSubagents.find((entry) => entry.agent.threadId === viewedAgentId)?.agent ?? null : null;
+  const readingId = viewedAgent?.threadId;
+  React.useLayoutEffect(() => readingId ? p.onReadAgent?.(readingId) : undefined, [readingId, p.onReadAgent]);
 
   // Un seul format de durée dans tout le fil (« 44 s », « 3 min 47 s »).
   const fmtWorkDur = fmtClock;

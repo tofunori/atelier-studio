@@ -24,6 +24,7 @@ export default function ThreadChat({ eventStore, threadPins, setPins, paneHidden
     ws,
     parentThreadId: props.threadId,
     parentEvents: events,
+    paneHidden,
     parentWorkingSince: props.workingSince,
   });
   const rawPins = threadPins ?? EMPTY_PINS;

@@ -17,14 +17,18 @@ export function selectEvictableThreads(input: {
   // getHistory ne le rechargeait (openAgentInAtelier n'en envoie pas),
   // laissant le panneau vide en permanence (revue finale lot 2 2026-08-28).
   openedAgentThreadId?: string | null;
+  readingAgentThreadId?: string | null;
+  agentThreads?: ReadonlySet<string>;
 }): string[] {
   const { events, activeId, mru, running, openedAgentThreadId } = input;
   const keep = new Set(mru);
   if (activeId) keep.add(activeId);
   if (openedAgentThreadId) keep.add(openedAgentThreadId);
+  if (input.readingAgentThreadId) keep.add(input.readingAgentThreadId);
   const evictable: string[] = [];
   for (const [threadId, threadEvents] of Object.entries(events)) {
-    if (!threadEvents || threadEvents.length === 0) continue;
+    // Même vide, une réponse agent porte une révision et une clé à libérer.
+    if (!threadEvents || (!threadEvents.length && !input.agentThreads?.has(threadId))) continue;
     if (keep.has(threadId)) continue;
     if (running.has(threadId)) continue;
     evictable.push(threadId);

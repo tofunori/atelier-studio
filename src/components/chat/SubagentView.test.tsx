@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { ThreadEventStoreContext } from "../../hooks/useThreadEvents";
 import { createThreadEventStore } from "../../lib/threadEventStore";
-import { applyAgentTranscript } from "../../lib/historyReceiver";
+import { applyAgentTranscript } from "../../lib/agentHistory";
 import { ChatPaneHidden } from "./useStreamVisibility";
 import { renderUi, resetTestState } from "../../test/render";
 import { setLanguage, t } from "../../lib/i18n";
@@ -41,10 +41,9 @@ afterEach(cleanup);
 describe("SubagentView", () => {
   it("lit la dernière révision du sous-agent sans réveiller le fil parent", () => {
     const store = createThreadEventStore();
-    const revisions = new Map<string, string>();
     const recevoir = (revision: string, text: string) => applyAgentTranscript({
       agentThreadId: agent.threadId, revision, events: [{ kind: "delta", text }],
-    }, revisions, store);
+    }, store);
     recevoir("1", "Première figure");
     const parent = vi.fn();
     const unsubscribe = store.subscribe(agent.threadId, parent);
@@ -79,20 +78,30 @@ describe("SubagentView", () => {
       actifs.add(notify);
       return () => { actifs.delete(notify); fin(); };
     });
+    const close = vi.fn();
     const lecture = (masque: boolean) => (
       <ThreadEventStoreContext.Provider value={store}>
         <ChatPaneHidden.Provider value={masque}>
           <SubagentView agent={agent} events={[]} threadTitle="Fil parent"
-            renderToolLine={() => null} onClose={() => {}} />
+            renderToolLine={() => null} onClose={close} />
         </ChatPaneHidden.Provider>
       </ThreadEventStoreContext.Provider>
     );
     const rendu = renderUi(lecture(false));
     expect(actifs.size).toBe(1);
+    const viewport = document.querySelector<HTMLElement>(".subagent-view-scroll")!;
+    Object.defineProperty(viewport, "scrollHeight", { value: 500 });
     rendu.rerender(lecture(true));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.scroll(viewport);
     expect(actifs.size).toBe(0);
     act(() => store.update({ [agent.threadId]: [{ kind: "streaming", text: "Extrait complet" }] }));
+    expect(viewport.scrollTop).toBe(0);
     rendu.rerender(lecture(false));
+    expect(viewport.scrollTop).toBe(500);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
     expect(screen.getByTestId("agent-transcript")).toHaveTextContent("Extrait complet");
     expect(actifs.size).toBe(1);
     rendu.unmount();

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { requestAgentHistory } from "../lib/agentHistory";
 import type { AgentEvent } from "../lib/ws";
 import type { ThreadEventStore } from "../lib/threadEventStore";
 
@@ -7,6 +8,7 @@ const POLL_MS = 2_500;
 const EMPTY_IDS: string[] = [];
 
 type ParentAgentState = { status: string; ts: number | null };
+const NO_AGENTS = { childIds: EMPTY_IDS, parentStates: new Map<string, ParentAgentState>() };
 
 function isAgentActivity(event: AgentEvent): event is Extract<AgentEvent, { kind: "tool_update" }> & {
   agentActivity: NonNullable<Extract<AgentEvent, { kind: "tool_update" }>["agentActivity"]>;
@@ -14,21 +16,15 @@ function isAgentActivity(event: AgentEvent): event is Extract<AgentEvent, { kind
   return event.kind === "tool_update" && event.agentActivity != null;
 }
 
-function childIdsFromEvents(events: AgentEvent[]): string[] {
-  const ids = new Set<string>();
+// Un seul passage sur les événements du parent. Un fil sans sous-agent
+// conserve les mêmes références même si de nouveaux messages arrivent.
+function agentsInThread(events: AgentEvent[]) {
+  let agents: Set<string> | undefined;
+  let states: Map<string, ParentAgentState> | undefined;
   for (const event of events) {
     if (!isAgentActivity(event)) continue;
-    for (const id of event.agentActivity.receiverThreadIds) if (id) ids.add(id);
-    for (const id of Object.keys(event.agentActivity.agentsStates)) if (id) ids.add(id);
-    if (event.agentActivity.agentThreadId) ids.add(event.agentActivity.agentThreadId);
-  }
-  return [...ids];
-}
-
-function parentStatesFromEvents(events: AgentEvent[]): ReadonlyMap<string, ParentAgentState> {
-  const states = new Map<string, ParentAgentState>();
-  for (const event of events) {
-    if (!isAgentActivity(event)) continue;
+    agents ??= new Set();
+    states ??= new Map();
     const activity = event.agentActivity;
     const ids = new Set([
       ...activity.receiverThreadIds,
@@ -36,6 +32,8 @@ function parentStatesFromEvents(events: AgentEvent[]): ReadonlyMap<string, Paren
       ...(activity.agentThreadId ? [activity.agentThreadId] : []),
     ]);
     for (const id of ids) {
+      if (!id) continue;
+      agents.add(id);
       const state = activity.agentsStates[id];
       // A receiver id without a state is an observation boundary, not a new
       // working status. Only explicit states (or an explicit interruption)
@@ -51,7 +49,7 @@ function parentStatesFromEvents(events: AgentEvent[]): ReadonlyMap<string, Paren
       states.set(id, next);
     }
   }
-  return states;
+  return agents && states ? { childIds: [...agents], parentStates: states } : NO_AGENTS;
 }
 
 function isWorkingStatus(status: string | null | undefined): boolean {
@@ -121,27 +119,27 @@ export function useSubagentEvents({
   parentThreadId,
   parentEvents,
   parentWorkingSince,
+  paneHidden = false,
 }: {
   store: ThreadEventStore;
   ws: WebSocket | null;
   parentThreadId: string | null;
   parentEvents: AgentEvent[];
+  paneHidden?: boolean;
   /** Tour parent en cours (App.workingSince) ; null = parent au repos. Le
    * transcript ne suffit pas : `started` n'y est pas conservé, et un `done`
    * d'enfant manqué laisse son dernier état observé à « running » pour
    * toujours — sans cette garde, le timer de 2,5 s survivait au tour. */
   parentWorkingSince: number | null;
 }): ReadonlyMap<string, AgentEvent[]> {
-  const childIds = useMemo(() => childIdsFromEvents(parentEvents), [parentEvents]);
+  const { childIds, parentStates } = useMemo(() => agentsInThread(parentEvents), [parentEvents]);
   const idsKey = childIdsKey(childIds);
-  const parentStates = useMemo(() => parentStatesFromEvents(parentEvents), [parentEvents]);
   const [revision, setRevision] = useState(0);
   const requested = useRef(new Map<string, string>());
-  const requestScope = useRef<{ ws: WebSocket | null; parentThreadId: string | null; readyState: number }>({
-    ws: null,
-    parentThreadId: null,
-    readyState: 0,
-  });
+  const requestScope = useRef<{
+    ws: WebSocket | null; parentThreadId: string | null; readyState: number;
+    parentActive: boolean; paneHidden: boolean;
+  } | null>(null);
   const readyState = ws?.readyState ?? 0;
 
   // Subscribe only to the child threads represented by the current parent
@@ -169,60 +167,79 @@ export function useSubagentEvents({
   const activeIdsKey = childIdsKey(activeIds);
 
   useEffect(() => {
-    if (requestScope.current.ws !== ws
-        || requestScope.current.parentThreadId !== parentThreadId
-        || requestScope.current.readyState !== readyState) {
-      requestScope.current = { ws, parentThreadId, readyState };
+    const previous = requestScope.current;
+    const same = previous && previous.ws === ws && previous.parentThreadId === parentThreadId
+      && previous.readyState === readyState;
+    requestScope.current = { ws, parentThreadId, readyState, parentActive, paneHidden };
+    if (!same) requested.current.clear();
+    if (!childIds.length) {
       requested.current.clear();
+      return;
     }
     if (!parentThreadId || !ws || readyState !== OPEN) return;
-    const request = (agentThreadId: string) => {
-      if (ws.readyState !== OPEN) return;
-      ws.send(JSON.stringify({ type: "getAgentHistory", parentThreadId, agentThreadId }));
-    };
+    // Une transition, une fin et une réouverture dans le même rendu ne
+    // justifient qu'une demande par enfant. Ne jamais reporter le « done »
+    // du fil qu'on vient de quitter sur celui qu'on vient d'ouvrir.
+    const ended = same && previous.parentActive && !parentActive;
+    const resumed = same && previous.paneHidden && !paneHidden && parentActive && !document.hidden;
+    const live = ended || resumed ? new Set(liveIds) : null;
+    const entries = requested.current;
+    // Les mises à jour d'un enfant ne changent normalement aucun identifiant.
+    // Reconstruire l'ensemble seulement si un agent a disparu du parent.
     for (const id of childIds) {
       const state = parentStates.get(id);
-      const parentKey = state ? `${state.status}:${state.ts ?? ""}` : "no-state";
-      // Every explicit state transition gets one authoritative snapshot. This
-      // includes a successful/failed parent terminal: it closes the loop once
-      // without keeping a timer alive for an empty or stale child transcript.
-      if (requested.current.get(id) !== parentKey) {
-        request(id);
-        requested.current.set(id, parentKey);
+      const key = state ? `${state.status}:${state.ts ?? ""}` : "no-state";
+      if (entries.get(id) !== key || (ended && live?.has(id))) {
+        requestAgentHistory(ws, parentThreadId, id);
+        entries.set(id, key);
+      } else if (resumed && live?.has(id)) {
+        requestAgentHistory(ws, parentThreadId, id, store);
       }
     }
-  }, [ws, parentThreadId, readyState, idsKey, parentStates]);
-
-  useEffect(() => {
-    if (!parentThreadId || !ws || readyState !== OPEN || !activeIds.length) return;
-    const request = () => {
-      if (ws.readyState !== OPEN) return;
-      for (const agentThreadId of activeIds) {
-        ws.send(JSON.stringify({ type: "getAgentHistory", parentThreadId, agentThreadId }));
-      }
-    };
-    const timer = window.setInterval(request, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [ws, parentThreadId, readyState, activeIdsKey]);
-
-  // End of the parent turn: one final snapshot for each child that was still
-  // being polled (its own done may have been missed), then silence.
-  const wasParentActive = useRef(parentActive);
-  useEffect(() => {
-    const ended = wasParentActive.current && !parentActive;
-    wasParentActive.current = parentActive;
-    if (!ended || !parentThreadId || !ws || ws.readyState !== OPEN) return;
-    for (const agentThreadId of liveIds) {
-      ws.send(JSON.stringify({ type: "getAgentHistory", parentThreadId, agentThreadId }));
+    if (entries.size > childIds.length) {
+      const kept = new Set(childIds);
+      for (const id of entries.keys()) if (!kept.has(id)) entries.delete(id);
     }
-  }, [parentActive, parentThreadId, ws, liveIds]);
+  }, [ws, store, parentThreadId, readyState, childIds, parentStates, parentActive, liveIds, paneHidden]);
+
+  // Un volet de détail fermé laisse le groupe du parent visible. Seul le
+  // masquage du chat entier permet d'endormir sa lecture périodique.
+  useEffect(() => {
+    if (paneHidden || !parentThreadId || !ws || readyState !== OPEN || !activeIds.length) return;
+    return pollAgentHistory(() => {
+      for (const id of activeIds) requestAgentHistory(ws, parentThreadId, id, store);
+    });
+  }, [ws, store, parentThreadId, readyState, activeIdsKey, paneHidden]);
 
   return eventsByThreadId;
 }
 
+/** Suspendre la minuterie elle-même. Les transitions de statut et la
+ * lecture finale restent indépendantes de la visibilité de la fenêtre. */
+export function pollAgentHistory(request: () => void) {
+  let catchUp = false;
+  let timer: number | undefined;
+  const update = () => {
+    if (document.hidden) {
+      window.clearInterval(timer);
+      timer = undefined;
+      catchUp = true;
+    } else if (timer === undefined) {
+      if (catchUp) request();
+      timer = window.setInterval(request, POLL_MS);
+    }
+  };
+  document.addEventListener("visibilitychange", update);
+  update();
+  return () => {
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", update);
+  };
+}
+
 export const subagentHistoryInternals = {
-  childIdsFromEvents,
+  childIdsFromEvents: (events: AgentEvent[]) => agentsInThread(events).childIds,
   childNeedsPolling,
   latestLifecycle,
-  parentStatesFromEvents,
+  parentStatesFromEvents: (events: AgentEvent[]) => agentsInThread(events).parentStates,
 };

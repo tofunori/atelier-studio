@@ -4,6 +4,7 @@ export type AppBanner = {
   requestType?: string;
   clientMessageId?: string;
   threadId?: string;
+  agentThreadId?: string;
   projectRoot?: string;
   /** Titre en tête de la ligne ; sans lui, le texte seul. */
   title?: string;
