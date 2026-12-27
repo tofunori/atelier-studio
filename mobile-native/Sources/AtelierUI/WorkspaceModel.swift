@@ -87,7 +87,10 @@ final class WorkspaceModel {
     static let initialPDFData = Bundle.module.url(forResource: "notes", withExtension: "pdf").flatMap { try? Data(contentsOf: $0) }
     var documentResumeStore = DocumentResumeStore.live()
     @ObservationIgnored var documentSaveTask: Task<Void, Never>?
-    var documentBytes: Data?
+    // A file can change without changing its gallery ID, name or length.
+    // Moving through the document never changes the identity of its bytes.
+    @ObservationIgnored private(set) var documentBytesRevision = UUID()
+    var documentBytes: Data? { didSet { documentBytesRevision = UUID() } }
     var readingOffsets: [UUID: Double] = [:]
     var sourceOffsets: [UUID: CGPoint] = [:]
     var revisionTarget: SourceRevisionTarget?

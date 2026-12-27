@@ -317,6 +317,210 @@ final class AuditDelayedProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class PDFReadingTests: XCTestCase {
+    @MainActor func testFiftyPageChangesAndClosingOnlyUpdateTheReadingPosition() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let workspace = WorkspaceModel()
+        workspace.documentResumeStore = DocumentResumeStore(directory: folder)
+        let bytes = try readerFixture(pages: 2)
+        let item = GalleryArtifact(name: "article.pdf", data: bytes)
+        try workspace.openArtifact(item, data: bytes)
+        await workspace.flushDocumentResume()
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let payload = try XCTUnwrap(files.first { $0.pathExtension == "bin" })
+        let stamp = Date(timeIntervalSince1970: 1_500_000_000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: payload.path)
+        for index in 0..<50 {
+            workspace.pdfPage = index % 2
+            workspace.readingOffsets[item.id] = Double(index)
+            await workspace.flushDocumentResume()
+        }
+        workspace.documentMode = .reading
+        workspace.switchWorkSurface(.gallery)
+        await workspace.flushDocumentResume()
+        XCTAssertNil(workspace.documentError)
+        XCTAssertNil(workspace.pdfDocument)
+        let header = try Data(contentsOf: folder.appendingPathComponent("document.json"))
+        XCTAssertLessThan(header.count, 2048)
+        let attributes = try FileManager.default.attributesOfItem(atPath: payload.path)
+        XCTAssertEqual(attributes[.modificationDate] as? Date, stamp)
+        XCTAssertEqual(try Data(contentsOf: payload), bytes)
+        let copied = try await DocumentResumeStore(directory: folder).load()
+        let restored = try XCTUnwrap(copied)
+        XCTAssertEqual(restored.bytes, bytes)
+        XCTAssertEqual(restored.artifact.data, bytes)
+        XCTAssertEqual(restored.page, 1)
+        XCTAssertEqual(restored.readingOffset, 49)
+        XCTAssertEqual(restored.mode, WorkspaceModel.DocumentMode.reading.rawValue)
+        XCTAssertFalse(restored.visible)
+        workspace.switchWorkSurface(.document)
+        await workspace.flushDocumentResume()
+        let restarted = WorkspaceModel()
+        restarted.documentResumeStore = DocumentResumeStore(directory: folder)
+        let visible = await restarted.restoreDocument()
+        XCTAssertTrue(visible)
+        restarted.switchWorkSurface(.gallery)
+        await restarted.flushDocumentResume()
+        XCTAssertNil(restarted.documentError)
+        let afterReopen = try FileManager.default.attributesOfItem(atPath: payload.path)
+        XCTAssertEqual(afterReopen[.modificationDate] as? Date, stamp)
+        let latest = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(latest?.page, 1)
+        XCTAssertEqual(latest?.visible, false)
+    }
+
+    @MainActor func testReaderResumePublishesOnlyTheLatestPositionAndRepairsAnInterruptedSave() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: folder) }
+        let store = DocumentResumeStore(directory: folder)
+        let active = folder.appendingPathComponent("reader-a.bin")
+        let spare = folder.appendingPathComponent("reader-b.bin")
+        let manifest = folder.appendingPathComponent("document.json")
+        let bytes = Data(repeating: 1, count: 4096)
+        var snapshot = DocumentResumeSnapshot(artifact: GalleryArtifact(name: "image.png"), bytes: bytes,
+            source: nil, originalSource: nil, page: 0, readingOffset: 10, mode: "image", article: nil, visible: false)
+        try await store.save(snapshot, sequence: 2)
+        snapshot.visible = true
+        snapshot.bytes = Data(repeating: 2, count: bytes.count)
+        try await store.save(snapshot, sequence: 1)
+        // Simulate termination after writing B but before publishing its header.
+        try snapshot.bytes.write(to: spare)
+        let restarted = DocumentResumeStore(directory: folder)
+        let intact = try await restarted.load()
+        XCTAssertEqual(intact?.visible, false)
+        XCTAssertEqual(intact?.bytes, bytes)
+        snapshot.artifact = GalleryArtifact(name: "notes.tex")
+        snapshot.source = "Texte non enregistré"
+        snapshot.bytes = Data("Texte".utf8)
+        try await restarted.save(snapshot)
+        XCTAssertFalse(manager.fileExists(atPath: active.path))
+        XCTAssertFalse(manager.fileExists(atPath: spare.path))
+
+        try Data("{".utf8).write(to: manifest)
+        let repairing = DocumentResumeStore(directory: folder)
+        do {
+            _ = try await repairing.load()
+            XCTFail("The damaged manifest must be reported")
+        } catch is DecodingError {}
+        try await repairing.save(snapshot)
+        let draft = try await repairing.load()
+        XCTAssertEqual(draft?.source, snapshot.source)
+        try Data("{".utf8).write(to: manifest)
+        snapshot.artifact = GalleryArtifact(name: "article.pdf")
+        snapshot.source = nil
+        snapshot.bytes = bytes
+        try await DocumentResumeStore(directory: folder).save(snapshot)
+        let recovered = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(recovered?.bytes, bytes)
+    }
+
+    @MainActor func testReaderResumeSurvivesFailedPublicationAndRejectsDamagedBytes() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DocumentResumeStore(directory: folder)
+        let first = Data(repeating: 42, count: 65536)
+        let next = Data(repeating: 43, count: first.count)
+        var snapshot = DocumentResumeSnapshot(artifact: GalleryArtifact(name: "article.pdf"), bytes: first,
+            source: nil, originalSource: nil, page: 1, readingOffset: 40, mode: "pdf", article: nil, visible: false)
+        try await store.save(snapshot)
+        let other = folder.appendingPathComponent("other.bin")
+        try first.write(to: other)
+        snapshot.bytes = next
+        snapshot.readingOffset = .nan
+        do {
+            try await store.save(snapshot)
+            XCTFail("A non-finite offset cannot be saved")
+        } catch is EncodingError {}
+        let intact = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(intact?.bytes, first)
+        XCTAssertEqual(intact?.readingOffset, 40)
+        snapshot.readingOffset = 80
+        let manifest = folder.appendingPathComponent("document.json")
+        let backup = folder.appendingPathComponent("saved.json")
+        let occupied = folder.appendingPathComponent("reader-b.bin")
+        // Fail publication after writing B. Cleanup must touch neither A
+        // nor any unrelated contents at the manifest location.
+        try FileManager.default.moveItem(at: manifest, to: backup)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        try first.write(to: manifest.appendingPathComponent("unrelated"))
+        do {
+            try await store.save(snapshot)
+            XCTFail("Writing a header over a directory must fail")
+        } catch is CocoaError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: occupied.path))
+        XCTAssertEqual(try Data(contentsOf: manifest.appendingPathComponent("unrelated")), first)
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.moveItem(at: backup, to: manifest)
+        let afterHeaderFailure = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(afterHeaderFailure?.bytes, first)
+        // The second payload cannot be written. A failed replacement must
+        // leave the first pair readable, even for a brand new store.
+        try FileManager.default.createDirectory(at: occupied, withIntermediateDirectories: false)
+        try first.write(to: occupied.appendingPathComponent("unrelated"))
+        do {
+            try await DocumentResumeStore(directory: folder).save(snapshot)
+            XCTFail("Writing a PDF over a directory must fail")
+        } catch is CocoaError {}
+        let afterFailure = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(afterFailure?.bytes, first)
+        XCTAssertEqual(afterFailure?.readingOffset, 40)
+        XCTAssertEqual(try Data(contentsOf: occupied.appendingPathComponent("unrelated")), first)
+        try FileManager.default.removeItem(at: occupied)
+        try await store.save(snapshot)
+        let changed = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(changed?.artifact.id, snapshot.artifact.id)
+        XCTAssertNil(changed?.artifact.data)
+        XCTAssertEqual(changed?.bytes, next)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let readers = files.filter { $0.lastPathComponent.hasPrefix("reader-") }
+        XCTAssertEqual(readers.count, 1)
+        let payload = try XCTUnwrap(readers.first)
+        for damaged in [first, Data(next.prefix(11)), nil] as [Data?] {
+            if let damaged { try damaged.write(to: payload, options: .atomic) }
+            else { try FileManager.default.removeItem(at: payload) }
+            do {
+                _ = try await DocumentResumeStore(directory: folder).load()
+                XCTFail("Missing, truncated or substituted content must not be silently restored")
+            } catch is CocoaError {}
+        }
+        try await store.save(snapshot)
+        snapshot.artifact = GalleryArtifact(name: "notes.tex")
+        snapshot.bytes = Data("Original".utf8)
+        snapshot.source = "Brouillon"
+        snapshot.originalSource = "Original"
+        try await store.save(snapshot)
+        let source = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(source?.source, "Brouillon")
+        XCTAssertEqual(source?.originalSource, "Original")
+        XCTAssertEqual(try Data(contentsOf: other), first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: payload.path))
+    }
+
+    @MainActor func testEarlierInlinePDFCanResumeAndMigrateWithoutLosingTheAttachment() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let data = try readerFixture(pages: 2)
+        let item = GalleryArtifact(name: "v1.pdf", data: data)
+        let old = DocumentResumeSnapshot(artifact: item, bytes: data, source: nil, originalSource: nil,
+            page: 1, readingOffset: 13, mode: "pdf", article: nil, visible: false)
+        try JSONEncoder().encode(old).write(to: folder.appendingPathComponent("document.json"))
+        let workspace = WorkspaceModel()
+        workspace.documentResumeStore = DocumentResumeStore(directory: folder)
+        let visible = await workspace.restoreDocument()
+        XCTAssertFalse(visible)
+        XCTAssertNil(workspace.pdfDocument)
+        workspace.switchWorkSurface(.document)
+        XCTAssertEqual(workspace.pdfPage, 1)
+        XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+        await workspace.flushDocumentResume()
+        let migrated = try await DocumentResumeStore(directory: folder).load()
+        XCTAssertEqual(migrated?.artifact.data, data)
+        XCTAssertEqual(migrated?.bytes, data)
+        XCTAssertEqual(migrated?.visible, true)
+    }
+
     @MainActor func testReflowCacheFollowsTheReaderRatherThanTheNavigationStack() async throws {
         let workspace = WorkspaceModel()
         let item = GalleryArtifact(name: "lecture.pdf")
