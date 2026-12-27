@@ -438,6 +438,38 @@ final class PDFReadingTests: XCTestCase {
         XCTAssertEqual(workspace.documentMode, .pdf)
     }
 
+    @MainActor func testGalleryShortcutReleasesTheReaderEvenWhenReturningFromChat() throws {
+        let workspace = WorkspaceModel()
+        let item = GalleryArtifact(name: "article.pdf")
+        let bytes = try readerFixture(pages: 2)
+        for viaChat in [false, true] {
+            weak var document: PDFDocument?
+            weak var reading: PDFReadingModel?
+            try autoreleasepool {
+                try workspace.openArtifact(item, data: bytes)
+                workspace.pdfPage = 1
+                workspace.documentMode = .reading
+                document = workspace.pdfDocument
+                reading = workspace.pdfReading
+                XCTAssertNotNil(document)
+                if viaChat {
+                    workspace.switchWorkSurface(.chat)
+                    XCTAssertTrue(workspace.pdfDocument === document)
+                }
+                workspace.switchWorkSurface(.gallery)
+                XCTAssertEqual(workspace.surface, .gallery)
+                XCTAssertNil(workspace.pdfDocument)
+            }
+            XCTAssertNil(document)
+            XCTAssertNil(reading)
+            workspace.switchWorkSurface(.document)
+            XCTAssertEqual(workspace.documentID, item.id)
+            XCTAssertEqual(workspace.pdfDocument?.pageCount, 2)
+            XCTAssertEqual(workspace.pdfPage, 1)
+            XCTAssertEqual(workspace.documentMode, .reading)
+        }
+    }
+
     @MainActor func testDocumentHistoryRetainsNeitherPDFKitPagesNorDecodedFigures() throws {
         let workspace = WorkspaceModel()
         workspace.pdfAnnotations = PDFAnnotations(directory: nil)

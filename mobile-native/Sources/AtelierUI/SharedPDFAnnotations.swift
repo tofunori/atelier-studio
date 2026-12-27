@@ -111,6 +111,12 @@ struct SharedPDFMark: Codable, Identifiable, Equatable {
               let marks = try? JSONDecoder().decode([SharedPDFMark].self, from: data) else { return [] }
         return marks
     }
+    // A reflowed page asks for the marks on each block. Keep a single
+    // snapshot even when the Mac is offline, outside SwiftUI's view getters.
+    func prepareReader(for key: String) {
+        guard directory != nil, cache[key] == nil else { return }
+        cache = [key: marks(for: key)]
+    }
     // With persistence the active document is the only snapshot we need
     // to keep in memory. The preview's memory-only store is its own source.
     func releaseReaderCache() {
@@ -264,8 +270,10 @@ extension WorkspaceModel {
         let request = UUID(); sharedPDFAnnotationsRequest = request
         sharedPDFAnnotationsError = nil
         weak var reader = pdfDocument
-        if let document = reader { SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document) }
-        else { return }
+        if let document = reader {
+            if let key = sharedPDFAnnotationKey { sharedPDFAnnotations.prepareReader(for: key) }
+            SharedPDFAnnotations.apply(documentSharedPDFMarks, to: document)
+        } else { return }
         guard let article = currentArticle, let attachment = article.pdfKey, let filename = article.pdfFile,
               let cacheKey = sharedPDFAnnotationKey else { return }
         await sendPDFMarksToMac()

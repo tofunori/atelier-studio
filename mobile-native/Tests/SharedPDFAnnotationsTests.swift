@@ -62,6 +62,27 @@ final class SharedPDFAnnotationsTests: XCTestCase {
         try store.replace([], for: key)
         XCTAssertTrue(SharedPDFAnnotations(directory: dir).marks(for: key).isEmpty)
     }
+    @MainActor func testOfflineReaderKeepsOnlyItsActiveSnapshotAndReloadsAfterClose() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = SharedPDFAnnotations(directory: dir)
+        let writer = SharedPDFAnnotations(directory: dir)
+        let first = SharedPDFAnnotations.key(server: "mac", attachment: "PDF00001", fingerprint: "v1")
+        let second = SharedPDFAnnotations.key(server: "mac", attachment: "PDF00002", fingerprint: "v1")
+        let original = try mark()
+        try writer.replace([original], for: first)
+        reader.prepareReader(for: first)
+        try writer.replace([], for: first)
+        XCTAssertEqual(reader.marks(for: first), [original])
+        reader.prepareReader(for: second)
+        XCTAssertTrue(reader.marks(for: first).isEmpty)
+        try writer.replace([original], for: second)
+        XCTAssertTrue(reader.marks(for: second).isEmpty)
+        reader.releaseReaderCache()
+        reader.prepareReader(for: second)
+        XCTAssertEqual(reader.marks(for: second), [original])
+    }
+
     @MainActor func testRotatedMarkupKeepsTextOrientation() throws {
         let document = PDFDocument(), page = page(); page.rotation = 90; document.insert(page, at: 0)
         let mark = try JSONDecoder().decode(SharedPDFMark.self, from: Data(json.replacingOccurrences(of: "\"hl\"", with: "\"ul\"").utf8))

@@ -166,14 +166,7 @@ final class WorkspaceModel {
         sidebarRequested = false
     }
     func returnToDocumentList() {
-        let origin = documentOrigin
-        // surface.willSet stores the bookmark before the preview goes away.
-        // A quick switch to chat can still keep the current reader mounted.
-        surface = origin
-        if !sourceAvailable && lastDocuments[origin]?.artifact.id == documentID {
-            pdfDocument = nil
-            image = nil
-        }
+        surface = documentOrigin
     }
     var gallery = GalleryModel()
     var chat = RemoteChatModel()
@@ -278,6 +271,15 @@ final class WorkspaceModel {
 
     var surface: Surface = .chat {
         willSet { if surface == .document && newValue != .document { rememberOpenDocument() } }
+        didSet {
+            // The sidebar and file picker can return straight to the grid
+            // without calling returnToDocumentList. Keep a quick trip to
+            // chat warm and discard decoded pages only with a valid bookmark.
+            if surface == documentOrigin && !sourceAvailable && lastDocuments[surface]?.artifact.id == documentID {
+                pdfDocument = nil
+                image = nil
+            }
+        }
     }
     var editingSource = false
     var documentMode: DocumentMode = .pdf

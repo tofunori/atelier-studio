@@ -136,7 +136,9 @@ struct LibraryNote: Codable, Identifiable {
     /// current (304) or cannot be reached, else a fresh download that replaces it.
     func pdf(_ key: String, using gallery: GalleryModel) async throws -> Data {
         let name = "\(key).pdf", etagName = "\(key).etag"
-        let cached = folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(name)) }
+        // The cache is private and written by atomic replacement. Clean
+        // pages of a mapped bookmark can be reclaimed under memory pressure.
+        let cached = folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(name), options: .mappedIfSafe) }
         if let cached {
             guard gallery.connected else { touch(name); return cached }
             let etag = folder.flatMap { try? String(contentsOf: $0.appendingPathComponent(etagName), encoding: .utf8) }
