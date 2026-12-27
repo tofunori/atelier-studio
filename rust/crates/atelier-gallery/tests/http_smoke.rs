@@ -2106,6 +2106,64 @@ fn pdf_departure_cannot_be_undone_by_a_slower_post_from_the_same_reader() {
 }
 
 #[test]
+fn pdf_concurrent_tex_editors_cannot_overwrite_or_remove_a_newer_note() {
+    use serde_json::{Value, json};
+    let app_dir = tempfile::tempdir().unwrap();
+    let server = start_server_with(&[("ATELIER_APP_DIR", app_dir.path().display().to_string())]);
+    let port = server.port;
+    let post = |body: &Value| http(port, "POST", "/pdfannot", Some(&body.to_string())).0;
+    for rel in ["zotero/ABCD1234/article.pdf", "article.pdf"] {
+        let get = || {
+            let (status, body) = http(port, "GET", &format!("/pdfannot?rel={rel}"), None);
+            assert_eq!(status, 200);
+            serde_json::from_str::<Value>(&body).unwrap()["annots"].clone()
+        };
+        let old = json!({"id":"a","memo":"ancien","page":3});
+        let neighbour = json!({"id":"b","note":"voisine"});
+        assert_eq!(post(&json!({"rel":rel,"annots":[old]})), 200);
+        let expected = get()[0].clone();
+        // Une autre note ajoutée entre GET et POST ne gêne aucun des deux éditeurs.
+        assert_eq!(
+            post(&json!({"rel":rel,"known":[],"annots":[neighbour]})),
+            200
+        );
+        let edit = |memo: &str| {
+            json!({"rel":rel,"known":["a"],"expectedAnnotation":expected,
+            "annots":[{"id":"a","memo":memo,"page":3}]})
+        };
+        let left = edit("éditeur 1");
+        let right = edit("éditeur 2");
+        let gate = std::sync::Barrier::new(2);
+        let send = |body: &Value| {
+            gate.wait();
+            post(body)
+        };
+        let (one, two) = std::thread::scope(|s| {
+            let background = s.spawn(|| send(&left));
+            let two = send(&right);
+            (background.join().unwrap(), two)
+        });
+        assert!(matches!((one, two), (200, 409) | (409, 200)), "{one} {two}");
+        let winner = if one == 200 { &left } else { &right };
+        assert_eq!(post(winner), 200);
+        let mut remove = json!({"rel":rel,"known":["a"],"expectedAnnotation":expected,"annots":[]});
+        assert_eq!(post(&remove), 409);
+        let current = get();
+        assert_eq!(current.as_array().unwrap().len(), 2);
+        assert!(current.as_array().unwrap().contains(&neighbour));
+        assert!(current.as_array().unwrap().contains(&winner["annots"][0]));
+        remove["expectedAnnotation"] = winner["annots"][0].clone();
+        assert_eq!(post(&remove), 200);
+        assert_eq!(post(&remove), 200);
+        assert_eq!(post(winner), 409);
+        assert_eq!(get(), json!([neighbour]));
+        remove["known"] = json!(["b"]);
+        assert_eq!(post(&remove), 400);
+        assert_eq!(get(), json!([neighbour]));
+    }
+}
+
+#[test]
 fn pdf_departure_can_update_just_the_pending_ids_and_reject_ambiguous_requests() {
     use serde_json::{Value, json};
     let app_dir = tempfile::tempdir().unwrap();

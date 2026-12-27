@@ -1320,7 +1320,9 @@ pub async fn post_pdfannot(
     }).await.unwrap_or_else(|error| Err(error.to_string()));
     match result {
         Ok(()) => (StatusCode::OK, Json(json!({"ok": true}))).into_response(),
-        Err(error) if error == pdf_writes::STALE => json_error(StatusCode::CONFLICT, error),
+        Err(error) if error == pdf_writes::STALE || error == pdf_writes::CONFLICT => {
+            json_error(StatusCode::CONFLICT, error)
+        }
         Err(error)
             if error == pdf_writes::INVALID
                 || error == pdf_writes::INVALID_PATCH

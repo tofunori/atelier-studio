@@ -125,6 +125,16 @@ Les notes de cette liste qui manquent dans
 réponses existantes. Les nouvelles notes sont ajoutées à la fin. Les autres
 annotations restent intactes.
 
+Quand l'éditeur LaTeX modifie ou retire une note du PDF, il joint à
+`POST /pdfannot` sa dernière version lue dans `expectedAnnotation`.
+`known` contient alors ce seul identifiant. `annots` contient la note
+modifiée, ou une liste vide pour un retrait. Le serveur compare la version
+sous le verrou du fichier, y compris pour un PDF partagé dans Zotero.
+Il répond HTTP 409 si la note a changé entre la lecture et l'écriture.
+Il accepte la répétition d'une opération déjà appliquée sans réécrire
+le fichier. En cas de conflit, l'éditeur conserve la saisie locale et
+attend une confirmation de sauvegarde avant tout envoi au chat.
+
 À la fermeture définitive, le lecteur recueille aussi la note personnelle en
 cours de saisie. Le départ ne publie aucune réponse au chat.
 Cet envoi de secours reste soumis au quota `keepalive` du navigateur

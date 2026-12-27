@@ -264,11 +264,19 @@ impl PdfStore {
     }
 
     /// Le dernier paquet peut ne contenir que les notes encore à écrire.
+    /// L'éditeur LaTeX peut aussi cibler une note lue dans le PDF et
+    /// conditionner sa retouche ou son retrait à cette version précise.
     /// Refuser les listes ambiguës avant de retirer quoi que ce soit.
     fn partial(&mut self, rel: &str, body: &Value) -> Result<(), String> {
         use super::pdf_writes::INVALID_PATCH;
         let ids = super::annotation_ids(&body["known"], "known")?;
         let notes = body["annots"].as_array().ok_or(INVALID_PATCH)?;
+        if let Some(expected) = body.get("expectedAnnotation") {
+            let id = super::annotation_id(expected).ok_or(INVALID_PATCH)?;
+            if id.is_empty() || ids.len() != 1 || !ids.contains(id.as_str()) {
+                return Err(INVALID_PATCH.into());
+            }
+        }
         if body.get("removeIds").is_some()
             || body["known"]
                 .as_array()
@@ -340,6 +348,23 @@ impl PdfStore {
             }
         }
         if let Some(body) = patch {
+            // Comparer sous le verrou du fichier, après lecture et avant
+            // toute modification. L'accusé d'un premier POST peut s'être
+            // perdu. Si le résultat est déjà présent, ne rien réécrire.
+            if let Some(expected) = body.get("expectedAnnotation") {
+                let current = targeted.first();
+                let requested = body["annots"].get(0);
+                if match (current, requested) {
+                    (None, None) => true,
+                    (Some(old), Some(next)) => same_annotation(old, next),
+                    _ => false,
+                } {
+                    return Ok(());
+                }
+                if current.is_none_or(|old| !same_annotation(old, expected)) {
+                    return Err(super::pdf_writes::CONFLICT.into());
+                }
+            }
             let context = self.merge_context(rel, body, Value::Array(targeted))?;
             let Value::Array(updated) = super::updated_annotations(&context, rel, body)? else {
                 return Err(super::pdf_writes::INVALID_PATCH.into());
@@ -394,7 +419,7 @@ impl PdfStore {
 
     /// L'effacement total conserve aussi l'état d'avant la modification.
     pub(super) fn update_document(&mut self, rel: &str, body: &Value) -> Result<(), String> {
-        if body["pdfWriter"]["partial"] == true {
+        if body.get("expectedAnnotation").is_some() || body["pdfWriter"]["partial"] == true {
             return self.partial(rel, body);
         }
         if let Some(ids) = body.get("removeIds") {
@@ -423,6 +448,26 @@ impl PdfStore {
             return Ok(());
         }
         write_pdf_store(&self.path, &self.entries())
+    }
+}
+
+/// Les nombres entiers (coordonnées comprises) peuvent perdre le suffixe
+/// « .0 » lors du passage par JSON.stringify. Ne jamais convertir un grand
+/// identifiant entier en flottant pour décider d'un écrasement.
+fn same_annotation(stored: &Value, sent: &Value) -> bool {
+    match (stored, sent) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|w| same_annotation(v, w)))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(v, w)| same_annotation(v, w))
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() != b.is_f64() => a
+            .as_f64()
+            .is_some_and(|v| v.abs() < 9_007_199_254_740_992.0 && Some(v) == b.as_f64()),
+        _ => stored == sent,
     }
 }
 
@@ -558,6 +603,90 @@ mod pdf_store_cache_tests {
         store.commit().unwrap();
         let next = PdfStore::read(&path).unwrap();
         assert_eq!(next.section("a.pdf").unwrap().get(), format!("[{kept}]"));
+    }
+
+    #[test]
+    fn conditional_notes_tolerate_json_decimals_without_rounding_integer_ids() {
+        assert!(same_annotation(
+            &json!([{"x":1.0,"y":-0.0}]),
+            &json!([{"y":0,"x":1}])
+        ));
+        assert!(!same_annotation(&json!({"x":null}), &json!({})));
+        assert!(!same_annotation(&json!([0.25, 0.5]), &json!([0.25, 0.51])));
+        let large = json!({"id":9_007_199_254_740_993_u64});
+        assert!(!same_annotation(
+            &large,
+            &json!({"id":9_007_199_254_740_992.0})
+        ));
+        assert!(!same_annotation(
+            &large,
+            &json!({"id":9_007_199_254_740_992_u64})
+        ));
+    }
+
+    #[test]
+    fn a_conditional_edit_preserves_the_note_order_and_rejects_a_stale_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pdf_annots.json");
+        let other = r#"{"id":"voisine","x":0.43300000000000005, "future":"\u00e9"}"#;
+        let raw = format!(r#"{{"a.pdf":[{other},{{"id":2,"rects":[[0.0,1.0]],"memo":"avant"}}]}}"#);
+        fs::write(&path, &raw).unwrap();
+        // JSON.stringify écrit « 1 » pour « 1.0 ».
+        let earlier = json!({"id":2,"rects":[[0,1]],"memo":"avant"});
+        let later = json!({"id":2,"rects":[[0,1]],"memo":"après"});
+        let change = json!({"expectedAnnotation":earlier,"known":["2"],"annots":[later]});
+        let apply = |body: &Value| {
+            let mut view = PdfStore::read(&path)?;
+            view.update_document("a.pdf", body)?;
+            view.commit()
+        };
+        for bad in [
+            json!({"expectedAnnotation":null}),
+            json!({"expectedAnnotation":{"id":3}}),
+            json!({"known":[]}),
+            json!({"known":["2","voisine"]}),
+            json!({"annots":[{"id":"voisine"}]}),
+            json!({"removeIds":["voisine"]}),
+        ] {
+            let mut invalid = change.clone();
+            invalid
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(apply(&invalid).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        }
+        apply(&change).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(other));
+        assert_eq!(
+            PdfStore::read(&path).unwrap().document("a.pdf").unwrap()[1],
+            later
+        );
+        // L'accusé peut se perdre. Acquitter une répétition sans réécrire.
+        apply(&change).unwrap();
+        let mut stale = change.clone();
+        stale["annots"][0]["memo"] = json!("concurrent");
+        assert!(apply(&stale).is_err());
+        stale["annots"] = json!([]);
+        assert!(apply(&stale).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        stale["expectedAnnotation"] = later;
+        apply(&stale).unwrap();
+        apply(&stale).unwrap();
+        assert!(apply(&change).is_err());
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(other));
+        assert_eq!(
+            PdfStore::read(&path)
+                .unwrap()
+                .document("a.pdf")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

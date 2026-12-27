@@ -6,6 +6,7 @@ use std::{collections::VecDeque, sync::Mutex};
 pub(super) const INVALID: &str = "invalid PDF reader or sequence";
 pub(super) const INVALID_PATCH: &str = "invalid partial PDF annotation save";
 pub(super) const STALE: &str = "a newer PDF annotation save already arrived";
+pub(super) const CONFLICT: &str = "the PDF annotation changed after it was read";
 const LIMIT: usize = 256;
 
 struct Receipt {
