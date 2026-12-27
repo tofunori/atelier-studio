@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
     let parent = msg["parentThreadId"].as_str().unwrap_or("");
@@ -36,8 +37,12 @@ pub(super) async fn get(state: &AppState, msg: &Value) -> Vec<String> {
         let known = known.as_deref();
         let snapshot = match file {
             Some(file) => {
-                let size = file.metadata()?.len();
-                read_snapshot(format, file, size, known, &RECENT)?
+                let info = file.metadata()?;
+                let hint = FileHint {
+                    size: info.len(),
+                    modified: info.modified().ok(),
+                };
+                read_snapshot(format, file, hint, known, &RECENT)?
             }
             None => Snapshot::from_events(vec![]),
         };
@@ -89,12 +94,19 @@ enum Format {
     Claude,
 }
 
+// Un changement de taille ou de date évite une lecture de vérification
+// avant le décodage. Deux dates égales ne prouvent rien : seule l'empreinte
+// des octets lus permet de confirmer un contenu identique.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileHint {
+    size: u64,
+    modified: Option<SystemTime>,
+}
+
 // Aucune copie des textes, des chemins ou des identifiants de session.
-// La taille permet d'écarter rapidement les fichiers qui grandissent.
-// Seule l'empreinte des octets lus permet de confirmer un contenu identique.
 struct Stamp {
     format: Format,
-    size: u64,
+    hint: FileHint,
     digest: [u8; 32],
     revision: String,
 }
@@ -120,7 +132,7 @@ impl<R: Read> Read for Fingerprint<R> {
 fn read_snapshot(
     format: Format,
     mut reader: impl Read + Seek,
-    size: u64,
+    hint: FileHint,
     known: Option<&str>,
     recent: &Recent,
 ) -> io::Result<Snapshot> {
@@ -133,7 +145,7 @@ fn read_snapshot(
             .map(|entries| {
                 entries
                     .iter()
-                    .filter(|s| s.format == format && s.size == size && s.revision == revision)
+                    .filter(|s| s.format == format && s.hint == hint && s.revision == revision)
                     .map(|s| s.digest)
                     .collect()
             })
@@ -171,7 +183,7 @@ fn read_snapshot(
         }
         entries.push_back(Stamp {
             format,
-            size,
+            hint,
             digest,
             revision: snapshot.revision.clone(),
         });
@@ -240,11 +252,70 @@ mod tests {
             .into_bytes()
     }
 
+    fn undated(size: usize) -> FileHint {
+        FileHint {
+            size: size as u64,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn a_new_date_skips_the_extra_pass_but_an_old_date_never_masks_a_rewrite() {
+        use std::io::SeekFrom;
+        struct Once(Cursor<Vec<u8>>);
+        impl Read for Once {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0.read(buf)
+            }
+        }
+        impl Seek for Once {
+            fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+                panic!("Le changement de date suffisait à écarter cette empreinte");
+            }
+        }
+        let recent = Recent::default();
+        let before = codex("nord");
+        let after = codex("nuit");
+        assert_eq!(before.len(), after.len());
+        let mut hint = FileHint {
+            size: before.len() as u64,
+            modified: Some(SystemTime::UNIX_EPOCH),
+        };
+        let a = read_snapshot(Format::Codex, Cursor::new(&before), hint, None, &recent).unwrap();
+        hint.modified = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1));
+        let b = read_snapshot(
+            Format::Codex,
+            Once(Cursor::new(after)),
+            hint,
+            Some(&a.revision),
+            &recent,
+        )
+        .unwrap();
+        assert_ne!(a.revision, b.revision);
+        let c = read_snapshot(
+            Format::Codex,
+            Cursor::new(before),
+            hint,
+            Some(&b.revision),
+            &recent,
+        )
+        .unwrap();
+        assert_eq!(c.events, a.events);
+        assert_eq!(c.revision, a.revision);
+    }
+
     #[test]
     fn identical_files_skip_decoding_but_not_equal_length_rewrites_or_other_formats() {
         let recent = Recent::default();
         let load = |format, data: &[u8], known: Option<&str>| {
-            read_snapshot(format, Cursor::new(data), data.len() as u64, known, &recent).unwrap()
+            read_snapshot(
+                format,
+                Cursor::new(data),
+                undated(data.len()),
+                known,
+                &recent,
+            )
+            .unwrap()
         };
         let a = codex("nord");
         let b = codex("ouest");
@@ -285,8 +356,8 @@ mod tests {
                 json!({"type":"event_msg","payload":{"type":"user_message","message":prompt}}),
                 String::from_utf8(codex("Réponse")).unwrap()
             );
-            let len = input.len() as u64;
-            read_snapshot(Format::Codex, Cursor::new(input), len, known, &recent).unwrap()
+            let hint = undated(input.len());
+            read_snapshot(Format::Codex, Cursor::new(input), hint, known, &recent).unwrap()
         };
         let first = load("abcd", None);
         let second = load("1234", None);
@@ -305,7 +376,7 @@ mod tests {
             assert!(read_snapshot(
                 format,
                 Cursor::new(&input),
-                input.len() as u64,
+                undated(input.len()),
                 None,
                 &recent
             )
@@ -319,8 +390,8 @@ mod tests {
         let recent = Recent::default();
         let load = |i: usize, known: Option<&str>| {
             let data = codex(&format!("lot {i}"));
-            let size = data.len() as u64;
-            read_snapshot(Format::Codex, Cursor::new(data), size, known, &recent).unwrap()
+            let hint = undated(data.len());
+            read_snapshot(Format::Codex, Cursor::new(data), hint, known, &recent).unwrap()
         };
         let first = load(0, None);
         for index in 1..=LIMIT {
