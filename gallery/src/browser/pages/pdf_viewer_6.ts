@@ -1826,23 +1826,27 @@ const PANE_KEY = "pdfv_pane_w";
 // Le cadre du volet (pdf_pane.ts) : posé sur la page ou rangé à côté.
 const paneFrame = window.AtelierPdfPane.createFrame(document.getElementById("annPane"), {key: PANE_KEY, scroller: pdfScroller});
 
-// ---- panneau des annotations (colonne façon Zotero) -----------------------
-// Lit PDF_ANNOTS (déjà chargé/persisté) : aucune source de vérité nouvelle.
-// Filtre par couleur, clic pour sauter au passage, corbeille au survol.
+// ---- panneau des annotations ----------------------------------------------
+// Une seule liste, de Zotero au PDF du projet : chaque passage marqué, ses
+// mots et sa page. On y cherche, on la filtre, on l'étend au projet ou à toute
+// la bibliothèque. Lit PDF_ANNOTS (déjà chargé/persisté) : aucune source de
+// vérité nouvelle.
 const annPane = (function(){
   const pane = (document.getElementById("annPane") as HTMLDivElement);
   if (!pane) return { refresh(){}, toggle(){} };
   const list = pane.querySelector<HTMLDivElement>(".list"), cn = pane.querySelector<HTMLSpanElement>(".cn"),
-        where = pane.querySelector<HTMLButtonElement>(".where"), funnel = pane.querySelector<HTMLButtonElement>(".funnel");
+        where = pane.querySelector<HTMLButtonElement>(".where"), funnel = pane.querySelector<HTMLButtonElement>(".funnel"),
+        ask = pane.querySelector<HTMLInputElement>(".ask input"), wipe = pane.querySelector<HTMLButtonElement>(".wipe");
+  const finder = window.AtelierPdfAnnotSearch, {SCOPES} = finder;
   const filter = window.AtelierPdfPaneList.createFilter();
   const thumbs = new Map();   // id d'annotation → dataURL de la vignette
+  const heightOf = (a): number => a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0;
+  const byPlace = (a, b) => +a.page - +b.page || heightOf(a) - heightOf(b);
   function sorted(){
     // un passage de Zotero à cheval sur deux pages n'a qu'une rangée
     const seen = new Set();
     const zotero = ZOTERO_ANNOTS.filter(a => !seen.has(a.id) && seen.add(a.id));
-    return [...PDF_ANNOTS, ...zotero].sort((a, b) =>
-      (+a.page - +b.page) ||
-      ((a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0) - (b.rects?.[0]?.[1] ?? b.pin?.[1] ?? 0)));
+    return [...PDF_ANNOTS, ...zotero].sort(byPlace);
   }
   function jump(a){
     pdfTrail.leave(readingPlace());
@@ -1858,29 +1862,39 @@ const annPane = (function(){
     if (!all.length) return;
     let at = all.findIndex(a => String(a.id) === ACTIVE_ANNOT);
     if (at < 0) {
-      const below = all.findIndex(a => +a.page > here.page || +a.page === here.page && (a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0) >= here.y);
+      const below = all.findIndex(a => +a.page > here.page || +a.page === here.page && heightOf(a) >= here.y);
       at = (below < 0 ? all.length : below) - (by > 0 ? 1 : 0);
     }
     jump(all[(at + by + all.length) % all.length]);
   }
-  // portée : "doc" = l'article ouvert ; "lib" = toute la bibliothèque
-  let scope = localStorage.getItem("pdfv_pane_scope") === "lib" ? "lib" : "doc";
-  let LIB = null;                       // rel → annots (store commun, via /pdfannot-all)
+  // portée : le document ouvert, les PDF du projet, ou toute la bibliothèque
+  let scope = Object.keys(SCOPES).find((key): key is import("../pdf_annot_search").AnnotScope => key === localStorage.getItem("pdfv_pane_scope")) || "doc";
+  let LIB = null, libAsked = 0;         // rel → annots (store commun, via /pdfannot-all)
+  let query = "";                       // ce qu'on cherche ; vide, tout se montre
   const expanded = new Set([rel]);      // sections dépliées (l'ouvert par défaut)
+  const folded = new Set<string>();     // celles qu'on referme pendant une recherche, qui les ouvre toutes
   function loadLib(){
-    fetch("/pdfannot-all").then(r => r.json()).then(j => {
-      LIB = (j && j.annots && typeof j.annots === "object") ? j.annots : {};
-      refresh();
-    }).catch(() => { LIB = {}; refresh(); });
+    const mine = ++libAsked;
+    return fetch("/pdfannot-all").then(r => r.json()).then(j => (j && j.annots && typeof j.annots === "object") ? j.annots : {}).catch(() => LIB || {})
+      .then(next => { if (mine === libAsked) { LIB = next; refresh(); } });
   }
   function maxTs(list){
     let best = 0;
     for (const a of list) { const t = parseInt(a.id, 10); if (t > best) best = t; }
     return best;
   }
-  function gotoAnnot(relX: string, a){
+  async function gotoAnnot(relX: string, a){
     if (!relX || relX === rel) { jump(a); return; }
-    // navigation croisée : même viewer, autre document, hash (nonce) préservé
+    const annot = String(a.id), inApp = window.self !== window.top;
+    // dans l'app, chacun chez soi : un PDF du projet dans son onglet, un article dans la bibliothèque
+    if (inApp && !finder.isShared(relX)) {
+      const {path}: {path?: string} = await fetch("/pdf/review?rel=" + encodeURIComponent(relX)).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+      if (path) __atelierPost({type: "atelier-open-file", path, annot});
+      else annotStatus("Document introuvable : " + relX.split("/").pop());
+      return;
+    }
+    if (inApp && !inZotero) { __atelierPost({type: "atelier-zotero-item", action: "open", ref: relX.split("/")[1], annot}); return; }
+    // d'un article à l'autre : même lecteur, hash (nonce) préservé, et la liste comme on la laisse
     const u = new URL(location.href);
     u.searchParams.set("file", relX);
     if (relX.startsWith("zotero/")) {
@@ -1889,7 +1903,9 @@ const annPane = (function(){
       u.searchParams.delete("path");
     }
     u.searchParams.delete("page"); u.searchParams.delete("quote");
-    u.searchParams.set("annot", String(a.id));
+    u.searchParams.set("annot", annot);
+    u.searchParams.set("pane", scope);
+    if (query) u.searchParams.set("seek", query); else u.searchParams.delete("seek");
     location.href = u.toString();
   }
   /** Ce que le filtre voit d'une annotation : sa teinte (jamais celle d'un
@@ -1908,7 +1924,8 @@ const annPane = (function(){
     const {noteColorName} = window.AtelierAnnotationUI, name = noteColorName(normalizeHighlightColor(a.color || HL_COLORS[0]));
     return Math.max(0, HL_COLORS.findIndex(color => noteColorName(color) === name));
   }
-  const filtered = (list: any[]) => list.filter(a => filter.passes(keysOf(a)));
+  const answers = (a): string[] => query ? finder.answers(a, query) : [];
+  const answered = (a) => !query || answers(a).length > 0;
   /** Le filtre nomme ce qu'on peut choisir : le sens des couleurs, les tampons, le livre de codes. */
   function choices(){
     const tools = window.AtelierPdfTools;
@@ -1920,96 +1937,137 @@ const annPane = (function(){
       ...CODEBOOK.map(code => ({key: "code:" + code.id, kind: "code" as const, label: code.path, icon: () => window.AtelierPdfPaneList.ICONS.tag})),
     ];
   }
-  /** Les annotations de la portée : l'article ouvert, ou toute la bibliothèque. */
-  function inScope(): any[] {
-    if (scope !== "lib") return sorted();
-    return [...Object.entries(LIB || {}).filter(([r]) => r !== rel).flatMap(([, l]) => Array.isArray(l) ? l : []), ...PDF_ANNOTS];
-  }
-  function renderHead(){
-    const all = inScope(), shown = filtered(all).length;
-    where.querySelector("span").textContent = scope === "lib" ? "Toute la bibliothèque" : "Cet article";
-    cn.textContent = scope === "lib" && LIB === null ? "" : window.AtelierPdfPaneList.countText(shown, all.length);
+  type Group = {rel: string; all: any[]; rows: any[]};
+  const documentsIn = (within: typeof scope) => finder.documents<any>(within, LIB, {rel, mine: sorted()});
+  const sum = (counts: number[]) => counts.reduce((total, n) => total + n, 0);
+  /** La portée, document par document : tout ce qu'il porte, et ce qu'on en montre. */
+  const groupsOf = (): Group[] => documentsIn(scope).map(({rel, annots}) => ({rel, all: annots, rows: annots.filter(a => filter.passes(keysOf(a)) && answered(a))}));
+  const waiting = () => scope !== "doc" && LIB === null;
+  function renderHead(groups: Group[]){
+    const shown = sum(groups.map(one => one.rows.length)), all = sum(groups.map(one => one.all.length));
+    where.querySelector("span").textContent = SCOPES[scope].label;
+    cn.textContent = waiting() ? "" : window.AtelierPdfPaneList.countText(shown, all, scope === "doc" ? undefined : groups.filter(one => one.rows.length).length);
+    ask.placeholder = SCOPES[scope].ask;
+    ask.setAttribute("aria-label", SCOPES[scope].ask);
+    wipe.hidden = !ask.value;
     funnel.setAttribute("aria-pressed", String(filter.on()));
-    funnel.disabled = !all.length && !filter.on();
+    funnel.disabled = !all && !filter.on();
   }
+  function setScope(next: typeof scope){
+    scope = next;
+    if (scope !== "doc") void loadLib();
+    anew();
+  }
+  /** Une autre portée, un autre filtre ou d'autres mots : la liste repart du haut. */
+  function anew(){ folded.clear(); room = ROOM; list.scrollTop = 0; refresh(); }
   where.onclick = () => {
-    const to = (next: "doc" | "lib") => () => {
-      scope = next;
-      try { localStorage.setItem("pdfv_pane_scope", scope); } catch(e){}
-      if (scope === "lib" && LIB === null) loadLib();
-      refresh();
-    };
-    AtelierPdfMenu.open(where, [{label: "Cet article", on: scope !== "lib", run: to("doc")}, {label: "Toute la bibliothèque", on: scope === "lib", run: to("lib")}], {label: "Portée"});
+    const rows = () => (Object.keys(SCOPES) as (typeof scope)[]).flatMap(key => {
+      const count = sum(documentsIn(key).map(one => one.annots.length));
+      return key === "project" && !count && scope !== key ? [] : [{label: SCOPES[key].label, note: key !== "doc" && LIB === null ? "" : String(count), on: scope === key,
+        run: () => { try { localStorage.setItem("pdfv_pane_scope", key); } catch(e){} setScope(key); }}];
+    });
+    const menu = AtelierPdfMenu.open(where, rows, {label: "Portée"});
+    if (menu && LIB === null) void loadLib().then(() => menu.redraw());
   };
   funnel.onclick = () => {
     AtelierPdfMenu.open(funnel, () => {
       const counts = new Map<string, number>();
-      for (const a of inScope()) for (const key of new Set(keysOf(a))) counts.set(key, (counts.get(key) || 0) + 1);
-      return filter.rows(choices(), counts, refresh);
+      for (const a of documentsIn(scope).flatMap(one => one.annots).filter(answered)) for (const key of new Set(keysOf(a))) counts.set(key, (counts.get(key) || 0) + 1);
+      return filter.rows(choices(), counts, anew);
     }, {label: "Filtrer", side: "right"});
   };
+  // ---- le champ de recherche ----
+  let seekWait = 0;
+  function seek(){
+    clearTimeout(seekWait); seekWait = 0;
+    if (ask.value.trim() === query) return;
+    query = ask.value.trim();
+    anew();
+  }
+  ask.oninput = () => { wipe.hidden = !ask.value; clearTimeout(seekWait); seekWait = window.setTimeout(seek, 120); };
+  ask.onkeydown = event => {
+    if (!event.metaKey && !event.ctrlKey) event.stopPropagation();   // les lettres ne prennent pas d'outil
+    if (event.key === "Escape") { event.preventDefault(); if (ask.value) { ask.value = ""; seek(); } else ask.blur(); }
+    else if (event.key === "ArrowDown") { event.preventDefault(); seek(); list.querySelector<HTMLElement>(".it,.art")?.focus({preventScroll: true}); }
+    else if (event.key === "Enter") { event.preventDefault(); seek(); list.querySelector<HTMLElement>(".it")?.click(); }
+  };
+  wipe.onclick = () => { ask.value = ""; seek(); ask.focus({preventScroll: true}); };
   function stampOf(a){ return window.AtelierPdfTools ? window.AtelierPdfTools.stampById(a.stamp) : null; }
+  /** La note d'une annotation ; une vieille en portait parfois deux, qui se modifient d'un seul tenant. */
+  const notesOf = (a): string[] => a.kind === "text" ? [] : [...new Set([a[noteField(a)], a.note, a.memo].map(words => String(words || "").trim()).filter(Boolean))];
   /** Une annotation, telle que la montre la liste (pdf_pane_list.ts). Hors de
    *  l'article ouvert, une zone n'a pas de vignette : sa page n'est pas dessinée. */
-  function buildRow(a, relX: string){
-    const here = relX === rel, zotero = a.from === "zotero", agent = !zotero && isAgentAnnot(a), {ICONS} = window.AtelierPdfPaneList;
+  function buildRow(a, relX: string, numbers: ReadonlyMap<string, number>){
+    const here = relX === rel, zotero = a.from === "zotero", id = String(a.id), {ICONS} = window.AtelierPdfPaneList;
+    // dans un PDF du projet, ce que Claude écrit est à l'utilisateur, et un commentaire s'ouvre dans sa rangée
+    const talk = here && !zotero ? window.__pdfComments : undefined, part = talk?.part(a);
+    const agent = !zotero && isAgentAnnot(a) && (here ? !talk : finder.isShared(relX));
     const own = a.kind === "note" || a.kind === "text", writing = isEditing(a, relX), stamp = a.kind === "stamp" ? stampOf(a) : null;
+    const notes = notesOf(a), terms = answers(a), replying = writing && editing.field === "reply", message = writing && editing.message;
     let image = "";
     if (a.kind === "area" && here) {
       image = thumbs.get(a.id) || areaDataUrl(a) || "";
       if (image) thumbs.set(a.id, image);
     }
-    const quote = a.kind === "note" ? a.note || a.text || "\u2026" : a.kind === "area" ? (image ? "" : "Zone") : a.text || (own ? "\u2026" : "");
+    const quote = a.kind === "note" ? notes.join("\n\n") || a.text || "\u2026" : a.kind === "area" ? (image ? "" : "Zone")
+      : a.text || (own ? "\u2026" : notes.length || stamp ? "" : "Passage sans texte");
     const dot = document.createElement("span");
     if (stamp) { dot.className = "pdf-stamp-dot"; dot.style.setProperty("--stamp", stamp.color); dot.innerHTML = window.AtelierPdfTools.stampIcon(stamp.id, 10); }
-    const memo = !own && a.memo && !(writing && editing.field !== "reply");
+    const field = writing ? memoEditor(a, relX) : undefined;
+    // un premier clic ouvre un commentaire, le suivant modifie ses mots
+    const edit = agent || zotero || part && !part.open ? {} : {title: "Modifier la note", edit: () => startEdit(relX, a)};
     const source = [
       ...(agent ? [{text: agentName(a)}] : zotero ? [{text: "Zotero", title: "Fait dans Zotero : il se modifie dans Zotero"}] : []),
-      ...(scope === "lib" ? [{text: pageRef(a)}] : []),
+      ...(scope === "doc" ? [] : [{text: pageRef(a)}]), ...(part?.source || []),
       ...(["codes", "suggested"] as const).flatMap(key => codeIds(a, key).map(id => codeById(id)).filter(Boolean)
         .map(code => ({text: code.name + (key === "codes" ? "" : " (proposé)"), title: code.path + (key === "codes" ? "" : " · proposé par Claude"), cls: "code-tag"}))),
     ];
-    return window.AtelierPdfPaneList.rowOf({
-      id: String(a.id), active: here && String(a.id) === ACTIVE_ANNOT, source,
-      tint: inkOf(a),
-      stamp: stamp ? {dot, label: stamp.label} : undefined, image, own, quote: own && writing ? "" : quote,
-      notes: [...(a.note && a.kind !== "note" ? [{text: a.note}] : []), ...(memo ? [{text: a.memo, ...(agent ? {} : {title: "Modifier la note", edit: () => startEdit(relX, a)})}] : [])],
-      talk: agent && Array.isArray(a.thread) ? a.thread.map(m => ({who: m.by === "user" ? "Toi" : m.author || agentName(a), text: m.text || ""})) : [],
-      field: writing ? memoEditor(a, relX) : undefined,
+    const row = window.AtelierPdfPaneList.rowOf({
+      id, active: here && id === ACTIVE_ANNOT, source, tint: inkOf(a), number: numbers.get(id),
+      done: part?.done && !part.open ? "Réglé · " + notes.join(" ") : undefined,
+      stamp: stamp ? {dot, label: stamp.label} : undefined, image, own, quote: own && writing && !message ? "" : finder.excerpt(quote, own ? [] : terms),
+      notes: own || writing && !replying && !message ? [] : notes.map(text => ({text, ...edit})),
+      talk: part ? part.talk.map(one => ({...one, ...(message === one.id ? {field} : one.mine ? {title: "Modifier la réponse", edit: () => startEdit(relX, a, "talk", one.id)} : {})}))
+        : agent && Array.isArray(a.thread) ? a.thread.map(m => ({who: m.by === "user" ? "Toi" : m.author || agentName(a), text: m.text || ""})) : [],
+      field: message ? undefined : field, tools: writing ? undefined : part?.tools,
       acts: [
         ...(zotero ? [] : [agent && here ? {label: "Répondre à " + agentName(a), icon: ICONS.reply, run: () => startEdit(relX, a, "reply")}
-          : {label: a.kind === "text" ? "Modifier le texte" : a[memoField(a)] ? "Modifier la note" : "Ajouter une note", icon: ICONS.note, run: () => startEdit(relX, a)}]),
-        ...(a.kind === "area" && !here ? [] : [{label: "Joindre au chat", icon: ICONS.chat, run: () => sendAnnot(a, null, relX)}]),
+          : {label: a.kind === "text" ? "Modifier le texte" : notes.length ? "Modifier la note" : "Ajouter une note", icon: ICONS.note, run: () => { if (part) setActiveAnnot(id); startEdit(relX, a); }}]),
+        ...(a.kind === "area" && !here ? [] : [{label: "Joindre au chat", icon: ICONS.chat, run: () => part || talk && a.kind === "comment" ? talk.ask(a) : sendAnnot(a, null, relX)}]),
         ...(a.kind === "area" || a.kind === "stamp" ? [] : [{label: "Copier avec la référence", icon: ICONS.copy, run: () => copyWithCitation(a, relX, () => notify("Copié"))}]),
         ...(zotero ? [] : [{label: "Supprimer", icon: ICONS.trash, danger: true, run: () => removeAnnotIn(relX, a)}]),
       ],
-      open: () => gotoAnnot(relX, a),
+      open: () => { void gotoAnnot(relX, a); },
     });
+    if (terms.length) for (const words of row.querySelectorAll(".q,.memo,.say,.dn")) finder.paint(words, terms);
+    return row;
   }
   // ---- « Note » modifiable sur place ----
-  // Le champ édité est `memo` (la note personnelle de la bulle, jamais envoyée
-  // au chat) ; une note libre (kind "note") EST sa note : on édite `note`.
+  // Une annotation porte une note, celle de sa bulle (`noteField`) ; une zone
+  // de texte, son propre texte ; un commentaire, aussi les messages de son fil.
   // Pendant l'édition, les rafraîchissements venus d'ailleurs (saveAnnots,
   // chargement de la bibliothèque) sont différés : reconstruire la liste
   // détruirait le champ et la saisie en cours.
-  let editing = null;          // {rel, id, field} de la rangée en édition
-  // une zone de texte édite son propre texte (celui qui est sur la page)
-  function memoField(a: { kind: string; }){ return a.kind === "note" ? "note" : a.kind === "text" ? "text" : "memo"; }
+  let editing = null;          // {rel, id, field, message} de la rangée en édition
+  const memoField = (a: {kind: string}) => a.kind === "text" ? "text" : noteField(a);
   function isEditing(a, relX){
     return !!editing && editing.rel === (relX || rel) && String(editing.id) === String(a.id);
   }
-  function startEdit(relX, a, field = memoField(a)){
-    editing = { rel: relX || rel, id: a.id, field };
+  function startEdit(relX, a, field = memoField(a), message?: string){
+    editing = { rel: relX || rel, id: a.id, field, message };
     render();
+    const row = rowOf(a.id);
+    if (row) window.AtelierPdfPaneList.reveal(list, row);
   }
-  function memoEditor(a: {kind:string;[x:string]:string}, relX){
-    const field: string = editing.field;
+  function memoEditor(a, relX: string){
+    const field: string = editing.field, message = editing.message && a.thread?.find(one => String(one.id) === editing.message);
     const ta = document.createElement("textarea");
     ta.className = "memo-edit";
     ta.rows = 1;
-    ta.value = a[field] || "";
-    ta.placeholder = field === "reply" ? "Répondre à " + agentName(a) + "…" : field === "memo" ? "Note (jamais envoyée au chat)" : field === "text" ? "Texte…" : "Note…";
-    ta.setAttribute("aria-label", field === "reply" ? "Réponse" : "Note");
+    ta.value = message ? message.text || "" : field === "reply" ? "" : field === "text" ? a.text || "" : notesOf(a).join("\n\n");
+    ta.placeholder = field === "reply" ? "Répondre à " + agentName(a) + "…" : field === "text" ? "Texte…" : message ? "Réponse…"
+      : relX === rel && window.__pdfComments ? "Écrire un commentaire…" : field === "memo" ? "Note (jamais envoyée au chat)" : "Note…";
+    ta.setAttribute("aria-label", field === "reply" || message ? "Réponse" : "Note");
     const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(160, ta.scrollHeight) + "px"; };
     let done = false;
     const finish = (save: boolean, kept = false) => {
@@ -2017,6 +2075,7 @@ const annPane = (function(){
       done = true;
       editing = null;
       if (save && field === "reply") void answerAgent(a, ta.value.trim());
+      else if (message) { if (save) window.__pdfComments.amend(String(a.id), String(message.id), ta.value); }
       else if (save) commitMemo(relX, a, field, ta.value);
       render();
       if (kept) rowOf(a.id)?.focus({preventScroll: true});
@@ -2058,24 +2117,24 @@ const annPane = (function(){
     try { await attachPdfChatPayload({type: "atelier-add-to-chat", text: agentReplyMessage(a, words), direct: true}); }
     catch { annotStatus("Réponse gardée ici, mais pas envoyée au chat."); }
   }
+  /** Une seule note par annotation : l'autre champ d'une vieille s'y est réuni. */
+  function write(a, field: string, value: string){
+    if (field === "text") { a.text = value; return; }
+    if (value.trim()) a[field] = value; else if (field === "memo") delete a.memo; else a.note = "";
+    delete a[field === "note" ? "memo" : "note"];
+  }
   function commitMemo(relX: string, a, field: string, value: string){
-    const before = a[field] || "";
-    if (field === "memo") {
-      if (value.trim()) a.memo = value; else delete a.memo;
-    } else if (field === "text" && !value.trim()) {
-      return;   // une zone de texte vide se supprime avec la corbeille
-    } else {
-      a[field] = value;
-    }
-    if ((a[field] || "") === before) return;
+    if (field === "text" ? !value.trim() || value === a.text : value.trim() === notesOf(a).join("\n\n")) return;   // une zone de texte vide se supprime avec la corbeille
     if (!relX || relX === rel) {
+      write(a, field, value);
+      if (field !== "text" && value.trim()) window.__pdfComments?.adopt(a);
       saveAnnots();
       document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
       if (window.__readingMode && window.__readingMode.isOn()) drawReadingAnnots();
       return;
     }
     if (!LIB || !Array.isArray(LIB[relX])) return;
-    void commitLibField(relX, a, field, value, before);
+    void commitLibField(relX, a, field, value);
   }
   // Autre article, depuis la portée Bibliothèque : LIB est un instantané
   // chargé une fois. Réécrire LIB[relX] tel quel ramenait en arrière ce que
@@ -2083,10 +2142,10 @@ const annPane = (function(){
   // recréait ce qu'ils avaient retiré (audit du 2026-10-18, problème 7).
   // On relit donc l'article, on n'y change que ce champ, puis on écrit la
   // liste relue (son `known` est à jour).
-  async function commitLibField(relX: string, a, field: string, value: string, before: string){
-    const restore = () => {
-      if (field === "memo" && !before) delete a.memo; else a[field] = before;
-    };
+  async function commitLibField(relX: string, a, field: string, value: string){
+    const {text, note, memo} = a, before = {text, note, memo};
+    const restore = () => { for (const [key, was] of Object.entries(before)) if (was === undefined) delete a[key]; else a[key] = was; };
+    write(a, field, value);
     try {
       const r = await fetch("/pdfannot?rel=" + encodeURIComponent(relX));
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -2099,8 +2158,7 @@ const annPane = (function(){
         refresh();
         return;
       }
-      if (field === "memo") { if (value.trim()) target.memo = value; else delete target.memo; }
-      else target[field] = value;
+      write(target, field, value);
       const w = await fetch("/pdfannot", {method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({rel: relX, annots: fresh, known: fresh.map(x => String(x.id))})});
       if (!w.ok) throw new Error("HTTP " + w.status);
@@ -2130,72 +2188,56 @@ const annPane = (function(){
       });
     refresh();
   }
-  function renderDoc(){
-    const all = sorted();
-    const shown = filtered(all);
-    if (!shown.length) {
-      const e = document.createElement("div");
-      e.className = "empty";
-      e.textContent = filter.on() ? "Rien avec ce filtre." : "Aucune annotation. S\u00e9lectionne du texte et choisis une couleur.";
-      list.appendChild(e);
-      return;
-    }
-    let page = 0;
-    for (const a of shown) {
-      if (+a.page !== page) {
-        page = +a.page;
-        const title = document.createElement("div");
-        title.className = "pg-t"; title.textContent = "Page " + page; title.setAttribute("role", "presentation");
-        list.appendChild(title);
-      }
-      list.appendChild(buildRow(a, rel));
-    }
+  /** Au-delà, une bibliothèque entière dépliée retiendrait la frappe : la suite se demande. */
+  const ROOM = 300;
+  let room = ROOM;
+  const line = (cls: string, text: string, tag = "div") => { const el = document.createElement(tag); el.className = cls; el.textContent = text; return el; };
+  /** Rien à montrer : dire pourquoi. */
+  const nothing = () => waiting() ? "Chargement\u2026" : query ? "Aucun passage avec ces mots." : filter.on() ? "Rien avec ce filtre."
+    : scope === "doc" ? "Aucune annotation. S\u00e9lectionne du texte et choisis une couleur." : scope === "project" ? "Aucune annotation dans ce projet." : "Aucune annotation dans ta biblioth\u00e8que.";
+  function docHead(relX: string, count: number, open: boolean){
+    const head = document.createElement("button"), tick = document.createElement("span"), title = line("ttl", citeRefFor(relX), "span");
+    head.type = "button"; head.className = "art";
+    head.setAttribute("aria-expanded", String(open));
+    tick.className = "tick";
+    tick.innerHTML = '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="'
+      + (open ? "M3.5 6l4.5 4.5L12.5 6" : "M6 3.5l4.5 4.5L6 12.5") + '"/></svg>';
+    title.title = relX;
+    head.append(tick, title, line("cnt", String(count), "span"));
+    head.onclick = () => {
+      // une recherche ouvre tout : ce qu'on y referme n'oublie pas ce qu'on avait déplié
+      const [kept, on] = query ? [folded, !open] : [expanded, open];
+      if (on) kept.delete(relX); else kept.add(relX);
+      refresh();
+    };
+    return head;
   }
-  function renderLib(){
-    if (LIB === null) {
-      const e = document.createElement("div");
-      e.className = "empty"; e.textContent = "Chargement\u2026";
-      list.appendChild(e);
-      return;
-    }
-    const lib = Object.assign({}, LIB);
-    if (rel) lib[rel] = PDF_ANNOTS;   // l'article ouvert : toujours l'état vivant
-    const arts = Object.entries(lib)
-      .map(([r, l]) => ({ rel: r, rows: filtered((Array.isArray(l) ? l : []).slice()
-        .sort((a, b) => (+a.page - +b.page) || 0)) }))
-      .filter(e => e.rows.length)
-      .sort((x, y) => (Number(y.rel === rel) - Number(x.rel === rel)) || (maxTs(y.rows) - maxTs(x.rows)));
-    if (!arts.length) {
-      const e = document.createElement("div");
-      e.className = "empty";
-      e.textContent = filter.on() ? "Rien avec ce filtre." : "Aucune annotation dans la biblioth\u00e8que.";
-      list.appendChild(e);
-      return;
-    }
-    for (const art of arts) {
-      const open = expanded.has(art.rel);
-      const hd2 = document.createElement("button");
-      hd2.className = "art";
-      hd2.setAttribute("aria-expanded", open ? "true" : "false");
-      const tick = document.createElement("span");
-      tick.className = "tick";
-      tick.innerHTML = open
-        ? '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg>'
-        : '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>';
-      const ttl = document.createElement("span");
-      ttl.className = "ttl";
-      ttl.textContent = citeRefFor(art.rel);
-      ttl.title = art.rel;
-      const cnt = document.createElement("span");
-      cnt.className = "cnt";
-      cnt.textContent = String(art.rows.length);
-      hd2.appendChild(tick); hd2.appendChild(ttl); hd2.appendChild(cnt);
-      hd2.onclick = () => {
-        if (expanded.has(art.rel)) expanded.delete(art.rel); else expanded.add(art.rel);
-        refresh();
-      };
-      list.appendChild(hd2);
-      if (open) for (const a of art.rows) list.appendChild(buildRow(a, art.rel));
+  /** Un document va par page ; au-delà, par document, l'ouvert puis le dernier annoté en tête. */
+  function renderRows(groups: Group[]){
+    const found = waiting() ? [] : groups.filter(one => one.rows.length), numbers = noteNumbers(), none = new Map<string, number>();
+    let left = room;
+    if (!found.length) { list.append(line("empty", nothing())); return; }
+    const last = new Map(found.map(one => [one, maxTs(one.rows)]));
+    found.sort((x, y) => Number(y.rel === rel) - Number(x.rel === rel) || last.get(y) - last.get(x));
+    for (const one of found) {
+      const open = scope === "doc" || (query ? !folded.has(one.rel) : expanded.has(one.rel)), rows = open ? one.rel === rel ? one.rows : one.rows.slice().sort(byPlace) : [];
+      if (scope !== "doc") list.append(docHead(one.rel, one.rows.length, open));
+      let page = 0;
+      for (const a of rows) {
+        if (scope !== "doc" && !left--) {
+          const more = line("more", "Afficher la suite", "button") as HTMLButtonElement;
+          more.type = "button"; more.onclick = () => { room += ROOM; refresh(); };
+          list.append(more);
+          return;
+        }
+        if (scope === "doc" && +a.page !== page) {
+          page = +a.page;
+          const title = line("pg-t", "Page " + page);
+          title.setAttribute("role", "presentation");
+          list.append(title);
+        }
+        list.append(buildRow(a, one.rel, one.rel === rel ? numbers : none));
+      }
     }
   }
   function refresh(){
@@ -2602,7 +2644,7 @@ const annPane = (function(){
     view = next === "toc" && tocBox ? "toc" : next === "codes" && codesBox ? "codes" : next === "pages" && sheets ? "pages" : "ann";
     tabs.forEach(t => { const on = t.dataset.v === view; t.classList.toggle("on", on); t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; });
     pane.classList.toggle("toc-on", view === "toc");
-    pane.classList.toggle("tex-notes", Boolean(window.__texNotes || window.__pdfComments) && view === "ann");
+    pane.classList.toggle("tex-notes", Boolean(window.__texNotes) && view === "ann");
     pane.classList.toggle("codes-on", view === "codes");
     pane.classList.toggle("pages-on", view === "pages");
     if (view === "codes") openCodes();
@@ -2640,19 +2682,20 @@ const annPane = (function(){
     if (view === "pages") { sheets.marks(); return; }
     if (view === "codes") { if (!cvTyping()) renderCodes(); return; }
     // onglet PDF d'un studio LaTeX : la colonne commune (notes .tex + PDF)
-    const column = window.__texNotes || window.__pdfComments;
-    pane.classList.toggle("tex-notes", Boolean(column) && view === "ann");
-    pane.classList.toggle("pdf-comments-on", Boolean(window.__pdfComments) && view === "ann");
-    if (column && view === "ann") { column.render(pane, list, cn); return; }
-    renderHead();
-    // la place, et la rangée du clavier, survivent au rendu
-    const top = list.scrollTop, held = list.contains(document.activeElement) ? document.activeElement.closest<HTMLElement>("[data-aid]")?.dataset.aid : null;
-    list.innerHTML = "";
-    if (scope === "lib") renderLib(); else renderDoc();
+    pane.classList.toggle("tex-notes", Boolean(window.__texNotes));
+    if (window.__texNotes) { window.__texNotes.render(pane, list, cn); return; }
+    if (waiting() && !libAsked) void loadLib();
+    const groups = groupsOf();
+    renderHead(groups);
+    // la place, et ce que tient le clavier (une rangée, une réponse commencée), survivent au rendu
+    const top = list.scrollTop, focused = list.contains(document.activeElement) ? document.activeElement as HTMLElement : null, held = focused?.closest<HTMLElement>("[data-aid]")?.dataset.aid;
+    list.replaceChildren();
+    renderRows(groups);
     list.scrollTop = top;
     const row = held && rowOf(held);
-    if (row && !editing) row.focus({preventScroll: true});
+    if (row && !editing) (list.contains(focused) ? focused : row).focus({preventScroll: true});
     rows.settle(row || null);
+    window.__pdfComments?.settle(scope === "doc");
   }
   const rows = window.AtelierPdfPaneList.arrows(list, ".it,.art");
   function rowOf(id: unknown){ return [...list.querySelectorAll<HTMLElement>(".it")].find(row => row.dataset.aid === String(id)); }
@@ -2660,6 +2703,8 @@ const annPane = (function(){
   document.addEventListener("pdf-annot-active", event => {
     if (view !== "ann") return;
     const id = (event as CustomEvent).detail;
+    // un commentaire s'ouvre dans sa rangée, et le précédent se referme
+    if ((window.__pdfComments?.opened() || "") !== (list.querySelector<HTMLElement>(".it.open")?.dataset.aid || "")) refresh();
     for (const row of list.querySelectorAll<HTMLElement>(".it")) {
       const on = row.dataset.aid === id;
       row.classList.toggle("on", on);
@@ -2699,7 +2744,19 @@ const annPane = (function(){
     if (!on) toggle();
     if (next) showView(next);
   }
-  return { refresh, toggle, step, fromHost, consumed(relX: string|number, id: string){
+  /** La liste est à l'écran, et cette annotation y est : elle se met en vue. */
+  function point(id: unknown){
+    const row = pane.style.display === "flex" && view === "ann" && !window.__texNotes && rowOf(id);
+    if (row) window.AtelierPdfPaneList.reveal(list, row);
+    return Boolean(row);
+  }
+  /** Ouvre la liste sur une portée ; `words` : la recherche qu'on y faisait. */
+  function resume(next: string, words = ""){
+    ask.value = query = words;
+    scope = next in SCOPES ? next as typeof scope : "doc";
+    if (pane.style.display === "flex" && view === "ann") setScope(scope); else fromHost("ann");
+  }
+  return { refresh, toggle, step, fromHost, point, resume, consumed(relX: string|number, id: string){
     if(LIB && Array.isArray(LIB[relX])) LIB[relX] = LIB[relX].filter(a => String(a.id) !== id);
     refresh();
   } };
@@ -3394,7 +3451,7 @@ function drawAnnots(pgDiv: Element, n: number){
   for(const a of PDF_ANNOTS){
     const rects = rectsOn(a, n), own = +a.page === +n;
     if(!own && !rects.length) continue;
-    if(a.kind === "comment" && rects.length){
+    if(a.kind === "comment" && rects.length && isNoted(a)){
       const color = notesUI.noteColorName(a.color);
       veils(rects, color, "pdfcomment-line", a);
       if(own) pins.push({a, rect: a.rects[0], color, agent: isAgentAnnot(a), title: a.memo || a.note || "Ajouter une note",
@@ -3413,7 +3470,7 @@ function drawAnnots(pgDiv: Element, n: number){
       el.className = "pdfhl";
       el.dataset.aid = String(a.id);
       // voile et trait, trait dessous, trait au milieu, ou rien : `pdf_marks.css`
-      el.dataset.k = a.kind || "hl";
+      el.dataset.k = a.kind === "comment" ? "hl" : a.kind || "hl";   // un commentaire sans mots n'est qu'un passage
       marks.lay(el, box);
       if(a.kind === "code"){ el.classList.add("pdfcode"); el.classList.toggle("is-suggested", !codeIds(a, "codes").length); }
       else el.classList.add("note-c-" + notesUI.noteColorName(normalizeHighlightColor(a.color)));
@@ -3422,9 +3479,7 @@ function drawAnnots(pgDiv: Element, n: number){
       else if(a.kind === "code") el.title = codeNames(a);
       el.onclick = (e) => {
         e.stopPropagation();
-        if(eraseMark && a.kind !== "comment"){
-          void removeAnnot(a);return;
-        }
+        if(eraseMark){ void removeAnnot(a); return; }
         annotMenu(a,e.clientX,e.clientY);
       };
       pgDiv.appendChild(el);
@@ -3542,21 +3597,26 @@ function pageTextBounds(pgDiv: HTMLElement, n: number){
   }
   return PAGE_TEXT_BOUNDS.get(n) || {min: 0.12, max: 0.88};
 }
-/** Numéro d'une note : l'ordre du document (onglet PDF d'un studio LaTeX :
- *  notes du .tex comprises), sinon l'ordre des pages. */
-function noteNumber(a){
-  const known = window.__noteNumbers && window.__noteNumbers.get(String(a.id));
+/** Une note dit quelque chose. Gardé sans un mot, un commentaire n'est qu'un
+ *  passage marqué ; dans un studio LaTeX il compte quand même (panneau commun). */
+function isNoted(a): boolean {
+  return window.AtelierAnnotationUI.isPdfNote(a) && Boolean(a.kind !== "comment" || a.fresh || a.thread?.length || noteBody(a).trim()
+    || __passageParams.get("tex") || __passageParams.get("texpdf"));
+}
+/** Le numéro de chaque note, sur la page comme dans la liste : l'ordre du
+ *  document (onglet PDF d'un studio LaTeX, notes du .tex comprises), sinon
+ *  celui des pages. */
+function noteNumbers(): ReadonlyMap<string, number> {
+  const known = window.__noteNumbers || window.__pdfComments?.numbers();
   if(known) return known;
-  const notes = PDF_ANNOTS.filter(item => window.AtelierAnnotationUI.isPdfNote(item)).sort((x, y) =>
-    (+x.page - +y.page) || ((x.rects?.[0]?.[1] || 0) - (y.rects?.[0]?.[1] || 0)));
-  const index = notes.indexOf(a);
-  return index >= 0 ? index + 1 : (a.number || 1);
+  const notes = PDF_ANNOTS.filter(isNoted).sort((x, y) => (+x.page - +y.page) || ((x.rects?.[0]?.[1] || 0) - (y.rects?.[0]?.[1] || 0)));
+  return new Map(notes.map((a, index) => [String(a.id), index + 1]));
 }
 function placeNotePins(pgDiv: HTMLElement, n: number, pins, page: ReturnType<typeof AtelierPdfMarks.page>){
   pins = pins.filter(pin => !pin.a.done);  // commentaire résolu : plus de pastille
   if(!pins.length) return;
   const ui = window.AtelierAnnotationUI, marks = window.AtelierPdfMarks, {height, ratio} = page;
-  const edge = pageTextBounds(pgDiv, n);
+  const edge = pageTextBounds(pgDiv, n), numbers = noteNumbers();
   for(const side of ["left", "right"]){
     const group = pins.filter(pin => ui.pinSide(pin.rect) === side)
       .map(pin => ({pin, top: marks.pinTop(pin.rect, page)}))
@@ -3568,7 +3628,7 @@ function placeNotePins(pgDiv: HTMLElement, n: number, pins, page: ReturnType<typ
       button.className = pin.cls + " atelier-note-pin note-c-" + pin.color + (pin.agent ? " is-agent" : "") + (marks.isActive(pin.a.id) ? " is-active" : "");
       button.dataset.aid = String(pin.a.id);
       if(pin.ink){ button.style.setProperty("--note-ink", pin.ink); button.style.setProperty("--note-veil", pin.veil); }
-      button.textContent = String(pin.a.__number || noteNumber(pin.a));
+      button.textContent = String(pin.a.__number || numbers.get(String(pin.a.id)) || pin.a.number || 1);
       button.title = pin.title;
       button.setAttribute("aria-label", "Annotation " + button.textContent + pin.label);
       // centre à 18 px du bord du texte, jamais hors de la feuille
@@ -5738,108 +5798,146 @@ if (window.self !== window.top) {
   if (ANNOTS_LOADED) start(); else setTimeout(start, 1500);
 })();
 
-// ---- copies corrigées : commentaires façon Word (variante A, 2026-11-13) ----
-// PDF du projet (copies de TP) : la colonne Annotations devient la marge de
-// commentaires du panneau Word. Chaque commentaire est signé du nom de
-// l'utilisateur, même quand Claude l'a écrit, et se modifie, se résout ou se
-// supprime pareil. « Copie corrigée » écrit `<nom>_corrigé.pdf` à côté (Rust,
-// atelier-pdf corrige) : commentaires imprimés dans une marge, lisibles dans
-// tous les lecteurs. Les commentaires déjà écrits DANS le PDF (texte caché
-// dans /Contents) deviennent des cartes à l'ouverture et ne se dessinent plus.
+// ---- PDF du projet : la relecture, dans la liste commune -------------------
+// Une copie de TP se relit dans la même liste que ses surlignages. Un
+// commentaire ouvert y a ses outils : répondre, résoudre, vérifier. Il est
+// signé du nom de l'utilisateur, même quand Claude l'a écrit. « Copie
+// corrigée » écrit `<nom>_corrigé.pdf` à côté (Rust, atelier-pdf corrige) :
+// commentaires imprimés dans une marge, lisibles dans tous les lecteurs. Ceux
+// déjà écrits DANS le PDF (texte caché dans /Contents) entrent dans la liste à
+// l'ouverture et ne se dessinent plus.
 (function(){
   if (!rel || rel.startsWith("zotero/") || __passageParams.get("tex") || __passageParams.get("texpdf")) return;
   type Info = {author?: string; corrected?: boolean; copy?: string | null; copyPath?: string; path?: string; library?: boolean};
   const info: Promise<Info | null> = fetch("/pdf/review?rel=" + encodeURIComponent(rel)).then(r => r.ok ? r.json() : null).catch(() => null);
-  let me = "", corrected = false, copyRel: string | null = null, copyPath = "", active: string | null = null, editing: string | null = null;
-  let foot: HTMLDivElement | null = null, footMsg = "", writing = false;
-  const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"})[c]);
-  const svg = (d: string, size = 14) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + "</svg>";
-  const IC = {
-    check: svg('<path d="M20 6 9 17l-5-5"/>'),
-    done: svg('<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>'),
+  let me = "", corrected = false, copyRel: string | null = null, copyPath = "", said = "", writing = false;
+  const pane = document.getElementById("annPane"), list = pane?.querySelector<HTMLElement>(".list");
+  const svg = (d: string) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + "</svg>";
+  const ICONS = {
     chat: svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
     trash: svg('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'),
-    verif: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="m8.5 11 1.8 1.8 3.2-3.4"/>'),
-    send: svg('<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>', 16),
-    bot: svg('<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>', 16),
-    page: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>'),
+    check: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="m8.5 11 1.8 1.8 3.2-3.4"/>'),
+    send: svg('<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>'),
+    bot: svg('<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>'),
   };
-  /** Un commentaire : une annotation qui porte un texte (ou un commentaire
-   *  qu'on est en train d'écrire). Les zones de texte restent sur la page. */
-  const cardable = (a) => a && a.kind !== "code" && a.kind !== "stamp" && a.kind !== "text";
-  const written = (a) => Boolean(noteBody(a).trim()) || (Array.isArray(a.thread) && a.thread.length > 0);
-  const isComment = (a) => cardable(a) && (written(a) || a.kind === "comment" || String(a.id) === editing);
-  const top = (a) => (a.rects && a.rects[0] && a.rects[0][1]) ?? (a.pin && a.pin[1]) ?? 0;
-  /** Ordre et numéros de la copie corrigée : page, puis haut du passage ;
-   *  seuls les commentaires ouverts et écrits sont numérotés. */
-  function rows(){
-    // une note qu'on écrit dans sa boîte n'a pas encore de carte
-    const list = PDF_ANNOTS.filter(a => isComment(a) && !(a.fresh && annotationEditor?.a.id === a.id)).sort((x, y) => (+x.page - +y.page) || (top(x) - top(y)));
-    const numbers = new Map<string, number>();
-    let n = 0;
-    for (const a of list) if (!a.done && written(a)) numbers.set(String(a.id), ++n);
-    window.__noteNumbers = numbers;
-    return {list, numbers, open: n};
-  }
-  const whoOf = (a) => {
-    const name = String(a.author || "").trim();
-    // Claude écrit au nom de l'utilisateur : aucune marque « proposé par »
-    return !name || name === "Toi" || isAgentAnnot(a) || /^claude\b/i.test(name) ? me || "Moi" : name;
-  };
-  const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
-  const atOf = (a) => Number(a.at) || Number(String(a.id).split("-")[0]) || 0;
-  const dateOf = (ms: number) => ms > 1e11 ? new Date(ms).toLocaleDateString("fr-CA", {day: "numeric", month: "short"}).replace(".", "") : "";
-  const color = (a) => window.AtelierAnnotationUI.noteColorName(a.color || HL_COLORS[0]);
-  function head(name: string, ms: number, number?: number, a?: any){
-    const badge = number ? '<span class="pc-n note-c-' + color(a) + '">' + number + "</span>" : "";
-    return '<div class="pc-hd">' + badge + '<span class="av">' + esc(initials(name)) + '</span><span class="nm">' + esc(name.split(/\s+/)[0]) + '</span><span class="dt">' + esc(dateOf(ms)) + "</span></div>";
-  }
-  function editBox(text: string, label: string){
-    return '<textarea class="c-input c-edit" rows="2" aria-label="' + label + '" placeholder="Écrire un commentaire…">' + esc(text) + '</textarea>'
-      + '<div class="ac end"><button type="button" class="btn" data-act="edit-cancel">Annuler</button><button type="button" class="btn strong" data-act="edit-save">Enregistrer</button></div>';
-  }
-  function card(a, number: number | undefined){
-    const id = String(a.id), on = active === id, who = whoOf(a), body = noteBody(a).trim();
-    if (a.done && !on) return '<div class="cc dn" data-id="' + esc(id) + '" role="button" tabindex="0">' + IC.done + "<span>Réglé · " + esc(body) + "</span></div>";
-    let h = "";
-    const quote = String(a.text || "").replace(/\s+/g, " ").trim();
-    if (on && quote) h += '<div class="qt note-c-' + color(a) + '"><i></i><span>« ' + esc(quote.length > 120 ? quote.slice(0, 119) + "…" : quote) + " »</span></div>";
-    h += head(who, atOf(a), number, a);
-    if (on && editing === id) h += editBox(body, "Modifier le commentaire");
-    else if (on) h += '<div class="c-line"><p class="tx mine" data-act="edit" role="button" tabindex="0" aria-label="Modifier le commentaire">' + esc(body) + "</p>"
-      + (a.done ? "" : '<button type="button" class="vf" data-act="check" aria-label="Vérifier dans le chat" title="Vérifier dans le chat">' + IC.verif + "</button>") + "</div>";
-    else h += '<p class="tx">' + esc(body) + "</p>";
-    const thread = Array.isArray(a.thread) ? a.thread : [];
-    if (on) for (const m of thread) {
-      const mid = String(m.id);
-      h += '<div class="rp">' + head(m.by === "reviewer" && m.author ? m.author : (m.by === "user" || isAgentAnnot(m) || !m.author || m.author === "Toi" || /^claude\b/i.test(m.author)) ? me || "Moi" : m.author, Number(m.at) || 0)
-        + (editing === id + "/" + mid ? editBox(String(m.text || ""), "Modifier la réponse")
-          : '<p class="tx mine" data-act="edit" data-mid="' + esc(mid) + '" role="button" tabindex="0" aria-label="Modifier la réponse">' + esc(String(m.text || "").trim()) + "</p>") + "</div>";
-    } else if (thread.length) h += '<div class="meta">' + thread.length + (thread.length > 1 ? " réponses" : " réponse") + "</div>";
-    if (on && !editing) {
-      h += '<div class="c-field"><textarea class="c-input" rows="1" placeholder="Répondre…" aria-label="Répondre"></textarea><span class="in">'
-        + '<button type="button" class="mini up" data-act="reply" aria-label="Envoyer la réponse" title="Envoyer (⌘↵)">' + IC.send + "</button>"
-        + (a.done ? "" : '<button type="button" class="mini" data-act="propose" aria-label="Proposer une réponse" title="Proposer une réponse">' + IC.bot + "</button>") + "</span></div>"
-        + '<div class="ac"><button type="button" class="btn" data-act="resolve">' + (a.done ? "Rouvrir" : IC.check + '<span class="lb">Résoudre</span>') + "</button>"
-        + '<button type="button" class="mini" data-act="ask" aria-label="Joindre au chat" title="Joindre au chat">' + IC.chat + "</button>"
-        + '<button type="button" class="mini no" data-act="delete" aria-label="Supprimer le commentaire" title="Supprimer le commentaire">' + IC.trash + "</button></div>";
-    }
-    return '<div class="cc' + (on ? " on" : "") + '" data-id="' + esc(id) + '"' + (on ? "" : ' role="button" tabindex="0"') + ">" + h + "</div>";
-  }
+  /** Un commentaire : une marque qui porte des mots ou un fil. Les zones de texte restent sur la page. */
+  const written = (a) => a && a.kind !== "code" && a.kind !== "stamp" && a.kind !== "text" && Boolean(noteBody(a).trim() || a.thread?.length);
+  const top = (a): number => a.rects?.[0]?.[1] ?? a.pin?.[1] ?? 0;
   const find = (id: string | null) => PDF_ANNOTS.find(a => String(a.id) === id);
-  // Projecteur (2026-11-16) : un commentaire ouvert reste plein, dans la
-  // colonne comme sur la copie ; les autres cartes, passages et pastilles
-  // reculent. Une règle par id : elle survit aux pages redessinées.
+  /** Ordre et numéros de la copie corrigée : page, puis haut du passage ; seuls
+   *  les commentaires ouverts en ont un, et celui qu'on est en train d'écrire. */
+  function numbers(){
+    const open = PDF_ANNOTS.filter(a => !a.done && (written(a) || a.kind === "comment" && a.fresh)).sort((x, y) => (+x.page - +y.page) || (top(x) - top(y)));
+    return new Map<string, number>(open.map((a, index) => [String(a.id), index + 1]));
+  }
+  const mine = () => me || "Moi";
+  // Claude écrit au nom de l'utilisateur : aucune marque « proposé par »
+  const signed = (author: unknown, agent: boolean) => { const name = String(author || "").trim(); return !name || name === "Toi" || agent || /^claude\b/i.test(name) ? mine() : name; };
+  const dateOf = (ms: number) => ms > 1e11 ? new Date(ms).toLocaleDateString("fr-CA", {day: "numeric", month: "short"}).replace(".", "") : "";
+  /** Le commentaire ouvert : l'annotation choisie, si elle a des mots. */
+  const opened = () => written(find(ACTIVE_ANNOT)) ? ACTIVE_ANNOT : "";
+
+  function part(a){
+    if (!written(a)) return null;
+    const open = opened() === String(a.id), thread: any[] = Array.isArray(a.thread) ? a.thread : [], who = signed(a.author, isAgentAnnot(a));
+    const source = [who === mine() ? "" : who, open ? dateOf(Number(a.at) || Number(String(a.id).split("-")[0]) || 0) : "",
+      open && a.done ? "Réglé" : "", !open && thread.length ? thread.length + (thread.length > 1 ? " réponses" : " réponse") : ""];
+    return {
+      done: Boolean(a.done), open, source: source.filter(Boolean).map(text => ({text})),
+      talk: open ? thread.map(m => ({id: String(m.id), text: String(m.text || "").trim(), mine: m.by !== "reviewer",
+        who: m.by === "reviewer" && m.author ? String(m.author) : signed(m.author, m.by === "user" || isAgentAnnot(m))})) : [],
+      tools: open ? toolsOf(a) : undefined,
+    };
+  }
+  // ---- les outils du commentaire ouvert ----
+  /** Gardés par commentaire : la liste se refait sans perdre une réponse commencée. */
+  const benches = new Map<string, {box: HTMLElement; paint(done: boolean): void}>();
+  function tool(act: string, label: string, icon: string, run: () => void){
+    const button = document.createElement("button");
+    button.type = "button"; button.dataset.act = act; button.className = icon ? "mini" : "btn";
+    if (icon) { button.innerHTML = icon; button.title = label; button.setAttribute("aria-label", label); } else button.textContent = label;
+    button.onclick = run;
+    return button;
+  }
+  function toolsOf(a){
+    const id = String(a.id), known = benches.get(id);
+    if (known) { known.paint(Boolean(a.done)); return known.box; }
+    const box = document.createElement("div"), field = document.createElement("div"), acts = document.createElement("div"), gap = document.createElement("span"), words = document.createElement("textarea");
+    box.className = "pc-tools"; field.className = "pc-reply"; acts.className = "pc-acts"; gap.className = "gap";
+    words.rows = 1; words.placeholder = "Répondre…"; words.setAttribute("aria-label", "Répondre");
+    // la fiche est relue à chaque geste : la liste des annotations a pu être rechargée
+    const act = (run: (a) => void) => () => { const now = find(id); if (now) run(now); };
+    const fit = () => { words.style.height = "auto"; words.style.height = Math.min(120, words.scrollHeight) + "px"; send.disabled = !words.value.trim(); };
+    const clear = () => { words.value = ""; fit(); };
+    const send = tool("reply", "Envoyer la réponse", ICONS.send, act(now => {
+      const text = words.value.trim();
+      if (!text) return;
+      now.thread = [...(Array.isArray(now.thread) ? now.thread : []), {id: "m" + Date.now(), by: "user", author: mine(), text, at: Date.now()}];
+      clear();
+      commit(false);   // une réponse ne se reprend pas : le store garde les messages d'un fil
+    }));
+    const propose = tool("propose", "Proposer une réponse", ICONS.bot, act(now => {
+      const hint = words.value.trim();
+      void toChat(saying(now) + "\n\nPropose-moi une réponse à ce commentaire, dans mon ton, en une ou deux phrases" + (hint ? " (consigne : " + hint + ")" : "") + ". Ne touche pas au PDF.", true)
+        .then(ok => { if (ok) { clear(); notify("Demandé au chat"); } });
+    }));
+    const resolve = tool("resolve", "", "", act(now => { now.done = !now.done; if (now.done) setActiveAnnot(null); commit(); }));
+    const check = tool("check", "Vérifier dans le chat", ICONS.check, act(now => {
+      const replies = (now.thread || []).map(m => "\n  ↳ " + (m.author || me) + " : " + m.text).join("");
+      void toChat(saying(now) + replies + "\n\nVérifie mon commentaire contre le PDF (lis la page " + now.page + ") : chiffres, unités, renvois et ce qu'il dit du travail. "
+        + "Réponds-moi en une ou deux phrases : juste, ou ce qui cloche, avec la formulation corrigée. Ne touche pas au PDF.", true)
+        .then(ok => { if (ok) notify("Envoyé au chat pour vérification"); });
+    }));
+    const drop = tool("delete", "Supprimer le commentaire", ICONS.trash, act(now => { void removeAnnot(now).then(ok => { if (ok && ACTIVE_ANNOT === id) setActiveAnnot(null); annPane.refresh(); }); }));
+    drop.classList.add("no");
+    words.oninput = fit;
+    words.onkeydown = event => {
+      event.stopPropagation();
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send.click(); }
+      else if (event.key === "Escape") { event.preventDefault(); words.closest<HTMLElement>(".it")?.focus({preventScroll: true}); }
+    };
+    field.append(words, propose, send);
+    acts.append(resolve, gap, check, tool("ask", "Joindre au chat", ICONS.chat, act(ask)), drop);
+    box.append(field, acts);
+    const paint = (done: boolean) => { resolve.textContent = done ? "Rouvrir" : "Résoudre"; propose.hidden = check.hidden = done; send.disabled = !words.value.trim(); };
+    paint(Boolean(a.done));
+    benches.set(id, {box, paint});
+    return box;
+  }
+  function commit(undoable = true){
+    void saveAnnots(undoable);
+    redrawAllAnnots();
+  }
+  /** Ce qui s'écrit ici est de l'utilisateur : plus de trace de l'agent. */
+  function adopt(a){ delete a.origin; if (isAgentAnnot(a)) delete a.by; if (me) a.author = me; }
+  /** Un message du fil, réécrit sur place. */
+  function amend(id: string, message: string, text: string){
+    const now = find(id)?.thread?.find(m => String(m.id) === message), words = text.trim();
+    if (!now || !words || words === now.text) return;
+    now.text = words; now.by = "user"; if (me) now.author = me;
+    commit();
+  }
+  // ---- le chat ----
+  function toChat(text: string, direct: boolean){
+    return attachPdfChatPayload({type: "atelier-add-to-chat", text, ...(direct ? {direct: true} : {})})
+      .then(() => true).catch((error: Error) => { notify(error?.message || "Le chat n'est pas joignable.", "error"); return false; });
+  }
+  const where = (a) => rel + " (p. " + a.page + ")";
+  const passage = (a) => a.text ? " sur « " + String(a.text).replace(/\s+/g, " ").trim() + " »" : "";
+  const saying = (a) => where(a) + " — mon commentaire" + passage(a) + " : " + noteBody(a).trim();
+  /** Joint sans partir : par le message du lecteur, l'app retirerait le commentaire du PDF. */
+  function ask(a){ void toChat(where(a) + passage(a) + (noteBody(a).trim() ? "\nCommentaire : " + noteBody(a).trim() : ""), false); }
+  // ---- le projecteur (2026-11-16) ----
+  // Un commentaire ouvert reste plein, dans la liste comme sur la copie ; le
+  // reste recule. Une règle par id : elle survit aux pages redessinées.
   const spotCss = document.createElement("style");
   spotCss.id = "pcSpot";
   document.head.appendChild(spotCss);
   let spotRule = "";
   function spot(){
-    const pane = document.getElementById("annPane");
-    const shown = pane?.style.display === "flex" && pane.classList.contains("pdf-comments-on")
-      && !["toc-on", "codes-on", "pages-on"].some(other => pane.classList.contains(other));
-    const id = shown && active && find(active) ? active : "";
-    pane?.querySelector(".pc-list")?.classList.toggle("spot", Boolean(id));
+    const shown = pane.style.display === "flex" && !["toc-on", "codes-on", "pages-on"].some(other => pane.classList.contains(other));
+    const id = shown && list.querySelector(".it.open") ? opened() : "";
+    list.classList.toggle("spot", Boolean(id));
     const q = '"' + id.replace(/["\\]/g, "\\$&") + '"';
     const rule = id ? ".pg :is(.pdfhl,.pdfcomment-line,.atelier-note-pin,.pdfarea,.pdfnote):not([data-aid=" + q + "]){opacity:.4}"
       + ".pg .atelier-note-pin:not([data-aid=" + q + "]):hover{opacity:1}"
@@ -5847,219 +5945,80 @@ if (window.self !== window.top) {
       + "box-shadow:0 0 0 3px rgba(var(--note-veil,var(--pin-text)),.45),0 1px 4px rgba(0,0,0,.24)}" : "";
     if (rule !== spotRule) spotCss.textContent = spotRule = rule;
   }
-  /** Échap, ou un clic dans le vide de la copie ou de la colonne : plus de commentaire ouvert. */
-  function release(){
-    if (!active || editing) return;
-    active = null;
-    annPane.refresh();
-    spot();
-  }
-  function redraw(){
-    document.querySelectorAll<HTMLElement>(".pg").forEach(pg => drawAnnots(pg, +pg.dataset.page));
-    if (window.__readingMode?.isOn()) drawReadingAnnots();
-  }
-  function commit(undoable = true){ void saveAnnots(undoable); redraw(); }
-  /** Ce qui s'écrit ici est de l'utilisateur : plus de trace de l'agent. */
-  function adopt(a){ delete a.origin; if (isAgentAnnot(a)) delete a.by; if (me) a.author = me; }
-  function goTo(a){
-    if (window.__readingMode?.isOn()) window.__readingMode.leave();
-    const pg = document.querySelector<HTMLElement>('.pg[data-page="' + a.page + '"]');
-    if (!pg) return;
-    const sc = document.scrollingElement || document.documentElement;
-    sc.scrollTo({top: pg.offsetTop + top(a) * pg.offsetHeight - 90, behavior: pdfScrollBehavior()});
-    flashAnnotation(pg, a.id);
-  }
-  function focusCard(){
-    requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLElement>('#annPane .pc-list .cc.on');
-      el?.scrollIntoView({block: "nearest"});
-      const box = el?.querySelector<HTMLTextAreaElement>("textarea.c-edit");
-      if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
-    });
-  }
-  function show(id: string, edit = false){
-    active = id; editing = edit ? id : null;
-    if (document.getElementById("annPane")?.style.display !== "flex") annPane.fromHost?.("ann");
-    else annPane.refresh();
-    focusCard();
-  }
-  async function cancelEdit(){
-    const a = find(active);
-    editing = null;
-    // commentaire tout neuf laissé vide : il disparaît, surlignage compris
-    if (a && a.kind === "comment" && !written(a)) { await removeAnnot(a); active = null; }
-    annPane.refresh();
-  }
-  function saveEdit(box: HTMLTextAreaElement){
-    const a = find(active), text = box.value.trim(), key = editing || "";
-    if (!a) return;
-    const slash = key.indexOf("/");
-    if (slash >= 0) {
-      const m = (a.thread || []).find(x => String(x.id) === key.slice(slash + 1));
-      if (m && text) { m.text = text; m.by = "user"; if (me) m.author = me; }
-    } else {
-      if (!text) { void cancelEdit(); return; }
-      a[noteField(a)] = text;
-      delete a.fresh;
-      adopt(a);
-    }
-    editing = null;
-    commit();
-  }
-  function reply(a, box: HTMLTextAreaElement){
-    const text = box.value.trim();
-    if (!text) return;
-    a.thread = [...(Array.isArray(a.thread) ? a.thread : []), {id: "m" + Date.now(), by: "user", author: me || "Moi", text, at: Date.now()}];
-    commit(false);   // une réponse ne se reprend pas : le store garde les messages d'un fil
-  }
-  function where(a){ return rel + " (p. " + a.page + ")"; }
-  function passage(a){ return a.text ? " sur « " + String(a.text).replace(/\s+/g, " ").trim() + " »" : ""; }
-  function toChat(text: string, direct: boolean){
-    return attachPdfChatPayload({type: "atelier-add-to-chat", text, ...(direct ? {direct: true} : {})})
-      .then(() => true).catch((error: Error) => { notify(error?.message || "Le chat n'est pas joignable.", "error"); return false; });
-  }
-  function check(a){
-    const replies = (a.thread || []).map(m => "\n  ↳ " + (m.author || me) + " : " + m.text).join("");
-    void toChat(where(a) + " — mon commentaire" + passage(a) + " : " + noteBody(a).trim() + replies + "\n\n"
-      + "Vérifie mon commentaire contre le PDF (lis la page " + a.page + ") : chiffres, unités, renvois et ce qu'il dit du travail. "
-      + "Réponds-moi en une ou deux phrases : juste, ou ce qui cloche, avec la formulation corrigée. Ne touche pas au PDF.", true)
-      .then(ok => { if (ok) notify("Envoyé au chat pour vérification"); });
-  }
-  function propose(a, box: HTMLTextAreaElement){
-    const hint = box.value.trim();
-    void toChat(where(a) + " — mon commentaire" + passage(a) + " : " + noteBody(a).trim() + "\n\n"
-      + "Propose-moi une réponse à ce commentaire, dans mon ton, en une ou deux phrases" + (hint ? " (consigne : " + hint + ")" : "") + ". Ne touche pas au PDF.", true)
-      .then(ok => { if (ok) { box.value = ""; notify("Demandé au chat"); } });
+  // ---- la copie corrigée, en une ligne au pied de la liste ----
+  const foot = document.createElement("div"), status = document.createElement("span");
+  foot.className = "pc-foot"; foot.hidden = true;
+  status.className = "pc-msg"; status.setAttribute("role", "status");
+  const openCopy = tool("open-copy", "Ouvrir", "", () => { if (copyPath) __atelierPost({type: "atelier-open-file", path: copyPath}); });
+  const copy = tool("copy", "Copie corrigée", "", () => void writeCopy());
+  copy.title = "Écrit à côté une copie avec les commentaires dans la marge, lisible dans tous les lecteurs. L’original ne change pas.";
+  foot.append(status, openCopy, copy);
+  function paintFoot(inDoc = true){
+    const open = numbers().size;
+    foot.hidden = !inDoc || !corrected && !open;
+    status.classList.toggle("pc-note", corrected);
+    status.textContent = corrected ? "Copie corrigée, commentaires en marge" : writing ? "Écriture…" : said || open + (open > 1 ? " commentaires ouverts" : " commentaire ouvert");
+    openCopy.hidden = corrected || writing || !copyRel || !copyPath;
+    copy.hidden = corrected; copy.disabled = writing;
   }
   async function writeCopy(){
     if (writing) return;
-    writing = true; footMsg = "Écriture de la copie corrigée…"; paintFoot();
+    writing = true; paintFoot();
     try {
       const r = await fetch("/pdf/corrected", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({rel})});
-      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "copie corrigée impossible");
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.error || "copie corrigée impossible");
-      copyRel = j.rel; copyPath = j.path || copyPath;
-      footMsg = "Copie corrigée écrite : " + j.name;
-    } catch (error) { footMsg = (error as Error).message; }
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j?.ok) throw new Error(j?.error || "Copie corrigée impossible");
+      copyRel = j.rel; copyPath = j.path || copyPath; said = j.name + " écrite";
+    } catch (error) { notify((error as Error).message, "error"); }
     writing = false; paintFoot();
   }
-  function paintFoot(){
-    if (!foot) return;
-    const open = copyPath && copyRel ? ' <button type="button" class="pc-open" data-act="open-copy">Ouvrir</button>' : "";
-    foot.innerHTML = corrected
-      ? '<div class="pc-note">' + IC.page + "<span>Copie corrigée : ses commentaires sont imprimés dans la marge.</span></div>"
-      : '<button type="button" class="btn strong pc-copy" data-act="copy"' + (writing ? " disabled" : "") + ">" + IC.page + "<span>Copie corrigée</span></button>"
-        + '<div class="pc-msg" role="status">' + esc(footMsg || (copyRel ? "Une copie corrigée existe déjà ; la réécrire la remplace." : "Écrit une copie à côté, lisible dans tous les lecteurs. L’original ne change pas.")) + open + "</div>";
-  }
-  function onClick(e: MouseEvent){
-    const target = e.target as Element;
-    const act = target.closest<HTMLElement>("[data-act]")?.dataset.act;
-    const el = target.closest<HTMLElement>(".cc[data-id]");
-    const a = el ? find(el.dataset.id || null) : null;
-    if (act === "copy") { void writeCopy(); return; }
-    if (act === "open-copy") { if (copyPath) __atelierPost({type: "atelier-open-file", path: copyPath}); return; }
-    if (!a) return;
-    if (active !== String(a.id)) { active = String(a.id); editing = null; annPane.refresh(); goTo(a); return; }
-    const field = el.querySelector<HTMLTextAreaElement>(".c-field textarea");
-    switch (act) {
-      case "edit": {
-        const mid = target.closest<HTMLElement>("[data-mid]")?.dataset.mid;
-        editing = mid ? String(a.id) + "/" + mid : String(a.id);
-        annPane.refresh(); focusCard(); break;
-      }
-      case "edit-cancel": void cancelEdit(); break;
-      case "edit-save": { const box = el.querySelector<HTMLTextAreaElement>("textarea.c-edit"); if (box) saveEdit(box); break; }
-      case "check": check(a); break;
-      case "reply": if (field) reply(a, field); break;
-      case "propose": if (field) propose(a, field); break;
-      case "resolve": a.done = !a.done; if (a.done) active = null; commit(); break;
-      case "ask": void toChat(where(a) + passage(a) + "\nCommentaire : " + noteBody(a).trim(), false); break;
-      case "delete": void removeAnnot(a).then(ok => { if (ok) active = null; annPane.refresh(); }); break;
-      default: if (!target.closest("textarea,button")) goTo(a);
-    }
-  }
-  function onKey(e: KeyboardEvent){
-    const target = e.target as HTMLElement;
-    if (target.matches("textarea.c-edit")) {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); void cancelEdit(); }
-      else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(target as HTMLTextAreaElement); }
-      return;
-    }
-    if (target.matches(".c-field textarea")) {
-      const a = find(active);
-      if (a && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); reply(a, target as HTMLTextAreaElement); }
-      return;
-    }
-    if ((e.key === "Enter" || e.key === " ") && target.matches(".cc[data-id], [data-act=edit]")) { e.preventDefault(); target.click(); }
-  }
-  let wired = false;
   function install(){
+    pane.appendChild(foot);
     window.__pdfComments = {
-      render(pane, list, count){
-        pane.classList.add("pdf-comments");
-        list.classList.add("pc-list");
-        const {list: all, numbers, open} = rows();
-        count.textContent = open ? open + (open > 1 ? " commentaires ouverts" : " commentaire ouvert") : "";
-        if (active && !find(active)) active = null;
-        list.innerHTML = all.map(a => card(a, numbers.get(String(a.id)))).join("")
-          || '<div class="tp-empty">Sélectionne un passage, puis Commentaire. Tes commentaires et ceux de Claude, signés de ton nom, s’ajoutent ici.</div>';
-        spot();
-        if (!wired) {
-          wired = true;
-          list.addEventListener("click", onClick);
-          list.addEventListener("keydown", onKey);
-          foot = document.createElement("div");
-          foot.className = "pc-foot";
-          foot.addEventListener("click", onClick);
-          pane.appendChild(foot);
-          paintFoot();
-          // colonne fermée, ou onglet Codes / Plan : la copie revient entière
-          new MutationObserver(spot).observe(pane, {attributes: true, attributeFilter: ["style", "class"]});
-          list.addEventListener("click", e => { if (e.target === list) release(); });
-          document.addEventListener("keydown", e => {
-            if (e.key !== "Escape" || e.defaultPrevented || !active) return;
-            if ((e.target as Element).closest?.("textarea,input,[contenteditable],.menu,#annotPop,#selPill")) return;
-            // un appui ferme une chose : la fenêtre d'annotation ou la pilule d'abord
-            const open = (sel: string) => { const el = document.getElementById(sel); return Boolean(el && el.style.display && el.style.display !== "none"); };
-            if (open("annotPop") || open("selPill")) return;
-            release();
-          });
-          document.addEventListener("click", e => {
-            const t = e.target as Element;
-            if (!active || !t.closest?.(".pg") || t.closest("[data-aid], button, a, input, textarea, .pdftext")) return;
-            if (String(window.getSelection() || "").trim()) return;
-            release();
-          });
-        }
-      },
+      numbers, part, opened, ask, amend, adopt,
+      settle(inDoc){ paintFoot(inDoc); spot(); },
       open(a){
-        // Écrire se fait dans la boîte, près du passage, comme partout. La
-        // colonne prend la relecture : elle est ouverte, ou il y a un fil.
-        if (!isComment(a) || !written(a)) return false;
-        const pane = document.getElementById("annPane");
-        const shown = pane?.style.display === "flex" && pane.classList.contains("pdf-comments-on");
-        if (!shown && !a.thread?.length && !isAgentAnnot(a)) return false;
-        show(String(a.id));
+        // Écrire se fait dans la boîte, près du passage, comme partout. La liste
+        // prend la relecture : elle est à l'écran, ou il y a un fil.
+        if (!written(a)) return false;
+        if (!annPane.point(a.id)) {
+          if (!a.thread?.length && !isAgentAnnot(a)) return false;
+          annPane.resume("doc");
+          if (!annPane.point(a.id)) return false;   // le filtre le cache
+        }
+        closeCard();
+        setActiveAnnot(a.id);
         return true;
       },
-      adopt,
     };
-    annPane.refresh();
+    // volet fermé, ou autre onglet : la copie revient entière
+    new MutationObserver(spot).observe(pane, {attributes: true, attributeFilter: ["style", "class"]});
+    // un clic dans le vide de la liste, ou Échap : plus de commentaire ouvert
+    list.addEventListener("click", event => { if (event.target === list && opened()) setActiveAnnot(null); });
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.defaultPrevented || !opened() || !list.classList.contains("spot")) return;
+      if ((event.target as Element).closest?.("textarea,input,[contenteditable],.menu,#annotPop,#selPill")) return;
+      // un appui ferme une chose : la fenêtre d'annotation ou la pilule d'abord
+      const up = (id: string) => { const el = document.getElementById(id); return Boolean(el && el.style.display && el.style.display !== "none"); };
+      if (up("annotPop") || up("selPill")) return;
+      event.preventDefault();
+      setActiveAnnot(null);
+    });
+    redrawAllAnnots();   // numéros et rangées changent avec la relecture
     void (async () => {
       for (let i = 0; i < 100 && !ANNOTS_LOADED; i++) await new Promise(r => setTimeout(r, 100));
       reveal();
     })();
   }
-  /** Commentaires présents : la colonne s'ouvre d'elle-même, une fois. */
+  /** Des commentaires à relire : la liste s'ouvre d'elle-même, une fois, sur ce document. */
   let revealed = false;
   function reveal(){
-    if (revealed || !window.__pdfComments || !rows().list.length) return;
+    if (revealed || !window.__pdfComments || !PDF_ANNOTS.some(written)) return;
     revealed = true;
-    if (document.getElementById("annPane")?.style.display !== "flex") annPane.fromHost?.("ann");
+    if (pane.style.display !== "flex") annPane.resume("doc");
   }
   void info.then(j => {
-    if (!j || j.library) return;
+    if (!j || j.library || !list) return;
     me = j.author || ""; corrected = Boolean(j.corrected); copyRel = j.copy || null; copyPath = j.copyPath || "";
     install();
   });
@@ -6134,7 +6093,7 @@ if (window.self !== window.top) {
       }
     }
     if (!fresh.length) return;
-    // les cartes s'ajoutent une fois les annotations du store chargées
+    // ils s’ajoutent une fois les annotations du store chargées
     void (async () => {
       for (let i = 0; i < 100 && !ANNOTS_LOADED; i++) await new Promise(r => setTimeout(r, 100));
       if (!ANNOTS_LOADED) return;
@@ -6145,10 +6104,13 @@ if (window.self !== window.top) {
       reveal();
       await fetch("/pdfannot", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({rel: seenKey, annots: [...seen].map(id => ({id}))})}).catch(() => null);
-      notify(fresh.length + (fresh.length > 1 ? " commentaires du PDF repris" : " commentaire du PDF repris") + " dans la colonne");
+      notify(fresh.length + (fresh.length > 1 ? " commentaires du PDF repris" : " commentaire du PDF repris") + " dans la liste");
     })();
   };
 })();
+
+// venu d'un autre document par la liste : elle se rouvre comme on l'avait laissée
+if (__passageParams.get("pane")) annPane.resume?.(__passageParams.get("pane"), __passageParams.get("seek") || "");
 
 /** Types shared by classic scripts and browser integration tests; erased at build. */
 export type PageGlobals = {

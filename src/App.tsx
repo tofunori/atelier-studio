@@ -2825,7 +2825,7 @@ export default function App() {
         (e.source as Window).postMessage(message, e.origin);
       }
       if (data.type === "atelier-open-file") {
-        openFileTabRef.current(data.path, data.line ? `${data.line}${data.ch ? `:${data.ch}` : ""}` : null);
+        openFileTabRef.current(data.path, data.line ? `${data.line}${data.ch ? `:${data.ch}` : ""}` : null, data.annot ? { annot: data.annot } : {});
       }
       if (data.type === "atelier-open-thread") {
         window.dispatchEvent(new CustomEvent("open-thread", { detail: { threadId: data.threadId } }));
@@ -3009,7 +3009,7 @@ export default function App() {
 
   // `source` : une page HTML s'ouvre RENDUE ; seul « Voir le code source »
   // (menu de l'onglet) demande l'éditeur de code.
-  type OpenFileTabOptions = { diff?: boolean; baseSha?: string | null; page?: number | null; source?: boolean; raw?: boolean };
+  type OpenFileTabOptions = { diff?: boolean; baseSha?: string | null; page?: number | null; annot?: string; source?: boolean; raw?: boolean };
 
   function openFileTab(rel: string, line?: string | null, options: OpenFileTabOptions = {}) {
     const associated = activeProject && resolveAssociatedFile(activeProject, settingsRef.current.projectFolders?.[activeProject], rel);
@@ -3082,6 +3082,7 @@ export default function App() {
       ? Number(options.page)
       : null;
     const pageQ = page ? `&page=${page}` : "";
+    const annotQ = options.annot ? `&annot=${encodeURIComponent(options.annot)}` : "";
     const diffQ = options.diff ? "&diff=1" : "";
     const baseSha = options.baseSha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(options.baseSha)
       ? options.baseSha
@@ -3113,7 +3114,7 @@ export default function App() {
           ? `${origin}/.fig_thumbs/md_studio.html?path=${encodeURIComponent(outside)}`
           : `${origin}/.fig_thumbs/${ext === "md" || ext === "ipynb" ? "code_editor" : "latex_studio"}.html?path=${encodeURIComponent(outside)}${lineQ}${diffQ}${baseQ}`;
     } else if (ext === "pdf") {
-      url = `${origin}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(rel)}${pageQ}`;
+      url = `${origin}/.fig_thumbs/pdf_viewer.html?file=${encodeURIComponent(rel)}${pageQ}${annotQ}`;
     } else if (ext === "svg") {
       url = `${origin}/.fig_thumbs/svg_viewer.html?file=${encodeURIComponent(rel)}`;
     } else if (ext === "docx") {
@@ -3163,8 +3164,8 @@ export default function App() {
     // l'onglet vit dans la surface Atelier : la rendre visible ET y amener le
     // fichier — pas la galerie (voir revealAtelierTab).
     revealAtelierTab(focusId);
-    if (line && existingTab?.url === url) {
-      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: focusId, line } }));
+    if ((line || annotQ) && existingTab?.url === url) {
+      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: annotQ ? { tabId: focusId, annot: options.annot } : { tabId: focusId, line } }));
     }
   }
   const [pendingOpen, setPendingOpen] = useState<{
@@ -3194,6 +3195,7 @@ export default function App() {
       if (ext === "pdf" && Number.isInteger(options.page) && Number(options.page) >= 1 && Number(options.page) <= 100_000) {
         target += `&page=${Number(options.page)}`;
       }
+      if (ext === "pdf" && options.annot) target += `&annot=${encodeURIComponent(options.annot)}`;
     }
     else if (ext === "docx") target = `${origin}/.fig_thumbs/docx_studio.html?path=${encodeURIComponent(path)}${line ? `&line=${encodeURIComponent(line)}` : ""}`;
     else if (ext === "ipynb" && !options.source && !line) target = `${origin}/.fig_thumbs/ipynb_studio.html?path=${encodeURIComponent(path)}${options.diff ? "&diff=1" : ""}`;

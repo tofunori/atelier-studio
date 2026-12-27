@@ -183,8 +183,8 @@ test('la première page se peint sans attendre la lecture des commentaires des a
   // du papier blanc là où le fichier porte son surlignage, au-dessus des lettres
   await expect.poll(() => colour(page, 345 / 595, (842 - 719) / 842)).toEqual([255, 255, 255]);
   await page.evaluate(() => window.__release());
-  await expect(page.locator('#annPane .pc-list .cc')).toHaveCount(1, {timeout: 15_000});
-  // au-delà des pages reprises en cartes, le surlignage du fichier reste dessiné
+  await expect(page.locator('#annPane .list .it')).toHaveCount(1, {timeout: 15_000});
+  // au-delà des pages reprises dans la liste, le surlignage du fichier reste dessiné
   await page.evaluate(() => document.querySelector('.pg[data-page="121"]').scrollIntoView());
   await expect.poll(async () => (await colour(page, 345 / 595, (842 - 719) / 842, 121))?.[2]).toBeLessThan(200);
 });

@@ -194,7 +194,7 @@ test('onglet Codes du panneau : arbre, vue d’un code, propositions, suppressio
   // l'onglet Annotations filtre par code (portée Bibliothèque)
   await pane.locator('.tab[data-v="ann"]').click();
   await pane.locator('.where').click();
-  await reader.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await reader.getByRole('menuitemcheckbox', {name: 'Toute ma bibliothèque'}).click();
   await pane.locator('.funnel').click();
   await reader.locator('.pdf-menu .mi', {hasText: 'Terrain'}).click();
   await page.keyboard.press('Escape');

@@ -15,13 +15,22 @@ vi.mock("./documents", () => ({ citeInto: mocks.citeInto, targets: mocks.targets
 
 import { answerReference } from "./fromPage";
 
-const say = (action: "open" | "cite" | "reveal", ref: string) => answerReference({ type: "atelier-zotero-item", nonce: "n", action, ref }, "http://127.0.0.1:1", null);
+const say = (action: "open" | "cite" | "reveal", ref: string, annot?: string) => answerReference({ type: "atelier-zotero-item", nonce: "n", action, ref, annot }, "http://127.0.0.1:1", null);
 afterEach(() => { vi.clearAllMocks(); mocks.items = []; mocks.targets.mockReturnValue([]); });
 
 describe("la fiche d'une référence", () => {
   it("ouvre l'article dans la Bibliothèque", async () => {
     await say("open", "555/HL2WD76H");
     expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "zotero", key: "HL2WD76H" }));
+  });
+
+  it("ouvre un passage annoté dans l'article dont on ne sait que la clé du PDF", async () => {
+    mocks.items = [{ key: "HL2WD76H", library: 1, pdf: { key: "PDFA1234", file: "a.pdf" } }];
+    await say("open", "PDFA1234", "1766840000000-3");
+    expect(mocks.open).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "zotero", key: "HL2WD76H", annot: "1766840000000-3" }));
+    // pas encore dans la liste : la Bibliothèque la cherchera elle-même
+    await say("open", "PDFB1234", "1766840000000-3");
+    expect(mocks.open).toHaveBeenLastCalledWith(expect.objectContaining({ key: "PDFB1234", annot: "1766840000000-3" }));
   });
 
   it("cite dans le document ouvert, sinon dans le chat, et la bonne bibliothèque", async () => {

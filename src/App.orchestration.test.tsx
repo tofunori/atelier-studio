@@ -1239,6 +1239,21 @@ describe("orchestration App — caractérisation", () => {
     window.removeEventListener("chat-open-zotero-passage", onOpen);
   });
 
+  it("ouvre à son passage un PDF du projet choisi dans la liste du lecteur", async () => {
+    await mountApp();
+    const gallery = document.querySelector("iframe")!;
+    const nonce = new URLSearchParams(new URL(gallery.src).hash.slice(1)).get("atelier_nonce");
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        origin: "http://127.0.0.1:18790", source: gallery.contentWindow, data: { type: "atelier-open-file", nonce, path: "cours/semaine 4.pdf", annot: "1766840000000-3" },
+      }));
+      await flushMicrotasks(4);
+    });
+    const reader = [...document.querySelectorAll("iframe")].find((frame) => frame.src.includes("pdf_viewer.html"))!;
+    const params = new URL(reader.src).searchParams;
+    expect([params.get("file"), params.get("annot")]).toEqual(["cours/semaine 4.pdf", "1766840000000-3"]);
+  });
+
   it("colle pour le panneau Word qui a le clavier, et pour aucune autre page", async () => {
     await mountApp();
     const gallery = document.querySelector("iframe")!;

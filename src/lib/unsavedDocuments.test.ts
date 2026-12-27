@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  annotOnlyChange,
   confirmDiscard,
   answerDiscard,
   discardServerDraft,
@@ -97,6 +98,21 @@ describe("source de l'iframe d'un onglet", () => {
       source: { src: `${LATEX}&diff=1`, url: `${LATEX}&diff=1` }, gotoLine: null, reload: true,
     });
     expect(reconcileFrameSource(first, `${LATEX}&line=3`, false).reload).toBe(true);
+  });
+
+  it("va à un passage annoté sans recharger le PDF", () => {
+    const PDF = "http://127.0.0.1:18790/.fig_thumbs/pdf_viewer.html?file=livre.pdf#atelier_nonce=n";
+    const at = (query: string) => PDF.replace("#", `${query}#`);
+    expect(annotOnlyChange(PDF, at("&annot=a1"))).toBe("a1");
+    expect(annotOnlyChange(at("&page=3"), at("&annot=a1"))).toBe("a1");
+    expect(annotOnlyChange(at("&annot=a1"), PDF)).toBe("");
+    expect(annotOnlyChange(PDF, at("&page=3"))).toBeNull();
+    expect(annotOnlyChange(PDF, at("&annot=a1").replace("livre", "notes"))).toBeNull();
+    const open = reconcileFrameSource(undefined, PDF).source;
+    expect(reconcileFrameSource(open, at("&annot=a1"))).toEqual({ source: { src: PDF, url: at("&annot=a1") }, gotoLine: null, showAnnot: "a1", reload: false });
+    expect(reconcileFrameSource(open, at("&annot=a1"), false).reload, "pas encore chargé : la page ira d'elle-même").toBe(true);
+    const shown = reconcileFrameSource(open, at("&annot=a1")).source;
+    expect(reconcileFrameSource(shown, PDF)).toEqual({ source: { src: PDF, url: PDF }, gotoLine: null, reload: false });
   });
 
   it("un rechargement retenu suit la dernière URL demandée", () => {
