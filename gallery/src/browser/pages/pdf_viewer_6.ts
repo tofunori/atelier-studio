@@ -6015,7 +6015,10 @@ if (window.self !== window.top) {
     texNotes = Array.isArray(comments?.annots) ? comments.annots.filter(a => a && a.kind !== "hl" && a.from && a.to) : [];
     states = {};
     for (const entry of (Array.isArray(saved?.annots) ? saved.annots : [])) states[String(entry.id)] = entry;
-    if (typeof code?.text === "string") source = code.text;
+    if (typeof code?.text === "string" && code.text !== source) {
+      if (source) ui.clearSourceIndex?.();
+      source = code.text;
+    }
     await refreshNotes();
   }
   async function lineOf(a, index: NoteIndex, current: () => boolean){
@@ -6206,6 +6209,7 @@ if (window.self !== window.top) {
   readSignal.addEventListener("abort", () => {
     again = false;
     cache = noteIndex();
+    ui.clearSourceIndex?.();
     source = known = "";
     texNotes = []; rows = []; states = {}; activeId = null;
     marks.clear();

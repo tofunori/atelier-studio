@@ -17,6 +17,7 @@ function reader(t: test.TestContext) {
   let quote: string | null = "initial", lookups = 0, placements = 0;
   let waiting: Promise<void> | undefined;
   let reading: Promise<void> | undefined;
+  let released = 0;
   let release = () => {};
   const note = () => ({id: "n", text: quote, from: {line: 1, ch: 0}, to: {line: 1, ch: 4}});
   Object.assign(win, {
@@ -26,6 +27,7 @@ function reader(t: test.TestContext) {
     ANNOTS_LOADED: true, PDF_ANNOTS: [], annPane: {refresh() {}},
     AtelierAnnotationUI: {
       columnItemHtml() {}, noteColorName: () => "olive", compareNotes: () => 0,
+      clearSourceIndex() { released++; },
       pageTextItems: () => [], locateOnPage() { placements++; return [[0, .5, .2, .1]]; },
     },
     __pdfTextSearch: {pageItems: async () => { await reading; return []; }, pageSize: () => ({width: 100, height: 200})},
@@ -48,6 +50,7 @@ function reader(t: test.TestContext) {
     waitForPage() { reading = new Promise<void>(resolve => { release = resolve; }); },
     release: () => release(),
     close: () => lifetime.abort(),
+    releases: () => released,
     get: () => ({title: win.__texNoteMarks(2)[0]?.title, count: win.__noteNumbers?.size ?? 0, lookups, placements}),
     async reload(text: string | null, compiled = false) {
       quote = text;
@@ -72,7 +75,9 @@ test("l’onglet PDF garde les coordonnées des notes actives et oublie les extr
   assert.deepEqual(pdf.get(), {title: undefined, count: 0, lookups: 2, placements: 103});
   await pdf.reload("initial");
   assert.deepEqual(pdf.get(), {title: "initial", count: 1, lookups: 3, placements: 104});
+  assert.equal(pdf.releases(), 0);
   pdf.close();
+  assert.equal(pdf.releases(), 1);
   assert.equal(pdf.get().count, 0);
   assert.equal(pdf.get().title, undefined);
 });
