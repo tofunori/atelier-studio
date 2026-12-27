@@ -18,7 +18,18 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
    page porte la hauteur, le ton et le filet du bas : la barre s'y pose nue. */
 .gallery-command-bar.doc-bar { width:100%;min-width:0;padding:0;border:0;background:transparent;overflow:visible; }
 .gallery-command-group { display:flex;min-width:0;flex:0 0 auto;align-items:center;gap:4px; }
-.gallery-search-popover { width:min(320px,calc(100vw - 24px)); }
+
+/* chercher : le champ des documents (`.doc-field`), toujours dans la barre */
+.gallery-search { display:flex;min-width:120px;flex:0 4 200px;align-items:center;margin-right:4px; }
+.gallery-command-bar.doc-bar .gallery-search-trigger { display:none; }
+.gallery-search-field { position:relative;display:flex;min-width:0;flex:1 1 auto;align-items:center; }
+.gallery-search-field input.doc-field { width:100%;padding-right:28px;-webkit-appearance:none;appearance:none;box-shadow:none; }
+.gallery-search-field input.doc-field::-webkit-search-cancel-button { display:none; }
+/* la touche qui mène au champ, tant qu'il attend */
+.gallery-search-key { position:absolute;right:8px;color:var(--doc-ink3);font:400 var(--fs-label, 11px)/1 var(--ui-font);pointer-events:none; }
+.gallery-command-bar.doc-bar .gallery-search-clear { position:absolute;right:4px;width:20px;min-width:20px;height:20px; }
+.gallery-command-bar.doc-bar .gallery-search-clear svg { width:12px;height:12px; }
+.gallery-command-bar.doc-bar .gallery-search-clear[data-empty] { display:none; }
 
 /* allumé : recherche posée, filtres actifs, favoris seuls */
 .gallery-command-bar.doc-bar [data-gallery-active="true"],
@@ -26,7 +37,9 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
 
 /* les boutons qui disent un nom ou un nombre prennent la largeur de leur texte */
 .gallery-command-bar.doc-bar button:is([data-gallery-command="folder"],[data-gallery-command="filters"][data-gallery-active="true"],[data-project-folder-menu]) { width:auto;padding:0 8px;gap:6px; }
-.gallery-command-bar.doc-bar button[data-gallery-command="folder"] { max-width:200px;min-width:0; }
+/* quand la barre se serre, le champ cède d'abord, puis le nom du dossier */
+.gallery-command-group[data-gallery-group="filter"] { flex-shrink:1; }
+.gallery-command-bar.doc-bar button[data-gallery-command="folder"] { max-width:200px;min-width:52px;flex:0 1 auto; }
 .gallery-command-bar.doc-bar :is([data-gallery-command="folder"],[data-project-folder-menu]) svg:last-child { width:12px;height:12px;color:var(--doc-ink3); }
 /* ce bouton-là vient de l'app, dont la page n'a pas la feuille : sans ceci, son
    chevron tombe sous le dossier */
@@ -35,6 +48,18 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
 [data-gallery-command="folder"] .gallery-folder-count { font-size:var(--fs-label, 11px);color:var(--doc-ink3);font-variant-numeric:tabular-nums; }
 .gallery-filter-count { font-variant-numeric:tabular-nums; }
 
+/* Le champ n'a plus la place : une loupe le remplace, et l'ouvre sur toute la
+   barre le temps de chercher. */
+@media (max-width:640px) {
+  .gallery-search { min-width:0;flex:none;margin-right:0; }
+  .gallery-command-bar.doc-bar .gallery-search-trigger { display:inline-flex; }
+  .gallery-search-field { display:none; }
+  .gallery-command-bar[data-gallery-searching="true"] > :not(.gallery-search),
+  .gallery-command-bar.doc-bar[data-gallery-searching="true"] .gallery-search-trigger { display:none; }
+  .gallery-command-bar[data-gallery-searching="true"] .gallery-search { flex:1 1 auto; }
+  .gallery-command-bar[data-gallery-searching="true"] .gallery-search-field { display:flex;animation:gallery-status-in var(--motion-fast,120ms) var(--ease-out,ease-out); }
+  .gallery-command-bar.doc-bar .gallery-search-clear[data-empty] { display:inline-flex; }
+}
 /* Panneau étroit : les noms cèdent, l'icône et l'infobulle restent. */
 @media (max-width:560px) {
   .gallery-command-bar.doc-bar .doc-seg button .mode-label { display:none; }
@@ -68,7 +93,7 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
 .gallery-export-status svg { width:12px;height:12px;flex:0 0 auto; }
 .gallery-export-status[data-state="error"] { color:var(--status-error,var(--hot));overflow:hidden;text-overflow:ellipsis; }
 @keyframes gallery-status-in { from { opacity:0; } to { opacity:1; } }
-@media (prefers-reduced-motion:reduce) { .gallery-export-status { animation:none; } }
+@media (prefers-reduced-motion:reduce) { .gallery-export-status,.gallery-command-bar[data-gallery-searching="true"] .gallery-search-field { animation:none; } }
 
 .gallery-filter-popover { max-height:min(560px,var(--available-height));overflow:hidden;border-radius:10px; }
 .gallery-filter-panel-head { display:flex;min-height:40px;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px; }
@@ -179,7 +204,10 @@ html.gallery-react-mounted #selBar { display:none!important;margin:0!important;p
 .gallery-refined-menu [data-slot="dropdown-menu-label"] { font-size:var(--fs-caption, 10px);font-weight:500;letter-spacing:0;color:var(--muted-foreground); }
 .gallery-presentation-popover [data-slot="popover-title"] { font-size:var(--fs-body-s, 12px);font-weight:500; }
 .gallery-presentation-popover .gallery-visual-choice { font-size:var(--fs-label, 11px);font-weight:400; }
-.gallery-filter-popover :is(button,input,summary):focus-visible,
+/* Un champ où l'on écrit se marque d'un seul trait gris (primitives.css, dans
+   l'app) : le groupe le porte, jamais le champ qu'il contient. */
+[data-slot="input-group"] { --control-height:28px;--focus-ring-color:color-mix(in srgb,var(--text-muted) 70%,transparent);--focus-ring-width:1px;--focus-ring-offset:-1px; }
+.gallery-filter-popover :is(button,summary,input:not([data-slot="input-group-control"])):focus-visible,
 .gallery-presentation-popover :is(button,input):focus-visible { outline:var(--focus-ring-width,1px) solid var(--focus-ring-color,var(--accent));outline-offset:var(--focus-ring-offset,1px); }
 
 .gallery-size-choices { grid-template-columns:repeat(3,minmax(0,1fr)); }

@@ -117,13 +117,11 @@ test('browse: search filters the generated gallery cards', async ({ page }) => {
     await expect(page.locator('#grid .card')).toHaveCount(3);
     await expect(page.locator('.brand .stat')).toContainText('4 files');
 
-    await page.getByRole('button', { name: 'Rechercher' }).click();
-    await expect(page.locator('[data-gallery-command="search"]')).toBeVisible();
-    const searchGroup = page.locator('[data-gallery-command-group="search"]');
-    await expect(searchGroup).toHaveAttribute('data-slot', 'input-group');
-    await expect(searchGroup.locator('[data-slot="input-group-addon"]')).toBeVisible();
-    expect((await searchGroup.boundingBox()).width).toBeLessThanOrEqual(361);
-    await page.locator('[data-gallery-command="search"]').fill('alpha');
+    // Le champ est posé dans la barre : rien à ouvrir pour chercher.
+    const searchField = page.locator('.gallery-command-bar [data-gallery-command="search"]');
+    await expect(searchField).toBeVisible();
+    expect((await searchField.boundingBox()).width).toBeLessThanOrEqual(200);
+    await searchField.fill('alpha');
 
     await expect(page.locator('#grid .card')).toHaveCount(2);
     await expect(page.locator('#grid')).toContainText('plot-alpha.svg');
@@ -146,9 +144,129 @@ test('browse: search filters the generated gallery cards', async ({ page }) => {
     await typePanel.locator('[data-gallery-file-type="svg"]').click();
 
     // Un type désactivé explicitement se combine avec la requête texte.
-    await page.getByRole('button', { name: /Rechercher/ }).click();
     await page.locator('[data-gallery-command="search"]').fill('plot-alpha.svg');
     await expect(page.locator('#grid .empty')).toContainText('Aucun fichier ne correspond');
+
+    // « Effacer la recherche et les filtres » vide aussi le champ de la barre.
+    await page.locator('#emptyReset').click();
+    await expect(page.locator('[data-gallery-command="search"]')).toHaveValue('');
+    await expect(page.locator('#grid .card')).toHaveCount(3);
+  });
+});
+
+/** Le contour dessiné autour de l'élément qui a le focus, et de ce qui l'entoure. */
+const focusOutlines = (page: Page) => page.evaluate(() => {
+  const outlines: string[] = [];
+  for (let el = document.activeElement; el && el !== document.body; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    if (style.outlineStyle !== 'none') outlines.push(`${style.outlineStyle} ${style.outlineWidth}`);
+  }
+  return outlines;
+});
+
+test('browse: the search field sits in the bar, with one quiet focus outline', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.goto(url);
+    const search = page.locator('[data-gallery-command="search"]');
+    const hint = page.locator('.gallery-search-key');
+    const clear = page.getByRole('button', { name: 'Effacer la recherche' });
+    await expect(page.locator('#grid .card')).toHaveCount(3);
+    await expect(search).toBeVisible();
+    await expect(hint).toBeVisible();
+    await expect(page.locator('[data-gallery-command="search-trigger"]')).toBeHidden();
+    // Loupe et fond sont là aussi quand la page n'est pas dans l'app.
+    await expect(search).toHaveCSS('background-image', /svg/);
+    await expect(search).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+
+    // « / » y mène, un seul trait le dit.
+    await page.keyboard.press('/');
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('');
+    await expect(hint).toBeHidden();
+    await expect(clear).toBeHidden();
+    expect(await focusOutlines(page)).toEqual(['solid 1px']);
+
+    // La croix vide le champ et y laisse le curseur.
+    await page.keyboard.type('beta');
+    await expect(page.locator('#grid .card')).toHaveCount(1);
+    await clear.click();
+    await expect(search).toHaveValue('');
+    await expect(search).toBeFocused();
+    await expect(page.locator('#grid .card')).toHaveCount(3);
+
+    // Échap vide d'abord, puis quitte.
+    await page.keyboard.type('beta');
+    await expect(page.locator('#grid .card')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(search).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(search).not.toBeFocused();
+    await expect(page.locator('#grid .card')).toHaveCount(3);
+
+    // « / » pendant que les filtres sont ouverts : ils se ferment, le curseur reste ici.
+    await page.locator('[data-gallery-command="filters"]').click();
+    await expect(page.locator('[data-gallery-file-type-panel]')).toBeVisible();
+    await page.locator('[data-gallery-file-type-panel]').getByRole('button', { name: 'Plus…' }).click();
+    await page.getByLabel('Rechercher un format').click();
+    expect(await focusOutlines(page)).toEqual(['solid 1px']);
+    await page.locator('[data-gallery-file-type-panel]').getByRole('button', { name: 'Moins' }).focus();
+    await page.keyboard.press('/');
+    await expect(page.locator('[data-gallery-file-type-panel]')).toBeHidden();
+    await expect(search).toBeFocused();
+    await page.keyboard.press('Escape');
+
+    // Une figure en grand garde son clavier.
+    await page.locator('#grid .card').first().click();
+    await expect(page.locator('#lb')).toHaveClass(/show/);
+    await page.keyboard.press('/');
+    await expect(search).not.toBeFocused();
+  });
+});
+
+test('browse: in a narrow panel a magnifier opens the search over the whole bar', async ({ page }) => {
+  await withGallery(async ({ url }) => {
+    await page.setViewportSize({ width: 480, height: 800 });
+    await page.goto(url);
+    const bar = page.locator('.gallery-command-bar');
+    const search = page.locator('[data-gallery-command="search"]');
+    const trigger = page.locator('[data-gallery-command="search-trigger"]');
+    const sort = page.locator('[data-gallery-command="sort"]');
+    await expect(page.locator('#grid .card')).toHaveCount(3);
+    await expect(search).toBeHidden();
+
+    await trigger.click();
+    await expect(search).toBeFocused();
+    await expect(sort).toBeHidden();
+    await expect(trigger).toBeHidden();
+    expect((await search.boundingBox()).width).toBe((await bar.boundingBox()).width);
+
+    // Dès qu'on va ailleurs, la barre revient ; la loupe reste allumée.
+    await page.keyboard.type('beta');
+    await expect(page.locator('#grid .card')).toHaveCount(1);
+    await search.evaluate((el: HTMLInputElement) => el.blur());
+    await expect(search).toBeHidden();
+    await expect(sort).toBeVisible();
+    await expect(trigger).toHaveAttribute('data-gallery-active', 'true');
+    await expect(trigger).toHaveAccessibleName('Rechercher : beta');
+
+    // La croix vide, puis referme et rend la loupe au clavier.
+    await trigger.click();
+    await expect(search).toHaveValue('beta');
+    await page.getByRole('button', { name: 'Effacer la recherche' }).click();
+    await expect(search).toBeFocused();
+    await expect(page.locator('#grid .card')).toHaveCount(3);
+    await page.getByRole('button', { name: 'Fermer la recherche' }).click();
+    await expect(search).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(trigger).not.toHaveAttribute('data-gallery-active', 'true');
+
+    await page.keyboard.press('/');
+    await expect(search).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(search).toBeHidden();
+    await expect(trigger).toBeFocused();
   });
 });
 
@@ -164,7 +282,6 @@ test('browse: repeated rerenders release detached code preview observers', async
       } as unknown as typeof window.IntersectionObserver);
     });
     await page.goto(url);
-    await page.getByRole('button', { name: 'Rechercher' }).click();
     const search = page.locator('[data-gallery-command="search"]');
 
     for (let i = 0; i < 30; i += 1) {
@@ -645,6 +762,8 @@ test('folder button: a folder shows all its files, formats included, and its sub
   });
 });
 
+// Ce qu'on voit de la barre, bout à bout : au large la recherche est un champ, à
+// l'étroit une loupe ; le compte est donc le même à toutes les largeurs.
 test('folder button: embedded, it fits in the command bar with a folder chosen', async ({ page }) => {
   await withGallery(async ({ url }) => {
     await page.goto(url);
@@ -657,7 +776,7 @@ test('folder button: embedded, it fits in the command bar with a folder chosen',
     await expect(frame.locator('[data-gallery-command="folder"]')).toContainText('Analyses_longues_du_chapitre');
     for (const width of [375, 768, 1280]) {
       await page.setViewportSize({ width, height: 800 });
-      const controls = frame.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] button');
+      const controls = frame.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] :is(button,input):visible');
       await expect(controls).toHaveCount(10);
       const boxes = await controls.evaluateAll(elements => elements.map(el => { const r=el.getBoundingClientRect();return {x:r.x,right:r.right}; }));
       for(let i=1;i<boxes.length;i++) expect(boxes[i].x).toBeGreaterThanOrEqual(boxes[i-1].right);
@@ -839,7 +958,7 @@ test('command bar: direct icon controls remain separate at narrow and wide width
     await page.goto(url);
     for (const width of [375, 768, 1280]) {
       await page.setViewportSize({ width, height: 800 });
-      const buttons = page.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] button');
+      const buttons = page.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] :is(button,input):visible');
       await expect(buttons).toHaveCount(9);
       const boxes = await buttons.evaluateAll(elements => elements.map(el => {
         const r = el.getBoundingClientRect(); return { x: r.x, right: r.right, y: r.y, bottom: r.bottom };
@@ -870,7 +989,7 @@ test('embedded command bar: folder and controls never overlap', async ({ page })
       await attach(count);
       for (const width of [375, 768, 1280]) {
         await page.setViewportSize({ width, height: 800 });
-        const controls = frame.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] button');
+        const controls = frame.locator('.gallery-command-bar[data-gallery-toolbar-state="normal"] :is(button,input):visible');
         await expect(controls).toHaveCount(8 + count);
         const boxes = await controls.evaluateAll(elements => elements.map(el => { const r=el.getBoundingClientRect();return {x:r.x,right:r.right}; }));
         for(let i=1;i<boxes.length;i++) expect(boxes[i].x).toBeGreaterThanOrEqual(boxes[i-1].right);

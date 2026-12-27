@@ -1,4 +1,5 @@
 import { GalleryViewSwitch, GalleryPresentation } from "./GalleryPresentation"
+import { GallerySearch } from "./GallerySearch"
 import { ProjectFolderMenu, type FolderMenuState } from "../../src/components/ProjectFolderMenu"
 import * as React from "react"
 import { createRoot } from "react-dom/client"
@@ -14,7 +15,6 @@ import {
   NotebookPen,
   Plus,
   RefreshCw,
-  Search,
   Settings,
   Star,
   Trash2,
@@ -405,19 +405,6 @@ function GalleryToolbar() {
     return () => window.removeEventListener("keydown", closeFiltersOnEscape, true)
   }, [filtersOpen])
 
-  React.useEffect(() => {
-    const openSearch = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      const isEditable = target?.matches("input, textarea, select") || target?.isContentEditable
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey || isEditable) return
-      event.preventDefault()
-      setFiltersOpen(false)
-      setSearchOpen(true)
-    }
-    document.addEventListener("keydown", openSearch)
-    return () => document.removeEventListener("keydown", openSearch)
-  }, [])
-
   const updateSearch = (value: string) => {
     const input = get<HTMLInputElement>("q")
     if (!input) return
@@ -515,7 +502,7 @@ function GalleryToolbar() {
   }
 
   return (
-    <div className="gallery-command-bar doc-bar" role="toolbar" aria-label="Commandes de la galerie" data-gallery-toolbar-state="normal">
+    <div className="gallery-command-bar doc-bar" role="toolbar" aria-label="Commandes de la galerie" data-gallery-toolbar-state="normal" data-gallery-searching={searchOpen ? "true" : undefined}>
       {/* à gauche : ce que je regarde, et comment */}
       <GalleryViewSwitch/>
       <span className="doc-sep" aria-hidden="true"/>
@@ -545,7 +532,7 @@ function GalleryToolbar() {
           <PopoverContent
             align="start"
             sideOffset={6}
-            finalFocus={filterTriggerRef}
+            finalFocus={searchOpen ? false : filterTriggerRef}
             className="gallery-filter-popover tw:w-[min(320px,calc(100vw-24px))] tw:gap-0 tw:p-0"
           >
             <GalleryFileTypePanel
@@ -561,48 +548,11 @@ function GalleryToolbar() {
       <div className="doc-gap" />
 
       {/* à droite : chercher, ranger, tenir à jour */}
-      <div className="gallery-command-group" data-gallery-group="display" role="group" aria-label="Rechercher et ranger">
-        <Popover open={searchOpen} onOpenChange={(open) => {
-          setSearchOpen(open)
-          if (open) setFiltersOpen(false)
-        }}>
-          <Tooltip label={search ? "Modifier la recherche" : "Rechercher (/)"}>
-            <PopoverTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  data-gallery-command="search-trigger"
-                  data-gallery-active={search ? "true" : undefined}
-                  aria-label={search ? `Rechercher: ${search}` : "Rechercher"}
-                  aria-pressed={searchOpen}
-                >
-                  <Search />
-                </Button>
-              }
-            />
-          </Tooltip>
-          <PopoverContent align="end" sideOffset={6} className="gallery-search-popover tw:gap-0 tw:p-2">
-            <PopoverTitle className="tw:sr-only">Rechercher des fichiers</PopoverTitle>
-            <PopoverDescription className="tw:sr-only">Rechercher par nom de fichier ou dossier</PopoverDescription>
-            <InputGroup data-gallery-command-group="search">
-              <InputGroupInput
-                aria-label="Rechercher des fichiers"
-                data-gallery-command="search"
-                placeholder="Nom ou dossier…"
-                value={search}
-                onChange={(event) => updateSearch(event.target.value)}
-                autoFocus
-              />
-              <InputGroupAddon align="inline-start" aria-hidden="true"><Search /></InputGroupAddon>
-              {search && (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton size="icon-xs" aria-label="Effacer la recherche" onClick={() => updateSearch("")}><X /></InputGroupButton>
-                </InputGroupAddon>
-              )}
-            </InputGroup>
-          </PopoverContent>
-        </Popover>
+      <GallerySearch value={search} onChange={updateSearch} open={searchOpen} onOpenChange={(open) => {
+        setSearchOpen(open)
+        if (open) setFiltersOpen(false)
+      }}/>
+      <div className="gallery-command-group" data-gallery-group="display" role="group" aria-label="Ranger la galerie">
         <DropdownMenu modal={false}>
           <Tooltip label="Trier"><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" data-gallery-command="sort" aria-label="Trier"><ArrowDownUp/></Button>}/></Tooltip>
           <DropdownMenuContent align="end" className="gallery-refined-menu tw:w-48"><DropdownMenuGroup><DropdownMenuLabel>Trier par</DropdownMenuLabel>{[{value:"name",label:"Nom"},{value:"type",label:"Type"},{value:"mtime",label:"Modification"},{value:"btime",label:"Création"},{value:"size",label:"Taille"},{value:"status",label:"Statut"},{value:"rating",label:"Note"}].map(option => <DropdownMenuCheckboxItem key={option.value} checked={sortKey === option.value} onClick={() => setSort(option.value, sortDescending)}>{option.label}</DropdownMenuCheckboxItem>)}</DropdownMenuGroup><DropdownMenuSeparator/><DropdownMenuGroup><DropdownMenuCheckboxItem checked={!sortDescending} onClick={() => setSort(sortKey,false)}>Ordre croissant</DropdownMenuCheckboxItem><DropdownMenuCheckboxItem checked={sortDescending} onClick={() => setSort(sortKey,true)}>Ordre décroissant</DropdownMenuCheckboxItem></DropdownMenuGroup></DropdownMenuContent>
