@@ -225,13 +225,9 @@ export function isWordEditor(url: string): boolean {
   return !!editorDraftTarget(url) && new URL(url).pathname.endsWith("/.fig_thumbs/docx_studio.html");
 }
 
-const IGNORED_FOR_IDENTITY = new Set(["line"]);
-
-/** Deux URLs d'onglet qui ne diffèrent que par `line` désignent le même
- * document : recibler la ligne ne doit pas recharger l'iframe (le tampon non
- * enregistré serait jeté). Renvoie la ligne demandée par `next` ("" si
- * aucune), ou null si un rechargement est nécessaire. */
-export function lineOnlyChange(previous: string, next: string): string | null {
+/** Ce que `next` demande par `aim` ("" si rien), quand les deux URLs d'onglet
+ * ne diffèrent que par là ; null si un rechargement est nécessaire. */
+function aimedChange(previous: string, next: string, aim: string, ignored: ReadonlySet<string>): string | null {
   if (previous === next) return null;
   try {
     const a = new URL(previous);
@@ -239,19 +235,37 @@ export function lineOnlyChange(previous: string, next: string): string | null {
     if (a.origin !== b.origin || a.pathname !== b.pathname || a.hash !== b.hash) return null;
     const keys = new Set([...a.searchParams.keys(), ...b.searchParams.keys()]);
     for (const key of keys) {
-      if (IGNORED_FOR_IDENTITY.has(key)) continue;
+      if (ignored.has(key)) continue;
       const left = a.searchParams.getAll(key);
       const right = b.searchParams.getAll(key);
       if (left.length !== right.length || left.some((value, index) => value !== right[index])) return null;
     }
-    return b.searchParams.get("line") ?? "";
+    return b.searchParams.get(aim) ?? "";
   } catch {
     return null;
   }
 }
 
+const LINE = new Set(["line"]);
+
+/** Deux URLs d'onglet qui ne diffèrent que par `line` désignent le même
+ * document : recibler la ligne ne doit pas recharger l'iframe (le tampon non
+ * enregistré serait jeté). Renvoie la ligne demandée par `next` ("" si
+ * aucune), ou null si un rechargement est nécessaire. */
+export function lineOnlyChange(previous: string, next: string): string | null {
+  return aimedChange(previous, next, "line", LINE);
+}
+
+const ANNOT = new Set(["annot"]), ANNOT_AND_PAGE = new Set(["annot", "page"]);
+
+/** De même pour un passage annoté d'un PDF déjà ouvert : le lecteur y va sans
+ * se recharger. L'annotation a sa page : celle d'avant ne compte plus. */
+export function annotOnlyChange(previous: string, next: string): string | null {
+  return aimedChange(previous, next, "annot", /[?&]annot=/.test(next) ? ANNOT_AND_PAGE : ANNOT);
+}
+
 /** Source réellement chargée dans l'iframe d'un onglet de document, et
- * dernière URL demandée par l'app. Elles ne diffèrent que par `line` tant
+ * dernière URL demandée par l'app. Elles ne diffèrent que par la cible tant
  * qu'aucun rechargement n'a été nécessaire. `pendingSrc` : rechargement
  * retenu le temps que l'éditeur écrive son brouillon. */
 export interface FrameSource {
@@ -264,6 +278,8 @@ export interface FrameSourceUpdate {
   source: FrameSource;
   /** Ligne à révéler par message (`atelier-goto-line`), sans rechargement. */
   gotoLine: string | null;
+  /** Annotation d'un PDF à montrer de même (`atelier-pdf-passage`). */
+  showAnnot?: string;
   /** L'iframe doit charger une nouvelle page. */
   reload: boolean;
 }
@@ -280,6 +296,10 @@ export function reconcileFrameSource(previous: FrameSource | undefined, url: str
   const line = lineOnlyChange(previous.url, url);
   if (line !== null && loaded) {
     return { source: { src: previous.src, url }, gotoLine: line || null, reload: false };
+  }
+  const annot = annotOnlyChange(previous.url, url);
+  if (annot !== null && loaded) {
+    return { source: { src: previous.src, url }, gotoLine: null, ...(annot ? { showAnnot: annot } : {}), reload: false };
   }
   return { source: { src: url, url }, gotoLine: null, reload: true };
 }

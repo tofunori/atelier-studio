@@ -2511,7 +2511,7 @@ export default function App() {
         (e.source as Window).postMessage(message, e.origin);
       }
       if (data.type === "atelier-open-file") {
-        openFileTabRef.current(data.path, data.line ? `${data.line}${data.ch ? `:${data.ch}` : ""}` : null);
+        openFileTabRef.current(data.path, data.line ? `${data.line}${data.ch ? `:${data.ch}` : ""}` : null, data.annot ? { annot: data.annot } : {});
       }
       if (data.type === "atelier-open-thread") {
         window.dispatchEvent(new CustomEvent("open-thread", { detail: { threadId: data.threadId } }));
@@ -2693,7 +2693,7 @@ export default function App() {
     });
   }
 
-  function openDocumentTab(url: string, title: string, projectRoot: string, line?: string | null, associated = false) {
+  function openDocumentTab(url: string, title: string, projectRoot: string, line?: string | null, annot?: string, associated = false) {
     const pinned = !associated && isDiscussionRoot(projectRoot);
     const plan = planDocumentTab(atelierTabsRef.current, {
       url, title, projectRoot, ...(pinned ? { pinned: true } : {}),
@@ -2705,8 +2705,8 @@ export default function App() {
     });
     setActiveTab(plan.id);
     revealAtelierTab(plan.id);
-    if (line && plan.sameUrl) {
-      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: plan.id, line } }));
+    if ((line || annot) && plan.sameUrl) {
+      window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: plan.id, ...(annot ? { annot } : { line }) } }));
     }
   }
 
@@ -2802,7 +2802,7 @@ export default function App() {
         : { kind: "project", root: activeProject },
       file: outside ?? rel, line, options, nonce: atelierNonce,
     });
-    openDocumentTab(url, name, activeProject, line);
+    openDocumentTab(url, name, activeProject, line, options.annot);
   }
   const [pendingOpen, setPendingOpen] = useState<{
     root: string; rel: string; line?: string | null; options?: OpenFileTabOptions; at?: number;
@@ -2825,7 +2825,7 @@ export default function App() {
       server, location: { kind: "associated", root: sourceRoot },
       file: rel, line, options, nonce: atelierNonce,
     });
-    openDocumentTab(url, `${rel.split("/").pop()} · ${sourceRoot.split("/").pop()}`, owner, line, true);
+    openDocumentTab(url, `${rel.split("/").pop()} · ${sourceRoot.split("/").pop()}`, owner, line, options.annot, true);
   }
 
   const openFileTabRef = useRef(openFileTab);

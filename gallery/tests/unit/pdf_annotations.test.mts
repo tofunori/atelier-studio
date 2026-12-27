@@ -18,6 +18,8 @@ const menuCode = html.slice(html.indexOf('let annotationEditor = null;'), html.i
 // il lui faut canonAnnot, chargé avec lui
 const saveCode = html.slice(html.indexOf('function canonAnnot('), html.indexOf('function applyStoreAnnots('))
   + html.slice(html.indexOf('function saveAnnots('), html.indexOf('function drawAnnots'));
+/** Où une annotation range sa note, et ses mots. */
+const noteHelpers = html.slice(html.indexOf('function noteField('), html.indexOf('/** « p. 3 »'));
 /** L'historique de ⌘Z, essayé à part (pdf_undo.test.mts). */
 const noHistory = {HISTORY: {record: () => null, seen() {}}, offerUndo() {}};
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -435,8 +437,8 @@ test('a comment draws a margin pin and a tinted passage (variant B)', () => {
  let opened=null;win.annotMenu=(a)=>{opened=a.id;};
  vm.runInContext(sharedUI,dom.getInternalVMContext());vm.runInContext(pdfMarks,dom.getInternalVMContext());
  vm.runInContext(pdfSelection,dom.getInternalVMContext());
- win.drawCodeStripes=()=>{};
- vm.runInContext(html.slice(html.indexOf('function drawAnnots('),html.indexOf('const HL_COLORS =')),dom.getInternalVMContext());
+ Object.assign(win,{drawCodeStripes:(..._args)=>{},__passageParams:new URLSearchParams(''),normalizeHighlightColor:(c)=>c});
+ vm.runInContext(noteHelpers+html.slice(html.indexOf('function drawAnnots('),html.indexOf('const HL_COLORS =')),dom.getInternalVMContext());
  const page=win.document.getElementById('page');
  Object.defineProperty(page,'clientHeight',{value:1000});
  page.getBoundingClientRect=()=>({left:0,top:0,width:600,height:1000});win.drawAnnots(page,1);
@@ -930,7 +932,26 @@ test('a highlight with a personal note draws a numbered margin pin that opens th
  win.drawAnnots(page,1);assert.equal(page.querySelectorAll('.pdfmemo').length,1);win.close();
 });
 
-function pane(annots: Record<string, unknown>[], codebook: Record<string, unknown>[] = []) {
+test('a comment kept without a word is a plain mark: no pin, no number, and the eraser takes it', () => {
+ const dom=new JSDOM('<div id="page"></div>',{runScripts:'outside-only'}),win=dom.window,removed: string[]=[];
+ const bare={id:'n1',page:1,kind:'comment',rects:[[.2,.3,.4,.02]],text:'Un passage',note:''},said={id:'n2',page:1,kind:'comment',rects:[[.2,.5,.4,.02]],text:'Un autre',note:'À citer'};
+ Object.assign(win,{ZOTERO_ANNOTS:[],PDF_ANNOTS:[bare,said],eraseMark:true,drawCodeStripes(..._args){},annotMenu(){},removeAnnot:(a)=>removed.push(a.id),
+   __passageParams:new URLSearchParams(''),normalizeHighlightColor:(c)=>c});
+ vm.runInContext(sharedUI,dom.getInternalVMContext());vm.runInContext(pdfMarks,dom.getInternalVMContext());vm.runInContext(pdfSelection,dom.getInternalVMContext());
+ vm.runInContext(noteHelpers+html.slice(html.indexOf('function drawAnnots('),html.indexOf('const HL_COLORS =')),dom.getInternalVMContext());
+ const page=win.document.getElementById('page');
+ win.drawAnnots(page,1);
+ const plain=page.querySelector<HTMLElement>('.pdfhl');
+ assert.deepEqual([plain.dataset.aid,plain.dataset.k],['n1','hl']);
+ assert.deepEqual([...page.querySelectorAll<HTMLElement>('.atelier-note-pin')].map(pin=>[pin.dataset.aid,pin.textContent]),[['n2','1']]);
+ plain.click();assert.deepEqual(removed,['n1']);
+ // dans un studio LaTeX, elle compte dans le panneau commun : sa pastille reste
+ win.__passageParams=new URLSearchParams('tex=/a.tex&texpdf=/a.pdf');win.drawAnnots(page,1);
+ assert.equal(page.querySelectorAll('.pdfhl').length,0);assert.equal(page.querySelectorAll('.atelier-note-pin').length,2);
+ win.close();
+});
+
+function pane(annots: Record<string, unknown>[], codebook: Record<string, unknown>[] = [], library: Record<string, unknown[]> = {}) {
   const markup = html.slice(html.indexOf('<div id="annPane"'), html.indexOf('<div id="findBar">'));
   const dom = new JSDOM(`<div id="pages"><div class="pg" data-page="1"></div></div>${markup}<div id="status"></div>`, {runScripts:'outside-only', url:'http://127.0.0.1/pdf_viewer.html?file=doc.pdf'});
   const win = dom.window;
@@ -946,13 +967,15 @@ function pane(annots: Record<string, unknown>[], codebook: Record<string, unknow
     // le cadre et son menu, tels quels ; la page, sans ses feuilles
     pdfScroller: () => win.document.documentElement, readingPlace: () => null, pdfPageOf: () => null, ACTIVE_ANNOT: null, setActiveAnnot: () => {}, showAnnot: async () => {},
     pdfRenderScheduler: null, pdfAnnotationParams: () => ({}), isRenderCancel: () => false, readSignal: new win.AbortController().signal,
-    AtelierAnnotationUI: {noteColorName: () => 'amber'},
+    __passageParams: new URLSearchParams(''), fetch: async () => ({ok: true, json: async () => ({annots: library})}),
   });
   win.requestAnimationFrame = (fn) => win.setTimeout(fn, 0);
-  for (const name of ['pdf_tools', 'pdf_menu', 'pdf_pane', 'pdf_pane_list', 'pdf_thumbs']) vm.runInContext(fs.readFileSync(new URL(`../../assets/${name}.js`, import.meta.url), 'utf8'), dom.getInternalVMContext());
+  vm.runInContext(sharedUI, dom.getInternalVMContext());
+  for (const name of ['pdf_tools', 'pdf_menu', 'pdf_pane', 'pdf_pane_list', 'pdf_thumbs', 'pdf_find', 'pdf_annot_search']) vm.runInContext(fs.readFileSync(new URL(`../../assets/${name}.js`, import.meta.url), 'utf8'), dom.getInternalVMContext());
   const code = html.slice(html.indexOf('const PANE_KEY ='), html.indexOf('// ---- papier de la page'));
   const agent = html.slice(html.indexOf("// ---- notes posées par l'agent"), html.indexOf('// Même ordre et mêmes teintes'));
-  vm.runInContext(`var rel = "doc.pdf";\n${agent}\n${code}\nwindow.annPane = annPane;`, dom.getInternalVMContext());
+  const numbers = html.slice(html.indexOf('/** Une note dit quelque chose.'), html.indexOf('function placeNotePins('));
+  vm.runInContext(`var rel = "doc.pdf";\n${agent}\n${noteHelpers}\n${numbers}\n${code}\nwindow.annPane = annPane;`, dom.getInternalVMContext());
   win.annPane.toggle();
   const list = win.document.querySelector('#annPane .list');
   return {win, saves, draws, list, close: () => win.close()};
@@ -1030,6 +1053,17 @@ test('le départ ne rétablit ni une saisie intacte ni une annotation retirée p
   } finally { p.close(); }
 });
 
+test('le départ pendant la frappe réunit les deux notes d’une vieille marque, sans en perdre une', () => {
+  const a = {id:'d', page:1, kind:'hl', text:'Passage', memo:'La mienne', note:'Pour le chat'};
+  const p = pane([a]);
+  try {
+    p.list.querySelector('.memo.mine').click();
+    p.list.querySelector('textarea.memo-edit').value += ', revue';
+    assert.equal(p.win.annPane.captureDraft(), 'd');
+    assert.deepEqual(a, {id:'d', page:1, kind:'hl', text:'Passage', memo:'La mienne\n\nPour le chat, revue'});
+  } finally { p.close(); }
+});
+
 test('le départ depuis la bibliothèque laisse la note de l’autre article à son éditeur', async () => {
   const here = {id:'h', page:1, kind:'hl', text:'Ici', memo:'Notre article'};
   const other = {...here, memo:'Autre article'};
@@ -1037,7 +1071,7 @@ test('le départ depuis la bibliothèque laisse la note de l’autre article à 
   try {
     p.win.fetch = async () => ({ok:true, json:async () => ({annots:{'autre.pdf':[other]}})});
     p.win.document.querySelector('#annPane .where').click();
-    [...p.win.document.querySelectorAll('.pdf-menu .mi')].find(el => el.textContent.includes('Toute la bibliothèque')).click();
+    [...p.win.document.querySelectorAll('.pdf-menu .mi')].find(el => el.textContent.includes('Toute ma bibliothèque')).click();
     await tick();
     p.list.querySelector('.art .ttl[title="autre.pdf"]').click();
     [...p.list.querySelectorAll('.memo.mine')].find(el => el.textContent === other.memo).click();
@@ -1195,6 +1229,55 @@ test('the pane lists Zotero marks in place, read-only, and never saves them', ()
   assert.equal(actions(rows[1]).length, 4);
   assert.equal(p.win.document.querySelector('#annPane .cn').textContent, '6');
   assert.deepEqual(p.win.PDF_ANNOTS.map(a => a.id), ['mine']); assert.equal(p.saves.length, 0);
+  p.close();
+});
+
+test('every mark shows its words; a note carries the number of its pin; one note even when an old mark had two', () => {
+  const p = pane([
+    {id:'h', page:1, kind:'hl', text:'Surligné', rects:[[.1,.1,.3,.02]]},
+    {id:'v', page:1, kind:'comment', text:'Annoté sans un mot', note:'', rects:[[.1,.2,.3,.02]]},
+    {id:'c', page:2, kind:'comment', text:'Commenté', note:'À citer', rects:[[.1,.1,.3,.02]]},
+    {id:'d', page:2, kind:'hl', text:'Deux notes', memo:'La mienne', note:'Pour le chat', rects:[[.1,.2,.3,.02]]},
+    {id:'s', page:3, kind:'hl', text:'', rects:[[.1,.2,.3,.02]]},
+  ]);
+  const rows = () => [...p.list.querySelectorAll<HTMLElement>('.it')].map(row => [row.querySelector('.q').textContent, ...[...row.querySelectorAll<HTMLElement>('.memo')].map(memo => (memo.dataset.n || '') + ' ' + memo.textContent)].join(' | '));
+  assert.deepEqual(rows(), ['Surligné', 'Annoté sans un mot', 'Commenté | 1 À citer', 'Deux notes | 2 La mienne |  Pour le chat', 'Passage sans texte']);
+  p.list.querySelector<HTMLElement>('.it[data-aid="d"] .memo').click();
+  const field = p.list.querySelector<HTMLTextAreaElement>('textarea.memo-edit');
+  assert.equal(field.value, 'La mienne\n\nPour le chat');
+  assert.equal(p.win.annPane.captureDraft(), undefined, 'rien de frappé, rien à garder');
+  field.value = 'Une seule'; field.dispatchEvent(new p.win.KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
+  assert.equal(p.saves.at(-1)[3].memo, 'Une seule'); assert.equal('note' in p.saves.at(-1)[3], false);
+  p.close();
+});
+
+test('the pane searches its passages and notes, across the project or the whole library', async () => {
+  const p = pane([{id:'a', page:1, kind:'hl', text:'La neige fraîche'}, {id:'b', page:2, kind:'hl', text:'La glace', memo:'sous la Neige'}, {id:'c', page:3, kind:'hl', text:'Le roc'}], [],
+    {'cours/notes.pdf': [{id:'20-n', page:7, kind:'hl', text:'Ligne de neige'}], 'zotero/K/article.pdf': [{id:'90-z', page:4, kind:'hl', text:'Snow, ou neige'}, {id:'30-y', page:5, kind:'hl', text:'Ice'}],
+     'doc.pdf': [{id:'vieux', page:1, kind:'hl', text:'neige périmée'}], 'tex-marks:these.tex': [{id:'t', text:'neige'}]});
+  const {document} = p.win, ask = document.querySelector<HTMLInputElement>('#annPane .ask input'), count = () => document.querySelector('#annPane .cn').textContent;
+  const type = async (words: string) => { ask.value = words; ask.dispatchEvent(new p.win.Event('input', {bubbles:true})); await new Promise(resolve => setTimeout(resolve, 140)); };
+  const shown = () => [...p.list.querySelectorAll<HTMLElement>('.it')].map(row => row.dataset.aid);
+  const pick = async (label: string) => {
+    document.querySelector<HTMLElement>('#annPane .where').click(); await tick(); await tick();
+    const row = [...document.querySelectorAll<HTMLElement>('.pdf-menu .mi')].find(one => one.querySelector('.mi-name').textContent === label), note = row.querySelector('.mi-note').textContent;
+    row.click(); await tick(); await tick();
+    return note;
+  };
+  await type('neige');
+  assert.deepEqual(shown(), ['a', 'b']); assert.equal(count(), '2 sur 3');
+  assert.deepEqual([...p.list.querySelectorAll('mark')].map(mark => mark.textContent), ['neige', 'Neige']);
+  assert.equal(await pick('Ce projet'), '4', 'le document ouvert compte dans son état vivant, un .tex ne compte pas');
+  assert.deepEqual(shown(), ['a', 'b', '20-n']); assert.equal(count(), '3 dans 2 documents');
+  assert.equal(await pick('Toute ma bibliothèque'), '6');
+  // l'ouvert d'abord, puis le dernier annoté ; une recherche ouvre chaque document
+  assert.deepEqual(shown(), ['a', 'b', '90-z', '20-n']); assert.equal(count(), '4 dans 3 documents');
+  assert.equal(ask.placeholder, 'Chercher dans ma bibliothèque');
+  await type('banquise');
+  assert.equal(p.list.textContent, 'Aucun passage avec ces mots.');
+  document.querySelector<HTMLElement>('#annPane .wipe').click();
+  assert.equal(ask.value, ''); assert.deepEqual(shown(), ['a', 'b', 'c'], 'sans recherche, les autres se referment');
+  assert.equal(p.saves.length, 0);
   p.close();
 });
 

@@ -67,12 +67,14 @@ export type AtelierOpenUrlMessage = {
 
 /** Dans le lecteur PDF : ouvrir l'article d'une référence dans la Bibliothèque
  *  ou le citer (`ref` = `KEY`, ou `<groupe>/KEY`) ; montrer dans Zotero
- *  l'article qu'on lit (`ref` = la clé de son PDF). */
+ *  l'article qu'on lit (`ref` = la clé de son PDF). `annot` : ouvrir un article
+ *  à une de ses annotations, `ref` est alors aussi la clé de son PDF. */
 export type AtelierZoteroItemMessage = {
   type: "atelier-zotero-item";
   nonce: string;
   action: "open" | "cite" | "reveal";
   ref: string;
+  annot?: string;
 };
 
 /** « Coller » d'un menu du panneau Word : une page ne lit pas le
@@ -104,13 +106,15 @@ export type AtelierSpellingLearnMessage = {
 /** Panneau « À faire », détail du compte et clic dans le PDF compilé de
  *  l'éditeur LaTeX : ouvrir un autre fichier du manuscrit (un \input) à une
  *  ligne, `ch` : au mot près. `path` est absolu (ou relatif au projet) ; l'app
- *  le résout comme une pilule fichier du chat. */
+ *  le résout comme une pilule fichier du chat. `annot` : un passage annoté
+ *  d'un PDF du projet, choisi dans la liste du lecteur. */
 export type AtelierOpenFileMessage = {
   type: "atelier-open-file";
   nonce: string;
   path: string;
   line?: number;
   ch?: number;
+  annot?: string;
 };
 
 export type AtelierAttachPdfMessage = {
@@ -382,12 +386,14 @@ export function isTrustedAtelierMessage(
     case "atelier-open-url":
       return hasOnlyKeys(data, ["type", "nonce", "url"]) && isOutsideUrl(data.url);
     case "atelier-zotero-item":
-      return hasOnlyKeys(data, ["type", "nonce", "action", "ref"]) && ["open", "cite", "reveal"].includes(data.action as string)
-        && typeof data.ref === "string" && /^(\d{1,20}\/)?[A-Z0-9]{8}$/.test(data.ref);
+      return hasOnlyKeys(data, ["type", "nonce", "action", "ref", "annot"]) && ["open", "cite", "reveal"].includes(data.action as string)
+        && typeof data.ref === "string" && /^(\d{1,20}\/)?[A-Z0-9]{8}$/.test(data.ref)
+        && (data.annot === undefined || (data.action === "open" && isBoundedString(data.annot, MAX_NONCE_LENGTH)));
     case "atelier-open-file":
       return (
-        hasOnlyKeys(data, ["type", "nonce", "path", "line", "ch"]) &&
+        hasOnlyKeys(data, ["type", "nonce", "path", "line", "ch", "annot"]) &&
         isBoundedString(data.path, MAX_URL_LENGTH) &&
+        isOptionalBoundedString(data.annot, MAX_NONCE_LENGTH) &&
         (data.line === undefined || (isCount(data.line) && data.line >= 1)) &&
         (data.ch === undefined || (data.line !== undefined && isCount(data.ch)))
       );

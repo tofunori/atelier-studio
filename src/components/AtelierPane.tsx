@@ -99,6 +99,8 @@ const NOOP_SURFACE_CHANGE = (_surface: Surface) => {};
 /** Au-delà, l'éditeur est tenu pour muet : l'onglet reste ouvert. */
 const SAVE_TIMEOUT_MS = 10_000;
 
+/** Où aller dans un document déjà chargé : une ligne, ou un passage annoté d'un PDF. */
+type FrameTarget = { line: string } | { annot: string };
 type PaneBounds = { left: number; top: number; width: number; height: number };
 type DropTarget = { paneId: string; zone: WorkspaceDropZone; preview: PaneBounds };
 /** Place d'insertion dans la bande d'onglets de la barre du haut : avant ou
@@ -318,7 +320,7 @@ export default function AtelierPane({
   // problème 1). Un vrai rechargement d'un document modifié attend que
   // l'éditeur ait écrit son brouillon de secours.
   const frameSourcesRef = useRef(new Map<string, FrameSource>());
-  const pendingGotoRef = useRef(new Map<string, string>());
+  const pendingGotoRef = useRef(new Map<string, FrameTarget>());
   const loadedFramesRef = useRef(new Set<string>());
   const flushingFramesRef = useRef(new Set<string>());
   const closingFramesRef = useRef(new Set<string>());
@@ -328,7 +330,7 @@ export default function AtelierPane({
   const framePlan = useMemo(() => {
     const next = new Map<string, FrameSource>();
     const unloaded: string[] = [];
-    const gotos: Array<[string, string]> = [];
+    const gotos: Array<[string, FrameTarget]> = [];
     for (const tab of documentTabs) {
       const previous = frameSourcesRef.current.get(tab.id);
       const update = reconcileFrameSource(previous, tab.url, loadedFramesRef.current.has(tab.id));
@@ -338,7 +340,8 @@ export default function AtelierPane({
       } else if (update.reload) {
         unloaded.push(tab.id);
       }
-      if (update.gotoLine) gotos.push([tab.id, update.gotoLine]);
+      if (update.gotoLine) gotos.push([tab.id, { line: update.gotoLine }]);
+      if (update.showAnnot) gotos.push([tab.id, { annot: update.showAnnot }]);
       next.set(tab.id, source);
     }
     return { next, unloaded, gotos };
@@ -351,7 +354,7 @@ export default function AtelierPane({
       if (!framePlan.next.has(id)) loadedFramesRef.current.delete(id);
     }
     for (const id of framePlan.unloaded) loadedFramesRef.current.delete(id);
-    for (const [id, line] of framePlan.gotos) pendingGotoRef.current.set(id, line);
+    for (const [id, target] of framePlan.gotos) pendingGotoRef.current.set(id, target);
   }, [framePlan]);
   const frameSources = framePlan.next;
   const [workspace, setWorkspace] = useState<WorkspaceLayout>(() =>
@@ -803,24 +806,28 @@ export default function AtelierPane({
   }, [documentById, documentFrame, onCloseAgent, onCloseTab, onSelectTab, updateWorkspaceWithFlip]);
 
   // La même ligne demandée une deuxième fois (même pilule du chat, même mot du
-  // PDF) : l'URL de l'onglet n'a pas changé, le lecteur a pu s'en éloigner.
+  // PDF), ou le même passage annoté : l'URL de l'onglet n'a pas changé, le
+  // lecteur a pu s'en éloigner.
   useEffect(() => {
     const again = (event: Event) => {
-      const { tabId, line } = (event as CustomEvent<{ tabId: string; line: string }>).detail;
+      const { tabId, ...target } = (event as CustomEvent<{ tabId: string } & FrameTarget>).detail;
       if (!loadedFramesRef.current.has(tabId)) return;
-      pendingGotoRef.current.set(tabId, line);
+      pendingGotoRef.current.set(tabId, target);
       bumpFrameEpoch();
     };
     window.addEventListener("atelier-goto-line-again", again);
     return () => window.removeEventListener("atelier-goto-line-again", again);
   }, []);
 
-  // Ligne reciblée sur un document déjà chargé : message, pas rechargement.
+  // Ligne ou passage reciblé sur un document déjà chargé : message, pas rechargement.
   useEffect(() => {
-    for (const [tabId, line] of pendingGotoRef.current) {
+    for (const [tabId, target] of pendingGotoRef.current) {
       const frame = documentFrame(tabId);
+      const message = "annot" in target
+        ? { type: "atelier-pdf-passage", page: null, quote: "", annot: target.annot }
+        : { type: "atelier-goto-line", line: target.line };
       try {
-        frame?.contentWindow?.postMessage({ type: "atelier-goto-line", line }, new URL(frame.src).origin);
+        frame?.contentWindow?.postMessage(message, new URL(frame.src).origin);
       } catch { /* iframe partie entre-temps */ }
     }
     pendingGotoRef.current.clear();

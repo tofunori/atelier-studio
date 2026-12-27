@@ -267,7 +267,7 @@ async function closeWithoutBlur(page: Page) {
 
 test('au retrait du lecteur sans blur, le mémo du volet garde sa dernière lettre et les autres champs', async ({page}) => {
   const file = path.join(appDir, 'pdf_annots.json');
-  const mark = {id: 'extrait', page: 1, kind: 'hl', text: 'passage', note: 'autre champ', memo: 'à lire',
+  const mark = {id: 'extrait', page: 1, kind: 'hl', text: 'passage', codes: ['methode'], memo: 'à lire',
     color: 'rgba(255,213,74,.40)', rects: [[0.1, 0.3, 0.3, 0.012]]};
   writeFileSync(file, JSON.stringify({[REL]: [mark]}));
   const stored = () => JSON.parse(readFileSync(file, 'utf8'))[REL];

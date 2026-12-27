@@ -125,7 +125,7 @@ test('mode lecture : colonne, découpe, taille, recherche, annotation aller-reto
   // garde (vide, elle disparaîtrait).
   const draft = page.locator('#annotPop textarea.atelier-note-input');
   await expect(draft).toBeFocused();
-  await expect(page.locator('#annPane .pc-list textarea.c-edit')).toHaveCount(0);
+  await expect(page.locator('#annPane')).toBeHidden();
   await draft.fill('note e2e');
   const posted = page.waitForResponse(r => r.url().includes('/pdfannot') && r.request().method() === 'POST');
   await draft.press('Enter');

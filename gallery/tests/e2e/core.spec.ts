@@ -651,7 +651,7 @@ test('galerie autonome : un refus conserve la note ouverte et le retour attend l
     await expect(pin).toHaveCount(1);
     await expect(pin).toHaveAccessibleName('Note : ' + text + " corrigé");
     await pin.click();
-    await expect(reader.getByRole('button', {name: 'Modifier le commentaire'})).toHaveText(text + " corrigé");
+    await expect(reader.locator('#annPane .it.open .q')).toHaveText(text + " corrigé");
   }, root => writeFileSync(path.join(root, 'article.pdf'), linkedPdf(ARTICLE)));
 });
 

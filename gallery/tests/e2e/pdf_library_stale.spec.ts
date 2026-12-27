@@ -1,5 +1,5 @@
 // Audit du 2026-10-18, problème 7 : le panneau Bibliothèque garde un
-// instantané (LIB) chargé une fois. Corriger depuis lui la note d'un AUTRE
+// instantané chargé une fois. Corriger depuis lui la note d'un AUTRE
 // article ne doit pas ramener en arrière ce qui a changé ailleurs depuis
 // (onglet de l'article, MCP, iPhone), ni recréer ce qui a été retiré.
 import {test, expect} from '@playwright/test';
@@ -90,7 +90,7 @@ test('fermer le volet annule sa lecture et une réponse tardive ne périme pas l
   });
   const pane = page.locator('#annPane');
   await pane.locator('.where').click();
-  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute ma bibliothèque'}).click();
   await expect(pane).toContainText('Chargement');
   await pane.locator('.pclose').click();
   await expect(page.locator('body')).toHaveAttribute('data-cancelled', 'yes');
@@ -112,7 +112,7 @@ test('corriger une note d’un autre article ne réécrit pas son instantané p�
   await page.evaluate('annPane.toggle()'); // const du script de page, hors des globals typés
   const pane = page.locator('#annPane');
   await pane.locator('.where').click();
-  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute ma bibliothèque'}).click();
   await pane.locator('.art', {hasText: 'autre'}).click();
   await expect(pane.locator('.memo', {hasText: 'note à corriger'})).toBeVisible();
 
@@ -142,7 +142,7 @@ test('une suppression ratée depuis la Bibliothèque remet la ligne et se signal
   await page.evaluate('annPane.toggle()'); // const du script de page, hors des globals typés
   const pane = page.locator('#annPane');
   await pane.locator('.where').click();
-  await page.getByRole('menuitemcheckbox', {name: 'Toute la bibliothèque'}).click();
+  await page.getByRole('menuitemcheckbox', {name: 'Toute ma bibliothèque'}).click();
   await pane.locator('.art', {hasText: 'autre'}).click();
   await expect(pane.locator('.memo', {hasText: 'à garder'})).toBeVisible();
   await page.route(url => url.pathname === '/pdfannot', route =>

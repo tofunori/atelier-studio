@@ -74,7 +74,7 @@ function createAtelierPdfPaneApi(){
     glide(to: {left?: number; top?: number}): void;
   };
   /** Ce qu'Échap ferme avant le volet : une saisie, un menu, une fenêtre, la recherche. */
-  const FIRST = ".pdf-menu,#annotPop,#selPill,#findBar,#codeMenu,#tgMenu,#refCard,.pc-list.spot";
+  const FIRST = ".pdf-menu,#annotPop,#selPill,#findBar,#codeMenu,#tgMenu,#refCard,#paneAnn.spot";
   const occupied = (target: EventTarget | null) => target instanceof Element && target.matches("input,textarea,select,[contenteditable]")
     || [...document.querySelectorAll(FIRST)].some(one => one.getClientRects().length > 0);
 

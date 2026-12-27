@@ -23,6 +23,8 @@ export type ZoteroPassageRef = {
   page: number | null;
   quote: string;
   section: string;
+  /** Une annotation à montrer : jamais dans un lien, seulement depuis le lecteur PDF. */
+  annot?: string;
 };
 
 export function parseZoteroPassageRef(href: string): ZoteroPassageRef | null {

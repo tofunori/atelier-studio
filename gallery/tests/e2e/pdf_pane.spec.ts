@@ -170,7 +170,7 @@ test('la poignée règle la largeur, retenue d’une ouverture à l’autre', as
 test('la rangée de tête dit de quoi on parle, combien, et filtre par le sens des couleurs', async ({page}) => {
   const reader = await open(page, 600), {frame} = reader, pane = frame.locator('#annPane'), menu = frame.locator('.pdf-menu');
   await press(reader);
-  await expect(pane.locator('.where')).toHaveText('Cet article');
+  await expect(pane.locator('.where')).toHaveText('Ce document');
   await expect(pane.locator('.cn')).toHaveText('4');
   await pane.locator('.funnel').click();
   // la couleur se dit par son sens ; ce qui n'est pas dans l'article n'est pas nommé
@@ -186,8 +186,8 @@ test('la rangée de tête dit de quoi on parle, combien, et filtre par le sens d
   await expect(pane.locator('.cn')).toHaveText('4');
   await page.keyboard.press('Escape');
   await pane.locator('.where').click();
-  await menu.locator('.mi', {hasText: 'Toute la bibliothèque'}).click();
-  await expect(pane.locator('.where')).toHaveText('Toute la bibliothèque');
+  await menu.locator('.mi', {hasText: 'Toute ma bibliothèque'}).click();
+  await expect(pane.locator('.where')).toHaveText('Toute ma bibliothèque');
   await expect(pane.locator('.art')).toHaveCount(1);
 });
 

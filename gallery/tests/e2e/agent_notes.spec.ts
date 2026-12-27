@@ -142,7 +142,7 @@ test('agent proposal in LaTeX: accept replaces only the passage', async ({page})
   });
 });
 
-test('agent note in a project PDF: a Word card signed by the user, reply kept in the thread even when the agent writes meanwhile', async ({page}) => {
+test('agent note in a project PDF: a comment signed by the user, reply kept in the thread even when the agent writes meanwhile', async ({page}) => {
   await withProject(async ({root, port}) => {
     await withChatHost(page);
     writeStore(root, {...readStore(root), 'paper.pdf': [{id: 'a2-0p1', page: 1, kind: 'hl', color: 'rgba(255,213,74,.40)',
@@ -152,12 +152,12 @@ test('agent note in a project PDF: a Word card signed by the user, reply kept in
     await expect.poll(() => page.locator('.pg[data-page="1"] canvas').evaluate(c => (c as HTMLCanvasElement).width).catch(() => 0),
       {timeout: 15_000}).toBeGreaterThan(0);
     // copie du projet (TP) : la note de Claude est la sienne, sans marque de l'agent
-    const card = page.locator('#annPane .pc-list .cc').first();
+    const card = page.locator('#annPane .list .it').first();
     await expect(card).toBeVisible();
-    await expect(card.locator('.tx')).toHaveText('Ce passage définit l’albédo large bande.');
-    await expect(card.locator('.nm')).not.toHaveText(/Claude/);
+    await expect(card.locator('.memo')).toHaveText('Ce passage définit l’albédo large bande.');
+    await expect(card).not.toContainText('Claude');
     await page.locator('.pg[data-page="1"] .pdfmemo').click();
-    const open = page.locator('#annPane .pc-list .cc.on');
+    const open = page.locator('#annPane .list .it.open');
     await expect(open).toBeVisible();
     await expect(page.locator('#annotPop')).toBeHidden();
 
@@ -166,7 +166,7 @@ test('agent note in a project PDF: a Word card signed by the user, reply kept in
     store['paper.pdf'][0].thread = [{id: 'm1', by: 'agent', author: 'Claude', text: 'Voir aussi la section 2.', at: 5}];
     writeStore(root, store);
     const saved = page.waitForResponse(r => r.url().includes('/pdfannot') && r.request().method() === 'POST');
-    await open.locator('.c-field textarea').fill('Quelle bande spectrale ?');
+    await open.locator('.pc-reply textarea').fill('Quelle bande spectrale ?');
     await open.locator('[data-act=reply]').click();
     expect((await saved).ok()).toBe(true);
     await expect.poll(() => readStore(root)['paper.pdf'][0].thread?.map(m => m.by)).toEqual(['agent', 'user']);

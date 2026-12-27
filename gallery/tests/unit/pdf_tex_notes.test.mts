@@ -6,7 +6,7 @@ import {JSDOM} from "jsdom";
 
 const html = readFileSync(new URL("../../assets/pdf_viewer.html", import.meta.url), "utf8");
 const annotationUi = new vm.Script(readFileSync(new URL("../../assets/annotation_ui.bundle.js", import.meta.url), "utf8"));
-const code = html.slice(html.indexOf("// ---- notes du studio LaTeX"), html.indexOf("// ---- copies corrigées"));
+const code = html.slice(html.indexOf("// ---- notes du studio LaTeX"), html.indexOf("// ---- PDF du projet : la relecture"));
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
 /** Une note du source, un PDF de même nom recompilé et une réponse en retard. */

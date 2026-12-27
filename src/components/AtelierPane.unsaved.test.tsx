@@ -304,6 +304,20 @@ describe("AtelierPane — documents non enregistrés", () => {
     expect(ready).toHaveBeenCalledWith({ type: "atelier-goto-line", line: "42" }, ORIGIN);
   });
 
+  it("un passage annoté d'un PDF déjà ouvert s'y montre, sans recharger, autant de fois qu'on le demande", () => {
+    const url = `${ORIGIN}/.fig_thumbs/pdf_viewer.html?file=livre.pdf`;
+    const { container, setTabs } = renderPane([{ ...TABS[0], url }]);
+    const frame = documentFrame(container);
+    fireEvent.load(frame);
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage");
+    const shown = () => posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "atelier-pdf-passage");
+    setTabs([{ ...TABS[0], url: `${url}&annot=a1` }]);
+    act(() => { window.dispatchEvent(new CustomEvent("atelier-goto-line-again", { detail: { tabId: "main", annot: "a1" } })); });
+    expect(shown()).toEqual(Array(2).fill([{ type: "atelier-pdf-passage", page: null, quote: "", annot: "a1" }, ORIGIN]));
+    expect(documentFrame(container)).toBe(frame);
+    expect(frame.getAttribute("src")).toBe(url);
+  });
+
   it("un vrai rechargement d'un document modifié attend son brouillon", async () => {
     const { container, setTabs } = renderPane();
     const frame = documentFrame(container);

@@ -21,6 +21,9 @@ describe("ouverture de fichier dans l'atelier", () => {
     const pdf = new URL(atelierDocumentUrl({ ...input, location, file: "été.pdf", options: { page: 23 } }));
     expect(pdf.pathname).toBe("/.fig_thumbs/pdf_viewer.html");
     expect(Object.fromEntries(pdf.searchParams)).toEqual({ file: "été.pdf", page: "23" });
+    const passage = new URL(atelierDocumentUrl({ ...input, location, file: "été.pdf", options: { annot: "17-3 é" } }));
+    expect(Object.fromEntries(passage.searchParams)).toEqual({ file: "été.pdf", annot: "17-3 é" });
+    expect(new URL(atelierDocumentUrl({ ...input, location, options: { annot: "17-3" } })).searchParams.has("annot")).toBe(false);
     const word = new URL(atelierDocumentUrl({ ...input, location, file: "été.docx", line: "p13" }));
     expect(word.pathname).toBe("/.fig_thumbs/docx_studio.html");
     expect(word.searchParams.get("line")).toBe("p13");

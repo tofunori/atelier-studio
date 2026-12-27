@@ -16,6 +16,8 @@ export type OpenFileTabOptions = {
   diff?: boolean;
   baseSha?: string | null;
   page?: number | null;
+  /** Un passage annoté d'un PDF, choisi dans la liste du lecteur. */
+  annot?: string;
   /** Ouvrir le code source d'une page HTML ou d'un cahier. */
   source?: boolean;
   raw?: boolean;
@@ -57,7 +59,8 @@ export function atelierDocumentUrl(args: {
     const page = options.page;
     const pageQ = ext === "pdf" && typeof page === "number" && Number.isInteger(page) && page >= 1 && page <= 100_000
       ? `&page=${page}` : "";
-    url = `${origin}/.fig_thumbs/${ext}_viewer.html?file=${encodeURIComponent(file)}${pageQ}`;
+    const annotQ = ext === "pdf" && options.annot ? `&annot=${encodeURIComponent(options.annot)}` : "";
+    url = `${origin}/.fig_thumbs/${ext}_viewer.html?file=${encodeURIComponent(file)}${pageQ}${annotQ}`;
   } else if (!outside && ext === "docx") {
     url = editor("docx_studio") + lineQ;
   } else if (ext === "ipynb" && !options.source && !line) {
