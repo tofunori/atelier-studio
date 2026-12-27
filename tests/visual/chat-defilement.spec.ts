@@ -181,6 +181,30 @@ test("chat masqué : un fil ouvert sous l'atelier suit aussi les fragments reçu
   await expect(bouton(page)).toHaveAttribute("data-active", "true");
 });
 
+test("chat masqué : la commande suspend ses animations sous la galerie, même si elle finit à couvert", async ({ page }) => {
+  await commencer(page, { tours: 1 });
+  const loops = () => page.locator(".timeline-scroll-wrap").last().evaluate(root =>
+    root.getAnimations({subtree: true}).filter(a =>
+      a.playState === "running" && a.effect?.getComputedTiming().endTime === Infinity,
+    ).length,
+  );
+  await page.evaluate(() => window.__essai.outil("lecture"));
+  await expect.poll(loops).toBeGreaterThan(0);
+  await couvrir(page, "plein");
+  await expect.poll(loops).toBe(0);
+  await couvrir(page, null);
+  await expect.poll(loops).toBeGreaterThan(0);
+  await couvrir(page, "plein");
+  await page.evaluate(() => {
+    window.__essai.outil("lecture", true);
+    window.__essai.finir();
+  });
+  await expect.poll(loops).toBe(0);
+  await couvrir(page, null);
+  await expect(messages(page).locator(".activity-cluster.is-active")).toHaveCount(0);
+  await expect.poll(loops).toBe(0);
+});
+
 test("chat masqué : un travail en cours de lecture ne se replie pas à couvert", async ({ page }) => {
   await commencer(page, { tours: 1 });
   await ecrire(page, { mots: 200, paquet: 10, cadence: 15 });

@@ -796,7 +796,7 @@ export function ChatTimeline(p: {
   const scrollToBottom = React.useCallback(() => { readerRef.current?.follow(true); }, []);
   return (
     <>
-      <div ref={timelineWrapRef} className="timeline-scroll-wrap">
+      <div ref={timelineWrapRef} className="timeline-scroll-wrap" data-activity-hidden={paneHidden || undefined}>
       <StreamHandoffs.Provider value={streamHandoffs}>
       <TimelineActivity key={threadId} hidden={paneHidden} collapsed={p.collapsed}>
       <LegendList

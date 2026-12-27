@@ -3026,6 +3026,13 @@ button.ctx-ring-wrap { border: none; font: inherit; color: inherit;
    ils apparaissaient d'un coup, secs. Un seul jeu par mot, pas de boucle (§9). */
 .activity-thought-body .sw { animation: word-in var(--motion-panel) var(--ease-stream); }
 .no-stream-fade .activity-thought-body .sw { animation: none; }
+/* Derrière la galerie ou un sous-agent, la liste conserve ses rangées pour
+   retrouver la position de lecture. La dernière étape peut donc encore
+   porter son reflet après la fin de la commande. Figer ces seules boucles. */
+.timeline-scroll-wrap[data-activity-hidden] :is(
+  .ui-activity-label.is-shimmering, .tool-ticker-row, .turn-working-shimmer,
+  .tg-layer, .tg-dot, .tool-run-ring, .ui-spin
+) { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
   .msg.is-streaming .sw, .activity-thought-body .sw { animation: none; }
 }

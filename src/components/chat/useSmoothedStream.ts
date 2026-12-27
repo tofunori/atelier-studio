@@ -2,7 +2,7 @@
 // Partagé par la réponse (turns.tsx) et la pensée (ActivityBatch.tsx).
 import { createContext, use, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type LiveAnswer, type LivePosition, useLiveAnswer } from "../../hooks/useThreadEvents";
-import { ChatPaneHidden, type StreamVisibility } from "./useStreamVisibility";
+import { ChatPaneHidden, useDocumentHidden, type StreamVisibility } from "./useStreamVisibility";
 import { prefersReducedMotion } from "../../lib/motion";
 
 /** Moteur pur du typewriter (2026-08-24) : révélation à DÉBIT CONSTANT
@@ -181,17 +181,6 @@ function splitsPair(text: string, end: number): boolean {
   return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
-// La bulle en cours a son propre observateur. Son remplaçant peut encore
-// avoir du texte à révéler. Écouter la fenêtre pendant ce bref relais,
-// jamais pour toutes les réponses de l'historique.
-const noVisibilityChange = () => () => {};
-const alwaysVisible = () => false;
-const documentHidden = () => document.hidden;
-function watchVisibility(notify: () => void) {
-  document.addEventListener("visibilitychange", notify);
-  return () => document.removeEventListener("visibilitychange", notify);
-}
-
 /** Typewriter : le CLI Claude livre le texte par morceaux à l'échelle de la
  * phrase (mesuré : ~6 text_delta pour 5 phrases, même avec
  * --include-partial-messages) — affichés bruts, ils donnent une impression de
@@ -225,11 +214,7 @@ function useStreamClock(
   // Seule la bulle qui reprend un relais doit suivre le panneau. Abonner
   // tous les anciens messages les réveillerait à chaque changement de vue.
   const covered = finishing && use(ChatPaneHidden);
-  const hidden = useSyncExternalStore(
-    finishing ? watchVisibility : noVisibilityChange,
-    finishing ? documentHidden : alwaysVisible,
-    alwaysVisible,
-  );
+  const hidden = useDocumentHidden(finishing);
   const mode = hidden || covered ? "suspended" : presentation;
   const [previousMode, setPreviousMode] = useState(mode);
   const resume = (mode === "paced" && previousMode !== "paced") || (mode === "offscreen" && previousMode === "suspended");

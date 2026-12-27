@@ -1,10 +1,28 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 export type StreamVisibility = "visible" | "offscreen" | "suspended";
 
 // Le document reste visible quand la galerie recouvre tout le fil. Le
 // volet de lecture et les autres conversations ont leur propre visibilité.
 export const ChatPaneHidden = createContext(false);
+
+const noVisibilityChange = () => () => {};
+const alwaysVisible = () => false;
+const documentHidden = () => document.hidden;
+function watchVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+
+/** Seuls les chronos actifs et les réponses en fin de frappe ont besoin
+ *  d'un abonnement. Ne pas réveiller tout l'historique à chaque retour. */
+export function useDocumentHidden(enabled: boolean): boolean {
+  return useSyncExternalStore(
+    enabled ? watchVisibility : noVisibilityChange,
+    enabled ? documentHidden : alwaysVisible,
+    alwaysVisible,
+  );
+}
 
 /** LegendList garde les dernières rangées montées même quand on relit le
  * début du fil. Une bulle hors champ n'a pas besoin d'une animation par mot. */
