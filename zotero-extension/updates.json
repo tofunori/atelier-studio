@@ -2,7 +2,7 @@
   "addons": {
     "atelier-studio@tofunori.github.io": {
       "updates": [
-        { "version": "1.0.0", "applications": { "zotero": { "strict_min_version": "10.0", "strict_max_version": "10.*" } } }
+        { "version": "1.1.0", "applications": { "zotero": { "strict_min_version": "10.0", "strict_max_version": "10.*" } } }
       ]
     }
   }

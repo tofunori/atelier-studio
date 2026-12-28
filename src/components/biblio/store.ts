@@ -31,6 +31,9 @@ let socket: WebSocket | null = null;
 // articles inchangés, dont keepIdentity réutilise les objets précédents.
 const originals = new Map<number, LibraryItem>();
 const marks = { fav: new Map<string, Mark>(), read: new Map<string, Mark>() };
+/** Par référence, les collections où l'on vient de la mettre, et celles d'où
+ *  l'on vient de la retirer. */
+const moves = new Map<number, Map<number, Mark>>();
 // Budget estimé en octets UTF-16 sérialisés, indépendant de la taille de la bibliothèque.
 const MAX_DETAILS = 64;
 const DETAIL_BUDGET = 8 * 1024 * 1024;
@@ -129,9 +132,11 @@ function receiveLibrary(reply: Reply) {
   window.clearTimeout(slow);
   if (reply.unchanged) return set({ error: state.stale ? state.error : null });
   if (reply.error && !reply.stale) return set({ error: reply.error });
-  for (const kind of [marks.fav, marks.read]) {
+  // Une vieille lecture de Zotero ne sait rien d'un classement tout neuf.
+  for (const kind of [marks.fav, marks.read, ...(reply.stale ? [] : moves.values())] as Map<unknown, Mark>[]) {
     for (const [key, mark] of kind) if (mark.sent != null && latest > mark.sent) kind.delete(key);
   }
+  for (const [id, moved] of moves) if (!moved.size) moves.delete(id);
   const items: LibraryItem[] = reply.items ?? [];
   originals.clear();
   if (details.size) {
@@ -144,7 +149,7 @@ function receiveLibrary(reply: Reply) {
   }
   set({
     revision: reply.revision,
-    items: keepIdentity(state.items, marks.fav.size || marks.read.size ? items.map(withMarks) : items),
+    items: keepIdentity(state.items, marks.fav.size || marks.read.size || moves.size ? items.map(withMarks) : items),
     collections: keepIdentity(state.collections, reply.collections ?? []),
     libraries: keepIdentity(state.libraries, reply.libraries ?? []),
     stale: reply.stale === true,
@@ -215,13 +220,19 @@ export async function loadedLibrary(ws: WebSocket | null): Promise<LibraryState>
 function withMarks(item: LibraryItem): LibraryItem {
   const fav = marks.fav.get(item.key);
   const read = marks.read.get(item.key);
+  const moved = moves.get(item.id);
   const original = originals.get(item.id) ?? item;
-  if (!fav && !read) {
+  if (!fav && !read && !moved) {
     originals.delete(item.id);
     return original;
   }
   originals.set(item.id, original);
-  return { ...original, fav: fav ? fav.on : original.fav, read: read ? read.on : original.read };
+  const shown = { ...original, fav: fav ? fav.on : original.fav, read: read ? read.on : original.read };
+  if (moved) {
+    const added = [...moved].flatMap(([id, { on }]) => (on ? [id] : []));
+    shown.collections = [...(original.collections ?? []).filter((id) => !moved.has(id)), ...added];
+  }
+  return shown;
 }
 
 function redraw(keys: ReadonlySet<string>) {
@@ -253,6 +264,45 @@ export async function followCollection(collection: LibraryCollection, on: boolea
   const reply = await ask({ type: "zoteroFollow", collection: `${collection.library}/${collection.key}`, on });
   if (!reply.ok) show(!on);
   return reply.ok === true;
+}
+
+// ---- classer dans une collection de Zotero -----------------------------------
+/** La collection où l'article est rangé, ou d'où il est retiré. Refusé, `error`
+ *  dit pourquoi, et l'écran est revenu comme avant. */
+export type Filed = { collection?: number; error?: string };
+
+function move(item: LibraryItem, collection: number, mark: Mark | undefined) {
+  const moved = moves.get(item.id) ?? new Map<number, Mark>();
+  if (mark) moved.set(collection, mark);
+  else moved.delete(collection);
+  if (moved.size) moves.set(item.id, moved);
+  else moves.delete(item.id);
+  redraw(new Set([item.key]));
+}
+
+export async function fileItem(item: LibraryItem, { id, key }: LibraryCollection, on: boolean): Promise<Filed> {
+  const mark: Mark = { on };
+  const before = moves.get(item.id)?.get(id);
+  move(item, id, mark);
+  const { ok, error } = await ask({ type: "zoteroFile", library: item.library, item: item.key, collection: key, on });
+  if (ok) {
+    mark.sent = sequence;
+    return { collection: id };
+  }
+  // Un geste plus récent a remplacé celui-ci ; un geste d'avant, accepté, tient toujours.
+  if (moves.get(item.id)?.get(id) === mark) move(item, id, before?.sent == null ? undefined : before);
+  return { error: error ?? "failed" };
+}
+
+/** Une collection neuve, avec cet article dedans. */
+export async function createCollection(item: LibraryItem, name: string): Promise<Filed> {
+  const { library } = item;
+  const { ok, error, collection } = await ask({ type: "zoteroFile", library, item: item.key, create: name });
+  if (!ok) return { error: error ?? "failed" };
+  const { id, key } = collection as Pick<LibraryCollection, "id" | "key">;
+  if (!state.collections.some((one) => one.id === id)) set({ collections: [...state.collections, { id, key, name, library }] });
+  move(item, id, { on: true, sent: sequence });
+  return { collection: id };
 }
 
 // ---- une fiche, une recherche ------------------------------------------------
@@ -315,5 +365,5 @@ export function resetLibrary() {
   window.clearTimeout(slow);
   window.removeEventListener("zotero-changed", onChanged);
   originals.clear();
-  for (const map of [marks.fav, marks.read, details, waiting]) map.clear();
+  for (const map of [marks.fav, marks.read, moves, details, waiting]) map.clear();
 }

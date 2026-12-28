@@ -2,6 +2,7 @@
 // la réponse du serveur, pour que rien ne se déplace.
 import { useState, type ReactNode } from "react";
 import { RowButton } from "../ui/RowButton";
+import { BiblioFiling } from "./BiblioFiling";
 import { strings } from "./biblioModel";
 import { CitedIn } from "./cite/CitedIn";
 import { Excerpt } from "./Excerpt";
@@ -9,6 +10,7 @@ import { Inline } from "./Inline";
 import { markStyle } from "./markColor";
 import { pathOf, type Folder, type Place, type Places } from "./places";
 import type { ArticleAnnotation, ArticleDetail, LibraryItem, PassageTarget } from "./types";
+import type { Filing } from "./useFiling";
 
 const FIRST = 3;
 
@@ -85,10 +87,11 @@ function foldersOf(item: LibraryItem, { byPlace }: Places): Folder[] {
   return wanted.flatMap((place) => byPlace.get(place) ?? []);
 }
 
-export function InfoSections({ item, detail, places, galleryUrl, onPassage, onTag, onPlace }: {
+export function InfoSections({ item, detail, places, filing, galleryUrl, onPassage, onTag, onPlace }: {
   item: LibraryItem;
   detail: ArticleDetail | null;
   places: Places;
+  filing: Filing;
   galleryUrl: string;
   onPassage: (target: PassageTarget) => void;
   onTag: (tag: string) => void;
@@ -116,15 +119,16 @@ export function InfoSections({ item, detail, places, galleryUrl, onPassage, onTa
       )}
       {detail?.abstract && <Section title={s.abstract}><Excerpt text={detail.abstract} lines={6} /></Section>}
       {(item.tags || item.autoTags) && <Tags item={item} onTag={onTag} />}
-      {folders.length > 0 && (
-        <Section title={s.filedIn}>
-          {folders.map((folder) => (
-            <RowButton key={folder.place} className="biblio-line" onClick={() => onPlace(folder.place)}>
-              {pathOf(folder).map(({ place, name }, i) => <span key={place}>{i > 0 && <i>›</i>}{name}</span>)}
-            </RowButton>
-          ))}
-        </Section>
-      )}
+      <Section
+        title={s.filedIn}
+        action={<BiblioFiling item={item} places={places} filing={filing}><RowButton className="biblio-link">{s.file}</RowButton></BiblioFiling>}
+      >
+        {folders.map((folder) => (
+          <RowButton key={folder.place} className="biblio-line" onClick={() => onPlace(folder.place)}>
+            {pathOf(folder).map(({ place, name }, i) => <span key={place}>{i > 0 && <i>›</i>}{name}</span>)}
+          </RowButton>
+        ))}
+      </Section>
       <CitedIn item={item} galleryUrl={galleryUrl} />
     </>
   );
