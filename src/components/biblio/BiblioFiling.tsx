@@ -24,7 +24,7 @@ function rootsOf(item: LibraryItem, { byPlace, collections }: Places): Folder[] 
   return byPlace.get(`library:${item.library}`)?.children ?? collections;
 }
 
-export const filedIn = (item: LibraryItem, { byPlace }: Places): Folder[] => (
+const filedIn = (item: LibraryItem, { byPlace }: Places): Folder[] => (
   (item.collections ?? []).flatMap((id) => byPlace.get(`collection:${id}`) ?? [])
 );
 
