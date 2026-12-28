@@ -33,17 +33,22 @@ struct ChatGeneratedImage: View {
                 Button { expanded = ExpandedImage(id: eventID, image: image) } label: {
                     Image(uiImage: image).resizable().scaledToFit()
                         .frame(maxWidth: 420, maxHeight: 360)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .clipShape(RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Ouvrir l’image générée en grand")
                 .accessibilityIdentifier("chat.generated-image")
             } else if let failure {
-                Label("Image indisponible", systemImage: "photo.badge.exclamationmark")
-                Text(failure).font(.caption).foregroundStyle(.secondary)
-                Button("Réessayer") { retry += 1 }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(AtelierTheme.red)
+                    Text(failure).foregroundStyle(AtelierTheme.text2)
+                    Button("Réessayer") { retry += 1 }.fontWeight(.medium).foregroundStyle(AtelierTheme.text)
+                }
+                .font(.subheadline)
             } else {
-                ProgressView("Chargement de l’image…").frame(minHeight: 100)
+                WorkRing(side: 22).frame(maxWidth: 420, minHeight: 160)
+                    .background(AtelierTheme.control, in: RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous))
+                    .accessibilityLabel("Chargement de l’image")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,12 +90,12 @@ private struct GeneratedImageSheet: View {
                 .navigationTitle("Image générée")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Fermer") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("Fermer", systemImage: "xmark") { dismiss() } }
                     ToolbarItem(placement: .bottomBar) {
                         Button {
                             Task { await saveToGallery() }
                         } label: {
-                            Label(saved ? "Enregistrée dans la galerie" : (saving ? "Enregistrement…" : "Enregistrer dans la galerie du projet"),
+                            Label(saved ? "Gardée dans le projet" : (saving ? "Enregistrement…" : "Garder dans le projet"),
                                   systemImage: saved ? "checkmark.circle" : "square.and.arrow.down")
                         }
                         .disabled(!hasProject || saving || saved)

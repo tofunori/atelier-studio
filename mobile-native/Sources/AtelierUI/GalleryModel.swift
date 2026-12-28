@@ -344,7 +344,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
             items.append(contentsOf: page.items.filter { seen.insert($0.fileId).inserted })
             if let fileID, items.contains(where: { $0.fileId == fileID }) { return items }
             guard let next = page.nextOffset else { return items }
-            guard next > offset else { throw GalleryError.message("Pagination de la galerie interrompue. Réessaie d’actualiser.") }
+            guard next > offset else { throw GalleryError.message("La liste des fichiers s’est arrêtée en route. Réessaie.") }
             offset = next
         }
     }
@@ -395,7 +395,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
                 let items = try await galleryItems(project, finding: id)
                 if items.contains(where: { $0.fileId == id }) { return id }
             }
-            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouve-le dans la galerie ; ton message est gardé.")
+            throw GalleryError.message("Ce fichier n’est plus disponible sur le Mac. Retrouve-le dans Fichiers ; ton message est gardé.")
         }
         guard let baseURL, var data = item.data else { throw GalleryError.attachmentTooLarge }
         var name = item.name

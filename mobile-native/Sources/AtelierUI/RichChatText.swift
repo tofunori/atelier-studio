@@ -53,7 +53,7 @@ struct RichChatText: View {
                     RichMessageWebView(continuity: continuity, text: text, quoteTitle: quoteTitle, fontSize: fontSize * AtelierTheme.textScale(textSize), readingFont: documentStyle ? readingFont : "system", compact: !documentStyle || density == "compact", contrast: contrast, reduceMotion: reduceMotion, height: $height, selection: $selected, rendered: $rendered, failed: $failed, onSelection: onSelection, onAnnotate: onAnnotate, highlights: highlights, onHighlight: onHighlight, onTap: onTap, onQuote: onQuote)
                         .frame(height: rendered ? height : 28).opacity(rendered ? 1 : 0)
                     if !rendered {
-                        ProgressView().controlSize(.small)
+                        WorkRing(side: 15)
                             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                             .accessibilityLabel("Mise en forme du message")
                     }

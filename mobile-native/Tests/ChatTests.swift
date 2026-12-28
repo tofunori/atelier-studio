@@ -866,7 +866,7 @@ final class AnnotationMessagePresentationTests: XCTestCase {
     @MainActor func testConversationQuoteAndEmptyQuestionAreSupported() throws {
         let prompt = RemoteChatModel.promptWithQuote("", quote: .init(text: "Passage cité", sourceRowID: "row"))
         let parts = try XCTUnwrap(AnnotationMessageParts(prompt))
-        XCTAssertEqual(parts.citation, "Passage de la conversation")
+        XCTAssertEqual(parts.citation, "Passage du chat")
         XCTAssertEqual(parts.passage, "Passage cité")
         XCTAssertEqual(parts.note, "")
     }

@@ -34,7 +34,7 @@ struct AnnotationMessageParts: Equatable {
             while index < lines.count && lines[index].isEmpty { annotationNoteEnvelope = true; index += 1 }
             guard index < lines.count, lines[index] == "Passage cité :" else { return nil }
         } else if index == 0 && lines[index] == "Passage cité de la conversation :" {
-            citation = "Passage de la conversation"
+            citation = "Passage du chat"
         } else { return nil }
         index += 1
         var quoted: [String] = []

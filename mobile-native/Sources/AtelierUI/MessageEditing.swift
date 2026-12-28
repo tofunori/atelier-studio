@@ -120,7 +120,7 @@ struct InlineMessageEditor: View {
                         } catch { self.error = error.localizedDescription }
                     }
                 } label: {
-                    if submitting { ProgressView() } else { Text("Envoyer") }
+                    if submitting { WorkRing() } else { Text("Envoyer") }
                 }.buttonStyle(.atelierPrimary)
                     .disabled(submitting || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == draft.prompt)
                     .accessibilityLabel("Envoyer la modification")
