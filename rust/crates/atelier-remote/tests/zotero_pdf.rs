@@ -22,6 +22,11 @@ fn library(zotero: &std::path::Path) {
     }
 }
 
+async fn attach(gw: &common::Gateway, key: &str) -> reqwest::Response {
+    client().post(format!("{}/remote/v1/zotero/attach/{key}", gw.base)).header("host", &gw.host)
+        .header("x-atelier-device-token", &gw.token).json(&serde_json::json!({})).send().await.unwrap()
+}
+
 #[tokio::test]
 async fn zotero_pdf_is_streamed_with_an_etag_and_revalidated() {
     let tmp = tempfile::tempdir().unwrap();
@@ -72,6 +77,15 @@ async fn zotero_pdf_is_streamed_with_an_etag_and_revalidated() {
     assert_eq!(response.headers()["content-range"], "bytes 0-7/23");
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"%PDF-1.4");
 
+    // Attached to a message without crossing the network, and without the
+    // library showing up among the projects.
+    let attached: Value = attach(&gw, "ITEM0001").await.json().await.unwrap();
+    assert_eq!((&attached["name"], &attached["size"]), (&"paper.pdf".into(), &23.into()), "{attached}");
+    let response = gw.get(&format!("/remote/v1/file/{}", attached["fileId"].as_str().unwrap()), &[]).await;
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"%PDF-1.4 first revision");
+    let projects: Value = gw.get("/remote/v1/projects", &[]).await.json().await.unwrap();
+    assert!(projects["projects"].as_array().unwrap().iter().all(|project| project["name"] != "Zotero"), "{projects}");
+
     // The PDF changes on the Mac: the old validator no longer matches.
     std::fs::write(&paper, b"%PDF-1.4 annotated").unwrap();
     set_mtime(&paper, -50);
@@ -93,6 +107,7 @@ async fn zotero_pdf_is_streamed_with_an_etag_and_revalidated() {
             let response = gw.get(&format!("/remote/v1/zotero/pdf/{key}"), &[]).await;
             assert_eq!(response.status(), 400, "{key}");
             assert_eq!(response.json::<Value>().await.unwrap()["code"], "invalid_pdf");
+            assert_eq!(attach(&gw, key).await.status(), 400, "{key}");
         }
     }
 

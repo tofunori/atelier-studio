@@ -57,6 +57,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/zotero/highlights", get(library_routes::highlights))
         .route("/remote/v1/zotero/note/{key}", post(zotero_routes::save_note))
         .route("/remote/v1/zotero/pdf/{key}", get(zotero_routes::pdf))
+        .route("/remote/v1/zotero/attach/{key}", post(zotero_routes::attach))
         .route("/remote/v1/zotero/annotations/{key}", get(zotero_routes::annotations).post(zotero_routes::save_annotations))
         .route("/remote/v1/threads/{thread_id}/live", get(live_events))
         .route("/remote/v1/threads", get(list_threads).post(create_thread))
@@ -1938,7 +1939,7 @@ async fn upload_attachment(
         Ok(())
     }).await.map_err(|_| ApiError::bad_request("upload_failed", "import interrompu"))??;
     let mut g = state.inner.lock().await;
-    let project = g.projects.register_project(&root, Some("Imports iPhone".into()));
+    let project = g.projects.register_internal(&root, "Imports iPhone");
     let id = g.projects.register_file(&project.project_id, &stored_name)?;
     Ok(Json(json!({"fileId":id,"name":name,"size":size})))
 }
