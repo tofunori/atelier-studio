@@ -91,7 +91,6 @@ final class WorkspaceModel {
     var documentBytes: Data? { didSet { documentBytesRevision = UUID() } }
     var readingOffsets: [UUID: Double] = [:]
     var sourceOffsets: [UUID: CGPoint] = [:]
-    var revisionTarget: SourceRevisionTarget?
     var chatPickerRequested = false
     /// A file that waits to know which chat it goes to.
     var offered: GalleryArtifact?
@@ -101,7 +100,7 @@ final class WorkspaceModel {
     func switchWorkSurface(_ target: Surface) {
         if target == .document || target == .articles {
             let origin: Surface = target == .document ? .gallery : .articles
-            if viewedArtifact != nil && documentOrigin == origin && (sourceAvailable || pdfDocument != nil || image != nil) {
+            if viewedArtifact != nil && documentOrigin == origin && (sourceAvailable || pdfDocument != nil || image != nil || word != nil) {
                 surface = .document
             } else if let bookmark = lastDocuments[origin] {
                 do {
@@ -129,6 +128,8 @@ final class WorkspaceModel {
     @ObservationIgnored var sendPDFMarksAgain = false
     var pdfFingerprint = ""
     var pdfNavigationRequest = UUID()
+    /// Words to find in the PDF that opens.
+    var pdfSought: String?
     var pendingDocumentPrompt: String?
     var pendingDocumentPassage: DocumentPassage?
     var library = LibraryModel()
@@ -177,6 +178,9 @@ final class WorkspaceModel {
     var chat = RemoteChatModel()
     var image: UIImage?
     var imageName = ""
+    /// The Word document on screen. The Mac writes in it, never the iPhone.
+    var word: WordModel?
+    var latex = LatexModel()
     var figure = FigureModel()
     var originalSources: [UUID: String] = [:]
     var comparisonSources: [UUID: String] = [:]
@@ -227,7 +231,9 @@ final class WorkspaceModel {
            originalSources[item.id] != saved.source || originalSources[item.id] == incomingText {
             source = saved.source; sourceName = saved.sourceName; pdfName = saved.pdfName
             sourceAvailable = true; pdfDocument = nil; pdfPage = saved.page
-            documentMode = saved.mode; image = nil
+            // The PDF of a LaTeX file is asked again from the Mac.
+            documentMode = saved.mode == .pdf ? .reading : saved.mode
+            image = nil; word = nil
         } else {
             try loadDocument(item, data: data, text: incomingText, fingerprint: incomingFingerprint)
             if let document = pdfDocument, let saved = savedDocuments[item.id], saved.pdfFingerprint == incomingFingerprint {
@@ -236,6 +242,8 @@ final class WorkspaceModel {
             }
             if sourceAvailable, let previous = originalSources[item.id], previous != source {
                 comparisonSources[item.id] = previous
+                // What changed since one last read it can be reviewed, with what still waited.
+                documentUpdates[item.id] = DocumentUpdate(previous: undecided(previous, in: item.id) ?? previous, current: source, applied: true, conflict: false)
             }
             if sourceAvailable { originalSources[item.id] = source }
         }
@@ -410,6 +418,13 @@ final class WorkspaceModel {
         documentReviewSessions[id] = session
     }
 
+    /// `text` without the changes that still wait for a decision, if some do.
+    private func undecided(_ text: String, in id: UUID) -> String? {
+        if let review = documentID == id ? documentReview : documentReviewSessions[id] { return review.leaving(text) }
+        guard let update = documentUpdates[id], update.applied, !update.conflict, update.current == text, update.previous != text else { return nil }
+        return update.previous
+    }
+
     /// Accept or reject one chunk (or every pending chunk when `chunkID` is
     /// nil). The CAS write is performed before either the source or decision is
     /// changed, so a failed gateway request leaves the review retryable.
@@ -514,7 +529,7 @@ final class WorkspaceModel {
         } else if let index = gallery.localItems.firstIndex(where: { $0.id == artifact.id }) {
             let existing = gallery.localItems[index].data.flatMap { String(data: $0, encoding: .utf8) }
             guard existing == expected else {
-                throw GalleryModel.GalleryError.message("Le document local a changé. Rechargez-le avant de réappliquer cette modification.")
+                throw GalleryModel.GalleryError.message("Ce fichier a changé. Recharge-le avant de reprendre cette modification.")
             }
             gallery.localItems[index].data = Data(content.utf8)
         } else {
@@ -522,14 +537,14 @@ final class WorkspaceModel {
         }
     }
 
-    var currentName: String { image != nil ? imageName : (sourceAvailable && documentMode != .pdf ? sourceName : pdfName) }
+    var currentName: String { word?.name ?? (image != nil ? imageName : (sourceAvailable && (documentMode != .pdf || pdfDocument == nil) ? sourceName : pdfName)) }
     var availableDocumentModes: [DocumentMode] {
-        if image != nil { return [] }
+        if image != nil || word != nil { return [] }
         if sourceAvailable { return DocumentMode.allCases.filter { $0 != .pdf || pdfDocument != nil } }
         return pdfDocument == nil ? [] : [.pdf, .reading]
     }
     var activePassage: DocumentPassage? {
-        if image != nil { return nil }
+        if image != nil || word != nil { return nil }
         if documentMode == .pdf { return pdfPassage }
         guard sourceAvailable, let selection else { return nil }
         guard case .selection(let range) = selection.indices else { return nil }
@@ -558,10 +573,7 @@ final class WorkspaceModel {
             return
         }
         let localMatchesRequest = source == expectedSource
-        // A review source can be clean relative to its last CAS while still
-        // carrying pending decisions. Never auto-adopt a new server version
-        // over that state; retain the remote bytes for an explicit resolution.
-        if (documentReview?.pendingCount ?? 0) > 0 || !localMatchesRequest || documentDirty {
+        if !localMatchesRequest || documentDirty {
             documentReview = nil
             documentReviewSessions[id] = nil
             pendingRemoteSources[id] = text
@@ -574,6 +586,8 @@ final class WorkspaceModel {
             )
             return
         }
+        // Changes that still wait for a decision wait on in the new version.
+        let previous = undecided(source, in: id) ?? expectedSource
         comparisonSources[id] = source
         selection = nil; source = text; originalSources[id] = text
         updateDocumentBytes(Data(text.utf8))
@@ -581,7 +595,7 @@ final class WorkspaceModel {
         documentReviewSessions[id] = nil
         pendingRemoteSources[id] = nil
         remoteDocumentChanged = false
-        documentUpdates[id] = DocumentUpdate(previous: expectedSource, current: text, applied: true, conflict: false)
+        documentUpdates[id] = DocumentUpdate(previous: previous, current: text, applied: true, conflict: false)
         saveCurrentDocument(); scheduleDocumentResume()
     }
 
@@ -616,7 +630,7 @@ final class WorkspaceModel {
         remoteDocumentChanged = false
         documentUpdates[id] = DocumentUpdate(previous: previous, current: incoming, applied: true, conflict: false)
         saveCurrentDocument(); scheduleDocumentResume()
-        feedback = "Version du Mac appliquée. Votre brouillon reste récupérable."
+        feedback = "Version du Mac appliquée. Ton brouillon reste récupérable."
         return true
     }
     func refreshDocumentIfNeeded() async {
@@ -633,7 +647,10 @@ final class WorkspaceModel {
                   let text = String(data: data, encoding: .utf8) else { return }
             receiveDocumentVersion(text, for: id, expectedSource: previous)
         } catch {
-            if !Task.isCancelled && documentID == id && documentRefreshRequests[id] == request { documentError = "Actualisation impossible : " + error.localizedDescription }
+            // A Mac that sleeps leaves the last version read; its screen says so elsewhere.
+            if !Task.isCancelled && documentID == id && documentRefreshRequests[id] == request && !(error is URLError) && !macSleeps {
+                documentError = "Ce fichier n’a pas pu être relu sur le Mac. " + error.localizedDescription
+            }
         }
     }
 
@@ -654,7 +671,7 @@ final class WorkspaceModel {
             pendingRemoteSources[id] = nil; remoteDocumentChanged = false
             documentUpdates[id] = DocumentUpdate(previous: previous, current: text, applied: true, conflict: false)
             saveCurrentDocument(); scheduleDocumentResume()
-            feedback = "Version du Mac rechargée. Votre ancien brouillon reste récupérable."
+            feedback = "Version du Mac rechargée. Ton ancien brouillon reste récupérable."
         } catch { documentError = error.localizedDescription }
     }
     func recoverDocumentDraft() {
@@ -666,6 +683,7 @@ final class WorkspaceModel {
     func saveDocument() async {
         guard let artifact = viewedArtifact, let original = originalSources[documentID], !savingDocument else { return }
         let id = documentID, content = source
+        let waiting = undecided(original, in: id)
         savingDocument = true; documentError = nil
         defer { savingDocument = false }
         do {
@@ -678,6 +696,13 @@ final class WorkspaceModel {
                 if documentID == id { viewedArtifact = gallery.localItems[index] }
             }
             originalSources[id] = content
+            if let waiting {
+                // What was written here is no change to review; the others still are.
+                let previous = await Task.detached(priority: .userInitiated) { SourceMerge.merge(base: original, mine: content, theirs: waiting, keepsBoth: false).text }.value
+                documentReviewSessions[id] = nil
+                documentUpdates[id] = DocumentUpdate(previous: previous, current: content, applied: true, conflict: false)
+                if documentID == id { documentReview = nil }
+            }
             if documentID == id {
                 updateDocumentBytes(Data(content.utf8)); saveCurrentDocument(); scheduleDocumentResume()
                 feedback = artifact.fileID == nil ? "Copie locale enregistrée" : "Enregistré sur le Mac"
@@ -685,14 +710,14 @@ final class WorkspaceModel {
         } catch { documentError = error.localizedDescription }
     }
 
-    func capturePDFSelection(_ selected: PDFSelection?) {
+    func capturePDFSelection(_ selected: PDFSelection?) { pdfPassage = passage(of: selected) }
+
+    /// The words of a selection in the open PDF, and where they stand.
+    func passage(of selected: PDFSelection?) -> DocumentPassage? {
         guard let document = pdfDocument, let selected,
-              let text = selected.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            pdfPassage = nil
-            return
-        }
+              let text = selected.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let indexes = selected.pages.map { document.index(for: $0) }.filter { $0 != NSNotFound }.sorted()
-        guard let first = indexes.first, let last = indexes.last else { pdfPassage = nil; return }
+        guard let first = indexes.first, let last = indexes.last else { return nil }
         let location = first == last ? "page \(first + 1)" : "pages \(first + 1)–\(last + 1)"
         var regions: [DocumentPassage.Region] = []
         for line in selected.selectionsByLine() {
@@ -704,7 +729,7 @@ final class WorkspaceModel {
                 }
             }
         }
-        pdfPassage = DocumentPassage(documentID: documentID, fileName: pdfName, location: location, text: text, regions: regions, articleKey: currentArticle?.key, articleAttachmentKey: currentArticle?.pdfKey)
+        return DocumentPassage(documentID: documentID, fileName: pdfName, location: location, text: text, regions: regions, articleKey: currentArticle?.key, articleAttachmentKey: currentArticle?.pdfKey)
     }
 
     func beginAnnotation() {
@@ -820,22 +845,32 @@ final class WorkspaceModel {
         } else if item.isImage {
             guard let decoded = UIImage(data: data) else { throw ImportError.unreadableImage }
             image = decoded; imageName = item.name; pdfDocument = nil; sourceAvailable = false; source = ""
+        } else if item.ext == "docx" {
+            // What the Mac tells of the file, not the file.
+            guard let text, text.first == "{" else { throw ImportError.wordFromElsewhere }
+            word = WordModel(item, data: data, text: text)
+            pdfDocument = nil; sourceAvailable = false; source = ""; documentMode = .reading
         } else {
             guard let text else { throw ImportError.unreadableText }
             source = text
             sourceName = item.name
             sourceAvailable = true
             pdfDocument = nil
-            documentMode = item.ext == "tex" ? .reading : .source
+            documentMode = Self.readable.contains(item.ext) ? .reading : .source
         }
         if !item.isImage { image = nil }
+        if item.ext != "docx" { word = nil }
         pdfPage = 0
     }
 
+    /// Files read as a page before one looks at their source.
+    static let readable: Set<String> = ["tex", "md", "markdown", "csv", "tsv", "ipynb"]
+
     enum ImportError: LocalizedError {
-        case unreadablePDF, unreadableText, unreadableImage
+        case unreadablePDF, unreadableText, unreadableImage, wordFromElsewhere
         var errorDescription: String? {
             switch self {
+            case .wordFromElsewhere: "Un document Word s’ouvre depuis le Mac. Ajoute-le à un projet, il apparaîtra dans Fichiers."
             case .unreadableImage: "Cette image est illisible."
             case .unreadablePDF: "Ce PDF est vide, verrouillé ou illisible."
             case .unreadableText: "Ce fichier texte doit être encodé en UTF-8."

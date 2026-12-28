@@ -65,7 +65,7 @@ struct RichChatText: View {
     }
 }
 
-@MainActor private enum RichWebSession {
+@MainActor enum RichWebSession {
     static let dataStore = WKWebsiteDataStore.nonPersistent()
 }
 

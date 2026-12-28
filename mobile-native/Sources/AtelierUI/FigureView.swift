@@ -98,7 +98,7 @@ struct FigureView: View {
         VStack(spacing: 8) {
             if let problem = figure.problem { NoticeLine(text: problem, action: ("Fermer", { figure.problem = nil })) }
             if figure.active == nil { ForEach(figure.marks.filter { !$0.said.isEmpty }) { remark($0) } }
-            if figure.ready && !dictating { destination }
+            if figure.ready && !dictating { ChatDestination(workspace: workspace, item: figure.item, fresh: $figure.prefersNewChat) }
             if dictating {
                 DictationBox(voice: .shared) { words in
                     dictating = false
@@ -133,25 +133,6 @@ struct FigureView: View {
         }
         .padding(.leading, 14).padding(.trailing, 4)
         .atelierGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-    }
-    /// Where the sentence goes, said before it leaves.
-    @ViewBuilder private var destination: some View {
-        if let item = figure.item, let thread = workspace.figureChat(for: item) {
-            Menu {
-                Picker("Envoyer", selection: $figure.prefersNewChat) {
-                    Text(thread.title).tag(false)
-                    Text("Nouveau chat").tag(true)
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(figure.prefersNewChat ? "Dans un nouveau chat" : "Dans « \(thread.title) »").lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium))
-                }
-                .font(.footnote).foregroundStyle(AtelierTheme.text2)
-                .padding(.horizontal, 12).frame(minHeight: 32).atelierGlass(in: Capsule()).frame(minHeight: 40).contentShape(Rectangle())
-            }
-            .accessibilityHint("Change le chat qui reçoit la demande")
-        }
     }
     private var box: some View {
         let active = figure.marks.first { $0.id == figure.active }, open = writing || active != nil

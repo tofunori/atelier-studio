@@ -27,8 +27,7 @@ struct CardGroup<Content: View>: View {
                     }
                 }
             }
-            .background(AtelierTheme.card, in: RoundedRectangle(cornerRadius: AtelierTheme.panelRadius, style: .continuous))
-            .shadow(color: AtelierTheme.shadow, radius: 8, y: 2)
+            .atelierRaised(cornerRadius: AtelierTheme.panelRadius, shadow: 8)
             if let note {
                 Text(note).font(.footnote).foregroundStyle(AtelierTheme.secondaryText)
                     .padding(.horizontal, 14).padding(.top, 2)

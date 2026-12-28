@@ -80,10 +80,15 @@ struct SharedPDFMark: Codable, Identifiable, Equatable {
         return [u0, v0, u1 - u0, v1 - v0]
     }
     /// `iphone-{uuid}-p{page}`: the iPhone mark this Mac entry copies.
-    var phoneMarkID: UUID? {
-        guard id.hasPrefix("iphone-") else { return nil }
-        return UUID(uuidString: String(id.dropFirst(7).prefix(36)))
+    var phoneMarkID: UUID? { Self.phoneMark(in: id) }
+    static func phoneMark(in id: String) -> UUID? {
+        id.hasPrefix("iphone-") ? UUID(uuidString: String(id.dropFirst(7).prefix(36))) : nil
     }
+
+    /// What its drawing is signed with, inside the document.
+    static let sign = "Atelier Mac "
+    /// The nearest of the six colours, for the lists.
+    var ink: AnnotationInk { AnnotationInk(nearest: color) }
 
     var uiColor: UIColor {
         let values = (color ?? "").split(whereSeparator: { !($0.isNumber || $0 == ".") }).compactMap { Double($0) }
@@ -135,7 +140,7 @@ struct SharedPDFMark: Codable, Identifiable, Equatable {
     static func apply(_ marks: [SharedPDFMark], to document: PDFDocument) {
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
-            for annotation in page.annotations where annotation.userName?.hasPrefix("Atelier Mac ") == true { page.removeAnnotation(annotation) }
+            for annotation in page.annotations where annotation.userName?.hasPrefix(SharedPDFMark.sign) == true { page.removeAnnotation(annotation) }
         }
         for mark in marks where mark.page > 0 && mark.page <= document.pageCount {
             guard let page = document.page(at: mark.page - 1) else { continue }
@@ -159,7 +164,7 @@ struct SharedPDFMark: Codable, Identifiable, Equatable {
                 }
                 annotation.color = mark.uiColor
                 annotation.contents = mark.displayNote.isEmpty ? mark.text : mark.displayNote
-                annotation.userName = "Atelier Mac \(mark.id)"
+                annotation.userName = SharedPDFMark.sign + mark.id
                 page.addAnnotation(annotation)
             }
         }
@@ -292,7 +297,7 @@ extension WorkspaceModel {
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled,
                   sharedPDFAnnotationsRequest == request, documentID == identity, sharedPDFAnnotationKey == cacheKey, gallery.connectionRevision == revision else { return }
-            sharedPDFAnnotationsError = "Annotations du Mac non actualisées. La dernière copie disponible et vos annotations iPhone sont conservées."
+            sharedPDFAnnotationsError = "Annotations du Mac non actualisées. La dernière copie et tes annotations sont gardées ici."
         }
     }
 }

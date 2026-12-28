@@ -4,7 +4,9 @@
 set -euo pipefail
 UDID="$1"; APP="$2"; OUT="$3"; shift 3
 SCENES=("$@")
-[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep chat chat-request chat-running chat-writing chat-asleep chat-attach chat-settings chat-panel new-chat new-chat-place files gallery folder documents figure figure-zone figure-remarks figure-actions compare search attach-to-chat articles calculations settings appearance)
+[ ${#SCENES[@]} -gt 0 ] || SCENES=(home home-quiet home-asleep chat chat-request chat-running chat-writing chat-asleep chat-attach chat-settings chat-panel new-chat new-chat-place files gallery folder documents figure figure-zone figure-remarks figure-actions compare search attach-to-chat articles articles-marks article articles-search word word-review word-changes word-comment word-outline word-look word-rephrase tex tex-review tex-write tex-pdf tex-fault tex-versions tex-find tex-look tex-notes tex-note markdown table table-row notebook code-review pdf pdf-pen pdf-ink pdf-look pdf-text pdf-find pdf-notes pdf-article pdf-note pdf-select calculations settings appearance)
+# Le sombre se vérifie sur les écrans dont les couleurs diffèrent le plus.
+DARK=" home chat chat-request files figure word word-review tex tex-review table-row notebook pdf pdf-text pdf-note articles-marks calculations settings "
 ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
 mkdir -p "$OUT"
 xcrun simctl boot "$UDID" 2>/dev/null || true
@@ -14,9 +16,14 @@ xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --ba
 for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
   for scene in "${SCENES[@]}"; do
+    [ "$look" = light ] || [ $# -gt 0 ] || [[ "$DARK" == *" $scene "* ]] || continue
     xcrun simctl launch --terminate-running-process "$UDID" "$ID" --example "$scene" >/dev/null
-    sleep 4
-    xcrun simctl io "$UDID" screenshot --type=png "$OUT/$scene-$look.png" >/dev/null 2>&1
+    # Un écran encore vide pèse presque rien : la machine n'a pas fini d'ouvrir l'app.
+    for _ in 1 2 3; do
+      sleep 4
+      xcrun simctl io "$UDID" screenshot --type=png "$OUT/$scene-$look.png" >/dev/null 2>&1
+      [ "$(stat -f %z "$OUT/$scene-$look.png")" -lt 110000 ] || break
+    done
   done
 done
 xcrun simctl terminate "$UDID" "$ID" || true

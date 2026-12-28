@@ -130,14 +130,6 @@ final class RedesignTests: XCTestCase {
         try model.openArtifact(reopened, data: Data("Texte".utf8))
         XCTAssertEqual(first, model.readingNoteKey)
     }
-    func testRevisionRefusesChangedOrAmbiguousSource() {
-        let target = SourceRevisionTarget(documentID: UUID(), threadID: "t", fileName: "a.tex", original: "Avant\nParagraphe\nAprès", passage: "Paragraphe")
-        XCTAssertEqual(target.applying("Révision", to: target.original), "Avant\nRévision\nAprès")
-        XCTAssertNil(target.applying("Révision", to: "Modification Mac"))
-        let ambiguous = SourceRevisionTarget(documentID: UUID(), threadID: "t", fileName: "a.tex", original: "Texte Texte", passage: "Texte")
-        XCTAssertNil(ambiguous.applying("Révision", to: ambiguous.original))
-        XCTAssertEqual(SourceRevisionTarget.replacement(in: "Proposition\n```latex\nUn \\emph{texte}.\n```"), "Un \\emph{texte}.")
-    }
     func testFigureRegionClampsToImageAndHandlesReverseDrag() throws {
         let region = try XCTUnwrap(FigureMark.zone(from: CGPoint(x: 90, y: 90), to: CGPoint(x: -20, y: 150), in: CGSize(width: 100, height: 100)))
         XCTAssertEqual(region.minX, 0)

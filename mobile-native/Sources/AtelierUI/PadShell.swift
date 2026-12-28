@@ -20,7 +20,7 @@ struct PadShell: View {
                     surface(.gallery, visible: [.gallery, .chat, .home].contains(workspace.surface)) {
                         FilesView(workspace: workspace).toolbar(.hidden, for: .navigationBar)
                     }
-                    surface(.articles, visible: workspace.surface == .articles) { NativeLibraryView(workspace: workspace).navigationTitle("Articles") }
+                    surface(.articles, visible: workspace.surface == .articles) { ArticlesView(workspace: workspace).toolbar(.hidden, for: .navigationBar) }
                     surface(.calculations, visible: workspace.surface == .calculations) { NativeCalculationsView(workspace: workspace).navigationTitle("Calculs") }
                     surface(.document, visible: workspace.surface == .document) {
                         DocumentScreen(workspace: workspace)

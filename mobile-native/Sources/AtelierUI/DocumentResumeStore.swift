@@ -192,7 +192,8 @@ extension WorkspaceModel {
             originalSources[documentID] = snapshot.originalSource
             pdfPage = max(0, min(snapshot.page, (pdfDocument?.pageCount ?? 1) - 1))
             readingOffsets[documentID] = snapshot.readingOffset
-            documentMode = DocumentMode(rawValue: snapshot.mode) ?? documentMode
+            // The PDF of a LaTeX file is asked again from the Mac.
+            if let mode = DocumentMode(rawValue: snapshot.mode), mode != .pdf || pdfDocument != nil { documentMode = mode }
             currentArticle = snapshot.article; documentOrigin = snapshot.article == nil ? .gallery : .articles
             return snapshot.visible
         } catch { documentError = "Le dernier document n’a pas pu être restauré : " + error.localizedDescription; return false }

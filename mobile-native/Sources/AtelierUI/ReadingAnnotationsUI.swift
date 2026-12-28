@@ -68,32 +68,24 @@ extension WorkspaceModel {
     }
 }
 
+/// Writes or changes a note on a passage of a text document.
 struct ReadingAnnotationEditor: View {
     let workspace: WorkspaceModel
     @Bindable var draft: AnnotationDraft
     let close: () -> Void
-    @FocusState private var editing: Bool
-    @State private var saveError: String?
+    @State private var failure: String?
     @State private var originalNote = ""
     @State private var cacheKey = ""
     @State private var finished = false
+    private var quote: String {
+        if let words = draft.passage.selectedText { return words }
+        return draft.passage.fileName.hasSuffix(".tex") ? AnnotationExcerpt.prose(draft.passage.text) : draft.passage.text
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(draft.passage.location).font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-                Button { finish() } label: { Image(systemName: "xmark").font(.caption).frame(width: 44, height: 44) }
-                    .accessibilityLabel("Fermer l’annotation").accessibilityIdentifier("closeReadingAnnotation")
-            }
-            AnnotationExcerpt(text: draft.passage.selectedText ?? draft.passage.text, ink: draft.ink, latex: draft.passage.fileName.hasSuffix(".tex") && draft.passage.selectedText == nil)
-            TextField("Une remarque, si tu veux…", text: $draft.note, axis: .vertical)
-                .font(.subheadline).lineLimit(2...3).focused($editing).padding(.vertical, 5)
-                .accessibilityIdentifier("readingAnnotationNote")
-            Divider().opacity(0.5)
-            AnnotationPalette(style: $draft.markingStyle, ink: $draft.ink, saveID: "saveReadingAnnotation", save: save)
-            if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
-        }.buttonStyle(.plain).modifier(AnnotationCard())
+        NotePanel(quote: quote, note: $draft.note, ink: $draft.ink, style: $draft.markingStyle, failure: failure, id: "readingNote",
+                  remove: draft.readingNoteID == nil ? nil : { remove() },
+                  cite: cite, keep: { if save() != nil { finish() } }, close: finish)
         .task(id: draft.id) {
             originalNote = draft.note
             cacheKey = "atelier.annotationDraft." + workspace.readingNoteKey
@@ -122,98 +114,43 @@ struct ReadingAnnotationEditor: View {
     private func finish() {
         finished = true
         if !cacheKey.isEmpty { UserDefaults.standard.removeObject(forKey: cacheKey) }
-        editing = false; close()
+        close()
     }
-    private func save() {
+    private func save() -> ReadingNote? {
         guard workspace.documentID == draft.passage.documentID, let range = draft.passage.sourceRange else {
-            saveError = "Ce document a changé. Rouvrez le passage pour l’annoter."; return
+            failure = "Ce document a changé. Rouvre le passage pour l’annoter."; return nil
         }
         do {
-            try workspace.readingNotes.upsert(id: draft.readingNoteID, documentKey: workspace.readingNoteKey,
+            return try workspace.readingNotes.upsert(id: draft.readingNoteID, documentKey: workspace.readingNoteKey,
                 fileName: draft.passage.fileName, location: draft.passage.location,
                 selectedText: draft.passage.selectedText ?? draft.passage.text, sourceText: draft.passage.text,
                 sourceRange: range, source: workspace.source, note: draft.note, style: draft.markingStyle, ink: draft.ink)
-            finish()
-        } catch { saveError = error.localizedDescription }
+        } catch { failure = error.localizedDescription; return nil }
+    }
+    /// A passage quoted without a word about it needs no note.
+    private func cite() {
+        if draft.readingNoteID == nil, draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let passage = draft.passage
+            finish(); workspace.addDocumentPassageToChat(passage)
+        } else if let note = save() { finish(); workspace.queueReadingNotesToChat([note]) }
+    }
+    private func remove() {
+        guard let id = draft.readingNoteID else { return }
+        do { try workspace.readingNotes.remove(id: id); finish() } catch { failure = error.localizedDescription }
     }
 }
 
-struct ReadingAnnotationsCard: View {
-    let workspace: WorkspaceModel
-    let collapse: () -> Void
-    @State private var filter = "Tout"
-    @State private var deletionError: String?
-    @State private var deleted: ReadingNote?
-    private var notes: [ReadingNote] { workspace.documentReadingNotes }
-    private var filtered: [ReadingNote] { notes.filter { filter == "Tout" || (filter == "Commentées" ? !$0.note.isEmpty : $0.style == .highlight) } }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Annotations").font(.subheadline.weight(.medium))
-                Text("\(notes.count)").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(action: collapse) { Image(systemName: "xmark").font(.caption).frame(width: 44, height: 44) }
-                    .accessibilityLabel("Replier les annotations").accessibilityIdentifier("collapseReadingAnnotations")
-            }
-            HStack(spacing: 18) {
-                ForEach(["Tout", "Commentées", "Surlignages"], id: \.self) { item in
-                    Button { filter = item } label: {
-                        Text(item).font(.caption).foregroundStyle(filter == item ? .primary : .secondary)
-                            .frame(minHeight: 44).overlay(alignment: .bottom) { if filter == item { Rectangle().frame(height: 1).foregroundStyle(.secondary) } }
-                    }.accessibilityAddTraits(filter == item ? .isSelected : [])
-                }
-            }
-            Divider().opacity(0.5)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(filtered) { note in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                Image(systemName: note.style == .highlight ? "highlighter" : "underline").foregroundStyle(note.color.tint)
-                                Text(note.location).foregroundStyle(.secondary)
-                                Spacer()
-                                Menu {
-                                    Button("Modifier", systemImage: "pencil") { edit(note) }
-                                    Button("Ajouter au chat", systemImage: "arrow.up") {
-                                        workspace.queueReadingNotesToChat([note])
-                                        collapse()
-                                    }
-                                    Button("Supprimer", systemImage: "trash", role: .destructive) {
-                                        do { try workspace.readingNotes.remove(id: note.id); deleted = note }
-                                        catch { deletionError = error.localizedDescription }
-                                    }
-                                } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
-                                    .accessibilityLabel("Actions : " + note.selectedText)
-                            }.font(.caption2)
-                            Button { edit(note) } label: {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    AnnotationExcerpt(text: note.selectedText, ink: note.color, latex: note.fileName.hasSuffix(".tex") && note.selectedText == note.sourceText)
-                                    if !note.note.isEmpty { Text(note.note).font(.subheadline).foregroundStyle(.primary).padding(.leading, 10) }
-                                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            }.accessibilityLabel("Modifier : " + note.selectedText)
-                            if note.resolvedRange(in: workspace.source) == nil {
-                                Text("Document modifié · citation d’origine conservée").font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }.padding(.bottom, 12)
-                        Divider().opacity(0.5)
-                    }
-                    if filtered.isEmpty { Text("Aucune annotation dans cette vue.").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 18) }
-                }
-            }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                if let deleted {
-                    Button("Annuler") {
-                        do { try workspace.readingNotes.restore(deleted); self.deleted = nil }
-                        catch { deletionError = error.localizedDescription }
-                    }.accessibilityLabel("Annuler la suppression")
-                }
-                Spacer()
-                Button { workspace.addReadingNotesToChat(); collapse() } label: {
-                    HStack(spacing: 7) { Text("Ajouter au chat"); Image(systemName: "arrow.up") }.frame(minHeight: 44)
-                }.disabled(notes.isEmpty).accessibilityIdentifier("readingNotesToChat")
-            }.font(.caption).foregroundStyle(.secondary)
-            if let error = deletionError ?? workspace.readingNotes.loadError { Text(error).font(.caption).foregroundStyle(.red) }
-        }.buttonStyle(.plain).modifier(AnnotationCard())
+extension WorkspaceModel {
+    /// The notes of a text document, in the order one reads them.
+    func readingEntries(open: @escaping (ReadingNote) -> Void) -> [NoteEntry] {
+        documentReadingNotes.map { note in
+            let latex = note.fileName.hasSuffix(".tex") && note.selectedText == note.sourceText
+            return NoteEntry(id: note.id.uuidString, quote: latex ? AnnotationExcerpt.prose(note.selectedText) : note.selectedText, note: note.note, ink: note.color,
+                             place: note.resolvedRange(in: source) == nil ? "Passage changé depuis" : note.location,
+                             open: { open(note) },
+                             edit: { self.annotationDraft = self.readingDraft(for: note) },
+                             cite: { self.queueReadingNotesToChat([note]) },
+                             remove: { try self.readingNotes.remove(id: note.id); return { try self.readingNotes.restore(note) } })
+        }
     }
-    private func edit(_ note: ReadingNote) { workspace.annotationDraft = workspace.readingDraft(for: note) }
 }

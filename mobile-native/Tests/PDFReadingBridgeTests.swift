@@ -118,7 +118,7 @@ final class PDFReadingBridgeTests: XCTestCase {
             onAnnotate: { _ in }, onQuote: { _ in })
         let menu = try XCTUnwrap(reading.makeCoordinator().textView(UITextView(),
             editMenuForTextIn: NSRange(location: 5, length: 6), suggestedActions: []))
-        XCTAssertEqual(menu.children.compactMap { ($0 as? UIAction)?.title }, ["Annoter", "Ajouter au chat"])
+        XCTAssertEqual(menu.children.compactMap { ($0 as? UIAction)?.title }, ["Surligner", "Note", "Citer"])
     }
 
     @MainActor func testFigureLabelsBecomeOriginalImageAndCaptionRemainsSelectable() async throws {

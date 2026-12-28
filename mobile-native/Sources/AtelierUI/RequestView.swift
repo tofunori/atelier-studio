@@ -200,7 +200,7 @@ private struct QuestionForm: View {
                 if selected { Image(systemName: "checkmark").font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text) }
             }
             .padding(.horizontal, 12).padding(.vertical, 9).frame(minHeight: 44)
-            .background(selected ? AtelierTheme.control : .clear, in: RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous))
+            .background(selected ? AtelierTheme.controlStrong : AtelierTheme.control.opacity(0.55), in: RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

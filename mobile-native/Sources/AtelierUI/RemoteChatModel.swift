@@ -797,11 +797,6 @@ import SwiftUI
         rows.removeAll { $0.id == "pending:\(requestID)" }
         running = !activeTurns.isEmpty
     }
-    func isReply(_ row: Row, to messageID: String) -> Bool {
-        guard let user = rows.firstIndex(where: { $0.kind == "user" && $0.messageID == messageID }),
-              let response = rows.firstIndex(where: { $0.id == row.id }), response > user else { return false }
-        return !rows[(user + 1)..<response].contains(where: { $0.kind == "user" })
-    }
     /// Requests of the open chat still without an answer, oldest first.
     var pendingRequests: [ChatRequest] {
         guard let selected else { return [] }

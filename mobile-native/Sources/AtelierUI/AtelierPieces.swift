@@ -168,10 +168,16 @@ struct ChipRow<Value: Hashable>: View {
 struct SegmentBar<Value: Hashable>: View {
     let items: [(value: Value, title: String)]
     @Binding var selection: Value
+    /// Laid over a document instead of a page of the app.
+    var floats = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Namespace private var thumb
+    private var chosen: Color { floats ? AtelierTheme.fill : scheme == .dark ? AtelierTheme.controlStrong : AtelierTheme.card }
     var body: some View {
+        bar.modifier(SegmentGround(floats: floats)).animation(reduceMotion ? nil : .smooth(duration: 0.15), value: selection)
+    }
+    private var bar: some View {
         HStack(spacing: 0) {
             ForEach(items, id: \.value) { item in
                 let selected = item.value == selection
@@ -179,22 +185,21 @@ struct SegmentBar<Value: Hashable>: View {
                     Text(item.title)
                         .font(.subheadline.weight(selected ? .medium : .regular))
                         .foregroundStyle(selected ? AtelierTheme.text : AtelierTheme.secondaryText)
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background {
-                            if selected {
-                                Capsule().fill(scheme == .dark ? AtelierTheme.controlStrong : AtelierTheme.card)
-                                    .matchedGeometryEffect(id: "thumb", in: thumb)
-                            }
-                        }
+                        .frame(maxWidth: .infinity, minHeight: floats ? 44 : 32)
+                        .background { if selected { Capsule().fill(chosen).matchedGeometryEffect(id: "thumb", in: thumb) } }
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(2)
-        .background(AtelierTheme.control, in: Capsule())
-        .animation(reduceMotion ? nil : .smooth(duration: 0.15), value: selection)
+        .padding(floats ? 3 : 2)
+    }
+}
+private struct SegmentGround: ViewModifier {
+    let floats: Bool
+    func body(content: Content) -> some View {
+        if floats { content.atelierGlass(in: Capsule()) } else { content.background(AtelierTheme.control, in: Capsule()) }
     }
 }
 

@@ -492,20 +492,21 @@ extension LibraryArticle {
     }
 }
 
-/// An article in a list: its title on two lines, who wrote it, when.
+/// An article in a list: its title, who wrote it, and when, or how far one is in it.
 struct ArticleRow: View {
     let article: LibraryArticle
     var excerpt: AttributedString? = nil
+    var end: String? = nil
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(article.title).foregroundStyle(AtelierTheme.text).lineLimit(2)
-                Text([article.creators, article.publication].filter { !$0.isEmpty }.joined(separator: ", ")).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1)
-                if let excerpt { Text(excerpt).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(2) }
+        VStack(alignment: .leading, spacing: 3) {
+            Text(article.title).font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text).lineLimit(3)
+            if let excerpt { Text(excerpt).lineLimit(2) }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(article.byline).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(end ?? article.year).monospacedDigit().fixedSize()
             }
-            .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-            Text(article.year).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit()
         }
+        .font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).multilineTextAlignment(.leading)
         .padding(.horizontal, AtelierTheme.margin).padding(.vertical, 10)
         .accessibilityElement(children: .combine)
     }

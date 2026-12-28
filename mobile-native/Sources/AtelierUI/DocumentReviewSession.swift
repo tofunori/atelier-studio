@@ -99,6 +99,12 @@ struct DocumentReviewSession: Identifiable, Equatable, Sendable {
 
     var pendingChunks: [Chunk] { chunks.filter { $0.decision == .pending } }
     var pendingCount: Int { pendingChunks.count }
+    /// The text as it would be if all that waits were refused, when some still
+    /// waits and `source` is the text under review.
+    func leaving(_ source: String) -> String? {
+        guard pendingCount > 0, renderedSource == source else { return nil }
+        return applying(.rejected, to: nil).renderedSource
+    }
     var canUndo: Bool { !history.isEmpty }
     var hasChanges: Bool { !chunks.isEmpty }
 

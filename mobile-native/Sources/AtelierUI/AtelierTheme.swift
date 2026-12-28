@@ -78,9 +78,12 @@ extension View {
         glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
     }
     /// A raised card: its colour and a soft shadow, no border.
-    func atelierRaised(cornerRadius: CGFloat = AtelierTheme.cardRadius) -> some View {
-        background(AtelierTheme.card, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .shadow(color: AtelierTheme.shadow, radius: 10, y: 3)
+    func atelierRaised(cornerRadius: CGFloat = AtelierTheme.cardRadius, shadow: CGFloat = 10) -> some View {
+        // The card casts the shadow, never what stands on it.
+        background {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(AtelierTheme.card)
+                .shadow(color: AtelierTheme.shadow, radius: shadow, y: shadow * 0.3)
+        }
     }
     /// The heading of a list section.
     func atelierSectionHeading() -> some View {

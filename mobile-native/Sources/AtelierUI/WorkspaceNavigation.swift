@@ -17,11 +17,13 @@ enum WorkspaceRoute: Hashable {
     case documents
     case folder(String)
     case search
+    /// Titles, texts and notes of the library.
+    case articles
     case settings(SettingsPage)
 
     /// Screens that belong to a list and stay under a document opened from it.
     var browses: Bool {
-        switch self { case .figures, .documents, .folder, .search: true; default: false }
+        switch self { case .figures, .documents, .folder, .search, .articles: true; default: false }
     }
 }
 
@@ -58,6 +60,7 @@ struct WorkspacePath: Equatable {
         case .document, .compare: .document
         case .calculations: .calculations
         case .figures, .documents, .folder: .gallery
+        case .articles: .articles
         case .search, .settings, nil:
             switch tab { case .home: .home; case .files: .gallery; case .articles: .articles }
         }
@@ -186,19 +189,32 @@ extension WorkspaceModel {
             ?? GalleryArtifact(id: gallery.identity(project: review.projectId ?? "", file: review.fileId), name: review.name, fileID: review.fileId, projectID: review.projectId)
         Task { await openFile(item) }
     }
-    /// Opens the PDF of an article, or says why it cannot.
-    func openArticle(_ article: LibraryArticle) async {
-        guard article.hasPdf else { home.failure = "Cet article n’a pas de PDF dans Zotero."; return }
-        do { try await library.open(article, workspace: self) }
+    /// Opens the PDF of an article: where one left it, at a page, or on the words one looks for.
+    func read(_ article: LibraryArticle, page: Int? = nil, finding words: String? = nil) async throws {
+        guard article.hasPdf else { throw LibraryModel.ReadError.noPDF }
+        let known = savedDocuments[LibraryModel.documentID(article.key)] != nil
+        try await library.open(article, workspace: self)
+        pdfSought = words
+        if let page { showPDFPage(page - 1) }
+        // Read further on the Mac, and never here.
+        else if !known, let place = article.at { showPDFPage(place.page - 1) }
+    }
+    func openArticle(_ article: LibraryArticle, page: Int? = nil, finding words: String? = nil) async {
+        do { try await read(article, page: page, finding: words) }
         catch is CancellationError {}
-        catch { home.failure = error.localizedDescription }
+        catch { if (error as? URLError)?.code != .cancelled { home.failure = error.localizedDescription } }
+    }
+    /// What a screen needs of a file: its bytes, or what the Mac reads in a Word.
+    private func reading(_ item: GalleryArtifact) async throws -> Data {
+        guard item.ext == "docx", item.data == nil else { return try await gallery.contents(item) }
+        return try await gallery.chatRequest(["word", try await gallery.attachmentID(item)], timeout: 60)
     }
     /// Reads a file of the Mac and shows it. One at a time: the last one asked wins.
     func openFile(_ item: GalleryArtifact) async {
         opening = item.id
         defer { if opening == item.id { opening = nil } }
         do {
-            let data = try await gallery.contents(item)
+            let data = try await reading(item)
             guard opening == item.id else { return }
             try openArtifact(item, data: data)
         } catch is CancellationError {}

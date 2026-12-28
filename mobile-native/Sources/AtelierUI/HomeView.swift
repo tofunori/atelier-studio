@@ -61,8 +61,7 @@ struct HomeView: View {
                 }
             }
             .padding(.vertical, 4)
-            .background(AtelierTheme.card, in: RoundedRectangle(cornerRadius: AtelierTheme.panelRadius, style: .continuous))
-            .shadow(color: AtelierTheme.shadow, radius: 10, y: 3)
+            .atelierRaised(cornerRadius: AtelierTheme.panelRadius)
             .padding(.horizontal, 8)
         }
     }

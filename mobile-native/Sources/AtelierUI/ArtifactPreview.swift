@@ -35,7 +35,7 @@ actor ArtifactPreviewRenderer {
         guard !Task.isCancelled else { return nil }
         return autoreleasepool {
             if pdf {
-                return PDFDocument(data: data)?.page(at: 0)?.thumbnail(of: CGSize(width: 300, height: 300), for: .cropBox)
+                return PDFDocument(data: data)?.page(at: 0)?.thumbnail(of: CGSize(width: max(300, maxPixelSize / 2), height: max(300, maxPixelSize / 2)), for: .cropBox)
             }
             guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [

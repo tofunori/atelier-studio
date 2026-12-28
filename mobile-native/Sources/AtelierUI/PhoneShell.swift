@@ -12,7 +12,7 @@ struct PhoneShell: View {
     private var stack: some View {
         NavigationStack(path: $workspace.path.routes) {
             places
-                .toolbar(workspace.path.tab == .articles ? .visible : .hidden, for: .navigationBar)
+                .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: WorkspaceRoute.self) { screen($0) }
         }
         .onChange(of: workspace.path.tab, initial: true) { _, tab in visited.insert(tab) }
@@ -51,7 +51,7 @@ struct PhoneShell: View {
                     }
                 }
         case .files: FilesView(workspace: workspace)
-        case .articles: NativeLibraryView(workspace: workspace)
+        case .articles: ArticlesView(workspace: workspace)
         }
     }
 
@@ -69,6 +69,7 @@ struct PhoneShell: View {
         case .documents: DocumentsView(workspace: workspace).navigationBarTitleDisplayMode(.inline)
         case .folder(let folder): FolderView(workspace: workspace, folder: folder).navigationBarTitleDisplayMode(.inline)
         case .search: SearchView(workspace: workspace)
+        case .articles: ArticleSearchView(workspace: workspace)
         }
     }
 
@@ -108,11 +109,13 @@ struct PhoneShell: View {
     private var waiting: Int { workspace.feed().waiting.count }
 }
 
-/// What a file opens on: a figure has its own page.
+/// What a file opens on: a figure, a Word document, a text and a PDF each have their page.
 struct DocumentScreen: View {
     let workspace: WorkspaceModel
     var body: some View {
         if let image = workspace.image, workspace.showsFigure { FigureView(workspace: workspace, latest: image) }
-        else { NativeDocumentView(workspace: workspace).navigationTitle(workspace.currentName).navigationBarTitleDisplayMode(.inline) }
+        else if let word = workspace.word { WordView(workspace: workspace, word: word).id(workspace.documentID) }
+        else if workspace.sourceAvailable { TextDocumentView(workspace: workspace).id(workspace.documentID) }
+        else { PDFReaderView(workspace: workspace).id(workspace.documentID) }
     }
 }

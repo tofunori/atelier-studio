@@ -1,0 +1,277 @@
+import SwiftUI
+import PDFKit
+
+// The pages of a PDF, and the two gestures one has on them: a finger drawn
+// along a line marks it while the highlighter is in hand, a touch opens a mark.
+
+/// What the screen asks of the pages, and what the finger did there.
+@MainActor @Observable
+final class PDFControls {
+    /// The highlighter stays in hand until one puts it away.
+    var pen = false
+    @ObservationIgnored var ink = AnnotationInk.initial
+    /// Where one was before a link inside the document.
+    private(set) var left: PDFDestination?
+    @ObservationIgnored weak var view: PDFView?
+    @ObservationIgnored var drew: (DocumentPassage) -> Void = { _ in }
+    /// A mark was touched, by the name it has in the file.
+    @ObservationIgnored var touched: (String) -> Void = { _ in }
+    @ObservationIgnored var tapped: () -> Void = {}
+    @ObservationIgnored fileprivate var found: [PDFSelection] = []
+
+    func clear() { view?.clearSelection() }
+    func leave(_ destination: PDFDestination?) { left = destination }
+    func goBack() {
+        guard let left else { return }
+        view?.go(to: left); self.left = nil
+    }
+    func go(to destination: PDFDestination) { leave(view?.currentDestination); view?.go(to: destination) }
+    /// Every place of the words one looks for, the one in hand more visible.
+    func show(_ matches: [PDFSelection], at index: Int?) {
+        for (place, match) in matches.enumerated() { match.color = AnnotationInk.amber.uiColor.withAlphaComponent(place == index ? 0.75 : 0.3) }
+        found = matches
+        view?.highlightedSelections = matches.isEmpty ? nil : matches
+        if let index, matches.indices.contains(index) { view?.go(to: matches[index]) }
+    }
+}
+
+struct NativePDFView: UIViewRepresentable {
+    let workspace: WorkspaceModel
+    var controls: PDFControls? = nil
+    /// The room the dock takes: the last lines slide above it.
+    var bottom: CGFloat = 0
+    var shadows = true
+
+    func makeCoordinator() -> Coordinator { Coordinator(workspace: workspace, controls: controls) }
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PageRestoringPDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.backgroundColor = .clear
+        view.pageBreakMargins = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        view.pageShadowsEnabled = shadows
+        view.bottomRoom = bottom
+        view.document = workspace.pdfDocument
+        view.restorePageWhenReady(workspace.pdfPage)
+        view.accessibilityIdentifier = "pdfPages"
+        controls?.view = view
+        context.coordinator.observe(view)
+        return view
+    }
+
+    func updateUIView(_ view: PDFView, context: Context) {
+        let pages = view as? PageRestoringPDFView
+        pages?.bottomRoom = bottom
+        if view.pageShadowsEnabled != shadows { view.pageShadowsEnabled = shadows }
+        if view.document !== workspace.pdfDocument {
+            let targetPage = workspace.pdfPage
+            view.document = workspace.pdfDocument
+            pages?.restorePageWhenReady(targetPage)
+        }
+        if context.coordinator.navigationRequest != workspace.pdfNavigationRequest {
+            context.coordinator.navigationRequest = workspace.pdfNavigationRequest
+            pages?.restorePageWhenReady(workspace.pdfPage)
+        }
+    }
+
+    static func dismantleUIView(_ view: PDFView, coordinator: Coordinator) {
+        coordinator.stop()
+        view.clearSelection()
+        view.document = nil
+    }
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let workspace: WorkspaceModel
+        let controls: PDFControls?
+        var navigationRequest: UUID
+        private var observers: [NSObjectProtocol] = []
+        private let stroke = UIPanGestureRecognizer()
+        private let touch = UITapGestureRecognizer()
+        private var start: PDFStroke.Place?
+        private var drawn: PDFSelection?
+        /// Where the page stood when the finger came down: a link moves it.
+        private var before: PDFDestination?
+
+        init(workspace: WorkspaceModel, controls: PDFControls? = nil) {
+            self.workspace = workspace; self.controls = controls
+            navigationRequest = workspace.pdfNavigationRequest
+            super.init()
+        }
+        func observe(_ view: PDFView) {
+            observers.append(NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view, let document = view.document, document === self.workspace.pdfDocument,
+                          let current = view.currentPage else { return }
+                    let index = document.index(for: current)
+                    if index != NSNotFound, index != self.workspace.pdfPage { self.workspace.pdfPage = index }
+                }
+            })
+            observers.append(NotificationCenter.default.addObserver(forName: .PDFViewSelectionChanged, object: view, queue: .main) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view, let document = view.document, document === self.workspace.pdfDocument else { return }
+                    self.workspace.capturePDFSelection(view.currentSelection)
+                }
+            })
+            stroke.addTarget(self, action: #selector(draw(_:))); stroke.maximumNumberOfTouches = 1; stroke.delegate = self
+            touch.addTarget(self, action: #selector(tap(_:))); touch.cancelsTouchesInView = false; touch.delegate = self
+            view.addGestureRecognizer(stroke); view.addGestureRecognizer(touch)
+        }
+        func stop() {
+            for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            observers.removeAll()
+        }
+
+        // MARK: The highlighter
+
+        private func place(_ point: CGPoint, in view: PDFView) -> PDFStroke.Place? {
+            guard let page = view.page(for: point, nearest: true) else { return nil }
+            return PDFStroke.Place(page: page, point: view.convert(point, to: page))
+        }
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard gesture === stroke else { return true }
+            guard let controls, controls.pen, let view = stroke.view as? PDFView else { return false }
+            // Down the page one reads; along a line one marks.
+            let move = stroke.translation(in: view), at = stroke.location(in: view)
+            guard abs(move.x) > abs(move.y) else { return false }
+            guard let from = place(CGPoint(x: at.x - move.x, y: at.y - move.y), in: view), PDFStroke.word(at: from) != nil else { return false }
+            start = from
+            return true
+        }
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            gesture === stroke && controls?.pen == true && other is UIPanGestureRecognizer
+        }
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { gesture === touch }
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive finger: UITouch) -> Bool {
+            if gesture === touch { before = (gesture.view as? PDFView)?.currentDestination }
+            return true
+        }
+        @objc private func draw(_ gesture: UIPanGestureRecognizer) {
+            guard let controls, let view = gesture.view as? PDFView, let document = view.document else { return }
+            switch gesture.state {
+            case .began, .changed:
+                guard let start, let end = place(gesture.location(in: view), in: view) else { return }
+                drawn = PDFStroke.selection(from: start, to: end, in: document)
+                drawn?.color = controls.ink.uiColor.withAlphaComponent(0.45)
+                view.highlightedSelections = controls.found + (drawn.map { [$0] } ?? [])
+            default:
+                view.highlightedSelections = controls.found.isEmpty ? nil : controls.found
+                if gesture.state == .ended, let passage = workspace.passage(of: drawn) { controls.drew(passage) }
+                start = nil; drawn = nil
+            }
+        }
+
+        // MARK: A touch
+
+        @objc private func tap(_ gesture: UITapGestureRecognizer) {
+            guard let controls, let view = gesture.view as? PDFView else { return }
+            // The touch that lets a selection go does nothing else.
+            guard view.currentSelection == nil, workspace.pdfPassage == nil else { return }
+            guard let at = place(gesture.location(in: view), in: view) else { controls.tapped(); return }
+            let here = at.page.annotations.filter { $0.bounds.insetBy(dx: -3, dy: -3).contains(at.point) }
+            if let mark = here.last(where: { $0.userName?.hasPrefix("Atelier ") == true })?.userName { controls.touched(mark); return }
+            if here.contains(where: { $0.type == "Link" }) {
+                if here.contains(where: { $0.destination != nil || $0.action is PDFActionGoTo }) { controls.leave(before) }
+                return
+            }
+            controls.tapped()
+        }
+    }
+}
+
+/// What a finger covers when it goes along the text.
+@MainActor
+enum PDFStroke {
+    struct Place { let page: PDFPage; let point: CGPoint }
+    /// The word under a point, if there is one close to it.
+    static func word(at place: Place) -> PDFSelection? {
+        guard let word = place.page.selectionForWord(at: place.point), word.string?.isEmpty == false,
+              word.bounds(for: place.page).insetBy(dx: -8, dy: -8).contains(place.point) else { return nil }
+        return word
+    }
+    /// Whole words, and the line one began on as long as the finger stays near it.
+    static func selection(from start: Place, to end: Place, in document: PDFDocument) -> PDFSelection? {
+        var end = end
+        let first = word(at: start)
+        if let line = first?.bounds(for: start.page), end.page === start.page, abs(end.point.y - line.midY) < line.height * 0.95 {
+            end = Place(page: end.page, point: CGPoint(x: end.point.x, y: line.midY))
+        }
+        let from = Place(page: start.page, point: first.map { CGPoint(x: start.point.x, y: $0.bounds(for: start.page).midY) } ?? start.point)
+        guard let selection = document.selection(from: from.page, at: from.point, to: end.page, at: end.point) ?? first else { return nil }
+        for word in [first, word(at: end)].compactMap({ $0 }) { selection.add(word) }
+        return selection.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? selection : nil
+    }
+}
+
+/// PDFKit can ignore go(to:) before it has a usable layout during a reader-mode transition.
+class PageRestoringPDFView: PDFView {
+    private var pendingPage: Int?
+    /// Room under the last page, for what floats over the pages.
+    var bottomRoom: CGFloat = 0 { didSet { if bottomRoom != oldValue { setNeedsLayout() } } }
+    func restorePageWhenReady(_ index: Int) { pendingPage = index; setNeedsLayout() }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bottomRoom > 0, let pages = subviews.compactMap({ $0 as? UIScrollView }).first, pages.contentInset.bottom < bottomRoom {
+            pages.contentInset.bottom = bottomRoom
+            pages.verticalScrollIndicatorInsets.bottom = bottomRoom
+        }
+        guard bounds.width > 0, bounds.height > 0, let index = pendingPage, let target = document?.page(at: index) else { return }
+        pendingPage = nil
+        go(to: target)
+    }
+}
+
+// MARK: Search
+
+/// Looks for words in the whole document, page after page, without holding the screen.
+@MainActor @Observable
+final class PDFFinder {
+    struct Match { let page: Int; let selection: PDFSelection }
+    private(set) var matches: [Match] = []
+    private(set) var index = 0
+    private(set) var searched = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    var found: DocumentPage.Found? { searched ? .init(count: matches.count, index: matches.isEmpty ? 0 : index + 1) : nil }
+    var current: Match? { matches.indices.contains(index) ? matches[index] : nil }
+
+    /// The first place from the page one reads, then the rest of the document.
+    func find(_ words: String, in document: PDFDocument?, from page: Int, shown: @escaping () -> Void) {
+        task?.cancel()
+        guard let document, let pattern = Self.pattern(words), let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
+            matches = []; index = 0; searched = false; shown(); return
+        }
+        task = Task {
+            var all: [Match] = []
+            for place in 0..<document.pageCount {
+                if Task.isCancelled { return }
+                if let sheet = document.page(at: place), let text = sheet.string {
+                    for result in expression.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)) {
+                        if let selection = sheet.selection(for: result.range) { all.append(Match(page: place, selection: selection)) }
+                    }
+                }
+                if place % 4 == 3 { try? await Task.sleep(for: .milliseconds(1)) }
+            }
+            guard !Task.isCancelled else { return }
+            matches = all; index = all.firstIndex { $0.page >= page } ?? 0; searched = true
+            shown()
+        }
+    }
+    func step(_ by: Int) {
+        guard !matches.isEmpty else { return }
+        index = (index + by + matches.count) % matches.count
+    }
+    /// The words as a page writes them: cut by a line, with or without accents.
+    static func pattern(_ words: String) -> String? {
+        let accents: [Character: String] = ["a": "aàâäáãå", "c": "cç", "e": "eéèêë", "i": "iîïíì", "n": "nñ", "o": "oôöóòõ", "u": "uùûüú", "y": "yÿý"]
+        let parts = words.split(whereSeparator: \.isWhitespace).map { word in
+            word.lowercased().map { letter -> String in
+                let plain = String(letter).folding(options: .diacriticInsensitive, locale: nil)
+                if let first = plain.first, plain.count == 1, let family = accents[first] { return "[\(family)]\\p{M}*" }
+                return letter == "’" || letter == "'" ? "['’]" : NSRegularExpression.escapedPattern(for: String(letter))
+            }.joined(separator: "(?:-\\s*\\n\\s*)?")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\\s+")
+    }
+}

@@ -53,11 +53,7 @@ import UIKit
             ["id": "opencode", "label": "OpenCode", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true],
             ["id": "antigravity", "label": "Antigravity", "models": [String](), "defaultModel": "", "efforts": [String](), "ok": true]
         ]) ?? []
-        workspace.library.articles = decode([LibraryArticle].self, [
-            ["key": "ARTICLE1", "title": "Glacier albedo and wildfire smoke in western Canada", "creators": "Exemple, Solberg", "year": "2021", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00001", "pdfFile": "albedo.pdf"],
-            ["key": "ARTICLE2", "title": "A daily snow cover product from MODIS", "creators": "Nakamura", "year": "2019", "publication": "Annales d’exemple", "hasPdf": true, "pdfKey": "PDF00002", "pdfFile": "modis.pdf"],
-            ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": false]
-        ]) ?? []
+        fillLibrary(workspace.library, now: now)
         workspace.home.reviews = [DocumentReviewNotice(fileId: "f-chapitre1.docx", projectId: "p1", name: "chapitre1.docx", count: 4, agent: "Claude", at: minutes(9))]
         workspace.home.calculations.snapshot = decode(CalculationSnapshot.self, [
             "observedAt": now.timeIntervalSince1970, "errors": [[String: Any]](),
@@ -69,7 +65,7 @@ import UIKit
         ])
         workspace.gallery.remoteItems = files(now: now)
     }
-    private static func decode<T: Decodable>(_ type: T.Type, _ value: Any) -> T? {
+    static func decode<T: Decodable>(_ type: T.Type, _ value: Any) -> T? {
         guard let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
         do { return try JSONDecoder().decode(type, from: data) } catch { assertionFailure("Exemple illisible : \(error)"); return nil }
     }
@@ -94,7 +90,8 @@ import UIKit
         case "attach-to-chat":
             workspace.select(.files); workspace.offered = workspace.gallery.remoteItems.first { $0.isFigure }
         case "figure", "figure-zone", "figure-remarks", "figure-actions", "compare": openFigure(scene, in: workspace)
-        case "articles": workspace.select(.articles)
+        case "articles", "articles-marks", "article": workspace.select(.articles)
+        case "articles-search": workspace.select(.articles); workspace.open(.articles)
         case "calculations": workspace.open(.calculations)
         case "settings": workspace.open(.settings(.main))
         case "appearance": workspace.open(.settings(.appearance))
@@ -102,7 +99,7 @@ import UIKit
             workspace.newChat = NewChatDraft(text: "Refais la carte de la figure 1, mais seulement avec les glaciers de plus de cinq kilomètres carrés.", files: Array(workspace.gallery.remoteItems.filter(\.isImage).prefix(1)), project: "p1", provider: "claude", model: "claude-opus-5-6", effort: "high")
             workspace.path = WorkspacePath(tab: .home, routes: []); workspace.newChatRequested = true
         case _ where scene.hasPrefix("chat"): openChat(scene, in: workspace)
-        default: break
+        default: _ = showDocument(scene, in: workspace)
         }
     }
 
@@ -195,21 +192,23 @@ import UIKit
             GalleryArtifact(name: name, data: data, fileID: "f-" + name, projectID: "p1", size: data?.count ?? 40_000, favorite: favorite, version: "3", folder: folder,
                             modifiedAt: now.addingTimeInterval(-hours * 3600), versions: versions)
         }
-        let source = "\\documentclass{article}\n\\begin{document}\n\\section{Résultats}\nLa pente reste négative dans les trois régions, avec ou sans 2021.\n\n\\subsection{Régions}\nLa Côte perd $0{,}0026$ par an.\n\\end{document}\n"
         return [
-            file("chapitre1.docx", folder: "manuscrit", hours: 0.15),
-            file("article.tex", folder: "manuscrit", data: Data(source.utf8), hours: 3),
+            file("chapitre1.docx", folder: "manuscrit", data: word(now: now), hours: 0.15),
+            file("article.tex", folder: "manuscrit", data: Data(latex.utf8), hours: 3),
+            file("references.bib", folder: "manuscrit", data: Data(bibliography.utf8), hours: 120),
+            file("notes.md", folder: "manuscrit", data: Data(markdown.utf8), hours: 30),
             file("notes.pdf", folder: "manuscrit", data: WorkspaceModel.initialPDFData, hours: 27),
-            file("pentes.csv", folder: "resultats", data: Data("region,annee,albedo\nRocheuses,2016,0.42\nRocheuses,2017,0.41\nCôte,2016,0.51\n".utf8), hours: 5),
+            file("pentes.csv", folder: "resultats", data: Data(table.utf8), hours: 5),
+            file("ecart_2018.ipynb", folder: "resultats", data: notebook(picture: figure(seed: 7)), hours: 28),
             file("fig3_pentes.png", folder: "figures", data: figure(seed: 3), favorite: true, hours: 0.4, versions: 3),
             file("fig2_carte.png", folder: "figures", data: figure(seed: 2), hours: 26, versions: 2),
             file("fig1_series.png", folder: "figures", data: figure(seed: 1), hours: 75, versions: 1),
             file("essai_sans2021.png", folder: "figures/explorations", data: figure(seed: 4), hours: 2, versions: 1),
-            file("trace_albedo.py", folder: "figures", data: Data("import argparse\nap = argparse.ArgumentParser()\nap.add_argument(\"--sans\", type=int, nargs=\"*\")\n".utf8), hours: 0.5)
+            file("trace_albedo.py", folder: "figures", data: Data(script.utf8), hours: 0.5)
         ]
     }
     /// A plain chart, drawn here so that no real figure ships with the app.
-    private static func figure(seed: Int) -> Data? {
+    static func figure(seed: Int) -> Data? {
         let size = CGSize(width: 900, height: 600)
         return UIGraphicsImageRenderer(size: size).image { context in
             UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: size))

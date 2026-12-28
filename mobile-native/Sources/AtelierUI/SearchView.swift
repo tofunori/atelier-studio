@@ -9,6 +9,14 @@ struct FoundPart: Decodable, Equatable {
         text = try values.decode(String.self); found = try values.decode(Bool.self)
     }
     init(_ text: String, found: Bool = false) { self.text = text; self.found = found }
+    /// The passage as one reads it, the word in bold.
+    static func sentence(_ parts: [FoundPart]) -> AttributedString {
+        parts.reduce(into: AttributedString()) { line, part in
+            var piece = AttributedString(part.text.replacingOccurrences(of: "\n", with: " "))
+            if part.found { piece.font = Font.body.weight(.semibold) }
+            line.append(piece)
+        }
+    }
     /// The excerpt on one line, the word a little darker.
     static func excerpt(_ parts: [FoundPart]) -> AttributedString {
         parts.reduce(into: AttributedString()) { line, part in
@@ -37,9 +45,13 @@ struct FoundPart: Decodable, Equatable {
     }
     struct Reply: Decodable { let chats: [ChatHit]; let chatsTotal: Int; let files: [FileHit]; let filesTotal: Int; let partial: Bool }
     struct Library: Decodable {
-        struct Passage: Decodable { let key: String; let count: Int; let parts: [FoundPart]? }
+        struct Passage: Decodable {
+            let key: String; let count: Int; let parts: [FoundPart]?
+            /// The words of the text around the first result, for the reader to find them.
+            let quote: String?
+        }
         struct Highlights: Decodable {
-            struct Hit: Decodable { let parts: [FoundPart]? }
+            struct Hit: Decodable { let parts: [FoundPart]?; let page: Int?; let color: String? }
             let key: String; let count: Int; let hits: [Hit]
         }
         let text: [Passage]; let textTotal: Int

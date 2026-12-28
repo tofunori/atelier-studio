@@ -173,35 +173,21 @@ private struct AnsweredMessage: View {
     let place: ChatRowPlace
     @State private var revealed = false
     @State private var selecting = false
-    @State private var reviewing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The answer is over: what it changed and what can be done with it show.
     private var settled: Bool { place.concludes && !place.running && !row.isStreaming }
-    private var replacement: String? {
-        guard settled, let target = workspace.revisionTarget, target.threadID == workspace.chat.selected?.id,
-              workspace.chat.isReply(row, to: target.messageID) else { return nil }
-        return SourceRevisionTarget.replacement(in: row.text)
-    }
     var body: some View {
         let chat = workspace.chat
         VStack(alignment: .leading, spacing: 10) {
             if chat.isPinned(row) { PinnedMark() }
             RichChatText(text: row.text, quoteTitle: "Citer", onTap: settled && !place.latest ? { reveal() } : nil) { chat.quotePassage($0, from: row.id) }
                 .opacity(place.concludes ? 1 : 0.82)
-            if replacement != nil {
-                Button("Examiner la reformulation") { reviewing = true }.buttonStyle(.atelierSecondary)
-            }
             if settled, !place.files.isEmpty { ChangedFilesView(files: place.files, workspace: workspace) }
             if settled, place.latest || revealed {
                 MessageActions(row: row, workspace: workspace) { selecting = true }.transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(isPresented: $reviewing) {
-            if let target = workspace.revisionTarget, let replacement {
-                SourceRevisionView(workspace: workspace, target: target, replacement: replacement)
-            }
-        }
         .sheet(isPresented: $selecting) { PassageSheet(text: row.text) { chat.quotePassage($0, from: row.id) } }
     }
     private func reveal() { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { revealed.toggle() } }

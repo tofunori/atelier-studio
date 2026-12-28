@@ -217,8 +217,7 @@ private struct ChatDock: View {
                     Task { await workspace.home.respond(asked, in: thread, with: response, workspace: workspace) }
                 }
                 .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 16)
-                .background(AtelierTheme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .shadow(color: AtelierTheme.shadow, radius: 14, y: 4)
+                .atelierRaised(cornerRadius: 24, shadow: 14)
                 .id(asked.requestId)
             }
             if chat.running { WaitingPills(workspace: workspace, edit: edit) }
@@ -227,35 +226,6 @@ private struct ChatDock: View {
         }
         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
         .frame(maxWidth: 760).frame(maxWidth: .infinity)
-    }
-}
-
-/// One line of glass about the state of things.
-struct DockNotice: View {
-    let symbol: String
-    let text: String
-    var action: (title: String, run: () -> Void)? = nil
-    var close: (() -> Void)? = nil
-    init(symbol: String, text: String, action: (title: String, run: () -> Void)? = nil, close: (() -> Void)? = nil) {
-        self.symbol = symbol; self.text = text; self.action = action; self.close = close
-    }
-    var body: some View {
-        HStack(alignment: .center, spacing: 11) {
-            Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(AtelierTheme.secondaryText).frame(width: 20)
-            Text(text).font(.callout).foregroundStyle(AtelierTheme.text).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let action { Button(action.title, action: action.run).buttonStyle(PillButtonStyle()) }
-            if let close {
-                Button(action: close) {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .medium)).foregroundStyle(AtelierTheme.secondaryText)
-                        .frame(width: 36, height: 36).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).accessibilityLabel("Fermer l’avis")
-            }
-        }
-        .padding(.leading, 16).padding(.trailing, close == nil ? 16 : 6).padding(.vertical, action == nil && close == nil ? 12 : 6)
-        .atelierGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .accessibilityElement(children: .contain)
     }
 }
 

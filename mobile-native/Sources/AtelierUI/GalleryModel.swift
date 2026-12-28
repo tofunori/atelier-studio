@@ -37,7 +37,7 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         if ext == "tex" { return "LaTeX" }
         return "Texte"
     }
-    var supported: Bool { kind != "Texte" || ["txt", "md", "csv", "tsv", "json", "py", "r", "bib", "yaml", "yml", "toml", "swift", "js", "jsx", "ts", "tsx", "rs", "sh", "bash", "html", "css", "svg", "sty", "cls"].contains(ext) }
+    var supported: Bool { kind != "Texte" || ["docx", "txt", "md", "ipynb", "csv", "tsv", "json", "py", "r", "bib", "yaml", "yml", "toml", "swift", "js", "jsx", "ts", "tsx", "rs", "sh", "bash", "html", "css", "svg", "sty", "cls"].contains(ext) }
 }
 
 @MainActor @Observable final class GalleryModel {

@@ -116,20 +116,23 @@ final class GalleryTests: XCTestCase {
         XCTAssertFalse(gallery.busy)
     }
 
-    @MainActor func testLibraryReturnsToCachedAllArticlesAfterCollectionFailure() async throws {
+    @MainActor func testLibraryKeepsItsArticlesWithoutTheMacAndNarrowsThemHere() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let article = LibraryArticle(key: "a", title: "Cached", creators: "Author", year: "2026", publication: "Journal", hasPdf: true, pdfKey: nil, pdfFile: nil)
-        try JSONEncoder().encode([article]).write(to: folder.appendingPathComponent("articles.json"))
+        var article = LibraryArticle(key: "a", title: "Cached", creators: "Author", year: "2026", publication: "Journal", hasPdf: true, pdfKey: nil, pdfFile: nil)
+        article.collections = [4]
+        let other = LibraryArticle(key: "b", title: "Other", creators: "Author", year: "2025", publication: "Journal", hasPdf: false, pdfKey: nil, pdfFile: nil)
+        try JSONEncoder().encode([article, other]).write(to: folder.appendingPathComponent("articles.json"))
         let library = LibraryModel(folder: folder)
         let gallery = auditGallery()
-        library.selectedCollection = 9
+        library.selectedCollection = 4
         await library.refresh(using: gallery)
-        XCTAssertTrue(library.articles.isEmpty)
+        XCTAssertEqual(library.listed.map(\.key), ["a"])
         library.selectedCollection = 0
         await library.refresh(using: gallery)
-        XCTAssertEqual(library.articles.map(\.key), ["a"])
+        XCTAssertEqual(library.listed.map(\.key), ["a", "b"])
+        XCTAssertEqual(library.articles.count, 2)
         XCTAssertNotNil(library.error)
     }
 
@@ -178,11 +181,13 @@ final class GalleryTests: XCTestCase {
         let third = Task { await library.refresh(using: gallery) }
         let thirdWait = await XCTWaiter.fulfillment(of: [thirdStarted], timeout: 2)
         XCTAssertEqual(thirdWait, .completed)
+        // A collection chosen while the Mac answers, that it no longer has.
         library.selectedCollection = 99
-        let payload = #"{"items":[{"key":"old","title":"Old","creators":"A","year":"2026","publication":"J","hasPdf":true}],"collections":[]}"#
-        AuditDelayedProtocol.state.respond(2, body: payload)
+        func payload(_ key: String) -> String { #"{"items":[{"key":""# + key + #"","title":"Old","creators":"A","year":"2026","publication":"J","hasPdf":true}],"collections":[]}"# }
+        AuditDelayedProtocol.state.respond(2, body: payload("old"))
         await third.value
-        XCTAssertTrue(library.articles.isEmpty)
+        XCTAssertEqual(library.articles.map(\.key), ["old"])
+        XCTAssertEqual(library.selectedCollection, 0)
         XCTAssertNil(library.error)
 
         let fourthStarted = XCTestExpectation(description: "connection request")
@@ -191,9 +196,9 @@ final class GalleryTests: XCTestCase {
         let fourthWait = await XCTWaiter.fulfillment(of: [fourthStarted], timeout: 2)
         XCTAssertEqual(fourthWait, .completed)
         gallery.connectionRevision = UUID()
-        AuditDelayedProtocol.state.respond(3, body: payload)
+        AuditDelayedProtocol.state.respond(3, body: payload("other"))
         await fourth.value
-        XCTAssertTrue(library.articles.isEmpty)
+        XCTAssertEqual(library.articles.map(\.key), ["old"])
         XCTAssertNil(library.error)
 
         let fifthStarted = XCTestExpectation(description: "cancelled request")
@@ -203,7 +208,7 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(fifthWait, .completed)
         fifth.cancel()
         await fifth.value
-        XCTAssertTrue(library.articles.isEmpty)
+        XCTAssertEqual(library.articles.map(\.key), ["old"])
         XCTAssertNil(library.error)
         XCTAssertFalse(library.busy)
     }

@@ -1,6 +1,9 @@
 name: AtelierNative
 options:
   bundleIdPrefix: com.tofunori.atelier
+  # L'app est en français : sans cette ligne, les menus d'iOS (copier, coller,
+  # photos) s'affichent en anglais dans l'app, même sur un iPhone en français.
+  developmentLanguage: fr
   deploymentTarget:
     iOS: '26.0'
 packages:
@@ -14,14 +17,17 @@ targets:
     info:
       path: App/Info.plist
       properties:
+        CFBundleLocalizations: [fr]
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         CFBundleURLTypes:
           - CFBundleURLName: Atelier Pairing
             CFBundleURLSchemes: [atelier-native]
         NSMicrophoneUsageDescription: Dicter un message après avoir touché le microphone.
-        NSSpeechRecognitionUsageDescription: Transcrire votre dictée pour la relire avant de l’envoyer.
+        NSSpeechRecognitionUsageDescription: Transcrire ta dictée pour que tu la relises avant de l’envoyer.
         NSCameraUsageDescription: Viser le code que montre ton Mac, ou joindre une photo à un message.
         NSPhotoLibraryAddUsageDescription: Enregistrer une figure dans Photos quand tu le demandes.
-        NSLocalNetworkUsageDescription: Accéder aux artefacts de vos projets sur votre Mac.
+        NSLocalNetworkUsageDescription: Lire les fichiers de tes projets sur ton Mac.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         # TestFlight : numéro de build fourni par scripts/upload-testflight.sh,
@@ -44,7 +50,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Atelier
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         TARGETED_DEVICE_FAMILY: '1,2'
         SWIFT_VERSION: '6.0'
