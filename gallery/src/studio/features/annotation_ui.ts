@@ -157,7 +157,7 @@ export function createNoteEditor(host: HTMLElement, options: {
 }
 /** Une rangée de « ⋯ » : `sep` ouvre un groupe, `keys` se lit à droite. */
 export type SelectionRow = {label: string; icon: string; act: string; keys?: string; sep?: boolean; run(): void};
-/** La capsule d'une sélection : surligner ▾, annoter, et « ⋯ » pour le reste
+/** La capsule d'une sélection : annoter, surligner ▾, et « ⋯ » pour le reste
  *  (souligner, barrer, coder, question rapide, joindre le passage seul). Une
  *  surface qui ne garde rien (noyau) montre directement ses gestes de chat. */
 export function createSelectionActions(host: HTMLElement, options: {
@@ -222,6 +222,7 @@ export function createSelectionActions(host: HTMLElement, options: {
     return close;
   };
   const chevron='<path d="m7 10 5 5 5-5"/>';
+  if(options.onAnnotate) add(noteWords.annotate,icon24(annotationIcons.note),options.onAnnotate,"atelier-capsule","annotate");
   if(options.onHighlight) {
     const colors=options.colors || annotationColors;
     let color=colors.find(c=>c.name===(selectionColors.get(doc) || options.highlightColor))?.name || "amber";
@@ -244,7 +245,6 @@ export function createSelectionActions(host: HTMLElement, options: {
     }
     group.append(mark,toggle,palette);host.append(group);paint();
   }
-  if(options.onAnnotate) add(noteWords.annotate,icon24(annotationIcons.note),options.onAnnotate,"atelier-capsule","annotate");
   const rest: SelectionRow[] = [...options.rows || []];
   if(options.onMark) for(const kind of options.marks || ["ul"] as const) rest.push({label:markLabels[kind],icon:markIcons[kind],act:kind,run:()=>options.onMark?.(kind)});
   if(options.onCode) rest.push({label:"Coder",icon:annotationIcons.code,act:"code",run:options.onCode});
