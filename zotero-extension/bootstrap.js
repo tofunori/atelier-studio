@@ -1,14 +1,20 @@
-// L'extension d'Atelier dans Zotero : une adresse sur son serveur local, par
-// laquelle Atelier fait chercher des PDF, suit la recherche et l'arrête. Zotero
+// L'extension d'Atelier dans Zotero : deux adresses sur son serveur local.
+//
+// La première fait chercher des PDF, suit la recherche et l'arrête. Zotero
 // cherche et range, comme « Trouver le texte intégral ». Ici, seulement l'ordre,
 // les égards dus à chaque site, et ce qui a été trouvé.
-//
 // GET  → { version, run, state, current, found, missed }
 // POST { run, items: [{ id, library, key }] } → commence, à la place d'une autre
 // POST { stop: true } → arrête
+//
+// La seconde range une référence dans une collection, ou l'en retire.
+// POST { library, item, collection, on } → { version, collection: { id, key } }
+// POST { library, item, create: nom } → la même, dans une collection neuve
+// Refusé : { version, error: "missing" | "read-only" | "failed" }
 /* global Zotero, URL, setTimeout, clearTimeout */
 
-var ENDPOINT = "/atelier/pdfs";
+var PDFS = "/atelier/pdfs";
+var FILE = "/atelier/file";
 /** Entre deux demandes à un même site. */
 var GAP = 1000;
 /** Ce qu'on attend sur place ; au-delà, la référence repasse après les autres. */
@@ -56,7 +62,7 @@ class Search {
 
   report() {
     const { run, state, current, found, missed } = this;
-    return { version, run, state, current, found, missed };
+    return { run, state, current, found, missed };
   }
 
   end(state) {
@@ -155,7 +161,9 @@ class Search {
   }
 }
 
-function answer({ method, data }) {
+const json = (body) => [200, "application/json", JSON.stringify({ version, ...body })];
+
+function answerPdfs({ method, data }) {
   if (method === "POST") {
     if (data?.stop) search?.end("stopped");
     else if (data?.run && Array.isArray(data.items)) {
@@ -164,24 +172,71 @@ function answer({ method, data }) {
       void search.go();
     } else return [400, "text/plain", "run and items expected\n"];
   }
-  return [200, "application/json", JSON.stringify(search ? search.report() : { version, state: "idle" })];
+  return json(search ? search.report() : { state: "idle" });
+}
+
+/** La collection où la référence est rangée, ou d'où elle est retirée. */
+async function file({ library, item: key, collection, on, create }) {
+  const home = Zotero.Libraries.get(library);
+  if (!home) return { error: "missing" };
+  if (!home.editable) return { error: "read-only" };
+  await home.waitForDataLoad("collection");
+  await home.waitForDataLoad("item");
+  const item = await Zotero.Items.getByLibraryAndKeyAsync(library, key);
+  // Demandée deux fois, une collection ne se crée qu'une.
+  let place = create
+    ? Zotero.Collections.getByLibrary(library).find(({ name }) => name === create)
+    : Zotero.Collections.getByLibraryAndKey(library, collection);
+  if (!item || item.deleted || place?.deleted || !(place || create)) return { error: "missing" };
+  try {
+    await Zotero.DB.executeTransaction(async () => {
+      if (!place) {
+        place = new Zotero.Collection();
+        place.libraryID = library;
+        place.name = create;
+        // Zotero ne quitte pas ce qu'il montre pour elle.
+        await place.save({ skipSelect: true });
+      }
+      if (create || on) item.addToCollection(place.id);
+      else item.removeFromCollection(place.id);
+      // Comme dans Zotero, ranger ne change pas la date de la référence.
+      await item.save({ skipDateModifiedUpdate: true });
+    });
+  } catch (error) {
+    // Rien ne reste à moitié fait dans la référence que Zotero a en mémoire.
+    await item.reload(["collections"], true);
+    throw error;
+  }
+  return { collection: { id: place.id, key: place.key } };
+}
+
+async function answerFile({ data }) {
+  if (!data?.library || !data.item || !(data.collection || data.create)) return [400, "text/plain", "library, item and collection expected\n"];
+  try {
+    return json(await file(data));
+  } catch (error) {
+    Zotero.logError(error);
+    return json({ error: "failed" });
+  }
+}
+
+function serve(address, supportedMethods, answer) {
+  const Endpoint = function () {};
+  Endpoint.prototype = { supportedMethods, supportedDataTypes: ["application/json"], init: (request) => answer(request) };
+  Zotero.Server.Endpoints[address] = Endpoint;
 }
 
 function startup(plugin) {
   version = plugin.version;
-  const Endpoint = function () {};
-  Endpoint.prototype = {
-    supportedMethods: ["GET", "POST"],
-    supportedDataTypes: ["application/json"],
-    init: (request) => answer(request),
-  };
-  Zotero.Server.Endpoints[ENDPOINT] = Endpoint;
+  serve(PDFS, ["GET", "POST"], answerPdfs);
+  serve(FILE, ["POST"], answerFile);
 }
 
 function shutdown() {
   search?.end("stopped");
   search = null;
-  delete Zotero.Server.Endpoints[ENDPOINT];
+  delete Zotero.Server.Endpoints[PDFS];
+  delete Zotero.Server.Endpoints[FILE];
 }
 
 function install() {}

@@ -510,3 +510,115 @@ describe("ajout de PDF à Zotero", () => {
     });
   });
 });
+
+describe("l'article ouvert : favori et classement", () => {
+  const FOLDERS = [
+    { id: 5, key: "BILAN001", name: "Bilan", library: 1 },
+    { id: 6, key: "FONTE001", name: "Fonte", library: 1, parent: 5 },
+    { id: 7, key: "NEVES001", name: "Névés", library: 1 },
+    ...COLLECTIONS,
+  ];
+  const strip = () => within(document.querySelector<HTMLElement>(".doc-bar")!);
+  const folder = () => strip().getByRole("button", { name: /^Classer/ });
+  const option = (name: string) => screen.getAllByRole("option").find((one) => one.querySelector(".biblio-filing-name")!.textContent === name)!;
+  const options = () => screen.getAllByRole("option").map((one) => one.querySelector(".biblio-filing-name")!.textContent);
+  const answer = (reply: object) => act(async () => server.reply("zoteroFile", reply));
+  const finder = () => screen.getByRole("combobox", { name: s().findCollection });
+
+  function read(more: Partial<LibraryItem> = {}) {
+    open(null);
+    act(() => server.serve([{ ...ITEMS[0], collections: [6], ...more }, ITEMS[3]], { collections: FOLDERS }));
+    fireEvent.doubleClick(row(1));
+  }
+  async function openMenu() {
+    fireEvent.click(folder());
+    await screen.findByRole("listbox", { name: s().collections });
+  }
+
+  it("l'étoile est à côté de l'onglet, et n'est plus dans la fiche", () => {
+    read();
+    const star = strip().getByRole("button", { name: s().star });
+    fireEvent.click(star);
+    expect(server.last("zoteroMark")).toMatchObject({ keys: ["KEY1"], fav: true });
+    expect(strip().getByRole("button", { name: s().unstar })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(strip().getByRole("button", { name: s().info }));
+    expect(screen.getAllByRole("button", { name: s().unstar })).toHaveLength(1);
+  });
+
+  it("le menu montre où il est, range et retire, et reste ouvert", async () => {
+    read();
+    expect(folder()).toHaveAccessibleName(s().filedTitle("Fonte"));
+    await openMenu();
+    // Son dossier est déplié ; celles du groupe ne sont pas offertes.
+    expect(options()).toEqual(["Bilan", "Fonte", "Névés"]);
+    expect(option("Fonte")).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(option("Névés"));
+    expect(option("Névés")).toHaveAttribute("aria-selected", "true");
+    expect(server.last("zoteroFile")).toMatchObject({ item: "KEY1", collection: "NEVES001", on: true });
+    await answer({ ok: true });
+    fireEvent.click(option("Fonte"));
+    expect(server.last("zoteroFile")).toMatchObject({ collection: "FONTE001", on: false });
+    await answer({ ok: true });
+    expect(folder()).toHaveAccessibleName(s().filedTitle("Névés"));
+  });
+
+  it("au clavier : chercher, cocher ; un nom nouveau se crée", async () => {
+    read();
+    await openMenu();
+    fireEvent.change(finder(), { target: { value: "neves" } });
+    expect(options()).toEqual(["Névés"]);
+    fireEvent.keyDown(finder(), { key: "Enter" });
+    expect(server.last("zoteroFile")).toMatchObject({ collection: "NEVES001", on: true });
+    await answer({ ok: true });
+    fireEvent.change(finder(), { target: { value: "Albédo" } });
+    expect(options()).toEqual([s().newCollection("Albédo")]);
+    fireEvent.keyDown(finder(), { key: "Enter" });
+    expect(server.last("zoteroFile")).toMatchObject({ item: "KEY1", create: "Albédo" });
+    await answer({ ok: true, collection: { id: 30, key: "ALBEDO01" } });
+    expect(finder()).toHaveValue("");
+    expect(option("Albédo")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("les récentes sont celles où il n'est pas encore", async () => {
+    localStorage.setItem("atelier-studio.biblio.filed", JSON.stringify(["collection:6", "collection:20", "collection:7", "collection:99"]));
+    read();
+    await openMenu();
+    expect(options()).toEqual(["Névés", "Bilan", "Fonte", "Névés"]);
+  });
+
+  it("Zotero fermé ou groupe en lecture seule : le menu le dit, et rien n'a bougé", async () => {
+    read();
+    await openMenu();
+    for (const [error, text] of [["zotero-off", s().openZoteroToFile], ["read-only", s().readOnlyGroup], ["missing", s().fileFailed]]) {
+      fireEvent.click(option("Névés"));
+      await answer({ ok: false, error });
+      expect(screen.getByRole("status").textContent).toBe(text);
+      expect(option("Névés")).toHaveAttribute("aria-selected", "false");
+    }
+    fireEvent.click(option("Névés"));
+    await answer({ ok: true });
+    expect(screen.queryByText(s().fileFailed)).toBeNull();
+  });
+
+  it("sans l'extension : la poser, puis l'article se range tout seul", async () => {
+    read();
+    await openMenu();
+    fireEvent.click(option("Névés"));
+    await answer({ ok: false, error: "extension" });
+    const dialog = await screen.findByRole("dialog", { name: s().setup });
+    await waitFor(() => expect(document.querySelector(".biblio-filing")).toBeNull());
+    expect(document.querySelector(".doc-bar .biblio-file")).toHaveAttribute("title", s().filedTitle("Fonte"));
+    fireEvent.click(within(dialog).getByRole("button", { name: s().setupFile }));
+    expect(server.last("zoteroFile")).toMatchObject({ setup: true });
+    await answer({ ok: true, file: "/app/Atelier pour Zotero.xpi" });
+    expect(revealItemInDir).toHaveBeenLastCalledWith("/app/Atelier pour Zotero.xpi");
+    expect(server.last("zoteroFile")).toMatchObject({ ready: true });
+    await answer({ ok: false, error: "extension" });
+    await waitFor(() => expect(server.all("zoteroFile").filter(({ ready }) => ready)).toHaveLength(2), { timeout: 3000 });
+    await answer({ ok: true });
+    expect(server.last("zoteroFile")).toMatchObject({ collection: "NEVES001", on: true });
+    await answer({ ok: true });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(folder()).toHaveAccessibleName(s().filedTitle("Fonte, Névés"));
+  });
+});

@@ -1,36 +1,29 @@
 //! Les PDF qui manquent : la Bibliothèque les demande, Zotero les cherche.
 //!
 //! Zotero n'offre à aucune autre app sa commande « Trouver le texte
-//! intégral ». Une petite extension (`zotero-extension/`) l'ouvre sur son
-//! serveur local ; ce module la donne à installer, lui passe les références
-//! sans PDF, suit la recherche et la pousse à l'interface (`zoteroPdfsState`).
-//! La liste finale survit à une relance, jusqu'à ce qu'on l'écarte.
+//! intégral » ; notre extension (`zotero_extension`) la lui ouvre. Ce module
+//! lui passe les références sans PDF, suit la recherche et la pousse à
+//! l'interface (`zoteroPdfsState`). La liste finale survit à une relance,
+//! jusqu'à ce qu'on l'écarte.
 
 use crate::state::AppState;
 use crate::ws_dispatch::blocking;
 use crate::ws_router::json_msg;
+use crate::zotero_extension::{empaqueter, Panne};
 use atelier_store::durable;
 use atelier_zotero::Biblio;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Duration;
 
-const ADRESSE: &str = "http://127.0.0.1:23119/atelier/pdfs";
+const CHEMIN: &str = "pdfs";
 const FICHIER: &str = "zotero-pdfs.json";
-/// Le nom qu'on voit dans le Finder ou le gestionnaire de fichiers.
-const PAQUET: &str = "Atelier pour Zotero.xpi";
-const MANIFESTE: &str = include_str!("../../../../zotero-extension/manifest.json");
-const EXTENSION: [(&str, &str); 3] = [
-    ("manifest.json", MANIFESTE),
-    ("bootstrap.js", include_str!("../../../../zotero-extension/bootstrap.js")),
-    ("icon.svg", include_str!("../../../../zotero-extension/icon.svg")),
-];
 const RELEVE: Duration = Duration::from_millis(800);
+const PATIENCE: Duration = Duration::from_secs(5);
 /// Relevés manqués de suite : Zotero est fermé.
 const SILENCES: u32 = 10;
 /// Le temps d'installer l'extension.
@@ -60,7 +53,6 @@ struct Recherche {
 /// Ce que dit l'extension. Sans recherche : `state` vaut « idle ».
 #[derive(Debug, Deserialize)]
 struct Rapport {
-    version: String,
     #[serde(default)]
     run: Option<String>,
     state: String,
@@ -79,37 +71,15 @@ struct Reference {
     key: String,
 }
 
-#[derive(Debug, PartialEq)]
-enum Panne {
-    /// Rien ne répond : Zotero est fermé.
-    Ferme,
-    /// Zotero répond, mais pas l'extension, ou une trop ancienne.
-    Absente,
-}
-
-impl Panne {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Ferme => "zotero-off",
-            Self::Absente => "extension",
-        }
-    }
-}
-
 /// La recherche en cours ou finie. Une seule à la fois.
 #[derive(Default)]
 pub(crate) struct Pdfs {
     recherche: Mutex<Option<Recherche>>,
     /// Change à chaque geste : une attente ou un suivi d'avant s'arrête.
     tour: AtomicU64,
-    adresse: OnceLock<String>,
 }
 
 impl Pdfs {
-    fn adresse(&self) -> &str {
-        self.adresse.get_or_init(|| ADRESSE.to_owned())
-    }
-
     fn courante(&self) -> Option<Recherche> {
         self.recherche.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -171,15 +141,15 @@ async fn commencer(state: &AppState, ids: HashSet<i64>, place: String, installer
         return Err("rien-a-chercher".into());
     }
     let tour = state.pdfs().nouveau_tour();
-    match lire(state.pdfs().adresse()).await {
+    match lire(state).await {
         Ok(_) => lancer(state, tour, references, place).await.map(|()| None).map_err(|e| e.code().into()),
         Err(_) if installer => {
-            let fichier = empaqueter(state.app_dir()).map_err(|e| e.to_string())?;
+            let fichier = empaqueter(state.app_dir())?;
             let state = state.clone();
             tokio::spawn(async move {
                 let fin = tokio::time::Instant::now() + INSTALLATION;
                 while state.pdfs().est_au_tour(tour) && tokio::time::Instant::now() < fin {
-                    if lire(state.pdfs().adresse()).await.is_ok() {
+                    if lire(&state).await.is_ok() {
                         let _ = lancer(&state, tour, references, place).await;
                         return;
                     }
@@ -202,10 +172,10 @@ fn sans_pdf(biblio: &Biblio, ids: &HashSet<i64>) -> Result<Vec<Reference>, Strin
 
 async fn lancer(state: &AppState, tour: u64, references: Vec<Reference>, place: String) -> Result<(), Panne> {
     let run = uuid::Uuid::new_v4().to_string();
-    let rapport = envoyer(state.pdfs().adresse(), &json!({"run": run, "items": references})).await?;
+    let rapport = envoyer(state, &json!({"run": run, "items": references})).await?;
     // Arrêtée ou relancée pendant l'envoi : Zotero ne doit pas chercher seul.
     if !state.pdfs().est_au_tour(tour) {
-        let _ = envoyer(state.pdfs().adresse(), &json!({"stop": true})).await;
+        let _ = envoyer(state, &json!({"stop": true})).await;
         return Ok(());
     }
     let ids = references.iter().map(|r| r.id).collect();
@@ -219,7 +189,7 @@ async fn lancer(state: &AppState, tour: u64, references: Vec<Reference>, place: 
 async fn arreter(state: &AppState) {
     state.pdfs().nouveau_tour();
     let Some(mut recherche) = state.pdfs().courante().filter(|r| r.state == Etat::Running) else { return };
-    if let Ok(rapport) = envoyer(state.pdfs().adresse(), &json!({"stop": true})).await {
+    if let Ok(rapport) = envoyer(state, &json!({"stop": true})).await {
         recherche.noter(rapport);
     }
     recherche.finir(Etat::Stopped);
@@ -256,7 +226,7 @@ fn suivre(state: AppState, tour: u64) {
         let mut silences = 0;
         loop {
             tokio::time::sleep(RELEVE).await;
-            let rapport = lire(state.pdfs().adresse()).await;
+            let rapport = lire(&state).await;
             let Some(avant) = state.pdfs().courante().filter(|_| state.pdfs().est_au_tour(tour)) else { return };
             let mut recherche = avant.clone();
             match rapport {
@@ -305,62 +275,19 @@ fn pousser(state: &AppState, recherche: Option<&Recherche>) {
     state.publish(json_msg(json!({"type": "zoteroPdfsState", "search": recherche})));
 }
 
-// ---- l'extension ------------------------------------------------------------
-
-fn version(texte: &str) -> Vec<u32> {
-    texte.split('.').map(|n| n.parse().unwrap_or(0)).collect()
+async fn lire(state: &AppState) -> Result<Rapport, Panne> {
+    state.zotero().lire(CHEMIN, PATIENCE).await
 }
 
-fn version_livree() -> &'static str {
-    static LIVREE: OnceLock<String> = OnceLock::new();
-    LIVREE.get_or_init(|| {
-        let manifeste: Value = serde_json::from_str(MANIFESTE).unwrap_or_default();
-        manifeste["version"].as_str().unwrap_or_default().to_owned()
-    })
-}
-
-async fn lire(adresse: &str) -> Result<Rapport, Panne> {
-    reponse(client().get(adresse)).await
-}
-
-async fn envoyer(adresse: &str, corps: &Value) -> Result<Rapport, Panne> {
-    reponse(client().post(adresse).json(corps)).await
-}
-
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        // Zotero est ici : ni mandataire, ni connexion gardée (il n'en garde pas).
-        let bati = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).pool_max_idle_per_host(0).build();
-        bati.unwrap_or_default()
-    })
-}
-
-async fn reponse(demande: reqwest::RequestBuilder) -> Result<Rapport, Panne> {
-    let reponse = demande.send().await.map_err(|_| Panne::Ferme)?;
-    let rapport: Rapport = reponse.error_for_status().map_err(|_| Panne::Absente)?.json().await.map_err(|_| Panne::Absente)?;
-    if version(&rapport.version) < version(version_livree()) {
-        return Err(Panne::Absente);
-    }
-    Ok(rapport)
-}
-
-/// Écrit l'extension à installer, et rend son chemin.
-fn empaqueter(app: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let mut paquet = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (nom, contenu) in EXTENSION {
-        paquet.start_file(nom, zip::write::SimpleFileOptions::default())?;
-        paquet.write_all(contenu.as_bytes())?;
-    }
-    let fichier = app.join(PAQUET);
-    durable::save(&fichier, &paquet.finish()?.into_inner())?;
-    Ok(fichier)
+async fn envoyer(state: &AppState, corps: &Value) -> Result<Rapport, Panne> {
+    state.zotero().envoyer(CHEMIN, corps, PATIENCE).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::paths::AppPaths;
+    use crate::zotero_extension::{version_livree, PAQUET};
     use axum::http::StatusCode;
     use axum::{extract::State, routing::get, Json, Router};
     use std::sync::Arc;
@@ -412,7 +339,7 @@ mod tests {
             )
             .with_state((zotero.clone(), recu.clone()));
         let ecoute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        state.pdfs().adresse.set(format!("http://{}/atelier/pdfs", ecoute.local_addr().unwrap())).unwrap();
+        state.zotero().essayer_sur(ecoute.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(ecoute, router).await });
         let bus = state.subscribe_bus();
         Essai { state, zotero, recu, bus, ids, _dossier: dossier }
@@ -512,10 +439,7 @@ mod tests {
         let reponse = e.demander(json!({"ids": e.ids, "place": "all", "setup": true})).await;
         let fichier = PathBuf::from(reponse["file"].as_str().unwrap());
         assert_eq!(fichier, e.state.app_dir().join(PAQUET));
-        let mut paquet = zip::ZipArchive::new(std::fs::File::open(fichier).unwrap()).unwrap();
-        let mut manifeste = String::new();
-        std::io::Read::read_to_string(&mut paquet.by_name("manifest.json").unwrap(), &mut manifeste).unwrap();
-        assert_eq!((paquet.len(), manifeste.as_str()), (3, MANIFESTE));
+        assert!(fichier.exists());
 
         // Une version d'avant ne suffit pas.
         *e.zotero.lock().unwrap() = Some(json!({"version": "0.9.12", "state": "idle"}));
@@ -541,14 +465,8 @@ mod tests {
         assert_eq!(e.demander(json!({"ids": [e.ids[3]], "place": "all"})).await["error"], "rien-a-chercher");
         let ferme = AppState::new(AppPaths::from_app_dir(e.state.app_dir().to_path_buf()), None, "t".into(), "0.1.0".into(), "h".into(), "/tmp".into());
         // Un port pris puis rendu : personne n'y répond.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        ferme.pdfs().adresse.set(format!("http://127.0.0.1:{port}/atelier/pdfs")).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        ferme.zotero().essayer_sur(port);
         assert_eq!(demander(&ferme, &json!({"ids": e.ids, "place": "all"})).await["error"], "zotero-off");
-    }
-
-    #[test]
-    fn versions_compare_as_numbers() {
-        assert!(version("1.10.0") > version("1.9.3"));
-        assert!(!version_livree().is_empty());
     }
 }

@@ -182,6 +182,7 @@ pub const ALL_MESSAGE_TYPES: &[&str] = &[
     "zoteroMark",
     "zoteroFollow",
     "zoteroPdfs",
+    "zoteroFile",
     "fileCards",
     "zoteroAddPdf",
     "termOpen",
@@ -1538,7 +1539,7 @@ pub async fn route_ws(state: &AppState, text: &str) -> Vec<String> {
         }
         "zoteroLibrary" | "zoteroArticle" | "zoteroFind" | "zoteroMark" | "zoteroFollow" | "zoteroSearch"
         | "zoteroCollections" | "zoteroFav" | "zoteroDigest" => handle_zotero(state, msg.clone()).await,
-        "zoteroPdfs" => handle_zotero_pdfs(state, &msg).await,
+        "zoteroPdfs" | "zoteroFile" => handle_zotero_extension(state, &msg).await,
         "fileCards" => {
             // Cartes « article » des pièces jointes du chat : taille, pages,
             // titre/revue/année (Zotero puis métadonnées du PDF). Lecture

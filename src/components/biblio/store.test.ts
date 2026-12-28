@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { librarySocket, LIBRARIES, reference } from "../../test/library";
-import { connectLibrary, findText, followCollection, keepIdentity, libraryState, loadArticle, loadedLibrary, markItems, refreshLibrary, resetLibrary, same } from "./store";
+import { connectLibrary, createCollection, fileItem, findText, followCollection, keepIdentity, libraryState, loadArticle, loadedLibrary, markItems, refreshLibrary, resetLibrary, same } from "./store";
 
 let server: ReturnType<typeof librarySocket>;
 let leave: () => void;
@@ -121,6 +121,68 @@ it("suivre un plan revient en arrière aussi", async () => {
   server.reply("zoteroFollow", { error: "non" });
   expect(await done).toBe(false);
   expect(libraryState().collections[0].followed).toBe(false);
+});
+
+const FIRN = { id: 7, key: "COLFIRN1", name: "Névés", library: 1 };
+const filed = () => items()[0].collections ?? [];
+
+it("classer se voit tout de suite, et tient jusqu'à ce que Zotero soit relu", async () => {
+  server.serve([reference(1, { collections: [3] })], { collections: [FIRN] });
+  refreshLibrary();
+  const early = server.last("zoteroLibrary");
+  const done = fileItem(items()[0], FIRN, true);
+  expect(filed()).toEqual([3, 7]);
+  expect(server.last("zoteroFile")).toMatchObject({ library: 1, item: "KEY1", collection: "COLFIRN1", on: true });
+  server.reply("zoteroFile", { ok: true, collection: { id: 7, key: "COLFIRN1" } });
+  expect(await done).toEqual({ collection: 7 });
+  // Une liste partie avant, puis une vieille lecture : elles n'en savent rien.
+  server.reply("zoteroLibrary", { revision: "a", items: [reference(1, { collections: [3] })] }, early);
+  expect(filed()).toEqual([3, 7]);
+  refreshLibrary();
+  server.serve([reference(1, { collections: [3] })], { stale: true, error: "zotero-occupe" });
+  expect(filed()).toEqual([3, 7]);
+  refreshLibrary();
+  server.serve([reference(1, { collections: [7] })]);
+  expect(filed()).toEqual([7]);
+});
+
+it("refusé, l'article revient où il était, même après un geste accepté", async () => {
+  server.serve([reference(1)], { collections: [FIRN] });
+  const refused = fileItem(items()[0], FIRN, true);
+  server.reply("zoteroFile", { ok: false, error: "zotero-off" });
+  expect(await refused).toEqual({ error: "zotero-off" });
+  expect(filed()).toEqual([]);
+
+  const added = fileItem(items()[0], FIRN, true);
+  server.reply("zoteroFile", { ok: true });
+  await added;
+  const removed = fileItem(items()[0], FIRN, false);
+  expect(filed()).toEqual([]);
+  server.reply("zoteroFile", { ok: false, error: "failed" });
+  await removed;
+  expect(filed()).toEqual([7]);
+});
+
+it("une étoile posée pendant qu'on classe ne défait rien", async () => {
+  server.serve([reference(1)], { collections: [FIRN] });
+  const filing = fileItem(items()[0], FIRN, true);
+  const star = markItems(items(), "fav", true);
+  expect(items()[0]).toMatchObject({ fav: true, collections: [7] });
+  server.reply("zoteroMark", { error: "disque" });
+  server.reply("zoteroFile", { ok: true });
+  await Promise.all([star, filing]);
+  expect(items()[0].fav).toBeFalsy();
+  expect(filed()).toEqual([7]);
+});
+
+it("une collection créée est là avant que la liste revienne", async () => {
+  server.serve([reference(1)]);
+  const done = createCollection(items()[0], "Albédo");
+  expect(server.last("zoteroFile")).toMatchObject({ library: 1, item: "KEY1", create: "Albédo" });
+  server.reply("zoteroFile", { ok: true, collection: { id: 12, key: "ALBEDO01" } });
+  expect(await done).toEqual({ collection: 12 });
+  expect(libraryState().collections).toEqual([{ id: 12, key: "ALBEDO01", name: "Albédo", library: 1 }]);
+  expect(filed()).toEqual([12]);
 });
 
 it("une fiche se lit une fois par révision, et se relit après un échec", async () => {

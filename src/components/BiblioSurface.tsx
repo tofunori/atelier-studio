@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { syncFrameVisibility } from "../lib/frameVisibility";
 import { BiblioSearch, BiblioTools } from "./biblio/BiblioBar";
+import { BiblioFiling } from "./biblio/BiblioFiling";
 import { BiblioFoot, placeName } from "./biblio/BiblioFoot";
 import { BiblioInfo } from "./biblio/BiblioInfo";
 import { BiblioList, type ListHandle } from "./biblio/BiblioList";
@@ -13,10 +14,11 @@ import { BiblioNothing } from "./biblio/BiblioNothing";
 import { BiblioPlaceMenu, BiblioRail, useRail, useUnfolded } from "./biblio/BiblioRail";
 import { BiblioReaders } from "./biblio/BiblioReaders";
 import { BiblioTabs } from "./biblio/BiblioTabs";
+import { ExtensionSetup } from "./biblio/ExtensionSetup";
+import { FavoriteButton } from "./biblio/FavoriteButton";
 import type { BiblioActions } from "./biblio/menu";
 import { BiblioPdfs } from "./biblio/BiblioPdfs";
 import { usePdfSearch } from "./biblio/pdfSearch";
-import { PdfsSetup } from "./biblio/PdfsSetup";
 import type { Folder, Place } from "./biblio/places";
 import type { ItemRow } from "./biblio/rows";
 import { click, only } from "./biblio/selection";
@@ -24,6 +26,7 @@ import { connectLibrary, followCollection, markItems, useLibrary } from "./bibli
 import type { Hit, LibraryItem, PassageTarget } from "./biblio/types";
 import { useAddPdfs } from "./biblio/useAddPdfs";
 import { useBiblioTabs } from "./biblio/useBiblioTabs";
+import { useFiling } from "./biblio/useFiling";
 import { useFocus } from "./biblio/useFocus";
 import { useKeyboard } from "./biblio/useKeyboard";
 import { useLiveArticle } from "./biblio/useLiveArticle";
@@ -94,6 +97,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
     view.only("sought", place);
     showList();
   });
+  const { filing, setup: filingSetup } = useFiling();
   const actions: BiblioActions = {
     open: (one) => (one.pdf ? read(one) : actions.showInfo(one)),
     showInfo: (one) => {
@@ -145,7 +149,9 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
 
   return (
     <div ref={surface} className="biblio-surface" data-rail={rail.shown ? undefined : "off"} data-info={info ? "" : undefined} onKeyDown={onKeyDown}>
-      {tabs.length > 0 && <BiblioTabs tabs={tabs} active={active} dispatch={dispatch} info={info} onInfo={toggleInfo} />}
+      {tabs.length > 0 && <BiblioTabs tabs={tabs} active={active} dispatch={dispatch} info={info} onInfo={toggleInfo}>
+        {item && <><FavoriteButton item={item} actions={actions} /><BiblioFiling key={item.id} item={item} places={view.places} filing={filing} /></>}
+      </BiblioTabs>}
       <div className="biblio-body">
         <section id="biblio-library-panel" className="biblio-library" role={tabs.length ? "tabpanel" : undefined} aria-label={s.title} hidden={!!active}>
           <SurfaceBar>
@@ -190,6 +196,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
             reading={!!tab}
             places={view.places}
             actions={actions}
+            filing={filing}
             galleryUrl={galleryUrl}
             onClose={() => setInfoOpen(false)}
             onPassage={(target) => read(item, target)}
@@ -201,7 +208,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
           />
         )}
       </div>
-      <PdfsSetup setup={setup} />
+      <ExtensionSetup setup={setup ?? filingSetup} />
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { CheckIcon, ChevronLeftIcon, EllipsisIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { doiUrl } from "../../lib/liveContext";
-import { ChevronIcon, CloseIcon, StarIcon } from "../icons";
+import { ChevronIcon, CloseIcon } from "../icons";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { LazyDropdownMenu } from "../ui/LazyDropdownMenu";
@@ -12,12 +12,14 @@ import { RowButton } from "../ui/RowButton";
 import { SurfaceBar } from "../ui/SurfaceBar";
 import { strings } from "./biblioModel";
 import { useCiteActions } from "./cite";
+import { FavoriteButton } from "./FavoriteButton";
 import { Inline } from "./Inline";
 import { InfoSections } from "./InfoSections";
 import { articleEntries, citeEntries, menuGroups, type BiblioActions } from "./menu";
 import type { Place, Places } from "./places";
 import { useArticle } from "./store";
 import type { ArticleDetail, LibraryItem, PassageTarget } from "./types";
+import type { Filing } from "./useFiling";
 
 const AUTHORS = 8;
 
@@ -42,7 +44,6 @@ function InfoBar({ item, reading, actions, galleryUrl, onClose }: {
   const s = strings();
   const [menu, setMenu] = useState<"cite" | "more" | null>(null);
   const cite = useCiteActions([item], galleryUrl);
-  const favLabel = item.fav ? s.unstar : s.star;
   const readLabel = item.read ? s.markUnread(1) : s.markRead(1);
   return (
     <SurfaceBar>
@@ -58,9 +59,7 @@ function InfoBar({ item, reading, actions, galleryUrl, onClose }: {
         trigger={<Button variant="ghost" className="biblio-cite" aria-haspopup="menu">{s.cite}<ChevronIcon open /></Button>}
         groups={menuGroups(citeEntries(cite))}
       />
-      <IconButton className="biblio-star" label={favLabel} title={favLabel} aria-pressed={!!item.fav} onClick={() => actions.mark([item], "fav", !item.fav)}>
-        <StarIcon />
-      </IconButton>
+      {!reading && <FavoriteButton item={item} actions={actions} />}
       <IconButton label={readLabel} title={readLabel} aria-pressed={!!item.read} onClick={() => actions.mark([item], "read", !item.read)}>
         <CheckIcon />
       </IconButton>
@@ -79,13 +78,14 @@ function InfoBar({ item, reading, actions, galleryUrl, onClose }: {
   );
 }
 
-export function BiblioInfo({ item, revision, reading, places, actions, galleryUrl, onClose, onPassage, onTag, onPlace }: {
+export function BiblioInfo({ item, revision, reading, places, actions, filing, galleryUrl, onClose, onPassage, onTag, onPlace }: {
   item: LibraryItem;
   revision: string | null;
   /** L'article est ouvert dans son lecteur, à gauche. */
   reading: boolean;
   places: Places;
   actions: BiblioActions;
+  filing: Filing;
   galleryUrl: string;
   onClose: () => void;
   onPassage: (target: PassageTarget) => void;
@@ -113,6 +113,7 @@ export function BiblioInfo({ item, revision, reading, places, actions, galleryUr
             item={item}
             detail={detail}
             places={places}
+            filing={filing}
             galleryUrl={galleryUrl}
             onPassage={onPassage}
             onTag={onTag}

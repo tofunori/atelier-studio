@@ -43,7 +43,7 @@ export function useSeekPdfs(ws: WebSocket | null, library: LibraryState, view: B
   return {
     ...gestures,
     setup: setup && {
-      count: setup.items.filter((one) => !one.pdf).length,
+      why: strings().setupWhy(setup.items.filter((one) => !one.pdf).length),
       waiting: !!setup.waiting,
       onShow: () => void seek(setup.items, setup.place, true),
       onClose() {
