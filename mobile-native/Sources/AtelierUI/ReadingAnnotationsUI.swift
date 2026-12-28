@@ -145,12 +145,16 @@ extension WorkspaceModel {
     func readingEntries(open: @escaping (ReadingNote) -> Void) -> [NoteEntry] {
         documentReadingNotes.map { note in
             let latex = note.fileName.hasSuffix(".tex") && note.selectedText == note.sourceText
-            return NoteEntry(id: note.id.uuidString, quote: latex ? AnnotationExcerpt.prose(note.selectedText) : note.selectedText, note: note.note, ink: note.color,
-                             place: note.resolvedRange(in: source) == nil ? "Passage changé depuis" : note.location,
-                             open: { open(note) },
-                             edit: { self.annotationDraft = self.readingDraft(for: note) },
-                             cite: { self.queueReadingNotesToChat([note]) },
-                             remove: { try self.readingNotes.remove(id: note.id); return { try self.readingNotes.restore(note) } })
+            var entry = NoteEntry(id: note.id.uuidString, quote: latex ? AnnotationExcerpt.prose(note.selectedText) : note.selectedText, note: note.note, ink: note.color,
+                                  place: note.resolvedRange(in: source) == nil ? "Passage changé depuis" : note.location,
+                                  open: { open(note) })
+            entry.edit = { self.annotationDraft = self.readingDraft(for: note) }
+            entry.cite = { self.queueReadingNotesToChat([note]) }
+            entry.remove = {
+                try self.readingNotes.remove(id: note.id)
+                return { try self.readingNotes.restore(note) }
+            }
+            return entry
         }
     }
 }

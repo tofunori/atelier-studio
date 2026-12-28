@@ -76,20 +76,27 @@ extension WorkspaceModel {
 
     /// The notes of a PDF, in the order of its pages, those of the Mac among them.
     var pdfEntries: [NoteEntry] {
-        let own = documentPDFMarks.map { mark in
-            (mark.page, NoteEntry(id: mark.id.uuidString, quote: mark.text, note: mark.note, ink: mark.color, place: "p. \(mark.page + 1)",
-                                  open: { self.showPDFMark(mark) },
-                                  edit: { self.showPDFMark(mark); self.annotationDraft = AnnotationDraft(passage: self.passage(for: mark)) },
-                                  cite: { self.citePDF(self.passage(for: mark), note: mark.note) },
-                                  remove: { try self.removePDFMark(mark); return { try self.restorePDFMark(mark) } },
-                                  archive: currentArticle == nil || mark.note.isEmpty ? nil : { try await self.archive(mark) }))
-        }
-        let shared = documentSharedPDFMarks.map { mark in
-            (mark.page - 1, NoteEntry(id: "mac-" + mark.id, quote: mark.text, note: mark.displayNote, ink: mark.ink, place: "p. \(mark.page)", fromMac: true,
-                                      open: { self.showPDFPage(mark.page - 1) },
-                                      cite: { self.citePDF(self.passage(for: mark), note: mark.displayNote) }))
-        }
+        let own: [(Int, NoteEntry)] = documentPDFMarks.map { ($0.page, entry(for: $0)) }
+        let shared: [(Int, NoteEntry)] = documentSharedPDFMarks.map { ($0.page - 1, entry(for: $0)) }
         return (own + shared).enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
+    }
+    private func entry(for mark: PDFMark) -> NoteEntry {
+        var entry = NoteEntry(id: mark.id.uuidString, quote: mark.text, note: mark.note, ink: mark.color, place: "p. \(mark.page + 1)",
+                              open: { self.showPDFMark(mark) })
+        entry.edit = { self.showPDFMark(mark); self.annotationDraft = AnnotationDraft(passage: self.passage(for: mark)) }
+        entry.cite = { self.citePDF(self.passage(for: mark), note: mark.note) }
+        entry.remove = {
+            try self.removePDFMark(mark)
+            return { try self.restorePDFMark(mark) }
+        }
+        if currentArticle != nil, !mark.note.isEmpty { entry.archive = { try await self.archive(mark) } }
+        return entry
+    }
+    private func entry(for mark: SharedPDFMark) -> NoteEntry {
+        var entry = NoteEntry(id: "mac-" + mark.id, quote: mark.text, note: mark.displayNote, ink: mark.ink, place: "p. \(mark.page)",
+                              fromMac: true, open: { self.showPDFPage(mark.page - 1) })
+        entry.cite = { self.citePDF(self.passage(for: mark), note: mark.displayNote) }
+        return entry
     }
     /// A note of the iPhone, kept in Zotero beside the article.
     private func archive(_ mark: PDFMark) async throws {

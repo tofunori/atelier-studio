@@ -248,7 +248,8 @@ jobs:
       - name: Build and test (XCTest, simulateur)
         run: |
           echo "::add-matcher::.github/xcode-diagnostics.json"
-          xcodebuild \
+          # Toutes les erreurs en un passage, pas seulement le premier fichier.
+          xcodebuild -IDEBuildingContinueBuildingAfterErrors=YES \
             -project mobile-native/AtelierNative.xcodeproj \
             -scheme AtelierNative \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \

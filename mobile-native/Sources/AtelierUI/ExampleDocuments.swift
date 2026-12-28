@@ -16,13 +16,15 @@ extension ExampleWorkspace {
     }
 
     static func fillLibrary(_ library: LibraryModel, now: Date) {
-        let day = 86_400.0, seconds = now.timeIntervalSince1970
+        func read(_ page: Int, _ pages: Int, _ days: Double) -> [String: Any] {
+            ["page": page, "pages": pages, "when": now.timeIntervalSince1970 - days * 86_400]
+        }
         library.articles = decode([LibraryArticle].self, [
             ["key": "ARTICLE1", "title": "Glacier albedo and wildfire smoke in western Canada", "creators": "Exemple, Solberg, Roy", "year": "2021", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00001", "pdfFile": "albedo.pdf",
-             "doi": "10.0000/exemple.2021.1", "collections": [1, 3], "annots": 3, "at": ["page": 2, "pages": 4, "when": seconds - 0.2 * day],
+             "doi": "10.0000/exemple.2021.1", "collections": [1, 3], "annots": 3, "at": read(2, 4, 0.2),
              "abstract": "We follow the summer albedo of an invented set of glaciers over nine years. Dust and soot lower it most where bare ice is exposed early, and little where snow lasts."],
             ["key": "ARTICLE2", "title": "A daily snow cover product from MODIS", "creators": "Nakamura", "year": "2019", "publication": "Annales d’exemple", "hasPdf": true, "pdfKey": "PDF00002", "pdfFile": "modis.pdf",
-             "collections": [2], "annots": 2, "at": ["page": 5, "pages": 12, "when": seconds - 2 * day]],
+             "collections": [2], "annots": 2, "at": read(5, 12, 2)],
             ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": true, "pdfKey": "PDF00003", "pdfFile": "suie.pdf", "collections": [1], "annots": 1],
             ["key": "ARTICLE4", "title": "Grain growth and the reflectance of old snow", "creators": "Lindqvist, Moreau", "year": "2016", "publication": "Cahiers d’exemple", "hasPdf": true, "pdfKey": "PDF00004", "pdfFile": "grains.pdf", "collections": [2]],
             ["key": "ARTICLE5", "title": "Partial pooling for short climate series", "creators": "Okafor", "year": "2020", "publication": "Annales d’exemple", "hasPdf": false, "collections": [3]],
@@ -243,16 +245,22 @@ extension ExampleWorkspace {
             if let group { made["group"] = group }
             return made
         }
-        return (try? JSONSerialization.data(withJSONObject: [
+        let head = row.merging(["header": true]) { first, _ in first }
+        let changes: [[String: Any]] = [
+            change(1, "del", "p5", "toutes les régions", group: 1, hours: 0.2), change(2, "ins", "p5", "les trois régions", group: 1, hours: 0.2),
+            change(3, "del", "p6", "Il est important de noter que l’année 2018 constitue une exception.", group: 3, hours: 0.2), change(4, "ins", "p6", "L’année 2018 fait exception.", group: 3, hours: 0.2),
+            change(5, "ins", "p8", "Les étés chauds comptent aussi, et les deux arrivent souvent ensemble.", hours: 0.15), change(6, "del", "p9", "absolument ", hours: 0.15)
+        ]
+        let comments: [[String: Any]] = [
+            ["id": 1, "author": "Relecteur", "date": ago(27), "text": "Lesquelles ? Nomme-les à la première mention.", "done": false, "paragraph": "p5", "quote": "les trois régions"],
+            ["id": 2, "author": "Auteur Exemple", "date": ago(3), "text": "D’accord, je les nomme dans l’introduction.", "parent": 1, "done": false, "paragraph": "p5", "quote": "les trois régions"],
+            ["id": 3, "author": "Relecteur", "date": ago(26), "text": "Donne le chiffre ici.", "done": false, "paragraph": "p6", "quote": "un dépôt élevé"]
+        ]
+        let document: [String: Any] = [
             "revision": "r1", "me": "Auteur Exemple", "canUndo": true, "paragraphs": paragraphs,
-            "tables": [["rows": [row.merging(["header": true]) { first, _ in first }, row, row]]], "notes": [[String: Any]](),
-            "changes": [change(1, "del", "p5", "toutes les régions", group: 1, hours: 0.2), change(2, "ins", "p5", "les trois régions", group: 1, hours: 0.2),
-                        change(3, "del", "p6", "Il est important de noter que l’année 2018 constitue une exception.", group: 3, hours: 0.2), change(4, "ins", "p6", "L’année 2018 fait exception.", group: 3, hours: 0.2),
-                        change(5, "ins", "p8", "Les étés chauds comptent aussi, et les deux arrivent souvent ensemble.", hours: 0.15), change(6, "del", "p9", "absolument ", hours: 0.15)],
-            "comments": [["id": 1, "author": "Relecteur", "date": ago(27), "text": "Lesquelles ? Nomme-les à la première mention.", "done": false, "paragraph": "p5", "quote": "les trois régions"],
-                         ["id": 2, "author": "Auteur Exemple", "date": ago(3), "text": "D’accord, je les nomme dans l’introduction.", "parent": 1, "done": false, "paragraph": "p5", "quote": "les trois régions"],
-                         ["id": 3, "author": "Relecteur", "date": ago(26), "text": "Donne le chiffre ici.", "done": false, "paragraph": "p6", "quote": "un dépôt élevé"]]
-        ] as [String: Any])) ?? Data()
+            "tables": [["rows": [head, row, row]]], "notes": [[String: Any]](), "changes": changes, "comments": comments
+        ]
+        return (try? JSONSerialization.data(withJSONObject: document)) ?? Data()
     }
 
     // MARK: An article
