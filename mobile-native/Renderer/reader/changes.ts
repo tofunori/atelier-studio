@@ -83,10 +83,26 @@ function isolate(root: Node, start: number, end: number): Node[] {
 }
 const blank = (node: Node) => node.nodeType === Node.TEXT_NODE && !/\S/.test((node as Text).data);
 
+/** Without the spaces at both ends: a mark starts and stops at a word. */
+function trimmed(nodes: Node[]): Node[] {
+  const kept = [...nodes];
+  while (kept.length && blank(kept[0])) kept.shift();
+  while (kept.length && blank(kept[kept.length - 1])) kept.pop();
+  if (!kept.length) return kept;
+  const cut = (node: Node, at: number): Node => {
+    const origin = originOf(node)!, rest = (node as Text).splitText(at);
+    setOrigin(node, origin.start, origin.start + at, true);
+    return setOrigin(rest, origin.start + at, origin.end, true);
+  };
+  const head = kept[0], lead = head.nodeType === Node.TEXT_NODE ? (head as Text).data.search(/\S/) : 0;
+  if (lead > 0) kept[0] = cut(head, lead);
+  const tail = kept[kept.length - 1], end = tail.nodeType === Node.TEXT_NODE ? (tail as Text).data.trimEnd().length : 0;
+  if (end > 0 && end < (tail as Text).length) cut(tail, end);
+  return kept;
+}
+
 /** Puts nodes in `ins` or `del`, one mark for neighbours. */
 function wrap(nodes: Node[], name: 'ins' | 'del', id: string): HTMLElement | null {
-  while (nodes.length && blank(nodes[0])) nodes.shift();
-  while (nodes.length && blank(nodes[nodes.length - 1])) nodes.pop();
   let last: HTMLElement | null = null;
   for (const node of nodes) {
     if (last && last === node.previousSibling) { last.append(node); continue; }
@@ -101,23 +117,30 @@ function added(name: 'ins' | 'del', id: string, content: Node): HTMLElement | nu
 }
 
 /** Shows edits on a rendered text: what was added gets a background, what was
- * removed comes back in place, struck. Returns the edits that show nowhere. */
-export function apply(root: HTMLElement, edits: Edit[], id: string, render: (text: string) => Node): Edit[] {
+ * removed comes back in place, struck. Returns the edits that show nowhere.
+ * In `code`, every space counts and there are no paragraphs. */
+export function apply(root: HTMLElement, edits: Edit[], id: string, render: (text: string) => Node, code = false): Edit[] {
   const unseen: Edit[] = [];
   for (const edit of edits) {
     const nodes = edit.end > edit.start ? isolate(root, edit.start, edit.end) : [];
     const spot = nodes[0] || locate(root, edit.start);
-    let seen = !!wrap([...nodes], 'ins', id) || !/\S/.test(edit.removed);
+    // Nothing was added, or only a space: what was removed says it all.
+    let seen = !!wrap(code ? [...nodes] : trimmed(nodes), 'ins', id) || !/\S/.test(edit.removed) || nodes.every(blank) && (nodes.length > 0 || edit.end === edit.start);
     if (edit.removed.trim()) {
       const parts = edit.removed.split(/\n\s*\n/).filter(part => part.trim());
-      const whole = parts.length > 1 || (edit.start === edit.end && /\n\s*$/.test(edit.removed));
+      const whole = !code && (parts.length > 1 || (edit.start === edit.end && /\n\s*$/.test(edit.removed)));
       let place: Node | null = spot;
       if (whole) while (place && place.parentNode !== root) place = place.parentNode;
       else if (place?.parentNode?.nodeName === 'INS') place = place.parentNode;
       for (const part of whole ? parts : [edit.removed]) {
         // A sign inside an equation has nothing to show by itself.
-        const old = added('del', id, render(part)); if (!old) { seen = false; continue; }
-        if (!whole && place) { place.parentNode!.insertBefore(old, place); continue; }
+        const old = added('del', id, render(code ? part : part.trimEnd())); if (!old) { seen = false; continue; }
+        if (!whole && place) {
+          place.parentNode!.insertBefore(old, place);
+          if (!code && /\s$/.test(part) && place.nodeName !== 'INS') place.parentNode!.insertBefore(element('span', 'mark', ' '), place);
+          continue;
+        }
+        if (code) { root.append(old); continue; }
         const line = element('p', 'gone'); line.append(old); root.insertBefore(line, place);
       }
     }
@@ -134,7 +157,7 @@ export function suggest(root: HTMLElement, start: number, before: string, after:
   for (const edit of compare(before, after)) {
     const from = start + edit.start + shift, to = from + edit.removed.length;
     shift += edit.removed.length - (edit.end - edit.start);
-    const last = wrap(isolate(root, from, to), 'del', id);
+    const last = wrap(trimmed(isolate(root, from, to)), 'del', id);
     const made = added('ins', id, render(after.slice(edit.start, edit.end))); if (!made) continue;
     if (last) last.after(made);
     else { const spot = locate(root, to); if (spot) spot.parentNode!.insertBefore(made, spot); else (root.lastElementChild || root).append(made); }

@@ -5,7 +5,7 @@
  * is chosen and what is touched. Positions are those of the source text (or of
  * the current text of a Word paragraph), never of the page. */
 import {apply, compare, suggest, type Edit} from './reader/changes.ts';
-import {highlighted} from './reader/code.ts';
+import {program} from './reader/code.ts';
 import {bibliography, fragment, latex, notes, type Heading, type Host, type Page} from './reader/latex.ts';
 import {markdown} from './reader/markdown.ts';
 import {notebook} from './reader/notebook.ts';
@@ -71,16 +71,19 @@ function show(payload: Payload) {
     if (payload.bibliography != null) articles = bibliography(payload.bibliography);
     if (format === 'word') page = word(JSON.parse(payload.text) as WordDocument, (target, paragraph, media) => picture(target, media, paragraph));
     else if (format === 'notebook') page = notebook(payload.text, host);
-    else if (format === 'code') { const root = highlighted(payload.text, payload.language || ''); root.className = 'doc source'; page = {root, outline: []}; }
+    else if (format === 'code') page = {root: program(payload.text, payload.language || '', payload.chunks), outline: []};
     else {
       page = format === 'latex' ? latex(payload.text, host) : markdown(payload.text, host);
       for (const chunk of payload.chunks || []) changed(page.root, chunk);
     }
   } catch (error) { send({kind: 'failure', reason: String(error)}); return; }
   main.replaceChildren(page.root);
-  for (const node of main.querySelectorAll<HTMLElement>('[data-change]')) node.closest('.doc > *')?.classList.add('changed');
+  if (format !== 'code') for (const node of main.querySelectorAll<HTMLElement>('[data-change]')) node.closest('.doc > *')?.classList.add('changed');
+  // New words right after the ones they replace: a hair apart.
+  for (const node of main.querySelectorAll('ins')) if (node.previousSibling?.nodeName === 'DEL') node.classList.add('next');
+  const going = performance.now() < arriving;
   review(reviewing, current); paint();
-  if (anchor) anchor();
+  if (going) approach(false); else if (anchor) anchor();
   const changes = [...new Set([...main.querySelectorAll<HTMLElement>('[data-change]')].map(node => node.dataset.change))];
   send({kind: 'shown', outline: page.outline, title: page.title || null, changes, cells: (page as any).cells ?? null, words: format === 'code' ? null : (main.textContent!.match(/[\p{L}\p{N}]+/gu) || []).length});
   report();
@@ -107,15 +110,22 @@ function first(node: Node): number | null {
 
 // --- Reviewing ---------------------------------------------------------------
 let reviewing = false, current: string | null = null;
+/** Until when the page is on its way to a change. Drawn again before that, it
+ * goes straight there: holding the line it was passing would leave it halfway. */
+let arriving = 0;
+const marked = () => (current ? [...main.querySelectorAll<HTMLElement>(`[data-change="${CSS.escape(current)}"]`)] : []);
+/** A paragraph of a text, or the very words in a file of code. */
+const holding = (mark: HTMLElement) => (format === 'code' ? mark : mark.closest('.doc > *') || mark);
+function approach(smooth = true) { const [first] = marked(); if (first) reveal(holding(first), .28, smooth); }
+for (const kind of ['touchstart', 'wheel']) addEventListener(kind, () => { arriving = 0; }, {passive: true});
 function review(on: boolean, id: string | null = null) {
   const moved = id !== current || on !== reviewing;
   reviewing = on; current = id;
   main.classList.toggle('review', on);
   for (const node of main.querySelectorAll('.cur')) node.classList.remove('cur');
   if (!on || !id) return;
-  const marks = [...main.querySelectorAll<HTMLElement>(`[data-change="${CSS.escape(id)}"]`)];
-  for (const mark of marks) mark.closest('.doc > *')?.classList.add('cur');
-  if (marks[0] && moved) reveal(marks[0].closest('.doc > *') || marks[0], .28);
+  for (const mark of marked()) holding(mark).classList.add('cur');
+  if (moved) { arriving = performance.now() + 1200; approach(); }
 }
 
 // --- A new wording, written in place -----------------------------------------
@@ -188,7 +198,7 @@ function step(by: number) {
 // --- Where the reader is -------------------------------------------------------
 const measure = (name: string) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 const top = () => measure('--top'), bottom = () => measure('--bottom');
-function reveal(node: Element, part = .2) { scrollTo({top: Math.max(0, scrollY + node.getBoundingClientRect().top - Math.max(top() + 12, innerHeight * part)), behavior: calm() ? 'auto' : 'smooth'}); }
+function reveal(node: Element, part = .2, smooth = true) { scrollTo({top: Math.max(0, scrollY + node.getBoundingClientRect().top - Math.max(top() + 12, innerHeight * part)), behavior: calm() || !smooth ? 'auto' : 'smooth'}); }
 function go(id: string) { const node = document.getElementById(id); if (node) scrollTo({top: Math.max(0, scrollY + node.getBoundingClientRect().top - top() - 8), behavior: 'auto'}); report(); }
 /** Keeps the line that is being read still while the page is drawn again. */
 function hold(): (() => void) | null {

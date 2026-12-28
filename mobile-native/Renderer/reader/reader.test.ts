@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {apply, compare, suggest} from './changes.ts';
+import {program} from './code.ts';
 import {bibliography, fragment, latex, notes, type Host} from './latex.ts';
 import {markdown} from './markdown.ts';
 import {notebook} from './notebook.ts';
@@ -110,6 +111,31 @@ describe('changes', () => {
     expect([...page.root.querySelectorAll('del')].map(text)).toEqual(['pourrait avoir']);
     expect([...page.root.querySelectorAll('ins')].map(text)).toEqual(['a', 'tardive']);
     expect(page.root.querySelector('em ins')).not.toBeNull();
+  });
+  it('marks words without the space beside them, and counts a word taken away as shown', () => {
+    const before = 'La pente baisse dans toutes les régions.', after = 'La pente baisse dans les trois régions.', page = read(after);
+    expect(apply(page.root, compare(before, after), 'c', value => fragment(value, host))).toEqual([]);
+    expect(page.root.querySelector('ins')!.textContent).toBe('trois');
+    expect(page.root.querySelector('del')!.textContent).toBe('toutes');
+    expect(text(page.root)).toBe('La pente baisse dans toutes les trois régions.');
+  });
+  it('draws the changes of a program in its lines', () => {
+    const before = 'x = lire()\ntrace(x)\n', after = 'x = lire()\nx = x[1:]\ntrace(x)\n';
+    const added = program(after, 'py', [{id: '1', before: '', after: 'x = x[1:]\n', start: 11}]);
+    expect([...added.querySelectorAll('ins')].map(node => node.textContent).join('')).toBe('x = x[1:]\n');
+    expect(added.textContent).toBe(after);
+    const removed = program(before, 'py', [{id: '1', before: 'x = x[1:]\n', after: '', start: 11}]);
+    expect(removed.textContent).toBe(after); expect(removed.querySelector('del')!.textContent).toBe('x = x[1:]\n');
+    // Python reads the indent: moved, the line shows before and after.
+    const moved = program('if a:\n    b()\n', 'py', [{id: '1', before: 'b()\n', after: '    b()\n', start: 6}]);
+    expect(moved.querySelector('del')!.textContent).toBe('b()\n');
+    expect([...moved.querySelectorAll('ins')].map(node => node.textContent).join('')).toBe('    b()\n');
+    expect(pick(added, 'trace')).toBe('21:26');
+    // One line made two: whole lines, never words of one mixed with the other.
+    const two = program('y = b(x)\nz = c(y)\n', 'py', [{id: '1', before: 'z = b(x)\n', after: 'y = b(x)\nz = c(y)\n', start: 0}]);
+    expect(two.textContent).toBe('z = b(x)\ny = b(x)\nz = c(y)\n');
+    const number = program('n = 12\n', 'py', [{id: '1', before: 'n = 10\n', after: 'n = 12\n', start: 0}]);
+    expect([number.querySelector('del')!.textContent, number.querySelector('ins')!.textContent]).toEqual(['10', '12']);
   });
   it('says which edits the reading cannot show', () => {
     const before = 'Un mot.\\label{a}', after = 'Un mot.\\label{b}', page = read(after);

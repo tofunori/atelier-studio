@@ -213,7 +213,7 @@ struct AttachSheet: View {
     @State private var detent: PresentationDetent
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let low = PresentationDetent.height(440)
+    private static let low = PresentationDetent.height(376)
 
     init(workspace: WorkspaceModel, room: Int, place: Place = .start, add: @escaping (GalleryArtifact) -> Void) {
         self.workspace = workspace; self.room = room; self.add = add

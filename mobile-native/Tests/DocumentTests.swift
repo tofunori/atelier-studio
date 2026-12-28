@@ -239,7 +239,7 @@ final class DocumentTests: XCTestCase {
         ExampleWorkspace.fillLibrary(library, now: .now)
         let search = ArticleSearch()
         search.show(try XCTUnwrap(ExampleWorkspace.articleHits))
-        XCTAssertEqual(search.passages(in: library).map(\.id), ["ARTICLE1", "ARTICLE3"])
+        XCTAssertEqual(search.passages(in: library).map(\.article.key), ["ARTICLE1", "ARTICLE3"])
         XCTAssertEqual(search.notes(in: library).map(\.page), [2])
         XCTAssertEqual(search.notes(in: library).first?.ink, .blue)
         XCTAssertEqual(search.named(SearchModel.words("solberg 2021"), in: library).map(\.key), ["ARTICLE1"])
