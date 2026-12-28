@@ -21,7 +21,8 @@ export default function ResumePopover(p: {
   onClose: () => void;
 }) {
   const { root } = p;
-  const [provider, setProvider] = useState(p.provider);
+  const [chosen, setChosen] = useState<ResumeProvider | null>(null);
+  const provider = chosen ?? p.provider;
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [query, setQuery] = useState("");
 
@@ -31,7 +32,6 @@ export default function ResumePopover(p: {
     return () => window.removeEventListener("sessions-list", onSessions);
   }, []);
   useEffect(() => {
-    setSessions(null);
     wsSend({ type: "listSessions", provider, projectRoot: root });
   }, [provider, root]);
 
@@ -45,7 +45,7 @@ export default function ResumePopover(p: {
         <SegmentedControl
           label={t("sidebar.resume-title")}
           value={provider}
-          onChange={(next) => { setProvider(next as ResumeProvider); setQuery(""); }}
+          onChange={(next) => { setChosen(next as ResumeProvider); setSessions(null); setQuery(""); }}
           options={[{ value: "claude", label: "Claude" }, { value: "codex", label: "Codex" }]}
         />
         <SearchField

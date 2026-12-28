@@ -13,7 +13,7 @@ import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownM
 import { ProjectTile } from "./ProjectTile";
 import type { RowDrag } from "./ThreadRow";
 
-export function ProjectRow(p: {
+type ProjectRowProps = {
   name: string;
   /** racine du projet ; null pour les discussions libres */
   root: string | null;
@@ -38,8 +38,60 @@ export function ProjectRow(p: {
   /** action de plus au survol (synchronisation GitHub) */
   action?: ReactNode;
   children?: ReactNode;
-}) {
+};
+
+/** Au survol : le menu ⋯ et le chevron, sur la fin de la rangée. */
+function ProjectActs(p: ProjectRowProps) {
   const menuRef = useRef<HTMLButtonElement | null>(null);
+  return (
+    <span className="side-acts">
+      {p.action}
+      <LazyDropdownMenu
+        open={p.menuOpen}
+        onOpenChange={p.onMenuOpenChange}
+        triggerRef={menuRef}
+        label={t("project.actions")}
+        align="start"
+        className="side-menu"
+        trigger={
+          <IconButton size="s" className="side-act" label={t("project.actions")} aria-haspopup="menu">
+            <EllipsisIcon size={14} />
+          </IconButton>
+        }
+        items={p.menuItems(() => menuRef.current)}
+      />
+      <IconButton
+        size="s"
+        className="side-act side-fold"
+        label={t(p.open ? "sidebar.project-fold" : "sidebar.project-unfold", { name: p.name })}
+        onClick={p.onToggle}
+      >
+        <ChevronRightIcon size={12} />
+      </IconButton>
+    </span>
+  );
+}
+
+function ProjectRename({ name, editing }: { name: string; editing: NonNullable<ProjectRowProps["editing"]> }) {
+  return (
+    <Input
+      ref={editing.ref}
+      className="side-rename"
+      aria-label={t("projects.name")}
+      defaultValue={name}
+      onFocus={(event) => event.currentTarget.select()}
+      onBlur={(event) => editing.onCommit(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        editing.onCancel();
+      }}
+    />
+  );
+}
+
+export function ProjectRow(p: ProjectRowProps) {
   const { name, drag, editing, signal, open } = p;
   const said = p.notes.length ? p.notes : signal ? [signalLabel(signal)] : [];
   return (
@@ -52,20 +104,7 @@ export function ProjectRow(p: {
         data-over={drag?.over || undefined}
       >
         {editing ? (
-          <Input
-            ref={editing.ref}
-            className="side-rename"
-            aria-label={t("projects.name")}
-            defaultValue={name}
-            onFocus={(event) => event.currentTarget.select()}
-            onBlur={(event) => editing.onCommit(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-              if (event.key !== "Escape") return;
-              event.preventDefault();
-              editing.onCancel();
-            }}
-          />
+          <ProjectRename name={name} editing={editing} />
         ) : (
           <RowButton
             className="side-row"
@@ -90,33 +129,7 @@ export function ProjectRow(p: {
             {signal && !open && <span className="side-end" aria-hidden="true"><RailSignalMark signal={signal} /></span>}
           </RowButton>
         )}
-        {!editing && (
-          <span className="side-acts">
-            {p.action}
-            <LazyDropdownMenu
-              open={p.menuOpen}
-              onOpenChange={p.onMenuOpenChange}
-              triggerRef={menuRef}
-              label={t("project.actions")}
-              align="start"
-              className="side-menu"
-              trigger={
-                <IconButton size="s" className="side-act" label={t("project.actions")} aria-haspopup="menu">
-                  <EllipsisIcon size={14} />
-                </IconButton>
-              }
-              items={p.menuItems(() => menuRef.current)}
-            />
-            <IconButton
-              size="s"
-              className="side-act side-fold"
-              label={t(open ? "sidebar.project-fold" : "sidebar.project-unfold", { name })}
-              onClick={p.onToggle}
-            >
-              <ChevronRightIcon size={12} />
-            </IconButton>
-          </span>
-        )}
+        {!editing && <ProjectActs {...p} />}
       </div>
       {open && p.children}
     </li>

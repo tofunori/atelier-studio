@@ -127,17 +127,17 @@ export function deriveSideColumn(input: SideColumnInput): SideColumnModel {
     const members = all.filter((thread) => !pinnedIds.has(nested.get(thread.id) ?? thread.id));
     // Un seul chat de trop prendrait la place de la rangée qui l'annonce.
     const long = rows.length > CHATS_VISIBLE + 1;
-    const shown = !long || input.more.has(key) ? rows : rows.slice(0, CHATS_VISIBLE);
+    const cut = !long || input.more.has(key) ? rows.length : CHATS_VISIBLE;
     const open = input.open[key] ?? false;
-    const missing = rows.find((thread) => thread.id === activeRow && !shown.includes(thread));
-    const list = missing ? [...shown, missing] : shown;
+    const missing = rows.slice(cut).find((thread) => thread.id === activeRow);
+    const list = missing ? [...rows.slice(0, cut), missing] : rows.slice(0, cut);
     return {
       key,
       kind: key === DISCUSSIONS ? "discussions" : "project",
       open,
       threads: open ? list : [],
       members,
-      hidden: rows.filter((thread) => !list.includes(thread)),
+      hidden: rows.slice(cut).filter((thread) => thread !== missing),
       long,
       allPinned: rows.length === 0 && all.some((thread) => pinnedIds.has(thread.id)),
     };

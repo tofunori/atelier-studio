@@ -3042,7 +3042,6 @@ export default function App() {
     setNewChatRequest({ projectRoot: isDiscussionContext(activeProject) ? "" : activeProject! });
   }, [activeProject]);
   const newChatRef = useRef(newChat);
-  newChatRef.current = newChat;
   const overlayOpenRef = useRef(false);
 
   async function createChat(projectRoot: string, provider: string) {
@@ -4454,7 +4453,10 @@ export default function App() {
   const overlayOpen = galleryFullscreen || showSettings || paletteOpen || qaMode === "open" || pluginsOpen
     || newChatRequest != null || articleDialogOpen || projectSettingsRoot != null || setupWelcomeOpen
     || projectsHome != null;
-  overlayOpenRef.current = overlayOpen;
+  useLayoutEffect(() => {
+    newChatRef.current = newChat;
+    overlayOpenRef.current = overlayOpen;
+  }, [newChat, overlayOpen]);
   function updateProjectFolders(value: import("./lib/projectFolders").ProjectFolders) {
     if (!projectSettingsRoot) return;
     const next = { ...settingsRef.current, projectFolders: { ...settingsRef.current.projectFolders, [projectSettingsRoot]: value } };
