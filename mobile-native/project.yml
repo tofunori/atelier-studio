@@ -13,13 +13,26 @@ targets:
   AtelierNative:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - path: App
+        excludes: [PrivacyInfo.xcprivacy]
+      # Ce que l'app lit de l'appareil et pourquoi (ses réglages, la date de ses
+      # propres fichiers) : App Store Connect refuse un envoi sans ce fichier.
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
     info:
       path: App/Info.plist
       properties:
         CFBundleLocalizations: [fr]
         UILaunchScreen:
           UIColorName: LaunchBackground
+        # L'iPad tourne dans les quatre sens, ce qu'App Store Connect exige aussi.
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         CFBundleURLTypes:
           - CFBundleURLName: Atelier Pairing
             CFBundleURLSchemes: [atelier-native]

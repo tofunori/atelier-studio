@@ -166,7 +166,11 @@ dans le navigateur : enregistrer l'identifiant de l'app installée comme App ID
 explicite (developer.apple.com → Identifiers), puis créer la fiche de l'app
 dans App Store Connect avec cet identifiant. Le numéro de build (date UTC)
 croît tout seul ; `ITSAppUsesNonExemptEncryption` vaut `false` (HTTPS et
-trousseau seulement), donc TestFlight ne pose pas la question d'export. Même
+trousseau seulement), donc TestFlight ne pose pas la question d'export.
+`App/PrivacyInfo.xcprivacy` dit ce que l'app lit de l'appareil et pourquoi : le
+compléter si elle se sert d'une autre
+[API à déclarer](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api),
+sinon l'envoi est refusé. Même
 identifiant et même équipe : le build TestFlight remplace l'app en gardant ses
 données.
 

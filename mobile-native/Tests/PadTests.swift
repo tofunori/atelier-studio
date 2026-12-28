@@ -120,6 +120,14 @@ final class PadTests: XCTestCase {
         XCTAssertEqual(lying.share(at: 0), 340 / 1084, accuracy: 0.001)
     }
 
+    /// App Store Connect refuses a build without them.
+    func testTheAppCarriesWhatAppleAsksFor() throws {
+        XCTAssertNotNil(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: Bundle.main.bundleURL.appendingPathComponent("Info.plist")))
+        let turns = try XCTUnwrap(plist["UISupportedInterfaceOrientations~ipad"] as? [String])
+        XCTAssertEqual(turns.count, 4)
+    }
+
     @MainActor func testAFoldedProjectSaysTheMostPressing() {
         let workspace = workspace()
         workspace.chatPreferences = ChatPreferences(defaults: UserDefaults(suiteName: "atelier-pad-test-" + UUID().uuidString)!, now: Date(timeIntervalSince1970: 1_000))
