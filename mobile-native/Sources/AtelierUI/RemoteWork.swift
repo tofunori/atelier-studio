@@ -48,6 +48,12 @@ extension RemoteChatModel {
         workspace.draft = ""; attachments = []; quote = nil; scheduleSave(); AtelierTheme.confirmation()
         workspace.clearAnnotationReferences(for: quoteID)
     }
+    /// A message written elsewhere than in the composer, for the chat on show.
+    func enqueue(text: String, files: [GalleryArtifact]) {
+        guard let selected, !text.isEmpty || !files.isEmpty else { return }
+        prepared.append(PreparedChatMessage(threadID: selected.id, text: text, files: files, model: model, effort: effort))
+        scheduleSave(); AtelierTheme.confirmation()
+    }
     func movePrepared(_ id: String, up: Bool) {
         let ids = prepared.indices.filter { prepared[$0].threadID == selected?.id }
         guard let position = ids.firstIndex(where: { prepared[$0].id == id }) else { return }

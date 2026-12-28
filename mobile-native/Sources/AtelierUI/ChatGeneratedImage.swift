@@ -81,7 +81,7 @@ private struct GeneratedImageSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            ZoomableArtifactImage(image: image)
+            FigureCanvas(image: image, name: "Image générée")
                 .navigationTitle("Image générée")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

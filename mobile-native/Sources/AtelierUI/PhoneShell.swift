@@ -12,7 +12,7 @@ struct PhoneShell: View {
     private var stack: some View {
         NavigationStack(path: $workspace.path.routes) {
             places
-                .toolbar(workspace.path.tab == .home ? .hidden : .visible, for: .navigationBar)
+                .toolbar(workspace.path.tab == .articles ? .visible : .hidden, for: .navigationBar)
                 .navigationDestination(for: WorkspaceRoute.self) { screen($0) }
         }
         .onChange(of: workspace.path.tab, initial: true) { _, tab in visited.insert(tab) }
@@ -50,7 +50,7 @@ struct PhoneShell: View {
                         do { try await Task.sleep(for: .seconds(workspace.home.reach == .asleep ? 12 : 5)) } catch { return }
                     }
                 }
-        case .files: NativeGalleryView(workspace: workspace)
+        case .files: FilesView(workspace: workspace)
         case .articles: NativeLibraryView(workspace: workspace)
         }
     }
@@ -59,13 +59,16 @@ struct PhoneShell: View {
         switch route {
         case .chat: NativeChatView(workspace: workspace, composing: composing)
         case .document:
-            NativeDocumentView(workspace: workspace)
-                .navigationTitle(workspace.currentName).navigationBarTitleDisplayMode(.inline)
+            DocumentScreen(workspace: workspace)
+        case .compare: FigureCompareView(workspace: workspace, figure: workspace.figure)
         case .calculations:
             NativeCalculationsView(workspace: workspace)
                 .navigationTitle("Calculs").navigationBarTitleDisplayMode(.inline)
         case .settings(let page): SettingsPageView(workspace: workspace, page: page) { workspace.open(.settings($0)) }
-        case .figures, .documents, .folder, .search: NativeGalleryView(workspace: workspace)
+        case .figures(let folder): FigureGalleryView(workspace: workspace, folder: folder)
+        case .documents: DocumentsView(workspace: workspace).navigationBarTitleDisplayMode(.inline)
+        case .folder(let folder): FolderView(workspace: workspace, folder: folder).navigationBarTitleDisplayMode(.inline)
+        case .search: SearchView(workspace: workspace)
         }
     }
 
@@ -103,4 +106,13 @@ struct PhoneShell: View {
         .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 2)
     }
     private var waiting: Int { workspace.feed().waiting.count }
+}
+
+/// What a file opens on: a figure has its own page.
+struct DocumentScreen: View {
+    let workspace: WorkspaceModel
+    var body: some View {
+        if let image = workspace.image, workspace.showsFigure { FigureView(workspace: workspace, latest: image) }
+        else { NativeDocumentView(workspace: workspace).navigationTitle(workspace.currentName).navigationBarTitleDisplayMode(.inline) }
+    }
 }

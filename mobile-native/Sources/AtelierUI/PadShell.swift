@@ -18,12 +18,12 @@ struct PadShell: View {
                 Divider()
                 ZStack {
                     surface(.gallery, visible: [.gallery, .chat, .home].contains(workspace.surface)) {
-                        NativeGalleryView(workspace: workspace).navigationTitle("Fichiers")
+                        FilesView(workspace: workspace).toolbar(.hidden, for: .navigationBar)
                     }
                     surface(.articles, visible: workspace.surface == .articles) { NativeLibraryView(workspace: workspace).navigationTitle("Articles") }
                     surface(.calculations, visible: workspace.surface == .calculations) { NativeCalculationsView(workspace: workspace).navigationTitle("Calculs") }
                     surface(.document, visible: workspace.surface == .document) {
-                        NativeDocumentView(workspace: workspace).navigationTitle(workspace.currentName)
+                        DocumentScreen(workspace: workspace)
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { switcher }

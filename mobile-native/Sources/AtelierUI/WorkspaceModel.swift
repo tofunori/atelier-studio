@@ -9,8 +9,6 @@ struct DocumentPassage: Identifiable {
     let location: String
     let text: String
     var regions: [Region] = []
-    var figureRegion: CGRect?
-    var figure: GalleryArtifact?
     var articleKey: String?
     var articleAttachmentKey: String?
     /// Existing local PDF mark identity, when this passage came from the
@@ -95,6 +93,8 @@ final class WorkspaceModel {
     var sourceOffsets: [UUID: CGPoint] = [:]
     var revisionTarget: SourceRevisionTarget?
     var chatPickerRequested = false
+    /// A file that waits to know which chat it goes to.
+    var offered: GalleryArtifact?
     var focusChatRequest = UUID()
     var importToChat = false
     var viewedArtifact: GalleryArtifact?
@@ -177,6 +177,7 @@ final class WorkspaceModel {
     var chat = RemoteChatModel()
     var image: UIImage?
     var imageName = ""
+    var figure = FigureModel()
     var originalSources: [UUID: String] = [:]
     var comparisonSources: [UUID: String] = [:]
     var remoteDocumentChanged = false
@@ -271,6 +272,7 @@ final class WorkspaceModel {
         }
         if let document = pdfDocument { PDFAnnotations.apply(documentPDFMarks, to: document) }
         selection = nil; pdfPassage = nil; annotationDraft = nil
+        if image != nil { figure.adopt(item) }
         surface = .document
     }
 

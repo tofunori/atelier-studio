@@ -138,12 +138,12 @@ final class RedesignTests: XCTestCase {
         XCTAssertNil(ambiguous.applying("Révision", to: ambiguous.original))
         XCTAssertEqual(SourceRevisionTarget.replacement(in: "Proposition\n```latex\nUn \\emph{texte}.\n```"), "Un \\emph{texte}.")
     }
-    @MainActor func testFigureRegionClampsToImageAndHandlesReverseDrag() throws {
-        let region = try XCTUnwrap(FigureAnnotationView.normalized(start: CGPoint(x: 90, y: 90), end: CGPoint(x: -20, y: 150), size: CGSize(width: 100, height: 100)))
+    func testFigureRegionClampsToImageAndHandlesReverseDrag() throws {
+        let region = try XCTUnwrap(FigureMark.zone(from: CGPoint(x: 90, y: 90), to: CGPoint(x: -20, y: 150), in: CGSize(width: 100, height: 100)))
         XCTAssertEqual(region.minX, 0)
         XCTAssertEqual(region.maxY, 1)
         XCTAssertEqual(region.width, 0.9, accuracy: 0.001)
-        XCTAssertNil(FigureAnnotationView.normalized(start: .zero, end: .zero, size: .zero))
+        XCTAssertNil(FigureMark.zone(from: .zero, to: .zero, in: .zero))
     }
     @MainActor func testLocalSaveUpdatesAttachmentAndConflictRecoveryKeepsDraft() async throws {
         let model = WorkspaceModel()

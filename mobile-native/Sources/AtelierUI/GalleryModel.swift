@@ -25,6 +25,9 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
     var archive: Bool? = nil
     /// An article of the Zotero library: the Mac attaches its own copy of the PDF.
     var libraryKey: String? = nil
+    var modifiedAt: Date? = nil
+    /// How many versions the Mac keeps of a figure.
+    var versions: Int? = nil
     var ext: String { (name as NSString).pathExtension.lowercased() }
     var isImage: Bool { ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext) }
     var kind: String {
@@ -46,20 +49,24 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         var id: String { projectId }
     }
     private struct Projects: Decodable { let projects: [Project] }
+    /// A file as the Mac lists it.
+    struct Listed: Decodable {
+        let fileId: String; let name: String; let size: Int; let favorite: Bool?
+        let etag: String?; let modifiedAt: Double?
+        let folder: String?; let archive: Bool?
+        let figureVersion: Int?
+        var version: String? { etag ?? modifiedAt.map { String(format: "%.0f", $0) } }
+    }
     private struct Index: Decodable {
-        struct Item: Decodable {
-            let fileId: String; let name: String; let size: Int; let favorite: Bool?
-            let etag: String?; let modifiedAt: Double?
-            let folder: String?; let archive: Bool?
-            var version: String? { etag ?? modifiedAt.map { String(format: "%.0f", $0) } }
-        }
-        let items: [Item]
+        let items: [Listed]
         let nextOffset: Int?
         let snapshot: String?
     }
     private struct Pair: Decodable { let token: String }
-    var localItems: [GalleryArtifact] = []
-    var remoteItems: [GalleryArtifact] = []
+    var localItems: [GalleryArtifact] = [] { didSet { files = ProjectFiles(localItems + remoteItems) } }
+    var remoteItems: [GalleryArtifact] = [] { didSet { files = ProjectFiles(localItems + remoteItems) } }
+    /// The same files, arranged as the « Fichiers » tab shows them.
+    private(set) var files = ProjectFiles([])
     var projects: [Project] = []
     var selectedProject = ""
     var connected = false
@@ -186,21 +193,24 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         guard !selectedProject.isEmpty else { remoteItems = []; return }
         let project = selectedProject
         let startingFavoriteRevision = favoriteRevision
-        remoteItems.removeAll { $0.projectID != project }
+        if remoteItems.contains(where: { $0.projectID != project }) { remoteItems.removeAll { $0.projectID != project } }
         do {
             let items = try await galleryItems(project)
             try Task.checkCancellation()
             guard selectedProject == project, refreshID == requestID else { return }
             remoteItems = items.map {
-                let key = project + ":" + $0.fileId
-                let id = identity(project: project, file: $0.fileId)
-                let update = favoriteUpdates[key]
-                let favorite = (update?.revision ?? 0) > startingFavoriteRevision ? update?.on : $0.favorite
-                return GalleryArtifact(id: id, name: $0.name, fileID: $0.fileId, projectID: project, size: $0.size, favorite: favorite, version: $0.version, folder: $0.folder, archive: $0.archive)
+                var item = artifact($0, project: project)
+                if let update = favoriteUpdates[project + ":" + $0.fileId], update.revision > startingFavoriteRevision { item.favorite = update.on }
+                return item
             }
         } catch is CancellationError {} catch {
             if refreshID == requestID && !Task.isCancelled && (error as? URLError)?.code != .cancelled { self.error = error.localizedDescription }
         }
+    }
+    func artifact(_ item: Listed, project: String) -> GalleryArtifact {
+        GalleryArtifact(id: identity(project: project, file: item.fileId), name: item.name, fileID: item.fileId, projectID: project, size: item.size,
+                        favorite: item.favorite, version: item.version, folder: item.folder, archive: item.archive,
+                        modifiedAt: item.modifiedAt.map(Date.init(timeIntervalSince1970:)), versions: item.figureVersion)
     }
     private(set) var favoriteRequests: Set<String> = []
     func setFavorite(_ item: GalleryArtifact, on: Bool) async throws {
@@ -319,12 +329,10 @@ struct GalleryArtifact: Identifiable, Codable, Sendable {
         return String(decoding: data.prefix(65_536), as: UTF8.self)
     }
     func composerFiles(project: String) async throws -> [GalleryArtifact] {
-        try await galleryItems(project).map { item in
-            GalleryArtifact(name: item.name, fileID: item.fileId, projectID: project, size: item.size, version: item.version, folder: item.folder, archive: item.archive)
-        }
+        try await galleryItems(project).map { artifact($0, project: project) }
     }
-    private func galleryItems(_ project: String, finding fileID: String? = nil) async throws -> [Index.Item] {
-        var items: [Index.Item] = []
+    private func galleryItems(_ project: String, finding fileID: String? = nil) async throws -> [Listed] {
+        var items: [Listed] = []
         var offset = 0
         var snapshot: String?
         var seen: Set<String> = []

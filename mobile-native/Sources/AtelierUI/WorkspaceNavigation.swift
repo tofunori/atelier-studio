@@ -10,6 +10,8 @@ enum WorkspaceTab: String, CaseIterable, Hashable, Codable {
 /// What opens over a tab. A route names a screen, its content lives in the workspace.
 enum WorkspaceRoute: Hashable {
     case chat, document, calculations
+    /// Two versions of the figure on show.
+    case compare
     /// All the figures of the selected project, or those of one folder.
     case figures(folder: String?)
     case documents
@@ -53,7 +55,7 @@ struct WorkspacePath: Equatable {
     var surface: WorkspaceModel.Surface {
         switch routes.last {
         case .chat: .chat
-        case .document: .document
+        case .document, .compare: .document
         case .calculations: .calculations
         case .figures, .documents, .folder: .gallery
         case .search, .settings, nil:
@@ -183,6 +185,13 @@ extension WorkspaceModel {
         let item = gallery.remoteItems.first { $0.fileID == review.fileId }
             ?? GalleryArtifact(id: gallery.identity(project: review.projectId ?? "", file: review.fileId), name: review.name, fileID: review.fileId, projectID: review.projectId)
         Task { await openFile(item) }
+    }
+    /// Opens the PDF of an article, or says why it cannot.
+    func openArticle(_ article: LibraryArticle) async {
+        guard article.hasPdf else { home.failure = "Cet article n’a pas de PDF dans Zotero."; return }
+        do { try await library.open(article, workspace: self) }
+        catch is CancellationError {}
+        catch { home.failure = error.localizedDescription }
     }
     /// Reads a file of the Mac and shows it. One at a time: the last one asked wins.
     func openFile(_ item: GalleryArtifact) async {

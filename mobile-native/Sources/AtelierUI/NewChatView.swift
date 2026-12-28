@@ -9,6 +9,8 @@ struct NewChatDraft {
     var provider: String?
     var model: String?
     var effort = ""
+    /// What the text asks about a figure, for the Mac to keep once it is sent.
+    var remarks: FigureRemarks?
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
 }
 
@@ -30,10 +32,10 @@ extension WorkspaceModel {
         return NewChatPlan(project: gallery.projects.contains { $0.id == project } ? project : "", provider: provider, model: model)
     }
     /// Opens the sheet with a text already in it, over what was being written there.
-    func startNewChat(text: String, files: [GalleryArtifact]) {
-        newChat.text = newChat.text.isEmpty ? text : text + "\n\n" + newChat.text
+    func startNewChat(text: String, files: [GalleryArtifact], project: String? = nil) {
+        newChat.text = [text, newChat.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
         for file in files where newChat.files.count < 6 && !newChat.files.contains(where: { $0.id == file.id }) { newChat.files.append(file) }
-        newChat.project = chat.selected?.projectId ?? newChat.project
+        newChat.project = project ?? chat.selected?.projectId ?? newChat.project
         newChatRequested = true
     }
     /// Creates the chat and shows it, its text in the composer until the Mac has it.
@@ -161,8 +163,10 @@ struct NewChatView: View {
         Task {
             defer { creating = false }
             do {
+                let remarks = workspace.newChat.remarks
                 let text = try await workspace.createNewChat()
                 dismiss()
+                Task { await workspace.keepOnMac(remarks) }
                 let chat = workspace.chat, thread = chat.selected?.id
                 // From here on the chat holds the message: a failure shows there, text included.
                 if await chat.send(text, using: workspace.gallery, includingAttachments: true), chat.selected?.id == thread, workspace.draft == text { workspace.draft = "" }

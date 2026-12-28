@@ -88,6 +88,8 @@ extension SectionTitle where Trailing == EmptyView {
 struct ListRow<Leading: View, Trailing: View>: View {
     let title: String
     var detail: String? = nil
+    /// A line cut out of a text, the word one looked for marked in it.
+    var excerpt: AttributedString? = nil
     var emphasized = false
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
@@ -96,7 +98,9 @@ struct ListRow<Leading: View, Trailing: View>: View {
             leading
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body.weight(emphasized ? .medium : .regular)).foregroundStyle(AtelierTheme.text)
-                if let detail, !detail.isEmpty {
+                if let excerpt, !excerpt.characters.isEmpty {
+                    Text(excerpt).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText)
+                } else if let detail, !detail.isEmpty {
                     Text(detail).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText)
                 }
             }
@@ -105,7 +109,7 @@ struct ListRow<Leading: View, Trailing: View>: View {
             trailing.font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit()
         }
         .padding(.horizontal, AtelierTheme.margin).padding(.vertical, 9)
-        .frame(minHeight: detail == nil ? 48 : 58)
+        .frame(minHeight: detail == nil && excerpt == nil ? 48 : 58)
         .accessibilityElement(children: .combine)
     }
 }

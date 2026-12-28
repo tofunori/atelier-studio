@@ -47,7 +47,6 @@ struct NativeChatView: View {
         .sheet(isPresented: $showsPanel) {
             ThisChatSheet(workspace: workspace) { id in followsResponse = false; jump = ChatJump(rowID: id) }
         }
-        .sheet(isPresented: $workspace.chatPickerRequested) { ConversationPicker(workspace: workspace) }
         .sheet(item: $editing, onDismiss: endEditing) { QueuedMessageEditor(workspace: workspace, item: $0) }
     }
     private func place(of thread: RemoteChatModel.Thread) -> String {
@@ -263,60 +262,4 @@ struct DockNotice: View {
 extension WorkspaceModel {
     /// The Mac does not answer: what is written waits here.
     var macSleeps: Bool { home.reach == .asleep && (chat.isPreview || chat.connection != .live) }
-}
-
-struct ConversationPicker: View {
-    @Bindable var workspace: WorkspaceModel
-    var embedded = false
-    var navigateToChat = true
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var searching = false
-    @State private var creating = false
-    @State private var error: String?
-    var body: some View {
-        Group {
-            if embedded { content } else { NavigationStack { content } }
-        }
-    }
-    private var content: some View {
-        let chat = workspace.chat
-        return List {
-                if creating || chat.loading { ProgressView() }
-                if let error = error ?? chat.error { Text(error).foregroundStyle(.red) }
-                ForEach(chat.conversationThreads.filter { query.isEmpty || $0.title.localizedStandardContains(query) }) { thread in
-                    Button {
-                        chat.select(thread, workspace: workspace, navigateToChat: navigateToChat); if !embedded { dismiss() }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(thread.title).foregroundStyle(.primary)
-                            Text([thread.provider, thread.model ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.disabled(creating)
-                }
-            }
-            .navigationTitle("Chats").navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, isPresented: $searching, prompt: "Rechercher un chat")
-            .refreshable { await chat.loadCatalog(using: workspace.gallery) }
-            .task { await chat.loadCatalog(using: workspace.gallery) }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Rechercher", systemImage: "magnifyingglass") { searching = true }.keyboardShortcut("f", modifiers: .command) }
-                if !embedded { ToolbarItem(placement: .cancellationAction) { Button("Fermer") { dismiss() } } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu("Nouveau chat", systemImage: "plus") {
-                        ForEach(chat.creationProviders) { provider in
-                            Button(provider.label) {
-                                creating = true
-                                Task {
-                                    defer { creating = false }
-                                    do { try await chat.create(provider: provider, workspace: workspace, navigateToChat: navigateToChat); if !embedded { dismiss() } }
-                                    catch { self.error = error.localizedDescription }
-                                }
-                            }
-                        }
-                    }.disabled(creating || chat.creationProviders.isEmpty)
-                }
-            }
-    }
 }

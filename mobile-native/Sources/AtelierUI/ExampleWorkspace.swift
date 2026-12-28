@@ -58,7 +58,7 @@ import UIKit
             ["key": "ARTICLE2", "title": "A daily snow cover product from MODIS", "creators": "Nakamura", "year": "2019", "publication": "Annales d’exemple", "hasPdf": true, "pdfKey": "PDF00002", "pdfFile": "modis.pdf"],
             ["key": "ARTICLE3", "title": "Black carbon deposition on mountain snow", "creators": "Haddad, Roy", "year": "2023", "publication": "Revue d’exemple", "hasPdf": false]
         ]) ?? []
-        workspace.home.reviews = [DocumentReviewNotice(fileId: "f-doc", projectId: "p1", name: "chapitre1.docx", count: 4, agent: "Claude", at: minutes(9))]
+        workspace.home.reviews = [DocumentReviewNotice(fileId: "f-chapitre1.docx", projectId: "p1", name: "chapitre1.docx", count: 4, agent: "Claude", at: minutes(9))]
         workspace.home.calculations.snapshot = decode(CalculationSnapshot.self, [
             "observedAt": now.timeIntervalSince1970, "errors": [[String: Any]](),
             "runs": [
@@ -87,6 +87,13 @@ import UIKit
             workspace.home.seenAt = Calendar.current.date(byAdding: .minute, value: -43, to: .now)
             workspace.path = WorkspacePath(tab: .home, routes: [])
         case "files": workspace.select(.files)
+        case "gallery": workspace.select(.files); workspace.open(.figures(folder: nil))
+        case "folder": workspace.select(.files); workspace.open(.folder("figures"))
+        case "documents": workspace.select(.files); workspace.open(.documents)
+        case "search": workspace.select(.files); workspace.open(.search)
+        case "attach-to-chat":
+            workspace.select(.files); workspace.offered = workspace.gallery.remoteItems.first { $0.isFigure }
+        case "figure", "figure-zone", "figure-remarks", "figure-actions", "compare": openFigure(scene, in: workspace)
         case "articles": workspace.select(.articles)
         case "calculations": workspace.open(.calculations)
         case "settings": workspace.open(.settings(.main))
@@ -149,22 +156,56 @@ import UIKit
         workspace.surface = .chat
     }
 
+    // MARK: A figure
+
+    private static func openFigure(_ scene: String, in workspace: WorkspaceModel) {
+        guard let item = workspace.gallery.remoteItems.first(where: { $0.name == "fig3_pentes.png" }), let data = item.data else { return }
+        let ms = Date.now.timeIntervalSince1970 * 1000
+        workspace.select(.files)
+        do { try workspace.openArtifact(item, data: data) } catch { assertionFailure("Figure illisible : \(error)"); return }
+        guard let history = decode(FigureModel.History.self, [
+            "versions": [
+                ["version": 3, "hash": "h3", "created": ms - 22 * 60_000, "notes": [String]()],
+                ["version": 2, "hash": "h2", "created": ms - 26 * 3_600_000, "notes": ["Mets l’étiquette 2018 au-dessus de la courbe.", "Même échelle que la figure 2."]],
+                ["version": 1, "hash": "h1", "created": ms - 75 * 3_600_000, "notes": ["Ajoute la Côte."]]
+            ],
+            "current": 3, "script": ["fileId": "f-trace_albedo.py", "name": "figures/trace_albedo.py"]
+        ]) else { return }
+        let figure = workspace.figure
+        figure.apply(history)
+        if let old = Self.figure(seed: 5) { figure.keep(old, for: "h2") }
+        if let first = Self.figure(seed: 6) { figure.keep(first, for: "h1") }
+        switch scene {
+        case "figure-zone", "figure-remarks":
+            figure.add(CGRect(x: 0.6, y: 0.42, width: 0.24, height: 0.2))
+            figure.marks[0].text = "Mets l’étiquette 2018 au-dessus de la courbe"
+            guard scene == "figure-remarks" else { return }
+            figure.add(CGRect(x: 0.16, y: 0.34, width: 0, height: 0))
+            figure.marks[1].text = "Ce point sort de l’intervalle : vérifie-le"
+            figure.finish()
+        case "compare": workspace.open(.compare)
+        default: break
+        }
+    }
+
     // MARK: Files
 
     private static func files(now: Date) -> [GalleryArtifact] {
-        func file(_ name: String, folder: String, data: Data? = nil, favorite: Bool = false) -> GalleryArtifact {
-            GalleryArtifact(name: name, data: data, fileID: "f-" + name, projectID: "p1", size: data?.count ?? 40_000, favorite: favorite, version: "3", folder: folder)
+        func file(_ name: String, folder: String, data: Data? = nil, favorite: Bool = false, hours: Double, versions: Int? = nil) -> GalleryArtifact {
+            GalleryArtifact(name: name, data: data, fileID: "f-" + name, projectID: "p1", size: data?.count ?? 40_000, favorite: favorite, version: "3", folder: folder,
+                            modifiedAt: now.addingTimeInterval(-hours * 3600), versions: versions)
         }
         let source = "\\documentclass{article}\n\\begin{document}\n\\section{Résultats}\nLa pente reste négative dans les trois régions, avec ou sans 2021.\n\n\\subsection{Régions}\nLa Côte perd $0{,}0026$ par an.\n\\end{document}\n"
         return [
-            file("article.tex", folder: "manuscrit", data: Data(source.utf8)),
-            file("notes.pdf", folder: "manuscrit", data: WorkspaceModel.initialPDFData),
-            file("pentes.csv", folder: "resultats", data: Data("region,annee,albedo\nRocheuses,2016,0.42\nRocheuses,2017,0.41\nCôte,2016,0.51\n".utf8)),
-            file("fig3_pentes.png", folder: "figures", data: figure(seed: 3), favorite: true),
-            file("fig2_carte.png", folder: "figures", data: figure(seed: 2)),
-            file("fig1_series.png", folder: "figures", data: figure(seed: 1)),
-            file("essai_sans2021.png", folder: "figures/explorations", data: figure(seed: 4)),
-            file("trace_albedo.py", folder: "figures", data: Data("import argparse\nap = argparse.ArgumentParser()\nap.add_argument(\"--sans\", type=int, nargs=\"*\")\n".utf8))
+            file("chapitre1.docx", folder: "manuscrit", hours: 0.15),
+            file("article.tex", folder: "manuscrit", data: Data(source.utf8), hours: 3),
+            file("notes.pdf", folder: "manuscrit", data: WorkspaceModel.initialPDFData, hours: 27),
+            file("pentes.csv", folder: "resultats", data: Data("region,annee,albedo\nRocheuses,2016,0.42\nRocheuses,2017,0.41\nCôte,2016,0.51\n".utf8), hours: 5),
+            file("fig3_pentes.png", folder: "figures", data: figure(seed: 3), favorite: true, hours: 0.4, versions: 3),
+            file("fig2_carte.png", folder: "figures", data: figure(seed: 2), hours: 26, versions: 2),
+            file("fig1_series.png", folder: "figures", data: figure(seed: 1), hours: 75, versions: 1),
+            file("essai_sans2021.png", folder: "figures/explorations", data: figure(seed: 4), hours: 2, versions: 1),
+            file("trace_albedo.py", folder: "figures", data: Data("import argparse\nap = argparse.ArgumentParser()\nap.add_argument(\"--sans\", type=int, nargs=\"*\")\n".utf8), hours: 0.5)
         ]
     }
     /// A plain chart, drawn here so that no real figure ships with the app.

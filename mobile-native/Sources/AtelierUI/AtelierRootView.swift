@@ -60,6 +60,8 @@ public struct AtelierRootView: View {
             do { try workspace.importDocument(at: result.get()) } catch { importError = error.localizedDescription }
         }
         .sheet(isPresented: $workspace.newChatRequested) { NewChatView(workspace: workspace) }
+        .sheet(isPresented: $workspace.chatPickerRequested) { ConversationPicker(workspace: workspace) }
+        .sheet(item: $workspace.offered) { OfferedFileSheet(workspace: workspace, file: $0) }
         .sheet(isPresented: $showsSettings) { SettingsSheet(workspace: workspace) }
         .overlay {
             if connecting {

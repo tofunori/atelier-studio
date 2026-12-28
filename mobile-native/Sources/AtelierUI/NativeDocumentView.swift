@@ -5,9 +5,7 @@ struct NativeDocumentView: View {
     @Bindable var workspace: WorkspaceModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingDiff = false
-    @State private var annotatingFigure = false
     @State private var showingReadingNotes = false
-    @State private var pendingFigure: DocumentPassage?
     @State private var showingPDFAnnotations = false
     @State private var showingInlineReview = true
     @State private var selectedChange: Int?
@@ -127,12 +125,10 @@ struct NativeDocumentView: View {
                 Text(error).font(.caption).foregroundStyle(.secondary).padding(8)
                     .accessibilityIdentifier("sharedPDFAnnotationsError")
             }
-            if workspace.image == nil && !workspace.availableDocumentModes.isEmpty {
+            if !workspace.availableDocumentModes.isEmpty {
                 documentModes
             }
-            if let image = workspace.image {
-                ZoomableArtifactImage(image: image)
-            } else if inlineReviewVisible, let review = workspace.documentReview {
+            if inlineReviewVisible, let review = workspace.documentReview {
                 InlineDocumentReviewView(review: review, sourceMode: workspace.documentMode == .source,
                                          sourceName: workspace.sourceName, documentID: workspace.documentID,
                                          selectedChange: $selectedChange,
@@ -197,11 +193,9 @@ struct NativeDocumentView: View {
                     showingReadingNotes = !workspace.documentReadingNotes.isEmpty
                 }
                 .id(draft.id).padding(.horizontal, 8).padding(.vertical, 6)
-            } else if !inlineReviewVisible && (workspace.image != nil || workspace.activePassage != nil) {
+            } else if !inlineReviewVisible && workspace.activePassage != nil {
                 VStack(spacing: 6) {
-                if workspace.image != nil {
-                    Button("Annoter la figure", systemImage: "highlighter") { annotatingFigure = true }.frame(minHeight: 44)
-                } else if let passage = workspace.activePassage {
+                if let passage = workspace.activePassage {
                     HStack {
                         Text(passage.location).font(.caption).foregroundStyle(.secondary)
                         Spacer()
@@ -285,7 +279,7 @@ struct NativeDocumentView: View {
                                 Button("Voir les modifications", systemImage: "square.split.2x1") { showingDiff = true }
                             }
                         }
-                        Button("Joindre au chat", systemImage: "paperclip") { workspace.attachToChat(item) }
+                        Button("Joindre à un chat", systemImage: "plus.bubble") { workspace.offered = item }
                         if workspace.sourceAvailable && item.fileID != nil {
                             Button("Recharger depuis le Mac", systemImage: "arrow.clockwise") { Task { await workspace.reloadDocument() } }
                             if workspace.recoveredDrafts[workspace.documentID] != nil {
@@ -296,9 +290,6 @@ struct NativeDocumentView: View {
                 }
             }
         }
-        .sheet(isPresented: $annotatingFigure, onDismiss: {
-            if let passage = pendingFigure { workspace.annotationDraft = AnnotationDraft(passage: passage); pendingFigure = nil }
-        }) { if let image = workspace.image { FigureAnnotationView(workspace: workspace, image: image) { pendingFigure = $0 } } }
         .sheet(item: modalDraft) { draft in
             if !draft.passage.regions.isEmpty {
                 PDFAnnotationEditor(workspace: workspace, passage: draft.passage)
@@ -385,29 +376,5 @@ final class PageRestoringPDFView: PDFView {
         guard bounds.width > 0, bounds.height > 0, let index = pendingPage, let target = document?.page(at: index) else { return }
         pendingPage = nil
         go(to: target)
-    }
-}
-
-struct ZoomableArtifactImage: UIViewRepresentable {
-    let image: UIImage
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
-        scroll.minimumZoomScale = 1; scroll.maximumZoomScale = 6
-        scroll.delegate = context.coordinator
-        let view = context.coordinator.imageView
-        view.contentMode = .scaleAspectFit
-        scroll.addSubview(view)
-        return scroll
-    }
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
-        let view = context.coordinator.imageView
-        if view.image !== image { scroll.zoomScale = 1; view.image = image }
-        view.frame = scroll.bounds
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    }
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        let imageView = UIImageView()
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
     }
 }

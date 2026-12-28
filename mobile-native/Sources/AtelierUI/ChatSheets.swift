@@ -415,10 +415,12 @@ struct ProjectFilePicker: View {
     }
 }
 
-/// A figure in a grid: the picture, then its name.
+/// A figure in a grid: the picture, its name, and which version it is.
 struct FigureCell: View {
     let item: GalleryArtifact
     let gallery: GalleryModel
+    var detail: String? = nil
+    var starred = false
     @State private var image: UIImage?
     @State private var tried = false
     var body: some View {
@@ -433,10 +435,21 @@ struct FigureCell: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous))
                 .shadow(color: AtelierTheme.shadow, radius: 5, y: 1)
-            Text(item.name).font(.footnote).foregroundStyle(AtelierTheme.text2).lineLimit(1).truncationMode(.middle)
+                .overlay(alignment: .topTrailing) {
+                    if starred {
+                        Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(AtelierTheme.text)
+                            .frame(width: 24, height: 24).background(AtelierTheme.card, in: Circle()).padding(6)
+                    }
+                }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(detail == nil ? item.name : item.stem).font(.subheadline).foregroundStyle(detail == nil ? AtelierTheme.text2 : AtelierTheme.text)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit() }
+            }
+            .lineLimit(1).truncationMode(.middle)
         }
         .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore).accessibilityLabel(item.name).accessibilityAddTraits(.isButton)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([item.name, detail, starred ? "favori" : nil].compactMap { $0 }.joined(separator: ", ")).accessibilityAddTraits(.isButton)
         .task(id: "\(gallery.connectionRevision):\(item.id):\(item.version ?? "")") {
             image = await gallery.miniature(of: item, side: 190); tried = true
         }
@@ -476,5 +489,24 @@ extension LibraryArticle {
     }
     var attachment: GalleryArtifact {
         GalleryArtifact(name: pdfFile ?? title + ".pdf", libraryKey: key)
+    }
+}
+
+/// An article in a list: its title on two lines, who wrote it, when.
+struct ArticleRow: View {
+    let article: LibraryArticle
+    var excerpt: AttributedString? = nil
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(article.title).foregroundStyle(AtelierTheme.text).lineLimit(2)
+                Text([article.creators, article.publication].filter { !$0.isEmpty }.joined(separator: ", ")).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1)
+                if let excerpt { Text(excerpt).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).lineLimit(2) }
+            }
+            .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            Text(article.year).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit()
+        }
+        .padding(.horizontal, AtelierTheme.margin).padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
     }
 }
