@@ -26,9 +26,15 @@ export function word(source: WordDocument, picture: (target: HTMLElement, paragr
   const root = element('div', 'doc'), outline: Heading[] = [];
   const gesture = new Map(source.changes.map(change => [change.id, String(change.group ?? change.id)]));
   const kinds = new Map(source.changes.map(change => [change.id, change.kind]));
-  const closed = new Set<number>(), parents = new Map(source.comments.map(comment => [comment.id, comment.parent]));
-  for (const comment of source.comments) { let top = comment; while (top.parent != null) { const next = source.comments.find(other => other.id === top.parent); if (!next) break; top = next; } if (top.done) closed.add(comment.id); }
-  const thread = (id: number) => { let at = id; for (let up = parents.get(at); up != null; up = parents.get(at)) at = up; return at; };
+  const parents = new Map(source.comments.map(comment => [comment.id, comment.parent]));
+  const thread = (id: number) => {
+    let at = id;
+    // No thread is longer than the list: a file whose comments answer each other must not hang the page.
+    for (let step = 0, up = parents.get(at); up != null && parents.has(up) && step < parents.size; step++, up = parents.get(at)) at = up;
+    return at;
+  };
+  const settled = new Set(source.comments.filter(comment => comment.done).map(comment => comment.id));
+  const closed = new Set(source.comments.map(comment => comment.id).filter(id => settled.has(thread(id))));
   const calls = new Map(source.notes.filter(note => note.number != null).map(note => [`${note.kind}:${note.number}`, note]));
   const grids = new Map<number, HTMLTableCellElement[][]>();
   let index: HTMLElement | null = null;

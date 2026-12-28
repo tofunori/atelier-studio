@@ -151,6 +151,10 @@ describe('Word', () => {
     expect([...line.querySelectorAll<HTMLElement>('[data-change]')].map(node => [node.nodeName, node.dataset.change])).toEqual([['DEL', '6'], ['INS', '6']]);
     expect(line.querySelector<HTMLElement>('.cm')!.dataset.comment).toBe('1');
   });
+  it('opens a file whose comments answer each other, or answer one that is gone', () => {
+    const odd = word({...source, comments: [{id: 1, parent: 2, done: false}, {id: 2, parent: 1, done: false}, {id: 3, parent: 9, done: false}]}, () => {});
+    expect(odd.root.querySelector<HTMLElement>('.cm')!.dataset.comment!.split(' ')).toContain('3');
+  });
   it('counts positions in the current text, without what is struck', () => {
     expect(pick(line, 'forte')).toBe('14:19');
     expect(pick(line, 'baisse', 'forte')).toBe('7:19');

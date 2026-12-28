@@ -130,14 +130,20 @@ struct WordReading: Equatable, Sendable {
                             section: index.flatMap { sections[$0] }, author: name(change.author, change.agent), date: WordFile.date(change.date))
         }
 
-        let parents = Dictionary(file.comments.compactMap { comment in comment.parent.map { (comment.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        // A reply whose first comment is gone from the file stands on its own, as it does in the page.
+        let known = Set(file.comments.map(\.id))
+        let answers: [(Int, Int)] = file.comments.compactMap { comment in
+            guard let parent = comment.parent, known.contains(parent) else { return nil }
+            return (comment.id, parent)
+        }
+        let parents = Dictionary(answers, uniquingKeysWith: { first, _ in first })
         func root(_ id: Int) -> Int {
             var at = id
             for _ in 0..<file.comments.count { guard let up = parents[at] else { break }; at = up }
             return at
         }
         let talk = Dictionary(grouping: file.comments) { root($0.id) }
-        threads = file.comments.enumerated().filter { $1.parent == nil }
+        threads = file.comments.enumerated().filter { parents[$0.element.id] == nil }
             .sorted { (quoted[$0.element.id] ?? .max, $0.offset) < (quoted[$1.element.id] ?? .max, $1.offset) }
             .map { _, comment in
                 WordThread(id: comment.id, quote: comment.quote, paragraph: comment.paragraph, done: comment.done,

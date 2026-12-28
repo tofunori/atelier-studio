@@ -112,6 +112,15 @@ final class DocumentTests: XCTestCase {
         XCTAssertEqual(reading.texts["p5"], "La pente reste négative dans les trois régions, avec ou sans l’été 2021.")
         XCTAssertTrue(reading.canUndo)
     }
+    func testAReplyWhoseFirstCommentIsGoneIsStillRead() async throws {
+        let whole = await ExampleWorkspace.word(now: .now)
+        var file = try XCTUnwrap(JSONSerialization.jsonObject(with: whole) as? [String: Any])
+        var comments = try XCTUnwrap(file["comments"] as? [[String: Any]])
+        for index in comments.indices where comments[index]["parent"] is Int { comments[index]["parent"] = 99 }
+        file["comments"] = comments
+        let reading = try WordReading(JSONSerialization.data(withJSONObject: file))
+        XCTAssertEqual(Set(reading.threads.map(\.id)), Set(comments.compactMap { $0["id"] as? Int }))
+    }
 
     // MARK: LaTeX
 
