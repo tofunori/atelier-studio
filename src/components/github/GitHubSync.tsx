@@ -1,5 +1,5 @@
-// À côté de « Nouveau chat », dans un projet qui vit sur GitHub : ce qu'il a
-// reçu, ce qui reste à envoyer, et le bouton Envoyer. Rien ne part sans lui.
+// Sur la rangée d'un projet qui vit sur GitHub : ce qu'il a reçu, ce qui reste
+// à envoyer, et le bouton Envoyer. Rien ne part sans lui.
 // Absent d'un projet qui ne vient pas de GitHub. Chargé à la demande.
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ArrowDownUpIcon, SparklesIcon } from "lucide-react";
@@ -200,7 +200,7 @@ export default function GitHubSync({ root }: { root: string }) {
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
         render={
-          <IconButton label={`GitHub. ${said}`} title={`GitHub. ${said}`} className="gh-sync">
+          <IconButton label={`GitHub. ${said}`} title={`GitHub. ${said}`} size="s" className="side-act gh-sync" data-waiting={waiting || undefined}>
             {busy === "receive" || busy === "send" ? <Spinner size={14} aria-hidden="true" /> : <ArrowDownUpIcon size={14} aria-hidden="true" />}
             {waiting && <i />}
           </IconButton>

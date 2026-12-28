@@ -94,8 +94,8 @@ function latestAgentRead(sock: FakeWS) {
 
 async function openAgentPane(sock: FakeWS) {
   await push(sock, { type: "threads", threads: [THREAD_A] });
-  const sidebar = document.querySelector(".sidebar");
-  expect(sidebar, "panneau .sidebar attendu").toBeTruthy();
+  const sidebar = document.querySelector(".side-col");
+  expect(sidebar, "panneau .side-col attendu").toBeTruthy();
   const row = within(sidebar as HTMLElement).getAllByText(THREAD_A.title)[0];
   await act(async () => {
     row.click();
@@ -334,7 +334,7 @@ describe("polling getAgentHistory", () => {
     const THREAD_B = makeThread({ id: "thread-B", title: "Fil B — manuscrit" });
     const { sock } = await mountApp();
     await push(sock, { type: "threads", threads: [THREAD_A, THREAD_B] });
-    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const sidebar = document.querySelector(".side-col") as HTMLElement;
     await act(async () => {
       within(sidebar).getAllByText(THREAD_A.title)[0].click();
       await flushMicrotasks(4);

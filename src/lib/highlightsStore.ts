@@ -1,8 +1,21 @@
 import type { Thread } from "./ws";
-import type { HighlightEntry } from "../components/Rail";
 import { dateLocale } from "./dateText";
 import { t } from "./i18n";
 import { projectDisplayName } from "./projectStorage";
+
+/** Fiche « Surlignés » : une photographie autonome, qui survit à son chat. */
+export type HighlightEntry = {
+  id: string;
+  text: string;
+  context: string;
+  kind: "hl" | "ul";
+  projectRoot: string;
+  projectName: string;
+  threadId: string;
+  threadTitle: string;
+  provider: string;
+  createdAt: string;
+};
 
 const MARKS_MIGRATED_KEY = "atelier-studio.marksMigrated";
 const MARKS_PREFIX = "atelier-studio.marks.";

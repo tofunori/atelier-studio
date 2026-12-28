@@ -1,13 +1,16 @@
-// NavBench (plan 024) — banc de captures DÉTERMINISTES du panneau Projets
-// (Research Navigator). Monté par main.tsx sur #navbench[-état][-wNNN][-light] ;
-// jamais dans le parcours normal (chunk lazy). Le banc rend le VRAI Sidebar
-// avec des fixtures figées : aucun sidecar requis.
-// États : rich (défaut) · empty · unscoped · coord. Largeurs : -w220 · -w180.
-import { useEffect } from "react";
+// NavBench (plan 024) — banc de captures DÉTERMINISTES de la colonne de gauche.
+// Monté par main.tsx sur #navbench[-état][-rail][-light] ; jamais dans le
+// parcours normal (chunk lazy). Le banc rend la VRAIE colonne dans son VRAI
+// cadre avec des fixtures figées : aucun serveur requis.
+// États : rich (défaut) · empty · unscoped · coord. « -rail » : repliée.
+import { useEffect, useState } from "react";
 import "../styles/tokens.css";
 import "../styles/primitives.css";
 import "../App.css";
-import Sidebar from "./Sidebar";
+import Sidebar, { type SideActions } from "./Sidebar";
+import type { RailInboxProps } from "./RailInbox";
+import WorkspaceShell from "./shell/WorkspaceShell";
+import type { RailSignal } from "../lib/railSignalLabel";
 import type { Thread } from "../lib/ws";
 
 const PROJ = "/Users/tofunori/Documents/these-albedo";
@@ -69,40 +72,42 @@ const COORD: Thread[] = [
   th({ id: "c", title: "Méthodologie — forçage aérosols", updatedAt: daysAgo(1.4) }),
 ];
 
-const noop = () => {};
+const nothing = () => {};
+/** Le banc montre, il n'agit pas : toute action est un geste sans effet. */
+const ACTIONS = new Proxy({} as SideActions, { get: () => nothing });
 
 type BenchState = {
   activeProject: string | null;
   threads: Thread[];
   activeId: string | null;
   favorites: string[];
-  unread: Set<string>;
+  signals: Record<string, RailSignal>;
 };
 
 const STATES: Record<string, BenchState> = {
-  // 1512×883 / 800×600 : projet actif, 10 conversations, running/unread/actif/favoris
+  // projet actif, dix chats : en cours, en attente, non lu, épinglés
   rich: {
     activeProject: PROJ,
     threads: RICH,
     activeId: "a",
     favorites: ["c", "e"],
-    unread: new Set(["b"]),
+    signals: { run: "run", b: "unread", d: "wait" },
   },
-  // projet sans conversation
+  // projet sans chat
   empty: {
     activeProject: PROJ,
     threads: [th({ id: "x1", title: "Chat d'un autre projet", projectRoot: OTHER })],
     activeId: null,
     favorites: [],
-    unread: new Set(),
+    signals: {},
   },
-  // coordinateur : ses fils dessous (En cours, À relire, Attend ta réponse)
+  // un chat et ceux qu'il a lancés, dessous
   coord: {
     activeProject: PROJ,
     threads: COORD,
     activeId: "coord",
     favorites: [],
-    unread: new Set(["fb"]),
+    signals: { fa: "run", fb: "unread" },
   },
   // chats sans projet
   unscoped: {
@@ -110,16 +115,20 @@ const STATES: Record<string, BenchState> = {
     threads: [...UNSCOPED, RICH[1]],
     activeId: "u1",
     favorites: ["u2"],
-    unread: new Set(),
+    signals: {},
   },
 };
 
 export function NavBench() {
   const hash = window.location.hash;
   const light = hash.includes("-light");
-  const key = Object.keys(STATES).find((k) => hash.includes(`-${k}`)) ?? "rich";
-  const width = hash.includes("-w180") ? 180 : hash.includes("-w220") ? 220 : 250;
-  const state = STATES[key];
+  const [dragging, setDragging] = useState(false);
+  const state = STATES[Object.keys(STATES).find((k) => hash.includes(`-${k}`)) ?? "rich"];
+  const unread = new Set(Object.keys(state.signals).filter((id) => state.signals[id] === "unread"));
+  const inbox: RailInboxProps = {
+    signals: state.signals, threads: state.threads, attention: {}, unread, activeId: state.activeId,
+    onOpen: nothing, onMarkAllRead: nothing,
+  };
 
   useEffect(() => {
     if (light) document.documentElement.setAttribute("data-theme", "light");
@@ -127,38 +136,33 @@ export function NavBench() {
   }, [light]);
 
   return (
-    <div style={{ height: "100vh", display: "flex", background: "var(--bg)", color: "var(--text-primary)" }}>
-      {/* rail 48 px factice : le sujet du banc est le panneau */}
-      <div style={{ width: 48, flex: "none", background: "var(--bg-side)", borderRight: "1px solid var(--border)" }} />
-      <div className="side-fixed" style={{ width }}>
+    <WorkspaceShell
+      topBar={<div className="topbar" />}
+      sideOpen={!hash.includes("-rail")}
+      dragging={dragging}
+      onDraggingChange={setDragging}
+      side={
         <Sidebar
           projects={[PROJ, OTHER]}
+          projMeta={{ [PROJ]: { color: "#7aa2f7", label: "icon:mountain" }, [OTHER]: { color: "#98c379" } }}
           threads={state.threads}
-          unread={state.unread}
+          unread={unread}
+          signals={{ threads: state.signals, notes: {} }}
+          inbox={inbox}
           favorites={state.favorites}
-          onToggleFavorite={noop}
           threadOrder="recent"
           activeProject={state.activeProject}
           activeId={state.activeId}
-          onSelect={noop}
-          onNew={noop}
-          onNewChat={noop}
-          onImportSession={noop}
-          onDelete={noop}
-          onRemoveProject={noop}
-          onRename={noop}
-          onProjectSettings={noop}
-          onContinueWith={noop}
+          activeView="chats"
           linkProviders={[{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }]}
-          projMeta={{ [PROJ]: { color: "#7aa2f7", label: "icon:mountain" }, [OTHER]: { color: "#98c379" } }}
-          onSetMeta={noop}
+          actions={ACTIONS}
         />
-      </div>
-      <div className="handle" style={{ flex: "none" }} />
-      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center",
-        color: "var(--text-disabled)", fontSize: "var(--fs-m)" }}>
+      }
+    >
+      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center",
+        borderRadius: "var(--radius-surface)", background: "var(--bg)", color: "var(--text-disabled)", fontSize: "var(--fs-m)" }}>
         surface de travail (hors banc)
       </div>
-    </div>
+    </WorkspaceShell>
   );
 }

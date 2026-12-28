@@ -1,238 +1,209 @@
-// Ligne de conversation du Research Navigator (plan 024, étape 5 ; refonte
-// « deux lignes » choisie le 2026-11-02, variante B). Le titre prend toute la
-// largeur sur une ligne ; une ligne de méta discrète porte fournisseur · heure
-// · branche · conversations liées. Sémantique : un bouton natif principal
-// (ouvrir / renommer / menu contextuel) + boutons d'actions SIBLINGS (jamais
-// imbriqués), superposés en haut à droite et révélés au survol ou au focus —
-// seule l'ellipse du titre recule, la hauteur de la rangée ne bouge pas.
+// Un chat dans la colonne : une ligne. Le titre, puis l'heure ou le signal qui
+// la remplace. Le bouton principal ouvre le chat ; les actions (chats reliés,
+// épingler, ⋯) sont ses voisins, jamais dedans, et prennent la place de l'heure
+// au survol ou au clavier.
+import type { DragEventHandler, MouseEvent, Ref } from "react";
+import { ChevronRightIcon, Clock3Icon, EllipsisIcon, PinIcon } from "lucide-react";
 import { ageText, agoText } from "../../lib/dateText";
 import { t } from "../../lib/i18n";
 import { providerName } from "../../lib/providerName";
+import { signalLabel, type RailSignal } from "../../lib/railSignalLabel";
 import type { ConversationFamily } from "../../lib/threadLinks";
 import type { Thread } from "../../lib/ws";
-import { ForkBranchIcon, ProviderIcon, SessionBridgeIcon } from "../icons";
+import { ForkBranchIcon } from "../icons";
+import { RailSignalMark } from "../RailSignalMark";
 import { Input } from "../shadcn/input";
-import {
-  SidebarMenuButton,
-  SidebarMenuItem,
-} from "../shadcn/sidebar";
-import { IconButton, Spinner } from "../ui";
+import { IconButton, RowButton } from "../ui";
 import { LazyDropdownMenu, type LazyDropdownMenuItem } from "../ui/LazyDropdownMenu";
-import { presentStatus } from "../../lib/statusPresentation";
-import { ChevronRightIcon, Clock3Icon, EllipsisIcon, PinIcon } from "lucide-react";
+import { ChatSeal, type ChatSealId } from "./ChatSeal";
 import { ConversationFamilyMarker } from "./ConversationFamilyMarker";
+import { rawThreadTitle, threadTitle } from "./threadTitle";
 
-function cx(...parts: Array<string | false | null | undefined>): string {
-  return parts.filter(Boolean).join(" ");
-}
+/** Glisser une rangée pour la ranger ailleurs dans sa liste. */
+export type RowDrag = {
+  over: boolean;
+  onDragStart: DragEventHandler;
+  onDragOver: DragEventHandler;
+  onDragLeave: DragEventHandler;
+  onDrop: DragEventHandler;
+  onDragEnd: DragEventHandler;
+};
 
-function MoreGlyph() {
-  return (
-    <EllipsisIcon size={12} />
-  );
-}
-
-export function ThreadRow(p: {
+export type ThreadRowProps = {
   thread: Thread;
-  kind: "pinned" | "conversation";
-  title: string;
-  rawTitle: string;
+  /** « child » : lancé par un autre chat, rangé dessous */
+  kind: "pinned" | "chat" | "child";
   active: boolean;
-  selected: boolean;
-  unread: boolean;
-  heartbeat: boolean;
-  linkedConversationCount?: number;
-  /** Bifurcation : profondeur et titre du fil source, pour le marqueur. */
+  signal: RailSignal | null;
+  /** ce que le chat demande, en une ligne */
+  note?: string;
+  selected?: boolean;
+  /** sceau d'un chat épinglé : son repère dans la colonne repliée */
+  seal?: ChatSealId;
+  /** projet d'un chat épinglé, dit dans l'infobulle */
+  project?: string;
+  /** état d'un fil lancé par un autre chat */
+  state?: string;
+  heartbeat?: boolean;
+  linkedCount?: number;
+  /** bifurcation : profondeur et titre du chat d'origine */
   fork?: { depth: number; parentTitle: string };
   family?: ConversationFamily;
   familyPreviewed?: boolean;
-  onOpenFamilyThread: (thread: Thread) => void;
+  onOpenFamilyThread?: (thread: Thread) => void;
   onUnlinkFamilyThread?: (childThreadId: string) => void;
-  onFamilyPreviewChange: (familyId: string, previewed: boolean) => void;
-  favorite: boolean;
-  chatSeals?: Record<string, string>;
-  editing: boolean;
-  editText: string;
-  editRef?: React.Ref<HTMLInputElement>;
-  onEditChange: (v: string) => void;
-  onEditCommit: () => void;
-  onEditCancel: () => void;
-  onRowClick: (e: React.MouseEvent) => void;
-  onRowDoubleClick: () => void;
-  /** clic droit — le parent ancre le menu sur e.currentTarget */
-  onRowContextMenu: (e: React.MouseEvent) => void;
-  onToggleFavorite: () => void;
-  onOpenMenu: () => void;
+  onFamilyPreviewChange?: (familyId: string, previewed: boolean) => void;
+  /** chats rangés dessous : leur nombre et la bascule */
+  nested?: { count: number; open: boolean; onToggle: () => void };
+  favorite?: boolean;
+  onToggleFavorite?: () => void;
+  editing?: { text: string; ref: Ref<HTMLInputElement>; onChange: (text: string) => void; onCommit: () => void; onCancel: () => void };
+  drag?: RowDrag;
+  onClick: (event: MouseEvent) => void;
+  onRename?: () => void;
   menuOpen: boolean;
   onMenuOpenChange: (open: boolean) => void;
   menuItems: LazyDropdownMenuItem[];
-  /** Fils rangés sous cette conversation : nombre, et bascule afficher /
-   *  masquer (coordinateur et fils, 2026-11-09). */
-  nestedThreads?: { count: number; open: boolean; onToggle: () => void };
-}) {
-  const running = p.thread.status === "running";
-  // Le marqueur de branche remplace l'ancien préfixe « ⑂ » du titre : le
-  // chiffre n'apparaît qu'à partir de la deuxième coupe, sinon l'icône suffit.
-  const forkLabel = p.fork
-    ? p.fork.depth > 1
-      ? t("sidebar.forkedDepth", { title: p.fork.parentTitle, depth: p.fork.depth })
-      : t("sidebar.forkedFrom", { title: p.fork.parentTitle })
-    : null;
-  const status = presentStatus({ kind: running ? "running" : p.thread.status === "done" ? "done" : "idle" });
-  const a11ySuffix = [
-    p.unread ? t("sidebar.unread") : null,
+};
+
+function forkText(fork: { depth: number; parentTitle: string }): string {
+  return fork.depth > 1
+    ? t("sidebar.forkedDepth", { title: fork.parentTitle, depth: fork.depth })
+    : t("sidebar.forkedFrom", { title: fork.parentTitle });
+}
+
+/** Ce que la ligne dit au survol et à la voix, au-delà du titre. */
+function details(p: ThreadRowProps): string[] {
+  return [
+    p.state ?? (p.signal ? signalLabel(p.signal) : null),
+    p.fork ? forkText(p.fork) : null,
     p.heartbeat ? t("automations.heartbeat-active") : null,
-    forkLabel,
-    p.linkedConversationCount
-      ? t("linkedConversation.relatedCount", { count: p.linkedConversationCount })
-      : null,
-    running ? status.label : null,
-  ].filter(Boolean);
+    p.linkedCount ? t("linkedConversation.relatedCount", { count: p.linkedCount }) : null,
+  ].filter((text): text is string => !!text);
+}
+
+export function ThreadRow(p: ThreadRowProps) {
+  const { thread, kind, signal, fork, family, nested, editing, drag } = p;
+  const title = threadTitle(thread);
+  const more = details(p);
+  const tip = [
+    rawThreadTitle(thread),
+    [p.project, providerName(thread.provider), agoText(thread.updatedAt)].filter(Boolean).join(" · "),
+    ...(p.note ? [p.note, ...more.slice(1)] : more),
+  ].join("\n");
 
   return (
-    <SidebarMenuItem
-      className={cx(
-        "pnav-row",
-        p.active && "active",
-        p.menuOpen && "menu-open",
-        p.family && "has-family",
-        p.selected && "multi-sel",
-        p.familyPreviewed && "family-preview",
-        p.kind === "pinned" && "pinned",
-      )}
-      data-family-id={p.family?.id}
+    <li
+      className="side-item side-thread"
+      data-kind={kind}
+      data-active={p.active || undefined}
+      data-selected={p.selected || undefined}
+      data-menu={p.menuOpen || undefined}
+      data-related={p.familyPreviewed || undefined}
+      data-over={drag?.over || undefined}
+      data-family-id={family?.id}
     >
-      {p.editing ? (
+      {editing ? (
         <Input
-          ref={p.editRef}
-          className="rename"
+          ref={editing.ref}
+          className="side-rename"
           aria-label={t("sidebar.rename")}
-          value={p.editText}
-          onChange={(e) => p.onEditChange(e.target.value)}
-          onBlur={p.onEditCommit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") p.onEditCommit();
-            if (e.key === "Escape") p.onEditCancel();
+          value={editing.text}
+          onChange={(event) => editing.onChange(event.target.value)}
+          onBlur={editing.onCommit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") editing.onCommit();
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            editing.onCancel();
           }}
-          onClick={(e) => e.stopPropagation()}
         />
       ) : (
-        <SidebarMenuButton
-          type="button"
-          size="default"
-          isActive={p.active}
-          className="pnav-row-main"
+        <RowButton
+          className="side-row side-chat"
           aria-current={p.active ? "true" : undefined}
-          aria-label={a11ySuffix.length ? `${p.title} · ${a11ySuffix.join(" · ")}` : undefined}
-          title={p.rawTitle}
-          onClick={p.onRowClick}
-          onDoubleClick={p.onRowDoubleClick}
-          onContextMenu={p.onRowContextMenu}
+          aria-label={more.length ? `${title} · ${more.join(" · ")}` : undefined}
+          title={tip}
+          draggable={drag ? true : undefined}
+          onDragStart={drag?.onDragStart}
+          onDragOver={drag?.onDragOver}
+          onDragLeave={drag?.onDragLeave}
+          onDrop={drag?.onDrop}
+          onDragEnd={drag?.onDragEnd}
+          onClick={p.onClick}
+          onDoubleClick={p.onRename}
+          onContextMenu={(event) => { event.preventDefault(); p.onMenuOpenChange(true); }}
         >
-          <span className="pnav-row-copy">
-            <span className="pnav-title-row">
-              {/* Le sceau reste au rail ; la rangée garde l'icône du fournisseur (SHELL-10),
-                  devant le titre — le nom du fournisseur n'est pas répété. */}
-              <span className="prov-ico" aria-hidden="true" title={providerName(p.thread.provider)}>
-                <ProviderIcon provider={p.thread.provider} size={12} />
-              </span>
-              <span className="title">
-                {p.unread && <span className="unread-dot" />}
-                {p.title}
-              </span>
+          {p.seal && (
+            <span className="side-ico" aria-hidden="true">
+              <ChatSeal seal={p.seal} />
+              <span className="side-corner"><RailSignalMark signal={signal} /></span>
             </span>
-            <span className="pnav-meta">
-              <span className="pnav-meta-item">
-                {running ? (
-                  <Spinner className="arc" size={10} label={status.label} />
-                ) : (
-                  <span className="row-time" aria-label={agoText(p.thread.updatedAt)}>
-                    {ageText(p.thread.updatedAt)}
-                  </span>
-                )}
+          )}
+          <span className="side-label">{title}</span>
+          <span className="side-end" aria-hidden={signal ? true : undefined}>
+            {fork && (
+              <span className="side-mark" aria-hidden="true">
+                <ForkBranchIcon size={12} />
+                {fork.depth > 1 && fork.depth}
               </span>
-              {p.fork ? (
-                <span className="pnav-meta-item pnav-fork" title={forkLabel ?? undefined} aria-hidden="true">
-                  <ForkBranchIcon size={12} />
-                  {p.fork.depth > 1 ? (
-                    <span className="pnav-fork-depth">{p.fork.depth}</span>
-                  ) : null}
-                </span>
-              ) : null}
-              {p.family ? (
-                <span className="pnav-meta-item pnav-meta-family" aria-hidden="true">
-                  <SessionBridgeIcon size={12} />
-                  <span className="pnav-meta-count">{p.family.size}</span>
-                </span>
-              ) : null}
-              {p.nestedThreads ? (
-                <span className="pnav-meta-item pnav-meta-children">
-                  {t("sidebar.children-count", { count: p.nestedThreads.count, plural: p.nestedThreads.count > 1 ? "s" : "" })}
-                </span>
-              ) : null}
-              {p.heartbeat && (
-                <span className="pnav-meta-item" aria-hidden="true">
-                  <Clock3Icon className="pnav-heartbeat" />
-                </span>
-              )}
-            </span>
+            )}
+            {p.heartbeat && <span className="side-mark" aria-hidden="true"><Clock3Icon size={12} /></span>}
+            {signal
+              ? <RailSignalMark signal={signal} />
+              : <time dateTime={thread.updatedAt} aria-label={agoText(thread.updatedAt)}>{ageText(thread.updatedAt)}</time>}
           </span>
-        </SidebarMenuButton>
+        </RowButton>
       )}
-      {p.nestedThreads ? (
+      {nested && (
         <IconButton
           size="s"
-          className="pnav-children-toggle"
-          label={t(p.nestedThreads.open ? "sidebar.children-hide" : "sidebar.children-show", { title: p.title })}
-          aria-expanded={p.nestedThreads.open}
-          data-open={p.nestedThreads.open ? "" : undefined}
-          onClick={p.nestedThreads.onToggle}
+          className="side-twist"
+          label={t(nested.open ? "sidebar.children-hide" : "sidebar.children-show", { title })}
+          aria-expanded={nested.open}
+          onClick={nested.onToggle}
         >
           <ChevronRightIcon size={12} />
         </IconButton>
-      ) : null}
-      <span className={cx("pnav-row-end", p.family && "has-family")}>
-        {p.family ? (
-          <ConversationFamilyMarker
-            family={p.family}
-            currentThreadId={p.thread.id}
-            onOpenThread={p.onOpenFamilyThread}
-            onUnlinkThread={p.onUnlinkFamilyThread}
-            onPreviewChange={p.onFamilyPreviewChange}
-          />
-        ) : null}
-          <IconButton
-            size="s"
-            label={p.favorite ? t("action.remove-favorite") : t("action.add-favorite")}
-            title={p.favorite ? t("action.remove-favorite") : t("action.add-favorite")}
-            aria-pressed={p.favorite}
-            className={cx("pnav-act pnav-favorite", p.favorite && "on")}
-            onClick={p.onToggleFavorite}
-          >
-            <PinIcon size={12} fill={p.favorite ? "currentColor" : "none"} aria-hidden="true" />
-          </IconButton>
-        <span className="row-actions">
+      )}
+      {!editing && (
+        <span className="side-acts">
+          {family && p.onOpenFamilyThread && p.onFamilyPreviewChange && (
+            <ConversationFamilyMarker
+              family={family}
+              currentThreadId={thread.id}
+              onOpenThread={p.onOpenFamilyThread}
+              onUnlinkThread={p.onUnlinkFamilyThread}
+              onPreviewChange={p.onFamilyPreviewChange}
+            />
+          )}
+          {p.onToggleFavorite && (
+            <IconButton
+              size="s"
+              className="side-act"
+              label={t(p.favorite ? "action.unpin-tab" : "action.pin")}
+              title={t(p.favorite ? "action.unpin-tab" : "action.pin")}
+              aria-pressed={p.favorite}
+              onClick={p.onToggleFavorite}
+            >
+              <PinIcon size={14} fill={p.favorite ? "currentColor" : "none"} aria-hidden="true" />
+            </IconButton>
+          )}
           <LazyDropdownMenu
             open={p.menuOpen}
             onOpenChange={p.onMenuOpenChange}
             label={t("thread.more-actions")}
             align="end"
-            className="pnav-thread-menu"
+            className="side-menu"
             trigger={
-              <IconButton
-                size="s"
-                label={t("thread.more-actions")}
-                className="pnav-act"
-                aria-haspopup="menu"
-                onClick={p.onOpenMenu}
-              >
-                <MoreGlyph />
+              <IconButton size="s" className="side-act" label={t("thread.more-actions")} aria-haspopup="menu">
+                <EllipsisIcon size={14} />
               </IconButton>
             }
             items={p.menuItems}
           />
         </span>
-      </span>
-    </SidebarMenuItem>
+      )}
+    </li>
   );
 }

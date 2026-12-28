@@ -1,0 +1,36 @@
+/* La relation reste un signal discret : le survol révèle la famille entière,
+   le clic ouvre la structure. Aucun numéro ni couleur ne sert d'identifiant. */
+.pnav-family-marker.ui-btn { min-width: 20px; width: 20px; height: 20px;
+  padding: 0; flex: none; border-color: transparent; border-radius: var(--r-s);
+  background: transparent; color: var(--text-muted); }
+.pnav-family-marker svg { width: 14px; height: 14px; }
+.pnav-family-marker.ui-btn:hover,
+.pnav-family-marker.ui-btn:focus-visible {
+  background: var(--surface-inset); color: var(--text-secondary); }
+.pnav-family-marker .ui-btn-label { gap: 0; }
+
+.pnav-family-popover { width: min(310px, calc(100vw - 24px)); padding: 12px; }
+.pnav-family-popover [data-slot="popover-header"] { gap: 2px; padding: 1px 2px 8px; }
+.pnav-family-tree { display: flex; flex-direction: column; gap: 2px; }
+.pnav-family-row { display: grid; grid-template-columns: minmax(0, 1fr) 26px;
+  align-items: center; min-width: 0; border-radius: var(--r-s); }
+.pnav-family-row.current { background: var(--surface-inset); }
+.pnav-family-open.ui-btn { width: 100%; min-width: 0; height: 38px;
+  justify-content: flex-start; padding: 4px 4px 4px
+  calc(6px + var(--pnav-family-depth, 0) * 13px); border-color: transparent;
+  background: transparent; color: var(--text-secondary); }
+.pnav-family-open.ui-btn:hover { background: var(--bg-ctl); color: var(--text-primary); }
+.pnav-family-open .ui-btn-label { width: 100%; min-width: 0; display: grid;
+  grid-template-columns: 18px minmax(0, 1fr); align-items: center; gap: 8px; text-align: left; }
+.pnav-family-provider { width: 18px; height: 18px; display: inline-flex;
+  align-items: center; justify-content: center; color: var(--text-muted); }
+.pnav-family-provider .prov-ico, .pnav-family-provider svg { width: 14px; height: 14px; }
+.pnav-family-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pnav-family-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pnav-family-copy > span:first-child { color: inherit; font-size: var(--fs-m); line-height: 1.25; }
+.pnav-family-copy > span:last-child { color: var(--text-muted); font-size: var(--fs-s); line-height: 1.2; }
+.pnav-family-unlink { color: var(--text-muted); opacity: 0; pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+.pnav-family-row:hover .pnav-family-unlink,
+.pnav-family-row:focus-within .pnav-family-unlink { opacity: 1; pointer-events: auto; }
+.pnav-family-unlink:hover { color: var(--text-primary); }

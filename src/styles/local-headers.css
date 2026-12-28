@@ -85,7 +85,7 @@
   padding-left: max(calc(var(--tb-chat-left, 0px) + 8px), var(--tb-lights)); padding-right: 8px; }
 /* plein écran macOS ou fenêtre native hors macOS : plus de feux natifs, plus de réserve (audit GAP-22) */
 :root[data-fullscreen] .topbar,
-:root[data-no-traffic-lights] .topbar { --tb-lights: 12px; }
+:root[data-no-traffic-lights] .topbar { --tb-lead: 14px; }
 .topbar-start .project-chat-tabs { overflow: hidden; font-size: var(--fs-m); height: 100%; }
 .topbar-chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-m); }
 .topbar-chat-actions { flex: none; display: flex; align-items: center; }

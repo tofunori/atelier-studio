@@ -42,7 +42,7 @@ async function mountOnThread() {
   const sock = FakeWS.last();
   await act(async () => { sock.open(); await vi.advanceTimersByTimeAsync(16); await flushMicrotasks(10); });
   await act(async () => { sock.push({ type: "threads", threads: [THREAD_A] }); await flushMicrotasks(4); });
-  const sidebar = document.querySelector(".sidebar") as HTMLElement;
+  const sidebar = document.querySelector(".side-col") as HTMLElement;
   await act(async () => { within(sidebar).getAllByText("Fil A — albédo")[0].click(); await flushMicrotasks(4); });
   return sock;
 }

@@ -16,6 +16,9 @@ const tokens = stripComments(readFileSync(join(root, "styles", "tokens.css"), "u
 const primitives = stripComments(readFileSync(join(root, "styles", "primitives.css"), "utf8"));
 /** Ce que l'on a ouvert : fichiers, conversations, articles, terminaux. */
 const documentTabs = stripComments(readFileSync(join(root, "styles", "document-tabs.css"), "utf8"));
+/** La colonne de gauche, et la coque qui la place. */
+const sideColumn = stripComments(readFileSync(join(root, "components", "sidebar", "sideColumn.css"), "utf8"));
+const shellSheet = stripComments(readFileSync(join(root, "components", "shell", "WorkspaceShell.css"), "utf8"));
 const shadcn = stripComments(readFileSync(join(root, "styles", "shadcn.css"), "utf8"));
 const shadcnButton = readFileSync(join(root, "components", "shadcn", "button.tsx"), "utf8");
 const shadcnDialog = readFileSync(join(root, "components", "shadcn", "dialog.tsx"), "utf8");
@@ -412,7 +415,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   it("la couche shadcn ne contient que des primitives de registre", () => {
     expect(readdirSync(shadcnDir)).not.toContain("dialog-surface.tsx");
     expect(readdirSync(shadcnDir)).not.toContain("dropdown-menu-surface.tsx");
-    for (const primitive of ["field.tsx", "radio-group.tsx", "sidebar.tsx"]) {
+    for (const primitive of ["field.tsx", "radio-group.tsx"]) {
       expect(readdirSync(shadcnDir)).toContain(primitive);
     }
   });
@@ -425,7 +428,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
       "dropdown-menu.tsx", "empty.tsx", "field.tsx", "input-group.tsx",
       "input.tsx", "kbd.tsx",
       "message.tsx", "popover.tsx", "progress.tsx", "radio-group.tsx",
-      "scroll-area.tsx", "select.tsx", "separator.tsx", "sheet.tsx", "sidebar.tsx",
+      "scroll-area.tsx", "select.tsx", "separator.tsx", "sheet.tsx",
       "skeleton.tsx", "slider.tsx", "sonner.tsx", "spinner.tsx",
       "switch.tsx", "table.tsx", "tabs.tsx", "textarea.tsx", "toggle-group.tsx",
       "toggle.tsx", "tooltip.tsx",
@@ -621,13 +624,10 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   });
 
   // §7 : « Densité : compact 3 / comfortable 6 / spacious 10 px sur --pad-y ».
-  // Le token n'avait que trois consommateurs (.sidebar li, un `.sidebar button`
-  // trop large, .set-row) : le réglage était quasi placebo. Il pilote désormais
-  // toutes les familles de rangées denses.
+  // Il pilote toutes les familles de rangées denses ; la colonne de gauche, dont
+  // les signes tiennent sur un axe, suit par la hauteur de ses rangées.
   it("le réglage Densité pilote les vraies listes denses (--pad-y)", () => {
     for (const [name, rule] of [
-      [".sidebar li", /\.sidebar li\s*\{[^}]*padding:[^;]*var\(--pad-y/],
-      [".sidebar button (reset ciblé)", /\.sidebar button:not\(\[class\*="ui-"\]\)[^{]*\{[^}]*padding:\s*var\(--pad-y/],
       [".exp-row", /\.exp-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".set-nav-item", /\.set-nav-item\s*\{[^}]*padding:[^;]*var\(--pad-y/],
       [".git-file-row", /\.git-file-row\s*\{[^}]*padding:[^;]*var\(--pad-y/],
@@ -637,8 +637,9 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     ] as const) {
       expect(appSheets, `${name} ne consomme pas --pad-y`).toMatch(rule);
     }
-    // le sélecteur trop large (0,1,1) écrasait .pnav-row-main et les ui/ : parti
-    expect(appCss).not.toMatch(/\.sidebar button\s*\{\s*padding:/);
+    for (const density of ["compact", "spacious"]) {
+      expect(sideColumn, density).toMatch(new RegExp(`:root\\[data-density="${density}"\\] \\.side-col \\{ --side-row: \\d+px; --side-project: \\d+px; \\}`));
+    }
     // garde-fou de cible : la densité compacte ne fait pas passer une rangée de
     // navigation sous --control-height
     expect(appCss).toMatch(/\.set-nav-item\s*\{[^}]*min-height:\s*var\(--control-height\)/);
@@ -804,10 +805,6 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   });
 
   it("les tabs Atelier restent compacts et neutres, sans accent de marque", () => {
-    // la rangée active porte le repère COMMUN des listes (A13) — jamais une
-    // seconde marque propre au navigateur (audit SHELL-02)
-    expect(appCss).not.toMatch(/(^|\n)\.pnav-row\.active::before/);
-    expect(appCss).not.toMatch(/\.sidebar li(\.pnav-row)?\.active::before/);
     expect(documentTabs).toMatch(/\.document-tab-shell\s*\{[^}]*height:\s*var\(--control-height\)/);
     // sélection = fond seul (A5/A13) : plus de soulignement en second signal,
     // et le survol d'un onglet inactif reste plus léger que l'actif
@@ -834,7 +831,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   });
 
   it("les surfaces interactives partagent les durées Quiet Instrument", () => {
-    expect(appCss).toMatch(/\.exp-row, \.pnav-row, \.set-nav-item,[\s\S]*?background-color var\(--motion-fast\) var\(--ease-out\)/);
+    expect(appCss).toMatch(/\.exp-row, \.set-nav-item,[\s\S]*?background-color var\(--motion-fast\) var\(--ease-out\)/);
     expect(appCss).toMatch(/box-shadow var\(--motion-standard\) var\(--ease-out\)/);
     // la croix d'onglet : cachée au repos, révélée au survol / focus / actif,
     // dans les durées communes ; fermer n'est pas détruire (jamais rouge)
@@ -860,12 +857,12 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     // le sol des gouttières doit rester un ton propre, jamais --bg réutilisé :
     // sans écart de luminance, les cartes ne décollent plus (option 3)
     expect(tokens).toContain("--surface-canvas: var(--canvas)");
-    expect(appCss).toMatch(/\.sidebar\s*\{[\s\S]*?background:\s*var\(--surface-panel\)/);
-    // la colonne d'icônes rejoint le sol en sombre (Graphite, 2026-11-15) et
-    // reste une carte en clair : --surface-rail, repli sur --surface-panel
-    expect(appCss).toMatch(/\.rail\s*\{[^}]*background:\s*var\(--surface-rail, var\(--surface-panel\)\)/);
+    // la colonne de gauche n'est pas une carte : elle est posée sur le sol,
+    // ouverte comme repliée ; déployée au survol, elle devient une feuille
+    expect(shellSheet).toMatch(/\.side-slot\s*\{[^}]*--side-ground:\s*var\(--surface-canvas\)/);
+    expect(sideColumn).not.toMatch(/\.side-col\s*\{[^}]*(background|border|box-shadow):/);
     expect(appCss).toMatch(/\.topbar\s*\{[\s\S]*?background:\s*var\(--surface-header\)/);
-    for (const selector of ["side-fixed", "explorer", "set-nav", "pnav-header"]) {
+    for (const selector of ["explorer", "set-nav"]) {
       expect(appCss, `${selector} doit utiliser --surface-panel`).toMatch(
         new RegExp(`\\.${selector}\\s*\\{[\\s\\S]*?background:\\s*var\\(--surface-panel\\)`),
       );
@@ -896,7 +893,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     }
     // …et redevenir visible à la prise en main, sinon la poignée est morte
     expect(appCss).toMatch(/\.handle:hover::after[\s\S]{0,200}opacity:\s*1/);
-    expect(appCss).toMatch(/\.app-row\.dragging \.side-handle::after\s*\{\s*opacity:\s*1/);
+    expect(shellSheet).toMatch(/\.side-handle:active::after\s*\{\s*opacity:\s*1/);
   });
 
   it("le sol des gouttières est réellement peint, et dérivé du thème actif", () => {
@@ -1002,7 +999,7 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
   // (aucune pour l'instant).
   it("menus : fond + ombre, jamais de bordure", () => {
     const names = [
-      "proj-menu", "mp-menu", "model-provider-list", "model-list",
+      "mp-menu", "model-provider-list", "model-list",
       "ctx-pop", "suggest", "pin-menu",
     ];
     const rules = [...appCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
@@ -1011,8 +1008,8 @@ describe("contrat Quiet Instrument (sources CSS)", () => {
     }));
     for (const name of names) {
       // le nom doit apparaître comme un TOKEN de classe complet, et comme la
-      // CIBLE (dernier maillon) d'un des sélecteurs de la liste — `.proj-menu`
-      // mais pas `.proj-menu-head`, `.model-provider-list` ne doit pas
+      // CIBLE (dernier maillon) d'un des sélecteurs de la liste — `.mp-menu`
+      // mais pas `.mp-menu-head`, `.model-provider-list` ne doit pas
       // capturer `.model-list`, et `.mp-menu input[type="checkbox"]` (widget
       // interne, pas la surface) ne doit pas capturer `.mp-menu`.
       const token = new RegExp(`\\.${name}(?![\\w-])`);
@@ -1302,7 +1299,7 @@ describe("contrat lot 2 (socle)", () => {
     const disabledText = [...all.matchAll(/(^|[^-\w])color:\s*var\(--text-disabled\)/g)].length;
     expect(disabledText).toBeLessThanOrEqual(47);
     for (const sel of [
-      ".row-time", ".sidebar li.thread-recency-label", ".sidebar button.pnav-more", ".pnav-row .prov-ico",
+      ".side-end", ".side-sec", ".side-note",
       ".cmdk-footer", ".resume-date", ".tool-duration", ".timeline-stamp", ".msg-actions", ".msg-actions .ui-iconbtn",
       ".agent-row-type", ".changed-files-dir", ".file-path-dir", ".side-view-meta", ".kb-meta", ".ur-reset", ".ur-note",
       ".pasted-thumb figcaption", ".calculs-run-hint", ".evidence-group-loc",
@@ -1421,11 +1418,14 @@ describe("contrat lot 2 (socle)", () => {
     const marker = [...appCss.matchAll(/:is\(([^{]*)\)::before\s*\{([^}]*)\}/g)]
       .find((m) => /--selection-marker-h/.test(m[2]));
     expect(marker, "règle de repère commune").toBeTruthy();
-    for (const sel of [".sidebar li.active", ".rail-view.on", ".rail-proj.on", ".set-nav-item.on",
+    for (const sel of [".set-nav-item.on",
       '.biblio-row[aria-selected="true"]', ".git-file.selected", '.narval-run[data-state="selected"]', '.exp-row[data-open="true"]']) {
       expect(marker![1], sel).toContain(sel);
     }
     expect(marker![2]).toMatch(/background:\s*var\(--selection-line\)/);
+    // la colonne de gauche dit l'actif par son fond seul (Thierry, 2026-12-28)
+    expect(sideColumn).not.toMatch(/--selection-|::before/);
+    expect(sideColumn.match(/[^}]*\{[^}]*--accent[^}]*\}/g)?.map((rule) => rule.trim().split(" {")[0])).toEqual([".side-signal .arc"]);
     // le repère dit où l'on EST ; le curseur de la palette, qui bouge à chaque
     // flèche, se lit à son fond seul
     expect(marker![1]).not.toContain(".cmdk-item");

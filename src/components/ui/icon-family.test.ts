@@ -12,8 +12,7 @@ const components = join(__dirname, "..");
  *  Ajouter une ligne ici demande une raison du même ordre. */
 const DRAWN: Record<string, number> = {
   "icons.tsx": 7, // signes des six agents et pont entre sessions
-  "RailActivity.tsx": 1, // anneau de progression
-  "RailSignalMark.tsx": 1, // signal du rail (repère, pas une icône)
+  "RailSignalMark.tsx": 1, // signal d'un chat (repère, pas une icône)
   "ChatBench.tsx": 2, // vignettes d'exemple du banc (data URL)
   "chat/ChatTimeline.tsx": 1, // repère de la marge
   "chat/ComposerControls.tsx": 1, // anneau de contexte
@@ -26,6 +25,7 @@ const DRAWN: Record<string, number> = {
   "shadcn/checkbox.tsx": 1, // marque de la case
   "sidebar/ChatSeal.tsx": 1, // sceau de conversation
   "sidebar/ConversationFamilyMarker.tsx": 1, // marqueur de famille
+  "sidebar/SideFoot.tsx": 1, // anneau du quota
   "notebook/NotebookFigure.tsx": 1, // marques d'annotation tracées sur la figure
   "ui/Spinner.tsx": 1, // spinner
 };

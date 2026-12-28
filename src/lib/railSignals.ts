@@ -1,5 +1,6 @@
-// Signaux du rail (2026-10-21, piste B « Signaux + À traiter »). Le coin
-// d'une puce ne porte plus que l'état de ses fils, avec quatre mots :
+// Signaux de la colonne de gauche (2026-10-21, piste B « Signaux + À
+// traiter »). Un chat, ou le projet replié qui le contient, dit son état avec
+// quatre mots :
 //   wait   — un fil attend ta réponse (autorisation, question, spécialiste
 //            en pause faute d'échanges) ;
 //   fail   — un tour s'est terminé en échec et tu ne l'as pas vu ;
@@ -14,19 +15,8 @@ import { failureText, isTurnEnd } from "./chat/turnEnd";
 import type { ThreadEvents } from "./threadEventStore";
 
 import { t } from "./i18n";
-import { signalLabel, type RailSignal } from "./railSignalLabel";
+import type { RailSignal } from "./railSignalLabel";
 import { requestSubject, requestTitle } from "./requestText";
-
-export { signalLabel, type RailSignal };
-
-/** Priorité d'une puce qui agrège plusieurs fils : ce qui t'attend d'abord. */
-const RANK: Record<RailSignal, number> = { wait: 4, fail: 3, run: 2, unread: 1 };
-
-export function strongest(signals: Iterable<RailSignal | null | undefined>): RailSignal | null {
-  let best: RailSignal | null = null;
-  for (const signal of signals) if (signal && (!best || RANK[signal] > RANK[best])) best = signal;
-  return best;
-}
 
 export type PendingRequest = { reason: "permission" | "question" | "paused"; label: string; at: number | null };
 export type ThreadAttention = { pending: PendingRequest | null; failed: boolean };
@@ -69,7 +59,7 @@ export function scanThreadEvents(events: readonly AgentEvent[] | undefined): Thr
   return ended ?? QUIET;
 }
 
-/** Libellé d'une demande, pour l'infobulle d'un projet et la boîte. */
+/** Libellé d'une demande, pour l'infobulle d'un chat et la boîte. */
 export function pendingTitle(pending: PendingRequest): string {
   if (pending.reason === "permission") return t("signal.permission", { what: pending.label });
   if (pending.reason === "paused") return t("signal.paused", { who: pending.label });
@@ -139,13 +129,12 @@ export function threadSignal(
   return null;
 }
 
-
-/** Ce que montre le rail, agrégé depuis les fils (cf. Rail, RailSignals). */
+/** Ce que montre la colonne : le signal de chaque chat, et ce qu'il demande
+ * quand il attend quelque chose. Le signal d'un projet replié est le plus fort
+ * de ses chats ; la colonne le calcule, elle seule sait lesquels elle montre. */
 export type RailSignalSummary = {
-  projects: Record<string, RailSignal>;
   threads: Record<string, RailSignal>;
-  notes: Record<string, string[]>;
-  discussions: number;
+  notes: Record<string, string>;
 };
 
 export function summarizeRail(
@@ -153,26 +142,15 @@ export function summarizeRail(
   attention: AttentionMap,
   unread: ReadonlySet<string>,
   activeId: string | null,
-  isDiscussion: (root: string | null | undefined) => boolean,
 ): RailSignalSummary {
-  const byProject: Record<string, RailSignal[]> = {};
   const threads: Record<string, RailSignal> = {};
-  const notes: Record<string, string[]> = {};
-  let discussions = 0;
+  const notes: Record<string, string> = {};
   for (const th of allThreads) {
     const signal = threadSignal(th, attention[th.id], unread, activeId);
     if (!signal) continue;
     threads[th.id] = signal;
-    if (isDiscussion(th.projectRoot)) {
-      if (signal !== "run") discussions += 1;
-      continue;
-    }
-    (byProject[th.projectRoot] ??= []).push(signal);
     const pending = attention[th.id]?.pending;
-    const what = pending ? pendingTitle(pending) : signalLabel(signal);
-    (notes[th.projectRoot] ??= []).push(t("signal.note", { what, title: th.title?.trim() || t("tabs.untitled") }));
+    if (pending) notes[th.id] = pendingTitle(pending);
   }
-  const projects: Record<string, RailSignal> = {};
-  for (const [root, list] of Object.entries(byProject)) projects[root] = strongest(list)!;
-  return { projects, threads, notes, discussions };
+  return { threads, notes };
 }

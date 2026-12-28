@@ -38,11 +38,13 @@ test.describe("golden — Research Home (#homebench)", () => {
     shoot(page, { name: "home-empty-800-dark", hash: "#homebench-empty-project", width: 800, height: 600 }));
 });
 
-test.describe("golden — panneau Projets (#navbench)", () => {
+test.describe("golden — colonne de gauche (#navbench)", () => {
   test("navigator rich 1512 dark", async ({ page }) =>
     shoot(page, { name: "nav-rich-1512-dark", hash: "#navbench", width: 1512, height: 883 }));
   test("navigator sans projet 800", async ({ page }) =>
     shoot(page, { name: "nav-unscoped-800-dark", hash: "#navbench-unscoped", width: 800, height: 600 }));
+  test("colonne repliée 800 light", async ({ page }) =>
+    shoot(page, { name: "nav-rail-800-light", hash: "#navbench-rich-rail-light", width: 800, height: 600, theme: "light" }));
 });
 
 test.describe("golden — chat et composer (#chatbench)", () => {

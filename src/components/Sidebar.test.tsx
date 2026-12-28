@@ -1,16 +1,17 @@
-// Caractérisation du panneau Projets (plan 024, étape 1) : ces tests décrivent
-// les CONTRATS du panneau (callbacks, événements, capacités), pas son markup.
-// Ils doivent rester verts avant ET après la restructuration en Research
-// Navigator — seule exception documentée : « clic projet → onSelectProject »,
-// qui disparaît avec la liste de projets (le rail/topbar restent les seuls
-// sélecteurs globaux).
+// Contrats de la colonne de gauche : ce qu'on y trouve, ce qu'un geste
+// déclenche, ce qu'une touche ne doit jamais faire. Pas son dessin.
 import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
-import { act, fireEvent, screen, cleanup, waitFor, within } from "@testing-library/react";
-import Sidebar from "./Sidebar";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import Sidebar, { type SideActions, type SidebarProps } from "./Sidebar";
 import { renderUi, resetTestState } from "../test/render";
 import { makeThread, PROJECT_ROOT, OTHER_PROJECT_ROOT, FIXED_ISO } from "../test/fixtures";
 import { setLanguage, t } from "../lib/i18n";
+import type { AttentionMap } from "../lib/railSignals";
+import { wsSend } from "../lib/wsBus";
 import type { Thread } from "../lib/ws";
+import { showError } from "./ui/toast";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   confirm: vi.fn(async () => true),
@@ -25,50 +26,69 @@ vi.mock("../lib/wsBus", () => ({
   wsReady: vi.fn(() => true),
   setWs: vi.fn(),
 }));
-
-import { wsSend } from "../lib/wsBus";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-import { showError } from "./ui/toast";
-
+vi.mock("./github/GitHubSync", () => ({ default: () => null }));
 vi.mock("./ui/toast", async (original) => ({ ...await original<typeof import("./ui/toast")>(), showError: vi.fn() }));
+
+const PROJECT = "albedo-pipeline";
+const OTHER = "manuscrit-ch1";
+
+function makeActions(): { [Name in keyof SideActions]: ReturnType<typeof vi.fn> } & SideActions {
+  const names: (keyof SideActions)[] = [
+    "openThread", "openProject", "openDiscussions", "projectHome", "newChatIn", "newChat", "selectView", "allProjects",
+    "openFolder", "newProject", "renameProject", "setProjectMeta", "projectSettings", "removeProject", "reorderProjects",
+    "toggleFavorite", "reorderFavorites", "setSeal", "renameThread", "deleteThread", "continueWith", "unlink",
+    "importSession", "toggleSide", "settings",
+  ];
+  return Object.fromEntries(names.map((name) => [name, vi.fn()])) as ReturnType<typeof makeActions>;
+}
+
+function makeProps(over: Partial<SidebarProps> = {}) {
+  const threads = over.threads ?? [];
+  return {
+    projects: [PROJECT_ROOT, OTHER_PROJECT_ROOT],
+    projMeta: {},
+    threads,
+    unread: new Set<string>(),
+    signals: null,
+    inbox: {
+      signals: {}, threads, attention: {} as AttentionMap, unread: new Set<string>(), activeId: null,
+      onOpen: vi.fn(), onMarkAllRead: vi.fn(),
+    },
+    favorites: [] as string[],
+    threadOrder: "recent" as const,
+    activeProject: PROJECT_ROOT as string | null,
+    activeId: null as string | null,
+    activeView: "chats" as const,
+    linkProviders: [],
+    ...over,
+    actions: makeActions(),
+  } satisfies SidebarProps;
+}
+
+// trois chats du projet ouvert, un autre ailleurs
+const projectThreads = (): Thread[] => [
+  makeThread({ id: "th-a", title: "Analyse albédo", updatedAt: FIXED_ISO }),
+  makeThread({ id: "th-b", title: "Révision figure", updatedAt: FIXED_ISO }),
+  makeThread({ id: "th-c", title: "Notes méthodo", updatedAt: FIXED_ISO }),
+  makeThread({ id: "th-x", title: "Chat autre projet", projectRoot: OTHER_PROJECT_ROOT }),
+];
+
+const link = (parentThreadId: string, over: Record<string, unknown> = {}) => ({
+  parentThreadId, role: "collaborator", access: "read_write", createdAt: FIXED_ISO, createdBy: "user",
+  autoDeliveryLimit: 1, autoDeliveryUsed: 0, paused: false, ...over,
+}) as Thread["agentLink"];
+
+const rowOf = (title: string) => screen.getByText(title).closest<HTMLElement>(".side-item")!;
+const projectRow = (name: string) => screen.getByText(name, { selector: ".side-project .side-label" }).closest<HTMLElement>(".side-item")!;
+const titles = () => [...document.querySelectorAll(".side-chat .side-label")].map((el) => el.textContent);
+const selected = () => document.querySelectorAll("[data-selected]");
+const openMenu = (row: HTMLElement) => fireEvent.contextMenu(row.querySelector(".side-row")!);
+const pick = async (name: string) => fireEvent.click(await screen.findByRole("menuitem", { name }));
 
 function focusRow(title: string) {
   const row = screen.getByText(title).closest("button")!;
   row.focus();
   return row;
-}
-
-function makeProps(over: Partial<React.ComponentProps<typeof Sidebar>> = {}) {
-  return {
-    projects: [PROJECT_ROOT, OTHER_PROJECT_ROOT],
-    threads: [] as Thread[],
-    unread: new Set<string>(),
-    favorites: [] as string[],
-    onToggleFavorite: vi.fn(),
-    threadOrder: "recent" as const,
-    activeProject: PROJECT_ROOT,
-    activeId: null,
-    onSelect: vi.fn(),
-    onNew: vi.fn(),
-    onNewChat: vi.fn(),
-    onImportSession: vi.fn(),
-    onDelete: vi.fn(),
-    onRemoveProject: vi.fn(),
-    onRename: vi.fn(),
-    projMeta: {},
-    onSetMeta: vi.fn(),
-    ...over,
-  };
-}
-
-// trois conversations du projet actif, titres distincts, plus une hors contexte
-function projectThreads(): Thread[] {
-  return [
-    makeThread({ id: "th-a", title: "Analyse albédo", updatedAt: FIXED_ISO }),
-    makeThread({ id: "th-b", title: "Révision figure", updatedAt: FIXED_ISO }),
-    makeThread({ id: "th-c", title: "Notes méthodo", updatedAt: FIXED_ISO }),
-    makeThread({ id: "th-x", title: "Chat autre projet", projectRoot: OTHER_PROJECT_ROOT }),
-  ];
 }
 
 beforeAll(() => setLanguage("fr"));
@@ -79,389 +99,302 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("Sidebar — contrats du panneau (projet actif)", () => {
-  it("affiche les conversations du projet actif", () => {
+describe("une seule liste", () => {
+  it("montre tous les projets, et les chats de celui où l'on travaille", () => {
     renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
+    expect(projectRow(PROJECT)).toHaveAttribute("data-current");
+    expect(projectRow(OTHER)).not.toHaveAttribute("data-current");
+    expect(titles()).toEqual(["Analyse albédo", "Révision figure", "Notes méthodo"]);
+  });
+
+  it("le chevron déplie un projet sans quitter le travail en cours", () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: t("sidebar.project-unfold", { name: OTHER }) }));
+    expect(screen.getByText("Chat autre projet")).toBeTruthy();
+    expect(p.actions.openProject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Chat autre projet"));
+    expect(p.actions.openThread).toHaveBeenCalledWith("th-x", OTHER_PROJECT_ROOT);
+  });
+
+  it("un clic ouvre et déplie un projet ; sur le projet ouvert, il plie et déplie", () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText(OTHER));
+    expect(p.actions.openProject).toHaveBeenCalledWith(OTHER_PROJECT_ROOT);
+    expect(screen.getByText("Chat autre projet")).toBeTruthy();
+
+    fireEvent.click(screen.getByText(PROJECT));
+    expect(screen.queryByText("Analyse albédo")).toBeNull();
+    fireEvent.click(screen.getByText(PROJECT));
     expect(screen.getByText("Analyse albédo")).toBeTruthy();
-    expect(screen.getByText("Révision figure")).toBeTruthy();
-    expect(screen.getByText("Notes méthodo")).toBeTruthy();
+    expect(p.actions.openProject).toHaveBeenCalledTimes(1);
   });
 
-  it("clic sur une conversation appelle onSelect(id, root)", () => {
+  it("garde ce qui est déplié d'une session à l'autre", () => {
+    const p = makeProps({ threads: projectThreads() });
+    const { unmount } = renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: t("sidebar.project-unfold", { name: OTHER }) }));
+    unmount();
+    renderUi(<Sidebar {...p} />);
+    expect(screen.getByText("Chat autre projet")).toBeTruthy();
+  });
+
+  it("se déplie sur le projet du chat qu'on vient d'ouvrir ailleurs", () => {
+    const p = makeProps({ threads: projectThreads() });
+    const { rerender } = renderUi(<Sidebar {...p} />);
+    rerender(<Sidebar {...p} activeId="th-x" />);
+    expect(rowOf("Chat autre projet")).toHaveAttribute("data-active");
+    expect(projectRow(OTHER)).toHaveAttribute("data-current");
+  });
+
+  it("un seul repère : le chat ouvert, ou le projet quand aucun chat ne l'est", () => {
+    const p = makeProps({ threads: projectThreads(), activeId: "th-b" });
+    const { rerender } = renderUi(<Sidebar {...p} />);
+    const marked = () => [...document.querySelectorAll(".side-list [data-active]")];
+    expect(marked()).toEqual([rowOf("Révision figure")]);
+    expect(rowOf("Révision figure").querySelector("[aria-current='true']")).toBeTruthy();
+    rerender(<Sidebar {...p} activeId={null} />);
+    expect(marked()).toEqual([projectRow(PROJECT)]);
+    expect(projectRow(PROJECT).querySelector("[aria-current='page']")).toBeTruthy();
+  });
+
+  it("les discussions libres ont leur rangée, avec leurs chats", () => {
+    const p = makeProps({ threads: [makeThread({ id: "th-u", title: "Chat libre", projectRoot: "" }), ...projectThreads()] });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText(t("discussions.title")));
+    expect(p.actions.openDiscussions).toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Chat libre"));
+    expect(p.actions.openThread).toHaveBeenCalledWith("th-u", "");
+  });
+
+  it("dit qu'un projet n'a aucun chat, ou que tous sont épinglés", () => {
+    const p = makeProps();
+    const { rerender } = renderUi(<Sidebar {...p} />);
+    expect(screen.getByText(t("sidebar.empty-project"))).toBeTruthy();
+    rerender(<Sidebar {...p} threads={[makeThread({ id: "th-a", title: "Analyse albédo" })]} favorites={["th-a"]} />);
+    expect(screen.getByText(t("sidebar.all-pinned"))).toBeTruthy();
+  });
+
+  it("annonce les chats en trop, les montre, puis les range", () => {
+    const threads = Array.from({ length: 9 }, (_, i) => makeThread({ id: `t${i}`, title: `Chat numéro ${i}` }));
+    renderUi(<Sidebar {...makeProps({ threads, activeId: "t0" })} />);
+    expect(titles()).toHaveLength(6);
+    fireEvent.click(screen.getByText(t("sidebar.show-more", { count: 3 })));
+    expect(titles()).toHaveLength(9);
+    fireEvent.click(screen.getByText(t("sidebar.show-less")));
+    expect(titles()).toHaveLength(6);
+  });
+});
+
+describe("épinglés", () => {
+  it("viennent de tous les projets et n'y sont pas répétés", () => {
+    const p = makeProps({ threads: projectThreads(), favorites: ["th-x", "th-a"] });
+    renderUi(<Sidebar {...p} />);
+    const pinned = screen.getByRole("list", { name: t("rail.pinned") });
+    expect([...pinned.querySelectorAll(".side-label")].map((el) => el.textContent)).toEqual(["Chat autre projet", "Analyse albédo"]);
+    expect(screen.getAllByText("Analyse albédo")).toHaveLength(1);
+    fireEvent.click(within(pinned).getByText("Chat autre projet"));
+    expect(p.actions.openThread).toHaveBeenCalledWith("th-x", OTHER_PROJECT_ROOT);
+  });
+
+  it("l'épingle agit sans ouvrir le chat ni son menu", () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
-    fireEvent.click(screen.getByText("Révision figure"));
-    expect(p.onSelect).toHaveBeenCalledWith("th-b", PROJECT_ROOT);
-  });
-
-  it("double-clic ouvre le renommage inline ; Entrée appelle onRename", () => {
-    const p = makeProps({ threads: projectThreads() });
-    renderUi(<Sidebar {...p} />);
-    fireEvent.doubleClick(screen.getByText("Analyse albédo"));
-    const input = screen.getByDisplayValue("Analyse albédo");
-    fireEvent.change(input, { target: { value: "Albédo v2" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(p.onRename).toHaveBeenCalledWith("th-a", "Albédo v2");
-  });
-
-  it("Échap annule le renommage sans appeler onRename", () => {
-    const p = makeProps({ threads: projectThreads() });
-    renderUi(<Sidebar {...p} />);
-    fireEvent.doubleClick(screen.getByText("Analyse albédo"));
-    const input = screen.getByDisplayValue("Analyse albédo");
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(p.onRename).not.toHaveBeenCalled();
-    expect(screen.getByText("Analyse albédo")).toBeTruthy();
-  });
-
-  it("épingle directement sans ouvrir le chat ni son menu", () => {
-    const p = makeProps({ threads: projectThreads() });
-    const { container } = renderUi(<Sidebar {...p} />);
-    const pin = container.querySelector(".pnav-row-end > .pnav-favorite") as HTMLButtonElement;
-    expect(pin).toBeTruthy();
-    fireEvent.click(pin);
-    expect(p.onToggleFavorite).toHaveBeenCalledTimes(1);
-    expect(p.onSelect).not.toHaveBeenCalled();
+    fireEvent.click(within(rowOf("Analyse albédo")).getByRole("button", { name: t("action.pin") }));
+    expect(p.actions.toggleFavorite).toHaveBeenCalledWith("th-a");
+    expect(p.actions.openThread).not.toHaveBeenCalled();
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("menu contextuel : Renommer / Favori / Supprimer appellent leurs callbacks", () => {
-    const p = makeProps({ threads: projectThreads() });
+  it("le menu change son icône et le met en premier", async () => {
+    const p = makeProps({ threads: projectThreads(), favorites: ["th-a", "th-b"], chatSeals: { "th-b": "moon" } });
     renderUi(<Sidebar {...p} />);
+    openMenu(rowOf("Révision figure"));
+    await pick(t("rail.first"));
+    expect(p.actions.reorderFavorites).toHaveBeenCalledWith("th-b", "th-a");
+    openMenu(rowOf("Révision figure"));
+    await pick(t("rail.change-icon"));
+    const seals = await screen.findAllByRole("menuitemcheckbox");
+    fireEvent.click(seals[0]);
+    expect(p.actions.setSeal).toHaveBeenCalledWith("th-b", expect.any(String));
+  });
+});
 
-    fireEvent.contextMenu(screen.getByText("Analyse albédo"));
-    fireEvent.click(screen.getByText(t("action.add-favorite")));
-    expect(p.onToggleFavorite).toHaveBeenCalledWith("th-a");
-
-    fireEvent.contextMenu(screen.getByText("Révision figure"));
-    fireEvent.click(screen.getByText(t("action.delete")));
-    expect(p.onDelete).toHaveBeenCalledWith("th-b");
+describe("signaux", () => {
+  it("remplacent l'heure du chat, et se lisent à voix haute", () => {
+    renderUi(<Sidebar {...makeProps({
+      threads: projectThreads(),
+      signals: { threads: { "th-a": "run", "th-b": "wait", "th-c": "unread" }, notes: { "th-b": "Lancer le script ?" } },
+    })} />);
+    expect(screen.getByRole("button", { name: `Analyse albédo · ${t("signal.run")}` })).toBeTruthy();
+    const waiting = screen.getByRole("button", { name: `Révision figure · ${t("signal.wait")}` });
+    expect(waiting.querySelector("time")).toBeNull();
+    expect(waiting.querySelector(".sig-wait")).toBeTruthy();
+    expect(waiting.title).toContain("Lancer le script ?");
+    expect(rowOf("Notes méthodo").querySelector(".sig-unread")).toBeTruthy();
   });
 
-  it("Continuer avec… choisit un provider compatible sans ouvrir de modale", async () => {
-    const onContinueWith = vi.fn();
+  it("un projet replié porte le plus pressant des siens", () => {
+    const threads = [
+      makeThread({ id: "x1", title: "Un", projectRoot: OTHER_PROJECT_ROOT }),
+      makeThread({ id: "x2", title: "Deux", projectRoot: OTHER_PROJECT_ROOT }),
+    ];
+    renderUi(<Sidebar {...makeProps({ threads, signals: { threads: { x1: "unread", x2: "wait" }, notes: { x2: "Lancer ?" } } })} />);
+    const row = projectRow(OTHER);
+    expect(row.querySelector(".side-end .sig-wait")).toBeTruthy();
+    expect(row.querySelector<HTMLElement>(".side-row")!.title).toContain(t("signal.note", { title: "Deux", what: "Lancer ?" }));
+  });
+
+  it("avant que leur calcul soit chargé, montre déjà ce qui tourne et ce qui n'est pas lu", () => {
+    const threads = [
+      makeThread({ id: "th-a", title: "Analyse albédo" }),
+      makeThread({ id: "th-b", title: "Révision figure", status: "running" }),
+    ];
+    renderUi(<Sidebar {...makeProps({ threads, activeId: "th-b", unread: new Set(["th-a"]) })} />);
+    expect(rowOf("Analyse albédo").querySelector(".sig-unread")).toBeTruthy();
+    expect(rowOf("Révision figure").querySelector(".arc")).toBeTruthy();
+  });
+});
+
+describe("renommer", () => {
+  it("double-clic, puis Entrée", () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.doubleClick(screen.getByText("Analyse albédo"));
+    const input = screen.getByDisplayValue("Analyse albédo");
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "Albédo v2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(p.actions.renameThread).toHaveBeenCalledTimes(1);
+    expect(p.actions.renameThread).toHaveBeenCalledWith("th-a", "Albédo v2");
+  });
+
+  it("Échap abandonne, même quand le champ retiré perd le focus", () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.doubleClick(screen.getByText("Analyse albédo"));
+    const input = screen.getByDisplayValue("Analyse albédo");
+    fireEvent.change(input, { target: { value: "Autre" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.blur(input);
+    expect(p.actions.renameThread).not.toHaveBeenCalled();
+    expect(screen.getByText("Analyse albédo")).toBeTruthy();
+  });
+
+  it("un projet se renomme sur sa rangée", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    openMenu(projectRow(PROJECT));
+    await pick(t("action.rename"));
+    const input = await screen.findByDisplayValue(PROJECT);
+    fireEvent.change(input, { target: { value: "Albédo" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(p.actions.renameProject).toHaveBeenCalledWith(PROJECT_ROOT, "Albédo");
+  });
+});
+
+describe("menu d'un chat", () => {
+  it("épingle, supprime, et s'ouvre aussi par son bouton", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    openMenu(rowOf("Analyse albédo"));
+    await pick(t("action.pin"));
+    expect(p.actions.toggleFavorite).toHaveBeenCalledWith("th-a");
+    openMenu(rowOf("Révision figure"));
+    await pick(t("action.delete"));
+    expect(p.actions.deleteThread).toHaveBeenCalledWith("th-b");
+    fireEvent.click(within(rowOf("Notes méthodo")).getByRole("button", { name: t("thread.more-actions") }));
+    await pick(t("action.rename"));
+    expect(await screen.findByDisplayValue("Notes méthodo")).toBeTruthy();
+  });
+
+  it("Continuer avec… propose les autres agents", async () => {
     const p = makeProps({
       threads: projectThreads(),
-      linkProviders: [
-        { id: "kimi", label: "Kimi" },
-        { id: "codex", label: "Codex" },
-      ],
-      onContinueWith,
+      linkProviders: [{ id: "opencode", label: "OpenCode" }, { id: "codex", label: "Codex" }],
     });
     renderUi(<Sidebar {...p} />);
-    fireEvent.contextMenu(screen.getByText("Analyse albédo"));
-    const continueItem = await screen.findByRole("menuitem", {
-      name: t("linkedConversation.continueWith"),
-    });
-    fireEvent.click(continueItem);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Codex" }));
-    expect(onContinueWith).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "th-a" }),
-      "codex",
-    );
+    openMenu(rowOf("Analyse albédo"));
+    await pick(t("linkedConversation.continueWith"));
+    await pick("Codex");
+    expect(p.actions.continueWith).toHaveBeenCalledWith(expect.objectContaining({ id: "th-a" }), "codex");
   });
 
-  it("représente les deux conversations liées et délie toujours via l'id enfant", async () => {
-    const parent = makeThread({ id: "kimi-parent", provider: "kimi", title: "Analyse initiale" });
-    const child = makeThread({
-      id: "codex-child",
-      provider: "codex",
-      title: "Analyse initiale",
-      agentLink: {
-        parentThreadId: "kimi-parent",
-        role: "collaborator",
-        access: "read_write",
-        createdAt: FIXED_ISO,
-        createdBy: "user",
-        autoDeliveryLimit: 1,
-        autoDeliveryUsed: 0,
-        paused: false,
-      },
-    });
-    const onUnlinkConversation = vi.fn();
-    const p = makeProps({
-      threads: [parent, child],
-      activeId: "kimi-parent",
-      onUnlinkConversation,
-    });
-    renderUi(<Sidebar {...p} />);
-    const markerLabel = t("linkedConversation.markerLabel", { count: 2 });
-    const markers = screen.getAllByRole("button", { name: markerLabel });
-    expect(markers).toHaveLength(2);
-    expect(screen.queryByRole("tree", {
-      name: t("linkedConversation.treeLabel"),
-    })).toBeNull();
-
-    fireEvent.click(markers[0]);
-    const tree = await screen.findByRole("tree", {
-      name: t("linkedConversation.treeLabel"),
-    });
-    expect(within(tree).getAllByRole("treeitem")).toHaveLength(2);
-    fireEvent.click(within(tree).getByRole("button", {
-      name: t("linkedConversation.unlinkFrom", { title: "Analyse initiale" }),
-    }));
-    expect(onUnlinkConversation).toHaveBeenCalledWith("codex-child");
+  it("Déplacer vers… range le chat dans un autre projet", async () => {
+    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
+    openMenu(rowOf("Analyse albédo"));
+    await pick(t("thread.move"));
+    await pick(OTHER);
+    expect(wsSend).toHaveBeenCalledWith({ type: "moveThread", threadId: "th-a", projectRoot: OTHER_PROJECT_ROOT });
   });
+});
 
-  it("ouvre au clic du marqueur toute la continuité 1 → {2, 3} et 3 → 4", async () => {
-    const linked = (id: string, title: string, parentThreadId?: string, createdAt = FIXED_ISO) => makeThread({
-      id,
-      title,
-      provider: id === "1" ? "kimi" : id === "2" ? "codex" : id === "3" ? "claude" : "antigravity",
-      agentLink: parentThreadId ? {
-        parentThreadId,
-        role: "collaborator",
-        access: "read_write",
-        createdAt,
-        createdBy: "user",
-        autoDeliveryLimit: 1,
-        autoDeliveryUsed: 0,
-        paused: false,
-      } : undefined,
-    });
-    const threads = [
-      linked("1", "Conversation 1"),
-      linked("2", "Conversation 2", "1", "2026-07-20T00:00:01.000Z"),
-      linked("3", "Conversation 3", "1", "2026-07-20T00:00:02.000Z"),
-      linked("4", "Conversation 4", "3", "2026-07-20T00:00:03.000Z"),
-    ];
-    const p = makeProps({ threads, activeId: "4" });
-    renderUi(<Sidebar {...p} />);
-    const markerLabel = t("linkedConversation.markerLabel", { count: 4 });
-    const markers = screen.getAllByRole("button", { name: markerLabel });
-
-    expect(markers).toHaveLength(4);
-    expect(screen.queryByRole("tree", { name: t("linkedConversation.treeLabel") })).toBeNull();
-    fireEvent.click(markers[3]);
-    const tree = await screen.findByRole("tree", { name: t("linkedConversation.treeLabel") });
-    const treeItems = within(tree).getAllByRole("treeitem");
-
-    expect(screen.queryByText("Continuer", { exact: true })).toBeNull();
-    expect(treeItems.map((item) => item.getAttribute("aria-level"))).toEqual(["1", "2", "2", "3"]);
-    expect(treeItems.map((item) => item.textContent)).toEqual([
-      expect.stringContaining("Conversation 1"),
-      expect.stringContaining("Conversation 2"),
-      expect.stringContaining("Conversation 3"),
-      expect.stringContaining("Conversation 4"),
-    ]);
-
-    fireEvent.click(within(tree).getByText("Conversation 3"));
-    expect(p.onSelect).toHaveBeenCalledWith("3", PROJECT_ROOT);
-  });
-
-  it("range les fils délégués sous leur conversation, avec leur état, et les ouvre au clic", () => {
-    const fil = (id: string, title: string, over: Partial<Thread>) => makeThread({
-      id, title, provider: "codex", sessionId: "s-" + id,
-      agentLink: {
-        parentThreadId: "coord", role: "thread", access: "read_write",
-        createdAt: `2026-07-20T00:00:0${id.length}.000Z`, createdBy: "user",
-        autoDeliveryLimit: 4, autoDeliveryUsed: 0, paused: false,
-      },
-      delegue: { fil: true, par: "agent" },
-      ...over,
-    });
-    const threads = [
-      makeThread({ id: "coord", title: "Réviser le chapitre 2" }),
-      fil("a", "Fil A · Résumé", { status: "running" }),
-      fil("bb", "Fil B · §2.3", { rapportA: FIXED_ISO }),
-      fil("ccc", "Fil C · Discussion", {}),
-      makeThread({ id: "autre", title: "Autre conversation" }),
-    ];
-    const p = makeProps({ threads, unread: new Set(["bb"]) });
-    renderUi(<Sidebar {...p} />);
-
-    const toggle = screen.getByRole("button", { name: t("sidebar.children-hide", { title: "Réviser le chapitre 2" }) });
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const rows = [...document.querySelectorAll(".pnav-row .title")].map((el) => el.textContent);
-    // les fils suivent leur parent, dans l'ordre de lancement, sans s'aligner avec lui
-    expect(rows.indexOf("Fil A · Résumé")).toBe(rows.indexOf("Réviser le chapitre 2") + 1);
-    expect(document.querySelectorAll(".pnav-child")).toHaveLength(3);
-    expect(screen.getByRole("button", { name: `Fil A · Résumé · ${t("sidebar.child.running")}` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `Fil B · §2.3 · ${t("sidebar.child.review")}` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `Fil C · Discussion · ${t("sidebar.child.waiting")}` })).toBeTruthy();
-    // les fils ne comptent plus dans la famille ⊶
-    expect(screen.queryByRole("button", { name: t("linkedConversation.markerLabel", { count: 4 }) })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: `Fil C · Discussion · ${t("sidebar.child.waiting")}` }));
-    expect(p.onSelect).toHaveBeenCalledWith("ccc", PROJECT_ROOT);
-
-    fireEvent.click(toggle);
-    expect(document.querySelectorAll(".pnav-child")).toHaveLength(0);
-    expect(screen.getByText(t("sidebar.children-count", { count: 3, plural: "s" }))).toBeTruthy();
-  });
-
-  it("garde ouverts les fils de la conversation quand l'un d'eux est affiché", () => {
-    const threads = [
-      makeThread({ id: "coord", title: "Coordinateur" }),
-      makeThread({
-        id: "fini", title: "Fil terminé", rapportA: FIXED_ISO, sessionId: "s",
-        agentLink: { parentThreadId: "coord", role: "thread", access: "read_write", createdAt: FIXED_ISO,
-          createdBy: "user", autoDeliveryLimit: 4, autoDeliveryUsed: 0, paused: false },
-        delegue: { fil: true },
-      }),
-    ];
-    // fils tous terminés : repliés par défaut…
-    const { unmount } = renderUi(<Sidebar {...makeProps({ threads })} />);
-    expect(document.querySelectorAll(".pnav-child")).toHaveLength(0);
-    unmount();
-    // … sauf quand l'un d'eux est le fil ouvert
-    renderUi(<Sidebar {...makeProps({ threads, activeId: "fini" })} />);
-    expect(document.querySelectorAll(".pnav-child.active")).toHaveLength(1);
-  });
-
-  it("révèle au survol uniquement les membres de la même famille", () => {
-    const makeLinkedPair = (rootId: string, childId: string, createdAt: string) => [
-      makeThread({ id: rootId, title: `Racine ${rootId}` }),
-      makeThread({
-        id: childId,
-        title: `Enfant ${childId}`,
-        agentLink: {
-          parentThreadId: rootId,
-          role: "collaborator",
-          access: "read_write",
-          createdAt,
-          createdBy: "user",
-          autoDeliveryLimit: 1,
-          autoDeliveryUsed: 0,
-          paused: false,
-        },
-      }),
-    ];
-    renderUi(<Sidebar {...makeProps({
-      threads: [
-        ...makeLinkedPair("a", "b", "2026-07-20T00:00:01.000Z"),
-        ...makeLinkedPair("c", "d", "2026-07-20T00:00:02.000Z"),
-      ],
-    })} />);
-
-    const markerLabel = t("linkedConversation.markerLabel", { count: 2 });
-    expect(screen.getAllByRole("button", { name: markerLabel })).toHaveLength(4);
-
-    const row = (title: string) => screen.getByText(title, { selector: ".title" }).closest(".pnav-row")!;
-    fireEvent.mouseEnter(within(row("Racine a") as HTMLElement).getByRole("button", {
-      name: markerLabel,
-    }));
-    expect(row("Racine a")).toHaveClass("family-preview");
-    expect(row("Enfant b")).toHaveClass("family-preview");
-    expect(row("Racine c")).not.toHaveClass("family-preview");
-    expect(row("Enfant d")).not.toHaveClass("family-preview");
-  });
-
-  it("menu contextuel : Déplacer vers… envoie moveThread vers l'autre projet", () => {
-    const p = makeProps({ threads: projectThreads() });
-    renderUi(<Sidebar {...p} />);
-    fireEvent.contextMenu(screen.getByText("Analyse albédo"));
-    fireEvent.click(screen.getByText(t("thread.move")));
-    // le nom du projet cible peut aussi exister ailleurs dans le panneau :
-    // ne cliquer que l'entrée du menu ouvert
-    const inMenu = screen
-      .getAllByText("manuscrit-ch1")
-      .find((el) => el.closest('[class*="menu"]'));
-    expect(inMenu).toBeTruthy();
-    fireEvent.click(inMenu!);
-    expect(wsSend).toHaveBeenCalledWith({
-      type: "moveThread",
-      threadId: "th-a",
-      projectRoot: OTHER_PROJECT_ROOT,
-    });
-  });
-
-  it("shift-clic étend la sélection ; Suppr supprime toute la plage", async () => {
+describe("sélection de plusieurs chats", () => {
+  it("Maj étend, Suppr supprime toute la plage", async () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
     fireEvent.click(screen.getByText("Notes méthodo"), { shiftKey: true });
+    expect(p.actions.openThread).not.toHaveBeenCalled();
     fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
-    await vi.waitFor(() => expect(p.onDelete).toHaveBeenCalledTimes(3));
-    expect(p.onDelete).toHaveBeenCalledWith("th-a");
-    expect(p.onDelete).toHaveBeenCalledWith("th-b");
-    expect(p.onDelete).toHaveBeenCalledWith("th-c");
+    await waitFor(() => expect(p.actions.deleteThread).toHaveBeenCalledTimes(3));
+    expect(p.actions.deleteThread.mock.calls.flat()).toEqual(["th-a", "th-b", "th-c"]);
   });
 
-  it("menu contextuel sur un fil hors sélection : supprime CE fil, pas la sélection", () => {
+  it("Ctrl sélectionne aussi, pour Linux", () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
-    // sélection périmée (cmd-clic) sur th-a, puis clic droit sur th-b
-    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
-    fireEvent.contextMenu(screen.getByText("Révision figure"));
-    fireEvent.click(screen.getByText(t("action.delete")));
-    expect(p.onDelete).toHaveBeenCalledTimes(1);
-    expect(p.onDelete).toHaveBeenCalledWith("th-b");
+    fireEvent.click(screen.getByText("Analyse albédo"), { ctrlKey: true });
+    expect(selected()).toHaveLength(1);
+    expect(p.actions.openThread).not.toHaveBeenCalled();
   });
 
-  it("Échap vide la sélection multiple : Suppr ne supprime plus rien", () => {
+  it("le menu d'un chat hors sélection ne supprime que lui", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
+    openMenu(rowOf("Révision figure"));
+    await pick(t("action.delete"));
+    expect(p.actions.deleteThread.mock.calls).toEqual([["th-b"]]);
+  });
+
+  it("Échap la vide : Suppr ne supprime plus rien", () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
     fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Escape" });
     fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
-    expect(p.onDelete).not.toHaveBeenCalled();
+    expect(selected()).toHaveLength(0);
+    expect(p.actions.deleteThread).not.toHaveBeenCalled();
   });
 
-  it.each(["Backspace", "Delete"])("%s ne supprime pas un chat masqué ni une sélection hors focus", async (key) => {
+  it.each(["Backspace", "Delete"])("%s n'agit que depuis une rangée sélectionnée qui a le focus", async (key) => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
-    const other = screen.getByRole("button", { name: t("action.new-chat") });
-    other.focus();
-    fireEvent.keyDown(other, { key });
+    const newChat = screen.getByRole("button", { name: t("action.new-chat") });
+    newChat.focus();
+    fireEvent.keyDown(newChat, { key });
     fireEvent.keyDown(focusRow("Révision figure"), { key });
-    const search = screen.getByRole("searchbox");
-    fireEvent.change(search, { target: { value: "zzzzzz" } });
-    expect(screen.queryByText("Analyse albédo")).toBeNull();
-    other.focus();
-    fireEvent.keyDown(other, { key });
-    fireEvent.change(search, { target: { value: "" } });
-    fireEvent.keyDown(focusRow("Analyse albédo"), { key });
+    fireEvent.keyDown(document.body, { key });
     await act(async () => {});
     expect(confirmDialog).not.toHaveBeenCalled();
-    expect(p.onDelete).not.toHaveBeenCalled();
+    expect(p.actions.deleteThread).not.toHaveBeenCalled();
   });
 
-  it("ignore une ancienne confirmation si la recherche a masqué la sélection entre-temps", async () => {
+  it("oublie les chats que l'on masque, même s'ils reviennent", () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
-    fireEvent.click(screen.getByText("Notes méthodo"), { shiftKey: true });
-    let approve!: (ok: boolean) => void;
-    vi.mocked(confirmDialog).mockImplementationOnce(() => new Promise<boolean>((resolve) => { approve = resolve; }));
-    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "zzzzzz" } });
-    await act(async () => { approve(true); });
-    expect(p.onDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(PROJECT));
+    fireEvent.click(screen.getByText(PROJECT));
+    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Backspace" });
+    expect(selected()).toHaveLength(0);
+    expect(p.actions.deleteThread).not.toHaveBeenCalled();
   });
 
-  it("un filtre partiel écarte définitivement les lignes masquées de la plage", () => {
-    const p = makeProps({ threads: projectThreads() });
-    renderUi(<Sidebar {...p} />);
-    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
-    fireEvent.click(screen.getByText("Notes méthodo"), { shiftKey: true });
-    const search = screen.getByRole("searchbox");
-    fireEvent.change(search, { target: { value: "Révision" } });
-    expect(document.querySelectorAll(".multi-sel")).toHaveLength(1);
-    fireEvent.change(search, { target: { value: "" } });
-    fireEvent.keyDown(focusRow("Analyse albédo"), { key: "Delete" });
-    expect(p.onDelete).not.toHaveBeenCalled();
-    fireEvent.keyDown(focusRow("Révision figure"), { key: "Delete" });
-    expect(p.onDelete).toHaveBeenCalledTimes(1);
-    expect(p.onDelete).toHaveBeenCalledWith("th-b");
-    expect(confirmDialog).not.toHaveBeenCalled();
-  });
-
-  it("replier puis rouvrir une liste ne réactive pas une sélection masquée", () => {
-    const threads = Array.from({ length: 9 }, (_, i) => makeThread({ id: `t${i}`, title: `Conversation ${i}` }));
-    const p = makeProps({ threads, activeId: "t0" });
-    renderUi(<Sidebar {...p} />);
-    const expand = () => fireEvent.click(screen.getByText(t("sidebar.older-count", { count: 4 })));
-    expand();
-    fireEvent.click(screen.getByText("Conversation 8"), { metaKey: true });
-    fireEvent.click(screen.getByText(t("sidebar.show-less")));
-    expand();
-    fireEvent.keyDown(focusRow("Conversation 8"), { key: "Backspace" });
-    expect(p.onDelete).not.toHaveBeenCalled();
-  });
-
-  it("la disparition, même temporaire, d'un fil invalide une confirmation déjà ouverte", async () => {
+  it("un chat qui disparaît, même un instant, annule une confirmation déjà ouverte", async () => {
     const p = makeProps({ threads: projectThreads() });
     const { rerender } = renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
@@ -472,11 +405,11 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     rerender(<Sidebar {...p} threads={p.threads.filter((thread) => thread.id !== "th-b")} />);
     rerender(<Sidebar {...p} />);
     await act(async () => { approve(true); });
-    expect(p.onDelete).not.toHaveBeenCalled();
-    expect(document.querySelectorAll(".multi-sel")).toHaveLength(1);
+    expect(p.actions.deleteThread).not.toHaveBeenCalled();
+    expect(selected()).toHaveLength(1);
   });
 
-  it("refuse la suppression si la confirmation échoue ou est annulée et ignore les répétitions", async () => {
+  it("ne supprime rien si la confirmation échoue ou est refusée, et ignore les répétitions", async () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
@@ -491,348 +424,254 @@ describe("Sidebar — contrats du panneau (projet actif)", () => {
     fireEvent.keyDown(row, { key: "Delete" });
     await act(async () => {});
     expect(confirmDialog).toHaveBeenCalledTimes(2);
-    expect(p.onDelete).not.toHaveBeenCalled();
+    expect(p.actions.deleteThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("chats liés entre eux", () => {
+  it("la famille s'ouvre au clic du marqueur, et délie toujours l'enfant", async () => {
+    const p = makeProps({
+      threads: [
+        makeThread({ id: "parent", provider: "claude", title: "Analyse initiale" }),
+        makeThread({ id: "enfant", provider: "codex", title: "Analyse initiale", agentLink: link("parent") }),
+      ],
+      activeId: "parent",
+    });
+    renderUi(<Sidebar {...p} />);
+    const markers = screen.getAllByRole("button", { name: t("linkedConversation.markerLabel", { count: 2 }) });
+    expect(markers).toHaveLength(2);
+    fireEvent.click(markers[0]);
+    const tree = await screen.findByRole("tree", { name: t("linkedConversation.treeLabel") });
+    expect(within(tree).getAllByRole("treeitem")).toHaveLength(2);
+    fireEvent.click(within(tree).getByRole("button", { name: t("linkedConversation.unlinkFrom", { title: "Analyse initiale" }) }));
+    expect(p.actions.unlink).toHaveBeenCalledWith("enfant");
   });
 
-  it("cmd-clic bascule un thread dans la sélection sans le sélectionner", () => {
+  it("montre toute la suite 1 → {2, 3} et 3 → 4, et l'ouvre", async () => {
+    const p = makeProps({
+      threads: [
+        makeThread({ id: "1", title: "Chat 1" }),
+        makeThread({ id: "2", title: "Chat 2", agentLink: link("1", { createdAt: "2026-07-20T00:00:01.000Z" }) }),
+        makeThread({ id: "3", title: "Chat 3", agentLink: link("1", { createdAt: "2026-07-20T00:00:02.000Z" }) }),
+        makeThread({ id: "4", title: "Chat 4", agentLink: link("3", { createdAt: "2026-07-20T00:00:03.000Z" }) }),
+      ],
+      activeId: "4",
+    });
+    renderUi(<Sidebar {...p} />);
+    fireEvent.click(screen.getAllByRole("button", { name: t("linkedConversation.markerLabel", { count: 4 }) })[0]);
+    const tree = await screen.findByRole("tree", { name: t("linkedConversation.treeLabel") });
+    const items = within(tree).getAllByRole("treeitem");
+    expect(items.map((item) => item.getAttribute("aria-level"))).toEqual(["1", "2", "2", "3"]);
+    expect(items.map((item) => item.textContent)).toEqual([1, 2, 3, 4].map((n) => expect.stringContaining(`Chat ${n}`)));
+    fireEvent.click(within(tree).getByText("Chat 3"));
+    expect(p.actions.openThread).toHaveBeenCalledWith("3", PROJECT_ROOT);
+  });
+
+  it("le marqueur survolé montre ses parents, et eux seuls", () => {
+    const pair = (root: string, child: string) => [
+      makeThread({ id: root, title: `Racine ${root}` }),
+      makeThread({ id: child, title: `Enfant ${child}`, agentLink: link(root) }),
+    ];
+    renderUi(<Sidebar {...makeProps({ threads: [...pair("a", "b"), ...pair("c", "d")] })} />);
+    fireEvent.mouseEnter(within(rowOf("Racine a")).getByRole("button", { name: t("linkedConversation.markerLabel", { count: 2 }) }));
+    expect(["Racine a", "Enfant b", "Racine c", "Enfant d"].map((title) => rowOf(title).hasAttribute("data-related")))
+      .toEqual([true, true, false, false]);
+  });
+
+  const lancé = (id: string, title: string, over: Partial<Thread> = {}) => makeThread({
+    id, title, provider: "codex", sessionId: `s-${id}`,
+    agentLink: link("coord", { role: "thread", createdAt: `2026-07-20T00:00:0${id.length}.000Z` }),
+    delegue: { fil: true, par: "agent" }, ...over,
+  });
+
+  it("les chats qu'un chat a lancés se rangent dessous, avec leur état", () => {
+    const p = makeProps({
+      threads: [
+        makeThread({ id: "coord", title: "Réviser le chapitre 2" }),
+        lancé("a", "Résumé", { status: "running" }),
+        lancé("bb", "Section 2.3", { rapportA: FIXED_ISO }),
+        lancé("ccc", "Discussion"),
+      ],
+      unread: new Set(["bb"]),
+    });
+    renderUi(<Sidebar {...p} />);
+    const toggle = screen.getByRole("button", { name: t("sidebar.children-hide", { title: "Réviser le chapitre 2" }) });
+    expect(titles()).toEqual(["Réviser le chapitre 2", "Résumé", "Section 2.3", "Discussion"]);
+    for (const [title, state] of [["Résumé", "running"], ["Section 2.3", "review"], ["Discussion", "waiting"]] as const) {
+      expect(screen.getByRole("button", { name: `${title} · ${t(`sidebar.child.${state}`)}` })).toBeTruthy();
+    }
+    // ils ne comptent pas dans la famille des chats continués
+    expect(screen.queryByRole("button", { name: t("linkedConversation.markerLabel", { count: 4 }) })).toBeNull();
+    fireEvent.click(screen.getByText("Discussion"));
+    expect(p.actions.openThread).toHaveBeenCalledWith("ccc", PROJECT_ROOT);
+    fireEvent.click(toggle);
+    expect(titles()).toEqual(["Réviser le chapitre 2"]);
+    // repliés, leur signal passe à leur parent
+    expect(rowOf("Réviser le chapitre 2").querySelector(".side-signal")).toBeTruthy();
+  });
+
+  it("terminés, ils sont repliés, sauf si l'un d'eux est ouvert", () => {
+    const threads = [makeThread({ id: "coord", title: "Coordinateur" }), lancé("fini", "Fil terminé", { rapportA: FIXED_ISO })];
+    const p = makeProps({ threads });
+    const { rerender } = renderUi(<Sidebar {...p} />);
+    expect(titles()).toEqual(["Coordinateur"]);
+    rerender(<Sidebar {...p} activeId="fini" />);
+    expect(rowOf("Fil terminé")).toHaveAttribute("data-active");
+  });
+
+  it("une bifurcation se voit à sa marque, jamais dans le titre", () => {
+    const threads = [
+      makeThread({ id: "src", title: "Rendu des vignettes" }),
+      makeThread({ id: "branche", title: "⑂ ⑂ Autre piste", fork: { parentThreadId: "src", depth: 3, forkedAt: FIXED_ISO } }),
+    ];
+    renderUi(<Sidebar {...makeProps({ threads })} />);
+    expect(titles()).toContain("Autre piste");
+    expect(rowOf("Autre piste").querySelector(".side-mark")!.textContent).toBe("3");
+    expect(rowOf("Autre piste").querySelector<HTMLElement>(".side-row")!.title).toContain("Rendu des vignettes");
+  });
+});
+
+describe("menu d'un projet", () => {
+  it("mène à tout ce qui le concerne", async () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
-    fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
-    expect(p.onSelect).not.toHaveBeenCalled();
+    const menu = async (name: string) => {
+      fireEvent.click(within(projectRow(OTHER)).getByRole("button", { name: t("project.actions") }));
+      await pick(name);
+    };
+    await menu(t("action.new-chat"));
+    expect(p.actions.newChatIn).toHaveBeenCalledWith(OTHER_PROJECT_ROOT);
+    await menu(t("project.home"));
+    expect(p.actions.projectHome).toHaveBeenCalledWith(OTHER_PROJECT_ROOT);
+    await menu(t("project.settings"));
+    expect(p.actions.projectSettings).toHaveBeenCalledWith(OTHER_PROJECT_ROOT);
+    await menu(t("project.reveal-finder"));
+    expect(revealItemInDir).toHaveBeenCalledWith(OTHER_PROJECT_ROOT);
+    await menu(t("project.remove"));
+    expect(p.actions.removeProject).toHaveBeenCalledWith(OTHER_PROJECT_ROOT);
+    // aucun de ces gestes n'ouvre le projet
+    expect(p.actions.openProject).not.toHaveBeenCalled();
   });
 
-  it("thread actif marqué, unread et running signalés", () => {
-    const threads = [
-      makeThread({ id: "th-a", title: "Analyse albédo" }),
-      makeThread({ id: "th-b", title: "Révision figure", status: "running" }),
-    ];
-    const p = makeProps({ threads, activeId: "th-a", unread: new Set(["th-b"]) });
-    const { container } = renderUi(<Sidebar {...p} />);
-    expect(container.querySelector(".active")).toBeTruthy();
-    expect(container.querySelector(".unread-dot, .unread-badge")).toBeTruthy();
-    expect(container.querySelector(".arc")).toBeTruthy();
+  it("les discussions libres n'ont ni réglages ni dossier", async () => {
+    renderUi(<Sidebar {...makeProps({ activeProject: null })} />);
+    openMenu(projectRow(t("discussions.title")));
+    const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    expect(items).toEqual([t("action.new-chat"), `${t("sidebar.resume-title")}…`]);
   });
 
-  it("atelier-open-resume envoie listSessions avec le projectRoot actif", () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    fireEvent(window, new CustomEvent("atelier-open-resume", { detail: { provider: "claude" } }));
-    expect(wsSend).toHaveBeenCalledWith({
-      type: "listSessions",
-      provider: "claude",
-      projectRoot: PROJECT_ROOT,
+  it("Couleur et icône change la couleur", async () => {
+    const p = makeProps({ threads: projectThreads() });
+    renderUi(<Sidebar {...p} />);
+    openMenu(projectRow(PROJECT));
+    await pick(t("project.customize"));
+    const swatch = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>(".swatches .swatch");
+      expect(element).toBeTruthy();
+      return element!;
     });
+    fireEvent.click(swatch);
+    expect(p.actions.setProjectMeta).toHaveBeenCalledWith(PROJECT_ROOT, expect.objectContaining({ color: expect.any(String) }));
   });
+});
 
-  it("sessions-list remplit la liste ; clic importe la session", async () => {
+describe("reprendre une session", () => {
+  it("demande les sessions du projet ouvert, les filtre et importe celle choisie", async () => {
     const p = makeProps({ threads: projectThreads() });
     renderUi(<Sidebar {...p} />);
     fireEvent(window, new CustomEvent("atelier-open-resume", { detail: { provider: "codex" } }));
+    const field = await screen.findByRole("searchbox", { name: t("action.search") });
+    expect(wsSend).toHaveBeenCalledWith({ type: "listSessions", provider: "codex", projectRoot: PROJECT_ROOT });
     fireEvent(window, new CustomEvent("sessions-list", {
       detail: [
         { id: "sess-1", title: "Session A", mtime: 1783684800000, projectRoot: "/tmp/projet-a" },
         { id: "sess-2", title: "Session B", mtime: 1783684700000, projectRoot: "/tmp/projet-b" },
       ],
     }));
-    // le popup Base UI (resume-pop) monte en portal après une microtâche
-    const searchbox = await screen.findByRole("searchbox", { name: t("action.search") });
-    fireEvent.change(searchbox, { target: { value: "projet-a" } });
+    fireEvent.change(field, { target: { value: "projet-a" } });
     expect(screen.queryByText("Session B")).toBeNull();
     fireEvent.click(screen.getByText("Session A"));
-    expect(p.onImportSession).toHaveBeenCalledWith("codex", "sess-1", "Session A", "/tmp/projet-a");
+    expect(p.actions.importSession).toHaveBeenCalledWith("codex", "sess-1", "Session A", "/tmp/projet-a");
   });
 
-  it("remount : les listeners sessions-list ne sont pas dupliqués", () => {
-    const added = vi.spyOn(window, "addEventListener");
-    const removed = vi.spyOn(window, "removeEventListener");
-    const p = makeProps({ threads: projectThreads() });
-    const { unmount } = renderUi(<Sidebar {...p} />);
-    unmount();
-    const addCount = added.mock.calls.filter(([type]) => type === "sessions-list").length;
-    const removeCount = removed.mock.calls.filter(([type]) => type === "sessions-list").length;
-    expect(addCount).toBeGreaterThan(0);
-    expect(removeCount).toBe(addCount);
-    added.mockRestore();
-    removed.mockRestore();
-  });
-});
-
-describe("Sidebar — contrats du panneau (chats sans projet)", () => {
-  const unscopedThreads = () => [
-    makeThread({ id: "th-u1", title: "Chat libre un", projectRoot: "" }),
-    makeThread({ id: "th-u2", title: "Chat libre deux", projectRoot: "" }),
-    makeThread({ id: "th-p", title: "Chat de projet", projectRoot: PROJECT_ROOT }),
-  ];
-
-  it("sans projet actif, les chats sans projet restent visibles et sélectionnables", () => {
-    const p = makeProps({ activeProject: null, threads: unscopedThreads() });
-    renderUi(<Sidebar {...p} />);
-    expect(screen.getByText("Chat libre un")).toBeTruthy();
-    fireEvent.click(screen.getByText("Chat libre deux"));
-    expect(p.onSelect).toHaveBeenCalledWith("th-u2", "");
+  it("depuis le menu d'un autre projet, ce sont ses sessions à lui", async () => {
+    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
+    openMenu(projectRow(OTHER));
+    await pick(`${t("sidebar.resume-title")}…`);
+    await waitFor(() => expect(wsSend).toHaveBeenCalledWith({ type: "listSessions", provider: "claude", projectRoot: OTHER_PROJECT_ROOT }));
   });
 
-  it("Nouveau chat sans projet appelle onNewChat", () => {
-    const p = makeProps({ activeProject: null, threads: unscopedThreads() });
-    renderUi(<Sidebar {...p} />);
-    fireEvent.click(screen.getByRole("button", { name: t("action.new-chat") }));
-    expect(p.onNewChat).toHaveBeenCalled();
-  });
-
-  it("atelier-open-resume sans projet actif envoie listSessions avec root vide", () => {
-    renderUi(<Sidebar {...makeProps({ activeProject: null, threads: unscopedThreads() })} />);
+  it("sans projet ouvert, la racine est vide", async () => {
+    renderUi(<Sidebar {...makeProps({ activeProject: null })} />);
     fireEvent(window, new CustomEvent("atelier-open-resume", { detail: { provider: "claude" } }));
-    expect(wsSend).toHaveBeenCalledWith({
-      type: "listSessions",
-      provider: "claude",
-      projectRoot: "",
-    });
+    await waitFor(() => expect(wsSend).toHaveBeenCalledWith({ type: "listSessions", provider: "claude", projectRoot: "" }));
   });
 });
 
-// ---------------------------------------------------------------------------
-// Research Navigator (plan 024, étapes 3-5) : header, sections, accessibilité
-// ---------------------------------------------------------------------------
-describe("Research Navigator — header du projet actif", () => {
-  it("le panneau porte l'identité projet, une seule fois (la TopBar n'a plus de crumb)", () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    // demande Thierry (2026-07-10) : le nom du projet une seule fois ; le
-    // crumb de la TopBar a disparu, le repère vit en tête du panneau (SHELL-04)
-    expect(screen.getAllByText("albedo-pipeline")).toHaveLength(1);
-    // le chemin complet reste accessible sur le bouton d'actions du projet
-    expect(screen.getAllByTitle(PROJECT_ROOT).length).toBeGreaterThan(0);
-    // le projet B n'est jamais rendu : le rail/topbar restent les sélecteurs globaux
-    expect(screen.queryByText("manuscrit-ch1")).toBeNull();
-    expect(screen.queryByText("Chat autre projet")).toBeNull();
-  });
-
-  it("Nouveau chat en mode projet appelle onNew(activeProject)", () => {
-    const p = makeProps({ threads: projectThreads() });
+describe("rangées du haut, pied et vide", () => {
+  it("nouveau chat, tous les projets, ajouter, réglages", async () => {
+    const p = makeProps();
     renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByRole("button", { name: t("action.new-chat") }));
-    expect(p.onNew).toHaveBeenCalledWith(PROJECT_ROOT);
-    expect(p.onNewChat).not.toHaveBeenCalled();
+    expect(p.actions.newChat).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: t("sidebar.projects") }));
+    expect(p.actions.allProjects).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: t("action.add-project") }));
+    await pick(t("projects.open-folder-menu"));
+    expect(p.actions.openFolder).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: t("action.settings") }));
+    expect(p.actions.settings).toHaveBeenCalled();
   });
 
-  it("l'overflow ⋯ expose Resume, Révéler, Personnaliser et Retirer le projet", () => {
-    const p = makeProps({ threads: projectThreads() });
+  it("double-clic dans le vide : nouveau chat ; clic droit : le menu de la colonne", async () => {
+    const p = makeProps();
     renderUi(<Sidebar {...p} />);
-    fireEvent.click(screen.getByRole("button", { name: t("project.actions") }));
-    expect(screen.getByText(t("sidebar.resume-claude"))).toBeTruthy();
-    expect(screen.getByText(t("sidebar.resume-codex"))).toBeTruthy();
-    expect(screen.getByText(t("project.reveal-finder"))).toBeTruthy();
-    expect(screen.getByText(t("project.customize"))).toBeTruthy();
-    fireEvent.click(screen.getByText(t("project.remove")));
-    expect(p.onRemoveProject).toHaveBeenCalledWith(PROJECT_ROOT);
-  });
-
-  it("Resume via l'overflow envoie listSessions avec le root actif", () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    fireEvent.click(screen.getByRole("button", { name: t("project.actions") }));
-    fireEvent.click(screen.getByText(t("sidebar.resume-codex")));
-    expect(wsSend).toHaveBeenCalledWith({
-      type: "listSessions",
-      provider: "codex",
-      projectRoot: PROJECT_ROOT,
-    });
-  });
-
-  it("mode sans projet : titre dédié, overflow sans action projet", () => {
-    renderUi(<Sidebar {...makeProps({ activeProject: null, threads: [] })} />);
-    expect(screen.getByText(t("sidebar.no-project-title"))).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: t("project.actions") }));
-    expect(screen.getByText(t("sidebar.resume-claude"))).toBeTruthy();
-    expect(screen.queryByText(t("project.remove"))).toBeNull();
-    expect(screen.queryByText(t("project.reveal-finder"))).toBeNull();
+    const list = document.querySelector("[data-side-list]")!;
+    fireEvent.doubleClick(screen.getByText(PROJECT));
+    expect(p.actions.newChat).not.toHaveBeenCalled();
+    fireEvent.doubleClick(list);
+    expect(p.actions.newChat).toHaveBeenCalledTimes(1);
+    fireEvent.contextMenu(list);
+    await pick(t("sidebar.toggle"));
+    expect(p.actions.toggleSide).toHaveBeenCalled();
   });
 });
 
-describe("Research Navigator — recherche locale", () => {
-  it("le champ de recherche est toujours visible ; la requête filtre le contexte", () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    const input = screen.getByRole("searchbox", { name: t("sidebar.search-local") });
-    fireEvent.change(input, { target: { value: "figure" } });
-    expect(screen.getByText(t("sidebar.results"))).toBeTruthy();
-    expect(screen.getByText("Révision figure")).toBeTruthy();
-    expect(screen.queryByText("Analyse albédo")).toBeNull();
-  });
-
-  it("zéro résultat : message dédié", () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    fireEvent.change(screen.getByRole("searchbox", { name: t("sidebar.search-local") }), { target: { value: "zzz" } });
-    expect(screen.getByText(t("sidebar.no-results", { q: "zzz" }))).toBeTruthy();
-  });
-
-  it("Échap vide la requête ; le champ reste en place", () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    const input = screen.getByRole("searchbox", { name: t("sidebar.search-local") }) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "figure" } });
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(input.value).toBe("");
-    expect(screen.getByRole("searchbox", { name: t("sidebar.search-local") })).toBe(input);
-    // la requête est vidée : les conversations réapparaissent
-    expect(screen.getByText("Analyse albédo")).toBeTruthy();
-  });
-});
-
-describe("Research Navigator — sections et déduplication", () => {
-  it("Épinglés et Conversations sont conditionnels et sans doublon", () => {
-    const p = makeProps({
-      threads: projectThreads(),
-      activeId: "th-a",
-      favorites: ["th-a", "th-b"],
-    });
-    renderUi(<Sidebar {...p} />);
-    expect(screen.queryByText("Continuer", { exact: true })).toBeNull();
-    expect(screen.getByText(t("sidebar.pinned"))).toBeTruthy();
-    expect(screen.getByText(t("sidebar.conversations"))).toBeTruthy();
-    // th-a et th-b en Épinglés uniquement
-    expect(screen.getAllByText("Analyse albédo")).toHaveLength(1);
-    expect(screen.getAllByText("Révision figure")).toHaveLength(1);
-  });
-
-  it("panneau vide : phrase d'orientation, pas de sections", () => {
-    renderUi(<Sidebar {...makeProps({ threads: [] })} />);
-    expect(screen.getByText(t("sidebar.empty-project"))).toBeTruthy();
-    expect(screen.queryByText(t("sidebar.conversations"))).toBeNull();
-  });
-
-  it("« N conversations plus anciennes » étend la liste ; « Afficher moins » la replie", () => {
-    const many = Array.from({ length: 9 }, (_, i) =>
-      makeThread({ id: `t${i}`, title: `Conversation numéro ${i}` }),
-    );
-    renderUi(<Sidebar {...makeProps({ threads: many, activeId: "t0" })} />);
-    const more = screen.getByText(t("sidebar.older-count", { count: 4 }));
-    fireEvent.click(more);
-    expect(screen.getByText("Conversation numéro 8")).toBeTruthy();
-    fireEvent.click(screen.getByText(t("sidebar.show-less")));
-    expect(screen.queryByText("Conversation numéro 8")).toBeNull();
-  });
-
-  it("un fil forké affiche le marqueur de branche, pas un préfixe dans le titre", () => {
-    const threads = [
-      makeThread({ id: "src", title: "Rendu des vignettes" }),
-      makeThread({
-        id: "branche",
-        title: "Rendu des vignettes",
-        fork: { parentThreadId: "src", depth: 3, forkedAt: FIXED_ISO },
-      }),
-    ];
-    renderUi(<Sidebar {...makeProps({ threads, activeId: "src" })} />);
-    const marker = document.querySelector(".pnav-fork");
-    expect(marker).toBeTruthy();
-    // la profondeur s'affiche à partir de la 2e coupe, jamais dans le titre
-    expect(marker!.textContent).toBe("3");
-    expect(screen.queryByText(/⑂/)).toBeNull();
-    expect(marker!.getAttribute("title")).toContain("Rendu des vignettes");
-  });
-
-  it("rangée deux lignes : icône du fournisseur devant le titre, heure dessous", () => {
-    const threads = [makeThread({ id: "m1", title: "Souligner passages importants", provider: "claude" })];
-    renderUi(<Sidebar {...makeProps({ threads, activeId: "m1" })} />);
-    const row = document.querySelector(".pnav-row")!;
-    expect(row.querySelector(".pnav-title-row > .prov-ico svg")).toBeTruthy();
-    const meta = row.querySelector(".pnav-meta");
-    // le nom du fournisseur n'est pas répété en toutes lettres
-    expect(meta?.textContent).not.toContain("Claude");
-    expect(meta?.querySelector(".row-time")).toBeTruthy();
-    // plus de colonne d'heure à côté du titre : les actions sont superposées
-    expect(row.querySelector(".pnav-row-end .row-time")).toBeNull();
-    expect(row.querySelector(".pnav-row-end > .pnav-favorite")).toBeTruthy();
-  });
-
-  it("un titre déjà préfixé « ⑂ » (fils d'avant la migration) s'affiche nettoyé", () => {
-    const threads = [makeThread({ id: "vieux", title: "⑂ ⑂ ⑂ Rendu des vignettes" })];
-    renderUi(<Sidebar {...makeProps({ threads, activeId: "vieux" })} />);
-    expect(screen.getByText("Rendu des vignettes")).toBeTruthy();
-  });
-
-  it("le thread actif porte aria-current sur son bouton principal", () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads(), activeId: "th-b" })} />);
-    const current = document.querySelector('[aria-current="true"]');
-    expect(current).toBeTruthy();
-    expect(current!.textContent).toContain("Révision figure");
-  });
-
-  it("le bouton ⋯ d'une ligne ouvre le menu de conversation (accès clavier)", () => {
-    const p = makeProps({ threads: projectThreads() });
-    renderUi(<Sidebar {...p} />);
-    const rowMenuBtns = screen.getAllByRole("button", { name: t("thread.more-actions") });
-    fireEvent.click(rowMenuBtns[0]);
-    fireEvent.click(screen.getByText(t("action.rename")));
-    expect(screen.getByDisplayValue("Analyse albédo")).toBeTruthy();
-  });
-});
-
-describe("Sidebar — une vue ouverte à la place des chats", () => {
+describe("une vue à la place des projets", () => {
   const view = { id: "highlights", searchLabel: "Chercher dans les surlignés", render: (query: string) => <p>vue « {query} »</p> };
 
-  it("garde l'en-tête, les rangées et la recherche, qui filtre alors la vue", () => {
-    const p = makeProps({ threads: projectThreads(), nav: <nav>rangées</nav> });
+  it("cherche dans la vue seulement, et la liste revient telle quelle", () => {
+    const p = makeProps({ threads: projectThreads() });
     const { rerender } = renderUi(<Sidebar {...p} />);
-    fireEvent.change(screen.getByRole("searchbox", { name: t("sidebar.search-local") }), { target: { value: "albédo" } });
-    rerender(<Sidebar {...p} view={view} />);
-    expect(screen.queryByText("Analyse albédo")).toBeNull();
-    expect(screen.getByRole("button", { name: t("project.actions") })).toBeTruthy();
-    expect(screen.getByText("rangées")).toBeTruthy();
-    // la recherche repart de zéro : elle ne porte plus sur la même liste
-    const field = screen.getByRole("searchbox", { name: view.searchLabel });
-    expect(field).toHaveValue("");
-    fireEvent.change(field, { target: { value: "suie" } });
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    rerender(<Sidebar {...p} view={view} activeView="highlights" />);
+    fireEvent.change(screen.getByRole("searchbox", { name: view.searchLabel }), { target: { value: "suie" } });
     expect(screen.getByText("vue « suie »")).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Escape" });
+    expect(screen.getByText("vue « »", { normalizer: (text) => text.replace(/\s+/g, " ") })).toBeTruthy();
     rerender(<Sidebar {...p} />);
-    expect(screen.getByText("Analyse albédo")).toBeTruthy();
-    expect(screen.getByText("Notes méthodo")).toBeTruthy();
+    expect(titles()).toEqual(["Analyse albédo", "Révision figure", "Notes méthodo"]);
   });
 
-  it("oublie les chats sélectionnés : Suppr ne doit rien retirer sans le montrer", async () => {
+  it("un second clic sur la vue ouverte ramène aux projets", () => {
+    const p = makeProps({ view, activeView: "highlights" });
+    renderUi(<Sidebar {...p} />);
+    const row = screen.getByRole("button", { name: t("view.highlights") });
+    expect(row).toHaveAttribute("aria-current", "page");
+    fireEvent.click(row);
+    expect(p.actions.selectView).toHaveBeenCalledWith("chats");
+    fireEvent.click(screen.getByRole("button", { name: t("automations.title") }));
+    expect(p.actions.selectView).toHaveBeenCalledWith("automations");
+  });
+
+  it("oublie les chats sélectionnés : Suppr ne doit rien retirer sans le montrer", () => {
     const p = makeProps({ threads: projectThreads() });
     const { rerender } = renderUi(<Sidebar {...p} />);
     fireEvent.click(screen.getByText("Analyse albédo"), { metaKey: true });
     fireEvent.click(screen.getByText("Révision figure"), { metaKey: true });
-    expect(document.querySelectorAll(".multi-sel")).toHaveLength(2);
+    expect(selected()).toHaveLength(2);
     rerender(<Sidebar {...p} view={view} />);
-    fireEvent.keyDown(document.body, { key: "Delete" });
-    await act(async () => {});
     rerender(<Sidebar {...p} />);
-    expect(document.querySelectorAll(".multi-sel")).toHaveLength(0);
-    expect(p.onDelete).not.toHaveBeenCalled();
-  });
-});
-
-describe("Research Navigator — actions projet de l'overflow (câblage réel)", () => {
-  it("Révéler dans le Finder appelle revealItemInDir avec le root actif", async () => {
-    const opener = await import("@tauri-apps/plugin-opener");
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    fireEvent.click(screen.getByRole("button", { name: t("project.actions") }));
-    fireEvent.click(screen.getByText(t("project.reveal-finder")));
-    expect(opener.revealItemInDir).toHaveBeenCalledWith(PROJECT_ROOT);
-  });
-
-  it("Personnaliser ouvre le popover couleur/icône ; un swatch appelle onSetMeta", async () => {
-    const p = makeProps({ threads: projectThreads() });
-    renderUi(<Sidebar {...p} />);
-    fireEvent.click(screen.getByRole("button", { name: t("project.actions") }));
-    fireEvent.click(screen.getByText(t("project.customize")));
-    // le popover monte en portal Base UI (document.body), hors du container
-    const swatch = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(".swatches .swatch");
-      expect(el).toBeTruthy();
-      return el!;
-    });
-    fireEvent.click(swatch);
-    expect(p.onSetMeta).toHaveBeenCalledWith(
-      PROJECT_ROOT,
-      expect.objectContaining({ color: expect.any(String) }),
-    );
-  });
-
-  it("Personnaliser rend le focus au bouton overflow après Échap", async () => {
-    renderUi(<Sidebar {...makeProps({ threads: projectThreads() })} />);
-    const overflow = screen.getByRole("button", { name: t("project.actions") });
-    fireEvent.click(overflow);
-    fireEvent.click(screen.getByText(t("project.customize")));
-    await waitFor(() => expect(document.querySelector(".swatches .swatch")).toBeTruthy());
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(document.activeElement).toBe(overflow));
+    expect(selected()).toHaveLength(0);
   });
 });

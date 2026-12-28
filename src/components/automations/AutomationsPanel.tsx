@@ -167,7 +167,7 @@ export default function AutomationsPanel(p: {
         </ul>
       )}
       {list.length > 0 && !rows.length && (
-        <p className="pnav-empty">{t("sidebar.no-results", { q: p.query.trim() })}</p>
+        <p className="side-view-none">{t("sidebar.no-results", { q: p.query.trim() })}</p>
       )}
 
       {editing && (!editing.id || edited) && (

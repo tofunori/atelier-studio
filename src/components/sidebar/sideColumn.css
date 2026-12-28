@@ -1,0 +1,354 @@
+/* Colonne de gauche (« Sommaire », 2026-12-28). Une seule liste posée sur le
+   sol : ni carte, ni filet, ni trait de couleur. L'actif se voit à son fond.
+   La même colonne sert ouverte, repliée et déployée au survol :
+   WorkspaceShell pose `data-side` sur son cadre, rien d'autre ne change. */
+.side-col {
+  --side-hover: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  --side-on: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --side-tile: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --side-tile-on: color-mix(in srgb, var(--text-primary) 15%, transparent);
+  --side-tint: 45%;
+  --side-row: 28px;
+  --side-project: 32px;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 6px var(--sp-2) 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-body);
+  line-height: 1.3;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:root[data-theme="light"] .side-col { --side-tint: 35%; }
+:root[data-density="compact"] .side-col { --side-row: 24px; --side-project: 28px; }
+:root[data-density="spacious"] .side-col { --side-row: 32px; --side-project: 36px; }
+:where(.side-col ul, .side-col h3) { margin: 0; padding: 0; list-style: none; }
+
+/* -- rangée ------------------------------------------------------------------
+   Le fond appartient à la rangée entière ; le bouton et ses actions se la
+   partagent. Les textes partent tous de la même ligne. */
+.side-item {
+  --side-under: var(--side-ground, var(--surface-canvas));
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: var(--side-row);
+  border-radius: var(--radius-control);
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.side-item.side-project { height: var(--side-project); }
+.side-item:is(:hover, [data-menu], [data-related]) { background: var(--side-hover); }
+.side-item:is([data-active], [data-selected]) {
+  --side-under: color-mix(in srgb, var(--text-primary) 9%, var(--side-ground, var(--surface-canvas)));
+  background: var(--side-on);
+}
+.side-item[data-over] { background: var(--drop-fill); box-shadow: var(--drop-ring); }
+
+.side-row.ui-rowbtn {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+  border-radius: inherit;
+  cursor: default;
+  white-space: nowrap;
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.side-item:is(:hover, [data-active], [data-selected], [data-menu]) .side-row { color: var(--text-primary); }
+
+.side-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.side-ico {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.side-item:is(:hover, [data-active]) .side-ico { color: var(--text-secondary); }
+.side-ico > .chat-seal { width: 14px; height: 14px; }
+
+/* fin de rangée : l'heure, ou le signal qui la remplace */
+.side-end {
+  flex: none;
+  min-width: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.side-mark { display: inline-flex; align-items: center; gap: 2px; }
+.side-end.side-count { color: var(--text-secondary); font-weight: 500; }
+.side-end.side-hint { opacity: 0; }
+.side-item:hover .side-hint, .side-row:focus-visible > .side-hint { opacity: 1; }
+
+/* actions : superposées et invisibles au repos, à leur place au survol, au
+   clavier et tant que leur menu est ouvert. La rangée leur cède sa fin. */
+.side-acts {
+  position: absolute;
+  right: var(--sp-1);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.side-acts > * {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+}
+
+.side-acts .ui-iconbtn, .side-act.ui-iconbtn, .side-twist.ui-iconbtn {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  color: var(--text-muted);
+}
+
+.side-acts .ui-iconbtn:hover { color: var(--text-primary); }
+.side-item:is(:hover, :has(:focus-visible), [data-menu], :has([data-popup-open])) > .side-acts { position: static; margin: 0 var(--sp-1) 0 -4px; }
+.side-item:is(:hover, :has(:focus-visible), [data-menu], :has([data-popup-open])) > .side-acts > * { opacity: 1; pointer-events: auto; }
+.side-item:is(:hover, :has(:focus-visible), [data-menu], :has([data-popup-open])):has(> .side-acts) > .side-row > .side-end { display: none; }
+
+/* ce qui attend d'être envoyé ou reçu ne se cache pas au repos */
+.side-acts:has(> [data-waiting]) { position: static; margin: 0 var(--sp-1) 0 -4px; }
+.side-acts > [data-waiting] { opacity: 1; pointer-events: auto; }
+.side-item:not(:hover, :has(:focus-visible), [data-menu], :has([data-popup-open])) > .side-acts > :not([data-waiting]) { position: absolute; right: 0; }
+
+.side-fold > svg, .side-twist > svg { transition: transform var(--motion-fast) var(--ease-out); }
+.side-group[data-open] > .side-item .side-fold > svg, .side-twist[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.side-acts > .side-act[aria-pressed="true"]:not(:hover) { background: transparent; }
+
+.side-rename {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  font-size: var(--fs-body);
+}
+
+/* -- en-têtes --------------------------------------------------------------- */
+.side-sec {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 var(--sp-1) 0 12px;
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-weight: 500;
+}
+
+.side-list > :is(.side-sec, ul) { flex: none; }
+.side-list > .side-sec { margin-top: var(--sp-4); }
+.side-sec .side-label.ui-rowbtn { height: 100%; font: inherit; cursor: default; transition: color var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+.side-sec .side-label.ui-rowbtn:hover { color: var(--text-secondary); }
+.side-sec .side-add { transition: opacity var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+
+/* -- liste ------------------------------------------------------------------
+   Elle défile seule, entre les rangées du haut et le pied. Une ombre courte
+   naît sous les rangées du haut quand du contenu passe dessous. */
+.side-nav { flex: none; }
+
+.side-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--sp-2));
+  padding: 0 var(--sp-2) var(--side-tail, 0px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: var(--atelier-scrollbar-width, thin);
+  background-image:
+    linear-gradient(to bottom, var(--side-ground, var(--surface-canvas)) 6px, transparent),
+    linear-gradient(to bottom, color-mix(in srgb, var(--scroll-shade) 50%, transparent), transparent);
+  background-repeat: no-repeat;
+  background-size: 100% 18px, 100% 6px;
+  background-attachment: local, scroll;
+}
+
+/* une vue (Surlignés, Automatisations) prend la place de la liste */
+.side-col[data-view] > .side-list { display: none; }
+.side-col > .side-search { flex: none; margin: var(--sp-2) 0 var(--sp-1); }
+.side-search .ui-search-icon { width: 24px; justify-content: center; }
+.side-search .ui-search-input { padding-left: 40px; }
+
+/* -- projets ---------------------------------------------------------------- */
+.side-project .side-label { font-weight: 500; }
+.side-project[data-current] .side-row { color: var(--text-primary); }
+
+.side-tile {
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  background: var(--side-tile);
+  color: var(--text-secondary);
+  font-feature-settings: "cv05";
+  font-size: var(--fs-label);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
+}
+
+/* « Gl » se lit « GI » dans Inter et dans SF : un l à crochet, chacun par son
+   propre jeu. Le test n'est vrai que dans le WebKit d'Apple ; ailleurs, le
+   même numéro désigne d'autres lettres. */
+@supports (font: -apple-system-body) {
+  .side-tile { font-feature-settings: "ss06"; }
+}
+
+.side-project:is([data-current], [data-active]) .side-tile { background: var(--side-tile-on); color: var(--text-primary); }
+/* la couleur choisie, tirée vers l'encre pour rester lisible sur sa tuile :
+   4,5 de contraste au moins au repos, pour les huit couleurs et les deux thèmes */
+.side-project .side-tile[data-tint] { color: color-mix(in oklab, var(--tint) var(--side-tint), var(--text-primary)); }
+
+.side-chats { display: flex; flex-direction: column; padding-bottom: var(--sp-2); }
+
+/* -- chats : le texte part de la ligne des noms de projet ---------------------- */
+.side-thread:not([data-kind="pinned"]) > .side-row, .side-chats .side-more { padding-left: 40px; }
+.side-thread[data-kind="child"] > .side-row { padding-left: 56px; }
+.side-thread:not([data-kind="pinned"]) > .side-rename { margin-left: 32px; }
+.side-more.ui-rowbtn { color: var(--text-muted); font-size: var(--fs-body-s); }
+
+.side-note {
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) 40px;
+  color: var(--text-muted);
+  font-size: var(--fs-body-s);
+  line-height: 1.5;
+}
+
+/* bascule des chats lancés par celui-ci, dans la marge des icônes */
+.side-twist.ui-iconbtn { position: absolute; left: 10px; top: calc(50% - 10px); }
+.side-twist.ui-iconbtn[aria-expanded="true"]:not(:hover) { background: transparent; color: var(--text-muted); }
+.side-thread[data-kind="pinned"] > .side-twist { opacity: 0; }
+.side-thread[data-kind="pinned"]:hover > .side-twist, .side-thread > .side-twist:focus-visible { opacity: 1; }
+.side-thread[data-kind="pinned"]:hover:has(> .side-twist) .side-ico { opacity: 0; }
+
+/* -- signaux (RailSignalMark) ---------------------------------------------------
+   Anneau qui tourne : un agent travaille. Ambre : il attend une réponse.
+   Rouge : échec. Bleu : réponse non lue. */
+.side-signal { flex: none; display: block; }
+.side-signal.sig-dot { width: 6px; height: 6px; border-radius: var(--radius-pill); }
+/* centré là où tournerait l'anneau */
+.side-end > .sig-dot { translate: -3px; }
+.side-signal.sig-wait { background: var(--status-warning); }
+.side-signal.sig-fail { background: var(--status-error); }
+.side-signal.sig-unread { background: var(--info); }
+.side-signal.sig-run { width: 12px; height: 12px; fill: none; stroke-width: 1.5; color: var(--text-primary); animation: side-turn var(--motion-spin) linear infinite; }
+.side-signal .trk { stroke: currentColor; stroke-opacity: .18; }
+.side-signal .arc { stroke: var(--accent); stroke-linecap: round; stroke-dasharray: 25 75; }
+@keyframes side-turn { to { transform: rotate(360deg); } }
+
+/* au coin de l'icône, seulement repliée : la fin de rangée n'y est pas */
+.side-corner, .side-badge {
+  position: absolute;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.side-corner { top: -4px; right: -4px; width: 12px; height: 12px; display: flex; align-items: center; justify-content: center; }
+.side-corner .sig-dot { box-shadow: 0 0 0 2px var(--side-under); }
+.side-corner .sig-run { border-radius: var(--radius-pill); background: var(--side-under); }
+
+.side-badge {
+  top: -3px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text-primary) 22%, var(--surface-canvas));
+  box-shadow: 0 0 0 2px var(--side-under);
+  color: var(--text-primary);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
+}
+
+/* -- pied --------------------------------------------------------------------- */
+.side-foot { flex: none; padding: 6px 0; }
+.side-foot > .side-item { height: 28px; }
+.side-settings .side-ico > svg:not(.side-gauge) { position: relative; }
+.side-gauge { position: absolute; inset: 0; width: 24px; height: 24px; fill: none; stroke-width: 1.5; transform: rotate(-90deg); }
+.side-gauge circle { stroke: color-mix(in srgb, var(--text-primary) 12%, transparent); }
+.side-gauge circle + circle {
+  stroke: color-mix(in srgb, var(--text-primary) 58%, transparent);
+  stroke-dasharray: var(--spent) 100;
+  stroke-linecap: round;
+  transition: stroke-dasharray var(--motion-standard) var(--ease-out);
+}
+.side-gauge[data-low] circle + circle { stroke: var(--status-warning); }
+
+.side-usage.ui-rowbtn {
+  flex: none;
+  height: 100%;
+  padding: 0 var(--sp-2);
+  border-radius: inherit;
+  color: var(--text-muted);
+  cursor: default;
+  font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
+  transition: color var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out);
+}
+
+.side-usage.ui-rowbtn:hover { color: var(--text-primary); }
+
+/* ancre du menu ouvert dans le vide : là où l'on a cliqué */
+.side-point.ui-rowbtn { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.side-menu svg { flex: none; }
+
+/* -- repliée --------------------------------------------------------------------
+   Les mêmes rangées, réduites à leur icône et à la même hauteur. Les chats se
+   referment ; le signal passe au coin de l'icône. */
+[data-side="rail"] .side-col :is(.side-label, .side-end, .side-acts, .side-usage) { opacity: 0; pointer-events: none; }
+[data-side="rail"] .side-col :is(.side-chats, .side-search, .side-view, .side-thread[data-kind="child"], .side-twist) { display: none; }
+[data-side="rail"] .side-col :is(.side-acts, .side-usage) { position: absolute; }
+[data-side="rail"] .side-col .side-sec > .ui-iconbtn { visibility: hidden; }
+[data-side="rail"] .side-col .side-list { display: flex; scrollbar-width: none; }
+[data-side="rail"] .side-col .side-list::-webkit-scrollbar { display: none; }
+[data-side="rail"] .side-col :is(.side-corner, .side-badge) { opacity: 1; }
+/* le projet du travail en cours, sauf si le chat ouvert est épinglé (il est
+   alors déjà marqué) ou si une vue est ouverte */
+[data-side="rail"] .side-col:not([data-view]) .side-list:not([data-pinned-open]) .side-project[data-current] {
+  --side-under: color-mix(in srgb, var(--text-primary) 9%, var(--surface-canvas));
+  background: var(--side-on);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-signal.sig-run { animation: none; }
+}

@@ -33,7 +33,7 @@ async function sendWithoutAcknowledgement() {
   const thread = makeThread({ id: "review-receipt", title: "Chat reçu revue" });
   await act(async () => { socket.push({ type: "threads", threads: [thread] }); await flushMicrotasks(4); });
   await act(async () => {
-    within(document.querySelector(".sidebar") as HTMLElement).getAllByText(thread.title)[0].click();
+    within(document.querySelector(".side-col") as HTMLElement).getAllByText(thread.title)[0].click();
     await flushMicrotasks(4);
   });
   const textarea = document.querySelector(".composer textarea") as HTMLTextAreaElement;
@@ -156,7 +156,7 @@ it("borne les refus répétés et autorise une nouvelle lecture après épuiseme
   });
   for (const title of ["Autre chat reprise explicite", "Chat reçu revue"]) {
     await act(async () => {
-      within(document.querySelector(".sidebar") as HTMLElement).getAllByText(title)[0].click();
+      within(document.querySelector(".side-col") as HTMLElement).getAllByText(title)[0].click();
       await flushMicrotasks(4);
     });
   }
@@ -179,7 +179,7 @@ it("annule la reprise d’une lecture quand on quitte son chat", async () => {
     await flushMicrotasks(4);
   });
   await act(async () => {
-    within(document.querySelector(".sidebar") as HTMLElement).getAllByText("Destination reprise annulée")[0].click();
+    within(document.querySelector(".side-col") as HTMLElement).getAllByText("Destination reprise annulée")[0].click();
     await flushMicrotasks(4);
   });
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); await flushMicrotasks(4); });
@@ -212,7 +212,7 @@ it("préserve un événement direct face aux lectures retardées après navigati
   });
   for (const title of ["Autre chat course", "Chat reçu revue"]) {
     await act(async () => {
-      within(document.querySelector(".sidebar") as HTMLElement).getAllByText(title)[0].click();
+      within(document.querySelector(".side-col") as HTMLElement).getAllByText(title)[0].click();
       await flushMicrotasks(4);
     });
   }
@@ -253,7 +253,7 @@ it("recharge entièrement le chat évincé au lieu de demander seulement les év
   await act(async () => { socket.push({ type: "threads", threads }); await flushMicrotasks(4); });
   const select = async (title: string) => {
     await act(async () => {
-      within(document.querySelector(".sidebar") as HTMLElement).getAllByText(title)[0].click();
+      within(document.querySelector(".side-col") as HTMLElement).getAllByText(title)[0].click();
       await flushMicrotasks(4);
     });
   };
@@ -286,7 +286,7 @@ it("retire les événements supprimés lors du snapshot de repli après un rewin
   const thread = makeThread({ id: "review-rewind", title: "Chat rewind revue" });
   await act(async () => { socket.push({ type: "threads", threads: [thread] }); await flushMicrotasks(4); });
   await act(async () => {
-    within(document.querySelector(".sidebar") as HTMLElement).getAllByText(thread.title)[0].click();
+    within(document.querySelector(".side-col") as HTMLElement).getAllByText(thread.title)[0].click();
     await flushMicrotasks(4);
   });
   const event = (sequence: number, text: string) => ({ kind: "text", text, meta: {

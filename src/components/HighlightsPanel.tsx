@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Thread } from "../lib/ws";
-import type { HighlightEntry } from "./Rail";
+import type { HighlightEntry } from "../lib/highlightsStore";
 import { agoText } from "../lib/dateText";
 import { t } from "../lib/i18n";
 import { CloseIcon, DownloadIcon } from "./icons";
@@ -121,7 +121,7 @@ export default function HighlightsPanel(p: {
           })}
         </ul>
       ) : (
-        <p className="pnav-empty">
+        <p className="side-view-none">
           {needle ? t("sidebar.no-results", { q: p.query.trim() }) : t("highlights.none-in-project")}
         </p>
       )}

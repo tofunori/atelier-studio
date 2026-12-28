@@ -451,7 +451,7 @@ describe("ce qui ne peut pas partir reste entre les mains de Thierry", () => {
     expect(notice()).toBe(t("app.offline-action"));
     // renommer : le nouveau titre n'est écrit nulle part, l'ancien reste
     fireEvent.doubleClick(within(sidebar()).getAllByText(THREAD_B.title)[0]);
-    const field = sidebar().querySelector("input.rename") as HTMLInputElement;
+    const field = sidebar().querySelector("input.side-rename") as HTMLInputElement;
     expect(field, "champ de renommage").toBeTruthy();
     fireEvent.change(field, { target: { value: "Nouveau titre" } });
     await act(async () => { fireEvent.keyDown(field, { key: "Enter" }); await flushMicrotasks(4); });

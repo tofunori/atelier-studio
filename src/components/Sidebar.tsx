@@ -1,770 +1,502 @@
-import { isDiscussionContext, isDiscussionRoot } from "../lib/discussions";
-// Panneau Projets = Research Navigator du projet actif (plan 024, option A
-// approuvée). Le panneau ne répond qu'à une question : « dans ce projet, quel
-// travail reprendre et quelles conversations ouvrir ? ». Le changement de
-// projet reste GLOBAL (rail / top bar) — le nom local n'est pas un sélecteur.
-// Sans projet actif, le même panneau devient « Chats sans projet ».
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { confirm as tauriConfirm, message as tauriMessage } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
-import { Thread } from "../lib/ws";
-import { showError } from "./ui/toast";
-import { wsSend } from "../lib/wsBus";
-import { clockText, dayText } from "../lib/dateText";
+// Colonne de gauche (« Sommaire », 2026-12-28) : une seule liste, les chats
+// sous leur projet. En haut, ce qu'on fait ; au milieu, où l'on travaille ; en
+// bas, les réglages. La même colonne sert ouverte, repliée en icônes et
+// déployée au survol : elle ne sait pas laquelle, WorkspaceShell le dit par
+// `data-side` et sideColumn.css fait le reste.
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { FolderPlusIcon, PanelLeftIcon, PlusIcon, SquarePenIcon } from "lucide-react";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { isDiscussionContext } from "../lib/discussions";
 import { t } from "../lib/i18n";
-import { providerName } from "../lib/providerName";
-import { customProjectName } from "../lib/projectsHome";
-const tr = t; // alias historique (t masqué par des variables locales dans les .map)
-import { LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
-import { Button, SearchField, SegmentedControl, copyText } from "./ui";
-import {
-  Sidebar as ShadcnSidebar,
-  SidebarContent,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarProvider,
-} from "./shadcn/sidebar";
-import {
-  CONVERSATIONS_VISIBLE,
-  deriveProjectNavigatorModel,
-  recencyBucketAt,
-  type RecencyBucket,
-} from "./sidebar/projectNavigatorModel";
-import { ProjectHeader } from "./sidebar/ProjectHeader";
-import { ThreadRow } from "./sidebar/ThreadRow";
-import { PROJ_ICONS, ProjIcon } from "./sidebar/projectIcons";
-import { ChevronIcon } from "./icons";
+import type { ProjMeta } from "../lib/projectMeta";
+import { projectName } from "../lib/projectsHome";
+import { projectSymbols } from "../lib/projectSymbol";
+import { strongest, type RailSignal } from "../lib/railSignalLabel";
+import type { RailSignalSummary } from "../lib/railSignals";
+import type { ViewId } from "../lib/settings";
+import { shortcutLabel } from "../lib/shortcutLabel";
+import { conversationFamilies, delegatedState, linkedConversations, type DelegatedState } from "../lib/threadLinks";
+import type { Thread } from "../lib/ws";
+import { LazyBoundary } from "./LazyBoundary";
+import type { RailInboxProps } from "./RailInbox";
+import { RailSignalMark } from "./RailSignalMark";
+import { chatSealFor, type ChatSealId } from "./sidebar/ChatSeal";
+import { ProjectRow } from "./sidebar/ProjectRow";
 import { ProjectStyleMenu } from "./sidebar/ProjectStyleMenuLazy";
-import type { ProjectStyleAnchor } from "./sidebar/ProjectStyleMenu";
-import { Popover } from "./shadcn/popover";
-import { MenuPanelContent, MenuPanelItem } from "./ui/MenuPanel";
-import {
-  conversationFamilies,
-  delegatedChildrenByParent,
-  delegatedState,
-  linkedConversations,
-} from "../lib/threadLinks";
-import { ChildThreadRow } from "./sidebar/ChildThreadRow";
+import type { ResumeProvider } from "./sidebar/ResumePopover";
+import { SideFoot } from "./sidebar/SideFoot";
+import { SideNav } from "./sidebar/SideNav";
+import { deriveSideColumn, DISCUSSIONS, groupKeyOf, threadRoot, type SideGroup } from "./sidebar/sideColumnModel";
+import { threadMenuItems } from "./sidebar/threadMenu";
+import { ThreadRow } from "./sidebar/ThreadRow";
+import { rawThreadTitle, threadTitle } from "./sidebar/threadTitle";
+import { useRowDrag } from "./sidebar/useRowDrag";
+import { useSideGroups } from "./sidebar/useSideGroups";
+import { useThreadSelection } from "./sidebar/useThreadSelection";
+import { IconButton, RowButton, SearchField } from "./ui";
+import { LazyDropdownMenu, type LazyDropdownMenuItem } from "./ui/LazyDropdownMenu";
+import "./sidebar/sideColumn.css";
 
-// ré-exports publics — Rail et TopBar importent depuis ./Sidebar
-export { PROJ_ICONS, ProjIcon };
+const GitHubSync = lazy(() => import("./github/GitHubSync"));
+const ResumePopover = lazy(() => import("./sidebar/ResumePopover"));
 
-type ThreadMenu = {
-  threadId: string;
-  /** A thread can be rendered in both the continuity tree and chronology. */
-  source: string;
-  mode: "main" | "move";
-};
-
-/** Envoie moveThread si le chat n'est pas en cours (refus serveur sinon,
- *  mais mieux vaut éviter l'aller-retour) ; ferme le menu appelant. */
-export function moveThreadTo(thread: Thread | undefined, projectRoot: string, close: () => void) {
-  if (!thread) { close(); return; }
-  if (thread.status === "running") {
-    tauriMessage(t("thread.move-running"), { kind: "warning" }).catch(() => {});
-    close();
-    return;
-  }
-  wsSend({ type: "moveThread", threadId: thread.id, projectRoot });
-  close();
-}
-
-export type RecencyRow =
-  | { kind: "section"; bucket: RecencyBucket }
-  | { kind: "thread"; thread: Thread };
-
-// titre lisible : un titre qui est un chemin absolu devient "…/nom-de-fichier"
-function niceTitle(value: unknown): string {
-  const raw = typeof value === "string" ? value.trim() : "";
-  const title = raw || t("tabs.untitled");
-  const m = /^(\/[\w~. -]+(?:\/[\w~. -]+)+)([\s\S]*)$/.exec(title);
-  if (!m) return title;
-  const base = m[1].split("/").filter(Boolean).pop() ?? m[1];
-  const rest = m[2].trim();
-  return rest ? `${base} · ${rest.slice(0, 40)}` : base;
-}
-
-function threadRoot(th: Thread): string {
-  return typeof (th as any).projectRoot === "string" ? (th as any).projectRoot : "";
-}
-
-// Migration douce : les fils forkés avant le marqueur de branche portent le
-// préfixe « ⑂ » (parfois répété) dans leur titre. On le retire à l'affichage,
-// la profondeur venant désormais de `thread.fork`. Rien n'est réécrit sur disque.
-const FORK_TITLE_PREFIX = /^(?:\u2442\s*)+/;
-
-export function rawThreadTitle(th: Thread): string {
-  const raw = (th as any).title;
-  const clean = typeof raw === "string" ? raw.replace(FORK_TITLE_PREFIX, "").trim() : "";
-  return clean || "Sans titre";
-}
-
-export function threadTitle(th: Thread): string {
-  return niceTitle(rawThreadTitle(th));
-}
-
-export function recencyLabelKey(bucket: RecencyBucket) {
-  switch (bucket) {
-    case "today": return "sidebar.recency.today";
-    case "yesterday": return "sidebar.recency.yesterday";
-    case "last7": return "sidebar.recency.last7";
-    case "older": return "sidebar.recency.older";
-  }
-}
-
-/** Rangées groupées par bucket de récence — consommé par le flyout du Rail. */
-export function withRecencySections(threads: Thread[]): RecencyRow[] {
-  const rows: RecencyRow[] = [];
-  const now = Date.now();
-  let current: RecencyBucket | null = null;
-  for (const thread of threads) {
-    const bucket = recencyBucketAt(thread, now);
-    if (bucket !== current) {
-      rows.push({ kind: "section", bucket });
-      current = bucket;
-    }
-    rows.push({ kind: "thread", thread });
-  }
-  return rows;
-}
-
-/** Vue ouverte à la place des chats (Surlignés, Automatisations). La colonne
- *  garde son en-tête, ses rangées et sa recherche, qui filtre alors la vue. */
+/** Vue ouverte à la place des projets (Surlignés, Automatisations). Les
+ *  rangées du haut ne bougent pas ; la recherche ne cherche que dans la vue. */
 export type SideView = {
   id: string;
-  /** nom du champ de recherche tant que la vue est ouverte */
   searchLabel: string;
-  render: (query: string) => React.ReactNode;
+  render: (query: string) => ReactNode;
 };
 
-export default function Sidebar(p: {
+export type SideActions = {
+  /** ouvre un chat, de n'importe quel projet */
+  openThread: (threadId: string, projectRoot: string) => void;
+  openProject: (root: string) => void;
+  openDiscussions: () => void;
+  projectHome: (root: string) => void;
+  /** nouveau chat dans ce projet ; vide : discussion libre */
+  newChatIn: (projectRoot: string) => void;
+  newChat: () => void;
+  selectView: (view: ViewId) => void;
+  allProjects: () => void;
+  openFolder: () => void;
+  newProject: () => void;
+  renameProject: (root: string, name: string) => void;
+  setProjectMeta: (root: string, meta: ProjMeta) => void;
+  projectSettings: (root: string) => void;
+  removeProject: (root: string) => void;
+  reorderProjects: (from: string, to: string) => void;
+  toggleFavorite: (threadId: string) => void;
+  reorderFavorites: (from: string, to: string) => void;
+  setSeal: (threadId: string, seal: ChatSealId) => void;
+  renameThread: (threadId: string, title: string) => void;
+  deleteThread: (threadId: string) => void;
+  continueWith: (thread: Thread, provider: string) => void;
+  unlink: (childThreadId: string) => void;
+  importSession: (provider: ResumeProvider, sessionId: string, title: string, projectRoot?: string) => void;
+  toggleSide: () => void;
+  settings: () => void;
+};
+
+export type SidebarProps = {
   projects: string[];
+  projMeta: Record<string, ProjMeta>;
   threads: Thread[];
   unread: Set<string>;
+  /** null tant que leur calcul charge : la colonne montre alors l'essentiel */
+  signals: RailSignalSummary | null;
+  inbox: RailInboxProps;
   heartbeatThreadIds?: Set<string>;
   favorites: string[];
   chatSeals?: Record<string, string>;
-  onToggleFavorite: (id: string) => void;
   threadOrder: "recent" | "manual";
   activeProject: string | null;
   activeId: string | null;
-  onSelect: (threadId: string, projectRoot: string) => void;
-  onNew: (projectRoot: string) => void;
-  onNewChat: () => void;
-  onImportSession: (provider: "claude" | "codex", sessionId: string, title: string, projectRoot?: string) => void;
-  onDelete: (threadId: string) => void;
-  onRemoveProject: (root: string) => void;
-  onRename: (threadId: string, title: string) => void;
-  projMeta: Record<string, { color?: string; label?: string; name?: string }>;
-  onProjectSettings?: (root: string) => void;
-  /** menu du nom du projet : projets récents, écran des projets, ouvrir, créer */
-  projectMenu?: import("./sidebar/ProjectHeader").ProjectSwitchMenu;
-  /** rangées nommées de la colonne unifiée (À traiter, Surlignés…), entre
-   *  l'en-tête du projet et la liste — variante A du 2026-11-08 */
-  nav?: React.ReactNode;
+  activeView: ViewId;
   view?: SideView;
-  /** replie la colonne en rail d'icônes */
-  onCollapse?: () => void;
-  /** colonne unifiée : la tuile du projet ramène à son accueil */
-  onHome?: () => void;
-  onSetMeta: (root: string, meta: { color?: string; label?: string }) => void;
-  linkProviders?: { id: string; label: string }[];
-  onContinueWith?: (thread: Thread, provider: string) => void;
-  onUnlinkConversation?: (childThreadId: string) => void;
-}) {
-  // -- état local ------------------------------------------------------------
+  linkProviders: readonly { id: string; label: string }[];
+  /** identité stable (useStableActions) : la colonne ne suit pas le stream */
+  actions: SideActions;
+};
+
+const CHILD_STATE = {
+  running: "sidebar.child.running",
+  queued: "sidebar.child.queued",
+  waiting: "sidebar.child.waiting",
+  review: "sidebar.child.review",
+  done: "sidebar.child.done",
+} as const;
+const CHILD_SIGNAL: Partial<Record<DelegatedState, RailSignal>> = { running: "run", waiting: "wait", review: "unread" };
+
+/** Un panneau à la fois : menu d'une rangée, apparence d'un projet, reprise. */
+type Panel =
+  /** `row` : un même chat peut paraître deux fois, épinglé et sous son parent */
+  | { kind: "thread"; id: string; row: string; moving: boolean }
+  | { kind: "project"; key: string }
+  | { kind: "add" }
+  | { kind: "void"; x: number; y: number }
+  | { kind: "style"; root: string; anchor: HTMLElement }
+  | { kind: "resume"; root: string; provider: ResumeProvider; anchor: HTMLElement | null };
+
+function reveal(root: string) {
+  revealItemInDir(root).catch(() => openUrl(`file://${root}`).catch(() => {}));
+}
+
+function ViewPane({ view }: { view: SideView }) {
   const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState(false); // « afficher plus », global
-  const [{ ids: selected, anchor: selAnchor }, setSelection] = useState(
-    () => ({ ids: new Set<string>(), anchor: null as string | null }),
+  return (
+    <>
+      <SearchField
+        className="side-search"
+        aria-label={view.searchLabel}
+        placeholder={t("action.search")}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !query) return;
+          event.stopPropagation();
+          setQuery("");
+        }}
+      />
+      <div className="side-view">{view.render(query)}</div>
+    </>
   );
-  const confirmingDelete = useRef<{ cancelled: boolean } | null>(null);
-  // La boîte native peut répondre après un changement de contexte. Son
-  // accord ne vaut que pour la sélection qui l'a ouverte.
-  useLayoutEffect(() => () => {
-    if (confirmingDelete.current) confirmingDelete.current.cancelled = true;
-  }, [selected, p.activeProject, p.view?.id]);
-  const [menu, setMenu] = useState<ThreadMenu | null>(null);
-  const [projMenu, setProjMenu] = useState<{ root: string; anchor: ProjectStyleAnchor } | null>(null);
-  const [resumeOpen, setResumeOpen] = useState(false);
-  const [resumeAnchor, setResumeAnchor] = useState<Element | null>(null);
-  const resumeFallbackAnchor = useRef<HTMLDivElement>(null);
-  const [resumeProv, setResumeProv] = useState<"claude" | "codex">("claude");
-  const [sessions, setSessions] = useState<{ id: string; title: string; mtime: number; projectRoot?: string }[] | null>(null);
-  const [resumeQuery, setResumeQuery] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [previewFamilyId, setPreviewFamilyId] = useState<string | null>(null);
-  const [editText, setEditText] = useState("");
-  const editRef = useRef<HTMLInputElement>(null);
+}
 
-  const chatQuery = p.view ? "" : query;
-  const model = useMemo(
-    () =>
-      deriveProjectNavigatorModel({
-        activeProject: p.activeProject,
-        activeId: p.activeId,
-        threads: p.threads,
-        favorites: p.favorites,
-        threadOrder: p.threadOrder,
-        query: chatQuery,
-        expanded,
-      }),
-    [p.activeProject, p.activeId, p.threads, p.favorites, p.threadOrder, chatQuery, expanded],
+export default memo(function Sidebar(p: SidebarProps) {
+  const { projects, projMeta, threads, unread, signals, activeId, activeProject, actions } = p;
+  const listRef = useRef<HTMLDivElement>(null);
+  const byId = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
+  const activeThread = activeId ? byId.get(activeId) : undefined;
+
+  // -- groupes ----------------------------------------------------------------
+  const working = activeThread ? groupKeyOf(threadRoot(activeThread))
+    : activeProject || activeId ? groupKeyOf(activeProject) : null;
+  const groups = useSideGroups(working, activeId);
+  const current = working ?? DISCUSSIONS;
+  const model = useMemo(() => deriveSideColumn({
+    projects, activeProject, activeId, threads, favorites: p.favorites, threadOrder: p.threadOrder,
+    open: groups.open, more: groups.more,
+  }), [projects, activeProject, activeId, threads, p.favorites, p.threadOrder, groups.open, groups.more]);
+  const symbols = useMemo(
+    () => projectSymbols(model.groups.flatMap((group) => (group.kind === "project" ? [group.key] : [])), projMeta),
+    [model.groups, projMeta],
   );
+  const pinnedIds = useMemo(() => model.pinned.map((thread) => thread.id), [model.pinned]);
+  const holdsActive = (id: string) => id === activeId || !!model.childrenByParent.get(id)?.some((child) => child.id === activeId);
+  const activeShown = model.visibleThreadIds.some(holdsActive);
+  const nameOf = (key: string) => (key === DISCUSSIONS ? t("discussions.title") : projectName(key, projMeta[key]));
 
-  // Les fils délégués se rangent sous leur parent (règle 14 du modèle) : ils
-  // ne comptent plus dans la « famille » ⊶, que gardent les conversations
-  // continuées avec un autre agent.
-  const familyByThread = useMemo(() => {
-    const root = p.activeProject ?? "";
-    const project = p.threads.filter((thread) => threadRoot(thread) === root);
-    const nested = new Set([...delegatedChildrenByParent(project).values()].flat().map((thread) => thread.id));
-    return conversationFamilies(project.filter((thread) => !nested.has(thread.id)));
-  }, [p.activeProject, p.threads]);
-  // bascule afficher/masquer les fils, choisie à la main pour un parent
+  // Chats continués avec un autre agent. Ceux qu'un chat a lancés sont rangés
+  // sous lui : ils ne comptent pas ici.
+  const families = useMemo(() => {
+    const nested = new Set([...model.childrenByParent.values()].flat().map((thread) => thread.id));
+    return conversationFamilies(threads.filter((thread) => !nested.has(thread.id)));
+  }, [threads, model.childrenByParent]);
+  const [relatedId, setRelatedId] = useState<string | null>(null);
+  const onFamilyPreview = useCallback((id: string, shown: boolean) => {
+    setRelatedId((now) => (shown ? id : now === id ? null : now));
+  }, []);
+  /** chats dont on a plié ou déplié les fils à la main */
   const [childToggles, setChildToggles] = useState<Record<string, boolean>>({});
 
-  const handleFamilyPreviewChange = useCallback((familyId: string, previewed: boolean) => {
-    setPreviewFamilyId((current) => previewed ? familyId : current === familyId ? null : current);
-  }, []);
+  // -- signaux ----------------------------------------------------------------
+  const signalOf = (thread: Thread): RailSignal | null => {
+    if (signals) return signals.threads[thread.id] ?? null;
+    if (thread.status === "running") return "run";
+    return unread.has(thread.id) && thread.id !== activeId ? "unread" : null;
+  };
+  const stateOf = (child: Thread) => delegatedState(child, false, unread.has(child.id));
+  const signalOfAll = (list: readonly Thread[]) => strongest(list.map(signalOf));
 
-  // changement de contexte (projet ou vue) : reset recherche + multi-sélection,
-  // menus fermés ; « expanded » reste global (décision plan 024, étape 7). Une
-  // sélection gardée sous une vue serait supprimée par Suppr sans être visible.
-  useEffect(() => {
-    setQuery("");
-    setSelection({ ids: new Set(), anchor: null });
-    setMenu(null);
-    setProjMenu(null);
-    setEditingId(null);
-    setPreviewFamilyId(null);
-    setChildToggles({});
-  }, [p.activeProject, p.view?.id]);
-
-  // Seules les lignes encore présentes peuvent appartenir à la sélection.
-  // La réduire avant le commit empêche une confirmation native en attente
-  // de viser des fils masqués, même si le filtre est aussitôt retiré.
-  const visible = useMemo(() => new Set(model.visibleThreadIds), [model.visibleThreadIds]);
-  if (selected.size && [...selected].some((id) => !visible.has(id))) {
-    setSelection({ ids: new Set([...selected].filter((id) => visible.has(id))), anchor: null });
+  // -- panneaux, renommage, sélection -------------------------------------------
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const closePanel = () => setPanel(null);
+  // Un menu se referme APRÈS avoir lancé son action : il ne doit pas emporter
+  // le panneau que cette action vient d'ouvrir.
+  const closeMenu = (kind: Panel["kind"]) => setPanel((now) => (now?.kind === kind ? null : now));
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  // Échap retire le champ, et le champ retiré perd le focus : sans ce repère,
+  // l'abandon validerait quand même.
+  const editingId = useRef<string | null>(null);
+  const editRef = useCallback((input: HTMLInputElement | null) => { input?.focus(); }, []);
+  const edit = (id: string, text: string) => { editingId.current = id; setEditing({ id, text }); };
+  const endEdit = (id: string, text: string | null, save: (id: string, text: string) => void) => {
+    if (editingId.current !== id) return;
+    editingId.current = null;
+    setEditing(null);
+    if (text !== null) save(id, text);
+  };
+  const context = `${activeProject}|${p.view?.id}`;
+  // Une vue qui prend la place de la liste emporte ce qui y était ouvert.
+  const [viewShown, setViewShown] = useState(p.view?.id);
+  if (viewShown !== p.view?.id) {
+    setViewShown(p.view?.id);
+    setPanel(null);
+    setEditing(null);
   }
+  const selection = useThreadSelection({ visibleIds: model.visibleThreadIds, context, onDelete: actions.deleteThread });
 
-  // -- reprise de session (contrat conservé : événements globaux) ------------
+  // Le chat ouvert depuis la palette, une notification ou un onglet se voit
+  // dans la liste, sans la faire défiler plus que nécessaire.
   useEffect(() => {
-    const onSessions = (e: Event) => setSessions((e as CustomEvent).detail);
-    window.addEventListener("sessions-list", onSessions);
-    return () => window.removeEventListener("sessions-list", onSessions);
-  }, []);
+    if (activeId) listRef.current?.querySelector("[data-active]")?.scrollIntoView?.({ block: "nearest" });
+  }, [activeId]);
 
+  // La palette et l'accueil ouvrent la reprise sans passer par la colonne.
   useEffect(() => {
-    const onOpenResume = (e: Event) => {
-      const provider = (e as CustomEvent).detail?.provider === "codex" ? "codex" : "claude";
-      openResume(provider);
-    };
+    const onOpenResume = (event: Event) => setPanel({
+      kind: "resume",
+      root: isDiscussionContext(activeProject) ? "" : activeProject!,
+      provider: (event as CustomEvent).detail?.provider === "codex" ? "codex" : "claude",
+      anchor: listRef.current?.querySelector<HTMLElement>("[data-current] > .side-row") ?? null,
+    });
     window.addEventListener("atelier-open-resume", onOpenResume);
     return () => window.removeEventListener("atelier-open-resume", onOpenResume);
-  }, [p.activeProject]);
+  }, [activeProject]);
 
-  function openResume(prov: "claude" | "codex", anchor?: Element | null) {
-    setResumeProv(prov);
-    setResumeAnchor(anchor ?? null);
-    setSessions(null);
-    setResumeQuery("");
-    setResumeOpen(true);
-    wsSend({ type: "listSessions", provider: prov, projectRoot: p.activeProject ?? "" });
-  }
+  const dragPinned = useRowDrag(actions.reorderFavorites);
+  const dragProject = useRowDrag(actions.reorderProjects);
 
-  // plus aucun overlay géré à la main ici : ProjectStyleMenu et resume-pop
-  // sont des Popover Base UI (dismiss, Escape et retour focus inclus)
-
-  useEffect(() => {
-    if (editingId) editRef.current?.focus();
-  }, [editingId]);
-
-  // -- renommage ---------------------------------------------------------------
-  function commitRename() {
-    if (editingId && editText.trim()) p.onRename(editingId, editText.trim());
-    setEditingId(null);
-  }
-
-  function startRename(th: Thread) {
-    setEditText(rawThreadTitle(th));
-    setEditingId(th.id);
-  }
-
-  // -- sélection multiple (Shift/Cmd, Échap, Suppr) — ordre du modèle ----------
-  function handleThreadClick(e: React.MouseEvent, th: Thread) {
-    if (e.shiftKey) {
-      e.preventDefault();
-      const ids = model.visibleThreadIds;
-      const anchor = selAnchor && visible.has(selAnchor) ? selAnchor : th.id;
-      const a = ids.indexOf(anchor);
-      const b = ids.indexOf(th.id);
-      const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
-      setSelection({ ids: new Set([...selected, ...range]), anchor });
-      return;
-    }
-    if (e.metaKey || e.ctrlKey) {
-      e.preventDefault();
-      const next = new Set(selected);
-      if (next.has(th.id)) next.delete(th.id);
-      else next.add(th.id);
-      setSelection({ ids: next, anchor: th.id });
-      return;
-    }
-    setSelection({ ids: new Set(), anchor: th.id });
-    p.onSelect(th.id, threadRoot(th));
-  }
-
-  async function deleteSelected(fallbackId: string) {
-    // La sélection multiple ne s'applique que si le fil visé en fait partie :
-    // un clic droit (ou ⋯) sur un autre fil ne vide pas la sélection, et sans
-    // cette garde la suppression frappait les fils sélectionnés — déjà
-    // supprimés ou pas — et jamais celui qu'on venait de viser.
-    if (confirmingDelete.current) return;
-    const group = selected.has(fallbackId);
-    const ids = group ? [...selected] : [fallbackId];
-    if (group && ids.some((id) => !visible.has(id))) return;
-    if (ids.length > 1) {
-      const request = { cancelled: false };
-      confirmingDelete.current = request;
-      try {
-        const accepted = await tauriConfirm(tr("sidebar.delete-many-confirm", { count: ids.length }), { kind: "warning" });
-        if (accepted !== true || request.cancelled) return;
-      } catch {
-        void showError(t("sidebar.delete-confirm-failed"));
-        return;
-      } finally {
-        confirmingDelete.current = null;
-      }
-    }
-    for (const id of ids) p.onDelete(id);
-    setSelection({ ids: new Set(), anchor: null });
-  }
-
-  // La suppression appartient à une ligne sélectionnée, jamais à la fenêtre
-  // entière (champ de recherche, nouveau chat, menu, autre panneau…).
-  function onListKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-    if (!selected.size || e.defaultPrevented || e.nativeEvent.isComposing || menu || projMenu || resumeOpen || editingId) return;
-    if (e.key === "Escape") { setSelection({ ids: new Set(), anchor: null }); return; }
-    if (e.key !== "Delete" && e.key !== "Backspace") return;
-    const target = e.target;
-    if (!(target instanceof HTMLElement) || !target.matches(".pnav-row.multi-sel .pnav-row-main")
-      || !e.currentTarget.contains(target) || target !== document.activeElement) return;
-    e.preventDefault();
-    if (!e.repeat) void deleteSelected([...selected][0]);
-  }
-
-  // -- menu de conversation (bouton ⋯, clic droit) -----------------------------
-  function openThreadMenu(threadId: string, source: string) {
-    setMenu({ threadId, source, mode: "main" });
-  }
-
-  function threadMenuItems(thread: Thread, source: string): LazyDropdownMenuItem[] {
-    const isOpen = menu?.threadId === thread.id && menu.source === source;
-    if (isOpen && menu?.mode === "move") {
-      return [
-        {
-          key: "back",
-          label: <><span className="ui-chevron-back"><ChevronIcon size={12} /></span><span>{t("thread.move")}</span></>,
-          keepOpen: true,
-          onSelect: () => setMenu({ threadId: thread.id, source, mode: "main" }),
-        },
-        ...p.projects
-          .filter((root) => root !== threadRoot(thread))
-          .map((root) => ({
-            key: `move-${root}`,
-            label: root.split("/").pop() ?? root,
-            onSelect: () => moveThreadTo(thread, root, () => setMenu(null)),
-          })),
-      ];
-    }
-    const related = linkedConversations(p.threads, thread.id);
-    const continueProviders = (p.linkProviders ?? []).filter(
-      (provider) => provider.id !== thread.provider,
-    );
-    const unlinkItems: LazyDropdownMenuItem[] = related.map((relation) => ({
-      key: `linked-unlink-${relation.childThreadId}`,
-      label: related.length === 1
-        ? t("linkedConversation.unlinkFrom", { title: threadTitle(relation.thread) })
-        : `${providerName(relation.thread.provider)} · ${threadTitle(relation.thread)}`,
-      onSelect: () => {
-        p.onUnlinkConversation?.(relation.childThreadId);
-        setMenu(null);
-      },
-    }));
-
-    return [
-      {
-        key: "rename",
-        label: t("action.rename"),
-        onSelect: () => {
-          startRename(thread);
-          setMenu(null);
-        },
-      },
-      {
-        key: "favorite",
-        label: p.favorites.includes(thread.id)
-          ? t("action.remove-favorite")
-          : t("action.add-favorite"),
-        onSelect: () => {
-          p.onToggleFavorite(thread.id);
-          setMenu(null);
-        },
-      },
-      {
-        key: "copy-resume",
-        label: t("action.copy-resume"),
-        onSelect: () => {
-          copyResumeCommand(thread);
-          setMenu(null);
-        },
-      },
-      ...(p.onContinueWith && continueProviders.length
-        ? [{
-            key: "linked-continue",
-            label: t("linkedConversation.continueWith"),
-            disabled: thread.status === "running" || !thread.projectRoot,
-            children: continueProviders.map((provider) => ({
-              key: `linked-continue-${provider.id}`,
-              label: provider.label,
-              onSelect: () => {
-                p.onContinueWith?.(thread, provider.id);
-                setMenu(null);
-              },
-            })),
-          }]
-        : []),
-      ...(p.onUnlinkConversation && unlinkItems.length === 1
-        ? unlinkItems
-        : p.onUnlinkConversation && unlinkItems.length > 1
-          ? [{
-              key: "linked-unlink",
-              label: t("linkedConversation.unlinkFromMany"),
-              children: unlinkItems,
-            }]
-          : []),
-      ...(!isDiscussionRoot(thread.projectRoot) && p.projects.some((root) => root !== threadRoot(thread))
-        ? [{
-            key: "move",
-            label: t("thread.move"),
-            keepOpen: true,
-            onSelect: () => setMenu({ threadId: thread.id, source, mode: "move" }),
-          }]
-        : []),
-      {
-        key: "delete",
-        label: selected.size > 1 && selected.has(thread.id)
-          ? tr("sidebar.delete-many", { count: selected.size })
-          : t("action.delete"),
-        destructive: true,
-        separatorBefore: true,
-        onSelect: () => {
-          void deleteSelected(thread.id);
-          setMenu(null);
-        },
-      },
-    ];
-  }
-
-  function copyResumeCommand(th: Thread | undefined) {
-    if (!th?.sessionId) return;
-    const cmd =
-      th.provider === "codex"
-        ? `codex resume ${th.sessionId}`
-        : `cd ${JSON.stringify(th.projectRoot || "~")} && claude --resume ${th.sessionId}`;
-    void copyText(cmd);
-  }
-
-  // -- rendu d'une ligne --------------------------------------------------------
-  function renderRow(
-    th: Thread,
-    kind: "pinned" | "conversation",
-  ) {
-    const relatedCount = linkedConversations(p.threads, th.id).length;
-    const fork = th.fork
-      ? {
-          depth: th.fork.depth,
-          parentTitle: (() => {
-            const parent = p.threads.find((other) => other.id === th.fork?.parentThreadId);
-            return parent ? threadTitle(parent) : "Sans titre";
-          })(),
-        }
-      : undefined;
-    const rowSource = `${kind}:${th.id}`;
-    const family = familyByThread.get(th.id);
-    const children = model.childrenByParent.get(th.id) ?? [];
-    const states = children.map((child) => delegatedState(child, false, p.unread.has(child.id)));
-    // Ouverts d'office quand le parent ou un fil est ouvert (sinon le fil
-    // actif serait introuvable), puis selon le choix de l'utilisateur, puis
-    // tant qu'un fil travaille ou attend quelque chose de lui.
-    const childOpen = children.some((child) => child.id === p.activeId)
-      || (childToggles[th.id] ?? (th.id === p.activeId || states.some((state) => state !== "done")));
-    const row = (
-      <ThreadRow
-        key={th.id}
-        thread={th}
-        kind={kind}
-        title={threadTitle(th)}
-        rawTitle={rawThreadTitle(th)}
-        active={th.id === p.activeId}
-        selected={selected.has(th.id)}
-        unread={p.unread.has(th.id)}
-        heartbeat={p.heartbeatThreadIds?.has(th.id) ?? false}
-        linkedConversationCount={relatedCount}
-        fork={fork}
-        family={family}
-        familyPreviewed={family?.id === previewFamilyId}
-        onOpenFamilyThread={(thread) => p.onSelect(thread.id, threadRoot(thread))}
-        onUnlinkFamilyThread={p.onUnlinkConversation}
-        onFamilyPreviewChange={handleFamilyPreviewChange}
-        favorite={p.favorites.includes(th.id)}
-        chatSeals={p.chatSeals}
-        editing={editingId === th.id}
-        editText={editText}
-        editRef={editRef}
-        onEditChange={setEditText}
-        onEditCommit={commitRename}
-        onEditCancel={() => setEditingId(null)}
-        onRowClick={(e) => handleThreadClick(e, th)}
-        onRowDoubleClick={() => startRename(th)}
-        onRowContextMenu={(e) => {
-          e.preventDefault();
-          openThreadMenu(th.id, rowSource);
-        }}
-        onToggleFavorite={() => p.onToggleFavorite(th.id)}
-        onOpenMenu={() => openThreadMenu(th.id, rowSource)}
-        menuOpen={menu?.threadId === th.id && menu.source === rowSource}
-        onMenuOpenChange={(open) => {
-          if (open) openThreadMenu(th.id, rowSource);
-          else setMenu(null);
-        }}
-        menuItems={threadMenuItems(th, rowSource)}
-        nestedThreads={children.length ? {
-          count: children.length,
-          open: childOpen,
-          onToggle: () => setChildToggles((current) => ({ ...current, [th.id]: !childOpen })),
-        } : undefined}
-      />
-    );
-    if (!children.length || !childOpen) return row;
+  // -- rangées ------------------------------------------------------------------
+  function threadRow(thread: Thread, kind: "pinned" | "chat" | "child", parent?: Thread) {
+    const row = parent ? `${parent.id}/${thread.id}` : `${kind}/${thread.id}`;
+    const open = panel?.kind === "thread" && panel.row === row;
+    const children = kind === "child" ? [] : model.childrenByParent.get(thread.id) ?? [];
+    // Dépliés d'office quand le chat ou l'un de ses fils est ouvert (sinon le
+    // fil actif serait introuvable), puis selon le choix de la personne, puis
+    // tant qu'un fil travaille ou attend quelque chose d'elle.
+    const childrenOpen = children.some((child) => child.id === activeId)
+      || (childToggles[thread.id] ?? (thread.id === activeId || children.some((child) => stateOf(child) !== "done")));
+    const own = signalOf(thread);
+    const state = kind === "child" ? stateOf(thread) : null;
+    const signal = state ? own ?? CHILD_SIGNAL[state] ?? null
+      : children.length && !childrenOpen ? strongest([own, signalOfAll(children)]) : own;
+    const family = kind === "child" ? undefined : families.get(thread.id);
+    const origin = thread.fork && byId.get(thread.fork.parentThreadId);
+    const editable = editing?.id === thread.id && kind !== "child";
+    const rename = () => edit(thread.id, rawThreadTitle(thread));
     return (
-      <Fragment key={th.id}>
-        {row}
-        {children.map((child, index) => {
-          const childSource = `${kind}:${th.id}:${child.id}`;
-          return (
-            <ChildThreadRow
-              key={child.id}
-              thread={child}
-              title={threadTitle(child)}
-              state={states[index]}
-              active={child.id === p.activeId}
-              unread={p.unread.has(child.id)}
-              onOpen={() => p.onSelect(child.id, threadRoot(child))}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                openThreadMenu(child.id, childSource);
-              }}
-              menuOpen={menu?.threadId === child.id && menu.source === childSource}
-              onMenuOpenChange={(open) => {
-                if (open) openThreadMenu(child.id, childSource);
-                else setMenu(null);
-              }}
-              menuItems={threadMenuItems(child, childSource)}
-            />
-          );
-        })}
+      <Fragment key={thread.id}>
+        <ThreadRow
+          thread={thread}
+          kind={kind}
+          active={thread.id === activeId}
+          signal={signal}
+          note={signals?.notes[thread.id]}
+          selected={selection.ids.has(thread.id) && kind !== "child"}
+          seal={kind === "pinned" ? chatSealFor(thread.id, p.chatSeals) : undefined}
+          project={kind === "pinned" ? nameOf(groupKeyOf(threadRoot(thread))) : undefined}
+          state={state ? t(CHILD_STATE[state]) : undefined}
+          heartbeat={p.heartbeatThreadIds?.has(thread.id)}
+          linkedCount={family && linkedConversations(threads, thread.id).length}
+          fork={thread.fork ? { depth: thread.fork.depth, parentTitle: origin ? threadTitle(origin) : t("tabs.untitled") } : undefined}
+          family={family}
+          familyPreviewed={!!family && family.id === relatedId}
+          onOpenFamilyThread={(other) => actions.openThread(other.id, threadRoot(other))}
+          onUnlinkFamilyThread={actions.unlink}
+          onFamilyPreviewChange={onFamilyPreview}
+          nested={children.length ? {
+            count: children.length,
+            open: childrenOpen,
+            onToggle: () => setChildToggles((all) => ({ ...all, [thread.id]: !childrenOpen })),
+          } : undefined}
+          favorite={p.favorites.includes(thread.id)}
+          onToggleFavorite={kind === "child" ? undefined : () => actions.toggleFavorite(thread.id)}
+          editing={editable ? {
+            text: editing.text,
+            ref: editRef,
+            onChange: (text) => setEditing({ id: thread.id, text }),
+            onCommit: () => endEdit(thread.id, editing.text.trim() || null, actions.renameThread),
+            onCancel: () => endEdit(thread.id, null, actions.renameThread),
+          } : undefined}
+          drag={kind === "pinned" ? dragPinned(thread.id) : undefined}
+          onClick={(event) => {
+            if (kind === "child" || !selection.select(event, thread.id)) actions.openThread(thread.id, threadRoot(thread));
+          }}
+          onRename={kind === "child" ? undefined : rename}
+          menuOpen={open}
+          onMenuOpenChange={(next) => (next ? setPanel({ kind: "thread", id: thread.id, row, moving: false }) : closeMenu("thread"))}
+          menuItems={threadMenuItems(thread, kind === "pinned", {
+            threads, projects, projMeta, favorites: pinnedIds, chatSeals: p.chatSeals, linkProviders: p.linkProviders,
+            selectedCount: selection.ids.has(thread.id) ? selection.ids.size : 1,
+            moving: open && panel.moving,
+            onMoving: (moving) => setPanel({ kind: "thread", id: thread.id, row, moving }),
+            onRename: rename,
+            onToggleFavorite: actions.toggleFavorite,
+            onReorderFavorite: actions.reorderFavorites,
+            onSetSeal: actions.setSeal,
+            onContinueWith: actions.continueWith,
+            onUnlink: actions.unlink,
+            onDelete: () => { void selection.remove(thread.id); },
+          })}
+        />
+        {childrenOpen && children.map((child) => threadRow(child, "child", thread))}
       </Fragment>
     );
   }
 
-  const meta = p.activeProject ? p.projMeta[p.activeProject] : undefined;
-  const headerName =
-    model.mode === "unscoped"
-      ? t("sidebar.no-project-title")
-      : customProjectName(meta) ?? model.identity?.name ?? "";
+  const resumeItem = (root: string, anchor: () => HTMLElement | null): LazyDropdownMenuItem => ({
+    key: "resume",
+    label: `${t("sidebar.resume-title")}…`,
+    onSelect: () => setPanel({ kind: "resume", root, provider: "claude", anchor: anchor() }),
+  });
 
-  const contextEmpty =
-    !model.searching &&
-    model.pinnedThreads.length === 0 &&
-    model.conversationSections.length === 0;
+  function projectMenu(root: string, anchor: () => HTMLElement | null): LazyDropdownMenuItem[] {
+    return [
+      { key: "new", label: t("action.new-chat"), onSelect: () => actions.newChatIn(root) },
+      { key: "home", label: t("project.home"), onSelect: () => actions.projectHome(root) },
+      resumeItem(root, anchor),
+      { key: "rename", label: t("action.rename"), separatorBefore: true, onSelect: () => edit(root, nameOf(root)) },
+      { key: "style", label: t("project.customize"), onSelect: () => { const at = anchor(); if (at) setPanel({ kind: "style", root, anchor: at }); } },
+      { key: "settings", label: t("project.settings"), onSelect: () => actions.projectSettings(root) },
+      { key: "reveal", label: t("project.reveal-finder"), onSelect: () => reveal(root) },
+      { key: "remove", label: t("project.remove"), destructive: true, separatorBefore: true, onSelect: () => actions.removeProject(root) },
+    ];
+  }
 
-  const shownConversations = model.conversationSections.reduce((n, s) => n + s.threads.length, 0);
-  const resultsEmpty = model.searching && shownConversations === 0;
+  function groupRow(group: SideGroup) {
+    const { key } = group;
+    const root = group.kind === "project" ? key : null;
+    const isCurrent = key === current;
+    const toggle = () => groups.setGroup(key, !group.open);
+    const hidden = group.hidden;
+    const hiddenSignal = signalOfAll(hidden);
+    return (
+      <ProjectRow
+        key={key}
+        name={nameOf(key)}
+        root={root}
+        meta={root ? projMeta[root] : undefined}
+        symbol={symbols[key]}
+        current={isCurrent}
+        page={isCurrent && !activeShown}
+        open={group.open}
+        signal={signalOfAll(group.members)}
+        notes={group.members.flatMap((thread) => {
+          const note = signals?.notes[thread.id];
+          return note ? [t("signal.note", { title: threadTitle(thread), what: note })] : [];
+        })}
+        editing={root && editing?.id === root ? {
+          ref: editRef,
+          onCommit: (name) => endEdit(root, name, actions.renameProject),
+          onCancel: () => endEdit(root, null, actions.renameProject),
+        } : undefined}
+        drag={root ? dragProject(root) : undefined}
+        onClick={() => {
+          if (isCurrent) { toggle(); return; }
+          groups.setGroup(key, true);
+          if (root) actions.openProject(root);
+          else actions.openDiscussions();
+        }}
+        onToggle={toggle}
+        menuOpen={panel?.kind === "project" && panel.key === key}
+        onMenuOpenChange={(open) => (open ? setPanel({ kind: "project", key }) : closeMenu("project"))}
+        menuItems={(anchor) => (root ? projectMenu(root, anchor) : [
+          { key: "new", label: t("action.new-chat"), onSelect: () => actions.newChatIn("") },
+          resumeItem("", anchor),
+        ])}
+        action={root && isCurrent && (
+          <LazyBoundary fallback={null}><GitHubSync key={root} root={root} /></LazyBoundary>
+        )}
+      >
+        <ul className="side-chats" aria-label={nameOf(key)}>
+          {group.threads.map((thread) => threadRow(thread, "chat"))}
+          {group.threads.length === 0 && (
+            <li className="side-note">
+              {t(group.allPinned ? "sidebar.all-pinned" : root ? "sidebar.empty-project" : "sidebar.empty-unscoped")}
+            </li>
+          )}
+          {group.long && (
+            <li className="side-item">
+              <RowButton className="side-row side-more" onClick={() => groups.toggleMore(key)}>
+                <span className="side-label">
+                  {hidden.length ? t("sidebar.show-more", { count: hidden.length }) : t("sidebar.show-less")}
+                </span>
+                {hiddenSignal && <span className="side-end"><RailSignalMark signal={hiddenSignal} /></span>}
+              </RowButton>
+            </li>
+          )}
+        </ul>
+      </ProjectRow>
+    );
+  }
+
+  const addItems: LazyDropdownMenuItem[] = [
+    { key: "folder", label: t("projects.open-folder-menu"), onSelect: actions.openFolder },
+    { key: "new", label: t("projects.new-menu"), onSelect: actions.newProject },
+  ];
+  /** clic droit ou double-clic à côté des rangées */
+  const inVoid = (event: MouseEvent<HTMLElement>) => event.target === event.currentTarget;
 
   return (
-    <SidebarProvider className="tw:w-full tw:min-h-0">
-      <ShadcnSidebar collapsible="none" className="sidebar pnav">
-        <SidebarHeader ref={resumeFallbackAnchor} tabIndex={-1} className="tw:gap-0 tw:p-0">
-          <ProjectHeader
-            mode={model.mode}
-            name={headerName}
-            root={model.identity?.root ?? null}
-            meta={meta}
-            query={query}
-            onQueryChange={setQuery}
-            searchLabel={p.view?.searchLabel}
-            onNew={() => (model.mode === "project" ? p.onNew(p.activeProject!) : p.onNewChat())}
-            onOpenResume={openResume}
-            onRevealFinder={() => {
-              const root = p.activeProject;
-              if (root) revealItemInDir(root).catch(() => openUrl("file://" + root).catch(() => {}));
-            }}
-            onProjectSettings={() => { if (p.activeProject) p.onProjectSettings?.(p.activeProject); }}
-            onCustomize={(anchor) => {
-              if (p.activeProject) setProjMenu({ root: p.activeProject, anchor });
-            }}
-            onRemoveProject={() => {
-              if (p.activeProject) p.onRemoveProject(p.activeProject);
-            }}
-            switchMenu={p.projectMenu}
-            onCollapse={p.onCollapse}
-            onHome={p.onHome}
-          />
-        </SidebarHeader>
-        {p.nav}
-
-        <SidebarContent className="tw:min-h-0 tw:overflow-hidden tw:p-0">
-          {p.view ? (
-            <div className="side-view pnav-scroll" key={p.view.id}>{p.view.render(query)}</div>
-          ) : (
-          // key = contexte : remount + fondu 140 ms au changement de projet
-          <div className="side-scroll pnav-scroll" onKeyDown={onListKeyDown} key={isDiscussionContext(p.activeProject) ? "@sans-projet" : p.activeProject!}>
-        {contextEmpty && (
-          <p className="pnav-empty">
-            {t(model.mode === "project" ? "sidebar.empty-project" : "sidebar.empty-unscoped")}
-          </p>
+    <nav className="side-col" data-view={p.view ? "" : undefined} aria-label={t("rail.nav")}>
+      <SideNav view={p.activeView} inbox={p.inbox} onNewChat={actions.newChat} onSelectView={actions.selectView} />
+      {p.view && <ViewPane key={p.view.id} view={p.view} />}
+      {/* Une vue cache la liste sans la démonter : repliée, la colonne montre
+          encore les projets, et la liste revient là où on l'a laissée. */}
+      <div
+        ref={listRef}
+        className="side-list"
+        data-side-list=""
+        data-pinned-open={pinnedIds.some(holdsActive) || undefined}
+        onKeyDown={selection.onKeyDown}
+        onDoubleClick={(event) => { if (inVoid(event)) actions.newChat(); }}
+        onContextMenu={(event) => {
+          if (!inVoid(event)) return;
+          event.preventDefault();
+          setPanel({ kind: "void", x: event.clientX, y: event.clientY });
+        }}
+      >
+        {model.pinned.length > 0 && (
+          <>
+            <h3 className="side-sec"><span className="side-label">{t("sidebar.pinned")}</span></h3>
+            <ul className="side-pinned" aria-label={t("rail.pinned")}>
+              {model.pinned.map((thread) => threadRow(thread, "pinned"))}
+            </ul>
+          </>
         )}
-
-            {model.pinnedThreads.length > 0 && (
-              <SidebarGroup className="pnav-group tw:p-0">
-                <SidebarGroupLabel as="h3" className="pnav-sec tw:h-auto tw:rounded-none tw:p-0">
-                  {t("sidebar.pinned")}
-                </SidebarGroupLabel>
-                <SidebarGroupContent className="tw:p-0">
-                  <SidebarMenu className="pnav-list tw:p-0">
-                    {model.pinnedThreads.map((th) => renderRow(th, "pinned"))}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            )}
-
-            {(model.conversationSections.length > 0 || model.searching) && !resultsEmpty && (
-              <SidebarGroup className="pnav-group tw:p-0">
-                {/* Rubriques à un seul niveau : quand la liste porte ses
-                    libellés de récence (Aujourd'hui, Hier…), le titre
-                    « Conversations » ne reste que pour les lecteurs d'écran. */}
-                <SidebarGroupLabel
-                  as="h3"
-                  className={
-                    "pnav-sec tw:h-auto tw:rounded-none tw:p-0"
-                    + (!model.searching && model.conversationSections[0]?.bucket ? " tw:sr-only" : "")
-                  }
-                >
-                  {t(model.searching ? "sidebar.results" : "sidebar.conversations")}
-                </SidebarGroupLabel>
-                <SidebarGroupContent className="tw:p-0">
-                  <SidebarMenu className="pnav-list tw:p-0">
-                    {model.conversationSections.map((sec) => (
-                      <Fragment key={sec.key}>
-                        {sec.bucket && (
-                          <li className="thread-recency-label" role="presentation">
-                            {tr(recencyLabelKey(sec.bucket))}
-                          </li>
-                        )}
-                        {sec.threads.map((th) => renderRow(th, "conversation"))}
-                      </Fragment>
-                    ))}
-                  </SidebarMenu>
-                  {model.hiddenCount > 0 && (
-                    <Button variant="ghost" className="pnav-more" onClick={() => setExpanded(true)}>
-                      {t("sidebar.older-count", { count: model.hiddenCount })}
-                    </Button>
-                  )}
-                  {expanded && !model.searching && shownConversations > CONVERSATIONS_VISIBLE && (
-                    <Button variant="ghost" className="pnav-more" onClick={() => setExpanded(false)}>
-                      {t("sidebar.show-less")}
-                    </Button>
-                  )}
-                </SidebarGroupContent>
-              </SidebarGroup>
-            )}
-
-            {resultsEmpty && <p className="pnav-empty">{t("sidebar.no-results", { q: query })}</p>}
-          </div>
-          )}
-        </SidebarContent>
-
-        <Popover open={resumeOpen} onOpenChange={(next) => { if (!next) setResumeOpen(false); }}>
-          <MenuPanelContent
-            className="resume-pop"
-            anchor={resumeAnchor ?? resumeFallbackAnchor}
-            finalFocus={() => (
-              typeof HTMLElement !== "undefined" && resumeAnchor instanceof HTMLElement
-                ? resumeAnchor
-                : resumeFallbackAnchor.current
-            )}
-            side="right"
+        <h3 className="side-sec">
+          <RowButton className="side-label" data-tour="projects"
+            title={`${t("projects.all")} (${shortcutLabel("mod+shift+P")})`} onClick={actions.allProjects}>
+            {t("sidebar.projects")}
+          </RowButton>
+          <LazyDropdownMenu
+            open={panel?.kind === "add"}
+            onOpenChange={(open) => (open ? setPanel({ kind: "add" }) : closeMenu("add"))}
+            label={t("action.add-project")}
             align="start"
-            sideOffset={0}
-          >
-            <div className="resume-pop-title">{t("sidebar.resume-title")}</div>
-            <SegmentedControl
-              label={t("sidebar.resume-title")}
-              value={resumeProv}
-              onChange={(pv) => openResume(pv as "claude" | "codex", resumeAnchor)}
-              options={[{ value: "claude", label: "Claude" }, { value: "codex", label: "Codex" }]}
-            />
-            <SearchField
-              className="resume-search"
-              value={resumeQuery}
-              onChange={(event) => setResumeQuery(event.target.value)}
-              placeholder={t("action.search")}
-              aria-label={t("action.search")}
-            />
-            <div className="resume-list">
-              {sessions === null && (
-                <div className="resume-skeletons" role="status" aria-label={t("sidebar.loading")}>
-                  {[0, 1, 2].map((i) => <span key={i} className="resume-skeleton" />)}
-                </div>
-              )}
-              {sessions?.length === 0 && <div className="resume-empty">{t("sidebar.no-session")}</div>}
-              {sessions?.filter((s) => {
-                const needle = resumeQuery.trim().toLocaleLowerCase();
-                return !needle || `${s.title} ${s.projectRoot ?? ""}`.toLocaleLowerCase().includes(needle);
-              }).map((s) => (
-                <MenuPanelItem key={s.id} className="resume-item"
-                  onClick={() => {
-                    p.onImportSession(resumeProv, s.id, s.title, s.projectRoot);
-                    setResumeOpen(false);
-                  }}>
-                  <span className="resume-title">{s.title}</span>
-                  {s.projectRoot && <span className="resume-project">{s.projectRoot.split("/").filter(Boolean).slice(-1)[0]}</span>}
-                  <span className="resume-date">
-                    {dayText(s.mtime)} · {clockText(s.mtime)}
-                  </span>
-                </MenuPanelItem>
-              ))}
-            </div>
-          </MenuPanelContent>
-        </Popover>
+            className="side-menu"
+            trigger={
+              <IconButton size="s" className="side-act side-add" label={t("action.add-project")} title={t("action.add-project")} aria-haspopup="menu">
+                <PlusIcon size={14} />
+              </IconButton>
+            }
+            items={addItems}
+          />
+        </h3>
+        <ul className="side-projects">{model.groups.map(groupRow)}</ul>
+      </div>
+      <SideFoot onSettings={actions.settings} />
 
-      {projMenu && (
-        <ProjectStyleMenu onProjectSettings={p.onProjectSettings}
-          key={projMenu.root}
-          root={projMenu.root}
-          meta={p.projMeta[projMenu.root]}
-          onSetMeta={p.onSetMeta}
-          onClose={() => setProjMenu(null)}
-          anchor={projMenu.anchor}
+      {panel?.kind === "void" && (
+        <LazyDropdownMenu
+          open
+          onOpenChange={(open) => { if (!open) closeMenu("void"); }}
+          align="start"
+          sideOffset={0}
+          label={t("rail.bar-actions")}
+          className="side-menu"
+          trigger={<RowButton className="side-point" style={{ left: panel.x, top: panel.y }} tabIndex={-1} aria-label={t("rail.bar-actions")} />}
+          items={[
+            { key: "chat", label: <><SquarePenIcon size={14} />{t("action.new-chat")}</>, onSelect: actions.newChat },
+            { key: "folder", label: <><FolderPlusIcon size={14} />{t("projects.open-folder-menu")}</>, onSelect: actions.openFolder },
+            { key: "side", label: <><PanelLeftIcon size={14} />{t("sidebar.toggle")}</>, separatorBefore: true, onSelect: actions.toggleSide },
+          ]}
         />
       )}
-      </ShadcnSidebar>
-    </SidebarProvider>
+      {panel?.kind === "style" && (
+        <ProjectStyleMenu
+          key={panel.root}
+          root={panel.root}
+          meta={projMeta[panel.root]}
+          onSetMeta={actions.setProjectMeta}
+          onClose={closePanel}
+          anchor={panel.anchor}
+        />
+      )}
+      {panel?.kind === "resume" && (
+        <Suspense fallback={null}>
+          <ResumePopover
+            key={`${panel.root}|${panel.provider}`}
+            root={panel.root}
+            provider={panel.provider}
+            anchor={panel.anchor}
+            onImport={actions.importSession}
+            onClose={closePanel}
+          />
+        </Suspense>
+      )}
+    </nav>
   );
-}
+});

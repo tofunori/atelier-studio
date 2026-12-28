@@ -1,0 +1,52 @@
+/* Cadre de la colonne de gauche. Ouverte, elle prend sa place ; repliée, elle
+   garde 56 px et se déploie par-dessus le travail, qui ne bouge pas. */
+.side-slot {
+  --side-ground: var(--surface-canvas);
+  --side-rail: 56px;
+  position: relative;
+  flex: none;
+  width: var(--side-w);
+  height: 100%;
+}
+
+.side-slot:not([data-side="open"]) { width: var(--side-rail); }
+
+/* Un pixel sous la barre du haut, pour que la feuille déployée se voie entière. */
+.side-fixed {
+  position: absolute;
+  inset: 1px auto 0 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* La feuille a toujours sa largeur finale, et une découpe n'en montre que les
+   icônes : se déployer, c'est la découvrir. Rien ne se recompose en route, et
+   ce qui est caché ne prend ni clic ni survol. */
+.side-slot:not([data-side="open"]) > .side-fixed {
+  width: var(--side-w);
+  clip-path: inset(0 calc(100% - var(--side-rail)) 0 0);
+  transition: clip-path var(--motion-panel) var(--ease-out);
+}
+
+.side-slot[data-side="rail"] .side-col { width: var(--side-rail); }
+
+.side-slot:is([data-side="peek"], [data-side="leave"]) {
+  --side-ground: color-mix(in srgb, var(--surface-canvas) 96%, var(--text-primary));
+  z-index: calc(var(--z-popover) - 1);
+}
+
+.side-slot:is([data-side="peek"], [data-side="leave"]) > .side-fixed {
+  border-radius: 0 var(--radius-surface) var(--radius-surface) 0;
+  background: var(--side-ground);
+  box-shadow: var(--side-lift);
+}
+
+/* au-delà des bords : la découpe laisse passer l'ombre */
+.side-slot[data-side="peek"] > .side-fixed { clip-path: inset(-1px -40px -40px 0); }
+
+/* ce que la feuille recouvre, dès le début du mouvement (lib/pageCover) */
+.side-extent { position: absolute; inset: 1px auto 0 0; width: var(--side-w); visibility: hidden; pointer-events: none; }
+
+.side-handle { position: absolute; z-index: 1; inset: 0 -3px 0 auto; width: 6px; cursor: col-resize; }
+/* la pastille reste tant qu'on tient la poignée, même quand le pointeur la dépasse */
+.side-handle:active::after { opacity: 1; }

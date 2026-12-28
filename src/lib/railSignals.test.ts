@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { setLanguage } from "./i18n";
-import { attentionFromEvents, pendingTitle, scanThreadEvents, strongest, summarizeRail, threadSignal } from "./railSignals";
+import { strongest } from "./railSignalLabel";
+import { attentionFromEvents, pendingTitle, scanThreadEvents, summarizeRail, threadSignal } from "./railSignals";
 import { buildInbox } from "./railInbox";
 import type { AgentEvent, Thread } from "./ws";
 
@@ -102,15 +103,16 @@ describe("buildInbox", () => {
   });
 });
 
-it("summarizeRail : signal le plus fort par projet, une ligne par fil, Discussions à part", () => {
+it("summarizeRail : un signal par chat, et ce qu'il demande quand il attend", () => {
   const threads = [
     thread({ id: "a", status: "running" }),
     thread({ id: "b", title: "Figures" }),
-    thread({ id: "c", projectRoot: "__discussions__" }),
+    thread({ id: "c" }),
+    thread({ id: "d" }),
   ];
   const attention = { b: { pending: { reason: "paused" as const, label: "Figures", at: null }, failed: false } };
-  const out = summarizeRail(threads, attention, new Set(["c"]), null, (root) => root === "__discussions__");
-  expect(out.projects).toEqual({ "/Users/t/albedo": "wait" });
-  expect(out.notes["/Users/t/albedo"]).toEqual(["« Calibration » · Un agent travaille", "« Figures » · Figures en pause"]);
-  expect(out.discussions).toBe(1);
+  expect(summarizeRail(threads, attention, new Set(["c"]), null)).toEqual({
+    threads: { a: "run", b: "wait", c: "unread" },
+    notes: { b: "Figures en pause" },
+  });
 });

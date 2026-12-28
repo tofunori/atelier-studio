@@ -119,14 +119,15 @@ describe("miroir disque des réglages — le disque fait foi, pas d'union résur
     await push(sock, { type: "settingsFile", settings: { projects: [PROJECT_ROOT], activeView: "highlights" } });
     await act(async () => { await vi.dynamicImportSettled(); await flushMicrotasks(4); });
     expect(screen.queryByText(t("highlights.empty-title"))).toBeNull();
-    expect(screen.getByRole("searchbox", { name: t("sidebar.search-local") })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "albedo-pipeline" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("une suppression de projet écrit le miroir disque en 200ms, pas 600ms", async () => {
     localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_ROOT]));
     const { sock } = await mountApp();
 
-    fireEvent.click(screen.getByRole("button", { name: t("project.actions") }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "albedo-pipeline" }));
+    await act(async () => { await vi.dynamicImportSettled(); await flushMicrotasks(4); });
     fireEvent.click(screen.getByText(t("project.remove")));
 
     // Juste avant l'ancien seuil (600ms) : l'écriture write-through doit déjà
@@ -172,7 +173,7 @@ describe("miroir disque des réglages — le disque fait foi, pas d'union résur
 describe("webview vierge : le miroir disque doit aussi OUVRIR un projet", () => {
   it("un localStorage vide plus un disque peuplé ne laissent pas l'app sur « aucun projet ouvert »", async () => {
     // Constaté pour de vrai pendant le spike Linux (run CI 31967329679) : le
-    // rail affichait la pastille du projet, le centre affichait « aucun projet
+    // colonne montrait le projet, le centre affichait « aucun projet
     // ouvert », et ça ne se débloquait jamais. `activeProject` s'initialise UNE
     // fois depuis le localStorage ; sur une webview vierge il vaut null, et le
     // miroir remplissait la liste sans jamais rien sélectionner.

@@ -1,0 +1,18 @@
+/* boîte « À traiter » : peau .ui-menu-surface (fond + ombre), rangées de menu */
+.rail-inbox { width: 300px; max-height: min(520px, 70vh); overflow-y: auto; display: flex; flex-direction: column; }
+.rail-inbox-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 4px 8px; }
+.rail-inbox-title { font-size: var(--fs-l); font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }
+.rail-inbox-clear { font-size: var(--fs-s); color: var(--text-muted); padding: 4px 8px; border-radius: var(--r-s); }
+.rail-inbox-clear:hover { color: var(--text-primary); background: var(--bg-ctl); }
+.rail-inbox-empty { margin: 0; padding: 8px 8px 12px; color: var(--text-muted); font-size: var(--fs-m); }
+.rail-inbox-label { padding: 8px 8px 4px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-muted); }
+.rail-inbox-item.ui-menu-item { align-items: flex-start; }
+.rail-inbox-icon { flex: none; margin-top: 2px; }
+.rail-inbox-icon.wait { color: var(--status-warning); }
+.rail-inbox-icon.fail { color: var(--status-error); }
+.rail-inbox-icon.done { color: var(--info); }
+.rail-inbox-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rail-inbox-main, .rail-inbox-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-inbox-main { color: var(--text-primary); }
+.rail-inbox-detail { font-size: var(--fs-s); color: var(--text-muted); }
+.rail-inbox-age { flex: none; font-size: var(--fs-s); color: var(--text-disabled); font-variant-numeric: tabular-nums; }

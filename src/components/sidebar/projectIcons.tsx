@@ -1,6 +1,4 @@
-// Icônes de projet (bibliothèque monochrome trait fin, famille Lucide) — extraites de
-// Sidebar.tsx au plan 024 pour casser le cycle Sidebar ↔ ProjectHeader.
-// Sidebar.tsx les ré-exporte : Rail et TopBar ne changent pas leurs imports.
+// Icônes et couleurs qu'on peut donner à un projet (monochromes, famille Lucide).
 
 import {
   BookIcon, BoxIcon, BrainIcon, ChartNoAxesColumnIcon, CompassIcon, DropletIcon, FileIcon, FlameIcon,

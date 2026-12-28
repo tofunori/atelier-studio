@@ -23,8 +23,7 @@ export function isUuid(value: string | null | undefined): value is string {
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
-// nom court d'un projet à partir de son chemin absolu — même convention que
-// projInitial (Rail.tsx) : dernier segment du chemin
+// nom court d'un projet : le dernier segment de son chemin absolu
 export function projectDisplayName(root: string): string {
   return root.split("/").filter(Boolean).pop() ?? "";
 }

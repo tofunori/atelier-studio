@@ -7,6 +7,10 @@
 // posés dans <body> par Base UI ; la visionneuse d'images s'y pose elle-même
 // (`data-page-cover`). Seuls ceux-là sont suivis, et seulement tant qu'ils
 // existent. Une infobulle ne compte pas : elle ne se choisit pas.
+//
+// La colonne de gauche déployée au survol n'est pas un portail : elle pose
+// `data-page-sheet` sur son étendue et l'annonce par PAGE_COVER_CHANGE.
+export const PAGE_COVER_CHANGE = "page-cover-change";
 const PORTAL = "[data-base-ui-portal], [data-page-cover]";
 const POPUP = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [data-slot$="-overlay"]';
 
@@ -20,8 +24,9 @@ export function watchCover(area: Element, onChange: (covered: boolean) => void):
   const measure = () => {
     const page = area.getBoundingClientRect();
     const shown = (popup: Element) => !popup.closest("[data-closed]") && overlaps(popup.getBoundingClientRect(), page);
-    const next = [...portals.keys()].some((portal) =>
-      (portal.matches(POPUP) && shown(portal)) || [...portal.querySelectorAll(POPUP)].some(shown));
+    const next = [...document.querySelectorAll("[data-page-sheet]")].some((sheet) => overlaps(sheet.getBoundingClientRect(), page))
+      || [...portals.keys()].some((portal) =>
+        (portal.matches(POPUP) && shown(portal)) || [...portal.querySelectorAll(POPUP)].some(shown));
     if (next === covered) return;
     covered = next;
     onChange(covered);
@@ -46,9 +51,11 @@ export function watchCover(area: Element, onChange: (covered: boolean) => void):
 
   const body = new MutationObserver(follow);
   body.observe(document.body, { childList: true });
+  window.addEventListener(PAGE_COVER_CHANGE, measure);
   follow();
   return () => {
     body.disconnect();
+    window.removeEventListener(PAGE_COVER_CHANGE, measure);
     for (const observer of portals.values()) observer.disconnect();
     portals.clear();
   };

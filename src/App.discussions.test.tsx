@@ -21,12 +21,10 @@ import { FakeWS, flushMicrotasks } from "./test/fixtures/sidecar";
 import { resetSidecarInfo } from "./lib/sidecarInfo";
 import { isDiscussionRoot } from "./lib/discussions";
 async function settle() { await act(async () => { await vi.advanceTimersByTimeAsync(16); await flushMicrotasks(10); }); }
-// « Discussions libres » vit dans le bas de la colonne unifiée, chargé à part
-// (SideBottom, lazy) : attendre son chunk avant de cliquer, sinon le test
-// dépend de la vitesse de l'import dynamique.
+// Les chunks de la colonne d'abord : sinon le test dépend de leur vitesse.
 async function discussionsButton() {
   await act(async () => { await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(16); await flushMicrotasks(10); });
-  return screen.getByRole("button", { name: t("discussions.title") });
+  return screen.getByText(t("discussions.title")).closest("button")!;
 }
 beforeEach(() => {
   vi.useFakeTimers(); resetTestState(); resetSidecarInfo(); FakeWS.reset();
@@ -44,9 +42,9 @@ it("creates isolated discussions, preserves context through settings hydration a
   await settle();
   await act(async () => { sock.push({ type: "settingsFile", settings: { projects: ["/science"], additionalDirectories: "/science" } }); });
   await settle();
-  expect(document.querySelector(".rail-proj.on")).toBeNull();
+  expect(screen.getByRole("button", { name: "science" }).closest(".side-project")).not.toHaveAttribute("data-current");
   const create = async () => {
-    fireEvent.click(within(document.querySelector(".sidebar") as HTMLElement).getByRole("button", { name: t("action.new-chat") }));
+    fireEvent.click(within(document.querySelector(".side-col") as HTMLElement).getByRole("button", { name: t("action.new-chat") }));
     await settle();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Codex/i }));
     await settle();

@@ -69,12 +69,10 @@ describe("Réglages en feuille modale", () => {
     // le socket ferait donc planter <General>, attrapé par la LazyBoundary
     // qui rend alors `null` — la feuille de réglages n'apparaîtrait jamais,
     // ce qui n'aurait rien à voir avec la régression que ce test vise à
-    // couvrir (le démontage du rail). Garder le socket fermé isole le test
+    // couvrir (le démontage de la colonne). Garder le socket fermé isole le test
     // du vrai sujet : la composition de l'arbre React.
     await mountApp();
 
-    // Colonne unifiée (2026-11-08) : le rail déplié est devenu la colonne
-    // latérale ; son pied (chunk SideColumnParts) porte le bouton Réglages.
     await act(async () => {
       await vi.dynamicImportSettled();
       await flushMicrotasks(10);
@@ -82,19 +80,11 @@ describe("Réglages en feuille modale", () => {
     const colonneAvant = document.querySelector(".side-fixed");
     expect(colonneAvant).not.toBeNull();
 
-    // Déclencheur réel : le bouton Réglages épinglé en bas de la colonne
-    // (src/components/sidebar/SideColumnParts.tsx, aria-label = t("action.settings")).
-    // Il ouvre un menu (Réglages / Usage) depuis 4dc49144 : la feuille
-    // s'ouvre par son item, après le chunk du menu.
+    // Déclencheur réel : la rangée Réglages, en bas de la colonne.
     const button = screen.getByRole("button", { name: t("action.settings") });
     await act(async () => {
       fireEvent.click(button);
       await vi.dynamicImportSettled();
-      await vi.advanceTimersByTimeAsync(50);
-      await flushMicrotasks(20);
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: t("action.settings") }));
       await vi.advanceTimersByTimeAsync(50);
       await flushMicrotasks(20);
     });

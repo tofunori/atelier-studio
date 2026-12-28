@@ -33,11 +33,9 @@
 .gh-code strong { font: 600 var(--fs-display)/1.3 var(--font-code); letter-spacing: .08em; color: var(--text-primary); user-select: all; }
 .gh-code span { font-size: var(--fs-body-s); color: var(--text-muted); }
 
-/* dans la colonne du projet, entre la recherche et « Nouveau chat » */
-.pnav-cta .gh-sync.ui-iconbtn { position: relative; flex: none; width: var(--control-height); height: var(--control-height);
-  background: var(--ground-ctl); color: var(--text-secondary); box-shadow: var(--card-lift); }
-.pnav-cta .gh-sync.ui-iconbtn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 6%, var(--ground-ctl)); }
-.gh-sync i { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--accent); }
+/* sur la rangée du projet, avec ses actions */
+.gh-sync.ui-iconbtn { position: relative; }
+.gh-sync i { position: absolute; top: 1px; right: 1px; width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--accent); }
 
 .gh-pop.ur-pop { width: 360px; }
 .gh-pop [data-slot="popover-title"] { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); }
