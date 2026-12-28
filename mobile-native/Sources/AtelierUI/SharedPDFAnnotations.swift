@@ -265,7 +265,7 @@ extension WorkspaceModel {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled,
                       documentID == identity, gallery.connectionRevision == revision else { return }
-                sharedPDFAnnotationsError = "Annotations iPhone pas encore envoyées au Mac. Elles restent ici et partiront à la prochaine ouverture de l’article."
+                sharedPDFAnnotationsError = "Tes annotations ne sont pas encore parties vers le Mac. Elles restent ici et partiront à la prochaine ouverture de l’article."
                 return
             }
         } while sendPDFMarksAgain

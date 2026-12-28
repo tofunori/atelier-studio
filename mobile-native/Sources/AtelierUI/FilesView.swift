@@ -108,7 +108,7 @@ struct FileRow: View {
             }
         }
         .buttonStyle(.atelierRow).disabled(!item.supported).opacity(item.supported ? 1 : 0.5)
-        .accessibilityHint(item.supported ? "" : "Ce type de fichier ne s’ouvre pas sur l’iPhone")
+        .accessibilityHint(item.supported ? "" : "Ce type de fichier ne s’ouvre pas sur l’\(AtelierText.device)")
         .contextMenu { FileActions(item: item, workspace: workspace) }
     }
 }

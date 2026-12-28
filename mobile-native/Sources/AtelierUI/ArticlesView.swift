@@ -3,15 +3,14 @@ import SwiftUI
 /// The « Articles » tab: the Zotero library of the Mac, and every passage marked in it.
 struct ArticlesView: View {
     @Bindable var workspace: WorkspaceModel
-    @State private var showing = Showing.library
     @State private var noted = false
     @State private var opened: LibraryArticle?
     @State private var failure: String?
     @Environment(\.scenePhase) private var scenePhase
-    private enum Showing: Hashable { case library, marks }
 
     private var library: LibraryModel { workspace.library }
-    private var active: Bool { workspace.surface == .articles && scenePhase == .active && !workspace.chat.isPreview }
+    private var showing: LibraryModel.Shelf { library.shelf }
+    private var active: Bool { workspace.shows(.articles) && scenePhase == .active && !workspace.chat.isPreview }
     private var reading: String { "\(active)|\(showing)|\(workspace.gallery.connectionRevision)" }
 
     var body: some View {
@@ -23,7 +22,7 @@ struct ArticlesView: View {
                     }
                     .foregroundStyle(AtelierTheme.text).accessibilityLabel("Chercher dans les articles")
                 }
-                SegmentBar(items: [(.library, "Bibliothèque"), (.marks, "Surlignés")], selection: $showing)
+                SegmentBar(items: [(.library, "Bibliothèque"), (.marks, "Surlignés")], selection: $workspace.library.shelf)
                     .padding(.horizontal, AtelierTheme.margin).padding(.vertical, 4)
                 if workspace.home.reach == .asleep { MacAsleepNotice(workspace: workspace) }
                 else if let problem = showing == .library ? library.error : failure {
@@ -39,7 +38,7 @@ struct ArticlesView: View {
         .sheet(item: $opened) { ArticleSheet(workspace: workspace, article: $0) }
         .onAppear {
             #if targetEnvironment(simulator)
-            if ExampleWorkspace.scene == "articles-marks" { showing = .marks }
+            if ExampleWorkspace.scene == "articles-marks" { library.shelf = .marks }
             if ExampleWorkspace.scene == "article" { opened = library.articles.first }
             #endif
         }
@@ -211,7 +210,7 @@ struct ArticleSheet: View {
     private enum Page { case main, marks, outline }
 
     private var library: LibraryModel { workspace.library }
-    private var isOpen: Bool { workspace.surface == .document && workspace.currentArticle?.key == article.key }
+    private var isOpen: Bool { workspace.shows(.document) && workspace.currentArticle?.key == article.key }
     private var marks: [LibraryMark] { library.marked.first { $0.key == article.key }?.annotations ?? [] }
     /// Notes the former app kept beside the article, whose passage is nowhere else.
     private var kept: [LibraryNote] {
@@ -277,7 +276,7 @@ struct ArticleSheet: View {
             ForEach(marks) { ArticleMarkRow(workspace: workspace, article: article, mark: $0) { dismiss() } }
             if marks.isEmpty && kept.isEmpty { WorkRing().frame(maxWidth: .infinity).padding(.top, 40) }
             if !kept.isEmpty {
-                if !marks.isEmpty { SectionTitle("Gardées sur l’iPhone") }
+                if !marks.isEmpty { SectionTitle("Gardées sur l’\(AtelierText.device)") }
                 ForEach(kept) { note in
                     MarkRow(quote: note.passage, note: note.text, ink: .initial, place: note.citation)
                         .padding(.horizontal, AtelierTheme.margin).padding(.vertical, 8)

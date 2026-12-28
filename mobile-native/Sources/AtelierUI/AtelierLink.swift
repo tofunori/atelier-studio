@@ -28,7 +28,7 @@ enum AtelierLink: Equatable {
     }
     static func replacementMessage(_ link: String) -> String {
         guard let host = pairingHost(link) else { return "Ce lien remplace l’association actuelle avec le Mac." }
-        return "Ce lien associe l’iPhone à « \(host) ». L’association actuelle sera remplacée."
+        return "Ce lien associe cet appareil à « \(host) ». L’association actuelle sera remplacée."
     }
 }
 

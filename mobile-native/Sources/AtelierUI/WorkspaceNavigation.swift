@@ -73,7 +73,11 @@ extension WorkspaceModel {
     func select(_ target: WorkspaceTab) {
         path = WorkspacePath(tab: target, routes: [])
     }
-    func open(_ route: WorkspaceRoute) { path = path.opening(route) }
+    func open(_ route: WorkspaceRoute) {
+        guard let pad else { path = path.opening(route); return }
+        if case .settings(let page) = route { settingsRequested = page }
+        else { path = (route.works ? pad.work : path).opening(route) }
+    }
 
     func project(named id: String?) -> String? {
         guard let id, !id.isEmpty else { return nil }
@@ -91,7 +95,7 @@ extension WorkspaceModel {
     }
     /// The answer on screen is read.
     func markChatRead() {
-        guard surface == .chat, let selected = chat.selected else { return }
+        guard shows(.chat), let selected = chat.selected else { return }
         let thread = chat.threads.first { $0.id == selected.id } ?? selected
         chatPreferences.markRead(thread.conversationID, at: max(.now, thread.repliedAt ?? .distantPast))
     }
@@ -123,7 +127,7 @@ extension WorkspaceModel {
     func forgetMac() {
         gallery.forget()
         chat.showConversations(workspace: self)
-        chat.threads = []; chat.providers = []
+        chat.threads = []; chat.providers = []; openFiles = []
         home.connected()
         home.seenAt = nil
         HomeModel.discardCopy()
@@ -177,11 +181,12 @@ extension WorkspaceModel {
             return KeptDocument(id: item.id, title: bookmark.article?.title ?? item.name, detail: detail, symbol: item.symbol, origin: origin)
         }
     }
-    func reopen(_ document: KeptDocument) {
-        guard let bookmark = lastDocuments[document.origin] else { return }
+    func reopen(_ origin: Surface) {
+        guard let bookmark = lastDocuments[origin] else { return }
         do {
             try openArtifact(bookmark.artifact, data: bookmark.data)
-            documentOrigin = document.origin; currentArticle = bookmark.article
+            documentOrigin = origin; currentArticle = bookmark.article
+            if let article = bookmark.article { nameOpenFile(article) }
         } catch { home.failure = error.localizedDescription }
     }
     /// Opens a document with changes to review, wherever its project is.

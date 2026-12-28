@@ -45,7 +45,7 @@ import UserNotifications
         guard generation == attempt, !Task.isCancelled else { return }
         let microphone = await AVAudioApplication.requestRecordPermission()
         guard generation == attempt, !Task.isCancelled else { return }
-        guard authorized && microphone else { error = "Autorise le micro et la reconnaissance vocale dans les réglages de l’iPhone."; return }
+        guard authorized && microphone else { error = "Autorise le micro et la reconnaissance vocale dans les réglages de l’\(AtelierText.device)."; return }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-CA")), recognizer.isAvailable else { error = "La dictée n’est pas disponible pour l’instant."; return }
         do {
             let audio = AVAudioSession.sharedInstance()

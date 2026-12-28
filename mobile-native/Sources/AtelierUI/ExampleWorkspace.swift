@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// A whole workspace without a Mac, for the simulator: the screens CI
@@ -112,9 +113,32 @@ import UIKit
             workspace.newChat = NewChatDraft(text: "Refais la carte de la figure 1, mais seulement avec les glaciers de plus de cinq kilomètres carrés.", files: Array(workspace.gallery.remoteItems.filter(\.isImage).prefix(1)), project: "p1", provider: "claude", model: "claude-opus-5-6", effort: "high")
             workspace.path = WorkspacePath(tab: .home, routes: []); workspace.newChatRequested = true
         case _ where scene.hasPrefix("chat"): openChat(scene, in: workspace)
+        case _ where scene.hasPrefix("pad"): fillPad(scene, in: workspace)
         default: _ = showDocument(scene, in: workspace)
         }
     }
+
+    /// Both sides of the iPad.
+    private static func fillPad(_ scene: String, in workspace: WorkspaceModel) {
+        workspace.enterPad()
+        guard scene != "pad-home" else { workspace.select(.files); return workspace.select(.home) }
+        openChat(["pad", "pad-portrait"].contains(scene) ? "chat-request" : "chat", in: workspace)
+        switch scene {
+        case "pad-articles": workspace.select(.articles)
+        case "pad-calculation": workspace.open(.calculations); workspace.open(.calculation("c1"))
+        case "pad-article": Self.scene = "pdf"; _ = showDocument("pdf", in: workspace)
+        case "pad-column": openFigure("figure", in: workspace); workspace.sidebarRequested = true
+        default:
+            openFigure("figure", in: workspace)
+            Self.scene = "word-review"; _ = showDocument("word-review", in: workspace)
+        }
+    }
+    /// A simulator driven by a script stays upright: the page lies down instead.
+    static let liesDown: Bool = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--example"), arguments.indices.contains(index + 1) else { return false }
+        return arguments[index + 1].hasPrefix("pad") && !["pad-portrait", "pad-column"].contains(arguments[index + 1])
+    }()
 
     private static func openChat(_ scene: String, in workspace: WorkspaceModel) {
         guard let thread = workspace.chat.threads.first(where: { $0.id == "t1" }) else { return }
@@ -241,3 +265,19 @@ import UIKit
         }.pngData()
     }
 }
+
+#if targetEnvironment(simulator)
+/// The iPad on its side, for the photographs of CI.
+struct ExampleLandscape: ViewModifier {
+    func body(content: Content) -> some View {
+        if ExampleWorkspace.liesDown {
+            GeometryReader { space in
+                content.frame(width: space.size.height, height: space.size.width)
+                    .rotationEffect(.degrees(90))
+                    .frame(width: space.size.width, height: space.size.height)
+            }
+            .ignoresSafeArea()
+        } else { content }
+    }
+}
+#endif

@@ -161,7 +161,7 @@ extension WorkspaceModel {
         let snapshot = DocumentResumeSnapshot(artifact: artifact, bytes: documentBytes,
             source: sourceAvailable ? source : nil, originalSource: originalSources[documentID], page: pdfPage,
             readingOffset: readingOffsets[documentID] ?? 0, mode: documentMode.rawValue,
-            article: currentArticle, visible: surface == .document)
+            article: currentArticle, visible: shows(.document))
         Self.nextDocumentSave += 1
         let sequence = Self.nextDocumentSave
         do { try await documentResumeStore.save(snapshot, revision: documentBytesRevision, sequence: sequence) }

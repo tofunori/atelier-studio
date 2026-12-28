@@ -323,7 +323,7 @@ final class NavigationTests: XCTestCase {
                        RemoteChatModel.Thread(id: "b", title: "Question", provider: "codex", model: nil, projectId: nil, status: "idle")]
         let projects = [GalleryModel.Project(projectId: "p", name: "Albédo")]
         XCTAssertEqual(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "albédo").first?.threads.map(\.id), ["a"])
-        XCTAssertEqual(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "").last?.name, "Sans projet")
+        XCTAssertEqual(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "").last?.name, "Discussions libres")
         XCTAssertTrue(ConversationProjectGroup.groups(threads: threads, projects: projects, query: "introuvable").isEmpty)
     }
 }

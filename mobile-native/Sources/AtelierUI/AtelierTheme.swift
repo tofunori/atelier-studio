@@ -49,9 +49,7 @@ enum AtelierTheme {
     static let shadow = Color(uiColor: UIColor { traits in
         UIColor(white: 0, alpha: traits.userInterfaceStyle == .dark ? 0.4 : 0.07)
     })
-    /// A selected row: its background says it, never a colour.
-    static let accentSoft = control
-    /// Selected tab and chips laid on glass.
+    /// What is open or chosen, on glass and in a list: its ground says it, never a colour.
     static let fill = Color.primary.opacity(0.09)
 
     /// The serif of a document's own text. The interface never uses it.

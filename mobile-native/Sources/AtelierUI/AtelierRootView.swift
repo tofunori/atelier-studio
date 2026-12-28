@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 public struct AtelierRootView: View {
     @State private var workspace: WorkspaceModel
     @State private var started = false
-    @State private var showsSettings = false
     @State private var importError: String?
     @State private var connecting = false
     /// A pairing link that would replace the saved Mac, awaiting confirmation.
@@ -62,7 +61,7 @@ public struct AtelierRootView: View {
         .sheet(isPresented: $workspace.newChatRequested) { NewChatView(workspace: workspace) }
         .sheet(isPresented: $workspace.chatPickerRequested) { ConversationPicker(workspace: workspace) }
         .sheet(item: $workspace.offered) { OfferedFileSheet(workspace: workspace, file: $0) }
-        .sheet(isPresented: $showsSettings) { SettingsSheet(workspace: workspace) }
+        .sheet(item: $workspace.settingsRequested) { SettingsSheet(workspace: workspace, page: $0) }
         .overlay {
             if connecting {
                 HStack(spacing: 12) { WorkRing(); Text("Connexion au Mac…") }
@@ -73,8 +72,13 @@ public struct AtelierRootView: View {
     private var problem: String? { importError ?? workspace.home.failure }
 
     @ViewBuilder private var shell: some View {
-        if sizeClass == .regular { PadShell(workspace: workspace, composing: $composing) { showsSettings = true } }
-        else { PhoneShell(workspace: workspace, composing: $composing) }
+        if sizeClass == .regular {
+            #if targetEnvironment(simulator)
+            PadShell(workspace: workspace, composing: $composing).modifier(ExampleLandscape())
+            #else
+            PadShell(workspace: workspace, composing: $composing)
+            #endif
+        } else { PhoneShell(workspace: workspace, composing: $composing) }
     }
 
     // MARK: Opening, leaving, coming back
@@ -109,7 +113,7 @@ public struct AtelierRootView: View {
     private func left() {
         if started {
             UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: Self.leftKey)
-            UserDefaults.standard.set(workspace.surface == .chat ? "chat" : workspace.surface == .document ? "document" : "home", forKey: "atelier.lastPlace")
+            UserDefaults.standard.set(workspace.shows(.chat) ? "chat" : workspace.surface == .document ? "document" : "home", forKey: "atelier.lastPlace")
         }
         workspace.chat.sceneDidLeaveActive()
         Task { await workspace.chat.flushResume(); await workspace.flushDocumentResume() }

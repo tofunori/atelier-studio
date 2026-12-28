@@ -209,7 +209,7 @@ private struct ChatDock: View {
             if workspace.macSleeps {
                 DockNotice(symbol: "icloud.slash", text: chat.waitingMessages.isEmpty ? "Le Mac est en veille. Tu peux écrire : ton message partira à son réveil." : "Le Mac est en veille. Ton message partira à son réveil.")
             } else if chat.connection == .associationRequired {
-                DockNotice(symbol: "link", text: "Le Mac ne reconnaît plus cet iPhone.", action: ("Associer", { workspace.open(.settings(.pairing)) }))
+                DockNotice(symbol: "link", text: "Le Mac ne reconnaît plus cet \(AtelierText.device).", action: ("Associer", { workspace.open(.settings(.pairing)) }))
             }
             if let asked, let thread = chat.selected {
                 RequestView(request: asked, assistant: workspace.assistant(thread.provider),

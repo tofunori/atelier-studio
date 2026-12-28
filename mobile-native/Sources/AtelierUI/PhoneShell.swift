@@ -7,19 +7,15 @@ struct PhoneShell: View {
     @State private var visited: Set<WorkspaceTab> = [.home]
 
     var body: some View {
-        if workspace.paired { stack } else { welcome }
+        if workspace.paired { stack } else { WelcomeView(workspace: workspace) }
     }
     private var stack: some View {
         NavigationStack(path: $workspace.path.routes) {
             places
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: WorkspaceRoute.self) { screen($0) }
+                .navigationDestination(for: WorkspaceRoute.self) { RouteScreen(workspace: workspace, route: $0, composing: composing) }
         }
         .onChange(of: workspace.path.tab, initial: true) { _, tab in visited.insert(tab) }
-    }
-    private var welcome: some View {
-        ScrollView { PairingView(workspace: workspace, welcomes: true).padding(.top, 60) }
-            .background(AtelierTheme.background)
     }
 
     /// The tabs stay mounted once seen: each keeps its place.
@@ -42,7 +38,7 @@ struct PhoneShell: View {
     @ViewBuilder private func place(_ tab: WorkspaceTab) -> some View {
         switch tab {
         case .home:
-            HomeView(workspace: workspace) { workspace.open(.settings(.main)) }
+            HomeView(workspace: workspace)
                 .task(id: workspace.path.routes.isEmpty && workspace.path.tab == .home) {
                     // Read while the screen shows, and only then.
                     while !Task.isCancelled && workspace.path.routes.isEmpty && workspace.path.tab == .home {
@@ -52,24 +48,6 @@ struct PhoneShell: View {
                 }
         case .files: FilesView(workspace: workspace)
         case .articles: ArticlesView(workspace: workspace)
-        }
-    }
-
-    @ViewBuilder private func screen(_ route: WorkspaceRoute) -> some View {
-        switch route {
-        case .chat: NativeChatView(workspace: workspace, composing: composing)
-        case .document:
-            DocumentScreen(workspace: workspace)
-        case .compare: FigureCompareView(workspace: workspace, figure: workspace.figure)
-        case .calculations:
-            CalculationsView(workspace: workspace)
-        case .calculation(let id): CalculationView(workspace: workspace, id: id)
-        case .settings(let page): SettingsPageView(workspace: workspace, page: page) { workspace.open(.settings($0)) }
-        case .figures(let folder): FigureGalleryView(workspace: workspace, folder: folder)
-        case .documents: DocumentsView(workspace: workspace).navigationBarTitleDisplayMode(.inline)
-        case .folder(let folder): FolderView(workspace: workspace, folder: folder).navigationBarTitleDisplayMode(.inline)
-        case .search: SearchView(workspace: workspace)
-        case .articles: ArticleSearchView(workspace: workspace)
         }
     }
 
@@ -107,6 +85,42 @@ struct PhoneShell: View {
         .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 2)
     }
     private var waiting: Int { workspace.feed().waiting.count }
+}
+
+/// The app before it knows a Mac.
+struct WelcomeView: View {
+    let workspace: WorkspaceModel
+    var body: some View {
+        ScrollView {
+            PairingView(workspace: workspace, welcomes: true).padding(.top, 60)
+                .frame(maxWidth: 560).frame(maxWidth: .infinity)
+        }
+        .background(AtelierTheme.background)
+    }
+}
+
+/// The screen of a route, over a tab of the iPhone or beside the chat of the iPad.
+struct RouteScreen: View {
+    let workspace: WorkspaceModel
+    let route: WorkspaceRoute
+    var composing: FocusState<Bool>.Binding
+    var body: some View {
+        switch route {
+        case .chat: NativeChatView(workspace: workspace, composing: composing)
+        case .document:
+            DocumentScreen(workspace: workspace)
+        case .compare: FigureCompareView(workspace: workspace, figure: workspace.figure)
+        case .calculations:
+            CalculationsView(workspace: workspace)
+        case .calculation(let id): CalculationView(workspace: workspace, id: id)
+        case .settings(let page): SettingsPageView(workspace: workspace, page: page) { workspace.open(.settings($0)) }
+        case .figures(let folder): FigureGalleryView(workspace: workspace, folder: folder)
+        case .documents: DocumentsView(workspace: workspace).navigationBarTitleDisplayMode(.inline)
+        case .folder(let folder): FolderView(workspace: workspace, folder: folder).navigationBarTitleDisplayMode(.inline)
+        case .search: SearchView(workspace: workspace)
+        case .articles: ArticleSearchView(workspace: workspace)
+        }
+    }
 }
 
 /// What a file opens on: a figure, a Word document, a text and a PDF each have their page.

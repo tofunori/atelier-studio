@@ -270,7 +270,7 @@ struct AttachSheet: View {
             line("Figure du projet", "photo") { go(.figures) }
             line("Fichier du projet", "doc.text") { go(.files) }
             line("Article", "books.vertical") { go(.articles) }
-            line("Fichier de l’iPhone", "folder") { browsing = true }
+            line("Fichier de l’\(AtelierText.device)", "folder") { browsing = true }
         }
         .disabled(importing)
     }

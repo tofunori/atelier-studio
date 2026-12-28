@@ -80,6 +80,9 @@ struct LibraryNote: Codable, Identifiable {
 }
 
 @MainActor @Observable final class LibraryModel {
+    /// The two lists of the « Articles » tab.
+    enum Shelf: Hashable { case library, marks }
+    var shelf = Shelf.library
     var articles: [LibraryArticle] = []
     var notes: [LibraryNote] = []
     var collections: [LibraryCollection] = []
@@ -213,6 +216,7 @@ struct LibraryNote: Codable, Identifiable {
         try workspace.openArtifact(item, data: data)
         workspace.currentArticle = article
         workspace.documentOrigin = .articles
+        workspace.nameOpenFile(article)
     }
     func sync(_ draft: AnnotationDraft, using gallery: GalleryModel) async throws {
         try save(draft)

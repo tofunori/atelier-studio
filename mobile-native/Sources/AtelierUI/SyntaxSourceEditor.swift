@@ -228,7 +228,7 @@ struct SyntaxSourceEditor: UIViewRepresentable {
         }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !applying, let documentID, documentID == workspace.documentID,
-                  workspace.surface == .document, workspace.documentMode == .source,
+                  workspace.shows(.document), workspace.documentMode == .source,
                   (scrollView as? PositionRestoringSourceView)?.restoreOffset == nil else { return }
             workspace.sourceOffsets[documentID] = scrollView.contentOffset
         }

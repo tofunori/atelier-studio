@@ -13,9 +13,9 @@ struct ConversationProjectGroup: Identifiable {
             return names[id] == nil ? unavailableID : id
         }
         var result = grouped.compactMap { id, threads -> Self? in
-            let name = id.isEmpty ? "Sans projet" : id == unavailableID ? "Anciens projets" : names[id] ?? ""
+            let name = id.isEmpty ? "Discussions libres" : id == unavailableID ? "Anciens projets" : names[id] ?? ""
             let matches = threads.filter { query.isEmpty || name.localizedStandardContains(query) || $0.title.localizedStandardContains(query) }
-                .sorted { (SidebarProjectPreferences.date($0.updatedAt) ?? .distantPast, $0.id) > (SidebarProjectPreferences.date($1.updatedAt) ?? .distantPast, $1.id) }
+                .sorted { ($0.lastActivity ?? .distantPast, $0.id) > ($1.lastActivity ?? .distantPast, $1.id) }
             return matches.isEmpty ? nil : Self(id: id, name: name, threads: matches)
         }
         if query.isEmpty {
@@ -27,178 +27,216 @@ struct ConversationProjectGroup: Identifiable {
     }
 }
 
+/// The column of the iPad, as on the Mac: what waits, the places, then the
+/// projects and their chats. Only the ground says what is open.
 struct WorkspaceSidebar: View {
-    @Bindable var workspace: WorkspaceModel
-    var openSettings: () -> Void
-    private var query: String { workspace.sidebarQuery }
-    private var collapsed: Set<String> { workspace.sidebarCollapsed }
-    @FocusState private var searching: Bool
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var managingProjects = false
-    @State private var expandedHistory: Set<String> = []
+    let workspace: WorkspaceModel
+    /// The projects whose older chats are shown too.
+    @State private var whole: Set<String> = []
+    @State private var renaming: RemoteChatModel.Thread?
+    @State private var moving: RemoteChatModel.Thread?
+
+    private var preferences: SidebarProjectPreferences { workspace.sidebarPreferences }
     private var groups: [ConversationProjectGroup] {
-        let all = ConversationProjectGroup.groups(threads: workspace.chat.conversationThreads, projects: workspace.gallery.projects, query: query)
-        return query.isEmpty ? workspace.sidebarPreferences.visible(all) : all
+        let threads = workspace.chat.conversationThreads.filter { $0.parentId == nil && !workspace.chatPreferences.isArchived($0) }
+        return ConversationProjectGroup.groups(threads: threads, projects: workspace.gallery.projects, query: "")
     }
-    var body: some View {
-        VStack(spacing: 0) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    glassButton("Fermer le menu", symbol: "sidebar.left") { workspace.sidebarRequested = false }
-                    Spacer()
-                    glassButton("Réglages et apparence", symbol: "gearshape") { workspace.sidebarRequested = false; openSettings() }
-                    glassButton("Nouvelle conversation", symbol: "square.and.pencil") {
-                        workspace.sidebarRequested = false; workspace.newChatRequested = true
-                    }
-                }
-            }.padding(.horizontal, 12).padding(.top, 12)
-            Text("Conversations").font(.title2.weight(.semibold)).kerning(-0.4)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 10)
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").font(.subheadline).foregroundStyle(AtelierTheme.tertiaryText)
-                TextField("Rechercher", text: $workspace.sidebarQuery).focused($searching)
-                    .submitLabel(.search).autocorrectionDisabled()
-                if !query.isEmpty { Button("Effacer la recherche", systemImage: "xmark.circle.fill") { workspace.sidebarQuery = "" }.labelStyle(.iconOnly).foregroundStyle(AtelierTheme.tertiaryText) }
-            }.font(.subheadline).padding(.horizontal, 10).frame(minHeight: 40)
-                .background(AtelierTheme.card, in: RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous).strokeBorder(AtelierTheme.separator, lineWidth: 0.5) }
-                .padding(.horizontal, 16).padding(.bottom, 6)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(query.isEmpty ? "Projets" : "Résultats · tous les projets")
-                        Spacer()
-                        Button("Modifier") { searching = false; managingProjects = true }
-                            .frame(minHeight: 44)
-                            .accessibilityLabel("Gérer les projets affichés")
-                    }.font(.caption.weight(.medium)).foregroundStyle(AtelierTheme.secondaryText).padding(.horizontal, 10)
-                    ForEach(groups) { group in
-                        projectSection(group)
-                    }
-                    if groups.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(query.isEmpty ? "Aucun projet récent à afficher." : "Aucune conversation trouvée.")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            if query.isEmpty { Button("Choisir mes projets") { managingProjects = true }.font(.subheadline) }
-                        }.padding(12)
-                    }
-                    if workspace.chat.loading { ProgressView().padding() }
-                    if let error = workspace.chat.error, workspace.chat.threads.isEmpty {
-                        Text(error).font(.footnote).foregroundStyle(.secondary).padding(12)
-                    }
-                }.padding(.horizontal, 10)
-            }.scrollDismissesKeyboard(.interactively)
-                .refreshable { await workspace.chat.loadCatalog(using: workspace.gallery, refreshProviders: false) }
-            Rectangle().fill(AtelierTheme.separator).frame(height: 1)
-            macStatus
-        }
-        .buttonStyle(.plain).foregroundStyle(.primary)
-        .background(AtelierTheme.background, in: RoundedRectangle(cornerRadius: 38, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
-        .shadow(color: AtelierTheme.shadow, radius: 24, y: 8)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { workspace.sidebarRequested = false }
-        .sheet(isPresented: $managingProjects) { SidebarProjectsView(workspace: workspace) }
-        .onChange(of: groups.map(\.id), initial: true) { _, ids in
-            guard !workspace.sidebarGroupsInitialized, !ids.isEmpty, query.isEmpty else { return }
-            workspace.sidebarGroupsInitialized = true
-            workspace.sidebarCollapsed = Set(ids.filter { $0 != (workspace.chat.selected?.projectId ?? "") })
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active, !workspace.chat.isPreview else { return }
-            while !Task.isCancelled {
-                await workspace.chat.loadCatalog(using: workspace.gallery, refreshProviders: false)
-                do { try await Task.sleep(for: .seconds(8)) }
-                catch { return }
-            }
-        }
-    }
-    private func glassButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(title, systemImage: symbol, action: action)
-            .labelStyle(.iconOnly).font(.system(size: 17))
-            .frame(width: 44, height: 44)
-            .atelierGlass(in: Circle(), interactive: true)
-    }
-    /// Which Mac the conversations come from, in place of a generic profile row.
-    private var macStatus: some View {
-        let live = workspace.chat.connection == .live
-        return HStack(spacing: 8) {
-            Circle().fill(live ? AtelierTheme.accent : AtelierTheme.tertiaryText).frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(workspace.gallery.macHost.map { $0.components(separatedBy: ".").first ?? $0 } ?? "Mac").font(.footnote.weight(.medium)).lineLimit(1)
-                Text(workspace.chat.connectionLabel).font(.caption).foregroundStyle(AtelierTheme.secondaryText)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 18)
-        .accessibilityElement(children: .combine)
-    }
-    private func projectSection(_ group: ConversationProjectGroup) -> some View {
-        let isExpanded = !collapsed.contains(group.id) || !query.isEmpty
-        let threads = query.isEmpty && !expandedHistory.contains(group.id) ? Array(group.threads.prefix(6)) : group.threads
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if isExpanded { workspace.sidebarCollapsed.insert(group.id) }
-                else { workspace.sidebarCollapsed.remove(group.id) }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AtelierTheme.tertiaryText).frame(width: 12)
-                    Text(group.name).font(.footnote.weight(.medium)).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if workspace.sidebarPreferences.settings.pinned.contains(group.id) { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(AtelierTheme.tertiaryText) }
-                    Text("\(group.threads.count)").font(.caption2.monospacedDigit()).foregroundStyle(AtelierTheme.tertiaryText)
-                }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 40)
-                .contentShape(Rectangle())
-            }.accessibilityValue(isExpanded ? "Déplié" : "Replié")
-            .contextMenu {
-                if !group.id.isEmpty && group.id != ConversationProjectGroup.unavailableID {
-                    Button(workspace.sidebarPreferences.settings.pinned.contains(group.id) ? "Désépingler" : "Épingler", systemImage: "pin") {
-                        workspace.sidebarPreferences.setPinned(group.id, !workspace.sidebarPreferences.settings.pinned.contains(group.id))
-                    }
-                    Button("Masquer du menu", systemImage: "eye.slash") { workspace.sidebarPreferences.setHidden(group.id, true) }
-                }
-            }
-            if isExpanded {
-                VStack(spacing: 0) {
-                    ForEach(threads) { thread in
-                        conversationRow(thread)
-                    }
-                    if threads.isEmpty { Text("Aucune conversation").font(.caption).foregroundStyle(AtelierTheme.secondaryText).padding(12) }
-                    if query.isEmpty && group.threads.count > 6 {
-                        Button(expandedHistory.contains(group.id) ? "Réduire la liste" : "Voir les \(group.threads.count) conversations") {
-                            if expandedHistory.contains(group.id) { expandedHistory.remove(group.id) }
-                            else { expandedHistory.insert(group.id) }
-                        }.font(.caption).foregroundStyle(AtelierTheme.secondaryText).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.leading, 10)
-                    }
-                }.padding(.leading, 16).padding(.bottom, 8)
-            }
-        }
-    }
-    private func conversationRow(_ thread: RemoteChatModel.Thread) -> some View {
-        let selected = workspace.chat.selected?.conversationID == thread.conversationID
-        let provider = workspace.chat.providers.first { $0.id == thread.provider }?.label ?? thread.provider.capitalized
-        return Button {
-            workspace.rememberOpenDocument()
-            workspace.chat.select(thread, workspace: workspace)
-            workspace.sidebarRequested = false
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(thread.title).font(AtelierTheme.serif(.body)).lineLimit(1).multilineTextAlignment(.leading)
-                HStack(spacing: 5) {
-                    if thread.status == "running" { Image(systemName: "circle.dotted").foregroundStyle(AtelierTheme.accent) }
-                    Text(provider)
-                    if thread.status == "running" { Text("· en cours") }
-                    else if let date = SidebarProjectPreferences.date(thread.updatedAt) {
-                        Text("·")
-                        Text(date, format: .dateTime.day().month(.abbreviated).locale(Locale(identifier: "fr_CA")))
-                    }
-                }.font(.caption).foregroundStyle(AtelierTheme.secondaryText).lineLimit(1)
-            }.padding(.vertical, 8).padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                .background(selected ? AtelierTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: AtelierTheme.cardRadius, style: .continuous))
-                .contentShape(Rectangle())
-        }.disabled(workspace.chat.sending)
-            .accessibilityAddTraits(selected ? .isSelected : [])
+    private func unfolded(among groups: [ConversationProjectGroup]) -> Set<String> {
+        preferences.settings.unfolded ?? Set([workspace.chat.selected?.projectId ?? groups.first?.id].compactMap { $0 })
     }
 
+    var body: some View {
+        let waiting = workspace.feed().waiting
+        let asking = Set(waiting.compactMap { $0.thread?.conversationID })
+        let all = groups, shown = preferences.visible(all)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                places(waiting: waiting.count)
+                if !shown.isEmpty {
+                    SectionTitle("Projets")
+                        .padding(.horizontal, -8)
+                    ForEach(shown) { section($0, asking: asking, unfolded: unfolded(among: shown)) }
+                    reach(of: all, shown: shown.count)
+                }
+            }
+            .padding(.horizontal, 8).padding(.bottom, 24)
+        }
+        .background(AtelierTheme.sidebar.ignoresSafeArea())
+        .navigationTitle("Atelier").toolbarTitleDisplayMode(.inlineLarge)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Réglages", systemImage: "switch.2") { leave { workspace.open(.settings(.main)) } }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Nouveau chat", systemImage: "square.and.pencil") { leave { workspace.newChatRequested = true } }
+                    .keyboardShortcut("n", modifiers: .command)
+            }
+        }
+        .modifier(ChatChanges(workspace: workspace, renaming: $renaming, moving: $moving))
+        .onChange(of: workspace.chat.selected?.conversationID) { _, _ in
+            guard let project = workspace.chat.selected.map({ $0.projectId ?? "" }), var open = preferences.settings.unfolded,
+                  open.insert(project).inserted else { return }
+            preferences.settings.unfolded = open
+        }
+    }
+    /// The column steps aside once a place is chosen, where it covers the chat.
+    private func leave(_ action: () -> Void) { action(); workspace.sidebarRequested = false }
+
+    // MARK: Places
+
+    @ViewBuilder private func places(waiting: Int) -> some View {
+        let running = workspace.home.calculations.runs.filter(\.live).count
+        place("À traiter", "tray", count: waiting, selected: workspace.pad?.talk == .home) { workspace.select(.home) }
+        place("Fichiers", "folder") { workspace.select(.files) }
+        place("Articles", "books.vertical") { workspace.library.shelf = .library; workspace.select(.articles) }
+        place("Surlignés", "highlighter") { workspace.library.shelf = .marks; workspace.select(.articles) }
+        place("Calculs", "gauge.with.needle", count: running) { workspace.open(.calculations) }
+    }
+    private func place(_ title: String, _ symbol: String, count: Int = 0, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button { leave(action) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(AtelierTheme.text2).frame(width: 28)
+                Text(title).foregroundStyle(AtelierTheme.text)
+                Spacer(minLength: 8)
+                if count > 0 { Text("\(count)").font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit() }
+            }
+            .modifier(ColumnRow(selected: selected))
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Projects
+
+    private func section(_ group: ConversationProjectGroup, asking: Set<String>, unfolded: Set<String>) -> some View {
+        let open = unfolded.contains(group.id)
+        let threads = whole.contains(group.id) ? group.threads : Array(group.threads.prefix(6))
+        let loudest = group.threads.map { workspace.signal(of: $0, waiting: asking) }.max() ?? .quiet
+        return Group {
+            Button {
+                var next = unfolded
+                if open { next.remove(group.id) } else { next.insert(group.id); preferences.markOpened(group.id) }
+                preferences.settings.unfolded = next
+            } label: {
+                HStack(spacing: 12) {
+                    ProjectTile(letters: workspace.symbol(for: group.id)).frame(width: 28)
+                    Text(group.name).foregroundStyle(AtelierTheme.text).lineLimit(1)
+                    Spacer(minLength: 8)
+                    // Folded, a project speaks for its chats.
+                    if !open { ChatSignalMark(signal: loudest) }
+                }
+                .modifier(ColumnRow(selected: false))
+            }
+            .buttonStyle(.plain).accessibilityValue(open ? "Déplié" : "Replié")
+            .contextMenu { if !group.id.isEmpty { projectMenu(group) } }
+            if open {
+                ForEach(threads) { chat($0, signal: workspace.signal(of: $0, waiting: asking)) }
+                if group.threads.isEmpty { quiet("Aucun chat") }
+                if group.threads.count > threads.count {
+                    Button { whole.insert(group.id) } label: { quiet("Voir les \(group.threads.count) chats") }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+    private func quiet(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(AtelierTheme.secondaryText).padding(.leading, 40).modifier(ColumnRow(selected: false))
+    }
+    @ViewBuilder private func projectMenu(_ group: ConversationProjectGroup) -> some View {
+        let pinned = preferences.settings.pinned.contains(group.id)
+        Button("Nouveau chat ici", systemImage: "square.and.pencil") { leave { workspace.startNewChat(text: "", files: [], project: group.id) } }
+        Button("Voir ses fichiers", systemImage: "folder") { leave { workspace.gallery.selectedProject = group.id; workspace.select(.files) } }
+        Button(pinned ? "Désépingler" : "Épingler", systemImage: pinned ? "pin.slash" : "pin") { preferences.setPinned(group.id, !pinned) }
+        Button("Retirer de la liste", systemImage: "eye.slash") { preferences.setHidden(group.id, true) }
+    }
+    /// Older projects, one touch away.
+    @ViewBuilder private func reach(of groups: [ConversationProjectGroup], shown: Int) -> some View {
+        let reachable = groups.filter { $0.id != ConversationProjectGroup.unavailableID && !preferences.settings.hidden.contains($0.id) }.count
+        if !preferences.settings.recentOnly || reachable > shown {
+            Button { preferences.settings.recentOnly.toggle() } label: { quiet(preferences.settings.recentOnly ? "Tous les projets" : "Projets récents seulement") }
+                .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: Chats
+
+    private func chat(_ thread: RemoteChatModel.Thread, signal: WorkspaceModel.ChatSignal) -> some View {
+        let selected = workspace.pad?.talk == .chat && workspace.chat.selected?.conversationID == thread.conversationID
+        return Button { leave { workspace.openChat(thread) } } label: {
+            HStack(spacing: 8) {
+                Text(thread.title).foregroundStyle(AtelierTheme.text).lineLimit(1)
+                Spacer(minLength: 4)
+                if signal == .quiet {
+                    if let date = thread.lastActivity { Text(AtelierText.moment(date)).font(.footnote).foregroundStyle(AtelierTheme.secondaryText).monospacedDigit() }
+                } else { ChatSignalMark(signal: signal) }
+            }
+            .padding(.leading, 40).modifier(ColumnRow(selected: selected))
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu { ChatActions(workspace: workspace, thread: thread, renaming: $renaming, moving: $moving) }
+    }
+}
+
+/// One line of the column; its ground alone says it is open.
+private struct ColumnRow: ViewModifier {
+    let selected: Bool
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background { if selected { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AtelierTheme.fill) } }
+            .contentShape(Rectangle())
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 12, style: .continuous)).hoverEffect(.highlight)
+    }
+}
+
+/// The dot or the ring of a chat, nothing when it is quiet.
+struct ChatSignalMark: View {
+    let signal: WorkspaceModel.ChatSignal
+    var body: some View {
+        switch signal {
+        case .waiting: SignalDot(kind: .waiting)
+        case .working: WorkRing(side: 15).accessibilityLabel("En cours")
+        case .unread: SignalDot(kind: .unread)
+        case .failed: SignalDot(kind: .failed)
+        case .quiet: EmptyView()
+        }
+    }
+}
+
+/// What a long press on a chat offers, wherever the chat is listed.
+struct ChatActions: View {
+    let workspace: WorkspaceModel
+    let thread: RemoteChatModel.Thread
+    @Binding var renaming: RemoteChatModel.Thread?
+    @Binding var moving: RemoteChatModel.Thread?
+    var body: some View {
+        let id = thread.conversationID, preferences = workspace.chatPreferences
+        let pinned = preferences.settings.pinned.contains(id), unread = preferences.isUnread(thread)
+        Button(pinned ? "Désépingler" : "Épingler", systemImage: pinned ? "pin.slash" : "pin") { preferences.setPinned(id, !pinned) }
+        Button("Renommer", systemImage: "pencil") { renaming = thread }
+        Button(unread ? "Marquer comme lu" : "Marquer comme non lu", systemImage: unread ? "envelope.open" : "envelope.badge") {
+            if unread { preferences.markRead(id) } else { preferences.markUnread(thread) }
+        }
+        Button("Changer de projet", systemImage: "folder") { moving = thread }
+        Button("Archiver", systemImage: "archivebox") { preferences.archive(id) }
+    }
+}
+
+/// A new name or another project for a chat of the list.
+struct ChatChanges: ViewModifier {
+    let workspace: WorkspaceModel
+    @Binding var renaming: RemoteChatModel.Thread?
+    @Binding var moving: RemoteChatModel.Thread?
+    @State private var title = ""
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: renaming?.id) { _, _ in title = renaming?.title ?? "" }
+            .alert("Renommer le chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { thread in
+                TextField("Titre", text: $title)
+                Button("Annuler", role: .cancel) {}
+                Button("Renommer") { workspace.rename(thread, to: title) }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .sheet(item: $moving) { thread in
+                ProjectPicker(workspace: workspace, selection: thread.projectId ?? "") { workspace.move(thread, to: $0) }
+            }
+    }
 }

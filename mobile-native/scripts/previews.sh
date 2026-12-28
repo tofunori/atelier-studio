@@ -14,6 +14,12 @@ fi
 WORK="$(mktemp -d)"
 for picture in "$1"/*.png; do
   name="$(basename "$picture" .png)"
-  sips -Z 1100 -s format jpeg -s formatOptions 50 "$picture" --out "$WORK/$name.jpg" >/dev/null
+  # L'iPad est photographié debout, la page couchée : on la redresse.
+  case "$name" in
+    pad-portrait-* | pad-column-*) turn=0; side=1300 ;;
+    pad-*) turn=270; side=1300 ;;
+    *) turn=0; side=1100 ;;
+  esac
+  sips -Z "$side" -r "$turn" -s format jpeg -s formatOptions 50 "$picture" --out "$WORK/$name.jpg" >/dev/null
   base64 -i "$WORK/$name.jpg" | tr -d '\n' | fold -w 4000 | while IFS= read -r line || [ -n "$line" ]; do echo "APERCU $name $line"; done
 done

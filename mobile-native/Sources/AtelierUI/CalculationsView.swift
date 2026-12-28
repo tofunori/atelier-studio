@@ -6,7 +6,7 @@ struct CalculationsView: View {
     @State private var host = "all"
     @Environment(\.scenePhase) private var scenePhase
     private var model: CalculationsModel { workspace.home.calculations }
-    private var active: Bool { workspace.surface == .calculations && scenePhase == .active && !workspace.chat.isPreview }
+    private var active: Bool { workspace.shows(.calculations) && scenePhase == .active && !workspace.chat.isPreview }
 
     /// The machines one can tell apart. With one, there is nothing to choose.
     private var hosts: [String] {
@@ -106,7 +106,7 @@ struct CalculationView: View {
     @Environment(\.scenePhase) private var scenePhase
     private var model: CalculationsModel { workspace.home.calculations }
     private var run: CalculationRun? { model.runs.first { $0.id == id } ?? seen }
-    private var active: Bool { workspace.surface == .calculations && scenePhase == .active && !workspace.chat.isPreview }
+    private var active: Bool { workspace.shows(.calculations) && scenePhase == .active && !workspace.chat.isPreview }
     private var journal: [String] { CalculationLog.readable(log?.lines ?? run?.logTail ?? []) }
 
     var body: some View {

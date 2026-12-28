@@ -3,7 +3,10 @@ import UserNotifications
 import Vision
 import VisionKit
 
-enum SettingsPage: Hashable { case main, mac, model, permissions, notifications, appearance, projects, pairing }
+enum SettingsPage: Hashable, Identifiable {
+    case main, mac, model, permissions, notifications, appearance, projects, pairing
+    var id: Self { self }
+}
 
 /// Rows on a raised card, with thin rules between them.
 struct CardGroup<Content: View>: View {
@@ -102,7 +105,11 @@ struct SettingsPageView: View {
 /// On iPad the settings open in a sheet with their own way back.
 struct SettingsSheet: View {
     let workspace: WorkspaceModel
-    @State private var path: [SettingsPage] = []
+    @State private var path: [SettingsPage]
+    init(workspace: WorkspaceModel, page: SettingsPage) {
+        self.workspace = workspace
+        _path = State(initialValue: page == .main ? [] : [page])
+    }
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack(path: $path) {
@@ -131,7 +138,7 @@ private struct MainSettings: View {
             row(.model, "Modèle de départ", "sparkles", StartModel.label(provider: startProvider, model: startModel, in: chat.providers))
             row(.permissions, "Autorisations", "checkmark.shield", chat.permissionMode.short)
         }
-        CardGroup("iPhone") {
+        CardGroup(AtelierText.device) {
             row(.notifications, "Notifications", "bell", nil)
             row(.appearance, "Allure", "circle.lefthalf.filled", appearance == "dark" ? "Sombre" : appearance == "light" ? "Clair" : "Automatique")
             row(.projects, "Projets affichés", "folder", projects)
@@ -154,13 +161,13 @@ private struct MacSettings: View {
     var body: some View {
         let gallery = workspace.gallery
         if gallery.hasAddress {
-            CardGroup(note: "L’iPhone parle à ton Mac par ton réseau privé. Rien ne passe par un serveur d’Atelier.") {
+            CardGroup(note: "L’\(AtelierText.device) parle à ton Mac par ton réseau privé. Rien ne passe par un serveur d’Atelier.") {
                 CardRow(title: "État", value: workspace.home.reach == .asleep ? "En veille ou hors réseau" : "Connecté")
                 if let seen = workspace.home.seenAt { CardRow(title: "Dernière nouvelle", value: AtelierText.moment(seen)) }
                 if let host = gallery.macHost { CardRow(title: "Adresse", value: host) }
             }
         }
-        CardGroup(note: gallery.hasAddress ? "Tes annotations faites ici restent dans l’iPhone." : nil) {
+        CardGroup(note: gallery.hasAddress ? "Tes annotations faites ici restent dans l’\(AtelierText.device)." : nil) {
             Button { open(.pairing) } label: { CardRow(title: gallery.hasAddress ? "Associer un autre Mac" : "Associer un Mac", leads: true) }.buttonStyle(.plain)
             if gallery.hasAddress {
                 Button { forgetting = true } label: { CardRow(title: "Oublier ce Mac", destructive: true) }.buttonStyle(.plain)
@@ -168,7 +175,7 @@ private struct MacSettings: View {
         }
         .confirmationDialog("Oublier ce Mac ?", isPresented: $forgetting, titleVisibility: .visible) {
             Button("Oublier ce Mac", role: .destructive) { workspace.forgetMac() }
-        } message: { Text("Il faudra un nouveau lien pour revenir. Tes annotations et tes brouillons restent dans l’iPhone.") }
+        } message: { Text("Il faudra un nouveau lien pour revenir. Tes annotations et tes brouillons restent dans l’\(AtelierText.device).") }
     }
 }
 
@@ -226,7 +233,7 @@ struct CheckRow: View {
 private struct PermissionSettings: View {
     @Bindable var chat: RemoteChatModel
     var body: some View {
-        CardGroup(note: "Ce choix vaut pour tous les chats de cet iPhone.") {
+        CardGroup(note: "Ce choix vaut pour tous les chats de cet \(AtelierText.device).") {
             ForEach(ChatPermissionMode.allCases) { mode in
                 Button { chat.permissionMode = mode } label: { CheckRow(title: mode.title, detail: mode.detail, selected: chat.permissionMode == mode) }
                     .buttonStyle(.plain)
@@ -353,7 +360,7 @@ private struct NotificationSettings: View {
         Task {
             do {
                 enabled = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-                if !enabled { error = "Les notifications d’Atelier sont coupées dans les Réglages de l’iPhone." }
+                if !enabled { error = "Les notifications d’Atelier sont coupées dans les Réglages de l’\(AtelierText.device)." }
             } catch { self.error = error.localizedDescription }
         }
     }

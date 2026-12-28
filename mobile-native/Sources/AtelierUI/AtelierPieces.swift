@@ -269,6 +269,8 @@ struct NoticeLine: View {
 /// Hours, dates and sizes the way the app writes them, in French.
 enum AtelierText {
     static let locale = Locale(identifier: "fr_CA")
+    /// What the person holds: « iPhone » or « iPad ».
+    @MainActor static var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
     /// « 8:12 » today, « hier », « lun. » this week, « 12 nov. » before.
     static func moment(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return clock(date, calendar: calendar) }

@@ -30,7 +30,7 @@ struct PDFReaderView: View {
     private var article: LibraryArticle? { workspace.currentArticle }
     private var title: String { article.map { $0.short.isEmpty ? $0.title : $0.short } ?? workspace.pdfName }
     private var subtitle: String { "Page \(workspace.pdfPage + 1) sur \(workspace.pdfDocument?.pageCount ?? 0)" }
-    private var active: Bool { workspace.surface == .document && scenePhase == .active }
+    private var active: Bool { workspace.shows(.document) && scenePhase == .active }
     private var sharing: String { "\(workspace.sharedPDFAnnotationKey ?? "")|\(active)|\(workspace.gallery.connectionRevision)" }
 
     var body: some View {

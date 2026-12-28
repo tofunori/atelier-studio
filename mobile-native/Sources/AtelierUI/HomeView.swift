@@ -3,10 +3,8 @@ import SwiftUI
 /// The home screen: what waits for an answer, what is running, the latest chats.
 struct HomeView: View {
     @Bindable var workspace: WorkspaceModel
-    let showSettings: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming: RemoteChatModel.Thread?
-    @State private var newTitle = ""
     @State private var moving: RemoteChatModel.Thread?
 
     private var home: HomeModel { workspace.home }
@@ -16,11 +14,14 @@ struct HomeView: View {
         let feed = workspace.feed(project: home.project, limit: home.showsAll ? .max : 12)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ScreenTitle("Accueil") {
-                    Button(action: showSettings) {
-                        Image(systemName: "switch.2").font(.system(size: 19)).frame(width: 44, height: 44).contentShape(Rectangle())
+                // On the iPad, the column holds the name of the place and the settings.
+                if workspace.pad == nil {
+                    ScreenTitle("Accueil") {
+                        Button { workspace.open(.settings(.main)) } label: {
+                            Image(systemName: "switch.2").font(.system(size: 19)).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .foregroundStyle(AtelierTheme.text).accessibilityLabel("Réglages")
                     }
-                    .foregroundStyle(AtelierTheme.text).accessibilityLabel("Réglages")
                 }
                 if workspace.paired {
                     if asleep { MacAsleepNotice(workspace: workspace) }
@@ -35,15 +36,7 @@ struct HomeView: View {
         }
         .background(AtelierTheme.background)
         .refreshable { await home.refresh(workspace, everything: true) }
-        .alert("Renommer le chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { thread in
-            TextField("Titre", text: $newTitle)
-            Button("Annuler", role: .cancel) {}
-            Button("Renommer") { workspace.rename(thread, to: newTitle) }
-                .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .sheet(item: $moving) { thread in
-            ProjectPicker(workspace: workspace, selection: thread.projectId ?? "") { workspace.move(thread, to: $0) }
-        }
+        .modifier(ChatChanges(workspace: workspace, renaming: $renaming, moving: $moving))
     }
 
     // MARK: À traiter
@@ -116,9 +109,9 @@ struct HomeView: View {
         }
         let kept = workspace.keptDocuments
         if !kept.isEmpty {
-            SectionTitle(nothingWaits ? "Reprendre" : "Gardés sur l’iPhone")
+            SectionTitle(nothingWaits ? "Reprendre" : "Gardés sur l’\(AtelierText.device)")
             ForEach(kept) { document in
-                Button { workspace.reopen(document) } label: {
+                Button { workspace.reopen(document.origin) } label: {
                     ListRow(title: document.title, detail: document.detail) {
                         Image(systemName: document.symbol).font(.system(size: 19)).foregroundStyle(AtelierTheme.text2).frame(width: 30)
                     } trailing: { EmptyView() }
@@ -174,16 +167,8 @@ struct HomeView: View {
                 .padding(.horizontal, AtelierTheme.margin).frame(minHeight: 48)
         }
     }
-    @ViewBuilder private func chatMenu(_ thread: RemoteChatModel.Thread) -> some View {
-        let id = thread.conversationID, preferences = workspace.chatPreferences
-        let pinned = preferences.settings.pinned.contains(id), unread = preferences.isUnread(thread)
-        Button(pinned ? "Désépingler" : "Épingler", systemImage: pinned ? "pin.slash" : "pin") { preferences.setPinned(id, !pinned) }
-        Button("Renommer", systemImage: "pencil") { newTitle = thread.title; renaming = thread }
-        Button(unread ? "Marquer comme lu" : "Marquer comme non lu", systemImage: unread ? "envelope.open" : "envelope.badge") {
-            if unread { preferences.markRead(id) } else { preferences.markUnread(thread) }
-        }
-        Button("Changer de projet", systemImage: "folder") { moving = thread }
-        Button("Archiver", systemImage: "archivebox") { preferences.archive(id) }
+    private func chatMenu(_ thread: RemoteChatModel.Thread) -> some View {
+        ChatActions(workspace: workspace, thread: thread, renaming: $renaming, moving: $moving)
     }
 }
 
@@ -293,7 +278,7 @@ struct MacAsleepNotice: View {
             Image(systemName: expired ? "link" : "moon.zzz").foregroundStyle(AtelierTheme.text2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(expired ? "Association à refaire" : "Ton Mac dort").font(.body.weight(.medium)).foregroundStyle(AtelierTheme.text)
-                Text(expired ? "Le Mac ne reconnaît plus cet iPhone. Tes brouillons et tes notes sont gardés." : news)
+                Text(expired ? "Le Mac ne reconnaît plus cet \(AtelierText.device). Tes brouillons et tes notes sont gardés." : news)
                     .font(.subheadline).foregroundStyle(AtelierTheme.text2).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

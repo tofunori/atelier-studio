@@ -71,7 +71,7 @@ struct PDFReadingView: View {
         .scrollPosition(id: $position, anchor: .top)
         .onAppear { if !restored { restored = true; position = workspace.pdfPage } }
         .onChange(of: position) { _, page in
-            if let page, workspace.documentMode == .reading, workspace.surface == .document { workspace.pdfPage = page }
+            if let page, workspace.documentMode == .reading, workspace.shows(.document) { workspace.pdfPage = page }
         }
         .onChange(of: workspace.documentID) { _, _ in position = workspace.pdfPage }
         .onChange(of: match?.page) { _, page in if let page { position = page } }

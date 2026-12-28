@@ -136,9 +136,8 @@ final class WorkspaceModel {
     var currentArticle: LibraryArticle?
     var documentOrigin: Surface = .gallery
     var sidebarRequested = false
-    var sidebarQuery = ""
-    var sidebarCollapsed: Set<String> = []
-    var sidebarGroupsInitialized = false
+    /// The settings page asked for on the iPad, where it opens in a sheet.
+    var settingsRequested: SettingsPage?
     var sidebarPreferences = SidebarProjectPreferences()
     var newChatRequested = false
     /// Kept when the sheet closes: a text is never lost to a wrong gesture.
@@ -152,7 +151,7 @@ final class WorkspaceModel {
     }
     var activeSection: Surface { surface == .document ? documentOrigin : surface }
     func rememberOpenDocument() {
-        guard surface == .document, let artifact = viewedArtifact, let data = documentBytes else { return }
+        guard shows(.document), let artifact = viewedArtifact, let data = documentBytes else { return }
         saveCurrentDocument()
         lastDocuments[documentOrigin] = OpenDocumentBookmark(artifact: artifact, data: data, article: currentArticle)
     }
@@ -281,6 +280,7 @@ final class WorkspaceModel {
         if let document = pdfDocument { PDFAnnotations.apply(documentPDFMarks, to: document) }
         selection = nil; pdfPassage = nil; annotationDraft = nil
         if image != nil { figure.adopt(item) }
+        noteOpenFile(item)
         surface = .document
     }
 
@@ -288,12 +288,18 @@ final class WorkspaceModel {
     /// models say « show the chat », the phone says « went back ».
     var path = WorkspacePath(tab: .home, routes: [.chat]) {
         didSet {
-            guard path != oldValue, path.surface != surface else { return }
+            guard path != oldValue else { return }
+            if let pad { self.pad = pad.following(path) }
+            guard path.surface != surface else { return }
             leavingScreen = oldValue.routes.last == .document
             defer { leavingScreen = false }
             surface = path.surface
         }
     }
+    /// What the iPad shows side by side, `nil` where one screen shows at a time.
+    var pad: PadPlaces?
+    /// The files open beside the chat of the iPad, in the order they came.
+    var openFiles: [OpenFile] = []
     /// The document still slides away: its pages go once the list has settled.
     @ObservationIgnored private var leavingScreen = false
     var home = HomeModel()
@@ -304,7 +310,7 @@ final class WorkspaceModel {
     var surface: Surface = .chat {
         willSet { if surface == .document && newValue != .document { rememberOpenDocument() } }
         didSet {
-            if path.surface != surface { path = path.showing(surface) }
+            if path.surface != surface { path = place(for: surface).showing(surface) }
             // The sidebar and file picker can return straight to the grid
             // without calling returnToDocumentList. Keep a quick trip to
             // chat warm and discard decoded pages only with a valid bookmark.

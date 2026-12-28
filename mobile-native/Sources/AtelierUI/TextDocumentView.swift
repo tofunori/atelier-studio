@@ -643,7 +643,7 @@ struct VersionsSheet: View {
             Text("Ce fichier a changé sur le Mac pendant que tu écrivais ici. Les deux versions sont gardées.")
                 .foregroundStyle(AtelierTheme.text2).padding(.horizontal, 14).padding(.bottom, 12)
             row(.both, "Réunir les deux", merged.map(Self.summary))
-            row(.mine, "Garder celle de l’iPhone", nil)
+            row(.mine, "Garder celle de l’\(AtelierText.device)", nil)
             row(.theirs, "Garder celle du Mac", "La tienne reste récupérable.")
         }
         .padding(.horizontal, AtelierTheme.margin - 14).padding(.top, 4)
