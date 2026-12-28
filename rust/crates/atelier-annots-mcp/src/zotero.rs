@@ -2,7 +2,8 @@
 //! bibliothèque commune (`atelier-zotero`) : mêmes auteurs, mêmes années et
 //! mêmes comptes que dans l'app.
 
-use crate::library::{color_name, Annotation, Source};
+use crate::library::{Annotation, Source};
+use atelier_zotero::annots::nom_de_couleur;
 use atelier_zotero::{Biblio, Piece};
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,7 +27,7 @@ fn annotations(piece: &Piece) -> impl Iterator<Item = Annotation> + '_ {
             page: a.etiquette.clone(),
             passage,
             note,
-            color: color_name(&a.couleur),
+            color: nom_de_couleur(&a.couleur).to_owned(),
             by_claude: false,
             kind: "hl".into(),
             stamp: String::new(),

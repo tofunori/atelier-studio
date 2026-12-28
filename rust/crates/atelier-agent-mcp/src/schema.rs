@@ -438,7 +438,9 @@ pub fn library_tool_definition() -> Value {
     or open a PDF. search: articles by author, title, topic or words of the full text (in = where it matched; words = \
     only scattered words). passages: exact passages with page and markdownLink, in one article, or in the whole \
     library without article. read: the text page by page; next = where to continue. annotations: the user's \
-    highlights and notes. Several candidates: call again with the right key. key is also the one atelier_docx \
+    highlights and notes in one article or, without article, in all of them in one call: never loop over articles. \
+    \"What did I note for the discussion?\": notesOnly without query, then keep what fits by meaning. claude: true = \
+    written by Claude, not the user. Several candidates: call again with the right key. key is also the one atelier_docx \
     action=cite expects. retracted: say so. Reproduce markdownLink exactly, alone in its paragraph; never invent a \
     quote, a page or a link.",
         "inputSchema": {
@@ -446,10 +448,11 @@ pub fn library_tool_definition() -> Value {
             "required": ["action"],
             "properties": {
                 "action": { "type": "string", "enum": LIBRARY_ACTIONS },
-                "query": { "type": "string", "description": "search / passages: words in the articles' language, usually English; \"…\" = exact phrase" },
+                "query": { "type": "string", "description": "search / passages / annotations: words in the articles' language, usually English; \"…\" = exact phrase. annotations: any word counts, best first; add the user's language, they write notes in it" },
                 "article": { "type": "string", "description": "passages / read / annotations: key, DOI, \"Solberg et al. 2022\" or title words" },
                 "pages": { "type": "string", "description": "read: \"5\", \"3-7\" or \"12-\" (default all)" },
-                "limit": { "type": "integer", "description": "search: 10 by default, 25 max; passages: 5 by default, 10 max" }
+                "notesOnly": { "type": "boolean", "description": "annotations: only those with a written note" },
+                "limit": { "type": "integer", "description": "search: 10 by default, 25 max; passages: 5, 10 max; annotations without article: 40, 200 max" }
             },
             "additionalProperties": false
         }
