@@ -220,7 +220,7 @@ fake_build() {
   chmod +x "$WORK/build-$1/Atelier.app/Contents/MacOS/tauri-app"
 }
 installed() { cat "$INSTALL_APP/Contents/MacOS/tauri-app" 2>/dev/null; }
-previous() { cat "$RESERVE_DIR/Atelier.app/Contents/MacOS/tauri-app" 2>/dev/null; }
+previous() { cat "$RESERVE_DIR/$ASIDE/Contents/MacOS/tauri-app" 2>/dev/null; }
 
 fake_build v1
 (stage_bundle "$WORK/build-v1/Atelier.app" "v1" && promote_staged) >/dev/null 2>&1
@@ -241,7 +241,21 @@ check "retour arrière : fiches échangées" 'grep -q "^source=v2$" "$RESERVE_DI
 (swap_with_previous) >/dev/null 2>&1
 check "second retour : v3 de nouveau courante" '[ "$(installed)" = v3 ] && [ "$(previous)" = v2 ]'
 check "aucun reste de zone d'attente ni d'échange" '[ ! -e "$STAGING_DIR" ] && [ ! -e "$RESERVE_DIR/.echange" ]'
-rm -rf "$RESERVE_DIR/Atelier.app"
+check "la copie installée est la seule nommée .app" '[ "$(find "$ATELIER_INSTALL_ROOT" -name "*.app")" = "$INSTALL_APP" ]'
+
+# Précédente rangée sous Atelier.app par une version antérieure du script.
+mv "$RESERVE_DIR/$ASIDE" "$RESERVE_DIR/Atelier.app"
+check "ancienne disposition : la précédente est trouvée" '[ "$(previous_bundle)" = "$RESERVE_DIR/Atelier.app" ]'
+(swap_with_previous) >/dev/null 2>&1
+check "ancienne disposition : retour arrière, puis plus d'autre .app" '[ "$(installed)" = v2 ] && [ "$(previous)" = v3 ] && [ ! -e "$RESERVE_DIR/Atelier.app" ]'
+mv "$RESERVE_DIR/$ASIDE" "$RESERVE_DIR/Atelier.app"
+fake_build v4
+(stage_bundle "$WORK/build-v4/Atelier.app" "v4" && promote_staged) >/dev/null 2>&1
+check "ancienne disposition : relance, v4 courante, v2 précédente, v3 supprimée" '[ "$(installed)" = v4 ] && [ "$(previous)" = v2 ] && [ ! -e "$RESERVE_DIR/Atelier.app" ]'
+fake_build v3
+(stage_bundle "$WORK/build-v3/Atelier.app" "v3" && promote_staged) >/dev/null 2>&1
+
+rm -rf "${RESERVE_DIR:?}/$ASIDE"
 (swap_with_previous) >"$WORK/swap.out" 2>&1
 check "retour sans précédente : refus, courante intacte" '[ $? = 1 ] && [ "$(installed)" = v3 ]'
 
@@ -268,7 +282,7 @@ fake_build v9
   fresh_install Apps2
   keep_running_bundle && stage_bundle "$WORK/build-v9/Atelier.app" v9 && promote_staged
 ) >"$WORK/keep.out" 2>&1
-check "premier passage : la build qui tournait devient la précédente" '[ "$(cat "$WORK/Apps2/Atelier.app/Contents/MacOS/tauri-app")" = v9 ] && [ -x "$WORK/Apps2/Atelier-precedente/Atelier.app/Contents/MacOS/$RELANCE_NOM_APP" ]'
+check "premier passage : la build qui tournait devient la précédente" '[ "$(cat "$WORK/Apps2/Atelier.app/Contents/MacOS/tauri-app")" = v9 ] && [ -x "$WORK/Apps2/Atelier-precedente/$ASIDE/Contents/MacOS/$RELANCE_NOM_APP" ]'
 check "premier passage : fiche de la précédente" 'grep -q "^source=copie de la build qui tournait depuis $OTHER_BUNDLE$" "$WORK/Apps2/Atelier-precedente/precedente.txt"'
 (
   fresh_install Apps3
@@ -311,6 +325,31 @@ mkdir -p "$WORK/DMG/Atelier.app"
 check "copie DMG présente : signalée, pas supprimée" 'grep -q "existe aussi" "$WORK/dmg.out" && [ -d "$WORK/DMG/Atelier.app" ]'
 (DMG_APP="$WORK/DMG/absente.app"; warn_dmg_copy) >"$WORK/dmg2.out" 2>&1
 check "pas de copie DMG : rien à dire" '[ ! -s "$WORK/dmg2.out" ]'
+
+# --- Copie que macOS rouvrirait -------------------------------------------
+
+# Faux registre de Launch Services : un chemin par ligne, le premier gagne.
+REGISTRY="$WORK/registre"
+cat >"$WORK/lsregister" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = -u ] && grep -vxF "\$2" "$REGISTRY" >"$REGISTRY.tmp"
+mv "$REGISTRY.tmp" "$REGISTRY"
+EOF
+chmod +x "$WORK/lsregister"
+claim_with() {
+  printf '%s\n' "$@" >"$REGISTRY"
+  (
+    LSREGISTER="$WORK/lsregister"
+    default_bundle() { head -1 "$REGISTRY"; }
+    claim_identifier
+  ) >"$WORK/claim.out" 2>&1
+}
+claim_with "$RESERVE_DIR/Atelier.app" "$WORK/autre worktree/src-tauri/target/release/bundle/macos/Atelier.app" "$INSTALL_APP"
+check "précédente et build d'un worktree : retirées du registre, sans avertir" '[ "$(cat "$REGISTRY")" = "$INSTALL_APP" ] && [ ! -s "$WORK/claim.out" ]'
+claim_with "$WORK/DMG/Atelier.app" "$INSTALL_APP"
+check "copie DMG choisie par macOS : gardée au registre, et signalée" '[ "$(head -1 "$REGISTRY")" = "$WORK/DMG/Atelier.app" ] && grep -qF "$WORK/DMG/Atelier.app" "$WORK/claim.out"'
+claim_with "$INSTALL_APP" "$WORK/DMG/Atelier.app"
+check "copie installée déjà choisie : rien à faire ni à dire" '[ "$(wc -l <"$REGISTRY" | tr -d " ")" = 2 ] && [ ! -s "$WORK/claim.out" ]'
 
 # --- Options et refus -----------------------------------------------------
 

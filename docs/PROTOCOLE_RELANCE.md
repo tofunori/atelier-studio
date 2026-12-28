@@ -31,7 +31,8 @@ pas ».
 - Le build produit `src-tauri/target/release/bundle/macos/Atelier.app`, mais
   l'app ne tourne plus depuis là : `scripts/relance-app.sh` en installe une
   **copie** dans `~/Applications/Atelier.app` et garde la build d'avant dans
-  `~/Applications/Atelier-precedente/Atelier.app`. Chaque copie a sa fiche
+  `~/Applications/Atelier-precedente/Atelier.garde`, un nom sans `.app` pour
+  que macOS ne puisse pas la rouvrir à la place. Chaque copie a sa fiche
   (`courante.txt`, `precedente.txt` dans ce dossier : worktree, commit,
   branche, modifications non commitées, date). Le build ne touche jamais la
   copie qui tourne : on construit pendant que Thierry travaille, et un build
@@ -166,8 +167,11 @@ refuse sinon. Dans l'ordre, il :
 9. **installe** : la courante devient la précédente (l'ancienne précédente est
    supprimée), la nouvelle devient la courante ;
 10. **relance** `~/Applications/Atelier.app` et vérifie que `tauri-app` tourne
-    depuis ce bundle ; si `/Applications/Atelier.app` (DMG) existe aussi, il
-    le signale sans la supprimer.
+    depuis ce bundle. Il retire ensuite du registre de macOS les autres
+    builds que le Dock ou un lien `atelier://` rouvriraient (celles des
+    `target/`, une précédente encore nommée `Atelier.app`), sans les
+    supprimer ; si `/Applications/Atelier.app` (DMG) existe aussi, il le
+    signale seulement.
 
 **Après le premier passage, `/Applications/Atelier.app`.** Si l'app venait du
 DMG, cette copie reste en place avec le même identifiant de bundle : le Dock,
@@ -195,7 +199,10 @@ il relance la copie sauvegardée et sort en 4 : Thierry retrouve son app.
 
 `bash scripts/relance-app.sh --etat` montre sans rien arrêter les deux builds
 installées, l'app lancée, les serveurs du bundle et le nombre de tours en
-cours. Le script est testé sous Linux avec de faux processus par
+cours. Il avertit si l'app lancée n'est pas la build installée, ou si macOS
+en rouvrirait une autre. À lire avant un essai, et après avoir quitté puis
+rouvert Atelier : le 2026-12-27, une réouverture par l'identifiant avait lancé
+la précédente, et les essais suivants ne valaient rien. Le script est testé sous Linux avec de faux processus par
 `npm run test:relance`.
 
 ### Retour arrière
