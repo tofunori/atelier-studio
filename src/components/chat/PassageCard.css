@@ -1,0 +1,59 @@
+/* Un passage cité : la phrase en serif sous un filet neutre, d'où elle vient au
+   pied. Un fond au survol, un autre tant que le lecteur la montre. */
+.passage-card {
+  container: passage / inline-size; position: relative; max-width: 652px; min-width: 0; margin: 8px 0 16px; padding: 8px 12px 4px 16px;
+  border-radius: var(--radius-surface); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out);
+}
+.passage-card::before {
+  content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 2px; border-radius: var(--radius-pill);
+  background: var(--border2); transition: background-color var(--motion-fast) var(--ease-out);
+}
+.passage-card:hover { background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+.passage-card.is-shown { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
+.passage-card:hover::before, .passage-card.is-shown::before { background: var(--text-secondary); }
+
+.passage-card-quote {
+  color: var(--text-primary); font-family: var(--quote-font); font-size: max(var(--fs-xl), var(--chat-fs, var(--fs-xl)));
+  line-height: 1.6; overflow-wrap: anywhere;
+}
+.passage-card-quote.is-clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
+.passage-card.open .passage-card-quote { animation: disclose-in var(--motion-standard) var(--ease-out); }
+.chat-md .passage-card-quote p { margin: 0; }
+.chat-md .passage-card-quote p + p { margin-top: 8px; }
+.passage-card-quote .katex { font-size: 1em; }
+.passage-card-quote .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.passage-card-quote.is-absent { margin: 0; color: var(--text-muted); font-family: var(--ui-font); font-size: var(--fs-m); }
+
+.passage-card-foot {
+  display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 28px; margin-top: 4px;
+  color: var(--text-muted); font-size: var(--fs-m); line-height: 1.3;
+}
+.passage-card-source { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.passage-card-source .evidence-meta-src {
+  min-width: 0; overflow: hidden; color: var(--text-secondary); font-weight: 500; text-overflow: ellipsis; white-space: nowrap;
+  transition: color var(--motion-fast) var(--ease-out);
+}
+.passage-card:hover .evidence-meta-src, .passage-card.is-shown .evidence-meta-src { color: var(--text-primary); }
+.passage-card-source .evidence-meta-page { flex: none; font-variant-numeric: tabular-nums; }
+.passage-card-source .evidence-meta-page::before { content: "·"; margin-right: 4px; }
+
+/* La flèche dit que la carte s'ouvre ; ses mots viennent au survol. */
+.passage-card-go { display: inline-flex; flex: none; align-items: center; gap: 4px; margin-left: 4px; }
+.passage-card-go > span { position: absolute; opacity: 0; white-space: nowrap; transition: opacity var(--motion-fast) var(--ease-out); }
+.passage-card:hover .passage-card-go > span, .passage-card-source:focus-visible .passage-card-go > span,
+.passage-card.is-shown .passage-card-go > span { position: static; opacity: 1; }
+.passage-card.is-shown .passage-card-go > svg { display: none; }
+/* À l'étroit, le nom de l'article passe avant ces mots. */
+@container passage (max-width: 440px) {
+  .passage-card:not(.is-shown) .passage-card-go > span { display: none; }
+}
+
+.passage-card-more { flex: none; }
+.passage-card-more:hover { color: var(--text-primary); }
+.passage-card-tools { display: inline-flex; flex: none; gap: 4px; margin-left: auto; }
+.passage-card-tools > * { opacity: 0; transition: opacity var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+.passage-card:hover .passage-card-tools > *, .passage-card:focus-within .passage-card-tools > *, .passage-card-pin.is-pinned { opacity: 1; }
+.passage-card-pin.is-pinned svg { fill: currentColor; }
+@media (hover: none) {
+  .passage-card-tools > * { opacity: 1; }
+}

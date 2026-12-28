@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { syncFrameVisibility } from "../lib/frameVisibility";
+import { setShownPassage } from "../lib/shownPassage";
 import { BiblioSearch, BiblioTools } from "./biblio/BiblioBar";
 import { BiblioFiling } from "./biblio/BiblioFiling";
 import { BiblioFoot, placeName } from "./biblio/BiblioFoot";
@@ -71,6 +72,9 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const info = infoOpen && !!item;
   useLiveArticle(tab || info || picked.chosen.length ? item : undefined);
   useEffect(() => { syncFrameVisibility(surface.current); }, [active, tabs, galleryUrl, visible]);
+  const shown = visible ? tab?.target ?? null : null;
+  useEffect(() => setShownPassage(shown), [shown]);
+  useEffect(() => () => setShownPassage(null), []);
 
   const covers = useFocus({ surface, list, info, reading: !!active, tabs: tabs.length });
 

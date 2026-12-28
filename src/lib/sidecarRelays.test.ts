@@ -41,6 +41,13 @@ describe("relaySidecarMessage", () => {
     changes.stop();
   });
 
+  it("les articles cités ont leur propre canal", () => {
+    const { seen, stop } = capture("zotero-cites");
+    relaySidecarMessage({ type: "zoteroCites", cites: { "Knap (1999)": null } });
+    expect(seen.map(({ detail }) => detail.cites)).toEqual([{ "Knap (1999)": null }]);
+    stop();
+  });
+
   it("la recherche des PDF s'annonce sans qu'on l'ait demandée", () => {
     const { seen, stop } = capture("zotero-pdfs");
     relaySidecarMessage({ type: "zoteroPdfsState", search: { state: "running" } });

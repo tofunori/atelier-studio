@@ -63,7 +63,7 @@ pub fn retrouver<'a>(biblio: &Biblio, cat: &'a Catalogue, demande: &str) -> Resu
 }
 
 /// `KEY`, `<groupe>/KEY`, ou une adresse de Zotero, web ou `zotero://`.
-fn par_cle<'a>(cat: &'a Catalogue, demande: &str) -> Option<Cible<'a>> {
+pub(crate) fn par_cle<'a>(cat: &'a Catalogue, demande: &str) -> Option<Cible<'a>> {
     let mut morceaux = demande.split(['/', '?']).filter(|m| !m.is_empty()).peekable();
     let (mut groupe, mut cle) = (None, None);
     while let Some(m) = morceaux.next() {
@@ -178,7 +178,7 @@ fn les_meilleures<'a>(cat: &'a Catalogue, voulu: &Mots) -> (Vec<&'a Notice>, boo
 
 /// Le même article rangé deux fois (ma bibliothèque et un groupe, un import
 /// répété) n'est pas un doute : celui dont le PDF s'ouvre, le mien d'abord.
-fn sans_doubles<'a>(biblio: &Biblio, cat: &Catalogue, notices: Vec<&'a Notice>) -> Vec<&'a Notice> {
+pub(crate) fn sans_doubles<'a>(biblio: &Biblio, cat: &Catalogue, notices: Vec<&'a Notice>) -> Vec<&'a Notice> {
     let mienne = cat.mienne();
     let merite = |n: &Notice| (n.pdfs().any(|p| biblio.ouvrable(p)), n.bibliotheque == mienne);
     let mut distinctes: Vec<&Notice> = Vec::new();

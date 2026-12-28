@@ -1,11 +1,13 @@
 //! La bibliothèque Zotero du routeur WebSocket : les messages du contrat
-//! (`zoteroLibrary`, `zoteroArticle`, `zoteroFind`, `zoteroMark`,
-//! `zoteroFollow`) et les anciens, que lisent encore la palette « @ » et le
-//! Word. Tout vient du même catalogue (`atelier-zotero`).
+//! (`zoteroLibrary`, `zoteroArticle`, `zoteroFind`, `zoteroCites`,
+//! `zoteroMark`, `zoteroFollow`) et les anciens, que lisent encore la palette
+//! « @ » et le Word. Tout vient du même catalogue (`atelier-zotero`).
 
 use super::*;
+use atelier_zotero::citees::Citees;
 use atelier_zotero::{ancien, cherche, marques, reponse, Biblio};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Le corps d'une réponse, avec son type et le `requestId` reçu.
@@ -39,6 +41,7 @@ pub(super) async fn handle_zotero(state: &AppState, msg: Value) -> Vec<String> {
             "zoteroLibrary" => reponse::bibliotheque(&biblio, msg.get("known").and_then(Value::as_str), |r| envoi(&kind, echo, r)),
             "zoteroArticle" => article(&biblio, &msg, echo),
             "zoteroFind" => trouver(&biblio, &msg, echo),
+            "zoteroCites" => citer(&biblio, &msg, echo),
             "zoteroMark" => fait(&kind, echo, &biblio, marquer(&app, &msg)),
             "zoteroFollow" => {
                 let on = msg.get("on").and_then(Value::as_bool).unwrap_or(true);
@@ -106,6 +109,22 @@ fn trouver(biblio: &Biblio, msg: &Value, echo: Option<&Value>) -> String {
             corps["error"] = json!(error);
             envoi("zoteroFind", echo, corps)
         }
+    }
+}
+
+/// Les articles que nomme une réponse du chat, par ce qu'elle en dit : une clé
+/// ou « Solberg et Nakamura (2022) ». `null` : pas dans la bibliothèque, ou
+/// plusieurs possibles.
+fn citer(biblio: &Biblio, msg: &Value, echo: Option<&Value>) -> String {
+    let dites = msg.get("refs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let dites = dites.iter().filter_map(Value::as_str).filter(|d| d.len() <= 300).take(500);
+    match biblio.catalogue() {
+        Ok(cat) => {
+            let citees = Citees::new(biblio, &cat);
+            let cites: BTreeMap<_, _> = dites.map(|dite| (dite, citees.trouver(dite))).collect();
+            envoi("zoteroCites", echo, json!({"cites": cites}))
+        }
+        Err(e) => envoi("zoteroCites", echo, json!({"cites": {}, "error": e.code()})),
     }
 }
 
@@ -280,6 +299,21 @@ mod tests {
             let r = dire(&s, json!({"type": "zoteroFind", "requestId": "v", "q": q})).await;
             assert!(r["text"].is_array() && r.get("error").is_none(), "{q} : {r}");
         }
+    }
+
+    #[tokio::test]
+    async fn une_reponse_du_chat_retrouve_les_articles_qu_elle_nomme() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _base) = atelier(dir.path());
+        let r = dire(&s, json!({"type": "zoteroCites", "refs": ["Solberg et Nakamura (2022)", "ALBEDO19", "Personne (2022)", 7]})).await;
+        let regel = json!({
+            "key": "REGEL022", "title": "Refreezing of meltwater in a cold firn pack", "authors": ["Solberg", "Nakamura"],
+            "year": "2022", "source": "Journal of Invented Glaciology",
+        });
+        assert_eq!((&r["type"], &r["cites"]["Solberg et Nakamura (2022)"]), (&json!("zoteroCites"), &regel));
+        assert_eq!((&r["cites"]["ALBEDO19"]["key"], &r["cites"]["Personne (2022)"]), (&json!("ALBEDO19"), &Value::Null));
+        assert_eq!(r["cites"].as_object().unwrap().len(), 3);
+        assert_eq!(dire(&s, json!({"type": "zoteroCites", "requestId": "c"})).await, json!({"type": "zoteroCites", "requestId": "c", "cites": {}}));
     }
 
     #[tokio::test]
