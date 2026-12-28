@@ -1,7 +1,7 @@
 //! Chargement et recherche des annotations (Atelier + Zotero).
 
 use crate::zotero::{self, ArticleMeta};
-use atelier_zotero::annots::{cle_de, Atelier};
+use atelier_zotero::annots::{cle_de, nom_de_couleur, Atelier};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -100,36 +100,6 @@ pub fn citation_from_file(rel: &str) -> String {
     base.to_string()
 }
 
-/// Couleurs du lecteur (données stockées dans les annotations) → nom lisible.
-pub fn color_name(color: &str) -> String {
-    let c: String = color
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_lowercase();
-    let named = [
-        ("255,213,74", "jaune"),
-        ("#ffd400", "jaune"),
-        ("120,220,140", "vert"),
-        ("#5fb236", "vert"),
-        ("120,170,255", "bleu"),
-        ("#2ea8e5", "bleu"),
-        ("255,140,160", "rose"),
-        ("255,160,80", "orange"),
-        ("185,150,255", "violet"),
-        ("#ff6666", "rouge"),
-        ("#e56eee", "magenta"),
-        ("#a28ae5", "violet"),
-        ("#f19837", "orange"),
-        ("#aaaaaa", "gris"),
-    ];
-    named
-        .iter()
-        .find(|(needle, _)| c.contains(needle))
-        .map(|(_, name)| name.to_string())
-        .unwrap_or_default()
-}
-
 /// Annotations du lecteur d'Atelier, depuis `pdf_annots.json`, lues comme la
 /// bibliothèque les compte.
 pub fn atelier_annotations(store: &Value) -> Vec<Annotation> {
@@ -144,7 +114,7 @@ pub fn atelier_annotations(store: &Value) -> Vec<Annotation> {
                 page: lue.page,
                 passage: lue.passage,
                 note: lue.note,
-                color: color_name(&lue.couleur),
+                color: nom_de_couleur(&lue.couleur).to_owned(),
                 by_claude: lue.claude,
                 kind: lue.genre,
                 stamp: lue.tampon.to_owned(),

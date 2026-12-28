@@ -1,7 +1,7 @@
 //! Ce que l'agent du chat lit dans la bibliothèque : le bon article, des
 //! passages exacts avec leur vraie page, et la raison quand il n'y a rien.
 
-use atelier_kb::library::Library;
+use atelier_kb::library::{Library, Voulues};
 use atelier_zotero::essai::{annotations_atelier, bibliotheque, ecrire_annotations, Base, TEXTE_REGEL};
 use atelier_zotero::Biblio;
 use serde_json::{json, Value};
@@ -284,7 +284,7 @@ fn ce_qui_ne_se_lit_pas_dit_pourquoi() {
 #[test]
 fn les_annotations_des_deux_origines_s_ouvrent_a_leur_page() {
     let (_d, _base, l) = commune();
-    let r = l.annotations("REGEL022").unwrap();
+    let r = l.annotations("REGEL022", &Voulues::default()).unwrap();
     let a = r["annotations"].as_array().unwrap();
     assert_eq!(a.len(), 4, "{r}");
     assert_eq!(a.iter().filter(|x| x["from"] == "atelier").count(), 2);
@@ -293,5 +293,102 @@ fn les_annotations_des_deux_origines_s_ouvrent_a_leur_page() {
     assert!(zotero["markdownLink"].as_str().unwrap().contains("&page=3&quote=refreezing"));
     assert_eq!(r["notes"][0]["text"], "Lecture\nBon exemple & clair.\nÀ citer");
     // Un PDF nommé ne rend que les siennes.
-    assert_eq!(l.annotations("PDFSUPPL").unwrap()["annotations"], json!([]));
+    let r = l.annotations("PDFSUPPL", &Voulues::default()).unwrap();
+    assert_eq!((&r["annotations"], &r["notes"][0]["title"]), (&json!([]), &json!("Lecture")));
+    assert_eq!(l.annotations("LIVREDIR", &Voulues::default()).unwrap()["hint"], "aucune annotation");
+    // Avec des mots, l'article ne rend que ce qui les porte.
+    let r = l.annotations("REGEL022", &Voulues::lire("carottes", false)).unwrap();
+    assert_eq!((r["annotations"].as_array().unwrap().len(), &r["notes"]), (1, &json!([])), "{r}");
+    assert_eq!(r["annotations"][0]["color"], "jaune");
+}
+
+fn toutes(l: &Library, query: &str, notes_seules: bool, limite: usize) -> Value {
+    l.toutes_les_annotations(&Voulues::lire(query, notes_seules), limite).unwrap()
+}
+
+/// Chaque annotation rendue : article, puis note ou passage.
+fn rendues(r: &Value) -> Vec<(&str, &str)> {
+    let mut liste = Vec::new();
+    for article in r["articles"].as_array().unwrap() {
+        for a in ["annotations", "notes"].iter().filter_map(|cle| article[cle].as_array()).flatten() {
+            liste.push((article["article"].as_str().unwrap(), a["note"].as_str().or(a["text"].as_str()).unwrap()));
+        }
+    }
+    liste
+}
+
+/// « Qu'ai-je noté pour la discussion ? » : un appel, tous les articles.
+#[test]
+fn toutes_mes_annotations_repondent_d_un_coup() {
+    let (_d, base, l) = commune();
+    let pdf: i64 = base.db.query_row("SELECT itemID FROM items WHERE key = 'PDFALBED'", [], |r| r.get(0)).unwrap();
+    base.annotation(pdf, "ANNOTDIS", 1, 0, "Bare ice albedo dropped to 0.23", "Pour la discussion : la poussière");
+    base.annotation(pdf, "ANNOTSUR", 1, 0, "Surface albedo controls the melt", "");
+
+    let r = toutes(&l, "", false, 40);
+    // Quatre annotations et une note de Solberg, deux de Nakamura, et celle
+    // d'un PDF jeté, qui n'a plus de notice : rien ne manque.
+    assert_eq!((&r["found"], &r["inArticles"], r.get("omitted")), (&json!(8), &json!(3), None), "{r}");
+    let solberg = &r["articles"][0];
+    assert_eq!((&solberg["key"], &solberg["title"]), (&json!("REGEL022"), &json!("Refreezing of meltwater in a cold firn pack")));
+    assert_eq!(solberg["notes"][0]["title"], "Lecture");
+    let a = &solberg["annotations"][0];
+    assert_eq!((&a["page"], &a["color"], a.get("file"), a.get("kind")), (&json!(1), &json!("vert"), None, None), "{a}");
+    assert_eq!(a["claude"], true, "ce que Claude a posé se dit");
+    let perdu = r["articles"].as_array().unwrap().iter().find(|x| x["article"] == "PDFJETE1").unwrap();
+    assert!(perdu["missing"].as_str().unwrap().contains("sans notice") && perdu["annotations"][0].get("markdownLink").is_none(), "{perdu}");
+
+    // Seulement ce qui est écrit, et chaque passage s'ouvre à sa page.
+    let r = toutes(&l, "", true, 40);
+    assert_eq!(rendues(&r).len(), 5, "{r}");
+    let r = toutes(&l, "discussion", true, 40);
+    assert_eq!(rendues(&r), [("Nakamura et al. 2019", "Pour la discussion : la poussière")]);
+    let lien = r["articles"][0]["annotations"][0]["markdownLink"].as_str().unwrap();
+    assert!(lien.starts_with("[Ouvrir le passage — p. 1](#atelier-zotero-passage?key=ALBEDO19&pdfKey=PDFALBED&"), "{lien}");
+
+    // Un mot suffit, dans la note ou le passage, sans accent ni pluriel ; celle
+    // qui en porte le plus vient d'abord, avec son article.
+    let r = toutes(&l, "albédos poussières meltwater", false, 40);
+    assert_eq!(r["articles"][0]["key"], "ALBEDO19");
+    assert_eq!(r["found"], 3, "{r}");
+    assert_eq!(toutes(&l, "\"albedo controls\"", false, 40)["found"], 1);
+    assert_eq!(toutes(&l, "ice", false, 40)["found"], 1);
+    let rien = toutes(&l, "xylophone", false, 40);
+    assert!(rien["articles"] == json!([]) && rien["hint"].as_str().unwrap().contains("sans query"), "{rien}");
+}
+
+/// Un article très annoté ne chasse pas les autres, et ce qui manque se dit.
+#[test]
+fn quand_tout_ne_passe_pas_chaque_article_garde_une_place() {
+    let (_d, base, l) = commune();
+    for i in 0..3 {
+        let n = base.notice("journalArticle", &format!("ARTICL{i:02}"), &[("title", "Dust on glaciers"), ("date", "2020-00-00 2020")]);
+        base.auteur(n, "author", "", &format!("Auteur {i}"));
+        let pdf = base.pdf(n, &format!("PDFART{i:02}"), "a.pdf", Some(""));
+        for j in 0..(1 + 40 * i64::from(i == 0)) {
+            base.annotation(pdf, &format!("AN{i}{j:05}"), 1, j, &format!("Dust passage {j}"), "");
+        }
+    }
+    let r = toutes(&l, "dust", false, 5);
+    assert_eq!((&r["found"], &r["inArticles"], &r["omitted"]), (&json!(43), &json!(3), &json!(38)), "{r}");
+    let par_article: Vec<_> = r["articles"].as_array().unwrap().iter().map(|a| (a["annotations"].as_array().unwrap().len(), a["more"].as_u64())).collect();
+    assert_eq!(par_article, [(3, Some(38)), (1, None), (1, None)]);
+    // Dans l'ordre des pages.
+    assert_eq!(rendues(&r)[..3], [("Auteur 0 2020", "Dust passage 0"), ("Auteur 0 2020", "Dust passage 1"), ("Auteur 0 2020", "Dust passage 2")]);
+
+    // Des centaines de longs passages : la réponse passe le pont.
+    let n = base.notice("report", "LONGLONG", &[("title", "Long")]);
+    let pdf = base.pdf(n, "PDFLONG1", "long.pdf", Some(""));
+    for j in 0..300 {
+        base.annotation(pdf, &format!("LO{j:06}"), 1, j, &"é\"glacier ".repeat(100), "");
+    }
+    let r = toutes(&l, "glacier", false, 1_000);
+    assert!(r.to_string().len() < 110_000, "{}", r.to_string().len());
+    assert!(r["omitted"].as_u64().unwrap() > 200 && !rendues(&r).is_empty());
+    assert!(r["hint"].as_str().unwrap().contains("précise query"));
+
+    // Une longue note de Zotero ne rend que ses lignes qui répondent.
+    base.note(n, "NOTELONG", "Résumé", &format!("<p>Résumé</p>{}<p>Le névé perd ses penitentes.</p>", "<p>Autre chose ici.</p>".repeat(200)));
+    let r = toutes(&l, "pénitentes", false, 40);
+    assert_eq!(r["articles"][0]["notes"], json!([{"title": "Résumé", "text": "Le névé perd ses penitentes.", "cut": true}]), "{r}");
 }

@@ -3,7 +3,7 @@
 //! à joindre. Lecture seule ; le travail est dans `atelier_kb::library`.
 
 use crate::state::AppState;
-use atelier_kb::library::Library;
+use atelier_kb::library::{Library, Voulues};
 use atelier_zotero::Biblio;
 use serde_json::{json, Value};
 
@@ -22,7 +22,13 @@ fn run(library: &Library, action: &str, req: &Value) -> Result<Value, String> {
         "search" => library.search(&query, limit(10)),
         "passages" => library.passages(voulu(), &query, limit(5)),
         "read" => library.read(requis()?, Some(&pages)),
-        "annotations" => library.annotations(requis()?),
+        "annotations" => {
+            let voulues = Voulues::lire(&query, req["notesOnly"].as_bool().unwrap_or(false));
+            match voulu() {
+                Some(article) => library.annotations(article, &voulues),
+                None => library.toutes_les_annotations(&voulues, limit(40)),
+            }
+        }
         _ => Err(format!("action inconnue : {action}")),
     }
 }
@@ -76,6 +82,10 @@ mod tests {
         let lu = action(&etat, "library_read", &json!({"article": "REGEL022", "pages": 1})).await.unwrap();
         assert!(lu["pages"][0]["text"].as_str().unwrap().contains("equilibrium line"), "{lu}");
         assert_eq!(action(&etat, "library_annotations", &json!({"article": "REGEL022"})).await.unwrap()["annotations"][0]["from"], "zotero");
+        // « Qu'ai-je noté sur les carottes ? » : tous les articles d'un coup.
+        let notees = action(&etat, "library_annotations", &json!({"query": "carotte", "notesOnly": true})).await.unwrap();
+        assert_eq!((&notees["found"], &notees["articles"][0]["key"]), (&json!(1), &json!("REGEL022")), "{notees}");
+        assert_eq!(notees["articles"][0]["annotations"][0]["note"], "Comparer avec nos carottes");
     }
 
     #[tokio::test]
@@ -83,7 +93,6 @@ mod tests {
         let (_d, etat) = etat();
         for (nom, req, dit) in [
             ("library_read", json!({}), "article manquant"),
-            ("library_annotations", json!({"article": " "}), "article manquant"),
             ("library_search", json!({}), "query manquant"),
             ("library_passages", json!({"article": "REGEL022"}), "query manquant"),
             ("library_read", json!({"article": "Personne 1999"}), "aucun article"),
