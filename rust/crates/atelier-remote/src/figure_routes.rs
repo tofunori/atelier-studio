@@ -88,3 +88,35 @@ pub(super) async fn restore(State(state): State<GatewayState>, headers: HeaderMa
     }).await?;
     answer(&state, &project, found).await
 }
+
+#[derive(Deserialize)]
+struct Remark {
+    text: String,
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    w: f64,
+    #[serde(default)]
+    h: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct NotesBody { hash: String, notes: Vec<Remark> }
+
+/// Ce qui vient d'être demandé depuis l'iPhone reste avec la version, comme
+/// les notes de la visionneuse du Mac.
+pub(super) async fn notes(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>, Json(body): Json<NotesBody>) -> ApiResult<Json<Value>> {
+    guard_headers(&state, &headers).await?;
+    let device = require_device(&state, &headers, Scope::FilesWrite).await?;
+    require_send_budget(&state, &device.device_id).await?;
+    if body.notes.len() > 100 { return Err(ApiError::bad_request("too_many_notes", "Trop de remarques à la fois.")); }
+    let (project, relative) = locate(&state, &file_id).await?;
+    let entry = project.clone();
+    let found = work(&state, move || {
+        let marks: Vec<_> = body.notes.into_iter().map(|note| store::SentMark { text: note.text, x: note.x, y: note.y, w: note.w, h: note.h }).collect();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        store::add_sent_notes(&entry.root, &body.hash, &marks, now).map_err(|_| ApiError::not_found("version introuvable"))?;
+        Ok(describe(&entry, &relative))
+    }).await?;
+    answer(&state, &project, found).await
+}

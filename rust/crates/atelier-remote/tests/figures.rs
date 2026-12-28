@@ -55,18 +55,23 @@ async fn a_figure_tells_its_versions_and_goes_back_to_one() {
     assert_eq!(bytes.bytes().await.unwrap().to_vec(), png(1));
     assert_eq!(gateway.get(&format!("{route}/version/{}", "0".repeat(64)), &[]).await.status(), 404);
 
-    let restore = |hash: String| {
-        let (url, host, token) = (format!("{}{route}/restore", gateway.base), gateway.host.clone(), gateway.token.clone());
+    let post = |action: &str, body: Value| {
+        let (url, host, token) = (format!("{}{route}/{action}", gateway.base), gateway.host.clone(), gateway.token.clone());
         async move {
-            let answer = client().post(url).header("host", host).header("x-atelier-device-token", token)
-                .json(&json!({"hash": hash})).send().await.unwrap();
+            let answer = client().post(url).header("host", host).header("x-atelier-device-token", token).json(&body).send().await.unwrap();
             (answer.status().as_u16(), answer.json::<Value>().await.unwrap())
         }
     };
-    let (status, back) = restore(old.to_string()).await;
+    let (status, noted) = post("notes", json!({"hash": old, "notes": [
+        {"text": "Monte l’étiquette", "x": 0.7, "y": 0.5, "w": 0.6, "h": 0.2}, {"text": "  ", "x": 0, "y": 0}, {"text": "Ce point", "x": 0.2, "y": 0.4}]})).await;
+    assert_eq!((status, &noted["versions"][0]["notes"]), (200, &json!(["Monte l’étiquette", "Ce point"])), "{noted}");
+    assert_eq!(noted["versions"][1]["notes"], json!([]));
+    assert_eq!(post("notes", json!({"hash": "0".repeat(64), "notes": []})).await.0, 404);
+
+    let (status, back) = post("restore", json!({"hash": old})).await;
     assert_eq!((status, &back["current"]), (200, &json!(3)), "{back}");
     assert_eq!(std::fs::read(&path).unwrap(), png(1));
-    assert_eq!(restore("../autre".into()).await.0, 409);
+    assert_eq!(post("restore", json!({"hash": "../autre"})).await.0, 409);
 
     let listed = json_of(&gateway, &format!("/remote/v1/gallery/{id}")).await;
     let item = listed["items"].as_array().unwrap().iter().find(|item| item["name"] == "fig3.png").unwrap().clone();

@@ -85,6 +85,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/figure/{file_id}", get(figure_routes::read))
         .route("/remote/v1/figure/{file_id}/version/{hash}", get(figure_routes::version))
         .route("/remote/v1/figure/{file_id}/restore", post(figure_routes::restore))
+        .route("/remote/v1/figure/{file_id}/notes", post(figure_routes::notes))
         .route("/remote/v1/search", get(search_routes::search))
         .route("/remote/v1/interrupt", post(interrupt_msg))
         .route("/remote/v1/interaction", post(interaction_msg))

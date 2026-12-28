@@ -478,6 +478,40 @@ pub fn counts(root: &Path) -> HashMap<String, i64> {
     read().unwrap_or_default()
 }
 
+/// A remark already sent to an agent: a point, or a box when it has a size.
+/// Fractions of the figure, from its top left corner.
+pub struct SentMark {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Lays remarks on a stored version, after the notes it already has.
+pub fn add_sent_notes(root: &Path, hash: &str, marks: &[SentMark], now: i64) -> Result<()> {
+    version_bytes(root, hash)?;
+    let mut db = database(root)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let last: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM figure_notes WHERE hash=?1", [hash], |r| r.get(0))?;
+    let unit = |value: f64| if value.is_finite() { (value.clamp(0.0, 1.0) * 1e4).round() / 1e4 } else { 0.0 };
+    for (rank, mark) in marks.iter().enumerate() {
+        let text: String = mark.text.trim().chars().take(2000).collect();
+        if text.is_empty() {
+            continue;
+        }
+        let (x, y) = (unit(mark.x), unit(mark.y));
+        let (w, h) = (unit(mark.w).min(1.0 - x), unit(mark.h).min(1.0 - y));
+        let n = last + rank as i64 + 1;
+        tx.execute(
+            "INSERT INTO figure_notes VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'sent', ?10, ?10, NULL)",
+            params![hash, format!("iphone-{now}-{n}"), n, if w > 0.0 && h > 0.0 { "box" } else { "point" }, x, y, w, h, text, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Puts an earlier version back in the file. What it holds is stored first, so
 /// that going back is one more step of the history and loses nothing.
 pub fn restore(root: &Path, rel: &str, hash: &str) -> Result<()> {
