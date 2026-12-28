@@ -38,6 +38,11 @@ mod notify_routes;
 mod word_routes;
 #[path = "library_routes.rs"]
 mod library_routes;
+#[path = "figure_routes.rs"]
+mod figure_routes;
+#[path = "search_routes.rs"]
+mod search_routes;
+pub(crate) use search_routes::SearchCache;
 
 /// État d'un document retouché par un agent, et ce qui y attend.
 pub(crate) type ReviewCache = std::collections::HashMap<std::path::PathBuf, ([(u64, std::time::SystemTime); 2], Option<word_routes::Waiting>)>;
@@ -77,6 +82,10 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/word/{file_id}/undo", post(word_routes::undo))
         .route("/remote/v1/word/{file_id}/media", get(word_routes::media))
         .route("/remote/v1/reviews", get(word_routes::reviews))
+        .route("/remote/v1/figure/{file_id}", get(figure_routes::read))
+        .route("/remote/v1/figure/{file_id}/version/{hash}", get(figure_routes::version))
+        .route("/remote/v1/figure/{file_id}/restore", post(figure_routes::restore))
+        .route("/remote/v1/search", get(search_routes::search))
         .route("/remote/v1/interrupt", post(interrupt_msg))
         .route("/remote/v1/interaction", post(interaction_msg))
         .route("/remote/v1/gallery/{project_id}", get(gallery_index))
@@ -1264,14 +1273,15 @@ async fn gallery_index(
     let offset = query.offset.min(total);
     let mut page: Vec<Value> = items.iter().skip(offset).take(500).cloned().collect();
     let project = state.inner.lock().await.projects.get(&project_id).cloned().ok_or_else(|| ApiError::not_found("projet inconnu"))?;
-    let favorites = tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::read(&project.root)
-        .map(|value| atelier_core::gallery_favorites::favorites(&value)))
+    let (favorites, versions) = tokio::task::spawn_blocking(move || atelier_core::gallery_favorites::read(&project.root)
+        .map(|value| (atelier_core::gallery_favorites::favorites(&value), atelier_core::figure_history::counts(&project.root))))
         .await.map_err(|_| ApiError::bad_request("gallery_state","Lecture interrompue"))?
         .map_err(|_| ApiError::bad_request("gallery_state","Lecture des favoris impossible"))?;
     let mut g = state.inner.lock().await;
     for item in &mut page {
         if let Some(rel) = item.as_object_mut().and_then(|obj| obj.remove("_relative")) {
             item["favorite"] = json!(favorites.contains(rel.as_str().unwrap_or_default()));
+            if let Some(count) = versions.get(rel.as_str().unwrap_or_default()) { item["figureVersion"] = json!(count); }
             g.projects.register_file(&project_id, rel.as_str().unwrap_or_default())?;
         }
     }

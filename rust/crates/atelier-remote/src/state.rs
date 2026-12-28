@@ -106,6 +106,7 @@ pub struct GatewayState {
     pub(crate) gallery_flights: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     pub(crate) attention: Arc<crate::attention::AttentionCache>,
     pub(crate) reviews: Arc<std::sync::Mutex<crate::routes::ReviewCache>>,
+    pub(crate) search: Arc<std::sync::Mutex<crate::routes::SearchCache>>,
 }
 
 
@@ -187,6 +188,7 @@ impl GatewayState {
             gallery_flights:Arc::new(Mutex::new(HashMap::new())),
             attention:Arc::default(),
             reviews:Arc::default(),
+            search:Arc::default(),
             inner: Arc::new(Mutex::new(GatewayInner {
                 config,
                 auth,

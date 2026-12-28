@@ -13,6 +13,7 @@
 //! troisième statut : `draft` (à envoyer), `sent` (envoyée), `done` (réglée).
 
 use crate::{AppState, figure_versions::database, request_allowed};
+use atelier_core::figure_history::notes_of as stored;
 use axum::{
     Json,
     extract::State,
@@ -298,37 +299,6 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Arrow => "arrow",
         Kind::Point => "point",
     }
-}
-
-/// Notes gardées avec la version `hash`, dans l'ordre de leurs numéros.
-pub(crate) fn stored(db: &Connection, hash: &str) -> Result<Vec<Value>> {
-    let mut query = db.prepare_cached(
-        "SELECT id, n, kind, x, y, w, h, text, status, t, sent, done FROM figure_notes
-         WHERE hash=?1 ORDER BY n, t, id",
-    )?;
-    let rows = query.query_map([hash], |r| {
-        let kind: String = r.get(2)?;
-        Ok(json!({
-            "id": r.get::<_, String>(0)?, "n": r.get::<_, i64>(1)?, "kind": kind,
-            "x": r.get::<_, f64>(3)?, "y": r.get::<_, f64>(4)?,
-            "w": r.get::<_, f64>(5)?, "h": r.get::<_, f64>(6)?,
-            "text": r.get::<_, String>(7)?, "status": r.get::<_, String>(8)?,
-            "t": r.get::<_, i64>(9)?,
-            "sentAt": r.get::<_, Option<i64>>(10)?, "doneAt": r.get::<_, Option<i64>>(11)?,
-        }))
-    })?;
-    let mut notes = Vec::new();
-    for row in rows {
-        let mut note = row?;
-        // Comme le connecteur : pas de champ vide dans une note.
-        for key in ["sentAt", "doneAt"] {
-            if note[key].is_null() {
-                note.as_object_mut().map(|o| o.remove(key));
-            }
-        }
-        notes.push(note);
-    }
-    Ok(notes)
 }
 
 fn known_version(db: &Connection, hash: &str) -> Result<bool> {
