@@ -1,7 +1,7 @@
 //! Chercher dans la bibliothèque, et retrouver ses surlignés d'un article à
 //! l'autre. Mêmes lecteurs que la bibliothèque du Mac (`atelier-zotero`).
 use super::*;
-use atelier_zotero::{annots, cherche, Biblio};
+use atelier_zotero::{ancien, annots, cherche, reponse, Biblio, ZoteroItem};
 
 const RESULTS: usize = 40;
 const HIGHLIGHTS: usize = 600;
@@ -13,6 +13,32 @@ fn unavailable() -> ApiError {
 async fn read<T: Send + 'static>(state: &GatewayState, job: impl FnOnce(Biblio) -> Option<T> + Send + 'static) -> ApiResult<T> {
     let dir = state.inner.lock().await.config.atelier_dir.clone();
     tokio::task::spawn_blocking(move || job(Biblio::reglee(&dir))).await.ok().flatten().ok_or_else(unavailable)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LibraryQuery { collection_id: Option<i64> }
+
+/// La bibliothèque, la dernière notice touchée d'abord. Chaque article dit
+/// aussi ses collections, combien de passages il garde, et la page où il a été
+/// laissé (dans Atelier ou dans Zotero).
+pub(super) async fn library(State(state): State<GatewayState>, headers: HeaderMap, Query(query): Query<LibraryQuery>) -> ApiResult<Json<Value>> {
+    guard_headers(&state, &headers).await?;
+    require_device(&state, &headers, Scope::FilesRead).await?;
+    read(&state, move |library| {
+        let catalogue = library.catalogue().ok()?;
+        let marks = library.marques();
+        let items: Vec<Value> = ancien::notices(&catalogue, "").into_iter()
+            .filter(|item| query.collection_id.is_none_or(|id| item.collections.contains(&id)))
+            .filter_map(|item| {
+                let mut shown = serde_json::to_value(ZoteroItem::de(&library, item)).ok()?;
+                shown["collections"] = json!(item.collections);
+                shown["annots"] = json!(annots::compter(item, &marks));
+                if let Some(at) = reponse::lecture(&library, item, &marks) { shown["at"] = json!(at); }
+                Some(shown)
+            }).collect();
+        Some(json!({"items": items, "collections": ancien::collections(&catalogue)}))
+    }).await.map(Json)
 }
 
 #[derive(Deserialize)]

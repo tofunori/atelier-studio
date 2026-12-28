@@ -149,10 +149,6 @@ fn replace_phone_marks(dir: &std::path::Path, rel: &str, groups: &[(String, Vec<
     Ok(after)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LibraryQuery { collection_id: Option<i64> }
-
 /// The library is read from the app's own folder: same copy of Zotero's
 /// database and same stars as on the Mac.
 async fn zotero_reader(state: &GatewayState) -> std::path::PathBuf {
@@ -160,20 +156,6 @@ async fn zotero_reader(state: &GatewayState) -> std::path::PathBuf {
     // The gateway used to keep a copy of its own.
     let _ = tokio::fs::remove_dir_all(config.data_dir.join("zotero-library")).await;
     config.atelier_dir
-}
-
-pub(super) async fn library(State(state): State<GatewayState>, headers: HeaderMap, Query(query): Query<LibraryQuery>) -> ApiResult<Json<Value>> {
-    guard_headers(&state, &headers).await?;
-    require_device(&state, &headers, Scope::FilesRead).await?;
-    let dir = zotero_reader(&state).await;
-    let result = tokio::task::spawn_blocking(move || {
-        let _read = LIBRARY_READ.lock().map_err(|_| "Zotero occupé".to_owned())?;
-        let items = atelier_workspace::zotero_search(&dir, "", query.collection_id, None, usize::MAX)?;
-        let collections = atelier_workspace::zotero_collections(&dir)?;
-        Ok::<_, String>(json!({"items": items, "collections": collections}))
-    }).await.map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "zotero_failed", "Lecture Zotero interrompue"))?
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "zotero_unavailable", "Bibliothèque Zotero indisponible sur le Mac"))?;
-    Ok(Json(result))
 }
 
 /// Item key -> (attachment key, file name), remembered briefly so a viewer

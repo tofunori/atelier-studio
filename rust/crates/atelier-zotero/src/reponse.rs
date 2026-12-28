@@ -172,6 +172,11 @@ fn reprise(p: &Piece, marques: &Marques) -> Option<Reprise> {
     }
 }
 
+/// Page où l'article a été laissé, dans le PDF que sa rangée ouvre.
+pub fn lecture(biblio: &Biblio, n: &Notice, marques: &Marques) -> Option<Reprise> {
+    presence(biblio, n).0.and_then(|p| reprise(p, marques))
+}
+
 fn item<'a>(biblio: &Biblio, n: &'a Notice, marques: &Marques) -> Item<'a> {
     let (pdf, pdfs, missing) = presence(biblio, n);
     Item {

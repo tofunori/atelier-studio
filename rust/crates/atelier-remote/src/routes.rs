@@ -59,7 +59,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/notify", get(notify_routes::settings).post(notify_routes::update))
         .route("/remote/v1/compute", get(compute_routes::snapshot))
         .route("/remote/v1/compute/log", get(compute_routes::log))
-        .route("/remote/v1/zotero", get(zotero_routes::library))
+        .route("/remote/v1/zotero", get(library_routes::library))
         .route("/remote/v1/zotero/search", get(library_routes::search))
         .route("/remote/v1/zotero/highlights", get(library_routes::highlights))
         .route("/remote/v1/zotero/note/{key}", post(zotero_routes::save_note))

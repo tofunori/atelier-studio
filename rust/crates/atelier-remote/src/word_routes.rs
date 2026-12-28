@@ -44,10 +44,10 @@ async fn work<T: Send + 'static>(state: &GatewayState, job: impl FnOnce() -> Api
 pub(super) async fn read(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>) -> ApiResult<Json<Value>> {
     guard_headers(&state, &headers).await?;
     require_device(&state, &headers, Scope::FilesRead).await?;
-    let (_, path) = locate(&state, &file_id).await?;
+    let (root, path) = locate(&state, &file_id).await?;
     work(&state, move || {
         let model = atelier_docx::open_settled(&path).and_then(|mut docx| docx.model()).map_err(refused)?;
-        Ok(Json(for_phone(&path, &model)))
+        Ok(Json(for_phone(&path, &root, &model)))
     }).await
 }
 
@@ -91,7 +91,7 @@ pub(super) async fn edit(State(state): State<GatewayState>, headers: HeaderMap, 
         let signature = Signature::now(&author);
         let (_, _, _, model) = atelier_docx::edit_file_model(&path, Some(&body.revision), &origin,
             |docx| ops::apply(docx, &op, true, &signature)).map_err(refused)?;
-        Ok(Json(for_phone(&path, &model)))
+        Ok(Json(for_phone(&path, &root, &model)))
     }).await
 }
 
@@ -101,11 +101,11 @@ pub(super) struct UndoBody { revision: String, #[serde(default)] redo: bool }
 pub(super) async fn undo(State(state): State<GatewayState>, headers: HeaderMap, Path(file_id): Path<String>, Json(body): Json<UndoBody>) -> ApiResult<Json<Value>> {
     guard_headers(&state, &headers).await?;
     require_device(&state, &headers, Scope::FilesWrite).await?;
-    let (_, path) = locate(&state, &file_id).await?;
+    let (root, path) = locate(&state, &file_id).await?;
     work(&state, move || {
         let done = history::undo(&path, &body.revision, body.redo).map_err(refused)?;
         let model = Docx::open(&path).and_then(|mut docx| docx.model()).map_err(refused)?;
-        let mut out = for_phone(&path, &model);
+        let mut out = for_phone(&path, &root, &model);
         out["undone"] = json!(done.label);
         Ok(Json(out))
     }).await
@@ -126,7 +126,7 @@ fn label(kind: &str) -> &'static str {
 
 /// Le document tel que l'iPhone le lit : le texte, ses suivis et ses
 /// commentaires. La mise en page de Word ne sert pas sur un petit écran.
-fn for_phone(path: &std::path::Path, model: &DocModel) -> Value {
+fn for_phone(path: &std::path::Path, root: &std::path::Path, model: &DocModel) -> Value {
     let agents = marks::list(path, model).unwrap_or_default();
     let voices = marks::comments(path, model).unwrap_or_default();
     let changes: Vec<Value> = model.changes.iter().map(|change| {
@@ -141,6 +141,8 @@ fn for_phone(path: &std::path::Path, model: &DocModel) -> Value {
     }).collect();
     json!({
         "revision": model.revision,
+        // Le nom qui signe ici : l'iPhone écrit « Toi » à sa place.
+        "me": marks::signer(path, root, model),
         "paragraphs": model.paragraphs.iter().map(paragraph).collect::<Vec<_>>(),
         "tables": model.tables.iter().map(|table| json!({
             "caption": table.caption,

@@ -18,7 +18,11 @@ fn library(zotero: &std::path::Path) {
         let id = base.notice("journalArticle", item, &[("title", "Invented snow"), ("date", "2024-00-00 2024")]);
         base.auteur(id, "author", "Ingrid", "Solberg");
         base.auteur(id, "author", "Haruka", "Nakamura");
-        base.pdf(id, pdf, file, None);
+        let pdf = base.pdf(id, pdf, file, None);
+        if item == "ITEM0001" {
+            base.collection(1, "COLL0001", "Glace nue", None, &[id]);
+            base.derniere_page("lastPageIndex_u_ATTACH01", pdf, 2, 1_700_000_000);
+        }
     }
 }
 
@@ -46,6 +50,13 @@ async fn zotero_pdf_is_streamed_with_an_etag_and_revalidated() {
     assert_eq!(library["items"].as_array().unwrap().len(), 4);
     let first = library["items"].as_array().unwrap().iter().find(|i| i["key"] == "ITEM0001").unwrap();
     assert_eq!((&first["creators"], &first["pdfKey"]), (&"Solberg, Nakamura".into(), &"ATTACH01".into()));
+    let bare = &library["collections"][0];
+    assert_eq!((&bare["name"], &first["collections"][0]), (&"Glace nue".into(), &bare["id"]));
+    assert_eq!((&first["at"]["page"], &first["annots"]), (&3.into(), &0.into()), "{first}");
+    let marked = library["items"].as_array().unwrap().iter().find(|i| i["key"] == "ITEM0004").unwrap();
+    assert_eq!((&marked["annots"], marked.get("at")), (&1.into(), None));
+    let inside: Value = gw.get(&format!("/remote/v1/zotero?collectionId={}", bare["id"]), &[]).await.json().await.unwrap();
+    assert_eq!(inside["items"].as_array().unwrap().len(), 1);
 
     let marks: Value = gw.get("/remote/v1/zotero/highlights", &[]).await.json().await.unwrap();
     assert_eq!((&marks["total"], &marks["items"][0]["key"]), (&1.into(), &"ITEM0004".into()), "{marks}");

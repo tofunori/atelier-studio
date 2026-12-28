@@ -78,5 +78,6 @@ async fn a_word_document_is_read_reviewed_and_commented_from_the_phone() {
     let (status, replied) = post(&gateway, &route, json!({"revision": commented["revision"],
         "op": {"op": "reply", "parent": commented["comments"][0]["id"], "text": "Large bande."}})).await;
     assert_eq!((status, replied["comments"].as_array().unwrap().len()), (200, 2));
+    assert_eq!(replied["comments"][1]["author"], replied["me"], "la réponse est signée du nom que l'iPhone remplace par « Toi »");
     gateway.handle.shutdown().await;
 }
