@@ -11,7 +11,7 @@ mod files;
 mod names;
 mod sources;
 
-use crate::tex_log::{Compile, Issue, Severity};
+use crate::log::{Compile, Issue, Severity};
 use regex::{Captures, Regex};
 use sources::{Source, Sources};
 use std::{collections::HashSet, ops::Range, path::Path, rc::Rc, sync::LazyLock};
@@ -1643,7 +1643,7 @@ fn length(millimetres: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tex_log::read_compile;
+    use crate::log::read_compile;
     use std::fs;
 
     /// Ce que la liste dirait de ce journal : `texte | piste | fichier:ligne «mot» | correction`.

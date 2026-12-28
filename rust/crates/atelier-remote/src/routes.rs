@@ -34,6 +34,8 @@ mod image_routes;
 mod thumb_routes;
 #[path = "notify_routes.rs"]
 mod notify_routes;
+#[path = "document_routes.rs"]
+mod document_routes;
 #[path = "word_routes.rs"]
 mod word_routes;
 #[path = "library_routes.rs"]
@@ -82,6 +84,8 @@ pub fn router(state: GatewayState) -> Router {
         .route("/remote/v1/word/{file_id}/undo", post(word_routes::undo))
         .route("/remote/v1/word/{file_id}/media", get(word_routes::media))
         .route("/remote/v1/reviews", get(word_routes::reviews))
+        .route("/remote/v1/latex/{file_id}", get(document_routes::latex))
+        .route("/remote/v1/rephrase", post(document_routes::rephrase))
         .route("/remote/v1/figure/{file_id}", get(figure_routes::read))
         .route("/remote/v1/figure/{file_id}/version/{hash}", get(figure_routes::version))
         .route("/remote/v1/figure/{file_id}/restore", post(figure_routes::restore))

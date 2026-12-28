@@ -18,6 +18,7 @@ atelier-logs = { workspace = true }
 atelier-pdf = { workspace = true }
 atelier-protocol = { workspace = true }
 atelier-store = { workspace = true }
+atelier-tex = { workspace = true }
 atelier-workspace = { workspace = true }
 atelier-zotero = { workspace = true }
 axum = { workspace = true }

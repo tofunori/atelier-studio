@@ -5,7 +5,7 @@ use super::{
     Case, Explained, Fault, entries, names, pattern,
     sources::{Place, Source, Sources},
 };
-use crate::tex_log::{Issue, Severity};
+use crate::log::{Issue, Severity};
 use regex::{Captures, Regex};
 use std::{path::Path, rc::Rc, sync::LazyLock};
 
@@ -35,7 +35,7 @@ pub fn said_once(explained: &mut Vec<Explained>) {
     let starts = |one: &Explained, with: &str| one.issue.message.starts_with(with);
     let missing = explained
         .iter()
-        .any(|one| starts(one, crate::tex_log::NO_BIBLIOGRAPHY));
+        .any(|one| starts(one, crate::log::NO_BIBLIOGRAPHY));
     let known = missing
         || explained
             .iter()
