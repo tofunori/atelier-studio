@@ -3018,6 +3018,28 @@ fn un_succes_du_compilateur_ne_valide_pas_un_pdf_tronque() {
 
 #[cfg(unix)]
 #[test]
+fn un_pdf_qui_est_un_lien_se_compile_sans_perdre_le_lien() {
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let Some(path) = path_without_tex(&bin) else {
+        return;
+    };
+    fake_latexmk(&bin);
+    let srv = start_server_with(&[("PATH", path)]);
+    fs::write(srv.root.join("main.tex"), "\\documentclass{article}\n").unwrap();
+    let elsewhere = tools.path().join("remise.pdf");
+    fs::write(&elsewhere, b"%PDF-1.7\nancienne edition\n%%EOF\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, srv.root.join("main.pdf")).unwrap();
+    let (st, body) = http(srv.port, "POST", "/compile", Some(r#"{"path":"main.tex"}"#));
+    assert_eq!(st, 200, "{body}");
+    let got: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(got["ok"], true, "{body}");
+    assert_eq!(fs::read_link(srv.root.join("main.pdf")).unwrap(), elsewhere);
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"%PDF-1.4\n%%EOF\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn compile_publishes_live_progress_and_flags_a_kept_pdf() {
     let json = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap();
     let tools = tempfile::tempdir().unwrap();

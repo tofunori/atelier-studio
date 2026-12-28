@@ -5,6 +5,10 @@
 //!
 //! Après un échec, ne recréer que les fichiers absents (création exclusive).
 //! Si un autre outil a publié une version différente, ne pas y toucher.
+//!
+//! Une sortie peut être un lien vers un autre dossier. TeX écrit à travers,
+//! puis retire le lien quand il échoue : remettre le lien, et au bout de
+//! celui-ci l'édition d'avant si TeX n'y a laissé qu'un fragment.
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -12,7 +16,7 @@ use std::{
     time::SystemTime,
 };
 
-use tempfile::TempDir;
+use tempfile::{NamedTempFile, TempDir};
 
 const MARKER: &str = ".atelier-tex-v1";
 const EXTENSIONS: [&str; 3] = ["synctex.gz", "synctex", "pdf"];
@@ -27,10 +31,21 @@ struct Stamp {
     change: (i64, i64),
 }
 
+/// Un fichier déposé par Atelier : jamais à travers un lien.
 fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
+    describe(fs::symlink_metadata(path))
+}
+
+/// Une sortie de TeX : un lien vaut le fichier où il mène, et rien s'il ne
+/// mène nulle part.
+fn output_stamp(path: &Path) -> io::Result<Option<Stamp>> {
+    describe(fs::metadata(path))
+}
+
+fn describe(meta: io::Result<fs::Metadata>) -> io::Result<Option<Stamp>> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    let meta = match fs::symlink_metadata(path) {
+    let meta = match meta {
         Ok(meta) if meta.is_file() => meta,
         Ok(_) => return Err(io::Error::other("Sortie TeX non ordinaire")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -49,7 +64,7 @@ fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
 /// Détection des troncatures évidentes d'une sortie TeX, et non validation
 /// du PDF. Ne lire que les deux extrémités, même pour une thèse volumineuse.
 pub(super) fn pdf_complet(path: &Path) -> io::Result<bool> {
-    let Some(meta) = stamp(path)? else {
+    let Some(meta) = output_stamp(path)? else {
         return Ok(false);
     };
     if meta.size < 10 {
@@ -72,12 +87,40 @@ struct Output {
     path: PathBuf,
     before: Option<Stamp>,
     copy: PathBuf,
+    /// Le fichier au bout du lien, si la sortie en est un.
+    target: Option<PathBuf>,
+}
+
+impl Output {
+    fn put_back(&self) -> io::Result<()> {
+        let Some(target) = &self.target else {
+            return fs::hard_link(&self.copy, &self.path);
+        };
+        // La cible peut être sur un autre disque, sans lien physique possible.
+        let folder = target.parent().unwrap_or(Path::new("."));
+        let temp = NamedTempFile::new_in(folder)?;
+        fs::copy(&self.copy, temp.path())?;
+        if let Some(before) = &self.before {
+            temp.as_file().set_modified(before.modified)?;
+        }
+        temp.as_file().sync_all()?;
+        if output_stamp(target)?.is_none() {
+            temp.persist_noclobber(target)?;
+        } else if pdf_complet(target)? {
+            return Err(io::Error::other("Une autre version du PDF a été publiée"));
+        } else {
+            temp.persist(target)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct TexOutputs {
     _lock: File,
     dir: TempDir,
     files: Vec<Output>,
+    /// Les sorties qui sont des liens, et ce que chaque lien désigne.
+    links: Vec<(PathBuf, PathBuf)>,
     pdf: PathBuf,
     recovery: PathBuf,
 }
@@ -116,13 +159,18 @@ impl TexOutputs {
             .prefix("tex-sauvegarde-")
             .tempdir_in(&dir)?;
         let mut files = Vec::new();
+        let mut links = Vec::new();
         let pdf = root.with_extension("pdf");
-        let pdf_before = stamp(&pdf)?;
+        let pdf_before = output_stamp(&pdf)?;
         // Restaurer le PDF en dernier. Un observateur ne doit pas voir sa
         // réapparition avant celle des repères de la même compilation.
         for ext in EXTENSIONS {
             let path = root.with_extension(ext);
-            let before = stamp(&path)?;
+            let before = output_stamp(&path)?;
+            let link = fs::read_link(&path).ok();
+            if let Some(link) = &link {
+                links.push((path.clone(), link.clone()));
+            }
             if path == pdf && before != pdf_before {
                 return Err(io::Error::other("Le PDF a changé avant la compilation"));
             }
@@ -137,10 +185,14 @@ impl TexOutputs {
                 backup.set_modified(meta.modified)?;
                 backup.sync_all()?;
             }
-            files.push(Output { path, before, copy });
+            let target = match (&link, &before) {
+                (Some(_), Some(_)) => Some(fs::canonicalize(&path)?),
+                _ => None,
+            };
+            files.push(Output { path, before, copy, target });
         }
         for file in &files {
-            if stamp(&file.path)? != file.before {
+            if output_stamp(&file.path)? != file.before {
                 return Err(io::Error::other(
                     "Le PDF ou SyncTeX a changé avant la compilation",
                 ));
@@ -150,9 +202,28 @@ impl TexOutputs {
             _lock: lock,
             dir,
             files,
+            links,
             pdf,
             recovery,
         })
+    }
+
+    /// Remet les liens que TeX a retirés, et dit si celui du PDF en était.
+    /// Ne remplace rien : ce qui occupe la place est à un autre outil.
+    #[cfg(unix)]
+    fn relink(&self) -> bool {
+        let mut pdf = false;
+        for (path, link) in &self.links {
+            if std::os::unix::fs::symlink(link, path).is_ok() {
+                pdf |= *path == self.pdf;
+            }
+        }
+        pdf
+    }
+
+    #[cfg(not(unix))]
+    fn relink(&self) -> bool {
+        false
     }
 
     /// Ni le nom du dossier ni celui du PDF n'en indiquent le propriétaire.
@@ -262,6 +333,7 @@ impl TexOutputs {
     /// En cas de conflit avec une autre publication, ne jamais mélanger les
     /// deux versions. Laisser une copie si une sortie a disparu ou est tronquée.
     pub(super) fn restore(self) -> Result<bool, String> {
+        let pdf_unlinked = self.relink();
         // Une sortie atypique reste protégée contre la suppression. Les
         // marqueurs servent seulement à choisir la copie de récupération.
         let complete = self
@@ -290,11 +362,13 @@ impl TexOutputs {
             let mut missing = Vec::new();
             let mut replaced = false;
             for file in &self.files {
-                let now = stamp(&file.path)?;
+                let now = output_stamp(&file.path)?;
                 if now == file.before {
                     continue;
                 }
-                if now.is_none() {
+                // Le lien retiré dit que TeX a renoncé à ce PDF.
+                let dropped = pdf_unlinked && file.path == self.pdf && !pdf_complet(&file.path)?;
+                if now.is_none() || dropped {
                     missing.push(file);
                 } else {
                     replaced = true;
@@ -312,7 +386,7 @@ impl TexOutputs {
                 return Ok(false);
             }
             for file in missing {
-                fs::hard_link(&file.copy, &file.path)?;
+                file.put_back()?;
             }
             Ok(true)
         };
@@ -514,5 +588,72 @@ mod tests {
         assert!(outputs.restore().is_err());
         assert_eq!(fs::read(&pdf).unwrap(), b"%PDF externe");
         assert!(!sync.exists());
+    }
+
+    /// Le PDF peut être un lien vers un autre dossier (Dropbox, remise). TeX
+    /// écrit à travers, puis retire le lien quand il échoue.
+    #[cfg(unix)]
+    #[test]
+    fn un_pdf_en_lien_retrouve_son_lien_et_son_contenu_apres_un_echec() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("sortie")).unwrap();
+        let root = dir.path().join("main.tex");
+        let pdf = root.with_extension("pdf");
+        let target = dir.path().join("sortie/these.pdf");
+        let link = Path::new("sortie/these.pdf");
+        fs::write(&target, VALID).unwrap();
+        symlink(link, &pdf).unwrap();
+        let modified = fs::metadata(&target).unwrap().modified().unwrap();
+        // Ce que TeX laisse au bout du lien avant de le retirer.
+        for fragment in [None, Some(b"%PDF-1.7\nfragment".as_slice()), Some(b"")] {
+            let outputs = TexOutputs::protect(&root).unwrap();
+            match fragment {
+                Some(bytes) => fs::write(&pdf, bytes).unwrap(),
+                None => fs::remove_file(&target).unwrap(),
+            }
+            fs::remove_file(&pdf).unwrap();
+            assert!(outputs.restore().unwrap());
+            assert_eq!(fs::read_link(&pdf).unwrap(), link);
+            assert_eq!(fs::read(&target).unwrap(), VALID);
+            assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+        }
+        // Lien retiré, cible intacte.
+        let outputs = TexOutputs::protect(&root).unwrap();
+        fs::remove_file(&pdf).unwrap();
+        assert!(outputs.restore().unwrap());
+        assert_eq!(fs::read_link(&pdf).unwrap(), link);
+        // Une édition complète publiée au bout du lien n'est pas remplacée.
+        let external = b"%PDF-1.6\npublication externe\n%%EOF\n";
+        let outputs = TexOutputs::protect(&root).unwrap();
+        fs::write(&target, external).unwrap();
+        fs::remove_file(&pdf).unwrap();
+        assert!(!outputs.restore().unwrap());
+        assert_eq!(fs::read_link(&pdf).unwrap(), link);
+        assert_eq!(fs::read(&target).unwrap(), external);
+        // Un échec qui laisse un fragment garde une copie, comme sans lien.
+        let outputs = TexOutputs::protect(&root).unwrap();
+        fs::write(&pdf, b"%PDF-1.7\nfragment").unwrap();
+        let saved = seule_copie(&root, &outputs.restore().unwrap_err());
+        assert_eq!(fs::read(saved.join("main.pdf")).unwrap(), external);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn un_lien_sans_cible_se_compile_et_un_dossier_reste_refuse() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("main.tex");
+        let pdf = root.with_extension("pdf");
+        symlink("pas-encore.pdf", &pdf).unwrap();
+        assert!(!TexOutputs::protect(&root).unwrap().restore().unwrap());
+        assert_eq!(fs::read_link(&pdf).unwrap(), Path::new("pas-encore.pdf"));
+        fs::remove_file(&pdf).unwrap();
+        fs::create_dir(dir.path().join("dossier")).unwrap();
+        symlink("dossier", &pdf).unwrap();
+        assert!(TexOutputs::protect(&root).is_err());
+        fs::remove_file(&pdf).unwrap();
+        fs::create_dir(&pdf).unwrap();
+        assert!(TexOutputs::protect(&root).is_err());
     }
 }
