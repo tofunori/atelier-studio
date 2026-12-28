@@ -37,8 +37,13 @@
    cadre ; c'est donc le canevas du lecteur, jamais un blanc. */
 .biblio-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
 
-/* Rien à lire : pas de canevas, et un filet ferme la rangée d'onglets. */
-.biblio-reader.is-empty { border-top: 1px solid var(--chrome-line); background: transparent; }
+/* L'étoile, le dossier et la fiche : posés sur la barre du lecteur, devant son
+   « ⋯ » (12 + 28 + 4), à la place qu'il leur garde (pdf_page.css, .has-acts). */
+.biblio-reader:not(.is-empty) .biblio-reader-acts { position: absolute; z-index: 1; top: 0; right: 40px; gap: var(--sp-1); padding: 0 var(--sp-1); border: 0; background: transparent; }
+
+/* Rien à lire : pas de canevas, et la barre est à eux seuls. */
+.biblio-reader.is-empty { background: transparent; }
+.biblio-reader.is-empty .biblio-reader-acts { justify-content: flex-end; }
 
 /* ---- la barre ------------------------------------------------------------- */
 .biblio-library .doc-bar { padding: 0 var(--sp-3); }
@@ -397,6 +402,7 @@
 .biblio-depth-1 { --depth: 1; }
 .biblio-depth-2 { --depth: 2; }
 .biblio-depth-3 { --depth: 3; }
+.biblio-depth-4 { --depth: 4; }
 
 .biblio-auto-tags { width: 264px; gap: var(--sp-1); padding: var(--sp-1); }
 .biblio-auto-list { max-height: 264px; overflow-y: auto; font-size: var(--fs-m); }
@@ -412,14 +418,32 @@
 .biblio-filing .ui-search-icon { left: var(--sp-2); }
 .biblio-filing-list { max-height: 350px; overflow-y: auto; font-size: var(--fs-m); }
 .biblio-filing-title { margin: 0; padding: var(--sp-2) var(--sp-2) var(--sp-1); color: var(--eyebrow-color); font-size: var(--eyebrow-size); font-weight: var(--eyebrow-weight); line-height: 16px; }
-.biblio-filing-list button { display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 28px; padding: 0 var(--sp-2); border-radius: var(--r-s); color: var(--text-secondary); font-size: inherit; text-align: left; }
-.biblio-filing-list button:is(:hover, [data-cursor]) { background: var(--surface-hover); color: var(--text-primary); }
+:is(.biblio-filing-list button, .biblio-filing-new) { display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 28px; padding: 0 var(--sp-2); border-radius: var(--r-s); color: var(--text-secondary); font-size: inherit; text-align: left; }
+:is(.biblio-filing-list button, .biblio-filing-new):is(:hover, [data-cursor]) { background: var(--surface-hover); color: var(--text-primary); }
 .biblio-filing-list button[aria-selected="true"] { color: var(--text-primary); }
 .biblio-filing-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .biblio-filing-where { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--text-muted); font-size: var(--fs-s); text-overflow: ellipsis; white-space: nowrap; }
+/* À zéro au repos : un long nom garde toute la rangée. */
+.biblio-filing-acts { flex: none; display: flex; width: 0; margin-left: auto; overflow: hidden; color: var(--text-muted); }
+.biblio-filing-acts > span { flex: none; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--r-s); }
+.biblio-filing-acts svg { width: 14px; height: 14px; }
+.biblio-filing-list button:hover .biblio-filing-acts { width: 40px; }
+.biblio-filing-acts > span:hover { background: var(--surface-hover); color: var(--text-primary); }
 .biblio-filing-check { flex: none; display: flex; justify-content: flex-end; width: 14px; margin-left: auto; }
+.biblio-filing-acts + .biblio-filing-check { margin-left: 0; }
 .biblio-filing-check svg { width: 14px; height: 14px; }
 .biblio-filing-note { margin: 0; }
+.biblio-filing-list:focus-visible { outline: none; }
+.biblio-filing-new { font-size: var(--fs-m); }
+.biblio-filing-line { height: 1px; background: var(--border-subtle); }
+.biblio-filing-list + .biblio-filing-line { margin: var(--sp-1) 0; }
+/* Même hauteur que le menu d'où l'on vient : le pied ne bouge pas. */
+.biblio-filing > .biblio-filing-title { margin-bottom: calc(-1 * var(--sp-1)); }
+.biblio-create-list { max-height: 322px; }
+.biblio-create-list + .biblio-filing-line { margin: 0; }
+.biblio-create-list [aria-selected="true"] { background: var(--surface-hover); }
+.biblio-filing-foot { display: flex; align-items: center; gap: var(--sp-1); }
+.biblio-filing-hint { flex: 1; min-width: 0; padding-left: var(--sp-2); overflow: hidden; color: var(--text-muted); font-size: var(--fs-s); text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- volet étroit ----------------------------------------------------------------------- */
 @container pane (max-width: 760px) {
@@ -431,11 +455,18 @@
 /* La fiche couvre la liste ou le lecteur ; sa flèche et Échap y ramènent. */
 @container pane (max-width: 720px) {
   .biblio-information { --covers: 1; grid-area: 1 / 1; width: auto; z-index: 1; border-left: 0; background: var(--surface-panel); }
-  .biblio-surface[data-info] .biblio-library { visibility: hidden; }
+  .biblio-surface[data-info] :is(.biblio-library, .biblio-reader-acts) { visibility: hidden; }
   .biblio-information .doc-bar { padding-left: var(--sp-3); }
   .biblio-information .biblio-back { display: inline-flex; }
   .biblio-information .biblio-wide { display: none; }
   .biblio-info-body { --section: var(--sp-6); }
+}
+
+/* Trop étroit pour une seule barre : ils montent au bout des onglets, et le
+   lecteur ne leur garde plus de place (pdf_page.css, même seuil). */
+@container pane (max-width: 368px) {
+  .biblio-surface[data-reading] .surface-strip { padding-right: 108px; }
+  .biblio-reader:not(.is-empty) .biblio-reader-acts { top: -36px; right: var(--sp-2); height: 36px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

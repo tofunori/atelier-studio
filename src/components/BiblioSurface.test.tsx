@@ -16,8 +16,8 @@ import { summarizeZoteroAddResults } from "./biblio/useAddPdfs";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}), revealItemInDir: vi.fn(async () => {}) }));
-const showError = vi.hoisted(() => vi.fn());
-vi.mock("./ui/toast", () => ({ showError, showSuccess: vi.fn() }));
+const { showError, showUndo } = vi.hoisted(() => ({ showError: vi.fn(), showUndo: vi.fn() }));
+vi.mock("./ui/toast", () => ({ showError, showUndo, showSuccess: vi.fn() }));
 
 const ITEMS = [
   reference(1, { title: "Névés du Québec", year: "2001", added: "2024-04-01", pdf: { key: "PDFKEY01", file: "a.pdf" } }),
@@ -44,7 +44,7 @@ afterEach(() => {
   cleanup();
 });
 
-const surface = (props: { visible?: boolean; ws?: WebSocket | null } = {}) => <BiblioSurface ws={server.ws} projectRoot="/proj" galleryUrl="http://gallery" {...props} />;
+const surface = (props: { visible?: boolean; ws?: WebSocket | null; galleryUrl?: string } = {}) => <BiblioSurface ws={server.ws} projectRoot="/proj" galleryUrl="http://gallery" {...props} />;
 function open(items: LibraryItem[] | null = ITEMS, props = {}) {
   const view = renderUi(surface(props));
   if (items) act(() => server.serve(items, { collections: COLLECTIONS }));
@@ -533,15 +533,18 @@ describe("l'article ouvert : favori et classement", () => {
     { id: 7, key: "NEVES001", name: "Névés", library: 1 },
     ...COLLECTIONS,
   ];
-  const strip = () => within(document.querySelector<HTMLElement>(".doc-bar")!);
-  const folder = () => strip().getByRole("button", { name: /^Classer/ });
+  const acts = () => within(document.querySelector<HTMLElement>(".biblio-reader-acts")!);
+  const folder = () => acts().getByRole("button", { name: /^Classer/ });
   const option = (name: string) => screen.getAllByRole("option").find((one) => one.querySelector(".biblio-filing-name")!.textContent === name)!;
   const options = () => screen.getAllByRole("option").map((one) => one.querySelector(".biblio-filing-name")!.textContent);
   const answer = (reply: object) => act(async () => server.reply("zoteroFile", reply));
+  const made = "Nouvelle collection…";
+  const naming = () => screen.getByRole("textbox", { name: s().collectionName });
+  const parent = () => screen.getAllByRole("option", { selected: true }).map((one) => one.textContent);
   const finder = () => screen.getByRole("combobox", { name: s().findCollection });
 
-  function read(more: Partial<LibraryItem> = {}) {
-    open(null);
+  function read(more: Partial<LibraryItem> = {}, props = {}) {
+    open(null, props);
     act(() => server.serve([{ ...ITEMS[0], collections: [6], ...more }, ITEMS[3]], { collections: FOLDERS }));
     fireEvent.doubleClick(row(1));
   }
@@ -550,14 +553,20 @@ describe("l'article ouvert : favori et classement", () => {
     await screen.findByRole("listbox", { name: s().collections });
   }
 
-  it("l'étoile est à côté de l'onglet, et n'est plus dans la fiche", () => {
+  it("l'étoile est sur la barre du lecteur ; la fiche ne montre la sienne que si elle la couvre", () => {
     read();
-    const star = strip().getByRole("button", { name: s().star });
+    const star = acts().getByRole("button", { name: s().star });
     fireEvent.click(star);
     expect(server.last("zoteroMark")).toMatchObject({ keys: ["KEY1"], fav: true });
-    expect(strip().getByRole("button", { name: s().unstar })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(strip().getByRole("button", { name: s().info }));
-    expect(screen.getAllByRole("button", { name: s().unstar })).toHaveLength(1);
+    expect(acts().getByRole("button", { name: s().unstar })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(acts().getByRole("button", { name: s().info }));
+    expect(within(document.querySelector<HTMLElement>(".biblio-information")!).getByRole("button", { name: s().unstar }).closest(".biblio-back")).toBeTruthy();
+  });
+
+  it("rien à lire : les mêmes boutons, sur leur propre barre", () => {
+    read({}, { galleryUrl: "" });
+    expect(document.querySelector(".biblio-reader.is-empty > .biblio-reader-acts")).toBeTruthy();
+    expect(folder()).toHaveAccessibleName(s().filedTitle("Fonte"));
   });
 
   it("le menu montre où il est, range et retire, et reste ouvert", async () => {
@@ -565,7 +574,7 @@ describe("l'article ouvert : favori et classement", () => {
     expect(folder()).toHaveAccessibleName(s().filedTitle("Fonte"));
     await openMenu();
     // Son dossier est déplié ; celles du groupe ne sont pas offertes.
-    expect(options()).toEqual(["Bilan", "Fonte", "Névés"]);
+    expect(options()).toEqual(["Bilan", "Fonte", "Névés", made]);
     expect(option("Fonte")).toHaveAttribute("aria-selected", "true");
     fireEvent.click(option("Névés"));
     expect(option("Névés")).toHaveAttribute("aria-selected", "true");
@@ -581,14 +590,19 @@ describe("l'article ouvert : favori et classement", () => {
     read();
     await openMenu();
     fireEvent.change(finder(), { target: { value: "neves" } });
-    expect(options()).toEqual(["Névés"]);
+    expect(options()).toEqual(["Névés", s().newCollectionNamed("neves")]);
     fireEvent.keyDown(finder(), { key: "Enter" });
     expect(server.last("zoteroFile")).toMatchObject({ collection: "NEVES001", on: true });
     await answer({ ok: true });
     fireEvent.change(finder(), { target: { value: "Albédo" } });
-    expect(options()).toEqual([s().newCollection("Albédo")]);
+    expect(options()).toEqual([s().newCollectionNamed("Albédo")]);
     fireEvent.keyDown(finder(), { key: "Enter" });
+    // Le nom est déjà là, et elle ira au premier niveau.
+    expect(naming()).toHaveValue("Albédo");
+    expect(parent()).toEqual([s().myLibrary]);
+    fireEvent.keyDown(naming(), { key: "Enter" });
     expect(server.last("zoteroFile")).toMatchObject({ item: "KEY1", create: "Albédo" });
+    expect(server.last("zoteroFile").parent).toBeUndefined();
     await answer({ ok: true, collection: { id: 30, key: "ALBEDO01" } });
     expect(finder()).toHaveValue("");
     expect(option("Albédo")).toHaveAttribute("aria-selected", "true");
@@ -598,13 +612,13 @@ describe("l'article ouvert : favori et classement", () => {
     localStorage.setItem("atelier-studio.biblio.filed", JSON.stringify(["collection:6", "collection:20", "collection:7", "collection:99"]));
     read();
     await openMenu();
-    expect(options()).toEqual(["Névés", "Bilan", "Fonte", "Névés"]);
+    expect(options()).toEqual(["Névés", "Bilan", "Fonte", "Névés", made]);
   });
 
   it("Zotero fermé ou groupe en lecture seule : le menu le dit, et rien n'a bougé", async () => {
     read();
     await openMenu();
-    for (const [error, text] of [["zotero-off", s().openZoteroToFile], ["read-only", s().readOnlyGroup], ["missing", s().fileFailed]]) {
+    for (const [error, text] of [["zotero-off", s().openFirst.file], ["read-only", s().readOnlyGroup], ["missing", s().notDone.file]]) {
       fireEvent.click(option("Névés"));
       await answer({ ok: false, error });
       expect(screen.getByRole("status").textContent).toBe(text);
@@ -612,7 +626,74 @@ describe("l'article ouvert : favori et classement", () => {
     }
     fireEvent.click(option("Névés"));
     await answer({ ok: true });
-    expect(screen.queryByText(s().fileFailed)).toBeNull();
+    expect(screen.queryByText(s().notDone.file)).toBeNull();
+  });
+
+  it("créer dans un dossier : là où on veut, sans deux du même nom", async () => {
+    read();
+    await openMenu();
+    fireEvent.click(within(option("Bilan")).getByTitle(s().newCollectionIn("Bilan")));
+    expect(parent()).toEqual(["Bilan"]);
+    const create = () => screen.getByRole("button", { name: s().create });
+    expect(create()).toBeDisabled();
+    fireEvent.change(naming(), { target: { value: "fonte" } });
+    expect(screen.getByText(s().alreadyThere)).toBeTruthy();
+    expect(create()).toBeDisabled();
+    fireEvent.change(naming(), { target: { value: "Neige" } });
+    fireEvent.click(create());
+    expect(server.last("zoteroFile")).toMatchObject({ item: "KEY1", create: "Neige", parent: "BILAN001" });
+    // Refusé, le nom et l'endroit sont encore là.
+    await answer({ ok: false, error: "zotero-off" });
+    expect(screen.getByText(s().openFirst.create)).toBeTruthy();
+    expect(naming()).toHaveValue("Neige");
+    fireEvent.click(option("Fonte"));
+    fireEvent.click(option("Bilan").querySelector(".biblio-fold")!);
+    expect([options(), parent()]).toEqual([[s().myLibrary, "Bilan", "Névés"], ["Bilan"]]);
+    fireEvent.click(option("Névés"));
+    expect(parent()).toEqual(["Névés"]);
+    fireEvent.click(create());
+    expect(server.last("zoteroFile")).toMatchObject({ create: "Neige", parent: "NEVES001" });
+    await answer({ ok: true, collection: { id: 31, key: "NEIGE001" } });
+    expect(options()).toEqual(["Bilan", "Fonte", "Névés", "Neige", made]);
+    expect(option("Neige")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("supprimer une collection, puis la reprendre", async () => {
+    read();
+    await openMenu();
+    fireEvent.click(within(option("Bilan")).getByTitle(s().collectionActions));
+    const item = await screen.findByRole("menuitem", { name: new RegExp(s().trash) });
+    expect(item).toHaveTextContent(s().subCollections(1));
+    fireEvent.click(item);
+    expect(server.last("zoteroFile")).toMatchObject({ trash: "BILAN001" });
+    await answer({ ok: true, keys: ["BILAN001", "FONTE001"] });
+    expect(options()).toEqual(["Névés", made]);
+    const [said, undo] = showUndo.mock.lastCall!;
+    expect(said).toBe(s().trashed("Bilan"));
+    act(() => undo());
+    expect(server.last("zoteroFile")).toMatchObject({ restore: ["BILAN001", "FONTE001"] });
+    await answer({ ok: true, keys: ["BILAN001", "FONTE001"] });
+    expect(options()).toEqual(["Bilan", "Fonte", "Névés", made]);
+    expect(option("Fonte")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("supprimer depuis la colonne : on revient à toute la bibliothèque, et un refus se dit", async () => {
+    open(null);
+    act(() => server.serve([ITEMS[0], ITEMS[3]], { collections: FOLDERS }));
+    const rail = () => within(document.querySelector<HTMLElement>(".surface-rail")!);
+    const remove = async () => {
+      fireEvent.contextMenu(rail().getByTitle("Névés"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: s().trash }));
+    };
+    place("Névés");
+    await remove();
+    expect(rail().queryByTitle("Névés")).toBeNull();
+    await answer({ ok: false, error: "read-only" });
+    expect(showError).toHaveBeenLastCalledWith(s().readOnlyGroup);
+    expect(rail().getByTitle("Névés")).toBeTruthy();
+    await remove();
+    await answer({ ok: true, keys: ["NEVES001"] });
+    expect(shown()).toEqual([1, 4]);
   });
 
   it("sans l'extension : la poser, puis l'article se range tout seul", async () => {

@@ -34,6 +34,8 @@ const marks = { fav: new Map<string, Mark>(), read: new Map<string, Mark>() };
 /** Par référence, les collections où l'on vient de la mettre, et celles d'où
  *  l'on vient de la retirer. */
 const moves = new Map<number, Map<number, Mark>>();
+/** Les collections qu'on vient de mettre à la corbeille de Zotero, ou d'en reprendre. */
+const bin = new Map<number, Mark & { collection: LibraryCollection }>();
 // Budget estimé en octets UTF-16 sérialisés, indépendant de la taille de la bibliothèque.
 const MAX_DETAILS = 64;
 const DETAIL_BUDGET = 8 * 1024 * 1024;
@@ -133,7 +135,7 @@ function receiveLibrary(reply: Reply) {
   if (reply.unchanged) return set({ error: state.stale ? state.error : null });
   if (reply.error && !reply.stale) return set({ error: reply.error });
   // Une vieille lecture de Zotero ne sait rien d'un classement tout neuf.
-  for (const kind of [marks.fav, marks.read, ...(reply.stale ? [] : moves.values())] as Map<unknown, Mark>[]) {
+  for (const kind of [marks.fav, marks.read, ...(reply.stale ? [] : [bin, ...moves.values()])] as Map<unknown, Mark>[]) {
     for (const [key, mark] of kind) if (mark.sent != null && latest > mark.sent) kind.delete(key);
   }
   for (const [id, moved] of moves) if (!moved.size) moves.delete(id);
@@ -150,7 +152,7 @@ function receiveLibrary(reply: Reply) {
   set({
     revision: reply.revision,
     items: keepIdentity(state.items, marks.fav.size || marks.read.size || moves.size ? items.map(withMarks) : items),
-    collections: keepIdentity(state.collections, reply.collections ?? []),
+    collections: keepIdentity(state.collections, withoutTrashed(reply.collections ?? [])),
     libraries: keepIdentity(state.libraries, reply.libraries ?? []),
     stale: reply.stale === true,
     error: reply.error ?? null,
@@ -294,15 +296,47 @@ export async function fileItem(item: LibraryItem, { id, key }: LibraryCollection
   return { error: error ?? "failed" };
 }
 
-/** Une collection neuve, avec cet article dedans. */
-export async function createCollection(item: LibraryItem, name: string): Promise<Filed> {
+/** Une collection neuve, avec cet article dedans ; sans `parent`, au premier niveau. */
+export async function createCollection(item: LibraryItem, name: string, parent?: LibraryCollection): Promise<Filed> {
   const { library } = item;
-  const { ok, error, collection } = await ask({ type: "zoteroFile", library, item: item.key, create: name });
+  const { ok, error, collection } = await ask({ type: "zoteroFile", library, item: item.key, create: name, ...(parent && { parent: parent.key }) });
   if (!ok) return { error: error ?? "failed" };
   const { id, key } = collection as Pick<LibraryCollection, "id" | "key">;
-  if (!state.collections.some((one) => one.id === id)) set({ collections: [...state.collections, { id, key, name, library }] });
+  if (!state.collections.some((one) => one.id === id)) set({ collections: [...state.collections, { id, key, name, library, parent: parent?.id }] });
   move(item, id, { on: true, sent: sequence });
   return { collection: id };
+}
+
+/** Ce que l'écran montre d'une corbeille que Zotero n'a pas encore redite. */
+function withoutTrashed(collections: readonly LibraryCollection[]): readonly LibraryCollection[] {
+  if (!bin.size) return collections;
+  const kept = collections.filter(({ id }) => !bin.has(id));
+  return [...kept, ...[...bin.values()].flatMap(({ on, collection }) => (on ? [] : [collection]))];
+}
+
+/** Une collection à la corbeille de Zotero, avec celles qu'elle contient. Leurs
+ *  articles restent dans la bibliothèque. `restore` reprend celles que Zotero y
+ *  a mises, et pas celles qui y étaient déjà. */
+export async function trashCollections(collections: readonly LibraryCollection[]): Promise<Filed & { restore?: () => Promise<Filed> }> {
+  const { error, keys } = await moveToBin(collections, true, { trash: collections[0].key });
+  return error ? { error } : { restore: () => moveToBin(collections, false, { restore: keys }) };
+}
+
+async function moveToBin(collections: readonly LibraryCollection[], on: boolean, order: { trash: string } | { restore?: string[] }): Promise<Filed & { keys?: string[] }> {
+  const thrown = collections.map((collection) => ({ on, sent: undefined as number | undefined, collection }));
+  for (const mark of thrown) bin.set(mark.collection.id, mark);
+  set({ collections: withoutTrashed(state.collections) });
+  const { ok, error, keys } = await ask({ type: "zoteroFile", library: collections[0].library, ...order });
+  if (ok) {
+    for (const mark of thrown) mark.sent = sequence;
+    return { keys };
+  }
+  // L'écran revient comme avant, sauf ce qu'un geste plus récent a changé.
+  const back = thrown.filter((mark) => bin.get(mark.collection.id) === mark);
+  for (const mark of back) mark.on = !on;
+  set({ collections: withoutTrashed(state.collections) });
+  for (const { collection } of back) bin.delete(collection.id);
+  return { error: error ?? "failed" };
 }
 
 // ---- une fiche, une recherche ------------------------------------------------
@@ -365,5 +399,5 @@ export function resetLibrary() {
   window.clearTimeout(slow);
   window.removeEventListener("zotero-changed", onChanged);
   originals.clear();
-  for (const map of [marks.fav, marks.read, moves, details, waiting]) map.clear();
+  for (const map of [marks.fav, marks.read, moves, bin, details, waiting]) map.clear();
 }

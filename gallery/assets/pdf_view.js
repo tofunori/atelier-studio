@@ -98,7 +98,8 @@ function createAtelierPdfViewApi(){
   /** « ⋯ » : d'abord les outils que la barre n'a plus la place de montrer. */
   function more(state           )        {
     const hidden = (tools        ) => tools.filter(tool => tool.hidden);
-    const place = hidden(state.place), parts                  = [...place];
+    const pens = hidden(state.pens), place = hidden(state.place);
+    const parts                  = [...pens, ...place.map((row, i) => ({...row, sep: !i && pens.length > 0}))];
     if (place.length) parts.push({title: "Tampons"}, ...state.stamps);
     for (const group of [hidden(state.marks), [
       {label: "Annotation précédente", icon: UP, disabled: !state.seen, run: () => state.step(-1)},

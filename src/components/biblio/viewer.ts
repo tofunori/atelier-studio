@@ -15,6 +15,8 @@ export function pdfViewerUrl(item: Pick<LibraryItem, "key" | "pdf">, galleryUrl:
   const params = url.searchParams;
   params.set("file", `zotero/${pdf.key}/${pdf.file}`);
   params.set("path", `${origin}/zotero/${encodeURIComponent(pdf.key)}/${encodeURIComponent(pdf.file)}`);
+  // Le lecteur garde sur sa barre la place de nos boutons (BiblioReaders).
+  params.set("acts", "1");
   if (aimed?.page) params.set("page", String(aimed.page));
   if (aimed?.quote) params.set("quote", aimed.quote.slice(0, 900));
   if (aimed?.section) params.set("section", aimed.section);

@@ -1,7 +1,7 @@
 // Classer un article : les rangées du menu, avec ou sans recherche, et les
 // dernières collections choisies.
 import { byName, foldText } from "./filter";
-import type { Folder, Place } from "./places";
+import { withChildren, type Folder, type Place } from "./places";
 
 const RECENT_KEY = "atelier-studio.biblio.filed";
 const RECENTS = 8;
@@ -26,13 +26,11 @@ export function treeRows(folders: readonly Folder[], open: ReadonlySet<string>, 
   ]);
 }
 
-const all = (folders: readonly Folder[]): Folder[] => folders.flatMap((folder) => [folder, ...all(folder.children)]);
-
 /** Celles dont le nom commence par ce qu'on écrit d'abord, puis les autres. */
 export function searchRows(folders: readonly Folder[], search: string): FilingRow[] {
   const wanted = foldText(search.trim());
   const rank = ({ name }: Folder) => (foldText(name).startsWith(wanted) ? 0 : 1);
-  return all(folders)
+  return folders.flatMap(withChildren)
     .filter(({ name }) => foldText(name).includes(wanted))
     .sort((a, b) => rank(a) - rank(b) || byName(a.name, b.name))
     .map((folder) => ({ key: folder.place, folder, depth: 0, flat: true, where: whereOf(folder) }));

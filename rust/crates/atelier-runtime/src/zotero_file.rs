@@ -1,5 +1,6 @@
 //! Classer une référence depuis Atelier : la ranger dans une collection de
-//! Zotero, l'en retirer, ou lui en créer une. Zotero l'écrit lui-même, par
+//! Zotero, l'en retirer, ou lui en créer une ; et mettre une collection à la
+//! corbeille, ou l'en reprendre. Zotero l'écrit lui-même, par
 //! notre extension ; Atelier ne touche jamais à sa base.
 
 use crate::state::AppState;
@@ -23,12 +24,17 @@ struct Collection {
 #[derive(Debug, Deserialize)]
 struct Reponse {
     collection: Option<Collection>,
+    /// Les collections mises à la corbeille, ou reprises.
+    keys: Option<Vec<String>>,
     error: Option<String>,
 }
 
-/// `{library, item, collection, on}` range ou retire ; `{library, item,
-/// create}` range dans une collection neuve. La première fois, `{setup}` rend
-/// le fichier de l'extension à installer, et `{ready}` dit si elle est là.
+/// `{library, item, collection, on}` range ou retire ; `{library, item, create,
+/// parent}` range dans une collection neuve, au premier niveau sans `parent`.
+/// `{library, trash}` met une collection à la corbeille avec ce qu'elle
+/// contient, et `{library, restore}` reprend celles qu'on y a mises.
+/// La première fois, `{setup}` rend le fichier de l'extension à installer, et
+/// `{ready}` dit si elle est là.
 pub(crate) async fn ranger(state: &AppState, msg: &Value) -> Value {
     if msg["setup"] == true {
         return match empaqueter(state.app_dir()) {
@@ -47,6 +53,7 @@ pub(crate) async fn ranger(state: &AppState, msg: &Value) -> Value {
     };
     match state.zotero().envoyer::<Reponse>("file", &demande, PATIENCE).await {
         Ok(Reponse { collection: Some(collection), .. }) => json!({"ok": true, "collection": collection}),
+        Ok(Reponse { keys: Some(keys), .. }) => json!({"ok": true, "keys": keys}),
         Ok(Reponse { error, .. }) => json!({"ok": false, "error": error.as_deref().unwrap_or("failed")}),
         Err(panne) => json!({"ok": false, "error": panne.code()}),
     }
@@ -54,10 +61,24 @@ pub(crate) async fn ranger(state: &AppState, msg: &Value) -> Value {
 
 fn demande(msg: &Value) -> Option<Value> {
     let library = msg["library"].as_i64()?;
+    if let Some(cle) = msg["trash"].as_str() {
+        return cle_valide(cle).then(|| json!({"library": library, "trash": cle}));
+    }
+    if let Some(cles) = msg["restore"].as_array() {
+        let bonnes = !cles.is_empty() && cles.iter().all(|cle| cle.as_str().is_some_and(cle_valide));
+        return bonnes.then(|| json!({"library": library, "restore": cles}));
+    }
     let item = msg["item"].as_str().filter(|cle| cle_valide(cle))?;
     if let Some(nom) = msg["create"].as_str() {
         let nom = nom.trim();
-        return (!nom.is_empty() && nom.chars().count() <= NOM_MAX).then(|| json!({"library": library, "item": item, "create": nom}));
+        if nom.is_empty() || nom.chars().count() > NOM_MAX {
+            return None;
+        }
+        let mut demande = json!({"library": library, "item": item, "create": nom});
+        if !msg["parent"].is_null() {
+            demande["parent"] = json!(msg["parent"].as_str().filter(|cle| cle_valide(cle))?);
+        }
+        return Some(demande);
     }
     let collection = msg["collection"].as_str().filter(|cle| cle_valide(cle))?;
     Some(json!({"library": library, "item": item, "collection": collection, "on": msg["on"].as_bool()?}))
@@ -114,6 +135,18 @@ mod tests {
         }
         assert_eq!(ranger(&state, &json!({"library": 1, "item": "REGEL022", "create": "  Névés "})).await, ici);
         assert_eq!(zotero.lock().unwrap().1.pop().unwrap(), json!({"library": 1, "item": "REGEL022", "create": "Névés"}));
+        let dans = json!({"library": 1, "item": "REGEL022", "create": "Névés", "parent": "BILAN001"});
+        assert_eq!(ranger(&state, &dans).await, ici);
+        assert_eq!(zotero.lock().unwrap().1.pop().unwrap(), dans);
+    }
+
+    #[tokio::test]
+    async fn a_collection_goes_to_the_bin_and_comes_back() {
+        let (state, zotero, _dossier) = essai(dit(json!({"keys": ["COLFIRN1", "SOUSCOLL"]}))).await;
+        for msg in [json!({"library": 1, "trash": "COLFIRN1"}), json!({"library": 1, "restore": ["COLFIRN1", "SOUSCOLL"]})] {
+            assert_eq!(ranger(&state, &msg).await, json!({"ok": true, "keys": ["COLFIRN1", "SOUSCOLL"]}));
+            assert_eq!(zotero.lock().unwrap().1.pop().unwrap(), msg);
+        }
     }
 
     #[tokio::test]
@@ -147,7 +180,13 @@ mod tests {
             json!({"library": 1, "item": "REGEL022", "collection": "COLFIRN1"}),
             json!({"library": 1, "item": "REGEL022", "create": "  "}),
             json!({"library": 1, "item": "REGEL022", "create": "x".repeat(256)}),
+            json!({"library": 1, "item": "REGEL022", "create": "Névés", "parent": "../../xx"}),
+            json!({"library": 1, "item": "REGEL022", "create": "Névés", "parent": 7}),
             json!({"item": "REGEL022", "create": "Névés"}),
+            json!({"trash": "COLFIRN1"}),
+            json!({"library": 1, "trash": "../../xx"}),
+            json!({"library": 1, "restore": []}),
+            json!({"library": 1, "restore": ["COLFIRN1", 7]}),
         ] {
             assert_eq!(ranger(&state, &msg).await["error"], "rien-a-classer", "{msg}");
         }

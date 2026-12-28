@@ -2,6 +2,7 @@
 // La liste vit entre la colonne des lieux et la fiche de l'article choisi ;
 // chaque article ouvert a son onglet.
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { InfoIcon } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { syncFrameVisibility } from "../lib/frameVisibility";
 import { setShownPassage } from "../lib/shownPassage";
@@ -27,7 +28,7 @@ import { connectLibrary, followCollection, markItems, useLibrary } from "./bibli
 import type { Hit, LibraryItem, PassageTarget } from "./biblio/types";
 import { useAddPdfs } from "./biblio/useAddPdfs";
 import { useBiblioTabs } from "./biblio/useBiblioTabs";
-import { useFiling } from "./biblio/useFiling";
+import { refusalOf, useFiling } from "./biblio/useFiling";
 import { useFocus } from "./biblio/useFocus";
 import { useKeyboard } from "./biblio/useKeyboard";
 import { useLiveArticle } from "./biblio/useLiveArticle";
@@ -118,6 +119,10 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const follow = (folder: Folder) => void followCollection(folder.collection!, !folder.collection!.followed).then((ok) => {
     if (!ok) void showError(s.followFailed);
   });
+  const trash = (folder: Folder) => void filing.trash(folder).then((filed) => {
+    const refusal = refusalOf(filed, "trash");
+    if (refusal) void showError(refusal);
+  });
   usePassages(library, (one, target) => {
     if (!view.itemRows.some((row) => row.item.id === one.id)) view.showEverything();
     picked.choose(one);
@@ -152,10 +157,8 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
   const lieu = { places: view.places, place: view.place, bare: view.bare, unfolded };
 
   return (
-    <div ref={surface} className="biblio-surface" data-rail={rail.shown ? undefined : "off"} data-info={info ? "" : undefined} onKeyDown={onKeyDown}>
-      {tabs.length > 0 && <BiblioTabs tabs={tabs} active={active} dispatch={dispatch} info={info} onInfo={toggleInfo}>
-        {item && <><FavoriteButton item={item} actions={actions} /><BiblioFiling key={item.id} item={item} places={view.places} filing={filing} /></>}
-      </BiblioTabs>}
+    <div ref={surface} className="biblio-surface" data-rail={rail.shown ? undefined : "off"} data-info={info ? "" : undefined} data-reading={active ? "" : undefined} onKeyDown={onKeyDown}>
+      {tabs.length > 0 && <BiblioTabs tabs={tabs} active={active} dispatch={dispatch} />}
       <div className="biblio-body">
         <section id="biblio-library-panel" className="biblio-library" role={tabs.length ? "tabpanel" : undefined} aria-label={s.title} hidden={!!active}>
           <SurfaceBar>
@@ -167,7 +170,7 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
             <BiblioTools view={view} adding={adding} onAdd={add} info={{ open: info, disabled: !item && !view.itemRows.length, onToggle: toggleInfo }} />
           </SurfaceBar>
           <div className="biblio-main">
-            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onFind={seekIn} />
+            <BiblioRail {...lieu} onPlace={view.goTo} onFollow={follow} onTrash={trash} onFind={seekIn} />
             <div className="biblio-left">
               <BiblioPdfs view={view} items={library.items} search={search} onFind={seek} />
               {view.rows.length > 0 ? (
@@ -192,7 +195,10 @@ export default function BiblioSurface({ ws, galleryUrl, visible = true }: {
             </div>
           </div>
         </section>
-        <BiblioReaders tabs={tabs} active={visible ? active : null} galleryUrl={galleryUrl} />
+        <BiblioReaders tabs={tabs} active={visible ? active : null} galleryUrl={galleryUrl}>
+          {item && <><FavoriteButton item={item} actions={actions} /><BiblioFiling key={item.id} item={item} places={view.places} filing={filing} /></>}
+          <IconButton label={s.info} title={s.info} aria-pressed={info} onClick={toggleInfo}><InfoIcon /></IconButton>
+        </BiblioReaders>
         {info && (
           <BiblioInfo
             item={item}

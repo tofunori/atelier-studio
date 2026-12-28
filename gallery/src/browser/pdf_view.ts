@@ -84,8 +84,8 @@ function createAtelierPdfViewApi(){
   /** Un outil de la barre, et s'il en est parti faute de place. */
   type Tool = Act & {hidden: boolean};
   type MoreState = {
-    /** Note et Zone de texte, puis Zone et Gomme : ce que la barre étroite ne montre plus. */
-    place: Tool[]; stamps: Act[]; marks: Tool[];
+    /** Souligner et Barrer, Note et Zone de texte, puis Zone et Gomme : ce que la barre étroite ne montre plus. */
+    pens: Tool[]; place: Tool[]; stamps: Act[]; marks: Tool[];
     seen: number; copyable: number;
     step(by: 1 | -1): void; copy(): void;
     /** Absent hors de la bibliothèque Zotero. */
@@ -97,7 +97,8 @@ function createAtelierPdfViewApi(){
   /** « ⋯ » : d'abord les outils que la barre n'a plus la place de montrer. */
   function more(state: MoreState): Parts {
     const hidden = (tools: Tool[]) => tools.filter(tool => tool.hidden);
-    const place = hidden(state.place), parts: Parts[number][] = [...place];
+    const pens = hidden(state.pens), place = hidden(state.place);
+    const parts: Parts[number][] = [...pens, ...place.map((row, i) => ({...row, sep: !i && pens.length > 0}))];
     if (place.length) parts.push({title: "Tampons"}, ...state.stamps);
     for (const group of [hidden(state.marks), [
       {label: "Annotation précédente", icon: UP, disabled: !state.seen, run: () => state.step(-1)},

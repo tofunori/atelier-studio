@@ -5,6 +5,7 @@ import { ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "../sh
 import type { LazyDropdownMenuGroup } from "../ui/LazyDropdownMenu";
 import { strings } from "./biblioModel";
 import { useCiteActions, type CiteAction } from "./cite";
+import { withChildren, type Folder } from "./places";
 import type { LibraryItem } from "./types";
 
 export type BiblioActions = {
@@ -54,7 +55,18 @@ export function articleEntries(items: readonly LibraryItem[], cite: readonly Cit
   ].filter((group) => group.length);
 }
 
-const Label = ({ label, hint }: Entry) => <><span>{label}</span>{hint && <span className="biblio-hint">{hint}</span>}</>;
+const Label = ({ label, hint }: Pick<Entry, "label" | "hint">) => <><span>{label}</span>{hint && <span className="biblio-hint">{hint}</span>}</>;
+
+/** Dans le menu d'une collection, en dernier. */
+export function TrashFolder({ folder, onTrash }: { folder: Folder; onTrash: (folder: Folder) => void }) {
+  const s = strings();
+  const inside = withChildren(folder).length - 1;
+  return (
+    <ContextMenuItem variant="destructive" onClick={() => onTrash(folder)}>
+      <Label label={s.trash} hint={inside ? s.subCollections(inside) : undefined} />
+    </ContextMenuItem>
+  );
+}
 
 /** Pour LazyDropdownMenu. */
 export const menuGroups = (groups: Entry[][]): LazyDropdownMenuGroup[] => groups.map((entries, i) => ({

@@ -1,7 +1,6 @@
 // Les onglets : la bibliothèque, puis chaque article ouvert.
-import type { Dispatch, ReactNode } from "react";
-import { FileTextIcon, InfoIcon, LibraryIcon } from "lucide-react";
-import { IconButton } from "../ui/IconButton";
+import type { Dispatch } from "react";
+import { FileTextIcon, LibraryIcon } from "lucide-react";
 import { TabStrip, type SurfaceTab } from "../ui/SurfaceTabs";
 import { strings } from "./biblioModel";
 import { plainText } from "./Inline";
@@ -9,14 +8,10 @@ import type { BiblioTab, BiblioTabsAction } from "./useBiblioTabs";
 
 const LIBRARY = "library";
 
-export function BiblioTabs({ tabs, active, dispatch, info, onInfo, children }: {
+export function BiblioTabs({ tabs, active, dispatch }: {
   tabs: readonly BiblioTab[];
   active: string | null;
   dispatch: Dispatch<BiblioTabsAction>;
-  info: boolean;
-  onInfo: () => void;
-  /** Ce que l'on fait de l'article ouvert. */
-  children?: ReactNode;
 }) {
   const s = strings();
   const strip: SurfaceTab[] = [
@@ -30,9 +25,6 @@ export function BiblioTabs({ tabs, active, dispatch, info, onInfo, children }: {
     }),
   ];
   return (
-    <TabStrip label={s.tabs} tabs={strip} active={active ?? LIBRARY} onActivate={(id) => dispatch({ type: "activate", key: id === LIBRARY ? null : id })}>
-      {active && children}
-      {active && <IconButton label={s.info} title={s.info} aria-pressed={info} onClick={onInfo}><InfoIcon /></IconButton>}
-    </TabStrip>
+    <TabStrip label={s.tabs} tabs={strip} active={active ?? LIBRARY} onActivate={(id) => dispatch({ type: "activate", key: id === LIBRARY ? null : id })} />
   );
 }

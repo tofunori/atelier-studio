@@ -7,9 +7,13 @@
 // POST { run, items: [{ id, library, key }] } → commence, à la place d'une autre
 // POST { stop: true } → arrête
 //
-// La seconde range une référence dans une collection, ou l'en retire.
+// La seconde range une référence dans une collection, ou l'en retire, et met
+// une collection à la corbeille, ou l'en reprend.
 // POST { library, item, collection, on } → { version, collection: { id, key } }
-// POST { library, item, create: nom } → la même, dans une collection neuve
+// POST { library, item, create: nom, parent } → la même, dans une collection
+// neuve ; `parent`, la clé de celle qui la contient, manque au premier niveau
+// POST { library, trash: clé } → { version, keys } : elle, et ce qu'elle contient
+// POST { library, restore: [clés] } → { version, keys }
 // Refusé : { version, error: "missing" | "read-only" | "failed" }
 /* global Zotero, URL, setTimeout, clearTimeout */
 
@@ -176,16 +180,13 @@ function answerPdfs({ method, data }) {
 }
 
 /** La collection où la référence est rangée, ou d'où elle est retirée. */
-async function file({ library, item: key, collection, on, create }) {
-  const home = Zotero.Libraries.get(library);
-  if (!home) return { error: "missing" };
-  if (!home.editable) return { error: "read-only" };
-  await home.waitForDataLoad("collection");
-  await home.waitForDataLoad("item");
+async function file({ library, item: key, collection, on, create, parent }) {
   const item = await Zotero.Items.getByLibraryAndKeyAsync(library, key);
-  // Demandée deux fois, une collection ne se crée qu'une.
+  const above = parent && Zotero.Collections.getByLibraryAndKey(library, parent);
+  if (parent && (!above || above.deleted)) return { error: "missing" };
+  // Demandée deux fois au même endroit, une collection ne se crée qu'une.
   let place = create
-    ? Zotero.Collections.getByLibrary(library).find(({ name }) => name === create)
+    ? (above ? Zotero.Collections.getByParent(above.id) : Zotero.Collections.getByLibrary(library)).find(({ name }) => name === create)
     : Zotero.Collections.getByLibraryAndKey(library, collection);
   if (!item || item.deleted || place?.deleted || !(place || create)) return { error: "missing" };
   try {
@@ -194,6 +195,7 @@ async function file({ library, item: key, collection, on, create }) {
         place = new Zotero.Collection();
         place.libraryID = library;
         place.name = create;
+        if (above) place.parentID = above.id;
         // Zotero ne quitte pas ce qu'il montre pour elle.
         await place.save({ skipSelect: true });
       }
@@ -210,10 +212,36 @@ async function file({ library, item: key, collection, on, create }) {
   return { collection: { id: place.id, key: place.key } };
 }
 
-async function answerFile({ data }) {
-  if (!data?.library || !data.item || !(data.collection || data.create)) return [400, "text/plain", "library, item and collection expected\n"];
+/** Des collections à la corbeille, ou reprises ; leurs références ne bougent pas. */
+async function bin({ library, trash, restore }) {
+  const named = (restore ?? [trash]).map((key) => Zotero.Collections.getByLibraryAndKey(library, key)).filter(Boolean);
+  if (!named.length) return { error: "missing" };
+  // Celles qui y étaient déjà n'en sont pas : les reprendre rend l'arbre d'avant.
+  const places = restore ? named : [...named, ...Zotero.Collections.getByParent(named[0].id, true)];
   try {
-    return json(await file(data));
+    await Zotero.DB.executeTransaction(async () => {
+      for (const place of places) {
+        place.deleted = !restore;
+        await place.save({ skipSelect: true });
+      }
+    });
+  } catch (error) {
+    for (const place of places) await place.reload(["primaryData"], true);
+    throw error;
+  }
+  return { keys: places.map(({ key }) => key) };
+}
+
+async function answerFile({ data }) {
+  const binned = data?.trash || data?.restore;
+  if (!data?.library || !(binned || (data.item && (data.collection || data.create)))) return [400, "text/plain", "library, and item and collection, or trash, or restore expected\n"];
+  try {
+    const home = Zotero.Libraries.get(data.library);
+    if (!home) return json({ error: "missing" });
+    if (!home.editable) return json({ error: "read-only" });
+    await home.waitForDataLoad("collection");
+    await home.waitForDataLoad("item");
+    return json(await (binned ? bin(data) : file(data)));
   } catch (error) {
     Zotero.logError(error);
     return json({ error: "failed" });

@@ -99,6 +99,9 @@ export function pathOf(folder: Folder): Folder[] {
   return path;
 }
 
+/** Elle, et toutes celles qu'elle contient. */
+export const withChildren = (folder: Folder): Folder[] => [folder, ...folder.children.flatMap(withChildren)];
+
 /** Les articles d'un lieu, dans l'ordre reçu ; ceux en lecture, du dernier ouvert au premier. */
 export function itemsOf(places: Places, place: Place, items: readonly LibraryItem[]): readonly LibraryItem[] {
   if (place === "all") return items;

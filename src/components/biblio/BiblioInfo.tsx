@@ -59,7 +59,8 @@ function InfoBar({ item, reading, actions, galleryUrl, onClose }: {
         trigger={<Button variant="ghost" className="biblio-cite" aria-haspopup="menu">{s.cite}<ChevronIcon open /></Button>}
         groups={menuGroups(citeEntries(cite))}
       />
-      {!reading && <FavoriteButton item={item} actions={actions} />}
+      {/* L'article ouvert a son étoile sur la barre du lecteur, sauf si la fiche la couvre. */}
+      <FavoriteButton item={item} actions={actions} className={reading ? "biblio-back" : undefined} />
       <IconButton label={readLabel} title={readLabel} aria-pressed={!!item.read} onClick={() => actions.mark([item], "read", !item.read)}>
         <CheckIcon />
       </IconButton>

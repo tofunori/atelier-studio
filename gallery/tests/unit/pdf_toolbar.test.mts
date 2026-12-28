@@ -53,6 +53,10 @@ test("Zone et Gomme dans la barre ; en fenêtre étroite la feuille les masque, 
   assert.match(html, /marks\.insertBefore\(areaBtn, marks\.querySelector\("\.pdf-mark-sep-end"\)\)/);
   assert.match(html, /@media\(max-width:500px\) \{[^}]*#areaBtn[^}]*\[data-t="erase"\]/);
   assert.match(html, /@media\(max-width:430px\) \{[^}]*\[data-tool="note"\][^}]*\[data-tool="text"\][^}]*\[data-tool="stamp"\]/);
+  // dans la bibliothèque, trois boutons de l'app tiennent devant « ⋯ » : 96 px plus tôt
+  assert.match(html, /\.has-acts #moreBtn \{ margin-left:96px; \}/);
+  assert.match(html, /@media\(max-width:596px\) \{[^}]*#areaBtn[^}]*\[data-t="erase"\]/);
+  assert.match(html, /@media\(max-width:526px\) \{[^}]*\[data-tool="note"\][^}]*\[data-tool="text"\][^}]*\[data-tool="stamp"\]/);
   // une seule liste des paliers, celle de la feuille : le menu regarde ce qui se voit
   assert.match(html, /hidden: !button\.offsetParent/);
   // un seul menu dans tout le lecteur : plus de <details>

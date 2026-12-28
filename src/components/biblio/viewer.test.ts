@@ -11,6 +11,8 @@ it("ouvre le PDF de la référence, avec le jeton du projet", () => {
   expect([url.pathname, url.hash]).toEqual(["/.fig_thumbs/pdf_viewer.html", "#atelier_token=t"]);
   expect(url.searchParams.get("path")).toBe("http://127.0.0.1:8000/zotero/PDF1/%C3%A0%20lire.pdf");
   expect(url.searchParams.has("page")).toBe(false);
+  // La place de l'étoile, du dossier et de la fiche sur la barre du lecteur.
+  expect(url.searchParams.get("acts")).toBe("1");
 });
 
 it("va au passage : page, citation, section ou annotation", () => {
