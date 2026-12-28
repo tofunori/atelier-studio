@@ -136,6 +136,10 @@ final class PadTests: XCTestCase {
         let plist = try XCTUnwrap(NSDictionary(contentsOf: Bundle.main.bundleURL.appendingPathComponent("Info.plist")))
         let turns = try XCTUnwrap(plist["UISupportedInterfaceOrientations~ipad"] as? [String])
         XCTAssertEqual(turns.count, 4)
+        for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+            let number = try XCTUnwrap(plist[key] as? String, key)
+            XCTAssertNotNil(number.range(of: #"^[0-9]+(\.[0-9]+){0,2}$"#, options: .regularExpression), "\(key) : \(number)")
+        }
     }
 
     @MainActor func testAFoldedProjectSaysTheMostPressing() {
