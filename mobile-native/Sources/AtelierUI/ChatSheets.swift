@@ -206,13 +206,14 @@ struct AttachSheet: View {
     @State private var place: Place
     @State private var photos: [PhotosPickerItem] = []
     @State private var camera = false
+    @State private var choosing = false
     @State private var browsing = false
     @State private var importing = false
     @State private var problem: String?
     @State private var detent: PresentationDetent
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let low = PresentationDetent.height(470)
+    private static let low = PresentationDetent.height(440)
 
     init(workspace: WorkspaceModel, room: Int, place: Place = .start, add: @escaping (GalleryArtifact) -> Void) {
         self.workspace = workspace; self.room = room; self.add = add
@@ -234,10 +235,12 @@ struct AttachSheet: View {
             }
         } trailing: {
             if importing { WorkRing().frame(width: 44, height: 44) }
-            else if place == .start && !photos.isEmpty { Button("Ajouter", action: importPhotos).buttonStyle(.atelierPrimary) }
         }
         .presentationDetents([Self.low, .large], selection: $detent)
         .fullScreenCover(isPresented: $camera) { CameraView { image in camera = false; if let image { keep(photo: image) } }.ignoresSafeArea() }
+        // The system shows the photos itself: the app reads none that is not chosen.
+        .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: max(1, room), matching: .images)
+        .onChange(of: photos) { _, chosen in if !chosen.isEmpty { importPhotos() } }
         .fileImporter(isPresented: $browsing, allowedContentTypes: [.pdf, .image, .plainText, .commaSeparatedText, .json, .sourceCode, UTType(filenameExtension: "tex") ?? .text, UTType(filenameExtension: "docx") ?? .data],
                       allowsMultipleSelection: room > 1) { result in
             do { try keep(files: result.get()) } catch { problem = error.localizedDescription }
@@ -251,22 +254,10 @@ struct AttachSheet: View {
 
     private var start: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if UIImagePickerController.isSourceTypeAvailable(.camera) || workspace.chat.isPreview {
-                    Button { if UIImagePickerController.isSourceTypeAvailable(.camera) { camera = true } } label: {
-                        VStack(spacing: 4) { Image(systemName: "camera").font(.system(size: 21)); Text("Photo").font(.footnote) }
-                            .foregroundStyle(AtelierTheme.text).frame(width: 84, height: 84)
-                            .background(AtelierTheme.control, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain).accessibilityLabel("Prendre une photo")
-                }
-                // The system shows the photos itself: the app reads none that is not chosen.
-                PhotosPicker(selection: $photos, maxSelectionCount: max(1, room), selectionBehavior: .continuous, matching: .images) { EmptyView() }
-                    .photosPickerStyle(.compact).photosPickerAccessoryVisibility(.hidden)
-                    .photosPickerDisabledCapabilities([.search, .collectionNavigation, .stagingArea, .selectionActions])
-                    .frame(height: 84).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if UIImagePickerController.isSourceTypeAvailable(.camera) || workspace.chat.isPreview {
+                line("Prendre une photo", "camera") { if UIImagePickerController.isSourceTypeAvailable(.camera) { camera = true } }
             }
-            .padding(.leading, AtelierTheme.margin).padding(.top, 4).padding(.bottom, 12)
+            line("Photo de l’\(AtelierText.device)", "photo.on.rectangle") { choosing = true }
             line("Figure du projet", "photo") { go(.figures) }
             line("Fichier du projet", "doc.text") { go(.files) }
             line("Article", "books.vertical") { go(.articles) }

@@ -294,6 +294,8 @@ actor PDFReadingExtractor {
         var levels: [Int8] = []
         /// The most common font size of the line, 0 when PDFKit gives none.
         var size: CGFloat = 0
+        /// Every letter of the line is set in bold.
+        var bold = false
     }
 
     func page(_ index: Int) throws -> PDFReadingPage {
@@ -334,6 +336,7 @@ actor PDFReadingExtractor {
                 var line = Self.filling(Line(text: trimmed, bounds: selection.bounds(for: page),
                                              anchors: Array(anchors[range.location..<NSMaxRange(range)])), line: lineIndex)
                 (line.levels, line.size) = Self.levels(kept, text: trimmed)
+                line.bold = Self.isBold(kept, text: trimmed)
                 return line
             }
             // Some publishers omit spaces from their text layer. Vision supplies only word boundaries,
@@ -356,7 +359,7 @@ actor PDFReadingExtractor {
     }
 
     /// Font size and baseline shift PDFKit reports for one character (CTBaselineOffset, in points).
-    struct Style: Equatable { let size: CGFloat; let shift: CGFloat }
+    struct Style: Equatable { let size: CGFloat; let shift: CGFloat; var bold = false }
 
     /// The attributed string of a selection carries each glyph's size and baseline shift. It is used only
     /// when its characters are the PDF's own, so a style never lands on the wrong letter.
@@ -370,7 +373,8 @@ actor PDFReadingExtractor {
         attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { values, range, _ in
             guard let font = values[.font] as? UIFont else { return }
             let shift = (values[shiftKey] as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
-            for index in range.location..<NSMaxRange(range) { result[index] = Style(size: font.pointSize, shift: shift) }
+            let bold = font.fontDescriptor.symbolicTraits.contains(.traitBold) || font.fontName.localizedCaseInsensitiveContains("bold")
+            for index in range.location..<NSMaxRange(range) { result[index] = Style(size: font.pointSize, shift: shift, bold: bold) }
         }
         return result
     }
@@ -388,6 +392,28 @@ actor PDFReadingExtractor {
             return style.shift > 0 ? 1 : -1
         }
         return (levels.contains { $0 != 0 } ? levels : [], body)
+    }
+
+    static func isBold(_ styles: [Style?], text: String) -> Bool {
+        let units = Array(text.utf16)
+        guard styles.count == units.count else { return false }
+        let letters = zip(units, styles).filter { !isWhitespace($0.0) }
+        return !letters.isEmpty && letters.allSatisfy { $0.1?.bold == true }
+    }
+    /// The lines that name a section in the size of the text: bold from end to end, short, and alone
+    /// among lines that are not. A page or a summary wholly in bold has none.
+    static func boldHeadings(_ lines: [Line]) -> Set<Int> {
+        guard lines.filter(\.bold).count * 3 < lines.count else { return [] }
+        var found = Set<Int>(), start = 0
+        while start < lines.count {
+            guard lines[start].bold else { start += 1; continue }
+            var end = start
+            while end < lines.count, lines[end].bold { end += 1 }
+            let run = start..<end
+            if run.count <= 3, run.allSatisfy({ lines[$0].text.count < 120 }), run.contains(where: { lines[$0].text.contains(where: \.isLetter) }) { found.formUnion(run) }
+            start = end
+        }
+        return found
     }
 
     private static let accents: [UInt16: UInt16] = [0x5E: 0x302, 0x2C6: 0x302, 0x7E: 0x303, 0x2DC: 0x303, 0xAF: 0x304, 0x2C9: 0x304,
@@ -481,7 +507,7 @@ actor PDFReadingExtractor {
         let span = pieces.map(\.bounds).reduce(CGRect.null) { $0.union($1) }
         return Line(text: String(decoding: result.map(\.code), as: UTF16.self),
                     bounds: CGRect(x: span.minX, y: band.bounds.minY, width: span.width, height: band.bounds.height),
-                    anchors: anchors, levels: levels.contains { $0 != 0 } ? levels : [], size: band.size)
+                    anchors: anchors, levels: levels.contains { $0 != 0 } ? levels : [], size: band.size, bold: pieces.allSatisfy(\.bold))
     }
 
     /// A ligature (ﬁ, ﬂ, ﬀ) is one glyph for several characters: PDFKit returns the whole glyph for each
@@ -615,8 +641,9 @@ actor PDFReadingExtractor {
             result.append(PDFReadingBlock(id: result.count, text: text, heading: heading, anchors: anchors, joins: joins, levels: scripts))
             text = ""; anchors = []; joins = []; levels = []
         }
-        for line in lines {
-            let isHeading = line.bounds.height > bodyHeight * 1.35 && line.text.count < 180
+        let named = Self.boldHeadings(lines)
+        for (index, line) in lines.enumerated() {
+            let isHeading = line.bounds.height > bodyHeight * 1.35 && line.text.count < 180 || named.contains(index)
             if let previous {
                 let gap = previous.bounds.minY - line.bounds.maxY
                 let column = abs(previous.bounds.minX - line.bounds.minX) > max(24, bodyHeight * 3) || gap < -bodyHeight

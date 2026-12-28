@@ -5,7 +5,7 @@ import {gfm} from 'micromark-extension-gfm';
 import {math} from 'micromark-extension-math';
 import {highlighted} from './code.ts';
 import {formula} from './math.ts';
-import {align, element, setOrigin} from './origin.ts';
+import {align, element, setOrigin, together} from './origin.ts';
 import {notes, type Heading, type Host, type Page} from './latex.ts';
 
 /** Reads Markdown. `base` is where the text starts in its document. */
@@ -23,7 +23,7 @@ export function markdown(source: string, host: Host, prefix = ''): Page {
   const words = (node: any, target: Node) => {
     const start = node.position.start.offset, raw = text.slice(start, node.position.end.offset), value: string = node.value;
     let i = 0, j = 0, from = 0;
-    const cut = (to: number) => { if (to > from) target.appendChild(setOrigin(document.createTextNode(value.slice(from, to)), head + start + (i - (to - from)), head + start + i, true)); from = to; };
+    const cut = (to: number) => { if (to > from) target.appendChild(setOrigin(document.createTextNode(together(value.slice(from, to))), head + start + (i - (to - from)), head + start + i, true)); from = to; };
     while (j < value.length) {
       if (raw[i] === value[j]) { i++; j++; continue; }
       cut(j);

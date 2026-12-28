@@ -298,6 +298,8 @@ final class WorkspaceModel {
     }
     /// What the iPad shows side by side, `nil` where one screen shows at a time.
     var pad: PadPlaces?
+    /// What stood beside the work when the iPad last had two sides.
+    @ObservationIgnored var lastTalk = PadPlaces.Talk.home
     /// The files open beside the chat of the iPad, in the order they came.
     var openFiles: [OpenFile] = []
     /// The document still slides away: its pages go once the list has settled.

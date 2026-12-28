@@ -124,7 +124,8 @@ struct HomeView: View {
         let threads = workspace.chat.threads.filter { groups[$0.id] != nil }
         if !threads.isEmpty {
             SectionTitle("En attente du Mac")
-            ForEach(threads) { thread in
+            // The same chats are also in the list below.
+            ForEach(threads, id: \.preparedID) { thread in
                 Button { workspace.openChat(thread) } label: {
                     ListRow(title: thread.title, detail: AtelierText.count(groups[thread.id]?.count ?? 0, "message prêt à partir", "messages prêts à partir")) {
                         ProjectTile(letters: workspace.symbol(for: thread.projectId))

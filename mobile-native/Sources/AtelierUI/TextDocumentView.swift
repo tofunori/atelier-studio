@@ -471,7 +471,7 @@ struct TextDocumentView: View {
         case "tex-look": dock = .look
         case "tex-find": dock = .find
         case "tex-notes": panel = .notes
-        case "table-row": panel = .row(TableRow(number: 4, names: ["glacier", "région", "albédo", "pente", "aire"], cells: ["Dent creuse", "Côte", "0,48", "-0,0040", "14,5"]))
+        case "table-row": panel = .row(TableRow(number: 4, names: ["glacier", "région", "albédo", "pente", "aire"], cells: ["Dent creuse", "Côte", "0.48", "-0.0040", "14.5"]))
         case "tex-note": if let note = workspace.documentReadingNotes.first { edit(note) }
         default: break
         }

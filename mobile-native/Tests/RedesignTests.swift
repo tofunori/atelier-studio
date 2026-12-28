@@ -387,7 +387,9 @@ final class DocumentReviewTests: XCTestCase {
             ("début\nfin", "début\ninséré\nfin"),
             ("début\nretirer\nfin", "début\nfin"),
             ("", "ajout\n"),
-            ("ancien\n", "")
+            ("ancien\n", ""),
+            ("un\n\ntrois", "un, repris\n\ndeux\n\ntrois"),
+            ("un\n\ndeux", "un, repris\n\najout\n\nautre\n\ndeux")
         ]
 
         for (previous, current) in pairs {
@@ -397,6 +399,15 @@ final class DocumentReviewTests: XCTestCase {
             XCTAssertEqual(session.applying(.rejected, to: nil).renderedSource, previous,
                            "reject-all must restore the exact old source")
         }
+    }
+
+    func testARewrittenParagraphAndTheOneAddedAfterItAreTwoChanges() {
+        let session = DocumentReviewSession(previous: "début\n\nun\n\nfin", current: "début\n\nun, repris\n\najout\n\nfin")
+        XCTAssertEqual(session.chunks.map(\.before), ["un\n", ""])
+        XCTAssertEqual(session.chunks.map(\.after), ["un, repris\n", "ajout\n\n"])
+        let kept = session.applying(.rejected, to: 1)
+        XCTAssertEqual(kept.renderedSource, "début\n\nun, repris\n\nfin")
+        XCTAssertEqual(session.applying(.rejected, to: 0).renderedSource, "début\n\nun\n\najout\n\nfin")
     }
 
     func testAllDecisionTouchesPendingChunksOnlyAndUndoRestoresSnapshot() {

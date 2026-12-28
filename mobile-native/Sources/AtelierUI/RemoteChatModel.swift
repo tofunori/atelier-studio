@@ -11,6 +11,8 @@ import SwiftUI
         /// What waits, runs or was just answered, read by the Mac in its journal.
         var attention: ChatAttention? = nil
         var conversationID: String { messageRevision?.rootThreadId ?? id }
+        /// Its other name on the home screen, among the chats whose messages wait for the Mac.
+        var preparedID: String { "prepared:" + id }
     }
     struct Provider: Decodable, Identifiable {
         struct Capabilities: Decodable { var permissionModes: [String]?; var steering: Bool? = nil }

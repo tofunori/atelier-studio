@@ -60,16 +60,21 @@ import UIKit
             "observedAt": now.timeIntervalSince1970, "errors": [[String: Any]](),
             "runs": [
                 run("c1", "Modèle hiérarchique, 11 régions", "narval", "running", from: 2520, now: now, ["progress": ["current": 2800, "total": 4000, "unit": "tirages"], "detail": ["cpus": 16],
-                    "logTail": ["10:02 tâche démarrée, 16 cœurs", "10:19 chaînes 1 et 2 terminées", "10:41 tirage 2800 sur 4000, 0 divergence"]]),
+                    "logTail": [said(2520, "tâche démarrée, 16 cœurs", now), said(1500, "chaînes 1 et 2 terminées", now), said(180, "tirage 2800 sur 4000, 0 divergence", now)]]),
                 run("c2", "Tuiles MODIS de 2024", "nas", "running", from: 5200, now: now, ["progress": ["current": 1204, "total": 3510, "unit": "tuiles"]]),
                 run("c3", "Validation croisée", "narval", "queued", from: 60, now: now, ["detail": ["cpus": 32]]),
                 run("c4", "Masque de nuages, août", "narval", "failed", from: 8520, to: 1800, now: now, ["cause": "memory", "progress": ["current": 212, "total": 517, "unit": "tuiles"], "detail": ["cpus": 8],
-                    "command": "python masque.py --mois 2024-08", "logTail": ["09:08 tuile h10v03, 212 sur 517", "09:11 mémoire 31,8 Go sur 32", "09:12 slurmstepd: error: Detected 1 oom_kill event"]]),
+                    "command": "python masque.py --mois 2024-08", "logTail": [said(2040, "tuile h10v03, 212 sur 517", now), said(1860, "mémoire 31,8 Go sur 32", now), said(1800, "slurmstepd: error: Detected 1 oom_kill event", now)]]),
                 run("c5", "Moyennes par région", "mac", "completed", from: 90_360, to: 90_000, now: now),
                 run("c6", "Correction topographique", "narval", "completed", from: 104_800, to: 97_000, now: now, ["detail": ["cpus": 4]])
             ]
         ])
         workspace.gallery.remoteItems = files(now: now)
+    }
+    /// A line of a log, with the hour it was written, so many seconds ago.
+    private static func said(_ ago: Double, _ text: String, _ now: Date) -> String {
+        let time = Calendar.current.dateComponents([.hour, .minute], from: now.addingTimeInterval(-ago))
+        return String(format: "%02d:%02d ", time.hour ?? 0, time.minute ?? 0) + text
     }
     private static func run(_ id: String, _ label: String, _ host: String, _ state: String, from start: Double, to end: Double? = nil, now: Date, _ more: [String: Any] = [:]) -> [String: Any] {
         let clock = now.timeIntervalSince1970
@@ -277,6 +282,8 @@ struct ExampleLandscape: ViewModifier {
                     .frame(width: space.size.width, height: space.size.height)
             }
             .ignoresSafeArea()
+            // It stays upright too, over the page that lies down.
+            .statusBarHidden()
         } else { content }
     }
 }

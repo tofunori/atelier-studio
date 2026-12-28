@@ -52,7 +52,14 @@ final class DocumentPage {
     }
 
     // What the app shows.
-    var content: Content? { didSet { if content != oldValue { push() } } }
+    var content: Content? {
+        didSet {
+            guard content != oldValue else { return }
+            // Another document starts without the review of the one before.
+            if let oldValue, oldValue.document != content?.document { reviewing = (false, nil) }
+            push()
+        }
+    }
     var look = Look() { didSet { if look != oldValue { push() } } }
     var marks: [Mark] = [] { didSet { if marks != oldValue { push() } } }
 
@@ -127,7 +134,7 @@ final class DocumentPage {
         if sent.content != content, let content {
             // The same document read again keeps the line one is on.
             let keep = sent.content?.document == content.document
-            if !keep { shown = false; found = nil; passage = nil; here = nil; left = nil; reviewing = (false, nil) }
+            if !keep { shown = false; found = nil; passage = nil; here = nil; left = nil }
             sent.content = content; failure = nil
             var payload: [String: Any] = ["format": content.format.rawValue, "text": content.text, "name": content.name, "keep": keep, "language": (content.name as NSString).pathExtension.lowercased(),
                                           "chunks": content.chunks.map { ["id": $0.id, "before": $0.before, "after": $0.after, "start": $0.start] as [String: Any] }]

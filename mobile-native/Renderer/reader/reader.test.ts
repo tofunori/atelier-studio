@@ -71,6 +71,12 @@ après`;
     expect(source.slice(start, end)).toBe(String.raw`dépose sur \emph{la glace`);
     expect(shown(page.root, start, end).map(range => range.toString()).join('')).toBe('dépose sur la glace');
   });
+  it('keeps a French sign on the line of its word, in the same place', () => {
+    const source = 'La suie : un « exemple » de glace ?', page = read(source);
+    expect(page.root.textContent).toContain('La suie\u00a0: un «\u00a0exemple\u00a0» de glace\u00a0?');
+    const [start, end] = pick(page.root, 'exemple')!.split(':').map(Number);
+    expect(source.slice(start, end)).toBe('exemple');
+  });
   it('survives unfinished source', () => {
     for (const broken of ['\\section{', 'a $x', '\\begin{equation} a', '\\begin{figure}', '{', '}', '\\', '\\cite{', '\\footnote{a', '\\begin{tabular}{l} a & b', '\\frac{1}', '\\item a', '\\verb|a', '\\\'']) expect(() => read(broken)).not.toThrow();
   });

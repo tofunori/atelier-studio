@@ -69,6 +69,16 @@ final class PadTests: XCTestCase {
         XCTAssertEqual(PadPlaces(WorkspacePath(tab: .home, routes: [])).work.tab, .files)
     }
 
+    @MainActor func testTheChatIsStillBesideTheWorkOnceTheWindowIsWideAgain() {
+        let workspace = workspace()
+        workspace.surface = .chat; workspace.select(.articles)
+        workspace.leavePad(); workspace.enterPad()
+        XCTAssertEqual(workspace.pad?.talk, .chat); XCTAssertEqual(workspace.pad?.work.tab, .articles)
+        // Back on the home screen of the narrow window, the home screen is what one sees.
+        workspace.leavePad(); workspace.select(.home); workspace.enterPad()
+        XCTAssertEqual(workspace.pad?.talk, .home)
+    }
+
     @MainActor func testOpenFilesComeBackWithATouchAndClose() throws {
         let workspace = workspace()
         let first = text("un.md"), second = text("deux.md")

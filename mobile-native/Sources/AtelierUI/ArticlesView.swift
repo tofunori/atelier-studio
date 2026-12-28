@@ -61,7 +61,7 @@ struct ArticlesView: View {
             let started = workspace.articlesInReading
             if !started.isEmpty {
                 SectionTitle("En lecture")
-                ForEach(started) { article in
+                ForEach(started, id: \.startedID) { article in
                     Button { Task { await workspace.openArticle(article) } } label: {
                         ArticleRow(article: article, end: workspace.place(in: article)?.words ?? article.year)
                     }
@@ -126,6 +126,12 @@ struct ArticlesView: View {
             }
         }
     }
+}
+
+extension LibraryArticle {
+    /// The same article is also in the whole list below: two rows of one lazy
+    /// stack with the same name leave one of them blank.
+    var startedID: String { "started:" + key }
 }
 
 extension WorkspaceModel {
@@ -324,7 +330,7 @@ struct ArticleSheet: View {
 
 /// Titles come from the phone while one types; texts and notes from the Mac a moment later.
 @MainActor @Observable final class ArticleSearch {
-    struct Passage: Identifiable { let article: LibraryArticle; let parts: [FoundPart]; let count: Int; let quote: String; var id: String { article.key } }
+    struct Passage: Identifiable { let article: LibraryArticle; let parts: [FoundPart]; let count: Int; let quote: String; var id: String { "text:" + article.key } }
     struct Note: Identifiable { let id: String; let article: LibraryArticle; let parts: [FoundPart]; let page: Int; let ink: AnnotationInk }
     private(set) var found: SearchModel.Library?
     private(set) var busy = false

@@ -19,6 +19,10 @@ export function element<K extends keyof HTMLElementTagNameMap>(name: K, classNam
   return made;
 }
 
+/** French keeps a sign with the word before it: a line never starts with one.
+ * One character stands for one, so that positions still count the same. */
+export const together = (text: string) => text.replace(/ (?=[:;?!»%])/g, '\u00a0').replace(/« /g, '«\u00a0');
+
 /** A deep copy that still knows where each of its nodes comes from. */
 export function copy<T extends Node>(node: T): T {
   const made = node.cloneNode(true) as T;

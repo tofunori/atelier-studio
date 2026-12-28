@@ -11,6 +11,10 @@ ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
 mkdir -p "$OUT"
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null
+# La leçon du clavier (« Speed up your typing ») couvrirait les écrans où l'on écrit.
+for prefs in com.apple.keyboard.preferences com.apple.Preferences; do
+  xcrun simctl spawn "$UDID" defaults write "$prefs" DidShowContinuousPathIntroduction -bool true || true
+done
 xcrun simctl install "$UDID" "$APP"
 xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
 for look in light dark; do

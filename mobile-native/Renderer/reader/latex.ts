@@ -1,5 +1,5 @@
 import {formula} from './math.ts';
-import {align, element, setOrigin} from './origin.ts';
+import {align, element, setOrigin, together} from './origin.ts';
 
 export interface Heading {id: string; title: string; level: number}
 export interface Page {root: HTMLElement; outline: Heading[]; title?: string}
@@ -153,7 +153,7 @@ class Reader {
     if (end <= start) return;
     const value = this.source.slice(start, end);
     if (sink.empty && !value.trim()) return;
-    sink.line().append(this.place(document.createTextNode(value), start, end, true));
+    sink.line().append(this.place(document.createTextNode(together(value)), start, end, true));
   }
   private sign(sink: Sink, value: string, start: number, end: number) {
     if (value) sink.line().append(this.place(document.createTextNode(value), start, end));

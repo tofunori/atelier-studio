@@ -93,6 +93,25 @@ final class PDFReadingFlowTests: XCTestCase {
         XCTAssertEqual(rows.map(\.text), ["Left column line that ends here", "Right column line at the same height", "Next line of the right column"])
     }
 
+    func testABoldLineOfTheSizeOfTheTextNamesASection() {
+        func bold(_ text: String, y: Double, index: Int) -> Line {
+            var made = line(text, x: 60, y: y, width: 90, height: 9.1, index: index); made.bold = true; return made
+        }
+        let page = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let lines = [
+            bold("2 Data and methods", y: 700, index: 0),
+            line("Nine summers are used. Each value is the mean", x: 60, y: 688, width: 240, height: 9.1, index: 1),
+            line("of the clear days of July and August.", x: 60, y: 677, width: 240, height: 9.1, index: 2),
+            line("The albedo of snow is kept apart.", x: 60, y: 666, width: 240, height: 9.1, index: 3),
+        ]
+        let blocks = PDFReadingExtractor.blocks(lines, pageBounds: page, firstPage: false)
+        XCTAssertEqual(blocks.map(\.heading), [true, false])
+        XCTAssertEqual(blocks.first?.text, "2 Data and methods")
+        // A summary set in bold is still a paragraph.
+        let summary = (0..<5).map { bold("A line of a summary in bold", y: 700 - Double($0) * 11, index: $0) } + (5..<20).map { line("A line of the text", x: 60, y: 700 - Double($0) * 11, width: 240, height: 9.1, index: $0) }
+        XCTAssertTrue(PDFReadingExtractor.boldHeadings(summary).isEmpty)
+    }
+
     func testSentenceCutByAColumnContinuesAndIndentOpensAParagraph() {
         let lines = [
             line("The albedo of snow decreases as the", x: 60, y: 120, width: 240, height: 9.1, index: 0),

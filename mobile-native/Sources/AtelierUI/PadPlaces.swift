@@ -83,14 +83,20 @@ extension WorkspaceModel {
     }
     func enterPad() {
         guard pad == nil else { return }
-        pad = PadPlaces(path)
+        var sides = PadPlaces(path)
+        // The window was narrow for a while: the chat beside the work comes back.
+        if lastTalk == .chat, path != WorkspacePath(tab: .home, routes: []) { sides.talk = .chat }
+        pad = sides
         if let item = viewedArtifact, shows(.document) {
             noteOpenFile(item)
             if let article = currentArticle { nameOpenFile(article) }
         }
     }
     /// One narrow window: the last place touched stays, and the open files wait.
-    func leavePad() { pad = nil; sidebarRequested = false }
+    func leavePad() {
+        if let pad { lastTalk = pad.talk }
+        pad = nil; sidebarRequested = false
+    }
 
     // MARK: Open files
 
