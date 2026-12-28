@@ -12,11 +12,14 @@ use atelier_zotero::index::{self, Index, Origine};
 use atelier_zotero::mots::{Morceaux, Requete};
 use atelier_zotero::parallele::pour_chacun;
 use atelier_zotero::retrouver::{cle_de_citation, retrouver, Cible};
-use atelier_zotero::{annots, ancien, champs, Biblio, Catalogue, Erreur, Notice, Piece};
+use atelier_zotero::{ancien, Biblio, Catalogue, Erreur, Notice, Piece};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+mod annotations;
+pub use annotations::Voulues;
 
 /// PDF où l'on cherche des passages quand aucun article n'est nommé.
 const FOUILLES: usize = 8;
@@ -337,41 +340,6 @@ impl Library {
             let autres = pdfs.iter().enumerate().filter(|(i, _)| *i != choisi);
             r["otherPdfs"] = autres.map(|(_, p)| json!({"article": p.cle, "pdfFile": p.fichier})).collect();
         }
-        Ok(r)
-    }
-
-    /// Surlignages et notes d'un article, d'Atelier et de Zotero.
-    pub fn annotations(&self, article: &str) -> Result<Value, String> {
-        let cat = self.catalogue()?;
-        let Cible { notice: n, piece } = match self.article(&cat, article) {
-            Ok(c) => c,
-            Err(refus) => return Ok(refus),
-        };
-        let marques = self.biblio.marques();
-        let (mut octets, mut total) = (0, 0);
-        let mut garder = |v: Value| {
-            total += 1;
-            octets += v.to_string().len();
-            (octets < OCTETS_MAX).then_some(v)
-        };
-        let mut notees = Vec::new();
-        for p in n.pdfs().filter(|p| piece.is_none_or(|voulu| voulu.cle == p.cle)) {
-            for a in annots::d_un_pdf(p, &marques) {
-                let mut v = json!(a);
-                if self.biblio.ouvrable(p) {
-                    v["markdownLink"] = json!(lien(n, p, u32::try_from(a.page).ok().filter(|page| *page > 0), &a.text));
-                }
-                notees.extend(garder(v));
-            }
-        }
-        let notes: Vec<Value> =
-            n.notes.iter().filter_map(|note| garder(json!({"title": note.titre, "text": champs::texte_brut(&note.html)}))).collect();
-        let mut r = json!({"ok": true, "article": fiche(&self.biblio, &cat, n)});
-        if total > notees.len() + notes.len() {
-            r["omitted"] = json!(total - notees.len() - notes.len());
-        }
-        r["annotations"] = json!(notees);
-        r["notes"] = json!(notes);
         Ok(r)
     }
 }

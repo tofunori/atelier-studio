@@ -1,7 +1,7 @@
 //! Annotations d'Atelier et de Zotero, lues de la même façon partout : ce que
 //! la bibliothèque compte est ce que le serveur d'annotations liste.
 
-use crate::catalogue::{AnnotationZotero, Notice, Piece};
+use crate::catalogue::{AnnotationZotero, Catalogue, Notice, Piece};
 use crate::marques::Marques;
 use serde::Serialize;
 use serde_json::Value;
@@ -17,6 +17,29 @@ pub const TAMPONS: [(&str, &str); 6] = [
     ("cite", "À citer"),
     ("def", "Définition"),
 ];
+
+/// Couleurs des lecteurs d'Atelier et de Zotero, par leur nom ; vide pour une
+/// couleur que ni l'un ni l'autre ne propose.
+pub fn nom_de_couleur(couleur: &str) -> &'static str {
+    const NOMS: [(&str, &str); 14] = [
+        ("255,213,74", "jaune"),
+        ("#ffd400", "jaune"),
+        ("120,220,140", "vert"),
+        ("#5fb236", "vert"),
+        ("120,170,255", "bleu"),
+        ("#2ea8e5", "bleu"),
+        ("255,140,160", "rose"),
+        ("255,160,80", "orange"),
+        ("185,150,255", "violet"),
+        ("#ff6666", "rouge"),
+        ("#e56eee", "magenta"),
+        ("#a28ae5", "violet"),
+        ("#f19837", "orange"),
+        ("#aaaaaa", "gris"),
+    ];
+    let serree = couleur.split_whitespace().collect::<String>().to_lowercase();
+    NOMS.iter().find(|(valeur, _)| serree.contains(valeur)).map_or("", |(_, nom)| nom)
+}
 
 /// Annotation du lecteur d'Atelier, réduite à ce qui se lit.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,27 +188,49 @@ pub struct Annotation {
     haut: f64,
 }
 
+impl Annotation {
+    fn d_atelier(a: Atelier, pdf: &str, fichier: &str) -> Self {
+        Self {
+            from: "atelier",
+            pdf: pdf.to_owned(),
+            file: fichier.to_owned(),
+            page: a.page.parse().unwrap_or(1),
+            label: String::new(),
+            note: match (a.tampon, a.note.as_str()) {
+                ("", note) => note.to_owned(),
+                (tampon, "") => tampon.to_owned(),
+                (tampon, note) => format!("{tampon} : {note}"),
+            },
+            id: a.id,
+            text: a.passage,
+            color: a.couleur,
+            kind: a.genre,
+            claude: a.claude,
+            haut: a.haut,
+        }
+    }
+}
+
+fn dans_l_ordre(mut liste: Vec<Annotation>) -> Vec<Annotation> {
+    liste.sort_by(|a, b| a.page.cmp(&b.page).then(a.haut.partial_cmp(&b.haut).unwrap_or(Ordering::Equal)));
+    liste
+}
+
+/// Annotations faites dans Atelier sur des PDF que Zotero n'a plus, par clé
+/// de PDF : l'article est parti, ce qu'on y a noté reste.
+pub fn sans_pdf(cat: &Catalogue, marques: &Marques) -> Vec<(String, Vec<Annotation>)> {
+    let perdues = marques.annotations.iter().filter(|(cle, liste)| !liste.is_empty() && cat.fichier(cle).is_none());
+    let mut rangees: Vec<(String, Vec<Annotation>)> = perdues
+        .map(|(cle, liste)| (cle.clone(), dans_l_ordre(liste.iter().cloned().map(|a| Annotation::d_atelier(a, cle, "")).collect())))
+        .collect();
+    rangees.sort_by(|a, b| a.0.cmp(&b.0));
+    rangees
+}
+
 /// Annotations lisibles d'un PDF, dans l'ordre de la page.
 pub fn d_un_pdf(piece: &Piece, marques: &Marques) -> Vec<Annotation> {
-    let ici = |a: Atelier| Annotation {
-        from: "atelier",
-        pdf: piece.cle.clone(),
-        file: piece.fichier.clone(),
-        page: a.page.parse().unwrap_or(1),
-        label: String::new(),
-        note: match (a.tampon, a.note.as_str()) {
-            ("", note) => note.to_owned(),
-            (tampon, "") => tampon.to_owned(),
-            (tampon, note) => format!("{tampon} : {note}"),
-        },
-        id: a.id,
-        text: a.passage,
-        color: a.couleur,
-        kind: a.genre,
-        claude: a.claude,
-        haut: a.haut,
-    };
-    let mut liste: Vec<Annotation> = marques.annotations.get(&piece.cle).into_iter().flatten().cloned().map(ici).collect();
+    let atelier = marques.annotations.get(&piece.cle).into_iter().flatten().cloned();
+    let mut liste: Vec<Annotation> = atelier.map(|a| Annotation::d_atelier(a, &piece.cle, &piece.fichier)).collect();
     liste.extend(piece.annotations.iter().filter_map(|a| {
         let (text, note) = a.lisible()?;
         let position = a.position();
@@ -206,8 +251,7 @@ pub fn d_un_pdf(piece: &Piece, marques: &Marques) -> Vec<Annotation> {
             haut: a.haut(&position),
         })
     }));
-    liste.sort_by(|a, b| a.page.cmp(&b.page).then(a.haut.partial_cmp(&b.haut).unwrap_or(Ordering::Equal)));
-    liste
+    dans_l_ordre(liste)
 }
 
 /// Nombre d'annotations lisibles d'une notice, tous PDF réunis.

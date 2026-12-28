@@ -229,7 +229,8 @@ fn with_zotero_passage_instruction(prompt: String, server_dir: &str, provider: &
     }
     let outil = if crate::agent_mcp::is_mcp_compatible_provider(provider) {
         "read it with the MCP tool `atelier_library` (search, passages, read, annotations); for an article in \
-<zotero-reference>, pass its zotero key as `article`."
+<zotero-reference>, pass its zotero key as `article`. When they ask what they highlighted or noted, action=annotations \
+without `article` searches all their articles in one call."
             .to_string()
     } else {
         let tool = std::path::Path::new(server_dir).join("atelier-zotero-passages-rs");
